@@ -465,9 +465,14 @@ export function createAgentChatClient(
       if (!response.body) {
         throw new AgentChatError(response.status, 'the events stream has no body')
       }
+      if (signal?.aborted) {
+        void response.body.cancel().catch(() => {})
+        return
+      }
       onOpen?.()
       for await (const frame of readSSE(response.body, signal)) {
-        if (!frame.data || signal?.aborted) continue
+        if (signal?.aborted) break
+        if (!frame.data) continue
         let raw: unknown
         try {
           raw = JSON.parse(frame.data)

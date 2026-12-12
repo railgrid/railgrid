@@ -740,10 +740,48 @@ func TestStartTurnDetachesJournalContextAndCleansUpOnJournalError(t *testing.T) 
 
 func TestStartTurnAutoTitlesUntitledSessionsAndPreservesExplicitTitles(t *testing.T) {
 	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
-	h.script.add(say("done 1"), say("done 2"))
-	e := h.a
+	h.script.add(say("done default"), say("done 1"), say("done 2"))
 
-	// 1. Untitled session gets auto-titled from the first user prompt (collapsed + 80-rune cap).
+	// 0. Default AutoTitle=false leaves untitled sessions untitled (e.g. App Studio uses OnTurnEnd).
+	defaultUntitled, err := h.a.CreateSession(h.ctx(), h.scope, alice, SessionSpec{ID: "chat-default-untitled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnDefault := h.start(h.a, defaultUntitled, "keep me untitled", "")
+	h.wait(turnDefault, assistant.TurnCompleted)
+	gotDefault, err := h.store.GetSession(h.ctx(), h.scope, alice, defaultUntitled.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotDefault.Title != "" {
+		t.Fatalf("expected default AutoTitle=false to leave title empty, got %q", gotDefault.Title)
+	}
+
+	rt := modelruntime.New(modelruntime.Options{NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return h.script, nil }})
+	e, err := New(Config{
+		Store: h.store, Worker: "auto-title", LeaseTTL: 300 * time.Millisecond, CoalesceInterval: 20 * time.Millisecond,
+		AutoTitle: true,
+		Runtimes:  map[string]runtime.Runtime{modelruntime.Name: rt},
+		Hooks: Hooks{
+			Policy: func(assistant.Scope) Policy { return DefaultPolicy(assistant.VisibilityPrivate) },
+			PrepareTurn: func(_ context.Context, tc TurnContext) (Plan, error) {
+				return Plan{
+					Model: "m",
+					Resolve: func(_ context.Context, name string) (resolve.Settings, error) {
+						return resolve.Settings{Model: name}, nil
+					},
+					System: []string{"you are " + tc.Session.Scope.Owner},
+				}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+
+	// 1. Untitled session with AutoTitle=true gets auto-titled from the first user prompt (collapsed + 80-rune cap),
+	//    emitted after turn.started and item.completed.
 	untitled, err := e.CreateSession(h.ctx(), h.scope, alice, SessionSpec{ID: "chat-untitled"})
 	if err != nil {
 		t.Fatal(err)
@@ -760,15 +798,21 @@ func TestStartTurnAutoTitlesUntitledSessionsAndPreservesExplicitTitles(t *testin
 	if gotUntitled.Title != wantTitle {
 		t.Fatalf("auto title = %q (len=%d), want %q", gotUntitled.Title, len([]rune(gotUntitled.Title)), wantTitle)
 	}
-	var sawUpdated bool
+	var turnStartedSeq, itemCompletedSeq, sessionUpdatedSeq int64
 	for _, ev := range h.events(untitled) {
+		if ev.Type == assistant.EventTurnStarted && turnStartedSeq == 0 {
+			turnStartedSeq = ev.Seq
+		}
+		if ev.Type == assistant.EventItemCompleted && itemCompletedSeq == 0 {
+			itemCompletedSeq = ev.Seq
+		}
 		if ev.Type == assistant.EventSessionUpdated {
-			sawUpdated = true
-			break
+			sessionUpdatedSeq = ev.Seq
 		}
 	}
-	if !sawUpdated {
-		t.Fatalf("expected %s event when auto-titling session", assistant.EventSessionUpdated)
+	if sessionUpdatedSeq == 0 || sessionUpdatedSeq <= turnStartedSeq || sessionUpdatedSeq <= itemCompletedSeq {
+		t.Fatalf("expected %s after turn.started (%d) and item.completed (%d), got seq=%d",
+			assistant.EventSessionUpdated, turnStartedSeq, itemCompletedSeq, sessionUpdatedSeq)
 	}
 
 	// 2. Session with an explicit title keeps its title unchanged.
@@ -785,6 +829,59 @@ func TestStartTurnAutoTitlesUntitledSessionsAndPreservesExplicitTitles(t *testin
 	}
 	if gotNamed.Title != "Pinned title" {
 		t.Fatalf("explicit title overwritten: got %q, want %q", gotNamed.Title, "Pinned title")
+	}
+
+	// 3. Concurrent explicit rename before emitStart must not be overwritten by AutoTitle,
+	//    and AutoTitle still succeeds even if the request context cancels after admission.
+	spy := &eventSpyStore{Store: memory.New()}
+	sc3 := &script{}
+	sc3.add(say("done 3"))
+	rt3 := modelruntime.New(modelruntime.Options{NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return sc3, nil }})
+	e3, err := New(Config{
+		Store: spy, Worker: "auto-title-race", LeaseTTL: 300 * time.Millisecond, CoalesceInterval: 20 * time.Millisecond,
+		AutoTitle: true,
+		Runtimes:  map[string]runtime.Runtime{modelruntime.Name: rt3},
+		Hooks: Hooks{
+			Policy: func(assistant.Scope) Policy { return DefaultPolicy(assistant.VisibilityPrivate) },
+			PrepareTurn: func(_ context.Context, tc TurnContext) (Plan, error) {
+				return Plan{
+					Model: "m",
+					Resolve: func(_ context.Context, name string) (resolve.Settings, error) {
+						return resolve.Settings{Model: name}, nil
+					},
+					System: []string{"sys"},
+				}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e3.Close)
+
+	raceSession, err := e3.CreateSession(h.ctx(), h.scope, alice, SessionSpec{ID: "chat-race"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqCtx, cancelReq := context.WithCancel(h.ctx())
+	spy.onLease = func() {
+		cancelReq()
+		rename := "Manually Renamed"
+		_, _ = spy.UpdateSession(context.Background(), h.scope, raceSession.ID, store.SessionUpdate{Title: &rename})
+	}
+	raceTurn, err := e3.StartTurn(reqCtx, h.scope, alice, raceSession.ID, TurnRequest{Content: "would overwrite"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done, err := e3.Wait(h.ctx(), h.scope.Cluster, raceTurn.ID); err != nil || done.Status != assistant.TurnCompleted {
+		t.Fatalf("wait race turn: %+v err=%v", done, err)
+	}
+	gotRace, err := spy.GetSession(h.ctx(), h.scope, alice, raceSession.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotRace.Title != "Manually Renamed" {
+		t.Fatalf("concurrent rename overwritten: got %q, want %q", gotRace.Title, "Manually Renamed")
 	}
 }
 

@@ -916,6 +916,35 @@ func TestAHarnessAgentNeedsAHarnessCredential(t *testing.T) {
 	}
 }
 
+func TestChatAdapterAutoTitlesUntitledSessions(t *testing.T) {
+	f := newFixture(t, agent(nil))
+	f.model.script(text("Ready to help."))
+
+	status, body := f.call("create-session", map[string]any{"id": "chat-agent-untitled"})
+	if status != http.StatusOK {
+		t.Fatalf("create-session: %d %s", status, body)
+	}
+	status, body = f.call("turn", map[string]any{"sessionID": "chat-agent-untitled", "content": "  Inspect   cluster   alerts  "})
+	if status != http.StatusOK {
+		t.Fatalf("turn: %d %s", status, body)
+	}
+	status, body = f.call("sessions", map[string]any{})
+	if status != http.StatusOK {
+		t.Fatalf("sessions: %d %s", status, body)
+	}
+	var list struct {
+		Result struct {
+			Items []assistant.Session `json:"items"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Result.Items) != 1 || list.Result.Items[0].Title != "Inspect cluster alerts" {
+		t.Fatalf("expected auto-titled session in Agents adapter, got %+v", list.Result.Items)
+	}
+}
+
 func createRun(t *testing.T, f *fixture, name, trigger, input string, delivery *agentsv1alpha1.RunDelivery, mutate ...func(*agentsv1alpha1.Run)) *agentsv1alpha1.Run {
 	t.Helper()
 	var a agentsv1alpha1.Agent

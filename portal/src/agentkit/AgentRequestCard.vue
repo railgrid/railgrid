@@ -209,11 +209,13 @@ function skipSingle(): void {
     :aria-labelledby="`${id}-question-heading`"
     :aria-busy="busy || undefined"
   >
-    <div :id="`${id}-question-heading`" class="k-ai-request-card__heading">
-      <CircleHelp :size="16" :stroke-width="1.75" aria-hidden="true" />
-      <span>Question</span>
-      <span v-if="!approval.resolved" class="k-ai-request-card__muted">
-        · {{ questions && questions.length > 1 ? 'Waiting for your answers' : 'Waiting for your answer' }}
+    <div class="k-ai-request-card__heading">
+      <span :id="`${id}-question-heading`" class="k-ai-request-card__heading-title">
+        <CircleHelp :size="16" :stroke-width="1.75" aria-hidden="true" />
+        <span>Question</span>
+        <span v-if="!approval.resolved" class="k-ai-request-card__muted">
+          · {{ questions && questions.length > 1 ? 'Waiting for your answers' : 'Waiting for your answer' }}
+        </span>
       </span>
       <div
         v-if="questions && questions.length > 1 && !approval.resolved"
@@ -274,7 +276,10 @@ function skipSingle(): void {
               </span>
             </label>
           </fieldset>
-          <p v-if="replyTooLong(activeQuestion.id)" class="k-ai-request-card__error" role="alert">
+          <p v-if="(questions?.length ?? 0) > 1 && replies[activeQuestion.id] === null" class="k-ai-request-card__skipped" role="status">
+            Skipped
+          </p>
+          <p v-if="replyTooLong(activeQuestion.id)" :id="`${id}-reply-error`" class="k-ai-request-card__error" role="alert">
             This reply exceeds the 8,192-byte limit. Shorten it to continue.
           </p>
         </fieldset>
@@ -286,6 +291,8 @@ function skipSingle(): void {
               type="text"
               class="k-input"
               :aria-label="`Your answer to ${activeQuestion.prompt}`"
+              :aria-invalid="replyTooLong(activeQuestion.id) || undefined"
+              :aria-describedby="replyTooLong(activeQuestion.id) ? `${id}-reply-error` : undefined"
               :value="customDrafts[activeQuestion.id] ?? ''"
               :placeholder="activeQuestion.options?.length ? 'Or write your own response…' : 'Write your answer…'"
               maxlength="8192"
@@ -316,10 +323,10 @@ function skipSingle(): void {
     </template>
 
     <template v-else>
-      <h3 class="k-ai-request-card__prompt">{{ singleQuestion.prompt }}</h3>
+      <h3 :id="`${id}-single-prompt`" class="k-ai-request-card__prompt">{{ singleQuestion.prompt }}</h3>
       <p v-if="approval.resolved" class="k-ai-request-card__status" role="status">Answer sent.</p>
       <form v-else class="k-ai-request-card__form" @submit.prevent="submitSingle">
-        <fieldset v-if="singleQuestion.options.length" class="k-ai-request-card__choices" :disabled="controlsDisabled">
+        <fieldset v-if="singleQuestion.options.length" class="k-ai-request-card__choices" :aria-labelledby="`${id}-single-prompt`" :disabled="controlsDisabled">
           <label
             v-for="(option, index) in singleQuestion.options"
             :key="option.label"

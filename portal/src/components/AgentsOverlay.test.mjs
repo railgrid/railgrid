@@ -24,7 +24,7 @@ const compiled = ts.transpileModule(script.replace(/^import .*$/gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText
 
-function setup({ open = true, routeName = 'dashboard' } = {}) {
+function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
   const overlay = reactive({
     available: true,
     open,
@@ -116,7 +116,7 @@ function setup({ open = true, routeName = 'dashboard' } = {}) {
       return fn
     },
     () => null, () => [],
-    () => ({ tag: 'railgrid-addon-agents' }), async () => {}, () => false,
+    () => ({ tag: 'railgrid-addon-agents' }), overrides.loadAddonScript ?? (async () => {}), () => false,
     () => null,
     ref(false), () => insets, () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => 16, maxSidePanelWidth, resizeSidePanel,
@@ -365,4 +365,26 @@ test('AgentsOverlay does not push activeProjectName into a collapsed mounted ele
   assert.equal(el.railgridContext.overlay.project, 'pto-tracker')
   assert.equal(el.railgridContext.theme, 'light')
   assert.equal(el.railgridContext.overlay.agent, 'other-agent')
+})
+
+test('AgentsOverlay aborts mounting if panelVisible flips false while loadAddonScript is in flight', async () => {
+  let resolveScript
+  const s = setup({
+    open: true,
+    routeName: 'addon',
+    loadAddonScript: () => new Promise(resolve => { resolveScript = resolve }),
+  })
+  s.route.params = { addon: 'ops-copilot', subPath: ['dashboard'] }
+  await nextTick()
+  assert.equal(s.panelVisible.value, true)
+
+  // Suppress overlay while script is still loading.
+  s.overlay.addonOverlayMode = 'hidden'
+  await nextTick()
+  assert.equal(s.panelVisible.value, false)
+
+  resolveScript?.()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(s.getElement(), null)
+  assert.equal(s.elements.length, 0)
 })

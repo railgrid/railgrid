@@ -95,10 +95,11 @@ func New(opts Options) (*Adapter, error) {
 		a.addons = addons
 	}
 	e, err := assistantengine.New(assistantengine.Config{
-		Store:    opts.Store,
-		Runtimes: opts.Runtimes,
-		Worker:   opts.Worker,
-		LeaseTTL: opts.LeaseTTL,
+		Store:     opts.Store,
+		Runtimes:  opts.Runtimes,
+		Worker:    opts.Worker,
+		LeaseTTL:  opts.LeaseTTL,
+		AutoTitle: true,
 		Hooks: assistantengine.Hooks{
 			// No status hooks: a turn's changes reach its Run through the
 			// assistant store's turn feed (store.WatchTurns), which wakes the

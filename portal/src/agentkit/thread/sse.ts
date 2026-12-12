@@ -37,13 +37,19 @@ export async function* readSSE(body: ReadableStream<Uint8Array>, signal?: AbortS
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let finished = false
   const onAbort = () => { void reader.cancel().catch(() => {}) }
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
+    if (signal?.aborted) return
     for (;;) {
       if (signal?.aborted) return
       const { value, done } = await reader.read()
-      if (done) break
+      if (done) {
+        finished = true
+        break
+      }
+      if (signal?.aborted) return
       buffer += decoder.decode(value, { stream: true })
       for (;;) {
         const match = /\r?\n\r?\n/.exec(buffer)
@@ -51,14 +57,19 @@ export async function* readSSE(body: ReadableStream<Uint8Array>, signal?: AbortS
         const raw = buffer.slice(0, match.index)
         buffer = buffer.slice(match.index + match[0].length)
         const frame = parseSSEFrame(raw)
+        if (signal?.aborted) return
         if (frame) yield frame
       }
     }
+    if (signal?.aborted) return
     buffer += decoder.decode()
     const last = parseSSEFrame(buffer)
     if (last) yield last
   } finally {
     signal?.removeEventListener('abort', onAbort)
+    if (!finished) {
+      void reader.cancel().catch(() => {})
+    }
     try { reader.releaseLock() } catch { /* already released */ }
   }
 }

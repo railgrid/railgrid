@@ -191,3 +191,51 @@ test('defaultSessionTitle collapses whitespace and truncates safely at 80 runes'
   assert.equal(Array.from(truncated).length, 80)
   assert.equal(truncated, `${'🚀'.repeat(40)} ${'a'.repeat(39)}`)
 })
+
+test('buildGenerativeUIHTML injects CSP and runtime outside leading comments and script literals', () => {
+  // 1. Comment containing fake <head> must not trap the CSP meta tag inside a comment.
+  const commentBypass = '<!-- <head> --><html><head><title>x</title></head><body><iframe srcdoc="x"></iframe></body></html>'
+  const hardened = genUIHost.buildGenerativeUIHTML(commentBypass, { theme: 'dark', placement: 'workbench' })
+  assert.match(hardened, /^<!doctype html><!-- <head> --><html><head><meta charset="utf-8">/)
+  assert.doesNotMatch(hardened, /<!--[\s\S]*Content-Security-Policy[\s\S]*-->/)
+
+  // 2. Fragment with <script> mentioning <html>/<head>/</body> must keep literals intact and place CSP in real <head>.
+  const scriptLiteral = '<script>const s = "<html><head></head></body>";</script><div id="v">ok</div>'
+  const wrapped = genUIHost.buildGenerativeUIHTML(scriptLiteral, { theme: 'light', placement: 'inline' })
+  assert.match(wrapped, /^<!doctype html><html class="light"><head><meta charset="utf-8">[\s\S]*<\/head><body><script>const s = "<html><head><\/head><\/body>";<\/script><div id="v">ok<\/div><script data-railgrid-ui-host>/)
+
+  // 3. Full doc with "</body>" inside script injects host runtime before the real closing </body>, not inside script.
+  const realBodyEnd = '<html><head></head><body><script>const tag = "</body>";</script><p>hi</p></body></html>'
+  const bodyInjected = genUIHost.buildGenerativeUIHTML(realBodyEnd, { theme: 'light', placement: 'inline' })
+  assert.match(bodyInjected, /const tag = "<\/body>";<\/script><p>hi<\/p><script data-railgrid-ui-host>[\s\S]*<\/script><\/body><\/html>$/)
+})
+
+test('AgentKit components, styles, and accessibility markers match Round 1 guarantees', async () => {
+  const markdownSrc = await readFile(path.join(here, 'AgentMarkdown.vue'), 'utf8')
+  assert.doesNotMatch(markdownSrc, /citationIndex\.size > 0/, 'AgentMarkdown must always run renderAssistantReply to downgrade unverified #resource= links')
+
+  const threadSrc = await readFile(path.join(here, 'AgentThread.vue'), 'utf8')
+  assert.match(threadSrc, /activeSetter !== nextSetter/, 'AgentThread createContextToggle must compare setter identity across shallow context clones')
+  assert.match(threadSrc, /props\.thread\.state\.value\.version/, 'AgentThread auto-scroll should track state.version')
+  assert.match(threadSrc, /props\.thread\.sessionID\.value/, 'AgentThread auto-scroll should reset on sessionID switch')
+  assert.match(threadSrc, /CITATION_LINK_PREFIX/, 'AgentThread referencesByMessageID should short-circuit and memoize messages without citations')
+  assert.match(threadSrc, /draft\.value = text/, 'AgentThread submitDraft should restore draft when send or steer fails')
+  assert.match(threadSrc, /cancelRequested/, 'AgentThread should render stopping state when interrupt was requested')
+
+  const requestCardSrc = await readFile(path.join(here, 'AgentRequestCard.vue'), 'utf8')
+  assert.match(requestCardSrc, /<span :id="`\$\{id\}-question-heading`" class="k-ai-request-card__heading-title">/, 'Question heading ID must exclude nav controls')
+  assert.match(requestCardSrc, /:id="`\$\{id\}-reply-error`"/, 'Error paragraph must have ID for aria-describedby')
+  assert.match(requestCardSrc, /:aria-invalid="replyTooLong\(activeQuestion\.id\) \|\| undefined"/, 'Custom answer input must expose aria-invalid')
+  assert.match(requestCardSrc, /k-ai-request-card__skipped/, 'Multi-question card must show Skipped feedback')
+  assert.match(requestCardSrc, /:aria-labelledby="`\$\{id\}-single-prompt`"/, 'Single-question choices fieldset must link prompt label')
+
+  const threadCss = await readFile(path.join(here, 'thread.css'), 'utf8')
+  assert.match(threadCss, /\.k-ai-request-card__choice:focus-within\b/, 'Radio choice card needs visible keyboard focus ring')
+  assert.match(threadCss, /\.k-ai-genui--workbench\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0, 1fr\)/, 'Workbench GenUI frame needs explicit grid-template-rows')
+  assert.match(threadCss, /:where\(\s*\.addon-page > \.flex-col > :has\(\.k-ai-thread--full-bleed\)/, 'Full-bleed ancestor flex rules must use zero-specificity :where()')
+
+  const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
+  const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 77\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*77;/)
+})

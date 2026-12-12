@@ -365,4 +365,203 @@ describe('useAgentThread composable', () => {
 
     scope.stop()
   })
+
+  it('aborts SSE recovery on scope disposal during in-flight loadSessions, createSession, and sendTurn', async () => {
+    let resolveSessions!: (r: Response) => void
+    let sessionsAborted = false
+    let eventsCalls = 0
+    const s1 = effectScope()
+    const ctx1 = ref(makeCtx(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/sessions')) {
+        init?.signal?.addEventListener('abort', () => { sessionsAborted = true }, { once: true })
+        return await new Promise<Response>(resolve => { resolveSessions = resolve })
+      }
+      if (url.includes('/events')) eventsCalls++
+      throw new Error(`unexpected ${url}`)
+    }))
+    const t1 = s1.run(() => useAgentThread(ctx1, { agent: 'bi-analyst', autoSelectLatest: true }))!
+    await nextTick()
+    s1.stop()
+    expect(sessionsAborted).toBe(true)
+    expect(t1.sessionsLoading.value).toBe(false)
+    resolveSessions(jsonResponse({ result: { items: [{ id: 's-1' }] } }))
+    await flushMicrotasks()
+    expect(eventsCalls).toBe(0)
+
+    let resolveCreate!: (r: Response) => void
+    let resolveTurn!: (r: Response) => void
+    const s2 = effectScope()
+    const ctx2 = ref(makeCtx(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/sessions')) return jsonResponse({ result: { items: [] } })
+      if (url.endsWith('/create-session')) return await new Promise<Response>(resolve => { resolveCreate = resolve })
+      if (url.endsWith('/turn')) return await new Promise<Response>(resolve => { resolveTurn = resolve })
+      if (url.includes('/events')) {
+        eventsCalls++
+        return sseResponse([], true)
+      }
+      throw new Error(`unexpected ${url}`)
+    }))
+    const t2 = s2.run(() => useAgentThread(ctx2, { agent: 'bi-analyst', autoLoadSessions: false }))!
+    const pCreate = t2.send('first')
+    await nextTick()
+    s2.stop()
+    resolveCreate(jsonResponse({ result: { id: 's-late' } }))
+    await pCreate
+    expect(eventsCalls).toBe(0)
+
+    const s3 = effectScope()
+    let s3Events = 0
+    const ctx3 = ref(makeCtx(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/items')) {
+        return jsonResponse({ result: { session: { id: 's-existing' }, turns: [], items: [], requests: [], eventSeq: 0 } })
+      }
+      if (url.endsWith('/turn')) return await new Promise<Response>(resolve => { resolveTurn = resolve })
+      if (url.includes('/events')) {
+        s3Events++
+        return sseResponse([], false)
+      }
+      throw new Error(`unexpected ${url}`)
+    }))
+    const t3 = s3.run(() => useAgentThread(ctx3, { agent: 'bi-analyst', autoLoadSessions: false }))!
+    await t3.selectSession('s-existing')
+    await flushMicrotasks()
+    const prevEvents = s3Events
+    const pTurn = t3.send('second')
+    await nextTick()
+    s3.stop()
+    resolveTurn(jsonResponse({ result: { turn: { id: 't-late', sessionID: 's-existing', status: 'running', createdAt: '2026-12-12T00:00:00Z' } } }))
+    await pTurn
+    expect(s3Events).toBe(prevEvents)
+  })
+
+  it('guards concurrent send, session switches during create/send/steer/continue/respond, and agent switches', async () => {
+    let createCalls = 0
+    let resolveCreate!: (r: Response) => void
+    let resolveRespond1!: (r: Response) => void
+    let resolveRespond2!: (r: Response) => void
+    const scope = effectScope()
+    const agentRef = ref('bi-analyst')
+
+    const ctxRef = ref(makeCtx(async (input, init) => {
+      const url = String(input)
+      const body = init?.body ? JSON.parse(String(init.body)) as { input?: Record<string, unknown> } : {}
+      if (url.endsWith('/sessions')) return jsonResponse({ result: { items: [{ id: 's-other' }] } })
+      if (url.endsWith('/create-session')) {
+        createCalls++
+        return await new Promise<Response>(resolve => { resolveCreate = resolve })
+      }
+      if (url.endsWith('/items')) {
+        return jsonResponse({
+          result: {
+            session: { id: String(body.input?.sessionID) },
+            turns: [{ id: 't-other', sessionID: String(body.input?.sessionID), status: 'running', createdAt: '2026-12-12T00:00:00Z' }],
+            items: [],
+            requests: [],
+            eventSeq: 0,
+          },
+        })
+      }
+      if (url.includes('/events')) return sseResponse([], true)
+      if (url.endsWith('/respond')) {
+        if (body.input?.requestID === 'req-1') return await new Promise<Response>(resolve => { resolveRespond1 = resolve })
+        if (body.input?.requestID === 'req-2') return await new Promise<Response>(resolve => { resolveRespond2 = resolve })
+      }
+      throw new Error(`unexpected ${url}`)
+    }))
+
+    const thread = scope.run(() => useAgentThread(ctxRef, { agent: agentRef, autoLoadSessions: false }))!
+
+    // Concurrent send() on blank thread must only create one session.
+    const p1 = thread.send('msg 1')
+    const p2 = thread.send('msg 2')
+    expect(createCalls).toBe(1)
+
+    // Switch session while createSession is in flight: stale createSession must not hijack s-other.
+    await thread.selectSession('s-other')
+    resolveCreate(jsonResponse({ result: { id: 's-stale' } }))
+    await Promise.all([p1, p2])
+    expect(thread.sessionID.value).toBe('s-other')
+    expect(thread.sending.value).toBe(false)
+
+    // Overlapping respond() calls keep responding=true until both settle, and ignore stale session responses.
+    const r1 = thread.respond('req-1', { approved: true })
+    const r2 = thread.respond('req-2', { approved: false })
+    expect(thread.responding.value).toBe(true)
+    resolveRespond1(jsonResponse({ result: { request: { id: 'req-1', state: 'resolved', response: { approved: true } } } }))
+    await r1
+    expect(thread.responding.value).toBe(true)
+
+    // Switching agent resets responding immediately even while r2 is pending.
+    agentRef.value = 'other-agent'
+    await nextTick()
+    expect(thread.responding.value).toBe(false)
+    expect(thread.sending.value).toBe(false)
+    expect(thread.busy.value).toBe(false)
+
+    resolveRespond2(jsonResponse({ result: { request: { id: 'req-2', state: 'resolved', response: { approved: false } } } }))
+    await r2
+    expect(thread.error.value).toBe('')
+
+    scope.stop()
+  })
+
+  it('recovers SSE after fatal load error and prevents loadSessions from hijacking active sessions', async () => {
+    let failItems = true
+    let resolveSessions!: (r: Response) => void
+    let eventsOpened = 0
+    const scope = effectScope()
+    const sidRef = ref<string | undefined>(undefined)
+
+    const ctxRef = ref(makeCtx(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/sessions')) {
+        return await new Promise<Response>(resolve => { resolveSessions = resolve })
+      }
+      if (url.endsWith('/items')) {
+        if (failItems) return jsonResponse({ error: { code: 'not_found', message: 'Missing' } }, 404)
+        return jsonResponse({ result: { session: { id: 's-1' }, turns: [], items: [], requests: [], eventSeq: 0 } })
+      }
+      if (url.endsWith('/create-session')) {
+        return jsonResponse({ result: { id: 's-local', title: 'Local' } })
+      }
+      if (url.endsWith('/turn')) {
+        return jsonResponse({ result: { turn: { id: 't-ok', sessionID: 's-1', status: 'running', createdAt: '2026-12-12T00:00:00Z' } } })
+      }
+      if (url.includes('/events')) {
+        eventsOpened++
+        return sseResponse([], true)
+      }
+      throw new Error(`unexpected ${url}`)
+    }))
+
+    const thread = scope.run(() => useAgentThread(ctxRef, {
+      agent: 'bi-analyst',
+      sessionID: sidRef,
+      autoSelectLatest: true,
+    }))!
+
+    // User creates a local session while initial loadSessions is still pending.
+    await nextTick()
+    await thread.send('Hello local')
+    expect(thread.sessionID.value).toBe('s-local')
+
+    // Initial loadSessions resolves later: must preserve s-local and NOT auto-select s-remote.
+    resolveSessions(jsonResponse({ result: { items: [{ id: 's-remote', title: 'Remote' }] } }))
+    await flushMicrotasks()
+    expect(thread.sessionID.value).toBe('s-local')
+    expect(thread.sessions.value.map(s => s.id)).toEqual(['s-local', 's-remote'])
+
+    // Fatal 404 on selectSession clears followAbort so a later sendTurn recovers SSE.
+    await thread.selectSession('s-1')
+    expect(thread.status.value).toBe('closed')
+    const eventsBeforeSend = eventsOpened
+    failItems = false
+    await thread.send('Retry on s-1')
+    expect(eventsOpened).toBe(eventsBeforeSend + 1)
+
+    scope.stop()
+  })
 })

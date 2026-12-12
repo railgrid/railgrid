@@ -163,9 +163,21 @@ export function useAgentThread(
   const responding = ref(false)
   const error = ref('')
 
+  let disposed = false
   let scopeEpoch = 0
   let followEpoch = 0
   let followAbort: AbortController | null = null
+  let sessionsEpoch = 0
+  let sessionsAbort: AbortController | null = null
+  let respondInFlight = 0
+  let initializedEpoch = 0
+
+  function abortSessions(): void {
+    sessionsEpoch++
+    sessionsAbort?.abort()
+    sessionsAbort = null
+    sessionsLoading.value = false
+  }
 
   function abortFollow(): void {
     followEpoch++
@@ -177,6 +189,10 @@ export function useAgentThread(
   function disconnect(): void {
     abortFollow()
     status.value = 'closed'
+  }
+
+  function sameSession(scopeAtStart: number, followAtStart: number, sid: string): boolean {
+    return !disposed && scopeEpoch === scopeAtStart && followEpoch === followAtStart && sessionID.value === sid
   }
 
   function currentClient(): AgentChatClient | null {
@@ -193,17 +209,18 @@ export function useAgentThread(
   }
 
   function startFollow(client: AgentChatClient, sid: string, epoch: number, ac: AbortController): void {
+    if (disposed || epoch !== followEpoch || ac.signal.aborted) return
     void followSession(
       {
         state: state.value,
         open: (afterSequence, signal, onOpen) => client.events(sid, afterSequence, signal, onOpen),
         onChange: (nextState) => {
-          if (epoch !== followEpoch || ac.signal.aborted) return
+          if (disposed || epoch !== followEpoch || ac.signal.aborted) return
           settleFromState(nextState)
           triggerRef(state)
         },
         onStatus: (nextStatus, err) => {
-          if (epoch !== followEpoch || ac.signal.aborted) return
+          if (disposed || epoch !== followEpoch || ac.signal.aborted) return
           status.value = nextStatus
           if (err && isFatalChatError(err)) {
             error.value = errorMessage(err)
@@ -212,36 +229,57 @@ export function useAgentThread(
         fatal: isFatalChatError,
       },
       ac.signal,
-    )
+    ).finally(() => {
+      if (followAbort === ac) followAbort = null
+    })
   }
 
   async function loadSessions(): Promise<Session[]> {
+    if (disposed) return []
     const client = currentClient()
     if (!client) {
+      abortSessions()
       sessions.value = []
       return []
     }
+    abortSessions()
+    const reqEpoch = sessionsEpoch
     const epoch = scopeEpoch
+    const ac = new AbortController()
+    sessionsAbort = ac
     sessionsLoading.value = true
     sessionsError.value = ''
     try {
-      const list = (await client.listSessions()) as unknown as Session[]
-      if (epoch !== scopeEpoch) return []
-      sessions.value = options.sessionFilter ? list.filter(options.sessionFilter) : list
+      const list = (await client.listSessions(undefined, ac.signal)) as unknown as Session[]
+      if (disposed || epoch !== scopeEpoch || reqEpoch !== sessionsEpoch || ac.signal.aborted) return []
+      const filtered = options.sessionFilter ? list.filter(options.sessionFilter) : list
+      const activeSession = state.value.session
+      if (
+        activeSession &&
+        sessionID.value === activeSession.id &&
+        !filtered.some(item => item.id === activeSession.id) &&
+        (!options.sessionFilter || options.sessionFilter(activeSession))
+      ) {
+        sessions.value = [activeSession, ...filtered]
+      } else {
+        sessions.value = filtered
+      }
       return sessions.value
     } catch (err) {
-      if (epoch === scopeEpoch) {
+      if (!disposed && epoch === scopeEpoch && reqEpoch === sessionsEpoch && !ac.signal.aborted) {
         sessionsError.value = errorMessage(err)
       }
       return []
     } finally {
-      if (epoch === scopeEpoch) {
+      if (epoch === scopeEpoch && reqEpoch === sessionsEpoch) {
         sessionsLoading.value = false
+        if (sessionsAbort === ac) sessionsAbort = null
       }
     }
   }
 
   async function selectSession(id: string): Promise<void> {
+    if (disposed) return
     const sid = (id || '').trim()
     if (!sid) {
       newSession()
@@ -251,6 +289,7 @@ export function useAgentThread(
     if (!client) return
 
     abortFollow()
+    const scopeAtStart = scopeEpoch
     const epoch = followEpoch
     const ac = new AbortController()
     followAbort = ac
@@ -269,18 +308,21 @@ export function useAgentThread(
           load: (signal) => client.getSnapshot(sid, { limit: snapshotLimit }, signal),
           fatal: isFatalChatError,
           onStatus: (nextStatus) => {
-            if (epoch === followEpoch) status.value = nextStatus
+            if (!disposed && scopeEpoch === scopeAtStart && epoch === followEpoch && !ac.signal.aborted) {
+              status.value = nextStatus
+            }
           },
         },
         ac.signal,
       )
-      if (epoch !== followEpoch || ac.signal.aborted) return
+      if (disposed || scopeEpoch !== scopeAtStart || epoch !== followEpoch || ac.signal.aborted) return
       applySnapshot(state.value, snap as unknown as SessionSnapshot)
       triggerRef(state)
       loading.value = false
       startFollow(client, sid, epoch, ac)
     } catch (err) {
-      if (epoch !== followEpoch || ac.signal.aborted) return
+      if (followAbort === ac) followAbort = null
+      if (disposed || scopeEpoch !== scopeAtStart || epoch !== followEpoch || ac.signal.aborted) return
       loading.value = false
       error.value = errorMessage(err)
     }
@@ -300,6 +342,7 @@ export function useAgentThread(
     content: string,
     opts: { skills?: string[]; data?: Record<string, unknown>; title?: string } = {},
   ): Promise<Turn | undefined> {
+    if (disposed || sending.value) return undefined
     const trimmed = content.trim()
     if (!trimmed) return undefined
     const client = currentClient()
@@ -310,6 +353,7 @@ export function useAgentThread(
     }
 
     const epochAtStart = scopeEpoch
+    let expectedFollowEpoch = followEpoch
     sending.value = true
     error.value = ''
 
@@ -333,16 +377,20 @@ export function useAgentThread(
           ...(title ? { title } : {}),
           ...(settings ? { settings } : {}),
         })) as unknown as Session
-        if (epochAtStart !== scopeEpoch) return undefined
+        if (disposed || epochAtStart !== scopeEpoch || expectedFollowEpoch !== followEpoch || sessionID.value) {
+          return undefined
+        }
 
         sid = created.id
         createdLocally = true
         sessionID.value = sid
         abortFollow()
+        expectedFollowEpoch = followEpoch
         const epoch = followEpoch
         const ac = new AbortController()
         followAbort = ac
 
+        optimistic.value = []
         state.value = emptyChatState(sid)
         state.value.session = created
         triggerRef(state)
@@ -367,7 +415,7 @@ export function useAgentThread(
         data: opts.data,
       })) as Turn
 
-      if (epochAtStart !== scopeEpoch) return turn
+      if (!sameSession(epochAtStart, expectedFollowEpoch, sid)) return turn
       if (turn?.id) {
         optimistic.value = optimistic.value.map(entry =>
           entry.id === optID ? { ...entry, turnID: turn.id } : entry,
@@ -376,7 +424,7 @@ export function useAgentThread(
         settleFromState(state.value)
         triggerRef(state)
       }
-      if (!createdLocally && status.value === 'closed' && !followAbort) {
+      if (!createdLocally && status.value === 'closed' && !followAbort && sameSession(epochAtStart, expectedFollowEpoch, sid)) {
         const epoch = followEpoch
         const ac = new AbortController()
         followAbort = ac
@@ -384,7 +432,7 @@ export function useAgentThread(
       }
       return turn
     } catch (err) {
-      if (epochAtStart === scopeEpoch) {
+      if (!disposed && epochAtStart === scopeEpoch && expectedFollowEpoch === followEpoch && (!sid || sessionID.value === sid)) {
         optimistic.value = optimistic.value.filter(entry => entry.id !== optID)
         error.value = errorMessage(err)
       }
@@ -397,69 +445,91 @@ export function useAgentThread(
   }
 
   async function steer(content: string): Promise<void> {
+    if (disposed) return
     const trimmed = content.trim()
-    if (!trimmed || !sessionID.value) return
+    const sid = sessionID.value
+    if (!trimmed || !sid) return
     const client = currentClient()
     if (!client) return
+    const scopeAtStart = scopeEpoch
+    const followAtStart = followEpoch
     error.value = ''
     try {
-      const item = await client.steer(sessionID.value, trimmed, {
+      const item = await client.steer(sid, trimmed, {
         turnID: activeTurn.value?.id,
         clientRequestID: newRequestID(),
       })
+      if (!sameSession(scopeAtStart, followAtStart, sid)) return
       if (item?.id) {
         applyItems(state.value, [item])
         triggerRef(state)
       }
     } catch (err) {
-      error.value = errorMessage(err)
+      if (sameSession(scopeAtStart, followAtStart, sid)) {
+        error.value = errorMessage(err)
+      }
     }
   }
 
   async function continueTurn(content?: string): Promise<void> {
+    if (disposed) return
     const sid = sessionID.value
     const turn = latestTurn.value
     if (!sid || !turn?.id) return
     const client = currentClient()
     if (!client) return
+    const scopeAtStart = scopeEpoch
+    const followAtStart = followEpoch
     error.value = ''
     try {
       const nextTurn = await client.continueTurn(sid, turn.id, {
         ...(content !== undefined ? { content } : {}),
         clientRequestID: newRequestID(),
       })
+      if (!sameSession(scopeAtStart, followAtStart, sid)) return
       if (nextTurn?.id) {
         applyTurn(state.value, nextTurn)
         triggerRef(state)
       }
-      if (status.value === 'closed' && !followAbort) {
+      if (status.value === 'closed' && !followAbort && sameSession(scopeAtStart, followAtStart, sid)) {
         const epoch = followEpoch
         const ac = new AbortController()
         followAbort = ac
         startFollow(client, sid, epoch, ac)
       }
     } catch (err) {
-      error.value = errorMessage(err)
+      if (sameSession(scopeAtStart, followAtStart, sid)) {
+        error.value = errorMessage(err)
+      }
     }
   }
 
   async function interrupt(): Promise<void> {
+    if (disposed) return
     const sid = sessionID.value
     if (!sid) return
     const client = currentClient()
     if (!client) return
+    const scopeAtStart = scopeEpoch
+    const followAtStart = followEpoch
     try {
       await client.interrupt(sid, activeTurn.value?.id)
     } catch (err) {
-      error.value = errorMessage(err)
+      if (sameSession(scopeAtStart, followAtStart, sid)) {
+        error.value = errorMessage(err)
+      }
     }
   }
 
   async function respond(requestID: string, verdict: ThreadRespondVerdict): Promise<void> {
+    if (disposed) return
     const sid = sessionID.value
     if (!sid || !requestID) return
     const client = currentClient()
     if (!client) return
+    const scopeAtStart = scopeEpoch
+    const followAtStart = followEpoch
+    respondInFlight++
     responding.value = true
     error.value = ''
     try {
@@ -467,14 +537,20 @@ export function useAgentThread(
         ? { requestID, approved: verdict.approved, note: verdict.note }
         : { requestID, answer: replyText(verdict.answer), note: verdict.note }
       const updated = await client.respond(sid, payload)
+      if (!sameSession(scopeAtStart, followAtStart, sid)) return
       if (updated?.id) {
         applyRequests(state.value, [updated])
         triggerRef(state)
       }
     } catch (err) {
-      error.value = errorMessage(err)
+      if (sameSession(scopeAtStart, followAtStart, sid)) {
+        error.value = errorMessage(err)
+      }
     } finally {
-      responding.value = false
+      if (scopeEpoch === scopeAtStart) {
+        respondInFlight = Math.max(0, respondInFlight - 1)
+        responding.value = respondInFlight > 0
+      }
     }
   }
 
@@ -536,35 +612,41 @@ export function useAgentThread(
   const busy = computed(() => Boolean(sending.value || activeTurn.value))
   const canContinue = computed(() => canContinueTurn(latestTurn.value, activeTurn.value))
 
-  let initialized = false
-
   watch(
     [cluster, agentName],
     async () => {
+      if (disposed) return
       scopeEpoch++
       const epoch = scopeEpoch
+      abortSessions()
+      sending.value = false
+      responding.value = false
+      respondInFlight = 0
       newSession()
       sessions.value = []
       sessionsError.value = ''
 
       if (!cluster.value || !agentName.value) {
-        initialized = true
+        initializedEpoch = epoch
         return
       }
 
+      const followBeforeLoad = followEpoch
       if (autoLoadSessions) {
         await loadSessions()
-        if (epoch !== scopeEpoch) return
+        if (disposed || epoch !== scopeEpoch) return
       }
 
+      initializedEpoch = epoch
       const requestedID = (toValue(options.sessionID) || '').trim()
       if (requestedID) {
-        await selectSession(requestedID)
-      } else if (autoSelectLatest && sessions.value.length > 0) {
+        if (requestedID !== sessionID.value) {
+          await selectSession(requestedID)
+        }
+      } else if (autoSelectLatest && !sessionID.value && followEpoch === followBeforeLoad && sessions.value.length > 0) {
         const first = sessions.value[0]
         if (first?.id) await selectSession(first.id)
       }
-      initialized = true
     },
     { immediate: true },
   )
@@ -573,7 +655,7 @@ export function useAgentThread(
     watch(
       () => (toValue(options.sessionID) || '').trim(),
       (nextID, prevID) => {
-        if (!initialized) return
+        if (disposed || initializedEpoch !== scopeEpoch) return
         if (!cluster.value || !agentName.value) return
         if (nextID && nextID !== sessionID.value) {
           void selectSession(nextID)
@@ -584,7 +666,15 @@ export function useAgentThread(
     )
   }
 
-  onScopeDispose(disconnect)
+  onScopeDispose(() => {
+    disposed = true
+    scopeEpoch++
+    abortSessions()
+    disconnect()
+    sending.value = false
+    responding.value = false
+    respondInFlight = 0
+  })
 
   return {
     ctx,

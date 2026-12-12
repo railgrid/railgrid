@@ -9,7 +9,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { followAddonTarget } from '../addons/addonLinks'
 import AIResourceReferences from './AIResourceReferences.vue'
-import { attachCodeCopy, renderAssistantReply, sanitizedMarkdown } from './markdown'
+import { attachCodeCopy, renderAssistantReply } from './markdown'
 import type { CitedObject, CitedResource, ResourceCitationContext } from './resourceCitations'
 import { ensureAgentUIStyles } from './styles'
 import { useResourceRouteCatalog } from './useResourceRouteCatalog'
@@ -38,20 +38,14 @@ ensureAgentUIStyles()
 const wrapRef = ref<HTMLElement | null>(null)
 const catalog = useResourceRouteCatalog(() => props.ctx)
 
-const rendered = computed(() => {
-  if (props.citationIndex && props.citationIndex.size > 0) {
-    return renderAssistantReply(props.content, {
-      index: props.citationIndex,
-      catalog: catalog.value,
-      ctx: props.ctx,
-      returnTo: props.returnTo,
-    })
-  }
-  return {
-    html: sanitizedMarkdown(props.content),
-    references: [] as CitedResource[],
-  }
-})
+const rendered = computed(() =>
+  renderAssistantReply(props.content, {
+    index: props.citationIndex ?? new Map(),
+    catalog: catalog.value,
+    ctx: props.ctx,
+    returnTo: props.returnTo,
+  }),
+)
 
 const renderedHtml = computed(() => rendered.value.html)
 const references = computed(() => rendered.value.references)

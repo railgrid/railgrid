@@ -70,6 +70,9 @@ type Config struct {
 	// into item.delta events: whichever comes first. Default 250ms and 2KiB.
 	CoalesceInterval time.Duration
 	CoalesceBytes    int
+	// AutoTitle, when true, sets an untitled session's title from the first
+	// root user prompt once its opening turn and item are recorded.
+	AutoTitle bool
 }
 
 // Hooks are what the add-on decides.
@@ -485,13 +488,6 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	if err != nil || !created {
 		return turn, err
 	}
-	if parent == "" && strings.TrimSpace(session.Title) == "" {
-		if fallbackTitle := defaultSessionTitle(req.Content); fallbackTitle != "" {
-			if updated, err := e.cfg.Store.UpdateSession(ctx, scope, sessionID, store.SessionUpdate{Title: &fallbackTitle}); err == nil {
-				_ = e.event(ctx, scope.Cluster, sessionID, "", "", assistant.EventSessionUpdated, map[string]any{"session": updated})
-			}
-		}
-	}
 	for _, id := range req.Attachments {
 		if _, err := e.cfg.Store.BindAttachment(ctx, scope, id, sessionID, turn.ID); err != nil {
 			return assistant.Turn{}, fmt.Errorf("attachment %s: %w", id, err)
@@ -513,7 +509,13 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 		if err := e.event(eventCtx, scope.Cluster, sessionID, t.ID, "", started, map[string]any{"turn": view(t)}); err != nil {
 			return err
 		}
-		return e.event(eventCtx, scope.Cluster, sessionID, t.ID, item.ID, assistant.EventItemCompleted, map[string]any{"item": item})
+		if err := e.event(eventCtx, scope.Cluster, sessionID, t.ID, item.ID, assistant.EventItemCompleted, map[string]any{"item": item}); err != nil {
+			return err
+		}
+		if e.cfg.AutoTitle && parent == "" && strings.TrimSpace(session.Title) == "" {
+			return e.maybeAutoTitle(eventCtx, scope, viewer, sessionID, req.Content)
+		}
+		return nil
 	}
 	launched, ok, err := e.launchWith(ctx, turn, nil, emitStart)
 	if err != nil {
@@ -526,6 +528,31 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 		return assistant.Turn{}, err
 	}
 	return view(turn), nil
+}
+
+func (e *Engine) maybeAutoTitle(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID, content string) error {
+	fallbackTitle := defaultSessionTitle(content)
+	if fallbackTitle == "" {
+		return nil
+	}
+	current, err := e.cfg.Store.GetSession(ctx, scope, viewer, sessionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if strings.TrimSpace(current.Title) != "" {
+		return nil
+	}
+	updated, err := e.cfg.Store.UpdateSession(ctx, scope, sessionID, store.SessionUpdate{Title: &fallbackTitle})
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	return e.event(ctx, scope.Cluster, sessionID, "", "", assistant.EventSessionUpdated, map[string]any{"session": updated})
 }
 
 const maxAutoSessionTitleRunes = 80

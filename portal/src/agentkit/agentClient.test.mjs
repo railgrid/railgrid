@@ -271,3 +271,59 @@ test('steer, continueTurn, respond, and events stream wrap engine verbs consiste
   assert.equal(received[0].seq, 10)
   assert.equal(received[0].type, 'item.delta')
 })
+
+test('readSSE and events cancel body cleanly on pre-abort, mid-stream abort, and early break without emitting trailing buffer', async () => {
+  let cancelledPre = false
+  const acPre = new AbortController()
+  const enc = new TextEncoder()
+  const preClient = createAgentChatClient({
+    cluster: 'c1',
+    fetch: async () => {
+      acPre.abort()
+      const body = new ReadableStream({
+        pull() {},
+        cancel() { cancelledPre = true },
+      })
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    },
+  }, 'assistant')
+
+  let openedPre = false
+  const preEvents = []
+  for await (const ev of preClient.events('s-1', 0, acPre.signal, () => { openedPre = true })) {
+    preEvents.push(ev)
+  }
+  assert.equal(openedPre, false)
+  assert.equal(cancelledPre, true)
+  assert.deepEqual(preEvents, [])
+
+  let cancelledBreak = false
+  const breakStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(enc.encode('data: {"seq":1}\n\ndata: {"seq":2}'))
+    },
+    cancel() { cancelledBreak = true },
+  })
+  const seen = []
+  for await (const frame of sse.readSSE(breakStream)) {
+    seen.push(frame.data)
+    break
+  }
+  assert.deepEqual(seen, ['{"seq":1}'])
+  assert.equal(cancelledBreak, true)
+
+  const acMid = new AbortController()
+  const midStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(enc.encode('data: {"seq":1}\n\n'))
+      controller.enqueue(enc.encode('data: {"seq":2}'))
+      controller.close()
+    },
+  })
+  const midFrames = []
+  for await (const frame of sse.readSSE(midStream, acMid.signal)) {
+    midFrames.push(frame.data)
+    acMid.abort()
+  }
+  assert.deepEqual(midFrames, ['{"seq":1}'])
+})

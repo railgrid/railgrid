@@ -23,7 +23,8 @@ import AgentMarkdown from './AgentMarkdown.vue'
 import AgentRequestCard from './AgentRequestCard.vue'
 import { formatAIWorkedDuration, type AITurnProgressStatus } from './conversation'
 import { renderAssistantReply } from './markdown'
-import { stripResourceCitations, type CitedResource } from './resourceCitations'
+import { CITATION_LINK_PREFIX, stripResourceCitations, type CitedObject, type CitedResource, type ResourceCitationContext } from './resourceCitations'
+import type { AddonResourceRoutes } from '../addons/addonResourceRoutes'
 import { ensureAgentUIStyles } from './styles'
 import { formatToolDetails, toolCallToActivityRow } from './thread/activity'
 import type { ChatMessage, QuestionReply, ToolCall } from './thread/types'
@@ -83,6 +84,7 @@ const resolvedTheme = computed(() => props.theme ?? observedTheme.value)
 let themeObserver: MutationObserver | null = null
 
 const isStreaming = computed(() => Boolean(props.thread.activeTurn.value))
+const isStopping = computed(() => Boolean(props.thread.activeTurn.value?.cancelRequested))
 const isEmpty = computed(() => !props.thread.messages.value.length && !props.thread.loading.value)
 const isFramed = computed(() => (props.fullBleed ? false : props.framed))
 const shouldHideHostOverlay = computed(() => props.hideHostOverlay ?? props.fullBleed)
@@ -91,22 +93,53 @@ const overlayHiddenByHost = computed(() =>
 )
 const canSubmit = computed(() => Boolean(draft.value.trim()) && !props.composerDisabled && !props.thread.sending.value)
 
+let cachedRefIndex: ReadonlyMap<string, CitedObject | null> | undefined
+let cachedRefCatalog: readonly AddonResourceRoutes[] | undefined
+let cachedRefCtx: ResourceCitationContext | null | undefined
+let cachedRefReturnTo: string | undefined
+const cachedRefsByMessage = new Map<string, { content: string; refs: CitedResource[] }>()
+
 const referencesByMessageID = computed(() => {
   const map = new Map<string, CitedResource[]>()
   if (!props.showReferences) return map
   const index = props.thread.citationIndex.value
   const ctx = props.thread.ctx.value
   const returnTo = props.thread.returnTo.value
+  const currentCatalog = catalog.value
   if (!index.size) return map
+  if (
+    index !== cachedRefIndex ||
+    currentCatalog !== cachedRefCatalog ||
+    ctx !== cachedRefCtx ||
+    returnTo !== cachedRefReturnTo
+  ) {
+    cachedRefsByMessage.clear()
+    cachedRefIndex = index
+    cachedRefCatalog = currentCatalog
+    cachedRefCtx = ctx
+    cachedRefReturnTo = returnTo
+  }
+  const activeIDs = new Set<string>()
   for (const message of props.thread.messages.value) {
     if (message.role !== 'assistant' || !message.content) continue
+    if (!message.content.includes(CITATION_LINK_PREFIX)) continue
+    activeIDs.add(message.id)
+    const cached = cachedRefsByMessage.get(message.id)
+    if (cached && cached.content === message.content) {
+      if (cached.refs.length) map.set(message.id, cached.refs)
+      continue
+    }
     const rendered = renderAssistantReply(message.content, {
       index,
-      catalog: catalog.value,
+      catalog: currentCatalog,
       ctx,
       returnTo,
     })
+    cachedRefsByMessage.set(message.id, { content: message.content, refs: rendered.references })
     if (rendered.references.length) map.set(message.id, rendered.references)
+  }
+  for (const id of cachedRefsByMessage.keys()) {
+    if (!activeIDs.has(id)) cachedRefsByMessage.delete(id)
   }
   return map
 })
@@ -167,13 +200,19 @@ function scrollToBottom(): void {
 }
 
 watch(
-  () => {
-    const msgs = props.thread.messages.value
-    const last = msgs[msgs.length - 1]
-    return `${msgs.length}:${last?.id ?? ''}:${last?.content.length ?? 0}:${last?.tools.length ?? 0}:${last?.approval?.inboxID ?? ''}`
-  },
+  () => [props.thread.state.value.version, props.thread.messages.value.length, props.thread.workingLabel.value] as const,
   async () => {
     if (!pinnedToBottom.value) return
+    await nextTick()
+    scrollToBottom()
+  },
+  { flush: 'post' },
+)
+
+watch(
+  () => props.thread.sessionID.value,
+  async () => {
+    pinnedToBottom.value = true
     await nextTick()
     scrollToBottom()
   },
@@ -188,10 +227,15 @@ async function sendFromSlot(
   content: string,
   opts?: { skills?: string[]; data?: Record<string, unknown>; title?: string },
 ): Promise<void> {
+  if (props.composerDisabled || props.thread.sending.value) return
   const trimmed = content.trim()
   if (!trimmed) return
   pinnedToBottom.value = true
-  await props.thread.send(trimmed, opts)
+  if (isStreaming.value) {
+    await props.thread.steer(trimmed)
+  } else {
+    await props.thread.send(trimmed, opts)
+  }
 }
 
 async function submitDraft(): Promise<void> {
@@ -201,9 +245,17 @@ async function submitDraft(): Promise<void> {
   pinnedToBottom.value = true
   if (isStreaming.value) {
     await props.thread.steer(text)
+    if (props.thread.error.value && !draft.value) draft.value = text
   } else {
-    await props.thread.send(text)
+    const turn = await props.thread.send(text)
+    if ((!turn || props.thread.error.value) && !draft.value) draft.value = text
   }
+}
+
+function onContinue(): void {
+  if (props.composerDisabled || props.thread.sending.value) return
+  pinnedToBottom.value = true
+  void props.thread.continueTurn()
 }
 
 function onTextareaKeydown(event: KeyboardEvent): void {
@@ -231,39 +283,40 @@ function onCitationNavigate(reference: CitedResource, event: MouseEvent): void {
 }
 
 function createContextToggle<T>(
-  apply: (ctx: AddonContext, value: T) => void,
+  getSetter: (ctx: AddonContext) => ((value: T) => void) | undefined,
   resetValue: T,
 ) {
   let active = false
-  let activeCtx: AddonContext | null = null
+  let activeSetter: ((value: T) => void) | undefined
   return {
     sync(ctx: AddonContext | null | undefined, enabled: boolean, activeValue: T): void {
-      if (active && activeCtx && activeCtx !== ctx) {
-        apply(activeCtx, resetValue)
+      const nextSetter = ctx && !ctx.overlay ? getSetter(ctx) : undefined
+      if (active && activeSetter && activeSetter !== nextSetter) {
+        activeSetter(resetValue)
         active = false
-        activeCtx = null
+        activeSetter = undefined
       }
-      if (enabled && ctx && !ctx.overlay) {
-        apply(ctx, activeValue)
+      if (enabled && nextSetter) {
+        nextSetter(activeValue)
         active = true
-        activeCtx = ctx
+        activeSetter = nextSetter
       } else if (active) {
-        if (activeCtx) apply(activeCtx, resetValue)
+        activeSetter?.(resetValue)
         active = false
-        activeCtx = null
+        activeSetter = undefined
       }
     },
     release(): void {
       if (!active) return
-      if (activeCtx) apply(activeCtx, resetValue)
+      activeSetter?.(resetValue)
       active = false
-      activeCtx = null
+      activeSetter = undefined
     },
   }
 }
 
-const fullBleedNegotiator = createContextToggle<boolean>((ctx, val) => ctx.setFullBleed?.(val), false)
-const overlayNegotiator = createContextToggle<'hidden' | 'default'>((ctx, mode) => ctx.setAssistantOverlay?.(mode), 'default')
+const fullBleedNegotiator = createContextToggle<boolean>(ctx => ctx.setFullBleed, false)
+const overlayNegotiator = createContextToggle<'hidden' | 'default'>(ctx => ctx.setAssistantOverlay, 'default')
 
 watch(
   () => [props.thread.ctx.value, props.fullBleed] as const,
@@ -287,6 +340,9 @@ onMounted(() => {
       observedTheme.value = detectTheme()
     })
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+  }
+  if (props.thread.messages.value.length > 0) {
+    void nextTick(scrollToBottom)
   }
 })
 
@@ -317,7 +373,7 @@ onBeforeUnmount(() => {
           v-if="isEmpty"
           class="k-ai-thread__empty-wrap"
         >
-          <slot name="empty" :send="sendFromSlot" :busy="thread.busy.value">
+          <slot name="empty" :send="sendFromSlot" :busy="thread.busy.value" :disabled="composerDisabled">
             <section class="k-ai-thread__empty">
               <h2 class="k-ai-thread__empty-title">{{ emptyTitle }}</h2>
               <p v-if="emptyDescription" class="k-ai-thread__empty-desc">{{ emptyDescription }}</p>
@@ -491,7 +547,8 @@ onBeforeUnmount(() => {
         v-if="thread.canContinue.value"
         type="button"
         class="k-btn k-btn--ghost"
-        @click="thread.continueTurn()"
+        :disabled="composerDisabled || thread.sending.value"
+        @click="onContinue"
       >
         Continue
       </button>
@@ -499,7 +556,7 @@ onBeforeUnmount(() => {
 
     <footer v-if="showComposer" class="k-ai-thread__footer">
       <div class="k-ai-thread__composer-inner">
-        <slot name="composer-before" :draft="draft" :send="sendFromSlot" :busy="thread.busy.value" />
+        <slot name="composer-before" :draft="draft" :send="sendFromSlot" :busy="thread.busy.value" :disabled="composerDisabled" />
         <slot
           name="composer"
           :draft="draft"
@@ -527,10 +584,11 @@ onBeforeUnmount(() => {
               <div class="k-ai-thread__composer-controls">
                 <AIPrimaryAction
                   v-if="isStreaming"
-                  state="stop"
-                  title="Stop response"
-                  aria-label="Stop response"
-                  @click="thread.interrupt()"
+                  :state="isStopping ? 'stopping' : 'stop'"
+                  :disabled="isStopping"
+                  :title="isStopping ? 'Stopping response…' : 'Stop response'"
+                  :aria-label="isStopping ? 'Stopping response' : 'Stop response'"
+                  @click="!isStopping && thread.interrupt()"
                 />
                 <AIPrimaryAction
                   v-if="!isStreaming || draft.trim()"

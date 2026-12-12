@@ -43,11 +43,27 @@ function setup(overrides = {}) {
   }
   const mountNode = {
     appendChild() {},
+    remove() {},
     __mounted: false,
   }
   const loadAddonScript = overrides.loadAddonScript ?? (async () => {})
   const customElementsObj = overrides.customElements ?? { get: () => undefined }
 
+  const storeOverrides = overrides.overlay ?? {}
+  if (overrides.extraAddons?.length) {
+    addons.value.withPages = [...addons.value.withPages, ...overrides.extraAddons]
+  }
+  const onAppendChild = overrides.onAppendChild
+  const overlayStore = {
+    available: false,
+    open: false,
+    addonOverlayMode: 'default',
+    setAddonOverlayMode(m) { this.addonOverlayMode = m },
+    openWithDraft() {},
+    openOverlay() {},
+    close() {},
+    ...storeOverrides,
+  }
   const state = new Function(
     'ref', 'shallowRef', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
     'useRoute', 'useRouter', 'useAuthStore', 'useTenantStore', 'useThemeStore',
@@ -62,14 +78,14 @@ function setup(overrides = {}) {
     'authFetch', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
     'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink',
-    'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval',
+    'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval', 'onAppendChildArg',
     `${compiled}
-    mount.value = { appendChild() {} }
-    return { attached, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, context, attach, detach, getEpoch: () => epoch }`,
+    mount.value = { appendChild(el) { onAppendChildArg?.(el) } }
+    return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, context, attach, detach, getEpoch: () => epoch }`,
   )(
-    ref, shallowRef, computed, () => {}, () => {}, () => {},
+    ref, shallowRef, computed, overrides.watch ?? (() => {}), () => {}, overrides.onBeforeUnmount ?? (() => {}),
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
-    () => addons.value, () => ({ available: false, open: false, addonOverlayMode: 'default', setAddonOverlayMode(m) { this.addonOverlayMode = m }, openWithDraft() {}, openOverlay() {}, close() {} }), () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
+    () => addons.value, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     overrides.useAgentThreadReturn ?? (() => ref(null)), () => ref(null),
     () => false, () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), () => null, loadAddonScript,
     () => async () => new Response(), () => null, () => [],
@@ -80,9 +96,9 @@ function setup(overrides = {}) {
     async () => new Response(), () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
     {}, {}, {},
-    'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj, () => 1, () => {},
+    'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj, () => 1, () => {}, onAppendChild,
   )
-  return { ...state, route, dispose: () => { active = false; state.detach() } }
+  return { ...state, route, overlayStore, dispose: () => { active = false; state.detach() } }
 }
 
 test('AddonPage wires fullBleed into AppLayout and flex height chain', () => {
@@ -277,4 +293,70 @@ test('setAssistantOverlay toggles overlay suppression only while attached and cu
   assert.equal(page.effectiveOverlayMode.value, 'hidden')
   ctx2.setAssistantOverlay('default')
   assert.equal(page.effectiveOverlayMode.value, 'default')
+})
+
+test('AddonPage keeps overlay suppressed across pre-attach, slow-path attach, and restores cleanly on unmount', async () => {
+  const modeHistory = []
+  let drafted = ''
+  let resolveScript
+  let registered = false
+  const unmountCallbacks = []
+  const page = setup({
+    addon: 'agents',
+    subPath: ['threads'],
+    loaded: true,
+    watch,
+    onBeforeUnmount: cb => unmountCallbacks.push(cb),
+    extraAddons: [{ name: 'ops-copilot', displayName: 'Ops Copilot', logo: '', exportName: 'ops-copilot.railgrid.ai' }],
+    onAppendChild: el => {
+      if (el.railgridContext?.addon === 'agents') el.railgridContext.setAssistantOverlay('hidden')
+    },
+    loadAddonScript: () => new Promise(resolve => { resolveScript = resolve }),
+    customElements: {
+      get: tag => (tag === 'railgrid-addon-ops-copilot' || (registered && tag === 'railgrid-addon-agents')
+        ? function Dummy() {}
+        : undefined),
+    },
+    overlay: {
+      available: true,
+      addonOverlayMode: 'default',
+      setAddonOverlayMode(m) {
+        this.addonOverlayMode = m
+        modeHistory.push(m)
+      },
+      openWithDraft(d) { drafted = d },
+    },
+  })
+
+  // Before attach() even starts on threads, effectiveOverlayMode is already 'hidden'.
+  assert.equal(page.overlayStore.addonOverlayMode, 'hidden')
+  modeHistory.length = 0
+
+  // Allow post-flush watch(attach) to start loadAddonScript.
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(page.loading.value, true)
+  assert.equal(page.overlayStore.addonOverlayMode, 'hidden')
+
+  // Slow-path attach finishes: attached flips true BEFORE loading becomes false, so no 'default' pulse occurs.
+  resolveScript()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(page.attached.value, true)
+  assert.equal(page.loading.value, false)
+  assert.equal(page.overlayStore.addonOverlayMode, 'hidden')
+  assert.equal(modeHistory.includes('default'), false, `unexpected default pulse: ${JSON.stringify(modeHistory)}`)
+
+  // assistantAvailable and askAssistant respect overlay suppression even on non-agents add-ons.
+  page.route.value.params = { addon: 'ops-copilot', subPath: ['ask'] }
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const ctxCopilot = page.context(page.getEpoch())
+  ctxCopilot.setAssistantOverlay('hidden')
+  await Promise.resolve()
+  assert.equal(page.effectiveOverlayMode.value, 'hidden')
+  assert.equal(page.assistantAvailable.value, false)
+  page.context(page.getEpoch()).askAssistant('hello')
+  assert.equal(drafted, '')
+
+  // Unmounting synchronously restores addonOverlayMode to 'default'.
+  for (const cb of unmountCallbacks) cb()
+  assert.equal(page.overlayStore.addonOverlayMode, 'default')
 })

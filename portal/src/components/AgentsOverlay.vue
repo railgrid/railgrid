@@ -371,7 +371,7 @@ async function attach() {
   } finally {
     if (current === epoch) loading.value = false
   }
-  if (current !== epoch || !mount.value) return
+  if (current !== epoch || !mount.value || !panelVisible.value) return
   element = document.createElement(coreAddonScript(AGENTS_ADDON).tag) as AddonElement
   mountedScope.value = targetScope
   mountedCluster.value = targetCluster

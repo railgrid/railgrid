@@ -93,7 +93,6 @@ const organization = computed(() => (isOrganizationAddon(name.value) ? tenant.or
 const catalogReady = computed(() =>
   addons.loaded && !!tenant.orgUUID && !!workspace.value && addons.scope === `${tenant.orgUUID}:${workspace.value.uuid}`)
 watch(subPath, () => { navSeq++ })
-const assistantAvailable = computed(() => overlay.available && name.value !== AGENTS_ADDON)
 const userKey = computed(() => auth.user?.userId || auth.user?.email || '')
 
 const mount = ref<HTMLElement | null>(null)
@@ -132,12 +131,18 @@ function expectsFullBleed(addonName: string, path: string): boolean {
   return head === 'threads' || (head === 'projects' && Boolean(second))
 }
 
+const attachedAddon = ref('')
+const unmounting = ref(false)
+const attachedForCurrentAddon = computed(() =>
+  attached.value && (!attachedAddon.value || attachedAddon.value === name.value),
+)
 const pendingFullBleed = computed(() =>
-  !attached.value &&
+  !unmounting.value &&
+  !attachedForCurrentAddon.value &&
   !failure.value &&
   !gateBlocked.value &&
   !addons.error &&
-  (!catalogReady.value || (!!addon.value && loading.value)) &&
+  (!catalogReady.value || (!!addon.value && !!cluster.value)) &&
   expectsFullBleed(name.value, subPath.value),
 )
 const pendingThreadsSkeleton = computed(() =>
@@ -145,9 +150,13 @@ const pendingThreadsSkeleton = computed(() =>
   subPath.value.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)[0] === 'threads',
 )
 const effectiveOverlayMode = computed<AssistantOverlayMode>(() =>
-  (attached.value && overlayMode.value === 'hidden') || (pendingFullBleed.value && pendingThreadsSkeleton.value)
+  !unmounting.value &&
+  ((attachedForCurrentAddon.value && overlayMode.value === 'hidden') || (pendingFullBleed.value && pendingThreadsSkeleton.value))
     ? 'hidden'
     : 'default',
+)
+const assistantAvailable = computed(() =>
+  overlay.available && name.value !== AGENTS_ADDON && effectiveOverlayMode.value !== 'hidden',
 )
 watch(
   effectiveOverlayMode,
@@ -160,7 +169,7 @@ const pendingProjectPreviewSkeleton = computed(() =>
   name.value === AGENTS_ADDON &&
   subPath.value.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)[0] === 'projects',
 )
-const isFullBleed = computed(() => (attached.value && fullBleed.value) || pendingFullBleed.value)
+const isFullBleed = computed(() => (attachedForCurrentAddon.value && fullBleed.value) || pendingFullBleed.value)
 const onAgentsStandaloneDetailRoute = computed(() => {
   if (name.value !== AGENTS_ADDON) return false
   const [head, second] = subPath.value.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)
@@ -204,9 +213,9 @@ function detach() {
   loading.value = false
   shownDigest.value = ''
   attached.value = false
+  attachedAddon.value = ''
   fullBleed.value = false
   overlayMode.value = 'default'
-  overlay.setAddonOverlayMode('default')
   claimedThreadReturn.value = null
   if (element) {
     element.railgridContext = null
@@ -383,13 +392,14 @@ async function attach() {
     gate.value = null
     script = coreAddonScript(name.value)
     if (typeof customElements !== 'undefined' && customElements.get(script.tag)) {
-      loading.value = false
       element = document.createElement(script.tag) as AddonElement
       // The context is there before the element is attached, so its first
       // render already knows where it is.
       element.railgridContext = context(current)
       mount.value.appendChild(element)
       attached.value = true
+      attachedAddon.value = name.value
+      loading.value = false
       shownDigest.value = ''
       hideFromAssistant = showAssistantPage(name.value, event => current === epoch && handlers.deliver(event))
       return
@@ -401,7 +411,10 @@ async function attach() {
       const status = await readUIStatus()
       if (current !== epoch) return
       gate.value = status
-      if (status.access !== 'Allowed') return
+      if (status.access !== 'Allowed') {
+        loading.value = false
+        return
+      }
       script = organizationAddonScript(organization.value, name.value, status)
       if (!script) throw new Error('The hub answered with an address the console does not load add-on pages from.')
     } else {
@@ -412,17 +425,21 @@ async function attach() {
   } catch (e) {
     if (current !== epoch) return
     failure.value = e instanceof Error ? e.message : 'The add-on\'s interface could not be loaded.'
+    loading.value = false
     return
-  } finally {
-    if (current === epoch) loading.value = false
   }
-  if (current !== epoch || !mount.value) return
+  if (current !== epoch || !mount.value) {
+    if (current === epoch) loading.value = false
+    return
+  }
   element = document.createElement(script.tag) as AddonElement
   // The context is there before the element is attached, so its first
   // render already knows where it is.
   element.railgridContext = context(current)
   mount.value.appendChild(element)
   attached.value = true
+  attachedAddon.value = name.value
+  loading.value = false
   shownDigest.value = gate.value?.digest ?? ''
   hideFromAssistant = showAssistantPage(name.value, event => current === epoch && handlers.deliver(event))
 }
@@ -506,6 +523,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onVisibility)
 })
 onBeforeUnmount(() => {
+  unmounting.value = true
   clearInterval(pollTimer)
   document.removeEventListener('visibilitychange', onVisibility)
   detach()
