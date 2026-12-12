@@ -78,8 +78,20 @@ export interface ProjectCR extends KubeObject {
   }
 }
 
+export interface ProjectDevelopmentAddon {
+  request: string
+  displayName: string
+  addon?: string
+  phase?: string
+  binding?: string
+  message?: string
+  problem?: string
+  kubeconfigSecret?: string
+}
+
 export interface ProjectView extends ProjectSummary {
   sourceRevision?: number
+  developmentAddon?: ProjectDevelopmentAddon
   setup?: {
     state?: string
     line?: string
@@ -165,6 +177,7 @@ export interface DevelopmentPreviewAuthorization {
   ready?: boolean
   previewURL?: string
   message?: string
+  reason?: string
 }
 
 export function projectSummaryFromCR(cr: ProjectCR): ProjectSummary {
@@ -365,6 +378,13 @@ export async function deleteProject(ctx: RailgridContext, name: string, uid?: st
 
 export async function authorizeDevelopmentPreview(ctx: RailgridContext, name: string): Promise<DevelopmentPreviewAuthorization> {
   return callVerb<DevelopmentPreviewAuthorization>(ctx, 'projects', name, 'authorize-development-preview', {
+    method: 'POST',
+    input: {},
+  })
+}
+
+export async function requestDevelopmentAddon(ctx: RailgridContext, name: string): Promise<ProjectDevelopmentAddon> {
+  return callVerb<ProjectDevelopmentAddon>(ctx, 'projects', name, 'request-development-addon', {
     method: 'POST',
     input: {},
   })

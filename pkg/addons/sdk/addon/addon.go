@@ -173,6 +173,9 @@ type Verb struct {
 	Resource string
 	// Name is the verb.
 	Name string
+	// ReadOnly marks the verb as safe for workspace-access identities
+	// (such as read-only query subresources). Mutating verbs keep this false.
+	ReadOnly bool
 	// Handle answers one call. kcp has already let the caller use the verb
 	// and read the object it is on, and the add-on's server has asked again.
 	Handle func(w http.ResponseWriter, r *http.Request, call Call)
@@ -425,7 +428,7 @@ func (a Addon) Generate() (fs.FS, error) {
 	}
 	var verbs []install.Verb
 	for _, verb := range a.Verbs {
-		verbs = append(verbs, install.Verb{Resource: verb.Resource, Name: verb.Name})
+		verbs = append(verbs, install.Verb{Resource: verb.Resource, Name: verb.Name, ReadOnly: verb.ReadOnly})
 	}
 	var endpoints []string
 	for _, endpoint := range a.Endpoints {

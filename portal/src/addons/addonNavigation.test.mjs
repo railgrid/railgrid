@@ -14,7 +14,7 @@ async function load(file) {
   new Function('module', 'exports', outputText)(mod, mod.exports)
   return mod.exports
 }
-const { resolveAddonTarget } = await load('addonNavigation.ts')
+const { resolveAddonTarget, legacyAppsRedirectPath } = await load('addonNavigation.ts')
 const { addonTargetHref, followAddonTarget, isPlainClick } = await load('addonLinks.ts')
 
 const bound = name => ['ai', 'agents', 'edges', 'code'].includes(name)
@@ -130,4 +130,16 @@ test('a link that opens in a new tab is left to open there', () => {
   assert.equal(went, 0)
   followAddonTarget(ctx, { addon: 'ai' }, click({ currentTarget: { target: '' } }))
   assert.equal(went, 1)
+})
+
+test('legacy /addons/apps paths redirect to /addons/agents/projects when agents is bound', () => {
+  assert.equal(legacyAppsRedirectPath('apps', '', true), '/addons/agents/projects')
+  assert.equal(legacyAppsRedirectPath('apps', '~projects', true), '/addons/agents/projects')
+  assert.equal(legacyAppsRedirectPath('apps', '~projects/metric-desk', true), '/addons/agents/projects/metric-desk')
+  assert.equal(legacyAppsRedirectPath('apps', 'metric-desk', true), '/addons/agents/projects/metric-desk')
+  assert.equal(legacyAppsRedirectPath('apps', 'metric-desk/settings', true), '/addons/agents/projects/metric-desk')
+  assert.equal(legacyAppsRedirectPath('apps', '~other', true), '/addons/agents/projects')
+  assert.equal(legacyAppsRedirectPath('apps', '../bad', true), '/addons/agents/projects')
+  assert.equal(legacyAppsRedirectPath('apps', '', false), null)
+  assert.equal(legacyAppsRedirectPath('agents', 'projects', true), null)
 })

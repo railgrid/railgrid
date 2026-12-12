@@ -68,13 +68,14 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
   const chatRefValue = { startNewChat: vi.fn(), applyDraft: vi.fn() }
   const takePendingProjectHandoff = vi.fn(() => undefined)
   const takeNewProjectDraftHandoff = vi.fn(() => undefined)
+  const hasNewProjectDraftHandoff = vi.fn(() => false)
   const agentReadyToMount = ref(true)
 
   const state = new Function(
     'computed', 'ref', 'watch',
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport',
-    'emit', 'resolveSessionProject', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'agentReadyToMount',
+    'emit', 'resolveSessionProject', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
     'draftKey', 'readChatDraft', 'writeChatDraft',
     `${compiled}
     return {
@@ -86,12 +87,12 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     computed, ref, watch,
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport,
-    emit, () => '', takePendingProjectHandoff, takeNewProjectDraftHandoff, agentReadyToMount,
+    emit, () => '', takePendingProjectHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
     draftKey, readChatDraft, writeChatDraft,
   )
   state.chatRef.value = chatRefValue
 
-  return { props, composeAgent, emit, chatRefValue, ...state }
+  return { props, composeAgent, emit, chatRefValue, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, ...state }
 }
 
 describe('ThreadsWorkspace agent filter and composer state', () => {
@@ -133,6 +134,23 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(s.props.agent).toBe('another-bot')
     expect(s.pendingProject.value).toBe('the-cat-club')
     expect(s.composeAgent.value).toBe('another-bot')
+  })
+
+  it('switches to default assistant before consuming a New Project draft handoff on remount', async () => {
+    const s = setupThreadsState({ agent: 'another-bot' })
+    expect(s.activeAgent.value).toBe('another-bot')
+    s.hasNewProjectDraftHandoff.mockImplementation(() => true)
+    s.takeNewProjectDraftHandoff.mockReturnValueOnce('Create a new project ')
+    s.props.agent = undefined
+    s.props.threadId = 't-prev'
+    await Promise.resolve()
+    s.props.threadId = undefined
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(s.composeAgent.value).toBe('general-assistant')
+    expect(s.agentFilter.value).toBe('')
+    expect(s.activeAgent.value).toBe('general-assistant')
+    expect(s.chatRefValue.applyDraft).toHaveBeenCalledWith('Create a new project ')
   })
 
   it('clears agentFilter when navigating from an open thread back to plain threads', async () => {

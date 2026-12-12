@@ -130,15 +130,14 @@ func workspaceToolsRules(bound []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 
 // workspaceAccessRules is the access role of a team workspace
 // (workloadidentity.WorkspaceAccessRoleName): what the tools role lets a
-// client find, and of the add-ons bound there only reading, and calling
-// their mcp endpoints. It is what an add-on binds to the identity of an
-// Agent whose workspace access is on, so an assistant sees every object of
-// the workspace it runs in, with its status, and reaches every add-on's
-// tools; what a tool then does is checked again by its add-on, as the
-// caller, so a tool that writes is refused to an identity holding only
-// this. A verb of an add-on (an action, "<resource>/<verb>") is not read
-// access and is left out.
-func workspaceAccessRules(bound []rbacv1.PolicyRule) []rbacv1.PolicyRule {
+// client find, and of the add-ons bound there reading, calling their mcp
+// endpoints, and creating only the custom subresource verbs the add-on marks
+// read-only (install.ReadOnlyVerbsAnnotation). It is what an add-on binds to
+// the identity of an Agent whose workspace access is on, so an assistant sees
+// every object of the workspace it runs in, with its status, and reaches every
+// add-on's read/query tools; mutating verbs and tools stay refused to an
+// identity holding only this.
+func workspaceAccessRules(bound []rbacv1.PolicyRule, readOnlyVerbs ...[]rbacv1.PolicyRule) []rbacv1.PolicyRule {
 	rules := workspaceToolsRules(nil)
 	read := []string{"get", "list", "watch"}
 	for _, rule := range bound {
@@ -156,13 +155,23 @@ func workspaceAccessRules(bound []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 		}
 		rules = append(rules, rbacv1.PolicyRule{APIGroups: rule.APIGroups, Resources: rule.Resources, Verbs: verbs})
 	}
+	for _, group := range readOnlyVerbs {
+		for _, rule := range group {
+			if len(rule.Resources) != 1 || !strings.Contains(rule.Resources[0], "/") || strings.HasPrefix(rule.Resources[0], "addonrequests") {
+				continue
+			}
+			rules = append(rules, rbacv1.PolicyRule{
+				APIGroups: rule.APIGroups, Resources: rule.Resources, Verbs: []string{"create"},
+			})
+		}
+	}
 	return rules
 }
 
 // syncWorkspaceToolsRole brings the tools role and the access role of a team
 // workspace to the add-ons it has bound. Idempotent.
 func (b *Bootstrapper) syncWorkspaceToolsRole(ctx context.Context, orgUUID, wsUUID string) error {
-	bound, err := b.boundAddonRules(ctx, orgUUID, wsUUID)
+	bound, readOnlyVerbs, err := b.boundAddonRulesWithReadOnly(ctx, orgUUID, wsUUID)
 	if err != nil {
 		return err
 	}
@@ -173,7 +182,7 @@ func (b *Bootstrapper) syncWorkspaceToolsRole(ctx context.Context, orgUUID, wsUU
 	if err := ensureClusterRole(ctx, client, WorkspaceToolsRoleName, workspaceToolsRules(bound)); err != nil {
 		return err
 	}
-	return ensureClusterRole(ctx, client, workloadidentity.WorkspaceAccessRoleName, workspaceAccessRules(bound))
+	return ensureClusterRole(ctx, client, workloadidentity.WorkspaceAccessRoleName, workspaceAccessRules(bound, readOnlyVerbs))
 }
 
 func (b *Bootstrapper) tokenClient(orgUUID, wsUUID string) (kubernetes.Interface, error) {

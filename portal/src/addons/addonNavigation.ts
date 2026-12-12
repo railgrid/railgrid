@@ -94,3 +94,18 @@ export function resolveAddonTarget(target: unknown, isBound: (addon: string) => 
   const path = ['/addons', addon, ...parts.segments].join('/')
   return { path, query: parts.query, hash: parts.hash }
 }
+
+/** Map legacy `/addons/apps/...` URLs to `/addons/agents/projects/...` when `agents` is bound. */
+export function legacyAppsRedirectPath(addonName: string, subPath: string, agentsBound: boolean): string | null {
+  if (addonName !== 'apps' || !agentsBound) return null
+  const parts = splitAddonPath(subPath)
+  if (!parts) return '/addons/agents/projects'
+  const [head, second] = parts.segments
+  if (!head || head === '~projects') {
+    return second ? `/addons/agents/projects/${second}` : '/addons/agents/projects'
+  }
+  if (!head.startsWith('~')) {
+    return `/addons/agents/projects/${head}`
+  }
+  return '/addons/agents/projects'
+}

@@ -203,6 +203,11 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 				return failed, err
 			}
 			if l.st.Rounds >= l.maxRounds {
+				if err := l.sink.AssistantMessage(ctx, runtime.AssistantMessage{
+					Content: toolLimitNotice, Phase: assistant.PhaseFinal,
+				}); err != nil {
+					return failed, err
+				}
 				return runtime.Outcome{Status: runtime.StatusCompleted, Final: toolLimitNotice}, nil
 			}
 			resp, err := l.ask(ctx)
