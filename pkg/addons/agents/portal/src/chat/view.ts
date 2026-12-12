@@ -93,9 +93,32 @@ export function authorLabel(actorID: string | undefined, user: { id?: string; em
   return formatAIMessageAuthor(actor)
 }
 
-// canContinue: the latest turn was stopped or failed and nothing runs.
-export function canContinue(latest: Turn | undefined, active: Turn | undefined): boolean {
-  return !active && !!latest && (latest.status === 'interrupted' || latest.status === 'failed')
+// Matches toolLimitNotice in pkg/addons/ai/assistant/runtime/{model,adk}.
+export const TOOL_LIMIT_NOTICE = '[stopped: reached the tool-call limit for one turn]'
+
+// stoppedAtToolLimit reports whether latest finished by hitting the
+// engine's per-turn tool-call round cap.
+export function stoppedAtToolLimit(latest: Turn | undefined, messages: readonly ChatMessage[] = []): boolean {
+  if (!latest || latest.status !== 'completed') return false
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role === 'assistant' && message.turnID === latest.id) {
+      return message.content.trim() === TOOL_LIMIT_NOTICE
+    }
+  }
+  return false
+}
+
+// canContinue: the latest turn was stopped, failed, or hit its tool-call
+// limit, and nothing runs.
+export function canContinue(
+  latest: Turn | undefined,
+  active: Turn | undefined,
+  messages: readonly ChatMessage[] = [],
+): boolean {
+  if (active || !latest) return false
+  if (latest.status === 'interrupted' || latest.status === 'failed') return true
+  return stoppedAtToolLimit(latest, messages)
 }
 
 // A draft is what the composer holds for one session: its text and the

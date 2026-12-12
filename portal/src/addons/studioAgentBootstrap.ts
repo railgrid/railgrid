@@ -6,6 +6,7 @@ import {
 } from '../portalkit/agentIdentity'
 
 export const DEFAULT_WORKSPACE_AGENT = 'workspace-assistant'
+export const DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS = 150
 export { APP_BUILDER_ROLE, agentServiceAccountName }
 export const agentAppBuilderBindingName = agentAppBuilderGrantName
 
@@ -240,6 +241,7 @@ export async function ensureWorkspaceAgent(
           type: 'Model',
           model: { modelRef: { name: modelName } },
         },
+        limits: { maxToolTurns: DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS },
       },
     }),
   })

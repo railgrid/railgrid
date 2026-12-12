@@ -115,7 +115,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		},
 		System:   append(systemPrompt(tp, tc.Turn.Trigger), a.sideQuestionSystemPrompts(ctx, tc)...),
 		Approver: Approver(tp.Autonomy, tp.RequireApproval),
-		Limits:   runtime.Limits{MaxToolRounds: tp.MaxToolTurns},
+		Limits:   runtime.Limits{MaxToolRounds: effectiveMaxToolTurns(tp, tc.Turn.Trigger)},
 		Timeout:  tp.Timeout,
 	}
 
@@ -203,6 +203,22 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 // chat reports a turn somebody started in a chat and is watching: the one
 // kind of turn that may ask them a question.
 func chat(trigger string) bool { return trigger == "" || trigger == "chat" }
+
+// defaultInteractiveMaxToolTurns is the tool-call round budget for an
+// interactive chat turn when the Agent CR leaves spec.limits.maxToolTurns
+// unset (0). Background, scheduled, and webhook turns continue to inherit
+// the model runtime's tighter default (32).
+const defaultInteractiveMaxToolTurns = 100
+
+func effectiveMaxToolTurns(tp *TurnPlan, trigger string) int {
+	if tp != nil && tp.MaxToolTurns > 0 {
+		return tp.MaxToolTurns
+	}
+	if chat(trigger) && (tp == nil || !tp.Background) {
+		return defaultInteractiveMaxToolTurns
+	}
+	return 0
+}
 
 // connection is the Source of one ToolConnection the turn is granted, by
 // its type: an MCP server's tools, GitHub's (its MCP server, as the token's

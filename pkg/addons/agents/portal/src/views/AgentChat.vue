@@ -70,7 +70,7 @@ import {
 } from '../chat/reducer'
 import {
   authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
-  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
+  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, stoppedAtToolLimit, workingLabel, writeChatDraft,
   type OptimisticMessage,
 } from '../chat/view'
 import AgentRichComposer from '../components/AgentRichComposer.vue'
@@ -1732,7 +1732,8 @@ async function stopActiveRun(): Promise<void> {
   }
 }
 
-const continueOffered = computed(() => canContinue(latest.value, turn.value))
+const latestHitToolLimit = computed(() => stoppedAtToolLimit(latest.value, projected.value))
+const continueOffered = computed(() => canContinue(latest.value, turn.value, projected.value))
 async function continueTurn(): Promise<void> {
   const last = latest.value
   const sid = chat.value?.sessionID
@@ -2392,7 +2393,7 @@ onBeforeUnmount(() => {
             <div v-if="continueOffered" class="k-ai-composer-dock agents-continue-dock">
               <button type="button" class="k-btn k-btn--ghost" :disabled="continuing" @click="continueTurn">
                 <Play :size="14" :stroke-width="1.75" aria-hidden="true" />
-                {{ continuing ? 'Continuing…' : latest?.status === 'failed' ? 'Retry from where it failed' : 'Continue' }}
+                {{ continuing ? 'Continuing…' : latest?.status === 'failed' ? 'Retry from where it failed' : latestHitToolLimit ? 'Continue from tool limit' : 'Continue' }}
               </button>
             </div>
             <div v-if="!sessionInputReady && !loadError" class="k-ai-composer-dock">

@@ -7,6 +7,7 @@ import type { AppStore } from './store'
 import type { Model } from './types'
 
 export const DEFAULT_WORKSPACE_AGENT = 'workspace-assistant'
+export const DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS = 150
 
 /**
  * Selects the best chat model from `store` in priority order:
@@ -103,6 +104,7 @@ export async function bootstrapWorkspaceAssistant(api: ApiClient, store: AppStor
           type: 'Model',
           model: { modelRef: { name: modelName } },
         },
+        limits: { maxToolTurns: DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS },
       },
     })
     if (typeof api.grantWorkspaceRole === 'function') {
