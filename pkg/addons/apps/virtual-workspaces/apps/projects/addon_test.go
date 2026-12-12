@@ -23,7 +23,9 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apiserver/pkg/authentication/user"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -247,5 +249,55 @@ func TestDevelopmentAddonViewEdgeCases(t *testing.T) {
 	result(t, f.call(http.MethodGet, "projects", boundProj.Name, "view", "", "", nil), &boundView)
 	if boundView.DevelopmentAddon == nil || boundView.DevelopmentAddon.Binding != "Bound" || boundView.DevelopmentAddon.Problem != "" {
 		t.Fatalf("bound AddonRequest should clear stale problem, got %+v", boundView.DevelopmentAddon)
+	}
+}
+
+type countingTemplateClient struct {
+	client.Client
+	counts map[string]int
+}
+
+func (c *countingTemplateClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if obj.GetObjectKind().GroupVersionKind().Kind == "Template" {
+		c.counts[key.Name]++
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func TestProjectViewCachesTemplateAddonLookup(t *testing.T) {
+	f := newFixture(t, addonPreviewTemplate("addon-backend", true), previewTemplate("web", nil))
+	f.server.opts.DevelopmentAddon = func(_ context.Context, _ string, _ user.Info, p *appsv1alpha1.Project) (*extensionsv1alpha1.AddonRequest, error) {
+		return &extensionsv1alpha1.AddonRequest{Status: extensionsv1alpha1.AddonRequestStatus{Addon: "addon-" + p.Name}}, nil
+	}
+
+	web1 := createProject(t, f, map[string]any{"displayName": "Web One", "templateName": "web", "repositoryMode": "none"})
+	web2 := createProject(t, f, map[string]any{"displayName": "Web Two", "templateName": "web", "repositoryMode": "none"})
+	addon1 := createProject(t, f, map[string]any{"displayName": "Addon One", "templateName": "addon-backend", "repositoryMode": "none"})
+	addon2 := createProject(t, f, map[string]any{"displayName": "Addon Two", "templateName": "addon-backend", "repositoryMode": "none"})
+
+	counted := &countingTemplateClient{Client: f.client, counts: map[string]int{}}
+	f.client = counted
+	f.server.addonTemplateCache = utilcache.NewLRUExpireCache(addonTemplateCacheSize)
+
+	for _, p := range []*appsv1alpha1.Project{web1, web2, web1} {
+		var view projectView
+		result(t, f.call(http.MethodGet, "projects", p.Name, "view", "", "", nil), &view)
+		if view.DevelopmentAddon != nil {
+			t.Fatalf("%s: expected nil developmentAddon, got %+v", p.Name, view.DevelopmentAddon)
+		}
+	}
+	for _, p := range []*appsv1alpha1.Project{addon1, addon2, addon1} {
+		var view projectView
+		result(t, f.call(http.MethodGet, "projects", p.Name, "view", "", "", nil), &view)
+		if view.DevelopmentAddon == nil {
+			t.Fatalf("%s: expected developmentAddon", p.Name)
+		}
+	}
+
+	if counted.counts["web"] != 1 {
+		t.Fatalf("web Template read %d times, want 1", counted.counts["web"])
+	}
+	if counted.counts["addon-backend"] != 1 {
+		t.Fatalf("addon-backend Template read %d times, want 1", counted.counts["addon-backend"])
 	}
 }

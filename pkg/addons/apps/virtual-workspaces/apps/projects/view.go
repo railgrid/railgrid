@@ -196,7 +196,7 @@ func (s *Server) projectView(ctx context.Context, call verbs.Call, p *appsv1alph
 	}
 	// Add-on projects serve native Console pages rather than a web preview,
 	// so summarize the development AddonRequest and skip preview thumbnails.
-	view.DevelopmentAddon = developmentAddonOf(ctx, call.Workspace.Client, p)
+	view.DevelopmentAddon = s.developmentAddonOf(ctx, call.Cluster, call.Workspace.Client, p)
 	if view.DevelopmentAddon == nil {
 		// A thumbnail older than the preview's checkpoint is taken again; the
 		// stored one is reported meanwhile.
@@ -205,12 +205,29 @@ func (s *Server) projectView(ctx context.Context, call verbs.Call, p *appsv1alph
 	return view
 }
 
-func developmentAddonOf(ctx context.Context, r client.Reader, p *appsv1alpha1.Project) *developmentAddonView {
-	if r == nil || p == nil || p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" {
+func (s *Server) isAddonTemplate(ctx context.Context, cluster string, r client.Reader, templateName string) bool {
+	key := cluster + "\x00" + templateName
+	if s.addonTemplateCache != nil {
+		if cached, ok := s.addonTemplateCache.Get(key); ok {
+			return cached.(bool)
+		}
+	}
+	info, err := templateinfo.Read(ctx, r, templateName)
+	if err != nil {
+		return false
+	}
+	if s.addonTemplateCache != nil && ctx.Err() == nil {
+		s.addonTemplateCache.Add(key, info.Addon, addonTemplateCacheTTL)
+	}
+	return info.Addon
+}
+
+func (s *Server) developmentAddonOf(ctx context.Context, cluster string, r client.Reader, p *appsv1alpha1.Project) *developmentAddonView {
+	if r == nil || p == nil || p.Spec.Template == nil {
 		return nil
 	}
-	info, err := templateinfo.Read(ctx, r, p.Spec.Template.Name)
-	if err != nil || !info.Addon {
+	templateName := strings.TrimSpace(p.Spec.Template.Name)
+	if templateName == "" || !s.isAddonTemplate(ctx, cluster, r, templateName) {
 		return nil
 	}
 	reqName := addonrequests.DevelopmentName(p.Name)
