@@ -26,13 +26,14 @@ import (
 // cannot be imported here: it links kcp's server and its etcd into whatever
 // imports it, and the packages that declare the PathPrefix constants link
 // the API server library. A test keeps the two lists equal. What a browser
-// reaches before it has a credential (the console, the sign-in, MCP, the
-// billing webhook) is the hub's own address, spec.externalURL, and no
-// concern of kcp's.
+// reaches before it has a credential (the console, the sign-in, the billing
+// webhook) is the hub's own address, spec.externalURL, and no concern of
+// kcp's.
 var hubPathPrefixes = []string{
 	"/services/tenancy",
 	"/services/extensions",
 	"/services/management",
+	"/services/mcp",
 }
 
 // pathMapping is one entry of kcp's proxy mapping file: the front proxy's

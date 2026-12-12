@@ -77,8 +77,8 @@ var (
 var hub struct {
 	// url is kcp's address, the only one tenants use.
 	url string
-	// console is the hub's own address: the console, the sign-in, the MCP
-	// endpoints and the billing webhook. url is kcp's API.
+	// console is the hub's own address: the console, the sign-in and the
+	// billing webhook. url is kcp's API.
 	console string
 	// adminKubeconfig is kcp's own admin credential, for looking at what the
 	// tenant-facing API does not show.
@@ -136,7 +136,7 @@ func run(m *testing.M) int {
 	}
 	kcpPort, hubPort, webPort, metricsPort, etcdClient, etcdPeer := ports[0], ports[1], ports[2], ports[3], ports[4], ports[5]
 	// Two addresses, as in production: kcp's API, and the hub's own for the
-	// console, the sign-in and the MCP endpoints.
+	// console and the sign-in.
 	hub.url = fmt.Sprintf("https://127.0.0.1:%d", kcpPort)
 	hub.console = fmt.Sprintf("https://127.0.0.1:%d", webPort)
 	hub.adminKubeconfig = filepath.Join(dir, "kcp", "admin.kubeconfig")
@@ -204,10 +204,10 @@ func run(m *testing.M) int {
 }
 
 // hubURL is where path is served: on the hub's own address when the hub
-// serves it there (the sign-in, the app sign-in, the MCP endpoints, the
-// billing webhook), on kcp's otherwise. The console itself is hub.console.
+// serves it there (the sign-in, the app sign-in, the billing webhook), on
+// kcp's otherwise. The console itself is hub.console.
 func hubURL(path string) string {
-	for _, prefix := range []string{"/services/authentication", "/services/mcp", "/services/billing", "/auth/apps"} {
+	for _, prefix := range []string{"/services/authentication", "/services/billing", "/auth/apps"} {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return hub.console + path
 		}

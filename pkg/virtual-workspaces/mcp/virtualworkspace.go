@@ -14,17 +14,17 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package mcp is the hub's MCP endpoints: one Model Context Protocol
+// Package mcp is the MCP virtual workspace: one Model Context Protocol
 // endpoint per workspace, serving the tools of every add-on bound in it.
-// Served on the hub's own public address under PathPrefix:
+// Mounted on kcp's address under PathPrefix:
 //
 //	POST /services/mcp/clusters/<cluster>/mcp
 //
 // An add-on with tools exports a resource named mcp with virtual storage: its
 // own MCP endpoint, at /clusters/<cluster>/apis/<group>/<version>/mcp, which
-// kcp authorizes like any resource and forwards to the add-on. This handler
-// finds those endpoints through the workspace's add-on bindings and folds
-// them into one server, each tool named <add-on>__<tool>.
+// kcp authorizes like any resource and forwards to the add-on. This virtual
+// workspace finds those endpoints through the workspace's add-on bindings and
+// folds them into one server, each tool named <add-on>__<tool>.
 //
 // Everything here is done as the caller, through kcp, with the bearer the
 // request came with: the hub lists the bindings as the caller, kcp refuses a
@@ -40,21 +40,26 @@ limitations under the License.
 package mcp
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 
 	"github.com/railgrid/railgrid/pkg/version"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
 )
 
 const (
-	// PathPrefix is where the endpoints are served on the hub's address.
+	// Name is the virtual workspace's name in the root API server.
+	Name = "mcp"
+	// PathPrefix is where it is mounted on kcp's address.
 	PathPrefix = "/services/mcp"
 	// Endpoint is the last segment of a workspace's endpoint, and the name of
 	// the resource an add-on exports to take part.
@@ -80,6 +85,17 @@ type Options struct {
 // Path is the MCP endpoint of one workspace, relative to kcp.
 func Path(cluster string) string {
 	return PathPrefix + "/clusters/" + cluster + "/" + Endpoint
+}
+
+// NamedVirtualWorkspace returns the MCP virtual workspace for the root API
+// server. It admits every caller: kcp is asked about each of them, with
+// their own credential, before anything is served.
+func NamedVirtualWorkspace(opts Options) (rootapiserver.NamedVirtualWorkspace, error) {
+	h, err := New(opts)
+	if err != nil {
+		return rootapiserver.NamedVirtualWorkspace{}, err
+	}
+	return builder.Handler(Name, PathPrefix, h, builder.AllowAll), nil
 }
 
 // implementation is what the endpoint says it is on initialize.
@@ -164,10 +180,31 @@ func isClusterID(s string) bool {
 	return true
 }
 
-// requestBearer is the request's bearer, or "". The hub serves the endpoints
-// outside any API server chain, so the header is still there; it is handed
-// on to kcp, which decides who the caller is.
+// bearerKey holds the bearer WithBearer kept.
+type bearerKey struct{}
+
+// WithBearer keeps the bearer of a request to this virtual workspace in the
+// request's context. It goes outside the API server's handler chain, whose
+// authentication filter removes the Authorization header once it has decided
+// who the caller is; this virtual workspace does not use that decision, it
+// hands the bearer on to kcp.
+func WithBearer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if builder.HasPathPrefix(r.URL.Path, PathPrefix) {
+			if token := bearerToken(r); token != "" {
+				r = r.WithContext(context.WithValue(r.Context(), bearerKey{}, token))
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requestBearer is the request's bearer: what WithBearer kept, or the header
+// itself for a request that did not pass through the API server's chain.
 func requestBearer(r *http.Request) string {
+	if token, _ := r.Context().Value(bearerKey{}).(string); token != "" {
+		return token
+	}
 	return bearerToken(r)
 }
 

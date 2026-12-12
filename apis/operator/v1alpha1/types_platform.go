@@ -117,7 +117,7 @@ type PlatformSpec struct {
 	// ExternalURL is the public address of the console: the hub's web
 	// listener, where people open the platform, sign in, and where the
 	// identity provider redirects back to. The hub serves it, with its
-	// sign-in, the app sign-in, the MCP endpoints and the billing webhook.
+	// sign-in, the app sign-in and the billing webhook.
 	//
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MaxLength=2048

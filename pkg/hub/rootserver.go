@@ -41,6 +41,7 @@ import (
 	"k8s.io/apiserver/pkg/apis/apiserver"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
 	"k8s.io/apiserver/pkg/authentication/authenticatorfactory"
+	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	genericfilters "k8s.io/apiserver/pkg/server/filters"
@@ -49,6 +50,8 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/mcp"
 )
 
 // requestTimeout bounds one request. It is above the Kubernetes default of a
@@ -115,18 +118,22 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	if err != nil {
 		return fmt.Errorf("creating the virtual workspace root API server: %w", err)
 	}
+	// The MCP virtual workspace hands the caller's bearer on to kcp; the
+	// chain's authentication filter would have removed it.
+	server.GenericAPIServer.Handler.FullHandlerChain = mcp.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain)
 	return server.GenericAPIServer.PrepareRun().RunWithContext(ctx)
 }
 
 // watchRequests is the stock check: a watch is long-running.
 var watchRequests = genericfilters.BasicLongRunningRequestCheck(sets.NewString("watch"), sets.NewString())
 
-// longRunning decides which requests requestTimeout does not bound: a watch.
-// Everything else under /services keeps the deadline. (What streams for as
-// long as a client likes, an MCP tool call, is on the public listener, which
-// has no deadline.)
+// longRunning decides which requests requestTimeout does not bound, route by
+// route: a watch, and a workspace's MCP endpoint, whose tool calls stream
+// their answer for as long as the add-on serving them takes and whose GET a
+// client holds open for notifications. Everything else under /services keeps
+// the deadline.
 func longRunning(r *http.Request, info *genericapirequest.RequestInfo) bool {
-	return watchRequests(r, info)
+	return watchRequests(r, info) || mcp.IsEndpoint(r.URL.Path)
 }
 
 // secureServingOptions turns Options.ListenAddr and the serving certificate
@@ -166,6 +173,11 @@ func (s *Server) secureServingOptions() (*genericoptions.SecureServingOptionsWit
 // requestAuthenticator identifies callers by asking kcp: a bearer token is
 // checked with a TokenReview, so the hub accepts exactly the credentials kcp
 // does and holds none of its own. A request without a credential is anonymous.
+//
+// The MCP virtual workspace relays the caller's bearer to kcp on every request
+// and acts on kcp's answer, so a token sent to it is not checked here: kcp
+// checks it, in the workspace it is for, which is also what lets a workspace
+// ServiceAccount's token work there.
 func requestAuthenticator(kcpConfig *rest.Config) (authenticator.Request, error) {
 	client, err := kubernetes.NewForConfig(kcpConfig)
 	if err != nil {
@@ -181,5 +193,11 @@ func requestAuthenticator(kcpConfig *rest.Config) (authenticator.Request, error)
 	if err != nil {
 		return nil, fmt.Errorf("creating the request authenticator: %w", err)
 	}
-	return delegating, nil
+	anonymous := &authenticator.Response{User: &user.DefaultInfo{Name: user.Anonymous, Groups: []string{user.AllUnauthenticated}}}
+	return authenticator.RequestFunc(func(r *http.Request) (*authenticator.Response, bool, error) {
+		if builder.HasPathPrefix(r.URL.Path, mcp.PathPrefix) {
+			return anonymous, true, nil
+		}
+		return delegating.AuthenticateRequest(r)
+	}), nil
 }

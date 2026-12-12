@@ -67,7 +67,7 @@ func TestNoImpersonationOnTheHub(t *testing.T) {
 		hub.url + "/services/tenancy/clusters/" + davesOrg + "/apis/tenants.railgrid.ai/v1alpha1/workspaces",
 		hub.url + "/services/extensions/clusters/" + davesOrg + ":" + davesWorkspace + "/apis/extensions.railgrid.ai/v1alpha1/addons",
 		hub.url + "/services/management/access",
-		hub.console + "/services/mcp/clusters/" + davesCluster + "/mcp",
+		hub.url + "/services/mcp/clusters/" + davesCluster + "/mcp",
 		hub.console + "/services/authentication/config",
 		hub.console + "/",
 	}

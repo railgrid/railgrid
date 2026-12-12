@@ -96,8 +96,8 @@ limitations under the License.
 //
 // The hub has two listeners. resources.HubPort is the virtual workspaces,
 // a backend of kcp's (status.services.hub). resources.HubWebPort is the
-// console at "/", the sign-in, the app sign-in, the MCP endpoints and the
-// billing webhook: the hub's public address, spec.externalURL
+// console at "/", the sign-in, the app sign-in and the billing webhook: the
+// hub's public address, spec.externalURL
 // (status.services.console). Unless spec.gateway.manageRoutes is false, an
 // HTTPRoute sends the host of spec.externalURL, from "/" down, to that port,
 // with a BackendTLSPolicy for the hub's certificate; the managed Dex's route
@@ -462,8 +462,7 @@ func (r *reconciler) ensureConsoleRoute(ctx context.Context, p *operatorv1alpha1
 		Component: resources.ComponentHub,
 		Hostnames: []string{consoleHost},
 		Rules:     []resources.HTTPRouteRule{{PathPrefix: "/", ServiceName: resources.HubServiceName(p), Port: webPort}},
-		// An MCP tool call streams its answer for as long as the add-on
-		// serving it takes.
+		// The console's dev server keeps a WebSocket open for hot reload.
 		DisableTimeouts: true,
 	})
 	if err == nil {

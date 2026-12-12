@@ -4,7 +4,7 @@
 //   - the console origin (window.location.origin): the hub's own host. The
 //     console itself, the add-ons' micro-frontends (/addons, /organization-
 //     addons), the MCP App sandbox document, the sign-in API
-//     (/services/authentication), the MCP endpoints (/services/mcp) and the
+//     (/services/authentication) and the
 //     billing webhook are served here.
 //   - the API origin: kcp's front door, authenticated only. Every Kubernetes-
 //     style request goes there: /clusters/<cluster>/…, /services/tenancy,
@@ -22,7 +22,6 @@ let configured = ''
 // a request to one of them never goes to the API origin.
 const CONSOLE_PATH_PREFIXES = [
   '/services/authentication',
-  '/services/mcp',
   '/services/billing',
   '/addons',
   '/organization-addons',

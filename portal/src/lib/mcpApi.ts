@@ -12,7 +12,7 @@
 
 import { TENANCY_API } from './constants'
 
-// MCP_API is where the hub mounts the endpoints, on the page's own origin.
+// MCP_API is where the endpoints are mounted, on kcp's API origin (apiOrigin()).
 export const MCP_API = '/services/mcp'
 
 const TENANCY_GROUP = 'tenants.railgrid.ai'

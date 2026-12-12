@@ -32,7 +32,6 @@ import (
 	"github.com/railgrid/railgrid/pkg/hub/metering"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
-	"github.com/railgrid/railgrid/pkg/virtual-workspaces/mcp"
 )
 
 // webHandlers is what the hub serves on its public address, besides the
@@ -41,8 +40,6 @@ type webHandlers struct {
 	// authentication serves the sign-in under authentication.PathPrefix and
 	// the app sign-in under authentication.RootAppPathPrefix.
 	authentication http.Handler
-	// mcp serves the workspaces' MCP endpoints under mcp.PathPrefix.
-	mcp http.Handler
 	// console serves everything else: the web console at the root, with the
 	// add-ons' micro-frontends and the MCP App sandbox under it. nil when
 	// the hub has no console to serve, and those paths are not found.
@@ -53,9 +50,9 @@ type webHandlers struct {
 // Nothing on it asks kcp who the caller is before serving. The sign-in and
 // the console are what a person uses before they have a credential; the
 // payment provider's webhook carries the provider's signature and no
-// credential of kcp's; the MCP endpoints and the app sign-in's grant hand
-// the caller's bearer to kcp and act on its answer. Health is for whatever
-// fronts the hub.
+// credential of kcp's; the app sign-in's grant hands the caller's bearer to
+// kcp and acts on its answer. Health is for whatever fronts the hub. The
+// APIs, the MCP endpoints included, are kcp's address.
 func webHandler(billing *metering.Billing, handlers webHandlers) http.Handler {
 	console := handlers.console
 	if console == nil {
@@ -73,8 +70,6 @@ func webHandler(billing *metering.Billing, handlers webHandlers) http.Handler {
 		switch p := r.URL.Path; {
 		case builder.HasPathPrefix(p, authentication.PathPrefix), builder.HasPathPrefix(p, authentication.RootAppPathPrefix):
 			handlers.authentication.ServeHTTP(w, r)
-		case builder.HasPathPrefix(p, mcp.PathPrefix):
-			handlers.mcp.ServeHTTP(w, r)
 		default:
 			console.ServeHTTP(w, r)
 		}
@@ -85,9 +80,9 @@ func webHandler(billing *metering.Billing, handlers webHandlers) http.Handler {
 }
 
 // withoutImpersonation refuses a request that carries Impersonate-* headers.
-// Nobody acts as somebody else on the hub: the MCP endpoints and the app
-// sign-in hand the caller's bearer to kcp, which would honour the headers of
-// a caller allowed to impersonate, and the rest has no use for them.
+// Nobody acts as somebody else on the hub: the app sign-in hands the caller's
+// bearer to kcp, which would honour the headers of a caller allowed to
+// impersonate, and the rest has no use for them.
 func withoutImpersonation(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for name := range r.Header {
@@ -102,9 +97,8 @@ func withoutImpersonation(next http.Handler) http.Handler {
 
 // runWebServer serves handler on Options.WebListenAddr over TLS, with the
 // serving certificate the virtual workspace listener uses, until ctx ends.
-// There is no request deadline: an MCP tool call streams its answer for as
-// long as the add-on serving it takes, and a client holds a GET open for the
-// server's notifications.
+// There is no request deadline: the console's dev server keeps a WebSocket
+// open for hot reload, and nothing here is an API call to bound.
 func (s *Server) runWebServer(ctx context.Context, handler http.Handler) error {
 	serving, err := s.webServingOptions()
 	if err != nil {

@@ -494,7 +494,7 @@ $(KCP):
 # --- Local development ---
 #
 # Two addresses. DEV_URL is the console: the hub's public listener
-# (HUB_WEB_LISTEN_ADDR), with the sign-in, MCP and the billing webhook. API_URL
+# (HUB_WEB_LISTEN_ADDR), with the sign-in and the billing webhook. API_URL
 # is kcp: what kubeconfigs point at and what the console calls across origins.
 # The hub's --listen-addr is a backend kcp forwards
 # /services/{tenancy,extensions,management} to; never open it.

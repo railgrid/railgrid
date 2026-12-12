@@ -351,18 +351,19 @@ func (s *Server) Run(ctx context.Context) error {
 		extensionsManager.WithAddonUI(organizationAddons)
 	}
 
-	// MCP endpoints, on the hub's public address: one per workspace with
-	// the tools of its add-ons, every request made to kcp as the caller.
-	mcpHandler, err := mcp.New(mcp.Options{KCP: bootstrapper.AnonymousConfig()})
+	// MCP virtual workspace: one endpoint per workspace with the tools of
+	// its add-ons, every request made to kcp as the caller.
+	mcpVW, err := mcp.NamedVirtualWorkspace(mcp.Options{KCP: bootstrapper.AnonymousConfig()})
 	if err != nil {
-		return fmt.Errorf("creating the MCP endpoints: %w", err)
+		return fmt.Errorf("creating the MCP virtual workspace: %w", err)
 	}
 
-	// The virtual workspaces kcp forwards to the hub: APIs for callers kcp
-	// has authenticated.
+	// The virtual workspaces kcp forwards to the hub: APIs for callers with
+	// a credential of kcp's.
 	virtualWorkspaces := []rootapiserver.NamedVirtualWorkspace{
 		tenancy.NamedVirtualWorkspace(tenancyManager),
 		extensions.NamedVirtualWorkspace(extensionsManager),
+		mcpVW,
 	}
 	// Management virtual workspace: the platform-wide view, for the platform
 	// managers only.
@@ -374,7 +375,7 @@ func (s *Server) Run(ctx context.Context) error {
 		management.New(management.Options{Users: s.opts.ManagementUsers}, userClient, bootstrapper, tenancyManager).
 			WithPlatformServices(managementClientset.ManagementV1alpha1(), bootstrapper))...)
 	// The web console, at the root of the hub's public address.
-	web := webHandlers{authentication: authVW.Handler(), mcp: mcpHandler}
+	web := webHandlers{authentication: authVW.Handler()}
 	if console, err := portal.New(portal.Options{DevURL: s.opts.PortalDevURL, APIURL: s.opts.APIURL, FrameSources: s.opts.PortalFrameSources, AddonUI: bootstrapper.CoreAddonUI, OrganizationAddons: organizationAddons}); err != nil {
 		logger.Info("Portal not available", "reason", err.Error())
 	} else {

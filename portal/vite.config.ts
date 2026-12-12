@@ -94,14 +94,13 @@ export default defineConfig(() => ({
     fs: { deny: ['.env', '.env.*', '*.{crt,pem}'] },
     proxy: {
       // What the hub serves on the console's own origin, for the console
-      // opened on the Vite port itself: the sign-in API, the MCP endpoints,
-      // the billing webhook, the add-ons' micro-frontends and the MCP App
-      // sandbox. VITE_HUB_URL is the hub's web listener. API requests
-      // (/clusters, /services/tenancy, …) are not proxied: they go to the API
-      // origin the sign-in configuration names, cross-origin, as in production.
+      // opened on the Vite port itself: the sign-in API, the billing webhook,
+      // the add-ons' micro-frontends and the MCP App sandbox. VITE_HUB_URL is
+      // the hub's web listener. API requests (/clusters, /services/tenancy,
+      // /services/mcp, …) are not proxied: they go to the API origin the
+      // sign-in configuration names, cross-origin, as in production.
       ...Object.fromEntries([
         '/services/authentication',
-        '/services/mcp',
         '/services/billing',
         '/addons',
         '/organization-addons',

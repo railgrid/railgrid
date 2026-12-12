@@ -34,7 +34,7 @@ test('the hub names the API origin; every API path goes there, the sign-in API d
   assert.equal(isApiPath('/services/authentication/apps/grant'), false)
   assert.equal(isApiPath('/services/authenticationx'), true)
   // What the hub serves on the console's origin stays there.
-  for (const p of ['/services/mcp/clusters/c/mcp', '/services/billing/webhook', '/addons/code/oauth-config?x=1', '/organization-addons/o/a/g/main.js', '/mcp-app-sandbox.html']) {
+  for (const p of ['/services/billing/webhook', '/addons/code/oauth-config?x=1', '/organization-addons/o/a/g/main.js', '/mcp-app-sandbox.html']) {
     assert.equal(isApiPath(p), false, p)
     assert.equal(requestUrl(p), p)
   }

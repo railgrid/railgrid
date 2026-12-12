@@ -31,6 +31,7 @@ import {
   clients, createTokenRequest, groupTools, jsonRPC, mcpEndpointPath, mcpEndpointURL, parseJSONRPC, snippet, TOKEN_NAME_PATTERN,
   TOKEN_PLACEHOLDER, tokenRow, tokensURL, type AddonTools, type Client, type MCPTool, type TokenObject, type TokenRow, type WorkspaceAddon,
 } from '@/lib/mcpApi'
+import { apiOrigin } from '@/lib/apiOrigin'
 import { statusMessage } from '@/lib/tenancyApi'
 import { confirmDialog } from '@/portalkit/confirm'
 import CopyValue from '@/portalkit/CopyValue.vue'
@@ -47,7 +48,7 @@ const cluster = computed(() => workspace.value?.clusterName ?? '')
 const orgUUID = computed(() => tenant.orgUUID ?? '')
 const workspaceUUID = computed(() => workspace.value?.uuid ?? '')
 const ready = computed(() => !!cluster.value && !!orgUUID.value && !!workspaceUUID.value && workspace.value?.type !== 'Addon')
-const endpoint = computed(() => cluster.value ? mcpEndpointURL(window.location.origin, cluster.value) : '')
+const endpoint = computed(() => cluster.value ? mcpEndpointURL(apiOrigin(), cluster.value) : '')
 
 // ===== connecting =====
 const selectedClient = ref<Client>('claude-code')

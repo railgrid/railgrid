@@ -32,7 +32,7 @@ func TestWebHandler(t *testing.T) {
 	named := func(name string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(name)) })
 	}
-	handler := webHandler(nil, webHandlers{authentication: named("authentication"), mcp: named("mcp"), console: named("console")})
+	handler := webHandler(nil, webHandlers{authentication: named("authentication"), console: named("console")})
 
 	for path, want := range map[string]string{
 		"/":                                    "console",
@@ -45,10 +45,8 @@ func TestWebHandler(t *testing.T) {
 		"/services/authentication":             "authentication",
 		"/auth/apps/identity/jwks":             "authentication",
 		"/auth/apps":                           "authentication",
-		"/services/mcp/clusters/abc/mcp":       "mcp",
-		"/services/mcp":                        "mcp",
+		"/services/mcp/clusters/abc/mcp":       "console",
 		"/services/authenticationx":            "console",
-		"/services/mcpx":                       "console",
 		"/services/tenancy/clusters/root/apis": "console",
 		"/healthz":                             "ok",
 		"/readyz":                              "ok",
@@ -61,7 +59,7 @@ func TestWebHandler(t *testing.T) {
 		}
 	}
 	// Impersonate-* headers are refused on every path, by whoever sends them.
-	for _, path := range []string{"/", "/services/authentication/config", "/services/mcp/clusters/abc/mcp", "/services/billing/webhook"} {
+	for _, path := range []string{"/", "/services/authentication/config", "/auth/apps/identity/jwks", "/services/billing/webhook"} {
 		req := httptest.NewRequest(http.MethodGet, "https://console.example"+path, nil)
 		req.Header.Set("Impersonate-User", "someone")
 		req.Header.Set("Authorization", "Bearer x")
@@ -84,7 +82,7 @@ func TestWebHandler(t *testing.T) {
 func TestWebHandlerWithoutConsole(t *testing.T) {
 	t.Parallel()
 	auth := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("authentication")) })
-	handler := webHandler(nil, webHandlers{authentication: auth, mcp: http.NotFoundHandler()})
+	handler := webHandler(nil, webHandlers{authentication: auth})
 	for path, want := range map[string]int{"/": http.StatusNotFound, "/services/authentication/config": http.StatusOK} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://console.example"+path, nil))

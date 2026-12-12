@@ -31,8 +31,8 @@ type Options struct {
 	// it from ListenAddr, on loopback when that names no host.
 	BackendURL string
 	// WebListenAddr is the hub's public listener: the console at its root,
-	// the sign-in, the app sign-in, the MCP endpoints and the payment
-	// provider's webhook. ExternalURL routes here.
+	// the sign-in, the app sign-in and the payment provider's webhook.
+	// ExternalURL routes here.
 	WebListenAddr string
 	// MetricsListenAddr is the plain-HTTP Prometheus /metrics listener:
 	// controller-runtime reconcile, workqueue and client metrics of every hub

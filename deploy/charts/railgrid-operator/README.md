@@ -51,10 +51,10 @@ things have to hold, and the operator checks none of them for you:
 1. **Listeners that terminate TLS for the hosts of `spec.externalURL` and
    `spec.apiURL`** and admit routes from the Platform's namespace
    (`allowedRoutes`). The platform has two public addresses. `externalURL`
-   is the console: the hub serves it, with the sign-in, the app sign-in,
-   the MCP endpoints and the billing webhook, at the root of that host.
-   `apiURL` is kcp's API: kubeconfigs point at it, the console calls it
-   across origins, and nothing on it is served without a credential. The
+   is the console: the hub serves it, with the sign-in, the app sign-in and
+   the billing webhook, at the root of that host. `apiURL` is kcp's API,
+   the MCP endpoints included: kubeconfigs point at it, the console calls
+   it across origins, and nothing on it is served without a credential. The
    operator attaches three HTTPRoutes: on the console's host, `/dex` to the
    managed Dex over plain HTTP and everything else to the hub's web port;
    on the API's host, everything to kcp. The two TLS backends each get a
@@ -103,11 +103,11 @@ things have to hold, and the operator checks none of them for you:
 
    The hub and kcp verify the issuer at the public URL against it, and the
    edges add-on hands it to the edge agents it enrolls.
-4. **No request timeout on kcp's and the hub's routes.** The operator sets
-   `timeouts.request` and `timeouts.backendRequest` to `0s` on both: on
-   kcp's for watches, `exec` and tunnels, on the hub's for MCP tool calls
-   that stream their answer; a controller that ignores `HTTPRoute` timeouts
-   needs its own setting for long-lived requests.
+4. **No request timeout on kcp's route.** The operator sets
+   `timeouts.request` and `timeouts.backendRequest` to `0s` on the routes,
+   on kcp's for watches, `exec`, tunnels and MCP tool calls that stream
+   their answer; a controller that ignores `HTTPRoute` timeouts needs its
+   own setting for long-lived requests.
 
 ### Images
 
