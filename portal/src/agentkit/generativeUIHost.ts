@@ -171,95 +171,6 @@ function injectInitialThemeScript(initialTheme: 'light' | 'dark'): string {
   return `<script data-railgrid-ui-theme>document.documentElement.classList.toggle('light',${isLight});document.documentElement.classList.toggle('dark',${!isLight});<` + `/script>`
 }
 
-function skipTagPastClose(doc: string, start: number): number {
-  let quote: '"' | "'" | '' = ''
-  for (let i = start; i < doc.length; i++) {
-    const ch = doc[i]
-    if (quote) {
-      if (ch === quote) quote = ''
-    } else if (ch === '"' || ch === "'") {
-      quote = ch
-    } else if (ch === '>') {
-      return i + 1
-    }
-  }
-  return doc.length
-}
-
-function skipHTMLTrivia(doc: string, start: number): { index: number; doctypeStart: number; doctypeEnd: number } {
-  let i = start
-  let doctypeStart = -1
-  let doctypeEnd = -1
-  if (i === 0 && doc.charCodeAt(0) === 0xfeff) i = 1
-  while (i < doc.length) {
-    const ws = /^\s+/.exec(doc.slice(i))
-    if (ws) {
-      i += ws[0].length
-      continue
-    }
-    if (doc.startsWith('<!--', i)) {
-      const end = doc.indexOf('-->', i + 4)
-      i = end === -1 ? doc.length : end + 3
-      continue
-    }
-    const dt = /^<!doctype\b[^>]*>/i.exec(doc.slice(i))
-    if (dt) {
-      if (doctypeStart === -1) {
-        doctypeStart = i
-        doctypeEnd = i + dt[0].length
-      }
-      i += dt[0].length
-      continue
-    }
-    break
-  }
-  return { index: i, doctypeStart, doctypeEnd }
-}
-
-function matchOpenTagEnd(doc: string, pos: number, tagName: string): number {
-  const open = new RegExp(`^<${tagName}(?=[\\s>])`, 'i').exec(doc.slice(pos))
-  if (!open) return -1
-  return skipTagPastClose(doc, pos + open[0].length)
-}
-
-function findLastBodyClose(doc: string, start: number): number {
-  let i = start
-  let last = -1
-  while (i < doc.length) {
-    const lt = doc.indexOf('<', i)
-    if (lt === -1) break
-    i = lt
-    if (doc.startsWith('<!--', i)) {
-      const end = doc.indexOf('-->', i + 4)
-      if (end === -1) break
-      i = end + 3
-      continue
-    }
-    const tail = doc.slice(i)
-    const bodyClose = /^<\/body\s*>/i.exec(tail)
-    if (bodyClose) {
-      last = i
-      i += bodyClose[0].length
-      continue
-    }
-    const rawTextTag = /^<(script|style)(?=[\s/>])/i.exec(tail)
-    if (rawTextTag) {
-      const tagEnd = skipTagPastClose(doc, i + rawTextTag[0].length)
-      const closeRe = new RegExp(`<\\/${rawTextTag[1]}\\s*>`, 'i')
-      const closeMatch = closeRe.exec(doc.slice(tagEnd))
-      if (!closeMatch) break
-      i = tagEnd + closeMatch.index + closeMatch[0].length
-      continue
-    }
-    if (/^<[a-zA-Z!/]/.test(tail)) {
-      i = skipTagPastClose(doc, i + 1)
-    } else {
-      i += 1
-    }
-  }
-  return last
-}
-
 export function buildGenerativeUIHTML(
   rawHtml: string,
   opts: { theme: 'light' | 'dark'; placement: ToolUIPlacement },
@@ -269,51 +180,11 @@ export function buildGenerativeUIHTML(
   const themeHeadScript = injectInitialThemeScript(opts.theme)
   const headPrefix = `${cspMeta}${themeStyle}${themeHeadScript}`
   const runtimeScript = hostRuntimeScript(opts.theme, opts.placement)
+  const bodyContent = rawHtml
+    .replace(/^\uFEFF+/, '')
+    .replace(/^(?:\s*<!doctype\b[^>]*>)+/i, '')
 
-  const initialTrivia = skipHTMLTrivia(rawHtml, 0)
-  const stripped = initialTrivia.doctypeStart !== -1
-    ? `${rawHtml.slice(0, initialTrivia.doctypeStart)}${rawHtml.slice(initialTrivia.doctypeEnd)}`
-    : rawHtml
-  const { index: rootStart } = skipHTMLTrivia(stripped, 0)
-
-  const htmlTagEnd = matchOpenTagEnd(stripped, rootStart, 'html')
-  const headTagEnd = htmlTagEnd === -1 ? matchOpenTagEnd(stripped, rootStart, 'head') : -1
-  const bodyTagEnd = htmlTagEnd === -1 && headTagEnd === -1 ? matchOpenTagEnd(stripped, rootStart, 'body') : -1
-
-  if (htmlTagEnd === -1 && headTagEnd === -1 && bodyTagEnd === -1) {
-    return `<!doctype html><html class="${opts.theme}"><head>${headPrefix}</head><body>${stripped}${runtimeScript}</body></html>`
-  }
-
-  let doc = stripped
-  let scanFrom = rootStart
-  if (htmlTagEnd !== -1) {
-    const afterHtml = skipHTMLTrivia(doc, htmlTagEnd).index
-    const nestedHeadEnd = matchOpenTagEnd(doc, afterHtml, 'head')
-    if (nestedHeadEnd !== -1) {
-      doc = `${doc.slice(0, nestedHeadEnd)}${headPrefix}${doc.slice(nestedHeadEnd)}`
-      scanFrom = nestedHeadEnd + headPrefix.length
-    } else {
-      const injected = `<head>${headPrefix}</head>`
-      doc = `${doc.slice(0, htmlTagEnd)}${injected}${doc.slice(htmlTagEnd)}`
-      scanFrom = htmlTagEnd + injected.length
-    }
-  } else if (headTagEnd !== -1) {
-    doc = `${doc.slice(0, headTagEnd)}${headPrefix}${doc.slice(headTagEnd)}`
-    scanFrom = headTagEnd + headPrefix.length
-  } else {
-    const injected = `<head>${headPrefix}</head>`
-    doc = `${doc.slice(0, rootStart)}${injected}${doc.slice(rootStart)}`
-    scanFrom = rootStart + injected.length
-  }
-
-  const lastBodyClose = findLastBodyClose(doc, scanFrom)
-  if (lastBodyClose !== -1) {
-    doc = `${doc.slice(0, lastBodyClose)}${runtimeScript}${doc.slice(lastBodyClose)}`
-  } else {
-    doc = `${doc}${runtimeScript}`
-  }
-
-  return `<!doctype html>${doc}`
+  return `<!doctype html><html class="${opts.theme}"><head>${headPrefix}${runtimeScript}</head>${bodyContent}`
 }
 
 export interface GenerativeUIBridgeOptions {

@@ -194,7 +194,6 @@
   font-size: 13px;
 }
 
-.k-ai-request-card__form,
 .k-ai-request-card__heading-title {
   display: inline-flex;
   align-items: center;
@@ -202,15 +201,9 @@
   min-width: 0;
 }
 
+.k-ai-request-card__form,
 .k-ai-request-card__choices {
   display: grid;
-  gap: 6px;
-  min-width: 0;
-}
-
-.k-ai-request-card__heading-title {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   min-width: 0;
 }

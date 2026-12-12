@@ -503,7 +503,7 @@ watch(subPath, (next, prev) => {
   }
 })
 watch([subPath, () => theme.resolved, assistantAvailable, () => addons.withPages, agentThreadReturn], () => {
-  if (element?.railgridContext) {
+  if (element?.railgridContext && attachedForCurrentAddon.value && element.railgridContext.addon === name.value) {
     element.railgridContext = {
       ...element.railgridContext,
       subPath: subPath.value,

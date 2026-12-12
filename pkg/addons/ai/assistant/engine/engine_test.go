@@ -883,6 +883,54 @@ func TestStartTurnAutoTitlesUntitledSessionsAndPreservesExplicitTitles(t *testin
 	if gotRace.Title != "Manually Renamed" {
 		t.Fatalf("concurrent rename overwritten: got %q, want %q", gotRace.Title, "Manually Renamed")
 	}
+
+	// 4. Failure inside UpdateSession / EventSessionUpdated during best-effort maybeAutoTitle
+	//    must NOT fail a started turn or leave an active turn orphaned.
+	failTitleStore := &failSessionUpdateStore{eventSpyStore: &eventSpyStore{Store: memory.New()}}
+	sc4 := &script{}
+	sc4.add(say("done despite title err"))
+	rt4 := modelruntime.New(modelruntime.Options{NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return sc4, nil }})
+	e4, err := New(Config{
+		Store: failTitleStore, Worker: "auto-title-err", LeaseTTL: 300 * time.Millisecond, CoalesceInterval: 20 * time.Millisecond,
+		AutoTitle: true,
+		Runtimes:  map[string]runtime.Runtime{modelruntime.Name: rt4},
+		Hooks: Hooks{
+			Policy: func(assistant.Scope) Policy { return DefaultPolicy(assistant.VisibilityPrivate) },
+			PrepareTurn: func(_ context.Context, tc TurnContext) (Plan, error) {
+				return Plan{
+					Model: "m",
+					Resolve: func(_ context.Context, name string) (resolve.Settings, error) {
+						return resolve.Settings{Model: name}, nil
+					},
+					System: []string{"sys"},
+				}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e4.Close)
+
+	s4, err := e4.CreateSession(h.ctx(), h.scope, alice, SessionSpec{ID: "chat-title-err"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t4, err := e4.StartTurn(h.ctx(), h.scope, alice, s4.ID, TurnRequest{Content: "turn must succeed"})
+	if err != nil {
+		t.Fatalf("StartTurn failed when auto-title UpdateSession failed: %v", err)
+	}
+	if done, err := e4.Wait(h.ctx(), h.scope.Cluster, t4.ID); err != nil || done.Status != assistant.TurnCompleted {
+		t.Fatalf("expected turn to complete despite auto-title error, got %+v err=%v", done, err)
+	}
+}
+
+type failSessionUpdateStore struct {
+	*eventSpyStore
+}
+
+func (s *failSessionUpdateStore) UpdateSession(context.Context, assistant.Scope, string, store.SessionUpdate) (assistant.Session, error) {
+	return assistant.Session{}, errors.New("title update transient error")
 }
 
 // answer is a completed turn's answer text; Postgres stores the result as

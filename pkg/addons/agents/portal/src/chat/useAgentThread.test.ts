@@ -564,4 +564,186 @@ describe('useAgentThread composable', () => {
 
     scope.stop()
   })
+
+  it('prevents autoSelectLatest from hijacking in-flight createSession, isolates send/respond epochs across sessions, and guards continueTurn', async () => {
+    let resolveSessions!: (r: Response) => void
+    let resolveCreate!: (r: Response) => void
+    let resolveSendA!: (r: Response) => void
+    let resolveRespondA!: (r: Response) => void
+    let resolveContinue!: (r: Response) => void
+    let continueCalls = 0
+    const sendTurns: string[] = []
+
+    const scope = effectScope()
+    const ctxRef = ref(makeCtx(async (input, init) => {
+      const url = String(input)
+      const body = init?.body ? JSON.parse(String(init.body)) as { input?: Record<string, unknown> } : {}
+      if (url.endsWith('/sessions')) {
+        return await new Promise<Response>(resolve => { resolveSessions = resolve })
+      }
+      if (url.endsWith('/create-session')) {
+        return await new Promise<Response>(resolve => { resolveCreate = resolve })
+      }
+      if (url.endsWith('/items')) {
+        const sid = String(body.input?.sessionID)
+        return jsonResponse({
+          result: {
+            session: { id: sid },
+            turns: sid === 's-b'
+              ? [{ id: 't-b0', sessionID: 's-b', status: 'interrupted', createdAt: '2026-12-12T00:00:00Z' }]
+              : [],
+            items: [],
+            requests: [],
+            eventSeq: 0,
+          },
+        })
+      }
+      if (url.includes('/events')) return sseResponse([], true)
+      if (url.endsWith('/turn')) {
+        const sid = String(body.input?.sessionID)
+        sendTurns.push(sid)
+        if (sid === 's-a') return await new Promise<Response>(resolve => { resolveSendA = resolve })
+        return jsonResponse({ result: { turn: { id: `t-${sid}`, sessionID: sid, status: 'running', createdAt: '2026-12-12T00:00:01Z' } } })
+      }
+      if (url.endsWith('/respond')) {
+        return await new Promise<Response>(resolve => { resolveRespondA = resolve })
+      }
+      if (url.endsWith('/continue')) {
+        continueCalls++
+        return await new Promise<Response>(resolve => { resolveContinue = resolve })
+      }
+      throw new Error(`unexpected ${url}`)
+    }))
+
+    const thread = scope.run(() => useAgentThread(ctxRef, {
+      agent: 'bi-analyst',
+      autoSelectLatest: true,
+    }))!
+
+    // 1. User initiates send() BEFORE initial loadSessions resolves: autoSelectLatest must not hijack.
+    await nextTick()
+    const sendPromise = thread.send('Important new query')
+    resolveSessions(jsonResponse({ result: { items: [{ id: 's-old', title: 'Old' }] } }))
+    await flushMicrotasks()
+    expect(thread.sessionID.value).toBe('')
+    resolveCreate(jsonResponse({ result: { id: 's-a', title: 'New' } }))
+    await flushMicrotasks()
+    expect(thread.sessionID.value).toBe('s-a')
+
+    // While sendTurn on s-a is in flight, switch to s-b and trigger respond/continueTurn isolation checks.
+    const rA = thread.respond('req-a', { approved: true })
+    expect(thread.sending.value).toBe(true)
+    expect(thread.responding.value).toBe(true)
+
+    await thread.selectSession('s-b')
+    expect(thread.sending.value).toBe(false)
+    expect(thread.responding.value).toBe(false)
+
+    // Abandoned sendTurn / respond from s-a settling must NOT clear s-b's new sending/continueTurn lock.
+    const c1 = thread.continueTurn('Go on')
+    const c2 = thread.continueTurn('Duplicate')
+    expect(continueCalls).toBe(1)
+    expect(thread.sending.value).toBe(true)
+
+    resolveSendA(jsonResponse({ result: { turn: { id: 't-sa', sessionID: 's-a', status: 'running', createdAt: '2026-12-12T00:00:01Z' } } }))
+    resolveRespondA(jsonResponse({ result: { request: { id: 'req-a', state: 'resolved', response: { approved: true } } } }))
+    await Promise.all([sendPromise, rA])
+    expect(sendTurns).toEqual(['s-a'])
+    expect(thread.sending.value).toBe(true)
+
+    resolveContinue(jsonResponse({ result: { turn: { id: 't-b1', sessionID: 's-b', status: 'running', createdAt: '2026-12-12T00:00:02Z' } } }))
+    await Promise.all([c1, c2])
+    expect(thread.sending.value).toBe(false)
+
+    scope.stop()
+  })
+
+  it('handles onSessionCreated errors/session switches safely and keeps citationIndex identity stable across text deltas', async () => {
+    let throwInHook = true
+    let eventsCalls = 0
+    let sendCount = 0
+    const sentTo: string[] = []
+    let hookThread!: ReturnType<typeof useAgentThread>
+
+    const scope = effectScope()
+    const ctxRef = ref(makeCtx(async (input, init) => {
+      const url = String(input)
+      const body = init?.body ? JSON.parse(String(init.body)) as { input?: Record<string, unknown> } : {}
+      if (url.endsWith('/create-session')) {
+        return jsonResponse({ result: { id: `s-created-${++sendCount}` } })
+      }
+      if (url.endsWith('/turn')) {
+        sentTo.push(String(body.input?.sessionID))
+        return jsonResponse({ result: { turn: { id: `t-${sendCount}`, sessionID: String(body.input?.sessionID), status: 'running', createdAt: '2026-12-12T00:00:01Z' } } })
+      }
+      if (url.includes('/events')) {
+        eventsCalls++
+        if (eventsCalls === 1) {
+          return jsonResponse({ error: { code: 'not_found', message: 'Not ready yet' } }, 404)
+        }
+        return sseResponse([
+          'id: 1\nevent: item.completed\ndata: ' + JSON.stringify({
+            sessionID: 's-2',
+            turnID: 't-2',
+            data: {
+              item: {
+                id: 'tc-cite',
+                sessionID: 's-2',
+                seq: 1,
+                turnID: 't-2',
+                type: 'tool_call',
+                status: 'completed',
+                data: {
+                  callID: 'c1',
+                  name: 'semantic-ai__get',
+                  sources: [{ object: { version: 'v1alpha1', resource: 'semanticmodels', name: 'm1', uid: '4921e695-afd4-4a11-b21e-000000000099' } }],
+                },
+                createdAt: 'x',
+                updatedAt: 'x',
+              },
+            },
+          }) + '\n\n',
+          'id: 2\nevent: item.started\ndata: ' + JSON.stringify({
+            sessionID: 's-2',
+            turnID: 't-2',
+            data: { item: { id: 'a-cite', sessionID: 's-2', seq: 2, turnID: 't-2', type: 'agent_message', status: 'in_progress', phase: 'final', content: 'A', createdAt: 'x', updatedAt: 'x' } },
+          }) + '\n\n',
+          'id: 3\nevent: item.delta\ndata: ' + JSON.stringify({ sessionID: 's-2', turnID: 't-2', itemID: 'a-cite', data: { delta: 'B' } }) + '\n\n',
+        ], true)
+      }
+      if (url.endsWith('/items')) {
+        return jsonResponse({ result: { session: { id: String(body.input?.sessionID) }, turns: [], items: [], requests: [], eventSeq: 0 } })
+      }
+      throw new Error(`unexpected ${url}`)
+    }))
+
+    hookThread = scope.run(() => useAgentThread(ctxRef, {
+      agent: 'bi-analyst',
+      autoLoadSessions: false,
+      onSessionCreated: () => {
+        if (throwInHook) {
+          throwInHook = false
+          hookThread.newSession()
+          throw new Error('hook switched session')
+        }
+      },
+    }))!
+
+    // Throwing + switching inside onSessionCreated must not append optimistic message to new blank session or call sendTurn.
+    await hookThread.send('Aborted by hook').catch(() => {})
+    expect(hookThread.sessionID.value).toBe('')
+    expect(hookThread.messages.value).toEqual([])
+    expect(sentTo).toEqual([])
+    expect(hookThread.sending.value).toBe(false)
+
+    // On subsequent session, SSE streams citation + text deltas: citationIndex identity must stay stable across text deltas.
+    await hookThread.selectSession('s-2')
+    await flushMicrotasks()
+    const indexAfterTool = hookThread.citationIndex.value
+    expect(indexAfterTool.get('o_4921e695afd4')?.name).toBe('m1')
+    expect(hookThread.messages.value.some(m => m.content === 'AB')).toBe(true)
+    expect(hookThread.citationIndex.value).toBe(indexAfterTool)
+
+    scope.stop()
+  })
 })

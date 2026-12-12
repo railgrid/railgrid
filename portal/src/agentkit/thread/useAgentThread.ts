@@ -169,8 +169,18 @@ export function useAgentThread(
   let followAbort: AbortController | null = null
   let sessionsEpoch = 0
   let sessionsAbort: AbortController | null = null
+  let sendEpoch = 0
+  let respondEpoch = 0
   let respondInFlight = 0
   let initializedEpoch = 0
+
+  function resetInFlightActions(): void {
+    sendEpoch++
+    respondEpoch++
+    sending.value = false
+    responding.value = false
+    respondInFlight = 0
+  }
 
   function abortSessions(): void {
     sessionsEpoch++
@@ -289,6 +299,7 @@ export function useAgentThread(
     if (!client) return
 
     abortFollow()
+    resetInFlightActions()
     const scopeAtStart = scopeEpoch
     const epoch = followEpoch
     const ac = new AbortController()
@@ -330,6 +341,7 @@ export function useAgentThread(
 
   function newSession(): void {
     abortFollow()
+    resetInFlightActions()
     sessionID.value = ''
     optimistic.value = []
     error.value = ''
@@ -353,6 +365,7 @@ export function useAgentThread(
     }
 
     const epochAtStart = scopeEpoch
+    const sendAtStart = ++sendEpoch
     let expectedFollowEpoch = followEpoch
     sending.value = true
     error.value = ''
@@ -360,7 +373,6 @@ export function useAgentThread(
     const clientRequestID = newRequestID()
     const optID = `opt-${clientRequestID}`
     let sid = sessionID.value
-    let createdLocally = false
 
     try {
       if (!sid) {
@@ -382,7 +394,6 @@ export function useAgentThread(
         }
 
         sid = created.id
-        createdLocally = true
         sessionID.value = sid
         abortFollow()
         expectedFollowEpoch = followEpoch
@@ -395,8 +406,11 @@ export function useAgentThread(
         state.value.session = created
         triggerRef(state)
         sessions.value = [created, ...sessions.value.filter(item => item.id !== sid)]
-        options.onSessionCreated?.(created)
         startFollow(client, sid, epoch, ac)
+        options.onSessionCreated?.(created)
+        if (!sameSession(epochAtStart, expectedFollowEpoch, sid)) {
+          return undefined
+        }
       }
 
       const actorID = c.user?.email || c.user?.id || undefined
@@ -424,7 +438,7 @@ export function useAgentThread(
         settleFromState(state.value)
         triggerRef(state)
       }
-      if (!createdLocally && status.value === 'closed' && !followAbort && sameSession(epochAtStart, expectedFollowEpoch, sid)) {
+      if (status.value === 'closed' && !followAbort && sameSession(epochAtStart, expectedFollowEpoch, sid)) {
         const epoch = followEpoch
         const ac = new AbortController()
         followAbort = ac
@@ -438,7 +452,7 @@ export function useAgentThread(
       }
       return undefined
     } finally {
-      if (epochAtStart === scopeEpoch) {
+      if (sendEpoch === sendAtStart) {
         sending.value = false
       }
     }
@@ -472,7 +486,7 @@ export function useAgentThread(
   }
 
   async function continueTurn(content?: string): Promise<void> {
-    if (disposed) return
+    if (disposed || sending.value) return
     const sid = sessionID.value
     const turn = latestTurn.value
     if (!sid || !turn?.id) return
@@ -480,6 +494,8 @@ export function useAgentThread(
     if (!client) return
     const scopeAtStart = scopeEpoch
     const followAtStart = followEpoch
+    const sendAtStart = ++sendEpoch
+    sending.value = true
     error.value = ''
     try {
       const nextTurn = await client.continueTurn(sid, turn.id, {
@@ -500,6 +516,10 @@ export function useAgentThread(
     } catch (err) {
       if (sameSession(scopeAtStart, followAtStart, sid)) {
         error.value = errorMessage(err)
+      }
+    } finally {
+      if (sendEpoch === sendAtStart) {
+        sending.value = false
       }
     }
   }
@@ -529,6 +549,7 @@ export function useAgentThread(
     if (!client) return
     const scopeAtStart = scopeEpoch
     const followAtStart = followEpoch
+    const respondAtStart = respondEpoch
     respondInFlight++
     responding.value = true
     error.value = ''
@@ -547,7 +568,7 @@ export function useAgentThread(
         error.value = errorMessage(err)
       }
     } finally {
-      if (scopeEpoch === scopeAtStart) {
+      if (respondEpoch === respondAtStart) {
         respondInFlight = Math.max(0, respondInFlight - 1)
         responding.value = respondInFlight > 0
       }
@@ -591,7 +612,40 @@ export function useAgentThread(
     return citedObjectsFromItems(state.value.items.values())
   })
 
-  const citationIndex = computed(() => indexCitedObjects(citedObjects.value))
+  let lastCitationIndex = new Map<string, ReturnType<typeof indexCitedObjects> extends Map<string, infer V> ? V : never>()
+
+  const citationIndex = computed(() => {
+    const next = indexCitedObjects(citedObjects.value)
+    if (next.size === lastCitationIndex.size) {
+      let identical = true
+      for (const [k, v] of next) {
+        if (!lastCitationIndex.has(k)) {
+          identical = false
+          break
+        }
+        const prev = lastCitationIndex.get(k) ?? null
+        if (prev === null || v === null) {
+          if (prev !== v) {
+            identical = false
+            break
+          }
+        } else if (
+          prev.uid !== v.uid ||
+          prev.name !== v.name ||
+          prev.resource !== v.resource ||
+          prev.version !== v.version ||
+          (prev.group ?? '') !== (v.group ?? '') ||
+          (prev.namespace ?? '') !== (v.namespace ?? '')
+        ) {
+          identical = false
+          break
+        }
+      }
+      if (identical) return lastCitationIndex
+    }
+    lastCitationIndex = next
+    return next
+  })
 
   const uiArtifacts = computed(() => {
     void state.value.version
@@ -619,9 +673,7 @@ export function useAgentThread(
       scopeEpoch++
       const epoch = scopeEpoch
       abortSessions()
-      sending.value = false
-      responding.value = false
-      respondInFlight = 0
+      resetInFlightActions()
       newSession()
       sessions.value = []
       sessionsError.value = ''
@@ -643,7 +695,7 @@ export function useAgentThread(
         if (requestedID !== sessionID.value) {
           await selectSession(requestedID)
         }
-      } else if (autoSelectLatest && !sessionID.value && followEpoch === followBeforeLoad && sessions.value.length > 0) {
+      } else if (autoSelectLatest && !sending.value && !sessionID.value && followEpoch === followBeforeLoad && sessions.value.length > 0) {
         const first = sessions.value[0]
         if (first?.id) await selectSession(first.id)
       }
@@ -670,10 +722,8 @@ export function useAgentThread(
     disposed = true
     scopeEpoch++
     abortSessions()
+    resetInFlightActions()
     disconnect()
-    sending.value = false
-    responding.value = false
-    respondInFlight = 0
   })
 
   return {

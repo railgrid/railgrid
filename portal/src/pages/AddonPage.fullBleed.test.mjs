@@ -360,3 +360,97 @@ test('AddonPage keeps overlay suppressed across pre-attach, slow-path attach, an
   for (const cb of unmountCallbacks) cb()
   assert.equal(page.overlayStore.addonOverlayMode, 'default')
 })
+
+test('AddonPage does not push destination subPath or assistantAvailable onto outgoing element before detach()', async () => {
+  const seenContexts = []
+  let mountedEl = null
+  const customDoc = {
+    visibilityState: 'visible',
+    addEventListener() {},
+    removeEventListener() {},
+    createElement(tag) {
+      const ctxLog = []
+      let currentCtx = null
+      const el = {
+        tagName: tag,
+        remove() {},
+        get railgridContext() { return currentCtx },
+        set railgridContext(next) {
+          currentCtx = next
+          if (next) ctxLog.push({ addon: next.addon, subPath: next.subPath, assistantAvailable: next.assistantAvailable })
+        },
+        ctxLog,
+      }
+      mountedEl = el
+      seenContexts.push(ctxLog)
+      return el
+    },
+  }
+  const routeRef = ref({ params: { addon: 'ops-copilot', subPath: ['ask'] } })
+  const overlayStore = {
+    available: true,
+    open: false,
+    addonOverlayMode: 'default',
+    setAddonOverlayMode(m) { this.addonOverlayMode = m },
+    openWithDraft() {},
+    openOverlay() {},
+    close() {},
+  }
+  const addonsRef = ref({
+    loaded: true,
+    loading: false,
+    error: '',
+    scope: 'org-1:ws-1',
+    withPages: [
+      { name: 'ops-copilot', displayName: 'Ops Copilot', logo: '', exportName: 'ops-copilot.railgrid.ai' },
+      { name: 'infrastructure', displayName: 'Infrastructure', logo: '', exportName: 'infrastructure.railgrid.ai' },
+    ],
+    load: async () => {},
+  })
+  const tenant = { orgUUID: 'org-1', activeWorkspace: { uuid: 'ws-1', clusterName: 'c-1' } }
+  const auth = { user: { userId: 'u-1', email: 'admin@example.com' }, getValidToken: async () => 'token' }
+  const router = { resolve: target => ({ href: typeof target === 'string' ? target : target.path }), push: async () => {}, replace: async () => {} }
+  const state = new Function(
+    'ref', 'shallowRef', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
+    'useRoute', 'useRouter', 'useAuthStore', 'useTenantStore', 'useThemeStore',
+    'useAddonsStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
+    'useAgentThreadReturn', 'useExpectedObjectCheck',
+    'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
+    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog',
+    'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff', 'takeChatHandoffPayload',
+    'setActiveAddonViewState', 'clearActiveAddonViewState',
+    'POLL_INTERVAL_MS',
+    'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
+    'authFetch', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
+    'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
+    'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink',
+    'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval',
+    `${compiled}
+    mount.value = { appendChild() {} }
+    return { context, getEpoch: () => epoch }`,
+  )(
+    ref, shallowRef, computed, watch, () => {}, () => {},
+    () => routeRef.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
+    () => addonsRef.value, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
+    () => ref(null), () => ref(null),
+    () => false, () => ({ tag: `railgrid-addon-${routeRef.value.params.addon}` }), () => null, async () => {},
+    () => async () => new Response(), () => null, () => [],
+    class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
+    () => {}, () => {}, 5000, () => null, () => ({}), () => 'keep', () => '',
+    async () => new Response(), () => null, () => '', async () => '', () => '',
+    () => '', () => null, t => t, async () => true, () => {},
+    {}, {}, {},
+    'agents', customDoc, {}, { get: () => function Dummy() {} }, () => 1, () => {},
+  )
+
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const copilotEl = mountedEl
+  state.context(state.getEpoch()).setAssistantOverlay('hidden')
+  await new Promise(resolve => setTimeout(resolve, 0))
+
+  // Cross-addon navigation to infrastructure/instances must NOT push destination subPath/assistantAvailable onto copilotEl.
+  routeRef.value.params = { addon: 'infrastructure', subPath: ['instances'] }
+  await new Promise(resolve => setTimeout(resolve, 0))
+
+  assert.equal(copilotEl.ctxLog.some(entry => entry.subPath === 'instances'), false)
+})

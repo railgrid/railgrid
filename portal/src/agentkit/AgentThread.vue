@@ -91,6 +91,7 @@ const shouldHideHostOverlay = computed(() => props.hideHostOverlay ?? props.full
 const overlayHiddenByHost = computed(() =>
   Boolean(shouldHideHostOverlay.value && props.thread.ctx.value?.setAssistantOverlay && !props.thread.ctx.value?.overlay),
 )
+const continuing = ref(false)
 const canSubmit = computed(() => Boolean(draft.value.trim()) && !props.composerDisabled && !props.thread.sending.value)
 
 let cachedRefIndex: ReadonlyMap<string, CitedObject | null> | undefined
@@ -99,26 +100,59 @@ let cachedRefCtx: ResourceCitationContext | null | undefined
 let cachedRefReturnTo: string | undefined
 const cachedRefsByMessage = new Map<string, { content: string; refs: CitedResource[] }>()
 
+function sameCitationIndex(
+  a: ReadonlyMap<string, CitedObject | null> | undefined,
+  b: ReadonlyMap<string, CitedObject | null>,
+): boolean {
+  if (a === b) return true
+  if (!a || a.size !== b.size) return false
+  for (const [k, v] of b) {
+    if (!a.has(k)) return false
+    const prev = a.get(k) ?? null
+    if (prev === null || v === null) {
+      if (prev !== v) return false
+    } else if (
+      prev.uid !== v.uid ||
+      prev.name !== v.name ||
+      prev.resource !== v.resource ||
+      prev.version !== v.version ||
+      (prev.group ?? '') !== (v.group ?? '') ||
+      (prev.namespace ?? '') !== (v.namespace ?? '')
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 const referencesByMessageID = computed(() => {
   const map = new Map<string, CitedResource[]>()
-  if (!props.showReferences) return map
+  if (!props.showReferences) {
+    cachedRefsByMessage.clear()
+    cachedRefIndex = undefined
+    return map
+  }
   const index = props.thread.citationIndex.value
   const ctx = props.thread.ctx.value
   const returnTo = props.thread.returnTo.value
   const currentCatalog = catalog.value
-  if (!index.size) return map
+  if (!index.size) {
+    cachedRefsByMessage.clear()
+    cachedRefIndex = undefined
+    return map
+  }
   if (
-    index !== cachedRefIndex ||
+    !sameCitationIndex(cachedRefIndex, index) ||
     currentCatalog !== cachedRefCatalog ||
     ctx !== cachedRefCtx ||
     returnTo !== cachedRefReturnTo
   ) {
     cachedRefsByMessage.clear()
-    cachedRefIndex = index
     cachedRefCatalog = currentCatalog
     cachedRefCtx = ctx
     cachedRefReturnTo = returnTo
   }
+  cachedRefIndex = index
   const activeIDs = new Set<string>()
   for (const message of props.thread.messages.value) {
     if (message.role !== 'assistant' || !message.content) continue
@@ -252,10 +286,15 @@ async function submitDraft(): Promise<void> {
   }
 }
 
-function onContinue(): void {
-  if (props.composerDisabled || props.thread.sending.value) return
+async function onContinue(): Promise<void> {
+  if (props.composerDisabled || props.thread.sending.value || continuing.value) return
+  continuing.value = true
   pinnedToBottom.value = true
-  void props.thread.continueTurn()
+  try {
+    await props.thread.continueTurn()
+  } finally {
+    continuing.value = false
+  }
 }
 
 function onTextareaKeydown(event: KeyboardEvent): void {
@@ -547,7 +586,7 @@ onBeforeUnmount(() => {
         v-if="thread.canContinue.value"
         type="button"
         class="k-btn k-btn--ghost"
-        :disabled="composerDisabled || thread.sending.value"
+        :disabled="composerDisabled || thread.sending.value || continuing"
         @click="onContinue"
       >
         Continue

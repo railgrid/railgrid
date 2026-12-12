@@ -192,25 +192,30 @@ test('defaultSessionTitle collapses whitespace and truncates safely at 80 runes'
   assert.equal(truncated, `${'🚀'.repeat(40)} ${'a'.repeat(39)}`)
 })
 
-test('buildGenerativeUIHTML injects CSP and runtime outside leading comments and script literals', () => {
-  // 1. Comment containing fake <head> must not trap the CSP meta tag inside a comment.
-  const commentBypass = '<!-- <head> --><html><head><title>x</title></head><body><iframe srcdoc="x"></iframe></body></html>'
-  const hardened = genUIHost.buildGenerativeUIHTML(commentBypass, { theme: 'dark', placement: 'workbench' })
-  assert.match(hardened, /^<!doctype html><!-- <head> --><html><head><meta charset="utf-8">/)
-  assert.doesNotMatch(hardened, /<!--[\s\S]*Content-Security-Policy[\s\S]*-->/)
-
-  // 2. Fragment with <script> mentioning <html>/<head>/</body> must keep literals intact and place CSP in real <head>.
-  const scriptLiteral = '<script>const s = "<html><head></head></body>";</script><div id="v">ok</div>'
-  const wrapped = genUIHost.buildGenerativeUIHTML(scriptLiteral, { theme: 'light', placement: 'inline' })
-  assert.match(wrapped, /^<!doctype html><html class="light"><head><meta charset="utf-8">[\s\S]*<\/head><body><script>const s = "<html><head><\/head><\/body>";<\/script><div id="v">ok<\/div><script data-railgrid-ui-host>/)
-
-  // 3. Full doc with "</body>" inside script injects host runtime before the real closing </body>, not inside script.
-  const realBodyEnd = '<html><head></head><body><script>const tag = "</body>";</script><p>hi</p></body></html>'
-  const bodyInjected = genUIHost.buildGenerativeUIHTML(realBodyEnd, { theme: 'light', placement: 'inline' })
-  assert.match(bodyInjected, /const tag = "<\/body>";<\/script><p>hi<\/p><script data-railgrid-ui-host>[\s\S]*<\/script><\/body><\/html>$/)
+test('buildGenerativeUIHTML places CSP and runtime in leading trusted <head> before all HTML5 edge cases', () => {
+  const cases = [
+    '<!-- <head> --><html><head><title>x</title></head><body><iframe srcdoc="x"></iframe></body></html>',
+    '<!--><body><iframe srcdoc="pwn"></iframe><!-- --><html><head></head><body></body></html>',
+    '<!-- x --!><body><iframe srcdoc="pwn"></iframe><!-- --><html><head></head><body></body></html>',
+    '<head \' ><body><iframe srcdoc="pwn"></iframe></body>',
+    '\uFEFF<!doctype html><html><head></head><body><p>bom</p></body></html>',
+    '<html><head></head><body><textarea></body></textarea><script>const tag = "</body>";</script></body></html>',
+    '<div id="v">fragment</div>',
+  ]
+  for (const input of cases) {
+    const out = genUIHost.buildGenerativeUIHTML(input, { theme: 'dark', placement: 'inline' })
+    const headClose = out.indexOf('</head>')
+    const metaPos = out.indexOf('http-equiv="Content-Security-Policy"')
+    const runtimePos = out.indexOf('<script data-railgrid-ui-host>')
+    assert.ok(out.startsWith('<!doctype html><html class="dark"><head><meta charset="utf-8">'), `missing trusted preamble for: ${input}`)
+    assert.ok(metaPos > 0 && metaPos < headClose, `CSP meta must precede </head> for: ${input}`)
+    assert.ok(runtimePos > metaPos && runtimePos < headClose, `runtime script must precede </head> for: ${input}`)
+    assert.equal(out.includes('\uFEFF'), false, 'BOM must be stripped')
+    assert.equal(out.match(/<!doctype\b/gi)?.length, 1, 'exactly one doctype should be emitted')
+  }
 })
 
-test('AgentKit components, styles, and accessibility markers match Round 1 guarantees', async () => {
+test('AgentKit components, styles, and accessibility markers match Round 1 & 2 guarantees', async () => {
   const markdownSrc = await readFile(path.join(here, 'AgentMarkdown.vue'), 'utf8')
   assert.doesNotMatch(markdownSrc, /citationIndex\.size > 0/, 'AgentMarkdown must always run renderAssistantReply to downgrade unverified #resource= links')
 
@@ -218,9 +223,10 @@ test('AgentKit components, styles, and accessibility markers match Round 1 guara
   assert.match(threadSrc, /activeSetter !== nextSetter/, 'AgentThread createContextToggle must compare setter identity across shallow context clones')
   assert.match(threadSrc, /props\.thread\.state\.value\.version/, 'AgentThread auto-scroll should track state.version')
   assert.match(threadSrc, /props\.thread\.sessionID\.value/, 'AgentThread auto-scroll should reset on sessionID switch')
-  assert.match(threadSrc, /CITATION_LINK_PREFIX/, 'AgentThread referencesByMessageID should short-circuit and memoize messages without citations')
+  assert.match(threadSrc, /sameCitationIndex/, 'AgentThread referencesByMessageID should compare citationIndex structurally')
   assert.match(threadSrc, /draft\.value = text/, 'AgentThread submitDraft should restore draft when send or steer fails')
   assert.match(threadSrc, /cancelRequested/, 'AgentThread should render stopping state when interrupt was requested')
+  assert.match(threadSrc, /continuing\.value/, 'AgentThread Continue button must guard concurrent continue clicks')
 
   const requestCardSrc = await readFile(path.join(here, 'AgentRequestCard.vue'), 'utf8')
   assert.match(requestCardSrc, /<span :id="`\$\{id\}-question-heading`" class="k-ai-request-card__heading-title">/, 'Question heading ID must exclude nav controls')
@@ -230,12 +236,14 @@ test('AgentKit components, styles, and accessibility markers match Round 1 guara
   assert.match(requestCardSrc, /:aria-labelledby="`\$\{id\}-single-prompt`"/, 'Single-question choices fieldset must link prompt label')
 
   const threadCss = await readFile(path.join(here, 'thread.css'), 'utf8')
+  assert.match(threadCss, /\.k-ai-request-card__form,\s*\.k-ai-request-card__choices\s*\{\s*display:\s*grid;/, '.k-ai-request-card__form must keep display: grid')
+  assert.equal(threadCss.match(/\.k-ai-request-card__heading-title\b/g)?.length, 1, 'heading-title rule must appear once')
   assert.match(threadCss, /\.k-ai-request-card__choice:focus-within\b/, 'Radio choice card needs visible keyboard focus ring')
   assert.match(threadCss, /\.k-ai-genui--workbench\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0, 1fr\)/, 'Workbench GenUI frame needs explicit grid-template-rows')
   assert.match(threadCss, /:where\(\s*\.addon-page > \.flex-col > :has\(\.k-ai-thread--full-bleed\)/, 'Full-bleed ancestor flex rules must use zero-specificity :where()')
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 77\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*77;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 78\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*78;/)
 })

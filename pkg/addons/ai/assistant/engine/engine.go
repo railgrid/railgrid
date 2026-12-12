@@ -513,7 +513,7 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 			return err
 		}
 		if e.cfg.AutoTitle && parent == "" && strings.TrimSpace(session.Title) == "" {
-			return e.maybeAutoTitle(eventCtx, scope, viewer, sessionID, req.Content)
+			e.maybeAutoTitle(eventCtx, scope, viewer, sessionID, req.Content)
 		}
 		return nil
 	}
@@ -524,35 +524,27 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	if ok {
 		return view(launched), nil
 	}
-	if err := emitStart(ctx, turn); err != nil {
+	if err := emitStart(context.WithoutCancel(ctx), turn); err != nil {
 		return assistant.Turn{}, err
 	}
 	return view(turn), nil
 }
 
-func (e *Engine) maybeAutoTitle(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID, content string) error {
+func (e *Engine) maybeAutoTitle(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID, content string) {
 	fallbackTitle := defaultSessionTitle(content)
 	if fallbackTitle == "" {
-		return nil
+		return
 	}
-	current, err := e.cfg.Store.GetSession(ctx, scope, viewer, sessionID)
+	titleCtx := context.WithoutCancel(ctx)
+	current, err := e.cfg.Store.GetSession(titleCtx, scope, viewer, sessionID)
+	if err != nil || strings.TrimSpace(current.Title) != "" {
+		return
+	}
+	updated, err := e.cfg.Store.UpdateSession(titleCtx, scope, sessionID, store.SessionUpdate{Title: &fallbackTitle})
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
-		return err
+		return
 	}
-	if strings.TrimSpace(current.Title) != "" {
-		return nil
-	}
-	updated, err := e.cfg.Store.UpdateSession(ctx, scope, sessionID, store.SessionUpdate{Title: &fallbackTitle})
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
-		return err
-	}
-	return e.event(ctx, scope.Cluster, sessionID, "", "", assistant.EventSessionUpdated, map[string]any{"session": updated})
+	_ = e.event(titleCtx, scope.Cluster, sessionID, "", "", assistant.EventSessionUpdated, map[string]any{"session": updated})
 }
 
 const maxAutoSessionTitleRunes = 80
