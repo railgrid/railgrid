@@ -676,7 +676,6 @@ onBeforeUnmount(() => {
       <template v-if="progressVisible" #progress>
         <span v-if="failurePresentation" class="sr-only" :role="failurePhase === 'failed' ? 'alert' : 'status'">{{ failurePresentation.title }}</span>
         <AITurnProgress
-          class="k-ai-turn-progress--divided"
           :turn-id="message.id"
           :status="progressStatus"
           :duration="progressDuration"

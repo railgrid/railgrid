@@ -790,6 +790,7 @@ const canRenameActive = computed(() => !!activeSession.value)
 function startRename(id = sessionID.value): void {
   if (renameBusy.value) return
   const session = sessions.value.find(item => item.id === id)
+    ?? (id && id === sessionID.value && chat.value?.session?.id === id ? chat.value.session : undefined)
   if (!session) return
   renameTarget.value = { id, title: sessionLabel(session) }
   renameError.value = ''
@@ -812,6 +813,10 @@ async function saveRename(title: string, target = renameTarget.value): Promise<v
     if (!authorityIsCurrent(authority) || props.name !== name) return
     const index = sessions.value.findIndex(item => item.id === target.id)
     if (index >= 0) sessions.value.splice(index, 1, { ...sessions.value[index], ...session })
+    if (chat.value?.session?.id === target.id) {
+      chat.value.session = { ...chat.value.session, ...session }
+      chatVersion.value++
+    }
     if (renameTarget.value === target) cancelRename()
   } catch (error) {
     if (authorityIsCurrent(authority) && renameTarget.value === target) renameError.value = `Could not rename chat: ${(error as Error).message}`
@@ -2024,6 +2029,7 @@ function setDraft(text: string): void {
 
 defineExpose({
   startNewChat: createConversation,
+  startRename: () => startRename(),
   applyDraft,
   setDraft,
   sendPrompt,
