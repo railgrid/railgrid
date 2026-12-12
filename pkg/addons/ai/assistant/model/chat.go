@@ -47,6 +47,8 @@ type chatMessage struct {
 	ToolCallID string         `json:"tool_call_id,omitempty"`
 }
 
+const googleSkipThoughtSignature = "skip_thought_signature_validator"
+
 type chatToolCall struct {
 	Index    *int   `json:"index,omitempty"`
 	ID       string `json:"id,omitempty"`
@@ -55,6 +57,23 @@ type chatToolCall struct {
 		Name      string `json:"name,omitempty"`
 		Arguments string `json:"arguments,omitempty"`
 	} `json:"function"`
+	ExtraContent *chatToolCallExtra `json:"extra_content,omitempty"`
+}
+
+type chatToolCallExtra struct {
+	Google *chatToolCallGoogleExtra `json:"google,omitempty"`
+}
+
+type chatToolCallGoogleExtra struct {
+	ThoughtSignature string `json:"thought_signature,omitempty"`
+}
+
+func sendGoogleThoughtSignature(s resolve.Settings) bool {
+	return s.Type == aiv1alpha1.ModelProviderGoogle
+}
+
+func fallbackGoogleThoughtSignature(s resolve.Settings) bool {
+	return s.Type == aiv1alpha1.ModelProviderGoogle
 }
 
 type chatTool struct {
@@ -133,7 +152,17 @@ func chatBody(s resolve.Settings, req Request) chatRequest {
 			var tc chatToolCall
 			tc.ID, tc.Type = call.ID, "function"
 			tc.Function.Name, tc.Function.Arguments = call.Name, call.Arguments
+			if call.ThoughtSignature != "" && sendGoogleThoughtSignature(s) {
+				tc.ExtraContent = &chatToolCallExtra{
+					Google: &chatToolCallGoogleExtra{ThoughtSignature: call.ThoughtSignature},
+				}
+			}
 			cm.ToolCalls = append(cm.ToolCalls, tc)
+		}
+		if m.Role == runtime.RoleAssistant && len(cm.ToolCalls) > 0 && cm.ToolCalls[0].ExtraContent == nil && fallbackGoogleThoughtSignature(s) {
+			cm.ToolCalls[0].ExtraContent = &chatToolCallExtra{
+				Google: &chatToolCallGoogleExtra{ThoughtSignature: googleSkipThoughtSignature},
+			}
 		}
 		if m.Role == runtime.RoleAssistant && m.Content == "" && len(m.ToolCalls) > 0 {
 			cm.Content = nil
@@ -169,6 +198,7 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 	var out Response
 	var content, reasoning strings.Builder
 	calls := map[int]*runtime.ToolCall{}
+	lastIndex := -1
 	reported, done := false, false
 	err = readEvents(resp.Body, func(_, data string) (bool, error) {
 		if data == "[DONE]" {
@@ -200,10 +230,16 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 			}
 			for _, tc := range d.ToolCalls {
 				*started = true
-				index := len(calls)
-				if tc.Index != nil {
+				var index int
+				switch {
+				case tc.Index != nil:
 					index = *tc.Index
+				case lastIndex >= 0 && tc.ID == "" && tc.Function.Name == "":
+					index = lastIndex
+				default:
+					index = len(calls)
 				}
+				lastIndex = index
 				call := calls[index]
 				if call == nil {
 					call = &runtime.ToolCall{}
@@ -216,6 +252,9 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 					call.Name += tc.Function.Name
 				}
 				call.Arguments += tc.Function.Arguments
+				if tc.ExtraContent != nil && tc.ExtraContent.Google != nil && tc.ExtraContent.Google.ThoughtSignature != "" {
+					call.ThoughtSignature = tc.ExtraContent.Google.ThoughtSignature
+				}
 			}
 		}
 		return false, nil
