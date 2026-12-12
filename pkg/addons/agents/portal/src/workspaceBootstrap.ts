@@ -1,13 +1,16 @@
 // Zero-friction Workspace Assistant bootstrap and model readiness helpers
 // for Threads and the docked Agents side panel when a workspace has 0 agents.
 
+import {
+  DEFAULT_WORKSPACE_AGENT,
+  DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS,
+} from '@portal/portalkit/agentIdentity'
 import { chatModels, isHarnessProviderType, modelReady } from './agent-config'
 import { APP_BUILDER_ROLE, ApiError, type ApiClient } from './api'
 import type { AppStore } from './store'
 import type { Model } from './types'
 
-export const DEFAULT_WORKSPACE_AGENT = 'workspace-assistant'
-export const DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS = 150
+export { DEFAULT_WORKSPACE_AGENT, DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS }
 
 /**
  * Selects the best chat model from `store` in priority order:

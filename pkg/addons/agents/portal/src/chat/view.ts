@@ -93,7 +93,10 @@ export function authorLabel(actorID: string | undefined, user: { id?: string; em
   return formatAIMessageAuthor(actor)
 }
 
-// Matches toolLimitNotice in pkg/addons/ai/assistant/runtime/{model,adk}.
+// Matches runtime.StopReasonToolLimit in pkg/addons/ai/assistant/runtime.
+export const STOP_REASON_TOOL_LIMIT = 'tool_limit'
+
+// Fallback for historical turns stored before item.data.stopReason existed.
 export const TOOL_LIMIT_NOTICE = '[stopped: reached the tool-call limit for one turn]'
 
 // stoppedAtToolLimit reports whether latest finished by hitting the
@@ -103,6 +106,7 @@ export function stoppedAtToolLimit(latest: Turn | undefined, messages: readonly 
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
     if (message.role === 'assistant' && message.turnID === latest.id) {
+      if (message.stopReason) return message.stopReason === STOP_REASON_TOOL_LIMIT
       return message.content.trim() === TOOL_LIMIT_NOTICE
     }
   }

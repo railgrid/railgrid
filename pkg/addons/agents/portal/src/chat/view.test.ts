@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatMessage, Turn } from '../types'
 import { emptyChatState } from './reducer'
 import {
-  TOOL_LIMIT_NOTICE, authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, inlineMessageParts, mergeOptimistic, readChatDraft, replyText,
+  STOP_REASON_TOOL_LIMIT, TOOL_LIMIT_NOTICE, authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, inlineMessageParts, mergeOptimistic, readChatDraft, replyText,
   sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, stoppedAtToolLimit, workingLabel, writeChatDraft,
 } from './view'
 
@@ -54,6 +54,22 @@ describe('workingLabel', () => {
     expect(canContinue(turn('completed'), undefined)).toBe(false)
     expect(canContinue(turn('interrupted'), turn('running'))).toBe(false)
 
+    const structuredLimitMessage: ChatMessage = {
+      id: 'm0',
+      role: 'assistant',
+      turnID: 't0',
+      stopReason: STOP_REASON_TOOL_LIMIT,
+      content: 'Stopped after hitting the round budget.',
+      tools: [],
+    }
+    const otherStopReasonMessage: ChatMessage = {
+      id: 'm0b',
+      role: 'assistant',
+      turnID: 't0b',
+      stopReason: 'other',
+      content: TOOL_LIMIT_NOTICE,
+      tools: [],
+    }
     const limitMessage: ChatMessage = {
       id: 'm1',
       role: 'assistant',
@@ -76,6 +92,9 @@ describe('workingLabel', () => {
       tools: [],
     }
 
+    expect(stoppedAtToolLimit(turn('completed', { id: 't0' }), [structuredLimitMessage])).toBe(true)
+    expect(canContinue(turn('completed', { id: 't0' }), undefined, [structuredLimitMessage])).toBe(true)
+    expect(stoppedAtToolLimit(turn('completed', { id: 't0b' }), [otherStopReasonMessage])).toBe(false)
     expect(stoppedAtToolLimit(turn('completed', { id: 't1' }), [limitMessage])).toBe(true)
     expect(canContinue(turn('completed', { id: 't1' }), undefined, [limitMessage])).toBe(true)
     expect(canContinue(turn('completed', { id: 't1' }), turn('running'), [limitMessage])).toBe(false)

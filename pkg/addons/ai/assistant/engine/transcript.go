@@ -26,8 +26,9 @@ import (
 
 // messageData is the Data of an agent message item.
 type messageData struct {
-	ToolCalls []runtime.ToolCall `json:"toolCalls,omitempty"`
-	Model     string             `json:"model,omitempty"`
+	ToolCalls  []runtime.ToolCall `json:"toolCalls,omitempty"`
+	Model      string             `json:"model,omitempty"`
+	StopReason string             `json:"stopReason,omitempty"`
 }
 
 // toolData is the Data of a tool call item.
