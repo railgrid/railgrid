@@ -42,12 +42,14 @@ Rules:
    - Radii: cards `6px`, controls `4px`, badges `3px`. Add
      `padding-bottom: 72px` on chat/page shells so bottom-right controls stay
      clear of the console's floating assistant button. Icons: `lucide-vue-next`.
-   For conversational pages (`Uses: agents`), import `@portal/agentkit/agentClient`
-   (`createAgentChatClient`, `projectAgentTurns` — unwraps `sessions`/`items`,
-   filters empty commentary items, formats tool JSON, and aggregates
-   `data.sources` across tool calls), `@portal/agentkit/{AIConversationTurn,AIMessage,AITranscriptActivity,AIResourceReferences,AIConversationComposer}.vue`,
-   and `@portal/agentkit/resourceCitations` (`indexCitedObjects`,
-   `renderResourceCitations`).
+   For conversational pages (`Uses: agents`), prefer `useAgentThread` from
+   `@portal/agentkit/thread` + `<AgentThread>` from
+   `@portal/agentkit/AgentThread.vue` (with `#composer`, `#tool-call`,
+   `#message-actions`, `#request`, and `#empty` slots — handling snapshots, SSE
+   reconnects, GFM Markdown, `[name](#resource=o_...)` citations, approvals,
+   and `render_ui` widgets automatically). `<AgentMarkdown>`,
+   `<AgentRequestCard>`, `<AgentGenerativeUIView>`, `@portal/agentkit/markdown`,
+   and `@portal/agentkit/agentClient` are also vendored for custom views.
 3. **The element's name is the console's.** `main.ts` defines
    `elementTag(document.currentScript)`: the name in the `<script>`'s
    `data-railgrid-element` attribute (an organization's add-on is named by

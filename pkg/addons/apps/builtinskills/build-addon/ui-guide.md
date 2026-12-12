@@ -47,22 +47,43 @@ styles track both Light (default) and Dark Console themes seamlessly:
 
 ## 3. Conversational Views (`Uses: agents`) with `@portal/agentkit`
 
-Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops or dump JSON when wrapping Railgrid `agents`. Import from the vendored `@portal/agentkit` package:
+Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops, regex Markdown, or `JSON.stringify(item)` cards when wrapping Railgrid `agents`. Import the headless engine and slotted components from the vendored `@portal/agentkit` package:
 
-- **Client, SSE streaming, and turn projection (`@portal/agentkit/agentClient`):**
-  - `createAgentChatClient(ctx, agentName)` provides:
-    - `listSessions()` (unwraps `{ items }` cleanly)
-    - `createSession()`
-    - `getSnapshot(sessionID)` (returns `{ session, items, turns, requests, eventSeq }`)
-    - `sendTurn(sessionID, content)`
-    - `subscribeEvents(sessionID, afterSequence, onEvent)` (handles `ctx.fetch` SSE frames)
-  - `projectAgentTurns(items, turns)` groups transcript items by `turnID` and:
-    - filters out empty tool-dispatch commentary `agent_message` items (so the UI never renders blank `ASSISTANT` cards above tool calls),
-    - parses and pretty-prints JSON-stringified `tool_call` arguments (`formatStructuredValue`) instead of showing escaped `"{\"foo\":...}"` strings, and
-    - aggregates `data.sources` across all settled `tool_call` items in the turn so `[label](#resource=o_...)` citations in the final answer resolve cleanly.
-- **Resource Citations (`@portal/agentkit/resourceCitations` & `@portal/agentkit/useResourceRouteCatalog`):**
-  - Build a lookup map with `indexCitedObjects(turn.sources)` and resolve `[name](#resource=o_...)` anchors via `renderResourceCitations(sanitizedHTML, { index, catalog, ctx, returnTo })` or `AIResourceReferences.vue` chips so cited workspace resources open their native Console pages.
-- **Native Conversation Components:** Use `AIMessage.vue`, `AIConversationTurn.vue`, `AITranscriptActivity.vue`, `AIActivityDisclosure.vue`, `AIResourceReferences.vue`, and `AIConversationComposer.vue` from `@portal/agentkit/...` rather than inventing custom message boxes.
+- **Recommended — Headless Engine + Slotted `<AgentThread>` (`@portal/agentkit/thread` + `@portal/agentkit/AgentThread.vue`):**
+  - `useAgentThread(() => props.ctx, { agent: () => selectedAgent, autoSelectLatest: true, returnTo: () => props.ctx?.subPath })` manages sessions, atomic snapshots, SSE reconnects (`lastSeq`), optimistic user turns, Approval/Ask-User responses (`respond`), `send`, `steer`, `continueTurn`, `interrupt`, `citationIndex`, and `uiArtifacts`.
+  - `<AgentThread :thread="thread">` renders GFM tables, hardened Markdown (`<AgentMarkdown>`), resolved `[name](#resource=o_...)` citations + `<AIResourceReferences>`, interactive Approval/Question cards (`<AgentRequestCard>`), sandboxed `render_ui` widgets (`<AgentGenerativeUIView>`), and an accessible composer — with scoped slots at every boundary (`#empty`, `#turn`, `#user-message`, `#tool-call`, `#tool-details`, `#assistant-message`, `#tool-ui`, `#request`, `#message-actions`, `#composer-before`, `#composer`, `#composer-actions`):
+
+  ```vue
+  <script setup lang="ts">
+  import AgentThread from '@portal/agentkit/AgentThread.vue'
+  import { useAgentThread } from '@portal/agentkit/thread'
+
+  const props = defineProps<{ ctx: AddonContext; agentName: string }>()
+  const thread = useAgentThread(() => props.ctx, {
+    agent: () => props.agentName,
+    returnTo: () => props.ctx.subPath,
+  })
+  </script>
+
+  <template>
+    <AgentThread :thread="thread" placeholder="Ask about your data…">
+      <template #composer-before="{ send, busy }">
+        <button class="k-btn k-btn--ghost" :disabled="busy" @click="send('Top revenue drivers')">
+          Top revenue drivers
+        </button>
+      </template>
+      <template #message-actions="{ message, references }">
+        <button v-if="message.content" class="k-btn k-btn--ghost" @click="saveInsight(message, references)">
+          Save as Insight
+        </button>
+      </template>
+    </AgentThread>
+  </template>
+  ```
+
+- **Standalone building blocks & low-level client:**
+  - `<AgentMarkdown>` (hardened `marked` + `DOMPurify` + citation clicks + code copy), `<AgentRequestCard>` (Approval / Ask-User UI), and `<AgentGenerativeUIView>` (sandboxed iframe host) can also be composed directly inside custom layouts.
+  - `@portal/agentkit/agentClient` (`createAgentChatClient`, `projectAgentTurns`, `formatStructuredValue`) and `@portal/agentkit/markdown` (`renderAssistantReply`, `sanitizedMarkdown`) remain available when you need lower-level control.
 
 ---
 

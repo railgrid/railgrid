@@ -91,6 +91,8 @@ while IFS= read -r file; do
 done < <(find "${CONSOLE_SRC}/portalkit" -type f \( -name '*.ts' -o -name '*.vue' \) ! -name '*.test.*' | sort)
 agentkit_seeds=(
     agentkit/agentClient.ts
+    agentkit/markdown.ts
+    agentkit/generativeUIHost.ts
     agentkit/styles.ts
     agentkit/ai.ts
     agentkit/activity.ts
@@ -98,11 +100,16 @@ agentkit_seeds=(
     agentkit/composer.ts
     agentkit/resourceCitations.ts
     agentkit/useResourceRouteCatalog.ts
+    agentkit/AgentMarkdown.vue
+    agentkit/AgentRequestCard.vue
+    agentkit/AgentGenerativeUIView.vue
+    agentkit/AgentThread.vue
     agentkit/AIMessage.vue
     agentkit/AIConversationTurn.vue
     agentkit/AIConversationLayout.vue
     agentkit/AIConversationHeader.vue
     agentkit/AIConversationRail.vue
+    agentkit/AIConversationStatus.vue
     agentkit/AITranscript.vue
     agentkit/AITranscriptActivity.vue
     agentkit/AIActivityDisclosure.vue
@@ -112,6 +119,9 @@ agentkit_seeds=(
     agentkit/AIResourceReferences.vue
     agentkit/AIComposer.vue
     agentkit/AIConversationComposer.vue
+    agentkit/thread/index.ts
+    agentkit/thread/useAgentThread.ts
+    agentkit/thread/activity.ts
 )
 seeds+=("${agentkit_seeds[@]}")
 while IFS= read -r spec; do

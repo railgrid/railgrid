@@ -30,7 +30,8 @@ const citations = await load('resourceCitations.ts', {
   './addonScript': scripts,
 })
 void routes
-const clientMod = await load('agentClient.ts', { './resourceCitations': citations })
+const sse = await load('thread/sse.ts')
+const clientMod = await load('agentClient.ts', { './resourceCitations': citations, './thread/sse': sse })
 const { createAgentChatClient, formatStructuredValue, projectAgentTurns } = clientMod
 
 function jsonResponse(body, status = 200) {
@@ -207,4 +208,66 @@ test('subscribeEvents ignores non-object JSON, non-numeric IDs, and stops cleanl
   assert.equal(events[0].turnID, 't1')
   assert.equal(events[0].seq, undefined)
   assert.equal(events[0].type, 'notice')
+})
+
+test('steer, continueTurn, respond, and events stream wrap engine verbs consistently', async () => {
+  const calls = []
+  const client = createAgentChatClient({
+    cluster: 'c1',
+    fetch: async (url, init) => {
+      if (url.endsWith('/steer')) {
+        calls.push({ url, body: JSON.parse(init.body) })
+        return jsonResponse({ result: { item: { id: 'st-1', type: 'user_message', status: 'completed', content: 'Focus on Q4' } } })
+      }
+      if (url.endsWith('/continue')) {
+        calls.push({ url, body: JSON.parse(init.body) })
+        return jsonResponse({ result: { turn: { id: 't-2', status: 'running' } } })
+      }
+      if (url.endsWith('/respond')) {
+        calls.push({ url, body: JSON.parse(init.body) })
+        return jsonResponse({ result: { request: { id: 'req-9', state: 'resolved', response: { approved: true } } } })
+      }
+      if (url.includes('/events')) {
+        const enc = new TextEncoder()
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(enc.encode('data: {bad-json\n\n'))
+            controller.enqueue(enc.encode('id: 10\nevent: item.delta\ndata: {"sessionID":"s-1","itemID":"m-1","data":{"delta":"hello"}}\n\n'))
+            controller.close()
+          },
+        })
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      throw new Error(`unexpected url ${url}`)
+    },
+  }, 'assistant')
+
+  const steered = await client.steer('s-1', 'Focus on Q4', { turnID: 't-1', clientRequestID: 'cr-1' })
+  assert.equal(steered.id, 'st-1')
+  assert.deepEqual(calls[0].body, {
+    input: { sessionID: 's-1', content: 'Focus on Q4', turnID: 't-1', clientRequestID: 'cr-1' },
+  })
+
+  const continued = await client.continueTurn('s-1', 't-1', { content: 'Keep going', clientRequestID: 'cr-2' })
+  assert.equal(continued.id, 't-2')
+  assert.deepEqual(calls[1].body, {
+    input: { sessionID: 's-1', turnID: 't-1', content: 'Keep going', clientRequestID: 'cr-2' },
+  })
+
+  const responded = await client.respond('s-1', { requestID: 'req-9', approved: true, note: 'ok' })
+  assert.equal(responded.id, 'req-9')
+  assert.equal(responded.state, 'resolved')
+  assert.deepEqual(calls[2].body, {
+    input: { sessionID: 's-1', requestID: 'req-9', approved: true, note: 'ok' },
+  })
+
+  let opened = false
+  const received = []
+  for await (const ev of client.events('s-1', 0, undefined, () => { opened = true })) {
+    received.push(ev)
+  }
+  assert.equal(opened, true)
+  assert.equal(received.length, 1)
+  assert.equal(received[0].seq, 10)
+  assert.equal(received[0].type, 'item.delta')
 })
