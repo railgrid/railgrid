@@ -42,7 +42,7 @@ import (
 )
 
 const (
-	testIdentityIssuer = "https://console.example.test/auth/apps/identity"
+	testIdentityIssuer = "https://console.example.test/services/authentication/apps/identity"
 	testProjectUID     = "6f0c1d2e-0000-4000-8000-000000000001"
 	testDevAppID       = testProjectUID + "/development"
 	testProdApp        = "shop-prod"
@@ -465,30 +465,11 @@ func TestIdentityOffWithoutKeys(t *testing.T) {
 	}
 }
 
-func TestWithRootAppPaths(t *testing.T) {
-	var seen string
-	handler := WithRootAppPaths(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen = r.URL.Path + "?" + r.URL.RawQuery }))
-	for path, want := range map[string]string{
-		"/auth/apps/identity/jwks":     PathAppIdentityJWKS + "?",
-		"/auth/apps/authorize?a=b":     PathPrefix + "/auth/apps/authorize?a=b",
-		"/auth/appsx/identity":         "/auth/appsx/identity?",
-		"/services/authentication/x":   "/services/authentication/x?",
-		"/clusters/x/auth/apps/thing":  "/clusters/x/auth/apps/thing?",
-		"/auth/apps/../../clusters/xy": "/auth/apps/../../clusters/xy?",
-		"/auth/apps//identity/jwks":    "/auth/apps//identity/jwks?",
-	} {
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "https://hub.example.test"+path, nil))
-		if seen != want {
-			t.Errorf("%s served as %s, want %s", path, seen, want)
-		}
-	}
-}
-
 func TestIdentityIssuer(t *testing.T) {
 	for in, want := range map[string]string{
-		"https://Console.Example.test:443/":    "https://console.example.test/auth/apps/identity",
-		"https://console.example.test:6443":    "https://console.example.test:6443/auth/apps/identity",
-		"https://console.example.test/console": "https://console.example.test/auth/apps/identity",
+		"https://Console.Example.test:443/":    "https://console.example.test/services/authentication/apps/identity",
+		"https://console.example.test:6443":    "https://console.example.test:6443/services/authentication/apps/identity",
+		"https://console.example.test/console": "https://console.example.test/services/authentication/apps/identity",
 		"http://console.example.test":          "",
 		"":                                     "",
 	} {

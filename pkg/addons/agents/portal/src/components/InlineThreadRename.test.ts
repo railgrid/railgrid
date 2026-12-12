@@ -123,6 +123,15 @@ function mountAgentChatInlineRename(options: {
   const props = reactive({ name: 'helper' })
   const sessions = ref(options.sessions ?? [{ id: 's-1', title: 'Initial thread' }])
   const sessionID = ref(options.sessionID ?? 's-1')
+  const pendingTitles = ref<Record<string, string>>({})
+  const clearPendingTitle = (id: string) => {
+    if (!(id in pendingTitles.value)) return
+    const next = { ...pendingTitles.value }
+    delete next[id]
+    pendingTitles.value = next
+  }
+  const sessionDisplayTitle = (s: { id: string; title?: string }) =>
+    s.title?.trim() || pendingTitles.value[s.id] || sessionLabel(s)
   const emit = vi.fn()
   const toast = vi.fn()
   const editSession = vi.fn(options.editSessionImpl ?? (async (_agent: string, req: { sessionID: string; title?: string }) => ({
@@ -134,7 +143,7 @@ function mountAgentChatInlineRename(options: {
   const scope = effectScope()
   const state = scope.run(() => new Function(
     'computed', 'ref', 'shallowRef', 'watch',
-    'props', 'sessions', 'sessionID', 'sessionLabel', 'emit', 'toast',
+    'props', 'sessions', 'sessionID', 'pendingTitles', 'clearPendingTitle', 'sessionLabel', 'sessionDisplayTitle', 'emit', 'toast',
     'emptyChatState', 'captureAuthority', 'authorityIsCurrent',
     `${compiled}
     return {
@@ -144,7 +153,7 @@ function mountAgentChatInlineRename(options: {
     }`,
   )(
     computed, ref, shallowRef, watch,
-    props, sessions, sessionID, sessionLabel, emit, toast,
+    props, sessions, sessionID, pendingTitles, clearPendingTitle, sessionLabel, sessionDisplayTitle, emit, toast,
     () => ({ sessionID: sessionID.value, session: undefined }),
     () => authority,
     () => true,

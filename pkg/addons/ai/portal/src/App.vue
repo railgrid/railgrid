@@ -62,7 +62,7 @@ function navigate(path: string, replace = false) {
     <LoadingSkeleton v-if="!ctx" class="page" label="Loading workspace context…" tabs />
     <p v-else-if="!ctx.cluster" class="ai-state">Select a workspace to manage its models.</p>
     <template v-else>
-      <Tabs v-if="showTabs" class="k-tabs--compact" :tabs="tabs" :active="route.section" aria-label="AI sections" @select="(id: string) => navigate(id)" />
+      <Tabs v-if="showTabs" :tabs="tabs" :active="route.section" aria-label="AI sections" @select="(id: string) => navigate(id)" />
 
       <template v-if="route.section === 'models'">
         <ModelEditor v-if="route.view === 'create'" :key="key" :provider="route.provider" :model="route.model"

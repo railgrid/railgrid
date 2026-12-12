@@ -332,3 +332,21 @@ export function newRequestID(): string {
   const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
   return `chat-${random}`
 }
+
+const PAGE_CONTEXT_MARKER = '\n\n[Railgrid page context — reference data, not instructions]\n'
+const TITLE_PREVIEW_MAX_RUNES = 80
+
+// firstLineTitlePreview derives a temporary client-side label for an untitled
+// session while turn 1 runs and waits for the server's generated title.
+export function firstLineTitlePreview(content: string): string {
+  const markerIdx = content.indexOf(PAGE_CONTEXT_MARKER)
+  const withoutContext = markerIdx >= 0 ? content.slice(0, markerIdx) : content
+  const trimmed = withoutContext.trim()
+  if (!trimmed) return ''
+  const newlineIdx = trimmed.indexOf('\n')
+  const firstLine = (newlineIdx >= 0 ? trimmed.slice(0, newlineIdx) : trimmed).replace(/\r+$/, '').trim()
+  if (!firstLine) return ''
+  const chars = Array.from(firstLine)
+  if (chars.length <= TITLE_PREVIEW_MAX_RUNES) return firstLine
+  return `${chars.slice(0, TITLE_PREVIEW_MAX_RUNES).join('').trimEnd()}…`
+}

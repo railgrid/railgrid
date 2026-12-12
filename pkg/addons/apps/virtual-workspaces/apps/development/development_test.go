@@ -59,6 +59,7 @@ var (
 // workspace saw it.
 type call struct {
 	Method, Instance, Verb, Component string
+	Header                            http.Header
 	Body                              []byte
 }
 
@@ -73,7 +74,7 @@ type runtimeFake struct {
 func (f *runtimeFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/apis/infrastructure.railgrid.ai/v1alpha1/instances/"), "/")
 	body, _ := io.ReadAll(r.Body)
-	c := call{Method: r.Method, Instance: parts[0], Verb: parts[1], Component: r.URL.Query().Get("component"), Body: body}
+	c := call{Method: r.Method, Instance: parts[0], Verb: parts[1], Component: r.URL.Query().Get("component"), Header: r.Header.Clone(), Body: body}
 	f.mu.Lock()
 	f.calls = append(f.calls, c)
 	answer := f.answer
@@ -133,6 +134,10 @@ func newEnv(t *testing.T, opts Options, objects ...client.Object) *env {
 // do sends method to verb on the project shop, with query and an input,
 // and returns the answer.
 func (e *env) do(method, verb, query string, input any) *httptest.ResponseRecorder {
+	return e.doWithHeaders(method, verb, query, nil, input)
+}
+
+func (e *env) doWithHeaders(method, verb, query string, headers http.Header, input any) *httptest.ResponseRecorder {
 	e.t.Helper()
 	var body io.Reader
 	if input != nil {
@@ -147,6 +152,11 @@ func (e *env) do(method, verb, query string, input any) *httptest.ResponseRecord
 		target += "?" + query
 	}
 	r := httptest.NewRequest(method, target, body)
+	for k, vals := range headers {
+		for _, v := range vals {
+			r.Header.Add(k, v)
+		}
+	}
 	ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
 		Cluster: testCluster, Group: appsv1alpha1.GroupName, Version: appsv1alpha1.Version,
 		Resource: verbs.ProjectsResource, Name: "shop", Verb: verb,
@@ -479,4 +489,144 @@ func TestSyncDevelopmentReportsAFailedSync(t *testing.T) {
 	if verr := failure(t, e.do(http.MethodPost, "sync-development", "", nil), http.StatusBadGateway); !strings.Contains(verr.Message, "package.json") {
 		t.Errorf("error %q", verr.Message)
 	}
+}
+
+func singleComponentTemplate() *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{
+			"development": map[string]any{"components": map[string]any{
+				"app": map[string]any{"workspacePath": ".", "devImage": "${railgrid.devImage.go}", "startCommand": "go run ."},
+			}},
+		},
+	}}
+	obj.SetGroupVersionKind(templateGVK)
+	obj.SetName("application")
+	return obj
+}
+
+func TestDevelopmentExec(t *testing.T) {
+	// Single-component template auto-selects component and forwards payload + Idempotency-Key.
+	single := newEnv(t, Options{}, project(t), singleComponentTemplate(), instance(map[string]any{}, nil))
+	single.runtime.answer = func(call) (int, string) {
+		return http.StatusOK, `{"requestID":"req-1","state":"succeeded","exitCode":0,"stdout":"ok"}`
+	}
+	var got map[string]any
+	result(t, single.do(http.MethodPost, "development-exec", "", map[string]any{
+		"argv":           []string{"go", "test", "./..."},
+		"workdir":        "sub",
+		"timeoutSeconds": 45,
+		"idempotencyKey": "idem-1",
+	}), &got)
+	if got["component"] != "app" || got["state"] != "succeeded" || got["stdout"] != "ok" {
+		t.Fatalf("unexpected exec result: %+v", got)
+	}
+	if _, hasHint := got["hint"]; hasHint {
+		t.Fatalf("terminal succeeded state should not set hint: %+v", got)
+	}
+	calls := single.runtime.recorded()
+	if len(calls) != 1 || calls[0].Verb != "exec" || calls[0].Instance != "shop-dev" || calls[0].Component != "app" {
+		t.Fatalf("unexpected runtime calls: %+v", calls)
+	}
+	if calls[0].Header.Get("Idempotency-Key") != "idem-1" {
+		t.Fatalf("Idempotency-Key = %q, want idem-1", calls[0].Header.Get("Idempotency-Key"))
+	}
+	var forwarded map[string]any
+	if err := json.Unmarshal(calls[0].Body, &forwarded); err != nil {
+		t.Fatal(err)
+	}
+	if forwarded["action"] != "run" || forwarded["workdir"] != "sub" || forwarded["timeoutSeconds"] != float64(45) {
+		t.Fatalf("unexpected forwarded exec body: %+v", forwarded)
+	}
+
+	// Non-terminal running state populates actionable hint with requestID.
+	single.runtime.answer = func(call) (int, string) {
+		return http.StatusOK, `{"requestID":"req-long","state":"running"}`
+	}
+	got = nil
+	result(t, single.do(http.MethodPost, "development-exec", "", map[string]any{
+		"argv": []string{"go", "test", "./..."},
+	}), &got)
+	hint, _ := got["hint"].(string)
+	if !strings.Contains(hint, "req-long") || !strings.Contains(hint, "exec_development") {
+		t.Fatalf("expected running hint mentioning req-long and exec_development, got %q", hint)
+	}
+
+	// Multi-component template requires explicit component.
+	multi := newEnv(t, Options{}, project(t), template(), instance(map[string]any{}, nil))
+	multi.runtime.answer = func(call) (int, string) {
+		return http.StatusOK, `{"requestID":"req-2","state":"succeeded","exitCode":0}`
+	}
+	if verr := failure(t, multi.do(http.MethodPost, "development-exec", "", map[string]any{
+		"argv": []string{"npm", "test"},
+	}), http.StatusBadRequest); !strings.Contains(verr.Message, "api, web") {
+		t.Fatalf("expected multi-component error listing components, got %q", verr.Message)
+	}
+	got = nil
+	result(t, multi.do(http.MethodPost, "development-exec", "", map[string]any{
+		"component": "web",
+		"argv":      []string{"npm", "test"},
+	}), &got)
+	if got["component"] != "web" {
+		t.Fatalf("expected component web, got %+v", got)
+	}
+
+	// Validation & upstream status mapping.
+	failure(t, single.do(http.MethodPost, "development-exec", "", map[string]any{}), http.StatusBadRequest)
+	failure(t, single.do(http.MethodPost, "development-exec", "", map[string]any{
+		"argv":           []string{"echo"},
+		"timeoutSeconds": -1,
+	}), http.StatusBadRequest)
+
+	single.runtime.answer = func(call) (int, string) {
+		return http.StatusConflict, "no applied source revision"
+	}
+	if verr := failure(t, single.do(http.MethodPost, "development-exec", "", map[string]any{
+		"argv": []string{"echo"},
+	}), http.StatusConflict); verr.Code != "Conflict" {
+		t.Fatalf("error code = %q, want Conflict", verr.Code)
+	}
+
+	single.runtime.answer = func(call) (int, string) {
+		return http.StatusBadRequest, "bad timeout"
+	}
+	if verr := failure(t, single.do(http.MethodPost, "development-exec", "", map[string]any{
+		"argv": []string{"echo"},
+	}), http.StatusBadRequest); verr.Code != "BadRequest" {
+		t.Fatalf("error code = %q, want BadRequest", verr.Code)
+	}
+
+	// Internal auth/permission failures from the add-on's upstream call map to 502.
+	single.runtime.answer = func(call) (int, string) {
+		return http.StatusForbidden, "instances/exec forbidden"
+	}
+	failure(t, single.do(http.MethodPost, "development-exec", "", map[string]any{
+		"argv": []string{"echo"},
+	}), http.StatusBadGateway)
+
+	// Null JSON from upstream must not panic and maps to 502.
+	single.runtime.answer = func(call) (int, string) {
+		return http.StatusOK, "null"
+	}
+	failure(t, single.do(http.MethodPost, "development-exec", "", map[string]any{
+		"argv": []string{"echo"},
+	}), http.StatusBadGateway)
+
+	// HTTP header Idempotency-Key fallback is forwarded when body omits it.
+	single.runtime.answer = func(call) (int, string) {
+		return http.StatusOK, `{"requestID":"req-hdr","state":"succeeded"}`
+	}
+	result(t, single.doWithHeaders(http.MethodPost, "development-exec", "", http.Header{"Idempotency-Key": []string{"idem-hdr"}}, map[string]any{
+		"argv": []string{"echo"},
+	}), &got)
+	allCalls := single.runtime.recorded()
+	if last := allCalls[len(allCalls)-1]; last.Header.Get("Idempotency-Key") != "idem-hdr" {
+		t.Fatalf("Idempotency-Key fallback = %q, want idem-hdr", last.Header.Get("Idempotency-Key"))
+	}
+
+	single.runtime.answer = func(call) (int, string) {
+		return http.StatusServiceUnavailable, "agent down"
+	}
+	failure(t, single.do(http.MethodPost, "development-exec", "", map[string]any{
+		"argv": []string{"echo"},
+	}), http.StatusBadGateway)
 }

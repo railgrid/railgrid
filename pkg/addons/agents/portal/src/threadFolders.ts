@@ -101,6 +101,151 @@ export interface ThreadFolderGroup {
   items: AggregateThread[]
 }
 
+export type ThreadDropPlacement = 'before' | 'after'
+export type ThreadManualOrderMap = Record<string, string[]>
+
+function manualOrderStorageKey(cluster: string, userKey: string): string {
+  return `railgrid:agents:threads:manual-order:${encodeURIComponent(cluster)}:${encodeURIComponent(userKey)}`
+}
+
+export function readThreadManualOrder(cluster: string, userKey: string): ThreadManualOrderMap {
+  if (!cluster) return {}
+  try {
+    const raw = localStorage.getItem(manualOrderStorageKey(cluster, userKey))
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: ThreadManualOrderMap = {}
+    for (const [groupKey, list] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!groupKey || !Array.isArray(list)) continue
+      const clean = Array.from(new Set(list.filter((v): v is string => typeof v === 'string' && !!v.trim()).map(v => v.trim())))
+      if (clean.length) out[groupKey] = clean
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function writeThreadManualOrder(cluster: string, userKey: string, order: ThreadManualOrderMap): void {
+  if (!cluster) return
+  try {
+    const cleanMap: ThreadManualOrderMap = {}
+    for (const [groupKey, list] of Object.entries(order)) {
+      if (!groupKey || !Array.isArray(list)) continue
+      const clean = Array.from(new Set(list.map(v => v.trim()).filter(Boolean)))
+      if (clean.length) cleanMap[groupKey] = clean
+    }
+    const key = manualOrderStorageKey(cluster, userKey)
+    if (!Object.keys(cleanMap).length) {
+      localStorage.removeItem(key)
+      return
+    }
+    localStorage.setItem(key, JSON.stringify(cleanMap))
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
+export function removeThreadKeyFromManualOrder(
+  order: ThreadManualOrderMap,
+  threadKeyToRemove: string,
+): { order: ThreadManualOrderMap; changed: boolean } {
+  const cleanTarget = threadKeyToRemove.trim()
+  if (!cleanTarget) return { order, changed: false }
+  const next: ThreadManualOrderMap = {}
+  let changed = false
+  for (const [groupKey, list] of Object.entries(order)) {
+    const filtered = list.filter(k => k !== cleanTarget)
+    if (filtered.length !== list.length) changed = true
+    if (filtered.length) next[groupKey] = filtered
+    else if (list.length) changed = true
+  }
+  return { order: changed ? next : order, changed }
+}
+
+export function pruneThreadManualOrder(
+  order: ThreadManualOrderMap,
+  validKeysByGroup: ReadonlyMap<string, ReadonlySet<string>>,
+): { order: ThreadManualOrderMap; changed: boolean } {
+  const entries = Object.entries(order)
+  if (!entries.length) return { order, changed: false }
+  const next: ThreadManualOrderMap = {}
+  let changed = false
+  for (const [groupKey, list] of entries) {
+    const allowed = validKeysByGroup.get(groupKey)
+    if (!allowed || !allowed.size) {
+      changed = true
+      continue
+    }
+    const filtered = list.filter(k => allowed.has(k))
+    if (filtered.length !== list.length) changed = true
+    if (filtered.length) next[groupKey] = filtered
+    else if (list.length) changed = true
+  }
+  return { order: changed ? next : order, changed }
+}
+
+export function reorderThreadKeys(
+  currentKeys: readonly string[],
+  draggedKey: string,
+  targetKey: string,
+  placement: ThreadDropPlacement,
+): string[] {
+  const dragged = draggedKey.trim()
+  const target = targetKey.trim()
+  const base = Array.from(new Set(currentKeys.map(k => k.trim()).filter(k => k && k !== dragged)))
+  if (!dragged) return base
+  if (!target || target === dragged) return [...base, dragged]
+  const idx = base.indexOf(target)
+  if (idx < 0) return [...base, dragged]
+  const insertAt = placement === 'after' ? idx + 1 : idx
+  const next = [...base]
+  next.splice(insertAt, 0, dragged)
+  return next
+}
+
+/**
+ * Merge currently visible group keys with any saved manual-order keys so dragging
+ * while a search/filter/archive view hides sibling threads preserves their positions.
+ */
+export function mergeGroupKeysForManualOrder(
+  visibleKeys: readonly string[],
+  existingOrder: readonly string[] | undefined,
+  isManualSort: boolean,
+): string[] {
+  const visible = Array.from(new Set(visibleKeys.map(k => k.trim()).filter(Boolean)))
+  const existing = Array.from(new Set((existingOrder ?? []).map(k => k.trim()).filter(Boolean)))
+  if (!existing.length) return visible
+  if (isManualSort) {
+    const existingSet = new Set(existing)
+    return [...visible.filter(k => !existingSet.has(k)), ...existing]
+  }
+  const visibleSet = new Set(visible)
+  return [...visible, ...existing.filter(k => !visibleSet.has(k))]
+}
+
+export function applyManualOrderToGroup(
+  items: readonly AggregateThread[],
+  orderedKeys?: readonly string[],
+): AggregateThread[] {
+  if (!orderedKeys?.length || items.length <= 1) return [...items]
+  const rank = new Map<string, number>()
+  orderedKeys.forEach((key, index) => {
+    if (!rank.has(key)) rank.set(key, index)
+  })
+  const unordered: AggregateThread[] = []
+  const ordered: Array<{ entry: AggregateThread; order: number }> = []
+  for (const entry of items) {
+    const key = `${entry.agentName}:${entry.session.id}`
+    const pos = rank.get(key)
+    if (pos === undefined) unordered.push(entry)
+    else ordered.push({ entry, order: pos })
+  }
+  ordered.sort((a, b) => a.order - b.order)
+  return [...unordered, ...ordered.map(x => x.entry)]
+}
+
 export function sortAggregateThreads(
   threads: readonly AggregateThread[],
   sortBy: ThreadSortBy,
@@ -127,12 +272,12 @@ export function groupAggregateThreadsByMode(
   cluster: string,
   customFolders: readonly string[],
   mode: ThreadGroupBy,
-  options: { includeEmptyFolders?: boolean } = {},
+  options: { includeEmptyFolders?: boolean; sortBy?: ThreadSortBy; manualOrder?: ThreadManualOrderMap } = {},
 ): ThreadFolderGroup[] {
+  let groups: ThreadFolderGroup[]
   if (mode === 'none') {
-    return threads.length ? [{ key: '__flat__', kind: 'flat', label: 'Threads', items: [...threads] }] : []
-  }
-  if (mode === 'agent') {
+    groups = threads.length ? [{ key: '__flat__', kind: 'flat', label: 'Threads', items: [...threads] }] : []
+  } else if (mode === 'agent') {
     const byAgent = new Map<string, { label: string; items: AggregateThread[] }>()
     for (const entry of threads) {
       const existing = byAgent.get(entry.agentName)
@@ -145,7 +290,7 @@ export function groupAggregateThreadsByMode(
         })
       }
     }
-    return Array.from(byAgent.entries())
+    groups = Array.from(byAgent.entries())
       .sort(([, a], [, b]) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
       .map(([agentName, data]) => ({
         key: `a:${agentName}`,
@@ -154,8 +299,16 @@ export function groupAggregateThreadsByMode(
         agentName,
         items: data.items,
       }))
+  } else {
+    groups = groupAggregateThreads(threads, cluster, customFolders, options)
   }
-  return groupAggregateThreads(threads, cluster, customFolders, options)
+  if (options.sortBy === 'manual' && options.manualOrder) {
+    return groups.map(group => ({
+      ...group,
+      items: applyManualOrderToGroup(group.items, options.manualOrder?.[group.key]),
+    }))
+  }
+  return groups
 }
 
 /**

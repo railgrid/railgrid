@@ -40,7 +40,7 @@ func TestServedExcludesSessionsAndAssistant(t *testing.T) {
 			t.Errorf("projects/%s must not be served by folded module; agents owns assistant turns", forbidden)
 		}
 	}
-	for _, required := range []string{"view", "files", "files-content", "sync-development", "promote", "publishing"} {
+	for _, required := range []string{"view", "files", "files-content", "sync-development", "development-exec", "promote", "publishing"} {
 		if !slices.Contains(served["projects"], required) {
 			t.Errorf("projects/%s missing from served verbs", required)
 		}

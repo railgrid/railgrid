@@ -69,6 +69,27 @@ type RestartDevelopmentRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// DevelopmentExecRequest is the payload of the "development-exec" custom
+// subresource on projects: it runs a command inside the project's
+// development sandbox.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=development-exec,scope=Cluster
+type DevelopmentExecRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 // DevelopmentLogsRequest is the payload of the "development-logs" custom subresource on projects: it
 // streams a development component's logs.
 //
@@ -154,6 +175,7 @@ func init() {
 		scheme.AddKnownTypes(SchemeGroupVersion,
 			&SyncDevelopmentRequest{},
 			&RestartDevelopmentRequest{},
+			&DevelopmentExecRequest{},
 			&DevelopmentLogsRequest{},
 			&DevelopmentStatusRequest{},
 			&AuthorizeDevelopmentPreviewRequest{},

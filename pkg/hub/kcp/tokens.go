@@ -199,6 +199,7 @@ var appBuilderAllowedVerbs = map[string][]string{
 	"projects/restore-workspace":             {"create"},
 	"projects/sync-development":              {"create"},
 	"projects/restart-development":           {"create"},
+	"projects/development-exec":              {"create"},
 	"projects/development-logs":              {"get"},
 	"projects/development-status":            {"get"},
 	"projects/preview":                       {"get"},

@@ -122,8 +122,8 @@ func oauth2EndpointWithBrowserAuthURL(endpoint oauth2.Endpoint, rawURL string) (
 
 // HandleAuthorize redirects to the OIDC provider for authentication.
 //
-// CLI mode:    GET /services/authentication/authorize?p=<port>&s=<sessionID>&v=<codeVerifier>
-// Portal mode: GET /services/authentication/authorize?redirect_uri=<url>&s=<sessionID>&v=<codeVerifier>
+// CLI mode:    GET /services/authentication/oidc/authorize?p=<port>&s=<sessionID>&v=<codeVerifier>
+// Portal mode: GET /services/authentication/oidc/authorize?redirect_uri=<url>&s=<sessionID>&v=<codeVerifier>
 //
 // The CLI generates a PKCE code_verifier and passes it as "v". The hub stores
 // it in the OAuth2 state and sends the corresponding S256 code_challenge to
@@ -248,7 +248,7 @@ func webOrigin(u *url.URL) string {
 }
 
 // HandleCallback handles the OIDC callback after authentication.
-// GET /services/authentication/callback?code=<code>&state=<state>
+// GET /services/authentication/oidc/callback?code=<code>&state=<state>
 func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 

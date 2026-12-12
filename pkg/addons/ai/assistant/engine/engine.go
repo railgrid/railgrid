@@ -36,7 +36,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
@@ -70,9 +69,6 @@ type Config struct {
 	// into item.delta events: whichever comes first. Default 250ms and 2KiB.
 	CoalesceInterval time.Duration
 	CoalesceBytes    int
-	// AutoTitle, when true, sets an untitled session's title from the first
-	// root user prompt once its opening turn and item are recorded.
-	AutoTitle bool
 }
 
 // Hooks are what the add-on decides.
@@ -509,13 +505,7 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 		if err := e.event(eventCtx, scope.Cluster, sessionID, t.ID, "", started, map[string]any{"turn": view(t)}); err != nil {
 			return err
 		}
-		if err := e.event(eventCtx, scope.Cluster, sessionID, t.ID, item.ID, assistant.EventItemCompleted, map[string]any{"item": item}); err != nil {
-			return err
-		}
-		if e.cfg.AutoTitle && parent == "" && strings.TrimSpace(session.Title) == "" {
-			e.maybeAutoTitle(eventCtx, scope, viewer, sessionID, req.Content)
-		}
-		return nil
+		return e.event(eventCtx, scope.Cluster, sessionID, t.ID, item.ID, assistant.EventItemCompleted, map[string]any{"item": item})
 	}
 	launched, ok, err := e.launchWith(ctx, turn, nil, emitStart)
 	if err != nil {
@@ -524,41 +514,10 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	if ok {
 		return view(launched), nil
 	}
-	if err := emitStart(context.WithoutCancel(ctx), turn); err != nil {
+	if err := emitStart(ctx, turn); err != nil {
 		return assistant.Turn{}, err
 	}
 	return view(turn), nil
-}
-
-func (e *Engine) maybeAutoTitle(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID, content string) {
-	fallbackTitle := defaultSessionTitle(content)
-	if fallbackTitle == "" {
-		return
-	}
-	titleCtx := context.WithoutCancel(ctx)
-	current, err := e.cfg.Store.GetSession(titleCtx, scope, viewer, sessionID)
-	if err != nil || strings.TrimSpace(current.Title) != "" {
-		return
-	}
-	updated, err := e.cfg.Store.UpdateSession(titleCtx, scope, sessionID, store.SessionUpdate{Title: &fallbackTitle})
-	if err != nil {
-		return
-	}
-	_ = e.event(titleCtx, scope.Cluster, sessionID, "", "", assistant.EventSessionUpdated, map[string]any{"session": updated})
-}
-
-const maxAutoSessionTitleRunes = 80
-
-func defaultSessionTitle(content string) string {
-	collapsed := strings.Join(strings.Fields(content), " ")
-	if collapsed == "" {
-		return ""
-	}
-	if utf8.RuneCountInString(collapsed) <= maxAutoSessionTitleRunes {
-		return collapsed
-	}
-	runes := []rune(collapsed)
-	return string(runes[:maxAutoSessionTitleRunes])
 }
 
 // SteerRequest is a user message sent into a running turn.
