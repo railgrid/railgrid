@@ -89,7 +89,7 @@ function slicesFor(r: Route): SliceKey[] {
     case 'threads':
     case 'agent':
     case 'automation':
-      return ['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills', 'channels', 'schedules', 'triggers', 'webhooks', 'edges']
+      return ['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills', 'channels', 'schedules', 'triggers', 'webhooks', 'edges', 'inbox']
     case 'create':
       if (r.resource === 'agent') return ['agents', 'models', 'modelProviders', 'toolConnections', 'skills', 'channels', 'edges']
       if (r.resource === 'channel') return ['channels', 'agents']

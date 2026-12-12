@@ -2,6 +2,7 @@ import ts from 'typescript'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import configSource from './AgentConfig.vue?raw'
+import configComposableSource from '../vue/useAgentConfig.ts?raw'
 import { agentModels, agentToolConnections } from '../agent-config'
 import { APP_BUILDER_ROLE, WORKSPACE_TOOLS_ROLE } from '../api'
 import { serviceAccountSubject, subjectLabel, useGrantName } from '../access'
@@ -18,7 +19,7 @@ const modelSection =
   )?.[0] ?? ''
 
 const identityScript =
-  configSource.match(/\/\/ ---- identity -+\n([\s\S]*?)^const conditionList/m)?.[1] ?? ''
+  configComposableSource.match(/\/\/ ---- identity -+\n([\s\S]*?)^\s*const conditionList/m)?.[1] ?? ''
 
 const compiledIdentity = ts.transpileModule(identityScript, {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
