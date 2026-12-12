@@ -46,6 +46,7 @@ import type {
 } from './types'
 import {
   canContinue as canContinueTurn,
+  defaultSessionTitle,
   mergeOptimistic,
   newRequestID,
   newSessionID,
@@ -75,6 +76,8 @@ export interface UseAgentThreadOptions {
   } | undefined>
   /** Route path passed through as `fromThread` on clicked resource citations. */
   returnTo?: MaybeRefOrGetter<string | undefined>
+  /** Optional filter applied when projecting sessions loaded by loadSessions(). */
+  sessionFilter?: (session: Session) => boolean
   /** Invoked when send() lazily creates a brand-new session. */
   onSessionCreated?: (session: Session) => void
 }
@@ -224,8 +227,8 @@ export function useAgentThread(
     try {
       const list = (await client.listSessions()) as unknown as Session[]
       if (epoch !== scopeEpoch) return []
-      sessions.value = list
-      return list
+      sessions.value = options.sessionFilter ? list.filter(options.sessionFilter) : list
+      return sessions.value
     } catch (err) {
       if (epoch === scopeEpoch) {
         sessionsError.value = errorMessage(err)
@@ -319,10 +322,16 @@ export function useAgentThread(
       if (!sid) {
         const draftID = newSessionID()
         const defaults = toValue(options.newSessionInput) ?? {}
+        const title = opts.title?.trim() || defaults.title?.trim() || defaultSessionTitle(trimmed)
+        const baseSettings = defaults.settings ?? {}
+        const settings = c.addon && c.addon !== 'agents' && baseSettings.sourceAddon === undefined
+          ? { ...baseSettings, sourceAddon: c.addon }
+          : (defaults.settings ? { ...baseSettings } : undefined)
         const created = (await client.createSession({
           id: draftID,
           ...defaults,
-          ...(opts.title ? { title: opts.title } : {}),
+          ...(title ? { title } : {}),
+          ...(settings ? { settings } : {}),
         })) as unknown as Session
         if (epochAtStart !== scopeEpoch) return undefined
 

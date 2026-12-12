@@ -18,6 +18,8 @@ export {
 
 export { formatToolDetails, toolCallToActivityRow, type FormattedToolDetails } from './activity'
 
+export { defaultSessionTitle } from './view'
+
 export {
   useAgentThread,
   type AgentThreadController,

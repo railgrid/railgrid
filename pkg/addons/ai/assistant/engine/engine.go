@@ -36,6 +36,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
@@ -484,6 +485,13 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	if err != nil || !created {
 		return turn, err
 	}
+	if parent == "" && strings.TrimSpace(session.Title) == "" {
+		if fallbackTitle := defaultSessionTitle(req.Content); fallbackTitle != "" {
+			if updated, err := e.cfg.Store.UpdateSession(ctx, scope, sessionID, store.SessionUpdate{Title: &fallbackTitle}); err == nil {
+				_ = e.event(ctx, scope.Cluster, sessionID, "", "", assistant.EventSessionUpdated, map[string]any{"session": updated})
+			}
+		}
+	}
 	for _, id := range req.Attachments {
 		if _, err := e.cfg.Store.BindAttachment(ctx, scope, id, sessionID, turn.ID); err != nil {
 			return assistant.Turn{}, fmt.Errorf("attachment %s: %w", id, err)
@@ -518,6 +526,20 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 		return assistant.Turn{}, err
 	}
 	return view(turn), nil
+}
+
+const maxAutoSessionTitleRunes = 80
+
+func defaultSessionTitle(content string) string {
+	collapsed := strings.Join(strings.Fields(content), " ")
+	if collapsed == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(collapsed) <= maxAutoSessionTitleRunes {
+		return collapsed
+	}
+	runes := []rune(collapsed)
+	return string(runes[:maxAutoSessionTitleRunes])
 }
 
 // SteerRequest is a user message sent into a running turn.
@@ -727,6 +749,20 @@ func (e *Engine) Turn(ctx context.Context, scope assistant.Scope, viewer assista
 		return assistant.Turn{}, fmt.Errorf("turn %s: %w", turnID, store.ErrNotFound)
 	}
 	return view(turn), nil
+}
+
+const maxAutoSessionTitleRunes = 80
+
+func defaultSessionTitle(content string) string {
+	collapsed := strings.Join(strings.Fields(content), " ")
+	if collapsed == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(collapsed) <= maxAutoSessionTitleRunes {
+		return collapsed
+	}
+	runes := []rune(collapsed)
+	return string(runes[:maxAutoSessionTitleRunes])
 }
 
 // Wait blocks until the turn has finished, or waits on a person who has not

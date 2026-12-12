@@ -738,6 +738,70 @@ func TestStartTurnDetachesJournalContextAndCleansUpOnJournalError(t *testing.T) 
 	}
 }
 
+func TestStartTurnAutoTitlesUntitledSessionsAndPreservesExplicitTitles(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{AutoApprove: true})
+	h.script.add(
+		func(context.Context, llm.Request, func(llm.Delta)) (llm.Response, error) {
+			return llm.Response{Text: "done 1"}, nil
+		},
+		func(context.Context, llm.Request, func(llm.Delta)) (llm.Response, error) {
+			return llm.Response{Text: "done 2"}, nil
+		},
+	)
+	e := h.engine("worker-autotitle")
+	e.Start(ctx)
+	defer e.Stop()
+
+	// 1. Untitled session gets auto-titled from the first user prompt (collapsed + 80-rune cap).
+	untitled, err := e.CreateSession(ctx, h.scope, assistant.Viewer{User: "alice"}, CreateSessionRequest{ID: "chat-untitled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	longPrompt := "  Summarize\n\tall   workspace   projects   and   templates   with   citations   for   ops   copilot   in   detail  "
+	if _, err := e.StartTurn(ctx, h.scope, assistant.Viewer{User: "alice"}, untitled.ID, TurnRequest{Content: longPrompt}); err != nil {
+		t.Fatal(err)
+	}
+	gotUntitled, err := e.GetSession(ctx, h.scope, assistant.Viewer{User: "alice"}, untitled.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTitle := "Summarize all workspace projects and templates with citations for ops copilot in"
+	if gotUntitled.Title != wantTitle {
+		t.Fatalf("auto title = %q (len=%d), want %q", gotUntitled.Title, len([]rune(gotUntitled.Title)), wantTitle)
+	}
+	events, err := h.store.ListEvents(ctx, h.scope.Cluster, untitled.ID, 0, store.MaxLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawUpdated bool
+	for _, ev := range events {
+		if ev.Type == assistant.EventSessionUpdated {
+			sawUpdated = true
+			break
+		}
+	}
+	if !sawUpdated {
+		t.Fatalf("expected %s event when auto-titling session", assistant.EventSessionUpdated)
+	}
+
+	// 2. Session with an explicit title keeps its title unchanged.
+	named, err := e.CreateSession(ctx, h.scope, assistant.Viewer{User: "alice"}, CreateSessionRequest{ID: "chat-named", Title: "Pinned title"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.StartTurn(ctx, h.scope, assistant.Viewer{User: "alice"}, named.ID, TurnRequest{Content: "hello there"}); err != nil {
+		t.Fatal(err)
+	}
+	gotNamed, err := e.GetSession(ctx, h.scope, assistant.Viewer{User: "alice"}, named.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotNamed.Title != "Pinned title" {
+		t.Fatalf("explicit title overwritten: got %q, want %q", gotNamed.Title, "Pinned title")
+	}
+}
+
 // answer is a completed turn's answer text; Postgres stores the result as
 // jsonb, which does not keep the bytes.
 func answer(turn assistant.Turn) string {

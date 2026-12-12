@@ -287,6 +287,13 @@ export function newSessionID(): string {
   return `chat-${random}`
 }
 
+// defaultSessionTitle derives a concise session title from an opening message.
+export function defaultSessionTitle(content: string, maxChars = 80): string {
+  const collapsed = content.trim().replace(/\s+/g, ' ')
+  if (!collapsed) return ''
+  return Array.from(collapsed).slice(0, maxChars).join('')
+}
+
 // newRequestID names one send, so a retried turn is not started twice.
 export function newRequestID(): string {
   const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`

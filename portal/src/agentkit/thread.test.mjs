@@ -32,6 +32,10 @@ const agentClient = await load('agentClient.ts', {
   './thread/sse': sse,
 })
 const activity = await load('thread/activity.ts', { '../agentClient': agentClient })
+const threadView = await load('thread/view.ts', {
+  '../conversation': { formatAIMessageAuthor: () => '' },
+  './reducer': { isTurnActive: () => false },
+})
 const genUIHost = await load('generativeUIHost.ts')
 
 test('generativeUIHost builds CSP-isolated HTML, bounds height, and enforces RPC lifecycle', () => {
@@ -164,6 +168,11 @@ test('composable AgentThread UI files follow quickstart bundling and Violet Circ
   assert.match(agentThreadSrc, /setFullBleed/, 'AgentThread.vue should negotiate ctx.setFullBleed')
   assert.match(agentThreadSrc, /setAssistantOverlay/, 'AgentThread.vue should negotiate ctx.setAssistantOverlay')
 
+  const useAgentThreadSrc = await readFile(path.join(here, 'thread/useAgentThread.ts'), 'utf8')
+  assert.match(useAgentThreadSrc, /defaultSessionTitle/, 'useAgentThread.ts should derive a default session title from opening message')
+  assert.match(useAgentThreadSrc, /sourceAddon/, 'useAgentThread.ts should tag add-on sessions with settings.sourceAddon')
+  assert.match(useAgentThreadSrc, /sessionFilter/, 'useAgentThread.ts should support sessionFilter')
+
   const threadCss = await readFile(path.join(here, 'thread.css'), 'utf8')
   assert.match(threadCss, /\.k-ai-thread--framed\b/, 'thread.css should style framed AgentThread panels')
   assert.match(threadCss, /\.k-ai-thread--full-bleed\b/, 'thread.css should style full-bleed AgentThread views')
@@ -171,4 +180,14 @@ test('composable AgentThread UI files follow quickstart bundling and Violet Circ
   assert.match(threadCss, /\.k-ai-chip\b/, 'thread.css should provide .k-ai-chip prompt chip styling')
   assert.match(threadCss, /padding:\s*12px 20px 72px;/, 'thread.css should reserve 72px bottom FAB clearance when unframed')
   assert.doesNotMatch(threadCss, /var\(--color-border\)/, 'thread.css must use --color-border-subtle or --color-border-default')
+})
+
+test('defaultSessionTitle collapses whitespace and truncates safely at 80 runes', () => {
+  assert.equal(threadView.defaultSessionTitle('   \n\t  '), '')
+  assert.equal(threadView.defaultSessionTitle('  hello\n\tworld   '), 'hello world')
+
+  const longInput = '  ' + '🚀'.repeat(40) + ' ' + 'a'.repeat(50)
+  const truncated = threadView.defaultSessionTitle(longInput)
+  assert.equal(Array.from(truncated).length, 80)
+  assert.equal(truncated, `${'🚀'.repeat(40)} ${'a'.repeat(39)}`)
 })
