@@ -94,7 +94,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -203,6 +203,7 @@ const seenProjectToolItems = new Set<string>()
 const seenLiveUIMocks = new Set<string>()
 const persistedProjectBySession = new Map<string, string>()
 let lastEmittedUISig = ''
+let lastEmittedTurnSig = ''
 
 function emitUIArtifacts(items: ToolUI[]): void {
   const sig = items.map(item => `${item.itemID}:${item.seq}`).join('|')
@@ -218,6 +219,7 @@ function clearTransientState(): void {
   seenProjectToolItems.clear()
   seenLiveUIMocks.clear()
   lastEmittedUISig = ''
+  lastEmittedTurnSig = ''
   hasEarlierMessages.value = false
   loadingEarlier.value = false
   earlierError.value = ''
@@ -303,6 +305,7 @@ function openSession(id: string): void {
     followStatus.value = 'closed'
     emit('session-project', '')
     lastEmittedUISig = ''
+    lastEmittedTurnSig = ''
     emit('ui-artifacts-change', [])
     return
   }
@@ -611,14 +614,24 @@ watch(() => turn.value?.id, (current, previous) => {
 })
 watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id ?? '', () => turn.value?.status ?? ''], ([id, hydrated, turnID, status]) => {
   if (!id || id !== sessionID.value || !hydrated) return
+  const nextID = turnID || undefined
+  const nextStatus = (status || undefined) as TurnStatus | undefined
+  const sig = `${props.name}:${id}:${nextID ?? ''}:${nextStatus ?? ''}`
+  if (sig !== lastEmittedTurnSig) {
+    lastEmittedTurnSig = sig
+    emit('session-turn-change', {
+      id,
+      agent: props.name,
+      activeTurnID: nextID,
+      activeTurnStatus: nextStatus,
+    })
+  }
   const index = sessions.value.findIndex(item => item.id === id)
   if (index < 0) return
   const current = sessions.value[index]
-  const nextID = turnID || undefined
-  const nextStatus = (status || undefined) as TurnStatus | undefined
   if (current.activeTurnID === nextID && current.activeTurnStatus === nextStatus) return
   sessions.value.splice(index, 1, { ...current, activeTurnID: nextID, activeTurnStatus: nextStatus })
-})
+}, { immediate: true })
 
 // ---- the route ----------------------------------------------------------------
 

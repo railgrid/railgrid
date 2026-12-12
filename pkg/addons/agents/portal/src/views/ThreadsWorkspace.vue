@@ -110,7 +110,7 @@ import {
   threadKey,
   type MoveThreadTarget,
 } from '../threadActions'
-import { sessionLabel, type Session, type ToolUI } from '../types'
+import { sessionLabel, type Session, type ToolUI, type TurnStatus } from '../types'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { useAgentReadiness } from '../vue/agentReadiness'
 import { useAgentDOMID, useStoreRevision } from '../vue/runtime'
@@ -169,6 +169,11 @@ const archivedSideQuestionEntries = ref<AggregateThread[]>([])
 const loadingThreads = ref(false)
 const loadError = ref('')
 let loadSerial = 0
+const liveActiveTurn = ref<{ agent: string; id: string; activeTurnID?: string; activeTurnStatus?: TurnStatus } | null>(null)
+
+watch(() => props.api.cluster, () => {
+  liveActiveTurn.value = null
+})
 
 function sideQuestionParentID(session: Session): string {
   return typeof session.settings?.parentSessionId === 'string' ? session.settings.parentSessionId.trim() : ''
@@ -1527,6 +1532,37 @@ function onSessionChange(info: { id: string; title: string }): void {
   }
 }
 
+function onSessionTurnChange(info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }): void {
+  if (!info.id || !info.agent) return
+  const prevLive = liveActiveTurn.value
+  const matchesLive = prevLive?.id === info.id && prevLive?.agent === info.agent
+  const existingIdx = activeEntries.value.findIndex(e => e.session.id === info.id && e.agentName === info.agent)
+  const settledIdx = existingIdx < 0
+    ? settledEntries.value.findIndex(e => e.session.id === info.id && e.agentName === info.agent)
+    : -1
+  const list = existingIdx >= 0 ? activeEntries.value : settledIdx >= 0 ? settledEntries.value : null
+  const idx = existingIdx >= 0 ? existingIdx : settledIdx
+  const entry = list && idx >= 0 ? list[idx] : undefined
+  const wasRunning = matchesLive
+    ? (prevLive?.activeTurnStatus === 'running' || prevLive?.activeTurnStatus === 'queued')
+    : (entry ? isEntryRunning(entry) : false)
+  liveActiveTurn.value = { ...info }
+  const nowRunning = info.activeTurnStatus === 'running' || info.activeTurnStatus === 'queued'
+  if (list && entry && (entry.session.activeTurnID !== info.activeTurnID || entry.session.activeTurnStatus !== info.activeTurnStatus)) {
+    list.splice(idx, 1, {
+      ...entry,
+      session: {
+        ...entry.session,
+        activeTurnID: info.activeTurnID,
+        activeTurnStatus: info.activeTurnStatus,
+      },
+    })
+  }
+  if (wasRunning && !nowRunning) {
+    void loadAllThreads()
+  }
+}
+
 function onSessionCreated(info: { id: string; title: string; agent: string; project: string; folder: string }): void {
   if (!info.id) return
   const exists = activeEntries.value.some(e => e.session.id === info.id && e.agentName === info.agent)
@@ -1567,6 +1603,13 @@ watch(() => props.threadId, id => {
   if (!id) return
   const exists = activeEntries.value.some(e => e.session.id === id) || settledEntries.value.some(e => e.session.id === id)
   if (!exists) void loadAllThreads()
+})
+
+watch([() => activeAgent.value, () => activeSessionID.value], ([agent, sessionID]) => {
+  const live = liveActiveTurn.value
+  if (live && (live.agent !== agent || live.id !== sessionID)) {
+    liveActiveTurn.value = null
+  }
 })
 
 function onSessionProject(projectName: string): void {
@@ -1627,7 +1670,11 @@ async function handleProjectDeleted(): Promise<void> {
 }
 
 function isEntryRunning(entry: AggregateThread): boolean {
-  return entry.session.activeTurnStatus === 'running' || entry.session.activeTurnStatus === 'queued'
+  const live = liveActiveTurn.value
+  const status = live && live.agent === entry.agentName && live.id === entry.session.id
+    ? live.activeTurnStatus
+    : entry.session.activeTurnStatus
+  return status === 'running' || status === 'queued'
 }
 
 function compactRelativeTime(iso?: string): string {
@@ -1794,6 +1841,7 @@ function isGroupExpanded(key: string): boolean {
           @not-ready="rearmReadiness"
           @select-agent="selectComposeAgent"
           @session-change="onSessionChange"
+          @session-turn-change="onSessionTurnChange"
           @session-created="onSessionCreated"
           @session-project="onSessionProject"
           @project-bound="onProjectBound"
