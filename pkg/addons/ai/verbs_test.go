@@ -94,9 +94,10 @@ func TestExportNamesEveryStoredKind(t *testing.T) {
 	}
 }
 
-// The export may read Secrets, and only those labelled for it: the add-on
-// reads keys the workspace's people wrote, and writes none.
-func TestSecretsClaimIsReadOnlyAndScoped(t *testing.T) {
+// The export may read and write Secrets only when labelled for it: the
+// add-on manages credentials for ToolConnections (including OAuth tokens) and
+// reads ModelProvider keys under railgrid.ai/owner: ai.
+func TestSecretsClaimIsScoped(t *testing.T) {
 	export, err := apiExport()
 	if err != nil {
 		t.Fatal(err)
@@ -110,8 +111,8 @@ func TestSecretsClaimIsReadOnlyAndScoped(t *testing.T) {
 		}
 		found = true
 		verbs, _, _ := unstructured.NestedStringSlice(claim, "verbs")
-		if slices.Sort(verbs); !slices.Equal(verbs, []string{"get", "list", "watch"}) {
-			t.Errorf("the secrets claim grants %v, want get, list, watch", verbs)
+		if slices.Sort(verbs); !slices.Equal(verbs, []string{"create", "delete", "get", "list", "patch", "update", "watch"}) {
+			t.Errorf("the secrets claim grants %v, want create, delete, get, list, patch, update, watch", verbs)
 		}
 		if label, _, _ := unstructured.NestedString(claim, "defaultSelector", "matchLabels", aiv1alpha1.OwnerLabel); label != aiv1alpha1.Owner {
 			t.Errorf("the secrets claim selects %s=%q, want %q", aiv1alpha1.OwnerLabel, label, aiv1alpha1.Owner)

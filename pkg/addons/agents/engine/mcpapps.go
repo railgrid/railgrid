@@ -44,13 +44,12 @@ func (a *Adapter) ToolItem(ctx context.Context, scope assistant.Scope, viewer as
 }
 
 // ReadApp reads an MCP App's HTML from a ToolConnection now, as the agent's
-// identity: only while the agent may use the connection, as a turn would
-// (tools.ReadMCPApp).
-func (a *Adapter) ReadApp(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, connection, resourceURI string) (tools.MCPApp, error) {
+// identity and (for user-scoped OAuth connections) the viewing user.
+func (a *Adapter) ReadApp(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, actor, connection, resourceURI string) (tools.MCPApp, error) {
 	c, err := a.hooks.workspace(ctx, cluster)
 	if err != nil {
 		return tools.MCPApp{}, err
 	}
 	ws := tools.Workspace{Cluster: cluster, Owner: agent, Reader: c, Authorizer: a.hooks.Identities}
-	return tools.ReadMCPApp(ctx, ws, connection, resourceURI, nil)
+	return tools.ReadMCPApp(ctx, ws, actor, connection, resourceURI, nil)
 }

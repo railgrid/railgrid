@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -66,6 +67,12 @@ type MCP struct {
 	Endpoint string
 	// Token is the bearer for each connection, or "" for none.
 	Token func(ctx context.Context) (string, error)
+	// Headers attaches static/secret-backed custom HTTP headers to every
+	// request against the MCP server.
+	Headers http.Header
+	// OAuth marks that the connection authenticates via OAuth 2.1 so 401
+	// failures surface a reconnect instruction.
+	OAuth bool
 	// HTTPClient carries the requests; nil is http.DefaultTransport. Its
 	// Timeout is not used: connecting is bounded by mcpOpenTimeout and each
 	// call by CallTimeout, within the turn's deadline.
@@ -99,15 +106,21 @@ func WorkspaceMCPEndpoint(kcpURL, cluster, group, version string) string {
 // opened only if the owner's identity may use it.
 func ConnectionMCP(w Workspace, connection string, httpClient *http.Client) Source {
 	return SourceFunc(func(ctx context.Context, turn TurnInfo) (Set, error) {
-		conn, credential, err := w.Connection(ctx, connection, aiv1alpha1.ToolConnectionMCP)
+		resolved, err := w.ResolveConnection(ctx, connection, aiv1alpha1.ToolConnectionMCP, turn.Actor)
 		if err != nil {
 			return Set{}, err
 		}
+		client := httpClient
+		if client == nil {
+			client = guardedStreamClient(true)
+		}
 		return MCP{
 			Prefix:     connection,
-			Endpoint:   conn.Spec.URL,
-			Token:      func(context.Context) (string, error) { return credential, nil },
-			HTTPClient: httpClient,
+			Endpoint:   resolved.Conn.Spec.URL,
+			Token:      func(context.Context) (string, error) { return resolved.Token, nil },
+			Headers:    resolved.Headers,
+			OAuth:      resolved.Conn.Spec.IsOAuth(),
+			HTTPClient: client,
 			// A call of a tool with an MCP App keeps which app; the agents
 			// add-on reads it again when someone opens the view.
 			AppConnection: connection,
@@ -124,20 +137,34 @@ func (m MCP) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 		httpClient = &copied
 	}
 	httpClient.Timeout = 0
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	var endpointScheme, endpointHost string
+	if parsed, perr := url.Parse(m.Endpoint); perr == nil {
+		endpointScheme, endpointHost = parsed.Scheme, parsed.Host
+	}
+	var token string
 	if m.Token != nil {
-		token, err := m.Token(ctx)
+		var err error
+		token, err = m.Token(ctx)
 		if err != nil {
 			return Set{}, fmt.Errorf("token for MCP server %s: %w", m.Prefix, err)
 		}
-		if token != "" {
-			authed := *httpClient
-			authed.Transport = bearer{token: token, base: transport(httpClient)}
-			httpClient = &authed
-		}
 	}
-	var refused *forbidden
+	if token != "" || len(m.Headers) > 0 {
+		authed := *httpClient
+		authed.Transport = headerTransport{headers: m.Headers, token: token, scheme: endpointScheme, host: endpointHost, base: transport(httpClient)}
+		httpClient = &authed
+	}
+	var unauth *statusWatcher
+	if m.OAuth {
+		unauth = &statusWatcher{code: http.StatusUnauthorized, base: transport(httpClient)}
+		watched := *httpClient
+		watched.Transport = unauth
+		httpClient = &watched
+	}
+	var refused *statusWatcher
 	if m.ForbiddenIsNone {
-		refused = &forbidden{base: transport(httpClient)}
+		refused = &statusWatcher{code: http.StatusForbidden, base: transport(httpClient)}
 		watched := *httpClient
 		watched.Transport = refused
 		httpClient = &watched
@@ -154,11 +181,17 @@ func (m MCP) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 		if refused != nil && refused.seen.Load() {
 			return Set{}, nil
 		}
+		if unauth != nil && unauth.seen.Load() {
+			return Set{}, fmt.Errorf("OAuth token for MCP server %s was rejected (401 Unauthorized); reconnect it in AI → Tool connections: %w", m.Prefix, err)
+		}
 		return Set{}, fmt.Errorf("connecting to MCP server %s: %w", m.Prefix, err)
 	}
 	listed, err := session.ListTools(openCtx, &mcp.ListToolsParams{})
 	if err != nil {
 		_ = session.Close()
+		if unauth != nil && unauth.seen.Load() {
+			return Set{}, fmt.Errorf("OAuth token for MCP server %s was rejected (401 Unauthorized); reconnect it in AI → Tool connections: %w", m.Prefix, err)
+		}
 		return Set{}, fmt.Errorf("listing the tools of MCP server %s: %w", m.Prefix, err)
 	}
 	prefix := sanitize(m.Prefix)
@@ -180,7 +213,7 @@ func (m MCP) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 			Effect:      assistant.ToolWrite,
 			Approval:    ApprovalOnRequest,
 			Exec: func(ctx context.Context, args json.RawMessage) (string, error) {
-				return callMCP(ctx, session, name, args, m.callTimeout, app, allowedGroups)
+				return callMCP(ctx, session, m.Prefix, name, args, m.callTimeout, app, allowedGroups, unauth)
 			},
 		}
 		if t.Annotations != nil && t.Annotations.ReadOnlyHint {
@@ -208,7 +241,7 @@ func (m MCP) callTimeout(tool string, args map[string]any) time.Duration {
 	return min(timeout, MaxMCPCallTimeout)
 }
 
-func callMCP(ctx context.Context, session *mcp.ClientSession, name string, raw json.RawMessage, timeout func(string, map[string]any) time.Duration, app func(string) *AppReceipt, allowedGroups []string) (string, error) {
+func callMCP(ctx context.Context, session *mcp.ClientSession, prefix, name string, raw json.RawMessage, timeout func(string, map[string]any) time.Duration, app func(string) *AppReceipt, allowedGroups []string, unauth *statusWatcher) (string, error) {
 	args, err := objectArgs(raw)
 	if err != nil {
 		return "", err
@@ -216,8 +249,15 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, name string, raw j
 	// ctx carries the turn's deadline; the call's own can only be sooner.
 	ctx, cancel := context.WithTimeout(ctx, timeout(name, args))
 	defer cancel()
+	var callUnauth atomic.Bool
+	if unauth != nil {
+		ctx = context.WithValue(ctx, statusSeenKey{}, &callUnauth)
+	}
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
+		if callUnauth.Load() {
+			return "", fmt.Errorf("OAuth token for MCP server %s was rejected (401 Unauthorized); reconnect it in AI → Tool connections: %w", prefix, err)
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return "", fmt.Errorf("the tool %s did not answer before its deadline: %w", name, err)
 		}
@@ -307,29 +347,55 @@ func clip(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// forbidden notes whether the server answered 403 Forbidden.
-type forbidden struct {
+type statusSeenKey struct{}
+
+// statusWatcher notes whether the server answered a specific HTTP status.
+type statusWatcher struct {
+	code int
 	base http.RoundTripper
 	seen atomic.Bool
 }
 
-func (f *forbidden) RoundTrip(r *http.Request) (*http.Response, error) {
-	resp, err := f.base.RoundTrip(r)
-	if err == nil && resp.StatusCode == http.StatusForbidden {
-		f.seen.Store(true)
+func (s *statusWatcher) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := s.base.RoundTrip(r)
+	if err == nil && resp.StatusCode == s.code {
+		s.seen.Store(true)
+		if flag, ok := r.Context().Value(statusSeenKey{}).(*atomic.Bool); ok && flag != nil {
+			flag.Store(true)
+		}
 	}
 	return resp, err
 }
 
-type bearer struct {
-	token string
-	base  http.RoundTripper
+type headerTransport struct {
+	headers http.Header
+	token   string
+	scheme  string
+	host    string
+	base    http.RoundTripper
 }
 
-func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	clone := r.Clone(r.Context())
-	clone.Header.Set("Authorization", "Bearer "+b.token)
-	return b.base.RoundTrip(clone)
+	if h.scheme != "" && (!strings.EqualFold(clone.URL.Scheme, h.scheme) || !strings.EqualFold(clone.URL.Host, h.host)) {
+		return h.base.RoundTrip(clone)
+	}
+	for k, vals := range h.headers {
+		if aiv1alpha1.IsForbiddenHeader(k) {
+			continue
+		}
+		for i, v := range vals {
+			if i == 0 {
+				clone.Header.Set(k, v)
+			} else {
+				clone.Header.Add(k, v)
+			}
+		}
+	}
+	if h.token != "" && clone.Header.Get("Authorization") == "" {
+		clone.Header.Set("Authorization", "Bearer "+h.token)
+	}
+	return h.base.RoundTrip(clone)
 }
 
 func transport(c *http.Client) http.RoundTripper {

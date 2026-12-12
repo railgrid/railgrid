@@ -9,6 +9,15 @@ export function isValidEndpoint(value: string): boolean {
   }
 }
 
+export function isValidOAuthEndpoint(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.hash
+  } catch {
+    return false
+  }
+}
+
 // endpointInputError says what is wrong with a base URL as typed, or ''. The
 // commonest mistake is pasting the chat endpoint instead of the API root.
 export function endpointInputError(value: string): string {

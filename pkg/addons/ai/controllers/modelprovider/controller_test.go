@@ -198,3 +198,90 @@ func TestReconcileHarness(t *testing.T) {
 		t.Fatalf("codex login: Ready = %+v, requeue %s, probed at %v", cond, requeue, got.Status.LastProbeTime)
 	}
 }
+
+func TestReconcileRejectsNonProviderSecrets(t *testing.T) {
+	cases := []struct {
+		name   string
+		secret *corev1.Secret
+	}{
+		{
+			name: "user-oauth-secret",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "default",
+					Name:      "p-key",
+					Labels: map[string]string{
+						aiv1alpha1.OwnerLabel:      aiv1alpha1.Owner,
+						aiv1alpha1.LabelOAuthScope: string(aiv1alpha1.ToolConnectionOAuthScopeUser),
+					},
+					Annotations: map[string]string{aiv1alpha1.AnnotationOAuthActor: "victim"},
+				},
+				Data: map[string][]byte{"token": []byte("victim-tok")},
+			},
+		},
+		{
+			name: "toolconnection-secret",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "default",
+					Name:      "p-key",
+					Labels: map[string]string{
+						aiv1alpha1.OwnerLabel:          aiv1alpha1.Owner,
+						aiv1alpha1.LabelToolConnection: "linear",
+					},
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: aiv1alpha1.SchemeGroupVersion.String(),
+						Kind:       "ToolConnection",
+						Name:       "linear",
+						UID:        "uid-linear",
+					}},
+				},
+				Data: map[string][]byte{"token": []byte("tc-tok")},
+			},
+		},
+		{
+			name: "other-modelprovider-secret",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "default",
+					Name:      "p-key",
+					Labels:    map[string]string{aiv1alpha1.OwnerLabel: aiv1alpha1.Owner},
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: aiv1alpha1.SchemeGroupVersion.String(),
+						Kind:       "ModelProvider",
+						Name:       "other-provider",
+						UID:        "uid-other",
+					}},
+				},
+				Data: map[string][]byte{"apiKey": []byte("sk-other")},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := provider(aiv1alpha1.ModelProviderOpenAICompatible)
+			p.Spec.SecretRef.Key = "token"
+			if tc.name == "other-modelprovider-secret" {
+				p.Spec.SecretRef.Key = "apiKey"
+			}
+			c := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithStatusSubresource(&aiv1alpha1.ModelProvider{}).
+				WithObjects(p, tc.secret).Build()
+			var probed int
+			r := &Reconciler{
+				Manager: fakeManager{c: c},
+				Probe: func(context.Context, aiv1alpha1.ModelProviderSpec, string) ([]string, error) {
+					probed++
+					return []string{"m1"}, nil
+				},
+			}
+			requeue, got := reconcileOnce(t, r, c)
+			if cond := ready(got); cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != aiv1alpha1.ReasonSecretUnresolved || requeue != 0 {
+				t.Fatalf("%s: Ready = %+v, requeue %s", tc.name, cond, requeue)
+			}
+			if probed != 0 {
+				t.Fatalf("%s: probe was invoked (%d times) on forbidden Secret", tc.name, probed)
+			}
+		})
+	}
+}

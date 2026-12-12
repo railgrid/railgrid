@@ -175,13 +175,22 @@ func workspace(t *testing.T, allowed authorizer, objects ...client.Object) Works
 }
 
 func secret(name, value string) *corev1.Secret {
-	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: aiv1alpha1.SecretNamespace}, Data: map[string][]byte{"token": []byte(value)}}
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: aiv1alpha1.SecretNamespace,
+			Labels:    map[string]string{aiv1alpha1.OwnerLabel: aiv1alpha1.Owner},
+		},
+		Data: map[string][]byte{"token": []byte(value)},
+	}
 }
 
 func connection(name string, typ aiv1alpha1.ToolConnectionType, url, secretName string) *aiv1alpha1.ToolConnection {
-	c := &aiv1alpha1.ToolConnection{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: aiv1alpha1.ToolConnectionSpec{Type: typ, URL: url}}
+	auth := aiv1alpha1.ToolConnectionAuthSpec{Mode: aiv1alpha1.ToolConnectionAuthNone}
+	c := &aiv1alpha1.ToolConnection{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: aiv1alpha1.ToolConnectionSpec{Type: typ, URL: url, Auth: auth}}
 	if secretName != "" {
-		c.Spec.SecretRef = &aiv1alpha1.SecretKeyRef{Name: secretName}
+		c.Spec.Auth.Mode = aiv1alpha1.ToolConnectionAuthBearer
+		c.Spec.SecretRef = &aiv1alpha1.LocalObjectReference{Name: secretName}
 	}
 	return c
 }

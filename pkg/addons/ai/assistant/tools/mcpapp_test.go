@@ -159,7 +159,7 @@ func TestReadMCPApp(t *testing.T) {
 	}
 	allowed := authorizer{"toolconnections/reports": true}
 
-	app, err := ReadMCPApp(ctx, ws(appServer(t, htmlResource(html), testAppURI), allowed), "reports", testAppURI, nil)
+	app, err := ReadMCPApp(ctx, ws(appServer(t, htmlResource(html), testAppURI), allowed), "", "reports", testAppURI, nil)
 	if err != nil || app.HTML != html || app.SHA256 != hex.EncodeToString(sum[:]) || app.MIMEType != MCPAppMIMEType {
 		t.Fatalf("app %+v: %v", app, err)
 	}
@@ -205,7 +205,7 @@ func TestReadMCPApp(t *testing.T) {
 			if uri == "" {
 				uri = testAppURI
 			}
-			if _, err := ReadMCPApp(ctx, w, "reports", uri, nil); !errors.Is(err, tc.want) {
+			if _, err := ReadMCPApp(ctx, w, "", "reports", uri, nil); !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
 		})

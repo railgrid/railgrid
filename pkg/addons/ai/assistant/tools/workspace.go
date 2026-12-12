@@ -20,8 +20,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/textproto"
 	"strings"
+	"time"
 
+	"golang.org/x/net/http/httpguts"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -85,33 +89,159 @@ func (w Workspace) Model(ctx context.Context, name string) (resolve.Settings, er
 	return resolve.Model(ctx, w.Reader, name)
 }
 
-// Connection is a ToolConnection of type want the owner may use, and its
-// credential ("" when it names no Secret).
-func (w Workspace) Connection(ctx context.Context, name string, want aiv1alpha1.ToolConnectionType) (*aiv1alpha1.ToolConnection, string, error) {
+// ResolvedConnection holds a permitted ToolConnection together with its
+// resolved bearer/OAuth access token and custom HTTP headers.
+type ResolvedConnection struct {
+	Conn    *aiv1alpha1.ToolConnection
+	Token   string
+	Headers http.Header
+}
+
+// ResolveConnection resolves a ToolConnection of type want the owner may use,
+// extracting its bearer/OAuth token (scoped to actor when OAuth uses per-user
+// credentials) and any custom plain or Secret-backed HTTP headers.
+func (w Workspace) ResolveConnection(ctx context.Context, name string, want aiv1alpha1.ToolConnectionType, actor string) (ResolvedConnection, error) {
 	if err := w.Use(ctx, ToolConnections, name); err != nil {
-		return nil, "", err
+		return ResolvedConnection{}, err
 	}
 	var conn aiv1alpha1.ToolConnection
 	if err := w.Reader.Get(ctx, types.NamespacedName{Name: name}, &conn); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, "", fmt.Errorf("tool connection %q: %w", name, resolve.ErrNotFound)
+			return ResolvedConnection{}, fmt.Errorf("tool connection %q: %w", name, resolve.ErrNotFound)
 		}
-		return nil, "", fmt.Errorf("reading tool connection %q: %w", name, err)
+		return ResolvedConnection{}, fmt.Errorf("reading tool connection %q: %w", name, err)
 	}
 	if conn.Spec.Type != want {
-		return nil, "", fmt.Errorf("tool connection %q is of type %s, not %s", name, conn.Spec.Type, want)
+		return ResolvedConnection{}, fmt.Errorf("tool connection %q is of type %s, not %s", name, conn.Spec.Type, want)
 	}
-	if conn.Spec.SecretRef == nil {
-		return &conn, "", nil
+
+	var mainSecret *corev1.Secret
+	loadMainSecret := func() (*corev1.Secret, error) {
+		if mainSecret != nil {
+			return mainSecret, nil
+		}
+		if conn.Spec.SecretRef == nil || strings.TrimSpace(conn.Spec.SecretRef.Name) == "" {
+			return nil, fmt.Errorf("tool connection %q requires spec.secretRef", name)
+		}
+		var sec corev1.Secret
+		key := types.NamespacedName{Namespace: aiv1alpha1.SecretNamespace, Name: conn.Spec.SecretRef.Name}
+		if err := w.Reader.Get(ctx, key, &sec); err != nil {
+			return nil, fmt.Errorf("tool connection %q: secret %q: %w", name, key.Name, err)
+		}
+		if sec.Labels[aiv1alpha1.OwnerLabel] != aiv1alpha1.Owner {
+			return nil, fmt.Errorf("tool connection %q: secret %q is not owned by the ai add-on", name, sec.Name)
+		}
+		if sec.Labels[aiv1alpha1.LabelOAuthScope] == string(aiv1alpha1.ToolConnectionOAuthScopeUser) {
+			return nil, fmt.Errorf("tool connection %q: per-user OAuth secret %q cannot be referenced via spec.secretRef", name, sec.Name)
+		}
+		if aiv1alpha1.SecretOwnedByOtherResource(&sec, conn.Name, conn.UID) {
+			return nil, fmt.Errorf("tool connection %q: secret %q is owned by another resource", name, sec.Name)
+		}
+		mainSecret = &sec
+		return mainSecret, nil
 	}
-	var secret corev1.Secret
-	key := types.NamespacedName{Namespace: aiv1alpha1.SecretNamespace, Name: conn.Spec.SecretRef.Name}
-	if err := w.Reader.Get(ctx, key, &secret); err != nil {
-		return nil, "", fmt.Errorf("tool connection %q: secret %q: %w", name, key.Name, err)
+
+	var headers http.Header
+	if len(conn.Spec.Headers) > 0 {
+		headers = make(http.Header, len(conn.Spec.Headers))
+		for _, h := range conn.Spec.Headers {
+			if aiv1alpha1.IsForbiddenHeaderForConnection(h.Name, conn.Spec.Type, conn.Spec.Auth.Mode) {
+				return ResolvedConnection{}, fmt.Errorf("tool connection %q: forbidden header %q", name, h.Name)
+			}
+			canon := textproto.CanonicalMIMEHeaderKey(strings.TrimSpace(h.Name))
+			if len(headers.Values(canon)) > 0 {
+				return ResolvedConnection{}, fmt.Errorf("tool connection %q: duplicate header %q", name, h.Name)
+			}
+			val := strings.TrimSpace(h.Value)
+			if h.SecretKey != "" {
+				sec, err := loadMainSecret()
+				if err != nil {
+					return ResolvedConnection{}, err
+				}
+				val = strings.TrimSpace(string(sec.Data[h.SecretKey]))
+				if val == "" {
+					return ResolvedConnection{}, fmt.Errorf("tool connection %q: secret %q has no %q entry for header %q", name, sec.Name, h.SecretKey, h.Name)
+				}
+			}
+			if val == "" {
+				return ResolvedConnection{}, fmt.Errorf("tool connection %q: header %q is empty", name, h.Name)
+			}
+			if !httpguts.ValidHeaderFieldValue(val) {
+				return ResolvedConnection{}, fmt.Errorf("tool connection %q: header %q contains invalid characters", name, h.Name)
+			}
+			headers.Set(canon, val)
+		}
 	}
-	credential := strings.TrimSpace(string(secret.Data[conn.Spec.SecretKey()]))
-	if credential == "" {
-		return nil, "", fmt.Errorf("tool connection %q: secret %q has no %q entry", name, key.Name, conn.Spec.SecretKey())
+
+	var token string
+	switch conn.Spec.Auth.Mode {
+	case aiv1alpha1.ToolConnectionAuthNone:
+		// No bearer token.
+	case aiv1alpha1.ToolConnectionAuthBearer:
+		sec, err := loadMainSecret()
+		if err != nil {
+			return ResolvedConnection{}, err
+		}
+		key := conn.Spec.BearerSecretKey()
+		token = strings.TrimSpace(string(sec.Data[key]))
+		if token == "" {
+			return ResolvedConnection{}, fmt.Errorf("tool connection %q: secret %q has no %q entry", name, sec.Name, key)
+		}
+	case aiv1alpha1.ToolConnectionAuthOAuth:
+		if conn.Spec.Auth.OAuth == nil {
+			return ResolvedConnection{}, fmt.Errorf("tool connection %q has invalid OAuth configuration", name)
+		}
+		var sec *corev1.Secret
+		if conn.Spec.IsUserScopedOAuth() {
+			cleanActor := strings.TrimSpace(actor)
+			if cleanActor == "" || cleanActor == "system" {
+				return ResolvedConnection{}, fmt.Errorf("tool connection %q uses per-user OAuth and requires an interactive signed-in user", name)
+			}
+			secName := aiv1alpha1.UserOAuthSecretName(name, cleanActor)
+			var userSec corev1.Secret
+			err := w.Reader.Get(ctx, types.NamespacedName{Namespace: aiv1alpha1.SecretNamespace, Name: secName}, &userSec)
+			if apierrors.IsNotFound(err) {
+				return ResolvedConnection{}, fmt.Errorf("tool connection %q needs your OAuth sign-in — open AI → Tool connections → %s to connect your account", name, name)
+			}
+			if err != nil {
+				return ResolvedConnection{}, fmt.Errorf("tool connection %q: reading user OAuth secret %q: %w", name, secName, err)
+			}
+			if userSec.Labels[aiv1alpha1.OwnerLabel] != aiv1alpha1.Owner ||
+				userSec.Labels[aiv1alpha1.LabelOAuthScope] != string(aiv1alpha1.ToolConnectionOAuthScopeUser) ||
+				aiv1alpha1.SecretToolConnectionName(&userSec) != name ||
+				strings.TrimSpace(userSec.Annotations[aiv1alpha1.AnnotationOAuthActor]) != cleanActor {
+				return ResolvedConnection{}, fmt.Errorf("tool connection %q: user OAuth secret %q ownership mismatch", name, secName)
+			}
+			sec = &userSec
+		} else {
+			var err error
+			sec, err = loadMainSecret()
+			if err != nil {
+				return ResolvedConnection{}, err
+			}
+		}
+		if refreshErr := strings.TrimSpace(sec.Annotations[aiv1alpha1.AnnotationOAuthRefreshError]); refreshErr != "" {
+			return ResolvedConnection{}, fmt.Errorf("OAuth session for tool connection %q failed to refresh (%s) — reconnect in AI → Tool connections", name, refreshErr)
+		}
+		token = strings.TrimSpace(string(sec.Data[aiv1alpha1.SecretKeyToken]))
+		if token == "" {
+			return ResolvedConnection{}, fmt.Errorf("tool connection %q has no OAuth access token — authorize it in AI → Tool connections", name)
+		}
+		if expRaw := strings.TrimSpace(string(sec.Data[aiv1alpha1.SecretKeyExpiry])); expRaw != "" {
+			if exp, perr := time.Parse(time.RFC3339, expRaw); perr == nil {
+				now := time.Now().UTC()
+				if strings.TrimSpace(string(sec.Data[aiv1alpha1.SecretKeyRefreshToken])) == "" {
+					if !exp.After(now) {
+						return ResolvedConnection{}, fmt.Errorf("OAuth access token for tool connection %q expired — reconnect in AI → Tool connections", name)
+					}
+				} else if !exp.Add(5 * time.Second).After(now) {
+					return ResolvedConnection{}, fmt.Errorf("OAuth access token for tool connection %q expired while background refresh is pending — retry shortly or reconnect in AI → Tool connections", name)
+				}
+			}
+		}
+	default:
+		return ResolvedConnection{}, fmt.Errorf("tool connection %q has unknown auth mode %q", name, conn.Spec.Auth.Mode)
 	}
-	return &conn, credential, nil
+
+	return ResolvedConnection{Conn: &conn, Token: token, Headers: headers}, nil
 }

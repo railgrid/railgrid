@@ -139,23 +139,34 @@ func appReceipt(connection, resourceURI, result string) *AppReceipt {
 // UTF-8 HTML resource of the app media type. It does not decide whether
 // the HTML may be shown: the caller compares SHA256 to what an operator
 // reviewed. httpClient carries the requests; nil is http.DefaultTransport.
-func ReadMCPApp(ctx context.Context, w Workspace, connection, resourceURI string, httpClient *http.Client) (MCPApp, error) {
+func ReadMCPApp(ctx context.Context, w Workspace, actor, connection, resourceURI string, httpClient *http.Client) (MCPApp, error) {
 	if !ValidMCPAppResourceURI(resourceURI) {
 		return MCPApp{}, ErrMCPAppNotAdvertised
 	}
-	conn, credential, err := w.Connection(ctx, connection, aiv1alpha1.ToolConnectionMCP)
+	resolved, err := w.ResolveConnection(ctx, connection, aiv1alpha1.ToolConnectionMCP, actor)
 	if err != nil {
 		return MCPApp{}, fmt.Errorf("%w: %w", ErrMCPAppConnection, err)
 	}
-	client := &http.Client{}
+	conn := resolved.Conn
+	client := guardedStreamClient(true)
 	if httpClient != nil {
 		copied := *httpClient
 		client = &copied
 	}
 	client.Timeout = 0
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	var endpointScheme, endpointHost string
+	if parsed, perr := url.Parse(conn.Spec.URL); perr == nil {
+		endpointScheme, endpointHost = parsed.Scheme, parsed.Host
+	}
 	base := transport(client)
-	if credential != "" {
-		base = bearer{token: credential, base: base}
+	if resolved.Token != "" || len(resolved.Headers) > 0 {
+		base = headerTransport{headers: resolved.Headers, token: resolved.Token, scheme: endpointScheme, host: endpointHost, base: base}
+	}
+	var unauth *statusWatcher
+	if conn.Spec.IsOAuth() {
+		unauth = &statusWatcher{code: http.StatusUnauthorized, base: base}
+		base = unauth
 	}
 	client.Transport = &mcpAppResponseLimit{base: base}
 
@@ -164,12 +175,18 @@ func ReadMCPApp(ctx context.Context, w Workspace, connection, resourceURI string
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "railgrid-assistant", Version: "v1"}, nil).Connect(ctx,
 		&mcp.StreamableClientTransport{Endpoint: conn.Spec.URL, HTTPClient: client, DisableStandaloneSSE: true}, nil)
 	if err != nil {
+		if unauth != nil && unauth.seen.Load() {
+			return MCPApp{}, fmt.Errorf("%w: OAuth token rejected (401 Unauthorized); reconnect in AI → Tool connections: %w", ErrMCPAppConnection, err)
+		}
 		return MCPApp{}, fmt.Errorf("%w: connecting: %w", ErrMCPAppUnavailable, err)
 	}
 	defer func() { _ = session.Close() }()
 	advertised := false
 	for tool, err := range session.Tools(ctx, nil) {
 		if err != nil {
+			if unauth != nil && unauth.seen.Load() {
+				return MCPApp{}, fmt.Errorf("%w: OAuth token rejected (401 Unauthorized); reconnect in AI → Tool connections: %w", ErrMCPAppConnection, err)
+			}
 			return MCPApp{}, fmt.Errorf("%w: listing tools: %w", ErrMCPAppUnavailable, err)
 		}
 		if uri, ok := MCPAppResourceURI(tool.Meta); ok && uri == resourceURI {
@@ -182,6 +199,9 @@ func ReadMCPApp(ctx context.Context, w Workspace, connection, resourceURI string
 	}
 	result, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: resourceURI})
 	if err != nil {
+		if unauth != nil && unauth.seen.Load() {
+			return MCPApp{}, fmt.Errorf("%w: OAuth token rejected (401 Unauthorized); reconnect in AI → Tool connections: %w", ErrMCPAppConnection, err)
+		}
 		return MCPApp{}, fmt.Errorf("%w: reading: %w", ErrMCPAppUnavailable, err)
 	}
 	return mcpAppOf(resourceURI, result)

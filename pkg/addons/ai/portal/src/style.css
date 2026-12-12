@@ -108,27 +108,196 @@ railgrid-addon-ai .ai-skill-files { display: grid; gap: 8px; min-width: 0; margi
 railgrid-addon-ai .ai-skill-files legend { padding-right: 8px; font-size: 13px; font-weight: 500; }
 railgrid-addon-ai .ai-skill-file { display: grid; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--color-border-subtle); border-radius: 8px; }
 
-/* Tool connections (v1's agents-conn-*) */
-railgrid-addon-ai .ai-connection-primary { display: grid; gap: 16px; min-width: 0; }
-railgrid-addon-ai .ai-connection-fields { display: grid; gap: 16px; min-width: 0; }
-railgrid-addon-ai .ai-wizard-steps { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; counter-reset: ai-step; }
-railgrid-addon-ai .ai-wizard-steps li { counter-increment: ai-step; display: flex; align-items: center; gap: 6px; padding: 4px 10px 4px 4px; border: 1px solid var(--color-border-subtle); border-radius: 999px; font-size: 12px; color: var(--color-text-muted); }
-railgrid-addon-ai .ai-wizard-steps li::before { content: counter(ai-step); display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--color-surface-hover); font-size: 11px; }
-railgrid-addon-ai .ai-wizard-steps li[aria-current="step"] { border-color: var(--color-accent); color: var(--color-text-primary); }
-railgrid-addon-ai .ai-wizard-steps li[aria-current="step"]::before { background: var(--color-accent); color: var(--color-text-on-accent, #fff); }
-railgrid-addon-ai .ai-step-title { margin: 0; font-size: 15px; font-weight: 600; }
-railgrid-addon-ai .ai-setup { padding: 12px; border: 1px solid var(--color-border-subtle); border-radius: 8px; font-size: 13px; color: var(--color-text-secondary); }
-railgrid-addon-ai .ai-setup summary { cursor: pointer; font-weight: 500; color: var(--color-text-primary); }
-railgrid-addon-ai .ai-setup ol { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 6px; }
-railgrid-addon-ai .ai-modeseg { display: flex; flex-wrap: wrap; gap: 6px; }
-railgrid-addon-ai .ai-modebtn.sel { border-color: var(--color-accent); background: var(--color-accent-subtle); color: var(--color-text-primary); }
-railgrid-addon-ai .ai-conn-types { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 12px; }
-railgrid-addon-ai .ai-conn-tile { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 12px; row-gap: 2px; align-items: start; height: auto; min-height: 72px; padding: 14px; border: 1px solid var(--color-border-subtle); border-radius: 8px; text-align: left; white-space: normal; }
-railgrid-addon-ai .ai-conn-tile:hover { border-color: var(--color-accent); }
-railgrid-addon-ai .ai-conn-glyph { grid-row: span 2; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--color-border-subtle); border-radius: 6px; }
-railgrid-addon-ai .ai-conn-glyph svg { width: 16px; height: 16px; }
-railgrid-addon-ai .ai-conn-name { font-size: 13px; font-weight: 600; color: var(--color-text-primary); }
-railgrid-addon-ai .ai-conn-tile .ai-muted { font-size: 12px; font-weight: 400; }
+/* Tool connections (Precision Flat create flow + detail view) */
+railgrid-addon-ai .ai-connect-section-divider {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-ai .ai-connect-kicker {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--color-text-muted);
+}
+railgrid-addon-ai .ai-connect-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+railgrid-addon-ai .ai-connect-scopes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 560px) {
+  railgrid-addon-ai .ai-connect-shortcuts,
+  railgrid-addon-ai .ai-connect-scopes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+railgrid-addon-ai .ai-connect-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--color-surface-overlay, #171927);
+  color: var(--color-text-secondary, #8a8ca6);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+}
+railgrid-addon-ai .ai-connect-tile:hover:not(:disabled) {
+  background: var(--color-surface-hover, #1e2033);
+  color: var(--color-text-primary, #e9e9f2);
+}
+railgrid-addon-ai .ai-connect-tile[aria-pressed="true"] {
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+  color: var(--color-text-primary, #e9e9f2);
+  box-shadow: inset 0 0 0 1px var(--color-accent, #8b6bff);
+}
+railgrid-addon-ai .ai-connect-tile:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+railgrid-addon-ai .ai-connect-tile__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  color: var(--color-text-primary, #e9e9f2);
+}
+railgrid-addon-ai .ai-connect-tile__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-primary, #e9e9f2);
+}
+railgrid-addon-ai .ai-connect-tile__desc {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--color-text-secondary, #8a8ca6);
+}
+railgrid-addon-ai .ai-connect-identity {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+railgrid-addon-ai .ai-connect-identity__main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+railgrid-addon-ai .ai-connect-identity__glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+  border: 1px solid color-mix(in srgb, var(--color-accent, #8b6bff) 28%, transparent);
+  color: var(--color-accent, #8b6bff);
+}
+railgrid-addon-ai .ai-connect-identity__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+railgrid-addon-ai .ai-connect-copybox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-surface, #0a0b12) 55%, var(--color-surface-raised, #111320));
+}
+railgrid-addon-ai .ai-connect-copybox code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-ai .ai-connect-direct-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-ai .ai-connect-advanced {
+  display: grid;
+  gap: 14px;
+  padding: 16px 0 0;
+  border-top: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-ai .ai-connect-guide {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-text-secondary, #8a8ca6);
+}
+railgrid-addon-ai .ai-connect-guide strong {
+  color: var(--color-text-primary, #e9e9f2);
+  font-weight: 600;
+}
+railgrid-addon-ai .ai-connect-two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 560px) {
+  railgrid-addon-ai .ai-connect-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+railgrid-addon-ai .ai-connect-actionlink {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--color-accent, #8b6bff);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+railgrid-addon-ai .ai-connect-actionlink:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+railgrid-addon-ai .ai-connect-actionlink:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+railgrid-addon-ai .ai-oauth-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+railgrid-addon-ai .ai-headers-list { display: grid; gap: 8px; }
+railgrid-addon-ai .ai-header-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(140px, 1.4fr) auto auto; gap: 8px; align-items: center; }
+railgrid-addon-ai .ai-header-secret { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--color-text-secondary); cursor: pointer; white-space: nowrap; }
+@media (max-width: 640px) { railgrid-addon-ai .ai-header-row { grid-template-columns: minmax(0, 1fr); } }
 
 /* ActionMenu's own scoped rules, which do not survive the bundle. */
 .k-action-menu__menu--primary { width: 288px; }

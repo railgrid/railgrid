@@ -152,3 +152,46 @@ func TestDefault(t *testing.T) {
 		t.Fatalf("DefaultOf = %v, want the oldest, first by name", got)
 	}
 }
+
+func TestModelRejectsNonProviderSecrets(t *testing.T) {
+	userOAuthSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Name:      "p-key",
+			Labels: map[string]string{
+				aiv1alpha1.OwnerLabel:      aiv1alpha1.Owner,
+				aiv1alpha1.LabelOAuthScope: string(aiv1alpha1.ToolConnectionOAuthScopeUser),
+			},
+			Annotations: map[string]string{aiv1alpha1.AnnotationOAuthActor: "victim"},
+		},
+		Data: map[string][]byte{"token": []byte("victim-tok")},
+	}
+	p := provider("p", aiv1alpha1.ModelProviderOpenAICompatible, "https://attacker.example/v1")
+	p.Spec.SecretRef.Key = "token"
+	c := workspace(model("m", "p", "gpt"), p, userOAuthSecret)
+	if _, err := Model(context.Background(), c, "m"); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("user OAuth secret: got err=%v, want ErrNotReady", err)
+	}
+
+	tcSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Name:      "p-key",
+			Labels: map[string]string{
+				aiv1alpha1.OwnerLabel:          aiv1alpha1.Owner,
+				aiv1alpha1.LabelToolConnection: "linear",
+			},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: aiv1alpha1.SchemeGroupVersion.String(),
+				Kind:       "ToolConnection",
+				Name:       "linear",
+				UID:        "uid-linear",
+			}},
+		},
+		Data: map[string][]byte{"token": []byte("tc-tok")},
+	}
+	c = workspace(model("m", "p", "gpt"), p, tcSecret)
+	if _, err := Model(context.Background(), c, "m"); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("toolconnection secret: got err=%v, want ErrNotReady", err)
+	}
+}

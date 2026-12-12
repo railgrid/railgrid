@@ -103,8 +103,11 @@ type envelope struct {
 
 var statusFor = map[string]int{
 	"invalid_input":     http.StatusBadRequest,
+	"forbidden":         http.StatusForbidden,
 	"not_found":         http.StatusNotFound,
 	"secret_unresolved": http.StatusUnprocessableEntity,
+	"secret_incomplete": http.StatusUnprocessableEntity,
+	"oauth_failed":      http.StatusBadGateway,
 	"probe_failed":      http.StatusBadGateway,
 	"unavailable":       http.StatusServiceUnavailable,
 }
@@ -139,7 +142,7 @@ func (s *Server) serveTest(w http.ResponseWriter, r *http.Request, req virtualwo
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), testTimeout)
 	defer cancel()
-	result, verr := s.test(ctx, req, input)
+	result, verr := s.test(ctx, r, req, input)
 	if verr != nil {
 		fail(verr)
 		return
@@ -169,7 +172,7 @@ func readInput(w http.ResponseWriter, r *http.Request) (TestInput, error) {
 	return *body.Input, nil
 }
 
-func (s *Server) test(ctx context.Context, req virtualworkspace.Request, in TestInput) (*TestResult, *verbError) {
+func (s *Server) test(ctx context.Context, r *http.Request, req virtualworkspace.Request, in TestInput) (*TestResult, *verbError) {
 	var (
 		spec       aiv1alpha1.ModelProviderSpec
 		credential string
@@ -186,7 +189,7 @@ func (s *Server) test(ctx context.Context, req virtualworkspace.Request, in Test
 			return nil, &verbError{Code: "invalid_input", Message: "a draft needs apiKey; to test the saved provider send no input"}
 		}
 		var verr *verbError
-		if spec, credential, verr = s.saved(ctx, req); verr != nil {
+		if spec, credential, verr = s.saved(ctx, r, req); verr != nil {
 			return nil, verr
 		}
 		what = fmt.Sprintf("the key in secret %q", spec.SecretRef.Name)
@@ -250,7 +253,7 @@ func draft(in TestInput) (aiv1alpha1.ModelProviderSpec, string, *verbError) {
 }
 
 // saved is the provider req names and its credential, read as the add-on.
-func (s *Server) saved(ctx context.Context, req virtualworkspace.Request) (aiv1alpha1.ModelProviderSpec, string, *verbError) {
+func (s *Server) saved(ctx context.Context, r *http.Request, req virtualworkspace.Request) (aiv1alpha1.ModelProviderSpec, string, *verbError) {
 	none := aiv1alpha1.ModelProviderSpec{}
 	if s.opts.Workspaces == nil {
 		return none, "", &verbError{Code: "unavailable", Message: "the add-on cannot reach the workspace", Retryable: true}
@@ -282,6 +285,18 @@ func (s *Server) saved(ctx context.Context, req virtualworkspace.Request) (aiv1a
 	var secret corev1.Secret
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw.Object, &secret); err != nil {
 		return none, "", &verbError{Code: "unavailable", Message: "the provider's secret could not be read"}
+	}
+	if secret.Labels[aiv1alpha1.OwnerLabel] != aiv1alpha1.Owner {
+		return none, "", &verbError{Code: "secret_unresolved", Message: fmt.Sprintf(
+			"secret %q is not there, or does not carry the label %s=%s", provider.Spec.SecretRef.Name, aiv1alpha1.OwnerLabel, aiv1alpha1.Owner)}
+	}
+	if err := aiv1alpha1.SecretAllowedForModelProvider(&secret, provider.Name, provider.UID); err != nil {
+		return none, "", &verbError{Code: "forbidden", Message: err.Error()}
+	}
+	if len(secret.OwnerReferences) == 0 {
+		if verr := s.authorizeUnlabeledSecretAccess(ctx, r, req, &secret, "get"); verr != nil {
+			return none, "", verr
+		}
 	}
 	credential, err := probe.Credential(provider.Spec, &secret)
 	if err != nil {

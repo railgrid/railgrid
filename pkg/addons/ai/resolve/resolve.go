@@ -120,6 +120,9 @@ func Model(ctx context.Context, c client.Reader, name string) (Settings, error) 
 	if err := get(ctx, c, key, &secret, "secret"); err != nil {
 		return Settings{}, fmt.Errorf("model %q, provider %q: %w", name, provider.Name, err)
 	}
+	if err := aiv1alpha1.SecretAllowedForModelProvider(&secret, provider.Name, provider.UID); err != nil {
+		return Settings{}, fmt.Errorf("model %q, provider %q: %s: %w", name, provider.Name, err.Error(), ErrNotReady)
+	}
 	credential, err := probe.Credential(provider.Spec, &secret)
 	if err != nil {
 		return Settings{}, fmt.Errorf("model %q, provider %q: %s: %w", name, provider.Name, err.Error(), ErrNotReady)

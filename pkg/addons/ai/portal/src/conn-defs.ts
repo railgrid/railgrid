@@ -3,7 +3,7 @@
 // connecting, then a form with only that type's fields, each labelled with
 // where to get the value.
 
-import type { ProviderType, ToolConnectionType } from './types'
+import type { ProviderType, ToolConnectionAuthSpec, ToolConnectionType } from './types'
 
 /**
  * A provider belongs to one of two FAMILIES, and they are not variants of each
@@ -90,11 +90,12 @@ export interface ConnMode {
   fields: ConnField[]
   advanced?: ConnField[]
 }
-/** What a tool connection form writes: the spec's URL and, if any, the credential for its Secret. */
+/** What a tool connection form writes: the spec's URL, explicit auth, and any initial Secret entries. */
 export interface ConnectionWrite {
   type: ToolConnectionType
   url?: string
-  token?: string
+  auth: ToolConnectionAuthSpec
+  secretData?: Record<string, string>
 }
 export interface ConnTypeDef {
   id: ToolConnectionType
@@ -120,7 +121,12 @@ export const CONN_DEFS: ConnTypeDef[] = [
     desc: 'Issues, PRs, code search via the GitHub MCP server',
     fields: [{ key: 'token', label: 'Personal access token', password: true, required: true, hint: 'Create at github.com/settings/tokens — grant repo (and read:org for org access).' }],
     advanced: [{ key: 'url', label: 'MCP endpoint (GitHub Enterprise only)', placeholder: 'https://api.githubcopilot.com/mcp' }],
-    build: v => ({ type: 'github', url: v.url || undefined, token: v.token }),
+    build: v => ({
+      type: 'github',
+      url: v.url || undefined,
+      auth: { mode: 'bearer' },
+      secretData: v.token ? { token: v.token } : undefined,
+    }),
   },
   {
     id: 'mcp',
@@ -128,9 +134,13 @@ export const CONN_DEFS: ConnTypeDef[] = [
     desc: 'Any Model Context Protocol server reachable over streamable HTTP',
     fields: [
       { key: 'url', label: 'Server endpoint', required: true, placeholder: 'https://example.com/mcp', hint: 'The server’s streamable-HTTP MCP URL.' },
-      { key: 'token', label: 'Bearer token', password: true, hint: 'Only if the server requires authentication.' },
     ],
-    build: v => ({ type: 'mcp', url: v.url, token: v.token || undefined }),
+    build: v => ({
+      type: 'mcp',
+      url: v.url,
+      auth: v.token ? { mode: 'bearer' } : { mode: 'none' },
+      secretData: v.token ? { token: v.token } : undefined,
+    }),
   },
   {
     id: 'websearch',
@@ -144,7 +154,9 @@ export const CONN_DEFS: ConnTypeDef[] = [
       { id: 'searxng', label: 'Self-hosted (SearXNG)', fields: [{ key: 'url', label: 'SearXNG URL', required: true, placeholder: 'https://search.example.com', hint: 'The instance’s address; it must answer /search?format=json.' }] },
       { id: 'brave', label: 'Brave API', fields: [{ key: 'token', label: 'API key', password: true, required: true, hint: 'Brave Search API key — api.search.brave.com/app/keys (free tier available).' }] },
     ],
-    build: (v, mode) => mode === 'brave' ? { type: 'websearch', token: v.token } : { type: 'websearch', url: v.url },
+    build: (v, mode) => mode === 'brave'
+      ? { type: 'websearch', auth: { mode: 'bearer' }, secretData: v.token ? { token: v.token } : undefined }
+      : { type: 'websearch', url: v.url, auth: { mode: 'none' } },
   },
   {
     id: 'http',
@@ -152,9 +164,13 @@ export const CONN_DEFS: ConnTypeDef[] = [
     desc: 'Generic HTTP endpoint',
     fields: [
       { key: 'url', label: 'Base URL', required: true, placeholder: 'https://api.example.com' },
-      { key: 'token', label: 'Bearer token', password: true },
     ],
-    build: v => ({ type: 'http', url: v.url, token: v.token || undefined }),
+    build: v => ({
+      type: 'http',
+      url: v.url,
+      auth: v.token ? { mode: 'bearer' } : { mode: 'none' },
+      secretData: v.token ? { token: v.token } : undefined,
+    }),
   },
 ]
 

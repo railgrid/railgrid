@@ -86,10 +86,11 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		Workspace:       harness.Workspace(h.Workspace),
 	}
 	if ref := h.GitHubConnectionRef; ref != nil {
-		_, credential, err := ws.Connection(ctx, ref.Name, aiv1alpha1.ToolConnectionGitHub)
+		resolved, err := ws.ResolveConnection(ctx, ref.Name, aiv1alpha1.ToolConnectionGitHub, turn.Actor)
 		if err != nil {
 			return assistantengine.Plan{}, err
 		}
+		credential := resolved.Token
 		config.Environment = []runner.EnvironmentVariable{{Name: "GH_TOKEN", Value: credential}, {Name: "GITHUB_TOKEN", Value: credential}}
 	}
 	// Self-configuration reaches a harness over MCP (harness_selfconfig.go).

@@ -39,6 +39,16 @@ func TestCheck(t *testing.T) {
 		{"169.254.169.254", false, false},
 		{"fe80::1", false, false},
 		{"::ffff:169.254.169.254", false, false},
+		{"100.100.100.200", false, false},
+		{"fd00:ec2::254", false, false},
+		{"64:ff9b::169.254.169.254", false, false},
+		{"100.64.0.1", false, true},
+		{"0.0.0.1", false, true},
+		{"198.18.0.1", false, true},
+		{"224.0.0.1", false, false},
+		{"239.0.0.1", false, true},
+		{"255.255.255.255", false, true},
+		{"64:ff9b::10.0.0.1", false, true},
 	} {
 		ip := net.ParseIP(tc.ip)
 		if got := Check(ip, false) == nil; got != tc.strict {

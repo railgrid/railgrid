@@ -857,7 +857,7 @@ ai-dev-init: build-ai ## Dev loop: install the ai core add-on as kcp's admin and
 # deployment leaves it off.
 AI_ALLOW_PRIVATE_ENDPOINTS ?= true
 run-ai: build-ai certs ## Run the ai add-on server with the kubeconfig ai-init wrote
-	$(call ADDON_SERVING,AI) RAILGRID_PROVIDER_KUBECONFIG=$(AI_KUBECONFIG) RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS=$(AI_ALLOW_PRIVATE_ENDPOINTS) $(BINDIR)/railgrid-ai serve
+	$(call ADDON_SERVING,AI) RAILGRID_PROVIDER_KUBECONFIG=$(AI_KUBECONFIG) RAILGRID_CONSOLE_URL=$(DEV_URL) RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS=$(AI_ALLOW_PRIVATE_ENDPOINTS) $(BINDIR)/railgrid-ai serve
 
 # --- Add-ons of another repository ---
 #

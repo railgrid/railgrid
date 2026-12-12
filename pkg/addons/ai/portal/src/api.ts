@@ -6,7 +6,33 @@
 import { createKubeClient, isKubeError, isKubeNotFound, type KubeClient, type KubeObject, type KubeResourceRef, type ProviderFetch } from '@portal/portalkit/kube'
 import type { WatchTarget } from '@portal/portalkit/watch'
 import { grantsFor, useGrantName, useRole, withSubject, withoutSubject, USE_GRANT_LABEL, type ClusterRole, type ClusterRoleBinding, type Grant, type Subject, type UseResource } from './access'
-import type { ConditionInfo, Model, ModelPrice, ModelProvider, ModelWire, ProbeResult, ProviderType, Readiness, Skill, SkillResource, ToolConnection, ToolConnectionType } from './types'
+import type {
+  ConditionInfo,
+  Model,
+  ModelPrice,
+  ModelProvider,
+  ModelWire,
+  OAuthDiscoverResult,
+  OAuthStatusResult,
+  ProbeResult,
+  ProviderType,
+  Readiness,
+  Skill,
+  SkillResource,
+  ToolConnection,
+  ToolConnectionAuthMode,
+  ToolConnectionAuthSpec,
+  ToolConnectionHeader,
+  ToolConnectionOAuthAuth,
+  ToolConnectionType,
+} from './types'
+
+export type ToolConnectionAuthPatch =
+  | ToolConnectionAuthSpec
+  | {
+    mode: ToolConnectionAuthMode
+    oauth?: Omit<ToolConnectionOAuthAuth, 'clientID'> & { clientID?: string | null }
+  }
 
 const GROUP = 'ai.railgrid.ai'
 const VERSION = 'v1alpha1'
@@ -16,6 +42,14 @@ const API_VERSION = `${GROUP}/${VERSION}`
 const SECRET_NAMESPACE = 'default'
 const OWNER_LABEL = 'railgrid.ai/owner'
 const OWNER = 'ai'
+const TOOL_CONNECTION_LABEL = 'ai.railgrid.ai/toolconnection'
+
+// Kubernetes label values are capped at 63 characters while ToolConnection
+// names may be longer. Omit the label above 63 characters so Secret writes do
+// not fail; ownerReferences still identifies the owning ToolConnection.
+function toolConnectionLabels(name: string): Record<string, string> {
+  return name.length <= 63 ? { [TOOL_CONNECTION_LABEL]: name } : {}
+}
 
 const ref = (resource: string): KubeResourceRef => ({ group: GROUP, version: VERSION, resource })
 const PROVIDERS = ref('modelproviders')
@@ -37,6 +71,10 @@ let base: string | null = null
 export function setContext(fetch: ProviderFetch | undefined, cluster: string | undefined): void {
   client = fetch && cluster ? createKubeClient({ fetch, cluster, fieldManager: 'addon-ai' }) : null
   verbFetch = fetch && cluster ? fetch : null
+}
+
+export function currentCluster(): string | null {
+  return client?.cluster ?? null
 }
 
 // WatchedKind is a collection a page can follow by watch (useRead).
@@ -164,14 +202,21 @@ function skill(raw: Raw): Skill {
 
 function toolConnection(raw: Raw): ToolConnection {
   const spec = raw.spec ?? {}
+  const auth: ToolConnectionAuthSpec = spec.auth ?? { mode: 'none' }
+  const secretKey = auth.mode === 'bearer' ? (auth.bearer?.secretKey || 'token') : undefined
   return {
     ...meta(raw),
     ...readiness(raw),
     type: spec.type,
     displayName: spec.displayName || undefined,
     url: spec.url || undefined,
+    auth,
+    headers: Array.isArray(spec.headers) ? spec.headers : undefined,
     secretName: spec.secretRef?.name,
-    secretKey: spec.secretRef ? spec.secretRef.key || 'token' : undefined,
+    secretKey,
+    oauthAuthorized: raw.status?.oauthAuthorized,
+    authorizedUsers: raw.status?.authorizedUsers,
+    tokenExpiresAt: raw.status?.tokenExpiresAt || undefined,
   }
 }
 
@@ -191,6 +236,35 @@ async function writeSecret(name: string, owner: Raw, kind: string, data: Record<
     type: 'Opaque',
     stringData: data,
   } as KubeObject, { namespace: SECRET_NAMESPACE, force: true })
+}
+
+// mergeSecret updates or creates a Secret without dropping unrelated keys
+// (such as stored OAuth access/refresh tokens when updating custom headers).
+async function mergeSecret(
+  name: string,
+  owner: Raw,
+  kind: string,
+  data: Record<string, string>,
+  extraLabels: Record<string, string> = {},
+): Promise<void> {
+  const labels = { [OWNER_LABEL]: OWNER, ...extraLabels }
+  try {
+    await kube().patch(SECRETS, name, { metadata: { labels }, stringData: data }, { namespace: SECRET_NAMESPACE, type: 'merge' })
+  } catch (e) {
+    if (!isKubeNotFound(e)) throw e
+    await kube().create(SECRETS, {
+      apiVersion: 'v1',
+      kind: 'Secret',
+      metadata: {
+        name,
+        namespace: SECRET_NAMESPACE,
+        labels,
+        ownerReferences: [{ apiVersion: API_VERSION, kind, name: owner.metadata!.name!, uid: owner.metadata!.uid! }],
+      },
+      type: 'Opaque',
+      stringData: data,
+    } as KubeObject, { namespace: SECRET_NAMESPACE })
+  }
 }
 
 // ---- providers ------------------------------------------------------------
@@ -328,25 +402,97 @@ export const api = {
   async getToolConnection(name: string): Promise<ToolConnection> {
     return toolConnection(await kube().get<Raw>(TOOL_CONNECTIONS, name))
   },
-  // createToolConnection creates the connection and, with a token, the
-  // Secret holding it.
-  async createToolConnection(name: string, input: { type: ToolConnectionType; displayName?: string; url?: string; token?: string }): Promise<void> {
-    const spec: Record<string, unknown> = { type: input.type }
+  // createToolConnection creates the connection and, when needed, the
+  // Secret holding its credential/header entries.
+  async createToolConnection(name: string, input: {
+    type: ToolConnectionType
+    displayName?: string
+    url?: string
+    auth: ToolConnectionAuthSpec
+    headers?: ToolConnectionHeader[]
+    secretData?: Record<string, string>
+  }): Promise<void> {
+    const spec: Record<string, unknown> = { type: input.type, auth: input.auth }
     if (input.displayName) spec.displayName = input.displayName
     if (input.url) spec.url = input.url
-    const secretName = `${name}-token`
-    if (input.token) spec.secretRef = { name: secretName }
+    if (input.headers?.length) spec.headers = input.headers
+    const secretData = Object.fromEntries(Object.entries(input.secretData ?? {}).filter(([, v]) => v !== ''))
+    const hasSecretData = Object.keys(secretData).length > 0
+    const needsSecret = hasSecretData
+      || input.auth.mode === 'bearer'
+      || (input.auth.mode === 'oauth' && input.auth.oauth?.scope === 'workspace')
+      || Boolean(input.auth.oauth?.clientSecretKey)
+      || Boolean(input.headers?.some(h => h.secretKey))
+    const secretName = `${name}-secret`
+    if (needsSecret) spec.secretRef = { name: secretName }
     const created = await kube().create<Raw>(TOOL_CONNECTIONS, { apiVersion: API_VERSION, kind: 'ToolConnection', metadata: { name }, spec } as Raw)
-    if (input.token) await writeSecret(secretName, created, 'ToolConnection', { token: input.token })
+    if (hasSecretData) {
+      try {
+        await mergeSecret(secretName, created, 'ToolConnection', secretData, toolConnectionLabels(created.metadata!.name!))
+      } catch (err) {
+        try {
+          await kube().delete(TOOL_CONNECTIONS, created.metadata!.name!)
+        } catch {
+          // ignore cleanup failure; surface the Secret error
+        }
+        throw err
+      }
+    }
   },
-  // updateToolConnection changes the display name and endpoint and, with a
-  // token, rotates the credential (naming a Secret if it had none).
-  async updateToolConnection(current: ToolConnection, change: { displayName?: string; url?: string; token?: string }): Promise<void> {
-    const spec: Record<string, unknown> = { displayName: change.displayName || null, url: change.url || null }
-    const secretName = current.secretName || `${current.name}-token`
-    if (change.token && !current.secretName) spec.secretRef = { name: secretName }
+  // updateToolConnection updates metadata, endpoint, headers, and optional
+  // Secret entries (merging without clobbering existing OAuth tokens).
+  async updateToolConnection(current: ToolConnection, change: {
+    displayName?: string
+    url?: string
+    auth?: ToolConnectionAuthPatch
+    headers?: ToolConnectionHeader[] | null
+    secretData?: Record<string, string>
+  }): Promise<void> {
+    const secretData = Object.fromEntries(Object.entries(change.secretData ?? {}).filter(([, v]) => v !== ''))
+    const hasSecretData = Object.keys(secretData).length > 0
+    const auth = change.auth ?? current.auth
+    const headers = change.headers === undefined ? current.headers : (change.headers ?? undefined)
+    const needsSecret = hasSecretData
+      || auth.mode === 'bearer'
+      || (auth.mode === 'oauth' && auth.oauth?.scope === 'workspace')
+      || Boolean(auth.oauth?.clientSecretKey)
+      || Boolean(headers?.some(h => h.secretKey))
+    const secretName = current.secretName || `${current.name}-secret`
+    const spec: Record<string, unknown> = {
+      displayName: change.displayName || null,
+      url: change.url || null,
+    }
+    if (change.auth) spec.auth = change.auth
+    if (change.headers !== undefined) spec.headers = change.headers?.length ? change.headers : null
+    if (needsSecret && !current.secretName) spec.secretRef = { name: secretName }
     const updated = await kube().patch<Raw>(TOOL_CONNECTIONS, current.name, { spec })
-    if (change.token) await writeSecret(secretName, updated, 'ToolConnection', { [current.secretKey || 'token']: change.token })
+    if (hasSecretData) {
+      await mergeSecret(secretName, updated, 'ToolConnection', secretData, toolConnectionLabels(updated.metadata!.name!))
+    }
+  },
+  async discoverToolConnectionOAuth(name: string, input: {
+    url: string
+    redirectURI?: string
+    clientID?: string
+    scopes?: string[]
+  }): Promise<OAuthDiscoverResult> {
+    const out = await postVerb<OAuthStatusResult>(kube().verbPath(TOOL_CONNECTIONS, name, 'oauth'), { action: 'discover', ...input })
+    if (!out.discovery) throw new Error(out.message || 'OAuth discovery returned no metadata.')
+    return out.discovery
+  },
+  async exchangeToolConnectionOAuth(name: string, input: {
+    code: string
+    codeVerifier: string
+    redirectURI?: string
+    clientID?: string
+  }): Promise<OAuthStatusResult> {
+    return postVerb<OAuthStatusResult>(kube().verbPath(TOOL_CONNECTIONS, name, 'oauth'), { action: 'exchange', ...input })
+  },
+  async getToolConnectionOAuthStatus(name: string): Promise<OAuthStatusResult> {
+    return postVerb<OAuthStatusResult>(kube().verbPath(TOOL_CONNECTIONS, name, 'oauth'), { action: 'status' })
+  },
+  async disconnectToolConnectionOAuth(name: string): Promise<OAuthStatusResult> {
+    return postVerb<OAuthStatusResult>(kube().verbPath(TOOL_CONNECTIONS, name, 'oauth'), { action: 'disconnect' })
   },
   async deleteToolConnection(name: string): Promise<void> {
     await kube().delete(TOOL_CONNECTIONS, name)
@@ -407,6 +553,28 @@ export const api = {
     }
     await kube().update(CLUSTER_ROLE_BINDINGS, { ...current, apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding', subjects } as unknown as KubeObject)
   },
+}
+
+// postVerb posts {"input": input} to a custom subresource verb and returns result.
+async function postVerb<T>(path: string, input: unknown): Promise<T> {
+  if (!verbFetch) throw new Error('the console has not said which workspace this is yet')
+  const res = await verbFetch(path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ input }),
+  })
+  const text = await res.text()
+  let envelope: { result?: T; error?: { message?: string }; message?: string } = {}
+  try {
+    envelope = text ? JSON.parse(text) : {}
+  } catch {
+    throw new Error(text.slice(0, 300) || `request failed with ${res.status}`)
+  }
+  if (!res.ok || !envelope.result) {
+    throw new Error(envelope.error?.message || envelope.message || `request failed with ${res.status}`)
+  }
+  return envelope.result
 }
 
 // fetchVerb posts {"input": input} to the verb and reads its envelope.

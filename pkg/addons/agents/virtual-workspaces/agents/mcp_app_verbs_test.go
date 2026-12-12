@@ -68,7 +68,7 @@ func (v *appViews) ToolItem(_ context.Context, scope assistant.Scope, viewer ass
 	return item, nil
 }
 
-func (v *appViews) ReadApp(_ context.Context, _ string, _ *agentsv1alpha1.Agent, connection, uri string) (tools.MCPApp, error) {
+func (v *appViews) ReadApp(_ context.Context, _ string, _ *agentsv1alpha1.Agent, _, connection, uri string) (tools.MCPApp, error) {
 	v.reads++
 	if v.err != nil {
 		return tools.MCPApp{}, v.err

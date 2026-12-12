@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/controllers"
+	"github.com/railgrid/railgrid/pkg/addons/ai/mcpconnect"
 	"github.com/railgrid/railgrid/pkg/addons/ai/probe"
 	aischeme "github.com/railgrid/railgrid/pkg/addons/ai/scheme"
 	aivw "github.com/railgrid/railgrid/pkg/addons/ai/virtual-workspaces/ai"
@@ -97,8 +99,13 @@ func runServe(ctx context.Context) error {
 				Workspaces: workspaces.NewDynamic(clusters),
 				MCP:        mcpserver.NewHandler(callers, kinds),
 				UI:         portalFiles(),
+				UIHandlers: map[string]http.Handler{
+					mcpconnect.CallbackName:       mcpconnect.CallbackHandler(),
+					mcpconnect.CallbackScriptName: mcpconnect.CallbackScriptHandler(),
+				},
+				ConsoleURL: os.Getenv("RAILGRID_CONSOLE_URL"),
 				Ready:      ready.Check,
-				// The test verb dials what its caller wrote.
+				// The test and oauth verbs dial what their caller wrote.
 				AllowPrivateEndpoints: allowPrivate,
 			}).VirtualWorkspace(),
 		},

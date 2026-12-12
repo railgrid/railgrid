@@ -73,7 +73,7 @@ func TestMCPAppViewOfAChatCall(t *testing.T) {
 	}))
 	ctx := context.Background()
 	if err := f.client.Create(ctx, &aiv1alpha1.ToolConnection{ObjectMeta: metav1.ObjectMeta{Name: "reports"},
-		Spec: aiv1alpha1.ToolConnectionSpec{Type: aiv1alpha1.ToolConnectionMCP, URL: mcpSrv.URL}}); err != nil {
+		Spec: aiv1alpha1.ToolConnectionSpec{Type: aiv1alpha1.ToolConnectionMCP, URL: mcpSrv.URL, Auth: aiv1alpha1.ToolConnectionAuthSpec{Mode: aiv1alpha1.ToolConnectionAuthNone}}}); err != nil {
 		t.Fatal(err)
 	}
 	f.model.script(toolCall("c1", "reports__report", `{"q":"all","token":"hidden"}`), text("3 in total."))

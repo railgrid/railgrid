@@ -22,16 +22,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/netguard"
 )
 
 const (
@@ -92,10 +91,11 @@ func (w Web) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 	if w.Search == "" {
 		return set, nil
 	}
-	conn, credential, err := w.Workspace.Connection(ctx, w.Search, aiv1alpha1.ToolConnectionWebSearch)
+	resolved, err := w.Workspace.ResolveConnection(ctx, w.Search, aiv1alpha1.ToolConnectionWebSearch, "")
 	if err != nil {
 		return Set{}, err
 	}
+	conn, credential := resolved.Conn, resolved.Token
 	searchClient := w.SearchClient
 	if searchClient == nil {
 		searchClient = guardedClient(true)
@@ -124,29 +124,26 @@ func (w Web) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 }
 
 // guardedClient dials public addresses only, or private ones too; never
-// link-local. The resolved address is checked, which is what defeats DNS
-// rebinding.
+// link-local or cloud metadata. The resolved address is checked, which is what
+// defeats DNS rebinding.
 func guardedClient(allowPrivate bool) *http.Client {
-	control := func(_, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
-		if err != nil {
-			return err
-		}
-		ip := net.ParseIP(host)
-		switch {
-		case ip == nil:
-			return fmt.Errorf("unparseable address %q", host)
-		case ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast():
-			return fmt.Errorf("refusing link-local address %s", ip)
-		case !allowPrivate && (ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified()):
-			return fmt.Errorf("refusing non-public address %s", ip)
-		}
-		return nil
-	}
 	return &http.Client{
 		Timeout: 15 * time.Second,
 		Transport: &http.Transport{
-			DialContext: (&net.Dialer{Timeout: 10 * time.Second, Control: control}).DialContext,
+			DialContext: netguard.Dialer(10*time.Second, allowPrivate).DialContext,
+		},
+	}
+}
+
+// guardedStreamClient is like guardedClient without an overall request Timeout,
+// safe for long-lived streaming MCP connections while still blocking metadata/SSRF.
+func guardedStreamClient(allowPrivate bool) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext:       netguard.Dialer(10*time.Second, allowPrivate).DialContext,
+			IdleConnTimeout:   30 * time.Second,
+			MaxIdleConns:      32,
+			ForceAttemptHTTP2: true,
 		},
 	}
 }

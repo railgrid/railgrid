@@ -28,11 +28,10 @@ spec:
     resource: subjectaccessreviews
     verbs:
     - create
-  # The keys of ModelProviders and ToolConnections: Secrets the workspace's
-  # people write (the portal does, with the label) and the add-on only reads,
-  # to probe a provider and to hand a model's key to whoever uses it. Read
-  # verbs only, and only Secrets labelled railgrid.ai/owner: ai: binding the
-  # add-on shows it no other Secret of the workspace, and lets it change none.
+  # The keys of ModelProviders and credentials of ToolConnections: Secrets in
+  # namespace "default" labelled railgrid.ai/owner: ai. Workspace members and
+  # the oauth verb/reconciler read and manage only Secrets with this label;
+  # every other Secret in the workspace stays invisible to the add-on.
   - defaultSelector:
       matchLabels:
         railgrid.ai/owner: ai
@@ -41,6 +40,10 @@ spec:
     - get
     - list
     - watch
+    - create
+    - update
+    - patch
+    - delete
   resources:
   - group: ai.railgrid.ai
     name: modelproviders
@@ -59,13 +62,24 @@ spec:
       crd: {}
   - group: ai.railgrid.ai
     name: toolconnections
-    schema: v261205-7f985ee35.toolconnections.ai.railgrid.ai
+    schema: v261212-b9d47913a.toolconnections.ai.railgrid.ai
     storage:
       crd: {}
   # Try a provider's credential and list its models, saved or not.
   - group: ai.railgrid.ai
     name: modelproviders/test
     schema: v261205-7f985ee35.test.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: ai.railgrid.ai
+          kind: EndpointSlice
+          name: ai
+  # Discover OAuth 2.1 metadata, exchange authorization codes, check status,
+  # and disconnect OAuth grants on ToolConnections.
+  - group: ai.railgrid.ai
+    name: toolconnections/oauth
+    schema: v261212-b9d47913a.oauth.ai.railgrid.ai
     storage:
       virtual:
         reference:
