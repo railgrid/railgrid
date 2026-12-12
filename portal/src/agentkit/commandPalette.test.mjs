@@ -108,3 +108,16 @@ test('parseAgentKitActionCommand and unified palette support /btw action command
   assert.match(composerSource, /:disabled="disabled \|\| activeRun"/)
   assert.match(composerSource, /@invoke-command="handleInvokeCommand"/)
 })
+
+test('AIConversationComposer moves attachment unavailability into Add Context menu and emits on drop or image paste', async () => {
+  const cssSource = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
+  assert.match(composerSource, /attachmentsUnavailableReason\?: string/)
+  assert.match(composerSource, /attachmentsUnavailableLabel\?: string/)
+  assert.match(composerSource, /attachmentUnavailable:\s*\[reason: string\]/)
+  assert.match(composerSource, /data-testid="composer-add-files-unavailable"/)
+  assert.match(composerSource, /dropActive\.value = !attachmentsBlocked\(\) && props\.attachmentsAvailable/)
+  assert.match(composerSource, /if \(!props\.attachmentsAvailable\) \{\s*const reason = props\.attachmentsUnavailableReason\?\.trim\(\)\s*if \(reason\) emit\('attachmentUnavailable', reason\)\s*return\s*\}/)
+  assert.match(composerSource, /if \(!text\) \{\s*const reason = props\.attachmentsUnavailableReason\?\.trim\(\)\s*if \(reason\) emit\('attachmentUnavailable', reason\)\s*return\s*\}/)
+  assert.match(cssSource, /\.k-ai-composer__add-menu--note\s*\{/)
+  assert.match(cssSource, /\.k-ai-composer__add-unavailable-reason\s*\{/)
+})

@@ -71,9 +71,10 @@ const props = withDefaults(defineProps<{
   activeRun?: boolean
   queueingEnabled?: boolean
   placeholder?: string
-  /** False hides the Files entry and ignores dropped or pasted files: the
-   * host knows this conversation takes none (its reason is the host's to say). */
+  /** False disables file attachments in the composer (the host may supply a reason shown in the Add menu and on drop/paste). */
   attachmentsAvailable?: boolean
+  attachmentsUnavailableReason?: string
+  attachmentsUnavailableLabel?: string
   manageSkillsLabel?: string
   canOpenSkill?: boolean
 }>(), {
@@ -95,6 +96,8 @@ const props = withDefaults(defineProps<{
   activeRun: false,
   queueingEnabled: true,
   attachmentsAvailable: true,
+  attachmentsUnavailableReason: '',
+  attachmentsUnavailableLabel: 'Files',
   canOpenSkill: false,
   placeholder: 'Message',
 })
@@ -105,6 +108,7 @@ const emit = defineEmits<{
   'update:selectedSkills': [value: AgentKitSkill[]]
   'update:selectedResources': [value: AgentKitContextResource[]]
   'update:attachmentsPending': [value: boolean]
+  attachmentUnavailable: [reason: string]
   state: [value: AgentKitComposerState]
   submit: [value: AgentKitComposerState, intent: 'queue' | 'steer']
   selectMode: [mode: string]
@@ -290,6 +294,36 @@ const singleSkillCommand = computed(() =>
   props.commands.some((command) => command.id === 'skill')
   && props.commands.every((command) => command.id === 'skill' || command.action === true),
 )
+const ADD_MENU_NOTE_WIDTH = 236
+const hasUnavailableContextNote = computed(() =>
+  !props.attachmentsAvailable && Boolean(props.attachmentsUnavailableReason?.trim()),
+)
+const attachmentMenuPanelStyle = computed<Record<string, string>>(() => {
+  const base = attachmentMenuStyle.value
+  if (!hasUnavailableContextNote.value) return base
+  if (typeof window === 'undefined') return { ...base, width: `${ADD_MENU_NOTE_WIDTH}px` }
+  const leftNum = Number.parseFloat(base.left || '')
+  const clampedLeft = Number.isFinite(leftNum)
+    ? Math.max(8, Math.min(leftNum, Math.max(8, window.innerWidth - ADD_MENU_NOTE_WIDTH - 8)))
+    : 8
+  return {
+    ...base,
+    left: `${clampedLeft}px`,
+    width: `${ADD_MENU_NOTE_WIDTH}px`,
+  }
+})
+const addMenuTriggerTitle = computed(() => {
+  if (!props.attachmentsAvailable) return 'Add context'
+  return props.commands.length
+    ? (singleSkillCommand.value ? 'Add files or skill' : 'Add files, skill, resource, or command')
+    : 'Attach files'
+})
+const addMenuTriggerLabel = computed(() => {
+  if (!props.attachmentsAvailable) return 'Add context'
+  return props.commands.length
+    ? (singleSkillCommand.value ? 'Add files or skill' : 'Add files or open slash commands')
+    : 'Attach files'
+})
 
 function partSignature(parts: readonly AgentKitComposerPart[]): string {
   return JSON.stringify(parts)
@@ -921,14 +955,14 @@ function handleDragEnter(event: DragEvent) {
   if (!dragCarriesFiles(event)) return
   event.preventDefault()
   dragDepth += 1
-  dropActive.value = !attachmentsBlocked()
+  dropActive.value = !attachmentsBlocked() && props.attachmentsAvailable
 }
 
 function handleDragOver(event: DragEvent) {
   if (!dragCarriesFiles(event)) return
   // Always claim the drop so the browser never navigates to the file.
   event.preventDefault()
-  if (event.dataTransfer) event.dataTransfer.dropEffect = attachmentsBlocked() ? 'none' : 'copy'
+  if (event.dataTransfer) event.dataTransfer.dropEffect = attachmentsBlocked() || !props.attachmentsAvailable ? 'none' : 'copy'
 }
 
 function handleDragLeave(event: DragEvent) {
@@ -943,7 +977,11 @@ function handleDrop(event: DragEvent) {
   dragDepth = 0
   dropActive.value = false
   if (attachmentsBlocked()) return
-  if (!props.attachmentsAvailable) return
+  if (!props.attachmentsAvailable) {
+    const reason = props.attachmentsUnavailableReason?.trim()
+    if (reason) emit('attachmentUnavailable', reason)
+    return
+  }
   const { files } = droppedFiles(event.dataTransfer)
   if (!files.length) return
   closePalette(false)
@@ -1231,12 +1269,19 @@ function handlePaste(event: ClipboardEvent) {
   const image = Array.from(event.clipboardData?.items || [])
     .find((item) => item.kind === 'file' && item.type.trim().toLowerCase().startsWith('image/'))
     ?.getAsFile()
-  if (image && props.attachmentsAvailable) {
-    void uploadAttachment(image.name ? image : new File([image], 'clipboard.png', { type: image.type || 'image/png' }))
-    closePalette(false)
-    return
-  }
   const text = event.clipboardData?.getData('text/plain') || ''
+  if (image) {
+    if (props.attachmentsAvailable) {
+      void uploadAttachment(image.name ? image : new File([image], 'clipboard.png', { type: image.type || 'image/png' }))
+      closePalette(false)
+      return
+    }
+    if (!text) {
+      const reason = props.attachmentsUnavailableReason?.trim()
+      if (reason) emit('attachmentUnavailable', reason)
+      return
+    }
+  }
   if (!text) return
   if (props.attachmentsAvailable && new TextEncoder().encode(text).byteLength > ASSISTANT_LARGE_PASTE_BYTES) {
     void uploadAttachment(new File([text], 'pasted-text.txt', { type: 'text/plain' }))
@@ -1597,13 +1642,13 @@ defineExpose({
     />
     <div class="k-ai-composer__controls k-ai-composer__controls--flow">
       <div class="k-ai-composer__control-group">
-        <div v-if="attachmentsAvailable || commands.length" ref="addMenuRootRef" class="k-ai-composer__add-control">
+        <div v-if="attachmentsAvailable || hasUnavailableContextNote || commands.length" ref="addMenuRootRef" class="k-ai-composer__add-control">
           <Teleport to="body">
             <div
               v-if="attachmentMenuOpen"
               ref="attachmentMenuRef"
-              class="k-ai-composer__add-menu"
-              :style="attachmentMenuStyle"
+              :class="['k-ai-composer__add-menu', { 'k-ai-composer__add-menu--note': hasUnavailableContextNote }]"
+              :style="attachmentMenuPanelStyle"
               role="menu"
               aria-label="Add Context"
               data-testid="composer-add-menu"
@@ -1631,6 +1676,21 @@ defineExpose({
                 <SquareSlash :size="14" :stroke-width="1.75" class="k-ai-composer__add-icon" aria-hidden="true" />
                 <span>{{ singleSkillCommand ? 'Skills' : 'Commands' }}</span>
               </button>
+              <div
+                v-if="hasUnavailableContextNote"
+                class="k-ai-composer__add-unavailable"
+                data-testid="composer-add-files-unavailable"
+                aria-disabled="true"
+              >
+                <div v-if="commands.length" class="k-ai-composer__add-divider" role="separator" />
+                <div class="k-ai-composer__add-unavailable-row">
+                  <Paperclip :size="14" :stroke-width="1.75" class="k-ai-composer__add-icon" aria-hidden="true" />
+                  <div class="k-ai-composer__add-unavailable-body">
+                    <span class="k-ai-composer__add-unavailable-label">{{ attachmentsUnavailableLabel || 'Files' }}</span>
+                    <span class="k-ai-composer__add-unavailable-reason">{{ attachmentsUnavailableReason }}</span>
+                  </div>
+                </div>
+              </div>
             </div>
           </Teleport>
           <button
@@ -1638,8 +1698,8 @@ defineExpose({
             type="button"
             class="k-agentkit-touch-target flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-muted transition hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45"
             :disabled="disabled || activeRun"
-            :title="commands.length ? (singleSkillCommand ? 'Add files or skill' : 'Add files, skill, resource, or command') : 'Attach files'"
-            :aria-label="commands.length ? (singleSkillCommand ? 'Add files or skill' : 'Add files or open slash commands') : 'Attach files'"
+            :title="addMenuTriggerTitle"
+            :aria-label="addMenuTriggerLabel"
             aria-haspopup="menu"
             :aria-expanded="attachmentMenuOpen"
             @click="toggleAttachmentMenu"

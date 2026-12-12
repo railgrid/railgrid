@@ -258,4 +258,14 @@ describe('AgentChat /skill command palette integration', () => {
     expect(inlineMessageParts(handoffParts)).toEqual(handoffParts)
     expect(sendableInlineContent(handoffParts, 'how does  work?', [], id => id.replace(/^[^:]+:/, ''))).toBe('how does grill-me work?')
   })
+
+  it('surfaces unavailable attachment reason inside Add Context menu and drop toast instead of a composer footer strip', () => {
+    expect(chatSource).not.toContain('agents-composer-note')
+    expect(chatSource).toContain(':attachments-unavailable-reason="attachmentsUnavailable"')
+    expect(chatSource).toContain(':attachments-unavailable-label="composerAttachmentsUnavailableLabel"')
+    expect(chatSource).toContain('@attachment-unavailable="toast(\'info\', $event)"')
+    expect(richComposerSource).toContain('attachmentsUnavailableReason')
+    expect(richComposerSource).toContain('attachmentsUnavailableLabel')
+    expect(richComposerSource).toContain("@attachment-unavailable=\"emit('attachmentUnavailable', $event)\"")
+  })
 })

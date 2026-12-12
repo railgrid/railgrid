@@ -17,7 +17,7 @@
 // AIModelReasoningPicker, strictly scoped to the Agent's configured models
 // (engine/plan.go). Skill commands use AgentRichComposer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
-import { ArrowDown, ArrowRight, BookOpen, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, Paperclip, Play, TriangleAlert } from 'lucide-vue-next'
+import { ArrowDown, ArrowRight, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, Play, TriangleAlert } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
 import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
@@ -1618,6 +1618,9 @@ const skillsAvailable = computed(() =>
 const skillsUnavailableReason = computed(() =>
   (!skillsAvailable.value ? skillInputCapabilities.value?.reason : '') || '',
 )
+const composerAttachmentsUnavailableLabel = computed(() =>
+  !skillsAvailable.value ? 'Files & skills' : 'Files',
+)
 const enabledComposerSkills = computed<AgentKitSkill[]>(() => {
   if (!skillsAvailable.value || skillCatalogAgent.value !== props.name) return []
   return (skillCatalog.value?.skills ?? [])
@@ -2826,6 +2829,8 @@ onBeforeUnmount(() => {
                     :model-value="draft"
                     :content-parts="contentParts"
                     :attachments-available="!attachmentsUnavailable"
+                    :attachments-unavailable-reason="attachmentsUnavailable"
+                    :attachments-unavailable-label="composerAttachmentsUnavailableLabel"
                     :skills="enabledComposerSkills"
                     :selected-skills="selectedComposerSkills"
                     :commands="composerCommands"
@@ -2838,6 +2843,7 @@ onBeforeUnmount(() => {
                     @update:model-value="draft = $event"
                     @update:content-parts="contentParts = $event"
                     @update:attachments-pending="attachmentsPending = $event"
+                    @attachment-unavailable="toast('info', $event)"
                     @manage-skills="emit('open-skills')"
                     @open-skill="emit('open-skills', $event)"
                     @invoke-command="handleComposerInvokeCommand"
@@ -2891,10 +2897,6 @@ onBeforeUnmount(() => {
                 </template>
                 <template v-if="showBlockedCard && composerHasContent" #footer>
                   <span class="agents-composer-draft-cue" data-agent-draft-cue>Draft saved — ready once resolved</span>
-                </template>
-                <template v-if="attachmentsUnavailable || (!skillsAvailable && skillsUnavailableReason)" #help>
-                  <span v-if="attachmentsUnavailable" class="agents-composer-note" role="status"><Paperclip :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ attachmentsUnavailable }}</span>
-                  <span v-if="!skillsAvailable && skillsUnavailableReason && skillsUnavailableReason !== attachmentsUnavailable" class="agents-composer-note" role="status"><BookOpen :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ skillsUnavailableReason }}</span>
                 </template>
               </AIComposer>
             </form>
