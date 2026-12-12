@@ -1108,6 +1108,34 @@ railgrid-addon-agents .agents-chat-head--agent .agents-mobile-rail-toggle { flex
 railgrid-addon-agents .agents-chat-title { display: flex; min-width: 0; align-items: baseline; gap: 8px; }
 railgrid-addon-agents .agents-chat-title strong { font-size: 13px; font-weight: 650; }
 railgrid-addon-agents .agents-chat-title .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+railgrid-addon-agents .agents-chat-title-rename {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 420px;
+  min-width: 0;
+  min-height: 28px;
+}
+railgrid-addon-agents .agents-chat-title-rename__input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--color-border-default) 80%, var(--color-text-muted) 20%);
+  border-radius: 7px;
+  background: var(--color-surface-overlay, var(--color-surface));
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  outline: none;
+  box-shadow: inset 0 0 0 1px transparent;
+}
+railgrid-addon-agents .agents-chat-title-rename__input:focus {
+  border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 55%, var(--color-border-default));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent, #8b6bff) 35%, transparent);
+}
 railgrid-addon-agents .agents-log { flex: 1 1 auto; min-height: 0; }
 railgrid-addon-agents .agents-msg { display: flex; flex-direction: column; gap: 4px; }
 railgrid-addon-agents .agents-msg.assistant .agents-body {
@@ -4586,21 +4614,26 @@ railgrid-addon-agents .agents-threads-item__action-btn:disabled {
 railgrid-addon-agents .agents-threads-item__rename-wrap {
   width: 100%;
   flex: 1 1 auto;
-  padding: 5px 6px;
+  padding: 4px 5px;
 }
 railgrid-addon-agents .agents-threads-item__rename-input {
   box-sizing: border-box;
   width: 100%;
-  height: 26px;
-  padding: 0 7px;
-  border: 1px solid color-mix(in srgb, var(--color-accent, #8b6bff) 55%, var(--color-border-default));
-  border-radius: 5px;
-  background: var(--color-surface);
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--color-border-default) 80%, var(--color-text-muted) 20%);
+  border-radius: 7px;
+  background: var(--color-surface-overlay, var(--color-surface));
   color: var(--color-text-primary);
   font: inherit;
   font-size: 12.5px;
   font-weight: 500;
   outline: none;
+  box-shadow: inset 0 0 0 1px transparent;
+}
+railgrid-addon-agents .agents-threads-item__rename-input:focus {
+  border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 55%, var(--color-border-default));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent, #8b6bff) 35%, transparent);
 }
 railgrid-addon-agents .agents-threads-pinned {
   margin-bottom: 4px;

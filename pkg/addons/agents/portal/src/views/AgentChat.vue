@@ -805,22 +805,79 @@ function forgetSession(id: string): void {
 }
 
 const renameTarget = ref<{ id: string; title: string } | null>(null)
+const inlineTitleEditing = ref(false)
 const renameBusy = ref(false)
 const renameError = ref('')
-const canRenameActive = computed(() => !!activeSession.value)
+const canRenameActive = computed(() => {
+  chatVersion.value
+  if (!sessionID.value) return false
+  return Boolean(activeSession.value || chat.value?.session?.id === sessionID.value)
+})
+watch([sessionID, () => props.name], () => {
+  inlineTitleEditing.value = false
+  renameError.value = ''
+})
 function startRename(id = sessionID.value): void {
   if (renameBusy.value) return
   const session = sessions.value.find(item => item.id === id)
+    ?? (chat.value?.session?.id === id ? chat.value.session : undefined)
   if (!session) return
-  renameTarget.value = { id, title: sessionLabel(session) }
+  inlineTitleEditing.value = false
+  renameTarget.value = { id, title: sessionDisplayTitle(session) }
   renameError.value = ''
 }
 function cancelRename(): void { renameTarget.value = null }
+function startInlineTitleRename(): void {
+  if (renameBusy.value || !canRenameActive.value) return
+  renameTarget.value = null
+  renameError.value = ''
+  inlineTitleEditing.value = true
+}
+function cancelInlineTitleRename(): void {
+  inlineTitleEditing.value = false
+}
+async function saveInlineTitleRename(nextTitle: string): Promise<void> {
+  inlineTitleEditing.value = false
+  const targetID = sessionID.value
+  const clean = nextTitle.trim()
+  const existing = sessions.value.find(item => item.id === targetID)
+    ?? (chat.value?.session?.id === targetID ? chat.value.session : undefined)
+  if (!targetID || !clean || clean === (existing?.title?.trim() || '') || renameBusy.value) return
+  const authority = captureAuthority()
+  const name = props.name
+  const previousTitle = existing?.title
+  const previousPendingTitle = pendingTitles.value[targetID]
+  if (existing) applyUpdatedSessionRecord({ ...existing, title: clean })
+  renameBusy.value = true
+  renameError.value = ''
+  try {
+    const session = await authority.api.editSession(name, { sessionID: targetID, title: clean })
+    if (!authorityIsCurrent(authority) || props.name !== name) return
+    applyUpdatedSessionRecord(session)
+  } catch (error) {
+    if (authorityIsCurrent(authority) && props.name === name) {
+      const current = sessions.value.find(item => item.id === targetID)
+        ?? (chat.value?.session?.id === targetID ? chat.value.session : undefined)
+      if (current?.title === clean) {
+        if (previousPendingTitle && !previousTitle?.trim()) {
+          pendingTitles.value = { ...pendingTitles.value, [targetID]: previousPendingTitle }
+        }
+        applyUpdatedSessionRecord({ ...current, title: previousTitle })
+      }
+      toast('error', `Could not rename thread: ${(error as Error).message}`)
+    }
+  } finally {
+    renameBusy.value = false
+  }
+}
 const titleControl = computed(() => ({
   title: activeSessionLabel.value,
   disabled: !canRenameActive.value,
   busy: renameBusy.value,
-  onStart: () => startRename(),
+  editing: inlineTitleEditing.value,
+  onStart: () => startInlineTitleRename(),
+  onSave: (title: string) => { void saveInlineTitleRename(title) },
+  onCancel: () => cancelInlineTitleRename(),
 }))
 async function saveRename(title: string, target = renameTarget.value): Promise<void> {
   if (!target || renameBusy.value || !title.trim()) return
@@ -831,9 +888,7 @@ async function saveRename(title: string, target = renameTarget.value): Promise<v
   try {
     const session = await authority.api.editSession(name, { sessionID: target.id, title: title.trim() })
     if (!authorityIsCurrent(authority) || props.name !== name) return
-    clearPendingTitle(target.id)
-    const index = sessions.value.findIndex(item => item.id === target.id)
-    if (index >= 0) sessions.value.splice(index, 1, { ...sessions.value[index], ...session })
+    applyUpdatedSessionRecord(session)
     if (renameTarget.value === target) cancelRename()
   } catch (error) {
     if (authorityIsCurrent(authority) && renameTarget.value === target) renameError.value = `Could not rename chat: ${(error as Error).message}`
@@ -1015,7 +1070,7 @@ function applyUpdatedSessionRecord(updated: Session): void {
   const idx = sessions.value.findIndex(item => item.id === updated.id)
   if (idx >= 0) sessions.value.splice(idx, 1, { ...sessions.value[idx], ...updated })
   if (chat.value && chat.value.sessionID === updated.id) {
-    chat.value.session = updated
+    chat.value.session = chat.value.session ? { ...chat.value.session, ...updated } : updated
     chatVersion.value++
   }
 }

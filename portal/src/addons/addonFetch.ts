@@ -8,13 +8,30 @@
 //
 //   /clusters/<cluster>/                 the workspace the page is open in, in
 //                                        kcp: the add-on's kinds there, and the
-//                                        verbs it serves on them
-//   /services/portal/addons/<add-on>/    the bundle's own files: a core
-//                                        add-on's
-//   /services/portal/organization-addons/<organization>/<add-on>/
+//                                        verbs it serves on them. On the API
+//                                        origin (lib/apiOrigin.ts).
+//   /addons/<add-on>/                    the bundle's own files: a core
+//                                        add-on's. On the console's origin,
+//                                        where the hub serves them.
+//   /organization-addons/<organization>/<add-on>/
 //                                        an organization's own add-on's
 //                                        (main.js alone, at a granted
 //                                        address: addonScript.ts)
+//
+// A relative path is resolved against the API origin, so a bundle reaches
+// its workspace with the paths it always used; its own files it names on
+// the console's origin (addonScript.ts does).
+
+// A relative import: this file is built into the add-ons' micro-frontends
+// too, through their @portal alias, where the console's @ alias does not
+// exist.
+import { apiOrigin } from '../lib/apiOrigin'
+
+// Where the hub serves the bundles' files on the console's origin: the same
+// as addonScript.ts CORE_ADDONS_UI and ORGANIZATION_ADDONS_UI (repeated so
+// this module stands alone; a test keeps them equal).
+const CORE_ADDONS_UI = '/addons'
+const ORGANIZATION_ADDONS_UI = '/organization-addons'
 
 export type AddonFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
@@ -33,8 +50,22 @@ export interface AddonFetchOptions {
   // ended aborts with the context: every request still open then (a watch,
   // a streamed body) is cut, not only the ones that start afterwards.
   ended?: AbortSignal
-  origin?: string
+  // origins are where the two places are: the API origin for the workspace,
+  // the console's for the bundle's files. Default: lib/apiOrigin.ts and the
+  // document's own origin.
+  origins?: Partial<AddonFetchOrigins>
   fetchImpl?: typeof fetch
+}
+
+// AddonFetchOrigins are the two origins an add-on's fetch may reach.
+export interface AddonFetchOrigins {
+  api: string
+  console: string
+}
+
+function defaultOrigins(given: Partial<AddonFetchOrigins> | undefined): AddonFetchOrigins {
+  const console = given?.console ?? (typeof window !== 'undefined' ? window.location.origin : '')
+  return { api: given?.api ?? apiOrigin() ?? console, console }
 }
 
 export class AddonFetchDeniedError extends Error {
@@ -47,12 +78,20 @@ export class AddonFetchDeniedError extends Error {
 }
 
 // addonFetchPrefixes are the path prefixes one add-on may reach in one
-// workspace. Each ends in "/", so a prefix never matches a sibling.
+// workspace: the workspace's, on the API origin, then the bundle's files, on
+// the console's. Each ends in "/", so a prefix never matches a sibling.
 export function addonFetchPrefixes(addon: string, cluster: string, organization = ''): string[] {
-  const files = organization
-    ? `/services/portal/organization-addons/${encodeURIComponent(organization)}/${encodeURIComponent(addon)}/`
-    : `/services/portal/addons/${encodeURIComponent(addon)}/`
-  return [`/clusters/${encodeURIComponent(cluster)}/`, files]
+  return [workspacePrefix(cluster), filesPrefix(addon, organization)]
+}
+
+function workspacePrefix(cluster: string): string {
+  return `/clusters/${encodeURIComponent(cluster)}/`
+}
+
+function filesPrefix(addon: string, organization: string): string {
+  return organization
+    ? `${ORGANIZATION_ADDONS_UI}/${encodeURIComponent(organization)}/${encodeURIComponent(addon)}/`
+    : `${CORE_ADDONS_UI}/${encodeURIComponent(addon)}/`
 }
 
 // plainPathname is the URL's path, or null for one whose segments could mean
@@ -73,10 +112,16 @@ function plainPathname(url: URL): string | null {
   return pathname
 }
 
-export function isAddonFetchAllowed(url: URL, origin: string, addon: string, cluster: string, organization = ''): boolean {
-  if (!addon || !cluster || url.origin !== origin) return false
+// isAddonFetchAllowed says whether url is one of the two places: the
+// workspace on the API origin, or the bundle's files on the console's. origins
+// may be one origin, which is then both (the standalone dev server).
+export function isAddonFetchAllowed(url: URL, origins: string | AddonFetchOrigins, addon: string, cluster: string, organization = ''): boolean {
+  if (!addon || !cluster) return false
+  const { api, console } = typeof origins === 'string' ? { api: origins, console: origins } : origins
   const pathname = plainPathname(url)
-  return pathname !== null && addonFetchPrefixes(addon, cluster, organization).some(prefix => pathname.startsWith(prefix))
+  if (pathname === null) return false
+  if (url.origin === api && pathname.startsWith(workspacePrefix(cluster))) return true
+  return url.origin === console && pathname.startsWith(filesPrefix(addon, organization))
 }
 
 // joinSignals is one signal that aborts when any of signals does. It is
@@ -105,15 +150,15 @@ function requestURL(input: RequestInfo | URL, origin: string): URL {
 }
 
 export function createAddonFetch(options: AddonFetchOptions): AddonFetch {
-  const origin = options.origin ?? window.location.origin
+  const origins = defaultOrigins(options.origins)
   const fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init))
   const assertCurrent = () => {
     if (options.isCurrent?.() === false) throw new DOMException('The workspace has changed', 'AbortError')
   }
   return async (input, init) => {
     assertCurrent()
-    const url = requestURL(input, origin)
-    if (!isAddonFetchAllowed(url, origin, options.addon, options.cluster, options.organization)) {
+    const url = requestURL(input, origins.api)
+    if (!isAddonFetchAllowed(url, origins, options.addon, options.cluster, options.organization)) {
       throw new AddonFetchDeniedError(options.addon, url.toString())
     }
     // A refresh is a round trip; the workspace may have changed under it.

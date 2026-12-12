@@ -72,6 +72,7 @@ func newPlatform(identity operatorv1alpha1.PlatformIdentity) *operatorv1alpha1.P
 		Spec: operatorv1alpha1.PlatformSpec{
 			Version:     "v2.0.0",
 			ExternalURL: "https://console.example.com",
+			APIURL:      "https://api.example.com",
 			Gateway: operatorv1alpha1.PlatformGateway{
 				ParentRef: &operatorv1alpha1.GatewayParentReference{Name: "public", Namespace: "gateways"},
 			},
@@ -287,7 +288,7 @@ func TestDefaultInstall(t *testing.T) {
 	wantClient := map[string]any{
 		"id": "railgrid", "name": "Railgrid", "public": true,
 		"redirectURIs": []any{
-			"https://console.example.com/services/authentication/callback",
+			"https://api.example.com/services/authentication/callback",
 			"http://localhost:8000", "http://localhost:18000",
 		},
 	}
@@ -733,7 +734,7 @@ func TestOIDC(t *testing.T) {
 		if p.Status.Services.Dex != nil {
 			t.Errorf("status.services.dex = %+v, want none", p.Status.Services.Dex)
 		}
-		if !strings.Contains(result.Message, "https://console.example.com/services/authentication/callback") {
+		if !strings.Contains(result.Message, "https://api.example.com/services/authentication/callback") {
 			t.Errorf("message %q does not name the redirect URI to register", result.Message)
 		}
 		// Nothing of Dex is created.

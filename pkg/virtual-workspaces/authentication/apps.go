@@ -76,7 +76,6 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
-	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
 )
 
 // The app access routes. The two under /auth/apps are the gate's: it appends
@@ -88,8 +87,8 @@ const (
 	PathAppHandoff   = PathPrefix + "/apps/handoff"
 
 	// PortalAppAccessPath is the console's page that signs a person in to an
-	// app.
-	PortalAppAccessPath = portal.PathPrefix + "/app-access"
+	// app, on the console's address (AppAccessOptions.ConsoleURL).
+	PortalAppAccessPath = "/app-access"
 
 	// AppCallbackPath is the gate's callback on the app's host.
 	AppCallbackPath = "/__railgrid/auth/callback"
@@ -149,8 +148,12 @@ type AppKCP interface {
 // AppAccessOptions configures app access.
 type AppAccessOptions struct {
 	KCP AppKCP
-	// ExternalURL is the hub's public address: where a handoff URL points.
+	// ExternalURL is kcp's public address, where this virtual workspace is
+	// mounted: where a handoff URL points.
 	ExternalURL string
+	// ConsoleURL is the console's public address, the hub's own: where a
+	// browser is sent to sign in to an app (PortalAppAccessPath).
+	ConsoleURL string
 	// HandoffIssuer is the workspace path of the add-on that runs the
 	// Instances, whose ServiceAccounts alone may ask for a handoff. Empty
 	// turns handoffs off.
@@ -316,7 +319,7 @@ func (a *AppAccess) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, location, http.StatusFound)
 		return
 	}
-	http.Redirect(w, r, PortalAppAccessPath+"?"+req.query().Encode(), http.StatusFound)
+	http.Redirect(w, r, strings.TrimRight(a.opts.ConsoleURL, "/")+PortalAppAccessPath+"?"+req.query().Encode(), http.StatusFound)
 }
 
 // grantRequest is the console page's ask: the sign-in request it was sent.

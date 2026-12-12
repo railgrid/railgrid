@@ -616,7 +616,9 @@ function replaceEntryRecord(agentName: string, updated: Session): void {
 }
 
 function startInlineRename(entry: AggregateThread): void {
+  if (actioningKey.value) return
   clearHoverCard()
+  closeRowMenu()
   renamingKey.value = threadKey(entry.agentName, entry.session.id)
 }
 
@@ -629,14 +631,27 @@ async function saveInlineRename(entry: AggregateThread, nextTitle: string): Prom
   if (renamingKey.value === key) renamingKey.value = ''
   const clean = nextTitle.trim()
   if (!clean || clean === (entry.session.title?.trim() || '') || actioningKey.value) return
+  const previousSession: Session = { ...entry.session, title: entry.session.title }
+  const previousPendingTitle = pendingTitles.value[entry.session.id]
+  replaceEntryRecord(entry.agentName, { ...entry.session, title: clean })
   actioningKey.value = key
   try {
     const updated = await props.api.editSession(entry.agentName, { sessionID: entry.session.id, title: clean })
     if (unmounted) return
-    if (updated.title?.trim()) clearPendingTitle(updated.id)
     replaceEntryRecord(entry.agentName, updated)
   } catch (error) {
-    if (!unmounted) toast('error', `Could not rename thread: ${(error as Error).message}`)
+    if (!unmounted) {
+      const current = [...activeEntries.value, ...settledEntries.value].find(
+        e => e.session.id === entry.session.id && e.agentName === entry.agentName,
+      )
+      if (current?.session.title === clean) {
+        if (previousPendingTitle && !previousSession.title?.trim()) {
+          pendingTitles.value = { ...pendingTitles.value, [entry.session.id]: previousPendingTitle }
+        }
+        replaceEntryRecord(entry.agentName, previousSession)
+      }
+      toast('error', `Could not rename thread: ${(error as Error).message}`)
+    }
   } finally {
     if (actioningKey.value === key) actioningKey.value = ''
   }
@@ -1020,11 +1035,14 @@ watch(
 )
 
 function selectThread(entry: AggregateThread): void {
+  const alreadyActive = activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName
   pendingFolder.value = ''
   pendingProject.value = ''
   sessionProjectName.value = resolveSessionProject(props.api.cluster, entry.agentName, entry.session) || ''
-  if (narrowViewport.value) railOpen.value = false
-  emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
+  if (mobileViewport.value || (narrowViewport.value && !alreadyActive)) railOpen.value = false
+  if (!alreadyActive) {
+    emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
+  }
 }
 
 const chatRef = ref<InstanceType<typeof AgentChat> | null>(null)
@@ -2060,6 +2078,7 @@ function isGroupExpanded(key: string): boolean {
                           @open-context-menu="openRowContextMenu(entry, $event)"
                           @hover-start="startRowHover(entry, $event)"
                           @hover-end="clearHoverCard"
+                          @rename-start="startInlineRename(entry)"
                           @rename-save="saveInlineRename(entry, $event)"
                           @rename-cancel="cancelInlineRename"
                         />
@@ -2118,6 +2137,7 @@ function isGroupExpanded(key: string): boolean {
                           @open-context-menu="openRowContextMenu(entry, $event)"
                           @hover-start="startRowHover(entry, $event)"
                           @hover-end="clearHoverCard"
+                          @rename-start="startInlineRename(entry)"
                           @rename-save="saveInlineRename(entry, $event)"
                           @rename-cancel="cancelInlineRename"
                         />

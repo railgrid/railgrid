@@ -48,12 +48,9 @@ func TestLongRunning(t *testing.T) {
 		{http.MethodPost, "/services/mcp/clusters/2x8lc4bmzzzv1uqn/mcp", false, true},
 		{http.MethodGet, "/services/mcp/clusters/2x8lc4bmzzzv1uqn/mcp", false, true},
 		{http.MethodDelete, "/services/mcp/clusters/2x8lc4bmzzzv1uqn/mcp", false, true},
-		// The console's hot reload.
-		{http.MethodGet, "/services/portal/@vite/client", true, true},
 		// A watch.
 		{http.MethodGet, "/apis/tenancy.railgrid.ai/v1alpha1/organizations?watch=true", false, true},
 		// Everything else under /services keeps the deadline.
-		{http.MethodGet, "/services/portal/index.html", false, false},
 		{http.MethodPost, "/services/authentication/login", false, false},
 		{http.MethodGet, "/services/mcp/clusters/root:org:ws/mcp", false, false},
 		{http.MethodGet, "/services/mcp/clusters/2x8lc4bmzzzv1uqn/mcp/x", false, false},

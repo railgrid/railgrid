@@ -112,12 +112,15 @@ jobs:
           cache-to: type=gha,mode=max,scope=release-${{ matrix.name }}
 
   # The add-on sandbox's image carries Go and npm caches warmed on the add-on
-  # scaffolds, one per flavour (deploy/Dockerfile.addon-dev), and this
-  # release's scaffolds are its own exports, what the scaffold repository
-  # publishes for this tag (<tag> for base, <flavour>-<tag> for the others). Caches are per architecture and warming one compiles the scaffold's
-  # dependency graph, which under emulation would take most of an hour: each
-  # architecture is built on a runner of its own, pushed by digest, and the
-  # two digests are joined into the version tag below.
+  # scaffolds, one per flavour (deploy/Dockerfile.addon-dev): this release's
+  # own exports, what publish-addon-scaffold.yaml publishes for this tag
+  # (<tag> for base, <flavour>-<tag> for the others) and what the add-on
+  # Templates of this release pin, their ${railgrid.scaffold.<flavour>} token
+  # resolving to those tags (pkg/addons/infrastructure/utils/catalog/
+  # scaffold.go). Caches are per architecture and warming one compiles the
+  # scaffold's dependency graph, which under emulation would take most of an
+  # hour: each architecture is built on a runner of its own, pushed by
+  # digest, and the two digests are joined into the version tag below.
   addon-dev:
     name: Image railgrid-addon-dev (${{ matrix.platform }})
     needs: meta
@@ -150,12 +153,6 @@ jobs:
               --version "${VERSION}" \
               --module "github.com/${SCAFFOLD_REPOSITORY,,}"
           done
-
-      # The caches are hit only by projects with these lock files: those of
-      # the scaffolds the add-on Templates pin. A Template pinning this
-      # release's own tag agrees by construction.
-      - name: Check the scaffolds against the add-on Templates' pins
-        run: make verify-addon-dev-scaffold ADDON_DEV_SCAFFOLD_DIR="${RUNNER_TEMP}/scaffolds" RELEASE_TAG="${VERSION}"
 
       - uses: docker/setup-buildx-action@v3
 

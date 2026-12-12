@@ -50,7 +50,8 @@ func databaseSecret(name string) *corev1.SecretKeySelector {
 // installation with everything the operator can give it.
 func TestServeEnv(t *testing.T) {
 	const kubeconfig = "/etc/railgrid/kubeconfig/kubeconfig"
-	const external = "https://console.example.com"
+	const external = "https://api.example.com"
+	const console = "https://console.example.com"
 	for _, tc := range []struct {
 		name string
 		in   ServeInput
@@ -76,7 +77,7 @@ func TestServeEnv(t *testing.T) {
 		{
 			name: "code",
 			in: ServeInput{
-				KubeconfigPath: kubeconfig, ExternalURL: external, DataDir: "/var/lib/railgrid",
+				KubeconfigPath: kubeconfig, ExternalURL: external, ConsoleURL: console, DataDir: "/var/lib/railgrid",
 				Config: []byte(`{"bundleStore": "s3", "s3Endpoint": "s3.example.com", "s3Bucket": "code", "s3UseSSL": false}`),
 				ExtraEnv: []corev1.EnvVar{{Name: "GITHUB_OAUTH_CLIENT_SECRET", ValueFrom: &corev1.EnvVarSource{
 					SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "github"}, Key: "secret"},
@@ -85,7 +86,7 @@ func TestServeEnv(t *testing.T) {
 			want: []string{
 				"RAILGRID_PROVIDER_KUBECONFIG=" + kubeconfig,
 				"PORT=8083",
-				"RAILGRID_HUB_EXTERNAL_URL=" + external,
+				"RAILGRID_CONSOLE_URL=" + console,
 				"CODE_COMMIT_BUNDLE_DIR=/var/lib/railgrid/bundles",
 				"CODE_BUNDLE_STORE=s3",
 				"CODE_S3_ENDPOINT=s3.example.com",

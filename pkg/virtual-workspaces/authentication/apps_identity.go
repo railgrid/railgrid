@@ -264,7 +264,7 @@ func (a *AppAccess) handleIdentityAuthorize(w http.ResponseWriter, r *http.Reque
 		renderAppError(w, http.StatusBadRequest, "Invalid app sign-in", "This sign-in link is not valid. Open the app again.")
 		return
 	}
-	http.Redirect(w, r, PortalAppAccessPath+"?"+req.query().Encode(), http.StatusFound)
+	http.Redirect(w, r, strings.TrimRight(a.opts.ConsoleURL, "/")+PortalAppAccessPath+"?"+req.query().Encode(), http.StatusFound)
 }
 
 // issueIdentity mints an identity code for who, whom kcp already let get the

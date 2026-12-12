@@ -38,7 +38,7 @@ function setupProjectsList(opts?: {
   })
   const api = {
     cluster,
-    ctx: { basePath: '/services/portal', cluster },
+    ctx: { basePath: '/', cluster },
   }
   const emit = vi.fn()
   const useStoreRevision = () => ref(0)
