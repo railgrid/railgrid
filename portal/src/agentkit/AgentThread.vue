@@ -237,7 +237,7 @@ function createContextToggle<T>(
   let active = false
   let activeCtx: AddonContext | null = null
   return {
-    sync(ctx: AddonContext | null, enabled: boolean, activeValue: T): void {
+    sync(ctx: AddonContext | null | undefined, enabled: boolean, activeValue: T): void {
       if (active && activeCtx && activeCtx !== ctx) {
         apply(activeCtx, resetValue)
         active = false
