@@ -31,9 +31,12 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -87,8 +90,12 @@ func newPlatform(kcp operatorv1alpha1.PlatformKCP) *operatorv1alpha1.Platform {
 		Spec: operatorv1alpha1.PlatformSpec{
 			Version:     "v2.0.0",
 			ExternalURL: "https://console.example.com",
+			APIURL:      "https://api.example.com",
 			KCP:         kcp,
 			Identity:    operatorv1alpha1.PlatformIdentity{Dex: &operatorv1alpha1.DexIdentity{}},
+			// The console's route is TestConsoleRoute's; the harness here
+			// serves no Gateway API.
+			Gateway: operatorv1alpha1.PlatformGateway{ManageRoutes: ptr.To(false)},
 		},
 		Status: operatorv1alpha1.PlatformStatus{
 			ObservedGeneration: 1,
@@ -96,7 +103,7 @@ func newPlatform(kcp operatorv1alpha1.PlatformKCP) *operatorv1alpha1.Platform {
 			Identity:           &operatorv1alpha1.PlatformIdentityStatus{IssuerURL: "https://console.example.com/dex", ClientID: "railgrid"},
 			KCP: &operatorv1alpha1.PlatformKCPStatus{
 				InternalURL:              internalURL,
-				ExternalURL:              "https://console.example.com",
+				ExternalURL:              "https://api.example.com",
 				AdminKubeconfigSecretRef: &operatorv1alpha1.SecretKeyReference{Name: adminSecretName, Key: resources.KubeconfigKey},
 			},
 			Database: &operatorv1alpha1.PlatformDatabaseStatus{AdminSecretRef: &operatorv1alpha1.SecretKeyReference{Name: "railgrid-postgres-admin", Key: "url"}},
@@ -165,7 +172,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 }
 
 // reconcile runs one pass and fails the test when the sub-reconciler changed
-// anything of the Platform but status.services.hub.
+// anything of the Platform but status.services.hub and .console.
 func (h *harness) reconcile(p *operatorv1alpha1.Platform) platform.Result {
 	h.t.Helper()
 	before := p.DeepCopy()
@@ -176,7 +183,7 @@ func (h *harness) reconcile(p *operatorv1alpha1.Platform) platform.Result {
 	after := p.DeepCopy()
 	for _, status := range []*operatorv1alpha1.PlatformStatus{&before.Status, &after.Status} {
 		if status.Services != nil {
-			status.Services.Hub = nil
+			status.Services.Hub, status.Services.Console = nil, nil
 			// status.services itself appears with its first entry.
 			if *status.Services == (operatorv1alpha1.PlatformServicesStatus{}) {
 				status.Services = nil
@@ -184,7 +191,7 @@ func (h *harness) reconcile(p *operatorv1alpha1.Platform) platform.Result {
 		}
 	}
 	if !equality.Semantic.DeepEqual(before, after) {
-		h.t.Fatalf("the sub-reconciler changed more than status.services.hub:\nbefore: %+v\nafter:  %+v", before, after)
+		h.t.Fatalf("the sub-reconciler changed more than status.services.hub and .console:\nbefore: %+v\nafter:  %+v", before, after)
 	}
 	return result
 }
@@ -342,6 +349,9 @@ func TestKCPOfItsOwnRunsADeployment(t *testing.T) {
 			if got := p.Status.Services.Hub; got == nil || got.Name != hubName || got.Port != 9443 {
 				t.Errorf("status.services.hub = %+v, want %s:9443", got, hubName)
 			}
+			if got := p.Status.Services.Console; got == nil || got.Name != hubName || got.Port != 8443 {
+				t.Errorf("status.services.console = %+v, want %s:8443", got, hubName)
+			}
 
 			d := h.deployment()
 			assertOwned(t, d)
@@ -361,8 +371,10 @@ func TestKCPOfItsOwnRunsADeployment(t *testing.T) {
 				"--external-kcp-kubeconfig=/etc/railgrid/kcp/kubeconfig",
 				"--backend-url=https://railgrid-hub.railgrid-system.svc:9443",
 				"--listen-addr=:9443",
+				"--web-listen-addr=:8443",
 				"--metrics-listen-addr=:9090",
 				"--external-url=https://console.example.com",
+				"--api-url=https://api.example.com",
 				"--serving-cert-file=/etc/railgrid/hub-tls/tls.crt",
 				"--serving-key-file=/etc/railgrid/hub-tls/tls.key",
 			)
@@ -379,8 +391,12 @@ func TestKCPOfItsOwnRunsADeployment(t *testing.T) {
 			var service corev1.Service
 			h.get(hubName, &service)
 			assertOwned(t, &service)
-			if len(service.Spec.Ports) != 1 || service.Spec.Ports[0].Port != 9443 {
-				t.Errorf("Service ports = %+v, want 9443 alone", service.Spec.Ports)
+			ports := map[int32]bool{}
+			for _, port := range service.Spec.Ports {
+				ports[port.Port] = true
+			}
+			if !reflect.DeepEqual(ports, map[int32]bool{9443: true, 8443: true}) {
+				t.Errorf("Service ports = %+v, want the hub's 9443 and 8443", service.Spec.Ports)
 			}
 			if !reflect.DeepEqual(service.Spec.Selector, d.Spec.Selector.MatchLabels) {
 				t.Errorf("the Service selects %v and the pods are %v", service.Spec.Selector, d.Spec.Selector.MatchLabels)
@@ -407,6 +423,8 @@ func TestHubServingCertificateIsForTheServiceKCPDials(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifyServingCert(t, h, hubTLSName, backend.Hostname())
+	// And for the console's public name, which the Gateway verifies it by.
+	verifyServingCert(t, h, hubTLSName, "console.example.com")
 }
 
 // verifyServingCert checks that the certificate in a Secret is one a client
@@ -484,7 +502,7 @@ func TestEmbeddedRunsAStatefulSetOfOne(t *testing.T) {
 		"--kcp-bind-address=0.0.0.0",
 		"--kcp-tls-cert-file=/etc/railgrid/kcp-tls/tls.crt",
 		"--kcp-tls-key-file=/etc/railgrid/kcp-tls/tls.key",
-		"--kcp-shard-external-url=https://console.example.com",
+		"--kcp-shard-external-url=https://api.example.com",
 		"--kcp-shard-virtual-workspace-url="+embeddedInternalURL,
 		"--kcp-admin-kubeconfig-secret="+namespace+"/"+adminSecretName,
 		"--kcp-admin-kubeconfig-server="+embeddedInternalURL,
@@ -508,8 +526,8 @@ func TestEmbeddedRunsAStatefulSetOfOne(t *testing.T) {
 	for _, port := range service.Spec.Ports {
 		ports[port.Port] = true
 	}
-	if !reflect.DeepEqual(ports, map[int32]bool{9443: true, 6443: true}) {
-		t.Errorf("Service ports = %+v, want the hub's 9443 and kcp's 6443", service.Spec.Ports)
+	if !reflect.DeepEqual(ports, map[int32]bool{9443: true, 8443: true, 6443: true}) {
+		t.Errorf("Service ports = %+v, want the hub's 9443 and 8443 and kcp's 6443", service.Spec.Ports)
 	}
 	if sts.Spec.ServiceName != hubName {
 		t.Errorf("serviceName = %q, want %q", sts.Spec.ServiceName, hubName)
@@ -522,7 +540,8 @@ func TestEmbeddedRunsAStatefulSetOfOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifyServingCert(t, h, kcpTLSName, internal.Hostname())
-	verifyServingCert(t, h, kcpTLSName, "console.example.com")
+	verifyServingCert(t, h, kcpTLSName, "api.example.com")
+	verifyServingCert(t, h, hubTLSName, "console.example.com")
 }
 
 func TestEmbeddedPodMayWriteTheAdminSecretAndNothingElse(t *testing.T) {
@@ -932,8 +951,8 @@ func TestOtherServicesInStatusAreLeftAlone(t *testing.T) {
 	p.Status.Services = nil
 	h = newHarness(t, adminSecret(""))
 	h.reconcile(p)
-	if p.Status.Services == nil || p.Status.Services.Hub == nil || p.Status.Services.FrontProxy != nil || p.Status.Services.Dex != nil {
-		t.Errorf("status.services = %+v, want the hub's entry alone", p.Status.Services)
+	if p.Status.Services == nil || p.Status.Services.Hub == nil || p.Status.Services.Console == nil || p.Status.Services.FrontProxy != nil || p.Status.Services.Dex != nil {
+		t.Errorf("status.services = %+v, want the hub's entries alone", p.Status.Services)
 	}
 }
 
@@ -1048,5 +1067,87 @@ func TestNewLeavesTheSchemeAlone(t *testing.T) {
 	New(platform.Dependencies{Scheme: scheme})
 	if len(scheme.AllKnownTypes()) != 0 {
 		t.Errorf("New registered %d types in the scheme it was given", len(scheme.AllKnownTypes()))
+	}
+}
+
+// newGatewayHarness is newHarness on a cluster that serves the Gateway API
+// kinds the console's route needs.
+func newGatewayHarness(t *testing.T, objs ...client.Object) *harness {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, rbacv1.AddToScheme, operatorv1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mapper := meta.NewDefaultRESTMapper(nil)
+	for _, gvk := range []schema.GroupVersionKind{
+		operatorv1alpha1.SchemeGroupVersion.WithKind("Platform"),
+		corev1.SchemeGroupVersion.WithKind("Secret"), corev1.SchemeGroupVersion.WithKind("ConfigMap"), corev1.SchemeGroupVersion.WithKind("Service"),
+		corev1.SchemeGroupVersion.WithKind("ServiceAccount"), rbacv1.SchemeGroupVersion.WithKind("Role"), rbacv1.SchemeGroupVersion.WithKind("RoleBinding"),
+		appsv1.SchemeGroupVersion.WithKind("Deployment"), appsv1.SchemeGroupVersion.WithKind("StatefulSet"),
+		resources.HTTPRouteGVK, resources.BackendTLSPolicyGVK,
+	} {
+		mapper.Add(gvk, meta.RESTScopeNamespace)
+	}
+	sub := New(platform.Dependencies{Scheme: scheme})
+	c := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).WithObjects(objs...).
+		WithStatusSubresource(&appsv1.StatefulSet{}, &appsv1.Deployment{}).Build()
+	sub.(*reconciler).deps.Client, sub.(*reconciler).deps.APIReader = c, c
+	return &harness{t: t, client: c, sub: sub}
+}
+
+// TestConsoleRoute: with managed routes, the host of spec.externalURL is sent
+// to the hub's web port, over TLS the Gateway verifies against the internal
+// authority by the console's name; turning the routes off takes it away
+// again, and without a Gateway to attach to the hub is not Ready.
+func TestConsoleRoute(t *testing.T) {
+	p := newPlatform(operatorKCP())
+	p.Spec.Gateway = operatorv1alpha1.PlatformGateway{ParentRef: &operatorv1alpha1.GatewayParentReference{Name: "public", Namespace: "gateways"}}
+	h := newGatewayHarness(t, adminSecret("a kubeconfig"))
+	h.reconcile(p)
+
+	route := &unstructured.Unstructured{}
+	route.SetGroupVersionKind(resources.HTTPRouteGVK)
+	h.get("railgrid-hub", route)
+	assertOwned(t, route)
+	hostnames, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
+	if !reflect.DeepEqual(hostnames, []string{"console.example.com"}) {
+		t.Errorf("route hostnames = %v, want the console's host", hostnames)
+	}
+	rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
+	if len(rules) != 1 {
+		t.Fatalf("route rules = %v, want one", rules)
+	}
+	rule := rules[0].(map[string]any)
+	backend := rule["backendRefs"].([]any)[0].(map[string]any)
+	path, _, _ := unstructured.NestedString(rule, "matches")
+	if _ = path; backend["name"] != hubName || backend["port"] != int64(8443) {
+		t.Errorf("route backend = %v, want %s:8443", backend, hubName)
+	}
+	if timeouts, _, _ := unstructured.NestedStringMap(rule, "timeouts"); timeouts["request"] != "0s" {
+		t.Errorf("route timeouts = %v, want them off", timeouts)
+	}
+	policy := &unstructured.Unstructured{}
+	policy.SetGroupVersionKind(resources.BackendTLSPolicyGVK)
+	h.get("railgrid-hub", policy)
+	if got, _, _ := unstructured.NestedString(policy.Object, "spec", "validation", "hostname"); got != "console.example.com" {
+		t.Errorf("policy hostname = %q, want the console's host", got)
+	}
+	if got := p.Status.Services.Console; got == nil || got.Port != 8443 {
+		t.Errorf("status.services.console = %+v", got)
+	}
+
+	// Routes turned off: the route and the policy go.
+	p.Spec.Gateway.ManageRoutes = ptr.To(false)
+	h.reconcile(p)
+	if h.exists("railgrid-hub", route) || h.exists("railgrid-hub", policy) {
+		t.Error("the route or its policy survived manageRoutes false")
+	}
+
+	// Managed routes with no Gateway named: not Ready, and says so.
+	p.Spec.Gateway = operatorv1alpha1.PlatformGateway{}
+	if result := h.reconcile(p); result.Ready || result.Reason != ReasonGatewayNotConfigured {
+		t.Errorf("without a Gateway: %+v, want %s", result, ReasonGatewayNotConfigured)
 	}
 }

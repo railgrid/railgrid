@@ -102,7 +102,7 @@ func runServe(ctx context.Context) error {
 	// "Connect with GitHub": GitHub's OAuth web flow, served as objects of
 	// the ui resource, which the console reaches on its own origin. Off
 	// (token paste only) unless GITHUB_OAUTH_CLIENT_ID and _SECRET are set.
-	oauthCfg, oauthOn, err := oauthgithub.FromEnv(os.Getenv("RAILGRID_HUB_EXTERNAL_URL"), addonName)
+	oauthCfg, oauthOn, err := oauthgithub.FromEnv(os.Getenv("RAILGRID_CONSOLE_URL"), addonName)
 	if err != nil {
 		log.Error(err, "GitHub OAuth configuration invalid; Connect with GitHub is off")
 	} else if oauthOn {
@@ -196,5 +196,5 @@ func envOr(name, fallback string) string {
 }
 
 // addonName is the add-on's name (assets/addon.yaml): where the console serves
-// its ui resource, /services/portal/addons/<name>/.
+// its ui resource, /addons/<name>/ on the console's origin.
 const addonName = "code"

@@ -61,18 +61,9 @@ type HTTPRouteRule struct {
 	// PathPrefix is matched as a path prefix. Empty, it is "/".
 	PathPrefix string
 
-	// Exact matches PathPrefix as the whole path instead: the rule is for
-	// that one path and nothing below it.
-	Exact bool
-
 	// ServiceName and Port are the backend.
 	ServiceName string
 	Port        int32
-
-	// RedirectTo, set, makes the rule a redirect the Gateway answers itself
-	// (a RequestRedirect filter, 302, to this path on the same host) and
-	// not a route to a backend: ServiceName and Port are then unused.
-	RedirectTo string
 }
 
 // HTTPRoute is an HTTPRoute the operator keeps on the Platform's Gateway.
@@ -118,6 +109,10 @@ type BackendTLSPolicy struct {
 	// certificate and sends as SNI: one of the names the serving
 	// certificate was requested for.
 	Hostname string
+
+	// SectionName, set, is the one port of the Service the policy is for,
+	// by its name. Two policies on one Service must each name their port.
+	SectionName string
 
 	// CAConfigMapName is the ConfigMap with the authority's certificate
 	// under CACertKey. Empty, it is InternalCAConfigMapName.
@@ -200,27 +195,10 @@ func EnsureHTTPRoute(ctx context.Context, c client.Client, scheme *runtime.Schem
 		if prefix == "" {
 			prefix = "/"
 		}
-		matchType := "PathPrefix"
-		if r.Exact {
-			matchType = "Exact"
-		}
 		rule := map[string]any{
 			"matches": []any{map[string]any{
-				"path": map[string]any{"type": matchType, "value": prefix},
+				"path": map[string]any{"type": "PathPrefix", "value": prefix},
 			}},
-		}
-		if r.RedirectTo != "" {
-			// A redirect has no backend: the Gateway API refuses backendRefs
-			// next to a RequestRedirect filter.
-			rule["filters"] = []any{map[string]any{
-				"type": "RequestRedirect",
-				"requestRedirect": map[string]any{
-					"path":       map[string]any{"type": "ReplaceFullPath", "replaceFullPath": r.RedirectTo},
-					"statusCode": int64(302),
-				},
-			}}
-			rules = append(rules, rule)
-			continue
 		}
 		rule["backendRefs"] = []any{map[string]any{
 			"group":  "",
@@ -275,12 +253,12 @@ func EnsureBackendTLSPolicy(ctx context.Context, c client.Client, scheme *runtim
 	if configMap == "" {
 		configMap = InternalCAConfigMapName(platform)
 	}
+	target := map[string]any{"group": "", "kind": "Service", "name": policy.ServiceName}
+	if policy.SectionName != "" {
+		target["sectionName"] = policy.SectionName
+	}
 	spec := map[string]any{
-		"targetRefs": []any{map[string]any{
-			"group": "",
-			"kind":  "Service",
-			"name":  policy.ServiceName,
-		}},
+		"targetRefs": []any{target},
 		"validation": map[string]any{
 			"caCertificateRefs": []any{map[string]any{
 				"group": "",

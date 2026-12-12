@@ -132,6 +132,7 @@ func platform() *operatorv1alpha1.Platform {
 		Spec: operatorv1alpha1.PlatformSpec{
 			Version:     "v2.0.0",
 			ExternalURL: "https://console.example.com",
+			APIURL:      "https://api.example.com",
 			Gateway:     operatorv1alpha1.PlatformGateway{ParentRef: &operatorv1alpha1.GatewayParentReference{Name: "public"}},
 		},
 		Status: operatorv1alpha1.PlatformStatus{
@@ -896,7 +897,7 @@ func TestInitSuccessDeploysTheServer(t *testing.T) {
 	for name, want := range map[string]string{
 		catalog.ServeKubeconfigEnv: "/etc/railgrid/kubeconfig/kubeconfig",
 		catalog.PortEnv:            "8088",
-		catalog.ExternalURLEnv:     "https://console.example.com",
+		catalog.ExternalURLEnv:     "https://api.example.com",
 		"EXTRA":                    "1",
 		"RAILGRID_EDGES_ALLOW_UNVERIFIED_SSH_HOST_KEY": "true",
 	} {
@@ -1498,7 +1499,7 @@ func TestCustomAddon(t *testing.T) {
 	h.get("railgrid-addon-my-addon", deployment)
 	container := deployment.Spec.Template.Spec.Containers[0]
 	env := envOf(container)
-	if env[catalog.PortEnv].Value != "9000" || env[catalog.ExternalURLEnv].Value != "https://console.example.com" ||
+	if env[catalog.PortEnv].Value != "9000" || env[catalog.ExternalURLEnv].Value != "https://api.example.com" ||
 		env[catalog.ServeKubeconfigEnv].Value == "" {
 		t.Fatalf("common settings: %+v", container.Env)
 	}

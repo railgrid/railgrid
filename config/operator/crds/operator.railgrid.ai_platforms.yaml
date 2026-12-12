@@ -61,6 +61,16 @@ spec:
           spec:
             description: PlatformSpec is the installation an administrator asks for.
             properties:
+              apiURL:
+                description: |-
+                  APIURL is the public address of kcp's API: its front proxy's, or
+                  embedded kcp's. The kubeconfigs handed out at login point at it, the
+                  console calls it across origins (kcp allows ExternalURL's origin),
+                  and the add-ons hand it to what dials in from outside. A different
+                  host from ExternalURL's: nothing on it is served without a credential.
+                maxLength: 2048
+                pattern: ^https://[^/?#]+$
+                type: string
               database:
                 default:
                   managed: {}
@@ -189,9 +199,10 @@ spec:
                     == 1'
               externalURL:
                 description: |-
-                  ExternalURL is the public address of the platform: kcp's, or its
-                  front proxy's. Users, the identity provider's redirects and the
-                  kubeconfigs handed out at login all use it.
+                  ExternalURL is the public address of the console: the hub's web
+                  listener, where people open the platform, sign in, and where the
+                  identity provider redirects back to. The hub serves it, with its
+                  sign-in, the app sign-in, the MCP endpoints and the billing webhook.
                 maxLength: 2048
                 pattern: ^https://[^/?#]+$
                 type: string
@@ -203,12 +214,12 @@ spec:
                 properties:
                   caSecretRef:
                     description: |-
-                      CASecretRef holds the PEM CA bundle the Gateway's public certificate,
-                      the one spec.externalURL answers with, is verified against. It is
-                      for the callers of spec.externalURL that do not have the
-                      administrator's trust store: the hub and kcp fetching the managed
+                      CASecretRef holds the PEM CA bundle the Gateway's public certificates,
+                      the ones spec.externalURL and spec.apiURL answer with, are verified
+                      against. It is for the callers of those addresses that do not have
+                      the administrator's trust store: the hub and kcp fetching the managed
                       Dex's keys, and the edge agents the edges add-on hands the bundle
-                      to. Unset, the certificate is publicly trusted and the system roots
+                      to. Unset, the certificates are publicly trusted and the system roots
                       are used.
                     properties:
                       key:
@@ -716,6 +727,7 @@ spec:
                 pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]*$
                 type: string
             required:
+            - apiURL
             - externalURL
             - gateway
             - kcp
@@ -899,7 +911,7 @@ spec:
                     - name
                     type: object
                   externalURL:
-                    description: 'ExternalURL is kcp''s public address: spec.externalURL.'
+                    description: 'ExternalURL is kcp''s public address: spec.apiURL.'
                     type: string
                   internalURL:
                     description: InternalURL is kcp's address for pods of the cluster.
@@ -915,6 +927,22 @@ spec:
                   spec.gateway.manageRoutes is false. Each entry is written by the
                   sub-reconciler that creates the Service.
                 properties:
+                  console:
+                    description: |-
+                      Console is the hub's web listener: what spec.externalURL routes to.
+                      Written by the hub sub-reconciler.
+                    properties:
+                      name:
+                        description: Name is the Service's name.
+                        type: string
+                      port:
+                        description: Port is the Service port.
+                        format: int32
+                        type: integer
+                    required:
+                    - name
+                    - port
+                    type: object
                   dex:
                     description: |-
                       Dex is the managed Dex. Written by the identity sub-reconciler; unset
@@ -933,9 +961,9 @@ spec:
                     type: object
                   frontProxy:
                     description: |-
-                      FrontProxy is kcp's entry point: what spec.externalURL routes to.
-                      Written by the kcp sub-reconciler; with embedded kcp it is the hub's
-                      Service, on kcp's port.
+                      FrontProxy is kcp's entry point: what spec.apiURL routes to. Written
+                      by the kcp sub-reconciler; with embedded kcp it is the hub's Service,
+                      on kcp's port.
                     properties:
                       name:
                         description: Name is the Service's name.
@@ -950,8 +978,8 @@ spec:
                     type: object
                   hub:
                     description: |-
-                      Hub is the hub's own listener, a backend of kcp. Written by the hub
-                      sub-reconciler.
+                      Hub is the hub's virtual workspace listener, a backend of kcp and
+                      nothing else's. Written by the hub sub-reconciler.
                     properties:
                       name:
                         description: Name is the Service's name.

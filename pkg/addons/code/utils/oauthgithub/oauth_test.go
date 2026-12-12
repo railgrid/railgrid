@@ -113,7 +113,7 @@ func TestTheFlowRoundTrip(t *testing.T) {
 	start := get(t, handlers[StartName], "/x?state=s1")
 	location, err := url.Parse(start.Header().Get("Location"))
 	if start.Code != http.StatusFound || err != nil || location.Query().Get("state") != "s1" ||
-		location.Query().Get("redirect_uri") != "https://console.example/services/portal/addons/code/oauth-callback" {
+		location.Query().Get("redirect_uri") != "https://console.example/addons/code/oauth-callback" {
 		t.Fatalf("oauth-start = %d to %s", start.Code, start.Header().Get("Location"))
 	}
 	if code := get(t, handlers[StartName], "/x").Code; code != http.StatusBadRequest {

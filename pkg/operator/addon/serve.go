@@ -131,7 +131,8 @@ func (r *Reconciler) reconcileServer(ctx context.Context, p *pass) (step, error)
 	}
 	input := catalog.ServeInput{
 		KubeconfigPath:  path.Join(kubeconfigDir, kubeconfigFile),
-		ExternalURL:     platform.Spec.ExternalURL,
+		ExternalURL:     platform.Spec.APIURL,
+		ConsoleURL:      platform.Spec.ExternalURL,
 		TLSCertFile:     path.Join(tlsDir, resources.TLSCertKey),
 		TLSKeyFile:      path.Join(tlsDir, resources.TLSKeyKey),
 		KCPClientCAFile: path.Join(tlsDir, resources.CACertKey),

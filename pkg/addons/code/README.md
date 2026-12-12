@@ -95,7 +95,7 @@ The server serves each file as an object of the export's `ui` resource,
 `GET /clusters/<cluster>/apis/code.railgrid.ai/v1alpha1/ui/main.js`, which kcp
 forwards like any other. The Addon says so (`spec.ui`: the group and version),
 and the hub reads the bundle that way from the add-on's own workspace; the
-console loads it from its own path, `/services/portal/addons/code/main.js`.
+console loads it from its own path, `/addons/code/main.js`.
 The pages read and write the workspace's objects in kcp through the console's
 `fetch`, as the signed-in user, like `kubectl` does: the server has no API of
 its own for them. A Connection is a pasted token (a PAT), a token from
@@ -117,7 +117,7 @@ The callback is on the console's origin, so the page that opened the popup
 reads the result out of it, checks the state and stores the token as the
 signed-in user, as it does a pasted one (`type: oauth`). The callback runs no
 script and nothing is posted between windows. Register a GitHub **OAuth App**
-with the callback `<console>/services/portal/addons/code/oauth-callback`. If
+with the callback `<console>/addons/code/oauth-callback`. If
 the app issues expiring user tokens, the page stores the refresh token and
 expiry next to the token. The Connection controller, and only it, renews the
 token with the app's refresh grant ahead of the expiry, writes the new pair
@@ -219,10 +219,10 @@ hub's MCP endpoint for a workspace folds them in as `code__<tool>`.
 | Variable | Meaning |
 |----------|---------|
 | `RAILGRID_PROVIDER_KUBECONFIG` | the kubeconfig `init --write-kubeconfig` wrote |
-| `RAILGRID_HUB_EXTERNAL_URL` | kcp's public address |
+| `RAILGRID_CONSOLE_URL` | the console's public address |
 | `PORT` | listen port (8083). kcp forwards the verbs, `mcp` and `ui` to `/clusters/` |
 | `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | turn "Connect with GitHub" on: a GitHub OAuth App's |
-| `GITHUB_OAUTH_REDIRECT_URL` | the callback registered on the OAuth App; by default `RAILGRID_HUB_EXTERNAL_URL` + `/services/portal/addons/code/oauth-callback` |
+| `GITHUB_OAUTH_REDIRECT_URL` | the callback registered on the OAuth App; by default `RAILGRID_CONSOLE_URL` + `/addons/code/oauth-callback` |
 | `GITHUB_OAUTH_SCOPES` | scopes the flow asks for (default: repo, workflow, delete_repo, read:org, admin:public_key, read:packages) |
 | `RAILGRID_CODE_TLS_CERT_FILE`, `RAILGRID_CODE_TLS_KEY_FILE` | serve TLS with this certificate instead of plain HTTP |
 | `RAILGRID_METRICS_LISTEN` | Prometheus listener |
