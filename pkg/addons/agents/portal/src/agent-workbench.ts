@@ -343,6 +343,27 @@ export function updateSideQuestionTabTitle(
   return changed ? { ...state, tabs } : state
 }
 
+export function formatSideQuestionHeading(title?: string): string {
+  const clean = (title ?? '').trim()
+  if (!clean || clean.toLowerCase() === 'new side question' || clean.toLowerCase() === 'side question') {
+    return 'Side Question'
+  }
+  if (/^side question:/i.test(clean)) {
+    return clean
+  }
+  return `Side Question: ${clean}`
+}
+
+export function buildPromoteSideQuestionSettings(
+  settings?: Record<string, unknown>,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...(settings ?? {}) }
+  delete next.kind
+  delete next.parentSessionId
+  delete next.parentItemSeq
+  return next
+}
+
 export function stripSideQuestionTabs(
   state: AgentWorkbenchState,
   keepParentSessionId?: string,

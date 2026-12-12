@@ -9,6 +9,8 @@ vi.mock('@portal/agentkit/styles', () => ({ ensureAgentUIStyles: () => {} }))
 vi.mock('@portal/portalkit/toast', () => ({ toast: () => {} }))
 vi.mock('@portal/portalkit/confirm', () => ({ confirmDialog: vi.fn(async () => true) }))
 vi.mock('dompurify', () => ({ default: { addHook: () => {}, sanitize: (html: string) => html } }))
+import { confirmDialog } from '@portal/portalkit/confirm'
+import { isSessionProjectUnlinked, syncSessionProjectFromServer } from '../projectAffinity'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import ThreadsWorkspace from './ThreadsWorkspace.vue'
 import workspaceSource from './ThreadsWorkspace.vue?raw'
@@ -315,6 +317,13 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     hooks.newFolderName.value = 'Notes'
     hooks.submitNewFolder()
     expect(pendingFolder.value).toBe('')
+
+    pendingProject.value = ''
+    hooks.submitNewFolder('DirectName')
+    expect(pendingFolder.value).toBe('DirectName')
+    expect(workspaceSource).toContain('<ThreadNewFolderDialog')
+    expect(workspaceSource).toContain('data-testid="threads-new-folder-btn"')
+    expect(workspaceSource).not.toContain('agents-threads-new-folder')
   })
 
   it('switches activeProjectName cleanly across synchronous new-thread clicks without stale pendingProject re-emit', () => {
@@ -931,6 +940,875 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(chatSource).toContain('uiArtifactsOf')
     expect(chatSource).toContain('canOpenUiInWorkbench?: boolean')
     expect(chatSource).toContain('setDraft')
+  })
+
+  it('continues side questions as conversations, deletes persisted and draft side questions, and wires header actions', async () => {
+    expect(workspaceSource).toContain('formatSideQuestionHeading(tab.title)')
+    expect(workspaceSource).toContain('data-testid="side-question-head-title"')
+    expect(workspaceSource).toContain('data-testid="side-question-continue-btn"')
+    expect(workspaceSource).toContain('data-testid="side-question-delete-btn"')
+
+    const scope = effectScope()
+    try {
+      const editSession = vi.fn(async (_agent: string, req: { sessionID: string; settings?: Record<string, unknown> }) => ({
+        id: req.sessionID,
+        title: 'Side thread',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: req.settings,
+        eventSeq: 2,
+        itemSeq: 2,
+        createdAt: '2026-12-01T00:02:00Z',
+        updatedAt: '2026-12-01T00:03:00Z',
+      }))
+      const discardSession = vi.fn(async () => {})
+      const emit = vi.fn()
+      const agents = [
+        {
+          metadata: { name: 'general-assistant', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'General Assistant', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const mainSession = {
+        id: 'main-1',
+        title: 'Main Thread',
+        createdBy: 'u-1',
+        visibility: 'private',
+        model: 'm-1',
+        eventSeq: 2,
+        itemSeq: 4,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const sqPromote = {
+        id: 'sq-promote',
+        title: 'Promote me',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { kind: 'side-question', parentSessionId: 'main-1', parentItemSeq: 4, project: 'cat-club' },
+        eventSeq: 2,
+        itemSeq: 2,
+        createdAt: '2026-12-01T00:02:00Z',
+        updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const sqDelete = {
+        id: 'sq-delete',
+        title: 'Delete me',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { kind: 'side-question', parentSessionId: 'main-1', parentItemSeq: 4 },
+        eventSeq: 2,
+        itemSeq: 2,
+        createdAt: '2026-12-01T00:02:30Z',
+        updatedAt: '2026-12-01T00:02:30Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-1',
+        ctx: {
+          cluster: 'c-1',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [mainSession, sqPromote, sqDelete],
+        })),
+        editSession,
+        discardSession,
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'general-assistant', threadId: 'main-1' },
+          { emit, expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        activeEntries: { value: Array<{ session: { id: string } }> }
+        sideQuestionEntries: { value: Array<{ session: { id: string } }> }
+        openSideQuestionTabs: { value: Array<{ id: string; kind: string; title: string; closeable: boolean; sideQuestion?: { parentSessionId: string; parentItemSeq: number; sessionId?: string; draftKey: string } }> }
+        openNewSideQuestion: (prompt?: string) => void
+        reopenSideQuestion: (sessionId: string) => void
+        continueSideQuestionAsConversation: (tab: unknown) => Promise<void>
+        deleteSideQuestion: (tab: unknown) => Promise<void>
+      }
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      // Unsent draft side-question closes without calling discardSession.
+      setupState.openNewSideQuestion()
+      expect(setupState.openSideQuestionTabs.value).toHaveLength(1)
+      const draftTab = setupState.openSideQuestionTabs.value[0]
+      await setupState.deleteSideQuestion(draftTab)
+      expect(discardSession).not.toHaveBeenCalled()
+      expect(setupState.openSideQuestionTabs.value).toHaveLength(0)
+
+      // Promoting a persisted side question clears side-question settings, moves it to activeEntries, and navigates.
+      setupState.reopenSideQuestion('sq-promote')
+      const promoteTab = setupState.openSideQuestionTabs.value.find(t => t.sideQuestion?.sessionId === 'sq-promote')
+      expect(promoteTab).toBeTruthy()
+      await setupState.continueSideQuestionAsConversation(promoteTab)
+      expect(editSession).toHaveBeenCalledWith('general-assistant', {
+        sessionID: 'sq-promote',
+        settings: { project: 'cat-club' },
+      })
+      expect(setupState.sideQuestionEntries.value.some(e => e.session.id === 'sq-promote')).toBe(false)
+      expect(setupState.activeEntries.value.some(e => e.session.id === 'sq-promote')).toBe(true)
+      expect(setupState.openSideQuestionTabs.value.some(t => t.id === promoteTab?.id)).toBe(false)
+      expect(emit).toHaveBeenCalledWith('navigate', {
+        kind: 'threads',
+        agent: 'general-assistant',
+        threadID: 'sq-promote',
+      })
+
+      // Deleting a persisted side question confirms, calls discardSession, removes from sideQuestionEntries, and closes the tab.
+      vi.mocked(confirmDialog).mockClear()
+      setupState.reopenSideQuestion('sq-delete')
+      const deleteTab = setupState.openSideQuestionTabs.value.find(t => t.sideQuestion?.sessionId === 'sq-delete')
+      expect(deleteTab).toBeTruthy()
+      await setupState.deleteSideQuestion(deleteTab)
+      expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Delete this side question?',
+        danger: true,
+        confirmLabel: 'Delete',
+      }))
+      expect(discardSession).toHaveBeenCalledWith('general-assistant', 'sq-delete')
+      expect(setupState.sideQuestionEntries.value.some(e => e.session.id === 'sq-delete')).toBe(false)
+      expect(setupState.openSideQuestionTabs.value.some(t => t.id === deleteTab?.id)).toBe(false)
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('supports drag-and-drop across folders, manual reordering, rail-side menu positioning, and inline model icon on compact rows', async () => {
+    const sidebarMenuSource = await import('../components/ThreadSidebarMenu.vue?raw')
+    expect(sidebarMenuSource.default).toContain("manual: 'Manual'")
+    expect(sidebarMenuSource.default).toContain("closest('aside')")
+    expect(railItemSource).toContain('showInlineProviderIcon')
+    expect(railItemSource).toContain("'is-compact': !showMetaRow")
+
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const editSession = vi.fn(async (_agent: string, req: { sessionID: string; settings?: Record<string, unknown> }) => ({
+        id: req.sessionID,
+        title: req.sessionID === 't-1' ? 'Thread 1' : req.sessionID === 't-2' ? 'Thread 2' : 'Thread 3',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: req.settings,
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: req.sessionID === 't-1' ? '2026-12-01T00:03:00Z' : req.sessionID === 't-2' ? '2026-12-01T00:02:00Z' : '2026-12-01T00:01:00Z',
+      }))
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+        {
+          metadata: { name: 'assistant-b', resourceVersion: '1', uid: 'u-b' },
+          spec: { displayName: 'Assistant B', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const t1 = {
+        id: 't-1',
+        title: 'Thread 1',
+        createdBy: 'u-1',
+        visibility: 'private',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:03:00Z',
+      }
+      const t2 = {
+        id: 't-2',
+        title: 'Thread 2',
+        createdBy: 'u-1',
+        visibility: 'private',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const t3 = {
+        id: 't-3',
+        title: 'Thread 3',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'test' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-drag',
+        ctx: {
+          cluster: 'c-drag',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : (agent === 'assistant-a' ? [t1, t2] : [t3]),
+        })),
+        editSession,
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 't-1' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        sidebarPrefs: { value: { groupBy: string; sortBy: string } }
+        groupedActive: { value: Array<{ key: string; kind: string; label: string; agentName?: string; items: Array<{ agentName: string; session: { id: string } }> }> }
+        startThreadDrag: (entry: { agentName: string; agentDisplayName: string; session: typeof t1 }, groupKey: string, event: DragEvent) => void
+        dropThreadOnGroup: (group: { key: string; kind: string; label: string; agentName?: string; items?: unknown[] }, targetRowKey?: string, placement?: 'before' | 'after') => Promise<void>
+        canDropInGroup: (entry: unknown, group: { kind: string; agentName?: string }) => boolean
+        updateSidebarPrefs: (patch: Record<string, unknown>) => void
+      }
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      const noneGroup = setupState.groupedActive.value.find(g => g.key === '__none__')
+      const testGroup = setupState.groupedActive.value.find(g => g.key === 'f:test')
+      expect(noneGroup?.items.map(e => e.session.id)).toEqual(['t-1', 't-2'])
+      expect(testGroup?.items.map(e => e.session.id)).toEqual(['t-3'])
+
+      // Reorder t-2 before t-1 inside No project: switches sortBy to manual and updates groupedActive order immediately.
+      setupState.startThreadDrag(
+        { agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t2 },
+        '__none__',
+        {} as DragEvent,
+      )
+      await setupState.dropThreadOnGroup(noneGroup!, 'assistant-a:t-1', 'before')
+      expect(setupState.sidebarPrefs.value.sortBy).toBe('manual')
+      expect(setupState.groupedActive.value.find(g => g.key === '__none__')?.items.map(e => e.session.id)).toEqual(['t-2', 't-1'])
+
+      // Drag t-1 from No project into folder 'test': calls editSession with folder='test' and moves it into f:test.
+      setupState.startThreadDrag(
+        { agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 },
+        '__none__',
+        {} as DragEvent,
+      )
+      await setupState.dropThreadOnGroup(testGroup!, '', 'before')
+      expect(editSession).toHaveBeenCalledWith('assistant-a', {
+        sessionID: 't-1',
+        settings: { folder: 'test' },
+      })
+      expect(setupState.groupedActive.value.find(g => g.key === 'f:test')?.items.map(e => e.session.id)).toEqual(['t-1', 't-3'])
+
+      // Cross-agent drop is rejected in agent grouping mode.
+      expect(
+        setupState.canDropInGroup(
+          { agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 },
+          { kind: 'agent', agentName: 'assistant-b' },
+        ),
+      ).toBe(false)
+      editSession.mockClear()
+      setupState.startThreadDrag(
+        { agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 },
+        'a:assistant-a',
+        {} as DragEvent,
+      )
+      await setupState.dropThreadOnGroup({ key: 'a:assistant-b', kind: 'agent', label: 'Assistant B', agentName: 'assistant-b', items: [] })
+      expect(editSession).not.toHaveBeenCalled()
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+    }
+  })
+
+  it('handles unpinning to own folder without editSession, rolls back failed drags, preserves snapshot settings on promote, and guards live running side questions', async () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const editSession = vi.fn(async (_agent: string, req: { sessionID: string; settings?: Record<string, unknown> }) => ({
+        id: req.sessionID,
+        title: 'Promoted',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: req.settings,
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:03:00Z',
+      }))
+      const discardSession = vi.fn(async () => {})
+      const snapshot = vi.fn(async (_agent: string, req: { sessionID: string }) => ({
+        session: {
+          id: req.sessionID,
+          title: 'Detached SQ',
+          createdBy: 'u-1',
+          visibility: 'private',
+          settings: {
+            kind: 'side-question',
+            parentSessionId: 'main-1',
+            parentItemSeq: 2,
+            project: 'cat-club',
+            reasoningEffortByModel: { 'm-1': 'high' },
+          },
+          eventSeq: 2,
+          itemSeq: 2,
+          createdAt: '2026-12-01T00:00:00Z',
+          updatedAt: '2026-12-01T00:02:00Z',
+        },
+        items: [],
+      }))
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const t1 = {
+        id: 't-1',
+        title: 'Thread 1',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'test' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:03:00Z',
+      }
+      const t2 = {
+        id: 't-2',
+        title: 'Thread 2',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'test' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const t3 = {
+        id: 't-3',
+        title: 'Thread 3',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'other' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-r1',
+        ctx: {
+          cluster: 'c-r1',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [t1, t2, t3],
+        })),
+        editSession,
+        discardSession,
+        snapshot,
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 't-1' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        sidebarPrefs: { value: { sortBy: string } }
+        pinnedKeys: { value: string[] }
+        manualThreadOrder: { value: Record<string, string[]> }
+        groupedActive: { value: Array<{ key: string; kind: string; label: string; items: Array<{ session: { id: string } }> }> }
+        togglePinThread: (entry: { agentName: string; agentDisplayName: string; session: typeof t1 }) => void
+        startThreadDrag: (entry: { agentName: string; agentDisplayName: string; session: typeof t1 }, groupKey: string, event: DragEvent) => void
+        dropThreadOnGroup: (group: { key: string; kind: string; label: string; items?: unknown[] }, targetRowKey?: string, placement?: 'before' | 'after') => Promise<void>
+        setSideQuestionChatRef: (tabID: string, el: unknown) => void
+        continueSideQuestionAsConversation: (tab: { id: string; kind: 'side-question'; title: string; closeable: boolean; sideQuestion: { parentSessionId: string; parentItemSeq: number; sessionId?: string; draftKey: string } }) => Promise<void>
+        deleteSideQuestion: (tab: { id: string; kind: 'side-question'; title: string; closeable: boolean; sideQuestion: { parentSessionId: string; parentItemSeq: number; sessionId?: string; draftKey: string } }) => Promise<void>
+      }
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      // 1. Unpinning t-1 onto its own folder ('f:test') unpins without calling editSession.
+      setupState.togglePinThread({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 })
+      expect(setupState.pinnedKeys.value).toEqual(['assistant-a:t-1'])
+      const testGroup = setupState.groupedActive.value.find(g => g.key === 'f:test')!
+      setupState.startThreadDrag({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 }, '__pinned__', {} as DragEvent)
+      await setupState.dropThreadOnGroup(testGroup, '', 'before')
+      expect(setupState.pinnedKeys.value).toEqual([])
+      expect(editSession).not.toHaveBeenCalled()
+
+      // 2. Failed cross-folder drag rolls back pin, folder cache, manual order, and sortBy.
+      setupState.togglePinThread({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 })
+      expect(setupState.pinnedKeys.value).toEqual(['assistant-a:t-1'])
+      const otherGroup = setupState.groupedActive.value.find(g => g.key === 'f:other')!
+      editSession.mockRejectedValueOnce(new Error('network error'))
+      setupState.startThreadDrag({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 }, '__pinned__', {} as DragEvent)
+      await setupState.dropThreadOnGroup(otherGroup, 'assistant-a:t-3', 'before')
+      expect(setupState.pinnedKeys.value).toEqual(['assistant-a:t-1'])
+      expect(setupState.sidebarPrefs.value.sortBy).toBe('updated')
+      expect(setupState.manualThreadOrder.value['f:other']).toBeUndefined()
+      expect(setupState.groupedActive.value.find(g => g.key === 'f:other')?.items.map(e => e.session.id)).toEqual(['t-3'])
+
+      // 3. Promoting a side question not present in sideQuestionEntries fetches snapshot so settings aren't wiped.
+      editSession.mockClear()
+      await setupState.continueSideQuestionAsConversation({
+        id: 'side-question:sq-missing',
+        kind: 'side-question',
+        title: 'Detached SQ',
+        closeable: true,
+        sideQuestion: { parentSessionId: 'main-1', parentItemSeq: 2, sessionId: 'sq-missing', draftKey: 'sq-missing' },
+      })
+      expect(snapshot).toHaveBeenCalledWith('assistant-a', { sessionID: 'sq-missing', limit: 1 })
+      expect(editSession).toHaveBeenCalledWith('assistant-a', {
+        sessionID: 'sq-missing',
+        settings: { project: 'cat-club', reasoningEffortByModel: { 'm-1': 'high' } },
+      })
+
+      // 4. deleteSideQuestion blocks without opening confirmDialog when live chat reports hasActiveTurn() === true.
+      vi.mocked(confirmDialog).mockClear()
+      setupState.setSideQuestionChatRef('side-question:sq-live', { hasActiveTurn: () => true })
+      await setupState.deleteSideQuestion({
+        id: 'side-question:sq-live',
+        kind: 'side-question',
+        title: 'Live SQ',
+        closeable: true,
+        sideQuestion: { parentSessionId: 'main-1', parentItemSeq: 2, sessionId: 'sq-live', draftKey: 'sq-live' },
+      })
+      expect(confirmDialog).not.toHaveBeenCalled()
+      expect(discardSession).not.toHaveBeenCalled()
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+    }
+  })
+
+  it('preserves hidden manual-order keys under filters, avoids poisoning unlinked cache on failed move, and fetches snapshot when existing optimistic SQ lacks settings', async () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const editSession = vi.fn(async (_agent: string, req: { sessionID: string; settings?: Record<string, unknown> }) => ({
+        id: req.sessionID,
+        title: 'Updated',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: req.settings,
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:04:00Z',
+      }))
+      const snapshot = vi.fn(async (_agent: string, req: { sessionID: string }) => ({
+        session: {
+          id: req.sessionID,
+          title: 'Optimistic SQ',
+          createdBy: 'u-1',
+          visibility: 'private',
+          settings: {
+            kind: 'side-question',
+            parentSessionId: 'v-1',
+            parentItemSeq: 1,
+            project: 'proj-a',
+            reasoningEffortByModel: { 'm-1': 'medium' },
+          },
+          eventSeq: 1,
+          itemSeq: 1,
+          createdAt: '2026-12-01T00:00:00Z',
+          updatedAt: '2026-12-01T00:02:00Z',
+        },
+        items: [],
+      }))
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const v1 = {
+        id: 'v-1',
+        title: 'Alpha visible',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'work' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:03:00Z',
+      }
+      const hidden = {
+        id: 'h-1',
+        title: 'Zeta hidden',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'work' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const v2 = {
+        id: 'v-2',
+        title: 'Alpha second',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'work' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const ungrouped = {
+        id: 'u-none',
+        title: 'Ungrouped',
+        createdBy: 'u-1',
+        visibility: 'private',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:30Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-r2',
+        ctx: {
+          cluster: 'c-r2',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [v1, hidden, v2, ungrouped],
+        })),
+        editSession,
+        snapshot,
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 'v-1' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        searchQuery: { value: string }
+        sidebarPrefs: { value: { sortBy: string } }
+        manualThreadOrder: { value: Record<string, string[]> }
+        groupedActive: { value: Array<{ key: string; kind: string; label: string; items: Array<{ session: { id: string } }> }> }
+        startThreadDrag: (entry: { agentName: string; agentDisplayName: string; session: typeof v1 }, groupKey: string, event: DragEvent) => void
+        dropThreadOnGroup: (group: { key: string; kind: string; label: string; items?: unknown[] }, targetRowKey?: string, placement?: 'before' | 'after') => Promise<void>
+        moveThread: (entry: { agentName: string; agentDisplayName: string; session: typeof ungrouped }, target: { kind: 'project'; name: string }) => Promise<boolean>
+        openNewSideQuestion: (prompt?: string) => void
+        openSideQuestionTabs: { value: Array<{ id: string; kind: 'side-question'; title: string; closeable: boolean; sideQuestion?: { parentSessionId: string; parentItemSeq: number; sessionId?: string; draftKey: string } }> }
+        onSideQuestionSessionCreated: (tabID: string, info: { id: string; title: string; agent: string; project: string; folder: string }) => void
+        continueSideQuestionAsConversation: (tab: { id: string; kind: 'side-question'; title: string; closeable: boolean; sideQuestion?: { parentSessionId: string; parentItemSeq: number; sessionId?: string; draftKey: string } }) => Promise<void>
+      }
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      // 1. Seed manual order for 'f:work', then filter out 'h-1' via searchQuery and drag 'v-2' before 'v-1'.
+      setupState.sidebarPrefs.value = { ...setupState.sidebarPrefs.value, sortBy: 'manual' }
+      setupState.manualThreadOrder.value = { 'f:work': ['assistant-a:v-1', 'assistant-a:h-1', 'assistant-a:v-2'] }
+      setupState.searchQuery.value = 'Alpha'
+      const filteredWorkGroup = setupState.groupedActive.value.find(g => g.key === 'f:work')!
+      expect(filteredWorkGroup.items.map(e => e.session.id)).toEqual(['v-1', 'v-2'])
+
+      setupState.startThreadDrag({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: v2 }, 'f:work', {} as DragEvent)
+      await setupState.dropThreadOnGroup(filteredWorkGroup, 'assistant-a:v-1', 'before')
+      expect(setupState.manualThreadOrder.value['f:work']).toEqual(['assistant-a:v-2', 'assistant-a:v-1', 'assistant-a:h-1'])
+
+      // 2. Failed moveThread from No project -> project does NOT leave an explicit unlinked ('') entry in sessionProjectCache.
+      editSession.mockRejectedValueOnce(new Error('boom'))
+      const moved = await setupState.moveThread(
+        { agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: ungrouped },
+        { kind: 'project', name: 'proj-a' },
+      )
+      expect(moved).toBe(false)
+      expect(isSessionProjectUnlinked('c-r2', 'assistant-a', ungrouped)).toBe(false)
+      syncSessionProjectFromServer('c-r2', 'assistant-a', { id: 'u-none', settings: { project: 'proj-a' } })
+      expect(isSessionProjectUnlinked('c-r2', 'assistant-a', { id: 'u-none', settings: { project: 'proj-a' } })).toBe(false)
+
+      // 3. Optimistic side question in sideQuestionEntries still fetches snapshot so server reasoningEffortByModel isn't wiped.
+      setupState.openNewSideQuestion()
+      const sqTab = setupState.openSideQuestionTabs.value[0]!
+      setupState.onSideQuestionSessionCreated(sqTab.id, {
+        id: 'sq-optimistic',
+        title: 'Optimistic SQ',
+        agent: 'assistant-a',
+        project: 'proj-a',
+        folder: '',
+      })
+      const boundTab = setupState.openSideQuestionTabs.value.find(t => t.sideQuestion?.sessionId === 'sq-optimistic')!
+      editSession.mockClear()
+      await setupState.continueSideQuestionAsConversation(boundTab)
+      expect(snapshot).toHaveBeenCalledWith('assistant-a', { sessionID: 'sq-optimistic', limit: 1 })
+      expect(editSession).toHaveBeenCalledWith('assistant-a', {
+        sessionID: 'sq-optimistic',
+        settings: { project: 'proj-a', reasoningEffortByModel: { 'm-1': 'medium' } },
+      })
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+    }
+  })
+
+  it('snapshots sibling groups on implicit switch to manual sort and prunes stale manual order on delete and complete snapshot', async () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const hadLocalStorage = 'localStorage' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: memStorage,
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      // Seed pre-existing stale manual order before setup mounts (simulating deleted threads/folders from earlier session).
+      const storageKey = 'railgrid:agents:threads:manual-order:c-r3:u-1'
+      memStorage.setItem(storageKey, JSON.stringify({
+        'f:group-a': ['assistant-a:a-z', 'assistant-a:stale-1', 'assistant-a:a-a'],
+        'f:deleted-folder': ['assistant-a:gone-1'],
+      }))
+
+      let nextContinue = false
+      let cursorSeq = 0
+      const a1 = {
+        id: 'a-a',
+        title: 'Alpha A',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'group-a' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const a2 = {
+        id: 'a-z',
+        title: 'Zeta A',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'group-a' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:05:00Z',
+      }
+      const b1 = {
+        id: 'b-a',
+        title: 'Alpha B',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'group-b' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const b2 = {
+        id: 'b-z',
+        title: 'Zeta B',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'group-b' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:05:00Z',
+      }
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const discardSession = vi.fn(async () => {})
+      const fakeApi = {
+        cluster: 'c-r3',
+        ctx: {
+          cluster: 'c-r3',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [a1, a2, b1, b2],
+          ...(nextContinue && !opts?.archived ? { continue: `cursor-${++cursorSeq}` } : {}),
+        })),
+        discardSession,
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 'a-a' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        sidebarPrefs: { value: { sortBy: string } }
+        manualThreadOrder: { value: Record<string, string[]> }
+        groupedActive: { value: Array<{ key: string; kind: string; label: string; items: Array<{ session: { id: string } }> }> }
+        startThreadDrag: (entry: { agentName: string; agentDisplayName: string; session: typeof a1 }, groupKey: string, event: DragEvent) => void
+        dropThreadOnGroup: (group: { key: string; kind: string; label: string; items?: unknown[] }, targetRowKey?: string, placement?: 'before' | 'after') => Promise<void>
+        deleteThread: (entry: { agentName: string; agentDisplayName: string; session: typeof b2 }) => Promise<void>
+        loadAllThreads: () => Promise<void>
+      }
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      // 1. Initial complete snapshot pruned stale thread keys & deleted folder group while preserving valid order.
+      expect(setupState.manualThreadOrder.value).toEqual({
+        'f:group-a': ['assistant-a:a-z', 'assistant-a:a-a'],
+      })
+
+      // 2. Switch sortBy to 'title' (Alpha B comes before Zeta B even though b-z has newer updatedAt),
+      //    then drag a-a before a-z. Sibling 'f:group-b' must keep its Title order ['b-a', 'b-z']!
+      setupState.sidebarPrefs.value = { ...setupState.sidebarPrefs.value, sortBy: 'title' }
+      const groupA = setupState.groupedActive.value.find(g => g.key === 'f:group-a')!
+      const groupB = setupState.groupedActive.value.find(g => g.key === 'f:group-b')!
+      expect(groupB.items.map(e => e.session.id)).toEqual(['b-a', 'b-z'])
+
+      setupState.startThreadDrag({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: a1 }, 'f:group-a', {} as DragEvent)
+      await setupState.dropThreadOnGroup(groupA, 'assistant-a:a-z', 'before')
+
+      expect(setupState.sidebarPrefs.value.sortBy).toBe('manual')
+      expect(setupState.manualThreadOrder.value['f:group-b']).toEqual(['assistant-a:b-a', 'assistant-a:b-z'])
+      expect(setupState.groupedActive.value.find(g => g.key === 'f:group-b')?.items.map(e => e.session.id)).toEqual(['b-a', 'b-z'])
+
+      // 3. Partial snapshot (hasMore = true) must NOT prune manualThreadOrder keys outside fetched pages.
+      setupState.manualThreadOrder.value = {
+        ...setupState.manualThreadOrder.value,
+        'f:group-older-page': ['assistant-a:old-1'],
+      }
+      nextContinue = true
+      await setupState.loadAllThreads()
+      expect(setupState.manualThreadOrder.value['f:group-older-page']).toEqual(['assistant-a:old-1'])
+
+      // 4. deleteThread removes the deleted thread key from manualThreadOrder and persists immediately.
+      await setupState.deleteThread({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: b2 })
+      expect(discardSession).toHaveBeenCalledWith('assistant-a', 'b-z')
+      expect(setupState.manualThreadOrder.value['f:group-b']).toEqual(['assistant-a:b-a'])
+      expect(JSON.parse(memStorage.getItem(storageKey) || '{}')['f:group-b']).toEqual(['assistant-a:b-a'])
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      if (!hadLocalStorage) delete (globalThis as { localStorage?: unknown }).localStorage
+      else Object.defineProperty(globalThis, 'localStorage', { value: origLocalStorage, configurable: true })
+    }
   })
 
   it('wires AgentChat session-turn-change emitter and ThreadsWorkspace handler', () => {

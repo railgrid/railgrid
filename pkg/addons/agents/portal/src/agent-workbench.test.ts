@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   bindSideQuestionTabSession,
+  buildPromoteSideQuestionSettings,
   createDefaultAgentWorkbenchState,
   enrichWorkbenchForProject,
+  formatSideQuestionHeading,
   openAgentWorkbenchTab,
   openSideQuestionTab,
   openUIMockTab,
@@ -109,6 +111,30 @@ describe('agent workbench side question tabs', () => {
     const stripped = stripSideQuestionTabs(state, 'main-2')
     expect(stripped.tabs.some(t => t.kind === 'side-question')).toBe(false)
     expect(stripped.activeTabID).toBe('preview')
+  })
+
+  it('formats side question headings without double-prefixing and builds promoted conversation settings', () => {
+    expect(formatSideQuestionHeading('whoa re you?')).toBe('Side Question: whoa re you?')
+    expect(formatSideQuestionHeading('Side Question: Thread Progress')).toBe('Side Question: Thread Progress')
+    expect(formatSideQuestionHeading('side question: lowercase')).toBe('side question: lowercase')
+    expect(formatSideQuestionHeading('New Side Question')).toBe('Side Question')
+    expect(formatSideQuestionHeading('Side Question')).toBe('Side Question')
+    expect(formatSideQuestionHeading('   ')).toBe('Side Question')
+
+    expect(
+      buildPromoteSideQuestionSettings({
+        kind: 'side-question',
+        parentSessionId: 'main-1',
+        parentItemSeq: 12,
+        project: 'cat-club',
+        folder: 'Research',
+        reasoningEffortByModel: { 'gpt-primary': 'high' },
+      }),
+    ).toEqual({
+      project: 'cat-club',
+      folder: 'Research',
+      reasoningEffortByModel: { 'gpt-primary': 'high' },
+    })
   })
 })
 
