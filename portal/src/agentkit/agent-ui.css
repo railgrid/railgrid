@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 80;
+  --railgrid-agent-ui-version: 81;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 820px;
   --k-ai-pane-enter-duration: 280ms;
@@ -1527,11 +1527,11 @@ button.k-workbench-tab {
 @media (hover: none), (any-pointer: coarse) {
   .k-ai-conversation-rail__item-fade { display: none; }
   .k-ai-conversation-rail__item-actions { pointer-events: auto; opacity: 1; }
-  .k-ai-conversation-rail__item.is-running.has-actions .k-ai-conversation-rail__item-spinner { right: calc(var(--k-ai-rail-action-count, 3) * 40px + 10px); }
+  .k-ai-conversation-rail__item.is-running.has-actions .k-ai-conversation-rail__item-spinner { right: calc(var(--k-ai-rail-action-count, 3) * 46px + 10px); }
   .k-ai-conversation-rail__item.has-actions .k-ai-conversation-rail__item-select,
   .k-ai-conversation-rail__item.has-actions:hover .k-ai-conversation-rail__item-select,
-  .k-ai-conversation-rail__item.has-actions:focus-within .k-ai-conversation-rail__item-select { padding-right: calc(var(--k-ai-rail-action-count, 3) * 40px + 8px); }
-  .k-ai-conversation-rail__item.is-running.has-actions .k-ai-conversation-rail__item-select { padding-right: calc(var(--k-ai-rail-action-count, 3) * 40px + 30px); }
+  .k-ai-conversation-rail__item.has-actions:focus-within .k-ai-conversation-rail__item-select { padding-right: calc(var(--k-ai-rail-action-count, 3) * 46px + 8px); }
+  .k-ai-conversation-rail__item.is-running.has-actions .k-ai-conversation-rail__item-select { padding-right: calc(var(--k-ai-rail-action-count, 3) * 46px + 30px); }
   .k-ai-conversation-rail__item-action,
   .k-ai-conversation-rail__create,
   .k-ai-conversation-rail__search input,
@@ -1543,7 +1543,7 @@ button.k-workbench-tab {
   }
   .k-ai-message-metadata__button,
   .k-ai-timestamp__button { justify-content: center; }
-  .k-ai-conversation-rail__item-action { width: 36px; height: 36px; }
+  .k-ai-conversation-rail__item-action { width: 44px; height: 44px; }
   .k-ai-conversation-rail__item { height: 44px; }
   .k-ai-conversation-rail__item-select { height: 44px; }
 }

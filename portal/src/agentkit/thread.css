@@ -747,6 +747,13 @@
   border-radius: 0;
 }
 
+.k-ai-thread-workspace > .k-ai-conversation-header {
+  height: auto;
+  min-height: 56px;
+  padding-block: 6px;
+  box-sizing: border-box;
+}
+
 .k-ai-thread-workspace > .k-ai-conversation-layout {
   position: relative;
   flex: 1 1 auto;
@@ -863,6 +870,7 @@
 }
 
 .k-ai-picker-trigger {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1202,6 +1210,7 @@ ul.k-ai-session-picker__list {
   z-index: var(--k-layer-modal, 2147483000);
   display: grid;
   place-items: center;
+  overflow-y: auto;
   padding: 24px;
   background: rgba(10, 11, 18, 0.52);
   backdrop-filter: blur(2px);
@@ -1210,6 +1219,8 @@ ul.k-ai-session-picker__list {
 .k-ai-dialog {
   box-sizing: border-box;
   width: min(420px, 100%);
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
   padding: 20px;
   border: 1px solid var(--color-border-default, #dfdeeb);
   border-radius: 6px;
@@ -1374,6 +1385,11 @@ ul.k-ai-session-picker__list {
 @media (hover: none), (any-pointer: coarse) {
   .k-ai-thread-workspace__rail-toggle,
   .k-ai-picker-trigger,
+  .k-ai-picker-popover__search-input,
+  .k-ai-picker-popover__option,
+  .k-ai-session-picker__create,
+  .k-ai-session-picker__select,
+  .k-ai-dialog__input,
   .k-ai-dialog__btn {
     min-height: 44px;
   }
@@ -1383,9 +1399,9 @@ ul.k-ai-session-picker__list {
   }
 
   .k-ai-session-picker__action {
-    width: 36px;
-    height: 36px;
-    min-width: 36px;
-    min-height: 36px;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
   }
 }

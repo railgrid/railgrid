@@ -175,9 +175,11 @@ export function useAgentThread(
   let respondEpoch = 0
   let respondInFlight = 0
   let initializedEpoch = 0
-  let renameSeq = 0
-  const deletedSessionIDs = new Set<string>()
-  const renamedSessionTitles = new Map<string, { seq: number; title: string }>()
+  let renameStartSeq = 0
+  let renameCommitSeq = 0
+  let deleteCommitSeq = 0
+  const deletedSessionSeq = new Map<string, number>()
+  const renamedSessionTitles = new Map<string, { seq: number; title: string; updatedAt?: string }>()
   const latestRenameSeqByID = new Map<string, number>()
   const pendingDeletes = new Map<string, Promise<boolean>>()
 
@@ -225,29 +227,32 @@ export function useAgentThread(
     optimistic.value = settledOptimistic(projected, optimistic.value)
   }
 
-  function applyLocalSessionOverlay(item: Session, seqCutoff = 0): Session {
+  function applyLocalSessionOverlay(item: Session, seqCutoff: number, pruneFresh = false): Session {
     const localRename = renamedSessionTitles.get(item.id)
-    if (!localRename || localRename.seq <= seqCutoff) return item
+    if (!localRename) return item
+    if (localRename.seq <= seqCutoff) {
+      if (pruneFresh) renamedSessionTitles.delete(item.id)
+      return item
+    }
     if (item.title === localRename.title) return item
     return { ...item, title: localRename.title }
   }
 
   function syncSessionIntoList(updated?: Session): void {
-    if (!updated?.id || deletedSessionIDs.has(updated.id)) return
-    const next = applyLocalSessionOverlay(updated)
+    if (!updated?.id || deletedSessionSeq.has(updated.id)) return
     let changed = false
     const mapped = sessions.value.map((item) => {
-      if (item.id !== next.id) return item
+      if (item.id !== updated.id) return item
       if (
-        item.title === next.title
-        && item.updatedAt === next.updatedAt
-        && item.activeTurnStatus === next.activeTurnStatus
-        && item.activeTurnID === next.activeTurnID
+        item.title === updated.title
+        && item.updatedAt === updated.updatedAt
+        && item.activeTurnStatus === updated.activeTurnStatus
+        && item.activeTurnID === updated.activeTurnID
       ) {
         return item
       }
       changed = true
-      return { ...item, ...next, id: item.id }
+      return { ...item, ...updated, id: item.id }
     })
     if (changed) {
       sessions.value = mapped
@@ -263,9 +268,19 @@ export function useAgentThread(
         onChange: (nextState) => {
           if (disposed || epoch !== followEpoch || ac.signal.aborted) return
           if (nextState.session?.id === sid) {
-            const overlaid = applyLocalSessionOverlay(nextState.session)
-            if (overlaid !== nextState.session) {
-              nextState.session = overlaid
+            const localRename = renamedSessionTitles.get(sid)
+            if (localRename) {
+              if (nextState.session.title === localRename.title) {
+                renamedSessionTitles.delete(sid)
+              } else if (
+                nextState.session.updatedAt
+                && localRename.updatedAt
+                && nextState.session.updatedAt < localRename.updatedAt
+              ) {
+                nextState.session = { ...nextState.session, title: localRename.title }
+              } else {
+                renamedSessionTitles.delete(sid)
+              }
             }
             syncSessionIntoList(nextState.session)
           }
@@ -298,7 +313,8 @@ export function useAgentThread(
     abortSessions()
     const reqEpoch = sessionsEpoch
     const epoch = scopeEpoch
-    const renameSeqAtStart = renameSeq
+    const renameSeqAtStart = renameCommitSeq
+    const deleteSeqAtStart = deleteCommitSeq
     const ac = new AbortController()
     sessionsAbort = ac
     sessionsLoading.value = true
@@ -307,18 +323,18 @@ export function useAgentThread(
       const list = (await client.listSessions(undefined, ac.signal)) as unknown as Session[]
       if (disposed || epoch !== scopeEpoch || reqEpoch !== sessionsEpoch || ac.signal.aborted) return []
       const visible = list
-        .filter((item) => !deletedSessionIDs.has(item.id))
-        .map((item) => applyLocalSessionOverlay(item, renameSeqAtStart))
+        .filter((item) => (deletedSessionSeq.get(item.id) ?? 0) <= deleteSeqAtStart)
+        .map((item) => applyLocalSessionOverlay(item, renameSeqAtStart, true))
       const filtered = options.sessionFilter ? visible.filter(options.sessionFilter) : visible
       const activeSession = state.value.session
       if (
         activeSession &&
-        !deletedSessionIDs.has(activeSession.id) &&
+        (deletedSessionSeq.get(activeSession.id) ?? 0) <= deleteSeqAtStart &&
         sessionID.value === activeSession.id &&
         !filtered.some(item => item.id === activeSession.id) &&
         (!options.sessionFilter || options.sessionFilter(activeSession))
       ) {
-        sessions.value = [applyLocalSessionOverlay(activeSession), ...filtered]
+        sessions.value = [applyLocalSessionOverlay(activeSession, renameSeqAtStart), ...filtered]
       } else {
         sessions.value = filtered
       }
@@ -343,7 +359,7 @@ export function useAgentThread(
       newSession()
       return
     }
-    if (deletedSessionIDs.has(sid)) return
+    if (deletedSessionSeq.has(sid) && !sessions.value.some((s) => s.id === sid)) return
     const client = currentClient()
     if (!client) return
 
@@ -351,7 +367,8 @@ export function useAgentThread(
     resetInFlightActions()
     const scopeAtStart = scopeEpoch
     const epoch = followEpoch
-    const renameSeqAtStart = renameSeq
+    const renameSeqAtStart = renameCommitSeq
+    const deleteSeqAtStart = deleteCommitSeq
     const ac = new AbortController()
     followAbort = ac
 
@@ -377,13 +394,13 @@ export function useAgentThread(
         ac.signal,
       )
       if (disposed || scopeEpoch !== scopeAtStart || epoch !== followEpoch || ac.signal.aborted) return
-      if (deletedSessionIDs.has(sid)) {
+      if ((deletedSessionSeq.get(sid) ?? 0) > deleteSeqAtStart) {
         newSession()
         return
       }
       applySnapshot(state.value, snap as unknown as SessionSnapshot)
       if (state.value.session?.id === sid) {
-        state.value.session = applyLocalSessionOverlay(state.value.session, renameSeqAtStart)
+        state.value.session = applyLocalSessionOverlay(state.value.session, renameSeqAtStart, true)
         syncSessionIntoList(state.value.session)
       }
       triggerRef(state)
@@ -452,6 +469,8 @@ export function useAgentThread(
         }
 
         sid = created.id
+        deletedSessionSeq.delete(sid)
+        renamedSessionTitles.delete(sid)
         sessionID.value = sid
         abortFollow()
         expectedFollowEpoch = followEpoch
@@ -730,8 +749,10 @@ export function useAgentThread(
       if (disposed) return
       scopeEpoch++
       const epoch = scopeEpoch
-      renameSeq = 0
-      deletedSessionIDs.clear()
+      renameStartSeq = 0
+      renameCommitSeq = 0
+      deleteCommitSeq = 0
+      deletedSessionSeq.clear()
       renamedSessionTitles.clear()
       latestRenameSeqByID.clear()
       pendingDeletes.clear()
@@ -785,23 +806,31 @@ export function useAgentThread(
     if (disposed) return undefined
     const sid = id.trim()
     const nextTitle = title.trim()
-    if (!sid || !nextTitle || deletedSessionIDs.has(sid)) return undefined
+    if (!sid || !nextTitle || (deletedSessionSeq.has(sid) && !sessions.value.some((s) => s.id === sid))) {
+      return undefined
+    }
     const client = currentClient()
     if (!client) return undefined
     const scopeAtStart = scopeEpoch
-    const mySeq = ++renameSeq
-    latestRenameSeqByID.set(sid, mySeq)
+    const deleteSeqAtStart = deleteCommitSeq
+    const myStartSeq = ++renameStartSeq
+    latestRenameSeqByID.set(sid, myStartSeq)
     const rawUpdated = (await client.editSession(sid, { title: nextTitle })) as unknown as Session
     if (
       disposed
       || scopeEpoch !== scopeAtStart
-      || deletedSessionIDs.has(sid)
-      || latestRenameSeqByID.get(sid) !== mySeq
+      || (deletedSessionSeq.get(sid) ?? 0) > deleteSeqAtStart
+      || latestRenameSeqByID.get(sid) !== myStartSeq
     ) {
       return undefined
     }
     const resolvedTitle = rawUpdated.title?.trim() || nextTitle
-    renamedSessionTitles.set(sid, { seq: mySeq, title: resolvedTitle })
+    const commitSeq = ++renameCommitSeq
+    renamedSessionTitles.set(sid, {
+      seq: commitSeq,
+      title: resolvedTitle,
+      updatedAt: rawUpdated.updatedAt,
+    })
     const existing = sessions.value.find((item) => item.id === sid)
       ?? (state.value.session?.id === sid ? state.value.session : undefined)
     const sanitizedUpdated: Record<string, unknown> = {}
@@ -829,7 +858,9 @@ export function useAgentThread(
     if (disposed) return false
     const sid = id.trim()
     if (!sid) return false
-    if (deletedSessionIDs.has(sid)) return true
+    if (deletedSessionSeq.has(sid) && !sessions.value.some((s) => s.id === sid) && sessionID.value !== sid) {
+      return true
+    }
     const client = currentClient()
     if (!client) return false
     const scopeAtStart = scopeEpoch
@@ -840,7 +871,7 @@ export function useAgentThread(
     const run = (async (): Promise<boolean> => {
       await client.discardSession(sid)
       if (disposed || scopeEpoch !== scopeAtStart) return false
-      deletedSessionIDs.add(sid)
+      deletedSessionSeq.set(sid, ++deleteCommitSeq)
       renamedSessionTitles.delete(sid)
       latestRenameSeqByID.delete(sid)
       sessions.value = sessions.value.filter((item) => item.id !== sid)
@@ -861,7 +892,7 @@ export function useAgentThread(
   onScopeDispose(() => {
     disposed = true
     scopeEpoch++
-    deletedSessionIDs.clear()
+    deletedSessionSeq.clear()
     renamedSessionTitles.clear()
     latestRenameSeqByID.clear()
     pendingDeletes.clear()

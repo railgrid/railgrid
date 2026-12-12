@@ -379,7 +379,7 @@ function close(options: { restoreFocus?: boolean } = {}): void {
 
 function scheduleHoverOpen(): void {
   clearCloseTimer()
-  if (anchored.value || expanded.value || hoverOpenTimer) return
+  if (anchored.value || expanded.value || hoverOpenTimer || mobileOpen.value || isMobileViewport()) return
   hoverOpenTimer = setTimeout(() => {
     hoverOpenTimer = undefined
     open()
@@ -390,7 +390,7 @@ function scheduleClose(): void {
   clearHoverOpenTimer()
   clearCloseTimer()
   if (contextMenu.value || resizing.value) return
-  if (anchored.value && !mobileOpen.value) return
+  if (anchored.value || mobileOpen.value || isMobileViewport()) return
   closeTimer = setTimeout(() => {
     closeTimer = undefined
     if (!root.value?.matches(':focus-within')) close()
@@ -498,7 +498,7 @@ function togglePanel(returnFocus?: HTMLElement | null): void {
   syncMobileViewport()
   if (mobileViewport.value) {
     if (mobileOpen.value) close()
-    else open(false, returnFocus)
+    else open(true, returnFocus)
     return
   }
   toggleAnchored()
@@ -731,7 +731,7 @@ defineExpose({
   expanded: visibleExpanded,
   mobileOpen,
   layoutWidth,
-  panelID: props.panelId,
+  panelID: computed(() => props.panelId),
   toggle: togglePanel,
   focusThread,
   previewEnter,

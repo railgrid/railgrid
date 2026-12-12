@@ -39,6 +39,7 @@ const popupHosting = usePopupHosting(triggerRef)
 const selectedAgent = computed(() => props.agents.find((item) => item.name === props.modelValue))
 const displayLabel = computed(() => selectedAgent.value?.displayName || props.modelValue || props.placeholder)
 const showSearch = computed(() => props.agents.length > 5)
+let openSerial = 0
 
 const filteredAgents = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -65,14 +66,15 @@ function focusInitialOption(): void {
 
 async function openPopover(): Promise<void> {
   if (props.disabled) return
+  const serial = ++openSerial
   popupHosting.reset()
   popover.open.value = true
   await nextTick()
-  if (!popover.open.value) return
+  if (serial !== openSerial || !popover.open.value) return
   if (!popupHosting.promote(panelRef.value)) {
     await nextTick()
   }
-  if (!popover.open.value) return
+  if (serial !== openSerial || !popover.open.value) return
   popover.updatePosition()
   focusInitialOption()
 }
@@ -98,9 +100,29 @@ function onPanelKeydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return
   const panel = panelRef.value
   if (!panel) return
+  const rootNode = panel.getRootNode()
+  const active = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement
+
+  if (event.key === 'Tab') {
+    const focusables = Array.from(
+      panel.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])'),
+    )
+    if (
+      !focusables.length
+      || active === panel
+      || active === (event.shiftKey ? focusables[0] : focusables[focusables.length - 1])
+    ) {
+      popover.close({ restoreFocus: false })
+      triggerRef.value?.focus()
+      if (event.shiftKey) {
+        event.preventDefault()
+      }
+    }
+    return
+  }
+
   const options = Array.from(panel.querySelectorAll<HTMLElement>('button[role="option"]:not(:disabled)'))
   if (!options.length) return
-  const active = document.activeElement
   const inSearch = active === searchInputRef.value
   const currentIdx = options.indexOf(active as HTMLElement)
 
@@ -142,6 +164,7 @@ watch(
   (isOpen) => {
     detachListeners()
     if (!isOpen) {
+      openSerial++
       query.value = ''
       return
     }
@@ -153,6 +176,8 @@ watch(
       popover.close({ restoreFocus: false })
     }
     const onFocusIn = (event: FocusEvent) => {
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+      if (path.some((node) => node === triggerRef.value || node === panelRef.value)) return
       const target = event.target as Node | null
       if (!target) return
       if (triggerRef.value?.contains(target) || panelRef.value?.contains(target)) return
@@ -179,6 +204,7 @@ watch(
 )
 
 onScopeDispose(() => {
+  openSerial++
   detachListeners()
 })
 </script>

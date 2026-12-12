@@ -89,6 +89,13 @@ export function useWorkspaceAgents(
   let loadAbort: AbortController | null = null
   let hasLoaded = false
   let manuallySelected = false
+  let syncingSelected = false
+
+  function setSelectedName(next: string): void {
+    syncingSelected = true
+    selectedName.value = next
+    syncingSelected = false
+  }
 
   function abortLoad(): void {
     loadAbort?.abort()
@@ -114,10 +121,11 @@ export function useWorkspaceAgents(
       loadEpoch++
       abortLoad()
       agents.value = []
-      selectedName.value = ''
+      setSelectedName('')
       loading.value = false
       error.value = ''
       hasLoaded = false
+      manuallySelected = false
       return []
     }
 
@@ -144,15 +152,16 @@ export function useWorkspaceAgents(
         .map(toWorkspaceAgentInfo)
         .filter((item) => item.name.length > 0)
         .sort((a, b) => a.displayName.localeCompare(b.displayName) || a.name.localeCompare(b.name))
+      const firstLoad = !hasLoaded
       hasLoaded = true
       agents.value = mapped
       const stillValid = mapped.some((item) => item.name === selectedName.value)
       if (autoSelect) {
-        if (!selectedName.value || !stillValid) {
-          selectedName.value = pickDefault(mapped)
+        if (firstLoad ? !manuallySelected : (!selectedName.value || !stillValid)) {
+          setSelectedName(pickDefault(mapped))
         }
       } else if (selectedName.value && !stillValid) {
-        selectedName.value = ''
+        setSelectedName('')
       }
       return mapped
     } catch (err) {
@@ -169,9 +178,20 @@ export function useWorkspaceAgents(
   }
 
   function select(name: string): void {
-    manuallySelected = true
-    selectedName.value = name.trim()
+    const trimmed = name.trim()
+    manuallySelected = trimmed.length > 0
+    setSelectedName(trimmed)
   }
+
+  watch(
+    selectedName,
+    (next) => {
+      if (!syncingSelected) {
+        manuallySelected = next.trim().length > 0
+      }
+    },
+    { flush: 'sync' },
+  )
 
   watch(
     () => [(ctx.value?.cluster || '').trim(), ctx.value?.fetch] as const,
@@ -181,7 +201,7 @@ export function useWorkspaceAgents(
         loadEpoch++
         abortLoad()
         agents.value = []
-        selectedName.value = ''
+        setSelectedName('')
         loading.value = false
         error.value = ''
         hasLoaded = false
@@ -193,7 +213,7 @@ export function useWorkspaceAgents(
         error.value = ''
         hasLoaded = false
         manuallySelected = false
-        selectedName.value = autoSelect ? (toValue(options.preferred) || '').trim() : ''
+        setSelectedName(autoSelect ? (toValue(options.preferred) || '').trim() : '')
       }
       void refresh()
     },
@@ -203,13 +223,13 @@ export function useWorkspaceAgents(
   watch(
     () => (toValue(options.preferred) || '').trim(),
     (nextPref) => {
-      if (disposed || !autoSelect || manuallySelected || !nextPref) return
-      if (!hasLoaded && !selectedName.value) {
-        selectedName.value = nextPref
+      if (disposed || !autoSelect || manuallySelected) return
+      if (!hasLoaded) {
+        setSelectedName(nextPref)
         return
       }
-      if (agents.value.some((item) => item.name === nextPref)) {
-        selectedName.value = nextPref
+      if (nextPref && agents.value.some((item) => item.name === nextPref)) {
+        setSelectedName(nextPref)
       }
     },
   )

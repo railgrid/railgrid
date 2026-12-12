@@ -39,26 +39,9 @@ function confirm(): void {
   if (!props.busy) emit('confirm')
 }
 
-function trapTab(event: KeyboardEvent): void {
-  if (event.key !== 'Tab' || event.isComposing || event.keyCode === 229) return
-  const root = dialog.value
-  if (!root) return
-  const items = Array.from(
-    root.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])'),
-  ).filter((el) => !el.closest('[inert], [hidden], [aria-hidden="true"]'))
-  if (!items.length) {
-    event.preventDefault()
-    return
-  }
-  const first = items[0]
-  const last = items[items.length - 1]
-  if (event.shiftKey && document.activeElement === first) {
-    event.preventDefault()
-    last?.focus()
-  } else if (!event.shiftKey && (document.activeElement === last || !root.contains(document.activeElement))) {
-    event.preventDefault()
-    first?.focus()
-  }
+function activeWithin(root: HTMLElement): Element | null {
+  const rootNode = root.getRootNode()
+  return rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement
 }
 
 function onDocumentKeydown(event: KeyboardEvent): void {
@@ -67,6 +50,30 @@ function onDocumentKeydown(event: KeyboardEvent): void {
     event.preventDefault()
     event.stopPropagation()
     close()
+    return
+  }
+  if (event.key !== 'Tab') return
+  const root = dialog.value
+  if (!root) return
+  const items = Array.from(
+    root.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])'),
+  ).filter((el) => !el.closest('[inert], [hidden], [aria-hidden="true"]'))
+  if (!items.length) {
+    event.preventDefault()
+    root.focus()
+    return
+  }
+  const active = activeWithin(root)
+  const first = items[0]
+  const last = items[items.length - 1]
+  if (event.shiftKey) {
+    if (!active || !root.contains(active) || active === root || active === first) {
+      event.preventDefault()
+      last?.focus()
+    }
+  } else if (!active || !root.contains(active) || active === last) {
+    event.preventDefault()
+    first?.focus()
   }
 }
 
@@ -74,9 +81,9 @@ onMounted(() => {
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   document.addEventListener('keydown', onDocumentKeydown, true)
   void nextTick(() => {
-    if (cancelButton.value) {
+    if (cancelButton.value && !cancelButton.value.disabled) {
       cancelButton.value.focus()
-    } else if (confirmButton.value) {
+    } else if (confirmButton.value && !confirmButton.value.disabled) {
       confirmButton.value.focus()
     } else {
       dialog.value?.focus()
@@ -105,7 +112,6 @@ onBeforeUnmount(() => {
         :aria-labelledby="`${id}-title`"
         :aria-describedby="error ? `${id}-message ${id}-error` : `${id}-message`"
         :aria-busy="busy || undefined"
-        @keydown="trapTab"
       >
         <div class="k-ai-dialog__head">
           <span class="k-ai-dialog__icon k-ai-dialog__icon--danger" aria-hidden="true">

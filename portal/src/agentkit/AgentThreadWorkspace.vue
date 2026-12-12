@@ -90,12 +90,15 @@ const deleteError = ref('')
 const resolvedAgentName = computed(() => props.agentName ?? props.thread.agentName.value)
 const railExpanded = computed(() => railRef.value?.expanded ?? props.defaultRailOpen)
 
-const resolvedRailStorageScope = computed(() =>
-  props.railStorageScope
-  || [props.thread.ctx.value?.cluster, props.thread.ctx.value?.addon, 'agentkit-thread-workspace']
+const resolvedRailStorageScope = computed(() => {
+  const explicit = props.railStorageScope.trim()
+  if (explicit) return explicit
+  const ctx = props.thread.ctx.value
+  if (!ctx?.cluster) return ''
+  return [ctx.cluster, ctx.addon, ctx.user?.id || ctx.user?.email, 'agentkit-thread-workspace']
     .filter(Boolean)
-    .join(':'),
-)
+    .join(':')
+})
 
 const railThreads = computed<AIConversationItem[]>(() =>
   props.thread.sessions.value.map((session) => {
@@ -136,8 +139,16 @@ const headerTitle = computed(() => {
 
 const hasAgentContext = computed(() => props.showAgentPicker && (props.agents.length > 0 || props.agentsLoading))
 
-function toggleRail(): void {
-  railRef.value?.toggle()
+function toggleRail(event?: MouseEvent): void {
+  const trigger = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  railRef.value?.toggle(trigger)
+}
+
+function handleWorkspaceEscape(): void {
+  if (renameTarget.value || deleteTarget.value) return
+  if (props.showRail && railRef.value?.mobileOpen) {
+    railRef.value.close()
+  }
 }
 
 async function handleSelectSession(id: string): Promise<void> {
@@ -263,7 +274,7 @@ onScopeDispose(() => {
 </script>
 
 <template>
-  <div class="k-ai-thread-workspace" :class="{ 'k-ai-thread-workspace--full-bleed': fullBleed }">
+  <div class="k-ai-thread-workspace" :class="{ 'k-ai-thread-workspace--full-bleed': fullBleed }" @keydown.esc="handleWorkspaceEscape">
     <AIConversationHeader :aria-label="headerTitle">
       <slot v-if="slots.header" name="header" :rail-expanded="railExpanded" :toggle-rail="toggleRail" />
       <template v-else>
@@ -276,7 +287,7 @@ onScopeDispose(() => {
             :aria-controls="railRef?.panelID || railPanelId"
             :aria-label="railExpanded ? 'Hide threads sidebar' : 'Show threads sidebar'"
             :title="railExpanded ? 'Hide threads sidebar' : 'Show threads sidebar'"
-            @click="toggleRail"
+            @click="toggleRail($event)"
           >
             <PanelLeftClose v-if="railExpanded" :size="16" :stroke-width="1.8" aria-hidden="true" />
             <PanelLeftOpen v-else :size="16" :stroke-width="1.8" aria-hidden="true" />

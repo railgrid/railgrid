@@ -33,7 +33,11 @@ function close(): void {
 function save(): void {
   if (!composing.value && !props.busy && value.value.trim()) emit('save', value.value.trim())
 }
-function keydown(event: KeyboardEvent): void {
+function activeWithin(root: HTMLElement): Element | null {
+  const rootNode = root.getRootNode()
+  return rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement
+}
+function onDocumentKeydown(event: KeyboardEvent): void {
   // Escape may dismiss an IME candidate rather than the dialog.
   if (composing.value || event.isComposing || event.keyCode === 229) return
   if (event.key === 'Escape') {
@@ -41,18 +45,37 @@ function keydown(event: KeyboardEvent): void {
     event.stopPropagation()
     close()
   } else if (event.key === 'Tab') {
-    const items = [...dialog.value!.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)')]
+    const root = dialog.value
+    if (!root) return
+    const items = Array.from(
+      root.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])'),
+    ).filter((el) => !el.closest('[inert], [hidden], [aria-hidden="true"]'))
+    if (!items.length) {
+      event.preventDefault()
+      root.focus()
+      return
+    }
+    const active = activeWithin(root)
     const first = items[0]
     const last = items[items.length - 1]
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+    if (event.shiftKey) {
+      if (!active || !root.contains(active) || active === root || active === first) {
+        event.preventDefault()
+        last?.focus()
+      }
+    } else if (!active || !root.contains(active) || active === last) {
+      event.preventDefault()
+      first?.focus()
+    }
   }
 }
 onMounted(() => {
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  document.addEventListener('keydown', onDocumentKeydown, true)
   void nextTick(() => { input.value?.focus(); input.value?.select() })
 })
 onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onDocumentKeydown, true)
   composing.value = false
   const target = previousFocus
   void nextTick(() => { if (target?.isConnected) target.focus() })
@@ -62,7 +85,7 @@ onBeforeUnmount(() => {
 <template>
   <Teleport :to="overlayTarget">
     <div class="k-ai-dialog__overlay" @click.self="close">
-      <form ref="dialog" class="k-ai-dialog" role="dialog" aria-modal="true" :aria-labelledby="`${id}-title`" :aria-busy="busy || undefined" @keydown="keydown" @submit.prevent="save">
+      <form ref="dialog" class="k-ai-dialog" role="dialog" aria-modal="true" tabindex="-1" :aria-labelledby="`${id}-title`" :aria-busy="busy || undefined" @submit.prevent="save">
         <div class="k-ai-dialog__head"><span class="k-ai-dialog__icon" aria-hidden="true"><Pencil :size="18" :stroke-width="1.9" /></span><h2 :id="`${id}-title`" class="k-ai-dialog__title">{{ heading }}</h2></div>
         <div class="k-ai-dialog__body">
           <label :for="`${id}-input`" class="k-ai-dialog__label">{{ inputLabel }}</label>

@@ -93,6 +93,6 @@ test('AIAgentModelMenu and brand icon provide unified agent, model, and hover th
   assert.match(triggerRule, /border:\s*0;/)
   assert.match(triggerRule, /background:\s*transparent;/)
   assert.doesNotMatch(triggerRule, /border-radius:\s*9999px/)
-  assert.match(cssSource, /--railgrid-agent-ui-version:\s*80;/)
-  assert.match(stylesSource, /AGENT_UI_VERSION = 80/)
+  assert.match(cssSource, /--railgrid-agent-ui-version:\s*81;/)
+  assert.match(stylesSource, /AGENT_UI_VERSION = 81/)
 })

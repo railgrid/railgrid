@@ -47,6 +47,7 @@ const popover = useAnchoredPopover({ width: 320, gap: 6, align: () => props.alig
 const { triggerRef, panelRef, panelStyle } = popover
 const popupHosting = usePopupHosting(triggerRef)
 
+let openSerial = 0
 let dialogEpoch = 0
 const renameTarget = ref<{ id: string; title: string } | null>(null)
 const renameBusy = ref(false)
@@ -82,14 +83,15 @@ function focusInitialElement(): void {
 
 async function openPopover(): Promise<void> {
   if (props.disabled) return
+  const serial = ++openSerial
   popupHosting.reset()
   popover.open.value = true
   await nextTick()
-  if (!popover.open.value) return
+  if (serial !== openSerial || !popover.open.value) return
   if (!popupHosting.promote(panelRef.value)) {
     await nextTick()
   }
-  if (!popover.open.value) return
+  if (serial !== openSerial || !popover.open.value) return
   popover.updatePosition()
   focusInitialElement()
 }
@@ -208,20 +210,51 @@ function onPanelKeydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return
   const panel = panelRef.value
   if (!panel) return
-  const items = Array.from(
-    panel.querySelectorAll<HTMLElement>('.k-ai-session-picker__create:not(:disabled), .k-ai-session-picker__select:not(:disabled)'),
-  )
+  const rootNode = panel.getRootNode()
+  const active = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement
+
+  if (event.key === 'Tab') {
+    const focusables = Array.from(
+      panel.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])'),
+    )
+    if (
+      !focusables.length
+      || active === panel
+      || active === (event.shiftKey ? focusables[0] : focusables[focusables.length - 1])
+    ) {
+      popover.close({ restoreFocus: false })
+      triggerRef.value?.focus()
+      if (event.shiftKey) {
+        event.preventDefault()
+      }
+    }
+    return
+  }
+
+  const createBtn = panel.querySelector<HTMLElement>('.k-ai-session-picker__create:not(:disabled)')
+  const selectItems = Array.from(panel.querySelectorAll<HTMLElement>('.k-ai-session-picker__select:not(:disabled)'))
+  const items = createBtn ? [createBtn, ...selectItems] : selectItems
   if (!items.length) return
-  const active = document.activeElement
   const inSearch = active === searchInputRef.value
-  const currentIdx = items.indexOf(active as HTMLElement)
+  const activeRowSelect = active instanceof Element
+    ? active.closest('.k-ai-session-picker__row')?.querySelector<HTMLElement>('.k-ai-session-picker__select:not(:disabled)')
+    : null
+  const currentIdx = items.indexOf((activeRowSelect ?? active) as HTMLElement)
 
   if (event.key === 'ArrowDown') {
     event.preventDefault()
-    const nextIdx = inSearch || currentIdx < 0 ? 0 : (currentIdx + 1) % items.length
+    if (inSearch) {
+      ;(selectItems[0] ?? createBtn)?.focus()
+      return
+    }
+    const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length
     items[nextIdx]?.focus()
   } else if (event.key === 'ArrowUp') {
     event.preventDefault()
+    if (inSearch) {
+      ;(createBtn ?? selectItems[selectItems.length - 1])?.focus()
+      return
+    }
     const nextIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1
     items[nextIdx]?.focus()
   } else if (!inSearch && event.key === 'Home') {
@@ -270,6 +303,7 @@ watch(
   (isOpen) => {
     detachListeners()
     if (!isOpen) {
+      openSerial++
       query.value = ''
       return
     }
@@ -281,6 +315,8 @@ watch(
       popover.close({ restoreFocus: false })
     }
     const onFocusIn = (event: FocusEvent) => {
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+      if (path.some((node) => node === triggerRef.value || node === panelRef.value)) return
       const target = event.target as Node | null
       if (!target) return
       if (triggerRef.value?.contains(target) || panelRef.value?.contains(target)) return
@@ -307,6 +343,7 @@ watch(
 )
 
 onScopeDispose(() => {
+  openSerial++
   dialogEpoch++
   detachListeners()
 })

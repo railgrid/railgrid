@@ -882,17 +882,75 @@ describe('useAgentThread composable', () => {
       { id: 's-1', title: 'Newest Title' },
     ])
 
+    // Test renameStartSeq vs renameCommitSeq: start rename before loadSessions, commit rename before stale loadSessions resolves,
+    // then confirm a subsequent fresh loadSessions (e.g., Tab B update) overwrites the local overlay cleanly.
+    listCall = 1
+    let releaseConcurrentList!: (res: Response) => void
+    let releaseCommitRename!: (res: Response) => void
+    const prevFetch = ctx.value.fetch
+    ctx.value = makeCtx(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/sessions')) {
+        listCall++
+        if (listCall === 2) {
+          return await new Promise<Response>((resolve) => {
+            releaseConcurrentList = resolve
+          })
+        }
+        return jsonResponse({
+          result: {
+            items: [
+              { id: 's-1', title: 'Tab B Server Title', createdBy: 'u1', visibility: 'private', eventSeq: 2, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:05:00Z' },
+            ],
+          },
+        })
+      }
+      if (url.endsWith('/edit-session')) {
+        return await new Promise<Response>((resolve) => {
+          releaseCommitRename = resolve
+        })
+      }
+      return prevFetch(input, init)
+    })
+
+    const committedRename = thread.renameSession('s-1', 'Committed Local Title')
+    const concurrentList = thread.loadSessions()
+    releaseCommitRename(jsonResponse({
+      result: { id: 's-1', title: 'Committed Local Title', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:03:00Z' },
+    }))
+    await committedRename
+    releaseConcurrentList(jsonResponse({
+      result: {
+        items: [
+          { id: 's-1', title: 'Pre-Rename Server Title', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:02:00Z' },
+        ],
+      },
+    }))
+    await concurrentList
+    expect(thread.sessions.value[0]?.title).toBe('Committed Local Title')
+
+    await thread.loadSessions()
+    expect(thread.sessions.value[0]?.title).toBe('Tab B Server Title')
+
     scope.stop()
   })
 
-  it('useWorkspaceAgents loads agents, clears stale state across cluster switches/errors, and respects autoSelect', async () => {
+  it('useWorkspaceAgents loads agents, clears stale state across cluster switches/errors, and respects v-model and reactive preferred', async () => {
     const scope = effectScope()
     const abortedUrls: string[] = []
     let releaseCluster4: (() => void) | null = null
+    let releaseSlowCluster1!: () => void
+    let delayCluster1 = false
+    const preferred = ref('zeta-agent')
     const ctx = ref(makeCtx(async (input, init) => {
       const url = String(input)
       init?.signal?.addEventListener('abort', () => abortedUrls.push(url))
       if (url.includes('/clusters/cluster-1/')) {
+        if (delayCluster1) {
+          await new Promise<void>((resolve) => {
+            releaseSlowCluster1 = resolve
+          })
+        }
         return jsonResponse({
           apiVersion: 'agents.ai.railgrid.ai/v1alpha1',
           kind: 'AgentList',
@@ -922,7 +980,7 @@ describe('useAgentThread composable', () => {
       throw new Error(`unexpected URL ${url}`)
     }, 'cluster-1'))
 
-    const controller = scope.run(() => useWorkspaceAgents(ctx, { preferred: 'zeta-agent' }))!
+    const controller = scope.run(() => useWorkspaceAgents(ctx, { preferred }))!
     await flushMicrotasks()
 
     expect(controller.agents.value.map(a => a.name)).toEqual(['alpha-agent', 'zeta-agent'])
@@ -930,10 +988,27 @@ describe('useAgentThread composable', () => {
     expect(controller.agents.value[1].ready).toBe(false)
     expect(controller.selectedName.value).toBe('zeta-agent')
 
-    controller.select('alpha-agent')
+    // Direct v-model assignment must mark manuallySelected so subsequent preferred changes do not clobber it.
+    controller.selectedName.value = 'alpha-agent'
     await controller.refresh()
+    preferred.value = 'zeta-agent'
+    await nextTick()
     expect(controller.selectedName.value).toBe('alpha-agent')
     expect(controller.selected.value?.displayName).toBe('Alpha Copilot')
+
+    // Reactive preferred change while initial load is in flight resolves to the updated preferred agent.
+    delayCluster1 = true
+    const flightPref = ref('zeta-agent')
+    const flightScope = effectScope()
+    const flightCtx = ref(makeCtx(ctx.value.fetch, 'cluster-1'))
+    const inFlight = flightScope.run(() => useWorkspaceAgents(flightCtx, { preferred: flightPref }))!
+    flightPref.value = 'alpha-agent'
+    await nextTick()
+    releaseSlowCluster1()
+    await flushMicrotasks()
+    expect(inFlight.selectedName.value).toBe('alpha-agent')
+    flightScope.stop()
+    delayCluster1 = false
 
     // Switch to a slow cluster then quickly switch away: old request aborts and agents stay isolated.
     ctx.value = { ...ctx.value, cluster: 'cluster-4' }
