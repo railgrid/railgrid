@@ -24,6 +24,7 @@ describe('routes', () => {
     ['agents/helper/config', { kind: 'agent', name: 'helper', tab: 'config' }],
     ['agents/helper/tools', { kind: 'agent', name: 'helper', tab: 'tools' }],
     ['agents/helper/skills', { kind: 'agent', name: 'helper', tab: 'skills' }],
+    ['agents/helper/skills/addon%3Aworksuite-sheets', { kind: 'agent', name: 'helper', tab: 'skills', skillID: 'addon:worksuite-sheets' }],
     ['agents/helper/preview', { kind: 'agent', name: 'helper', tab: 'preview' }],
     ['agents/helper/runs/r-1', { kind: 'agent', name: 'helper', tab: 'runs', runID: 'r-1' }],
     ['agents/helper/schedules/create', { kind: 'automation', resource: 'schedule', agent: 'helper', action: 'create' }],

@@ -43,6 +43,7 @@ const props = withDefaults(defineProps<{
   name: string
   tab?: AgentTab
   runId?: string
+  skillId?: string
   automationCreateOpen?: boolean
 }>(), { tab: 'config' })
 
@@ -79,9 +80,14 @@ const activeTab = computed<ManageTab>(() => {
 
 const runsMounted = ref(activeTab.value === 'runs')
 const skillsMounted = ref(activeTab.value === 'skills')
+const requestedSkill = ref<{ id: string; nonce: number } | null>(null)
+let skillRequestNonce = 0
 watch(activeTab, next => {
   if (next === 'runs') runsMounted.value = true
   if (next === 'skills') skillsMounted.value = true
+}, { immediate: true })
+watch(() => props.skillId, (next) => {
+  requestedSkill.value = next ? { id: next, nonce: ++skillRequestNonce } : null
 }, { immediate: true })
 
 function href(route: Route): string {
@@ -101,7 +107,7 @@ const tabs = computed<PortalTabItem[]>(() => [
 
 function selectTab(id: string): void {
   const next = MANAGE_TABS.includes(id as ManageTab) ? id as ManageTab : 'config'
-  if (next === activeTab.value && !props.runId && !props.automationCreateOpen) return
+  if (next === activeTab.value && !props.runId && !props.skillId && !props.automationCreateOpen) return
   emit('navigate', { kind: 'agent', name: props.name, tab: next })
 }
 
@@ -303,6 +309,8 @@ async function remove(): Promise<void> {
                   :api="api"
                   :name="name"
                   :active="activeTab === 'skills'"
+                  :requested-skill="requestedSkill"
+                  @requested-skill-handled="nonce => { if (requestedSkill?.nonce === nonce) requestedSkill = null }"
                 />
               </template>
             </AgentWorkbench>

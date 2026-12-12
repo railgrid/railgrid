@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { AppWindow, Blocks, Loader2, Plus, Search, Trash2, X } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch, type Component } from 'vue'
+import { AppWindow, ArrowRight, Blocks, ClipboardList, LayoutGrid, Loader2, Plus, Search, Trash2, TrendingUp, X } from 'lucide-vue-next'
+import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LayoutSelector from '@portal/portalkit/LayoutSelector.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
@@ -33,6 +34,53 @@ const revision = useStoreRevision(() => props.store)
 const projectsSlice = computed(() => { revision.value; return props.store.projects })
 const projects = computed(() => projectsSlice.value.data)
 const projectsAvailable = computed(() => { revision.value; return props.store.projectsAvailable })
+const isFirstRun = computed(() =>
+  projectsAvailable.value && projectsSlice.value.hasSnapshot && projects.value.length === 0,
+)
+
+interface ProjectStarter {
+  id: string
+  title: string
+  description: string
+  badge: string
+  tint: 'violet' | 'sky' | 'emerald'
+  motif: 'columns' | 'chart' | 'table'
+  icon: Component
+  prompt: string
+}
+
+const PROJECT_STARTERS: readonly ProjectStarter[] = [
+  {
+    id: 'team-tracker',
+    title: 'Team tracker',
+    description: 'Track tasks, owners, and status with filters and quick inline updates.',
+    badge: 'Kanban + Filters',
+    tint: 'violet',
+    motif: 'columns',
+    icon: LayoutGrid,
+    prompt: 'Create a new project for a team task tracker with status columns (Backlog, In Progress, Review, Done), owner assignment, priority tags, search, and quick inline status updates.',
+  },
+  {
+    id: 'metrics-dashboard',
+    title: 'Metrics dashboard',
+    description: 'Visualize KPIs, weekly trends, and interactive filters in one view.',
+    badge: 'Charts + KPIs',
+    tint: 'sky',
+    motif: 'chart',
+    icon: TrendingUp,
+    prompt: 'Create a new project for an operations metrics dashboard with summary KPI cards, a weekly trend chart, date-range and team filters, and a sortable breakdown table.',
+  },
+  {
+    id: 'intake-queue',
+    title: 'Intake form & queue',
+    description: 'Collect structured requests and triage them in a live table.',
+    badge: 'Form + Triage',
+    tint: 'emerald',
+    motif: 'table',
+    icon: ClipboardList,
+    prompt: 'Create a new project for a request intake portal with a structured submission form, validation, automatic status tagging, and a triage queue where reviewers can approve or comment.',
+  },
+]
 
 const projectQuery = ref('')
 const projectLayout = ref<LayoutMode>(readLayoutPreference(PROJECTS_LAYOUT_PREFERENCE_KEY))
@@ -220,8 +268,8 @@ function enterProjectTableRow(row: Record<string, unknown>): void {
   if (project && !isProjectDeleting(project)) void openProject(project)
 }
 
-function startCreateProject(): void {
-  offerNewProjectDraftHandoff(props.api.cluster)
+function startCreateProject(draft?: string): void {
+  offerNewProjectDraftHandoff(props.api.cluster, draft)
   emit('navigate', { kind: 'threads' })
 }
 
@@ -433,7 +481,7 @@ onBeforeUnmount(() => {
 <template>
   <ResourcePage
     title="Projects"
-    kind="Studio Projects"
+    subtitle="Interactive apps built, previewed, and published from Threads."
     variant="collection"
     :loaded="projectsSlice.hasSnapshot"
     :loading="projectsSlice.loading"
@@ -444,13 +492,13 @@ onBeforeUnmount(() => {
   >
     <template #actions>
       <button
+        v-if="projectsAvailable && (projectsSlice.hasSnapshot || !!projectsSlice.error) && !isFirstRun"
         type="button"
         class="k-btn k-btn--primary"
-        :disabled="!projectsAvailable"
-        @click="startCreateProject"
+        @click="startCreateProject()"
       >
         <Plus :size="14" :stroke-width="2" aria-hidden="true" />
-        New Project
+        New project
       </button>
     </template>
 
@@ -463,7 +511,7 @@ onBeforeUnmount(() => {
           message="Core Agent chat works without App Projects. Bind the apps capability in your workspace to create, preview, and publish interactive applications."
         />
 
-        <div v-if="projectsAvailable && (projects.length > 0 || !projectsSlice.loaded || projectsSlice.loading)" class="agents-layout-toolbar agents-projects-toolbar">
+        <div v-if="projectsAvailable && projects.length > 0" class="agents-layout-toolbar agents-projects-toolbar">
           <label class="agents-layout-search agents-projects-search">
             <Search :size="16" :stroke-width="1.75" aria-hidden="true" />
             <input
@@ -496,6 +544,64 @@ onBeforeUnmount(() => {
 
         <template v-if="projectsAvailable">
           <LoadingSkeleton v-if="!projectsSlice.loaded && !projectsSlice.error" label="Loading projects…" />
+
+          <div v-else-if="isFirstRun" class="agents-projects-first-run">
+            <FirstRunGuide
+              title="Build your first project"
+              description="Describe an interactive app in Threads. Railgrid generates the code, runs a live preview in your workspace, and lets you publish it with one click."
+              primary-label="Start a project"
+              :steps="[]"
+              @primary="startCreateProject()"
+            >
+              <template #icon><AppWindow :stroke-width="1.75" aria-hidden="true" /></template>
+            </FirstRunGuide>
+
+            <section class="agents-project-starters" aria-labelledby="agents-project-starters-heading">
+              <div class="agents-project-starters__header">
+                <h2 id="agents-project-starters-heading">Start from an idea</h2>
+                <p class="agents-project-starters__hint">Opens Threads with an editable draft — nothing sends until you press Enter.</p>
+              </div>
+              <div class="agents-project-starters__grid">
+                <button
+                  v-for="starter in PROJECT_STARTERS"
+                  :key="starter.id"
+                  type="button"
+                  class="k-card agents-project-starter-card"
+                  :data-starter-id="starter.id"
+                  @click="startCreateProject(starter.prompt)"
+                >
+                  <span class="agents-project-starter-card__top">
+                    <span :class="['agents-project-starter-card__glyph', `is-${starter.tint}`]" aria-hidden="true">
+                      <component :is="starter.icon" :size="18" :stroke-width="1.8" />
+                    </span>
+                    <span class="agents-project-starter-card__badge">{{ starter.badge }}</span>
+                  </span>
+
+                  <span v-if="starter.motif === 'columns'" class="agents-project-starter-card__motif is-columns" aria-hidden="true">
+                    <span class="is-col"><span class="is-bar is-violet" /><span class="is-box" /></span>
+                    <span class="is-col"><span class="is-bar is-sky" /><span class="is-box" /></span>
+                    <span class="is-col"><span class="is-bar is-emerald" /><span class="is-box" /></span>
+                  </span>
+                  <span v-else-if="starter.motif === 'chart'" class="agents-project-starter-card__motif is-chart" aria-hidden="true">
+                    <span class="is-b1" /><span class="is-b2" /><span class="is-b3" /><span class="is-b4" /><span class="is-b5" />
+                  </span>
+                  <span v-else class="agents-project-starter-card__motif is-table" aria-hidden="true">
+                    <span class="is-row"><span class="is-dot is-active" /><span class="is-line" /></span>
+                    <span class="is-row"><span class="is-dot" /><span class="is-line is-short" /></span>
+                  </span>
+
+                  <span class="agents-project-starter-card__copy">
+                    <span class="agents-project-starter-card__title">{{ starter.title }}</span>
+                    <span class="agents-project-starter-card__desc">{{ starter.description }}</span>
+                  </span>
+                  <span class="agents-project-starter-card__cta">
+                    Draft in Threads
+                    <ArrowRight :size="14" :stroke-width="1.75" aria-hidden="true" />
+                  </span>
+                </button>
+              </div>
+            </section>
+          </div>
 
           <template v-else-if="projectLayout === 'grid'">
             <div v-if="filteredProjects.length" class="agents-projects-grid">
@@ -588,16 +694,6 @@ onBeforeUnmount(() => {
                   <span class="is-sub">Cleanup continues in the background.</span>
                 </div>
               </article>
-            </div>
-
-            <div v-else-if="projects.length === 0 && !projectsSlice.error" class="k-card agents-projects-empty">
-              <AppWindow :size="24" :stroke-width="1.6" aria-hidden="true" />
-              <h3>No projects yet</h3>
-              <p class="muted">Describe an app to start your first project.</p>
-              <button type="button" class="k-btn k-btn--primary" @click="startCreateProject">
-                <Plus :size="14" :stroke-width="2" aria-hidden="true" />
-                New Project
-              </button>
             </div>
 
             <div v-else-if="projects.length > 0" class="agents-projects-empty-filter">
