@@ -7,12 +7,13 @@
 import agentUIStyles from './agent-ui.css?inline'
 import activityStyles from './activity.css?inline'
 import conversationStyles from './conversation.css?inline'
+import threadStyles from './thread.css?inline'
 
 export const AGENT_UI_STYLE_ID = 'k-agent-ui'
 export const AGENT_UI_CANONICAL_MARKER = '--railgrid-agent-ui-canonical'
 export const AGENT_UI_CANONICAL_VALUE = '1'
 export const AGENT_UI_VERSION_MARKER = '--railgrid-agent-ui-version'
-export const AGENT_UI_VERSION = 72
+export const AGENT_UI_VERSION = 82
 
 function hasRequiredVersion(value: string): boolean {
   const version = Number(value.trim())
@@ -53,6 +54,6 @@ export function ensureAgentUIStyles(): void {
   style.id = fallbackStyleID
   style.setAttribute('data-railgrid-agent-ui-source', 'agentkit-fallback')
   style.setAttribute('data-railgrid-agent-ui-version', String(AGENT_UI_VERSION))
-  style.textContent = `${agentUIStyles}\n${activityStyles}\n${conversationStyles}`
+  style.textContent = `${agentUIStyles}\n${activityStyles}\n${conversationStyles}\n${threadStyles}`
   document.head?.appendChild(style)
 }

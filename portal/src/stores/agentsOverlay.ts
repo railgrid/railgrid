@@ -94,6 +94,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   const sidePanelFullscreen = ref(false)
   const sidePanelClosing = ref(false)
   const chatLauncherVisible = ref(false)
+  const addonOverlayMode = ref<'default' | 'hidden'>('default')
   const overlayFailed = ref(false)
   const pendingDraft = ref<OverlayDraft | null>(null)
   const pendingSend = ref<OverlaySend | null>(null)
@@ -113,6 +114,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     sidePanelWidth.value = 0
     sidePanelFullscreen.value = false
     sidePanelClosing.value = false
+    addonOverlayMode.value = 'default'
     agents.value = []
     agentsScope.value = ''
     agentsLoading.value = false
@@ -162,6 +164,10 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
 
   function setChatLauncherVisible(visible: boolean): void {
     chatLauncherVisible.value = visible
+  }
+
+  function setAddonOverlayMode(mode: 'default' | 'hidden'): void {
+    addonOverlayMode.value = mode === 'hidden' ? 'hidden' : 'default'
   }
 
   // loadAgents lists the workspace's agents, as the signed-in person.
@@ -293,6 +299,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     sidePanelFullscreen,
     sidePanelClosing,
     chatLauncherVisible,
+    addonOverlayMode,
     overlayFailed,
     pendingDraft,
     pendingSend,
@@ -306,6 +313,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     setSidePanel,
     setSidePanelClosing,
     setChatLauncherVisible,
+    setAddonOverlayMode,
     loadAgents,
     openOverlay,
     openWithDraft,

@@ -21,7 +21,7 @@ export default defineConfig({
   plugins: [vue()],
   resolve: {
     alias: { '@portal': portal },
-    dedupe: ['vue', 'lucide-vue-next'],
+    dedupe: ['vue', 'lucide-vue-next', 'dompurify', 'marked'],
   },
   // Library mode leaves Vue's feature flags and NODE_ENV unreplaced; a bare
   // <script> has no `process`.

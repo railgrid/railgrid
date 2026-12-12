@@ -39,30 +39,84 @@ styles track both Light (default) and Dark Console themes seamlessly:
   - `.k-btn--text` (borderless inline action)
   - `.k-btn--danger` / `.k-btn--danger-solid` (destructive action)
 - **Use `.k-card` or `ResourceSectionCard` for panels:** Cards use `--color-surface-raised`, `--color-border-subtle`, and `border-radius: 6px`. Never paint dark `#171827` or `#2c2d43` card borders/fills.
-- **Selects, inputs, badges, typography:** Use `.k-input` on `<input>`, `<select>`, and `<textarea>`, `.k-badge` for tags (`border-radius: 3px`), `.k-eyebrow` + `.k-kpi` for metric summary tiles, and wrap data tables in `.k-table` or `<ResourceTable>`.
-- **Floating assistant clearance:** The Console floats the Assistant trigger in the bottom-right corner. Add `padding-bottom: 72px` on main page/chat containers (and avoid pinning primary submit buttons directly flush to the bottom-right viewport edge).
-- **Avoid nested scroll boxes where possible:** Let the page scroll naturally, or give thread containers comfortable height without cramped double scrollbars.
+- **Selects, pickers, badges, typography:** For agent & conversation pickers or full-page chat chrome, use `<AgentThreadWorkspace>`, `<AgentPicker>`, and `<AgentSessionPicker>` from `@portal/agentkit/` rather than hand-wiring `<FormSelect>` into headers. Use `<FormSelect>` (`@portal/portalkit/FormSelect.vue`) for other dropdown pickers (workspace kinds, filters, forms) so menus match native Console styling rather than raw `<select>` controls. Use `.k-input` on text `<input>` / `<textarea>`, `.k-badge` for tags (`border-radius: 3px`), `.k-eyebrow` + `.k-kpi` for metric summary tiles, and wrap data tables in `.k-table` or `<ResourceTable>`.
+- **Full-bleed workspace pages:** For dedicated conversational pages or split-pane workbenches that should fill the viewport edge-to-edge (hiding the redundant outer padding and top add-on header bar, just like **Agents → Threads**), use `<AgentThreadWorkspace :thread="thread" ...>` (`full-bleed` by default) or pass `full-bleed` to `<AgentThread :thread="thread" full-bleed ...>` (or call `props.ctx?.setFullBleed?.(true)` on mount and reset `false` on unmount for custom non-thread workbenches). Framed (non-full-bleed) `<AgentThread>` panels work best when embedded below page filters or summary cards (`height: calc(100vh - 168px); min-height: 540px; max-height: 860px;`).
+- **Floating assistant clearance:** The Console floats the Assistant trigger in the bottom-right corner. On chat-native pages (`<AgentThreadWorkspace>` / `<AgentThread full-bleed>` or custom views calling `ctx.setAssistantOverlay?.('hidden')`), the host hides its floating Workspace Assistant overlay automatically (resetting to `'default'` on unmount), eliminating competing chat triggers and reclaiming the `72px` bottom reserve; framed non-full-bleed views also keep the FAB available for workspace questions. On older hosts without `setAssistantOverlay`, reserve clearance (`margin-bottom: 64px` or `padding-bottom: 72px`) on standard outer wrappers rather than inside framed `<AgentThread>`.
 
 ---
 
 ## 3. Conversational Views (`Uses: agents`) with `@portal/agentkit`
 
-Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops or dump JSON when wrapping Railgrid `agents`. Import from the vendored `@portal/agentkit` package:
+Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops, regex Markdown, or `JSON.stringify(item)` cards when wrapping Railgrid `agents`. Import the headless engine and slotted components from the vendored `@portal/agentkit` package:
 
-- **Client, SSE streaming, and turn projection (`@portal/agentkit/agentClient`):**
-  - `createAgentChatClient(ctx, agentName)` provides:
-    - `listSessions()` (unwraps `{ items }` cleanly)
-    - `createSession()`
-    - `getSnapshot(sessionID)` (returns `{ session, items, turns, requests, eventSeq }`)
-    - `sendTurn(sessionID, content)`
-    - `subscribeEvents(sessionID, afterSequence, onEvent)` (handles `ctx.fetch` SSE frames)
-  - `projectAgentTurns(items, turns)` groups transcript items by `turnID` and:
-    - filters out empty tool-dispatch commentary `agent_message` items (so the UI never renders blank `ASSISTANT` cards above tool calls),
-    - parses and pretty-prints JSON-stringified `tool_call` arguments (`formatStructuredValue`) instead of showing escaped `"{\"foo\":...}"` strings, and
-    - aggregates `data.sources` across all settled `tool_call` items in the turn so `[label](#resource=o_...)` citations in the final answer resolve cleanly.
-- **Resource Citations (`@portal/agentkit/resourceCitations` & `@portal/agentkit/useResourceRouteCatalog`):**
-  - Build a lookup map with `indexCitedObjects(turn.sources)` and resolve `[name](#resource=o_...)` anchors via `renderResourceCitations(sanitizedHTML, { index, catalog, ctx, returnTo })` or `AIResourceReferences.vue` chips so cited workspace resources open their native Console pages.
-- **Native Conversation Components:** Use `AIMessage.vue`, `AIConversationTurn.vue`, `AITranscriptActivity.vue`, `AIActivityDisclosure.vue`, `AIResourceReferences.vue`, and `AIConversationComposer.vue` from `@portal/agentkit/...` rather than inventing custom message boxes.
+- **Recommended (Full-Page Conversational Workspaces) — `<AgentThreadWorkspace>` + `useWorkspaceAgents` (`@portal/agentkit/AgentThreadWorkspace.vue` + `@portal/agentkit/thread`):**
+  - `useWorkspaceAgents(() => props.ctx)` lists workspace `Agent` CRs (`agents.ai.railgrid.ai/v1alpha1`) and tracks `agents`, `selectedName`, `selected`, `loading`, and `error`.
+  - `useAgentThread(() => props.ctx, { agent: workspaceAgents.selectedName, autoSelectLatest: true, returnTo: () => props.ctx?.subPath })` manages sessions, atomic snapshots, SSE reconnects (`lastSeq`), optimistic user turns, Approval/Ask-User responses (`respond`), `send`, `steer`, `continueTurn`, `interrupt`, `renameSession`, `deleteSession`, `citationIndex`, and `uiArtifacts`.
+  - `<AgentThreadWorkspace>` renders the canonical **Agents → Threads** shell automatically: a collapsible left threads rail (with search, `+ New thread`, rename dialog, and delete confirmation), a clean header with rail toggle, active thread title, and `<AgentPicker>`, plus full-bleed layout (`fullBleed = true`, scope-isolated via optional `rail-storage-scope` and `overlay-target`) and host assistant-overlay suppression (`hideHostOverlay` defaults to `undefined`, matching `<AgentThread>`'s `hideHostOverlay ?? fullBleed`). Customize via `#header-actions`, `#icon`, `#title`, `#context` (or `#header` to replace the entire bar) plus all `<AgentThread>` domain slots (`#empty`, `#composer-before`, `#composer-actions`, `#composer`, `#message-actions`, `#turn`, `#user-message`, `#tool-call`, `#tool-details`, `#assistant-message`, `#tool-ui`, `#request`):
+
+  ```vue
+  <script setup lang="ts">
+  import type { AddonContext } from '@portal/addons/addonContext'
+  import AgentThreadWorkspace from '@portal/agentkit/AgentThreadWorkspace.vue'
+  import { useAgentThread, useWorkspaceAgents } from '@portal/agentkit/thread'
+
+  const props = defineProps<{ ctx: AddonContext }>()
+  const workspaceAgents = useWorkspaceAgents(() => props.ctx)
+  const thread = useAgentThread(() => props.ctx, {
+    agent: workspaceAgents.selectedName,
+    autoSelectLatest: true,
+    returnTo: () => props.ctx.subPath,
+  })
+  </script>
+
+  <template>
+    <AgentThreadWorkspace
+      :thread="thread"
+      :agents="workspaceAgents.agents.value"
+      :agents-loading="workspaceAgents.loading.value"
+      v-model:agent-name="workspaceAgents.selectedName.value"
+      title="Assistant"
+      placeholder="Ask about your data…"
+    >
+      <template #header-actions>
+        <button class="k-btn k-btn--ghost" type="button" @click="openSaved">Saved</button>
+      </template>
+      <template #empty="{ send, busy }">
+        <div class="k-ai-thread__empty">
+          <h2 class="k-ai-thread__empty-title">What would you like to know?</h2>
+          <div class="k-ai-chip-row k-ai-chip-row--centered">
+            <button class="k-ai-chip" type="button" :disabled="busy" @click="send('Top revenue drivers')">
+              Top revenue drivers
+            </button>
+          </div>
+        </div>
+      </template>
+      <template #composer-before="{ send, busy }">
+        <div v-if="thread.messages.value.length" class="k-ai-chip-row">
+          <button class="k-ai-chip" type="button" :disabled="busy" @click="send('Summarize as table')">
+            Summarize as table
+          </button>
+        </div>
+      </template>
+      <template #composer-actions="{ busy }">
+        <button class="k-ai-chip" type="button" :disabled="busy" @click="toggleMode">Mode</button>
+      </template>
+      <template #message-actions="{ message, references }">
+        <button v-if="message.content" class="k-btn k-btn--ghost" type="button" @click="saveInsight(message, references)">
+          Save as Insight
+        </button>
+      </template>
+    </AgentThreadWorkspace>
+  </template>
+  ```
+
+- **Compact / Embedded Conversational Panels — `<AgentThread>` + `<AgentPicker>` + `<AgentSessionPicker>`:**
+  - When embedding an assistant pane beside tables/cards or inside a custom split view where the persistent threads rail isn't wanted, mount `<AgentThread :thread="thread">` (`framed` by default, or pass `full-bleed` on custom full-page shells) and place `<AgentPicker :agents="workspaceAgents.agents.value" v-model="workspaceAgents.selectedName.value" />` and `<AgentSessionPicker :thread="thread" />` inside `#header`.
+  - Both modes provide GFM tables, hardened Markdown (`<AgentMarkdown>`), resolved `[name](#resource=o_...)` citations + `<AIResourceReferences>`, interactive Approval/Question cards (`<AgentRequestCard>`), sandboxed `render_ui` widgets (`<AgentGenerativeUIView>`), and an `<AIPrimaryAction>` composer. Use `.k-ai-chip` inside `.k-ai-chip-row` for starter/follow-up prompt chips and gate `#composer-before` follow-up chips behind `v-if="thread.messages.value.length"`.
+
+- **Standalone building blocks & low-level client:**
+  - `<AgentMarkdown>` (hardened `marked` + `DOMPurify` + citation clicks + code copy), `<AgentRequestCard>` (Approval / Ask-User UI), and `<AgentGenerativeUIView>` (sandboxed iframe host) can also be composed directly inside custom layouts.
+  - `@portal/agentkit/agentClient` (`createAgentChatClient`, `projectAgentTurns`, `formatStructuredValue`) and `@portal/agentkit/markdown` (`renderAssistantReply`, `sanitizedMarkdown`) remain available when you need lower-level control.
 
 ---
 
@@ -74,5 +128,5 @@ Before reporting any `portal/` change as complete, audit every CSS and Vue file 
 2. **No bare `.k-btn` elements:** Every `.k-btn` element or chip carries a variant class (`.k-btn--primary`, `.k-btn--ghost`, `.k-btn--text`, or `.k-btn--danger`) or dedicated chip class with `1px solid var(--color-border-default, #dfdeeb)`.
 3. **Readable source formatting:** Keep `style.css` and Vue templates properly formatted and multi-line (never minified one-line dumps).
 4. **No raw transcript leakage:** Verify no raw `JSON.stringify(item)` message dumps or empty commentary `ASSISTANT` cards can render; format structured tool arguments/outputs inside collapsed disclosures.
-5. **Select controls for referenced workspace kinds:** Forms referencing workspace resources (`Agent`, `SemanticModel`, etc.) prefer populated `<select class="k-input">` pickers (with a fallback note when none are Ready) over raw free-text inputs.
+5. **Pickers & selects for referenced workspace kinds:** Agent/session chrome uses `<AgentThreadWorkspace>`, `<AgentPicker>`, or `<AgentSessionPicker>`. Other forms referencing workspace resources (`SemanticModel`, etc.) use `<FormSelect>` (or `<select class="k-input">` when a native element is specifically needed, with a fallback note when none are Ready) over raw free-text inputs.
 6. **Live sanity check:** Confirm `make portal-test` and `make portal` pass, verify on the live development add-on in the Console when available, and check for bottom-right FAB clearance and zero console/network errors.

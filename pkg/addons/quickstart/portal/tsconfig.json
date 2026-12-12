@@ -18,7 +18,9 @@
     "paths": {
       "@portal/*": ["./src/*", "../../../../portal/src/*"],
       "vue": ["./node_modules/vue"],
-      "lucide-vue-next": ["./node_modules/lucide-vue-next"]
+      "lucide-vue-next": ["./node_modules/lucide-vue-next"],
+      "dompurify": ["./node_modules/dompurify"],
+      "marked": ["./node_modules/marked"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.vue", "env.d.ts"]

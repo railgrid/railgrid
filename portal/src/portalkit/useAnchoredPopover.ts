@@ -1,4 +1,4 @@
-import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
 
 // Select the host before mounting so focusable descendants never move after
 // receiving focus. A rejected promotion falls back to the existing visible
@@ -42,7 +42,7 @@ export interface AnchoredPopoverOptions {
   /** Minimum distance from every viewport edge in CSS pixels. */
   viewportMargin?: number
   /** Which trigger edge to align with the panel. */
-  align?: 'start' | 'end'
+  align?: MaybeRefOrGetter<'start' | 'end'>
   /** Preferred vertical placement relative to the trigger. */
   placement?: 'bottom' | 'top'
   /** Match the panel width to the trigger element's width (clamped to viewport). */
@@ -74,10 +74,10 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}): Anchor
   const fallbackWidth = Math.max(1, options.width ?? 180)
   const gap = Math.max(0, options.gap ?? 6)
   const margin = Math.max(0, options.viewportMargin ?? 8)
-  const align = options.align ?? 'start'
   const placement = options.placement ?? 'bottom'
   const matchTriggerWidth = options.matchTriggerWidth === true
   let resizeObserver: ResizeObserver | null = null
+  let unmounted = false
 
   function clearPositionListeners(): void {
     resizeObserver?.disconnect()
@@ -104,7 +104,8 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}): Anchor
     const panelWidth = matchedWidth || Math.max(1, panelRect?.width || fallbackWidth)
     const panelHeight = Math.max(1, panelRect?.height || 320)
     const maxLeft = Math.max(margin, viewportWidth - panelWidth - margin)
-    const preferredLeft = align === 'end'
+    const resolvedAlign = toValue(options.align) ?? 'start'
+    const preferredLeft = resolvedAlign === 'end'
       ? triggerRect.right - panelWidth
       : triggerRect.left
     const left = Math.min(maxLeft, Math.max(margin, preferredLeft))
@@ -163,12 +164,12 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}): Anchor
     }
 
     await nextTick()
-    if (!open.value) return
+    if (!open.value || unmounted) return
     updatePosition()
     observePanel()
     // A second pass measures the panel after its teleported styles settle.
     await nextTick()
-    if (!open.value) return
+    if (!open.value || unmounted) return
     updatePosition()
     if (typeof window !== 'undefined') {
       window.addEventListener('resize', updatePosition, { passive: true })
@@ -176,9 +177,17 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}): Anchor
     }
   })
 
+  watch(
+    () => toValue(options.align),
+    () => {
+      if (open.value) updatePosition()
+    },
+  )
+
   onDeactivated(() => close())
 
   onBeforeUnmount(() => {
+    unmounted = true
     clearPositionListeners()
     panelStyle.value = {}
   })

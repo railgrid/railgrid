@@ -91,6 +91,8 @@ while IFS= read -r file; do
 done < <(find "${CONSOLE_SRC}/portalkit" -type f \( -name '*.ts' -o -name '*.vue' \) ! -name '*.test.*' | sort)
 agentkit_seeds=(
     agentkit/agentClient.ts
+    agentkit/markdown.ts
+    agentkit/generativeUIHost.ts
     agentkit/styles.ts
     agentkit/ai.ts
     agentkit/activity.ts
@@ -98,11 +100,22 @@ agentkit_seeds=(
     agentkit/composer.ts
     agentkit/resourceCitations.ts
     agentkit/useResourceRouteCatalog.ts
+    agentkit/AgentMarkdown.vue
+    agentkit/AgentRequestCard.vue
+    agentkit/AgentGenerativeUIView.vue
+    agentkit/AgentPicker.vue
+    agentkit/AgentSessionPicker.vue
+    agentkit/AgentThread.vue
+    agentkit/AgentThreadWorkspace.vue
+    agentkit/AIConversationDeleteDialog.vue
+    agentkit/AIConversationIdentity.vue
+    agentkit/AIConversationRenameDialog.vue
     agentkit/AIMessage.vue
     agentkit/AIConversationTurn.vue
     agentkit/AIConversationLayout.vue
     agentkit/AIConversationHeader.vue
     agentkit/AIConversationRail.vue
+    agentkit/AIConversationStatus.vue
     agentkit/AITranscript.vue
     agentkit/AITranscriptActivity.vue
     agentkit/AIActivityDisclosure.vue
@@ -112,11 +125,15 @@ agentkit_seeds=(
     agentkit/AIResourceReferences.vue
     agentkit/AIComposer.vue
     agentkit/AIConversationComposer.vue
+    agentkit/thread/index.ts
+    agentkit/thread/useAgentThread.ts
+    agentkit/thread/useWorkspaceAgents.ts
+    agentkit/thread/activity.ts
 )
 seeds+=("${agentkit_seeds[@]}")
 while IFS= read -r spec; do
     seeds+=("${spec}")
-done < <(grep -rhoE "from '@portal/[^']+'" "${OUT}/src" | sed -E "s/^from '@portal\/(.*)'$/\1/" | sort -u)
+done < <(grep -rhoE "(from|import)[[:space:]]*\(?[[:space:]]*['\"]@portal/[^'\"?]+" "${OUT}/src" | sed -E "s/^.*@portal\///" | sort -u)
 perl -e '
     use strict;
     use warnings;
@@ -141,10 +158,14 @@ perl -e '
         open(my $fh, "<", "$src/$rel") or die "export: $rel: $!\n";
         my $text = do { local $/; <$fh> };
         close($fh);
-        die "export: portal/src/$rel imports through an alias the copy cannot resolve\n" if $text =~ /from\s+\x27@\//;
-        while ($text =~ /(?:from|import)\s*\(?\s*\x27(\.{1,2}\/[^\x27?]+)/g) {
+        my $scan = $text;
+        $scan =~ s{/\*.*?\*/}{}gs;
+        $scan =~ s{(^|[;\s])//[^\n]*}{$1}gm;
+        die "export: portal/src/$rel imports through an alias the copy cannot resolve\n" if $scan =~ /\bfrom\s+["\x27]@\//;
+        while ($scan =~ /\b(?:from|import)\s*\(?\s*(?:\x27(\.{1,2}\/[^\x27?]+)(?:\?[^\x27]*)?\x27|"(\.{1,2}\/[^"?]+)(?:\?[^"]*)?")/g) {
+            my $spec = defined($1) ? $1 : $2;
             my @parts;
-            for my $segment (split m{/}, dirname($rel) . "/" . $1) {
+            for my $segment (split m{/}, dirname($rel) . "/" . $spec) {
                 next if $segment eq "." || $segment eq "";
                 if ($segment eq "..") { pop @parts } else { push @parts, $segment }
             }

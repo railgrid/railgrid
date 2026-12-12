@@ -30,7 +30,8 @@ const citations = await load('resourceCitations.ts', {
   './addonScript': scripts,
 })
 void routes
-const clientMod = await load('agentClient.ts', { './resourceCitations': citations })
+const sse = await load('thread/sse.ts')
+const clientMod = await load('agentClient.ts', { './resourceCitations': citations, './thread/sse': sse })
 const { createAgentChatClient, formatStructuredValue, projectAgentTurns } = clientMod
 
 function jsonResponse(body, status = 200) {
@@ -207,4 +208,172 @@ test('subscribeEvents ignores non-object JSON, non-numeric IDs, and stops cleanl
   assert.equal(events[0].turnID, 't1')
   assert.equal(events[0].seq, undefined)
   assert.equal(events[0].type, 'notice')
+})
+
+test('steer, continueTurn, respond, and events stream wrap engine verbs consistently', async () => {
+  const calls = []
+  const client = createAgentChatClient({
+    cluster: 'c1',
+    fetch: async (url, init) => {
+      if (url.endsWith('/steer')) {
+        calls.push({ url, body: JSON.parse(init.body) })
+        return jsonResponse({ result: { item: { id: 'st-1', type: 'user_message', status: 'completed', content: 'Focus on Q4' } } })
+      }
+      if (url.endsWith('/continue')) {
+        calls.push({ url, body: JSON.parse(init.body) })
+        return jsonResponse({ result: { turn: { id: 't-2', status: 'running' } } })
+      }
+      if (url.endsWith('/respond')) {
+        calls.push({ url, body: JSON.parse(init.body) })
+        return jsonResponse({ result: { request: { id: 'req-9', state: 'resolved', response: { approved: true } } } })
+      }
+      if (url.includes('/events')) {
+        const enc = new TextEncoder()
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(enc.encode('data: {bad-json\n\n'))
+            controller.enqueue(enc.encode('id: 10\nevent: item.delta\ndata: {"sessionID":"s-1","itemID":"m-1","data":{"delta":"hello"}}\n\n'))
+            controller.close()
+          },
+        })
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      throw new Error(`unexpected url ${url}`)
+    },
+  }, 'assistant')
+
+  const steered = await client.steer('s-1', 'Focus on Q4', { turnID: 't-1', clientRequestID: 'cr-1' })
+  assert.equal(steered.id, 'st-1')
+  assert.deepEqual(calls[0].body, {
+    input: { sessionID: 's-1', content: 'Focus on Q4', turnID: 't-1', clientRequestID: 'cr-1' },
+  })
+
+  const continued = await client.continueTurn('s-1', 't-1', { content: 'Keep going', clientRequestID: 'cr-2' })
+  assert.equal(continued.id, 't-2')
+  assert.deepEqual(calls[1].body, {
+    input: { sessionID: 's-1', turnID: 't-1', content: 'Keep going', clientRequestID: 'cr-2' },
+  })
+
+  const responded = await client.respond('s-1', { requestID: 'req-9', approved: true, note: 'ok' })
+  assert.equal(responded.id, 'req-9')
+  assert.equal(responded.state, 'resolved')
+  assert.deepEqual(calls[2].body, {
+    input: { sessionID: 's-1', requestID: 'req-9', approved: true, note: 'ok' },
+  })
+
+  let opened = false
+  const received = []
+  for await (const ev of client.events('s-1', 0, undefined, () => { opened = true })) {
+    received.push(ev)
+  }
+  assert.equal(opened, true)
+  assert.equal(received.length, 1)
+  assert.equal(received[0].seq, 10)
+  assert.equal(received[0].type, 'item.delta')
+})
+
+test('readSSE and events cancel body cleanly on pre-abort, mid-stream abort, and early break without emitting trailing buffer', async () => {
+  let cancelledPre = false
+  const acPre = new AbortController()
+  const enc = new TextEncoder()
+  const preClient = createAgentChatClient({
+    cluster: 'c1',
+    fetch: async () => {
+      acPre.abort()
+      const body = new ReadableStream({
+        pull() {},
+        cancel() { cancelledPre = true },
+      })
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    },
+  }, 'assistant')
+
+  let openedPre = false
+  const preEvents = []
+  for await (const ev of preClient.events('s-1', 0, acPre.signal, () => { openedPre = true })) {
+    preEvents.push(ev)
+  }
+  assert.equal(openedPre, false)
+  assert.equal(cancelledPre, true)
+  assert.deepEqual(preEvents, [])
+
+  let cancelledBreak = false
+  const breakStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(enc.encode('data: {"seq":1}\n\ndata: {"seq":2}'))
+    },
+    cancel() { cancelledBreak = true },
+  })
+  const seen = []
+  for await (const frame of sse.readSSE(breakStream)) {
+    seen.push(frame.data)
+    break
+  }
+  assert.deepEqual(seen, ['{"seq":1}'])
+  assert.equal(cancelledBreak, true)
+
+  const acMid = new AbortController()
+  const midStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(enc.encode('data: {"seq":1}\n\n'))
+      controller.enqueue(enc.encode('data: {"seq":2}'))
+      controller.close()
+    },
+  })
+  const midFrames = []
+  for await (const frame of sse.readSSE(midStream, acMid.signal)) {
+    midFrames.push(frame.data)
+    acMid.abort()
+  }
+  assert.deepEqual(midFrames, ['{"seq":1}'])
+})
+
+test('editSession and discardSession post edit-session and discard-session verbs and validate sessionID', async () => {
+  const calls = []
+  const client = createAgentChatClient(
+    {
+      cluster: 'root:ws',
+      async fetch(url, init) {
+        calls.push({ url, body: JSON.parse(String(init.body)) })
+        if (String(url).includes('/edit-session')) {
+          return jsonResponse({ result: { id: 's-1', title: 'Renamed thread', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:01Z' } })
+        }
+        return jsonResponse({ result: {} })
+      },
+    },
+    'workspace-assistant',
+  )
+
+  const updated = await client.editSession(' s-1 ', { title: 'Renamed thread', sessionID: 'other-id' })
+  assert.equal(updated.title, 'Renamed thread')
+  assert.match(calls[0].url, /\/edit-session$/)
+  assert.deepEqual(calls[0].body, { input: { sessionID: 's-1', title: 'Renamed thread' } })
+
+  await client.discardSession(' s-1 ')
+  assert.match(calls[1].url, /\/discard-session$/)
+  assert.deepEqual(calls[1].body, { input: { sessionID: 's-1' } })
+
+  await assert.rejects(() => client.editSession('', { title: 'Nope' }), /sessionID/)
+  await assert.rejects(() => client.editSession('   ', { title: 'Nope' }), /sessionID/)
+  await assert.rejects(() => client.discardSession(''), /sessionID/)
+  await assert.rejects(() => client.discardSession('   '), /sessionID/)
+
+  const badClient = createAgentChatClient(
+    {
+      cluster: 'c1',
+      async fetch(url) {
+        if (String(url).includes('/create-session')) {
+          return new Response('<html>login</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+        }
+        if (String(url).includes('/edit-session')) {
+          return jsonResponse({ result: {} })
+        }
+        return new Response('', { status: 200 })
+      },
+    },
+    'workspace-assistant',
+  )
+  await assert.rejects(() => badClient.createSession({}), /valid JSON object/)
+  await assert.rejects(() => badClient.editSession('s-1', { title: 'x' }), /invalid session response/)
+  await assert.rejects(() => badClient.discardSession('s-1'), /valid JSON object/)
 })

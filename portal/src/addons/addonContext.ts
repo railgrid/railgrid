@@ -18,6 +18,8 @@ import type { AssistantEventHandler } from './assistantEvents'
 import type { AddonOverlay } from './overlayContext'
 import type { PageViewState } from './pageContext'
 
+export type AssistantOverlayMode = 'default' | 'hidden'
+
 export interface AgentThreadReturn {
   href: string
   navigate: () => void
@@ -118,6 +120,11 @@ export interface AddonContext {
   // split-pane workbenches and chat surfaces. Optional: an older host has
   // none. Resets to false when the page detaches.
   setFullBleed?: (fullBleed: boolean) => void
+  // setAssistantOverlay asks the console whether to offer its floating
+  // Workspace Assistant overlay on this add-on's current page. Chat-native
+  // pages pass 'hidden' to avoid competing chat surfaces; resets to
+  // 'default' when the page detaches. Optional: an older host has none.
+  setAssistantOverlay?: (mode: AssistantOverlayMode) => void
   // agentThreadReturn is set when the person opened this page from an agent
   // thread citation (`fromThread`), so the add-on's detail page may claim the
   // return link in its own back-link slot instead of the host's fallback bar.
