@@ -257,11 +257,23 @@ func (s *Server) developmentAddonOf(ctx context.Context, cluster string, r clien
 	}
 	view.Binding = strings.TrimSpace(ar.Status.Binding)
 	view.Message = strings.TrimSpace(ar.Status.Message)
-	if view.Addon != "" && view.Binding == "Bound" {
+	if ar.DeletionTimestamp != nil || ar.Status.Phase == extensionsv1alpha1.AddonRequestPhaseFailed {
+		view.Problem = addonrequests.Problem(ar)
+	} else if view.Addon != "" {
+		expected := addonrequests.KubeconfigSecret(ar)
+		if view.KubeconfigSecret == expected {
+			view.Problem = ""
+		} else {
+			view.Problem = "The development add-on kubeconfig is not wired into this project's sandbox yet; have a workspace admin retry requesting the development add-on."
+		}
+	} else {
 		view.Problem = ""
-	}
-	if view.KubeconfigSecret == "" {
-		view.KubeconfigSecret = strings.TrimSpace(ar.Status.KubeconfigSecret)
+		if view.Phase == "" {
+			view.Phase = "Pending"
+		}
+		if view.Message == "" {
+			view.Message = "Waiting for the hub to take up the development add-on request…"
+		}
 	}
 	return view
 }

@@ -64,7 +64,7 @@ fi
 # 503 for a moment after the edge is created.
 credential() {
   curl -fsSk -H "Authorization: Bearer $TOKEN" \
-    "$DEV_URL$at/apis/edges.railgrid.ai/v1alpha1/$resource/$name/agent-credential" \
+    "$API_URL$at/apis/edges.railgrid.ai/v1alpha1/$resource/$name/agent-credential" \
     | sed -n 's/.*"credential":"\([^"]*\)".*/\1/p'
 }
 token="$(retry credential)"

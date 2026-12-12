@@ -239,10 +239,12 @@ spec:
     build:
       workflowPath: .github/workflows/build.yaml
     # The scaffold's backend flavour (hack/export-addon-scaffold.sh),
-    # published as railgrid/scaffold-addon at a backend-* tag.
+    # published as railgrid/scaffold-addon: the token is resolved when the
+    # Templates are seeded, to this release's backend-<tag>, or to the
+    # backend branch in a build that is not a release.
     scaffold:
       repository: https://github.com/railgrid/scaffold-addon
-      ref: backend-v0.4.0-rc.4
+      ref: ${railgrid.scaffold.backend}
     components:
       addon:
         workspacePath: .

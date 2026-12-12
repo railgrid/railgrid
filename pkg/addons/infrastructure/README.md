@@ -302,14 +302,21 @@ first `go vet ./...` or `go test ./...` takes about a second instead of
 before, on top of the seeded caches.
 
 The image is warmed on the scaffolds the three Templates pin
-(`spec.development.scaffold`): `make docker-build-addon-dev` and the dev
-loop's `make addon-dev-kind-load` fetch them (`hack/addon-dev-scaffold.sh`)
-and pass each as a build context (`scaffold-base`, `scaffold-database`,
-`scaffold-backend`), and the local image's tag is a digest of the
-Dockerfile, the Go base image and the three scaffolds' lock files. A release
-warms it on its own three exports, one architecture per native runner,
-after `make verify-addon-dev-scaffold` has checked their lock files against
-the Templates' pins.
+(`spec.development.scaffold`). A Template names its scaffold's flavour, not
+a ref: its `ref` is the token `${railgrid.scaffold.<flavour>}`, which the
+add-on resolves when it seeds the Templates (`utils/catalog/scaffold.go`).
+A release build resolves it to the flavour's tag of its own version
+(`v0.4.0`, `database-v0.4.0`, `backend-v0.4.0`), which
+`publish-addon-scaffold.yaml` creates from the same commit, so a release
+pins its own scaffolds without anyone naming a tag before it exists; any
+other build resolves it to the flavour's branch (`main`, `database`,
+`backend`), the newest release's export. `make docker-build-addon-dev` and
+the dev loop's `make addon-dev-kind-load` fetch the branches
+(`hack/addon-dev-scaffold.sh`) and pass each as a build context
+(`scaffold-base`, `scaffold-database`, `scaffold-backend`); the local
+image's tag is a digest of the Dockerfile, the Go base image and the three
+scaffolds' lock files. A release warms it on its own three exports, one
+architecture per native runner.
 
 ### What a Template provides
 
@@ -481,7 +488,7 @@ may see an app is kcp RBAC and nothing else.
    short cookie bound to that state.
 2. The hub has no session of its own: the person's is the console's (a
    bearer in its page). So it sends the browser to the console's
-   `/services/portal/app-access`, which signs the person in first if need be
+   `/app-access`, which signs the person in first if need be
    (Dex or a static token, back to the same page) and then posts the request
    with their bearer to `/services/authentication/apps/grant`.
 3. The hub reviews the bearer (TokenReview) and asks kcp, in the Instance's

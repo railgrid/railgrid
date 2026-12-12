@@ -1,4 +1,6 @@
-# Apps add-on (App Studio)
+# Apps module (`apps.ai.railgrid.ai`)
+
+> **Note:** The standalone `apps` (`railgrid-apps`) add-on has been retired and folded into the unified [`agents`](../agents/) add-on. This directory now holds the shared `apps.ai.railgrid.ai` API types, controllers, virtual-workspace handlers, built-in skills, assistant/workspace libraries, and Node SDKs (`sdk/`) embedded by `agents` and generated applications.
 
 Build applications with an AI assistant. A **Project** is one application: the
 infrastructure Template its development sandbox runs, the code Repository its
@@ -8,10 +10,8 @@ conversation with the project's assistant, private to the person who started
 it. The **Studio** is the workspace's shared services (web search, a headless
 browser for previews) and the model an assistant uses by default.
 
-It is an ordinary add-on: it lives in an add-on workspace, publishes one
-APIExport there (`apps.providers.railgrid.ai`, group `apps.ai.railgrid.ai`),
-and reaches the workspaces that bind it only through kcp. It **requires** three
-other add-ons and uses them through their APIs, as itself:
+It is embedded by `agents`, which publishes `apps.ai.railgrid.ai` in
+`agents.providers.railgrid.ai` and uses these add-ons through their APIs:
 
 | Add-on | What apps uses |
 |--------|----------------|
@@ -23,10 +23,8 @@ other add-ons and uses them through their APIs, as itself:
 
 | Path | What |
 |------|------|
-| `main.go`, `init.go`, `serve.go`, `assets.go` | the binary: `init` installs the add-on, `serve` runs it |
 | `apis/v1alpha1/` | the API: `Project`, `Session`, `Studio`, and `EndpointSlice` |
-| `portal/` | the micro-frontend (App Studio's pages), one `main.js` defining `<railgrid-addon-apps>`, embedded (`assets.go`) and served as the export's `ui` resource; `make build-apps-portal` builds it |
-| `assets/` | what `init` installs, embedded in the binary: the APIExport and the `Addon` (hand-written), the APIResourceSchemas and the `EndpointSlice` CRD (generated) |
+| `sdk/` | the Node SDKs (`@railgrid/auth-node`, `@railgrid/actions-node`) installed by generated apps |
 | `controllers/` | the reconcilers under one lease: `project/` (Instances, Repository, pull credentials, the actions token, teardown), `studio/` (shared services, default model), and every Project's workload identity (`sdk/workloadidentity`) |
 | `virtual-workspaces/apps/` | the server's one virtual workspace: every part's verb table, merged, and dispatch |
 | `virtual-workspaces/apps/verbs/` | what every verb is served through: the table, the workspace a verb acts in as the add-on, and the wire |

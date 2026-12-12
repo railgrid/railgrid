@@ -565,7 +565,7 @@ credential-like keys, each with its digest. Each refusal is its own reason:
 
 The console checks every digest again over the exact UTF-8 strings before it
 shows anything. It frames the app two levels deep: the hub's proxy document
-(`/services/portal/mcp-app-sandbox.html`, served by the hub with its own
+(`/mcp-app-sandbox.html`, served by the hub with its own
 policy) and the app as `srcdoc` inside it. Both frames are
 `sandbox="allow-scripts"` only, so both are opaque origins. The bridge is
 read-only: the app gets its HTML, the arguments, the result, the theme and its

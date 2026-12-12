@@ -853,6 +853,15 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: apps.ai.railgrid.ai
+    name: projects/request-development-addon
+    schema: v261211-24c277586.request-development-addon.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: apps.ai.railgrid.ai
     name: projects/set-repository
     schema: v261205-7f985ee35.set-repository.apps.ai.railgrid.ai
     storage:

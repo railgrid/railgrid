@@ -29,10 +29,10 @@ func TestWithSecurityHeadersAllowsConfiguredFrameSources(t *testing.T) {
 
 	handler := WithSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
-	}), "https://*.preview.localhost:10443")
+	}), "", "https://*.preview.localhost:10443")
 
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/services/portal/", nil))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	csp := rec.Result().Header.Get("Content-Security-Policy")
 	if !strings.Contains(csp, "frame-src 'self' https://*.preview.localhost:10443;") {
@@ -52,10 +52,10 @@ func TestWithSecurityHeadersSetsExactContentSecurityPolicy(t *testing.T) {
 
 	handler := WithSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
-	}))
+	}), "")
 
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/services/portal/", nil))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	const want = "default-src 'self'; " +
 		"frame-src 'self'; " +
@@ -117,5 +117,28 @@ func TestPortalFrameSourcesDefaultsToSelf(t *testing.T) {
 	want := []string{"'self'"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("portalFrameSources(nil) = %#v, want %#v", got, want)
+	}
+}
+
+// The console calls kcp's API on another origin, and nothing else: the API's
+// origin is in connect-src, over HTTPS and WebSocket, and an address that is
+// not one is not.
+func TestWithSecurityHeadersAllowsTheAPIOrigin(t *testing.T) {
+	t.Parallel()
+	for apiURL, want := range map[string]string{
+		"https://api.example.com":       "connect-src 'self' https://api.example.com wss://api.example.com;",
+		"https://api.example.com:6443/": "connect-src 'self' https://api.example.com:6443 wss://api.example.com:6443;",
+		"http://127.0.0.1:6443":         "connect-src 'self' http://127.0.0.1:6443 ws://127.0.0.1:6443;",
+		"":                              "connect-src 'self';",
+		"api.example.com":               "connect-src 'self';",
+	} {
+		handler := WithSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}), apiURL)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if csp := rec.Result().Header.Get("Content-Security-Policy"); !strings.Contains(csp, want) {
+			t.Errorf("%q: Content-Security-Policy = %q, want %q in it", apiURL, csp, want)
+		}
 	}
 }

@@ -10,6 +10,7 @@ import { AlertCircle, Hexagon, Loader2, Lock } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
 import { rememberPortalNext } from '@/auth/portalNext'
 import { AUTHENTICATION_API } from '@/lib/constants'
+import { apiUrl } from '@/lib/apiOrigin'
 
 const route = useRoute()
 const router = useRouter()
@@ -70,7 +71,7 @@ onMounted(async () => {
   }
   let response: Response
   try {
-    response = await fetch(`${AUTHENTICATION_API}/apps/grant`, {
+    response = await fetch(apiUrl(`${AUTHENTICATION_API}/apps/grant`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify(body),

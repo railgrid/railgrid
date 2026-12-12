@@ -5,7 +5,7 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import type { ApiClient } from '../../api'
-import { getProjectView, type ProjectDevelopmentAddon } from '../../projectsApi'
+import { getProjectView, requestDevelopmentAddon, type ProjectDevelopmentAddon } from '../../projectsApi'
 import { addonPreviewStatus, shouldPollDevelopmentAddon } from './addonPreview'
 import ProjectAddonCard from './ProjectAddonCard.vue'
 
@@ -29,12 +29,15 @@ const POLL_MAX_MS = 15_000
 const MAX_POLL_ATTEMPTS = 6
 
 const loading = ref(false)
+const requesting = ref(false)
 const error = ref('')
+const requestError = ref('')
 const addon = ref<ProjectDevelopmentAddon | null>(props.initialAddon ?? null)
 const resolvedTemplate = ref(props.templateName || '')
 const closeButtonRef = ref<HTMLButtonElement | null>(null)
 
 let serial = 0
+let requestSeq = 0
 let pollDelay = POLL_INITIAL_MS
 let pollAttempts = 0
 let pollTimer: ReturnType<typeof setTimeout> | undefined
@@ -97,6 +100,28 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
   }
 }
 
+async function handleRequestAddon(): Promise<void> {
+  if (!props.open || !props.projectName || requesting.value) return
+  const name = props.projectName
+  const cluster = props.api.cluster
+  const seq = ++requestSeq
+  clearPoll()
+  requesting.value = true
+  requestError.value = ''
+  try {
+    const next = await requestDevelopmentAddon(props.api.ctx, name)
+    if (seq !== requestSeq || unmounted || !props.open || props.projectName !== name || props.api.cluster !== cluster) return
+    addon.value = next
+    emit('updated', next)
+    await refresh({ resetBackoff: true })
+  } catch (err) {
+    if (seq !== requestSeq || unmounted || !props.open || props.projectName !== name || props.api.cluster !== cluster) return
+    requestError.value = err instanceof Error ? err.message : 'Could not request the development add-on.'
+  } finally {
+    if (seq === requestSeq) requesting.value = false
+  }
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape' && props.open) {
     emit('close')
@@ -107,11 +132,14 @@ watch(
   [() => props.open, () => props.projectName, () => props.api.cluster],
   ([open], prev) => {
     serial += 1
+    requestSeq += 1
     clearPoll()
-    loading.value = false
     pollDelay = POLL_INITIAL_MS
     pollAttempts = 0
+    loading.value = false
     error.value = ''
+    requestError.value = ''
+    requesting.value = false
     addon.value = props.initialAddon ?? null
     resolvedTemplate.value = props.templateName || ''
     if (typeof window !== 'undefined') {
@@ -136,6 +164,7 @@ watch(
 
 onBeforeUnmount(() => {
   unmounted = true
+  requestSeq += 1
   clearPoll()
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', onKeydown)
@@ -176,18 +205,30 @@ onBeforeUnmount(() => {
           action-label="Retry"
           @action="refresh({ resetBackoff: true })"
         />
-        <ProjectAddonCard
-          v-else-if="addon"
-          :ctx="api.ctx"
-          :addon="addon"
-          :template-name="resolvedTemplate"
-          :loading="loading"
-          modal
-          show-thread-action
-          @refresh="refresh({ resetBackoff: true })"
-          @open-thread="emit('open-thread', projectName)"
-          @opened-addon="emit('close')"
-        />
+        <template v-else-if="addon">
+          <InlineNotification
+            v-if="error"
+            tone="warning"
+            title="Could not refresh add-on status"
+            :message="error"
+            action-label="Retry"
+            @action="refresh({ resetBackoff: true })"
+          />
+          <ProjectAddonCard
+            :ctx="api.ctx"
+            :addon="addon"
+            :template-name="resolvedTemplate"
+            :loading="loading"
+            :requesting="requesting"
+            :request-error="requestError"
+            modal
+            show-thread-action
+            @refresh="refresh({ resetBackoff: true })"
+            @request-addon="handleRequestAddon"
+            @open-thread="emit('open-thread', projectName)"
+            @opened-addon="emit('close')"
+          />
+        </template>
       </div>
     </div>
   </div>

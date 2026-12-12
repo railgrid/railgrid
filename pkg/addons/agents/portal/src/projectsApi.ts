@@ -383,6 +383,13 @@ export async function authorizeDevelopmentPreview(ctx: RailgridContext, name: st
   })
 }
 
+export async function requestDevelopmentAddon(ctx: RailgridContext, name: string): Promise<ProjectDevelopmentAddon> {
+  return callVerb<ProjectDevelopmentAddon>(ctx, 'projects', name, 'request-development-addon', {
+    method: 'POST',
+    input: {},
+  })
+}
+
 export async function getPreviewAccess(ctx: RailgridContext, name: string): Promise<ProjectPreviewAccess> {
   return callVerb<ProjectPreviewAccess>(ctx, 'projects', name, 'preview')
 }

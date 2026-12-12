@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -55,7 +56,6 @@ import (
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/mcp"
-	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
 )
 
 // requestTimeout bounds one request. It is above the Kubernetes default of a
@@ -65,12 +65,26 @@ const requestTimeout = 2 * time.Minute
 
 // runRootAPIServer serves the virtual workspaces from a kcp virtual-workspace
 // root API server on Options.ListenAddr until ctx ends. kcpConfig is used to
-// ask kcp who a caller is.
+// ask kcp who a caller is. kcp forwards every /services path here; the
+// console is not one of them, it is the hub's own public listener
+// (webserver.go).
 func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, virtualWorkspaces []rootapiserver.NamedVirtualWorkspace) error {
 	scheme := runtime.NewScheme()
 	metav1.AddToGroupVersion(scheme, schema.GroupVersion{Group: "", Version: "v1"})
 	recommended := genericapiserver.NewRecommendedConfig(serializer.NewCodecFactory(scheme))
 	recommended.RequestTimeout = requestTimeout
+	// The console, on Options.ExternalURL, calls these across origins.
+	// kcp-operator's front proxy answers its preflights and marks the
+	// responses itself, for every path it forwards, and a second set of the
+	// same headers from here would be refused by the browser; embedded kcp's
+	// built-in proxy does not, so with embedded kcp this server does.
+	if s.opts.EmbeddedKCP {
+		consoleOrigin, err := originOf(s.opts.ExternalURL)
+		if err != nil {
+			return fmt.Errorf("--external-url: %w", err)
+		}
+		recommended.CorsAllowedOriginList = []string{"^" + regexp.QuoteMeta(consoleOrigin) + "$"}
+	}
 
 	// An API server will not install a resource group without OpenAPI models
 	// for its kinds. The resource-style virtual workspaces inherit this.
@@ -135,15 +149,12 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 var watchRequests = genericfilters.BasicLongRunningRequestCheck(sets.NewString("watch"), sets.NewString())
 
 // longRunning decides which requests requestTimeout does not bound, route by
-// route: a watch; a WebSocket the console's dev server keeps open for hot
-// reload; and a workspace's MCP endpoint, whose tool calls stream their
-// answer for as long as the add-on serving them takes and whose GET a client
-// holds open for notifications. Everything else under /services keeps the
-// deadline.
+// route: a watch, and a workspace's MCP endpoint, whose tool calls stream
+// their answer for as long as the add-on serving them takes and whose GET a
+// client holds open for notifications. Everything else under /services keeps
+// the deadline.
 func longRunning(r *http.Request, info *genericapirequest.RequestInfo) bool {
-	return watchRequests(r, info) ||
-		(builder.HasPathPrefix(r.URL.Path, portal.PathPrefix) && r.Header.Get("Upgrade") != "") ||
-		mcp.IsEndpoint(r.URL.Path)
+	return watchRequests(r, info) || mcp.IsEndpoint(r.URL.Path)
 }
 
 // secureServingOptions turns Options.ListenAddr and the serving certificate
@@ -182,9 +193,11 @@ func (s *Server) secureServingOptions() (*genericoptions.SecureServingOptionsWit
 
 // isAnonymousVirtualWorkspacePath reports whether path targets a virtual
 // workspace that does not authenticate callers with kcp TokenReviews here.
+// kcp's proxy forwards these without authenticating the caller either (its
+// --unauthenticated-paths): the sign-in, which people reach before they have
+// a credential, and the MCP endpoints, which relay the caller's bearer.
 func isAnonymousVirtualWorkspacePath(path string) bool {
 	return builder.HasPathPrefix(path, authentication.PathPrefix) ||
-		builder.HasPathPrefix(path, portal.PathPrefix) ||
 		builder.HasPathPrefix(path, mcp.PathPrefix)
 }
 
@@ -242,8 +255,8 @@ func withoutAnonymousHTTP2Close(next http.Handler) http.Handler {
 // checked with a TokenReview, so the hub accepts exactly the credentials kcp
 // does and holds none of its own. A request without a credential is anonymous.
 //
-// The authentication and portal virtual workspaces are for people who have no
-// credential yet, so a token sent to them is not checked at all. That keeps
+// The authentication virtual workspace is for people who have no credential
+// yet, so a token sent to it is not checked at all. That keeps
 // the static-token login behind its own rate limiter instead of turning every
 // guess into a TokenReview. The MCP virtual workspace relays the caller's
 // bearer to kcp on every request and acts on kcp's answer, so a token sent to

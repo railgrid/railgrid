@@ -16,14 +16,13 @@ const compiled = ts.transpileModule(script.replace(/^import .*$/gm, ''), {
 
 function setup(overrides = {}) {
   let active = true
-  const route = ref({ params: { addon: overrides?.addon ?? 'apps', subPath: overrides?.subPath ?? ['my-app'] } })
+  const route = ref({ params: { addon: overrides?.addon ?? 'infrastructure', subPath: overrides?.subPath ?? ['instances'] } })
   const addons = ref({
     loaded: overrides?.loaded ?? true,
     loading: false,
     error: '',
     scope: 'org-1:ws-1',
     withPages: [
-      { name: 'apps', displayName: 'App Studio', logo: '', exportName: 'apps.providers.railgrid.ai' },
       { name: 'agents', displayName: 'Agents', logo: '', exportName: 'agents.ai.railgrid.ai' },
       { name: 'infrastructure', displayName: 'Infrastructure', logo: '', exportName: 'infrastructure.railgrid.ai' },
     ],
@@ -147,33 +146,33 @@ test('AddonPage renders host header when non-full-bleed and allowed, hiding it f
   assert.equal(page.showAddonHeader.value, true)
 })
 
-test('AddonPage enables full-bleed skeleton before mount on App Studio project routes only', () => {
-  const preCatalog = setup({ addon: 'apps', subPath: ['my-app'], loaded: false })
+test('AddonPage enables full-bleed skeleton before mount on Agents threads and project detail routes only', () => {
+  const preCatalog = setup({ addon: 'agents', subPath: ['threads'], loaded: false })
   assert.equal(preCatalog.pendingFullBleed.value, true)
   assert.equal(preCatalog.isFullBleed.value, true)
   assert.equal(preCatalog.showAddonHeader.value, false)
 
-  const loadingResourceRoute = setup({ addon: 'apps', subPath: ['~projects', 'my-app'], loaded: true })
-  loadingResourceRoute.loading.value = true
-  assert.equal(loadingResourceRoute.pendingFullBleed.value, true)
-  assert.equal(loadingResourceRoute.isFullBleed.value, true)
-  assert.equal(loadingResourceRoute.showAddonHeader.value, false)
+  const loadingProjectDetail = setup({ addon: 'agents', subPath: ['projects', 'my-app'], loaded: true })
+  loadingProjectDetail.loading.value = true
+  assert.equal(loadingProjectDetail.pendingFullBleed.value, true)
+  assert.equal(loadingProjectDetail.isFullBleed.value, true)
+  assert.equal(loadingProjectDetail.showAddonHeader.value, false)
 
-  loadingResourceRoute.failure.value = 'Network failed'
-  assert.equal(loadingResourceRoute.pendingFullBleed.value, false)
-  assert.equal(loadingResourceRoute.isFullBleed.value, false)
+  loadingProjectDetail.failure.value = 'Network failed'
+  assert.equal(loadingProjectDetail.pendingFullBleed.value, false)
+  assert.equal(loadingProjectDetail.isFullBleed.value, false)
 
-  loadingResourceRoute.failure.value = ''
-  loadingResourceRoute.gate.value = { access: 'ApprovalRequired' }
-  assert.equal(loadingResourceRoute.pendingFullBleed.value, false)
-  assert.equal(loadingResourceRoute.isFullBleed.value, false)
+  loadingProjectDetail.failure.value = ''
+  loadingProjectDetail.gate.value = { access: 'ApprovalRequired' }
+  assert.equal(loadingProjectDetail.pendingFullBleed.value, false)
+  assert.equal(loadingProjectDetail.isFullBleed.value, false)
 
-  for (const subPath of [[], ['~new'], ['~settings'], ['~models']]) {
-    const nonProject = setup({ addon: 'apps', subPath, loaded: true })
-    nonProject.loading.value = true
-    assert.equal(nonProject.pendingFullBleed.value, false)
-    assert.equal(nonProject.isFullBleed.value, false)
-    assert.equal(nonProject.showAddonHeader.value, true)
+  for (const subPath of [[], ['instances']]) {
+    const nonAgents = setup({ addon: 'infrastructure', subPath, loaded: true })
+    nonAgents.loading.value = true
+    assert.equal(nonAgents.pendingFullBleed.value, false)
+    assert.equal(nonAgents.isFullBleed.value, false)
+    assert.equal(nonAgents.showAddonHeader.value, true)
   }
 
   for (const subPath of [['threads'], ['threads', 'agent', 'helper'], ['threads', 'helper', 's-1'], ['projects', 'pto-tracker']]) {
@@ -201,11 +200,11 @@ test('AddonPage captures mounted addon scope so detach clears outgoing viewState
   })
   const ctx = page.context(page.getEpoch())
   ctx.publishViewState({ mode: 'edit' })
-  assert.deepEqual(published, [{ scope: { cluster: 'c-1', addon: 'apps', view: 'my-app' }, state: { mode: 'edit' } }])
+  assert.deepEqual(published, [{ scope: { cluster: 'c-1', addon: 'infrastructure', view: 'instances' }, state: { mode: 'edit' } }])
 
   page.route.value.params.addon = 'other-addon'
   page.detach()
-  assert.deepEqual(cleared, [{ cluster: 'c-1', addon: 'apps' }])
+  assert.deepEqual(cleared, [{ cluster: 'c-1', addon: 'infrastructure' }])
 })
 
 test('AddonPage clears loading on fast-path attach when an earlier loadAddonScript attach is superseded', async () => {

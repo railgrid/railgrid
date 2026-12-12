@@ -20,7 +20,17 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { Check, ChevronRight, Circle, ExternalLink, Plus, Send, Star, Trash2, X } from 'lucide-vue-next'
-import { aiPageHref, edgesPageHref, errorMessage, followAddonLink, type AgentAccess, type ApiClient } from '../api'
+import {
+  APP_BUILDER_ROLE,
+  WORKSPACE_TOOLS_ROLE,
+  aiPageHref,
+  edgesPageHref,
+  errorMessage,
+  followAddonLink,
+  type AgentAccess,
+  type ApiClient,
+  type WorkspaceRoleName,
+} from '../api'
 import { serviceAccountSubject, subjectLabel, useGrantName, type Grant, type UseResource } from '../access'
 import ConfigSaveFeedback, { type ConfigSaveStatus } from '../components/ConfigSaveFeedback.vue'
 import SecretHandoff from '../components/SecretHandoff.vue'
@@ -577,7 +587,7 @@ const revoking = ref('')
 let accessSerial = 0
 async function loadAccess(): Promise<void> {
   const target = agent.value
-  if (!target?.status?.serviceAccount?.name) { access.value = null; return }
+  if (!target?.status?.serviceAccount?.name && !target?.metadata.uid) { access.value = null; return }
   const serial = ++accessSerial
   const authority = captureAuthority()
   accessLoading.value = true
@@ -598,6 +608,11 @@ watch(() => {
   return JSON.stringify([target.metadata.uid, target.status?.serviceAccount?.name, workspaceAccess.value, ...grantModels.value, '|', ...grantTools.value, grantEdge.value])
 }, () => { void loadAccess() }, { immediate: true })
 const missingUses = computed(() => (access.value?.uses ?? []).filter(use => !use.grants.length))
+const roleUpdating = ref<WorkspaceRoleName | null>(null)
+const roleFeedback = reactive<Record<string, { status: ConfigSaveStatus; error: string }>>({
+  [APP_BUILDER_ROLE]: { status: 'idle', error: '' },
+  [WORKSPACE_TOOLS_ROLE]: { status: 'idle', error: '' },
+})
 const workspaceAccessBadge = computed<{ status: string, tone: 'success' | 'warning' | 'muted' }>(() => {
   if (!workspaceAccess.value) {
     return access.value?.workspaceAccess
@@ -609,6 +624,81 @@ const workspaceAccessBadge = computed<{ status: string, tone: 'success' | 'warni
   if (accessError.value && !access.value) return { status: 'Unknown', tone: 'muted' }
   return { status: 'Binding', tone: 'warning' }
 })
+function roleGrantBadge(held: boolean | undefined, role: WorkspaceRoleName): { status: string; tone: 'success' | 'warning' | 'muted' } {
+  if (roleUpdating.value === role) return { status: held ? 'Removing' : 'Binding', tone: 'warning' }
+  if (held) return { status: 'Bound', tone: 'success' }
+  if (!access.value && accessLoading.value) return { status: 'Checking', tone: 'muted' }
+  if (accessError.value && !access.value) return { status: 'Unknown', tone: 'muted' }
+  return { status: 'Off', tone: 'muted' }
+}
+const appBuilderBadge = computed(() => roleGrantBadge(access.value?.appBuilder, APP_BUILDER_ROLE))
+const workspaceToolsBadge = computed(() => roleGrantBadge(access.value?.workspaceTools, WORKSPACE_TOOLS_ROLE))
+async function setWorkspaceRole(role: WorkspaceRoleName, enabled: boolean, input?: HTMLInputElement | null): Promise<void> {
+  const target = agent.value
+  const currentAccess = access.value
+  const isAppBuilder = role === APP_BUILDER_ROLE
+  const currentlyHeld = isAppBuilder ? Boolean(currentAccess?.appBuilder) : Boolean(currentAccess?.workspaceTools)
+  const revert = () => { if (input) input.checked = currentlyHeld }
+  if (!target || !currentAccess || roleUpdating.value || currentlyHeld === enabled) {
+    revert()
+    return
+  }
+
+  const authority = captureAuthority()
+  const label = isAppBuilder ? 'app building' : 'workspace tools'
+  if (!enabled) {
+    if (!(await confirmDialog({
+      title: `Revoke ${label} access?`,
+      message: isAppBuilder
+        ? `${target.metadata.name} will no longer be able to create or edit development apps in this workspace.`
+        : `${target.metadata.name} will no longer hold ${role} write access across bound add-ons.`,
+      confirmLabel: 'Revoke',
+      danger: true,
+    }))) {
+      revert()
+      return
+    }
+  } else if (!isAppBuilder) {
+    if (!(await confirmDialog({
+      title: 'Grant full workspace tools?',
+      message: `This binds ${role} to ${target.metadata.name}, allowing it to create, update, and delete objects across every add-on bound in this workspace.`,
+      confirmLabel: 'Grant access',
+    }))) {
+      revert()
+      return
+    }
+  }
+
+  if (!authorityIsCurrent(authority) || agent.value?.metadata.uid !== target.metadata.uid || roleUpdating.value) {
+    revert()
+    return
+  }
+  roleUpdating.value = role
+  roleFeedback[role] = { status: 'pending', error: '' }
+  try {
+    if (enabled) {
+      await authority.api.grantWorkspaceRole(target, role)
+    } else {
+      const bindingNames = isAppBuilder ? currentAccess.appBuilderBindings : currentAccess.workspaceToolsBindings
+      await authority.api.revokeWorkspaceRole(target, role, bindingNames)
+    }
+    if (!authorityIsCurrent(authority)) return
+    roleFeedback[role] = { status: 'saved', error: '' }
+    toast('ok', enabled ? `Granted ${label} access to ${target.metadata.name}.` : `Removed ${label} access from ${target.metadata.name}.`)
+    await loadAccess()
+  } catch (e) {
+    revert()
+    const msg = errorMessage(e)
+    if (authorityIsCurrent(authority)) {
+      roleFeedback[role] = { status: 'error', error: msg }
+      toast('error', `Could not update ${label}: ${msg}`)
+    }
+  } finally {
+    if (roleUpdating.value === role) roleUpdating.value = null
+  }
+}
+const setAppBuilder = (enabled: boolean, input?: HTMLInputElement | null) => setWorkspaceRole(APP_BUILDER_ROLE, enabled, input)
+const setWorkspaceTools = (enabled: boolean, input?: HTMLInputElement | null) => setWorkspaceRole(WORKSPACE_TOOLS_ROLE, enabled, input)
 function useLabel(resource: UseResource): string { return resource === 'models' ? 'Model' : 'Tool connection' }
 function managedByLabel(addon: string): string {
   const trimmed = addon.trim()
@@ -1009,6 +1099,34 @@ const conditionList = computed(() => orderedConditions(agent.value?.status?.cond
           </label>
           <p :id="domID('agent-workspace-access-hint')" class="agents-hint agents-access-setting__hint">On by default; saves automatically. Write tools are still checked by their add-on. Off, the agent only uses grants added above.</p>
           <ConfigSaveFeedback :id="domID('agent-identity-save-feedback')" action="workspace access" :status="saveState.identity.status" :error="saveState.identity.error" />
+        </div>
+        <div class="agents-access-setting">
+          <label class="agents-check k-checkbox-hit">
+            <input class="k-checkbox" type="checkbox" :checked="Boolean(access?.appBuilder)" :disabled="Boolean(roleUpdating) || !access" :aria-describedby="domID('agent-app-builder-hint')" @change="setAppBuilder(($event.target as HTMLInputElement).checked, $event.target as HTMLInputElement)" />
+            <span class="agents-check-copy">
+              <span class="agents-access-setting__head">
+                <span class="agents-access-setting__title">App building</span>
+                <StatusBadge :status="appBuilderBadge.status" :tone="appBuilderBadge.tone" />
+              </span>
+              <span class="agents-hint">Create and edit development apps in this workspace (<code>railgrid:app-builder</code>).</span>
+            </span>
+          </label>
+          <p :id="domID('agent-app-builder-hint')" class="agents-hint agents-access-setting__hint">Bound using your workspace permissions; excludes production promotion and project deletion.</p>
+          <ConfigSaveFeedback :id="domID('agent-app-builder-feedback')" action="app building" :status="roleFeedback[APP_BUILDER_ROLE].status" :error="roleFeedback[APP_BUILDER_ROLE].error" />
+        </div>
+        <div class="agents-access-setting">
+          <label class="agents-check k-checkbox-hit">
+            <input class="k-checkbox" type="checkbox" :checked="Boolean(access?.workspaceTools)" :disabled="Boolean(roleUpdating) || !access" :aria-describedby="domID('agent-workspace-tools-hint')" @change="setWorkspaceTools(($event.target as HTMLInputElement).checked, $event.target as HTMLInputElement)" />
+            <span class="agents-check-copy">
+              <span class="agents-access-setting__head">
+                <span class="agents-access-setting__title">Workspace tools (full write)</span>
+                <StatusBadge :status="workspaceToolsBadge.status" :tone="workspaceToolsBadge.tone" />
+              </span>
+              <span class="agents-hint">Create, update, and delete objects across all bound add-ons (<code>railgrid:workspace-tools</code>).</span>
+            </span>
+          </label>
+          <p :id="domID('agent-workspace-tools-hint')" class="agents-hint agents-access-setting__hint">Off by default; grant only to trusted interactive agents.</p>
+          <ConfigSaveFeedback :id="domID('agent-workspace-tools-feedback')" action="workspace tools" :status="roleFeedback[WORKSPACE_TOOLS_ROLE].status" :error="roleFeedback[WORKSPACE_TOOLS_ROLE].error" />
         </div>
       </template>
     </AgentsWorkbenchSection>

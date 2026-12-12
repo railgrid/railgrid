@@ -50,7 +50,8 @@ func databaseSecret(name string) *corev1.SecretKeySelector {
 // installation with everything the operator can give it.
 func TestServeEnv(t *testing.T) {
 	const kubeconfig = "/etc/railgrid/kubeconfig/kubeconfig"
-	const external = "https://console.example.com"
+	const external = "https://api.example.com"
+	const console = "https://console.example.com"
 	for _, tc := range []struct {
 		name string
 		in   ServeInput
@@ -76,7 +77,7 @@ func TestServeEnv(t *testing.T) {
 		{
 			name: "code",
 			in: ServeInput{
-				KubeconfigPath: kubeconfig, ExternalURL: external, DataDir: "/var/lib/railgrid",
+				KubeconfigPath: kubeconfig, ExternalURL: external, ConsoleURL: console, DataDir: "/var/lib/railgrid",
 				Config: []byte(`{"bundleStore": "s3", "s3Endpoint": "s3.example.com", "s3Bucket": "code", "s3UseSSL": false}`),
 				ExtraEnv: []corev1.EnvVar{{Name: "GITHUB_OAUTH_CLIENT_SECRET", ValueFrom: &corev1.EnvVarSource{
 					SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "github"}, Key: "secret"},
@@ -85,7 +86,7 @@ func TestServeEnv(t *testing.T) {
 			want: []string{
 				"RAILGRID_PROVIDER_KUBECONFIG=" + kubeconfig,
 				"PORT=8083",
-				"RAILGRID_HUB_EXTERNAL_URL=" + external,
+				"RAILGRID_CONSOLE_URL=" + console,
 				"CODE_COMMIT_BUNDLE_DIR=/var/lib/railgrid/bundles",
 				"CODE_BUNDLE_STORE=s3",
 				"CODE_S3_ENDPOINT=s3.example.com",
@@ -142,23 +143,6 @@ func TestServeEnv(t *testing.T) {
 			},
 		},
 		{
-			name: "apps",
-			in: ServeInput{
-				KubeconfigPath: kubeconfig, ExternalURL: external, DataDir: "/var/lib/railgrid",
-				Database: databaseSecret("apps-database"),
-				Config:   []byte(`{"previewInsecureSkipTLSVerify": true}`),
-			},
-			want: []string{
-				"RAILGRID_PROVIDER_KUBECONFIG=" + kubeconfig,
-				"PORT=8087",
-				"RAILGRID_ACTIONS_EXTERNAL_URL=" + external,
-				"APPS_DATABASE_URL=<secret apps-database/url>",
-				"APPS_WORKSPACE_ROOT=/var/lib/railgrid/workspaces",
-				"APPS_BLOB_DIR=/var/lib/railgrid/blobs",
-				"RAILGRID_APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY=true",
-			},
-		},
-		{
 			name: "agents",
 			in: ServeInput{
 				KubeconfigPath: kubeconfig, ExternalURL: external, DataDir: "/var/lib/railgrid",
@@ -207,8 +191,8 @@ func TestServeEnv(t *testing.T) {
 			}
 		})
 	}
-	if len(Names()) != 6 {
-		t.Fatalf("the catalog has %d add-ons and this test six", len(Names()))
+	if len(Names()) != 5 {
+		t.Fatalf("the catalog has %d add-ons and this test five", len(Names()))
 	}
 }
 
@@ -251,7 +235,7 @@ func TestServeEnvRefusals(t *testing.T) {
 		{"half a Gateway", "infrastructure", ServeInput{KubeconfigPath: "/k", Runtime: &RuntimeInput{KubeconfigPath: "/r", GatewayName: "g"}}, "name and a namespace"},
 		{"an unknown config key", "ai", ServeInput{KubeconfigPath: "/k", Config: []byte(`{"allowPrivate": true}`)}, "unknown key"},
 		{"env setting the port", "ai", ServeInput{KubeconfigPath: "/k", ExtraEnv: []corev1.EnvVar{{Name: "PORT", Value: "1"}}}, "operator sets PORT"},
-		{"env setting the database", "apps", ServeInput{KubeconfigPath: "/k", ExtraEnv: []corev1.EnvVar{{Name: "APPS_DATABASE_URL", Value: "x"}}}, "operator sets APPS_DATABASE_URL"},
+		{"env setting the database", "agents", ServeInput{KubeconfigPath: "/k", ExtraEnv: []corev1.EnvVar{{Name: "AGENTS_DATABASE_URL", Value: "x"}}}, "operator sets AGENTS_DATABASE_URL"},
 		{"env setting the runtime cluster", "infrastructure", ServeInput{KubeconfigPath: "/k", ExtraEnv: []corev1.EnvVar{{Name: "KRO_KUBECONFIG", Value: "x"}}}, "operator sets KRO_KUBECONFIG"},
 	} {
 		entry, _ := Get(tc.addon)
@@ -435,14 +419,14 @@ func TestOrder(t *testing.T) {
 		want  []string
 		err   string
 	}{
-		{what: "all six, backwards", names: []string{"agents", "apps", "ai", "infrastructure", "code", "edges"},
-			want: []string{"ai", "infrastructure", "code", "edges", "agents", "apps"}},
-		{what: "all six, in the catalog's order", names: Names(), want: Names()},
+		{what: "all five, backwards", names: []string{"agents", "ai", "infrastructure", "code", "edges"},
+			want: []string{"ai", "infrastructure", "code", "edges", "agents"}},
+		{what: "all five, in the catalog's order", names: Names(), want: Names()},
 		{what: "independent add-ons keep their order", names: []string{"code", "edges", "ai"}, want: []string{"code", "edges", "ai"}},
 		{what: "agents and what it requires", names: []string{"agents", "edges", "ai"}, want: []string{"edges", "ai", "agents"}},
 		{what: "a name twice", names: []string{"ai", "edges", "ai"}, want: []string{"ai", "edges"}},
 		{what: "nothing", names: nil, want: nil},
-		{what: "a requirement left out", names: []string{"apps", "ai", "code"}, err: `add-on "apps" requires "infrastructure", which is not installed with it`},
+		{what: "a requirement left out", names: []string{"agents", "ai"}, err: `add-on "agents" requires "edges", which is not installed with it`},
 		{what: "agents alone", names: []string{"agents"}, err: `add-on "agents" requires "ai"`},
 		{what: "an unknown add-on", names: []string{"edges", "quickstart"}, err: `unknown add-on "quickstart"`},
 	} {
@@ -463,7 +447,7 @@ func TestOrder(t *testing.T) {
 	}
 }
 
-// TestOrderCycle uses add-ons of its own: the six real ones cannot require
+// TestOrderCycle uses add-ons of its own: the five real ones cannot require
 // each other in a circle and still install.
 func TestOrderCycle(t *testing.T) {
 	graph := func(edges map[string][]string) func(string) ([]string, bool) {
@@ -521,8 +505,6 @@ func TestCheckReplicas(t *testing.T) {
 		{what: "code on the file store", addon: "code", replicas: 2, err: "CODE_BUNDLE_STORE=s3"},
 		{what: "code on the file store, once", addon: "code", replicas: 1},
 		{what: "code on s3", addon: "code", in: ServeInput{Config: s3("bundle")}, replicas: 2},
-		{what: "apps", addon: "apps", in: ServeInput{Database: databaseSecret("d"), Config: s3("blob")}, replicas: 2, err: "at most 1"},
-		{what: "apps, once", addon: "apps", replicas: 1},
 		{what: "agents in memory", addon: "agents", in: ServeInput{Config: s3("blob")}, replicas: 2, err: "AGENTS_DATABASE_URL"},
 		{what: "agents on the file blob store", addon: "agents", in: ServeInput{Database: databaseSecret("d")}, replicas: 2, err: "AGENTS_BLOB_STORE=s3"},
 		{what: "agents with both", addon: "agents", in: ServeInput{Database: databaseSecret("d"), Config: s3("blob")}, replicas: 4},
@@ -540,6 +522,13 @@ func TestCheckReplicas(t *testing.T) {
 	code, _ := Get("code")
 	if err := code.CheckReplicas(2, []corev1.EnvVar{{Name: "CODE_BUNDLE_STORE", Value: "s3"}, {Name: "CODE_BUNDLE_STORE", Value: "file"}}); err == nil {
 		t.Error("the last CODE_BUNDLE_STORE is file: want an error")
+	}
+	single := Entry{Name: "single", Replicas: Replicas{Max: 1, Description: "one replica"}}
+	if err := single.CheckReplicas(1, nil); err != nil {
+		t.Errorf("single replica: %v", err)
+	}
+	if err := single.CheckReplicas(2, nil); err == nil || !strings.Contains(err.Error(), "at most 1") {
+		t.Errorf("single with 2 replicas: error %v, want one saying \"at most 1\"", err)
 	}
 }
 
@@ -575,7 +564,7 @@ func TestPortsAndProbes(t *testing.T) {
 		t.Errorf("agents public listener: %+v", public)
 	}
 
-	for _, name := range []string{"code", "infrastructure", "ai", "apps"} {
+	for _, name := range []string{"code", "infrastructure", "ai"} {
 		entry, _ := Get(name)
 		if len(entry.ContainerPorts()) != 2 || len(entry.ServicePorts()) != 1 {
 			t.Errorf("%s: ports %v, %v", name, entry.ContainerPorts(), entry.ServicePorts())
@@ -683,7 +672,7 @@ func TestCustom(t *testing.T) {
 
 // TestDurableDataDirs pins which add-ons keep files that must outlive a pod.
 func TestDurableDataDirs(t *testing.T) {
-	want := map[string]bool{"apps": true, "agents": true}
+	want := map[string]bool{"agents": true}
 	for _, name := range Names() {
 		entry, _ := Get(name)
 		if entry.DurableDataDirs() != want[name] {

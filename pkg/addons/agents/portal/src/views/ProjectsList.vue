@@ -223,7 +223,7 @@ async function openProject(project: ProjectSummary): Promise<void> {
   const authority = captureAuthority()
   try {
     const view = await getProjectView(authority.api.ctx, project.name)
-    if (serial !== openingSerial || !authorityIsCurrent(authority) || unmounted) return
+    if (serial !== openingSerial || !authorityIsCurrent(authority) || unmounted || isProjectDeleting(project)) return
     if (view.developmentAddon) {
       if (negKey) nonAddonKeys.delete(negKey)
       developmentAddons.value = { ...developmentAddons.value, [key]: view.developmentAddon }
@@ -237,8 +237,14 @@ async function openProject(project: ProjectSummary): Promise<void> {
   } finally {
     if (serial === openingSerial && openingProjectKey.value === key) openingProjectKey.value = ''
   }
-  if (serial !== openingSerial || !authorityIsCurrent(authority) || unmounted) return
+  if (serial !== openingSerial || !authorityIsCurrent(authority) || unmounted || isProjectDeleting(project)) return
   emit('navigate', { kind: 'project', name: project.name })
+}
+
+function closeAddonDialog(): void {
+  openingSerial += 1
+  openingProjectKey.value = ''
+  addonDialogProject.value = null
 }
 
 function onAddonDialogUpdated(updated: ProjectDevelopmentAddon): void {
@@ -248,6 +254,8 @@ function onAddonDialogUpdated(updated: ProjectDevelopmentAddon): void {
 }
 
 function openAddonProjectInThread(projectName: string): void {
+  openingSerial += 1
+  openingProjectKey.value = ''
   addonDialogProject.value = null
   offerPendingProjectHandoff(props.api.cluster, projectName)
   emit('navigate', { kind: 'threads' })
@@ -753,7 +761,7 @@ onBeforeUnmount(() => {
         :project-display-name="addonDialogProject?.displayName"
         :template-name="addonDialogProject?.template"
         :initial-addon="addonDialogProject ? developmentAddons[thumbKey(addonDialogProject)] ?? null : null"
-        @close="addonDialogProject = null"
+        @close="closeAddonDialog"
         @open-thread="openAddonProjectInThread"
         @updated="onAddonDialogUpdated"
       />

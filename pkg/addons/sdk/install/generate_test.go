@@ -269,3 +269,22 @@ func TestGenerateEndpoints(t *testing.T) {
 	}
 	t.Fatalf("the export has no widget-stats: %v", resources)
 }
+
+func TestGenerateAnnotatesReadOnlyVerbs(t *testing.T) {
+	files, err := Generate(GenerateOptions{
+		ExportName: "widgets", Group: "example.dev", Version: "v1",
+		CRDs:     widgets("Cluster", "string"),
+		Verbs:    []Verb{{Resource: "widgets", Name: "query", ReadOnly: true}, {Resource: "widgets", Name: "mutate"}},
+		Endpoint: "widgets",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	export, err := LoadAPIExport(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := export.GetAnnotations()[ReadOnlyVerbsAnnotation]; got != "widgets/query" {
+		t.Fatalf("%s annotation = %q, want widgets/query", ReadOnlyVerbsAnnotation, got)
+	}
+}

@@ -18,6 +18,7 @@ package kcp
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -48,5 +49,93 @@ func TestWorkspaceAccessRulesReadAndCallOnly(t *testing.T) {
 				t.Errorf("the access role lets a client %s %s", verb, rule.Resources[0])
 			}
 		}
+	}
+}
+
+func TestAppBuilderRulesScopedToDevAppsOnly(t *testing.T) {
+	all := []string{"*"}
+	bound := []rbacv1.PolicyRule{
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"mcp"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/create-project"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/create-project-stream"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/create-readiness"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/development-templates"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/plan"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/view"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/checkpoints"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/files"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/files-content"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/files-raw"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/files-upload"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/scaffold"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/hydrate-workspace"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/restore-workspace"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/sync-development"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/restart-development"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/development-logs"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/development-status"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/preview"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/authorize-development-preview"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/thumbnail"}, Verbs: all},
+		// Duplicate entry when both agents and legacy apps are bound:
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios"}, Verbs: all},
+		// Must stay excluded:
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/request-development-addon"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/promote"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/publishing"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/integrations"}, Verbs: all},
+		{APIGroups: []string{"data-warehouse.railgrid.ai"}, Resources: []string{"tables"}, Verbs: all},
+		{APIGroups: []string{"extensions.railgrid.ai"}, Resources: []string{"addonrequests"}, Verbs: all},
+	}
+
+	got := appBuilderRules(bound)
+	gotApps := map[string][]string{}
+	gotCounts := map[string]int{}
+	for _, rule := range got {
+		if len(rule.APIGroups) == 0 {
+			continue
+		}
+		group := rule.APIGroups[0]
+		if group == "apis.kcp.io" || group == "core.kcp.io" {
+			continue
+		}
+		if group != "apps.ai.railgrid.ai" {
+			t.Fatalf("appBuilderRules leaked unexpected group %q: %+v", group, rule)
+		}
+		if len(rule.Resources) == 1 {
+			gotApps[rule.Resources[0]] = rule.Verbs
+			gotCounts[rule.Resources[0]]++
+		}
+	}
+
+	if !slices.Equal(gotApps["studios"], []string{"get", "list", "watch", "create"}) {
+		t.Errorf("studios verbs = %v, want [get list watch create]", gotApps["studios"])
+	}
+	if !slices.Equal(gotApps["projects"], []string{"get", "list", "watch"}) {
+		t.Errorf("projects verbs = %v, want [get list watch]", gotApps["projects"])
+	}
+	if !slices.Equal(gotApps["projects/preview"], []string{"get"}) {
+		t.Errorf("projects/preview verbs = %v, want [get]", gotApps["projects/preview"])
+	}
+	if !slices.Equal(gotApps["studios/create-project"], []string{"create"}) {
+		t.Errorf("studios/create-project verbs = %v, want [create]", gotApps["studios/create-project"])
+	}
+	if !slices.Equal(gotApps["projects/files-content"], []string{"get", "update", "delete"}) {
+		t.Errorf("projects/files-content verbs = %v, want [get update delete]", gotApps["projects/files-content"])
+	}
+	for res, count := range gotCounts {
+		if count != 1 {
+			t.Errorf("appBuilderRules emitted %d rules for %s, want 1", count, res)
+		}
+	}
+	for _, excluded := range []string{"projects/request-development-addon", "projects/promote", "projects/publishing", "projects/integrations"} {
+		if _, ok := gotApps[excluded]; ok {
+			t.Errorf("appBuilderRules must exclude %s", excluded)
+		}
+	}
+	if len(gotApps) != len(appBuilderAllowedVerbs) {
+		t.Errorf("got %d apps resources, want %d", len(gotApps), len(appBuilderAllowedVerbs))
 	}
 }

@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import test from 'node:test'
+import ts from 'typescript'
+
+const here = path.resolve(new URL('.', import.meta.url).pathname)
+
+async function load(file, modules = {}) {
+  const source = await readFile(path.join(here, file), 'utf8')
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  })
+  const mod = { exports: {} }
+  const require = name => {
+    if (!(name in modules)) throw new Error(`unexpected import ${name}`)
+    return modules[name]
+  }
+  new Function('module', 'exports', 'require', outputText)(mod, mod.exports, require)
+  return mod.exports
+}
+
+const links = await load('../addons/addonLinks.ts')
+const scripts = await load('../addons/addonScript.ts')
+const nav = await load('../portalkit/navigation.ts')
+const routes = await load('../addons/addonResourceRoutes.ts', { './addonScript': scripts })
+const citations = await load('resourceCitations.ts', {
+  '../addons/addonLinks': links,
+  '../portalkit/navigation': nav,
+  './addonScript': scripts,
+})
+void routes
+const clientMod = await load('agentClient.ts', { './resourceCitations': citations })
+const { createAgentChatClient, formatStructuredValue, projectAgentTurns } = clientMod
+
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+test('listSessions and getSnapshot unwrap result envelopes safely', async () => {
+  const calls = []
+  const client = createAgentChatClient({
+    cluster: '1rajltwx9yodkx9i',
+    fetch: async (url, init) => {
+      calls.push({ url, body: init?.body ? JSON.parse(init.body) : null })
+      if (url.endsWith('/sessions')) {
+        return jsonResponse({ result: { items: [{ id: 's-1', title: 'Bakehouse' }] } })
+      }
+      if (url.endsWith('/items')) {
+        return jsonResponse({
+          result: {
+            eventSeq: 12,
+            items: [{ id: 'u-1', type: 'user_message', status: 'completed', content: 'Top products' }],
+            turns: [{ id: 't-1', status: 'completed' }],
+            requests: [],
+          },
+        })
+      }
+      throw new Error(`unexpected url ${url}`)
+    },
+  }, 'bakehouse-bi-analyst')
+
+  const sessions = await client.listSessions({ limit: 10 })
+  assert.deepEqual(sessions, [{ id: 's-1', title: 'Bakehouse' }])
+  assert.deepEqual(calls[0].body, { input: { limit: 10 } })
+
+  const snap = await client.getSnapshot('s-1', { limit: 50 })
+  assert.equal(snap.eventSeq, 12)
+  assert.equal(snap.items.length, 1)
+  assert.equal(snap.turns.length, 1)
+})
+
+test('projectAgentTurns skips empty commentary cards, formats JSON args, and aggregates tool sources', () => {
+  const modelSource = {
+    object: {
+      group: 'semantic-ai.railgrid.ai',
+      version: 'v1alpha1',
+      resource: 'semanticmodels',
+      name: 'bakehouse-sales',
+      uid: '4921e695-afd4-4a11-b21e-000000000001',
+    },
+  }
+  const turns = projectAgentTurns(
+    [
+      { id: 'i1', turnID: 't1', type: 'user_message', status: 'completed', content: 'Top 5 products' },
+      // Empty commentary item emitted before tool calls — must not become an empty card.
+      { id: 'i2', turnID: 't1', type: 'agent_message', phase: 'commentary', status: 'completed', content: '' },
+      {
+        id: 'i3',
+        turnID: 't1',
+        type: 'tool_call',
+        status: 'completed',
+        content: '{"rows":[1]}',
+        data: {
+          callID: 'c1',
+          name: 'semantic-ai__list_models',
+          arguments: '{"limit":20}',
+          sources: [modelSource],
+        },
+      },
+      { id: 'i4', turnID: 't1', type: 'agent_message', phase: 'commentary', status: 'completed', content: '   ' },
+      {
+        id: 'i5',
+        turnID: 't1',
+        type: 'agent_message',
+        phase: 'final',
+        status: 'completed',
+        content: 'Top product is [Golden Gate Ginger](#resource=o_4921e695afd4).',
+      },
+    ],
+    [{ id: 't1', status: 'completed', workedMS: 9100 }],
+  )
+
+  assert.equal(turns.length, 1)
+  assert.equal(turns[0].userText, 'Top 5 products')
+  assert.equal(turns[0].assistantText, 'Top product is [Golden Gate Ginger](#resource=o_4921e695afd4).')
+  assert.equal(turns[0].activities.length, 1)
+  assert.equal(turns[0].activities[0].name, 'semantic-ai__list_models')
+  assert.equal(turns[0].activities[0].args, '{\n  "limit": 20\n}')
+  assert.equal(turns[0].activities[0].output, '{\n  "rows": [\n    1\n  ]\n}')
+  assert.equal(turns[0].sources.length, 1)
+  assert.equal(turns[0].sources[0].name, 'bakehouse-sales')
+  assert.equal(turns[0].inProgress, false)
+})
+
+test('formatStructuredValue leaves invalid JSON strings intact and pretty-prints valid ones', () => {
+  assert.equal(formatStructuredValue('{"a":1}'), '{\n  "a": 1\n}')
+  assert.equal(formatStructuredValue('{not json'), '{not json')
+})
+
+test('sendTurn and subscribeEvents stream frames and attach fallback seq/type', async () => {
+  const sent = []
+  const client = createAgentChatClient({
+    cluster: '1rajltwx9yodkx9i',
+    fetch: async (url, init) => {
+      if (url.endsWith('/turn')) {
+        sent.push(JSON.parse(init.body))
+        return jsonResponse({ result: { turn: { id: 't-9', status: 'queued' } } })
+      }
+      if (url.includes('/events?') && url.includes('afterSequence=5')) {
+        const enc = new TextEncoder()
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(enc.encode(': keepalive\n\n'))
+            controller.enqueue(enc.encode('id: 6\nevent: turn.completed\ndata: {"sessionID":"s-1","turnID":"t-9"}\n\n'))
+            controller.close()
+          },
+        })
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      throw new Error(`unexpected url ${url}`)
+    },
+  }, 'bakehouse-bi-analyst')
+
+  const turn = await client.sendTurn('s-1', 'Top 5 products', { clientRequestID: 'req-1' })
+  assert.equal(turn.id, 't-9')
+  assert.equal(sent[0].input.clientRequestID, 'req-1')
+
+  const events = []
+  await client.subscribeEvents('s-1', 5, ev => events.push(ev))
+  assert.equal(events.length, 1)
+  assert.equal(events[0].seq, 6)
+  assert.equal(events[0].type, 'turn.completed')
+  assert.equal(events[0].turnID, 't-9')
+})
+
+test('projectAgentTurns excludes reasoning/notice items and falls back on empty tool content', () => {
+  const turns = projectAgentTurns([
+    { id: 'u1', turnID: 't1', type: 'user_message', status: 'completed', content: 'Hi' },
+    { id: 'r1', turnID: 't1', type: 'reasoning', role: 'assistant', status: 'completed', content: 'INTERNAL CHAIN OF THOUGHT' },
+    { id: 'tc1', turnID: 't1', type: 'tool_call', status: 'completed', content: '', data: { name: 'exec', result: '{"ok":true}' } },
+  ])
+  assert.equal(turns.length, 1)
+  assert.equal(turns[0].assistantText, '')
+  assert.equal(turns[0].activities[0].output, '{\n  "ok": true\n}')
+})
+
+test('subscribeEvents ignores non-object JSON, non-numeric IDs, and stops cleanly on abort', async () => {
+  const ac = new AbortController()
+  const events = []
+  const client = createAgentChatClient({
+    cluster: 'c1',
+    fetch: async () => {
+      const enc = new TextEncoder()
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(enc.encode('data: null\n\n'))
+          controller.enqueue(enc.encode('data: "hello"\n\n'))
+          controller.enqueue(enc.encode('id: not-a-num\nevent: notice\ndata: {"turnID":"t1"}\n\n'))
+          controller.enqueue(enc.encode('data: {"turnID":"t2"}\n\n'))
+          controller.close()
+        },
+      })
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    },
+  }, 'assistant')
+
+  await client.subscribeEvents('s1', 0, ev => {
+    events.push(ev)
+    ac.abort()
+  }, { signal: ac.signal })
+
+  assert.equal(events.length, 1)
+  assert.equal(events[0].turnID, 't1')
+  assert.equal(events[0].seq, undefined)
+  assert.equal(events[0].type, 'notice')
+})

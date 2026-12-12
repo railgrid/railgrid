@@ -45,7 +45,7 @@ func (r *reconciler) reconcileEmbedded(ctx context.Context, p *operatorv1alpha1.
 	// kcp serves resources.KCPServingCertSecretName, which the hub
 	// sub-reconciler issues from the internal authority for the Service's
 	// names: the admin kubeconfig's server is one of them.
-	if blocked, err := r.ensurePublicRoute(ctx, p, publicRoute{service: hubService, port: resources.EmbeddedKCPPort, hostname: host}); err != nil {
+	if blocked, err := r.ensurePublicRoute(ctx, p, publicRoute{service: hubService, port: resources.EmbeddedKCPPort, hostname: host, sectionName: resources.EmbeddedKCPPortName}); err != nil {
 		return platform.Result{}, err
 	} else if blocked != nil {
 		return *blocked, nil

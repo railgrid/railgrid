@@ -2,7 +2,7 @@
 // for Threads and the docked Agents side panel when a workspace has 0 agents.
 
 import { chatModels, isHarnessProviderType, modelReady } from './agent-config'
-import { ApiError, type ApiClient } from './api'
+import { APP_BUILDER_ROLE, ApiError, type ApiClient } from './api'
 import type { AppStore } from './store'
 import type { Model } from './types'
 
@@ -94,7 +94,7 @@ export async function bootstrapWorkspaceAssistant(api: ApiClient, store: AppStor
   const modelName = pickDefaultChatModel(store)?.metadata.name || 'default'
 
   try {
-    await api.createAgent({
+    const created = await api.createAgent({
       metadata: { name: DEFAULT_WORKSPACE_AGENT },
       spec: {
         displayName: 'Workspace Assistant',
@@ -105,6 +105,9 @@ export async function bootstrapWorkspaceAssistant(api: ApiClient, store: AppStor
         },
       },
     })
+    if (typeof api.grantWorkspaceRole === 'function') {
+      await api.grantWorkspaceRole(created, APP_BUILDER_ROLE).catch(() => {})
+    }
   } catch (err) {
     if (!(err instanceof ApiError && err.status === 409)) {
       throw err

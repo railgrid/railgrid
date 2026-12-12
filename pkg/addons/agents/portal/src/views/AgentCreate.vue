@@ -36,7 +36,7 @@ import { validDigestCron } from '../agent-digest-cron'
 import FormSelect, { type FormSelectOption } from '@portal/portalkit/FormSelect.vue'
 import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import { mutate } from '../mutate'
-import { aiPageHref, edgesPageHref, errorMessage, type ApiClient } from '../api'
+import { APP_BUILDER_ROLE, aiPageHref, edgesPageHref, errorMessage, type ApiClient } from '../api'
 import type { AppStore } from '../store'
 import type { Route } from '../routes'
 import type { Agent, AgentSpec } from '../types'
@@ -139,6 +139,8 @@ const slotWiring = ref<Record<string, string>>({})
 const customPrompt = ref(false)
 const researchSpecialist = ref(false)
 const digestTimeMissing = ref(false)
+const appBuilderGrant = ref(false)
+const appBuilderTouched = ref(false)
 const settings = ref<HTMLDetailsElement | null>(null)
 const teamExamples = {
   'Platform team': 'We maintain Kubernetes clusters and help teams ship internal tools.',
@@ -180,6 +182,9 @@ const instructions = computed(() => selectedTemplate.value
   ? previewPrompt(selectedTemplate.value, effectiveParameters.value, promptSource.value)
   : promptSource.value)
 watch(selectedTemplate, current => {
+  if (!appBuilderTouched.value) {
+    appBuilderGrant.value = current?.metadata.name === 'workspace-assistant'
+  }
   if (!current) return
   backendType.value = templateRuntime(current) === 'Harness' ? 'harness' : 'model'
   if (!name.value.trim()) name.value = current.spec.suggestedName || current.metadata.name
@@ -210,6 +215,7 @@ function editInstructions(event: Event): void {
 interface TemplateDraft {
   name: string; systemPrompt: string; customPrompt: boolean; channel: string
   parameters: Record<string, string>; wiring: Record<string, string>; researchSpecialist: boolean; digestTimeMissing: boolean
+  appBuilderGrant: boolean; appBuilderTouched: boolean
 }
 const templateDrafts = new Map<string, TemplateDraft>()
 function switchTemplate(value: string): void {
@@ -217,6 +223,7 @@ function switchTemplate(value: string): void {
   templateDrafts.set(template.value, {
     name: name.value, systemPrompt: systemPrompt.value, customPrompt: customPrompt.value, channel: channel.value,
     parameters: { ...parameters.value }, wiring: { ...slotWiring.value }, researchSpecialist: researchSpecialist.value, digestTimeMissing: digestTimeMissing.value,
+    appBuilderGrant: appBuilderGrant.value, appBuilderTouched: appBuilderTouched.value,
   })
   const suggestion = selectedTemplate.value?.spec.suggestedName || selectedTemplate.value?.metadata.name
   const currentName = name.value === suggestion ? '' : name.value
@@ -226,6 +233,7 @@ function switchTemplate(value: string): void {
     systemPrompt: selectedTemplate.value ? '' : systemPrompt.value,
     customPrompt: Boolean(value && !template.value && systemPrompt.value.trim()),
     channel: '', parameters: {}, wiring: {}, researchSpecialist: false, digestTimeMissing: false,
+    appBuilderGrant: value === 'workspace-assistant', appBuilderTouched: false,
   }
   clearErrors()
   name.value = draft.name
@@ -236,6 +244,8 @@ function switchTemplate(value: string): void {
   slotWiring.value = { ...draft.wiring }
   researchSpecialist.value = draft.researchSpecialist || Boolean(draft.parameters.domain?.trim())
   digestTimeMissing.value = draft.digestTimeMissing
+  appBuilderGrant.value = draft.appBuilderGrant
+  appBuilderTouched.value = draft.appBuilderTouched
   template.value = value
   selectOnlyModel()
 }
@@ -446,15 +456,27 @@ async function submit(): Promise<void> {
   const authority = captureAuthority()
   busy.value = true
   let result: Agent | undefined
+  let grantWarning = ''
   try {
     result = await mutate(authority.store, {
-      run: () => authority.api.createAgent({ metadata: { name: normalizedName }, spec }),
+      run: async () => {
+        const out = await authority.api.createAgent({ metadata: { name: normalizedName }, spec })
+        if (appBuilderGrant.value && typeof authority.api.grantWorkspaceRole === 'function') {
+          try {
+            await authority.api.grantWorkspaceRole(out, APP_BUILDER_ROLE)
+          } catch (e) {
+            grantWarning = `Agent created, but could not grant app building access: ${errorMessage(e)}`
+          }
+        }
+        return out
+      },
       failure: 'Create failed',
       reload: ['agents'],
     })
   } finally {
     busy.value = false
   }
+  if (grantWarning && authorityIsCurrent(authority)) toast('error', grantWarning)
   if (result && authorityIsCurrent(authority)) emit('navigate', { kind: 'agent', name: normalizedName, tab: 'chat' }, 'replace')
 }
 
@@ -506,6 +528,9 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
     return `${schedule.spec.suspend ? 'Paused schedule' : 'Schedule'} ${schedule.metadata.name}${when ? ` (${when})` : ''}.${delivery}`
   })
   if (access.length) effects.push(`Background runs can use ${access.join(', ')}.`)
+  if (appBuilderGrant.value && effects.length > 0) {
+    effects.push('Grants railgrid:app-builder for development app creation.')
+  }
   const authority = captureAuthority()
 
   busy.value = true
@@ -523,6 +548,13 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
     created = await mutate(authority.store, {
       run: async () => {
         const out = await authority.api.createAgent(agent as Agent)
+        if (appBuilderGrant.value && typeof authority.api.grantWorkspaceRole === 'function') {
+          try {
+            await authority.api.grantWorkspaceRole(out, APP_BUILDER_ROLE)
+          } catch (e) {
+            failures.push(`Could not grant app building access: ${errorMessage(e)}`)
+          }
+        }
         for (const schedule of schedules) {
           try {
             await authority.api.createSchedule(schedule)
@@ -860,6 +892,22 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
                 <span v-if="errors.channel" id="agent-create-channel-error" class="agents-fielderr" role="alert">{{ errors.channel }}</span>
                 <span id="agent-create-channel-hint" class="agents-hint">{{ channelSlot?.description || 'Optional — where this agent messages you.' }}</span>
               </label>
+              <div class="agents-access-setting">
+                <label class="agents-check k-checkbox-hit">
+                  <input
+                    v-model="appBuilderGrant"
+                    class="k-checkbox"
+                    type="checkbox"
+                    :disabled="busy"
+                    aria-describedby="agent-create-app-builder-hint"
+                    @change="appBuilderTouched = true"
+                  />
+                  <span class="agents-check-copy">
+                    <span class="agents-access-setting__title">Allow building development apps</span>
+                    <span id="agent-create-app-builder-hint" class="agents-hint">Grants <code>railgrid:app-builder</code> so this agent can create and edit development projects (excludes production promotion and deletion).</span>
+                  </span>
+                </label>
+              </div>
             </section>
 
             <section v-if="!selectedTemplate" class="agents-create-section" aria-labelledby="agent-create-connections-heading">

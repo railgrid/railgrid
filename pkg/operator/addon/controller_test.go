@@ -132,6 +132,7 @@ func platform() *operatorv1alpha1.Platform {
 		Spec: operatorv1alpha1.PlatformSpec{
 			Version:     "v2.0.0",
 			ExternalURL: "https://console.example.com",
+			APIURL:      "https://api.example.com",
 			Gateway:     operatorv1alpha1.PlatformGateway{ParentRef: &operatorv1alpha1.GatewayParentReference{Name: "public"}},
 		},
 		Status: operatorv1alpha1.PlatformStatus{
@@ -669,8 +670,13 @@ func TestRequiredAddons(t *testing.T) {
 }
 
 func TestDependentsAreReconciledWhenARequirementChanges(t *testing.T) {
-	// apps requires ai too, but this one is another Platform's.
-	foreign := testAddon("apps", func(a *operatorv1alpha1.PlatformAddon) { a.Spec.PlatformRef.Name = "other" })
+	// foreign requires ai and code too, but this one is another Platform's.
+	foreign := testAddon("foreign", func(a *operatorv1alpha1.PlatformAddon) {
+		a.Spec.PlatformRef.Name = "other"
+		a.Spec.Custom = &operatorv1alpha1.CustomAddon{
+			Requires: []operatorv1alpha1.AddonRequirement{{Name: "ai"}, {Name: "code"}},
+		}
+	})
 	h := newHarness(t, testAddon("ai"), testAddon("edges"), testAddon("agents"), foreign, testAddon("code"))
 
 	var got []string
@@ -694,8 +700,8 @@ func TestDependentsAreReconciledWhenARequirementChanges(t *testing.T) {
 	for _, request := range h.reconciler.dependents(t.Context(), otherCode) {
 		otherGot = append(otherGot, request.Name)
 	}
-	if !slices.Equal(otherGot, []string{"apps"}) {
-		t.Fatalf("on platform other only apps uses code, got %v", otherGot)
+	if !slices.Equal(otherGot, []string{"foreign"}) {
+		t.Fatalf("on platform other only foreign uses code, got %v", otherGot)
 	}
 	unusedCode := testAddon("code", func(a *operatorv1alpha1.PlatformAddon) { a.Spec.PlatformRef.Name = "unused" })
 	if got := h.reconciler.dependents(t.Context(), unusedCode); len(got) != 0 {
@@ -896,7 +902,7 @@ func TestInitSuccessDeploysTheServer(t *testing.T) {
 	for name, want := range map[string]string{
 		catalog.ServeKubeconfigEnv: "/etc/railgrid/kubeconfig/kubeconfig",
 		catalog.PortEnv:            "8088",
-		catalog.ExternalURLEnv:     "https://console.example.com",
+		catalog.ExternalURLEnv:     "https://api.example.com",
 		"EXTRA":                    "1",
 		"RAILGRID_EDGES_ALLOW_UNVERIFIED_SSH_HOST_KEY": "true",
 	} {
@@ -1498,7 +1504,7 @@ func TestCustomAddon(t *testing.T) {
 	h.get("railgrid-addon-my-addon", deployment)
 	container := deployment.Spec.Template.Spec.Containers[0]
 	env := envOf(container)
-	if env[catalog.PortEnv].Value != "9000" || env[catalog.ExternalURLEnv].Value != "https://console.example.com" ||
+	if env[catalog.PortEnv].Value != "9000" || env[catalog.ExternalURLEnv].Value != "https://api.example.com" ||
 		env[catalog.ServeKubeconfigEnv].Value == "" {
 		t.Fatalf("common settings: %+v", container.Env)
 	}

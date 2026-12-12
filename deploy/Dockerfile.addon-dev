@@ -17,7 +17,7 @@
 # three scaffolds' builds, each a build context of its own (docker build
 # --build-context scaffold-<flavour>=<dir>, flavour base, database and
 # backend): `make docker-build-addon-dev` passes the ones the Templates pin,
-# a release its own exports.
+# a release its own exports, which its Templates pin.
 #
 # Both bases are build inputs so a release can pin them by digest: this image
 # runs tenant source.

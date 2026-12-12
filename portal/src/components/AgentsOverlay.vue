@@ -91,17 +91,9 @@ const activeAgentsChatAgent = computed(() => {
   if (section !== 'agents' || !agent || tab !== 'chat') return null
   return agent
 })
-const onAppsWorkspace = computed(() => {
-  if (route.name !== 'addon' || route.params.addon !== 'apps') return false
-  const [head, second] = routeSubPath()
-  if (!head) return false
-  if (head === '~new' || head === '~settings' || head === '~models') return false
-  if (head.startsWith('~')) return head === '~projects' && !!second
-  return true
-})
 const selectedOrOnlyAgent = computed(() => overlay.agent || (overlay.agents.length === 1 ? overlay.agents[0].name : null))
 const onSameAgentChat = computed(() => !!activeAgentsChatAgent.value && activeAgentsChatAgent.value === selectedOrOnlyAgent.value)
-const onFullScreenChatPage = computed(() => !!activeAgentsChatAgent.value || onAppsWorkspace.value)
+const onFullScreenChatPage = computed(() => !!activeAgentsChatAgent.value)
 
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
 const mobileLayout = computed(() => viewportWidth.value < 768)

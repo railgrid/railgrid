@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ApiError, type ApiClient } from './api'
+import { APP_BUILDER_ROLE, ApiError, type ApiClient } from './api'
 import type { AppStore } from './store'
 import type { Agent, Model, ModelProvider } from './types'
 import {
@@ -105,12 +105,17 @@ describe('workspaceBootstrap', () => {
     expect(noConfirmedChatModels(loadingStore)).toBe(false)
   })
 
-  it('creates Workspace Assistant with picked default model and refreshes agents', async () => {
+  it('creates Workspace Assistant with picked default model, grants app-builder, and refreshes agents', async () => {
     const store = makeStore({
       models: [makeModel('gpt-5', { ready: true, isDefault: true })],
     })
-    const createAgent = vi.fn(async (agent: Agent) => agent)
-    const api = { createAgent } as unknown as ApiClient
+    const createdAgent = {
+      metadata: { name: DEFAULT_WORKSPACE_AGENT, uid: 'uid-ws-1' },
+      spec: { displayName: 'Workspace Assistant', runtime: { type: 'Model', model: { modelRef: { name: 'gpt-5' } } } },
+    }
+    const createAgent = vi.fn(async () => createdAgent)
+    const grantWorkspaceRole = vi.fn(async () => {})
+    const api = { createAgent, grantWorkspaceRole } as unknown as ApiClient
 
     const name = await bootstrapWorkspaceAssistant(api, store)
     expect(name).toBe(DEFAULT_WORKSPACE_AGENT)
@@ -125,6 +130,7 @@ describe('workspaceBootstrap', () => {
         },
       },
     })
+    expect(grantWorkspaceRole).toHaveBeenCalledWith(createdAgent, APP_BUILDER_ROLE)
     expect(store.refresh).toHaveBeenCalledWith('agents')
   })
 

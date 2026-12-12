@@ -23,7 +23,7 @@ namespace of the object it is for, and owned by it.
 | Kind | What it is |
 |---|---|
 | `Platform` | One installation of Railgrid: where kcp comes from (`spec.kcp`: `embedded`, `operator` or `external`), how users sign in (`spec.identity`: the managed `dex` or an external `oidc` issuer), where add-ons get databases (`spec.database`: `managed` or `external`), the Gateway it is published through (`spec.gateway`), and the hub. |
-| `PlatformAddon` | One add-on of a Platform, named after the add-on: `edges`, `code`, `infrastructure`, `ai`, `apps`, `agents`, or any name with `spec.custom`. |
+| `PlatformAddon` | One add-on of a Platform, named after the add-on: `edges`, `code`, `infrastructure`, `ai`, `agents`, or any name with `spec.custom`. |
 | `RuntimeCluster` | A Kubernetes cluster, often another one, where the infrastructure add-on runs tenant workloads through kro. |
 | `PlatformService` | A platform service that is not an add-on, named after the service: a program with an API of its own in kcp that nobody binds from the catalog. |
 
@@ -79,8 +79,8 @@ so a set of them created together comes up in dependency order:
 
 - What an add-on requires is read from the Addon manifest it ships
   (`pkg/addons/<name>/assets/addon.yaml`), not written in the operator.
-  Today `apps` requires `ai`, `infrastructure` and `code`, and `agents`
-  requires `ai` and `edges`.
+  Today `agents` requires `ai` and `edges` (and optionally uses `infrastructure`
+  and `code`).
 - A PlatformAddon is reconciled again when another PlatformAddon, the
   Platform or a RuntimeCluster of its namespace changes, so it moves on as
   soon as what it waits for is `Available`.

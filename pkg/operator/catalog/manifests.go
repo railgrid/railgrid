@@ -16,7 +16,6 @@ import (
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	agentsassets "github.com/railgrid/railgrid/pkg/addons/agents/assets"
 	aiassets "github.com/railgrid/railgrid/pkg/addons/ai/assets"
-	appsassets "github.com/railgrid/railgrid/pkg/addons/apps/assets"
 	codeassets "github.com/railgrid/railgrid/pkg/addons/code/assets"
 	edgesassets "github.com/railgrid/railgrid/pkg/addons/edges/assets"
 	infrastructureassets "github.com/railgrid/railgrid/pkg/addons/infrastructure/assets"
@@ -31,7 +30,6 @@ var manifests = map[string][]byte{
 	"code":           codeassets.Addon,
 	"infrastructure": infrastructureassets.Addon,
 	"ai":             aiassets.Addon,
-	"apps":           appsassets.Addon,
 	"agents":         agentsassets.Addon,
 }
 

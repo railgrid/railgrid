@@ -415,6 +415,22 @@ func (t *turnState) outcome(ctx context.Context, reason error) (runtime.Outcome,
 		out.Status = runtime.StatusCanceled
 		return out, aborted.err
 	case errors.Is(reason, adk.ErrExceedMaxIterations):
+		if ctx.Err() != nil {
+			out.Status = runtime.StatusCanceled
+			return out, ctx.Err()
+		}
+		if t.sink != nil {
+			if err := t.sink.AssistantMessage(ctx, runtime.AssistantMessage{
+				Content: toolLimitNotice, Phase: assistant.PhaseFinal,
+			}); err != nil {
+				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+					out.Status = runtime.StatusCanceled
+					return out, err
+				}
+				out.Status = runtime.StatusFailed
+				return out, err
+			}
+		}
 		out.Status, out.Final = runtime.StatusCompleted, toolLimitNotice
 		return out, nil
 	case errors.As(reason, &canceled) || ctx.Err() != nil || errors.Is(reason, context.Canceled):

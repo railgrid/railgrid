@@ -1413,6 +1413,21 @@ func TestAuthoritativeSyncConvergesManagedDeletesAndReturnsEvidence(t *testing.T
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("stale revision status = %d body=%s, want 409", rec.Code, rec.Body.String())
 	}
+
+	// Authoritative full-file sync also deletes explicitly listed starter files even if absent from prior manifest.
+	if err := os.WriteFile(filepath.Join(workdir, "starter.go"), []byte("starter\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec, resp = doSync(t, srv, syncRequest{Files: second, DeletePaths: []string{"starter.go"}, SourceRevision: 3, SourceDigest: digest})
+	if rec.Code != http.StatusOK || !slices.Equal(resp.Deleted, []string{"starter.go"}) {
+		t.Fatalf("explicit delete on full sync = status %d response %+v", rec.Code, resp)
+	}
+	if _, err := os.Stat(filepath.Join(workdir, "starter.go")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("explicitly deleted starter file still exists: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workdir, "runtime.log")); err != nil {
+		t.Fatalf("unmanaged runtime file was deleted on full sync with deletePaths: %v", err)
+	}
 }
 
 func TestAuthoritativeSyncRebuildsInvalidManifestWithoutBroadDeletes(t *testing.T) {

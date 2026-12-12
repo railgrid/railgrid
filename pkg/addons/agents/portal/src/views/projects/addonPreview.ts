@@ -11,10 +11,20 @@ export function isAddonBound(addon: ProjectDevelopmentAddon | null | undefined):
   return Boolean(addon?.addon && addon?.binding === 'Bound')
 }
 
+export function canRequestDevelopmentAddon(addon: ProjectDevelopmentAddon | null | undefined): boolean {
+  return Boolean(
+    addon &&
+    !isAddonBound(addon) &&
+    addon.phase !== 'Deleting' &&
+    (addon.phase === 'Failed' || Boolean(addon.problem) || !addon.addon),
+  )
+}
+
 export function shouldPollDevelopmentAddon(addon: ProjectDevelopmentAddon | null | undefined): boolean {
   if (!addon) return false
   if (isAddonBound(addon)) return false
   if (addon.phase === 'Failed' || addon.phase === 'Deleting' || Boolean(addon.problem)) return false
+  if (!addon.phase && !addon.addon && !addon.binding) return false
   return true
 }
 
