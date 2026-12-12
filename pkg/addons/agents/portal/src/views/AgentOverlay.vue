@@ -115,11 +115,16 @@ function agentMenuItems(): HTMLButtonElement[] {
     : []
 }
 
-function openAgentMenu(): void {
+function openAgentMenu(focusLast = false): void {
   if (!agents.value.length || agentMenuOpen.value) return
   agentMenuOpen.value = true
   void nextTick(() => {
     const items = agentMenuItems()
+    if (!items.length) return
+    if (focusLast) {
+      items[items.length - 1]?.focus()
+      return
+    }
     const current = items.findIndex(item => item.getAttribute('aria-checked') === 'true')
     items[current >= 0 ? current : 0]?.focus()
   })
@@ -148,6 +153,11 @@ function onAgentTriggerKeydown(event: KeyboardEvent): void {
     closeAgentMenu(true)
     return
   }
+  if (!agentMenuOpen.value && event.key === 'ArrowUp') {
+    event.preventDefault()
+    openAgentMenu(true)
+    return
+  }
   if (!agentMenuOpen.value && (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ')) {
     event.preventDefault()
     openAgentMenu()
@@ -170,10 +180,10 @@ function onAgentMenuKeydown(event: KeyboardEvent): void {
   const current = items.indexOf(document.activeElement as HTMLButtonElement)
   if (event.key === 'ArrowDown') {
     event.preventDefault()
-    items[(current + 1) % items.length]?.focus()
+    items[current < 0 ? 0 : (current + 1) % items.length]?.focus()
   } else if (event.key === 'ArrowUp') {
     event.preventDefault()
-    items[(current - 1 + items.length) % items.length]?.focus()
+    items[current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length]?.focus()
   } else if (event.key === 'Home') {
     event.preventDefault()
     items[0]?.focus()
@@ -296,6 +306,14 @@ const livePageContext = computed(() => {
 })
 const livePageContextLabel = computed(() => formatPageContextLabel(livePageContext.value))
 const contextBadgeLabel = computed(() => activeProject.value || livePageContextLabel.value)
+const contextBadgeTitle = computed(() => {
+  if (activeProject.value) {
+    return livePageContextLabel.value
+      ? `Project: ${activeProject.value} · Page context: ${livePageContextLabel.value}`
+      : `Project: ${activeProject.value}`
+  }
+  return `Page context sent with your message: ${contextBadgeLabel.value}`
+})
 const showContextStrip = computed(() => Boolean(agent.value && (chatsOpen.value || threadID.value || contextBadgeLabel.value)))
 
 // Where "Open in Threads" leads: this conversation in the cross-agent Threads view.
@@ -316,7 +334,7 @@ const fullHref = computed(() => addonTargetHref(props.ctx, fullTarget.value))
 
 const menuItems = computed<ActionMenuItem[]>(() => {
   const primary: ActionMenuItem[] = [
-    ...(agent.value && threadID.value ? [{ id: 'rename-chat', label: 'Rename chat' }] : []),
+    ...(agent.value && threadID.value && !chatsOpen.value ? [{ id: 'rename-chat', label: 'Rename chat' }] : []),
     ...(agent.value && fullHref.value ? [{ id: 'open-threads', label: 'Open in Threads' }] : []),
   ]
   const settings: ActionMenuItem[] = [
@@ -517,7 +535,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
         <button
           v-if="agent && fullHref"
           type="button"
-          class="agents-overlay__icon-btn"
+          class="agents-overlay__icon-btn agents-overlay__expand-btn"
           title="Open in Threads"
           aria-label="Open in Threads"
           @click="leave(fullTarget)"
@@ -564,7 +582,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       <span
         v-else-if="contextBadgeLabel"
         class="agents-overlay__context-tag"
-        :title="`Page context sent with your message: ${contextBadgeLabel}`"
+        :title="contextBadgeTitle"
       >
         <span class="agents-overlay__context-dot" aria-hidden="true" />
         <span class="agents-overlay__context-text">{{ contextBadgeLabel }}</span>

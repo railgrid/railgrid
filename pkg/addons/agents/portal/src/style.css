@@ -2691,7 +2691,7 @@ railgrid-addon-agents .agents-turn-usage-btn.is-pinned {
 
 /* The console's Agents overlay: one agent's chat in the console's panel. */
 railgrid-addon-agents .agents-overlay { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-railgrid-addon-agents .agents-overlay__header { display: flex; align-items: center; gap: 6px; height: 44px; min-height: 44px; padding: 0 8px 0 10px; border-bottom: 1px solid var(--color-border-subtle); background: var(--color-surface-raised); flex-shrink: 0; }
+railgrid-addon-agents .agents-overlay__header { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 4px 8px 4px 10px; border-bottom: 1px solid var(--color-border-subtle); background: var(--color-surface-raised); flex-shrink: 0; }
 railgrid-addon-agents .agents-overlay__identity { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; }
 railgrid-addon-agents .agents-overlay__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--color-text-primary); }
 railgrid-addon-agents .agents-overlay__agent-wrap { position: relative; min-width: 0; max-width: 100%; display: inline-flex; align-items: center; }
@@ -2711,6 +2711,7 @@ railgrid-addon-agents .agents-overlay__agent-chev.is-open { transform: rotate(18
 railgrid-addon-agents .agents-overlay__agent-menu {
   position: absolute; top: calc(100% + 4px); left: 0; z-index: var(--k-layer-menu, 1000);
   min-width: 220px; max-width: min(280px, calc(100vw - 32px));
+  max-height: min(320px, calc(100vh - 96px)); overflow-y: auto; overscroll-behavior: contain;
 }
 railgrid-addon-agents .agents-overlay__agent-option { justify-content: space-between; color: var(--color-text-primary); }
 railgrid-addon-agents .agents-overlay__agent-option-copy { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
@@ -2762,7 +2763,7 @@ railgrid-addon-agents .agents-overlay__context-dot { width: 5px; height: 5px; bo
 railgrid-addon-agents .agents-overlay__context-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 railgrid-addon-agents .agents-overlay__empty { display: grid; gap: 12px; justify-items: start; padding: 16px; }
 railgrid-addon-agents .agents-overlay__chat { flex: 1 1 auto; min-height: 0; }
-railgrid-addon-agents .k-ai-message--assistant .k-ai-message__content { color: var(--color-text-primary, #e9e9f2); font-size: 13.5px; line-height: 1.6; }
+railgrid-addon-agents .agents-overlay .k-ai-turn-progress--divided > .k-ai-turn-progress__header { border-block-end: 0; padding-block-end: 0; margin-block-end: 0; }
 railgrid-addon-agents .agents-conversation-rail-shell--overlay { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; position: static; pointer-events: auto; }
 railgrid-addon-agents .agents-conversation-rail-shell--overlay > aside { display: flex; position: static; width: 100%; height: 100%; }
 railgrid-addon-agents .agents-conversation-rail-shell--overlay > .k-ai-conversation-rail { --k-ai-conversation-rail-width: 100%; width: 100%; max-width: none; flex: 1 1 auto; }
@@ -2770,12 +2771,16 @@ railgrid-addon-agents .agents-conversation-rail-shell--overlay > .k-ai-conversat
 railgrid-addon-agents .agents-conversation-rail-shell--overlay > .k-ai-conversation-rail.k-ai-conversation-rail--mobile-open > .k-ai-conversation-rail__panel--expanded { position: static; width: 100%; border-right: 0; }
 railgrid-addon-agents .agents-conversation-rail-shell--overlay .k-ai-conversation-rail__resize { display: none; }
 @media (pointer: coarse), (any-pointer: coarse) {
+  railgrid-addon-agents .agents-overlay__expand-btn { display: none; }
   railgrid-addon-agents .agents-overlay__icon-btn { width: 44px; height: 44px; min-height: 44px; }
   railgrid-addon-agents .agents-overlay__new-chat { width: 44px; height: 44px; min-height: 44px; }
   railgrid-addon-agents .agents-overlay__agent-trigger { min-height: 44px; }
   railgrid-addon-agents .agents-overlay__more .k-action-menu__trigger { width: 44px; height: 44px; min-height: 44px; flex-basis: 44px; }
   railgrid-addon-agents .agents-overlay__thread-btn,
   railgrid-addon-agents .agents-overlay__strip-back { min-height: 44px; }
+}
+@media (max-width: 420px) {
+  railgrid-addon-agents .agents-overlay__expand-btn { display: none; }
 }
 
 /* --- Consolidated Studio: Projects Directory, Overview Popover & Enriched Project Panes --- */

@@ -85,7 +85,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg',
     `${compiledOverlay}
     chatRef.value = chatSpiesArg
-    return { agent, activeProject, threadID, fullTarget, chatsOpen, agentMenuOpen, menuItems, selectMenu, selectAgentChoice, livePageContextLabel, contextBadgeLabel, showContextStrip, onSessionChange, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError }`,
+    return { agent, activeProject, threadID, fullTarget, chatsOpen, agentMenuOpen, agentMenuRef, agentTriggerRef, menuItems, selectMenu, selectAgentChoice, onAgentTriggerKeydown, onAgentMenuKeydown, livePageContextLabel, contextBadgeLabel, contextBadgeTitle, showContextStrip, onSessionChange, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError }`,
   )(
     computed, nextTick, () => {}, () => {}, ref, watch, FakeElement,
     {}, {}, {}, {}, {}, {}, {}, {},
@@ -218,11 +218,14 @@ describe('AgentOverlay', () => {
 
     view.onSessionChange({ id: 'thread-42', title: 'Investigate cluster' })
     expect(view.menuItems.value.some((i: { id: string }) => i.id === 'rename-chat')).toBe(true)
+    view.chatsOpen.value = true
+    expect(view.menuItems.value.some((i: { id: string }) => i.id === 'rename-chat')).toBe(false)
+    view.chatsOpen.value = false
     view.selectMenu('rename-chat')
     expect(view.chatSpies.startRename).toHaveBeenCalledTimes(1)
   })
 
-  it('switches agent via chromeless picker and surfaces pageContext in the secondary strip only when context or thread is active', () => {
+  it('switches agent via chromeless picker and differentiates project vs pageContext tooltip', () => {
     const view = mountOverlay('helper')
     expect(view.showContextStrip.value).toBe(false)
 
@@ -240,7 +243,51 @@ describe('AgentOverlay', () => {
     })
     expect(view.livePageContextLabel.value).toBe('instances · checkout')
     expect(view.contextBadgeLabel.value).toBe('instances · checkout')
+    expect(view.contextBadgeTitle.value).toBe('Page context sent with your message: instances · checkout')
     expect(view.showContextStrip.value).toBe(true)
+
+    const projView = mountOverlay('helper', 'checkout-app')
+    projView.overlayCtrl.pageContext = () => ({
+      workspace: 'WS',
+      addon: 'agents',
+      path: '/addons/agents/projects',
+      view: 'projects',
+    })
+    expect(projView.contextBadgeLabel.value).toBe('checkout-app')
+    expect(projView.contextBadgeTitle.value).toBe('Project: checkout-app · Page context: projects')
+  })
+
+  it('handles ArrowUp/ArrowDown keyboard navigation including empty/single focus safely', async () => {
+    const view = mountOverlay('helper')
+    const itemA = { focus: vi.fn(), getAttribute: () => 'true' } as unknown as HTMLButtonElement
+    const itemB = { focus: vi.fn(), getAttribute: () => 'false' } as unknown as HTMLButtonElement
+    view.agentMenuRef.value = {
+      querySelectorAll: () => [itemA, itemB],
+    } as unknown as HTMLElement
+
+    const origDoc = (globalThis as { document?: unknown }).document
+    ;(globalThis as { document?: unknown }).document = { activeElement: null }
+    try {
+      const triggerUp = { key: 'ArrowUp', preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent
+      view.onAgentTriggerKeydown(triggerUp)
+      expect(view.agentMenuOpen.value).toBe(true)
+      await nextTick()
+      expect(itemB.focus).toHaveBeenCalledTimes(1)
+
+      const menuUp = { key: 'ArrowUp', preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent
+      view.onAgentMenuKeydown(menuUp)
+      expect(itemB.focus).toHaveBeenCalledTimes(2)
+
+      const menuDown = { key: 'ArrowDown', preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent
+      view.onAgentMenuKeydown(menuDown)
+      expect(itemA.focus).toHaveBeenCalledTimes(1)
+
+      ;(globalThis as { document?: unknown }).document = { activeElement: itemA }
+      view.onAgentMenuKeydown(menuUp)
+      expect(itemB.focus).toHaveBeenCalledTimes(3)
+    } finally {
+      ;(globalThis as { document?: unknown }).document = origDoc
+    }
   })
 
   it('aborts pendingSend/pendingDraft dispatch if agent changes during nextTick', async () => {
