@@ -19,22 +19,91 @@ limitations under the License.
   bound lands here with ?addon=<name> (addons/addonNavigation.ts).
 -->
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AddonCatalog from '@/components/AddonCatalog.vue'
 import AppLayout from '@/components/AppLayout.vue'
+import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
+import { useAddonsStore } from '@/stores/addons'
 import { useTenantStore } from '@/stores/tenant'
 
 const tenant = useTenantStore()
+const addons = useAddonsStore()
 const route = useRoute()
 const router = useRouter()
+const { scopePath } = useScopedNavigation()
 const workspace = computed(() => tenant.activeWorkspace)
 const isAddon = computed(() => workspace.value?.type === 'Addon')
+const currentScope = computed(() => (tenant.orgUUID && workspace.value?.uuid ? `${tenant.orgUUID}:${workspace.value.uuid}` : ''))
 const missingAddon = computed(() => {
   const value = route.query.addon
   return typeof value === 'string' && /^[a-z0-9-]{1,63}$/.test(value) ? value : ''
 })
+const missingAddonBound = computed(() =>
+  Boolean(
+    missingAddon.value
+    && addons.loaded
+    && currentScope.value
+    && addons.scope === currentScope.value
+    && addons.withPages.some(row => row.name === missingAddon.value),
+  ),
+)
+const missingRefreshDone = ref(false)
+let refreshSeq = 0
+
+watch(
+  [missingAddon, isAddon, missingAddonBound, () => tenant.orgUUID, () => workspace.value?.uuid],
+  ([missing, addonWs, bound, orgUUID, workspaceUUID]) => {
+    if (!missing || addonWs || !orgUUID || !workspaceUUID) return
+    if (bound) {
+      missingRefreshDone.value = true
+      void router.replace(scopePath(`/addons/${missing}`))
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  [missingAddon, isAddon, () => tenant.orgUUID, () => workspace.value?.uuid],
+  ([missing, addonWs, orgUUID, workspaceUUID]) => {
+    refreshSeq++
+    const seq = refreshSeq
+    if (!missing || addonWs || !orgUUID || !workspaceUUID) {
+      missingRefreshDone.value = true
+      return
+    }
+    if (missingAddonBound.value) {
+      missingRefreshDone.value = true
+      return
+    }
+    const wantedScope = `${orgUUID}:${workspaceUUID}`
+    missingRefreshDone.value = false
+    const settled = () => {
+      if (seq === refreshSeq) missingRefreshDone.value = true
+    }
+    if (!addons.loading || addons.scope !== wantedScope) {
+      void addons.load(orgUUID, workspaceUUID).finally(settled)
+    } else {
+      missingRefreshDone.value = true
+    }
+  },
+  { immediate: true },
+)
+
+const showMissingNotice = computed(() =>
+  Boolean(
+    missingAddon.value
+    && !isAddon.value
+    && !missingAddonBound.value
+    && missingRefreshDone.value
+    && !addons.loading
+    && addons.loaded
+    && currentScope.value
+    && addons.scope === currentScope.value,
+  ),
+)
+
 function dismissMissingAddon() {
   const query = { ...route.query }
   delete query.addon
@@ -46,7 +115,7 @@ function dismissMissingAddon() {
   <AppLayout>
     <div class="mx-auto w-full max-w-5xl space-y-5">
       <InlineNotification
-        v-if="missingAddon && !isAddon"
+        v-if="showMissingNotice"
         tone="info"
         :title="`The ${missingAddon} add-on is not bound in this workspace`"
         message="The page you followed belongs to it. Bind it below to open its pages, or ask a workspace admin to."

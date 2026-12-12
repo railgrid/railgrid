@@ -353,6 +353,76 @@ func getUnstructured(t *testing.T, c client.Client, gvk schema.GroupVersionKind,
 	return obj
 }
 
+func TestClientCert(t *testing.T) {
+	ctx, platform, scheme := context.Background(), testPlatform(), pkiScheme(t)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(platform).Build()
+	pki := PKI{Client: c, APIReader: c, Scheme: scheme}
+
+	start := time.Now()
+	now = func() time.Time { return start }
+	t.Cleanup(func() { now = time.Now })
+
+	name := KCPAddonClientCertSecretName(platform)
+	req := ClientCertRequest{SecretName: name, Component: ComponentKCP, CommonName: KCPAddonClientName}
+	issued, err := pki.EnsureClientCert(ctx, platform, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := getSecret(t, c, platform, name)
+	if secret.Type != corev1.SecretTypeTLS || !controlledBy(secret, platform) {
+		t.Errorf("client Secret: type %s, owners %v", secret.Type, secret.OwnerReferences)
+	}
+	if !bytes.Equal(secret.Data[CACertKey], issued.CABundle) {
+		t.Errorf("%s is not the CA", CACertKey)
+	}
+
+	// A client certificate for the name, of the CA, and nothing a server
+	// could serve with.
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(issued.CABundle) {
+		t.Fatal("CA bundle is not PEM")
+	}
+	leaf, err := parseCertificate(secret.Data[TLSCertKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf.Subject.CommonName != KCPAddonClientName {
+		t.Errorf("common name %q, want %q", leaf.Subject.CommonName, KCPAddonClientName)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: start, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		t.Errorf("verifying as a client certificate: %v", err)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: start, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err == nil {
+		t.Error("the client certificate verifies as a serving certificate")
+	}
+	if key, err := parseKey(secret.Data[TLSKeyKey]); err != nil || !key.PublicKey.Equal(leaf.PublicKey) {
+		t.Errorf("key: %v", err)
+	}
+
+	// Asked again: nothing is written.
+	same, err := pki.EnsureClientCert(ctx, platform, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same.Hash != issued.Hash || !bytes.Equal(getSecret(t, c, platform, name).Data[TLSCertKey], secret.Data[TLSCertKey]) {
+		t.Error("an unchanged request issued the certificate again")
+	}
+
+	// Another name is another certificate.
+	renamed := req
+	renamed.CommonName = "someone-else"
+	other, err := pki.EnsureClientCert(ctx, platform, renamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Hash == issued.Hash {
+		t.Error("a changed common name kept the certificate")
+	}
+	if leaf, err := parseCertificate(getSecret(t, c, platform, name).Data[TLSCertKey]); err != nil || leaf.Subject.CommonName != "someone-else" {
+		t.Errorf("common name after the change: %v, %v", leaf, err)
+	}
+}
+
 func TestEnsureHTTPRoute(t *testing.T) {
 	ctx, platform := context.Background(), testGatewayPlatform()
 	c, scheme := gatewayClient(t, platform, HTTPRouteGVK)

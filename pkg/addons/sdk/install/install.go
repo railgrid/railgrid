@@ -148,6 +148,12 @@ func Bootstrap(ctx context.Context, opts Options) error {
 	if name := export.GetName(); name != opts.ExportName {
 		return fmt.Errorf("install: %s declares APIExport %q but init was configured for %q; re-run codegen", APIExportFileName, name, opts.ExportName)
 	}
+	// Everything from here on talks to kcp. Wait for it to answer first:
+	// init's pod is fresh, and the first dial may be refused for reasons
+	// that pass in seconds (waitReachable).
+	if err := waitReachable(ctx, opts.Config); err != nil {
+		return fmt.Errorf("install: %w", err)
+	}
 	owner, err := addonOwner(ctx, cl)
 	if err != nil {
 		return fmt.Errorf("install: %w", err)
@@ -669,8 +675,23 @@ func ApplyAPIExport(ctx context.Context, cl dynamic.Interface, export *unstructu
 	desired.SetResourceVersion(existing.GetResourceVersion())
 	desired.SetOwnerReferences(existing.GetOwnerReferences())
 	withOwner(desired, owner)
+	annotations := map[string]string{}
+	for k, v := range existing.GetAnnotations() {
+		annotations[k] = v
+	}
+	if val, ok := export.GetAnnotations()[ReadOnlyVerbsAnnotation]; ok && val != "" {
+		annotations[ReadOnlyVerbsAnnotation] = val
+	} else {
+		delete(annotations, ReadOnlyVerbsAnnotation)
+	}
+	if len(annotations) == 0 {
+		desired.SetAnnotations(nil)
+	} else {
+		desired.SetAnnotations(annotations)
+	}
 	if equality.Semantic.DeepEqual(existing.Object["spec"], desired.Object["spec"]) &&
-		equality.Semantic.DeepEqual(existing.GetOwnerReferences(), desired.GetOwnerReferences()) {
+		equality.Semantic.DeepEqual(existing.GetOwnerReferences(), desired.GetOwnerReferences()) &&
+		equality.Semantic.DeepEqual(existing.GetAnnotations(), desired.GetAnnotations()) {
 		return nil
 	}
 	if _, err := cl.Resource(apiExportGVR).Update(ctx, desired, metav1.UpdateOptions{}); err != nil {

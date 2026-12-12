@@ -57,6 +57,11 @@ const (
 	// conditionAccessReady is infrastructure's condition on an Instance
 	// saying whether its gate can serve the access asked for.
 	conditionAccessReady = "AccessReady"
+
+	// reasonAddonNoBrowserPreview is returned for add-on Templates, whose
+	// Instances serve kcp over end-to-end TLS rather than a standalone web UI.
+	reasonAddonNoBrowserPreview  = "addon_no_browser_preview"
+	addonNoBrowserPreviewMessage = "Add-on projects serve native pages inside the Railgrid Console rather than a standalone browser preview."
 )
 
 // previewURLResponse is the development preview's URL and whether it is
@@ -109,6 +114,12 @@ func authorizeState(p *appsv1alpha1.Project, target Target, preview previewURLRe
 // developmentPreview is the target Instance's URL (status.url), ready once
 // the edge serves it.
 func (s *server) developmentPreview(ctx context.Context, reader client.Reader, target Target) (previewURLResponse, error) {
+	if target.Addon {
+		return previewURLResponse{
+			Reason:  reasonAddonNoBrowserPreview,
+			Message: addonNoBrowserPreviewMessage,
+		}, nil
+	}
 	instance, err := readInstance(ctx, reader, target)
 	if apierrors.IsNotFound(err) {
 		return previewURLResponse{

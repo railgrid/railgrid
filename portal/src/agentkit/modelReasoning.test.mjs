@@ -89,5 +89,10 @@ test('AIAgentModelMenu and brand icon provide unified agent, model, and hover th
   assert.match(iconSource, /linearGradient/)
   assert.match(cssSource, /\.k-ai-model-menu__panel/)
   assert.match(cssSource, /\.k-ai-model-menu__submenu/)
-  assert.match(stylesSource, /AGENT_UI_VERSION = 70/)
+  const triggerRule = cssSource.match(/\.k-ai-model-menu__trigger\s*\{[^}]*\}/)?.[0] ?? ''
+  assert.match(triggerRule, /border:\s*0;/)
+  assert.match(triggerRule, /background:\s*transparent;/)
+  assert.doesNotMatch(triggerRule, /border-radius:\s*9999px/)
+  assert.match(cssSource, /--railgrid-agent-ui-version:\s*71;/)
+  assert.match(stylesSource, /AGENT_UI_VERSION = 71/)
 })

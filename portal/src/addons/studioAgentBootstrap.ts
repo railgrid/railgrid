@@ -1,9 +1,17 @@
 import { authFetch } from '@/auth/session'
+import {
+  APP_BUILDER_ROLE,
+  agentAppBuilderGrantName,
+  agentServiceAccountName,
+} from '../portalkit/agentIdentity'
 
 export const DEFAULT_WORKSPACE_AGENT = 'workspace-assistant'
+export { APP_BUILDER_ROLE, agentServiceAccountName }
+export const agentAppBuilderBindingName = agentAppBuilderGrantName
 
 const AGENTS_API = 'apis/agents.ai.railgrid.ai/v1alpha1/agents'
 const MODELS_API = 'apis/ai.railgrid.ai/v1alpha1/models'
+const CLUSTER_ROLE_BINDINGS_API = 'apis/rbac.authorization.k8s.io/v1/clusterrolebindings'
 
 interface KubeList<T> {
   items?: T[]
@@ -16,9 +24,117 @@ interface ModelItem {
 }
 
 interface AgentItem {
-  metadata?: { name?: string }
+  metadata?: { name?: string; uid?: string }
   spec?: { runtime?: { type?: string; model?: { modelRef?: { name?: string } } } }
-  status?: { conditions?: { type?: string; status?: string }[] }
+  status?: {
+    serviceAccount?: { namespace?: string; name?: string }
+    conditions?: { type?: string; status?: string }[]
+  }
+}
+
+interface RbacSubject {
+  kind: string
+  namespace?: string
+  name: string
+}
+
+interface ClusterRoleBindingItem {
+  apiVersion?: string
+  kind?: string
+  metadata?: { name?: string; resourceVersion?: string; labels?: Record<string, string>; ownerReferences?: unknown[] }
+  roleRef?: { apiGroup: string; kind: string; name: string }
+  subjects?: RbacSubject[]
+}
+
+function sameSubject(a: RbacSubject, b: RbacSubject): boolean {
+  return a.kind === b.kind && a.name === b.name && (a.namespace ?? '') === (b.namespace ?? '')
+}
+
+/**
+ * Binds `railgrid:app-builder` to the agent's ServiceAccount using the
+ * signed-in user's credentials so kcp's RBAC escalation check applies.
+ */
+export async function grantAppBuilderRole(
+  cluster: string,
+  agent: { name: string; uid?: string; serviceAccount?: { namespace?: string; name?: string } },
+): Promise<boolean> {
+  if (!cluster || !agent.name) return false
+  const saNamespace = agent.serviceAccount?.namespace || 'default'
+  const saName = agent.serviceAccount?.name || (agent.uid ? await agentServiceAccountName(agent.name, agent.uid) : '')
+  if (!saName) return false
+
+  const bindingName = agentAppBuilderBindingName(agent.name)
+  const bindingsURL = `/clusters/${encodeURIComponent(cluster)}/${CLUSTER_ROLE_BINDINGS_API}`
+  const subject: RbacSubject = { kind: 'ServiceAccount', namespace: saNamespace, name: saName }
+  const ownerReferences = agent.uid
+    ? [{ apiVersion: 'agents.ai.railgrid.ai/v1alpha1', kind: 'Agent', name: agent.name, uid: agent.uid }]
+    : undefined
+  const agentLabel = agent.name.slice(0, 63).replace(/[-_.]+$/, '')
+
+  try {
+    const createResp = await authFetch(bindingsURL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        apiVersion: 'rbac.authorization.k8s.io/v1',
+        kind: 'ClusterRoleBinding',
+        metadata: {
+          name: bindingName,
+          ...(agentLabel ? { labels: { 'agents.ai.railgrid.ai/agent': agentLabel } } : {}),
+          ...(ownerReferences ? { ownerReferences } : {}),
+        },
+        roleRef: {
+          apiGroup: 'rbac.authorization.k8s.io',
+          kind: 'ClusterRole',
+          name: APP_BUILDER_ROLE,
+        },
+        subjects: [subject],
+      }),
+    })
+    if (createResp.ok) return true
+    if (createResp.status !== 409) return false
+
+    const itemURL = `${bindingsURL}/${encodeURIComponent(bindingName)}`
+    const getResp = await authFetch(itemURL)
+    if (!getResp.ok) return false
+    const existing = (await getResp.json()) as ClusterRoleBindingItem
+    if (existing.roleRef?.kind !== 'ClusterRole' || existing.roleRef?.name !== APP_BUILDER_ROLE) {
+      return false
+    }
+    const existingOwners = existing.metadata?.ownerReferences ?? []
+    const hasStalePredecessorOwner = Boolean(agent.uid) && existingOwners.some(ref => {
+      const owner = ref as { kind?: string; name?: string; uid?: string }
+      return owner.kind === 'Agent' && owner.name === agent.name && Boolean(owner.uid) && owner.uid !== agent.uid
+    })
+    const existingSubjects = existing.subjects ?? []
+    const nextSubjects = hasStalePredecessorOwner
+      ? [subject]
+      : existingSubjects.some(s => sameSubject(s, subject))
+        ? existingSubjects
+        : [...existingSubjects, subject]
+    const nextOwnerRefs = hasStalePredecessorOwner
+      ? ownerReferences
+      : existingOwners.length
+        ? existingOwners
+        : ownerReferences
+    const putResp = await authFetch(itemURL, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...existing,
+        apiVersion: 'rbac.authorization.k8s.io/v1',
+        kind: 'ClusterRoleBinding',
+        metadata: {
+          ...existing.metadata,
+          ...(nextOwnerRefs ? { ownerReferences: nextOwnerRefs } : {}),
+        },
+        subjects: nextSubjects,
+      }),
+    })
+    return putResp.ok
+  } catch {
+    return false
+  }
 }
 
 function pickModelName(items: ModelItem[]): string | null {
@@ -128,10 +244,21 @@ export async function ensureWorkspaceAgent(
     }),
   })
 
-  if (createResp.ok || createResp.status === 409) {
-    if (createResp.status === 409) {
-      await syncWorkspaceAssistantModel(cluster)
+  if (createResp.ok) {
+    try {
+      const created = (await createResp.json()) as AgentItem
+      await grantAppBuilderRole(cluster, {
+        name: created.metadata?.name || DEFAULT_WORKSPACE_AGENT,
+        uid: created.metadata?.uid,
+        serviceAccount: created.status?.serviceAccount,
+      })
+    } catch {
+      // Best-effort: workspace-assistant still exists even if role grant fails or response is non-JSON.
     }
+    return DEFAULT_WORKSPACE_AGENT
+  }
+  if (createResp.status === 409) {
+    await syncWorkspaceAssistantModel(cluster)
     return DEFAULT_WORKSPACE_AGENT
   }
 

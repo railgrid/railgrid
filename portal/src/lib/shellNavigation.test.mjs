@@ -17,7 +17,6 @@ const addons = [
   { name: 'addon-0196abc', displayName: 'Team Tracker' },
   { name: 'agents', displayName: 'Agents', requires: ['ai', 'edges'], pages: [{ displayName: 'Activity', path: 'activity' }] },
   { name: 'ai', displayName: 'AI', logo: 'data:image/svg+xml;base64,AA==', pages: [{ displayName: 'Models', path: 'models' }, { displayName: 'Tool connections', path: 'tools' }] },
-  { name: 'apps', displayName: 'App Studio', requires: ['ai', 'infrastructure', 'code'] },
   { name: 'code', displayName: 'Code' },
   { name: 'edges', displayName: 'Edges' },
   { name: 'factory', displayName: 'Factory' },
@@ -51,12 +50,8 @@ test('WORK holds Projects, section=work add-ons, and org add-ons; all other add-
     children: [{ label: 'Activity', to: '/org/ws/addons/agents/activity' }],
   })
 
-  // Without agents bound, platform add-ons go to WORKSPACE unless section=work, and standalone apps still appears under WORK.
+  // Without agents bound, platform add-ons go to WORKSPACE unless section=work.
   assert.deepEqual(nav.addonNavGroups([addons[2]], scope).map(g => [g.key, g.label ?? null]), [['workspace', 'WORKSPACE']])
-  assert.deepEqual(
-    nav.addonNavGroups([addons[3]], scope).map(g => [g.key, g.label ?? null, g.items.map(i => i.label)]),
-    [['work', 'WORK', ['App Studio']]],
-  )
   // An org add-on can explicitly opt out into workspace.
   assert.deepEqual(
     nav.addonNavGroups([{ name: 'addon-custom', displayName: 'Custom Ops', section: 'workspace' }], scope).map(g => [g.key, g.items.map(i => i.label)]),

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { AppWindow, Loader2, Plus, Search, Trash2, X } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch, type Component } from 'vue'
+import { AppWindow, ArrowRight, ClipboardList, LayoutGrid, Loader2, Plus, Search, Trash2, TrendingUp, X } from 'lucide-vue-next'
+import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LayoutSelector from '@portal/portalkit/LayoutSelector.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
@@ -12,11 +13,27 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { readLayoutPreference, writeLayoutPreference, type LayoutMode } from '@portal/portalkit/layoutPreference'
 import { toast } from '@portal/portalkit/toast'
 import type { ApiClient } from '../api'
-import { deleteProject, getProjectThumbnail, getProjectView, type ProjectSummary } from '../projectsApi'
-import { offerNewProjectDraftHandoff } from '../projectAffinity'
+import {
+  deleteProject,
+  getProjectThumbnail,
+  getProjectView,
+  listDevelopmentTemplates,
+  type DevelopmentTemplate,
+  type ProjectDevelopmentAddon,
+  type ProjectSummary,
+} from '../projectsApi'
+import {
+  classifyProjectThumbnail,
+  tintTokenStyles,
+  type ProjectThumbnailDescriptor,
+  type ProjectThumbnailTint,
+} from '../projectThumbnailArchetype'
+import ProjectCardThumbnail from '../components/ProjectCardThumbnail.vue'
+import { offerNewProjectDraftHandoff, offerPendingProjectHandoff } from '../projectAffinity'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
 import { useAuthorityGuard, useStoreRevision } from '../vue/runtime'
+import ProjectAddonDialog from './projects/ProjectAddonDialog.vue'
 
 const props = defineProps<{ store: AppStore; api: ApiClient }>()
 const emit = defineEmits<{ navigate: [route: Route] }>()
@@ -32,6 +49,53 @@ const revision = useStoreRevision(() => props.store)
 const projectsSlice = computed(() => { revision.value; return props.store.projects })
 const projects = computed(() => projectsSlice.value.data)
 const projectsAvailable = computed(() => { revision.value; return props.store.projectsAvailable })
+const isFirstRun = computed(() =>
+  projectsAvailable.value && projectsSlice.value.hasSnapshot && projects.value.length === 0,
+)
+
+interface ProjectStarter {
+  id: string
+  title: string
+  description: string
+  badge: string
+  tint: 'violet' | 'sky' | 'emerald'
+  motif: 'columns' | 'chart' | 'table'
+  icon: Component
+  prompt: string
+}
+
+const PROJECT_STARTERS: readonly ProjectStarter[] = [
+  {
+    id: 'team-tracker',
+    title: 'Team tracker',
+    description: 'Track tasks, owners, and status with filters and quick inline updates.',
+    badge: 'Kanban + Filters',
+    tint: 'violet',
+    motif: 'columns',
+    icon: LayoutGrid,
+    prompt: 'Create a new project for a team task tracker with status columns (Backlog, In Progress, Review, Done), owner assignment, priority tags, search, and quick inline status updates.',
+  },
+  {
+    id: 'metrics-dashboard',
+    title: 'Metrics dashboard',
+    description: 'Visualize KPIs, weekly trends, and interactive filters in one view.',
+    badge: 'Charts + KPIs',
+    tint: 'sky',
+    motif: 'chart',
+    icon: TrendingUp,
+    prompt: 'Create a new project for an operations metrics dashboard with summary KPI cards, a weekly trend chart, date-range and team filters, and a sortable breakdown table.',
+  },
+  {
+    id: 'intake-queue',
+    title: 'Intake form & queue',
+    description: 'Collect structured requests and triage them in a live table.',
+    badge: 'Form + Triage',
+    tint: 'emerald',
+    motif: 'table',
+    icon: ClipboardList,
+    prompt: 'Create a new project for a request intake portal with a structured submission form, validation, automatic status tagging, and a triage queue where reviewers can approve or comment.',
+  },
+]
 
 const projectQuery = ref('')
 const projectLayout = ref<LayoutMode>(readLayoutPreference(PROJECTS_LAYOUT_PREFERENCE_KEY))
@@ -41,16 +105,30 @@ const deletingName = ref('')
 const deletingUID = ref('')
 const thumbnailURLs = ref<Record<string, string>>({})
 const thumbnailRevisions = new Map<string, string>()
+const refreshingThumbnails = ref<Record<string, boolean>>({})
+const templatesByName = ref<Record<string, DevelopmentTemplate>>({})
+const templatesLoadedCluster = ref('')
+const templatesUnknownChecked = new Set<string>()
+const nonAddonKeys = new Set<string>()
+const developmentAddons = ref<Record<string, ProjectDevelopmentAddon>>({})
+const addonDialogProject = ref<ProjectSummary | null>(null)
+const openingProjectKey = ref('')
 
 let hydrateGeneration = 0
 let hydrateController: AbortController | null = null
 let thumbnailTimer: number | undefined
 let thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
 let thumbnailWindowStart = 0
+let openingSerial = 0
 let unmounted = false
 
 function thumbKey(project: Pick<ProjectSummary, 'name' | 'uid'>): string {
   return `${project.name}:${project.uid ?? ''}`
+}
+
+function nonAddonKey(project: Pick<ProjectSummary, 'name' | 'uid' | 'template'>): string {
+  const template = project.template?.trim() || ''
+  return template ? `${thumbKey(project)}:${template}` : ''
 }
 
 function deleteThumbnail(key: string): void {
@@ -62,19 +140,49 @@ function deleteThumbnail(key: string): void {
     thumbnailURLs.value = next
   }
   thumbnailRevisions.delete(key)
+  setThumbnailRefreshing(key, false)
+}
+
+function setThumbnailRefreshing(key: string, active: boolean): void {
+  if (active) {
+    if (!refreshingThumbnails.value[key]) {
+      refreshingThumbnails.value = { ...refreshingThumbnails.value, [key]: true }
+    }
+    return
+  }
+  if (refreshingThumbnails.value[key]) {
+    const next = { ...refreshingThumbnails.value }
+    delete next[key]
+    refreshingThumbnails.value = next
+  }
 }
 
 function onThumbnailError(project: Pick<ProjectSummary, 'name' | 'uid'>): void {
   deleteThumbnail(thumbKey(project))
 }
 
+function templateFor(project: Pick<ProjectSummary, 'template'>): DevelopmentTemplate | null {
+  return project.template ? (templatesByName.value[project.template] ?? null) : null
+}
+
+function descriptorFor(project: Pick<ProjectSummary, 'name' | 'uid' | 'template'>): ProjectThumbnailDescriptor {
+  return classifyProjectThumbnail(project, templateFor(project), {
+    isAddon: Boolean(developmentAddons.value[thumbKey(project)]),
+  })
+}
+
 const filteredProjects = computed(() => {
   const q = projectQuery.value.trim().toLowerCase()
   if (!q) return projects.value
-  return projects.value.filter(project =>
-    `${project.displayName} ${project.description ?? ''} ${project.name} ${project.phase ?? ''}`.toLowerCase().includes(q),
-  )
+  return projects.value.filter((project) => {
+    const badge = descriptorFor(project).badgeLabel ?? ''
+    return `${project.displayName} ${project.description ?? ''} ${project.name} ${project.phase ?? ''} ${badge}`.toLowerCase().includes(q)
+  })
 })
+
+const filteredProjectEntries = computed<Array<{ project: ProjectSummary; descriptor: ProjectThumbnailDescriptor }>>(() =>
+  filteredProjects.value.map(project => ({ project, descriptor: descriptorFor(project) })),
+)
 
 const projectTableColumns = [
   { key: 'name', label: 'Project', primary: true, fullValue: (row: Record<string, unknown>) => String(row.displayName || row.name) },
@@ -117,12 +225,14 @@ function projectTimestamp(project: ProjectSummary): string {
   return formatRelativeTime(project.updatedAt || project.createdAt)
 }
 
-const projectTableRows = computed<Array<Record<string, unknown>>>(() => filteredProjects.value.map(project => ({
+const projectTableRows = computed<Array<Record<string, unknown>>>(() => filteredProjectEntries.value.map(({ project, descriptor }) => ({
   name: project.name,
   uid: project.uid ?? '',
   rowKey: `${project.name}:${project.uid ?? ''}`,
   displayName: project.displayName,
   description: project.description || project.name,
+  badgeLabel: descriptor.badgeLabel,
+  badgeTint: descriptor.tint,
   phase: isProjectDeleting(project) ? 'Deleting…' : project.phase || 'Pending',
   updated: projectTimestamp(project),
   deleting: isProjectDeleting(project),
@@ -141,8 +251,65 @@ function projectHref(name: string): string {
   return base ? `${base}/${path}` : path
 }
 
-function openProject(name: string): void {
-  emit('navigate', { kind: 'project', name })
+async function openProject(project: ProjectSummary): Promise<void> {
+  if (isProjectDeleting(project)) return
+  const key = thumbKey(project)
+  const cachedAddon = developmentAddons.value[key]
+  if (cachedAddon) {
+    openingSerial += 1
+    openingProjectKey.value = ''
+    addonDialogProject.value = project
+    return
+  }
+  const negKey = nonAddonKey(project)
+  if (negKey && nonAddonKeys.has(negKey)) {
+    openingSerial += 1
+    openingProjectKey.value = ''
+    emit('navigate', { kind: 'project', name: project.name })
+    return
+  }
+  if (openingProjectKey.value === key) return
+  const serial = ++openingSerial
+  openingProjectKey.value = key
+  const authority = captureAuthority()
+  try {
+    const view = await getProjectView(authority.api.ctx, project.name)
+    if (serial !== openingSerial || !authorityIsCurrent(authority) || unmounted || isProjectDeleting(project)) return
+    if (view.developmentAddon) {
+      if (negKey) nonAddonKeys.delete(negKey)
+      developmentAddons.value = { ...developmentAddons.value, [key]: view.developmentAddon }
+      addonDialogProject.value = project
+      return
+    }
+    const resolvedNegKey = nonAddonKey({ name: project.name, uid: project.uid, template: view.template || project.template })
+    if (resolvedNegKey) nonAddonKeys.add(resolvedNegKey)
+  } catch {
+    // Fall back to the project route if view metadata cannot be read here.
+  } finally {
+    if (serial === openingSerial && openingProjectKey.value === key) openingProjectKey.value = ''
+  }
+  if (serial !== openingSerial || !authorityIsCurrent(authority) || unmounted || isProjectDeleting(project)) return
+  emit('navigate', { kind: 'project', name: project.name })
+}
+
+function closeAddonDialog(): void {
+  openingSerial += 1
+  openingProjectKey.value = ''
+  addonDialogProject.value = null
+}
+
+function onAddonDialogUpdated(updated: ProjectDevelopmentAddon): void {
+  if (!addonDialogProject.value) return
+  const key = thumbKey(addonDialogProject.value)
+  developmentAddons.value = { ...developmentAddons.value, [key]: updated }
+}
+
+function openAddonProjectInThread(projectName: string): void {
+  openingSerial += 1
+  openingProjectKey.value = ''
+  addonDialogProject.value = null
+  offerPendingProjectHandoff(props.api.cluster, projectName)
+  emit('navigate', { kind: 'threads' })
 }
 
 function followProjectLink(event: MouseEvent, project: ProjectSummary | null): void {
@@ -152,16 +319,16 @@ function followProjectLink(event: MouseEvent, project: ProjectSummary | null): v
   }
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
-  openProject(project.name)
+  void openProject(project)
 }
 
 function enterProjectTableRow(row: Record<string, unknown>): void {
   const project = projectFromTableRow(row)
-  if (project && !isProjectDeleting(project)) openProject(project.name)
+  if (project && !isProjectDeleting(project)) void openProject(project)
 }
 
-function startCreateProject(): void {
-  offerNewProjectDraftHandoff(props.api.cluster)
+function startCreateProject(draft?: string): void {
+  offerNewProjectDraftHandoff(props.api.cluster, draft)
   emit('navigate', { kind: 'threads' })
 }
 
@@ -169,20 +336,66 @@ function revokeAllThumbnails(): void {
   for (const url of Object.values(thumbnailURLs.value)) URL.revokeObjectURL(url)
   thumbnailURLs.value = {}
   thumbnailRevisions.clear()
+  refreshingThumbnails.value = {}
 }
 
 function pruneThumbnails(): void {
   const live = new Set(projects.value.map(thumbKey))
+  const screenshotLive = new Set(
+    projects.value.filter(p => descriptorFor(p).supportsScreenshot).map(thumbKey),
+  )
   const next = { ...thumbnailURLs.value }
   let changed = false
   for (const key of Object.keys(next)) {
-    if (live.has(key)) continue
+    if (screenshotLive.has(key)) continue
     URL.revokeObjectURL(next[key])
     delete next[key]
     thumbnailRevisions.delete(key)
     changed = true
   }
   if (changed) thumbnailURLs.value = next
+
+  const nextRefreshing: Record<string, boolean> = {}
+  for (const [key, active] of Object.entries(refreshingThumbnails.value)) {
+    if (screenshotLive.has(key) && active) nextRefreshing[key] = true
+  }
+  refreshingThumbnails.value = nextRefreshing
+
+  const nextAddons = { ...developmentAddons.value }
+  let addonsChanged = false
+  for (const key of Object.keys(nextAddons)) {
+    if (live.has(key)) continue
+    delete nextAddons[key]
+    addonsChanged = true
+  }
+  if (addonsChanged) developmentAddons.value = nextAddons
+
+  const liveNonAddon = new Set(projects.value.map(nonAddonKey).filter(Boolean))
+  for (const key of [...nonAddonKeys]) {
+    if (!liveNonAddon.has(key)) nonAddonKeys.delete(key)
+  }
+}
+
+async function loadTemplates(cluster: string, neededTemplates: string[]): Promise<void> {
+  if (!neededTemplates.length || !projectsAvailable.value) return
+  const needsRefresh = templatesLoadedCluster.value !== cluster
+    || neededTemplates.some(name => !templatesByName.value[name] && !templatesUnknownChecked.has(name))
+  if (!needsRefresh) return
+  try {
+    const list = await listDevelopmentTemplates(props.api.ctx)
+    if (props.api.cluster !== cluster || unmounted) return
+    const next: Record<string, DevelopmentTemplate> = {}
+    for (const tmpl of list) next[tmpl.name] = tmpl
+    templatesByName.value = next
+    templatesLoadedCluster.value = cluster
+    for (const name of neededTemplates) {
+      if (next[name]) templatesUnknownChecked.delete(name)
+      else templatesUnknownChecked.add(name)
+    }
+  } catch {
+    if (props.api.cluster !== cluster || unmounted) return
+    for (const name of neededTemplates) templatesUnknownChecked.add(name)
+  }
 }
 
 async function hydrateThumbnails(generation: number, cluster: string): Promise<void> {
@@ -197,6 +410,9 @@ async function hydrateThumbnails(generation: number, cluster: string): Promise<v
     props.api.cluster === cluster &&
     projectLayout.value === 'grid' &&
     !unmounted
+  const neededTemplates = [...new Set(list.map(p => p.template?.trim() ?? '').filter(Boolean))]
+  await loadTemplates(cluster, neededTemplates)
+  if (!isCurrent()) return
   const retryNames = new Set<string>()
   let nextIndex = 0
 
@@ -214,19 +430,51 @@ async function hydrateThumbnails(generation: number, cluster: string): Promise<v
           retryNames.add(project.name)
           continue
         }
-        if (view.thumbnail?.refreshing) retryNames.add(project.name)
-        const rev = view.thumbnail?.revision ?? ''
-        if (!view.thumbnail?.available || !rev) {
+        if (view.developmentAddon) {
+          const negKey = nonAddonKey(project)
+          if (negKey) nonAddonKeys.delete(negKey)
+          developmentAddons.value = { ...developmentAddons.value, [key]: view.developmentAddon }
           deleteThumbnail(key)
           continue
         }
-        if (thumbnailRevisions.get(key) === rev && thumbnailURLs.value[key]) continue
+        const resolvedTemplate = view.template || project.template
+        const resolvedNegKey = nonAddonKey({ name: project.name, uid: project.uid, template: resolvedTemplate })
+        if (resolvedNegKey) nonAddonKeys.add(resolvedNegKey)
+        const resolvedDescriptor = classifyProjectThumbnail(
+          { template: resolvedTemplate },
+          resolvedTemplate ? (templatesByName.value[resolvedTemplate] ?? null) : null,
+        )
+        if (!resolvedDescriptor.supportsScreenshot) {
+          deleteThumbnail(key)
+          continue
+        }
+        const isRefreshing = Boolean(view.thumbnail?.refreshing)
+        if (isRefreshing) retryNames.add(project.name)
+        const rev = view.thumbnail?.revision ?? ''
+        if (!view.thumbnail?.available || !rev) {
+          setThumbnailRefreshing(key, isRefreshing)
+          const existing = thumbnailURLs.value[key]
+          if (existing) {
+            URL.revokeObjectURL(existing)
+            const next = { ...thumbnailURLs.value }
+            delete next[key]
+            thumbnailURLs.value = next
+          }
+          thumbnailRevisions.delete(key)
+          continue
+        }
+        if (thumbnailRevisions.get(key) === rev && thumbnailURLs.value[key]) {
+          setThumbnailRefreshing(key, false)
+          continue
+        }
+        setThumbnailRefreshing(key, isRefreshing)
         const blob = await getProjectThumbnail(props.api.ctx, project.name, rev, controller.signal)
         if (!isCurrent()) return
         const previous = thumbnailURLs.value[key]
         const url = URL.createObjectURL(blob)
         thumbnailRevisions.set(key, rev)
         thumbnailURLs.value = { ...thumbnailURLs.value, [key]: url }
+        setThumbnailRefreshing(key, false)
         if (previous) URL.revokeObjectURL(previous)
       } catch {
         if (isCurrent()) retryNames.add(project.name)
@@ -240,15 +488,21 @@ async function hydrateThumbnails(generation: number, cluster: string): Promise<v
   if (!isCurrent()) return
 
   if (retryNames.size === 0) {
+    window.clearTimeout(thumbnailTimer)
     thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
     thumbnailWindowStart = 0
+    refreshingThumbnails.value = {}
     return
   }
   if (!thumbnailWindowStart) thumbnailWindowStart = Date.now()
-  if (Date.now() - thumbnailWindowStart > THUMBNAIL_REFRESH_MAX_WINDOW_MS) return
+  if (Date.now() - thumbnailWindowStart > THUMBNAIL_REFRESH_MAX_WINDOW_MS) {
+    window.clearTimeout(thumbnailTimer)
+    refreshingThumbnails.value = {}
+    return
+  }
   window.clearTimeout(thumbnailTimer)
   thumbnailTimer = window.setTimeout(() => {
-    void hydrateThumbnails(hydrateGeneration, cluster)
+    void hydrateThumbnails(generation, cluster)
   }, thumbnailDelay)
   thumbnailDelay = Math.min(thumbnailDelay * 2, THUMBNAIL_REFRESH_MAX_DELAY_MS)
 }
@@ -263,6 +517,14 @@ watch(
     thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
     thumbnailWindowStart = 0
     revokeAllThumbnails()
+    templatesByName.value = {}
+    templatesLoadedCluster.value = ''
+    templatesUnknownChecked.clear()
+    nonAddonKeys.clear()
+    developmentAddons.value = {}
+    addonDialogProject.value = null
+    openingSerial += 1
+    openingProjectKey.value = ''
   },
 )
 
@@ -271,7 +533,7 @@ watch(
     () => props.api.cluster,
     projectLayout,
     projectsAvailable,
-    () => projects.value.map(p => `${p.name}:${p.uid ?? ''}:${p.updatedAt ?? ''}:${p.phase ?? ''}:${p.deleting ? '1' : '0'}`).join(','),
+    () => projects.value.map(p => `${p.name}:${p.uid ?? ''}:${p.template ?? ''}:${p.updatedAt ?? ''}:${p.phase ?? ''}:${p.deleting ? '1' : '0'}`).join(','),
   ],
   ([cluster, layout, available]) => {
     hydrateGeneration++
@@ -281,8 +543,13 @@ watch(
     thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
     thumbnailWindowStart = 0
     pruneThumbnails()
-    if (layout === 'grid' && projects.value.length && available) {
-      void hydrateThumbnails(hydrateGeneration, cluster)
+    if (projects.value.length && available) {
+      if (layout === 'grid') {
+        void hydrateThumbnails(hydrateGeneration, cluster)
+      } else {
+        const neededTemplates = [...new Set(projects.value.map(p => p.template?.trim() ?? '').filter(Boolean))]
+        void loadTemplates(cluster, neededTemplates)
+      }
     }
   },
   { immediate: true },
@@ -334,6 +601,7 @@ function removeProjectTableRow(row: Record<string, unknown>): void {
 
 onBeforeUnmount(() => {
   unmounted = true
+  openingSerial += 1
   hydrateController?.abort()
   hydrateController = null
   window.clearTimeout(thumbnailTimer)
@@ -344,7 +612,7 @@ onBeforeUnmount(() => {
 <template>
   <ResourcePage
     title="Projects"
-    kind="Studio Projects"
+    subtitle="Interactive apps built, previewed, and published from Threads."
     variant="collection"
     :loaded="projectsSlice.hasSnapshot"
     :loading="projectsSlice.loading"
@@ -355,13 +623,13 @@ onBeforeUnmount(() => {
   >
     <template #actions>
       <button
+        v-if="projectsAvailable && (projectsSlice.hasSnapshot || !!projectsSlice.error) && !isFirstRun"
         type="button"
         class="k-btn k-btn--primary"
-        :disabled="!projectsAvailable"
-        @click="startCreateProject"
+        @click="startCreateProject()"
       >
         <Plus :size="14" :stroke-width="2" aria-hidden="true" />
-        New Project
+        New project
       </button>
     </template>
 
@@ -374,7 +642,7 @@ onBeforeUnmount(() => {
           message="Core Agent chat works without App Projects. Bind the apps capability in your workspace to create, preview, and publish interactive applications."
         />
 
-        <div v-if="projectsAvailable && (projects.length > 0 || !projectsSlice.loaded || projectsSlice.loading)" class="agents-layout-toolbar agents-projects-toolbar">
+        <div v-if="projectsAvailable && projects.length > 0" class="agents-layout-toolbar agents-projects-toolbar">
           <label class="agents-layout-search agents-projects-search">
             <Search :size="16" :stroke-width="1.75" aria-hidden="true" />
             <input
@@ -408,10 +676,68 @@ onBeforeUnmount(() => {
         <template v-if="projectsAvailable">
           <LoadingSkeleton v-if="!projectsSlice.loaded && !projectsSlice.error" label="Loading projects…" />
 
+          <div v-else-if="isFirstRun" class="agents-projects-first-run">
+            <FirstRunGuide
+              title="Build your first project"
+              description="Describe an interactive app in Threads. Railgrid generates the code, runs a live preview in your workspace, and lets you publish it with one click."
+              primary-label="Start a project"
+              :steps="[]"
+              @primary="startCreateProject()"
+            >
+              <template #icon><AppWindow :stroke-width="1.75" aria-hidden="true" /></template>
+            </FirstRunGuide>
+
+            <section class="agents-project-starters" aria-labelledby="agents-project-starters-heading">
+              <div class="agents-project-starters__header">
+                <h2 id="agents-project-starters-heading">Start from an idea</h2>
+                <p class="agents-project-starters__hint">Opens Threads with an editable draft — nothing sends until you press Enter.</p>
+              </div>
+              <div class="agents-project-starters__grid">
+                <button
+                  v-for="starter in PROJECT_STARTERS"
+                  :key="starter.id"
+                  type="button"
+                  class="k-card agents-project-starter-card"
+                  :data-starter-id="starter.id"
+                  @click="startCreateProject(starter.prompt)"
+                >
+                  <span class="agents-project-starter-card__top">
+                    <span :class="['agents-project-starter-card__glyph', `is-${starter.tint}`]" aria-hidden="true">
+                      <component :is="starter.icon" :size="18" :stroke-width="1.8" />
+                    </span>
+                    <span class="agents-project-starter-card__badge">{{ starter.badge }}</span>
+                  </span>
+
+                  <span v-if="starter.motif === 'columns'" class="agents-project-starter-card__motif is-columns" aria-hidden="true">
+                    <span class="is-col"><span class="is-bar is-violet" /><span class="is-box" /></span>
+                    <span class="is-col"><span class="is-bar is-sky" /><span class="is-box" /></span>
+                    <span class="is-col"><span class="is-bar is-emerald" /><span class="is-box" /></span>
+                  </span>
+                  <span v-else-if="starter.motif === 'chart'" class="agents-project-starter-card__motif is-chart" aria-hidden="true">
+                    <span class="is-b1" /><span class="is-b2" /><span class="is-b3" /><span class="is-b4" /><span class="is-b5" />
+                  </span>
+                  <span v-else class="agents-project-starter-card__motif is-table" aria-hidden="true">
+                    <span class="is-row"><span class="is-dot is-active" /><span class="is-line" /></span>
+                    <span class="is-row"><span class="is-dot" /><span class="is-line is-short" /></span>
+                  </span>
+
+                  <span class="agents-project-starter-card__copy">
+                    <span class="agents-project-starter-card__title">{{ starter.title }}</span>
+                    <span class="agents-project-starter-card__desc">{{ starter.description }}</span>
+                  </span>
+                  <span class="agents-project-starter-card__cta">
+                    Draft in Threads
+                    <ArrowRight :size="14" :stroke-width="1.75" aria-hidden="true" />
+                  </span>
+                </button>
+              </div>
+            </section>
+          </div>
+
           <template v-else-if="projectLayout === 'grid'">
-            <div v-if="filteredProjects.length" class="agents-projects-grid">
+            <div v-if="filteredProjectEntries.length" class="agents-projects-grid">
               <article
-                v-for="project in filteredProjects"
+                v-for="{ project, descriptor } in filteredProjectEntries"
                 :key="`${project.name}:${project.uid ?? ''}`"
                 class="agents-project-thumb-card"
                 :aria-busy="isProjectDeleting(project) || undefined"
@@ -422,45 +748,23 @@ onBeforeUnmount(() => {
                   :href="isProjectDeleting(project) ? undefined : projectHref(project.name)"
                   @click="followProjectLink($event, project)"
                 >
-                  <div class="agents-project-thumb-card__preview">
-                    <img
-                      v-if="thumbnailURLs[thumbKey(project)]"
-                      :src="thumbnailURLs[thumbKey(project)]"
-                      :alt="`${project.displayName} app preview`"
-                      class="agents-project-thumb-card__img"
-                      @error="onThumbnailError(project)"
-                    />
-                    <div v-else class="agents-project-thumb-card__wireframe" aria-hidden="true">
-                      <div class="agents-project-thumb-card__wireframe-bg">
-                        <span class="is-sidebar" />
-                        <span class="is-main" />
-                        <span class="is-footer" />
-                      </div>
-                      <div class="agents-project-thumb-card__wireframe-dots">
-                        <span class="is-danger" />
-                        <span class="is-warning" />
-                        <span class="is-success" />
-                      </div>
-                      <div class="agents-project-thumb-card__wireframe-body">
-                        <span class="is-heading" />
-                        <div class="is-tiles">
-                          <span />
-                          <span />
-                          <span />
-                        </div>
-                        <div class="is-lines">
-                          <span class="is-line-1" />
-                          <span class="is-line-2" />
-                          <span class="is-line-3" />
-                        </div>
-                      </div>
-                      <span class="agents-project-thumb-card__wireframe-badge">
-                        <AppWindow :size="15" :stroke-width="1.75" />
-                      </span>
-                    </div>
-                  </div>
+                  <ProjectCardThumbnail
+                    :project="project"
+                    :template="templateFor(project)"
+                    :is-addon="Boolean(developmentAddons[thumbKey(project)])"
+                    :thumbnail-url="thumbnailURLs[thumbKey(project)]"
+                    :refreshing="Boolean(refreshingThumbnails[thumbKey(project)])"
+                    @image-error="onThumbnailError(project)"
+                  />
                   <div class="agents-project-thumb-card__body">
-                    <div class="agents-project-thumb-card__title">{{ project.displayName }}</div>
+                    <div class="agents-project-thumb-card__title">
+                      <span class="agents-project-thumb-card__title-text">{{ project.displayName }}</span>
+                      <span
+                        v-if="descriptor.badgeLabel"
+                        class="agents-project-addon-tag"
+                        :style="tintTokenStyles(descriptor.tint)"
+                      >{{ descriptor.badgeLabel }}</span>
+                    </div>
                     <div class="agents-project-thumb-card__desc">{{ project.description || project.name }}</div>
                     <div class="agents-project-thumb-card__footer">
                       <StatusBadge
@@ -497,16 +801,6 @@ onBeforeUnmount(() => {
               </article>
             </div>
 
-            <div v-else-if="projects.length === 0 && !projectsSlice.error" class="k-card agents-projects-empty">
-              <AppWindow :size="24" :stroke-width="1.6" aria-hidden="true" />
-              <h3>No projects yet</h3>
-              <p class="muted">Describe an app to start your first project.</p>
-              <button type="button" class="k-btn k-btn--primary" @click="startCreateProject">
-                <Plus :size="14" :stroke-width="2" aria-hidden="true" />
-                New Project
-              </button>
-            </div>
-
             <div v-else-if="projects.length > 0" class="agents-projects-empty-filter">
               No projects match this search.
             </div>
@@ -527,14 +821,22 @@ onBeforeUnmount(() => {
             @row-click="enterProjectTableRow"
           >
             <template #name="{ row }">
-              <component
-                :is="row.deleting ? 'span' : 'a'"
-                :class="{ 'k-table-resource-link': !row.deleting }"
-                :href="row.deleting ? undefined : projectHref(String(row.name))"
-                @click.stop="followProjectLink($event, projectFromTableRow(row))"
-              >
-                <strong>{{ String(row.displayName || row.name) }}</strong>
-              </component>
+              <div class="agents-project-table-name">
+                <component
+                  :is="row.deleting ? 'span' : 'a'"
+                  class="agents-project-thumb-card__title-text"
+                  :class="{ 'k-table-resource-link': !row.deleting }"
+                  :href="row.deleting ? undefined : projectHref(String(row.name))"
+                  @click.stop="followProjectLink($event, projectFromTableRow(row))"
+                >
+                  <strong>{{ String(row.displayName || row.name) }}</strong>
+                </component>
+                <span
+                  v-if="row.badgeLabel"
+                  class="agents-project-addon-tag"
+                  :style="tintTokenStyles(row.badgeTint as ProjectThumbnailTint)"
+                >{{ String(row.badgeLabel) }}</span>
+              </div>
               <span class="agents-project-table-desc">{{ String(row.description || row.name) }}</span>
             </template>
             <template #phase="{ value }">
@@ -555,6 +857,18 @@ onBeforeUnmount(() => {
           </ResourceTable>
         </template>
       </div>
+
+      <ProjectAddonDialog
+        :open="!!addonDialogProject"
+        :api="api"
+        :project-name="addonDialogProject?.name || ''"
+        :project-display-name="addonDialogProject?.displayName"
+        :template-name="addonDialogProject?.template"
+        :initial-addon="addonDialogProject ? developmentAddons[thumbKey(addonDialogProject)] ?? null : null"
+        @close="closeAddonDialog"
+        @open-thread="openAddonProjectInThread"
+        @updated="onAddonDialogUpdated"
+      />
     </template>
   </ResourcePage>
 </template>

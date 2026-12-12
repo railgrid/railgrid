@@ -42,10 +42,12 @@ package addonflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -256,27 +258,42 @@ func (t *turnTools) requestDevelopment(ctx context.Context, c dynamic.Interface)
 	if p == nil {
 		return "", fmt.Errorf("the project %s cannot be read", t.project)
 	}
+	if p.DeletionTimestamp != nil {
+		return "", fmt.Errorf("the project %s is being deleted", p.Name)
+	}
 	if _, ok := t.addonTemplate(ctx, p); !ok {
 		return "", fmt.Errorf("the project's sandbox does not run an add-on Template (addon, addon-database, addon-backend): it serves no add-on")
 	}
-	ar, failed := addonrequests.EnsureDevelopment(ctx, c, t.person.GetName(), p, developmentWait)
+	ar, failed := addonrequests.RetryDevelopment(ctx, c, t.person.GetName(), p, developmentWait)
+	if failed != nil && errors.Is(failed, addonrequests.ErrRefused) {
+		return "", failed
+	}
+	origUID := p.UID
+	origTemplate := p.Spec.Template.DeepCopy()
 	for attempt := 0; ; attempt++ {
-		changed, err := addonrequests.Record(p, ar, failed)
+		candidate := p.DeepCopy()
+		changed, err := addonrequests.Record(candidate, ar, failed)
 		if err != nil {
 			return "", err
 		}
 		if !changed {
 			break
 		}
-		if err = t.projects.Update(ctx, p); err == nil {
+		if err = t.projects.Update(ctx, candidate); err == nil {
+			p = candidate
 			break
 		}
 		if !apierrors.IsConflict(err) || attempt >= 3 {
 			return "", fmt.Errorf("recording the development add-on on the project: %w", err)
 		}
-		if err := t.projects.Get(ctx, client.ObjectKey{Name: t.project}, p); err != nil {
+		var latest appsv1alpha1.Project
+		if err := t.projects.Get(ctx, client.ObjectKey{Name: t.project}, &latest); err != nil {
 			return "", err
 		}
+		if latest.DeletionTimestamp != nil || latest.UID != origUID || !apiequality.Semantic.DeepEqual(latest.Spec.Template, origTemplate) {
+			return "", fmt.Errorf("project %s changed while recording development add-on", t.project)
+		}
+		p = &latest
 	}
 	if failed != nil {
 		return "", failed
@@ -393,5 +410,5 @@ func (s *Server) DevelopmentAddon(ctx context.Context, cluster string, caller us
 	if err != nil {
 		return nil, err
 	}
-	return addonrequests.EnsureDevelopment(ctx, c, caller.GetName(), p, developmentWait)
+	return addonrequests.RetryDevelopment(ctx, c, caller.GetName(), p, developmentWait)
 }

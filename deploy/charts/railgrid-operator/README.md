@@ -23,8 +23,8 @@ Kubernetes 1.29 or later. The rest depends on what the `Platform` asks for:
 | `spec.kcp.embedded`, managed Dex, managed Postgres (the defaults) | A default StorageClass (or `storageClassName` in the spec) for two volumes: kcp's data and Postgres'. Nothing else from this table's other rows, apart from the Gateway below. |
 | `spec.gateway.manageRoutes: true` (the default) | Gateway API with `HTTPRoute` (v1) and `BackendTLSPolicy` (v1, or v1alpha3 on an older release), a Gateway controller that implements both, and a `Gateway` you created: the operator installs neither. See [The Gateway](#the-gateway) below for what the Gateway and the cluster's DNS have to do. |
 | `spec.gateway.manageRoutes: false` | No Gateway API. You route to the Services named in `status.services` yourself. |
-| `spec.kcp.operator` | [kcp-operator](https://github.com/kcp-dev/kcp-operator) and cert-manager, both installed and running, and an etcd the spec points at: the operator runs none. |
-| `spec.kcp.external` | A kcp you run. The operator publishes the proxy mappings that kcp must load in ConfigMap `<platform>-kcp-hub-mappings`; applying them, and making that kcp trust the platform's issuer, is yours to do. |
+| `spec.kcp.operator` | [kcp-operator](https://github.com/kcp-dev/kcp-operator) and cert-manager, both installed and running, and an etcd the spec points at: the operator runs none. The shards run the kcp build the hub embeds (`ghcr.io/railgrid/kcp`, tagged with its commit), not the kcp release kcp-operator would pick: they are started with that build's flags and serve the add-ons' custom subresources. `spec.images["kcp"]` overrides it with another build of the same code. |
+| `spec.kcp.external` | A kcp you run. The operator publishes the proxy mappings that kcp must load in ConfigMap `<platform>-kcp-hub-mappings`; applying them, and making that kcp trust the platform's issuer, is yours to do. So is giving it the client certificate it presents to the add-ons' servers, Secret `<platform>-kcp-addon-client`: its `tls.crt` and `tls.key` as `--virtual-resource-endpoint-client-cert-file` and `--virtual-resource-endpoint-client-key-file`, its `ca.crt` as `--virtual-resource-endpoint-ca-file`. Without them that kcp cannot serve what an add-on exports through it (its pages, its MCP server). With `spec.kcp.embedded` and `spec.kcp.operator` the operator wires this itself. |
 | `spec.database.external` | A Postgres and a Secret with an admin `postgres://` URL. |
 | `spec.identity.oidc` | An OIDC issuer with a public client for the platform. |
 
@@ -48,12 +48,27 @@ channel) and Envoy Gateway v1.8.3; `make e2e-operator` repeats that run on a
 kind cluster (`hack/dev/operator-e2e.sh`). Whatever the controller, four
 things have to hold, and the operator checks none of them for you:
 
-1. **A listener that terminates TLS for the host of `spec.externalURL`** and
-   admits routes from the Platform's namespace (`allowedRoutes`). The operator
-   attaches two HTTPRoutes to it: `/dex` to the managed Dex over plain HTTP,
-   and everything else to kcp over TLS, with a `BackendTLSPolicy` that names
-   the operator's internal CA (ConfigMap `<platform>-internal-ca-bundle`). A
-   controller without `BackendTLSPolicy` cannot publish kcp.
+1. **Listeners that terminate TLS for the hosts of `spec.externalURL` and
+   `spec.apiURL`** and admit routes from the Platform's namespace
+   (`allowedRoutes`). The platform has two public addresses. `externalURL`
+   is the console: the hub serves it, and nothing else, at the root of
+   that host. `apiURL` is kcp's API: every `/services` path, the sign-in,
+   the MCP endpoints and the billing webhook included; kubeconfigs point at
+   it, the identity provider redirects back to it, the console calls it
+   across origins. The operator attaches three HTTPRoutes: on the
+   console's host, `/dex` to the managed Dex over plain HTTP and everything
+   else to the hub's web port; on the API's host, everything to kcp. The
+   two TLS backends each get a `BackendTLSPolicy` that names the operator's
+   internal CA (ConfigMap `<platform>-internal-ca-bundle`); a controller
+   without `BackendTLSPolicy` cannot publish either. With `spec.kcp.operator`
+   kcp's front proxy forwards the sign-in, the app sign-in and the billing
+   webhook without authenticating the caller (`--unauthenticated-paths`,
+   set by the operator), since the hub does that itself or the request
+   carries the provider's signature; it allows the console's origin
+   (`--cors-allowed-origins`). An external kcp has to be told both by its
+   administrator. With `manageRoutes: false`, send the console's host to
+   `status.services.console` and the API's to `status.services.frontProxy`
+   yourself.
 2. **The public URL answers from inside the cluster, under the same host and
    the same port.** The hub and kcp fetch the issuer's discovery document and
    keys from `spec.externalURL` + `/dex`, because that is the issuer the
@@ -93,16 +108,17 @@ things have to hold, and the operator checks none of them for you:
    The hub and kcp verify the issuer at the public URL against it, and the
    edges add-on hands it to the edge agents it enrolls.
 4. **No request timeout on kcp's route.** The operator sets
-   `timeouts.request` and `timeouts.backendRequest` to `0s` on the route to
-   kcp, for watches, `exec` and tunnels; a controller that ignores
-   `HTTPRoute` timeouts needs its own setting for long-lived requests.
+   `timeouts.request` and `timeouts.backendRequest` to `0s` on the routes,
+   on kcp's for watches, `exec`, tunnels and MCP tool calls that stream
+   their answer; a controller that ignores `HTTPRoute` timeouts needs its
+   own setting for long-lived requests.
 
 ### Images
 
 A Platform runs `<spec.imageRegistry>/railgrid-<component>:<spec.version>`
 for the hub (`railgrid-hub`), the managed Dex (`railgrid-dex`) and each add-on
 (`railgrid-edges`, `railgrid-code`, `railgrid-infrastructure`, `railgrid-ai`,
-`railgrid-apps`, `railgrid-agents`). `spec.images` overrides one component
+`railgrid-agents`). `spec.images` overrides one component
 with a full image name. The managed Postgres runs `postgres:17` unless the
 spec says otherwise.
 
@@ -217,6 +233,7 @@ metadata:
 spec:
   version: v2.0.0
   externalURL: https://console.example.com
+  apiURL: https://api.example.com
   kcp:
     embedded: {}
   gateway:
@@ -302,9 +319,9 @@ runtime kind; to list and delete pods and get and delete Jobs; and, with
 tenant network isolation on, to manage and **list/watch** NetworkPolicies. The
 add-on's README has the full table. A cluster-admin kubeconfig covers it.
 
-Add-ons that build on others wait for them: `apps` needs `ai`,
-`infrastructure` and `code`; `agents` needs `ai` and `edges`. Create a
-`PlatformAddon` for each; the order you create them in does not matter.
+Add-ons that build on others wait for them: `agents` needs `ai` and `edges` (and
+optionally uses `infrastructure` and `code`). Create a `PlatformAddon` for each;
+the order you create them in does not matter.
 
 ### A platform service
 

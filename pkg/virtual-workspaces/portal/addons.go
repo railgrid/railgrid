@@ -37,7 +37,7 @@ import (
 // (OrganizationAddonsPrefix). It is part of the console's own origin
 // and path, so the console's Content-Security-Policy ('self') covers it and
 // no other address ever has to be allowed to run script there.
-const AddonsPrefix = PathPrefix + "/addons/"
+const AddonsPrefix = "/addons/"
 
 // AddonUIFiles is where an add-on's micro-frontend is read from: each file
 // is URL joined with its name, read with Transport. For an add-on it is the

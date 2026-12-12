@@ -85,12 +85,41 @@ func TestWorkspaceOwnersFollowTheAdmins(t *testing.T) {
 // may ask for an add-on.
 func TestOnlyTheAdminRoleGrantsAddonRequests(t *testing.T) {
 	for name, rules := range map[string][]rbacv1.PolicyRule{
-		"tenant-admin": tenantAdminRules(), "workspace-tools": workspaceToolsRules(nil), "workspace-access": workspaceAccessRules(nil), "add-on authors": orgAddonRules(),
+		"tenant-admin": tenantAdminRules(), "workspace-tools": workspaceToolsRules(nil), "workspace-access": workspaceAccessRules(nil), "app-builder": appBuilderRules(nil), "add-on authors": orgAddonRules(),
 	} {
 		for _, rule := range rules {
 			if slices.Contains(rule.Resources, "addonrequests") || (slices.Contains(rule.APIGroups, "extensions.railgrid.ai") && slices.Contains(rule.Resources, "*")) {
 				t.Errorf("%s grants AddonRequests: %+v", name, rule)
 			}
 		}
+	}
+}
+
+func TestWorkspaceAccessRulesIncludeDeclaredReadOnlySubresourcesOnly(t *testing.T) {
+	bound := []rbacv1.PolicyRule{
+		{APIGroups: []string{"data-warehouse.railgrid.ai"}, Resources: []string{"tables"}, Verbs: []string{"*"}},
+		{APIGroups: []string{"data-warehouse.railgrid.ai"}, Resources: []string{"tables/execute-sql"}, Verbs: []string{"*"}},
+		{APIGroups: []string{"data-warehouse.railgrid.ai"}, Resources: []string{"tables/mutate"}, Verbs: []string{"*"}},
+		{APIGroups: []string{"data-warehouse.railgrid.ai"}, Resources: []string{"mcp"}, Verbs: []string{"*"}},
+	}
+	readOnly := []rbacv1.PolicyRule{
+		{APIGroups: []string{"data-warehouse.railgrid.ai"}, Resources: []string{"tables/execute-sql"}, Verbs: []string{"create"}},
+		{APIGroups: []string{"extensions.railgrid.ai"}, Resources: []string{"addonrequests/approve"}, Verbs: []string{"create"}},
+	}
+	rules := workspaceAccessRules(bound, readOnly)
+	var hasExecuteSQL, hasMutate, hasAddonRequests bool
+	for _, r := range rules {
+		if slices.Contains(r.Resources, "tables/execute-sql") && slices.Equal(r.Verbs, []string{"create"}) {
+			hasExecuteSQL = true
+		}
+		if slices.Contains(r.Resources, "tables/mutate") {
+			hasMutate = true
+		}
+		if slices.Contains(r.Resources, "addonrequests/approve") {
+			hasAddonRequests = true
+		}
+	}
+	if !hasExecuteSQL || hasMutate || hasAddonRequests {
+		t.Fatalf("unexpected subresource rules: executeSQL=%v mutate=%v addonrequests=%v rules=%+v", hasExecuteSQL, hasMutate, hasAddonRequests, rules)
 	}
 }

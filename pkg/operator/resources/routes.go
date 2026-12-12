@@ -110,6 +110,10 @@ type BackendTLSPolicy struct {
 	// certificate was requested for.
 	Hostname string
 
+	// SectionName, set, is the one port of the Service the policy is for,
+	// by its name. Two policies on one Service must each name their port.
+	SectionName string
+
 	// CAConfigMapName is the ConfigMap with the authority's certificate
 	// under CACertKey. Empty, it is InternalCAConfigMapName.
 	CAConfigMapName string
@@ -195,14 +199,14 @@ func EnsureHTTPRoute(ctx context.Context, c client.Client, scheme *runtime.Schem
 			"matches": []any{map[string]any{
 				"path": map[string]any{"type": "PathPrefix", "value": prefix},
 			}},
-			"backendRefs": []any{map[string]any{
-				"group":  "",
-				"kind":   "Service",
-				"name":   r.ServiceName,
-				"port":   int64(r.Port),
-				"weight": int64(1),
-			}},
 		}
+		rule["backendRefs"] = []any{map[string]any{
+			"group":  "",
+			"kind":   "Service",
+			"name":   r.ServiceName,
+			"port":   int64(r.Port),
+			"weight": int64(1),
+		}}
 		if route.DisableTimeouts {
 			rule["timeouts"] = map[string]any{"request": "0s", "backendRequest": "0s"}
 		}
@@ -249,12 +253,12 @@ func EnsureBackendTLSPolicy(ctx context.Context, c client.Client, scheme *runtim
 	if configMap == "" {
 		configMap = InternalCAConfigMapName(platform)
 	}
+	target := map[string]any{"group": "", "kind": "Service", "name": policy.ServiceName}
+	if policy.SectionName != "" {
+		target["sectionName"] = policy.SectionName
+	}
 	spec := map[string]any{
-		"targetRefs": []any{map[string]any{
-			"group": "",
-			"kind":  "Service",
-			"name":  policy.ServiceName,
-		}},
+		"targetRefs": []any{target},
 		"validation": map[string]any{
 			"caCertificateRefs": []any{map[string]any{
 				"group": "",

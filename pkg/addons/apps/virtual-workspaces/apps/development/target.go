@@ -55,6 +55,10 @@ type Target struct {
 	// PreviewAccessModes is set when the Template's access input is the
 	// platform's, which the project's preview policy sets.
 	PreviewAccessModes []string `json:"previewAccessModes,omitempty"`
+
+	// Addon reports whether the Template runs a Railgrid add-on (serving kcp
+	// over end-to-end TLS rather than a browser preview).
+	Addon bool `json:"addon,omitempty"`
 }
 
 // sortedComponents is the component names in a stable order.
@@ -146,6 +150,7 @@ func resolveTarget(ctx context.Context, reader client.Reader, p *appsv1alpha1.Pr
 		templateName:       info.Name,
 		Components:         info.Components,
 		PreviewAccessModes: append([]string(nil), info.PreviewAccessModes...),
+		Addon:              info.Addon,
 	}, nil
 }
 

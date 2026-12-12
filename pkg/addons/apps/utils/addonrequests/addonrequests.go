@@ -338,6 +338,64 @@ func BindConflict(ctx context.Context, c dynamic.Interface, project, stage, exce
 	return nil, nil
 }
 
+// RetryDevelopment deletes any failed development AddonRequest for p before
+// asking again as c's user (person) through EnsureDevelopment.
+func RetryDevelopment(ctx context.Context, c dynamic.Interface, person string, p *appsv1alpha1.Project, timeout time.Duration) (*extensionsv1alpha1.AddonRequest, error) {
+	name := DevelopmentName(p.Name)
+	requests := c.Resource(GVR)
+	existing, err := requests.Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case apierrors.IsForbidden(err):
+		return nil, fmt.Errorf("%w (kcp: %v)", ErrRefused, err)
+	case err != nil:
+		return nil, err
+	default:
+		ar, err := Decode(existing)
+		if err != nil {
+			return nil, err
+		}
+		if ar.Labels[bindings.ProjectLabel] != p.Name || Stage(ar) != StageDevelopment {
+			return nil, fmt.Errorf("the AddonRequest %s is not this project's development add-on", name)
+		}
+		if ar.DeletionTimestamp != nil || ar.Status.Phase == extensionsv1alpha1.AddonRequestPhaseFailed {
+			uid := ar.UID
+			if ar.DeletionTimestamp == nil {
+				opts := metav1.DeleteOptions{}
+				if uid != "" {
+					opts.Preconditions = &metav1.Preconditions{UID: &uid}
+				}
+				if err := requests.Delete(ctx, name, opts); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+					if apierrors.IsForbidden(err) {
+						return nil, fmt.Errorf("%w (kcp: %v)", ErrRefused, err)
+					}
+					return nil, err
+				}
+			}
+			waitErr := wait.PollUntilContextTimeout(ctx, 250*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
+				obj, getErr := requests.Get(ctx, name, metav1.GetOptions{})
+				if apierrors.IsNotFound(getErr) {
+					return true, nil
+				}
+				if getErr != nil {
+					return false, getErr
+				}
+				if uid != "" && obj.GetUID() != uid {
+					return true, nil
+				}
+				return false, nil
+			})
+			if waitErr != nil {
+				if ar.DeletionTimestamp != nil {
+					return nil, fmt.Errorf("the development add-on request %s is being deleted; try again once it is gone", name)
+				}
+				return nil, fmt.Errorf("waiting for failed AddonRequest %s deletion: %w", name, waitErr)
+			}
+		}
+	}
+	return EnsureDevelopment(ctx, c, person, p, timeout)
+}
+
 // EnsureDevelopment asks for the development add-on of p as c's user
 // (person), or finds the request made before, and waits up to wait for the
 // hub to name the add-on: then the Secret its kubeconfig goes to is known
@@ -359,10 +417,19 @@ func EnsureDevelopment(ctx context.Context, c dynamic.Interface, person string, 
 			return nil, err
 		}
 		if existing, err = requests.Create(ctx, obj, metav1.CreateOptions{}); err != nil {
-			if apierrors.IsForbidden(err) {
-				return nil, fmt.Errorf("%w (kcp: %v)", ErrRefused, err)
+			if apierrors.IsAlreadyExists(err) {
+				if existing, err = requests.Get(ctx, name, metav1.GetOptions{}); err != nil {
+					if apierrors.IsForbidden(err) {
+						return nil, fmt.Errorf("%w (kcp: %v)", ErrRefused, err)
+					}
+					return nil, err
+				}
+			} else {
+				if apierrors.IsForbidden(err) {
+					return nil, fmt.Errorf("%w (kcp: %v)", ErrRefused, err)
+				}
+				return nil, err
 			}
-			return nil, err
 		}
 	case apierrors.IsForbidden(err):
 		return nil, fmt.Errorf("%w (kcp: %v)", ErrRefused, err)
@@ -373,8 +440,11 @@ func EnsureDevelopment(ctx context.Context, c dynamic.Interface, person string, 
 	if err != nil {
 		return nil, err
 	}
-	if ar.Labels[bindings.ProjectLabel] != p.Name {
+	if ar.Labels[bindings.ProjectLabel] != p.Name || Stage(ar) != StageDevelopment {
 		return nil, fmt.Errorf("the AddonRequest %s is not this project's development add-on", name)
+	}
+	if ar.DeletionTimestamp != nil {
+		return nil, fmt.Errorf("the development add-on request %s is being deleted; try again once it is gone", name)
 	}
 	if ar.Status.Addon != "" || ar.Status.Phase == extensionsv1alpha1.AddonRequestPhaseFailed {
 		return ar, nil
@@ -387,6 +457,9 @@ func EnsureDevelopment(ctx context.Context, c dynamic.Interface, person string, 
 		}
 		if ar, err = Decode(obj); err != nil {
 			return false, err
+		}
+		if ar.DeletionTimestamp != nil {
+			return false, fmt.Errorf("the development add-on request %s is being deleted; try again once it is gone", name)
 		}
 		return ar.Status.Addon != "" || ar.Status.Phase == extensionsv1alpha1.AddonRequestPhaseFailed, nil
 	})
@@ -401,10 +474,12 @@ func EnsureDevelopment(ctx context.Context, c dynamic.Interface, person string, 
 // written the kubeconfig).
 func Problem(ar *extensionsv1alpha1.AddonRequest) string {
 	switch {
+	case ar.DeletionTimestamp != nil:
+		return "the development add-on request " + ar.Name + " is being deleted; retry once it has finished."
 	case ar.Status.Phase == extensionsv1alpha1.AddonRequestPhaseFailed:
-		return "the hub refused the development add-on: " + ar.Status.Message + " Delete the AddonRequest " + ar.Name + " and ask again (the assistant's request_addon)."
+		return "the hub refused the development add-on: " + ar.Status.Message + " A workspace admin can retry the development add-on from the project card."
 	case ar.Status.Addon == "":
-		return "the hub has not taken up the development add-on request " + ar.Name + " yet; ask again shortly (the assistant's request_addon)."
+		return "the hub has not taken up the development add-on request " + ar.Name + " yet; check again shortly or retry from the project card."
 	}
 	return ""
 }
@@ -420,7 +495,7 @@ func Record(p *appsv1alpha1.Project, ar *extensionsv1alpha1.AddonRequest, failed
 	case failed != nil:
 		problem = "the development add-on was not asked for: " + failed.Error() + "."
 		if errors.Is(failed, ErrRefused) {
-			problem += " The sandbox generates, builds and tests without it; a workspace admin can ask for it (the assistant's request_addon)."
+			problem += " The sandbox generates, builds and tests without it; a workspace admin can request or retry it from the project card."
 		}
 	case ar == nil:
 		problem = "the development add-on was not asked for."

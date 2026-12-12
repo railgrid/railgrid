@@ -21,7 +21,7 @@ export interface NavItem {
   /** Underlying add-on name when this entry represents a bound add-on. */
   addonName?: string
   icon?: unknown
-  iconName?: 'studio' | 'threads' | 'projects' | 'agents'
+  iconName?: 'threads' | 'projects' | 'agents'
   exact?: boolean
   /** Path prefixes that must NOT mark this entry active (e.g. sub-routes promoted to top-level nav). */
   excludePrefixes?: readonly string[]
@@ -116,11 +116,11 @@ export function addonNavGroups(addons: readonly NavAddon[], scope: (path: string
   const isWorkSection = (addon: NavAddon): boolean => {
     if (addon.section === 'work') return true
     if (addon.section === 'workspace') return false
-    return ORGANIZATION_ADDON.test(addon.name) || addon.name === 'apps'
+    return ORGANIZATION_ADDON.test(addon.name)
   }
 
   for (const addon of addons) {
-    if (addon.name === 'agents' || (addon.name === 'apps' && agentsAddon)) continue
+    if (addon.name === 'agents') continue
     if (isWorkSection(addon)) workItems.push(item(addon))
   }
 
@@ -140,7 +140,7 @@ export function addonNavGroups(addons: readonly NavAddon[], scope: (path: string
   }
 
   for (const addon of addons) {
-    if (addon.name === 'agents' || (addon.name === 'apps' && agentsAddon)) continue
+    if (addon.name === 'agents') continue
     if (!isWorkSection(addon)) workspaceItems.push(item(addon))
   }
 

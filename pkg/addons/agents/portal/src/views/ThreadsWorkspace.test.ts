@@ -68,13 +68,14 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
   const chatRefValue = { startNewChat: vi.fn(), applyDraft: vi.fn() }
   const takePendingProjectHandoff = vi.fn(() => undefined)
   const takeNewProjectDraftHandoff = vi.fn(() => undefined)
+  const hasNewProjectDraftHandoff = vi.fn(() => false)
   const agentReadyToMount = ref(true)
 
   const state = new Function(
     'computed', 'ref', 'watch',
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport',
-    'emit', 'resolveSessionProject', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'agentReadyToMount',
+    'emit', 'resolveSessionProject', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
     'draftKey', 'readChatDraft', 'writeChatDraft',
     `${compiled}
     return {
@@ -86,12 +87,12 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     computed, ref, watch,
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport,
-    emit, () => '', takePendingProjectHandoff, takeNewProjectDraftHandoff, agentReadyToMount,
+    emit, () => '', takePendingProjectHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
     draftKey, readChatDraft, writeChatDraft,
   )
   state.chatRef.value = chatRefValue
 
-  return { props, composeAgent, emit, chatRefValue, ...state }
+  return { props, composeAgent, emit, chatRefValue, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, ...state }
 }
 
 describe('ThreadsWorkspace agent filter and composer state', () => {
@@ -133,6 +134,23 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(s.props.agent).toBe('another-bot')
     expect(s.pendingProject.value).toBe('the-cat-club')
     expect(s.composeAgent.value).toBe('another-bot')
+  })
+
+  it('switches to default assistant before consuming a New Project draft handoff on remount', async () => {
+    const s = setupThreadsState({ agent: 'another-bot' })
+    expect(s.activeAgent.value).toBe('another-bot')
+    s.hasNewProjectDraftHandoff.mockImplementation(() => true)
+    s.takeNewProjectDraftHandoff.mockReturnValueOnce('Create a new project ')
+    s.props.agent = undefined
+    s.props.threadId = 't-prev'
+    await Promise.resolve()
+    s.props.threadId = undefined
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(s.composeAgent.value).toBe('general-assistant')
+    expect(s.agentFilter.value).toBe('')
+    expect(s.activeAgent.value).toBe('general-assistant')
+    expect(s.chatRefValue.applyDraft).toHaveBeenCalledWith('Create a new project ')
   })
 
   it('clears agentFilter when navigating from an open thread back to plain threads', async () => {
@@ -366,6 +384,8 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workspaceSource).toContain('<ThreadRailItem')
     expect(workspaceSource).toContain('<ThreadRowMenu')
     expect(workspaceSource).toContain('<ThreadHoverCard')
+    expect(workspaceSource).toContain('@rename-start="startInlineRename(entry)"')
+    expect(workspaceSource.match(/@rename-start="startInlineRename\(entry\)"/g)).toHaveLength(2)
     expect(workspaceSource).toContain('aria-label="Pinned threads"')
     expect(workspaceSource).toContain('reconcileAssistantThreadReadState')
     expect(workspaceSource).toContain('toggleAssistantThreadPin')
@@ -795,6 +815,84 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       if (!hadWindow) delete (globalThis as { window?: unknown }).window
       else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
     }
+  })
+
+  it('optimistically updates and rolls back thread title on saveInlineRename failure in ThreadsWorkspace', async () => {
+    const renameSlice = workspaceSource.match(
+      /function replaceEntryRecord[\s\S]*?(?=\nfunction togglePinThread)/,
+    )?.[0] ?? ''
+    expect(renameSlice).toBeTruthy()
+    const compiledRename = ts.transpileModule(renameSlice, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+
+    const entry: {
+      agentName: string
+      agentDisplayName: string
+      session: { id: string; title?: string; createdBy: string; visibility: string; eventSeq: number; itemSeq: number; createdAt: string; updatedAt: string }
+    } = {
+      agentName: 'general-assistant',
+      agentDisplayName: 'General Assistant',
+      session: { id: 't-1', title: 'Initial Title', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' },
+    }
+    const activeEntries = ref([entry])
+    const settledEntries = ref<typeof activeEntries.value>([])
+    const activeSessionID = ref('t-1')
+    const activeAgent = ref('general-assistant')
+    const menuEntryKey = ref('general-assistant:t-1')
+    const renamingKey = ref('')
+    const actioningKey = ref('')
+    const clearHoverCard = vi.fn()
+    const closeRowMenu = vi.fn(() => { menuEntryKey.value = '' })
+    const applyExternalSessionUpdate = vi.fn()
+    const toast = vi.fn()
+    let rejectEdit!: (err: Error) => void
+    const editSession = vi.fn(() => new Promise((_, reject) => { rejectEdit = reject }))
+
+    const hooks = new Function(
+      'activeEntries', 'settledEntries', 'activeSessionID', 'activeAgent', 'chatRef',
+      'renamingKey', 'actioningKey', 'clearHoverCard', 'closeRowMenu',
+      'threadKey', 'sessionLabel', 'props', 'toast', 'unmounted',
+      `${compiledRename}
+      return { startInlineRename, cancelInlineRename, saveInlineRename }`,
+    )(
+      activeEntries, settledEntries, activeSessionID, activeAgent, ref({ applyExternalSessionUpdate }),
+      renamingKey, actioningKey, clearHoverCard, closeRowMenu,
+      (agent: string, id: string) => `${agent}:${id}`,
+      (s: { id: string; title?: string }) => s.title || s.id,
+      { api: { editSession } },
+      toast,
+      false,
+    )
+
+    hooks.startInlineRename(entry)
+    expect(clearHoverCard).toHaveBeenCalledTimes(1)
+    expect(closeRowMenu).toHaveBeenCalledTimes(1)
+    expect(renamingKey.value).toBe('general-assistant:t-1')
+
+    const pending = hooks.saveInlineRename(entry, 'Renamed Optimistic')
+    expect(renamingKey.value).toBe('')
+    expect(activeEntries.value[0].session.title).toBe('Renamed Optimistic')
+    expect(applyExternalSessionUpdate).toHaveBeenCalledWith(expect.objectContaining({ id: 't-1', title: 'Renamed Optimistic' }))
+
+    rejectEdit(new Error('forbidden'))
+    await pending
+    expect(activeEntries.value[0].session.title).toBe('Initial Title')
+    expect(applyExternalSessionUpdate).toHaveBeenLastCalledWith(expect.objectContaining({ id: 't-1', title: 'Initial Title' }))
+    expect(toast).toHaveBeenCalledWith('error', 'Could not rename thread: forbidden')
+
+    // Rollback also clears title back to undefined when the session initially had no title key.
+    const untitledEntry = {
+      agentName: 'general-assistant',
+      agentDisplayName: 'General Assistant',
+      session: { id: 't-untitled', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' },
+    }
+    activeEntries.value.push(untitledEntry)
+    const pendingUntitled = hooks.saveInlineRename(untitledEntry, 'Titled Temporarily')
+    expect(activeEntries.value[1].session.title).toBe('Titled Temporarily')
+    rejectEdit(new Error('boom'))
+    await pendingUntitled
+    expect(activeEntries.value[1].session.title).toBeUndefined()
   })
 
   it('wires Generative UI mock tabs, live workbench open, and Build as App seeding', () => {

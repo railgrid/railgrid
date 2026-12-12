@@ -131,6 +131,18 @@ export function offerNewProjectDraftHandoff(cluster: string, draft = NEW_PROJECT
   newProjectDraftHandoffs.set(cluster, { draft, expiresAt: Date.now() + 30_000 })
 }
 
+/** Check whether a non-expired New Project draft handoff is waiting for this cluster. */
+export function hasNewProjectDraftHandoff(cluster: string): boolean {
+  if (!cluster) return false
+  const entry = newProjectDraftHandoffs.get(cluster)
+  if (!entry) return false
+  if (Date.now() > entry.expiresAt) {
+    newProjectDraftHandoffs.delete(cluster)
+    return false
+  }
+  return true
+}
+
 export function takeNewProjectDraftHandoff(cluster: string): string | undefined {
   if (!cluster) return undefined
   const entry = newProjectDraftHandoffs.get(cluster)

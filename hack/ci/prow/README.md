@@ -47,6 +47,10 @@ cover OIDC sign-in (that needs Dex) or the portal in a browser.
 On failure the test output ends with the tail of the hub log; in Prow the
 whole log is the `hub.log` artifact.
 
+`test/e2e/operator` (`make e2e-operator`) runs the operator on a kind cluster
+and is not a Prow job: the jobs are not privileged and have no Docker. Run it
+locally before changing the operator, its chart or the images.
+
 ## Working with it
 
 | Comment on a PR | Effect |

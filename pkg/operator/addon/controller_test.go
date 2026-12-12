@@ -18,7 +18,9 @@ package addon
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"slices"
 	"strings"
@@ -130,6 +132,7 @@ func platform() *operatorv1alpha1.Platform {
 		Spec: operatorv1alpha1.PlatformSpec{
 			Version:     "v2.0.0",
 			ExternalURL: "https://console.example.com",
+			APIURL:      "https://api.example.com",
 			Gateway:     operatorv1alpha1.PlatformGateway{ParentRef: &operatorv1alpha1.GatewayParentReference{Name: "public"}},
 		},
 		Status: operatorv1alpha1.PlatformStatus{
@@ -667,8 +670,13 @@ func TestRequiredAddons(t *testing.T) {
 }
 
 func TestDependentsAreReconciledWhenARequirementChanges(t *testing.T) {
-	// apps requires ai too, but this one is another Platform's.
-	foreign := testAddon("apps", func(a *operatorv1alpha1.PlatformAddon) { a.Spec.PlatformRef.Name = "other" })
+	// foreign requires ai and code too, but this one is another Platform's.
+	foreign := testAddon("foreign", func(a *operatorv1alpha1.PlatformAddon) {
+		a.Spec.PlatformRef.Name = "other"
+		a.Spec.Custom = &operatorv1alpha1.CustomAddon{
+			Requires: []operatorv1alpha1.AddonRequirement{{Name: "ai"}, {Name: "code"}},
+		}
+	})
 	h := newHarness(t, testAddon("ai"), testAddon("edges"), testAddon("agents"), foreign, testAddon("code"))
 
 	var got []string
@@ -692,8 +700,8 @@ func TestDependentsAreReconciledWhenARequirementChanges(t *testing.T) {
 	for _, request := range h.reconciler.dependents(t.Context(), otherCode) {
 		otherGot = append(otherGot, request.Name)
 	}
-	if !slices.Equal(otherGot, []string{"apps"}) {
-		t.Fatalf("on platform other only apps uses code, got %v", otherGot)
+	if !slices.Equal(otherGot, []string{"foreign"}) {
+		t.Fatalf("on platform other only foreign uses code, got %v", otherGot)
 	}
 	unusedCode := testAddon("code", func(a *operatorv1alpha1.PlatformAddon) { a.Spec.PlatformRef.Name = "unused" })
 	if got := h.reconciler.dependents(t.Context(), unusedCode); len(got) != 0 {
@@ -761,7 +769,7 @@ func TestInitJob(t *testing.T) {
 	}
 	wantArgs := []string{
 		"init",
-		"--url=http://railgrid-addon-edges.railgrid-system.svc:8088",
+		"--url=https://railgrid-addon-edges.railgrid-system.svc:8088",
 		"--write-kubeconfig-secret=railgrid-system/railgrid-addon-edges-kubeconfig",
 	}
 	if !slices.Equal(container.Args, wantArgs) {
@@ -857,7 +865,7 @@ func TestInitSuccessDeploysTheServer(t *testing.T) {
 	if resources.AddonInitJobName(addon, addon.Status.InitHash) != job.Name {
 		t.Fatalf("status.initHash %q is not the hash of Job %s", addon.Status.InitHash, job.Name)
 	}
-	if addon.Status.URL != "http://railgrid-addon-edges.railgrid-system.svc:8088" ||
+	if addon.Status.URL != "https://railgrid-addon-edges.railgrid-system.svc:8088" ||
 		addon.Status.KubeconfigSecretRef == nil || addon.Status.KubeconfigSecretRef.Name != "railgrid-addon-edges-kubeconfig" ||
 		addon.Status.KubeconfigSecretRef.Key != "kubeconfig" {
 		t.Fatalf("status %+v", addon.Status)
@@ -894,7 +902,7 @@ func TestInitSuccessDeploysTheServer(t *testing.T) {
 	for name, want := range map[string]string{
 		catalog.ServeKubeconfigEnv: "/etc/railgrid/kubeconfig/kubeconfig",
 		catalog.PortEnv:            "8088",
-		catalog.ExternalURLEnv:     "https://console.example.com",
+		catalog.ExternalURLEnv:     "https://api.example.com",
 		"EXTRA":                    "1",
 		"RAILGRID_EDGES_ALLOW_UNVERIFIED_SSH_HOST_KEY": "true",
 	} {
@@ -911,8 +919,11 @@ func TestInitSuccessDeploysTheServer(t *testing.T) {
 	if container.Resources.Requests.Cpu().String() != "100m" {
 		t.Fatalf("resources %v", container.Resources)
 	}
-	if len(pod.Volumes) != 1 || pod.Volumes[0].Secret.SecretName != "railgrid-addon-edges-kubeconfig" || container.VolumeMounts[0].MountPath != "/etc/railgrid/kubeconfig" {
+	if len(pod.Volumes) != 2 || pod.Volumes[0].Secret.SecretName != "railgrid-addon-edges-kubeconfig" || container.VolumeMounts[0].MountPath != "/etc/railgrid/kubeconfig" {
 		t.Fatalf("volumes %+v", pod.Volumes)
+	}
+	if pod.Volumes[1].Secret == nil || pod.Volumes[1].Secret.SecretName != "railgrid-addon-edges-tls" || container.VolumeMounts[1].MountPath != "/etc/railgrid/tls" {
+		t.Fatalf("the serving certificate is not mounted: %+v", pod.Volumes)
 	}
 	firstHash := deployment.Spec.Template.Annotations[secretsHashAnnotation]
 	if firstHash == "" {
@@ -1345,7 +1356,7 @@ func TestScratchDirectoriesStayOffTheClaim(t *testing.T) {
 
 	// Without a claim everything is scratch space already.
 	scratch := serverPodTemplate(p, nil, true, false, nil, "hash", corev1.PodTemplateSpec{}).Spec
-	if len(scratch.Volumes) != 2 || scratch.Volumes[1].EmptyDir == nil {
+	if len(scratch.Volumes) != 3 || scratch.Volumes[1].EmptyDir == nil {
 		t.Errorf("volumes without a claim: %+v", scratch.Volumes)
 	}
 }
@@ -1428,6 +1439,25 @@ func TestURLOverride(t *testing.T) {
 	if got := h.addon("edges").Status.URL; got != "https://edges.example.com" {
 		t.Fatalf("status.url=%q", got)
 	}
+	// kcp verifies the server by that name: it is on the certificate, next
+	// to the Service's.
+	var tls corev1.Secret
+	if err := h.client.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "railgrid-addon-edges-tls"}, &tls); err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(tls.Data["tls.crt"])
+	if block == nil {
+		t.Fatal("the serving certificate is not PEM")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"edges.example.com", "railgrid-addon-edges." + testNamespace + ".svc"} {
+		if !slices.Contains(cert.DNSNames, name) {
+			t.Errorf("the serving certificate is for %v, want %s among them", cert.DNSNames, name)
+		}
+	}
 
 	addon := h.addon("edges")
 	addon.Spec.URL = ""
@@ -1436,7 +1466,7 @@ func TestURLOverride(t *testing.T) {
 	}
 	h.reconcile("edges")
 	again := h.oneJob(componentInit)
-	if again.Name == job.Name || !slices.Contains(again.Spec.Template.Spec.Containers[0].Args, "--url=http://railgrid-addon-edges."+testNamespace+".svc:8088") {
+	if again.Name == job.Name || !slices.Contains(again.Spec.Template.Spec.Containers[0].Args, "--url=https://railgrid-addon-edges."+testNamespace+".svc:8088") {
 		t.Fatalf("init was not run again for the Service's address: %s %v", again.Name, again.Spec.Template.Spec.Containers[0].Args)
 	}
 }
@@ -1474,7 +1504,7 @@ func TestCustomAddon(t *testing.T) {
 	h.get("railgrid-addon-my-addon", deployment)
 	container := deployment.Spec.Template.Spec.Containers[0]
 	env := envOf(container)
-	if env[catalog.PortEnv].Value != "9000" || env[catalog.ExternalURLEnv].Value != "https://console.example.com" ||
+	if env[catalog.PortEnv].Value != "9000" || env[catalog.ExternalURLEnv].Value != "https://api.example.com" ||
 		env[catalog.ServeKubeconfigEnv].Value == "" {
 		t.Fatalf("common settings: %+v", container.Env)
 	}

@@ -92,6 +92,7 @@ const organization = computed(() => (isOrganizationAddon(name.value) ? tenant.or
 // The catalog decides: until it has answered for this workspace nothing loads.
 const catalogReady = computed(() =>
   addons.loaded && !!tenant.orgUUID && !!workspace.value && addons.scope === `${tenant.orgUUID}:${workspace.value.uuid}`)
+watch(subPath, () => { navSeq++ })
 const assistantAvailable = computed(() => overlay.available && name.value !== AGENTS_ADDON)
 const userKey = computed(() => auth.user?.userId || auth.user?.email || '')
 
@@ -125,14 +126,9 @@ function goBackToThread(): void {
 }
 
 function expectsFullBleed(addonName: string, path: string): boolean {
+  if (addonName !== AGENTS_ADDON) return false
   const [head, second] = path.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)
-  if (addonName === 'agents') {
-    return head === 'threads' || (head === 'projects' && Boolean(second))
-  }
-  if (addonName !== 'apps') return false
-  if (!head) return false
-  if (head === '~projects') return Boolean(second)
-  return !head.startsWith('~')
+  return head === 'threads' || (head === 'projects' && Boolean(second))
 }
 
 const pendingFullBleed = computed(() =>
@@ -163,6 +159,8 @@ const showAddonHeader = computed(() =>
 let element: AddonElement | null = null
 // epoch ends a context: its fetch refuses once the page has moved on.
 let epoch = 0
+// navSeq invalidates async unbound-addon catalog refreshes across intra-addon navigations.
+let navSeq = 0
 // ended aborts with the epoch, cutting the context's requests still open (a
 // watch) as well as refusing new ones.
 let ended = new AbortController()
@@ -178,6 +176,7 @@ const authorNotice = computed(() => attached.value && !!gate.value && gate.value
 
 function detach() {
   epoch++
+  navSeq++
   ended.abort(new DOMException('The workspace has changed', 'AbortError'))
   ended = new AbortController()
   handlers.clear()
@@ -276,6 +275,7 @@ function context(current: number): AddonContext {
     }),
     navigate: (to, options) => {
       if (current !== epoch) return
+      navSeq++
       const target = to ? `${base}/${to.replace(/^\/+/, '')}` : base
       void (options?.replace ? router.replace(target) : router.push(target))
     },
@@ -295,8 +295,18 @@ function context(current: number): AddonContext {
     },
     navigateTo: (target, options) => {
       if (current !== epoch) return false
-      const location = resolveTarget(target)
-      if (!location) return false
+      const resolved = resolveAddonTarget(target, addonName => addons.withPages.some(row => row.name === addonName))
+      if (!resolved) return false
+      const seq = ++navSeq
+      if (resolved.missing && org && workspaceUUID) {
+        void addons.load(org, workspaceUUID).then(() => {
+          if (current !== epoch || seq !== navSeq) return
+          const fresh = resolveTarget(target)
+          if (fresh) void (options?.replace ? router.replace(fresh) : router.push(fresh))
+        })
+        return true
+      }
+      const location = { path: scopePath(resolved.path), query: resolved.query, hash: resolved.hash }
       void (options?.replace ? router.replace(location) : router.push(location))
       return true
     },

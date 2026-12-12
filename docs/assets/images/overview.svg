@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 642" width="1200" height="642" role="img" aria-labelledby="t d">
+<title id="t">How railgrid fits together</title>
+<desc id="d">The console, the railgrid CLI, kubectl and AI agents call railgrid hub and kcp. The hub and kcp hold workspaces, tenancy, the add-on catalog and MCP federation. Core add-ons and organization add-ons serve APIs, verbs, MCP tools and console pages through kcp. Edge agents on clusters, Linux hosts and Macs behind NAT dial out over reverse tunnels.</desc>
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0a0b12"/><stop offset="1" stop-color="#141329"/></linearGradient>
+<marker id="m0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9a9cb8"/></marker>
+<marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5aa9ff"/></marker>
+<marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f0a63a"/></marker>
+<marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2fd6a0"/></marker>
+</defs>
+<rect width="1200" height="642" rx="18" fill="url(#bg)"/>
+<g transform="translate(0,-50)"><rect x="36" y="86" width="1128" height="62" rx="12" fill="#111320" stroke="#9a9cb8" stroke-width="1.5"/>
+<rect x="54" y="104" width="78" height="26" rx="6" fill="#0a0b12" stroke="#b7a4ff" stroke-width="1.2"/><text x="65" y="121.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#b7a4ff">console</text>
+<rect x="142" y="104" width="116" height="26" rx="6" fill="#0a0b12" stroke="#5aa9ff" stroke-width="1.2"/><text x="153" y="121.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5aa9ff">railgrid CLI</text>
+<rect x="268" y="104" width="77" height="26" rx="6" fill="#0a0b12" stroke="#5aa9ff" stroke-width="1.2"/><text x="279" y="121.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5aa9ff">kubectl</text>
+<rect x="355" y="104" width="163" height="26" rx="6" fill="#0a0b12" stroke="#f0a63a" stroke-width="1.2"/><text x="366" y="121.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#f0a63a">AI agents over MCP</text>
+<rect x="36" y="222" width="1128" height="176" rx="12" fill="#12122a" stroke="#8b6bff" stroke-width="1.5"/>
+<text x="54" y="250" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#e9e9f2">railgrid hub &amp; kcp</text>
+<rect x="54" y="284" width="259.5" height="94" rx="9" fill="#0d0e18" stroke="#262a44" stroke-width="1"/>
+<text x="68" y="308" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#dcdcf0">Workspaces</text>
+<text x="68" y="330" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">a Kubernetes-style API per</text>
+<text x="68" y="347" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">tenant, served by kcp</text>
+<rect x="331.5" y="284" width="259.5" height="94" rx="9" fill="#0d0e18" stroke="#262a44" stroke-width="1"/>
+<text x="345.5" y="308" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#dcdcf0">Tenancy</text>
+<text x="345.5" y="330" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">organizations, membership,</text>
+<text x="345.5" y="347" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">roles, RBAC on every call</text>
+<rect x="609" y="284" width="259.5" height="94" rx="9" fill="#0d0e18" stroke="#262a44" stroke-width="1"/>
+<text x="623" y="308" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#dcdcf0">Add-on catalog</text>
+<text x="623" y="330" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">core &amp; org add-ons, bindings,</text>
+<text x="623" y="347" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">micro-frontends, verbs</text>
+<rect x="886.5" y="284" width="259.5" height="94" rx="9" fill="#0d0e18" stroke="#262a44" stroke-width="1"/>
+<text x="900.5" y="308" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#dcdcf0">MCP federation</text>
+<text x="900.5" y="330" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">every bound add-on's tools,</text>
+<text x="900.5" y="347" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">one endpoint per workspace</text>
+<rect x="36" y="472" width="360" height="184" rx="12" fill="#111320" stroke="#5aa9ff" stroke-width="1.5"/>
+<text x="54" y="500" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#e9e9f2">Core add-ons</text>
+<text x="54" y="519" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#8a8ca6">run by railgrid-operator</text>
+<rect x="54" y="536" width="61" height="26" rx="6" fill="#0a0b12" stroke="#5aa9ff" stroke-width="1.2"/><text x="65" y="553.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5aa9ff">edges</text>
+<rect x="125" y="536" width="53" height="26" rx="6" fill="#0a0b12" stroke="#5aa9ff" stroke-width="1.2"/><text x="136" y="553.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5aa9ff">code</text>
+<rect x="188" y="536" width="132" height="26" rx="6" fill="#0a0b12" stroke="#5aa9ff" stroke-width="1.2"/><text x="199" y="553.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5aa9ff">infrastructure</text>
+<rect x="54" y="572" width="38" height="26" rx="6" fill="#0a0b12" stroke="#5aa9ff" stroke-width="1.2"/><text x="65" y="589.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5aa9ff">ai</text>
+<rect x="102" y="572" width="53" height="26" rx="6" fill="#0a0b12" stroke="#5aa9ff" stroke-width="1.2"/><text x="113" y="589.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5aa9ff">apps</text>
+<rect x="165" y="572" width="69" height="26" rx="6" fill="#0a0b12" stroke="#5aa9ff" stroke-width="1.2"/><text x="176" y="589.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5aa9ff">agents</text>
+<text x="54" y="620" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">APIs, reconcilers, verbs, MCP tools and</text>
+<text x="54" y="637" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">embedded console micro-frontends.</text>
+<rect x="420" y="472" width="360" height="184" rx="12" fill="#111320" stroke="#f0a63a" stroke-width="1.5"/>
+<text x="438" y="500" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#e9e9f2">Organization add-ons</text>
+<text x="438" y="519" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#8a8ca6">built with the add-on SDK</text>
+<rect x="438" y="536" width="100" height="26" rx="6" fill="#0a0b12" stroke="#f0a63a" stroke-width="1.2"/><text x="449" y="553.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#f0a63a">your-addon</text>
+<text x="438" y="594" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">Same Go SDK and scaffold. Installs from CRDs</text>
+<text x="438" y="611" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">into an add-on workspace and serves bound</text>
+<text x="438" y="628" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">workspaces through kcp.</text>
+<rect x="804" y="472" width="360" height="184" rx="12" fill="#111320" stroke="#2fd6a0" stroke-width="1.5"/>
+<text x="822" y="500" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#e9e9f2">Edges</text>
+<text x="822" y="519" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#8a8ca6">clusters, Linux hosts and Macs</text>
+<rect x="822" y="536" width="155" height="26" rx="6" fill="#0a0b12" stroke="#2fd6a0" stroke-width="1.2"/><text x="833" y="553.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#2fd6a0">KubernetesCluster</text>
+<rect x="987" y="536" width="108" height="26" rx="6" fill="#0a0b12" stroke="#2fd6a0" stroke-width="1.2"/><text x="998" y="553.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#2fd6a0">LinuxServer</text>
+<rect x="822" y="572" width="108" height="26" rx="6" fill="#0a0b12" stroke="#2fd6a0" stroke-width="1.2"/><text x="833" y="589.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#2fd6a0">MacOSServer</text>
+<text x="822" y="620" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">An agent dials out; nothing listens on the edge.</text>
+<text x="822" y="637" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#8a8ca6">kubectl, SSH, MCP and harnesses share the tunnel.</text>
+<path d="M600,148 L600,216" fill="none" stroke="#9a9cb8" stroke-width="1.8" marker-end="url(#m0)"/>
+<path d="M216,398 L216,466" fill="none" stroke="#5aa9ff" stroke-width="1.8" marker-end="url(#m1)"/>
+<text x="230" y="440" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#5aa9ff">add-on APIs, verbs, tools</text>
+<path d="M600,398 L600,466" fill="none" stroke="#f0a63a" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#m2)"/>
+<text x="614" y="440" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#f0a63a">APIExport &amp; virtual resources</text>
+<path d="M984,472 L984,404" fill="none" stroke="#2fd6a0" stroke-width="1.8" marker-end="url(#m3)"/>
+<text x="998" y="440" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#2fd6a0">outbound tunnel</text></g>
+</svg>

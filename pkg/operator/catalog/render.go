@@ -49,16 +49,23 @@ type InitInput struct {
 type ServeInput struct {
 	// KubeconfigPath is the mounted kubeconfig init wrote.
 	KubeconfigPath string
-	// ExternalURL is kcp's public address (Platform.spec.externalURL). The
-	// edges add-on requires it; code, agents and apps use it, apps under a
-	// name of its own; the rest do not read it.
+	// ExternalURL is kcp's public address (Platform.spec.apiURL). The
+	// edges add-on requires it; agents use it, under a name of its own
+	// too; the rest do not read it.
 	ExternalURL string
+	// ConsoleURL is the console's public address (Platform.spec.externalURL),
+	// for the add-on whose pages a browser is sent back to (code).
+	ConsoleURL string
 	// ExternalCAFile is a mounted CA bundle the public address is verified
 	// with, for the edges add-on to hand to agents. Empty is their system
 	// pool. Entry.UsesExternalCA says whether the add-on reads it.
 	ExternalCAFile string
 	// TLSCertFile and TLSKeyFile, both set, make the serving port serve TLS.
 	TLSCertFile, TLSKeyFile string
+	// KCPClientCAFile is the mounted CA of the client certificate kcp
+	// presents when it forwards a request. With TLSCertFile and TLSKeyFile,
+	// the server believes what kcp forwards; without it, nothing.
+	KCPClientCAFile string
 	// Database is the Secret key holding the add-on's postgres:// URL.
 	Database *corev1.SecretKeySelector
 	// Runtime is the kro runtime cluster, for the add-on that runs on one.
@@ -145,6 +152,9 @@ func (e Entry) ServeEnv(in ServeInput) ([]corev1.EnvVar, error) {
 			corev1.EnvVar{Name: e.TLSCertEnv(), Value: in.TLSCertFile},
 			corev1.EnvVar{Name: e.TLSKeyEnv(), Value: in.TLSKeyFile})
 	}
+	if in.KCPClientCAFile != "" {
+		owned = append(owned, corev1.EnvVar{Name: e.KCPClientCAEnv(), Value: in.KCPClientCAFile})
+	}
 
 	if external, reads := e.Setting(ExternalURLEnv); reads {
 		if in.ExternalURL == "" && external.Level == Required {
@@ -156,6 +166,9 @@ func (e Entry) ServeEnv(in ServeInput) ([]corev1.EnvVar, error) {
 	}
 	if _, reads := e.Setting(ActionsExternalURLEnv); reads && in.ExternalURL != "" {
 		owned = append(owned, corev1.EnvVar{Name: ActionsExternalURLEnv, Value: in.ExternalURL})
+	}
+	if _, reads := e.Setting(ConsoleURLEnv); reads && in.ConsoleURL != "" {
+		owned = append(owned, corev1.EnvVar{Name: ConsoleURLEnv, Value: in.ConsoleURL})
 	}
 	if in.ExternalCAFile != "" && e.UsesExternalCA() {
 		owned = append(owned, corev1.EnvVar{Name: ExternalCAFileEnv, Value: in.ExternalCAFile})

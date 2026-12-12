@@ -72,6 +72,7 @@ import {
   type ProjectBuiltInTab,
 } from '../agent-workbench'
 import {
+  hasNewProjectDraftHandoff,
   resolveSessionProject,
   setSessionProjectCache,
   syncSessionProjectFromServer,
@@ -153,7 +154,8 @@ const userKey = computed(() => props.api.ctx.user?.id || props.api.ctx.user?.ema
 
 const defaultAgentName = computed(() => {
   const list = agentsList.value
-  return list.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name
+  return list.find(a => a.metadata.name === 'assistant')?.metadata.name
+    || list.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name
     || list[0]?.metadata.name
     || ''
 })
@@ -598,7 +600,9 @@ function replaceEntryRecord(agentName: string, updated: Session): void {
 }
 
 function startInlineRename(entry: AggregateThread): void {
+  if (actioningKey.value) return
   clearHoverCard()
+  closeRowMenu()
   renamingKey.value = threadKey(entry.agentName, entry.session.id)
 }
 
@@ -611,13 +615,23 @@ async function saveInlineRename(entry: AggregateThread, nextTitle: string): Prom
   if (renamingKey.value === key) renamingKey.value = ''
   const clean = nextTitle.trim()
   if (!clean || clean === sessionLabel(entry.session) || actioningKey.value) return
+  const previousSession: Session = { ...entry.session, title: entry.session.title }
+  replaceEntryRecord(entry.agentName, { ...entry.session, title: clean })
   actioningKey.value = key
   try {
     const updated = await props.api.editSession(entry.agentName, { sessionID: entry.session.id, title: clean })
     if (unmounted) return
     replaceEntryRecord(entry.agentName, updated)
   } catch (error) {
-    if (!unmounted) toast('error', `Could not rename thread: ${(error as Error).message}`)
+    if (!unmounted) {
+      const current = [...activeEntries.value, ...settledEntries.value].find(
+        e => e.session.id === entry.session.id && e.agentName === entry.agentName,
+      )
+      if (current?.session.title === clean) {
+        replaceEntryRecord(entry.agentName, previousSession)
+      }
+      toast('error', `Could not rename thread: ${(error as Error).message}`)
+    }
   } finally {
     if (actioningKey.value === key) actioningKey.value = ''
   }
@@ -889,6 +903,10 @@ watch(
       composeAgent.value = fallback
       return
     }
+    if (hasNewProjectDraftHandoff(props.api.cluster) && !props.agent && !props.threadId) {
+      composeAgent.value = fallback
+      return
+    }
     if (!userPickedComposeAgent.value && !props.agent && !props.threadId) {
       try {
         const saved = localStorage.getItem(lastUsedAgentKey.value)
@@ -995,11 +1013,14 @@ watch(
 )
 
 function selectThread(entry: AggregateThread): void {
+  const alreadyActive = activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName
   pendingFolder.value = ''
   pendingProject.value = ''
   sessionProjectName.value = resolveSessionProject(props.api.cluster, entry.agentName, entry.session) || ''
-  if (narrowViewport.value) railOpen.value = false
-  emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
+  if (mobileViewport.value || (narrowViewport.value && !alreadyActive)) railOpen.value = false
+  if (!alreadyActive) {
+    emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
+  }
 }
 
 const chatRef = ref<InstanceType<typeof AgentChat> | null>(null)
@@ -1055,9 +1076,18 @@ watch(() => props.api.cluster, cluster => {
 }, { immediate: true })
 
 watch(
-  [agentReadyToMount, chatRef, () => props.threadId, () => props.api.cluster],
-  ([ready, chat, tid, cluster]) => {
+  [agentReadyToMount, chatRef, activeAgent, defaultAgentName, () => props.threadId, () => props.api.cluster],
+  ([ready, chat, currentAgent, fallbackAgent, tid, cluster]) => {
     if (!ready || !chat || tid) return
+    if (!hasNewProjectDraftHandoff(cluster)) return
+    if (fallbackAgent && currentAgent !== fallbackAgent) {
+      // Switch to default assistant without consuming the handoff yet so the
+      // remounted <AgentChat> instance receives the primed draft after swap.
+      composeAgent.value = fallbackAgent
+      agentFilter.value = ''
+      userPickedComposeAgent.value = true
+      return
+    }
     const draft = takeNewProjectDraftHandoff(cluster)
     if (draft) chat.applyDraft(draft)
   },
@@ -1214,6 +1244,8 @@ const workbench = ref<AgentWorkbenchState>(defaultBaseState)
 const configMounted = ref(false)
 const runsMounted = ref(false)
 const skillsMounted = ref(false)
+const requestedSkill = ref<{ id: string; nonce: number } | null>(null)
+let skillRequestNonce = 0
 const workbenchTab = computed(() => workbench.value.activeTabID)
 const openSideQuestionTabs = computed(() => workbench.value.tabs.filter(isSideQuestionTab))
 const openUIMockTabs = computed(() => workbench.value.tabs.filter(isUIMockTab))
@@ -1569,7 +1601,8 @@ function onProjectUpdated(_projectName: string): void {
   projectRefreshTick.value++
 }
 
-function openSkillsTab(): void {
+function openSkillsTab(skillID?: string): void {
+  requestedSkill.value = skillID ? { id: skillID, nonce: ++skillRequestNonce } : null
   workbench.value = openAgentWorkbenchTab(workbench.value, 'skills')
   workspaceOpen.value = true
   ensureWorkbenchSurfaceMounted('skills')
@@ -2000,6 +2033,7 @@ function isGroupExpanded(key: string): boolean {
                           @open-context-menu="openRowContextMenu(entry, $event)"
                           @hover-start="startRowHover(entry, $event)"
                           @hover-end="clearHoverCard"
+                          @rename-start="startInlineRename(entry)"
                           @rename-save="saveInlineRename(entry, $event)"
                           @rename-cancel="cancelInlineRename"
                         />
@@ -2058,6 +2092,7 @@ function isGroupExpanded(key: string): boolean {
                           @open-context-menu="openRowContextMenu(entry, $event)"
                           @hover-start="startRowHover(entry, $event)"
                           @hover-end="clearHoverCard"
+                          @rename-start="startInlineRename(entry)"
                           @rename-save="saveInlineRename(entry, $event)"
                           @rename-cancel="cancelInlineRename"
                         />
@@ -2357,7 +2392,7 @@ function isGroupExpanded(key: string): boolean {
             <RunDetail v-if="runsMounted && activeAgent && runId" :key="runId" :store="store" :api="api" :run-id="runId" :embedded-agent="activeAgent" @navigate="handleChatNavigate" />
           </template>
           <template #skills>
-            <AgentSkillsWorkbench v-if="skillsMounted && activeAgent" :store="store" :api="api" :name="activeAgent" :active="workbenchVisible && workbenchTab === 'skills'" />
+            <AgentSkillsWorkbench v-if="skillsMounted && activeAgent" :store="store" :api="api" :name="activeAgent" :active="workbenchVisible && workbenchTab === 'skills'" :requested-skill="requestedSkill" @requested-skill-handled="nonce => { if (requestedSkill?.nonce === nonce) requestedSkill = null }" />
           </template>
           <template #side-question="{ tab }">
             <div v-if="tab.sideQuestion && activeAgent" class="agents-side-question-pane">
@@ -2383,6 +2418,7 @@ function isGroupExpanded(key: string): boolean {
                 @session-created="onSideQuestionSessionCreated(tab.id, $event)"
                 @session-change="onSideQuestionSessionChange(tab.id, $event)"
                 @navigate="handleChatNavigate"
+                @open-skills="openSkillsTab"
               />
             </div>
           </template>

@@ -63,12 +63,13 @@ const (
 // serviceURL is where kcp reaches the add-on's server: spec.url when the
 // administrator gives the add-on an address of its own, for a kcp outside the
 // cluster, and otherwise its Service, by the name every pod of the cluster
-// resolves. Add-ons serve plain HTTP inside the cluster.
+// resolves. The server serves TLS with a certificate of the Platform's
+// internal CA for that name (reconcileServer), which kcp verifies.
 func serviceURL(addon *operatorv1alpha1.PlatformAddon, entry catalog.Entry) string {
 	if addon.Spec.URL != "" {
 		return addon.Spec.URL
 	}
-	return fmt.Sprintf("http://%s.%s.svc:%d", resources.AddonServiceName(addon), addon.Namespace, entry.Port)
+	return fmt.Sprintf("https://%s.%s.svc:%d", resources.AddonServiceName(addon), addon.Namespace, entry.Port)
 }
 
 // reconcileInit runs the add-on's init for the current inputs and sets

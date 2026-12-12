@@ -8,7 +8,7 @@ import { defaultWireLabel, reasoningEffortOptions, WIRE_OPTIONS } from '../reaso
 import type { ModelSettingsDraft } from '../model-settings'
 
 
-const props = defineProps<{ modelValue: ModelSettingsDraft; providerType?: string; disabled?: boolean; errors?: Partial<Record<keyof ModelSettingsDraft, string>> }>()
+const props = defineProps<{ modelValue: ModelSettingsDraft; providerType?: string; disabled?: boolean; errors?: Partial<Record<keyof ModelSettingsDraft, string>>; hideDisplayName?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: ModelSettingsDraft] }>()
 const id = useId().replace(/:/g, '')
 
@@ -22,7 +22,7 @@ const advancedOpen = computed(() => !!(props.modelValue.wire || props.modelValue
 
 <template>
   <div class="ai-model-settings">
-    <label :for="`${id}-display`" class="k-model-form-field">Display name
+    <label v-if="!hideDisplayName" :for="`${id}-display`" class="k-model-form-field">Display name
       <input :id="`${id}-display`" :value="modelValue.displayName" class="k-input" maxlength="128" :disabled="disabled" @input="set('displayName', ($event.target as HTMLInputElement).value)">
       <span class="k-model-form-hint">Shown in model lists. Empty shows the name.</span>
     </label>

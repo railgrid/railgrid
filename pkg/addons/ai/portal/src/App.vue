@@ -66,7 +66,9 @@ function navigate(path: string, replace = false) {
 
       <template v-if="route.section === 'models'">
         <ModelEditor v-if="route.view === 'create'" :key="key" :provider="route.provider" :model="route.model"
-          @cancel="navigate('models', true)" @saved="(n: string) => navigate(`models/${encodeURIComponent(n)}`, true)" @navigate="(p: string) => navigate(p)" />
+          @cancel="navigate('models', true)"
+          @saved="(names: string[]) => navigate(names.length === 1 ? `models/${encodeURIComponent(names[0])}` : 'models', true)"
+          @navigate="(p: string) => navigate(p)" />
         <ModelDetail v-else-if="route.view === 'detail'" :key="key" :name="route.name" @navigate="navigate" />
         <Models v-else :key="key" @navigate="(p: string) => navigate(p)" />
       </template>
@@ -74,7 +76,8 @@ function navigate(path: string, replace = false) {
       <template v-else-if="route.section === 'providers'">
         <ProviderEditor v-if="route.view === 'create'" :key="key" :family="route.family"
           @cancel="navigate('providers', true)"
-          @saved="(n: string) => navigate(`providers/${encodeURIComponent(n)}`, true)" />
+          @saved="(providerName: string, modelNames: string[]) => navigate(modelNames.length === 1 ? `models/${encodeURIComponent(modelNames[0])}` : modelNames.length > 1 ? 'models' : `providers/${encodeURIComponent(providerName)}`, true)"
+          @navigate="(p: string) => navigate(p)" />
         <ProviderDetail v-else-if="route.view === 'detail'" :key="key" :name="route.name" @navigate="navigate" />
         <ProviderConnections v-else :key="key" @navigate="(p: string) => navigate(p)" />
       </template>

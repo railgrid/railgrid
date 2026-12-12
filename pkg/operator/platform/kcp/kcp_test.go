@@ -24,6 +24,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,6 +94,7 @@ func newPlatform(kcp operatorv1alpha1.PlatformKCP) *operatorv1alpha1.Platform {
 		Spec: operatorv1alpha1.PlatformSpec{
 			Version:     "v2.0.0",
 			ExternalURL: "https://console.example.com",
+			APIURL:      "https://api.example.com",
 			KCP:         kcp,
 			Gateway: operatorv1alpha1.PlatformGateway{
 				ParentRef: &operatorv1alpha1.GatewayParentReference{Name: "public", Namespace: "gateways"},
@@ -237,7 +239,7 @@ func assertStatus(t *testing.T, p *operatorv1alpha1.Platform, internalURL string
 	want := &operatorv1alpha1.PlatformKCPStatus{
 		AdminKubeconfigSecretRef: &operatorv1alpha1.SecretKeyReference{Name: adminSecret, Key: "kubeconfig"},
 		InternalURL:              internalURL,
-		ExternalURL:              "https://console.example.com",
+		ExternalURL:              "https://api.example.com",
 	}
 	if !equality.Semantic.DeepEqual(p.Status.KCP, want) {
 		t.Errorf("status.kcp = %+v, want %+v", p.Status.KCP, want)
@@ -253,23 +255,47 @@ func (h *harness) assertRoute(service string, port int64, hostname, caConfigMap 
 	route := h.object(resources.HTTPRouteGVK, routeName)
 	assertOwned(h.t, route)
 	hostnames, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
-	if len(hostnames) != 1 || hostnames[0] != "console.example.com" {
-		h.t.Errorf("route hostnames = %v", hostnames)
+	if len(hostnames) != 1 || hostnames[0] != "api.example.com" {
+		h.t.Errorf("route hostnames = %v, want the API's host", hostnames)
 	}
 	rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
-	if len(rules) != 1 {
-		h.t.Fatalf("the route has %d rules, want the one for /: a second would contend with the managed Dex's", len(rules))
+	// Every rule by "<type> <path>": the backend it names.
+	type backendRef struct {
+		name string
+		port int64
 	}
-	rule := rules[0].(map[string]any)
-	if path, _, _ := unstructured.NestedString(rule["matches"].([]any)[0].(map[string]any), "path", "value"); path != "/" {
-		h.t.Errorf("route path = %q", path)
+	got := map[string]backendRef{}
+	for _, item := range rules {
+		rule := item.(map[string]any)
+		match := rule["matches"].([]any)[0].(map[string]any)
+		matchType, _, _ := unstructured.NestedString(match, "path", "type")
+		path, _, _ := unstructured.NestedString(match, "path", "value")
+		if filters, ok := rule["filters"].([]any); ok {
+			filter := filters[0].(map[string]any)
+			to, _, _ := unstructured.NestedString(filter, "requestRedirect", "path", "replaceFullPath")
+			code, _, _ := unstructured.NestedInt64(filter, "requestRedirect", "statusCode")
+			got[matchType+" "+path] = backendRef{"redirect " + to, code}
+			if _, has := rule["backendRefs"]; has {
+				h.t.Errorf("rule %s %s has backendRefs next to its redirect", matchType, path)
+			}
+			continue
+		}
+		backend := rule["backendRefs"].([]any)[0].(map[string]any)
+		got[matchType+" "+path] = backendRef{backend["name"].(string), backend["port"].(int64)}
+		if timeouts, _, _ := unstructured.NestedStringMap(rule, "timeouts"); timeouts["request"] != "0s" || timeouts["backendRequest"] != "0s" {
+			h.t.Errorf("rule %s %s timeouts = %v, want them off", matchType, path, timeouts)
+		}
 	}
-	backend := rule["backendRefs"].([]any)[0].(map[string]any)
-	if backend["name"] != service || backend["port"] != port {
-		h.t.Errorf("route backend = %v:%v, want %s:%d", backend["name"], backend["port"], service, port)
+	// Everything on the API's host goes to kcp. Nothing of the hub's is
+	// routed here: the console is the hub's own host.
+	want := map[string]backendRef{
+		"PathPrefix /": {service, port},
 	}
-	if timeouts, _, _ := unstructured.NestedStringMap(rule, "timeouts"); timeouts["request"] != "0s" || timeouts["backendRequest"] != "0s" {
-		h.t.Errorf("route timeouts = %v, want them off", timeouts)
+	if !reflect.DeepEqual(got, want) {
+		h.t.Errorf("route rules = %v, want %v", got, want)
+	}
+	if h.exists("railgrid-hub", newObject(resources.BackendTLSPolicyGVK, namespace, "railgrid-hub")) {
+		h.t.Error("a BackendTLSPolicy for the hub was created: nothing is routed to the hub")
 	}
 
 	policy := h.object(resources.BackendTLSPolicyGVK, routeName)
@@ -656,6 +682,24 @@ func assertSpec(t *testing.T, obj *unstructured.Unstructured, want map[string]an
 	}
 }
 
+// What every shard gets to forward to the add-ons' servers.
+var (
+	wantAddonClientArgs = []any{
+		"--feature-gates=CacheAPIs=true",
+		"--virtual-resource-endpoint-client-cert-file=/etc/railgrid/kcp-addon-client/tls.crt",
+		"--virtual-resource-endpoint-client-key-file=/etc/railgrid/kcp-addon-client/tls.key",
+		"--virtual-resource-endpoint-ca-file=/etc/railgrid/kcp-addon-client/ca.crt",
+	}
+	wantAddonClientVolumes = []any{map[string]any{
+		"name": "railgrid-kcp-addon-client", "secret": map[string]any{"secretName": "railgrid-kcp-addon-client"},
+	}}
+	wantAddonClientMounts = []any{map[string]any{
+		"name": "railgrid-kcp-addon-client", "mountPath": "/etc/railgrid/kcp-addon-client", "readOnly": true,
+	}}
+	// The kcp the shards run unless spec.images["kcp"] says otherwise.
+	wantDefaultImage = map[string]any{"repository": resources.DefaultKCPImageRepository, "tag": resources.DefaultKCPImageTag}
+)
+
 func TestOperatorObjects(t *testing.T) {
 	h := newHarness(t, append(gatewayKinds, kcpKinds...))
 	p := newPlatform(viaOperator(3))
@@ -677,35 +721,46 @@ func TestOperatorObjects(t *testing.T) {
 	assertSpec(t, h.object(issuerGVK, "railgrid-kcp-selfsigned"), map[string]any{"selfSigned": map[string]any{}})
 
 	assertSpec(t, h.object(rootShardGVK, "railgrid-root"), map[string]any{
+		"image": wantDefaultImage,
 		"external": map[string]any{
-			"hostname":        "console.example.com",
+			"hostname":        "api.example.com",
 			"port":            int64(443),
 			"privateHostname": proxyHost,
 			"privatePort":     int64(443),
 		},
-		"certificates": map[string]any{"issuerRef": map[string]any{"group": "cert-manager.io", "kind": "Issuer", "name": "railgrid-kcp-selfsigned"}},
-		"cache":        map[string]any{},
-		"etcd":         wantEtcd(""),
-		"auth":         wantAuth,
-		"extraArgs":    []any{"--feature-gates=CacheAPIs=true"},
+		"certificates":      map[string]any{"issuerRef": map[string]any{"group": "cert-manager.io", "kind": "Issuer", "name": "railgrid-kcp-selfsigned"}},
+		"cache":             map[string]any{},
+		"etcd":              wantEtcd(""),
+		"auth":              wantAuth,
+		"extraArgs":         wantAddonClientArgs,
+		"extraVolumes":      wantAddonClientVolumes,
+		"extraVolumeMounts": wantAddonClientMounts,
 	})
 
 	// Three shards are the root shard and two more, each with its own
 	// keys in the one etcd.
 	for _, shard := range []string{"railgrid-shard-1", "railgrid-shard-2"} {
 		assertSpec(t, h.object(shardGVK, shard), map[string]any{
-			"rootShard": map[string]any{"ref": map[string]any{"name": "railgrid-root"}},
-			"etcd":      wantEtcd("/" + shard),
-			"auth":      wantAuth,
-			"extraArgs": []any{"--feature-gates=CacheAPIs=true"},
+			"image":             wantDefaultImage,
+			"rootShard":         map[string]any{"ref": map[string]any{"name": "railgrid-root"}},
+			"etcd":              wantEtcd("/" + shard),
+			"auth":              wantAuth,
+			"extraArgs":         wantAddonClientArgs,
+			"extraVolumes":      wantAddonClientVolumes,
+			"extraVolumeMounts": wantAddonClientMounts,
 		})
+	}
+	// What the shards mount exists: the client certificate they present
+	// to the add-ons' servers.
+	if !h.exists("railgrid-kcp-addon-client", &corev1.Secret{}) {
+		t.Error("the client certificate Secret the shards mount was not issued")
 	}
 	if h.exists("railgrid-shard-3", newObject(shardGVK, namespace, "railgrid-shard-3")) {
 		t.Error("a third Shard was created for three shards in all")
 	}
 
 	mappings := []any{}
-	for _, prefix := range []string{"/services/authentication", "/services/tenancy", "/services/extensions", "/services/management", "/services/mcp", "/services/portal", "/auth/apps", "/services/billing"} {
+	for _, prefix := range []string{"/services/authentication", "/services/tenancy", "/services/extensions", "/services/management", "/services/mcp", "/auth/apps", "/services/billing"} {
 		mappings = append(mappings, map[string]any{
 			"path":              prefix,
 			"backend":           "https://" + hubHost + ":9443",
@@ -715,9 +770,15 @@ func TestOperatorObjects(t *testing.T) {
 		})
 	}
 	assertSpec(t, h.object(frontProxyGVK, "railgrid-kcp"), map[string]any{
+		"image":                  wantDefaultImage,
 		"rootShard":              map[string]any{"ref": map[string]any{"name": "railgrid-root"}},
 		"auth":                   wantAuth,
 		"additionalPathMappings": mappings,
+		"extraArgs": []any{
+			"--shard-peer-kubeconfig=/etc/kcp-front-proxy/kubeconfig/kubeconfig",
+			"--unauthenticated-paths=/services/authentication,/auth/apps,/services/billing",
+			"--cors-allowed-origins=^https://console\\.example\\.com$",
+		},
 		"extraVolumes": []any{map[string]any{
 			"name": "railgrid-internal-ca", "configMap": map[string]any{"name": "railgrid-internal-ca-bundle"},
 		}},
@@ -857,7 +918,7 @@ func TestOperatorBecomesReady(t *testing.T) {
 func TestOperatorOnAnExplicitPortWithoutRoutes(t *testing.T) {
 	h := newHarness(t, kcpKinds)
 	p := newPlatform(viaOperator(1))
-	p.Spec.ExternalURL = "https://console.example.com:6443"
+	p.Spec.APIURL = "https://api.example.com:6443"
 	p.Spec.Gateway = operatorv1alpha1.PlatformGateway{ManageRoutes: ptr.To(false)}
 	p.Spec.KCP.Operator.Etcd.TLSSecretRef = nil
 	p.Status.Identity.CASecretRef = nil
@@ -878,10 +939,10 @@ func TestOperatorOnAnExplicitPortWithoutRoutes(t *testing.T) {
 	h.markAvailable(frontProxyGVK, "railgrid-kcp")
 	h.create(&corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "railgrid-kcp-admin-source"},
-		Data:       map[string][]byte{"kubeconfig": kubeconfig(t, "https://console.example.com:6443/clusters/root", nil)},
+		Data:       map[string][]byte{"kubeconfig": kubeconfig(t, "https://api.example.com:6443/clusters/root", nil)},
 	})
 	assertReady(t, h.reconcile(p))
-	if want := "https://console.example.com:6443"; p.Status.KCP.ExternalURL != want {
+	if want := "https://api.example.com:6443"; p.Status.KCP.ExternalURL != want {
 		t.Errorf("externalURL = %q", p.Status.KCP.ExternalURL)
 	}
 	assertStatusURL(t, p, "https://"+proxyHost+":6443", proxyService, 6443)
@@ -1270,14 +1331,17 @@ func TestOperatorIssuerAndImage(t *testing.T) {
 		}
 	}
 
-	// Without the override the choice is kcp-operator's again, and without
-	// an issuer the self-signed one is made.
+	// Without the override the image is the fork build the hub embeds,
+	// which has the flags the shards are started with; kcp-operator's own
+	// choice would not. Without an issuer the self-signed one is made.
 	p.Spec.Images = nil
 	p.Spec.KCP.Operator.Certificates = nil
 	h.reconcile(p)
+	wantImage = map[string]any{"repository": resources.DefaultKCPImageRepository, "tag": resources.DefaultKCPImageTag}
 	for gvk, objName := range map[schema.GroupVersionKind]string{rootShardGVK: "railgrid-root", shardGVK: "railgrid-shard-1", frontProxyGVK: "railgrid-kcp"} {
-		if _, set, _ := unstructured.NestedMap(h.object(gvk, objName).Object, "spec", "image"); set {
-			t.Errorf("%s %s keeps an image the spec no longer names", gvk.Kind, objName)
+		image, _, _ := unstructured.NestedMap(h.object(gvk, objName).Object, "spec", "image")
+		if !equality.Semantic.DeepEqual(image, wantImage) {
+			t.Errorf("%s %s image = %v, want the default %v", gvk.Kind, objName, image, wantImage)
 		}
 	}
 	issuer, _, _ = unstructured.NestedMap(h.object(rootShardGVK, "railgrid-root").Object, "spec", "certificates", "issuerRef")

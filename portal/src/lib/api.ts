@@ -1,14 +1,28 @@
 import { API_PATHS } from './constants'
+import { apiUrl } from './apiOrigin'
 import type { AuthConfigResponse, LoginResponse } from '@/auth/types'
 
+// ConsoleConfig is what the hub serves at /config.json on the console's own
+// origin: where kcp's API is. Everything else the console needs is there.
+export interface ConsoleConfig {
+  apiUrl?: string
+}
+
+export async function fetchConsoleConfig(): Promise<ConsoleConfig> {
+  const res = await fetch('/config.json', { signal: AbortSignal.timeout(8000) })
+  if (!res.ok) throw new Error(`console config failed: ${res.status}`)
+  return res.json()
+}
+
+// The sign-in API is kcp's address, like every /services path.
 export async function fetchAuthConfig(): Promise<AuthConfigResponse> {
-  const res = await fetch(API_PATHS.authConfig, { signal: AbortSignal.timeout(8000) })
+  const res = await fetch(apiUrl(API_PATHS.authConfig), { signal: AbortSignal.timeout(8000) })
   if (!res.ok) throw new Error(`auth config failed: ${res.status}`)
   return res.json()
 }
 
 export async function loginWithToken(token: string): Promise<LoginResponse> {
-  const res = await fetch(API_PATHS.tokenLogin, {
+  const res = await fetch(apiUrl(API_PATHS.tokenLogin), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token }),

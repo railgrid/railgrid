@@ -31,6 +31,8 @@ const (
 	// their pods. Those carry no app.kubernetes.io/name: the server's
 	// Service and Deployment select on it, and a Job's pod must never be
 	// one of the server's.
+	// componentAddon labels the server's serving certificate.
+	componentAddon    = "addon"
 	componentInit     = "addon-init"
 	componentDatabase = "addon-database"
 

@@ -153,6 +153,57 @@ func TestApplyAPIExportRefusesAnUnappliedSchema(t *testing.T) {
 	}
 }
 
+func TestApplyAPIExportReconcilesReadOnlyVerbsAnnotationOnlyChanges(t *testing.T) {
+	ctx := context.Background()
+	cl := exportClient(t, seedSchema("v1.connections.code.railgrid.ai"))
+	base, err := LoadAPIExport(os.DirFS(writeKCPDir(t, testExportYAML, nil)))
+	if err != nil {
+		t.Fatalf("LoadAPIExport: %v", err)
+	}
+	// Seed existing export with unrelated annotation and no read-only-verbs annotation.
+	seeded := base.DeepCopy()
+	seeded.SetAnnotations(map[string]string{"example.com/keep": "true"})
+	if _, err := cl.Resource(apiExportGVR).Create(ctx, seeded, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("seed export: %v", err)
+	}
+
+	// 1. Adding ReadOnlyVerbsAnnotation without changing spec must update while keeping unrelated annotations.
+	withAdd := base.DeepCopy()
+	withAdd.SetAnnotations(map[string]string{ReadOnlyVerbsAnnotation: "connections/query"})
+	if err := ApplyAPIExport(ctx, cl, withAdd, nil); err != nil {
+		t.Fatalf("ApplyAPIExport add annotation: %v", err)
+	}
+	got, err := cl.Resource(apiExportGVR).Get(ctx, "code.providers.railgrid.ai", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get export: %v", err)
+	}
+	if got.GetAnnotations()[ReadOnlyVerbsAnnotation] != "connections/query" || got.GetAnnotations()["example.com/keep"] != "true" {
+		t.Fatalf("unexpected annotations after add: %v", got.GetAnnotations())
+	}
+
+	// 2. Updating ReadOnlyVerbsAnnotation without changing spec must update.
+	withUpdate := base.DeepCopy()
+	withUpdate.SetAnnotations(map[string]string{ReadOnlyVerbsAnnotation: "connections/query,connections/describe"})
+	if err := ApplyAPIExport(ctx, cl, withUpdate, nil); err != nil {
+		t.Fatalf("ApplyAPIExport update annotation: %v", err)
+	}
+	got, _ = cl.Resource(apiExportGVR).Get(ctx, "code.providers.railgrid.ai", metav1.GetOptions{})
+	if got.GetAnnotations()[ReadOnlyVerbsAnnotation] != "connections/query,connections/describe" {
+		t.Fatalf("unexpected annotations after update: %v", got.GetAnnotations())
+	}
+
+	// 3. Revoking ReadOnlyVerbsAnnotation without changing spec must delete it while preserving unrelated annotations.
+	withRemove := base.DeepCopy()
+	withRemove.SetAnnotations(nil)
+	if err := ApplyAPIExport(ctx, cl, withRemove, nil); err != nil {
+		t.Fatalf("ApplyAPIExport remove annotation: %v", err)
+	}
+	got, _ = cl.Resource(apiExportGVR).Get(ctx, "code.providers.railgrid.ai", metav1.GetOptions{})
+	if _, exists := got.GetAnnotations()[ReadOnlyVerbsAnnotation]; exists || got.GetAnnotations()["example.com/keep"] != "true" {
+		t.Fatalf("unexpected annotations after remove: %v", got.GetAnnotations())
+	}
+}
+
 func seedSchema(name string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apis.kcp.io/v1alpha1",

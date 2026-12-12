@@ -839,7 +839,7 @@ func TestVerbs(t *testing.T) {
 	if want := []string{"create-project", "create-project-stream", "create-readiness", "development-templates", "import-repositories", "plan"}; !slices.Equal(got[verbs.StudiosResource], want) {
 		t.Errorf("studio verbs %v", got[verbs.StudiosResource])
 	}
-	if len(got[verbs.ProjectsResource]) != 11 {
+	if len(got[verbs.ProjectsResource]) != 12 {
 		t.Errorf("project verbs %v", got[verbs.ProjectsResource])
 	}
 }

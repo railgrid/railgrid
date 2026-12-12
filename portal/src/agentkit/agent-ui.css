@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 70;
+  --railgrid-agent-ui-version: 71;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 820px;
   --k-ai-pane-enter-duration: 280ms;
@@ -2225,7 +2225,7 @@ button.k-workbench-tab {
 /* ── Inline skill token in composer ──────────────────────────── */
 .assistant-composer-chip--skill {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 4px;
   max-width: 100%;
   padding: 0 3px;
@@ -2254,6 +2254,7 @@ button.k-workbench-tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  align-self: center;
   flex: none;
   width: 14px;
   height: 14px;
@@ -2261,7 +2262,7 @@ button.k-workbench-tab {
 }
 .assistant-composer-chip--skill .assistant-composer-chip-label {
   max-width: 14rem;
-  overflow: hidden;
+  overflow: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2346,22 +2347,25 @@ button.k-workbench-tab {
   align-items: center;
   gap: 5px;
   max-width: 100%;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, .09));
-  border-radius: 9999px;
-  background: color-mix(in srgb, var(--color-surface-raised, #111320) 78%, transparent);
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--color-text-primary, #e9e9f2);
   font: inherit;
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .k-ai-model-menu__trigger:hover:not(:disabled),
 .k-ai-model-menu__trigger[aria-expanded="true"] {
   background: var(--color-surface-hover, #1e2033);
-  border-color: var(--color-border-default, rgba(255, 255, 255, .16));
+}
+.k-ai-model-menu__trigger:hover:not(:disabled) .k-ai-model-menu__chev,
+.k-ai-model-menu__trigger[aria-expanded="true"] .k-ai-model-menu__chev {
+  color: var(--color-text-primary, #e9e9f2);
 }
 .k-ai-model-menu__trigger:focus-visible {
   outline: 2px solid var(--color-accent, #8b6bff);
@@ -2389,7 +2393,7 @@ button.k-workbench-tab {
   height: 12px;
   flex: none;
   color: var(--color-text-muted, #8587a1);
-  transition: transform 140ms ease;
+  transition: transform 140ms ease, color 120ms ease;
 }
 .k-ai-model-menu__chev.is-open {
   transform: rotate(180deg);
@@ -2782,4 +2786,71 @@ button.k-workbench-tab {
     animation: none;
     opacity: 0.65;
   }
+}
+
+/* ── Floating hover detail card (inline skills & dynamic widgets) ── */
+.k-ai-hover-detail-card {
+  position: fixed;
+  z-index: var(--k-layer-modal, 2147483000);
+  pointer-events: auto;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: min(320px, calc(100vh - 24px));
+  padding: 12px 14px;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, .14));
+  border-radius: 12px;
+  background: var(--color-surface-raised, #111320);
+  color: var(--color-text-primary, #e9e9f2);
+  box-shadow: 0 14px 36px color-mix(in srgb, #000 36%, transparent);
+}
+.k-ai-hover-detail-card__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.k-ai-hover-detail-card__title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--color-text-primary, #e9e9f2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-ai-hover-detail-card__action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-text-muted, #8587a1);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.k-ai-hover-detail-card__action:hover,
+.k-ai-hover-detail-card__action:focus-visible {
+  background: var(--color-surface-hover, rgba(255, 255, 255, .08));
+  color: var(--color-text-primary, #e9e9f2);
+  outline: none;
+}
+.k-ai-hover-detail-card__meta {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--color-text-muted, #8587a1);
+}
+.k-ai-hover-detail-card__desc {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-text-secondary, #c2c4d6);
+  overflow-wrap: anywhere;
+  overflow-y: auto;
 }

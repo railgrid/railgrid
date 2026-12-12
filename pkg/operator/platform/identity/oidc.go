@@ -88,7 +88,7 @@ func (r *reconciler) reconcileOIDC(ctx context.Context, p *operatorv1alpha1.Plat
 	}
 	ready := platform.Ready()
 	ready.Message = fmt.Sprintf("Using the issuer %s, which the operator does not contact. Client %q must be registered there as a public client "+
-		"(PKCE, no secret) with the redirect URI %s%s", oidc.IssuerURL, oidc.ClientID, p.Spec.ExternalURL, callbackPath) + leftovers
+		"(PKCE, no secret) with the redirect URI %s%s", oidc.IssuerURL, oidc.ClientID, p.Spec.APIURL, callbackPath) + leftovers
 	return ready, nil
 }
 

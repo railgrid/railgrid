@@ -31,9 +31,12 @@ case "${job}" in
     make test GOFLAGS=-race
     ;;
 
+  # The add-on images' micro-frontends are built from what their Dockerfiles
+  # copy, replayed without Docker (no job is privileged).
   portal)
     make build-hub-portal
     make test-portal
+    make verify-image-portals
     ;;
 
   # The suite writes the hub's log to ${ARTIFACTS}/hub.log.

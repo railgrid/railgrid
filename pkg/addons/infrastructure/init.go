@@ -36,6 +36,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/operators"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/catalog"
 	sdkinstall "github.com/railgrid/railgrid/pkg/addons/sdk/install"
+	"github.com/railgrid/railgrid/pkg/version"
 )
 
 const (
@@ -158,7 +159,7 @@ func runInit(ctx context.Context, opts initOptions) error {
 		return err
 	}
 	if opts.seedTemplates {
-		count, err := catalog.Seed(ctx, client, templateFiles(), operators.CodingSandboxEnabled())
+		count, err := catalog.Seed(ctx, client, templateFiles(), operators.CodingSandboxEnabled(), version.Version)
 		if err != nil {
 			return fmt.Errorf("seeding Templates: %w", err)
 		}

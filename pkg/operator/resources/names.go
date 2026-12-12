@@ -235,6 +235,12 @@ func KCPServingCertSecretName(platform *operatorv1alpha1.Platform) string {
 	return platformName(platform, "kcp-tls")
 }
 
+// KCPAddonClientCertSecretName is the Secret with the client certificate
+// embedded kcp presents to an add-on's server when it forwards a request.
+func KCPAddonClientCertSecretName(platform *operatorv1alpha1.Platform) string {
+	return platformName(platform, "kcp-addon-client")
+}
+
 // DexServingCertSecretName is the Secret with the certificate the managed
 // Dex serves with, signed by the internal authority.
 func DexServingCertSecretName(platform *operatorv1alpha1.Platform) string {
@@ -263,6 +269,12 @@ func AddonServiceName(addon *operatorv1alpha1.PlatformAddon) string {
 // init wrote, under KubeconfigKey: the identity its server runs as.
 func AddonKubeconfigSecretName(addon *operatorv1alpha1.PlatformAddon) string {
 	return addonName(addon, "kubeconfig")
+}
+
+// AddonServingCertSecretName is the Secret with the certificate the add-on's
+// server serves kcp with.
+func AddonServingCertSecretName(addon *operatorv1alpha1.PlatformAddon) string {
+	return addonName(addon, "tls")
 }
 
 // AddonDatabaseSecretName is the Secret with the URL of the database the

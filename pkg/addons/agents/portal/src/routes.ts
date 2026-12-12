@@ -9,6 +9,7 @@
 //   'create/agent[/<template>]'                   new agent, from a template
 //   'agents/<name>[/config|tools|automation|runs|skills]'  dedicated agent config view
 //   'agents/<name>/runs/<run>'                    one run, in the agent config view
+//   'agents/<name>/skills/<skillID>'              one skill detail, in the agent skills view
 //   'agents/<name>/schedules/create'              new schedule (also triggers)
 //   'agents/<name>/schedules/<name>/edit'         edit a schedule (also triggers)
 //   'activity' | 'inbox'                          run history / approvals
@@ -26,7 +27,7 @@ export type Route =
   | { kind: 'menu'; menu: MenuKey; activityTab?: ActivityTab }
   | { kind: 'threads'; agent?: string; threadID?: string }
   | { kind: 'projects-list' }
-  | { kind: 'agent'; name: string; tab: AgentTab; runID?: string; threadID?: string; newProject?: string }
+  | { kind: 'agent'; name: string; tab: AgentTab; runID?: string; skillID?: string; threadID?: string; newProject?: string }
   | { kind: 'project'; name: string; tab?: ProjectRouteTab }
   | { kind: 'run'; id: string }
   | { kind: 'edit'; resource: 'channel' | 'webhook'; name: string }
@@ -78,6 +79,7 @@ export function parseRoute(subPath: string | null | undefined): Route {
       return { kind: 'automation', resource: third === 'schedules' ? 'schedule' : 'trigger', agent: second, action: 'edit', name: fourth }
     }
     if (third === 'runs' && fourth && parts.length === 4) return { kind: 'agent', name: second, tab: 'runs', runID: fourth }
+    if (third === 'skills' && fourth && parts.length === 4) return { kind: 'agent', name: second, tab: 'skills', skillID: fourth }
     if ((third === 'chat' || !third) && fourth && parts.length === 4) return { kind: 'agent', name: second, tab: 'chat', threadID: fourth }
     const tab = AGENT_TABS.includes(third as AgentTab) ? third as AgentTab : 'config'
     return { kind: 'agent', name: second, tab }
@@ -98,6 +100,7 @@ export function pathFor(route: Route): string {
     case 'agent':
       if (route.newProject) return `agents/${enc(route.name)}/projects/${enc(route.newProject)}/new`
       if (route.tab === 'runs' && route.runID) return `agents/${enc(route.name)}/runs/${enc(route.runID)}`
+      if (route.tab === 'skills' && route.skillID) return `agents/${enc(route.name)}/skills/${enc(route.skillID)}`
       if (route.tab === 'chat' && route.threadID) return `agents/${enc(route.name)}/chat/${enc(route.threadID)}`
       return `agents/${enc(route.name)}/${route.tab}`
     case 'threads':

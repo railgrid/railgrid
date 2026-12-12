@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -46,6 +47,12 @@ import (
 
 // ComponentPKI labels the internal authority's Secret and ConfigMap.
 const ComponentPKI = "pki"
+
+// KCPAddonClientName is the common name of the client certificate embedded
+// kcp presents to an add-on's server when it forwards a request there
+// (the hub's --kcp-addon-client-cert-file). The add-on SDK believes a
+// request is kcp's by this name (virtualworkspace.KCPClientName).
+const KCPAddonClientName = "kcp-virtual-resources"
 
 const (
 	// caLifetime is how long the internal authority is valid. It is never
@@ -100,6 +107,20 @@ type ServingCertRequest struct {
 	// At least one of the two is not empty.
 	DNSNames []string
 	IPs      []net.IP
+	// Owner owns the Secret; nil, the Platform does.
+	Owner client.Object
+}
+
+// ClientCertRequest says which client certificate is wanted.
+type ClientCertRequest struct {
+	// SecretName is the Secret the certificate is kept in, one of the name
+	// functions of this package.
+	SecretName string
+	// Component labels the Secret, as in Labels.
+	Component string
+	// CommonName is the client's name, what a server verifies it by. A
+	// change issues the certificate again.
+	CommonName string
 }
 
 // ServingCert describes a serving certificate as its Secret now holds it.
@@ -195,24 +216,67 @@ func (p PKI) EnsureServingCert(ctx context.Context, platform *operatorv1alpha1.P
 	if len(dnsNames) == 0 && len(ips) == 0 {
 		return nil, fmt.Errorf("serving certificate %s is requested for no name", req.SecretName)
 	}
+	owner := client.Object(platform)
+	if req.Owner != nil {
+		owner = req.Owner
+	}
+	fits := func(cert *x509.Certificate) bool {
+		return equalStrings(normalizeDNSNames(cert.DNSNames), dnsNames) && equalStrings(ipStrings(cert.IPAddresses), ipStrings(ips))
+	}
+	issue := func(ca *authority) ([]byte, []byte, *x509.Certificate, error) {
+		return issueServingCert(ca, dnsNames, ips)
+	}
+	cert, err := p.ensureCert(ctx, platform, owner, req.SecretName, req.Component, fits, issue)
+	if err != nil {
+		return nil, fmt.Errorf("serving certificate %s: %w", req.SecretName, err)
+	}
+	return cert, nil
+}
+
+// EnsureClientCert keeps a client certificate of the internal authority for
+// req.CommonName in the kubernetes.io/tls Secret req.SecretName, owned by
+// the Platform, with the authority's certificate under CACertKey, and
+// issues it again when it is due.
+func (p PKI) EnsureClientCert(ctx context.Context, platform *operatorv1alpha1.Platform, req ClientCertRequest) (*ServingCert, error) {
+	if req.SecretName == "" || req.CommonName == "" {
+		return nil, errors.New("a client certificate needs a Secret name and a common name")
+	}
+	fits := func(cert *x509.Certificate) bool {
+		return cert.Subject.CommonName == req.CommonName && slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth)
+	}
+	issue := func(ca *authority) ([]byte, []byte, *x509.Certificate, error) {
+		return issueClientCert(ca, req.CommonName)
+	}
+	cert, err := p.ensureCert(ctx, platform, platform, req.SecretName, req.Component, fits, issue)
+	if err != nil {
+		return nil, fmt.Errorf("client certificate %s: %w", req.SecretName, err)
+	}
+	return cert, nil
+}
+
+// ensureCert keeps a certificate of the internal authority in a Secret: the
+// one there stays while fits says it is the wanted one and it is not due,
+// and issue makes a new one otherwise.
+func (p PKI) ensureCert(ctx context.Context, platform *operatorv1alpha1.Platform, owner client.Object, secretName, component string,
+	fits func(*x509.Certificate) bool, issue func(*authority) (certPEM, keyPEM []byte, cert *x509.Certificate, err error)) (*ServingCert, error) {
 	ca, err := p.ensureCA(ctx, platform)
 	if err != nil {
 		return nil, err
 	}
 
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: req.SecretName}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: secretName}}
 	var leaf *x509.Certificate
-	if _, err := Apply(ctx, p.Client, p.Scheme, platform, secret, func() error {
-		secret.Labels = MergeLabels(secret.Labels, Labels(platform, req.Component))
+	if _, err := Apply(ctx, p.Client, p.Scheme, owner, secret, func() error {
+		secret.Labels = MergeLabels(secret.Labels, Labels(platform, component))
 		if secret.Type == "" {
 			secret.Type = corev1.SecretTypeTLS
 		}
 		if secret.Data == nil {
 			secret.Data = map[string][]byte{}
 		}
-		leaf = currentServingCert(secret, ca, dnsNames, ips)
+		leaf = currentCert(secret, ca, fits)
 		if leaf == nil {
-			certPEM, keyPEM, issued, err := issueServingCert(ca, dnsNames, ips)
+			certPEM, keyPEM, issued, err := issue(ca)
 			if err != nil {
 				return err
 			}
@@ -222,7 +286,7 @@ func (p PKI) EnsureServingCert(ctx context.Context, platform *operatorv1alpha1.P
 		secret.Data[CACertKey] = ca.certPEM
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("serving certificate %s: %w", req.SecretName, err)
+		return nil, err
 	}
 
 	sum := sha256.Sum256(secret.Data[TLSCertKey])
@@ -331,6 +395,31 @@ func issueCA(platform *operatorv1alpha1.Platform) (certPEM, keyPEM []byte, err e
 }
 
 func issueServingCert(ca *authority, dnsNames []string, ips []net.IP) (certPEM, keyPEM []byte, cert *x509.Certificate, err error) {
+	subject := ""
+	if len(dnsNames) > 0 {
+		subject = dnsNames[0]
+	} else {
+		subject = ips[0].String()
+	}
+	return issueCert(ca, &x509.Certificate{
+		Subject:     pkix.Name{Organization: []string{PartOf}, CommonName: commonName(subject)},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:    dnsNames,
+		IPAddresses: ips,
+	})
+}
+
+// issueClientCert signs a client certificate for commonName with ca.
+func issueClientCert(ca *authority, commonName string) (certPEM, keyPEM []byte, cert *x509.Certificate, err error) {
+	return issueCert(ca, &x509.Certificate{
+		Subject:     pkix.Name{Organization: []string{PartOf}, CommonName: commonName},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+}
+
+// issueCert signs template with ca, for a new key, with the lifetime of
+// servingCertLifetime cut at the authority's own end.
+func issueCert(ca *authority, template *x509.Certificate) (certPEM, keyPEM []byte, cert *x509.Certificate, err error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, nil, err
@@ -339,28 +428,15 @@ func issueServingCert(ca *authority, dnsNames []string, ips []net.IP) (certPEM, 
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	subject := ""
-	if len(dnsNames) > 0 {
-		subject = dnsNames[0]
-	} else {
-		subject = ips[0].String()
-	}
 	start := now().Add(-clockSkew)
 	end := start.Add(servingCertLifetime)
 	if end.After(ca.cert.NotAfter) {
 		end = ca.cert.NotAfter
 	}
-	template := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{Organization: []string{PartOf}, CommonName: commonName(subject)},
-		NotBefore:             start,
-		NotAfter:              end,
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-		DNSNames:              dnsNames,
-		IPAddresses:           ips,
-	}
+	template.SerialNumber = serial
+	template.NotBefore, template.NotAfter = start, end
+	template.KeyUsage = x509.KeyUsageDigitalSignature
+	template.BasicConstraintsValid = true
 	der, err := x509.CreateCertificate(rand.Reader, template, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {
 		return nil, nil, nil, err
@@ -374,10 +450,10 @@ func issueServingCert(ca *authority, dnsNames []string, ips []net.IP) (certPEM, 
 	return certPEM, keyPEM, cert, nil
 }
 
-// currentServingCert returns the certificate in secret when it can stay: it
-// is signed by ca, its key is with it, it is for exactly the wanted names
-// and it is not yet due for renewal. It returns nil otherwise.
-func currentServingCert(secret *corev1.Secret, ca *authority, dnsNames []string, ips []net.IP) *x509.Certificate {
+// currentCert returns the certificate in secret when it can stay: it is
+// signed by ca, its key is with it, fits says it is the wanted one, and it
+// is not yet due for renewal. It returns nil otherwise.
+func currentCert(secret *corev1.Secret, ca *authority, fits func(*x509.Certificate) bool) *x509.Certificate {
 	cert, err := parseCertificate(secret.Data[TLSCertKey])
 	if err != nil {
 		return nil
@@ -389,7 +465,7 @@ func currentServingCert(secret *corev1.Secret, ca *authority, dnsNames []string,
 	if err := cert.CheckSignatureFrom(ca.cert); err != nil {
 		return nil
 	}
-	if !equalStrings(normalizeDNSNames(cert.DNSNames), dnsNames) || !equalStrings(ipStrings(cert.IPAddresses), ipStrings(ips)) {
+	if !fits(cert) {
 		return nil
 	}
 	if !now().Before(renewAt(cert)) {

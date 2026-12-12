@@ -158,12 +158,12 @@ railgrid-addon-ai .k-model-usage__heading{flex-wrap:wrap;}
 railgrid-addon-ai .k-model-usage__body{display:grid;gap:16px;min-width:0;padding:20px;border:1px solid var(--km-b);border-radius:6px;background:var(--color-surface-raised, #111320);}
 railgrid-addon-ai .k-model-usage__unavailable p{margin:4px 0 0;font-size:12px;color:var(--km-t);}
 railgrid-addon-ai .k-model-usage__unavailable h4{margin:0;font-size:13px;color:var(--km-p);}
-railgrid-addon-ai .k-model-form-field{display:grid;align-content:start;min-width:0;gap:6px;font-size:11px;font-weight:500;color:var(--km-t);}
+railgrid-addon-ai .k-model-form-field{display:grid;align-content:start;min-width:0;gap:6px;font-size:12px;font-weight:500;color:var(--km-t);}
 railgrid-addon-ai .k-model-form-field>.k-input,railgrid-addon-ai .k-model-form-section>.k-input{height:40px;min-height:40px;line-height:20px;}
 railgrid-addon-ai .k-model-form-endpoint{display:flex;align-items:center;min-width:0;}
 railgrid-addon-ai .k-model-form-section{display:grid;gap:12px;border-top:1px solid var(--km-b);padding-top:16px;}
 railgrid-addon-ai .k-model-form-heading{margin:0;font-size:13px;font-weight:600;color:var(--km-p);}
-railgrid-addon-ai .k-model-form-hint{margin:0;font-size:11px;font-weight:400;line-height:16px;color:var(--km-m);}
+railgrid-addon-ai .k-model-form-hint{margin:0;font-size:12px;font-weight:400;line-height:17px;color:var(--km-m);}
 railgrid-addon-ai .k-model-form-hint[role="alert"]{color:var(--color-danger, #ff5d5d);}
 railgrid-addon-ai .k-model-form-columns{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);}
 railgrid-addon-ai .k-model-form-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;}
@@ -227,4 +227,457 @@ railgrid-addon-ai .k-model-collection__empty { padding: 24px; color: var(--color
 }
 .k-model-id-picker .k-table__filter-options {
   min-height: 0;
+}
+
+/* Unified provider & model connection workbench (Violet Circuit / Precision Flat) */
+railgrid-addon-ai .ai-create-page {
+  padding-bottom: 64px;
+}
+railgrid-addon-ai .ai-create-surface {
+  width: 100%;
+  max-width: 78rem;
+}
+railgrid-addon-ai .ai-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+railgrid-addon-ai .ai-workbench__primary {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  min-width: 0;
+}
+railgrid-addon-ai .ai-workbench__aside {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  min-width: 0;
+  border-top: 1px solid var(--color-border-subtle);
+  background: color-mix(in srgb, var(--color-surface, #0a0b12) 26%, var(--color-surface-raised, #111320));
+}
+@media (min-width: 920px) {
+  railgrid-addon-ai .ai-workbench {
+    grid-template-columns: minmax(0, 1.55fr) minmax(20rem, 1fr);
+    align-items: stretch;
+  }
+  railgrid-addon-ai .ai-workbench__aside {
+    border-top: 0;
+    border-inline-start: 1px solid var(--color-border-subtle);
+  }
+}
+railgrid-addon-ai .ai-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+railgrid-addon-ai .ai-section--first {
+  border-top: 0;
+  padding-top: 0;
+}
+railgrid-addon-ai .ai-provider-tiles {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+railgrid-addon-ai .ai-harness-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 640px) {
+  railgrid-addon-ai .ai-provider-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+railgrid-addon-ai .ai-provider-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--color-surface-overlay, #171927);
+  color: var(--color-text-secondary, #8a8ca6);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+}
+railgrid-addon-ai .ai-provider-tile:hover:not(:disabled) {
+  background: var(--color-surface-hover, #1e2033);
+  color: var(--color-text-primary, #e9e9f2);
+}
+railgrid-addon-ai .ai-provider-tile[aria-pressed="true"] {
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+  color: var(--color-text-primary, #e9e9f2);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--color-accent, #8b6bff);
+}
+railgrid-addon-ai .ai-provider-tile[aria-pressed="true"] .ai-provider-tile__icon {
+  color: var(--color-accent, #8b6bff);
+}
+railgrid-addon-ai .ai-provider-tile:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+railgrid-addon-ai .ai-provider-tile__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+railgrid-addon-ai .ai-provider-tile__label {
+  overflow-wrap: anywhere;
+}
+railgrid-addon-ai .ai-active-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--color-accent, #8b6bff);
+}
+railgrid-addon-ai .k-ai-provider-brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--color-text-primary, #e9e9f2);
+}
+railgrid-addon-ai .k-ai-provider-brand.is-anthropic { color: #d97757; }
+railgrid-addon-ai .k-ai-provider-brand.is-google { color: #4285f4; }
+railgrid-addon-ai .k-ai-provider-brand.is-openrouter { color: var(--color-accent, #8b6bff); }
+
+railgrid-addon-ai .ai-choice-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+railgrid-addon-ai .ai-choice-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--color-surface-overlay, #171927);
+  color: var(--color-text-secondary, #8a8ca6);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+}
+railgrid-addon-ai .ai-choice-pill:hover:not(:disabled) {
+  background: var(--color-surface-hover, #1e2033);
+  color: var(--color-text-primary, #e9e9f2);
+}
+railgrid-addon-ai .ai-choice-pill[aria-pressed="true"] {
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+  color: var(--color-text-primary, #e9e9f2);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--color-accent, #8b6bff);
+}
+railgrid-addon-ai .ai-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+railgrid-addon-ai .ai-status-dot--ok { background: var(--color-success, #2fd6a0); }
+railgrid-addon-ai .ai-status-dot--danger { background: var(--color-danger, #ff5d5d); }
+railgrid-addon-ai .ai-status-dot--muted { background: var(--color-text-muted, #8587a1); }
+
+railgrid-addon-ai .ai-credential-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+railgrid-addon-ai .ai-password-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+railgrid-addon-ai .ai-password-wrap .k-input--eye {
+  padding-right: 38px;
+}
+railgrid-addon-ai .ai-eye-btn {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-muted, #8587a1);
+  cursor: pointer;
+}
+railgrid-addon-ai .ai-eye-btn:hover:not(:disabled) {
+  background: var(--color-surface-hover, #1e2033);
+  color: var(--color-text-primary, #e9e9f2);
+}
+
+railgrid-addon-ai .ai-picker {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+railgrid-addon-ai .ai-picker__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+railgrid-addon-ai .ai-picker__search .k-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+railgrid-addon-ai .ai-picker__list {
+  max-height: min(54vh, 480px);
+  overflow-y: auto;
+  padding: 4px 0;
+  border-top: 1px solid var(--color-border-subtle);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-ai .ai-picker__group {
+  padding: 10px 4px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+railgrid-addon-ai .ai-picker__items {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+@media (min-width: 680px) {
+  railgrid-addon-ai .ai-picker__items {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 8px;
+  }
+}
+railgrid-addon-ai .ai-picker__row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+railgrid-addon-ai .ai-picker__row:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+railgrid-addon-ai .ai-picker__row.is-selected {
+  background: var(--color-accent-subtle);
+  border-color: color-mix(in srgb, var(--color-accent) 42%, transparent);
+}
+railgrid-addon-ai .ai-picker__row:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+railgrid-addon-ai .ai-picker__row-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+railgrid-addon-ai .ai-picker__check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 4px;
+  background: var(--color-surface);
+  color: var(--color-on-accent, #0a0b12);
+}
+railgrid-addon-ai .ai-picker__check.is-checked {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+}
+railgrid-addon-ai .ai-picker__id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+railgrid-addon-ai .ai-picker__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+railgrid-addon-ai .ai-picker__tag--accent {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+}
+railgrid-addon-ai .ai-picker__empty {
+  margin: 0;
+  padding: 14px 8px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* Workbench inspector (right column) */
+railgrid-addon-ai .ai-summary-dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+railgrid-addon-ai .ai-summary-dl > div {
+  display: grid;
+  grid-template-columns: minmax(90px, 112px) minmax(0, 1fr);
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+railgrid-addon-ai .ai-summary-dl dt {
+  color: var(--color-text-muted);
+}
+railgrid-addon-ai .ai-summary-dl dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+railgrid-addon-ai .ai-aside-note {
+  border-top: 1px solid var(--color-border-subtle);
+  padding-top: 12px;
+}
+railgrid-addon-ai .ai-aside-section {
+  display: grid;
+  gap: 12px;
+  border-top: 1px solid var(--color-border-subtle);
+  padding-top: 14px;
+}
+railgrid-addon-ai .ai-aside-empty {
+  padding: 14px;
+  border-radius: 4px;
+  border: 1px dashed var(--color-border-default);
+  display: grid;
+  gap: 4px;
+}
+railgrid-addon-ai .ai-aside-empty__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+railgrid-addon-ai .ai-selection-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+railgrid-addon-ai .ai-selection-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-raised);
+  min-width: 0;
+}
+railgrid-addon-ai .ai-selection-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+railgrid-addon-ai .ai-selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+railgrid-addon-ai .ai-selection-default {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+railgrid-addon-ai .ai-selection-default:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
+}
+railgrid-addon-ai .ai-selection-default.is-default {
+  background: var(--color-accent-subtle);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+railgrid-addon-ai .ai-selection-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+railgrid-addon-ai .ai-selection-remove:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-danger);
+}
+railgrid-addon-ai .ai-aside-settings {
+  border-top: 1px solid var(--color-border-subtle);
+  padding-top: 12px;
+}
+
+railgrid-addon-ai .k-btn--quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-text-secondary, #8a8ca6);
+  padding: 8px 10px;
+}
+railgrid-addon-ai .k-btn--quiet:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-text-primary, #e9e9f2) 6%, transparent);
+  color: var(--color-text-primary, #e9e9f2);
+}
+railgrid-addon-ai .k-create-actions--split {
+  justify-content: space-between;
+}
+railgrid-addon-ai .ai-create-actions__left,
+railgrid-addon-ai .ai-create-actions__right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+railgrid-addon-ai .ai-create-actions__right {
+  margin-left: auto;
 }

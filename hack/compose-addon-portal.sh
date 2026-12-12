@@ -81,14 +81,39 @@ mkdir -p "${OUT}/dist"
 : >"${OUT}/dist/.gitkeep"
 
 # The pages' imports of the console (@portal/<path> is portal/src/<path> in
-# this repository), and with them all of portalkit, so that an add-on can use
-# any of its components: copied with every file they import, relatively, in
-# turn. Package imports (vue, lucide-vue-next) are the pages' own
-# dependencies.
+# this repository), with all of portalkit and curated agentkit conversation
+# primitives for add-ons wrapping agents: copied with every file they import,
+# relatively, in turn. Package imports (vue, lucide-vue-next) are the pages'
+# own dependencies.
 seeds=()
 while IFS= read -r file; do
     seeds+=("portalkit/${file#"${CONSOLE_SRC}/portalkit/"}")
 done < <(find "${CONSOLE_SRC}/portalkit" -type f \( -name '*.ts' -o -name '*.vue' \) ! -name '*.test.*' | sort)
+agentkit_seeds=(
+    agentkit/agentClient.ts
+    agentkit/styles.ts
+    agentkit/ai.ts
+    agentkit/activity.ts
+    agentkit/conversation.ts
+    agentkit/composer.ts
+    agentkit/resourceCitations.ts
+    agentkit/useResourceRouteCatalog.ts
+    agentkit/AIMessage.vue
+    agentkit/AIConversationTurn.vue
+    agentkit/AIConversationLayout.vue
+    agentkit/AIConversationHeader.vue
+    agentkit/AIConversationRail.vue
+    agentkit/AITranscript.vue
+    agentkit/AITranscriptActivity.vue
+    agentkit/AIActivityDisclosure.vue
+    agentkit/AIActionRow.vue
+    agentkit/AITurnProgress.vue
+    agentkit/AIInterrupt.vue
+    agentkit/AIResourceReferences.vue
+    agentkit/AIComposer.vue
+    agentkit/AIConversationComposer.vue
+)
+seeds+=("${agentkit_seeds[@]}")
 while IFS= read -r spec; do
     seeds+=("${spec}")
 done < <(grep -rhoE "from '@portal/[^']+'" "${OUT}/src" | sed -E "s/^from '@portal\/(.*)'$/\1/" | sort -u)

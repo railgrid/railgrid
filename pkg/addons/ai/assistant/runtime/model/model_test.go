@@ -443,3 +443,22 @@ func TestContinuationCarriedToTheNextRound(t *testing.T) {
 		t.Fatalf("checkpoint %s: %v", s.checkpoints[1], err)
 	}
 }
+
+func TestMaxToolRoundsEmitsToolLimitNoticeToSink(t *testing.T) {
+	var runs atomic.Int32
+	ts := ledgered(t, tool("look", assistant.ToolRead, tools.ApprovalNever, &runs, nil))
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		calls(runtime.ToolCall{ID: "1", Name: "look", Arguments: "{}"}),
+		calls(runtime.ToolCall{ID: "2", Name: "look", Arguments: "{}"}),
+	}}
+	in := input(ts)
+	in.Limits.MaxToolRounds = 1
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, in, s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != toolLimitNotice {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if n := len(s.messages); n == 0 || s.messages[n-1].Content != toolLimitNotice || s.messages[n-1].Phase != assistant.PhaseFinal {
+		t.Fatalf("expected final assistant message with toolLimitNotice, got %+v", s.messages)
+	}
+}

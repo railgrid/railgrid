@@ -9,7 +9,6 @@ SHELL := /bin/bash
 	build-infrastructure build-infrastructure-portal docker-build-infrastructure infrastructure-init infrastructure-dev-init run-infrastructure \
 	build-dev-agent docker-build-dev-agent docker-build-universal-dev docker-build-addon-dev dev-agent-kind-load addon-dev-kind-load test-dev-agent \
 	build-ai build-ai-portal docker-build-ai ai-init ai-dev-init run-ai \
-	build-apps build-apps-portal docker-build-apps apps-init apps-dev-init run-apps \
 	build-agents build-agents-portal docker-build-agents agents-init agents-dev-init run-agents \
 	dev-kro-up dev-kro-down dev-kro-apps \
 	build-operator docker-build-operator docker-build-dex-release sync-operator-chart verify-operator-chart lint-operator-chart
@@ -66,7 +65,7 @@ all: build
 
 # --- Build ---
 
-build: build-hub build-cli build-edges build-agent build-code build-quickstart build-quickstart-database build-quickstart-backend build-infrastructure build-dev-agent build-ai build-apps build-agents build-operator build-access-proxy ## Build all binaries
+build: build-hub build-cli build-edges build-agent build-code build-quickstart build-quickstart-database build-quickstart-backend build-infrastructure build-dev-agent build-ai build-agents build-operator build-access-proxy ## Build all binaries
 
 build-hub: ## Build the hub (no portal embedded; use --portal-dev-url or build-hub-portal)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-hub ./cmd/railgrid-hub/
@@ -110,7 +109,7 @@ build-code: build-code-portal ## Build the code add-on (init + serve in one bina
 # exported scaffold carries (hack/export-addon-scaffold.sh), with a copy of
 # the portalkit and add-on contract files it imports from portal/src.
 QUICKSTART_PORTAL := pkg/addons/quickstart/portal
-QUICKSTART_PORTAL_SOURCES := $(shell find $(QUICKSTART_PORTAL)/src portal/src/portalkit portal/src/addons portal/src/lib -type f 2>/dev/null) \
+QUICKSTART_PORTAL_SOURCES := $(shell find $(QUICKSTART_PORTAL)/src portal/src/portalkit portal/src/agentkit portal/src/addons portal/src/lib -type f 2>/dev/null) \
 	$(QUICKSTART_PORTAL)/package.json $(QUICKSTART_PORTAL)/package-lock.json $(QUICKSTART_PORTAL)/vite.config.ts $(QUICKSTART_PORTAL)/tsconfig.json
 
 $(QUICKSTART_PORTAL)/node_modules: $(QUICKSTART_PORTAL)/package-lock.json
@@ -134,7 +133,7 @@ build-quickstart: build-quickstart-portal ## Build the quickstart add-on, the on
 # there; the bundle is copied into the add-on's portal/dist, which its binary
 # embeds.
 QUICKSTART_FLAVOUR_PORTALS := $(abspath $(BINDIR))/addon-portals
-QUICKSTART_FRAME_SOURCES := $(shell find $(QUICKSTART_PORTAL)/src portal/src/portalkit portal/src/addons portal/src/lib -type f 2>/dev/null) \
+QUICKSTART_FRAME_SOURCES := $(shell find $(QUICKSTART_PORTAL)/src portal/src/portalkit portal/src/agentkit portal/src/addons portal/src/lib -type f 2>/dev/null) \
 	$(QUICKSTART_PORTAL)/package.json $(QUICKSTART_PORTAL)/package-lock.json $(QUICKSTART_PORTAL)/vite.config.ts $(QUICKSTART_PORTAL)/tsconfig.json \
 	hack/compose-addon-portal.sh
 # compose-quickstart-portal composes flavour $(1)'s pages and installs their
@@ -220,27 +219,9 @@ build-ai-portal: $(AI_PORTAL)/dist/main.js ## Build the ai add-on's micro-fronte
 build-ai: build-ai-portal ## Build the ai add-on (init + serve in one binary, micro-frontend embedded)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-ai ./pkg/addons/ai/
 
-# The apps add-on (App Studio), built the same way as agents: its
-# micro-frontend imports the console's portalkit and agentkit from source and
-# is embedded in the binary.
-APPS_PORTAL := pkg/addons/apps/portal
-APPS_PORTAL_SOURCES := $(shell find $(APPS_PORTAL)/src $(APPS_PORTAL)/public portal/src/portalkit portal/src/agentkit portal/src/addons -type f 2>/dev/null) \
-	$(APPS_PORTAL)/package.json $(APPS_PORTAL)/package-lock.json $(APPS_PORTAL)/vite.config.ts $(APPS_PORTAL)/tsconfig.json
-
-$(APPS_PORTAL)/node_modules: $(APPS_PORTAL)/package-lock.json
-	cd $(APPS_PORTAL) && npm ci --no-audit --no-fund
-	@touch $@
-
-$(APPS_PORTAL)/dist/main.js: $(APPS_PORTAL_SOURCES) | $(APPS_PORTAL)/node_modules
-	cd $(APPS_PORTAL) && npm run build
-
-build-apps-portal: $(APPS_PORTAL)/dist/main.js ## Build the apps add-on's micro-frontend
-
-build-apps: build-apps-portal ## Build the apps add-on (init + serve in one binary, micro-frontend embedded)
-	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-apps ./pkg/addons/apps/
-
-# The agents add-on, built the same way. Its micro-frontend also imports the
-# console's conversation kit (portal/src/agentkit).
+# The agents add-on, built the same way: its micro-frontend imports the
+# console's portalkit and conversation kit (portal/src/agentkit) from source
+# and is embedded in the binary.
 AGENTS_PORTAL := pkg/addons/agents/portal
 AGENTS_PORTAL_SOURCES := $(shell find $(AGENTS_PORTAL)/src $(AGENTS_PORTAL)/public portal/src/portalkit portal/src/agentkit portal/src/addons -type f 2>/dev/null) \
 	$(AGENTS_PORTAL)/package.json $(AGENTS_PORTAL)/package-lock.json $(AGENTS_PORTAL)/vite.config.ts $(AGENTS_PORTAL)/tsconfig.json
@@ -317,9 +298,10 @@ docker-build-universal-dev: ## Build the universal coding sandbox's toolchain im
 # infrastructure add-on defaults it to ghcr.io/railgrid/railgrid-addon-dev:<its
 # version>, and the addon-database and addon-backend Templates run it too.
 # Its Go and npm caches are warmed on the three scaffolds in
-# ADDON_DEV_SCAFFOLD_DIR (base/, database/, backend/), by default the ones the
-# three Templates pin, fetched there (hack/addon-dev-scaffold.sh); a release
-# warms them on its own exports.
+# ADDON_DEV_SCAFFOLD_DIR (base/, database/, backend/): the ones the three
+# Templates pin as a build that is not a release resolves them, the
+# flavours' branches, fetched there (hack/addon-dev-scaffold.sh). A release
+# warms them on its own exports (release.yaml).
 ADDON_DEV_SCAFFOLD_DIR ?= _output/addon-dev-scaffold
 ADDON_DEV_SCAFFOLD_CONTEXTS = $(foreach f,base database backend,--build-context scaffold-$(f)=$(ADDON_DEV_SCAFFOLD_DIR)/$(f))
 
@@ -330,9 +312,6 @@ docker-build-addon-dev: ## Build the add-on sandbox's toolchain image (Go and No
 
 docker-build-ai: ## Build the ai add-on container image
 	docker build -f deploy/Dockerfile.ai -t ghcr.io/railgrid/railgrid-ai:$(VERSION) .
-
-docker-build-apps: ## Build the apps add-on container image
-	docker build -f deploy/Dockerfile.apps -t ghcr.io/railgrid/railgrid-apps:$(VERSION) .
 
 docker-build-agents: ## Build the agents add-on container image
 	docker build -f deploy/Dockerfile.agents -t ghcr.io/railgrid/railgrid-agents:$(VERSION) .
@@ -370,16 +349,26 @@ lint-operator-chart: verify-operator-chart ## Lint the Helm chart and render it 
 	helm template railgrid-operator $(OPERATOR_CHART) --namespace railgrid-system >/dev/null
 	helm template railgrid-operator $(OPERATOR_CHART) --namespace railgrid-system --set scope=namespace >/dev/null
 
-# The operator on a kind cluster of its own (railgrid-operator-e2e), installed
-# the way a user installs it: Gateway API and Envoy Gateway, the chart, a
-# Platform, the edges add-on, a sign-in through the public URL. One host port,
-# OPERATOR_E2E_PORT (31443); the kubeconfig and the Gateway's CA are kept in
-# .kcp/operator-e2e (OPERATOR_E2E_STATE), never in ~/.kube/config. See
-# hack/dev/operator-e2e.sh for the single steps and its `env` command for a
-# shell's variables.
-.PHONY: e2e-operator e2e-operator-down
+# The operator end to end, on a kind cluster of its own (railgrid-operator-e2e):
+# hack/dev/operator-e2e.sh brings the cluster, Gateway API with Envoy Gateway,
+# the images and the operator's chart, and test/e2e/operator then drives the
+# operator the way an administrator and a tenant would: a Platform with
+# embedded kcp behind the Gateway, the edges add-on, a sign-in through the
+# public URL (OPERATOR_E2E_PORT, 31443), an operator restart, and deletion.
+# The kubeconfig and the Gateway's CA are kept in .kcp/operator-e2e
+# (OPERATOR_E2E_STATE), never in ~/.kube/config. The suite needs the
+# environment `operator-e2e.sh env` prints; e2e-operator-test runs it alone
+# against a cluster that is already there.
+E2E_OPERATOR_TIMEOUT ?= 60m
+.PHONY: e2e-operator e2e-operator-test e2e-operator-down
 e2e-operator: ## Run the operator end to end on a kind cluster of its own (needs kind, helm, docker)
-	hack/dev/operator-e2e.sh up
+	hack/dev/operator-e2e.sh cluster
+	hack/dev/operator-e2e.sh images
+	hack/dev/operator-e2e.sh install
+	$(MAKE) e2e-operator-test
+
+e2e-operator-test: ## Run test/e2e/operator against the cluster operator-e2e.sh made, building nothing
+	eval "$$(hack/dev/operator-e2e.sh env)" && go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_OPERATOR_TIMEOUT) $(E2E_FLAGS) ./test/e2e/operator/...
 
 e2e-operator-down: ## Delete the operator's kind cluster and its state
 	hack/dev/operator-e2e.sh down
@@ -392,6 +381,10 @@ test: ## Run Go unit tests
 test-portal: ## Run portal unit tests
 	cd portal && npm test
 	node --test pkg/addons/infrastructure/dev-agent/preview-bridge-plugin.test.mjs
+
+verify-image-portals: ## Build every add-on image's micro-frontend from what its Dockerfile copies, as the image does
+	./hack/verify-image-portals.sh
+.PHONY: verify-image-portals
 
 # The dev agent builds for Linux only, so on another host `./...` leaves it
 # out of test, vet and lint. vet and lint cover it for Linux from any host
@@ -406,11 +399,13 @@ test-dev-agent: ## Run the dev agent's tests in a Linux container (on Linux, `ma
 
 # The suite starts the hub binary itself, on ports the kernel picks, with an
 # embedded kcp in a temporary directory: no Docker, and safe next to `tilt up`.
+# It is the one package test/e2e; test/e2e/operator needs a cluster and is
+# e2e-operator's.
 E2E_TIMEOUT ?= 20m
 E2E_FLAGS ?=
 
-e2e: build-hub build-cli build-edges build-agent build-code build-quickstart build-quickstart-database build-quickstart-backend build-infrastructure build-ai build-apps build-agents ## Run the end-to-end suite against the hub binary (embedded kcp); the flavours' tests need RAILGRID_TEST_POSTGRES_URL (make run-postgres)
-	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CODE_BIN=$(abspath $(BINDIR))/railgrid-code RAILGRID_QUICKSTART_BIN=$(abspath $(BINDIR))/railgrid-quickstart RAILGRID_QUICKSTART_DATABASE_BIN=$(abspath $(BINDIR))/railgrid-quickstart-database RAILGRID_QUICKSTART_BACKEND_BIN=$(abspath $(BINDIR))/railgrid-quickstart-backend RAILGRID_INFRASTRUCTURE_BIN=$(abspath $(BINDIR))/railgrid-infrastructure RAILGRID_AI_BIN=$(abspath $(BINDIR))/railgrid-ai RAILGRID_APPS_BIN=$(abspath $(BINDIR))/railgrid-apps RAILGRID_AGENTS_BIN=$(abspath $(BINDIR))/railgrid-agents RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
+e2e: build-hub build-cli build-edges build-agent build-code build-quickstart build-quickstart-database build-quickstart-backend build-infrastructure build-ai build-agents ## Run the end-to-end suite against the hub binary (embedded kcp); the flavours' tests need RAILGRID_TEST_POSTGRES_URL (make run-postgres)
+	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CODE_BIN=$(abspath $(BINDIR))/railgrid-code RAILGRID_QUICKSTART_BIN=$(abspath $(BINDIR))/railgrid-quickstart RAILGRID_QUICKSTART_DATABASE_BIN=$(abspath $(BINDIR))/railgrid-quickstart-database RAILGRID_QUICKSTART_BACKEND_BIN=$(abspath $(BINDIR))/railgrid-quickstart-backend RAILGRID_INFRASTRUCTURE_BIN=$(abspath $(BINDIR))/railgrid-infrastructure RAILGRID_AI_BIN=$(abspath $(BINDIR))/railgrid-ai RAILGRID_AGENTS_BIN=$(abspath $(BINDIR))/railgrid-agents RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e
 
 lint: $(GOLANGCI_LINT) ## Run golangci-lint
 	$(GOLANGCI_LINT) run ./...
@@ -447,16 +442,6 @@ verify-codegen: codegen ## Verify codegen is up to date
 verify-addon-scaffold: ## Export the add-on scaffold against this checkout; it must build, vet, test and regenerate without a diff
 	./hack/verify-addon-scaffold.sh
 
-# The add-on sandbox's image is warmed on the scaffolds in
-# ADDON_DEV_SCAFFOLD_DIR; warmed on lock files no new project has, it would
-# only be larger. The default, the pinned scaffolds themselves, agrees by
-# construction; a release sets the directory to its own exports and
-# RELEASE_TAG to its tag.
-.PHONY: verify-addon-dev-scaffold
-verify-addon-dev-scaffold: ## Fail when a scaffold in ADDON_DEV_SCAFFOLD_DIR and the one its add-on Template pins differ in go.mod, go.sum or portal/package-lock.json
-	test -d $(ADDON_DEV_SCAFFOLD_DIR) || hack/addon-dev-scaffold.sh fetch $(ADDON_DEV_SCAFFOLD_DIR)
-	hack/addon-dev-scaffold.sh verify $(ADDON_DEV_SCAFFOLD_DIR) $(RELEASE_TAG)
-
 verify: verify-boilerplate verify-codegen verify-operator-chart verify-addon-scaffold vet lint build test ## Run all checks
 
 # --- Tools ---
@@ -477,16 +462,21 @@ $(KCP):
 
 # --- Local development ---
 #
-# kcp is the entry point: open DEV_URL, never the hub's own port. The hub is a
-# backend that kcp forwards /services/{authentication,tenancy,portal} to.
+# Two addresses. DEV_URL is the console: the hub's public listener
+# (HUB_WEB_LISTEN_ADDR), and nothing else. API_URL is kcp: every /services
+# path, the sign-in included, what kubeconfigs point at and what the console
+# calls across origins. The hub's --listen-addr is a backend kcp forwards
+# /services to; never open it.
 #
 # Public DNS answers every *.127.0.0.1.sslip.io name with 127.0.0.1, so the
-# default address needs no /etc/hosts entry.
-DEV_URL ?= https://console.127.0.0.1.sslip.io:6443
+# default addresses need no /etc/hosts entry.
+DEV_URL ?= https://console.127.0.0.1.sslip.io:8443
+API_URL ?= https://api.127.0.0.1.sslip.io:6443
 HUB_LISTEN_ADDR ?= :9443
+HUB_WEB_LISTEN_ADDR ?= :8443
 HUB_BACKEND_URL ?= https://127.0.0.1:9443
 KCP_SECURE_PORT ?= 6443
-KCP_SHARD_URL ?= $(DEV_URL)
+KCP_SHARD_URL ?= $(API_URL)
 IDP_BROWSER_AUTH_URL ?=
 PORTAL_DEV_URL ?= http://localhost:3000
 STATIC_AUTH_TOKEN ?= dev-token
@@ -503,16 +493,18 @@ HUB_FLAGS_BASE := \
 	--serving-key-file=certs/apiserver.key \
 	--listen-addr=$(HUB_LISTEN_ADDR) \
 	--backend-url=$(HUB_BACKEND_URL) \
+	--web-listen-addr=$(HUB_WEB_LISTEN_ADDR) \
 	--external-url=$(DEV_URL) \
+	--api-url=$(API_URL) \
 	--portal-dev-url=$(PORTAL_DEV_URL) \
 	--portal-frame-source=$(PORTAL_FRAME_SOURCE) \
 	--core-addons=$(CORE_ADDONS)$(EXTRA_CORE_ADDONS:%=,%) \
 	--dev-mode -v 2
 
 # kcp publishes its shard's URL in every APIExportEndpointSlice, which is
-# where an add-on watches its export from: DEV_URL, and not the loopback
+# where an add-on watches its export from: API_URL, and not the loopback
 # address kcp detects, so that an add-on running in the kro kind cluster (an
-# Instance of the addon Template) reaches it too; there the console's name
+# Instance of the addon Template) reaches it too; there the API's name
 # resolves to the host (dev-kro-up's CoreDNS alias).
 KCP_BIND_ADDRESS ?= 127.0.0.1
 HUB_FLAGS_KCP_EMBEDDED := --embedded-kcp --kcp-root-dir=$(KCP_DATA_DIR) \
@@ -584,7 +576,7 @@ certs: ## Generate the dev certificates: the self-signed serving certificate, an
 		rm -f certs/*.csr certs/*.ext; chmod 644 certs/addon-ca.crt certs/kcp-addon-client.crt certs/addon-serving.crt; \
 	fi
 
-run-hub: build-hub certs addon-endpoint-certs ## Hub with embedded kcp + static token login (run `make dev-portal` alongside, open $(DEV_URL)/services/portal/)
+run-hub: build-hub certs addon-endpoint-certs ## Hub with embedded kcp + static token login (run `make dev-portal` alongside, open $(DEV_URL)/)
 	$(BINDIR)/railgrid-hub $(HUB_FLAGS_BASE) $(HUB_FLAGS_KCP_EMBEDDED) $(HUB_FLAGS_STATIC)
 
 run-hub-oidc: build-hub certs addon-endpoint-certs ## Hub with embedded kcp + OIDC login via Dex (needs `make run-dex`)
@@ -674,7 +666,7 @@ edges-dev-init: build-edges ## Dev loop: install the edges core add-on as kcp's 
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind edges
 
 run-edges: build-edges certs ## Run the edges add-on server with the kubeconfig edges-init wrote
-	$(call ADDON_SERVING,EDGES) RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) $(BINDIR)/railgrid-edges serve
+	$(call ADDON_SERVING,EDGES) RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(API_URL) $(BINDIR)/railgrid-edges serve
 
 # --- The code add-on ---
 #
@@ -704,7 +696,7 @@ code-dev-init: build-code ## Dev loop: install the code core add-on as kcp's adm
 
 run-code: build-code certs ## Run the code add-on server with the kubeconfig code-init wrote
 	@set -a; [ -f $(CODE_ENV) ] && . ./$(CODE_ENV); set +a; \
-	$(call ADDON_SERVING,CODE) RAILGRID_PROVIDER_KUBECONFIG=$(CODE_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) CODE_COMMIT_BUNDLE_DIR=$(CODE_BUNDLE_DIR) \
+	$(call ADDON_SERVING,CODE) RAILGRID_PROVIDER_KUBECONFIG=$(CODE_KUBECONFIG) RAILGRID_CONSOLE_URL=$(DEV_URL) CODE_COMMIT_BUNDLE_DIR=$(CODE_BUNDLE_DIR) \
 		$(BINDIR)/railgrid-code serve
 
 # --- The infrastructure add-on ---
@@ -782,6 +774,7 @@ run-infrastructure: build-infrastructure certs addon-endpoint-certs $(if $(filte
 		$(if $(INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL),RAILGRID_ACCESS_HUB_PUBLIC_URL=$(INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL)) \
 		$(if $(INFRASTRUCTURE_ACCESS_HUB_URL),RAILGRID_ACCESS_HUB_URL=$(INFRASTRUCTURE_ACCESS_HUB_URL)) \
 		$(if $(INFRASTRUCTURE_ACCESS_HUB_INSECURE),RAILGRID_ACCESS_HUB_INSECURE=$(INFRASTRUCTURE_ACCESS_HUB_INSECURE)) \
+		RAILGRID_CONSOLE_URL=$(DEV_URL) \
 		RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE=certs/addon-endpoint-ca.crt RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE=certs/addon-endpoint-ca.key \
 		$(if $(INFRASTRUCTURE_DEV_AGENT_IMAGE),RAILGRID_DEV_AGENT_IMAGE=$(if $(filter local,$(INFRASTRUCTURE_DEV_AGENT_IMAGE)),$(DEV_AGENT_LOCAL_IMAGE),$(INFRASTRUCTURE_DEV_AGENT_IMAGE))) \
 		$(if $(INFRASTRUCTURE_ADDON_DEV_IMAGE),RAILGRID_DEV_IMAGE_ADDON=$(if $(filter local,$(INFRASTRUCTURE_ADDON_DEV_IMAGE)),$(ADDON_DEV_LOCAL_IMAGE),$(INFRASTRUCTURE_ADDON_DEV_IMAGE))) \
@@ -989,42 +982,6 @@ run-metering: build-metering ## Run metering's controller, webhook and audit sin
 metering-dev-stripe-listen: ## Dev loop: forward the Stripe sandbox's events to the hub's webhook relay (needs the Stripe CLI and METERING_STRIPE_API_KEY; docs/billing.md)
 	KCP_DATA_DIR=$(KCP_DATA_DIR) hack/dev/metering.sh stripe-listen
 
-# --- The apps add-on (App Studio) ---
-#
-# Same shape as ai, one workspace, APPS_WORKSPACE. It requires ai,
-# infrastructure and code: their init runs first, and apps-init binds each of
-# them in its workspace.
-APPS_URL ?= https://localhost:8087
-APPS_KUBECONFIG ?= $(KCP_DATA_DIR)/apps.kubeconfig
-APPS_WORKSPACE := root:railgrid:system:addons:apps
-# The dev loop's Gateway (kro-apps, *.apps.127.0.0.1.sslip.io:10443) serves a
-# self-signed certificate: the preview probe accepts it, or a preview is
-# never reported ready.
-APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY ?= true
-# Where a development sandbox's app calls its project's actions: kcp's front
-# door, the console's address. Inside the kro kind cluster that name is the
-# host's (dev-kro-up's CoreDNS alias), and the app trusts the dev certificate
-# with the CA apps trusts kcp with.
-APPS_ACTIONS_EXTERNAL_URL ?= $(DEV_URL)
-
-apps-init: build-apps ## Install the apps add-on into the add-on workspace of ADDON_KUBECONFIG and write the server's kubeconfig
-	@test -n "$(ADDON_KUBECONFIG)" || { echo "set ADDON_KUBECONFIG to your kubeconfig for the add-on workspace"; exit 1; }
-	KUBECONFIG=$(ADDON_KUBECONFIG) $(BINDIR)/railgrid-apps init --url=$(APPS_URL) --write-kubeconfig=$(APPS_KUBECONFIG)
-
-apps-dev-init: build-apps ## Dev loop: install the apps core add-on as kcp's admin and bind it in the dev user's workspaces (needs the hub with Dex, and ai, infrastructure and code bound)
-	@umask 077; kubectl --kubeconfig=$(KCP_DATA_DIR)/admin.kubeconfig config view --minify --flatten --context=root \
-		| sed 's|/clusters/root$$|/clusters/$(APPS_WORKSPACE)|' > $(KCP_DATA_DIR)/apps-admin.kubeconfig
-	$(MAKE) apps-init ADDON_KUBECONFIG=$(KCP_DATA_DIR)/apps-admin.kubeconfig
-	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind apps
-
-run-apps: build-apps certs ## Run the apps add-on server with the kubeconfig apps-init wrote, on the dev Postgres, with working copies in $(KCP_DATA_DIR)/apps-workspaces and attachments in $(KCP_DATA_DIR)/apps-blobs
-	$(call ADDON_SERVING,APPS) RAILGRID_PROVIDER_KUBECONFIG=$(APPS_KUBECONFIG) APPS_DATABASE_URL='$(POSTGRES_URL)' \
-		APPS_WORKSPACE_ROOT=$(abspath $(KCP_DATA_DIR))/apps-workspaces \
-		APPS_BLOB_DIR=$(abspath $(KCP_DATA_DIR))/apps-blobs \
-		RAILGRID_APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY=$(APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY) \
-		RAILGRID_ACTIONS_EXTERNAL_URL=$(APPS_ACTIONS_EXTERNAL_URL) \
-		$(BINDIR)/railgrid-apps serve
-
 # --- The agents add-on ---
 #
 # Same shape as ai, one workspace, AGENTS_WORKSPACE. It requires ai and edges:
@@ -1060,7 +1017,7 @@ run-agents: build-agents certs ## Run the agents add-on server with the kubeconf
 	$(call ADDON_SERVING,AGENTS) RAILGRID_PROVIDER_KUBECONFIG=$(AGENTS_KUBECONFIG) AGENTS_DATABASE_URL='$(POSTGRES_URL)' \
 		AGENTS_PUBLIC_ADDR=$(AGENTS_PUBLIC_BIND):$(AGENTS_PUBLIC_PORT) AGENTS_PUBLIC_URL=$(AGENTS_PUBLIC_URL) \
 		AGENTS_WORKSPACE_ROOT=$(AGENTS_WORKSPACE_ROOT) AGENTS_BLOB_DIR=$(AGENTS_BLOB_DIR) \
-		RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) RAILGRID_ACTIONS_EXTERNAL_URL=$(DEV_URL) \
+		RAILGRID_HUB_EXTERNAL_URL=$(API_URL) RAILGRID_ACTIONS_EXTERNAL_URL=$(API_URL) \
 		RAILGRID_AGENTS_PREVIEW_INSECURE_SKIP_TLS_VERIFY=$(AGENTS_PREVIEW_INSECURE) \
 		AGENTS_MCP_APP_APPROVED_DIGESTS='$(AGENTS_MCP_APP_APPROVED_DIGESTS)' \
 		$(BINDIR)/railgrid-agents serve
@@ -1098,7 +1055,7 @@ dev-kro-up: ## Dev loop: a kind cluster with upstream kro and a Gateway (Envoy) 
 	hack/dev/coredns.sh $(DEV_KRO_KUBECONFIG) --host-gateway $(DEV_KRO_KIND_CLUSTER)
 	@# Public DNS answers the console's name with loopback; inside the
 	@# cluster it is the host's, where an app calls its project's actions.
-	hack/dev/coredns.sh $(DEV_KRO_KUBECONFIG) --alias $(word 1,$(subst :, ,$(patsubst https://%,%,$(DEV_URL)))) host.docker.internal
+	hack/dev/coredns.sh $(DEV_KRO_KUBECONFIG) --alias $(word 1,$(subst :, ,$(patsubst https://%,%,$(API_URL)))) host.docker.internal
 
 # The Gateway's Service on localhost, for as long as it runs: an app is at
 # https://<host>.$(DEV_APPS_DOMAIN):$(DEV_APPS_PORT) (self-signed). The forward
@@ -1126,7 +1083,7 @@ build-cli: ## Build the railgrid command line
 # started with `make run-hub`: make dev-login TOKEN=$(STATIC_AUTH_TOKEN)
 .PHONY: dev-login
 dev-login: build-cli ## Dev loop: sign the railgrid command line in to the dev stack (browser; TOKEN=<token> for a static-token hub)
-	$(BINDIR)/railgrid login --server=$(DEV_URL) --insecure-skip-tls-verify $(if $(TOKEN),--token=$(TOKEN))
+	$(BINDIR)/railgrid login --server=$(API_URL) --insecure-skip-tls-verify $(if $(TOKEN),--token=$(TOKEN))
 
 build-agent: ## Build the edge agent (what runs on an edge and dials the edges add-on)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-agent ./pkg/addons/edges/cmd/agent/

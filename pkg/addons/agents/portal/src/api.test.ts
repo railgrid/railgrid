@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { ApiClient, ApiError, aiPageHref } from './api'
+import {
+  APP_BUILDER_ROLE,
+  ApiClient,
+  ApiError,
+  WORKSPACE_TOOLS_ROLE,
+  agentAppBuilderGrantName,
+  agentServiceAccountName,
+  agentWorkspaceToolsGrantName,
+  aiPageHref,
+} from './api'
 import { parseSSEFrame, readSSE } from './chat/sse'
 import type { Agent, RailgridContext } from './types'
 
@@ -19,7 +28,7 @@ function client(respond: (call: Call) => Response) {
   }
   const ctx = {
     addon: 'agents', cluster: 'c1', user: { id: 'u', email: 'u@example.com' }, orgUUID: 'o', workspaceUUID: 'w',
-    theme: 'dark', basePath: '/services/portal/org/ws/addons/agents', subPath: '', fetch,
+    theme: 'dark', basePath: '/org/ws/addons/agents', subPath: '', fetch,
     navigate: () => {}, openTerminal: () => {}, downloadKubeconfig: async () => {},
   } as unknown as RailgridContext
   return { api: new ApiClient(ctx), calls }
@@ -193,8 +202,8 @@ describe('identity', () => {
 
 describe('links', () => {
   it('points at the ai add-on\'s page next to this one', () => {
-    const ctx = { basePath: '/services/portal/org/ws/addons/agents' } as RailgridContext
-    expect(aiPageHref(ctx, 'models')).toBe('/services/portal/org/ws/addons/ai/models')
+    const ctx = { basePath: '/org/ws/addons/agents' } as RailgridContext
+    expect(aiPageHref(ctx, 'models')).toBe('/org/ws/addons/ai/models')
   })
 })
 
@@ -283,5 +292,149 @@ describe('skills, templates and runs', () => {
     const run = await api.waitRun('r1', 60)
     expect(calls[0].url).toBe('/clusters/c1/apis/agents.ai.railgrid.ai/v1alpha1/runs/r1/wait?timeoutSeconds=60')
     expect(run.status?.phase).toBe('Succeeded')
+  })
+})
+
+describe('workspace role grants', () => {
+  it('computes deterministic agent ServiceAccount and role binding names preserving suffixes', async () => {
+    expect(await agentServiceAccountName('workspace-assistant', '12345678-1234-1234-1234-1234567890ab')).toBe(
+      'agent-workspace-assistant-f4a29bc681',
+    )
+
+    const longName = `${'a'.repeat(250)}-.`
+    const appBinding = agentAppBuilderGrantName(longName)
+    const toolsBinding = agentWorkspaceToolsGrantName(longName)
+    expect(appBinding.length).toBeLessThanOrEqual(253)
+    expect(toolsBinding.length).toBeLessThanOrEqual(253)
+    expect(appBinding.endsWith('-app-builder')).toBe(true)
+    expect(toolsBinding.endsWith('-workspace-tools')).toBe(true)
+    expect(appBinding).not.toBe(toolsBinding)
+
+    // Pure-JS SHA-256 fallback matches WebCrypto output when crypto.subtle is unavailable.
+    const originalCrypto = globalThis.crypto
+    Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true })
+    try {
+      expect(await agentServiceAccountName('workspace-assistant', '12345678-1234-1234-1234-1234567890ab')).toBe(
+        'agent-workspace-assistant-f4a29bc681',
+      )
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', { value: originalCrypto, configurable: true })
+    }
+  })
+
+  it('discovers bindings via UID fallback and revokes across multiple bindings', async () => {
+    const uid = '12345678-1234-1234-1234-1234567890ab'
+    const sa = { kind: 'ServiceAccount', namespace: 'default', name: 'agent-helper-f4a29bc681' }
+    const { api, calls } = client(call => {
+      const urlPath = call.url.split('?')[0]
+      if (call.method === 'GET' && urlPath.endsWith('/clusterroles')) return json({ items: [] })
+      if (call.method === 'GET' && urlPath.endsWith('/clusterrolebindings')) {
+        return json({
+          items: [
+            {
+              metadata: { name: 'team-app-builders', resourceVersion: '1' },
+              roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: APP_BUILDER_ROLE },
+              subjects: [sa, { kind: 'ServiceAccount', namespace: 'default', name: 'other-sa' }],
+            },
+            {
+              metadata: { name: 'agent-helper-app-builder', resourceVersion: '2' },
+              roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: APP_BUILDER_ROLE },
+              subjects: [sa],
+            },
+          ],
+        })
+      }
+      if (call.method === 'GET' && call.url.endsWith('/clusterrolebindings/agent-helper-app-builder')) {
+        return json({
+          apiVersion: 'rbac.authorization.k8s.io/v1',
+          kind: 'ClusterRoleBinding',
+          metadata: { name: 'agent-helper-app-builder', resourceVersion: '2' },
+          roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: APP_BUILDER_ROLE },
+          subjects: [sa],
+        })
+      }
+      if (call.method === 'GET' && call.url.endsWith('/clusterrolebindings/team-app-builders')) {
+        return json({
+          apiVersion: 'rbac.authorization.k8s.io/v1',
+          kind: 'ClusterRoleBinding',
+          metadata: { name: 'team-app-builders', resourceVersion: '1' },
+          roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: APP_BUILDER_ROLE },
+          subjects: [sa, { kind: 'ServiceAccount', namespace: 'default', name: 'other-sa' }],
+        })
+      }
+      return json({})
+    })
+
+    const pendingAgent = {
+      metadata: { name: 'helper', uid },
+      spec: { displayName: 'Helper', runtime: { type: 'Model' as const } },
+    } as Agent
+
+    const access = await api.agentAccess(pendingAgent)
+    expect(access.appBuilder).toBe(true)
+    expect(access.appBuilderBindings).toEqual(['agent-helper-app-builder', 'team-app-builders'])
+
+    await api.revokeWorkspaceRole(pendingAgent, APP_BUILDER_ROLE, access.appBuilderBindings)
+    const writes = calls.filter(c => c.method !== 'GET')
+    expect(writes.map(c => [c.method, c.url.split('?')[0]])).toEqual([
+      ['DELETE', '/clusters/c1/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/agent-helper-app-builder'],
+      ['PUT', '/clusters/c1/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/team-app-builders'],
+    ])
+    expect((writes[1].body as { subjects: unknown[] }).subjects).toEqual([
+      { kind: 'ServiceAccount', namespace: 'default', name: 'other-sa' },
+    ])
+  })
+
+  it('grants and revokes railgrid:app-builder and railgrid:workspace-tools ClusterRoleBindings', async () => {
+    const { api, calls } = client(call => {
+      if (call.method === 'GET' && call.url.endsWith('/clusterrolebindings/agent-helper-app-builder')) {
+        return json({
+          apiVersion: 'rbac.authorization.k8s.io/v1',
+          kind: 'ClusterRoleBinding',
+          metadata: { name: 'agent-helper-app-builder', resourceVersion: '9' },
+          roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: APP_BUILDER_ROLE },
+          subjects: [{ kind: 'ServiceAccount', namespace: 'default', name: 'agent-helper-f4a29bc681' }],
+        })
+      }
+      if (call.method === 'GET' && call.url.endsWith('/clusterrolebindings/shared-tools')) {
+        return json({
+          apiVersion: 'rbac.authorization.k8s.io/v1',
+          kind: 'ClusterRoleBinding',
+          metadata: { name: 'shared-tools', resourceVersion: '10' },
+          roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: WORKSPACE_TOOLS_ROLE },
+          subjects: [
+            { kind: 'ServiceAccount', namespace: 'default', name: 'agent-helper-f4a29bc681' },
+            { kind: 'ServiceAccount', namespace: 'default', name: 'other-sa' },
+          ],
+        })
+      }
+      return json({})
+    })
+
+    const agent = {
+      metadata: { name: 'helper', uid: '12345678-1234-1234-1234-1234567890ab' },
+      spec: { displayName: 'Helper', runtime: { type: 'Model' as const } },
+    } as Agent
+
+    await api.grantWorkspaceRole(agent, APP_BUILDER_ROLE)
+    expect(calls[0].method).toBe('PATCH')
+    expect(calls[0].url).toContain('/clusterrolebindings/agent-helper-app-builder?fieldManager=railgrid-agents-portal&force=true')
+    expect(calls[0].body).toMatchObject({
+      roleRef: { name: APP_BUILDER_ROLE },
+      subjects: [{ kind: 'ServiceAccount', namespace: 'default', name: 'agent-helper-f4a29bc681' }],
+    })
+
+    // Deleting the agent-owned binding removes it when no other subjects remain.
+    await api.revokeWorkspaceRole(agent, APP_BUILDER_ROLE)
+    expect(calls[2].method).toBe('DELETE')
+    expect(calls[2].url).toContain('/clusterrolebindings/agent-helper-app-builder')
+
+    // Revoking a shared binding updates subjects to preserve other subjects.
+    await api.revokeWorkspaceRole(agent, WORKSPACE_TOOLS_ROLE, 'shared-tools')
+    expect(calls[4].method).toBe('PUT')
+    expect(calls[4].url).toContain('/clusterrolebindings/shared-tools')
+    expect((calls[4].body as { subjects: unknown[] }).subjects).toEqual([
+      { kind: 'ServiceAccount', namespace: 'default', name: 'other-sa' },
+    ])
   })
 })

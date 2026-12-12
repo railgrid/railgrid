@@ -62,7 +62,6 @@ const CATEGORY_BY_ID = new Map<string, AddonCategoryMeta>(ADDON_CATEGORIES.map((
 const ADDON_CATEGORY_MAP: Record<string, string> = {
   agents: 'ai',
   ai: 'ai',
-  'app-studio': 'ai',
   'semantic-ai': 'ai',
   edges: 'edges-infra',
   infrastructure: 'edges-infra',
@@ -246,7 +245,6 @@ export type AddonTint = 'violet' | 'indigo' | 'sky' | 'emerald' | 'amber' | 'ros
 const ADDON_TINT_MAP: Record<string, AddonTint> = {
   agents: 'violet',
   ai: 'indigo',
-  'app-studio': 'indigo',
   'semantic-ai': 'rose',
   edges: 'sky',
   infrastructure: 'indigo',

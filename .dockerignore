@@ -23,3 +23,15 @@ providers/*/portal/dist
 .kcp
 bin
 *.kubeconfig
+
+# Not part of any image either: the pinned tool binaries under hack/tools
+# (hack/tools/tools.go pins them in go.mod and stays), binaries built at the
+# repository root, coding agents' session files, and a checkout of the
+# add-ons repository next to this one. Every image build snapshots the
+# context, so what is left in costs disk once per image.
+hack/tools/*
+!hack/tools/tools.go
+/railgrid
+/railgrid-hub
+.claude
+providers

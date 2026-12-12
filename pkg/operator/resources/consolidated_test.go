@@ -129,7 +129,7 @@ func TestPostgresAndKCPImages(t *testing.T) {
 		repository, tag string
 		set, fails      bool
 	}{
-		"":                                    {},
+		"":                                    {repository: DefaultKCPImageRepository, tag: DefaultKCPImageTag},
 		"ghcr.io/kcp-dev/kcp:v0.31.0":         {repository: "ghcr.io/kcp-dev/kcp", tag: "v0.31.0", set: true},
 		"localhost:5001/kcp:dev":              {repository: "localhost:5001/kcp", tag: "dev", set: true},
 		"localhost:5001/kcp":                  {set: true, fails: true},

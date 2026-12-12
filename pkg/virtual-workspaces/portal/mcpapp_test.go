@@ -30,7 +30,7 @@ func TestMCPAppSandboxSetsItsOwnExactPolicy(t *testing.T) {
 	t.Parallel()
 	console := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>console</html>")) })
 	// Wired as New wires it: the sandbox in front of the console's headers.
-	handler := withMCPAppSandbox(WithSecurityHeaders(console))
+	handler := withMCPAppSandbox(WithSecurityHeaders(console, ""))
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://kcp"+MCPAppSandboxPath+"?v=1", nil))
@@ -73,10 +73,10 @@ func TestMCPAppSandboxSetsItsOwnExactPolicy(t *testing.T) {
 
 	// The console keeps its own policy everywhere else, including a path
 	// that only resembles the proxy's.
-	for _, path := range []string{PathPrefix + "/", PathPrefix + "/mcp-app-sandbox.html/x", PathPrefix + "/addons/agents/mcp-app-sandbox.html"} {
+	for _, path := range []string{"/", "/mcp-app-sandbox.html/x", "/addons/agents/mcp-app-sandbox.html"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://kcp"+path, nil))
-		if csp := rec.Result().Header.Get("Content-Security-Policy"); csp != portalContentSecurityPolicy(nil) {
+		if csp := rec.Result().Header.Get("Content-Security-Policy"); csp != portalContentSecurityPolicy(nil, nil) {
 			t.Fatalf("%s: Content-Security-Policy = %q, want the console's", path, csp)
 		}
 	}

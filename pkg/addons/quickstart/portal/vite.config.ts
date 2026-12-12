@@ -7,12 +7,13 @@ import { resolve } from 'path'
 // for the add-on's custom element to be defined. So the build is a single
 // IIFE named exactly main.js, whose side effect is customElements.define.
 //
-// @portal is the console's shared UI kit (portalkit) and its add-on contract
-// (addons/). Inside the railgrid repository it is the console's own source,
-// one copy for every add-on. An add-on exported from it carries a copy in
-// src/portalkit and src/addons, and @portal is src. tsconfig.json lists the
-// same two places in the same order. vue and the icons are pinned to this
-// project's copies: two Vues in one bundle do not share reactivity.
+// @portal is the console's shared UI kit (portalkit), conversation kit
+// (agentkit), and add-on contract (addons/). Inside the railgrid repository
+// it is the console's own source, one copy for every add-on. An add-on
+// exported from it carries copies in src/portalkit, src/agentkit, and
+// src/addons, and @portal is src. tsconfig.json lists the same two places
+// in the same order. vue and the icons are pinned to this project's copies:
+// two Vues in one bundle do not share reactivity.
 const vendored = resolve(__dirname, 'src')
 const portal = existsSync(resolve(vendored, 'portalkit')) ? vendored : resolve(__dirname, '../../../../portal/src')
 

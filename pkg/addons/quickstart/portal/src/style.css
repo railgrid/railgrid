@@ -1,6 +1,10 @@
 /* The add-on's own layout, on top of the console's stylesheet (k-* classes
- * and tokens), which reaches the element because it renders in the light
- * DOM. Every rule is under .qs-app so nothing leaks into the console. */
+ * and tokens: --color-surface, --color-surface-raised, --color-surface-overlay,
+ * --color-border-subtle, --color-border-default, --color-text-primary,
+ * --color-text-secondary, --color-text-muted, --color-accent), which reaches
+ * the element because it renders in the light DOM. Light theme is default, so
+ * fallbacks use light values while console tokens still override via cascade.
+ * Every rule is under .qs-app so nothing leaks into the console. */
 
 .qs-app {
   display: flex;
@@ -20,11 +24,11 @@
   margin: 0;
 }
 .qs-app .qs-facts dt {
-  color: var(--color-text-muted, #8587a1);
+  color: var(--color-text-muted, #60637b);
   font-size: 12px;
 }
 .qs-app .qs-facts dd {
-  color: var(--color-text-primary, #e9e9f2);
+  color: var(--color-text-primary, #14152a);
   font-size: 13px;
   margin: 0;
   overflow-wrap: anywhere;
@@ -36,12 +40,12 @@
   gap: 6px;
 }
 .qs-app .qs-field-label {
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #565975);
   font-size: 12px;
   font-weight: 500;
 }
 .qs-app .qs-field-error {
-  color: var(--color-danger, #f87171);
+  color: var(--color-danger, #b22a32);
   font-size: 12px;
 }
 

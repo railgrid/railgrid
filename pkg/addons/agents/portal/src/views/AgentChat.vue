@@ -94,7 +94,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -784,22 +784,75 @@ function forgetSession(id: string): void {
 }
 
 const renameTarget = ref<{ id: string; title: string } | null>(null)
+const inlineTitleEditing = ref(false)
 const renameBusy = ref(false)
 const renameError = ref('')
-const canRenameActive = computed(() => !!activeSession.value)
+const canRenameActive = computed(() => {
+  chatVersion.value
+  if (!sessionID.value) return false
+  return Boolean(activeSession.value || chat.value?.session?.id === sessionID.value)
+})
+watch([sessionID, () => props.name], () => {
+  inlineTitleEditing.value = false
+  renameError.value = ''
+})
 function startRename(id = sessionID.value): void {
   if (renameBusy.value) return
   const session = sessions.value.find(item => item.id === id)
+    ?? (chat.value?.session?.id === id ? chat.value.session : undefined)
   if (!session) return
+  inlineTitleEditing.value = false
   renameTarget.value = { id, title: sessionLabel(session) }
   renameError.value = ''
 }
 function cancelRename(): void { renameTarget.value = null }
+function startInlineTitleRename(): void {
+  if (renameBusy.value || !canRenameActive.value) return
+  renameTarget.value = null
+  renameError.value = ''
+  inlineTitleEditing.value = true
+}
+function cancelInlineTitleRename(): void {
+  inlineTitleEditing.value = false
+}
+async function saveInlineTitleRename(nextTitle: string): Promise<void> {
+  inlineTitleEditing.value = false
+  const targetID = sessionID.value
+  const clean = nextTitle.trim()
+  if (!targetID || !clean || clean === activeSessionLabel.value.trim() || renameBusy.value) return
+  const authority = captureAuthority()
+  const name = props.name
+  const existing = sessions.value.find(item => item.id === targetID)
+    ?? (chat.value?.session?.id === targetID ? chat.value.session : undefined)
+  const previousTitle = existing?.title
+  if (existing) applyUpdatedSessionRecord({ ...existing, title: clean })
+  renameBusy.value = true
+  renameError.value = ''
+  try {
+    const session = await authority.api.editSession(name, { sessionID: targetID, title: clean })
+    if (!authorityIsCurrent(authority) || props.name !== name) return
+    applyUpdatedSessionRecord(session)
+  } catch (error) {
+    if (authorityIsCurrent(authority) && props.name === name) {
+      const current = sessions.value.find(item => item.id === targetID)
+        ?? (chat.value?.session?.id === targetID ? chat.value.session : undefined)
+      if (current?.title === clean) {
+        applyUpdatedSessionRecord({ ...current, title: previousTitle })
+      }
+      toast('error', `Could not rename thread: ${(error as Error).message}`)
+    }
+  } finally {
+    renameBusy.value = false
+  }
+}
 const titleControl = computed(() => ({
   title: activeSessionLabel.value,
   disabled: !canRenameActive.value,
   busy: renameBusy.value,
-  onStart: () => startRename(),
+  editing: inlineTitleEditing.value,
+  onStart: () => startInlineTitleRename(),
+  onSave: (title: string) => { void saveInlineTitleRename(title) },
+  onCancel: () => cancelInlineTitleRename(),
 }))
 async function saveRename(title: string, target = renameTarget.value): Promise<void> {
   if (!target || renameBusy.value || !title.trim()) return
@@ -810,8 +863,7 @@ async function saveRename(title: string, target = renameTarget.value): Promise<v
   try {
     const session = await authority.api.editSession(name, { sessionID: target.id, title: title.trim() })
     if (!authorityIsCurrent(authority) || props.name !== name) return
-    const index = sessions.value.findIndex(item => item.id === target.id)
-    if (index >= 0) sessions.value.splice(index, 1, { ...sessions.value[index], ...session })
+    applyUpdatedSessionRecord(session)
     if (renameTarget.value === target) cancelRename()
   } catch (error) {
     if (authorityIsCurrent(authority) && renameTarget.value === target) renameError.value = `Could not rename chat: ${(error as Error).message}`
@@ -992,7 +1044,7 @@ function applyUpdatedSessionRecord(updated: Session): void {
   const idx = sessions.value.findIndex(item => item.id === updated.id)
   if (idx >= 0) sessions.value.splice(idx, 1, { ...sessions.value[idx], ...updated })
   if (chat.value && chat.value.sessionID === updated.id) {
-    chat.value.session = updated
+    chat.value.session = chat.value.session ? { ...chat.value.session, ...updated } : updated
     chatVersion.value++
   }
 }
@@ -2225,10 +2277,12 @@ onBeforeUnmount(() => {
                     :load-mcp-app="loadMcpApp"
                     :app-theme="api.ctx.theme"
                     :can-open-ui-in-workbench="canOpenUiInWorkbench"
+                    :can-open-skill="true"
                     @approval="resolveApproval($event.inboxID, $event.decision, $event.response)"
                     @view-run="emit('navigate', { kind: 'agent', name, tab: 'runs', runID: $event })"
                     @recovery="navigateForFailure"
                     @open-ui="emit('open-ui', $event)"
+                    @open-skill="emit('open-skills', $event)"
                   />
                 </template>
                 <LoadingSkeleton v-if="sessionID && !messagesHasSnapshot && !loadError && messages.length === 0" label="Loading conversation…" />
@@ -2491,6 +2545,7 @@ onBeforeUnmount(() => {
                     :selected-skills="selectedComposerSkills"
                     :commands="composerCommands"
                     :manage-skills-label="skillsAvailable && !compact ? 'Manage skills' : undefined"
+                    :can-open-skill="true"
                     :active-run="composerHasActiveRun"
                     :submitting="sending && !handoffSending"
                     :placeholder="placeholder"
@@ -2499,6 +2554,7 @@ onBeforeUnmount(() => {
                     @update:content-parts="contentParts = $event"
                     @update:attachments-pending="attachmentsPending = $event"
                     @manage-skills="emit('open-skills')"
+                    @open-skill="emit('open-skills', $event)"
                     @invoke-command="handleComposerInvokeCommand"
                     @submit="send"
                   >

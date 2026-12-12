@@ -26,13 +26,28 @@ import (
 // hub, which cannot be imported here: it links kcp's server and its etcd
 // into whatever imports it, and the packages that declare the PathPrefix
 // constants link the API server library. A test keeps the two lists equal.
+// The console is not here: it is the hub's own address, spec.externalURL.
 var hubPathPrefixes = []string{
 	"/services/authentication",
 	"/services/tenancy",
 	"/services/extensions",
 	"/services/management",
 	"/services/mcp",
-	"/services/portal",
+	"/auth/apps",
+	"/services/billing",
+}
+
+// hubUnauthenticatedPathPrefixes are those of hubPathPrefixes whose callers
+// have no credential of kcp's, so that kcp's front proxy must forward
+// requests below them without authenticating them (its
+// --unauthenticated-paths): the sign-in, which people reach before they have
+// a credential, the app sign-in routes the access gate sends browsers to,
+// and the payment provider's webhook, which carries the provider's
+// signature. The other hub paths are APIs for signed-in callers and stay
+// authenticated by the proxy; the MCP endpoints among them, which relay the
+// caller's bearer to kcp once the proxy has accepted it.
+var hubUnauthenticatedPathPrefixes = []string{
+	"/services/authentication",
 	"/auth/apps",
 	"/services/billing",
 }
