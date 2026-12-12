@@ -45,11 +45,16 @@ const (
 	verbRestart = "restart"
 	verbLog     = "log"
 	verbProcess = "process"
+	verbExec    = "exec"
 )
 
 const (
 	// callTimeout bounds a control call.
 	callTimeout = 30 * time.Second
+	// execCallTimeout bounds a synchronous development-exec call so it outlasts
+	// infrastructure's execRunMaxWait (90s) and lets long runs return a pollable
+	// running state cleanly.
+	execCallTimeout = 105 * time.Second
 	// maxResponseBytes bounds a control call's answer: sized like the
 	// development agent's own sync body bound. A larger answer is an error,
 	// never a truncated body.
@@ -84,12 +89,21 @@ type sandbox struct {
 // post sends a control verb and returns the sandbox's answer and status,
 // bounded by timeout (0 is callTimeout) and maxResponseBytes.
 func (rt sandbox) post(ctx context.Context, target ref, verb string, payload []byte, timeout time.Duration) ([]byte, int, error) {
+	return rt.postWithHeaders(ctx, target, verb, payload, nil, timeout)
+}
+
+// postWithHeaders sends a control verb with optional headers and returns the
+// sandbox's answer and status, bounded by timeout (0 is callTimeout) and
+// maxResponseBytes.
+func (rt sandbox) postWithHeaders(ctx context.Context, target ref, verb string, payload []byte, headers http.Header, timeout time.Duration) ([]byte, int, error) {
 	if timeout <= 0 {
 		timeout = callTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return rt.read(ctx, target, verb, target.request(http.MethodPost, payload), maxResponseBytes)
+	req := target.request(http.MethodPost, payload)
+	req.Header = headers
+	return rt.read(ctx, target, verb, req, maxResponseBytes)
 }
 
 // get sends a GET verb and returns at most maxBytes of its answer.

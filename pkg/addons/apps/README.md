@@ -28,7 +28,7 @@ It is embedded by `agents`, which publishes `apps.ai.railgrid.ai` in
 | `controllers/` | the reconcilers under one lease: `project/` (Instances, Repository, pull credentials, the actions token, teardown), `studio/` (shared services, default model), and every Project's workload identity (`sdk/workloadidentity`) |
 | `virtual-workspaces/apps/` | the server's one virtual workspace: every part's verb table, merged, and dispatch |
 | `virtual-workspaces/apps/verbs/` | what every verb is served through: the table, the workspace a verb acts in as the add-on, and the wire |
-| `virtual-workspaces/apps/development/` | the development sandbox and preview: `sync-development`, `restart-development`, `development-logs`, `development-status`, `authorize-development-preview`, `preview` |
+| `virtual-workspaces/apps/development/` | the development sandbox and preview: `sync-development`, `restart-development`, `development-exec`, `development-logs`, `development-status`, `authorize-development-preview`, `preview` |
 | `virtual-workspaces/apps/release/` | releases and promotion: `releases`, `promotion`, `promote` |
 | `virtual-workspaces/apps/sharing/` | who may open a project's apps, and Railgrid Auth: `publishing`, `publishing-grants`, `preview-grants`, `authentication`, `authentication-grants` |
 | `virtual-workspaces/apps/projects/` | creating projects and keeping their source: on studios `create-project`, `create-project-stream`, `create-readiness`, `development-templates`, `import-repositories`, `plan`; on projects `view`, `checkpoints`, `set-template`, `set-repository`, `scaffold`, `files`, `files-content`, `files-raw`, `files-upload`, `hydrate-workspace`, `restore-workspace` |
