@@ -6,8 +6,10 @@ import {
   groupAggregateThreads,
   groupAggregateThreadsByMode,
   mergeGroupKeysForManualOrder,
+  pruneThreadManualOrder,
   readCustomFolders,
   readThreadManualOrder,
+  removeThreadKeyFromManualOrder,
   reorderThreadKeys,
   resolveSessionFolder,
   setSessionFolderCache,
@@ -218,5 +220,30 @@ describe('threadFolders', () => {
     expect(
       mergeGroupKeysForManualOrder(['helper:1', 'helper:3'], ['helper:2', 'helper:1'], false),
     ).toEqual(['helper:1', 'helper:3', 'helper:2'])
+
+    const removed = removeThreadKeyFromManualOrder(
+      { 'f:Work': ['helper:2', 'helper:1'], 'f:OnlyOne': ['helper:1'] },
+      'helper:1',
+    )
+    expect(removed).toEqual({
+      order: { 'f:Work': ['helper:2'] },
+      changed: true,
+    })
+
+    const pruned = pruneThreadManualOrder(
+      {
+        'f:Work': ['helper:2', 'helper:deleted', 'helper:1'],
+        'f:DeletedFolder': ['helper:9'],
+      },
+      new Map([['f:Work', new Set(['helper:1', 'helper:2'])]]),
+    )
+    expect(pruned).toEqual({
+      order: { 'f:Work': ['helper:2', 'helper:1'] },
+      changed: true,
+    })
+
+    writeThreadManualOrder('c-order', 'u-1', {})
+    expect(readThreadManualOrder('c-order', 'u-1')).toEqual({})
+    expect(globalThis.localStorage.getItem('railgrid:agents:threads:manual-order:c-order:u-1')).toBeNull()
   })
 })

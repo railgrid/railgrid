@@ -136,10 +136,54 @@ export function writeThreadManualOrder(cluster: string, userKey: string, order: 
       const clean = Array.from(new Set(list.map(v => v.trim()).filter(Boolean)))
       if (clean.length) cleanMap[groupKey] = clean
     }
-    localStorage.setItem(manualOrderStorageKey(cluster, userKey), JSON.stringify(cleanMap))
+    const key = manualOrderStorageKey(cluster, userKey)
+    if (!Object.keys(cleanMap).length) {
+      localStorage.removeItem(key)
+      return
+    }
+    localStorage.setItem(key, JSON.stringify(cleanMap))
   } catch {
     // Storage may be unavailable.
   }
+}
+
+export function removeThreadKeyFromManualOrder(
+  order: ThreadManualOrderMap,
+  threadKeyToRemove: string,
+): { order: ThreadManualOrderMap; changed: boolean } {
+  const cleanTarget = threadKeyToRemove.trim()
+  if (!cleanTarget) return { order, changed: false }
+  const next: ThreadManualOrderMap = {}
+  let changed = false
+  for (const [groupKey, list] of Object.entries(order)) {
+    const filtered = list.filter(k => k !== cleanTarget)
+    if (filtered.length !== list.length) changed = true
+    if (filtered.length) next[groupKey] = filtered
+    else if (list.length) changed = true
+  }
+  return { order: changed ? next : order, changed }
+}
+
+export function pruneThreadManualOrder(
+  order: ThreadManualOrderMap,
+  validKeysByGroup: ReadonlyMap<string, ReadonlySet<string>>,
+): { order: ThreadManualOrderMap; changed: boolean } {
+  const entries = Object.entries(order)
+  if (!entries.length) return { order, changed: false }
+  const next: ThreadManualOrderMap = {}
+  let changed = false
+  for (const [groupKey, list] of entries) {
+    const allowed = validKeysByGroup.get(groupKey)
+    if (!allowed || !allowed.size) {
+      changed = true
+      continue
+    }
+    const filtered = list.filter(k => allowed.has(k))
+    if (filtered.length !== list.length) changed = true
+    if (filtered.length) next[groupKey] = filtered
+    else if (list.length) changed = true
+  }
+  return { order: changed ? next : order, changed }
 }
 
 export function reorderThreadKeys(

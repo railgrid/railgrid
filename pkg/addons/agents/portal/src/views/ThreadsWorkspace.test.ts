@@ -1616,4 +1616,173 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
     }
   })
+
+  it('snapshots sibling groups on implicit switch to manual sort and prunes stale manual order on delete and complete snapshot', async () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const hadLocalStorage = 'localStorage' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: memStorage,
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      // Seed pre-existing stale manual order before setup mounts (simulating deleted threads/folders from earlier session).
+      const storageKey = 'railgrid:agents:threads:manual-order:c-r3:u-1'
+      memStorage.setItem(storageKey, JSON.stringify({
+        'f:group-a': ['assistant-a:a-z', 'assistant-a:stale-1', 'assistant-a:a-a'],
+        'f:deleted-folder': ['assistant-a:gone-1'],
+      }))
+
+      let nextContinue = false
+      let cursorSeq = 0
+      const a1 = {
+        id: 'a-a',
+        title: 'Alpha A',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'group-a' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const a2 = {
+        id: 'a-z',
+        title: 'Zeta A',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'group-a' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:05:00Z',
+      }
+      const b1 = {
+        id: 'b-a',
+        title: 'Alpha B',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'group-b' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const b2 = {
+        id: 'b-z',
+        title: 'Zeta B',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'group-b' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:05:00Z',
+      }
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const discardSession = vi.fn(async () => {})
+      const fakeApi = {
+        cluster: 'c-r3',
+        ctx: {
+          cluster: 'c-r3',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [a1, a2, b1, b2],
+          ...(nextContinue && !opts?.archived ? { continue: `cursor-${++cursorSeq}` } : {}),
+        })),
+        discardSession,
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 'a-a' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        sidebarPrefs: { value: { sortBy: string } }
+        manualThreadOrder: { value: Record<string, string[]> }
+        groupedActive: { value: Array<{ key: string; kind: string; label: string; items: Array<{ session: { id: string } }> }> }
+        startThreadDrag: (entry: { agentName: string; agentDisplayName: string; session: typeof a1 }, groupKey: string, event: DragEvent) => void
+        dropThreadOnGroup: (group: { key: string; kind: string; label: string; items?: unknown[] }, targetRowKey?: string, placement?: 'before' | 'after') => Promise<void>
+        deleteThread: (entry: { agentName: string; agentDisplayName: string; session: typeof b2 }) => Promise<void>
+        loadAllThreads: () => Promise<void>
+      }
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      // 1. Initial complete snapshot pruned stale thread keys & deleted folder group while preserving valid order.
+      expect(setupState.manualThreadOrder.value).toEqual({
+        'f:group-a': ['assistant-a:a-z', 'assistant-a:a-a'],
+      })
+
+      // 2. Switch sortBy to 'title' (Alpha B comes before Zeta B even though b-z has newer updatedAt),
+      //    then drag a-a before a-z. Sibling 'f:group-b' must keep its Title order ['b-a', 'b-z']!
+      setupState.sidebarPrefs.value = { ...setupState.sidebarPrefs.value, sortBy: 'title' }
+      const groupA = setupState.groupedActive.value.find(g => g.key === 'f:group-a')!
+      const groupB = setupState.groupedActive.value.find(g => g.key === 'f:group-b')!
+      expect(groupB.items.map(e => e.session.id)).toEqual(['b-a', 'b-z'])
+
+      setupState.startThreadDrag({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: a1 }, 'f:group-a', {} as DragEvent)
+      await setupState.dropThreadOnGroup(groupA, 'assistant-a:a-z', 'before')
+
+      expect(setupState.sidebarPrefs.value.sortBy).toBe('manual')
+      expect(setupState.manualThreadOrder.value['f:group-b']).toEqual(['assistant-a:b-a', 'assistant-a:b-z'])
+      expect(setupState.groupedActive.value.find(g => g.key === 'f:group-b')?.items.map(e => e.session.id)).toEqual(['b-a', 'b-z'])
+
+      // 3. Partial snapshot (hasMore = true) must NOT prune manualThreadOrder keys outside fetched pages.
+      setupState.manualThreadOrder.value = {
+        ...setupState.manualThreadOrder.value,
+        'f:group-older-page': ['assistant-a:old-1'],
+      }
+      nextContinue = true
+      await setupState.loadAllThreads()
+      expect(setupState.manualThreadOrder.value['f:group-older-page']).toEqual(['assistant-a:old-1'])
+
+      // 4. deleteThread removes the deleted thread key from manualThreadOrder and persists immediately.
+      await setupState.deleteThread({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: b2 })
+      expect(discardSession).toHaveBeenCalledWith('assistant-a', 'b-z')
+      expect(setupState.manualThreadOrder.value['f:group-b']).toEqual(['assistant-a:b-a'])
+      expect(JSON.parse(memStorage.getItem(storageKey) || '{}')['f:group-b']).toEqual(['assistant-a:b-a'])
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      if (!hadLocalStorage) delete (globalThis as { localStorage?: unknown }).localStorage
+      else Object.defineProperty(globalThis, 'localStorage', { value: origLocalStorage, configurable: true })
+    }
+  })
 })

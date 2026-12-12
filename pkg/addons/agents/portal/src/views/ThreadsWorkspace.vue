@@ -102,8 +102,10 @@ import {
   folderRevision,
   groupAggregateThreadsByMode,
   mergeGroupKeysForManualOrder,
+  pruneThreadManualOrder,
   readCustomFolders,
   readThreadManualOrder,
+  removeThreadKeyFromManualOrder,
   reorderThreadKeys,
   resolveSessionFolder,
   setSessionFolderCache,
@@ -231,6 +233,7 @@ async function loadAllThreads(): Promise<void> {
 
     let activeSucceeded = 0
     let firstError: unknown = null
+    let completeSnapshot = results.length === agents.length && results.length > 0
     const activeItems: AggregateThread[] = []
     const settledItems: AggregateThread[] = []
     const sideItems: AggregateThread[] = []
@@ -238,6 +241,7 @@ async function loadAllThreads(): Promise<void> {
     for (const { name, displayName, activeRes, archivedRes } of results) {
       if (activeRes.status === 'fulfilled') {
         activeSucceeded += 1
+        if (activeRes.value.hasMore) completeSnapshot = false
         for (const session of activeRes.value.items) {
           syncSessionProjectFromServer(cluster, name, session)
           const fld = folderFromSession(session)
@@ -246,10 +250,12 @@ async function loadAllThreads(): Promise<void> {
           if (isSideQuestionSession(session)) sideItems.push(entry)
           else activeItems.push(entry)
         }
-      } else if (firstError === null) {
-        firstError = activeRes.reason
+      } else {
+        completeSnapshot = false
+        if (firstError === null) firstError = activeRes.reason
       }
       if (archivedRes.status === 'fulfilled') {
+        if (archivedRes.value.hasMore) completeSnapshot = false
         for (const session of archivedRes.value.items) {
           syncSessionProjectFromServer(cluster, name, session)
           const fld = folderFromSession(session)
@@ -258,6 +264,8 @@ async function loadAllThreads(): Promise<void> {
           if (isSideQuestionSession(session)) archivedSideItems.push(entry)
           else settledItems.push(entry)
         }
+      } else {
+        completeSnapshot = false
       }
     }
     if (activeSucceeded === 0 && firstError !== null) {
@@ -268,6 +276,25 @@ async function loadAllThreads(): Promise<void> {
     settledEntries.value = sortByUpdatedDesc(settledItems)
     sideQuestionEntries.value = sortByUpdatedDesc(sideItems)
     archivedSideQuestionEntries.value = sortByUpdatedDesc(archivedSideItems)
+    if (completeSnapshot && Object.keys(manualThreadOrder.value).length > 0) {
+      const validKeysByGroup = new Map<string, Set<string>>()
+      const addValid = (groupKey: string, key: string) => {
+        const set = validKeysByGroup.get(groupKey)
+        if (set) set.add(key)
+        else validKeysByGroup.set(groupKey, new Set([key]))
+      }
+      for (const entry of [...activeItems, ...settledItems]) {
+        const key = threadKey(entry.agentName, entry.session.id)
+        addValid('__flat__', key)
+        addValid(`a:${entry.agentName}`, key)
+        addValid(entryProjectOrFolderGroupKey(entry), key)
+      }
+      const pruned = pruneThreadManualOrder(manualThreadOrder.value, validKeysByGroup)
+      if (pruned.changed) {
+        manualThreadOrder.value = pruned.order
+        writeThreadManualOrder(cluster, userKey.value, pruned.order)
+      }
+    }
   } catch (err) {
     if (unmounted || serial !== loadSerial || props.store !== expectedStore || props.api.cluster !== cluster) return
     loadError.value = err instanceof Error ? err.message : 'Could not load threads.'
@@ -698,13 +725,21 @@ async function dropThreadOnGroup(
   }
 
   if (targetRowKey && targetRowKey !== key) {
+    const switchingToManual = sidebarPrefs.value.sortBy !== 'manual'
     const visibleKeys = (group.items ?? []).map(e => threadKey(e.agentName, e.session.id))
     const baseKeys = mergeGroupKeysForManualOrder(
       visibleKeys,
       manualThreadOrder.value[group.key],
-      sidebarPrefs.value.sortBy === 'manual',
+      !switchingToManual,
     )
     const nextOrder: ThreadManualOrderMap = { ...manualThreadOrder.value }
+    if (switchingToManual) {
+      for (const other of groupedActive.value) {
+        if (other.key === group.key || !other.items.length) continue
+        const otherVisible = other.items.map(e => threadKey(e.agentName, e.session.id))
+        nextOrder[other.key] = mergeGroupKeysForManualOrder(otherVisible, nextOrder[other.key], false)
+      }
+    }
     nextOrder[group.key] = reorderThreadKeys(baseKeys, key, targetRowKey, placement)
     if (groupChanged && nextOrder[sourceKey]) {
       const cleanedSource = nextOrder[sourceKey].filter(k => k !== key)
@@ -713,7 +748,7 @@ async function dropThreadOnGroup(
     }
     manualThreadOrder.value = nextOrder
     writeThreadManualOrder(cluster, userKey.value, nextOrder)
-    if (sidebarPrefs.value.sortBy !== 'manual') {
+    if (switchingToManual) {
       updateSidebarPrefs({ sortBy: 'manual' })
     }
   } else if (groupChanged && sidebarPrefs.value.sortBy === 'manual') {
@@ -1123,6 +1158,11 @@ async function deleteThread(entry: AggregateThread): Promise<void> {
     removeAssistantThreadReadState(threadsRailScope.value, key)
     pinnedKeys.value = pinnedKeys.value.filter(candidate => candidate !== key)
     unreadKeys.value = unreadKeys.value.filter(candidate => candidate !== key)
+    const prunedOrder = removeThreadKeyFromManualOrder(manualThreadOrder.value, key)
+    if (prunedOrder.changed) {
+      manualThreadOrder.value = prunedOrder.order
+      writeThreadManualOrder(props.api.cluster, userKey.value, prunedOrder.order)
+    }
     if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
       workbench.value = stripSideQuestionTabs(workbench.value)
       sessionProjectName.value = ''
