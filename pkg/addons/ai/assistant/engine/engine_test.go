@@ -739,30 +739,20 @@ func TestStartTurnDetachesJournalContextAndCleansUpOnJournalError(t *testing.T) 
 }
 
 func TestStartTurnAutoTitlesUntitledSessionsAndPreservesExplicitTitles(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t, Policy{AutoApprove: true})
-	h.script.add(
-		func(context.Context, llm.Request, func(llm.Delta)) (llm.Response, error) {
-			return llm.Response{Text: "done 1"}, nil
-		},
-		func(context.Context, llm.Request, func(llm.Delta)) (llm.Response, error) {
-			return llm.Response{Text: "done 2"}, nil
-		},
-	)
-	e := h.engine("worker-autotitle")
-	e.Start(ctx)
-	defer e.Stop()
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(say("done 1"), say("done 2"))
+	e := h.a
 
 	// 1. Untitled session gets auto-titled from the first user prompt (collapsed + 80-rune cap).
-	untitled, err := e.CreateSession(ctx, h.scope, assistant.Viewer{User: "alice"}, CreateSessionRequest{ID: "chat-untitled"})
+	untitled, err := e.CreateSession(h.ctx(), h.scope, alice, SessionSpec{ID: "chat-untitled"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	longPrompt := "  Summarize\n\tall   workspace   projects   and   templates   with   citations   for   ops   copilot   in   detail  "
-	if _, err := e.StartTurn(ctx, h.scope, assistant.Viewer{User: "alice"}, untitled.ID, TurnRequest{Content: longPrompt}); err != nil {
-		t.Fatal(err)
-	}
-	gotUntitled, err := e.GetSession(ctx, h.scope, assistant.Viewer{User: "alice"}, untitled.ID)
+	turn1 := h.start(e, untitled, longPrompt, "")
+	h.wait(turn1, assistant.TurnCompleted)
+
+	gotUntitled, err := h.store.GetSession(h.ctx(), h.scope, alice, untitled.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,12 +760,8 @@ func TestStartTurnAutoTitlesUntitledSessionsAndPreservesExplicitTitles(t *testin
 	if gotUntitled.Title != wantTitle {
 		t.Fatalf("auto title = %q (len=%d), want %q", gotUntitled.Title, len([]rune(gotUntitled.Title)), wantTitle)
 	}
-	events, err := h.store.ListEvents(ctx, h.scope.Cluster, untitled.ID, 0, store.MaxLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var sawUpdated bool
-	for _, ev := range events {
+	for _, ev := range h.events(untitled) {
 		if ev.Type == assistant.EventSessionUpdated {
 			sawUpdated = true
 			break
@@ -786,14 +772,14 @@ func TestStartTurnAutoTitlesUntitledSessionsAndPreservesExplicitTitles(t *testin
 	}
 
 	// 2. Session with an explicit title keeps its title unchanged.
-	named, err := e.CreateSession(ctx, h.scope, assistant.Viewer{User: "alice"}, CreateSessionRequest{ID: "chat-named", Title: "Pinned title"})
+	named, err := e.CreateSession(h.ctx(), h.scope, alice, SessionSpec{ID: "chat-named", Title: "Pinned title"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.StartTurn(ctx, h.scope, assistant.Viewer{User: "alice"}, named.ID, TurnRequest{Content: "hello there"}); err != nil {
-		t.Fatal(err)
-	}
-	gotNamed, err := e.GetSession(ctx, h.scope, assistant.Viewer{User: "alice"}, named.ID)
+	turn2 := h.start(e, named, "hello there", "")
+	h.wait(turn2, assistant.TurnCompleted)
+
+	gotNamed, err := h.store.GetSession(h.ctx(), h.scope, alice, named.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

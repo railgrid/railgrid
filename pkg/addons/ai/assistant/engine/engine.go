@@ -751,20 +751,6 @@ func (e *Engine) Turn(ctx context.Context, scope assistant.Scope, viewer assista
 	return view(turn), nil
 }
 
-const maxAutoSessionTitleRunes = 80
-
-func defaultSessionTitle(content string) string {
-	collapsed := strings.Join(strings.Fields(content), " ")
-	if collapsed == "" {
-		return ""
-	}
-	if utf8.RuneCountInString(collapsed) <= maxAutoSessionTitleRunes {
-		return collapsed
-	}
-	runes := []rune(collapsed)
-	return string(runes[:maxAutoSessionTitleRunes])
-}
-
 // Wait blocks until the turn has finished, or waits on a person who has not
 // answered yet.
 func (e *Engine) Wait(ctx context.Context, cluster, turnID string) (assistant.Turn, error) {
