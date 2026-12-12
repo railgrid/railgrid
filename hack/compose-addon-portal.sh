@@ -159,7 +159,7 @@ perl -e '
         my $text = do { local $/; <$fh> };
         close($fh);
         die "export: portal/src/$rel imports through an alias the copy cannot resolve\n" if $text =~ /from\s+["\x27]@\//;
-        while ($text =~ /(?:from|import)\s*\(?\s*(?:\x27(\.{1,2}\/[^\x27?]+)\x27|"(\.{1,2}\/[^"?]+)")/g) {
+        while ($text =~ /(?:from|import)\s*\(?\s*(?:\x27(\.{1,2}\/[^\x27?]+)(?:\?[^\x27]*)?\x27|"(\.{1,2}\/[^"?]+)(?:\?[^"]*)?")/g) {
             my $spec = defined($1) ? $1 : $2;
             my @parts;
             for my $segment (split m{/}, dirname($rel) . "/" . $spec) {
