@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatMessage, Turn } from '../types'
 import { emptyChatState } from './reducer'
 import {
-  STOP_REASON_TOOL_LIMIT, TOOL_LIMIT_NOTICE, authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, inlineMessageParts, mergeOptimistic, readChatDraft, replyText,
+  STOP_REASON_TOOL_LIMIT, TOOL_LIMIT_NOTICE, authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, readChatDraft, replyText,
   sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, stoppedAtToolLimit, workingLabel, writeChatDraft,
 } from './view'
 
@@ -214,5 +214,29 @@ describe('optimistic messages', () => {
     expect(merged[0].attachments).toEqual(['att-1'])
     expect(merged[0].skills).toEqual(['system:grill-me'])
     expect(merged[0].contentParts).toEqual(inline)
+  })
+})
+
+describe('firstLineTitlePreview', () => {
+  it('takes the first non-empty line, strips Railgrid page context, and caps at 80 runes', () => {
+    expect(firstLineTitlePreview('')).toBe('')
+    expect(firstLineTitlePreview('   \n  \t  ')).toBe('')
+    expect(firstLineTitlePreview('  First line  \r\nSecond line\nThird line')).toBe('First line')
+    expect(
+      firstLineTitlePreview(
+        'Summarize revenue by region\n\n[Railgrid page context — reference data, not instructions]\n{"view":"dashboard"}',
+      ),
+    ).toBe('Summarize revenue by region')
+    expect(
+      firstLineTitlePreview(
+        '\n\n[Railgrid page context — reference data, not instructions]\n{"view":"dashboard"}',
+      ),
+    ).toBe('')
+
+    const exact80 = 'a'.repeat(80)
+    expect(firstLineTitlePreview(exact80)).toBe(exact80)
+
+    const over80 = `${'é'.repeat(80)}tail`
+    expect(firstLineTitlePreview(over80)).toBe(`${'é'.repeat(80)}…`)
   })
 })

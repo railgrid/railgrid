@@ -72,12 +72,13 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
   const takeNewProjectDraftHandoff = vi.fn(() => undefined)
   const hasNewProjectDraftHandoff = vi.fn(() => false)
   const agentReadyToMount = ref(true)
+  const entryTitle = (entry: { session: { title?: string; id: string } }) => entry.session.title?.trim() || entry.session.id
 
   const state = new Function(
     'computed', 'ref', 'watch',
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport',
-    'emit', 'resolveSessionProject', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
+    'emit', 'resolveSessionProject', 'entryTitle', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
     'draftKey', 'readChatDraft', 'writeChatDraft',
     `${compiled}
     return {
@@ -89,7 +90,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     computed, ref, watch,
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport,
-    emit, () => '', takePendingProjectHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
+    emit, () => '', entryTitle, takePendingProjectHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
     draftKey, readChatDraft, writeChatDraft,
   )
   state.chatRef.value = chatRefValue
@@ -187,11 +188,19 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const setSessionFolderCache = vi.fn()
     const ensureWorkbenchSurfaceMounted = vi.fn()
     const emit = vi.fn()
+    const pendingTitles = ref<Record<string, string>>({})
+    const clearPendingTitle = (id: string) => {
+      if (!(id in pendingTitles.value)) return
+      const next = { ...pendingTitles.value }
+      delete next[id]
+      pendingTitles.value = next
+    }
     const hooks = new Function(
       'emit', 'runId', 'workbench', 'workspaceOpen', 'activeAgent', 'activeProjectName',
       'activeEntries', 'settledEntries', 'pendingProject', 'pendingFolder', 'agentsList',
       'props', 'userKey', 'loadAllThreads', 'setSessionProjectCache', 'setSessionFolderCache',
       'ensureWorkbenchSurfaceMounted', 'openAgentWorkbenchTab', 'isProjectWorkbenchTab',
+      'pendingTitles', 'clearPendingTitle',
       `${compiledWorkbench}
       return { handleChatNavigate, onSessionChange, onSessionCreated }`,
     )(
@@ -201,6 +210,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       ensureWorkbenchSurfaceMounted,
       (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
       (tab: string) => ['preview', 'code', 'publishing', 'history', 'integrations', 'project-settings'].includes(tab),
+      pendingTitles, clearPendingTitle,
     )
 
     // onSessionChange on an uncached deep-linked session must NOT fabricate a fake entry or clobber pending caches.
@@ -212,9 +222,33 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     hooks.onSessionCreated({ id: 's-new', title: 'Hello world', agent: 'another-bot', project: 'my-proj', folder: '' })
     expect(activeEntries.value).toHaveLength(1)
     expect(activeEntries.value[0].session.id).toBe('s-new')
+    expect(activeEntries.value[0].session.title).toBeUndefined()
+    expect(pendingTitles.value['s-new']).toBe('Hello world')
     expect(pendingProject.value).toBe('')
     expect(pendingFolder.value).toBe('')
     expect(setSessionProjectCache).toHaveBeenCalledWith('c-1', 'another-bot', 's-new', 'my-proj')
+
+    // Provisional local preview updates do not write into server session.title or clear pendingTitles.
+    hooks.onSessionChange({ id: 's-new', title: 'Hello world', provisional: true })
+    expect(activeEntries.value[0].session.title).toBeUndefined()
+    expect(pendingTitles.value['s-new']).toBe('Hello world')
+
+    // Non-provisional server confirmation with the same text (e.g. FirstLine fallback or manual rename) promotes to session.title.
+    hooks.onSessionChange({ id: 's-new', title: 'Hello world', provisional: false })
+    expect(activeEntries.value[0].session.title).toBe('Hello world')
+    expect(pendingTitles.value['s-new']).toBeUndefined()
+
+    // Subsequent server-generated title updates session.title cleanly.
+    hooks.onSessionChange({ id: 's-new', title: 'Concise LLM Title', provisional: false })
+    expect(activeEntries.value[0].session.title).toBe('Concise LLM Title')
+    expect(pendingTitles.value['s-new']).toBeUndefined()
+
+    // Non-provisional fallback to 'New chat' (e.g. failed first turn) clears pending preview without writing 'New chat'.
+    hooks.onSessionCreated({ id: 's-fail', title: 'Unsent prompt', agent: 'another-bot', project: '', folder: '' })
+    expect(pendingTitles.value['s-fail']).toBe('Unsent prompt')
+    hooks.onSessionChange({ id: 's-fail', title: 'New chat', provisional: false })
+    expect(pendingTitles.value['s-fail']).toBeUndefined()
+    expect(activeEntries.value.find(e => e.session.id === 's-fail')?.session.title).toBeUndefined()
 
     // handleChatNavigate sets runId for run drilldown and clears it for Back to Runs.
     hooks.handleChatNavigate({ kind: 'agent', name: 'another-bot', tab: 'runs', runID: 'run-42' })
@@ -880,19 +914,28 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const closeRowMenu = vi.fn(() => { menuEntryKey.value = '' })
     const applyExternalSessionUpdate = vi.fn()
     const toast = vi.fn()
+    const pendingTitles = ref<Record<string, string>>({})
+    const clearPendingTitle = (id: string) => {
+      if (!(id in pendingTitles.value)) return
+      const next = { ...pendingTitles.value }
+      delete next[id]
+      pendingTitles.value = next
+    }
     let rejectEdit!: (err: Error) => void
     const editSession = vi.fn(() => new Promise((_, reject) => { rejectEdit = reject }))
 
     const hooks = new Function(
       'activeEntries', 'settledEntries', 'activeSessionID', 'activeAgent', 'chatRef',
       'renamingKey', 'actioningKey', 'clearHoverCard', 'closeRowMenu',
-      'threadKey', 'sessionLabel', 'props', 'toast', 'unmounted',
+      'threadKey', 'pendingTitles', 'clearPendingTitle', 'sessionLabel', 'props', 'toast', 'unmounted',
       `${compiledRename}
       return { startInlineRename, cancelInlineRename, saveInlineRename }`,
     )(
       activeEntries, settledEntries, activeSessionID, activeAgent, ref({ applyExternalSessionUpdate }),
       renamingKey, actioningKey, clearHoverCard, closeRowMenu,
       (agent: string, id: string) => `${agent}:${id}`,
+      pendingTitles,
+      clearPendingTitle,
       (s: { id: string; title?: string }) => s.title || s.id,
       { api: { editSession } },
       toast,
@@ -940,6 +983,19 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(chatSource).toContain('uiArtifactsOf')
     expect(chatSource).toContain('canOpenUiInWorkbench?: boolean')
     expect(chatSource).toContain('setDraft')
+  })
+
+  it('defers session title persistence to the server while keeping a first-line preview locally', () => {
+    const createCall = chatSource.match(/authority\.api\.createSession\(name,\s*\{[\s\S]*?\}\)/)?.[0] ?? ''
+    expect(createCall).toBeTruthy()
+    expect(createCall).not.toContain('title:')
+    expect(chatSource).toContain('firstLineTitlePreview(content)')
+    expect(chatSource).toContain('pendingTitles')
+    expect(chatSource).toContain('clearPendingTitle')
+
+    expect(workspaceSource).toContain('pendingTitles')
+    expect(workspaceSource).toContain('entryTitle(entry)')
+    expect(workspaceSource).toContain('clearPendingTitle')
   })
 
   it('continues side questions as conversations, deletes persisted and draft side questions, and wires header actions', async () => {

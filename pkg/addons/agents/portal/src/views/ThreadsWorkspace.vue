@@ -190,6 +190,19 @@ const archivedSideQuestionEntries = ref<AggregateThread[]>([])
 const loadingThreads = ref(false)
 const loadError = ref('')
 let loadSerial = 0
+const pendingTitles = ref<Record<string, string>>({})
+
+function clearPendingTitle(id: string): void {
+  if (!(id in pendingTitles.value)) return
+  const next = { ...pendingTitles.value }
+  delete next[id]
+  pendingTitles.value = next
+}
+
+function entryTitle(entry: AggregateThread): string {
+  return entry.session.title?.trim() || pendingTitles.value[entry.session.id] || sessionLabel(entry.session)
+}
+
 const liveActiveTurn = ref<{ agent: string; id: string; activeTurnID?: string; activeTurnStatus?: TurnStatus } | null>(null)
 
 watch(() => props.api.cluster, () => {
@@ -276,6 +289,9 @@ async function loadAllThreads(): Promise<void> {
     if (activeSucceeded === 0 && firstError !== null) {
       loadError.value = firstError instanceof Error ? firstError.message : 'Could not load threads.'
       return
+    }
+    for (const item of [...activeItems, ...settledItems, ...sideItems, ...archivedSideItems]) {
+      if (item.session.title?.trim()) clearPendingTitle(item.session.id)
     }
     activeEntries.value = sortByUpdatedDesc(activeItems)
     settledEntries.value = sortByUpdatedDesc(settledItems)
@@ -475,7 +491,7 @@ function matchesFilter(entry: AggregateThread): boolean {
   if (agentFilter.value && entry.agentName !== agentFilter.value) return false
   const q = searchQuery.value.trim().toLowerCase()
   if (!q) return true
-  const title = sessionLabel(entry.session).toLowerCase()
+  const title = entryTitle(entry).toLowerCase()
   const proj = (resolveSessionProject(props.api.cluster, entry.agentName, entry.session) || '').toLowerCase()
   const fld = (resolveSessionFolder(props.api.cluster, entry.agentName, entry.session) || '').toLowerCase()
   return title.includes(q)
@@ -871,6 +887,7 @@ onBeforeUnmount(() => {
 })
 
 function replaceEntryRecord(agentName: string, updated: Session): void {
+  if (updated.title?.trim()) clearPendingTitle(updated.id)
   const replaceIn = (list: AggregateThread[]) => {
     const idx = list.findIndex(e => e.session.id === updated.id && e.agentName === agentName)
     if (idx >= 0) list.splice(idx, 1, { ...list[idx], session: { ...list[idx].session, ...updated } })
@@ -897,8 +914,9 @@ async function saveInlineRename(entry: AggregateThread, nextTitle: string): Prom
   const key = threadKey(entry.agentName, entry.session.id)
   if (renamingKey.value === key) renamingKey.value = ''
   const clean = nextTitle.trim()
-  if (!clean || clean === sessionLabel(entry.session) || actioningKey.value) return
+  if (!clean || clean === (entry.session.title?.trim() || '') || actioningKey.value) return
   const previousSession: Session = { ...entry.session, title: entry.session.title }
+  const previousPendingTitle = pendingTitles.value[entry.session.id]
   replaceEntryRecord(entry.agentName, { ...entry.session, title: clean })
   actioningKey.value = key
   try {
@@ -911,6 +929,9 @@ async function saveInlineRename(entry: AggregateThread, nextTitle: string): Prom
         e => e.session.id === entry.session.id && e.agentName === entry.agentName,
       )
       if (current?.session.title === clean) {
+        if (previousPendingTitle && !previousSession.title?.trim()) {
+          pendingTitles.value = { ...pendingTitles.value, [entry.session.id]: previousPendingTitle }
+        }
         replaceEntryRecord(entry.agentName, previousSession)
       }
       toast('error', `Could not rename thread: ${(error as Error).message}`)
@@ -1131,6 +1152,7 @@ async function deleteThread(entry: AggregateThread): Promise<void> {
   try {
     await props.api.discardSession(entry.agentName, entry.session.id)
     if (unmounted) return
+    clearPendingTitle(entry.session.id)
     activeEntries.value = activeEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
     settledEntries.value = settledEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
     const childSideQuestions = [...sideQuestionEntries.value, ...archivedSideQuestionEntries.value].filter(
@@ -1148,6 +1170,7 @@ async function deleteThread(entry: AggregateThread): Promise<void> {
       )
       const failedCount = childSideQuestions.length - succeededIDs.size
       if (succeededIDs.size) {
+        for (const id of succeededIDs) clearPendingTitle(id)
         sideQuestionEntries.value = sideQuestionEntries.value.filter(
           sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id)),
         )
@@ -1494,6 +1517,7 @@ watch(() => props.api.cluster, () => {
   bootstrappingAgent.value = false
   bootstrapError.value = ''
   pendingBootstrapPrompt.value = ''
+  pendingTitles.value = {}
 })
 
 async function sendFromZeroAgents(prompt: string): Promise<void> {
@@ -1671,7 +1695,7 @@ function reopenSideQuestion(sessionId: string): void {
     parentSessionId,
     parentItemSeq,
     sessionId,
-    title: entry ? sessionLabel(entry.session) : 'Side Question',
+    title: entry ? entryTitle(entry) : 'Side Question',
   })
   workspaceOpen.value = true
 }
@@ -1685,6 +1709,9 @@ function onSideQuestionSessionCreated(
   const parentSessionId = tab?.sideQuestion?.parentSessionId || activeSessionID.value
   const parentItemSeq = tab?.sideQuestion?.parentItemSeq ?? 0
   workbench.value = bindSideQuestionTabSession(workbench.value, tabID, info.id, info.title)
+  if (info.title && info.title !== 'New chat') {
+    pendingTitles.value = { ...pendingTitles.value, [info.id]: info.title }
+  }
   const exists = sideQuestionEntries.value.some(e => e.session.id === info.id && e.agentName === info.agent)
   if (!exists && parentSessionId) {
     const now = new Date().toISOString()
@@ -1694,7 +1721,6 @@ function onSideQuestionSessionCreated(
       id: info.id,
       createdBy: userKey.value,
       visibility: 'private',
-      ...(info.title && info.title !== 'New chat' ? { title: info.title } : {}),
       settings: {
         kind: 'side-question',
         parentSessionId,
@@ -1711,9 +1737,18 @@ function onSideQuestionSessionCreated(
   void loadAllThreads()
 }
 
-function onSideQuestionSessionChange(tabID: string, info: { id: string; title: string }): void {
-  if (!info.id || !info.title || info.title === 'New chat') return
+function onSideQuestionSessionChange(tabID: string, info: { id: string; title: string; provisional?: boolean }): void {
+  if (!info.id) return
+  if (!info.title || info.title === 'New chat') {
+    if (!info.provisional) clearPendingTitle(info.id)
+    return
+  }
   workbench.value = updateSideQuestionTabTitle(workbench.value, tabID, info.title)
+  if (info.provisional) {
+    pendingTitles.value = { ...pendingTitles.value, [info.id]: info.title }
+    return
+  }
+  clearPendingTitle(info.id)
   const idx = sideQuestionEntries.value.findIndex(e => e.session.id === info.id)
   if (idx >= 0) {
     const entry = sideQuestionEntries.value[idx]
@@ -1752,6 +1787,7 @@ async function continueSideQuestionAsConversation(tab: AgentWorkbenchTabDescript
     const nextSettings = buildPromoteSideQuestionSettings(baseSettings)
     const updated = await props.api.editSession(agentName, { sessionID: sessionId, settings: nextSettings })
     if (unmounted || props.api.cluster !== cluster) return
+    if (updated.title?.trim()) clearPendingTitle(sessionId)
     syncSessionProjectFromServer(cluster, agentName, updated)
     sideQuestionEntries.value = sideQuestionEntries.value.filter(
       e => !(e.session.id === sessionId && e.agentName === agentName),
@@ -1816,6 +1852,7 @@ async function deleteSideQuestion(tab: AgentWorkbenchTabDescriptor): Promise<voi
   try {
     await props.api.discardSession(agentName, sessionId)
     if (unmounted || props.api.cluster !== cluster) return
+    clearPendingTitle(sessionId)
     sideQuestionEntries.value = sideQuestionEntries.value.filter(
       e => !(e.session.id === sessionId && e.agentName === agentName),
     )
@@ -1943,8 +1980,17 @@ function handleChatNavigate(route: Route, mode?: NavMode): void {
   emit('navigate', route, mode)
 }
 
-function onSessionChange(info: { id: string; title: string }): void {
-  if (!info.id || !info.title || info.title === 'New chat') return
+function onSessionChange(info: { id: string; title: string; provisional?: boolean }): void {
+  if (!info.id) return
+  if (!info.title || info.title === 'New chat') {
+    if (!info.provisional) clearPendingTitle(info.id)
+    return
+  }
+  if (info.provisional) {
+    pendingTitles.value = { ...pendingTitles.value, [info.id]: info.title }
+    return
+  }
+  clearPendingTitle(info.id)
   const existingIdx = activeEntries.value.findIndex(e => e.session.id === info.id)
   const settledIdx = existingIdx < 0 ? settledEntries.value.findIndex(e => e.session.id === info.id) : -1
   if (existingIdx < 0 && settledIdx < 0) return
@@ -1997,6 +2043,9 @@ function onSessionCreated(info: { id: string; title: string; agent: string; proj
   if (folder) setSessionFolderCache(props.api.cluster, info.agent, info.id, folder)
   pendingProject.value = ''
   pendingFolder.value = ''
+  if (info.title && info.title !== 'New chat') {
+    pendingTitles.value = { ...pendingTitles.value, [info.id]: info.title }
+  }
   if (!exists) {
     const now = new Date().toISOString()
     const initialSettings: Record<string, unknown> = {}
@@ -2008,7 +2057,6 @@ function onSessionCreated(info: { id: string; title: string; agent: string; proj
       id: info.id,
       createdBy: userKey.value,
       visibility: 'private',
-      ...(info.title && info.title !== 'New chat' ? { title: info.title } : {}),
       ...(Object.keys(initialSettings).length ? { settings: initialSettings } : {}),
       eventSeq: 0,
       itemSeq: 0,
@@ -2181,7 +2229,7 @@ const hoveredCardData = computed(() => {
   const effortText = rawEffort ? reasoningEffortLabel(rawEffort) : ''
 
   return {
-    title: sessionLabel(entry.session),
+    title: entryTitle(entry),
     groupKind,
     groupLabel,
     agentDisplayName: entry.agentDisplayName,
@@ -2477,7 +2525,7 @@ function isGroupExpanded(key: string): boolean {
                           :agent-tone-class="agentToneClass(entry.agentName)"
                           :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
                           :relative-time="compactRelativeTime(entry.session.updatedAt)"
-                          :title="sessionLabel(entry.session)"
+                          :title="entryTitle(entry)"
                           :subtitle-mode="sidebarPrefs.subtitle"
                           :subtitle-label="entrySubtitleLabel(entry)"
                           :show-provider-icon="sidebarPrefs.showProviderIcon"
@@ -2553,7 +2601,7 @@ function isGroupExpanded(key: string): boolean {
                           :agent-tone-class="agentToneClass(entry.agentName)"
                           :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
                           :relative-time="compactRelativeTime(entry.session.updatedAt)"
-                          :title="sessionLabel(entry.session)"
+                          :title="entryTitle(entry)"
                           :subtitle-mode="sidebarPrefs.subtitle"
                           :subtitle-label="entrySubtitleLabel(entry)"
                           :show-provider-icon="sidebarPrefs.showProviderIcon"
@@ -2952,7 +3000,7 @@ function isGroupExpanded(key: string): boolean {
               :can-create-side-question="Boolean(activeSessionID && activeAgent)"
               :side-questions="activeThreadSideQuestions.map(entry => ({
                 id: entry.session.id,
-                title: sessionLabel(entry.session),
+                title: entryTitle(entry),
                 updatedAt: entry.session.updatedAt,
               }))"
               :ui-mocks="activeThreadUIMocks.map(mock => ({
