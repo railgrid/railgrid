@@ -65,11 +65,11 @@ function setup(overrides = {}) {
     'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval',
     `${compiled}
     mount.value = { appendChild() {} }
-    return { attached, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, context, attach, detach, getEpoch: () => epoch }`,
+    return { attached, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, context, attach, detach, getEpoch: () => epoch }`,
   )(
     ref, shallowRef, computed, () => {}, () => {}, () => {},
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
-    () => addons.value, () => ({ available: false, open: false, openWithDraft() {}, openOverlay() {}, close() {} }), () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
+    () => addons.value, () => ({ available: false, open: false, addonOverlayMode: 'default', setAddonOverlayMode(m) { this.addonOverlayMode = m }, openWithDraft() {}, openOverlay() {}, close() {} }), () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     overrides.useAgentThreadReturn ?? (() => ref(null)), () => ref(null),
     () => false, () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), () => null, loadAddonScript,
     () => async () => new Response(), () => null, () => [],
@@ -251,4 +251,30 @@ test('AddonPage suppresses host thread-return fallback while claimed and restore
 
   release?.()
   assert.equal(page.addonOwnsThreadReturn.value, false)
+})
+
+test('setAssistantOverlay toggles overlay suppression only while attached and current epoch matches', () => {
+  const page = setup({ addon: 'ops-copilot', subPath: ['ask'] })
+  const ctx1 = page.context(page.getEpoch())
+
+  ctx1.setAssistantOverlay('hidden')
+  assert.equal(page.overlayMode.value, 'hidden')
+  assert.equal(page.effectiveOverlayMode.value, 'default')
+
+  page.attached.value = true
+  assert.equal(page.effectiveOverlayMode.value, 'hidden')
+
+  page.detach()
+  assert.equal(page.overlayMode.value, 'default')
+  assert.equal(page.effectiveOverlayMode.value, 'default')
+
+  page.attached.value = true
+  ctx1.setAssistantOverlay('hidden')
+  assert.equal(page.effectiveOverlayMode.value, 'default')
+
+  const ctx2 = page.context(page.getEpoch())
+  ctx2.setAssistantOverlay('hidden')
+  assert.equal(page.effectiveOverlayMode.value, 'hidden')
+  ctx2.setAssistantOverlay('default')
+  assert.equal(page.effectiveOverlayMode.value, 'default')
 })

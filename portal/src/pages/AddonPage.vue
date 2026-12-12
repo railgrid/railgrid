@@ -32,7 +32,7 @@ limitations under the License.
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Loader2 } from 'lucide-vue-next'
-import type { AddonContext, AddonTarget } from '@/addons/addonContext'
+import type { AddonContext, AddonTarget, AssistantOverlayMode } from '@/addons/addonContext'
 import { createAddonFetch } from '@/addons/addonFetch'
 import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKubeconfig'
@@ -110,6 +110,7 @@ const buildNotice = ref('')
 // attached says the add-on's element is in the page.
 const attached = ref(false)
 const fullBleed = ref(false)
+const overlayMode = ref<AssistantOverlayMode>('default')
 const gateBlocked = computed(() => !!gate.value && gate.value.access !== 'Allowed')
 const expectedCheckEnabled = computed(() => catalogReady.value && !!addon.value && !gateBlocked.value && !failure.value)
 const expectedObjectNotice = useExpectedObjectCheck(expectedCheckEnabled)
@@ -142,6 +143,18 @@ const pendingFullBleed = computed(() =>
 const pendingThreadsSkeleton = computed(() =>
   name.value === AGENTS_ADDON &&
   subPath.value.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)[0] === 'threads',
+)
+const effectiveOverlayMode = computed<AssistantOverlayMode>(() =>
+  (attached.value && overlayMode.value === 'hidden') || (pendingFullBleed.value && pendingThreadsSkeleton.value)
+    ? 'hidden'
+    : 'default',
+)
+watch(
+  effectiveOverlayMode,
+  mode => {
+    overlay.setAddonOverlayMode(mode)
+  },
+  { immediate: true, flush: 'sync' },
 )
 const pendingProjectPreviewSkeleton = computed(() =>
   name.value === AGENTS_ADDON &&
@@ -192,6 +205,8 @@ function detach() {
   shownDigest.value = ''
   attached.value = false
   fullBleed.value = false
+  overlayMode.value = 'default'
+  overlay.setAddonOverlayMode('default')
   claimedThreadReturn.value = null
   if (element) {
     element.railgridContext = null
@@ -332,6 +347,10 @@ function context(current: number): AddonContext {
     setFullBleed: value => {
       if (current !== epoch) return
       fullBleed.value = Boolean(value)
+    },
+    setAssistantOverlay: mode => {
+      if (current !== epoch) return
+      overlayMode.value = mode === 'hidden' ? 'hidden' : 'default'
     },
     agentThreadReturn: buildAgentThreadReturn(current, addonName, subPath.value),
   }

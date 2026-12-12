@@ -41,6 +41,7 @@ const props = withDefaults(defineProps<{
   showGenerativeUI?: boolean
   framed?: boolean
   fullBleed?: boolean
+  hideHostOverlay?: boolean
   theme?: 'light' | 'dark'
   composerDisabled?: boolean
 }>(), {
@@ -53,6 +54,7 @@ const props = withDefaults(defineProps<{
   showGenerativeUI: true,
   framed: true,
   fullBleed: false,
+  hideHostOverlay: undefined,
   theme: undefined,
   composerDisabled: false,
 })
@@ -83,6 +85,10 @@ let themeObserver: MutationObserver | null = null
 const isStreaming = computed(() => Boolean(props.thread.activeTurn.value))
 const isEmpty = computed(() => !props.thread.messages.value.length && !props.thread.loading.value)
 const isFramed = computed(() => (props.fullBleed ? false : props.framed))
+const shouldHideHostOverlay = computed(() => props.hideHostOverlay ?? props.fullBleed)
+const overlayHiddenByHost = computed(() =>
+  Boolean(shouldHideHostOverlay.value && props.thread.ctx.value?.setAssistantOverlay && !props.thread.ctx.value?.overlay),
+)
 const canSubmit = computed(() => Boolean(draft.value.trim()) && !props.composerDisabled && !props.thread.sending.value)
 
 const referencesByMessageID = computed(() => {
@@ -224,26 +230,53 @@ function onCitationNavigate(reference: CitedResource, event: MouseEvent): void {
   followAddonTarget(props.thread.ctx.value, reference.target, event)
 }
 
-let appliedFullBleed = false
-let appliedFullBleedCtx: AddonContext | null = null
+function createContextToggle<T>(
+  apply: (ctx: AddonContext, value: T) => void,
+  resetValue: T,
+) {
+  let active = false
+  let activeCtx: AddonContext | null = null
+  return {
+    sync(ctx: AddonContext | null, enabled: boolean, activeValue: T): void {
+      if (active && activeCtx && activeCtx !== ctx) {
+        apply(activeCtx, resetValue)
+        active = false
+        activeCtx = null
+      }
+      if (enabled && ctx && !ctx.overlay) {
+        apply(ctx, activeValue)
+        active = true
+        activeCtx = ctx
+      } else if (active) {
+        if (activeCtx) apply(activeCtx, resetValue)
+        active = false
+        activeCtx = null
+      }
+    },
+    release(): void {
+      if (!active) return
+      if (activeCtx) apply(activeCtx, resetValue)
+      active = false
+      activeCtx = null
+    },
+  }
+}
+
+const fullBleedNegotiator = createContextToggle<boolean>((ctx, val) => ctx.setFullBleed?.(val), false)
+const overlayNegotiator = createContextToggle<'hidden' | 'default'>((ctx, mode) => ctx.setAssistantOverlay?.(mode), 'default')
 
 watch(
   () => [props.thread.ctx.value, props.fullBleed] as const,
   ([ctx, enabled]) => {
-    if (appliedFullBleed && appliedFullBleedCtx && appliedFullBleedCtx !== ctx) {
-      appliedFullBleedCtx.setFullBleed?.(false)
-      appliedFullBleed = false
-      appliedFullBleedCtx = null
-    }
-    if (enabled && ctx && !ctx.overlay) {
-      ctx.setFullBleed?.(true)
-      appliedFullBleed = true
-      appliedFullBleedCtx = ctx
-    } else if (appliedFullBleed) {
-      appliedFullBleedCtx?.setFullBleed?.(false)
-      appliedFullBleed = false
-      appliedFullBleedCtx = null
-    }
+    fullBleedNegotiator.sync(ctx, enabled, true)
+  },
+  { immediate: true, flush: 'sync' },
+)
+
+watch(
+  () => [props.thread.ctx.value, shouldHideHostOverlay.value] as const,
+  ([ctx, hide]) => {
+    overlayNegotiator.sync(ctx, hide, 'hidden')
   },
   { immediate: true, flush: 'sync' },
 )
@@ -260,11 +293,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   themeObserver?.disconnect()
   themeObserver = null
-  if (appliedFullBleed) {
-    appliedFullBleedCtx?.setFullBleed?.(false)
-    appliedFullBleed = false
-    appliedFullBleedCtx = null
-  }
+  fullBleedNegotiator.release()
+  overlayNegotiator.release()
 })
 </script>
 
@@ -274,6 +304,7 @@ onBeforeUnmount(() => {
     :class="{
       'k-ai-thread--framed': isFramed,
       'k-ai-thread--full-bleed': fullBleed,
+      'k-ai-thread--overlay-hidden': overlayHiddenByHost,
       'k-ai-thread--empty': isEmpty,
     }"
   >

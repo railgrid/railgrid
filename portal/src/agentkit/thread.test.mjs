@@ -162,10 +162,12 @@ test('composable AgentThread UI files follow quickstart bundling and Violet Circ
   assert.match(agentThreadSrc, /name="header"/, 'AgentThread.vue should provide a #header toolbar slot')
   assert.match(agentThreadSrc, /fullBleed/, 'AgentThread.vue should support fullBleed negotiation')
   assert.match(agentThreadSrc, /setFullBleed/, 'AgentThread.vue should negotiate ctx.setFullBleed')
+  assert.match(agentThreadSrc, /setAssistantOverlay/, 'AgentThread.vue should negotiate ctx.setAssistantOverlay')
 
   const threadCss = await readFile(path.join(here, 'thread.css'), 'utf8')
   assert.match(threadCss, /\.k-ai-thread--framed\b/, 'thread.css should style framed AgentThread panels')
   assert.match(threadCss, /\.k-ai-thread--full-bleed\b/, 'thread.css should style full-bleed AgentThread views')
+  assert.match(threadCss, /\.k-ai-thread--overlay-hidden\b/, 'thread.css should tighten bottom padding when host overlay is hidden')
   assert.match(threadCss, /\.k-ai-chip\b/, 'thread.css should provide .k-ai-chip prompt chip styling')
   assert.match(threadCss, /padding:\s*12px 20px 72px;/, 'thread.css should reserve 72px bottom FAB clearance when unframed')
   assert.doesNotMatch(threadCss, /var\(--color-border\)/, 'thread.css must use --color-border-subtle or --color-border-default')

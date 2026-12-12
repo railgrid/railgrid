@@ -11,7 +11,12 @@ const compiled = ts.transpileModule(script.replace(/^import .*$/gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText
 
-function mountSetup(subPath: string, setFullBleed?: RailgridContext['setFullBleed'], overlay = false) {
+function mountSetup(
+  subPath: string,
+  setFullBleed?: RailgridContext['setFullBleed'],
+  overlay = false,
+  setAssistantOverlay?: RailgridContext['setAssistantOverlay'],
+) {
   let unmountHandler: (() => void) | undefined
   const props = reactive<{ ctx: RailgridContext | null; host?: HTMLElement }>({
     ctx: {
@@ -28,6 +33,7 @@ function mountSetup(subPath: string, setFullBleed?: RailgridContext['setFullBlee
       openTerminal: () => {},
       downloadKubeconfig: async () => {},
       ...(setFullBleed ? { setFullBleed } : {}),
+      ...(setAssistantOverlay ? { setAssistantOverlay } : {}),
       ...(overlay ? { overlay: { agent: 'helper', selectAgent: () => {}, pageContext: () => null, close: () => {} } } : {}),
     },
   })
@@ -87,5 +93,32 @@ describe('Agents full-bleed layout negotiation', () => {
     expect(overlayFullBleed).toHaveBeenLastCalledWith(false)
     expect(app.workspaceActive.value).toBe(false)
     app.unmount()
+  })
+
+  it('requests setAssistantOverlay hidden only on threads routes and resets on projects/unmount', () => {
+    const setAssistantOverlay = vi.fn()
+    const app = mountSetup('threads', undefined, false, setAssistantOverlay)
+    expect(setAssistantOverlay).toHaveBeenLastCalledWith('hidden')
+
+    for (const subPath of ['threads/~agent/helper', 'threads/helper/s-1']) {
+      app.props.ctx = { ...app.props.ctx!, subPath }
+      expect(setAssistantOverlay).toHaveBeenLastCalledWith('hidden')
+    }
+
+    for (const subPath of ['', 'projects', 'projects/pto-tracker', 'agents/helper', 'activity']) {
+      app.props.ctx = { ...app.props.ctx!, subPath }
+      expect(setAssistantOverlay).toHaveBeenLastCalledWith('default')
+    }
+
+    app.props.ctx = { ...app.props.ctx!, subPath: 'threads' }
+    expect(setAssistantOverlay).toHaveBeenLastCalledWith('hidden')
+
+    app.unmount()
+    expect(setAssistantOverlay).toHaveBeenLastCalledWith('default')
+
+    const overlaySpy = vi.fn()
+    const overlayApp = mountSetup('threads', undefined, true, overlaySpy)
+    expect(overlaySpy).toHaveBeenLastCalledWith('default')
+    overlayApp.unmount()
   })
 })

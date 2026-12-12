@@ -76,10 +76,6 @@ function routeSubPath(): string[] {
 }
 
 const onDashboard = computed(() => route.name === 'dashboard')
-const onThreadsPage = computed(() => {
-  if (route.name !== 'addon' || route.params.addon !== AGENTS_ADDON) return false
-  return routeSubPath()[0] === 'threads'
-})
 const activeProjectName = computed<string | null>(() => {
   if (route.name !== 'addon' || route.params.addon !== AGENTS_ADDON) return null
   const [head, second] = routeSubPath()
@@ -116,7 +112,8 @@ let epoch = 0
 let ended = new AbortController()
 let addonFetch: AddonContext['fetch'] | null = null
 
-const onChatNativePage = computed(() => onDashboard.value || onThreadsPage.value)
+const suppressedByAddon = computed(() => route.name === 'addon' && overlay.addonOverlayMode === 'hidden')
+const onChatNativePage = computed(() => onDashboard.value || suppressedByAddon.value)
 const offered = computed(() =>
   overlay.available &&
   !gettingStartedFocused.value &&

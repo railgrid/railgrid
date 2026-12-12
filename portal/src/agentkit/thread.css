@@ -651,6 +651,14 @@
   padding-bottom: 72px;
 }
 
+.k-ai-thread--overlay-hidden:not(.k-ai-thread--framed) .k-ai-thread__footer {
+  padding-bottom: 24px;
+}
+
+.k-ai-thread--empty.k-ai-thread--overlay-hidden:not(.k-ai-thread--framed) .k-ai-thread__footer {
+  padding-bottom: 28px;
+}
+
 .k-ai-thread .k-ai-composer {
   border: 1px solid var(--color-border-default, #dfdeeb);
   border-radius: 6px;

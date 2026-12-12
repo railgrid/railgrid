@@ -36,6 +36,7 @@ function setup({ open = true, routeName = 'dashboard' } = {}) {
     agentsLoading: false,
     panelWidthPref: 440,
     overlayFailed: false,
+    addonOverlayMode: 'default',
     pendingDraft: null,
     pendingSend: null,
     activeSession: null,
@@ -315,10 +316,21 @@ test('AgentsOverlay collapses on fullscreen project routes even when overlay.ava
   await nextTick()
   assert.equal(s.overlay.open, false)
 
-  // Normalized routeSubPath detects //threads as onThreadsPage.
+  // Any add-on route that sets overlay.addonOverlayMode = 'hidden' hides the floating overlay.
   s.route.params = { addon: 'agents', subPath: ['', 'threads'] }
+  s.overlay.addonOverlayMode = 'hidden'
   await nextTick()
   assert.equal(s.offered.value, false)
+  assert.equal(s.launcherVisible.value, false)
+
+  s.route.params = { addon: 'ops-copilot', subPath: ['ask'] }
+  await nextTick()
+  assert.equal(s.offered.value, false)
+
+  s.overlay.addonOverlayMode = 'default'
+  await nextTick()
+  assert.equal(s.offered.value, true)
+  assert.equal(s.launcherVisible.value, true)
 })
 
 test('AgentsOverlay does not push activeProjectName into a collapsed mounted element on theme or agent changes', async () => {

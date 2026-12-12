@@ -136,6 +136,7 @@ watch(
 onBeforeUnmount(() => {
   stopFollowing()
   props.ctx?.setFullBleed?.(false)
+  props.ctx?.setAssistantOverlay?.('default')
 })
 
 function go(next: Route, mode: 'push' | 'replace' = 'push') {
@@ -186,9 +187,19 @@ const workspaceActive = computed(() => (
   && !props.ctx?.overlay
   && (route.value.kind === 'threads' || route.value.kind === 'project')
 ))
+const threadsOverlaySuppressed = computed(() => (
+  contextUsable.value
+  && !props.ctx?.overlay
+  && route.value.kind === 'threads'
+))
 watch(
   () => [props.ctx, workspaceActive.value] as const,
   ([currentCtx, active]) => { currentCtx?.setFullBleed?.(active) },
+  { immediate: true, flush: 'sync' },
+)
+watch(
+  () => [props.ctx, threadsOverlaySuppressed.value] as const,
+  ([currentCtx, hidden]) => { currentCtx?.setAssistantOverlay?.(hidden ? 'hidden' : 'default') },
   { immediate: true, flush: 'sync' },
 )
 watch(
