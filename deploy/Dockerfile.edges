@@ -9,10 +9,11 @@ FROM --platform=$BUILDPLATFORM node:22-alpine AS portal
 WORKDIR /workspace/pkg/addons/edges/portal
 COPY pkg/addons/edges/portal/package.json pkg/addons/edges/portal/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
-COPY portal/src/portalkit/ /workspace/portal/src/portalkit/
-COPY portal/src/addons/ /workspace/portal/src/addons/
-COPY portal/src/lib/constants.ts /workspace/portal/src/lib/constants.ts
-COPY portal/src/lib/extensionsApi.ts /workspace/portal/src/lib/extensionsApi.ts
+# The whole console source, not a list of the files this micro-frontend
+# happens to import: @portal/* resolves to any of them, and a list goes
+# stale the moment a component is used that is not on it (v0.4.0-rc.1 and
+# rc.3 both failed that way). What is not imported is not compiled.
+COPY portal/src/ /workspace/portal/src/
 COPY pkg/addons/edges/portal/ ./
 RUN npm run build
 

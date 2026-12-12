@@ -403,6 +403,10 @@ test-portal: ## Run portal unit tests
 	cd portal && npm test
 	node --test pkg/addons/infrastructure/dev-agent/preview-bridge-plugin.test.mjs
 
+verify-image-portals: ## Build every add-on image's micro-frontend from what its Dockerfile copies, as the image does
+	./hack/verify-image-portals.sh
+.PHONY: verify-image-portals
+
 # The dev agent builds for Linux only, so on another host `./...` leaves it
 # out of test, vet and lint. vet and lint cover it for Linux from any host
 # (DEV_AGENT_CROSS); test-dev-agent runs its tests in a Linux container.

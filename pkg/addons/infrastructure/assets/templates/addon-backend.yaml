@@ -242,7 +242,7 @@ spec:
     # published as railgrid/scaffold-addon at a backend-* tag.
     scaffold:
       repository: https://github.com/railgrid/scaffold-addon
-      ref: backend-v0.4.0-rc.3
+      ref: backend-v0.4.0-rc.4
     components:
       addon:
         workspacePath: .
