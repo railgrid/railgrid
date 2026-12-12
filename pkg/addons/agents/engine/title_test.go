@@ -46,15 +46,15 @@ type recordedTitleCall struct {
 }
 
 type scriptTitleModel struct {
-	mu        sync.Mutex
-	replies   []string
-	errs      []error
-	calls     []recordedTitleCall
-	started   chan struct{}
-	release   chan struct{}
-	done      chan struct{}
-	canceled  chan error
-	blocking  bool
+	mu       sync.Mutex
+	replies  []string
+	errs     []error
+	calls    []recordedTitleCall
+	started  chan struct{}
+	release  chan struct{}
+	done     chan struct{}
+	canceled chan error
+	blocking bool
 }
 
 func (m *scriptTitleModel) withSettings(s resolve.Settings) einomodel.BaseChatModel {
@@ -541,5 +541,64 @@ func TestSessionTitleSkipsBackgroundRunsAndHarnessUsesFirstLine(t *testing.T) {
 
 	if !engine.Background(agentsv1alpha1.RunTriggerSchedule) || engine.Background("") {
 		t.Fatal("engine.Background check failed")
+	}
+}
+
+func TestSessionTitleDeduplicatesConcurrentTurnsOnSameSession(t *testing.T) {
+	a := agent(nil)
+	f := newFixture(t, a)
+	f.model.script(text("First reply."), text("Second reply."))
+
+	tm := &scriptTitleModel{
+		blocking: true,
+		started:  make(chan struct{}),
+		release:  make(chan struct{}),
+		done:     make(chan struct{}, 2),
+		replies:  []string{"Deduplicated Single Title"},
+	}
+	adapter, turns := startAdapterForTitleTest(t, f, tm)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := scopeOf(a)
+	viewer := assistant.Viewer{User: "alice"}
+
+	sess, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err := adapter.Engine().StartTurn(ctx, scope, viewer, sess.ID, assistantengine.TurnRequest{
+		Content: "Check worker restarts", ClientRequestID: "dedupe-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTurnSettled(t, ctx, turns, t1.ID)
+	select {
+	case <-tm.started:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for Turn 1 TitleModel.Generate to start")
+	}
+
+	// Start and settle Turn 2 while Turn 1's titler is still blocked in flight.
+	t2, err := adapter.Engine().StartTurn(ctx, scope, viewer, sess.ID, assistantengine.TurnRequest{
+		Content: "And check node logs", ClientRequestID: "dedupe-2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTurnSettled(t, ctx, turns, t2.ID)
+
+	close(tm.release)
+	select {
+	case <-tm.done:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for TitleModel.Generate to finish")
+	}
+	waitSessionTitle(t, ctx, adapter, scope, viewer, sess.ID, "Deduplicated Single Title")
+	adapter.Close()
+
+	if calls := tm.recorded(); len(calls) != 1 {
+		t.Fatalf("expected 1 deduplicated title model call across concurrent turns, got %d", len(calls))
 	}
 }

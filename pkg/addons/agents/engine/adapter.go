@@ -85,11 +85,12 @@ type Adapter struct {
 	hubURL      string
 	titleModel  assistanttitle.ModelFunc
 
-	titleCtx    context.Context
-	titleCancel context.CancelFunc
-	titleMu     sync.Mutex
-	titleClosed bool
-	titleWG     sync.WaitGroup
+	titleCtx      context.Context
+	titleCancel   context.CancelFunc
+	titleMu       sync.Mutex
+	titleClosed   bool
+	titleInFlight map[string]struct{}
+	titleWG       sync.WaitGroup
 }
 
 var _ Engine = (*Adapter)(nil)
@@ -101,14 +102,15 @@ func New(opts Options) (*Adapter, error) {
 	}
 	titleCtx, titleCancel := context.WithCancel(context.Background())
 	a := &Adapter{
-		store:       opts.Store,
-		hooks:       opts.Hooks,
-		runtimes:    opts.Runtimes,
-		fetchClient: opts.FetchClient,
-		hubURL:      strings.TrimRight(strings.TrimSpace(opts.HubExternalURL), "/"),
-		titleModel:  opts.TitleModel,
-		titleCtx:    titleCtx,
-		titleCancel: titleCancel,
+		store:         opts.Store,
+		hooks:         opts.Hooks,
+		runtimes:      opts.Runtimes,
+		fetchClient:   opts.FetchClient,
+		hubURL:        strings.TrimRight(strings.TrimSpace(opts.HubExternalURL), "/"),
+		titleModel:    opts.TitleModel,
+		titleCtx:      titleCtx,
+		titleCancel:   titleCancel,
+		titleInFlight: map[string]struct{}{},
 	}
 	if opts.KCP != nil {
 		addons, err := newAddonEndpoints(opts.KCP)

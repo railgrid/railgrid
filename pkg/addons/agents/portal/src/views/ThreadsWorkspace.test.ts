@@ -241,6 +241,13 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(activeEntries.value[0].session.title).toBe('Concise LLM Title')
     expect(pendingTitles.value['s-new']).toBeUndefined()
 
+    // Non-provisional fallback to 'New chat' (e.g. failed first turn) clears pending preview without writing 'New chat'.
+    hooks.onSessionCreated({ id: 's-fail', title: 'Unsent prompt', agent: 'another-bot', project: '', folder: '' })
+    expect(pendingTitles.value['s-fail']).toBe('Unsent prompt')
+    hooks.onSessionChange({ id: 's-fail', title: 'New chat', provisional: false })
+    expect(pendingTitles.value['s-fail']).toBeUndefined()
+    expect(activeEntries.value.find(e => e.session.id === 's-fail')?.session.title).toBeUndefined()
+
     // handleChatNavigate sets runId for run drilldown and clears it for Back to Runs.
     hooks.handleChatNavigate({ kind: 'agent', name: 'another-bot', tab: 'runs', runID: 'run-42' })
     expect(runId.value).toBe('run-42')

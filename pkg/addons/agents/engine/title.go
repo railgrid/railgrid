@@ -36,17 +36,28 @@ func (a *Adapter) onTurnEnd(_ context.Context, session assistant.Session, turn a
 	if Background(turn.Trigger) || strings.TrimSpace(session.Title) != "" {
 		return
 	}
+	key := session.Scope.Cluster + "/" + session.ID
 	a.titleMu.Lock()
 	if a.titleClosed {
 		a.titleMu.Unlock()
 		return
 	}
+	if _, active := a.titleInFlight[key]; active {
+		a.titleMu.Unlock()
+		return
+	}
+	a.titleInFlight[key] = struct{}{}
 	a.titleWG.Add(1)
 	a.titleMu.Unlock()
 
 	allowModel := turn.Status == assistant.TurnCompleted
 	go func() {
-		defer a.titleWG.Done()
+		defer func() {
+			a.titleMu.Lock()
+			delete(a.titleInFlight, key)
+			a.titleMu.Unlock()
+			a.titleWG.Done()
+		}()
 		a.titleSession(a.titleCtx, session, allowModel)
 	}()
 }

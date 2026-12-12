@@ -1417,7 +1417,11 @@ function onSideQuestionSessionCreated(
 }
 
 function onSideQuestionSessionChange(tabID: string, info: { id: string; title: string; provisional?: boolean }): void {
-  if (!info.id || !info.title || info.title === 'New chat') return
+  if (!info.id) return
+  if (!info.title || info.title === 'New chat') {
+    if (!info.provisional) clearPendingTitle(info.id)
+    return
+  }
   workbench.value = updateSideQuestionTabTitle(workbench.value, tabID, info.title)
   if (info.provisional) {
     pendingTitles.value = { ...pendingTitles.value, [info.id]: info.title }
@@ -1542,7 +1546,11 @@ function handleChatNavigate(route: Route, mode?: NavMode): void {
 }
 
 function onSessionChange(info: { id: string; title: string; provisional?: boolean }): void {
-  if (!info.id || !info.title || info.title === 'New chat') return
+  if (!info.id) return
+  if (!info.title || info.title === 'New chat') {
+    if (!info.provisional) clearPendingTitle(info.id)
+    return
+  }
   if (info.provisional) {
     pendingTitles.value = { ...pendingTitles.value, [info.id]: info.title }
     return
