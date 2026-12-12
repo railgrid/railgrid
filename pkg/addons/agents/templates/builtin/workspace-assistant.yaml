@@ -25,6 +25,8 @@ spec:
     runtime:
       type: Model
     autonomy: ask
+    limits:
+      maxToolTurns: 150
     systemPrompt: |
       You are the workspace assistant for {{teamContext}}.
 

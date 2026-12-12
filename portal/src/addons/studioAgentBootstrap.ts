@@ -1,12 +1,18 @@
 import { authFetch } from '@/auth/session'
 import {
   APP_BUILDER_ROLE,
+  DEFAULT_WORKSPACE_AGENT,
+  DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS,
   agentAppBuilderGrantName,
   agentServiceAccountName,
 } from '../portalkit/agentIdentity'
 
-export const DEFAULT_WORKSPACE_AGENT = 'workspace-assistant'
-export { APP_BUILDER_ROLE, agentServiceAccountName }
+export {
+  APP_BUILDER_ROLE,
+  DEFAULT_WORKSPACE_AGENT,
+  DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS,
+  agentServiceAccountName,
+}
 export const agentAppBuilderBindingName = agentAppBuilderGrantName
 
 const AGENTS_API = 'apis/agents.ai.railgrid.ai/v1alpha1/agents'
@@ -240,6 +246,7 @@ export async function ensureWorkspaceAgent(
           type: 'Model',
           model: { modelRef: { name: modelName } },
         },
+        limits: { maxToolTurns: DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS },
       },
     }),
   })

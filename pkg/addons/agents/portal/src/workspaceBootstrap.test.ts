@@ -128,6 +128,7 @@ describe('workspaceBootstrap', () => {
           type: 'Model',
           model: { modelRef: { name: 'gpt-5' } },
         },
+        limits: { maxToolTurns: 150 },
       },
     })
     expect(grantWorkspaceRole).toHaveBeenCalledWith(createdAgent, APP_BUILDER_ROLE)

@@ -70,7 +70,7 @@ import {
 } from '../chat/reducer'
 import {
   authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
-  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
+  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, stoppedAtToolLimit, workingLabel, writeChatDraft,
   type OptimisticMessage,
 } from '../chat/view'
 import AgentRichComposer from '../components/AgentRichComposer.vue'
@@ -820,7 +820,7 @@ watch([sessionID, () => props.name], () => {
 function startRename(id = sessionID.value): void {
   if (renameBusy.value) return
   const session = sessions.value.find(item => item.id === id)
-    ?? (chat.value?.session?.id === id ? chat.value.session : undefined)
+    ?? (id && id === sessionID.value && chat.value?.session?.id === id ? chat.value.session : undefined)
   if (!session) return
   inlineTitleEditing.value = false
   renameTarget.value = { id, title: sessionDisplayTitle(session) }
@@ -1764,7 +1764,8 @@ async function stopActiveRun(): Promise<void> {
   }
 }
 
-const continueOffered = computed(() => canContinue(latest.value, turn.value))
+const latestHitToolLimit = computed(() => stoppedAtToolLimit(latest.value, projected.value))
+const continueOffered = computed(() => canContinue(latest.value, turn.value, projected.value))
 async function continueTurn(): Promise<void> {
   const last = latest.value
   const sid = chat.value?.sessionID
@@ -2109,6 +2110,7 @@ function setDraft(text: string): void {
 
 defineExpose({
   startNewChat: createConversation,
+  startRename: () => startRename(),
   applyDraft,
   setDraft,
   sendPrompt,
@@ -2424,7 +2426,7 @@ onBeforeUnmount(() => {
             <div v-if="continueOffered" class="k-ai-composer-dock agents-continue-dock">
               <button type="button" class="k-btn k-btn--ghost" :disabled="continuing" @click="continueTurn">
                 <Play :size="14" :stroke-width="1.75" aria-hidden="true" />
-                {{ continuing ? 'Continuing…' : latest?.status === 'failed' ? 'Retry from where it failed' : 'Continue' }}
+                {{ continuing ? 'Continuing…' : latest?.status === 'failed' ? 'Retry from where it failed' : latestHitToolLimit ? 'Continue from tool limit' : 'Continue' }}
               </button>
             </div>
             <div v-if="!sessionInputReady && !loadError" class="k-ai-composer-dock">

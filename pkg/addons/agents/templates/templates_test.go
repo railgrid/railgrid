@@ -87,6 +87,9 @@ func TestBuiltinCatalog(t *testing.T) {
 			if spec.DisplayName != tmpl.Spec.DisplayName {
 				t.Errorf("displayName = %q, want the template's %q", spec.DisplayName, tmpl.Spec.DisplayName)
 			}
+			if tmpl.Metadata.Name == "workspace-assistant" && spec.Limits.MaxToolTurns != 150 {
+				t.Errorf("workspace-assistant limits.maxToolTurns = %d, want 150", spec.Limits.MaxToolTurns)
+			}
 			if strings.Contains(spec.SystemPrompt, "{{") || strings.Contains(spec.Description, "{{") {
 				t.Errorf("a placeholder is left in the agent's text:\n%s", spec.SystemPrompt)
 			}

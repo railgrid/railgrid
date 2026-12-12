@@ -7,10 +7,10 @@
 // stays in the panel, and "Open in Agents" goes to the full chat page through
 // the console's router, closing the panel.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, MessageSquare, PanelRightClose, SquarePen } from 'lucide-vue-next'
+import { ArrowLeft, Check, ChevronDown, History, Maximize2, PanelRightClose, Pencil, SquarePen } from 'lucide-vue-next'
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import type { AddonTarget } from '@portal/addons/addonContext'
-import { pageContextEnvelope } from '@portal/addons/pageContext'
+import { formatPageContextLabel, pageContextEnvelope } from '@portal/addons/pageContext'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import type { ApiClient } from '../api'
@@ -19,7 +19,7 @@ import { latestSessionForProject } from '../projectAffinity'
 import { listSessionsWithTargetCount } from '../sessionPagination'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
-import type { RailgridContext } from '../types'
+import type { Agent, RailgridContext } from '../types'
 import { useAgentReadiness } from '../vue/agentReadiness'
 import { bootstrapWorkspaceAssistant } from '../workspaceBootstrap'
 import AgentChat from './AgentChat.vue'
@@ -50,6 +50,10 @@ const { readiness, rearm: rearmReadiness } = useAgentReadiness(() => props.store
 const threadID = ref<string>()
 const activeSessionTitle = ref('')
 const chatsOpen = ref(false)
+const agentMenuOpen = ref(false)
+const agentPickerRef = ref<HTMLElement | null>(null)
+const agentTriggerRef = ref<HTMLButtonElement | null>(null)
+const agentMenuRef = ref<HTMLElement | null>(null)
 const chatRef = ref<InstanceType<typeof AgentChat> | null>(null)
 const bootstrappingAgent = ref(false)
 const bootstrapError = ref('')
@@ -61,11 +65,16 @@ watch(agent, () => {
   threadID.value = undefined
   activeSessionTitle.value = ''
   chatsOpen.value = false
+  agentMenuOpen.value = false
 })
 watch(activeProject, () => {
   threadID.value = undefined
   activeSessionTitle.value = ''
   chatsOpen.value = false
+  agentMenuOpen.value = false
+})
+watch(chatsOpen, () => {
+  agentMenuOpen.value = false
 })
 watch(
   [activeProject, agent],
@@ -94,13 +103,125 @@ watch(
   { immediate: true },
 )
 
+function closeAgentMenu(restoreFocus = false): void {
+  if (!agentMenuOpen.value) return
+  agentMenuOpen.value = false
+  if (restoreFocus) agentTriggerRef.value?.focus()
+}
+
+function agentMenuItems(): HTMLButtonElement[] {
+  return agentMenuRef.value
+    ? [...agentMenuRef.value.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+    : []
+}
+
+function openAgentMenu(focusLast = false): void {
+  if (!agents.value.length || agentMenuOpen.value) return
+  agentMenuOpen.value = true
+  void nextTick(() => {
+    const items = agentMenuItems()
+    if (!items.length) return
+    if (focusLast) {
+      items[items.length - 1]?.focus()
+      return
+    }
+    const current = items.findIndex(item => item.getAttribute('aria-checked') === 'true')
+    items[current >= 0 ? current : 0]?.focus()
+  })
+}
+
+function toggleAgentMenu(): void {
+  if (agentMenuOpen.value) closeAgentMenu()
+  else openAgentMenu()
+}
+
+function selectAgentChoice(name: string): void {
+  if (name) overlay.value?.selectAgent(name)
+  closeAgentMenu(true)
+}
+
+function agentModelHint(candidate: Agent): string {
+  return candidate.spec?.runtime?.model?.modelRef?.name?.trim()
+    || candidate.spec?.runtime?.harness?.modelRef?.name?.trim()
+    || ''
+}
+
+function onAgentTriggerKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && agentMenuOpen.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    closeAgentMenu(true)
+    return
+  }
+  if (!agentMenuOpen.value && event.key === 'ArrowUp') {
+    event.preventDefault()
+    openAgentMenu(true)
+    return
+  }
+  if (!agentMenuOpen.value && (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault()
+    openAgentMenu()
+  }
+}
+
+function onAgentMenuKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    closeAgentMenu(true)
+    return
+  }
+  if (event.key === 'Tab') {
+    closeAgentMenu()
+    return
+  }
+  const items = agentMenuItems()
+  if (!items.length) return
+  const current = items.indexOf(document.activeElement as HTMLButtonElement)
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    items[current < 0 ? 0 : (current + 1) % items.length]?.focus()
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    items[current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length]?.focus()
+  } else if (event.key === 'Home') {
+    event.preventDefault()
+    items[0]?.focus()
+  } else if (event.key === 'End') {
+    event.preventDefault()
+    items[items.length - 1]?.focus()
+  }
+}
+
+function onDocumentPointerDown(event: PointerEvent): void {
+  if (!agentMenuOpen.value) return
+  const target = event.target as Node | null
+  if (target && agentPickerRef.value?.contains(target)) return
+  closeAgentMenu()
+}
+
+function onDocumentFocusIn(event: FocusEvent): void {
+  if (!agentMenuOpen.value) return
+  const target = event.target as Node | null
+  if (target && agentPickerRef.value?.contains(target)) return
+  closeAgentMenu()
+}
+
 onMounted(() => {
   void props.store.refreshAll(['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills'])
+  if (typeof document !== 'undefined') {
+    document.addEventListener('pointerdown', onDocumentPointerDown, true)
+    document.addEventListener('focusin', onDocumentFocusIn)
+  }
 })
 onBeforeUnmount(() => {
   unmounted = true
   projectLookupSeq += 1
   overlay.value?.reportSession?.(null)
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('pointerdown', onDocumentPointerDown, true)
+    document.removeEventListener('focusin', onDocumentFocusIn)
+  }
 })
 
 watch(() => props.api.cluster, () => {
@@ -168,11 +289,6 @@ watch(
   { immediate: true },
 )
 
-function choose(event: Event): void {
-  const name = (event.target as HTMLSelectElement).value
-  if (name) overlay.value?.selectAgent(name)
-}
-
 function pageContext(): string {
   try {
     return pageContextEnvelope(overlay.value?.pageContext())
@@ -180,6 +296,25 @@ function pageContext(): string {
     return ''
   }
 }
+
+const livePageContext = computed(() => {
+  try {
+    return overlay.value?.pageContext?.() ?? null
+  } catch {
+    return null
+  }
+})
+const livePageContextLabel = computed(() => formatPageContextLabel(livePageContext.value))
+const contextBadgeLabel = computed(() => activeProject.value || livePageContextLabel.value)
+const contextBadgeTitle = computed(() => {
+  if (activeProject.value) {
+    return livePageContextLabel.value
+      ? `Project: ${activeProject.value} · Page context: ${livePageContextLabel.value}`
+      : `Project: ${activeProject.value}`
+  }
+  return `Page context sent with your message: ${contextBadgeLabel.value}`
+})
+const showContextStrip = computed(() => Boolean(agent.value && (chatsOpen.value || threadID.value || contextBadgeLabel.value)))
 
 // Where "Open in Threads" leads: this conversation in the cross-agent Threads view.
 const fullTarget = computed<AddonTarget>(() => ({
@@ -197,11 +332,20 @@ const agentSettingsTarget = computed<AddonTarget>(() => ({
 const aiModelsTarget: AddonTarget = { addon: 'ai', path: 'models' }
 const fullHref = computed(() => addonTargetHref(props.ctx, fullTarget.value))
 
-const menuItems = computed<ActionMenuItem[]>(() => [
-  ...(agent.value && fullHref.value ? [{ id: 'open-threads', label: 'Open in Threads' }] : []),
-  ...(agent.value && addonTargetHref(props.ctx, agentSettingsTarget.value) ? [{ id: 'open-agent-settings', label: 'Agent settings' }] : []),
-  ...(props.ctx.hrefFor?.(aiModelsTarget) ? [{ id: 'ai-models', label: 'Models & AI settings' }] : []),
-])
+const menuItems = computed<ActionMenuItem[]>(() => {
+  const primary: ActionMenuItem[] = [
+    ...(agent.value && threadID.value && !chatsOpen.value ? [{ id: 'rename-chat', label: 'Rename chat' }] : []),
+    ...(agent.value && fullHref.value ? [{ id: 'open-threads', label: 'Open in Threads' }] : []),
+  ]
+  const settings: ActionMenuItem[] = [
+    ...(agent.value && addonTargetHref(props.ctx, agentSettingsTarget.value) ? [{ id: 'open-agent-settings', label: 'Agent settings' }] : []),
+    ...(props.ctx.hrefFor?.(aiModelsTarget) ? [{ id: 'ai-models', label: 'Models & AI settings' }] : []),
+  ]
+  if (primary.length && settings.length) {
+    settings[0] = { ...settings[0], separatorBefore: true }
+  }
+  return [...primary, ...settings]
+})
 
 function leave(target: AddonTarget, event?: MouseEvent): void {
   if (event) {
@@ -213,7 +357,21 @@ function leave(target: AddonTarget, event?: MouseEvent): void {
   overlay.value?.close()
 }
 
+function startRenameChat(): void {
+  if (!threadID.value) return
+  chatRef.value?.startRename?.()
+}
+
+function toggleChats(): void {
+  agentMenuOpen.value = false
+  chatsOpen.value = !chatsOpen.value
+}
+
 function selectMenu(id: string): void {
+  if (id === 'rename-chat') {
+    startRenameChat()
+    return
+  }
   if (id === 'open-threads') {
     leave(fullTarget.value)
     return
@@ -234,7 +392,9 @@ function onProjectUpdated(): void {
 function startNewChat(): void {
   projectLookupSeq += 1
   chatsOpen.value = false
+  agentMenuOpen.value = false
   threadID.value = undefined
+  activeSessionTitle.value = ''
   chatRef.value?.startNewChat()
 }
 
@@ -281,7 +441,14 @@ function onNavigate(route: Route): void {
 }
 
 function onOverlayKeydown(event: KeyboardEvent): void {
-  if (!chatsOpen.value || event.defaultPrevented) return
+  if (event.defaultPrevented) return
+  if (agentMenuOpen.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    closeAgentMenu(true)
+    return
+  }
+  if (!chatsOpen.value) return
   if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], dialog, [role="menu"], [role="listbox"]')) return
   event.preventDefault()
   event.stopPropagation()
@@ -292,52 +459,135 @@ function onOverlayKeydown(event: KeyboardEvent): void {
 <template>
   <section class="agents-overlay" aria-label="Agents" @keydown.esc="onOverlayKeydown">
     <header class="agents-overlay__header">
-      <button
-        v-if="agent"
-        type="button"
-        class="k-btn k-btn--text agents-overlay__icon-btn"
-        :title="chatsOpen ? 'Back to chat' : 'Chats'"
-        :aria-label="chatsOpen ? 'Back to chat' : 'Show chats'"
-        :aria-expanded="chatsOpen"
-        @click="chatsOpen = !chatsOpen"
-      >
-        <ArrowLeft v-if="chatsOpen" :size="16" aria-hidden="true" />
-        <MessageSquare v-else :size="16" aria-hidden="true" />
-      </button>
-
       <div class="agents-overlay__identity">
-        <label v-if="agents.length > 1" class="agents-overlay__agent">
-          <span class="sr-only">Agent</span>
-          <select class="k-input agents-overlay__select" :value="agent" :disabled="!agents.length" @change="choose">
-            <option v-if="!agent" value="" disabled>Choose an agent</option>
-            <option v-for="a in agents" :key="a.metadata.name" :value="a.metadata.name">{{ a.spec.displayName || a.metadata.name }}</option>
-          </select>
-        </label>
+        <div v-if="agents.length > 1" ref="agentPickerRef" class="agents-overlay__agent-wrap">
+          <button
+            ref="agentTriggerRef"
+            type="button"
+            class="agents-overlay__agent-trigger"
+            aria-haspopup="menu"
+            :aria-expanded="agentMenuOpen"
+            aria-label="Switch agent"
+            @click="toggleAgentMenu"
+            @keydown="onAgentTriggerKeydown"
+          >
+            <span class="agents-overlay__agent-label">{{ agent ? agentDisplayName : 'Choose an agent' }}</span>
+            <ChevronDown
+              :size="13"
+              :stroke-width="1.85"
+              class="agents-overlay__agent-chev"
+              :class="{ 'is-open': agentMenuOpen }"
+              aria-hidden="true"
+            />
+          </button>
+          <div
+            v-if="agentMenuOpen"
+            ref="agentMenuRef"
+            class="k-menu agents-overlay__agent-menu"
+            role="menu"
+            aria-label="Workspace agents"
+            @keydown="onAgentMenuKeydown"
+          >
+            <button
+              v-for="a in agents"
+              :key="a.metadata.name"
+              type="button"
+              class="k-menu-item agents-overlay__agent-option"
+              role="menuitemradio"
+              :aria-checked="agent === a.metadata.name"
+              @click="selectAgentChoice(a.metadata.name)"
+            >
+              <span class="agents-overlay__agent-option-copy">
+                <span class="agents-overlay__agent-option-name">{{ a.spec.displayName || a.metadata.name }}</span>
+                <span v-if="agentModelHint(a)" class="agents-overlay__agent-model">{{ agentModelHint(a) }}</span>
+              </span>
+              <Check v-if="agent === a.metadata.name" :size="14" :stroke-width="2" class="agents-overlay__agent-check" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
         <strong v-else class="agents-overlay__title">{{ agentDisplayName }}</strong>
-        <span v-if="agent" class="agents-overlay__subtitle">{{ chatsOpen ? 'Chats' : (activeProject ? `${activeProject} · ` : '') + (activeSessionTitle || 'New chat') }}</span>
       </div>
 
-      <button
-        v-if="agent"
-        type="button"
-        class="k-btn k-btn--text agents-overlay__new-chat"
-        title="New chat"
-        @click="startNewChat"
-      >
-        <SquarePen :size="14" aria-hidden="true" />
-        <span>New chat</span>
-      </button>
-      <ActionMenu v-if="menuItems.length" label="Chat options" :items="menuItems" @select="selectMenu" />
-      <button
-        type="button"
-        class="k-btn k-btn--text agents-overlay__icon-btn"
-        title="Close chat panel"
-        aria-label="Close chat panel"
-        @click="overlay?.close()"
-      >
-        <PanelRightClose :size="16" aria-hidden="true" />
-      </button>
+      <div class="agents-overlay__actions">
+        <button
+          v-if="agent"
+          type="button"
+          class="agents-overlay__icon-btn agents-overlay__new-chat"
+          title="New chat"
+          aria-label="New chat"
+          @click="startNewChat"
+        >
+          <SquarePen :size="15" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+        <button
+          v-if="agent"
+          type="button"
+          class="agents-overlay__icon-btn"
+          :class="{ 'is-active': chatsOpen }"
+          :title="chatsOpen ? 'Back to chat' : 'Chat history'"
+          :aria-label="chatsOpen ? 'Back to chat' : 'Show chats'"
+          :aria-expanded="chatsOpen"
+          @click="toggleChats"
+        >
+          <ArrowLeft v-if="chatsOpen" :size="15" :stroke-width="1.75" aria-hidden="true" />
+          <History v-else :size="15" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+        <button
+          v-if="agent && fullHref"
+          type="button"
+          class="agents-overlay__icon-btn agents-overlay__expand-btn"
+          title="Open in Threads"
+          aria-label="Open in Threads"
+          @click="leave(fullTarget)"
+        >
+          <Maximize2 :size="14" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+        <ActionMenu v-if="menuItems.length" class="agents-overlay__more" label="Chat options" quiet :items="menuItems" @select="selectMenu" />
+        <span class="agents-overlay__divider" aria-hidden="true" />
+        <button
+          type="button"
+          class="agents-overlay__icon-btn"
+          title="Close chat panel"
+          aria-label="Close chat panel"
+          @click="overlay?.close()"
+        >
+          <PanelRightClose :size="15" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+      </div>
     </header>
+    <div v-if="showContextStrip" class="agents-overlay__context-strip">
+      <button
+        v-if="chatsOpen"
+        type="button"
+        class="agents-overlay__strip-back"
+        @click="chatsOpen = false"
+      >
+        <ArrowLeft :size="13" :stroke-width="1.75" aria-hidden="true" />
+        <span>Back to chat</span>
+      </button>
+      <button
+        v-else-if="threadID"
+        type="button"
+        class="agents-overlay__thread-btn"
+        :title="`Rename chat: ${activeSessionTitle || 'New chat'}`"
+        aria-label="Rename chat"
+        @click="startRenameChat"
+      >
+        <span class="agents-overlay__thread-label">{{ activeSessionTitle || 'New chat' }}</span>
+        <Pencil :size="12" :stroke-width="1.75" class="agents-overlay__thread-pencil" aria-hidden="true" />
+      </button>
+      <span v-else class="agents-overlay__strip-label">New chat</span>
+
+      <span v-if="chatsOpen" class="agents-overlay__strip-meta">Chats</span>
+      <span
+        v-else-if="contextBadgeLabel"
+        class="agents-overlay__context-tag"
+        :title="contextBadgeTitle"
+      >
+        <span class="agents-overlay__context-dot" aria-hidden="true" />
+        <span class="agents-overlay__context-text">{{ contextBadgeLabel }}</span>
+      </span>
+    </div>
     <LoadingSkeleton v-if="!loaded" label="Loading agents…" />
     <ThreadsZeroAgentsState
       v-else-if="!agents.length"
