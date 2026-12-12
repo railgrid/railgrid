@@ -2496,12 +2496,112 @@ railgrid-addon-agents .agents-workbench-section__body {
   gap: 12px;
 }
 
+railgrid-addon-agents .agents-config-sec .agents-hint {
+  margin: 0;
+  line-height: 1.5;
+}
 railgrid-addon-agents .agents-identity {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   min-width: 0;
+  gap: 6px;
+}
+railgrid-addon-agents .agents-identity .k-copy-value {
+  max-width: 100%;
+}
+railgrid-addon-agents .agents-identity .k-copy-value__text {
+  color: var(--color-text-primary, inherit);
+  font-size: 12px;
+  font-weight: 500;
+  word-break: break-all;
+}
+railgrid-addon-agents .agents-access {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-agents .agents-access-table {
+  table-layout: auto;
+  width: 100%;
+}
+railgrid-addon-agents .agents-access-table thead th {
+  padding: 6px 12px 8px 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-secondary, inherit);
+  text-align: start;
+}
+railgrid-addon-agents .agents-access-table thead th:not(:first-child) {
+  width: auto;
+  text-align: start;
+}
+railgrid-addon-agents .agents-access-table tbody th,
+railgrid-addon-agents .agents-access-table tbody td {
+  padding: 10px 12px 10px 0;
+  vertical-align: middle;
+  text-align: start;
+}
+railgrid-addon-agents .agents-access-table tbody th {
+  font-weight: 500;
+}
+railgrid-addon-agents .agents-access-table tbody th .agents-permission-note {
+  margin-top: 2px;
+}
+railgrid-addon-agents .agents-access-table thead th:last-child,
+railgrid-addon-agents .agents-access-table tbody td:last-child {
+  width: 1%;
+  white-space: nowrap;
+  text-align: end;
+  padding-inline-end: 0;
+}
+railgrid-addon-agents .agents-access-table tbody tr:last-child th,
+railgrid-addon-agents .agents-access-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+railgrid-addon-agents .agents-access-grant {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+railgrid-addon-agents .agents-access-grant__meta {
+  font-size: 12px;
+  color: var(--color-text-secondary, inherit);
+}
+railgrid-addon-agents .agents-access-grant__code {
+  color: var(--color-text-primary, inherit);
+  word-break: break-word;
+}
+railgrid-addon-agents .agents-access-revoke {
+  min-height: 28px;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+railgrid-addon-agents .agents-access-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-agents .agents-access-setting__head {
+  display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+railgrid-addon-agents .agents-access-setting__title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-primary, inherit);
+}
+railgrid-addon-agents .agents-access-setting__hint {
+  padding-left: 24px;
 }
 
 /* --- run checks (retry, deadline, structured result, callback) --- */
