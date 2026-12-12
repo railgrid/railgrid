@@ -104,6 +104,7 @@ func testPlatform(t *testing.T) {
 	platform.Spec = operatorv1alpha1.PlatformSpec{
 		Version:     env.version,
 		ExternalURL: env.url,
+		APIURL:      env.apiURL,
 		KCP:         operatorv1alpha1.PlatformKCP{Embedded: &operatorv1alpha1.EmbeddedKCP{Storage: resource.MustParse("2Gi")}},
 		Identity:    operatorv1alpha1.PlatformIdentity{Dex: &operatorv1alpha1.DexIdentity{}},
 		Database:    operatorv1alpha1.PlatformDatabase{Managed: &operatorv1alpha1.ManagedDatabase{Storage: resource.MustParse("1Gi")}},
@@ -160,8 +161,9 @@ func testPlatform(t *testing.T) {
 	statefulSetReady(t, resources.PostgresStatefulSetName(platform))
 	deploymentReady(t, resources.DexDeploymentName(platform))
 
-	// The routes on the Gateway: /dex to Dex, everything else to kcp.
-	for _, component := range []string{resources.ComponentDex, resources.ComponentKCP} {
+	// The routes on the Gateway: /dex of the console's host to Dex, the rest
+	// of it to the hub, and the API's host to kcp.
+	for _, component := range []string{resources.ComponentDex, resources.ComponentHub, resources.ComponentKCP} {
 		name := resources.RouteName(platform, component)
 		route, err := dyn.Resource(httpRoutesGVR).Namespace(env.namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
@@ -178,10 +180,15 @@ func testPlatform(t *testing.T) {
 		}
 	}
 
-	// The public URL: the portal, and the issuer the tokens will name.
-	code, _, err := get(ctx, env.url+"/services/portal/", "")
+	// The public URLs: the console at the root of its own, kcp refusing an
+	// anonymous caller on the API's, and the issuer the tokens will name.
+	code, _, err := get(ctx, env.url+"/", "")
 	if err != nil || code != 200 {
-		t.Fatalf("GET %s/services/portal/: %d, %v; want 200", env.url, code, err)
+		t.Fatalf("GET %s/: %d, %v; want 200", env.url, code, err)
+	}
+	code, _, err = get(ctx, env.apiURL+"/", "")
+	if err != nil || code != 401 {
+		t.Fatalf("GET %s/: %d, %v; want 401", env.apiURL, code, err)
 	}
 	code, body, err := get(ctx, issuer+"/.well-known/openid-configuration", "")
 	if err != nil || code != 200 {
@@ -290,7 +297,7 @@ func testAddon(t *testing.T) {
 		phase, _, _ := unstructured.NestedString(got.Object, "status", "phase")
 		return phase == extensionsv1alpha1.AddonBindingPhaseBound, fmt.Errorf("phase %q", phase)
 	})
-	page := env.url + "/clusters/" + shared.cluster + edgesPage
+	page := env.apiURL + "/clusters/" + shared.cluster + edgesPage
 	wait(t, "kcp serving the edges add-on's pages from workspace "+shared.workspace, eventually, func(ctx context.Context) (bool, error) {
 		code, _, err := get(ctx, page, shared.admin.token)
 		if err != nil {

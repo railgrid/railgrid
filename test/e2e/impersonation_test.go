@@ -59,16 +59,17 @@ func TestNoImpersonationOnTheHub(t *testing.T) {
 		t.Errorf("bob reading \"me\" impersonating dave (%s): got user %q, err %v, want Forbidden", dave.name, name, err)
 	}
 
-	// Every virtual workspace the hub serves refuses it, whatever it does
-	// with its callers afterwards.
+	// Everything the hub serves refuses it, whatever it does with its
+	// callers afterwards: the virtual workspaces behind kcp, and what the
+	// hub serves on its own address.
 	paths := []string{
-		"/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/users/me",
-		"/services/tenancy/clusters/" + davesOrg + "/apis/tenants.railgrid.ai/v1alpha1/workspaces",
-		"/services/extensions/clusters/" + davesOrg + ":" + davesWorkspace + "/apis/extensions.railgrid.ai/v1alpha1/addons",
-		"/services/management/access",
-		"/services/mcp/clusters/" + davesCluster + "/mcp",
-		"/services/authentication/config",
-		"/services/portal/",
+		hub.url + "/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/users/me",
+		hub.url + "/services/tenancy/clusters/" + davesOrg + "/apis/tenants.railgrid.ai/v1alpha1/workspaces",
+		hub.url + "/services/extensions/clusters/" + davesOrg + ":" + davesWorkspace + "/apis/extensions.railgrid.ai/v1alpha1/addons",
+		hub.url + "/services/management/access",
+		hub.console + "/services/mcp/clusters/" + davesCluster + "/mcp",
+		hub.console + "/services/authentication/config",
+		hub.console + "/",
 	}
 	impersonations := map[string]http.Header{
 		"dave":            {"Impersonate-User": {daveUser.Spec.RBACIdentity}},
@@ -80,7 +81,7 @@ func TestNoImpersonationOnTheHub(t *testing.T) {
 	for _, token := range []string{bob.token, ""} {
 		for target, headers := range impersonations {
 			for _, path := range paths {
-				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, hub.url+path, nil)
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

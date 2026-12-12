@@ -80,8 +80,10 @@ import (
 const (
 	// kubeconfigEnv is the hosting cluster's kubeconfig.
 	kubeconfigEnv = "OPERATOR_E2E_KUBECONFIG"
-	// urlEnv is the public URL the Gateway serves, the Platform's externalURL.
-	urlEnv = "OPERATOR_E2E_URL"
+	// urlEnv is the console's public URL the Gateway serves, the Platform's
+	// externalURL; apiURLEnv is kcp's, the Platform's apiURL.
+	urlEnv    = "OPERATOR_E2E_URL"
+	apiURLEnv = "OPERATOR_E2E_API_URL"
 	// caEnv is the PEM file of the CA that signed the Gateway's certificate.
 	caEnv = "OPERATOR_E2E_CA"
 	// versionEnv is the tag the images were loaded under, the Platform's version.
@@ -113,6 +115,7 @@ const (
 
 var env struct {
 	url       string
+	apiURL    string
 	caPEM     []byte
 	version   string
 	gateway   types.NamespacedName
@@ -171,7 +174,7 @@ func setup() error {
 		return fmt.Errorf("%s is not set", kubeconfigEnv)
 	}
 	var err error
-	for name, into := range map[string]*string{urlEnv: &env.url, versionEnv: &env.version} {
+	for name, into := range map[string]*string{urlEnv: &env.url, apiURLEnv: &env.apiURL, versionEnv: &env.version} {
 		if *into = os.Getenv(name); *into == "" {
 			return fmt.Errorf("%s is not set", name)
 		}
@@ -557,7 +560,7 @@ type user struct {
 // config reaches kcp through the Gateway at path, as the user.
 func (u user) config(path string) *rest.Config {
 	return &rest.Config{
-		Host:            env.url + path,
+		Host:            env.apiURL + path,
 		BearerToken:     u.token,
 		TLSClientConfig: rest.TLSClientConfig{CAData: env.caPEM},
 		Timeout:         2 * time.Minute,

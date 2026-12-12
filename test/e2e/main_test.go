@@ -77,6 +77,9 @@ var (
 var hub struct {
 	// url is kcp's address, the only one tenants use.
 	url string
+	// console is the hub's own address: the console, the sign-in, the MCP
+	// endpoints and the billing webhook. url is kcp's API.
+	console string
 	// adminKubeconfig is kcp's own admin credential, for looking at what the
 	// tenant-facing API does not show.
 	adminKubeconfig string
@@ -126,13 +129,16 @@ func run(m *testing.M) int {
 	}
 	defer func() { _ = logFile.Close() }()
 
-	ports, err := freePorts(5)
+	ports, err := freePorts(6)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "e2e:", err)
 		return 1
 	}
-	kcpPort, hubPort, metricsPort, etcdClient, etcdPeer := ports[0], ports[1], ports[2], ports[3], ports[4]
+	kcpPort, hubPort, webPort, metricsPort, etcdClient, etcdPeer := ports[0], ports[1], ports[2], ports[3], ports[4], ports[5]
+	// Two addresses, as in production: kcp's API, and the hub's own for the
+	// console, the sign-in and the MCP endpoints.
 	hub.url = fmt.Sprintf("https://127.0.0.1:%d", kcpPort)
+	hub.console = fmt.Sprintf("https://127.0.0.1:%d", webPort)
 	hub.adminKubeconfig = filepath.Join(dir, "kcp", "admin.kubeconfig")
 	if hub.addons, err = vwtest.Generate(dir); err != nil {
 		fmt.Fprintln(os.Stderr, "e2e: the add-ons' certificates:", err)
@@ -144,11 +150,13 @@ func run(m *testing.M) int {
 		"--kcp-root-dir=" + filepath.Join(dir, "kcp"),
 		"--data-dir=" + filepath.Join(dir, "data"),
 		fmt.Sprintf("--listen-addr=127.0.0.1:%d", hubPort),
+		fmt.Sprintf("--web-listen-addr=127.0.0.1:%d", webPort),
 		fmt.Sprintf("--metrics-listen-addr=127.0.0.1:%d", metricsPort),
 		fmt.Sprintf("--kcp-secure-port=%d", kcpPort),
 		fmt.Sprintf("--kcp-etcd-client-port=%d", etcdClient),
 		fmt.Sprintf("--kcp-etcd-peer-port=%d", etcdPeer),
-		"--external-url=" + hub.url,
+		"--external-url=" + hub.console,
+		"--api-url=" + hub.url,
 		"--kcp-addon-client-cert-file=" + hub.addons.ClientCertFile,
 		"--kcp-addon-client-key-file=" + hub.addons.ClientKeyFile,
 		"--kcp-addon-ca-file=" + hub.addons.CAFile,
@@ -193,6 +201,18 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "\ne2e: the end of the hub log (%s):\n%s\n", logPath, tail(logPath, 40))
 	}
 	return code
+}
+
+// hubURL is where path is served: on the hub's own address when the hub
+// serves it there (the sign-in, the app sign-in, the MCP endpoints, the
+// billing webhook), on kcp's otherwise. The console itself is hub.console.
+func hubURL(path string) string {
+	for _, prefix := range []string{"/services/authentication", "/services/mcp", "/services/billing", "/auth/apps"} {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return hub.console + path
+		}
+	}
+	return hub.url + path
 }
 
 // freePorts asks the kernel for n ports nobody is listening on.
@@ -264,7 +284,7 @@ func waitForHub(readyz string, exited <-chan error) error {
 // signIn is the static-token login. It is what creates the account behind a
 // token: an identity is not signed up by using the API.
 func signIn(token string) error {
-	resp, err := insecureHTTP.Post(hub.url+"/services/authentication/token-login", "application/json",
+	resp, err := insecureHTTP.Post(hub.console+"/services/authentication/token-login", "application/json",
 		bytes.NewBufferString(fmt.Sprintf(`{"token":%q}`, token)))
 	if err != nil {
 		return err

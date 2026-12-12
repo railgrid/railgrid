@@ -92,7 +92,7 @@ func longLivedVerbs(t *testing.T, owner *caller, cluster string) {
 		errs[2] = longMCPRequest(t.Context(), owner.token, hub.url+"/clusters/"+cluster+"/apis/edges.railgrid.ai/v1alpha1/mcp", longLived)
 	})
 	wg.Go(func() {
-		errs[3] = longMCPRequest(t.Context(), owner.token, hub.url+"/services/mcp/clusters/"+cluster+"/mcp", hubLongLived)
+		errs[3] = longMCPRequest(t.Context(), owner.token, hub.console+"/services/mcp/clusters/"+cluster+"/mcp", hubLongLived)
 	})
 	wg.Wait()
 	for _, err := range errs {

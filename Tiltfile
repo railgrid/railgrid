@@ -17,9 +17,10 @@
 #                               (default: the one found, see "Add-ons of another
 #                               repository"; --addons-repo=off for none)
 #
-# kcp is the entry point. Open
-# https://console.127.0.0.1.sslip.io:6443/services/portal/ and sign in as
-# admin@example.com / password.
+# Two addresses: the console is the hub's public listener,
+# https://console.127.0.0.1.sslip.io:8443/ (DEV_URL; open it and sign in as
+# admin@example.com / password); kcp's API is
+# https://api.127.0.0.1.sslip.io:6443 (API_URL), what kubeconfigs point at.
 
 config.define_bool('external-kcp')
 config.define_string_list('addons')
@@ -31,7 +32,8 @@ cfg = config.parse()
 external_kcp = cfg.get('external-kcp', False)
 no_kro = cfg.get('no-kro', False)
 
-dev_url = os.getenv('DEV_URL', 'https://console.127.0.0.1.sslip.io:6443')
+dev_url = os.getenv('DEV_URL', 'https://console.127.0.0.1.sslip.io:8443')
+hub_web_port = os.getenv('HUB_WEB_PORT', '8443')
 kcp_secure_port = os.getenv('KCP_SECURE_PORT', '6443')
 kcp_data_dir = os.getenv('KCP_DATA_DIR', '.kcp')
 portal_dev_url = os.getenv('PORTAL_DEV_URL', 'http://localhost:3000')
@@ -90,7 +92,7 @@ if portal_mode == 'preview':
         serve_cmd = 'make preview-portal',
         deps = ['portal/src', 'portal/index.html', 'portal/package.json', 'portal/vite.config.ts'],
         ignore = ['portal/dist', 'portal/node_modules'],
-        readiness_probe = ready(portal_dev_url + '/services/portal/'),
+        readiness_probe = ready(portal_dev_url + '/'),
         allow_parallel = True,
         labels = ['railgrid'],
     )
@@ -98,7 +100,7 @@ else:
     local_resource(
         'portal',
         serve_cmd = 'make dev-portal',
-        readiness_probe = ready(portal_dev_url + '/services/portal/'),
+        readiness_probe = ready(portal_dev_url + '/'),
         allow_parallel = True,
         labels = ['railgrid'],
     )
@@ -186,8 +188,9 @@ local_resource(
     # restart kcp under everyone.
     ignore = ['pkg/addons', 'pkg/cli', 'cmd/railgrid'],
     resource_deps = hub_deps,
-    readiness_probe = ready('https://localhost:%s/readyz' % kcp_secure_port),
-    links = [dev_url + '/services/portal/'],
+    # The console's listener answers once kcp is up and the hub is serving.
+    readiness_probe = ready('https://localhost:%s/readyz' % hub_web_port),
+    links = [dev_url + '/'],
     allow_parallel = True,
     labels = ['railgrid'],
 )

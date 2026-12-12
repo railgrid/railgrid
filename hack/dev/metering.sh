@@ -70,9 +70,9 @@ PORTAL_URL="http://127.0.0.1:$PORT"
 DEFAULT_PLAN="${METERING_DEFAULT_PLAN:-free}"
 # Where Checkout and the Customer Portal send a user who was given no return
 # address: the console.
-RETURN_URL="${METERING_BILLING_RETURN_URL:-https://console.127.0.0.1.sslip.io:6443/services/portal/}"
+RETURN_URL="${METERING_BILLING_RETURN_URL:-https://console.127.0.0.1.sslip.io:8443/}"
 # The hub's relay of the payment provider's webhook, as this machine reaches it.
-BILLING_WEBHOOK_URL="${METERING_BILLING_WEBHOOK_URL:-https://localhost:6443/services/billing/webhook}"
+BILLING_WEBHOOK_URL="${METERING_BILLING_WEBHOOK_URL:-https://localhost:8443/services/billing/webhook}"
 
 # METERING_* settings from .env, where the environment has none.
 ENV_FILE="${METERING_ENV_FILE:-.env}"
