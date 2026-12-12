@@ -13,20 +13,20 @@
 
 <p align="center">
   <a href="#welcome"><b>Welcome</b></a> ·
-  <a href="#getting-started"><b>Getting Started</b></a> ·
+  <a href="#getting-started"><b>Getting started</b></a> ·
   <a href="#how-it-fits-together"><b>Architecture</b></a> ·
   <a href="#platform"><b>Platform</b></a> ·
   <a href="#developing-and-contributing"><b>Developing</b></a> ·
   <a href="https://railgrid.ai/docs/"><b>Docs</b></a>
 </p>
 
-# Own the Platform Your Infrastructure, Apps, and Agents Run On
+# Own the platform your infrastructure, apps and agents run on
 
-**Railgrid** is an open-source, multi-tenant control plane built on [kcp](https://github.com/kcp-dev/kcp) that unifies your infrastructure, internal apps, and AI agents inside isolated, governed workspaces — under your own identity, permissions, and security boundary.
+Railgrid is an open-source, multi-tenant control plane built on [kcp](https://github.com/kcp-dev/kcp). Each team gets an isolated workspace, under your own identity provider, permissions and network boundary, that holds its infrastructure, its internal apps and its AI agents.
 
-Add-ons publish Kubernetes-style APIs, versioned verbs, MCP tools, and console pages into each workspace. People, `kubectl`, the `railgrid` CLI, and AI agents reach them through one control plane under the same RBAC, while outbound reverse tunnels connect Kubernetes clusters, Linux hosts, and other Edges behind private networks.
+Add-ons publish Kubernetes-style APIs, versioned verbs, MCP tools and console pages into each workspace. People, `kubectl`, the `railgrid` CLI and AI agents all reach them through the same control plane and the same RBAC. Kubernetes clusters, Linux hosts and other edges on private networks dial out to it over reverse tunnels.
 
-For example, declare a workspace AI agent with approval gates, a background model, and a cron schedule:
+A workspace AI agent, for example, is declared like any other resource. This one has an approval gate on its GitHub tools, a cheaper model for background work and a weekday schedule:
 
 ```yaml
 apiVersion: agents.ai.railgrid.ai/v1alpha1
@@ -57,7 +57,7 @@ spec:
   task: Summarize what failed overnight.
 ```
 
-Or build an add-on in Go with the [add-on SDK](pkg/addons/sdk/addon/addon.go) that installs its CRDs, reconciles resources across bound workspaces, serves custom verbs and MCP tools, and embeds its own console micro-frontend:
+An add-on is a Go binary on the [add-on SDK](pkg/addons/sdk/addon/addon.go). It installs its CRDs, reconciles resources across the workspaces that bind it, serves custom verbs and MCP tools, and embeds its own console micro-frontend:
 
 ```go
 func main() {
@@ -78,38 +78,32 @@ func main() {
 }
 ```
 
-See [`pkg/addons/quickstart`](pkg/addons/quickstart) and the standalone [railgrid/scaffold-addon](https://github.com/railgrid/scaffold-addon) template to start your own add-on.
+[`pkg/addons/quickstart`](pkg/addons/quickstart) is the add-on above in full, and [railgrid/scaffold-addon](https://github.com/railgrid/scaffold-addon) is the same project exported as a standalone repository to start your own from.
 
-Railgrid is open source under the [Apache 2.0 license](LICENSE) and model-neutral from the ground up. This repository contains the hub (`railgrid-hub`), Kubernetes operator (`railgrid-operator`), CLI (`railgrid`), edge agent (`railgrid-agent`), Vue.js console, add-on SDK, and core add-ons. Railgrid is pre-1.0, and `v1alpha1` APIs may change between [releases](https://github.com/railgrid/railgrid/releases).
+Railgrid is licensed under [Apache 2.0](LICENSE) and ties you to no model vendor. This repository holds the hub (`railgrid-hub`), the Kubernetes operator (`railgrid-operator`), the CLI (`railgrid`), the edge agent (`railgrid-agent`), the Vue.js console, the add-on SDK and the core add-ons. Railgrid is pre-1.0, so `v1alpha1` APIs can change between [releases](https://github.com/railgrid/railgrid/releases).
 
 ## Welcome
 
-- **[Railgrid Cloud](https://console.railgrid.ai)**: Start in minutes on the hosted control plane with [Free, Team, and Enterprise plans](https://railgrid.ai/pricing/), or [contact us](https://railgrid.ai/contact/) for Enterprise deployments and support.
-- **[Self-Host on Kubernetes](deploy/charts/railgrid-operator/README.md)**: Run the full platform in your own VPC or cluster with one Helm install using `railgrid-operator`.
-- **[Documentation](https://railgrid.ai/docs/)**: Guides, concepts, and tutorials for workspaces, edges, apps, and agents.
-- **[Blueprints & Solutions](https://railgrid.ai/solutions/)**: End-to-end workflows wiring apps, infrastructure, repositories, and agents together.
-- **[Build an Add-on](hack/addon-scaffold/README.md)**: Turn internal APIs and data into workspace capabilities using the [add-on SDK](pkg/addons/sdk/addon/addon.go) and [railgrid/scaffold-addon](https://github.com/railgrid/scaffold-addon).
-- **[Community Discord](https://discord.gg/aAtDWEAbwD)**: Ask questions, share what you are building, and talk with the Railgrid team.
-- **[Blog](https://railgrid.ai/blog/)**: Engineering notes, releases, and product updates.
+- [Railgrid Cloud](https://console.railgrid.ai) is the hosted control plane, with [Free, Team and Enterprise plans](https://railgrid.ai/pricing/). [Contact us](https://railgrid.ai/contact/) about Enterprise deployments and support.
+- [Self-host on Kubernetes](deploy/charts/railgrid-operator/README.md): `railgrid-operator` runs the whole platform in your own cluster or VPC from one Helm install.
+- The [documentation](https://railgrid.ai/docs/) has guides, concepts and tutorials for workspaces, edges, apps and agents, and the [blueprints](https://railgrid.ai/solutions/) show complete workflows that wire apps, infrastructure, repositories and agents together.
+- [Build an add-on](hack/addon-scaffold/README.md) to turn an internal API or dataset into a workspace capability, with the [add-on SDK](pkg/addons/sdk/addon/addon.go) and [railgrid/scaffold-addon](https://github.com/railgrid/scaffold-addon).
+- The [Discord](https://discord.gg/aAtDWEAbwD) is where to ask questions and show what you are building; the Railgrid team is there too. Releases and engineering notes go on the [blog](https://railgrid.ai/blog/).
 
-## Getting Started
+## Getting started
 
-Want to skip cluster setup? Sign in to **[Railgrid Cloud](https://console.railgrid.ai)** or run the full stack locally with [`make tilt`](#local-development).
+If you would rather not set up a cluster, sign in to [Railgrid Cloud](https://console.railgrid.ai) or run everything locally with [`make tilt`](#local-development).
 
-To self-host Railgrid on Kubernetes (`1.29+`) with `railgrid-operator`:
+To self-host on Kubernetes 1.29 or newer with `railgrid-operator`:
 
-1. **Install `railgrid-operator`**:
+1. Install `railgrid-operator`. The chart is also in `deploy/charts/railgrid-operator`.
 
    ```bash
    helm install railgrid-operator oci://ghcr.io/railgrid/charts/railgrid-operator \
      --namespace railgrid-system --create-namespace
    ```
 
-   You can also install directly from `deploy/charts/railgrid-operator`.
-
-2. **Create a `Platform` and enable an add-on**:
-
-   Apply a `Platform` (here using embedded kcp, managed Dex, managed Postgres, and an existing Gateway API `Gateway`) alongside any `PlatformAddon`s you want to run:
+2. Create a `Platform` and enable an add-on. This one uses embedded kcp, the managed Dex and Postgres, and a Gateway API `Gateway` that already exists. `externalURL` is the console's address and `apiURL` is the API's; the operator routes both through the Gateway.
 
    ```yaml
    apiVersion: operator.railgrid.ai/v1alpha1
@@ -118,8 +112,9 @@ To self-host Railgrid on Kubernetes (`1.29+`) with `railgrid-operator`:
      name: railgrid
      namespace: railgrid
    spec:
-     version: v0.4.0-rc.1 # match a published release tag
+     version: v0.4.0-rc.6 # a published release tag
      externalURL: https://console.example.com
+     apiURL: https://api.example.com
      kcp:
        embedded: {}
      gateway:
@@ -137,20 +132,18 @@ To self-host Railgrid on Kubernetes (`1.29+`) with `railgrid-operator`:
        name: railgrid
    ```
 
-   See [the operator chart README](deploy/charts/railgrid-operator/README.md) for Gateway API, TLS/CA, `RuntimeCluster`, and external kcp/Postgres/OIDC configuration, and [`pkg/operator/README.md`](pkg/operator/README.md) for controller details.
+   The [operator chart README](deploy/charts/railgrid-operator/README.md) covers the Gateway API routes, TLS and CA, `RuntimeCluster`, and external kcp, Postgres and OIDC. [`pkg/operator/README.md`](pkg/operator/README.md) describes the controllers.
 
-3. **Build the CLI**:
-
-   Build `bin/railgrid` from a checkout (`go.mod` carries `replace` directives for kcp and Kubernetes forks, so build from a clone rather than `go install ...@latest`):
+3. Build the CLI from a checkout. `go.mod` has `replace` directives for the kcp and Kubernetes forks, so `go install ...@latest` does not work.
 
    ```bash
    make build-cli
    ```
 
-4. **Sign in and connect to workspaces and edges**:
+4. Sign in, with the API's address, and point `kubectl` at workspaces and edges:
 
    ```bash
-   railgrid login --server https://console.example.com
+   railgrid login --server https://api.example.com
    railgrid use                    # interactive picker for workspaces and edges
    railgrid use prod-eu-1          # point kubectl at a workspace or a Kubernetes edge
    railgrid use --workspace        # point kubectl back at the current workspace
@@ -158,85 +151,84 @@ To self-host Railgrid on Kubernetes (`1.29+`) with `railgrid-operator`:
    railgrid ssh build-1 -- uname -a
    ```
 
-   Run `railgrid --help` for flags and subcommands.
+   `railgrid --help` lists the flags and subcommands.
 
-## How It Fits Together
+## How it fits together
 
 <p align="center">
   <img src="docs/assets/images/overview.svg" alt="The console, the railgrid CLI, kubectl and AI agents call railgrid hub and kcp. The hub and kcp hold workspaces, tenancy, the add-on catalog and MCP federation. Core add-ons and organization add-ons serve APIs, verbs, MCP tools and console pages through kcp. Edge agents on clusters, Linux hosts and Macs behind NAT dial out over reverse tunnels." width="100%">
 </p>
 
-kcp is the single front door for APIs, workspaces, virtual workspaces, and the console. The hub runs alongside kcp (or embeds it in a single-pod `Platform` and local development), serves the `authentication`, `tenancy`, `extensions`, `management`, `mcp`, and `portal` virtual workspaces, and reconciles organizations, workspaces, and add-on requests.
+Two addresses face the outside. The API address is kcp's: every workspace, API and virtual workspace, the sign-in included, is served there and every request carries the caller's identity. The console address is the hub's own web listener, which serves the console and nothing else. The hub runs next to kcp, or embeds it for a single-pod `Platform` and for local development; it serves the `authentication`, `tenancy`, `extensions`, `management` and `mcp` virtual workspaces through kcp and reconciles organizations, workspaces and add-on requests.
 
-Each add-on installs its CRDs and `APIExport` into its own add-on workspace and serves virtual resources (verbs, MCP tools, and its embedded UI) back through kcp. Tenant workspaces bind the add-ons they want from the catalog; kcp routes every request with the caller's identity.
+Each add-on installs its CRDs and `APIExport` into a workspace of its own and serves its virtual resources (verbs, MCP tools and its embedded UI) back through kcp. A team's workspace binds the add-ons it wants from the catalog.
 
 ## Platform
 
 ### Capabilities
 
-- **One boundary per team (Workspaces & Tenancy).** Every organization and team gets an isolated, governed workspace backed by kcp (`Organization`, `Workspace`, `User`, `Membership`), enforced by SSO / OIDC (including the operator-managed Dex) or static tokens and RBAC on every API, verb, and tool call.
-- **Reach private networks safely (Edges).** Connect Kubernetes clusters, Linux hosts, and Macs behind corporate firewalls with `railgrid-agent` over outbound HTTPS reverse tunnels — no open inbound ports, VPN meshes, or bastion hosts — for `kubectl`, SSH, Kubernetes MCP tools, and coding-harness runners.
-- **Ship internal apps on infrastructure you control (Infrastructure & App Studio).** Provision from platform-approved [kro](https://github.com/kro-run/kro) templates (`infrastructure`) and build and publish SSO-protected internal web apps (`apps`) wired to workspace repositories, data, and runtime stacks.
-- **Run governed AI agents with budgets and approvals (AI & Agents).** Model-neutral AI machinery (`ai`) using your own LLM keys and coding-harness subscriptions, paired with scheduled, webhook, and channel-connected agents (`agents`) with hard spending caps and human sign-off on sensitive actions.
-- **One governed MCP endpoint per workspace.** `/services/mcp/clusters/<cluster>/mcp` federates the tools of every add-on bound in a workspace (prefixed `<addon>__<tool>`), letting desktop AI tools such as Claude Code and Codex work through one endpoint without raw API keys or `.env` files on laptops. Every tool call runs through kcp as the caller.
-- **Connect internal APIs and data (Add-ons & SDK).** Turn internal services into reusable workspace capabilities that grant exact, auditable verbs and tools instead of admin keys. Core and organization add-ons are standalone Go binaries built on the [add-on SDK](pkg/addons/sdk/addon/addon.go) and [add-on scaffold](hack/addon-scaffold/README.md) ([railgrid/scaffold-addon](https://github.com/railgrid/scaffold-addon)), each embedding its own console micro-frontend.
-- **Platform services, workspace seeds, and billing.** Run platform-wide services in a `SystemWorkspace` and bind defaults into every team workspace via `WorkspaceSeed` ([management](pkg/hub/controllers/management/README.md)), with optional Stripe-backed plans and metering ([billing](docs/billing.md)).
+- Workspaces and tenancy. Every organization and team gets an isolated workspace on kcp (`Organization`, `Workspace`, `User`, `Membership`). Sign-in is SSO or OIDC (the operator can manage a Dex for you) or static tokens, and RBAC applies to every API, verb and tool call.
+- Edges. `railgrid-agent` connects Kubernetes clusters, Linux hosts and Macs behind corporate firewalls over an outbound HTTPS reverse tunnel, so there are no inbound ports, VPN meshes or bastion hosts to run. The tunnel carries `kubectl`, SSH, Kubernetes MCP tools and coding-harness runners.
+- Infrastructure. The `infrastructure` add-on provisions from platform-approved [kro](https://github.com/kro-run/kro) templates onto runtime clusters you control.
+- AI and agents. The `ai` add-on holds the model machinery and uses your own LLM keys and coding-harness subscriptions; the `agents` add-on runs agents on schedules, webhooks and chat channels, with spending caps and human approval on sensitive actions. App Studio, which builds and publishes SSO-protected internal web apps wired to workspace repositories, data and runtime stacks, is part of `agents`.
+- One MCP endpoint per workspace. `/services/mcp/clusters/<cluster>/mcp` federates the tools of every add-on bound in the workspace, each prefixed `<addon>__<tool>`, so Claude Code, Codex and other desktop AI tools need one endpoint and no raw API keys or `.env` files on laptops. Every tool call runs through kcp as the caller.
+- Add-ons and the SDK. An internal service becomes a workspace capability that grants exact, auditable verbs and tools instead of an admin key. Core and organization add-ons are standalone Go binaries on the [add-on SDK](pkg/addons/sdk/addon/addon.go), started from the [add-on scaffold](hack/addon-scaffold/README.md) ([railgrid/scaffold-addon](https://github.com/railgrid/scaffold-addon)), each with its own console micro-frontend.
+- Platform services, workspace seeds and billing. Platform-wide services run in a `SystemWorkspace`, a `WorkspaceSeed` binds defaults into every team workspace ([management](pkg/hub/controllers/management/README.md)), and plans and metering can be backed by Stripe ([billing](docs/billing.md)).
 
-### Core Add-ons
+### Core add-ons
 
 | Add-on | What it does |
 |---|---|
-| [`edges`](pkg/addons/edges/README.md) | `KubernetesCluster`, `LinuxServer`, and `MacOSServer` edges: outbound reverse tunnels, `kubectl`, SSH, per-edge MCP tools, and coding-harness runners |
-| [`infrastructure`](pkg/addons/infrastructure/README.md) | Curated application templates (`Template`) and lifecycle-managed `Instance`s provisioned onto a `RuntimeCluster` via [kro](https://github.com/kro-run/kro) |
-| [`ai`](pkg/addons/ai/README.md) | Model-neutral workspace AI machinery: `ModelProvider` (bring your own LLM keys or coding-harness logins), `Model`, `Skill`, `ToolConnection`, and the shared assistant engine |
-| [`apps`](pkg/addons/apps/README.md) | App Studio: build and publish SSO-protected internal web apps (`Project`, `Session`, `Studio`) combining `infrastructure`, `code`, and `ai` |
-| [`agents`](pkg/addons/agents/README.md) | Autonomous workspace assistants (`Agent`, `Run`, `Schedule`, `Webhook`, `Trigger`, `Channel`) with approval gates, spending caps, and Telegram, Slack, Discord, and email channels |
-| [`code`](pkg/addons/code/README.md) | Source-code connections, repositories, deploy keys, packages, collaborators, commits, and pull requests (on GitHub today) |
-| [`quickstart`](pkg/addons/quickstart), [`quickstart-database`](pkg/addons/quickstart-database), [`quickstart-backend`](pkg/addons/quickstart-backend) | Minimal reference add-ons (base, database, and backend+controller flavours) exported to [railgrid/scaffold-addon](https://github.com/railgrid/scaffold-addon) |
+| [`edges`](pkg/addons/edges/README.md) | `KubernetesCluster`, `LinuxServer` and `MacOSServer` edges: outbound reverse tunnels, `kubectl`, SSH, per-edge MCP tools and coding-harness runners |
+| [`infrastructure`](pkg/addons/infrastructure/README.md) | Curated application templates (`Template`) and lifecycle-managed `Instance`s provisioned onto a `RuntimeCluster` with [kro](https://github.com/kro-run/kro) |
+| [`ai`](pkg/addons/ai/README.md) | Workspace AI machinery: `ModelProvider` (your own LLM keys or coding-harness logins), `Model`, `Skill`, `ToolConnection` and the shared assistant engine |
+| [`agents`](pkg/addons/agents/README.md) | Workspace agents (`Agent`, `Run`, `Schedule`, `Webhook`, `Trigger`, `Channel`) with approval gates, spending caps and Telegram, Slack, Discord and email channels, plus App Studio (`Project`, `Session`, `Studio`) |
+| [`code`](pkg/addons/code/README.md) | Source-code connections, repositories, deploy keys, packages, collaborators, commits and pull requests (GitHub today) |
+| [`quickstart`](pkg/addons/quickstart), [`quickstart-database`](pkg/addons/quickstart-database), [`quickstart-backend`](pkg/addons/quickstart-backend) | Minimal reference add-ons (base, database, and backend with a controller) exported to [railgrid/scaffold-addon](https://github.com/railgrid/scaffold-addon) |
 
-## Developing and Contributing
+## Developing and contributing
 
 ### Local development
 
-Start the full local dev loop (managed Dex, Postgres, Vite portal dev server, hub with embedded kcp, core add-ons, and a `kro` kind cluster):
+`make tilt` starts the whole stack: the managed Dex and Postgres, the Vite dev server for the console, the hub with embedded kcp, the core add-ons and a kind cluster running `kro`.
 
 ```bash
 make tilt
 ```
 
-Then open `https://console.127.0.0.1.sslip.io:6443/services/portal/` and sign in as `admin@example.com` / `password`. See [Tiltfile](Tiltfile) for `TILT_ARGS` options (`--external-kcp`, `--addons=`, `--no-kro`, `--switchboard=DIR`, `--metering=DIR`, `--addons-repo=DIR`).
+The console is at `https://console.127.0.0.1.sslip.io:8443/` and the API at `https://api.127.0.0.1.sslip.io:6443`; sign in as `admin@example.com` with the password `password`. Your browser has to accept the self-signed certificate of the API address once as well. The [Tiltfile](Tiltfile) documents the `TILT_ARGS` options (`--external-kcp`, `--addons=`, `--no-kro`, `--switchboard=DIR`, `--metering=DIR`, `--addons-repo=DIR`).
 
-Common `Makefile` targets (`make help` lists all of them):
+The `Makefile` targets you will use most (`make help` lists all of them):
 
 | Target | What it does |
 |---|---|
-| `make build` | Build the hub, CLI, operator, edge agent, core add-ons, and helper binaries |
-| `make build-hub-portal` | Build the Vue.js portal and embed it into `bin/railgrid-hub` |
-| `make test` | Run Go unit tests |
-| `make test-portal` | Run portal unit tests |
+| `make build` | Build the hub, CLI, operator, edge agent, core add-ons and helper binaries |
+| `make build-hub-portal` | Build the Vue.js console and embed it into `bin/railgrid-hub` |
+| `make test` | Run the Go unit tests |
+| `make test-portal` | Run the console's unit tests |
 | `make e2e` | Run `test/e2e` against `bin/railgrid-hub` with embedded kcp (no Docker needed) |
-| `make e2e-operator` | Run the operator end-to-end on a kind cluster (`kind`, `helm`, and Docker required) |
-| `make codegen` | Regenerate deepcopy, CRDs, APIResourceSchemas, and sync operator chart CRDs |
-| `make verify` | Run boilerplate, codegen, chart, scaffold, `vet`, `lint`, `build`, and `test` checks |
+| `make e2e-operator` | Run the operator end to end on a kind cluster (`kind`, `helm` and Docker required) |
+| `make codegen` | Regenerate deepcopy, CRDs and APIResourceSchemas, and sync the operator chart's CRDs |
+| `make verify` | Run the boilerplate, codegen, chart and scaffold checks, then `vet`, `lint`, `build` and `test` |
 
-Pull requests are gated by Prow CI; see [hack/ci/prow/README.md](hack/ci/prow/README.md) for jobs and PR commands.
+Prow CI gates pull requests; [hack/ci/prow/README.md](hack/ci/prow/README.md) lists the jobs and the PR commands.
 
 ### Repository layout
 
 | Path | Contents |
 |---|---|
 | `apis/` | Control-plane API types (`tenancy`, `extensions`, `management`, `operator`) |
-| `cmd/` | `railgrid` CLI, `railgrid-hub`, `railgrid-operator`, and the `release` tagging helper |
-| `config/` | Generated CRDs (`config/crds`, `config/operator/crds`) and embedded kcp bootstrap manifests (`config/kcp`) |
+| `cmd/` | The `railgrid` CLI, `railgrid-hub`, `railgrid-operator` and the `release` tagging helper |
+| `config/` | Generated CRDs (`config/crds`, `config/operator/crds`) and the embedded kcp's bootstrap manifests (`config/kcp`) |
 | `deploy/` | Dockerfiles and the [`railgrid-operator`](deploy/charts/railgrid-operator/README.md) Helm chart |
 | `docs/` | Published docs and diagrams |
-| `hack/` | Codegen scripts, local dev helpers, Dex login theme, Prow scripts, and the add-on scaffold exporter |
-| `pkg/addons/` | Core add-ons (`edges`, `code`, `infrastructure`, `ai`, `apps`, `agents`), quickstart flavours, and `sdk/` |
-| `pkg/cli/` | Core `railgrid` CLI commands and session/kubeconfig management |
-| `pkg/hub/` | Hub server, kcp embedding/wiring, tenancy/management/metering controllers |
+| `hack/` | Codegen scripts, local dev helpers, the Dex login theme, Prow scripts and the add-on scaffold exporter |
+| `pkg/addons/` | Core add-ons (`edges`, `code`, `infrastructure`, `ai`, `agents`), the `apps` module `agents` embeds, the quickstart flavours and `sdk/` |
+| `pkg/cli/` | The `railgrid` CLI's commands and its session and kubeconfig handling |
+| `pkg/hub/` | The hub server, kcp embedding and wiring, and the tenancy, management and metering controllers |
 | `pkg/operator/` | `railgrid-operator` controllers (`Platform`, `PlatformAddon`, `RuntimeCluster`, `PlatformService`) |
-| `pkg/virtual-workspaces/` | Virtual workspaces (`authentication`, `tenancy`, `extensions`, `management`, `mcp`, `portal`) |
-| `portal/` | Main Vue.js console SPA and shared `portalkit` / `agentkit` modules |
+| `pkg/virtual-workspaces/` | Virtual workspaces (`authentication`, `tenancy`, `extensions`, `management`, `mcp`) and the console handler |
+| `portal/` | The Vue.js console and the shared `portalkit` and `agentkit` modules |
 | `test/e2e/` | End-to-end suite against embedded kcp |
 
 ## License
