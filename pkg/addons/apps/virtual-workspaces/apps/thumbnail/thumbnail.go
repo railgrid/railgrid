@@ -44,7 +44,9 @@ import (
 	"image/png"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"k8s.io/klog/v2"
@@ -52,8 +54,10 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
+	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
 )
 
 const (
@@ -151,12 +155,37 @@ func checkpointOf(p *appsv1alpha1.Project) uint64 {
 	return uint64(p.Status.Workspace.LastPreviewCheckpoint.SourceRevision)
 }
 
+// templateCapturable reports whether p's Template serves a standalone
+// Website that a browser screenshot can capture. Add-ons (ConsolePages)
+// and headless templates (userInterface: None) return false so the
+// thumbnail reconciler skips futile captures and the view never reports
+// refreshing. Unknown/unset templates fail open.
+func templateCapturable(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) bool {
+	if p == nil || p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" || call.Workspace.Client == nil {
+		return true
+	}
+	info, err := templateinfo.Read(ctx, call.Workspace.Client, p.Spec.Template.Name)
+	if err != nil {
+		return true
+	}
+	if info.Addon {
+		return false
+	}
+	if info.Provides != nil && len(info.Provides.UserInterface) > 0 && !slices.Contains(info.Provides.UserInterface, infrav1alpha1.UserInterfaceWebsite) {
+		return false
+	}
+	return true
+}
+
 // View is p's thumbnail: the stored picture, refreshing while the preview
 // serves a later revision than it shows and the reconciler has not given up
 // on it.
 // A read: it asks for nothing.
 func (s *Server) View(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, checkpoint *workspace.SourceChange) *View {
 	if s == nil || s.opts.Store == nil || p == nil {
+		return nil
+	}
+	if !templateCapturable(ctx, call, p) {
 		return nil
 	}
 	var view *View
@@ -183,6 +212,9 @@ func (s *Server) View(ctx context.Context, call verbs.Call, p *appsv1alpha1.Proj
 // current takes nothing. A failure is to be retried after RetryCooldown.
 func (s *Server) Refresh(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) error {
 	if s == nil || s.opts.Store == nil || s.opts.Capture == nil || p == nil || p.DeletionTimestamp != nil {
+		return nil
+	}
+	if !templateCapturable(ctx, call, p) {
 		return nil
 	}
 	revision := checkpointOf(p)
@@ -275,6 +307,10 @@ func (s *Server) thumbnail(w http.ResponseWriter, r *http.Request, call verbs.Ca
 		return
 	}
 	if s.opts.Store == nil {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusNotFound, "NotFound", "project thumbnail is not available"))
+		return
+	}
+	if !templateCapturable(r.Context(), call, p) {
 		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusNotFound, "NotFound", "project thumbnail is not available"))
 		return
 	}

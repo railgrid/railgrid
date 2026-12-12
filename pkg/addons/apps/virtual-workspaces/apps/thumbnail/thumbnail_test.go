@@ -32,6 +32,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -40,6 +41,7 @@ import (
 	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
 	storememory "github.com/railgrid/railgrid/pkg/addons/apps/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
@@ -212,5 +214,118 @@ func TestNormalize(t *testing.T) {
 	}
 	if _, err := normalize([]byte("GIF89a")); err == nil {
 		t.Error("not an image was normalized")
+	}
+}
+
+func makeTemplateObject(name string, schemaProps map[string]any, provides map[string]any) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": templateinfo.InstanceAPIVersion,
+		"kind":       "Template",
+		"metadata":   map[string]any{"name": name},
+		"spec": map[string]any{
+			"provides": provides,
+		},
+	}}
+	if schemaProps != nil {
+		_ = unstructured.SetNestedMap(obj.Object, schemaProps, "spec", "schema", "properties")
+	}
+	return obj
+}
+
+func TestSkipsNonWebsiteTemplates(t *testing.T) {
+	addonTmpl := makeTemplateObject(
+		"my-addon",
+		map[string]any{templateinfo.AddonServingInput: map[string]any{"type": "string"}},
+		map[string]any{
+			"compute":       []any{map[string]any{"name": "AddonServer"}},
+			"userInterface": []any{map[string]any{"name": "ConsolePages"}},
+		},
+	)
+	workerTmpl := makeTemplateObject(
+		"worker",
+		nil,
+		map[string]any{
+			"compute":       []any{map[string]any{"name": "Worker"}},
+			"userInterface": []any{map[string]any{"name": "None"}},
+		},
+	)
+	webTmpl := makeTemplateObject(
+		"application",
+		nil,
+		map[string]any{
+			"compute":       []any{map[string]any{"name": "WebServer"}},
+			"userInterface": []any{map[string]any{"name": "Website"}},
+		},
+	)
+
+	addonProj := atCheckpoint(1)
+	addonProj.Name = "ops-copilot"
+	addonProj.Spec.Template = &appsv1alpha1.ProjectTemplateSpec{Name: "my-addon"}
+
+	workerProj := atCheckpoint(1)
+	workerProj.Name = "invoice-worker"
+	workerProj.Spec.Template = &appsv1alpha1.ProjectTemplateSpec{Name: "worker"}
+
+	webProj := atCheckpoint(1)
+	webProj.Name = "shop"
+	webProj.Spec.Template = &appsv1alpha1.ProjectTemplateSpec{Name: "application"}
+
+	cl := fake.NewClientBuilder().
+		WithScheme(appsscheme.NewScheme()).
+		WithObjects(addonTmpl, workerTmpl, webTmpl, addonProj, workerProj, webProj).
+		Build()
+
+	st := storememory.New()
+	var captured atomic.Int32
+	s := New(Options{
+		Store: st,
+		Capture: func(_ context.Context, _ verbs.Call, _ *appsv1alpha1.Project, _ uint64) ([]byte, error) {
+			captured.Add(1)
+			return screenshot(t, 1280, 720), nil
+		},
+	})
+	ws := verbs.Workspace{Client: cl}
+	cp := &workspace.SourceChange{SourceRevision: 1}
+
+	// Seed a stale screenshot on the add-on project (e.g. if switched from a Website template);
+	// both View and GET thumbnail must suppress it.
+	if err := st.PutProjectThumbnail(t.Context(), scopeOf(testCluster, addonProj), store.ProjectThumbnail{
+		PreviewRevision: 1, Variant: Variant, ContentType: store.ContentTypePNG, SHA256: "stale", Data: screenshot(t, 4, 4), CapturedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range []*appsv1alpha1.Project{addonProj, workerProj} {
+		c := verbs.Call{Request: virtualworkspace.Request{Cluster: testCluster, Resource: verbs.ProjectsResource, Name: p.Name}, Workspace: ws}
+		if view := s.View(t.Context(), c, p, cp); view != nil {
+			t.Errorf("%s: View() = %+v, want nil", p.Name, view)
+		}
+		if err := s.Refresh(t.Context(), c, p); err != nil {
+			t.Fatalf("%s: Refresh() error: %v", p.Name, err)
+		}
+		r := httptest.NewRequest(http.MethodGet, "/apis/apps.ai.railgrid.ai/v1alpha1/projects/"+p.Name+"/thumbnail?revision=stale", nil)
+		ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
+			Cluster: testCluster, Group: appsv1alpha1.GroupName, Version: appsv1alpha1.Version,
+			Resource: verbs.ProjectsResource, Name: p.Name, Verb: "thumbnail",
+		})
+		w := httptest.NewRecorder()
+		s.Table().Serve(w, r.WithContext(genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: "alice"})), workspaces{ws: ws})
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s: GET thumbnail = %d, want 404", p.Name, w.Code)
+		}
+	}
+	if n := captured.Load(); n != 0 {
+		t.Fatalf("captured %d screenshots for non-Website templates, want 0", n)
+	}
+
+	webCall := verbs.Call{Request: virtualworkspace.Request{Cluster: testCluster, Resource: verbs.ProjectsResource, Name: webProj.Name}, Workspace: ws}
+	if view := s.View(t.Context(), webCall, webProj, cp); view == nil || !view.Refreshing {
+		t.Fatalf("web View() = %+v, want refreshing", view)
+	}
+	if err := s.Refresh(t.Context(), webCall, webProj); err != nil {
+		t.Fatalf("web Refresh() error: %v", err)
+	}
+	if n := captured.Load(); n != 1 {
+		t.Fatalf("captured %d screenshots for Website template, want 1", n)
 	}
 }

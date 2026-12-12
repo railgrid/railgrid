@@ -3088,39 +3088,35 @@ railgrid-addon-agents .agents-project-thumb-card__img {
 railgrid-addon-agents .agents-project-thumb-card__wireframe {
   position: absolute;
   inset: 0;
+  background: var(--color-surface);
 }
-railgrid-addon-agents .agents-project-thumb-card__wireframe-bg {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 1px;
-  padding: 1px;
-  background: color-mix(in srgb, var(--color-border-subtle) 70%, transparent);
+railgrid-addon-agents .agents-project-thumb-card__wireframe.is-refreshing {
+  animation: agents-thumb-pulse 1.6s ease-in-out infinite;
 }
-railgrid-addon-agents .agents-project-thumb-card__wireframe-bg .is-sidebar { background: var(--color-surface-raised); }
-railgrid-addon-agents .agents-project-thumb-card__wireframe-bg .is-main { grid-column: span 3; background: var(--color-surface); }
-railgrid-addon-agents .agents-project-thumb-card__wireframe-bg .is-footer { grid-column: span 4; background: var(--color-surface); }
-railgrid-addon-agents .agents-project-thumb-card__wireframe-dots {
-  position: absolute;
-  top: 10px;
-  left: 12px;
-  right: 12px;
+@keyframes agents-thumb-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+railgrid-addon-agents .agents-project-thumb-card__wireframe-topbar {
   display: flex;
   align-items: center;
   gap: 6px;
+  height: 24px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: color-mix(in srgb, var(--color-surface-raised) 80%, transparent);
 }
-railgrid-addon-agents .agents-project-thumb-card__wireframe-dots span {
+railgrid-addon-agents .agents-project-thumb-card__wireframe-topbar span {
   width: 6px;
   height: 6px;
   border-radius: 999px;
 }
-railgrid-addon-agents .agents-project-thumb-card__wireframe-dots .is-danger { background: color-mix(in srgb, var(--color-danger, #f25f5c) 70%, transparent); }
-railgrid-addon-agents .agents-project-thumb-card__wireframe-dots .is-warning { background: color-mix(in srgb, var(--color-warning, #f0a63a) 70%, transparent); }
-railgrid-addon-agents .agents-project-thumb-card__wireframe-dots .is-success { background: color-mix(in srgb, var(--color-success, #2fd6a0) 70%, transparent); }
+railgrid-addon-agents .agents-project-thumb-card__wireframe-topbar .is-danger { background: color-mix(in srgb, var(--color-danger, #f25f5c) 70%, transparent); }
+railgrid-addon-agents .agents-project-thumb-card__wireframe-topbar .is-warning { background: color-mix(in srgb, var(--color-warning, #f0a63a) 70%, transparent); }
+railgrid-addon-agents .agents-project-thumb-card__wireframe-topbar .is-success { background: color-mix(in srgb, var(--color-success, #2fd6a0) 70%, transparent); }
 railgrid-addon-agents .agents-project-thumb-card__wireframe-body {
   position: absolute;
-  top: 32px;
+  top: 34px;
   left: 16px;
   right: 16px;
   display: grid;
@@ -3164,22 +3160,486 @@ railgrid-addon-agents .agents-project-thumb-card__wireframe-badge {
   justify-content: center;
   width: 30px;
   height: 30px;
-  border-radius: 6px;
+  border-radius: 4px;
   border: 1px solid var(--color-border-subtle);
   background: var(--color-surface-raised);
   color: var(--color-accent);
   box-shadow: 0 2px 6px color-mix(in srgb, var(--color-surface) 40%, transparent);
 }
+railgrid-addon-agents .agents-project-blueprint {
+  position: absolute;
+  inset: 0;
+  background-color: var(--color-surface);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--color-text-primary) 9%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 12px 12px;
+}
+railgrid-addon-agents .agents-project-blueprint--centered {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+railgrid-addon-agents .agents-project-blueprint__wash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+railgrid-addon-agents .agents-project-blueprint__emblem {
+  position: absolute;
+  left: 12px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-raised);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--color-surface) 40%, transparent);
+}
+railgrid-addon-agents .agents-project-blueprint-console {
+  position: absolute;
+  inset: 14px 16px;
+  display: flex;
+  overflow: hidden;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-raised);
+}
+railgrid-addon-agents .agents-project-blueprint-console__rail {
+  width: 40px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border-right: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-overlay, var(--color-surface));
+}
+railgrid-addon-agents .agents-project-blueprint-console__rail .is-brand {
+  height: 6px;
+  width: 20px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-text-muted) 25%, transparent);
+}
+railgrid-addon-agents .agents-project-blueprint-console__rail .is-slot {
+  height: 8px;
+  width: 100%;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-text-muted) 15%, transparent);
+}
+railgrid-addon-agents .agents-project-blueprint-console__rail .is-slot.is-short {
+  width: 75%;
+  opacity: 0.7;
+}
+railgrid-addon-agents .agents-project-blueprint-console__rail .is-active {
+  height: 10px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0 4px;
+  border-radius: 2px;
+  border: 1px solid var(--color-accent);
+  box-shadow: 0 0 8px var(--color-accent-glow);
+}
+railgrid-addon-agents .agents-project-blueprint-console__rail .is-active .is-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+}
+railgrid-addon-agents .agents-project-blueprint-console__pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px;
+}
+railgrid-addon-agents .agents-project-blueprint-console__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-agents .agents-project-blueprint-console__bar .is-title {
+  height: 8px;
+  width: 64px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-text-primary) 15%, transparent);
+}
+railgrid-addon-agents .agents-project-blueprint-console__bar .is-pill {
+  height: 8px;
+  width: 28px;
+  border-radius: 2px;
+}
+railgrid-addon-agents .agents-project-blueprint-console__tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+railgrid-addon-agents .agents-project-blueprint-tile {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface);
+}
+railgrid-addon-agents .agents-project-blueprint-tile.is-centered {
+  align-items: center;
+  padding: 5px 8px;
+}
+railgrid-addon-agents .agents-project-blueprint-tile__label {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+railgrid-addon-agents .agents-project-blueprint-tile.is-centered .agents-project-blueprint-tile__label {
+  text-align: center;
+}
+railgrid-addon-agents .agents-project-blueprint-tile__label.is-muted {
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-project-blueprint-tile__line {
+  height: 6px;
+  width: 80%;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-text-muted) 20%, transparent);
+}
+railgrid-addon-agents .agents-project-blueprint-tile__line.is-short {
+  width: 72%;
+}
+railgrid-addon-agents .agents-project-blueprint-header-box {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface);
+}
+railgrid-addon-agents .agents-project-blueprint-header-box__sub {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--color-text-muted);
+}
+railgrid-addon-agents .agents-project-blueprint-connector.is-single {
+  width: 1px;
+  height: 10px;
+  margin: 0 auto;
+  background: var(--color-border-default);
+}
+railgrid-addon-agents .agents-project-blueprint-connector.is-dual {
+  display: flex;
+  justify-content: space-around;
+  height: 10px;
+  padding: 0 24px;
+}
+railgrid-addon-agents .agents-project-blueprint-connector.is-dual span {
+  width: 1px;
+  height: 100%;
+  background: var(--color-border-default);
+}
+railgrid-addon-agents .agents-project-blueprint-worker {
+  position: absolute;
+  inset: 16px 16px 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+railgrid-addon-agents .agents-project-blueprint-tracks {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+railgrid-addon-agents .agents-project-blueprint-track {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+railgrid-addon-agents .agents-project-blueprint-track .is-line {
+  flex: 1;
+  height: 1px;
+}
+railgrid-addon-agents .agents-project-blueprint-track .is-line.is-dashed {
+  height: 0;
+  border-top: 1px dashed var(--color-border-default);
+}
+railgrid-addon-agents .agents-project-blueprint-track .is-line.is-tinted {
+  opacity: 0.45;
+}
+railgrid-addon-agents .agents-project-blueprint-track .is-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+}
+railgrid-addon-agents .agents-project-blueprint-track .is-dot.is-mid {
+  opacity: 0.7;
+}
+railgrid-addon-agents .agents-project-blueprint-track .is-dot.is-idle {
+  background: var(--color-border-default);
+}
+railgrid-addon-agents .agents-project-blueprint-worker__node {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-raised);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--color-surface) 40%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-project-blueprint-worker__targets {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+railgrid-addon-agents .agents-project-blueprint-worker__branch {
+  color: var(--color-border-default);
+}
+railgrid-addon-agents .agents-project-blueprint-worker__chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+railgrid-addon-agents .agents-project-blueprint-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-raised);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-project-blueprint-chip.is-strong {
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-project-blueprint-cron {
+  position: absolute;
+  inset: 16px 20px 32px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+railgrid-addon-agents .agents-project-blueprint-cron__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+railgrid-addon-agents .agents-project-blueprint-cron__target {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+}
+railgrid-addon-agents .agents-project-blueprint-cron__timeline {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-raised);
+}
+railgrid-addon-agents .agents-project-blueprint-cron__timeline .is-rule {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: 50%;
+  height: 1px;
+  transform: translateY(-50%);
+  background: var(--color-border-default);
+}
+railgrid-addon-agents .agents-project-blueprint-cron__timeline .is-tick {
+  position: relative;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+}
+railgrid-addon-agents .agents-project-blueprint-cron__timeline .is-tick.is-done {
+  background: var(--color-success);
+}
+railgrid-addon-agents .agents-project-blueprint-cron__timeline .is-tick.is-next {
+  width: 12px;
+  height: 12px;
+}
+railgrid-addon-agents .agents-project-blueprint-cron__timeline .is-tick.is-pending {
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface);
+}
+railgrid-addon-agents .agents-project-blueprint-api {
+  position: absolute;
+  inset: 14px 16px 28px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+railgrid-addon-agents .agents-project-blueprint-api__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-raised);
+}
+railgrid-addon-agents .agents-project-blueprint-api__method {
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+railgrid-addon-agents .agents-project-blueprint-api__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-project-blueprint-center {
+  position: absolute;
+  inset: 16px 20px 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+railgrid-addon-agents .agents-project-blueprint-service {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-raised);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--color-surface) 40%, transparent);
+}
+railgrid-addon-agents .agents-project-blueprint-service__text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+railgrid-addon-agents .agents-project-blueprint-service__text .is-name {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-project-blueprint-service__text .is-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--color-text-muted);
+}
+railgrid-addon-agents .agents-project-blueprint-sandbox {
+  position: absolute;
+  inset: 14px 16px 28px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-raised);
+}
+railgrid-addon-agents .agents-project-blueprint-sandbox__prompt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+}
+railgrid-addon-agents .agents-project-blueprint-sandbox__prompt .is-cmd {
+  height: 8px;
+  width: 96px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-text-primary) 15%, transparent);
+}
+railgrid-addon-agents .agents-project-blueprint-sandbox__lines {
+  display: grid;
+  gap: 6px;
+}
+railgrid-addon-agents .agents-project-blueprint-sandbox__lines span {
+  height: 6px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-text-muted) 18%, transparent);
+}
+railgrid-addon-agents .agents-project-blueprint-sandbox__lines .is-l1 { width: 80%; }
+railgrid-addon-agents .agents-project-blueprint-sandbox__lines .is-l2 { width: 60%; opacity: 0.75; }
+railgrid-addon-agents .agents-project-blueprint-unconfigured {
+  padding: 6px 12px;
+  border-radius: 4px;
+  border: 1px dashed var(--color-border-default);
+  background: var(--color-surface-raised);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--color-text-muted);
+}
 railgrid-addon-agents .agents-project-thumb-card__body {
   padding: 12px;
 }
 railgrid-addon-agents .agents-project-thumb-card__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   font-size: 14px;
   font-weight: 600;
   color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-project-thumb-card__title-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+railgrid-addon-agents .agents-project-table-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 railgrid-addon-agents .agents-project-thumb-card__desc {
   margin-top: 4px;
@@ -3562,9 +4022,10 @@ railgrid-addon-agents .agents-addon-dialog__head-title {
   color: var(--color-text-primary);
 }
 railgrid-addon-agents .agents-project-addon-tag {
-  display: inline-flex; align-items: center; margin-left: 6px; padding: 1px 6px;
-  border: 1px solid var(--color-border-subtle); border-radius: 999px;
-  font-size: 11px; font-weight: 500; color: var(--color-text-secondary); vertical-align: middle;
+  display: inline-flex; align-items: center; flex-shrink: 0; padding: 2px 6px;
+  border-radius: 3px; font-family: var(--font-mono);
+  font-size: 11px; font-weight: 500; line-height: 1; vertical-align: middle;
+  color: var(--color-text-secondary);
 }
 railgrid-addon-agents .agents-addon-preview__header {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;

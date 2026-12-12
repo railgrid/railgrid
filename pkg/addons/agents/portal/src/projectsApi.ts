@@ -38,6 +38,21 @@ export interface ProjectThumbnail {
   revision?: string
 }
 
+export interface TemplateProvides {
+  persistence: string[]
+  compute: string[]
+  userInterface: string[]
+}
+
+export interface DevelopmentTemplate {
+  name: string
+  displayName?: string
+  description?: string
+  category?: string
+  browserPreview?: boolean
+  provides?: TemplateProvides
+}
+
 export interface ProjectSummary {
   name: string
   uid?: string
@@ -314,6 +329,11 @@ export async function getProjectObject(ctx: RailgridContext, name: string): Prom
 
 export async function getProjectView(ctx: RailgridContext, name: string): Promise<ProjectView> {
   return callVerb<ProjectView>(ctx, 'projects', name, 'view')
+}
+
+export async function listDevelopmentTemplates(ctx: RailgridContext): Promise<DevelopmentTemplate[]> {
+  const body = await callVerb<{ templates?: DevelopmentTemplate[] }>(ctx, 'studios', STUDIO_NAME, 'development-templates')
+  return body?.templates ?? []
 }
 
 export async function getProjectThumbnail(
