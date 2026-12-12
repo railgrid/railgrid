@@ -37,7 +37,7 @@ function serveLocalAgentsAddon(): Plugin {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const cleanUrl = (req.url || '').split('?')[0]
-        if (cleanUrl === '/services/portal/addons/agents/main.js') {
+        if (cleanUrl === '/addons/agents/main.js') {
           const target = join(distDir, 'main.js')
           if (existsSync(target)) {
             res.statusCode = 200
@@ -47,7 +47,7 @@ function serveLocalAgentsAddon(): Plugin {
             return
           }
         }
-        if (cleanUrl === '/services/portal/addons/agents/icon.svg') {
+        if (cleanUrl === '/addons/agents/icon.svg') {
           const target = join(pubDir, 'icon.svg')
           if (existsSync(target)) {
             res.statusCode = 200
@@ -64,11 +64,11 @@ function serveLocalAgentsAddon(): Plugin {
 }
 
 export default defineConfig(() => ({
-  // Always serve from /services/portal/ so URLs match whether the portal is:
-  //  - served by the hub behind kcp's address (production),
-  //  - or accessed directly on the Vite port
-  //    (http://localhost:3000/services/portal/).
-  base: '/services/portal/',
+  // The console is the root of the hub's own host; the API is on another
+  // origin, which the console learns from the hub (src/lib/apiOrigin.ts).
+  // The same base serves whether the hub proxies this server (--portal-dev-url)
+  // or it is opened on the Vite port itself.
+  base: '/',
   // Production builds run npm ci while Tilt can still be serving this tree.
   // Keep optimized modules outside node_modules so reinstalling dependencies
   // cannot delete the JavaScript URLs held by an existing browser tab.
@@ -93,39 +93,24 @@ export default defineConfig(() => ({
     // worktree). Nothing under the portal root is a .git directory.
     fs: { deny: ['.env', '.env.*', '*.{crt,pem}'] },
     proxy: {
-      // The hub's services and the kcp API share one origin; in dev that
-      // origin is VITE_HUB_URL. /services/portal itself is served by Vite.
-      '/services/authentication': {
-        target: process.env.VITE_HUB_URL || 'https://localhost:6443',
+      // What the hub serves on the console's own origin, for the console
+      // opened on the Vite port itself: the sign-in API, the MCP endpoints,
+      // the billing webhook, the add-ons' micro-frontends and the MCP App
+      // sandbox. VITE_HUB_URL is the hub's web listener. API requests
+      // (/clusters, /services/tenancy, …) are not proxied: they go to the API
+      // origin the sign-in configuration names, cross-origin, as in production.
+      ...Object.fromEntries([
+        '/services/authentication',
+        '/services/mcp',
+        '/services/billing',
+        '/addons',
+        '/organization-addons',
+        '/mcp-app-sandbox.html',
+      ].map(path => [path, {
+        target: process.env.VITE_HUB_URL || 'https://localhost:8443',
         changeOrigin: true,
         secure: false,
-      },
-      '/services/tenancy': {
-        target: process.env.VITE_HUB_URL || 'https://localhost:6443',
-        changeOrigin: true,
-        secure: false,
-      },
-      '/services/extensions': {
-        target: process.env.VITE_HUB_URL || 'https://localhost:6443',
-        changeOrigin: true,
-        secure: false,
-      },
-      '/services/management': {
-        target: process.env.VITE_HUB_URL || 'https://localhost:6443',
-        changeOrigin: true,
-        secure: false,
-      },
-      // Add-ons' micro-frontends: under the portal's path, served by the hub.
-      '/services/portal/addons': {
-        target: process.env.VITE_HUB_URL || 'https://localhost:6443',
-        changeOrigin: true,
-        secure: false,
-      },
-      '/clusters': {
-        target: process.env.VITE_HUB_URL || 'https://localhost:6443',
-        changeOrigin: true,
-        secure: false,
-      },
+      }])),
     },
   },
   build: {

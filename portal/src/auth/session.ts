@@ -13,6 +13,7 @@
 // here: depending only on `@/auth/token` (pure functions) and the DOM keeps
 // this leaf-level and cycle-free.
 import { loadAuth, isExpired, refreshToken, authSessionRevision, assertAuthSession } from '@/auth/token'
+import { requestUrl } from '@/lib/apiOrigin'
 
 // Window event the shell listens for to drop a dead session and redirect
 // to /login (see portal/src/App.vue).
@@ -61,7 +62,11 @@ export async function getBearerToken(): Promise<string | null> {
 }
 
 // authFetch is the single entrypoint for authenticated REST calls to the
-// hub. It injects a refreshed bearer and centrally detects a dead session: a 401
+// platform. path is a hub path (/clusters/…, /services/tenancy/…): an API
+// path is fetched from the API origin (lib/apiOrigin.ts), what the hub serves
+// itself (the sign-in API, MCP) from the console's own; an absolute URL is
+// fetched as given. It injects a
+// refreshed bearer and centrally detects a dead session: a 401
 // means the token was rejected, so it fires notifySessionExpired() before
 // returning the response. Callers keep their own `if (!res.ok)` handling
 // for endpoint-specific errors.
@@ -85,7 +90,7 @@ export async function authFetch(
   const merged = new Headers(headers)
   if (token) merged.set('Authorization', `Bearer ${token}`)
 
-  const res = await fetch(path, {
+  const res = await fetch(requestUrl(path), {
     ...init,
     headers: merged,
   })

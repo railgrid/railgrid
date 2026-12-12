@@ -77,7 +77,7 @@ const props = defineProps<{ ctx: RailgridContext; name: string; tab?: WorkbenchR
 const emit = defineEmits<{ back: []; deleted: []; 'tab-change': [tab: WorkbenchRouteTab | undefined]; 'initial-message': [] }>()
 
 const PROJECT_POLL_MS = 15_000
-const APP_STUDIO_ICON_URL = '/services/portal/addons/apps/icon.svg'
+const APP_STUDIO_ICON_URL = '/addons/apps/icon.svg'
 
 // ---- the project ------------------------------------------------------------------
 

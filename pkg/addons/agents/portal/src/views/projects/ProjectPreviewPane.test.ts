@@ -105,7 +105,7 @@ describe('ProjectPreviewPane polling and setup diagnostics', () => {
   it('skips browser preview authorization and links to the bound add-on for add-on projects', async () => {
     vi.useFakeTimers()
     const props = reactive({
-      api: { ctx: { basePath: '/services/portal/o/w/addons/agents' } },
+      api: { ctx: { basePath: '/o/w/addons/agents' } },
       projectName: 'renewal-radar',
       active: true,
       refreshTick: 0,

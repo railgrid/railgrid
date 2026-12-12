@@ -48,7 +48,7 @@ function setupModelField(opts: {
   const props = reactive({
     store,
     api: {
-      ctx: { basePath: '/services/portal', cluster: 'root:org', fetch: vi.fn() },
+      ctx: { basePath: '/', cluster: 'root:org', fetch: vi.fn() },
       createModel,
     },
     modelValue: opts.modelValue ?? '',
