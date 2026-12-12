@@ -798,9 +798,11 @@ describe('useAgentThread composable', () => {
     expect(thread.sessions.value.find(s => s.id === 's-1')?.title).toBe('Updated title')
 
     failNext = true
-    const failedRename = await thread.renameSession('s-1', 'Ignored')
-    expect(failedRename).toBeUndefined()
-    expect(thread.error.value).toContain('Rename forbidden')
+    await expect(thread.renameSession('s-1', 'Ignored')).rejects.toThrow(/Rename forbidden/)
+    expect(thread.error.value).toBe('')
+    await expect(thread.deleteSession('s-1')).rejects.toThrow(/Delete blocked/)
+    expect(thread.error.value).toBe('')
+    expect(thread.sessions.value.map(s => s.id)).toEqual(['s-1', 's-2'])
     failNext = false
 
     const deletedActive = await thread.deleteSession('s-1')
@@ -811,11 +813,86 @@ describe('useAgentThread composable', () => {
     scope.stop()
   })
 
-  it('useWorkspaceAgents loads agents, picks preferred/ready default, and preserves manual selection on refresh', async () => {
+  it('renameSession and deleteSession reconcile against in-flight loadSessions and concurrent mutations', async () => {
     const scope = effectScope()
-    const ctx = ref(makeCtx(async (input) => {
+    let releaseList!: (res: Response) => void
+    let releaseFirstRename!: (res: Response) => void
+    let renameCall = 0
+    let listCall = 0
+
+    const ctx = ref(makeCtx(async (input, init) => {
       const url = String(input)
-      if (url.includes('/apis/agents.ai.railgrid.ai/v1alpha1/agents')) {
+      const parsed = init?.body ? JSON.parse(String(init.body)) : {}
+      const payload = parsed.input ?? parsed
+      if (url.endsWith('/sessions')) {
+        listCall++
+        if (listCall === 1) {
+          return jsonResponse({
+            result: {
+              items: [
+                { id: 's-1', title: 'Orig 1', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+                { id: 's-2', title: 'Orig 2', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:01:00Z' },
+              ],
+            },
+          })
+        }
+        return await new Promise<Response>((resolve) => {
+          releaseList = resolve
+        })
+      }
+      if (url.endsWith('/edit-session')) {
+        renameCall++
+        if (renameCall === 1) {
+          return await new Promise<Response>((resolve) => {
+            releaseFirstRename = resolve
+          })
+        }
+        return jsonResponse({ result: { id: payload.sessionID, title: payload.title, createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:02:00Z' } })
+      }
+      if (url.endsWith('/discard-session')) {
+        return jsonResponse({ result: {} })
+      }
+      throw new Error(`unexpected URL ${url}`)
+    }))
+
+    const thread = scope.run(() => useAgentThread(ctx, { agent: 'workspace-assistant' }))!
+    await flushMicrotasks()
+
+    const slowList = thread.loadSessions()
+    const slowRename = thread.renameSession('s-1', 'Stale Title')
+    await expect(thread.renameSession('s-1', 'Newest Title')).resolves.toMatchObject({ title: 'Newest Title' })
+    await expect(thread.deleteSession('s-2')).resolves.toBe(true)
+
+    releaseList(jsonResponse({
+      result: {
+        items: [
+          { id: 's-1', title: 'Orig 1', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+          { id: 's-2', title: 'Orig 2', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:01:00Z' },
+        ],
+      },
+    }))
+    await slowList
+
+    releaseFirstRename(jsonResponse({
+      result: { id: 's-1', title: 'Stale Title', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:01:30Z' },
+    }))
+    await expect(slowRename).resolves.toBeUndefined()
+
+    expect(thread.sessions.value.map(s => ({ id: s.id, title: s.title }))).toEqual([
+      { id: 's-1', title: 'Newest Title' },
+    ])
+
+    scope.stop()
+  })
+
+  it('useWorkspaceAgents loads agents, clears stale state across cluster switches/errors, and respects autoSelect', async () => {
+    const scope = effectScope()
+    const abortedUrls: string[] = []
+    let releaseCluster4: (() => void) | null = null
+    const ctx = ref(makeCtx(async (input, init) => {
+      const url = String(input)
+      init?.signal?.addEventListener('abort', () => abortedUrls.push(url))
+      if (url.includes('/clusters/cluster-1/')) {
         return jsonResponse({
           apiVersion: 'agents.ai.railgrid.ai/v1alpha1',
           kind: 'AgentList',
@@ -833,8 +910,17 @@ describe('useAgentThread composable', () => {
           ],
         })
       }
+      if (url.includes('/clusters/cluster-2/')) {
+        return jsonResponse({ message: 'Agents unavailable' }, 403)
+      }
+      if (url.includes('/clusters/cluster-4/')) {
+        return await new Promise<Response>((resolve, reject) => {
+          releaseCluster4 = () => resolve(jsonResponse({ apiVersion: 'agents.ai.railgrid.ai/v1alpha1', kind: 'AgentList', items: [] }))
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+        })
+      }
       throw new Error(`unexpected URL ${url}`)
-    }))
+    }, 'cluster-1'))
 
     const controller = scope.run(() => useWorkspaceAgents(ctx, { preferred: 'zeta-agent' }))!
     await flushMicrotasks()
@@ -849,6 +935,27 @@ describe('useAgentThread composable', () => {
     expect(controller.selectedName.value).toBe('alpha-agent')
     expect(controller.selected.value?.displayName).toBe('Alpha Copilot')
 
+    // Switch to a slow cluster then quickly switch away: old request aborts and agents stay isolated.
+    ctx.value = { ...ctx.value, cluster: 'cluster-4' }
+    await nextTick()
+    ctx.value = { ...ctx.value, cluster: 'cluster-2' }
+    await nextTick()
+    expect(abortedUrls.some(u => u.includes('/clusters/cluster-4/'))).toBe(true)
+    expect(controller.agents.value).toEqual([])
+    await flushMicrotasks()
+    expect(controller.agents.value).toEqual([])
+    expect(controller.error.value).toContain('Agents unavailable')
+    void releaseCluster4
+
+    // autoSelect: false keeps selectedName empty even when preferred is configured.
+    const manualScope = effectScope()
+    const manualCtx = ref(makeCtx(ctx.value.fetch, 'cluster-1'))
+    const manual = manualScope.run(() => useWorkspaceAgents(manualCtx, { preferred: 'zeta-agent', autoSelect: false }))!
+    await flushMicrotasks()
+    expect(manual.agents.value.length).toBe(2)
+    expect(manual.selectedName.value).toBe('')
+
+    manualScope.stop()
     scope.stop()
   })
 })

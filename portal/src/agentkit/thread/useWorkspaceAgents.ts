@@ -41,6 +41,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError'
+}
+
 function parseAgentReady(raw: KubeObject): boolean | undefined {
   if (!isRecord(raw.status) || !Array.isArray(raw.status.conditions)) return undefined
   const cond = raw.status.conditions.find(
@@ -74,7 +78,7 @@ export function useWorkspaceAgents(
   const initialPreferred = (toValue(options.preferred) || '').trim()
 
   const agents = ref<WorkspaceAgentInfo[]>([])
-  const selectedName = ref(initialPreferred)
+  const selectedName = ref(autoSelect ? initialPreferred : '')
   const loading = ref(false)
   const error = ref('')
 
@@ -82,6 +86,14 @@ export function useWorkspaceAgents(
 
   let disposed = false
   let loadEpoch = 0
+  let loadAbort: AbortController | null = null
+  let hasLoaded = false
+  let manuallySelected = false
+
+  function abortLoad(): void {
+    loadAbort?.abort()
+    loadAbort = null
+  }
 
   function pickDefault(list: WorkspaceAgentInfo[]): string {
     if (list.length === 0) return ''
@@ -99,41 +111,57 @@ export function useWorkspaceAgents(
     const current = ctx.value
     const cluster = (current?.cluster || '').trim()
     if (!current || typeof current.fetch !== 'function' || !cluster) {
+      loadEpoch++
+      abortLoad()
       agents.value = []
+      selectedName.value = ''
       loading.value = false
       error.value = ''
+      hasLoaded = false
       return []
     }
 
     const epoch = ++loadEpoch
+    abortLoad()
+    const ac = new AbortController()
+    loadAbort = ac
     loading.value = true
     error.value = ''
     try {
       const kube = createKubeClient({
-        fetch: current.fetch,
+        fetch: (input, init) => current.fetch(input, { ...init, signal: ac.signal }),
         cluster,
         fieldManager: options.fieldManager || 'agentkit-workspace-agents',
+        onResponse: () => {
+          if (disposed || epoch !== loadEpoch || ac.signal.aborted) {
+            throw new DOMException('Aborted', 'AbortError')
+          }
+        },
       })
       const items = await kube.listAll<KubeObject>(AGENTS_REF)
-      if (disposed || epoch !== loadEpoch) return []
+      if (disposed || epoch !== loadEpoch || ac.signal.aborted) return []
       const mapped = items
         .map(toWorkspaceAgentInfo)
         .filter((item) => item.name.length > 0)
         .sort((a, b) => a.displayName.localeCompare(b.displayName) || a.name.localeCompare(b.name))
+      hasLoaded = true
       agents.value = mapped
+      const stillValid = mapped.some((item) => item.name === selectedName.value)
       if (autoSelect) {
-        const stillValid = mapped.some((item) => item.name === selectedName.value)
         if (!selectedName.value || !stillValid) {
           selectedName.value = pickDefault(mapped)
         }
+      } else if (selectedName.value && !stillValid) {
+        selectedName.value = ''
       }
       return mapped
     } catch (err) {
-      if (!disposed && epoch === loadEpoch) {
+      if (!disposed && epoch === loadEpoch && !ac.signal.aborted && !isAbortError(err)) {
         error.value = err instanceof Error ? err.message : String(err)
       }
       return []
     } finally {
+      if (loadAbort === ac) loadAbort = null
       if (!disposed && epoch === loadEpoch) {
         loading.value = false
       }
@@ -141,22 +169,31 @@ export function useWorkspaceAgents(
   }
 
   function select(name: string): void {
+    manuallySelected = true
     selectedName.value = name.trim()
   }
 
   watch(
-    () => [ctx.value?.cluster || '', ctx.value?.fetch] as const,
+    () => [(ctx.value?.cluster || '').trim(), ctx.value?.fetch] as const,
     ([cluster, fetchFn], prev) => {
       if (disposed) return
       if (!cluster || typeof fetchFn !== 'function') {
         loadEpoch++
+        abortLoad()
         agents.value = []
+        selectedName.value = ''
         loading.value = false
         error.value = ''
+        hasLoaded = false
+        manuallySelected = false
         return
       }
       if (prev && prev[0] !== cluster) {
-        selectedName.value = (toValue(options.preferred) || '').trim()
+        agents.value = []
+        error.value = ''
+        hasLoaded = false
+        manuallySelected = false
+        selectedName.value = autoSelect ? (toValue(options.preferred) || '').trim() : ''
       }
       void refresh()
     },
@@ -166,8 +203,12 @@ export function useWorkspaceAgents(
   watch(
     () => (toValue(options.preferred) || '').trim(),
     (nextPref) => {
-      if (disposed || !nextPref || selectedName.value) return
-      if (agents.value.length === 0 || agents.value.some((item) => item.name === nextPref)) {
+      if (disposed || !autoSelect || manuallySelected || !nextPref) return
+      if (!hasLoaded && !selectedName.value) {
+        selectedName.value = nextPref
+        return
+      }
+      if (agents.value.some((item) => item.name === nextPref)) {
         selectedName.value = nextPref
       }
     },
@@ -176,6 +217,7 @@ export function useWorkspaceAgents(
   onScopeDispose(() => {
     disposed = true
     loadEpoch++
+    abortLoad()
   })
 
   return {

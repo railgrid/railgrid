@@ -4,8 +4,8 @@
 import { computed, nextTick, onScopeDispose, ref, useId, watch } from 'vue'
 import { Bot, Check, ChevronDown, Loader2, Search } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from './styles'
-import { useAnchoredPopover, usePopupHosting } from '../portalkit/useAnchoredPopover'
 import type { WorkspaceAgentInfo } from './thread'
+import { useAnchoredPopover, usePopupHosting } from '../portalkit/useAnchoredPopover'
 
 const props = withDefaults(defineProps<{
   agents: readonly WorkspaceAgentInfo[]
@@ -29,10 +29,10 @@ const emit = defineEmits<{
 
 ensureAgentUIStyles()
 
-const listboxId = useId()
+const dialogId = useId()
 const query = ref('')
 const searchInputRef = ref<HTMLInputElement | null>(null)
-const popover = useAnchoredPopover({ width: 280, gap: 6, align: props.align })
+const popover = useAnchoredPopover({ width: 280, gap: 6, align: () => props.align })
 const { triggerRef, panelRef, panelStyle } = popover
 const popupHosting = usePopupHosting(triggerRef)
 
@@ -51,16 +51,74 @@ const filteredAgents = computed(() => {
   )
 })
 
+function focusInitialOption(): void {
+  if (showSearch.value && searchInputRef.value) {
+    searchInputRef.value.focus()
+    return
+  }
+  const panel = panelRef.value
+  if (!panel) return
+  const selected = panel.querySelector<HTMLElement>('button[role="option"][aria-selected="true"]')
+  const first = panel.querySelector<HTMLElement>('button[role="option"]:not(:disabled)')
+  ;(selected ?? first ?? panel).focus()
+}
+
+async function openPopover(): Promise<void> {
+  if (props.disabled) return
+  popupHosting.reset()
+  popover.open.value = true
+  await nextTick()
+  if (!popover.open.value) return
+  if (!popupHosting.promote(panelRef.value)) {
+    await nextTick()
+  }
+  if (!popover.open.value) return
+  popover.updatePosition()
+  focusInitialOption()
+}
+
 function togglePopover(): void {
   if (props.disabled) return
-  popover.toggle()
+  if (popover.open.value) {
+    popover.close({ restoreFocus: true })
+    return
+  }
+  void openPopover()
 }
 
 function selectAgent(name: string): void {
+  if (props.disabled) return
   if (name !== props.modelValue) {
     emit('update:modelValue', name)
   }
   popover.close({ restoreFocus: true })
+}
+
+function onPanelKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return
+  const panel = panelRef.value
+  if (!panel) return
+  const options = Array.from(panel.querySelectorAll<HTMLElement>('button[role="option"]:not(:disabled)'))
+  if (!options.length) return
+  const active = document.activeElement
+  const inSearch = active === searchInputRef.value
+  const currentIdx = options.indexOf(active as HTMLElement)
+
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    const nextIdx = inSearch || currentIdx < 0 ? 0 : (currentIdx + 1) % options.length
+    options[nextIdx]?.focus()
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    const nextIdx = currentIdx <= 0 ? options.length - 1 : currentIdx - 1
+    options[nextIdx]?.focus()
+  } else if (!inSearch && event.key === 'Home') {
+    event.preventDefault()
+    options[0]?.focus()
+  } else if (!inSearch && event.key === 'End') {
+    event.preventDefault()
+    options[options.length - 1]?.focus()
+  }
 }
 
 let cleanupListeners: (() => void) | null = null
@@ -71,6 +129,15 @@ function detachListeners(): void {
 }
 
 watch(
+  () => props.disabled,
+  (disabled) => {
+    if (disabled && popover.open.value) {
+      popover.close({ restoreFocus: false })
+    }
+  },
+)
+
+watch(
   popover.open,
   (isOpen) => {
     detachListeners()
@@ -79,25 +146,33 @@ watch(
       return
     }
     const onPointerDown = (event: PointerEvent) => {
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+      if (path.some((node) => node === triggerRef.value || node === panelRef.value)) return
+      const target = event.target as Node | null
+      if (target && (triggerRef.value?.contains(target) || panelRef.value?.contains(target))) return
+      popover.close({ restoreFocus: false })
+    }
+    const onFocusIn = (event: FocusEvent) => {
       const target = event.target as Node | null
       if (!target) return
       if (triggerRef.value?.contains(target) || panelRef.value?.contains(target)) return
       popover.close({ restoreFocus: false })
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape') {
         event.preventDefault()
+        event.stopPropagation()
         popover.close({ restoreFocus: true })
       }
     }
     document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('focusin', onFocusIn, true)
     document.addEventListener('keydown', onKeyDown, true)
     cleanupListeners = () => {
       document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('focusin', onFocusIn, true)
       document.removeEventListener('keydown', onKeyDown, true)
-    }
-    if (showSearch.value) {
-      void nextTick(() => searchInputRef.value?.focus())
     }
   },
   { flush: 'post' },
@@ -115,9 +190,9 @@ onScopeDispose(() => {
       type="button"
       class="k-ai-picker-trigger"
       :disabled="disabled"
-      aria-haspopup="listbox"
+      aria-haspopup="dialog"
       :aria-expanded="popover.open.value"
-      :aria-controls="popover.open.value ? listboxId : undefined"
+      :aria-controls="popover.open.value ? dialogId : undefined"
       :aria-label="label"
       @click="togglePopover"
     >
@@ -135,12 +210,15 @@ onScopeDispose(() => {
     <Teleport :to="popupHosting.host.value">
       <div
         v-if="popover.open.value"
-        :id="listboxId"
+        :id="dialogId"
         ref="panelRef"
-        class="k-ai-picker-popover"
-        :style="panelStyle"
-        role="listbox"
+        class="k-ai-picker-popover k-ai-picker-popover--agent"
+        :popover="popupHosting.modalPopover.value ? 'manual' : undefined"
+        :style="[popupHosting.modalPopover.value ? { inset: 'auto', margin: '0' } : {}, panelStyle]"
+        role="dialog"
+        tabindex="-1"
         :aria-label="label"
+        @keydown="onPanelKeydown"
       >
         <div v-if="showSearch" class="k-ai-picker-popover__search">
           <Search :size="13" class="k-ai-picker-popover__search-icon" aria-hidden="true" />
@@ -154,7 +232,7 @@ onScopeDispose(() => {
           />
         </div>
 
-        <div class="k-ai-picker-popover__list">
+        <div class="k-ai-picker-popover__list" role="listbox" :aria-label="label">
           <div v-if="loading && agents.length === 0" class="k-ai-picker-popover__empty">
             Loading workspace agents…
           </div>

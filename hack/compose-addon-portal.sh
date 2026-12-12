@@ -133,7 +133,7 @@ agentkit_seeds=(
 seeds+=("${agentkit_seeds[@]}")
 while IFS= read -r spec; do
     seeds+=("${spec}")
-done < <(grep -rhoE "from '@portal/[^']+'" "${OUT}/src" | sed -E "s/^from '@portal\/(.*)'$/\1/" | sort -u)
+done < <(grep -rhoE "from ['\"]@portal/[^'\"]+['\"]" "${OUT}/src" | sed -E "s/^from ['\"]@portal\/(.*)['\"]$/\1/" | sort -u)
 perl -e '
     use strict;
     use warnings;
@@ -158,10 +158,11 @@ perl -e '
         open(my $fh, "<", "$src/$rel") or die "export: $rel: $!\n";
         my $text = do { local $/; <$fh> };
         close($fh);
-        die "export: portal/src/$rel imports through an alias the copy cannot resolve\n" if $text =~ /from\s+\x27@\//;
-        while ($text =~ /(?:from|import)\s*\(?\s*\x27(\.{1,2}\/[^\x27?]+)/g) {
+        die "export: portal/src/$rel imports through an alias the copy cannot resolve\n" if $text =~ /from\s+["\x27]@\//;
+        while ($text =~ /(?:from|import)\s*\(?\s*(?:\x27(\.{1,2}\/[^\x27?]+)\x27|"(\.{1,2}\/[^"?]+)")/g) {
+            my $spec = defined($1) ? $1 : $2;
             my @parts;
-            for my $segment (split m{/}, dirname($rel) . "/" . $1) {
+            for my $segment (split m{/}, dirname($rel) . "/" . $spec) {
                 next if $segment eq "." || $segment eq "";
                 if ($segment eq "..") { pop @parts } else { push @parts, $segment }
             }

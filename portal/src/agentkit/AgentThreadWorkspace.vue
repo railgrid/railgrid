@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Canonical: portal/src/agentkit (the console). Add-on bundles import it from source as @portal/agentkit/...
 
-import { computed, ref, useSlots } from 'vue'
+import { computed, onScopeDispose, ref, useId, useSlots, watch } from 'vue'
 import { Bot, PanelLeftClose, PanelLeftOpen } from 'lucide-vue-next'
 import AIConversationDeleteDialog from './AIConversationDeleteDialog.vue'
 import AIConversationHeader from './AIConversationHeader.vue'
@@ -29,6 +29,7 @@ const props = withDefaults(defineProps<{
   showAgentPicker?: boolean
   allowRename?: boolean
   allowDelete?: boolean
+  overlayTarget?: string
   placeholder?: string
   emptyTitle?: string
   emptyDescription?: string
@@ -46,16 +47,17 @@ const props = withDefaults(defineProps<{
   title: 'Threads',
   showRail: true,
   defaultRailOpen: true,
-  railStorageScope: 'agentkit-thread-workspace',
+  railStorageScope: '',
   showAgentPicker: true,
   allowRename: true,
   allowDelete: true,
+  overlayTarget: 'body',
   showComposer: true,
   showActivity: true,
   showReferences: true,
   showGenerativeUI: true,
   fullBleed: true,
-  hideHostOverlay: true,
+  hideHostOverlay: undefined,
   theme: undefined,
   composerDisabled: false,
 })
@@ -73,8 +75,10 @@ ensureAgentUIStyles()
 
 const slots = useSlots()
 const railRef = ref<InstanceType<typeof AIConversationRail> | null>(null)
+const railPanelId = `k-ai-thread-workspace-rail-${useId()}`
 const actioningThreadID = ref('')
 
+let dialogEpoch = 0
 const renameTarget = ref<{ id: string; title: string } | null>(null)
 const renameBusy = ref(false)
 const renameError = ref('')
@@ -86,14 +90,30 @@ const deleteError = ref('')
 const resolvedAgentName = computed(() => props.agentName ?? props.thread.agentName.value)
 const railExpanded = computed(() => railRef.value?.expanded ?? props.defaultRailOpen)
 
+const resolvedRailStorageScope = computed(() =>
+  props.railStorageScope
+  || [props.thread.ctx.value?.cluster, props.thread.ctx.value?.addon, 'agentkit-thread-workspace']
+    .filter(Boolean)
+    .join(':'),
+)
+
 const railThreads = computed<AIConversationItem[]>(() =>
-  props.thread.sessions.value.map((session) => ({
-    id: session.id,
-    title: sessionDisplayTitle(session),
-    createdAt: session.createdAt,
-    updatedAt: session.updatedAt,
-    status: session.activeTurnStatus === 'running' || session.activeTurnStatus === 'queued' ? 'active' : undefined,
-  })),
+  props.thread.sessions.value.map((session) => {
+    const isLiveActive =
+      session.id === props.thread.sessionID.value && Boolean(props.thread.activeTurn.value)
+    const isTurnActive =
+      session.activeTurnStatus === 'running'
+      || session.activeTurnStatus === 'queued'
+      || session.activeTurnStatus === 'waiting'
+      || isLiveActive
+    return {
+      id: session.id,
+      title: sessionDisplayTitle(session),
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+      status: isTurnActive ? 'active' : undefined,
+    }
+  }),
 )
 
 const railCapabilities = computed<AIConversationRailCapabilities>(() => ({
@@ -121,8 +141,13 @@ function toggleRail(): void {
 }
 
 async function handleSelectSession(id: string): Promise<void> {
+  if (id === props.thread.sessionID.value && !props.thread.error.value) {
+    return
+  }
   await props.thread.selectSession(id)
-  emit('select-session', id)
+  if (props.thread.sessionID.value === id && !props.thread.error.value) {
+    emit('select-session', id)
+  }
 }
 
 function handleNewSession(): void {
@@ -131,125 +156,196 @@ function handleNewSession(): void {
 }
 
 function openRenameDialog(id: string): void {
+  if (renameBusy.value || deleteBusy.value) return
   const existing = props.thread.sessions.value.find((item) => item.id === id)
+  deleteTarget.value = null
+  deleteError.value = ''
   renameError.value = ''
   renameTarget.value = { id, title: existing?.title?.trim() ?? '' }
 }
 
+function closeRenameDialog(): void {
+  if (renameBusy.value) return
+  renameTarget.value = null
+  renameError.value = ''
+}
+
 async function submitRename(nextTitle: string): Promise<void> {
   const target = renameTarget.value
-  if (!target || renameBusy.value) return
+  if (!target || renameBusy.value || deleteBusy.value) return
+  const epochAtStart = dialogEpoch
   renameBusy.value = true
   renameError.value = ''
   actioningThreadID.value = target.id
-  const updated = await props.thread.renameSession(target.id, nextTitle)
-  renameBusy.value = false
-  actioningThreadID.value = ''
-  if (!updated) {
-    renameError.value = props.thread.error.value || 'Could not rename thread.'
-    return
+  try {
+    const updated = await props.thread.renameSession(target.id, nextTitle)
+    if (epochAtStart !== dialogEpoch || renameTarget.value !== target) return
+    if (!updated) {
+      renameError.value = 'Could not rename thread.'
+      return
+    }
+    renameTarget.value = null
+    emit('rename-session', target.id, updated.title ?? nextTitle)
+  } catch (err) {
+    if (epochAtStart !== dialogEpoch || renameTarget.value !== target) return
+    renameError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    if (epochAtStart === dialogEpoch) {
+      renameBusy.value = false
+      if (actioningThreadID.value === target.id) {
+        actioningThreadID.value = ''
+      }
+    }
   }
-  renameTarget.value = null
-  emit('rename-session', target.id, updated.title ?? nextTitle)
 }
 
 function openDeleteDialog(id: string): void {
+  if (renameBusy.value || deleteBusy.value) return
   const existing = props.thread.sessions.value.find((item) => item.id === id)
+  renameTarget.value = null
+  renameError.value = ''
   deleteError.value = ''
   deleteTarget.value = { id, title: sessionDisplayTitle(existing) }
 }
 
+function closeDeleteDialog(): void {
+  if (deleteBusy.value) return
+  deleteTarget.value = null
+  deleteError.value = ''
+}
+
 async function submitDelete(): Promise<void> {
   const target = deleteTarget.value
-  if (!target || deleteBusy.value) return
+  if (!target || deleteBusy.value || renameBusy.value) return
+  const epochAtStart = dialogEpoch
   deleteBusy.value = true
   deleteError.value = ''
   actioningThreadID.value = target.id
-  const ok = await props.thread.deleteSession(target.id)
-  deleteBusy.value = false
-  actioningThreadID.value = ''
-  if (!ok) {
-    deleteError.value = props.thread.error.value || 'Could not delete thread.'
-    return
+  try {
+    const ok = await props.thread.deleteSession(target.id)
+    if (epochAtStart !== dialogEpoch || deleteTarget.value !== target) return
+    if (!ok) {
+      deleteError.value = 'Could not delete thread.'
+      return
+    }
+    deleteTarget.value = null
+    emit('delete-session', target.id)
+  } catch (err) {
+    if (epochAtStart !== dialogEpoch || deleteTarget.value !== target) return
+    deleteError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    if (epochAtStart === dialogEpoch) {
+      deleteBusy.value = false
+      if (actioningThreadID.value === target.id) {
+        actioningThreadID.value = ''
+      }
+    }
   }
-  deleteTarget.value = null
-  emit('delete-session', target.id)
 }
+
+watch(
+  [() => props.thread.agentName.value, () => props.thread.ctx.value?.cluster],
+  () => {
+    dialogEpoch++
+    actioningThreadID.value = ''
+    renameTarget.value = null
+    renameBusy.value = false
+    renameError.value = ''
+    deleteTarget.value = null
+    deleteBusy.value = false
+    deleteError.value = ''
+  },
+)
+
+onScopeDispose(() => {
+  dialogEpoch++
+})
 </script>
 
 <template>
   <div class="k-ai-thread-workspace" :class="{ 'k-ai-thread-workspace--full-bleed': fullBleed }">
+    <AIConversationHeader :aria-label="headerTitle">
+      <slot v-if="slots.header" name="header" :rail-expanded="railExpanded" :toggle-rail="toggleRail" />
+      <template v-else>
+        <div class="k-ai-thread-workspace__header-start">
+          <button
+            v-if="showRail"
+            type="button"
+            class="k-ai-thread-workspace__rail-toggle"
+            :aria-expanded="railExpanded"
+            :aria-controls="railRef?.panelID || railPanelId"
+            :aria-label="railExpanded ? 'Hide threads sidebar' : 'Show threads sidebar'"
+            :title="railExpanded ? 'Hide threads sidebar' : 'Show threads sidebar'"
+            @click="toggleRail"
+          >
+            <PanelLeftClose v-if="railExpanded" :size="16" :stroke-width="1.8" aria-hidden="true" />
+            <PanelLeftOpen v-else :size="16" :stroke-width="1.8" aria-hidden="true" />
+          </button>
+          <span v-if="showRail" class="k-ai-conversation-header__divider" aria-hidden="true" />
+
+          <AIConversationIdentity>
+            <template #icon>
+              <slot name="icon">
+                <Bot :size="16" :stroke-width="1.8" aria-hidden="true" />
+              </slot>
+            </template>
+            <template #title>
+              <slot name="title">
+                <span class="k-ai-thread-workspace__title">{{ headerTitle }}</span>
+              </slot>
+            </template>
+            <template v-if="slots.context || hasAgentContext || subtitle" #context>
+              <slot name="context">
+                <AgentPicker
+                  v-if="hasAgentContext"
+                  :agents="agents"
+                  :model-value="resolvedAgentName"
+                  :loading="agentsLoading"
+                  @update:model-value="emit('update:agentName', $event)"
+                />
+                <span v-else-if="subtitle" class="k-ai-thread-workspace__subtitle">{{ subtitle }}</span>
+              </slot>
+            </template>
+          </AIConversationIdentity>
+        </div>
+
+        <div v-if="slots['header-actions']" class="k-ai-thread-workspace__header-actions">
+          <slot name="header-actions" />
+        </div>
+      </template>
+    </AIConversationHeader>
+
     <AIConversationLayout>
       <AIConversationRail
         v-if="showRail"
         ref="railRef"
+        :panelId="railPanelId"
         :threads="railThreads"
         :activeThreadID="thread.sessionID.value"
+        :selectingThreadID="thread.loading.value ? thread.sessionID.value : ''"
         :loading="thread.sessionsLoading.value"
         :busy="thread.busy.value"
         :actioningThreadID="actioningThreadID"
         :capabilities="railCapabilities"
         :labels="railLabels"
-        :storageScope="railStorageScope"
+        :storageScope="resolvedRailStorageScope"
         :defaultAnchored="defaultRailOpen"
+        :overlayTarget="overlayTarget"
         @select="handleSelectSession"
         @create="handleNewSession"
         @rename="openRenameDialog"
         @delete="openDeleteDialog"
       />
 
+      <button
+        v-if="showRail && railRef?.mobileOpen"
+        type="button"
+        class="k-ai-thread-workspace__backdrop"
+        aria-label="Close threads sidebar"
+        @click="railRef?.close()"
+      />
+
       <div class="k-ai-thread-workspace__main">
-        <AIConversationHeader :aria-label="headerTitle">
-          <slot v-if="slots.header" name="header" :rail-expanded="railExpanded" :toggle-rail="toggleRail" />
-          <template v-else>
-            <div class="k-ai-thread-workspace__header-start">
-              <button
-                v-if="showRail"
-                type="button"
-                class="k-ai-thread-workspace__rail-toggle"
-                :aria-expanded="railExpanded"
-                :aria-controls="railRef?.panelID"
-                :aria-label="railExpanded ? 'Hide threads sidebar' : 'Show threads sidebar'"
-                :title="railExpanded ? 'Hide threads sidebar' : 'Show threads sidebar'"
-                @click="toggleRail"
-              >
-                <PanelLeftClose v-if="railExpanded" :size="16" :stroke-width="1.8" aria-hidden="true" />
-                <PanelLeftOpen v-else :size="16" :stroke-width="1.8" aria-hidden="true" />
-              </button>
-              <span v-if="showRail" class="k-ai-conversation-header__divider" aria-hidden="true" />
-
-              <AIConversationIdentity>
-                <template #icon>
-                  <slot name="icon">
-                    <Bot :size="16" :stroke-width="1.8" aria-hidden="true" />
-                  </slot>
-                </template>
-                <template #title>
-                  <slot name="title">
-                    <span class="k-ai-thread-workspace__title">{{ headerTitle }}</span>
-                  </slot>
-                </template>
-                <template v-if="slots.context || hasAgentContext || subtitle" #context>
-                  <slot name="context">
-                    <AgentPicker
-                      v-if="hasAgentContext"
-                      :agents="agents"
-                      :model-value="resolvedAgentName"
-                      :loading="agentsLoading"
-                      @update:model-value="emit('update:agentName', $event)"
-                    />
-                    <span v-else-if="subtitle" class="k-ai-thread-workspace__subtitle">{{ subtitle }}</span>
-                  </slot>
-                </template>
-              </AIConversationIdentity>
-            </div>
-
-            <div v-if="slots['header-actions']" class="k-ai-thread-workspace__header-actions">
-              <slot name="header-actions" />
-            </div>
-          </template>
-        </AIConversationHeader>
-
         <div class="k-ai-thread-workspace__body">
           <AgentThread
             :thread="thread"
@@ -310,20 +406,24 @@ async function submitDelete(): Promise<void> {
 
     <AIConversationRenameDialog
       v-if="renameTarget"
+      :key="renameTarget.id"
       :title="renameTarget.title"
       :busy="renameBusy"
       :error="renameError"
+      :overlay-target="overlayTarget"
       @save="submitRename"
-      @close="renameTarget = null"
+      @close="closeRenameDialog"
     />
 
     <AIConversationDeleteDialog
       v-if="deleteTarget"
+      :key="deleteTarget.id"
       :item-title="deleteTarget.title"
       :busy="deleteBusy"
       :error="deleteError"
+      :overlay-target="overlayTarget"
       @confirm="submitDelete"
-      @close="deleteTarget = null"
+      @close="closeDeleteDialog"
     />
   </div>
 </template>

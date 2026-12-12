@@ -567,8 +567,10 @@ function renameThread(threadID: string): void {
 
 function deleteThread(threadID: string): void {
   if (!capabilities.value.delete || props.disabled || props.busy || props.actioningThreadID) return
+  const returnFocus = contextMenuReturnFocus.value
+  closeContextMenu()
+  returnFocus?.focus()
   emit('delete', threadID)
-  closeContextMenu(true)
 }
 
 function clampContextMenuPosition(left: number, top: number, menuWidth: number, menuHeight: number): { left: number; top: number } {
@@ -716,11 +718,18 @@ onBeforeUnmount(() => {
   window.removeEventListener('scroll', dismissContextMenu, true)
 })
 
+const inlineActionCount = computed(() =>
+  Number(Boolean(capabilities.value.pin))
+  + Number(Boolean(capabilities.value.archive))
+  + Number(Boolean(capabilities.value.delete)),
+)
+
 defineExpose({
   open: () => open(false),
   openAndFocus: () => open(true),
   close,
   expanded: visibleExpanded,
+  mobileOpen,
   layoutWidth,
   panelID: props.panelId,
   toggle: togglePanel,
@@ -826,7 +835,8 @@ defineExpose({
                 <li v-for="thread in section.threads" :key="thread.id">
                   <div
                     class="k-ai-conversation-rail__item"
-                    :class="{ 'is-active': activeThreadID === thread.id, 'is-running': thread.status === 'active', 'has-actions': capabilities.pin || capabilities.archive || capabilities.delete }"
+                    :class="{ 'is-active': activeThreadID === thread.id, 'is-running': thread.status === 'active', 'has-actions': inlineActionCount > 0 }"
+                    :style="inlineActionCount > 0 ? { '--k-ai-rail-action-count': String(inlineActionCount) } : undefined"
                     @mouseenter="hoveredThreadID = thread.id"
                     @mouseleave="hoveredThreadID = ''"
                     @focusin="focusedThreadID = thread.id"
@@ -846,7 +856,7 @@ defineExpose({
                       @keydown="handleThreadKeydown($event, thread.id)"
                     >
                       <span v-if="unreadThreadIDSet.has(thread.id) && thread.status !== 'active'" class="k-ai-conversation-rail__unread" :aria-label="labels.unread" />
-                      <span v-else class="k-ai-conversation-rail__unread k-ai-conversation-rail__unread--empty" aria-hidden="true" />
+                      <span v-else-if="capabilities.unread" class="k-ai-conversation-rail__unread k-ai-conversation-rail__unread--empty" aria-hidden="true" />
                       <AIOverflowTitle class="k-ai-conversation-rail__item-title" :text="displayTitle(thread)" :active="hoveredThreadID === thread.id || focusedThreadID === thread.id" />
                       <Loader2 v-if="threadIsBusy(thread)" class="k-ai-conversation-rail__item-spinner" :stroke-width="1.75" :aria-label="thread.status === 'active' ? 'Running' : labels.updating" />
                     </button>

@@ -344,15 +344,36 @@ test('editSession and discardSession post edit-session and discard-session verbs
     'workspace-assistant',
   )
 
-  const updated = await client.editSession('s-1', { title: 'Renamed thread' })
+  const updated = await client.editSession(' s-1 ', { title: 'Renamed thread', sessionID: 'other-id' })
   assert.equal(updated.title, 'Renamed thread')
   assert.match(calls[0].url, /\/edit-session$/)
   assert.deepEqual(calls[0].body, { input: { sessionID: 's-1', title: 'Renamed thread' } })
 
-  await client.discardSession('s-1')
+  await client.discardSession(' s-1 ')
   assert.match(calls[1].url, /\/discard-session$/)
   assert.deepEqual(calls[1].body, { input: { sessionID: 's-1' } })
 
   await assert.rejects(() => client.editSession('', { title: 'Nope' }), /sessionID/)
+  await assert.rejects(() => client.editSession('   ', { title: 'Nope' }), /sessionID/)
   await assert.rejects(() => client.discardSession(''), /sessionID/)
+  await assert.rejects(() => client.discardSession('   '), /sessionID/)
+
+  const badClient = createAgentChatClient(
+    {
+      cluster: 'c1',
+      async fetch(url) {
+        if (String(url).includes('/create-session')) {
+          return new Response('<html>login</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+        }
+        if (String(url).includes('/edit-session')) {
+          return jsonResponse({ result: {} })
+        }
+        return new Response('', { status: 200 })
+      },
+    },
+    'workspace-assistant',
+  )
+  await assert.rejects(() => badClient.createSession({}), /valid JSON object/)
+  await assert.rejects(() => badClient.editSession('s-1', { title: 'x' }), /invalid session response/)
+  await assert.rejects(() => badClient.discardSession('s-1'), /valid JSON object/)
 })

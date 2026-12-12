@@ -52,10 +52,11 @@ Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops, regex Mar
 - **Recommended (Full-Page Conversational Workspaces) — `<AgentThreadWorkspace>` + `useWorkspaceAgents` (`@portal/agentkit/AgentThreadWorkspace.vue` + `@portal/agentkit/thread`):**
   - `useWorkspaceAgents(() => props.ctx)` lists workspace `Agent` CRs (`agents.ai.railgrid.ai/v1alpha1`) and tracks `agents`, `selectedName`, `selected`, `loading`, and `error`.
   - `useAgentThread(() => props.ctx, { agent: workspaceAgents.selectedName, autoSelectLatest: true, returnTo: () => props.ctx?.subPath })` manages sessions, atomic snapshots, SSE reconnects (`lastSeq`), optimistic user turns, Approval/Ask-User responses (`respond`), `send`, `steer`, `continueTurn`, `interrupt`, `renameSession`, `deleteSession`, `citationIndex`, and `uiArtifacts`.
-  - `<AgentThreadWorkspace>` renders the canonical **Agents → Threads** shell automatically: a collapsible left threads rail (with search, `+ New thread`, rename dialog, and delete confirmation), a clean header with rail toggle, active thread title, and `<AgentPicker>`, plus full-bleed layout (`fullBleed = true`) and host assistant-overlay suppression (`hideHostOverlay = true`). Customize via `#header-actions`, `#icon`, `#title`, `#context` (or `#header` to replace the entire bar) plus all `<AgentThread>` domain slots (`#empty`, `#composer-before`, `#composer-actions`, `#composer`, `#message-actions`, `#turn`, `#tool-call`, `#tool-details`, `#assistant-message`, `#tool-ui`, `#request`):
+  - `<AgentThreadWorkspace>` renders the canonical **Agents → Threads** shell automatically: a collapsible left threads rail (with search, `+ New thread`, rename dialog, and delete confirmation), a clean header with rail toggle, active thread title, and `<AgentPicker>`, plus full-bleed layout (`fullBleed = true`, scope-isolated via optional `rail-storage-scope` and `overlay-target`) and host assistant-overlay suppression (`hideHostOverlay` defaults to `undefined`, matching `<AgentThread>`'s `hideHostOverlay ?? fullBleed`). Customize via `#header-actions`, `#icon`, `#title`, `#context` (or `#header` to replace the entire bar) plus all `<AgentThread>` domain slots (`#empty`, `#composer-before`, `#composer-actions`, `#composer`, `#message-actions`, `#turn`, `#user-message`, `#tool-call`, `#tool-details`, `#assistant-message`, `#tool-ui`, `#request`):
 
   ```vue
   <script setup lang="ts">
+  import type { AddonContext } from '@portal/addons/addonContext'
   import AgentThreadWorkspace from '@portal/agentkit/AgentThreadWorkspace.vue'
   import { useAgentThread, useWorkspaceAgents } from '@portal/agentkit/thread'
 
@@ -84,7 +85,7 @@ Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops, regex Mar
         <div class="k-ai-thread__empty">
           <h2 class="k-ai-thread__empty-title">What would you like to know?</h2>
           <div class="k-ai-chip-row k-ai-chip-row--centered">
-            <button class="k-ai-chip" :disabled="busy" @click="send('Top revenue drivers')">
+            <button class="k-ai-chip" type="button" :disabled="busy" @click="send('Top revenue drivers')">
               Top revenue drivers
             </button>
           </div>
@@ -92,7 +93,7 @@ Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops, regex Mar
       </template>
       <template #composer-before="{ send, busy }">
         <div v-if="thread.messages.value.length" class="k-ai-chip-row">
-          <button class="k-ai-chip" :disabled="busy" @click="send('Summarize as table')">
+          <button class="k-ai-chip" type="button" :disabled="busy" @click="send('Summarize as table')">
             Summarize as table
           </button>
         </div>
@@ -101,7 +102,7 @@ Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops, regex Mar
         <button class="k-ai-chip" type="button" :disabled="busy" @click="toggleMode">Mode</button>
       </template>
       <template #message-actions="{ message, references }">
-        <button v-if="message.content" class="k-btn k-btn--ghost" @click="saveInsight(message, references)">
+        <button v-if="message.content" class="k-btn k-btn--ghost" type="button" @click="saveInsight(message, references)">
           Save as Insight
         </button>
       </template>

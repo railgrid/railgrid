@@ -133,6 +133,8 @@ test('composable AgentThread UI files follow quickstart bundling and Violet Circ
     'AgentPicker.vue',
     'AgentSessionPicker.vue',
     'AIConversationDeleteDialog.vue',
+    'AIConversationRenameDialog.vue',
+    'AIOverflowTitle.vue',
     'AgentMarkdown.vue',
     'AgentRequestCard.vue',
     'AgentGenerativeUIView.vue',
@@ -251,11 +253,15 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 79\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*79;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 80\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*80;/)
   assert.match(threadCss, /\.k-ai-thread-workspace--full-bleed\b/)
   assert.match(threadCss, /\.k-ai-picker-popover\b/)
-  assert.match(threadCss, /\.k-ai-confirm-dialog\b/)
+  assert.match(threadCss, /\.k-ai-dialog\b/)
+  assert.doesNotMatch(threadCss, /:where\(\.(?:k-modal|k-input)\b/, 'thread.css must not emit unlayered .k-modal* or .k-input overrides')
+
+  const deleteDialogSrc = await readFile(path.join(here, 'AIConversationDeleteDialog.vue'), 'utf8')
+  assert.doesNotMatch(deleteDialogSrc, /focus\(\)\s*\?\?/, 'AIConversationDeleteDialog must never use ?? on .focus()')
 
   const workspaceSrc = await readFile(path.join(here, 'AgentThreadWorkspace.vue'), 'utf8')
   assert.match(workspaceSrc, /v-if="slots\['tool-call'\]"/, 'AgentThreadWorkspace must conditionally forward AgentThread slots so defaults stay intact')

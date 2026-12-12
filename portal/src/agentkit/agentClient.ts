@@ -326,8 +326,8 @@ function nextClientRequestID(): string {
 export interface AgentChatClient {
   listSessions(input?: { limit?: number; archived?: boolean; continue?: string }, signal?: AbortSignal): Promise<AgentSession[]>
   createSession(input?: { id?: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown> }): Promise<AgentSession>
-  editSession(sessionID: string, input: { title?: string; model?: string; settings?: Record<string, unknown>; archived?: boolean }): Promise<AgentSession>
-  discardSession(sessionID: string): Promise<void>
+  editSession(sessionID: string, input: { title?: string; model?: string; settings?: Record<string, unknown>; archived?: boolean }, signal?: AbortSignal): Promise<AgentSession>
+  discardSession(sessionID: string, signal?: AbortSignal): Promise<void>
   getSnapshot(sessionID: string, input?: { after?: number; before?: number; limit?: number }, signal?: AbortSignal): Promise<AgentSessionSnapshot>
   sendTurn(sessionID: string, content: string, opts?: { clientRequestID?: string; attachments?: string[]; skills?: string[]; data?: Record<string, unknown> }): Promise<AgentTurn | unknown>
   steer(sessionID: string, content: string, opts?: { turnID?: string; clientRequestID?: string }): Promise<Item>
@@ -373,18 +373,41 @@ export function createAgentChatClient(
       signal,
     })
     const text = await response.text()
-    let envelope: Envelope<T> | null = null
-    try {
-      envelope = text ? JSON.parse(text) as Envelope<T> : null
-    } catch {
-      envelope = null
+    let parsed: unknown = null
+    let parseFailed = false
+    if (text.trim()) {
+      try {
+        parsed = JSON.parse(text) as unknown
+      } catch {
+        parseFailed = true
+      }
     }
+    const envelope = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? parsed as Envelope<T>
+      : null
     if (!response.ok || envelope?.error) {
       const msg = envelope?.error?.message || envelope?.message || text.trim() || `HTTP ${response.status}`
       const code = envelope?.error?.code || envelope?.reason || ''
       throw new AgentChatError(response.status, msg, code)
     }
-    return (envelope?.result ?? ({} as T)) as T
+    if (parseFailed || (text.trim() && !envelope) || (response.status !== 204 && !text.trim())) {
+      throw new AgentChatError(response.status, 'Response was not a valid JSON object', 'INVALID_JSON')
+    }
+    if (envelope && 'result' in envelope) {
+      return (envelope.result ?? ({} as T)) as T
+    }
+    if (response.status === 204) {
+      return {} as T
+    }
+    throw new AgentChatError(response.status, 'Response did not include a result field', 'INVALID_RESPONSE')
+  }
+
+  function requireAgentSession(res: unknown, action: string): AgentSession {
+    const bag = record(res)
+    if (typeof bag.id !== 'string' || !bag.id.trim()) {
+      throw new AgentChatError(200, `${action} returned an invalid session response`, 'INVALID_RESPONSE')
+    }
+    return res as AgentSession
   }
 
   return {
@@ -394,17 +417,21 @@ export function createAgentChatClient(
     },
 
     async createSession(input = {}) {
-      return await postVerb<AgentSession>('create-session', input)
+      const res = await postVerb<unknown>('create-session', input)
+      return requireAgentSession(res, 'createSession')
     },
 
-    async editSession(sessionID, input) {
-      if (!sessionID) throw new Error('editSession requires a sessionID')
-      return await postVerb<AgentSession>('edit-session', { sessionID, ...input })
+    async editSession(sessionID, input, signal) {
+      const sid = sessionID.trim()
+      if (!sid) throw new AgentChatError(0, 'editSession requires a sessionID')
+      const res = await postVerb<unknown>('edit-session', { ...input, sessionID: sid }, signal)
+      return requireAgentSession(res, 'editSession')
     },
 
-    async discardSession(sessionID) {
-      if (!sessionID) throw new Error('discardSession requires a sessionID')
-      await postVerb<Record<string, unknown>>('discard-session', { sessionID })
+    async discardSession(sessionID, signal) {
+      const sid = sessionID.trim()
+      if (!sid) throw new AgentChatError(0, 'discardSession requires a sessionID')
+      await postVerb<unknown>('discard-session', { sessionID: sid }, signal)
     },
 
     async getSnapshot(sessionID, input = {}, signal) {
