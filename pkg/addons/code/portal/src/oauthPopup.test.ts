@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readOAuthResult } from './oauthPopup'
 
 const ORIGIN = 'https://console.example'
-const CALLBACK = '/services/portal/addons/code/oauth-callback'
+const CALLBACK = '/addons/code/oauth-callback'
 
 function popup(options: { origin?: string; pathname?: string; readyState?: string; json?: string | null; throws?: boolean }): Window {
   const location = {
@@ -30,7 +30,7 @@ describe('readOAuthResult', () => {
   it('waits while the popup is on GitHub or still loading', () => {
     expect(readOAuthResult(popup({ throws: true }), ORIGIN)).toBeNull()
     expect(readOAuthResult(popup({ origin: 'https://github.com' }), ORIGIN)).toBeNull()
-    expect(readOAuthResult(popup({ pathname: '/services/portal/addons/code/oauth-start' }), ORIGIN)).toBeNull()
+    expect(readOAuthResult(popup({ pathname: '/addons/code/oauth-start' }), ORIGIN)).toBeNull()
     expect(readOAuthResult(popup({ readyState: 'loading' }), ORIGIN)).toBeNull()
   })
 

@@ -3,9 +3,12 @@ name: Publish add-on scaffold
 # Publishes the add-on scaffold, a standalone Go project new add-ons start
 # from, to its own read-only repository (railgrid/scaffold-addon), tagged the
 # same as the railgrid release it was made from. The scaffold comes in three
-# flavours, each a branch and a tag line of that repository, the names the
-# add-on Templates pin (pkg/addons/infrastructure/assets/templates, checked
-# by hack/addon-dev-scaffold.sh):
+# flavours, each a branch and a tag line of that repository. The add-on
+# Templates (pkg/addons/infrastructure/assets/templates) name a flavour, not
+# a ref: a release resolves ${railgrid.scaffold.<flavour>} to the flavour's
+# tag of its own version, which this workflow creates from the same commit;
+# any other build to the flavour's branch, the newest release's export
+# (pkg/addons/infrastructure/utils/catalog/scaffold.go):
 #
 #   flavour   branch     tag
 #   base      main       <release tag>

@@ -598,4 +598,31 @@ describe('reducer', () => {
     expect(activeTurn(state)).toBeUndefined()
     expect(project(state)[0].progress?.status).toBe('completed')
   })
+
+  it('propagates item.data.stopReason onto the projected assistant message', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', {
+        item: {
+          id: 'u1', seq: ++itemSeq, sessionID: 's1', turnID: 't1',
+          type: 'user_message', role: 'user', status: 'completed', content: 'Build an app', createdAt: at(1),
+        },
+      }),
+      ev('item.completed', {
+        item: {
+          id: 'm1', seq: ++itemSeq, sessionID: 's1', turnID: 't1',
+          type: 'agent_message', role: 'assistant', phase: 'final', status: 'completed',
+          content: '[stopped: reached the tool-call limit for one turn]',
+          data: { stopReason: 'tool_limit' },
+          createdAt: at(2),
+        },
+      }),
+      ev('turn.completed', { turn: turn('t1', 'completed') }, { turnID: 't1' }),
+    ])
+
+    const projected = project(state)
+    expect(projected[1].stopReason).toBe('tool_limit')
+  })
 })

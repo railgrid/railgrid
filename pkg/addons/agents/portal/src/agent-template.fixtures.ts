@@ -420,7 +420,9 @@ export const fixtures: unknown = [
             "background": {}
           },
           "memory": {},
-          "limits": {},
+          "limits": {
+            "maxToolTurns": 150
+          },
           "autonomy": "ask"
         }
       }
@@ -453,7 +455,9 @@ export const fixtures: unknown = [
           "background": {}
         },
         "memory": {},
-        "limits": {},
+        "limits": {
+          "maxToolTurns": 150
+        },
         "autonomy": "ask"
       }
     },

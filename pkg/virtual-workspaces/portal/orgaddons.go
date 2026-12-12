@@ -58,7 +58,7 @@ import (
 // Only main.js is served for an organization's add-on: it is the one file
 // the approval names, and a second script file would be code nobody
 // approved. The bundle carries everything else (styles, images) inside it.
-const OrganizationAddonsPrefix = PathPrefix + "/organization-addons/"
+const OrganizationAddonsPrefix = "/organization-addons/"
 
 const (
 	// addonScriptGrantTTL is how long an address the extensions virtual

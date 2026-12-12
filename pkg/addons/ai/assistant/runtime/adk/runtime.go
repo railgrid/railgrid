@@ -421,7 +421,7 @@ func (t *turnState) outcome(ctx context.Context, reason error) (runtime.Outcome,
 		}
 		if t.sink != nil {
 			if err := t.sink.AssistantMessage(ctx, runtime.AssistantMessage{
-				Content: toolLimitNotice, Phase: assistant.PhaseFinal,
+				Content: toolLimitNotice, Phase: assistant.PhaseFinal, StopReason: runtime.StopReasonToolLimit,
 			}); err != nil {
 				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 					out.Status = runtime.StatusCanceled

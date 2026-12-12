@@ -774,7 +774,7 @@ export function useAgentThread(
   }))
 
   const busy = computed(() => Boolean(sending.value || activeTurn.value))
-  const canContinue = computed(() => canContinueTurn(latestTurn.value, activeTurn.value))
+  const canContinue = computed(() => canContinueTurn(latestTurn.value, activeTurn.value, messages.value))
 
   watch(
     [cluster, agentName],

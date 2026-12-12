@@ -27,7 +27,10 @@
 
 set -o errexit -o nounset -o pipefail
 
-DEV_URL="${DEV_URL:-https://console.127.0.0.1.sslip.io:6443}"
+# DEV_URL is the console, the hub's own address. API_URL is kcp, where every
+# /services path is, the sign-in included.
+DEV_URL="${DEV_URL:-https://console.127.0.0.1.sslip.io:8443}"
+API_URL="${API_URL:-https://api.127.0.0.1.sslip.io:6443}"
 DEV_USER="${DEV_USER:-admin@example.com}"
 DEV_PASSWORD="${DEV_PASSWORD:-password}"
 
@@ -42,7 +45,7 @@ sign_in() {
   trap "rm -f '$jar'" RETURN
   # The hub redirects to Dex, which lands on its login form.
   url="$(curl -fsSk -c "$jar" -b "$jar" -L -o /dev/null -w '%{url_effective}' \
-    "$DEV_URL/services/authentication/authorize?p=1&s=dev-addon&v=$(openssl rand -hex 32)")"
+    "$API_URL/services/authentication/authorize?p=1&s=dev-addon&v=$(openssl rand -hex 32)")"
   # Posting the form leads, over a few redirects, to the callback the login
   # was started for. That one is not followed: it carries the answer.
   url="$(curl -fsSk -c "$jar" -b "$jar" -o /dev/null -w '%{redirect_url}' \
@@ -65,7 +68,7 @@ sign_in() {
 # k PATH ARGS... is kubectl as the dev user against kcp at PATH.
 k() {
   local path="$1"; shift
-  kubectl --server="$DEV_URL$path" --token="$TOKEN" --insecure-skip-tls-verify "$@"
+  kubectl --server="$API_URL$path" --token="$TOKEN" --insecure-skip-tls-verify "$@"
 }
 
 # retry COMMAND... until it prints something; a first sign-in provisions the

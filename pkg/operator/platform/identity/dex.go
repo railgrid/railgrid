@@ -140,7 +140,7 @@ func (r *reconciler) reconcileDex(ctx context.Context, p *operatorv1alpha1.Platf
 	rendered, err := dexConfig{
 		issuer:      issuer,
 		clientID:    clientID,
-		externalURL: p.Spec.ExternalURL,
+		externalURL: p.Spec.APIURL,
 		connectors:  connectors,
 		static:      static,
 	}.render()

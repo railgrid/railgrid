@@ -96,7 +96,7 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
     'useRoute', 'useRouter', 'Hexagon', 'Loader2', 'AIPaneDivider',
     'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog',
     'coreAddonScript', 'loadAddonScript', 'offerAssistantEvent',
-    'pageResource',
+    'pageResource', 'getActiveAddonViewState',
     'gettingStartedFocused', 'useLayoutInsets', 'useScopedNavigation',
     'toastBottomOffsetPx', 'maxSidePanelWidth', 'resizeSidePanel',
     'portalRoutePath', 'InlineNotification', 'useAddonsStore',
@@ -117,7 +117,7 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
     },
     () => null, () => [],
     () => ({ tag: 'railgrid-addon-agents' }), overrides.loadAddonScript ?? (async () => {}), () => false,
-    () => null,
+    () => null, () => undefined,
     ref(false), () => insets, () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => 16, maxSidePanelWidth, resizeSidePanel,
     p => p, {}, () => addons,
@@ -387,4 +387,28 @@ test('AgentsOverlay aborts mounting if panelVisible flips false while loadAddonS
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(s.getElement(), null)
   assert.equal(s.elements.length, 0)
+})
+
+test('AgentsOverlay refreshes mounted context when route changes while open and hides protruding resize grip svg', async () => {
+  assert.match(style, /\.agents-overlay-panel \.agents-overlay-resize :deep\(svg\)\s*\{\s*display:\s*none;\s*\}/)
+  const s = setup({ open: true, routeName: 'addon' })
+  s.route.params = { addon: 'agents', subPath: ['projects'] }
+  s.route.path = '/org-1/ws-1/addons/agents/projects'
+  await s.attach()
+  const el = s.getElement()
+  const initialContext = el.railgridContext
+  const initialFetch = initialContext.fetch
+
+  s.route.params = { addon: 'infrastructure', subPath: ['instances', 'checkout'] }
+  s.route.path = '/org-1/ws-1/addons/infrastructure/instances/checkout'
+  await nextTick()
+
+  assert.notEqual(el.railgridContext, initialContext)
+  assert.equal(el.railgridContext.fetch, initialFetch)
+  assert.deepEqual(el.railgridContext.overlay.pageContext(), {
+    workspace: 'Workspace 1',
+    addon: 'infrastructure',
+    path: '/org-1/ws-1/addons/infrastructure/instances/checkout',
+    view: 'instances/checkout',
+  })
 })

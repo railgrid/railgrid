@@ -226,6 +226,7 @@ export interface ChatMessage {
   skills?: string[]
   createdAt?: string
   error?: string
+  stopReason?: string
   turnID?: string
   runID?: string
   steer?: boolean

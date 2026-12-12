@@ -14,9 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package portal is the portal virtual workspace: it serves the web console
-// under PathPrefix, either from the build embedded in the binary
-// or by proxying a Vite dev server.
+// Package portal serves the web console at the root of the hub's own public
+// address, either from the build embedded in the binary or by proxying a
+// Vite dev server. The console calls kcp's API on another origin
+// (Options.APIURL); what it loads from its own origin is here: its files,
+// the add-ons' micro-frontends and the MCP App sandbox.
 package portal
 
 import (
@@ -26,23 +28,16 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
-
-	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
-
-	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
 )
 
-// PathPrefix is where the portal virtual workspace is mounted on kcp's address.
-const PathPrefix = "/services/portal"
-
-// Name is the virtual workspace's name in the root API server.
-const Name = "portal"
-
-// Options configures the portal virtual workspace.
+// Options configures the console.
 type Options struct {
 	// DevURL, when set, proxies the console to a Vite dev server (hot reload,
 	// no rebuild) instead of serving the embedded build.
 	DevURL string
+	// APIURL is kcp's public address, the one origin besides its own the
+	// console's policy lets it connect to.
+	APIURL string
 	// FrameSources are additional CSP frame-src source expressions.
 	FrameSources []string
 	// AddonUI resolves where a core add-on serves its micro-frontend. Unset,
@@ -54,22 +49,12 @@ type Options struct {
 	OrganizationAddons *OrganizationAddons
 }
 
-// NamedVirtualWorkspace returns the portal virtual workspace for the root API
-// server. It admits anonymous callers: the console is static files, and its
-// sign-in page must load before anyone has a credential.
-func NamedVirtualWorkspace(opts Options) (rootapiserver.NamedVirtualWorkspace, error) {
-	console, err := New(opts)
-	if err != nil {
-		return rootapiserver.NamedVirtualWorkspace{}, err
-	}
-	return builder.Handler(Name, PathPrefix, console, builder.AllowAll), nil
-}
-
-// New returns the handler serving the console. It answers every path under
-// PathPrefix; the caller mounts it there. Without DevURL the binary must be
-// built with -tags portal_embed for the console itself; without either it
-// serves the add-ons' micro-frontends alone, which do not depend on the
-// console's build, and answers anything else with ServiceUnavailable.
+// New returns the handler serving the console. It answers every path it is
+// given, the caller mounts it at the root behind everything else the hub
+// serves there. Without DevURL the binary must be built with
+// -tags portal_embed for the console itself; without either it serves the
+// add-ons' micro-frontends alone, which do not depend on the console's
+// build, and answers anything else with ServiceUnavailable.
 func New(opts Options) (http.Handler, error) {
 	var handler http.Handler
 	if opts.DevURL != "" {
@@ -77,8 +62,7 @@ func New(opts Options) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parsing portal dev URL: %w", err)
 		}
-		// Paths are forwarded unchanged: Vite is configured with the same
-		// base, so it already expects PathPrefix.
+		// Paths are forwarded unchanged: Vite serves from the root too.
 		handler = &httputil.ReverseProxy{
 			Rewrite: func(r *httputil.ProxyRequest) {
 				r.Out.URL.Scheme = target.Scheme
@@ -127,16 +111,16 @@ func New(opts Options) (http.Handler, error) {
 		console.ServeHTTP(w, r)
 	})
 	// The MCP App proxy document has a policy of its own (mcpapp.go).
-	return withMCPAppSandbox(WithSecurityHeaders(handler, opts.FrameSources...)), nil
+	return withMCPAppSandbox(WithSecurityHeaders(handler, opts.APIURL, opts.FrameSources...)), nil
 }
 
 // spaHandler serves the built console from dist: a request for an existing
 // file gets that file, anything else gets index.html so the client-side
 // router handles it.
 func spaHandler(dist fs.FS) http.Handler {
-	files := http.StripPrefix(PathPrefix, http.FileServer(http.FS(dist)))
+	files := http.FileServer(http.FS(dist))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, PathPrefix), "/")
+		name := strings.TrimPrefix(r.URL.Path, "/")
 		if name != "" {
 			if f, err := dist.Open(name); err == nil {
 				_ = f.Close()
@@ -144,10 +128,10 @@ func spaHandler(dist fs.FS) http.Handler {
 				return
 			}
 		}
-		// Served without a redirect, so the bare prefix and deep links both
-		// land on the application.
+		// Served without a redirect, so the bare address and deep links
+		// both land on the application.
 		index := r.Clone(r.Context())
-		index.URL.Path = PathPrefix + "/"
+		index.URL.Path = "/"
 		files.ServeHTTP(w, index)
 	})
 }

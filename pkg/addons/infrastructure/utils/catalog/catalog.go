@@ -115,8 +115,10 @@ func ValidateSeedImages(codingSandboxEnabled bool) error {
 
 // Seed creates or updates every Template the add-on ships
 // (files: one Template per YAML file), keeping each one's status. The universal coding sandbox
-// is seeded only when it is enabled.
-func Seed(ctx context.Context, client dynamic.Interface, files fs.FS, codingSandboxEnabled bool) (int, error) {
+// is seeded only when it is enabled. version is the build's (pkg/version): a
+// Template's scaffold token (scaffold.go) resolves to the scaffold of that
+// version.
+func Seed(ctx context.Context, client dynamic.Interface, files fs.FS, codingSandboxEnabled bool, version string) (int, error) {
 	entries, err := fs.ReadDir(files, ".")
 	if err != nil {
 		return 0, err
@@ -134,7 +136,7 @@ func Seed(ctx context.Context, client dynamic.Interface, files fs.FS, codingSand
 		if err != nil {
 			return count, err
 		}
-		if err := apply(ctx, client, raw); err != nil {
+		if err := apply(ctx, client, raw, version); err != nil {
 			return count, fmt.Errorf("%s: %w", entry.Name(), err)
 		}
 		count++
@@ -144,9 +146,12 @@ func Seed(ctx context.Context, client dynamic.Interface, files fs.FS, codingSand
 
 // apply creates or replaces one Template from its YAML, keeping the
 // live object's status.
-func apply(ctx context.Context, client dynamic.Interface, raw []byte) error {
+func apply(ctx context.Context, client dynamic.Interface, raw []byte, version string) error {
 	var object map[string]any
 	if err := utilyaml.Unmarshal(raw, &object); err != nil {
+		return err
+	}
+	if err := resolveScaffoldRef(object, version); err != nil {
 		return err
 	}
 	// Through JSON, so numbers and booleans in the free-form parts

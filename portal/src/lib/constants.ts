@@ -1,7 +1,9 @@
-// Everything the hub serves is mounted on the page's own origin under
-// /services/<name>. The portal itself is /services/portal/ (Vite `base`,
-// read at runtime as import.meta.env.BASE_URL).
+// The console is served at the root of the hub's own origin (Vite `base` "/",
+// read at runtime as import.meta.env.BASE_URL). Every service, the sign-in
+// included, is kcp's, on the API origin (lib/apiOrigin.ts): authFetch and
+// apiUrl send a path there.
 export const AUTHENTICATION_API = '/services/authentication'
+// The API origin's services.
 export const TENANCY_API = '/services/tenancy'
 export const EXTENSIONS_API = '/services/extensions'
 // Platform management: served only to the hub's platform managers.

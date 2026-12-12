@@ -293,7 +293,7 @@ func fetchScript(t *testing.T, path string) (int, string) {
 		t.Fatal("no script address")
 	}
 	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // the e2e hub's certificate is self-signed
-	resp, err := client.Get(hub.url + path)
+	resp, err := client.Get(hub.console + path)
 	if err != nil {
 		t.Fatalf("loading %s: %v", path, err)
 	}

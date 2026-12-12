@@ -199,6 +199,8 @@ test('ensureWorkspaceAgent binds railgrid:app-builder on fresh creation only', a
 
   const agent = await createdMod.ensureWorkspaceAgent('c-1', [])
   assert.equal(agent, 'workspace-assistant')
+  const createdPost = createdCalls.find(c => c.url.endsWith('/agents') && c.method === 'POST')
+  assert.equal(createdPost?.body?.spec?.limits?.maxToolTurns, 150)
   assert.ok(createdCalls.some(c => c.url.endsWith('/clusterrolebindings') && c.method === 'POST'))
 
   const existingCalls = []

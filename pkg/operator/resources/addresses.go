@@ -24,13 +24,21 @@ import (
 )
 
 const (
-	// HubPort is the hub's own HTTPS listener, on its pods and its Service:
-	// the backend kcp forwards the hub's /services paths to.
+	// HubPort is the hub's virtual workspace listener, on its pods and its
+	// Service: the backend kcp forwards the hub's /services paths to.
 	HubPort int32 = 9443
 
+	// HubWebPort is the hub's public listener, on its pods and its Service:
+	// the console and everything a caller reaches before kcp knows them.
+	// spec.externalURL routes to it. HubWebPortName is its name on both,
+	// which a BackendTLSPolicy singles the port out by.
+	HubWebPort     int32 = 8443
+	HubWebPortName       = "web"
+
 	// EmbeddedKCPPort is the port of the hub's pods and Service an embedded
-	// kcp serves on.
-	EmbeddedKCPPort int32 = 6443
+	// kcp serves on, and EmbeddedKCPPortName its name on both.
+	EmbeddedKCPPort     int32 = 6443
+	EmbeddedKCPPortName       = "kcp"
 )
 
 // ServiceHost is the name pods reach a Service of the Platform's namespace

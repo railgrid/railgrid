@@ -140,10 +140,12 @@ func New(runtime dynamic.Interface) *Backend {
 }
 
 // resolvePreviewBridgePortalOrigins returns the comma-separated portal origins
-// the injected development-preview bridge answers. The portal is served by the
-// hub, so the browser-reachable hub origin is the default and nothing else
-// needs configuring. RAILGRID_PREVIEW_BRIDGE_PORTAL_ORIGINS overrides it (for a
-// hub reached through more than one origin), and
+// the injected development-preview bridge answers. The console is served on
+// an address of its own, RAILGRID_CONSOLE_URL, and that origin is the default
+// when the variable is set; without it the browser-reachable hub origin is
+// taken, for a console served on the hub's address.
+// RAILGRID_PREVIEW_BRIDGE_PORTAL_ORIGINS overrides either (for a console
+// reached through more than one origin), and
 // RAILGRID_PREVIEW_BRIDGE_ENABLED=false turns the bridge off. The dev agent
 // validates every entry and fails open. The second result names where the
 // origins came from, for the startup log.
@@ -153,6 +155,11 @@ func resolvePreviewBridgePortalOrigins(hubPublicURL string) (string, string) {
 	}
 	if origins := strings.TrimSpace(os.Getenv("RAILGRID_PREVIEW_BRIDGE_PORTAL_ORIGINS")); origins != "" {
 		return origins, "RAILGRID_PREVIEW_BRIDGE_PORTAL_ORIGINS"
+	}
+	if console := strings.TrimSpace(os.Getenv("RAILGRID_CONSOLE_URL")); console != "" {
+		if parsed, err := url.Parse(console); err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Host != "" {
+			return parsed.Scheme + "://" + parsed.Host, "RAILGRID_CONSOLE_URL"
+		}
 	}
 	parsed, err := url.Parse(strings.TrimSpace(hubPublicURL))
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {

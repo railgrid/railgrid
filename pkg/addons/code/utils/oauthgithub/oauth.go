@@ -20,7 +20,7 @@ limitations under the License.
 // Its three endpoints are objects of the add-on's ui resource, served by the
 // add-on's virtual workspace like main.js (virtualworkspace.UIHandlers), so
 // kcp forwards them and the console reaches them on its own origin, through
-// the hub, at /services/portal/addons/<add-on>/<name>:
+// the hub, at /addons/<add-on>/<name>:
 //
 //   - oauth-config   whether the flow is on, and the scopes it asks for;
 //   - oauth-start    redirects the popup to GitHub's authorize page, carrying
@@ -74,7 +74,7 @@ type Config struct {
 	ClientID     string
 	ClientSecret string
 	// RedirectURL is the callback as registered on the GitHub OAuth App: the
-	// console's origin, then /services/portal/addons/<add-on>/oauth-callback.
+	// console's origin, then /addons/<add-on>/oauth-callback.
 	RedirectURL string
 	Scopes      []string
 
@@ -115,7 +115,7 @@ func FromEnv(consoleURL, addon string) (cfg Config, enabled bool, err error) {
 // CallbackURL is where GitHub sends the popup back for the add-on, on the
 // console at consoleURL.
 func CallbackURL(consoleURL, addon string) string {
-	return strings.TrimRight(consoleURL, "/") + "/services/portal/addons/" + addon + "/" + CallbackName
+	return strings.TrimRight(consoleURL, "/") + "/addons/" + addon + "/" + CallbackName
 }
 
 // Flow serves the flow's three objects.

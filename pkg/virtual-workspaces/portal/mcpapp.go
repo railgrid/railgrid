@@ -29,7 +29,7 @@ import (
 // The hub serves it, from this binary, with its own header: the document
 // and its policy are the hub's, never an add-on's, and the console's policy
 // (script-src 'self') does not apply to it.
-const MCPAppSandboxPath = PathPrefix + "/mcp-app-sandbox.html"
+const MCPAppSandboxPath = "/mcp-app-sandbox.html"
 
 // mcpAppSandboxCSP is the proxy's Content-Security-Policy. The app frame is
 // srcdoc, so it inherits this policy as well as any it declares itself

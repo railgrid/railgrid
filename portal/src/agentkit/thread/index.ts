@@ -18,7 +18,13 @@ export {
 
 export { formatToolDetails, toolCallToActivityRow, type FormattedToolDetails } from './activity'
 
-export { defaultSessionTitle, sessionDisplayTitle } from './view'
+export {
+  STOP_REASON_TOOL_LIMIT,
+  TOOL_LIMIT_NOTICE,
+  defaultSessionTitle,
+  sessionDisplayTitle,
+  stoppedAtToolLimit,
+} from './view'
 
 export {
   useAgentThread,

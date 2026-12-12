@@ -13,7 +13,11 @@ async function load(file) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   })
   const mod = { exports: {} }
-  new Function('module', 'exports', 'require', outputText)(mod, mod.exports, name => { throw new Error(`unexpected import ${name}`) })
+  new Function('module', 'exports', 'require', outputText)(mod, mod.exports, name => {
+    // The API origin the console learned from the hub; in these tests the console's own.
+    if (name.endsWith('/lib/apiOrigin')) return { apiOrigin: () => 'https://console.example' }
+    throw new Error(`unexpected import ${name}`)
+  })
   return mod.exports
 }
 
@@ -27,10 +31,10 @@ const digestOf = text => 'sha384-' + createHash('sha384').update(text).digest('b
 const hexOf = text => createHash('sha384').update(text).digest('hex').slice(0, 12)
 const ADDON = 'addon-0f3c2a7e-1b2c-4d5e-8f90-1234567890ab'
 const ORG = 'org-1'
-const granted = (text, grant = 'Zm9vYmFy_-') => ({ script: `/services/portal/organization-addons/${ORG}/${ADDON}/${grant}/main.js`, digest: digestOf(text) })
+const granted = (text, grant = 'Zm9vYmFy_-') => ({ script: `/organization-addons/${ORG}/${ADDON}/${grant}/main.js`, digest: digestOf(text) })
 
 test('a core add-on defines railgrid-addon-<name>, as it always did', () => {
-  assert.deepEqual(scripts.coreAddonScript('agents'), { addon: 'agents', src: '/services/portal/addons/agents/main.js', tag: 'railgrid-addon-agents' })
+  assert.deepEqual(scripts.coreAddonScript('agents'), { addon: 'agents', src: '/addons/agents/main.js', tag: 'railgrid-addon-agents' })
   assert.equal(scripts.isOrganizationAddon('agents'), false)
   assert.equal(scripts.isOrganizationAddon(ADDON), true)
 })
@@ -43,7 +47,7 @@ test('an organization add-on defines one element per build, named by the console
   const second = scripts.organizationAddonScript(ORG, ADDON, granted('build 2'))
   assert.notEqual(second.tag, first.tag)
   // Another add-on from the same scaffold, the same bytes: another element.
-  const other = scripts.organizationAddonScript(ORG, 'addon-other', { ...granted('build 1'), script: `/services/portal/organization-addons/${ORG}/addon-other/g/main.js` })
+  const other = scripts.organizationAddonScript(ORG, 'addon-other', { ...granted('build 1'), script: `/organization-addons/${ORG}/addon-other/g/main.js` })
   assert.notEqual(other.tag, first.tag)
   for (const tag of [first.tag, second.tag, other.tag]) assert.match(tag, /^[a-z][a-z0-9-]*-[a-z0-9-]*$/)
 })
@@ -55,11 +59,11 @@ test('an address or digest the console does not load from is refused', () => {
   assert.equal(scripts.organizationAddonScript('org-2', ADDON, ok), null)
   assert.equal(scripts.organizationAddonScript(ORG, 'agents', ok), null)
   for (const script of [
-    `/services/portal/addons/${ADDON}/main.js`,
-    `https://evil.example/services/portal/organization-addons/${ORG}/${ADDON}/g/main.js`,
-    `/services/portal/organization-addons/${ORG}/${ADDON}/g/../../x/main.js`,
-    `/services/portal/organization-addons/${ORG}/${ADDON}/g/other.js`,
-    `/services/portal/organization-addons/${ORG}/${ADDON}/main.js`,
+    `/addons/${ADDON}/main.js`,
+    `https://evil.example/organization-addons/${ORG}/${ADDON}/g/main.js`,
+    `/organization-addons/${ORG}/${ADDON}/g/../../x/main.js`,
+    `/organization-addons/${ORG}/${ADDON}/g/other.js`,
+    `/organization-addons/${ORG}/${ADDON}/main.js`,
   ]) assert.equal(scripts.organizationAddonScript(ORG, ADDON, { ...ok, script }), null, script)
   assert.equal(scripts.buildID('sha384-short'), null)
 })
@@ -91,15 +95,15 @@ test('the script element names the element and pins the bytes', async () => {
 test('the fetch reaches the organization add-on\'s files, not a core add-on\'s or another organization\'s', () => {
   const origin = 'https://console.example'
   assert.deepEqual(fetching.addonFetchPrefixes(ADDON, 'c1', ORG),
-    ['/clusters/c1/', `/services/portal/organization-addons/${ORG}/${ADDON}/`])
-  assert.deepEqual(fetching.addonFetchPrefixes('agents', 'c1'), ['/clusters/c1/', '/services/portal/addons/agents/'])
+    ['/clusters/c1/', `/organization-addons/${ORG}/${ADDON}/`])
+  assert.deepEqual(fetching.addonFetchPrefixes('agents', 'c1'), ['/clusters/c1/', '/addons/agents/'])
   const allowed = p => fetching.isAddonFetchAllowed(new URL(p, origin), origin, ADDON, 'c1', ORG)
   assert.equal(allowed(granted('x').script), true)
   assert.equal(allowed('/clusters/c1/apis/x/v1/things'), true)
-  assert.equal(allowed(`/services/portal/addons/${ADDON}/main.js`), false)
-  assert.equal(allowed(`/services/portal/organization-addons/org-2/${ADDON}/g/main.js`), false)
-  assert.equal(allowed(`/services/portal/organization-addons/${ORG}/addon-other/g/main.js`), false)
-  assert.equal(allowed(`/services/portal/organization-addons/${ORG}/${ADDON}/../addon-other/g/main.js`), false)
+  assert.equal(allowed(`/addons/${ADDON}/main.js`), false)
+  assert.equal(allowed(`/organization-addons/org-2/${ADDON}/g/main.js`), false)
+  assert.equal(allowed(`/organization-addons/${ORG}/addon-other/g/main.js`), false)
+  assert.equal(allowed(`/organization-addons/${ORG}/${ADDON}/../addon-other/g/main.js`), false)
 })
 
 test('status.ui is read strictly', () => {
