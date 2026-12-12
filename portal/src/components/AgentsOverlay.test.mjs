@@ -254,19 +254,24 @@ test('AgentsOverlay steps aside on Home and Threads without closing overlay.open
   assert.equal(s.overlay.open, true)
   assert.equal(s.getElement(), el)
 
-  // Visiting Threads also steps aside without closing overlay.open.
+  // Any add-on suppressing the overlay steps it aside without closing overlay.open.
   s.route.params = { addon: 'agents', subPath: ['threads'] }
+  s.overlay.addonOverlayMode = 'hidden'
   await nextTick()
   assert.equal(s.offered.value, false)
   assert.equal(s.overlay.open, true)
+  s.overlay.addonOverlayMode = 'default'
+  await nextTick()
+  assert.equal(s.offered.value, true)
 
   s.detach()
   assert.equal(s.overlay.activeSession, null)
 })
 
-test('AgentsOverlay hides on Threads and defaults to collapsed with project context on Projects detail pages', async () => {
+test('AgentsOverlay hides when addonOverlayMode is hidden and defaults to collapsed with project context on Projects detail pages', async () => {
   const onThreads = setup({ open: true, routeName: 'addon' })
   onThreads.route.params = { addon: 'agents', subPath: ['threads'] }
+  onThreads.overlay.addonOverlayMode = 'hidden'
   await nextTick()
   assert.equal(onThreads.offered.value, false)
   assert.equal(onThreads.panelVisible.value, false)
