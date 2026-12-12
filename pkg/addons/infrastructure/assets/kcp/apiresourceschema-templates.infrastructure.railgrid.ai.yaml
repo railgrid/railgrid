@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261208-185168fd0.templates.infrastructure.railgrid.ai
+  name: v261212-5e9c4ea25.templates.infrastructure.railgrid.ai
 spec:
   group: infrastructure.railgrid.ai
   names:
@@ -350,8 +350,12 @@ spec:
                     project bootstrap; opaque to the infrastructure provider.
                   properties:
                     ref:
-                      description: Ref pins a branch or tag. Empty means the repository
-                        default branch.
+                      description: |-
+                        Ref pins a branch or tag. Empty means the repository default branch.
+                        The add-on Templates the platform ships write ${railgrid.scaffold.<flavour>},
+                        which the infrastructure add-on resolves when it seeds them: to the
+                        flavour's tag of its own release, or to the flavour's branch in a
+                        build that is not a release (utils/catalog/scaffold.go).
                       maxLength: 128
                       type: string
                     repository:

@@ -263,6 +263,25 @@ function normalizeResource(value: unknown): PageResource | null {
 }
 
 /**
+ * Format a concise human-readable label for a PageContext (e.g. `instances · checkout`
+ * or `slides / decks`), returning '' when there is only workspace root context.
+ */
+export function formatPageContextLabel(context: PageContext | null | undefined): string {
+  if (!context) return ''
+  if (context.resource) return `${context.resource.resource} · ${context.resource.name}`
+  if (context.view) {
+    return context.view
+      .split('/')
+      .filter(Boolean)
+      .map(part => {
+        try { return decodeURIComponent(part) } catch { return part }
+      })
+      .join(' / ')
+  }
+  return context.addon || ''
+}
+
+/**
  * Split a message into what the person wrote and the page context the
  * console attached. Only the exact trailing envelope is read; anything else
  * stays the message's text, verbatim. This is presentation only.
@@ -296,10 +315,13 @@ export function splitPageContext(content: string): { text: string; context?: Pag
     if (!normalizedState) return { text: content }
     viewState = normalizedState
   }
-  const place = value.view || value.addon || 'Workspace'
-  const label = resource ? `${resource.resource} · ${resource.name}` : place.split('/').filter(Boolean).map(part => {
-    try { return decodeURIComponent(part) } catch { return part }
-  }).join(' / ') || 'Workspace'
+  const label = formatPageContextLabel({
+    workspace: value.workspace,
+    addon: value.addon as string | null,
+    path: value.path,
+    view: value.view as string | null,
+    ...(resource ? { resource } : {}),
+  }) || 'Workspace'
   return {
     text: content.slice(0, index),
     context: {

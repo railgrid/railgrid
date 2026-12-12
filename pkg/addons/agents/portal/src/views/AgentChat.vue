@@ -799,7 +799,7 @@ watch([sessionID, () => props.name], () => {
 function startRename(id = sessionID.value): void {
   if (renameBusy.value) return
   const session = sessions.value.find(item => item.id === id)
-    ?? (chat.value?.session?.id === id ? chat.value.session : undefined)
+    ?? (id && id === sessionID.value && chat.value?.session?.id === id ? chat.value.session : undefined)
   if (!session) return
   inlineTitleEditing.value = false
   renameTarget.value = { id, title: sessionLabel(session) }
@@ -2076,6 +2076,7 @@ function setDraft(text: string): void {
 
 defineExpose({
   startNewChat: createConversation,
+  startRename: () => startRename(),
   applyDraft,
   setDraft,
   sendPrompt,

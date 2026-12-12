@@ -404,11 +404,11 @@ watch(
   { flush: 'post' },
 )
 
-// Push updated agent choice, active project, theme, and live draft/send prompts into the
+// Push updated agent choice, active project, theme, route, and live draft/send prompts into the
 // already-mounted custom element without tearing it down. Never push while collapsed
 // (`!panelVisible.value`), because `watch(panelVisible)` pushes fresh context on reopen.
 watch(
-  [() => overlay.agent, activeProjectName, () => theme.resolved, () => overlay.pendingDraft, () => overlay.pendingSend, () => addons.withPages],
+  [() => overlay.agent, activeProjectName, () => theme.resolved, () => overlay.pendingDraft, () => overlay.pendingSend, () => addons.withPages, () => route.path, () => route.fullPath],
   ([, , , draft, send]) => {
     if (draft || send) cancelClosingAnimation()
     if (!panelVisible.value || !element?.railgridContext) return
@@ -648,9 +648,28 @@ onBeforeUnmount(() => {
   user-select: none;
   -webkit-user-select: none;
 }
+.agents-overlay-panel .agents-overlay-resize :deep(svg) {
+  display: none;
+}
+.agents-overlay-panel .agents-overlay-resize::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
 .agents-overlay-panel .agents-overlay-resize:hover,
-.agents-overlay-panel .agents-overlay-resize:focus-visible {
-  background: color-mix(in srgb, var(--color-accent) 28%, transparent);
+.agents-overlay-panel .agents-overlay-resize:focus-visible,
+.agents-overlay-panel .agents-overlay-resize.k-ai-pane-divider--resizing {
+  background: transparent;
+}
+.agents-overlay-panel .agents-overlay-resize:hover::before,
+.agents-overlay-panel .agents-overlay-resize:focus-visible::before,
+.agents-overlay-panel .agents-overlay-resize.k-ai-pane-divider--resizing::before {
+  background: var(--color-accent);
 }
 .agents-overlay-panel .agents-overlay-resize:focus-visible {
   outline: 2px solid var(--color-accent);
