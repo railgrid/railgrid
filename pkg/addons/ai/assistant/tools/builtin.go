@@ -93,7 +93,7 @@ func AskUser() Source {
 		Name: AskUserName,
 		Description: "Ask the user one or more clarifying questions and wait for their answer. " +
 			"Use it when you cannot continue without information only the user has; do not use it to ask permission for a tool call. " +
-			"Whenever offering discrete choices, pass structured `options` (short label plus optional description) instead of writing A/B/C options in plain text; users can always pick an option or write a custom reply. " +
+			"Whenever offering discrete choices, pass structured `options` (short label plus optional description) instead of writing A/B/C options in plain text; do not include a generic 'Other' or 'Something else' option because the UI always provides a custom free-text response field. " +
 			"When asking multiple related questions in one round, pass `questions` instead of combining them into a single prompt.",
 		Schema: json.RawMessage(`{
 			"type": "object",
@@ -104,7 +104,7 @@ func AskUser() Source {
 				},
 				"options": {
 					"type": "array",
-					"description": "Optional discrete choices (2-8) for a single question. Do not repeat choices as A/B/C lines inside question text.",
+					"description": "Optional discrete choices (2-8) for a single question. Do not repeat choices as A/B/C lines inside question text, and omit catch-all 'Other' / 'Something else' options (a custom reply input is always shown).",
 					"maxItems": 8,
 					"items": {
 						"type": "object",
@@ -127,7 +127,7 @@ func AskUser() Source {
 							"question": {"type": "string", "description": "Complete, self-contained question text."},
 							"options": {
 								"type": "array",
-								"description": "Optional discrete choices (2-8) for this question.",
+								"description": "Optional discrete choices (2-8) for this question. Omit catch-all 'Other' / 'Something else' options (a custom reply input is always shown).",
 								"maxItems": 8,
 								"items": {
 									"type": "object",
