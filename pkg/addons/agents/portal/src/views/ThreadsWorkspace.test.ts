@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { computed, effectScope, reactive, ref, watch } from 'vue'
+import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('vue', async importOriginal => {
   const actual = await importOriginal<typeof import('vue')>()
@@ -11,6 +11,7 @@ vi.mock('@portal/portalkit/confirm', () => ({ confirmDialog: vi.fn(async () => t
 vi.mock('dompurify', () => ({ default: { addHook: () => {}, sanitize: (html: string) => html } }))
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { isSessionProjectUnlinked, syncSessionProjectFromServer } from '../projectAffinity'
+import { resetNotificationAudioContextForTest } from '../threadNotifications'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import ThreadsWorkspace from './ThreadsWorkspace.vue'
 import workspaceSource from './ThreadsWorkspace.vue?raw'
@@ -709,6 +710,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(sidebarMenuSource.default).toContain('Group By')
     expect(sidebarMenuSource.default).toContain('Sort By')
     expect(sidebarMenuSource.default).toContain('Archived Only')
+    expect(sidebarMenuSource.default).toContain('Notification Sound')
+    expect(sidebarMenuSource.default).toContain('data-testid="threads-sidebar-notification-sound"')
+    expect(sidebarMenuSource.default).not.toContain('Desktop Notifications')
     expect(sidebarMenuSource.default).toContain('Advanced')
     expect(sidebarMenuSource.default).toContain('Filters')
     expect(sidebarMenuSource.default).toContain('Subtitle')
@@ -1871,5 +1875,532 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(chatSource).toContain("'session-turn-change'")
     expect(chatSource).toContain("emit('session-turn-change'")
     expect(workspaceSource).toContain('@session-turn-change="onSessionTurnChange"')
+  })
+  it('toggles Notification Sound, suppresses active focused thread chimes, plays unfocused/background chimes, and deduplicates', async () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadStorage = 'localStorage' in globalThis
+    const origStorage = (globalThis as { localStorage?: unknown }).localStorage
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const hadDocument = 'document' in globalThis
+    const origDocument = (globalThis as { document?: unknown }).document
+    const hadAudioContext = 'AudioContext' in globalThis
+    const origAudioContext = (globalThis as { AudioContext?: unknown }).AudioContext
+
+    resetNotificationAudioContextForTest()
+    const playedFrequencies: number[][] = []
+    class FakeAudioContext {
+      state: AudioContextState = 'running'
+      currentTime = 0
+      destination = {}
+      resume = vi.fn(async () => {
+        this.state = 'running'
+      })
+      createOscillator() {
+        const freqBucket: number[] = []
+        playedFrequencies.push(freqBucket)
+        return {
+          type: 'sine',
+          frequency: {
+            setValueAtTime: (freq: number) => {
+              freqBucket.push(freq)
+            },
+          },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        }
+      }
+      createGain() {
+        return {
+          gain: {
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+        }
+      }
+    }
+
+    const fakeDocument = {
+      hidden: false,
+      hasFocus: () => true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+
+    Object.defineProperty(globalThis, 'localStorage', { value: memStorage, configurable: true })
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {}, focus: vi.fn() },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true })
+    Object.defineProperty(globalThis, 'AudioContext', { value: FakeAudioContext, configurable: true })
+
+    const scope = effectScope()
+    try {
+      const emit = vi.fn()
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const s1 = {
+        id: 's-1',
+        title: 'Active Thread',
+        createdBy: 'u-1',
+        visibility: 'private',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-notif',
+        ctx: {
+          cluster: 'c-notif',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [s1],
+        })),
+        snapshot: vi.fn(async () => ({ session: s1, items: [], turns: [], requests: [], eventSeq: 1 })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 's-1' },
+          { emit, expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        notificationSoundEnabled: { value: boolean }
+        notificationSoundSupported: boolean
+        toggleNotificationSound: () => void
+        handleThreadNotification: (ev: {
+          agentName: string
+          sessionId: string
+          sessionTitle?: string
+          turnId?: string
+          kind: 'completed' | 'failed' | 'approval' | 'question'
+          detail?: string
+        }) => void
+      }
+
+      expect(setupState.notificationSoundSupported).toBe(true)
+      expect(setupState.notificationSoundEnabled.value).toBe(false)
+
+      // Enabling plays a preview chime immediately (4 oscillators = 2 notes + harmonics) and persists '1'.
+      setupState.toggleNotificationSound()
+      expect(setupState.notificationSoundEnabled.value).toBe(true)
+      expect(storeMap.get('railgrid:agents:threads:notification-sound')).toBe('1')
+      expect(playedFrequencies.splice(0).flat()).toEqual([523.25, 1046.5, 783.99, 1567.98])
+
+      // Suppressed when user is focused on the exact same active thread.
+      setupState.handleThreadNotification({
+        agentName: 'assistant-a',
+        sessionId: 's-1',
+        sessionTitle: 'Active Thread',
+        turnId: 'turn-1',
+        kind: 'completed',
+      })
+      expect(playedFrequencies).toHaveLength(0)
+
+      // Plays when tab becomes hidden.
+      fakeDocument.hidden = true
+      setupState.handleThreadNotification({
+        agentName: 'assistant-a',
+        sessionId: 's-1',
+        sessionTitle: 'Active Thread',
+        turnId: 'turn-1',
+        kind: 'completed',
+      })
+      expect(playedFrequencies.splice(0).flat()).toEqual([523.25, 1046.5, 783.99, 1567.98])
+
+      // Deduplicated if fired again for the same turn.
+      setupState.handleThreadNotification({
+        agentName: 'assistant-a',
+        sessionId: 's-1',
+        sessionTitle: 'Active Thread',
+        turnId: 'turn-1',
+        kind: 'completed',
+      })
+      expect(playedFrequencies).toHaveLength(0)
+
+      // Background thread plays approval chime even when tab is visible & focused.
+      fakeDocument.hidden = false
+      setupState.handleThreadNotification({
+        agentName: 'assistant-a',
+        sessionId: 's-bg',
+        sessionTitle: 'Background Task',
+        turnId: 'turn-bg',
+        kind: 'approval',
+      })
+      expect(playedFrequencies.splice(0).flat()).toEqual([659.25, 1318.5, 880, 1760])
+
+      // Background failure plays soft descending tone.
+      setupState.handleThreadNotification({
+        agentName: 'assistant-a',
+        sessionId: 's-bg-2',
+        sessionTitle: 'Background Fail',
+        turnId: 'turn-fail',
+        kind: 'failed',
+      })
+      expect(playedFrequencies.splice(0).flat()).toEqual([329.63, 659.26, 261.63, 523.26])
+
+      // Toggling off mutes sound and persists '0'.
+      setupState.toggleNotificationSound()
+      expect(setupState.notificationSoundEnabled.value).toBe(false)
+      expect(storeMap.get('railgrid:agents:threads:notification-sound')).toBe('0')
+      expect(playedFrequencies).toHaveLength(0)
+    } finally {
+      scope.stop()
+      resetNotificationAudioContextForTest()
+      if (!hadStorage) delete (globalThis as { localStorage?: unknown }).localStorage
+      else Object.defineProperty(globalThis, 'localStorage', { value: origStorage, configurable: true })
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      if (!hadDocument) delete (globalThis as { document?: unknown }).document
+      else Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true })
+      if (!hadAudioContext) delete (globalThis as { AudioContext?: unknown }).AudioContext
+      else Object.defineProperty(globalThis, 'AudioContext', { value: origAudioContext, configurable: true })
+    }
+  })
+
+  it('handles background transitions safely: live-status overlay, side questions, item-embedded requests, silent polling, and cluster reset', async () => {
+    const storeMap = new Map<string, string>()
+    storeMap.set('railgrid:agents:threads:notification-sound', '1')
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadStorage = 'localStorage' in globalThis
+    const origStorage = (globalThis as { localStorage?: unknown }).localStorage
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const hadDocument = 'document' in globalThis
+    const origDocument = (globalThis as { document?: unknown }).document
+    const hadAudioContext = 'AudioContext' in globalThis
+    const origAudioContext = (globalThis as { AudioContext?: unknown }).AudioContext
+
+    resetNotificationAudioContextForTest()
+    const playedFrequencies: number[][] = []
+    class FakeAudioContext {
+      state: AudioContextState = 'running'
+      currentTime = 0
+      destination = {}
+      resume = vi.fn(async () => {
+        this.state = 'running'
+      })
+      createOscillator() {
+        const freqBucket: number[] = []
+        playedFrequencies.push(freqBucket)
+        return {
+          type: 'sine',
+          onended: null as (() => void) | null,
+          frequency: {
+            setValueAtTime: (freq: number) => {
+              freqBucket.push(freq)
+            },
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        }
+      }
+      createGain() {
+        return {
+          gain: {
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }
+      }
+    }
+
+    const fakeDocument = {
+      hidden: false,
+      hasFocus: () => true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+
+    Object.defineProperty(globalThis, 'localStorage', { value: memStorage, configurable: true })
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {}, focus: vi.fn() },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true })
+    Object.defineProperty(globalThis, 'AudioContext', { value: FakeAudioContext, configurable: true })
+
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+        {
+          metadata: { name: 'assistant-b', resourceVersion: '1', uid: 'u-b' },
+          spec: { displayName: 'Assistant B', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      let resolveInitialSessions!: (res: { items: Record<string, unknown>[] }) => void
+      const initialSessionsPromise = new Promise<{ items: Record<string, unknown>[] }>(resolve => {
+        resolveInitialSessions = resolve
+      })
+
+      let sessionsPhase: 'initial' | 'sq-running' | 'sq-done' | 'bg-item-wait' | 'bg-turn-changed' | 'cluster-b' = 'initial'
+      const sessionsMock = vi.fn(async (agent: string, opts?: { archived?: boolean }) => {
+        if (opts?.archived) return { items: [] }
+        if (agent === 'assistant-b') return { items: [] }
+        if (sessionsPhase === 'initial') return initialSessionsPromise
+        if (sessionsPhase === 'sq-running') {
+          return {
+            items: [
+              { id: 's-1', title: 'Main 1', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z', activeTurnID: 't-1', activeTurnStatus: 'running' },
+              { id: 's-2', title: 'Main 2', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+              { id: 'sq-1', title: 'Side Q', createdBy: 'u-1', visibility: 'private', settings: { kind: 'side-question', parentSessionId: 's-1', parentItemSeq: 1 }, eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:02:00Z', activeTurnID: 't-sq', activeTurnStatus: 'running' },
+            ],
+          }
+        }
+        if (sessionsPhase === 'sq-done') {
+          return {
+            items: [
+              { id: 's-1', title: 'Main 1', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z', activeTurnID: 't-1', activeTurnStatus: 'running' },
+              { id: 's-2', title: 'Main 2', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z', activeTurnID: 't-item-wait', activeTurnStatus: 'running' },
+              { id: 'sq-1', title: 'Side Q', createdBy: 'u-1', visibility: 'private', settings: { kind: 'side-question', parentSessionId: 's-1', parentItemSeq: 1 }, eventSeq: 2, itemSeq: 2, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:03:00Z' },
+            ],
+          }
+        }
+        if (sessionsPhase === 'bg-item-wait') {
+          return {
+            items: [
+              { id: 's-1', title: 'Main 1', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+              { id: 's-2', title: 'Main 2', createdBy: 'u-1', visibility: 'private', eventSeq: 2, itemSeq: 2, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:04:00Z', activeTurnID: 't-item-wait', activeTurnStatus: 'waiting' },
+            ],
+          }
+        }
+        if (sessionsPhase === 'bg-turn-changed') {
+          return {
+            items: [
+              { id: 's-1', title: 'Main 1', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+              { id: 's-2', title: 'Main 2', createdBy: 'u-1', visibility: 'private', eventSeq: 4, itemSeq: 4, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:05:00Z', activeTurnID: 't-next-2', activeTurnStatus: 'running' },
+            ],
+          }
+        }
+        return {
+          items: [
+            { id: 's-2', title: 'Cluster B Thread', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:06:00Z' },
+          ],
+        }
+      })
+
+      const snapshotMock = vi.fn(async (_agent: string, opts: { sessionID: string }) => {
+        if (opts.sessionID === 'sq-1') {
+          return {
+            session: { id: 'sq-1', title: 'Side Q', settings: { kind: 'side-question', parentSessionId: 's-1', parentItemSeq: 1 } },
+            turns: [{ id: 't-sq', sessionID: 'sq-1', status: 'completed', createdAt: '2026-12-01T00:02:00Z' }],
+            items: [{ id: 'i-sq', turnID: 't-sq', seq: 1, type: 'agent_message', status: 'completed', content: 'Side answer' }],
+            requests: [],
+          }
+        }
+        if (sessionsPhase === 'bg-item-wait') {
+          return {
+            session: { id: 's-2', title: 'Main 2', activeTurnID: 't-item-wait', activeTurnStatus: 'waiting' },
+            turns: [{ id: 't-item-wait', sessionID: 's-2', status: 'waiting', createdAt: '2026-12-01T00:03:00Z' }],
+            items: [
+              {
+                id: 'i-req',
+                turnID: 't-item-wait',
+                seq: 2,
+                type: 'approval',
+                status: 'in_progress',
+                data: { id: 'req-embedded-1', turnID: 't-item-wait', kind: 'approval', state: 'pending', prompt: 'Allow tool?', createdAt: '2026-12-01T00:03:01Z' },
+              },
+            ],
+            requests: [],
+          }
+        }
+        if (sessionsPhase === 'bg-turn-changed') {
+          return {
+            session: { id: 's-2', title: 'Main 2', activeTurnID: 't-next-2', activeTurnStatus: 'running' },
+            turns: [
+              { id: 't-item-wait', sessionID: 's-2', status: 'completed', createdAt: '2026-12-01T00:03:00Z' },
+              { id: 't-next-2', sessionID: 's-2', status: 'running', createdAt: '2026-12-01T00:05:00Z' },
+            ],
+            items: [{ id: 'i-prev', turnID: 't-item-wait', seq: 3, type: 'agent_message', status: 'completed', content: 'Finished prior turn' }],
+            requests: [],
+          }
+        }
+        return {
+          session: { id: opts.sessionID },
+          turns: [{ id: 't-1', sessionID: opts.sessionID, status: 'completed', createdAt: '2026-12-01T00:01:00Z' }],
+          items: [],
+          requests: [],
+        }
+      })
+
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = reactive({
+        cluster: 'c-1',
+        ctx: {
+          cluster: 'c-1',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: sessionsMock,
+        snapshot: snapshotMock,
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      })
+      const componentProps = reactive({
+        store: fakeStore,
+        api: fakeApi,
+        agent: 'assistant-a',
+        threadId: 's-1',
+      })
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(componentProps, { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} }),
+      ) as {
+        activeEntries: { value: Array<{ agentName: string; session: { id: string; activeTurnID?: string; activeTurnStatus?: string } }> }
+        loadingThreads: { value: boolean }
+        onAgentTurnStatus: (info: { agent: string; sessionId: string; turnId?: string; status?: string }) => void
+        loadAllThreads: (opts?: { silent?: boolean }) => Promise<void>
+        handleThreadNotification: (ev: { agentName: string; sessionId: string; turnId?: string; kind: 'completed' | 'failed' | 'approval' | 'question'; sideQuestion?: boolean }) => void
+        workbench: { value: { tabs: unknown[]; activeTabID: string } }
+        workspaceOpen: { value: boolean }
+      }
+
+      // 1. Live turn status emitted while initial loadAllThreads is in flight is preserved after stale snapshot resolves.
+      const flushAsync = async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve()
+      }
+      setupState.onAgentTurnStatus({ agent: 'assistant-a', sessionId: 's-1', turnId: 't-1', status: 'running' })
+      resolveInitialSessions({
+        items: [
+          { id: 's-1', title: 'Main 1', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+          { id: 's-2', title: 'Main 2', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+        ],
+      })
+      await flushAsync()
+      const s1AfterInitial = setupState.activeEntries.value.find(e => e.session.id === 's-1')
+      expect(s1AfterInitial?.session.activeTurnStatus).toBe('running')
+      expect(s1AfterInitial?.session.activeTurnID).toBe('t-1')
+
+      // Switch active thread away to s-2; background sq-1 running and completing in silent poll plays chime & skips archived/loadingThreads.
+      componentProps.threadId = 's-2'
+      await nextTick()
+      sessionsPhase = 'sq-running'
+      sessionsMock.mockClear()
+      await setupState.loadAllThreads({ silent: true })
+      expect(setupState.loadingThreads.value).toBe(false)
+      expect(sessionsMock.mock.calls.some(call => call[1]?.archived === true)).toBe(false)
+
+      sessionsPhase = 'sq-done'
+      await setupState.loadAllThreads({ silent: true })
+      await flushAsync()
+      expect(playedFrequencies.splice(0).flat()).toEqual([523.25, 1046.5, 783.99, 1567.98])
+
+      // 2. Background transition into 'waiting' via item-embedded request plays approval chime.
+      componentProps.threadId = 's-1'
+      await nextTick()
+      sessionsPhase = 'bg-item-wait'
+      await setupState.loadAllThreads({ silent: true })
+      await flushAsync()
+      expect(playedFrequencies.splice(0).flat()).toEqual([659.25, 1318.5, 880, 1760])
+
+      // 3. Turn-ID replacement (previous turn completed and a new turn is already running) detects prior turn completion.
+      sessionsPhase = 'bg-turn-changed'
+      await setupState.loadAllThreads({ silent: true })
+      await flushAsync()
+      expect(playedFrequencies.splice(0).flat()).toEqual([523.25, 1046.5, 783.99, 1567.98])
+
+      // 4. Side-question suppression requires matching agentName even if same session ID existed in a tab.
+      setupState.workspaceOpen.value = true
+      setupState.workbench.value = {
+        activeTabID: 'sq-tab-1',
+        tabs: [
+          { id: 'sq-tab-1', kind: 'side-question', title: 'SQ', closable: true, sideQuestion: { parentSessionId: 's-1', parentItemSeq: 1, sessionId: 'sq-1', draftKey: 'k' } },
+        ],
+      }
+      setupState.handleThreadNotification({ agentName: 'assistant-b', sessionId: 'sq-1', turnId: 't-other-agent', kind: 'completed', sideQuestion: true })
+      expect(playedFrequencies.splice(0).flat()).toEqual([523.25, 1046.5, 783.99, 1567.98])
+
+      // 5. Switching cluster resets notifiedEventKeys (so the same turnKey notifies again in another cluster) and clears stale tracking.
+      sessionsPhase = 'cluster-b'
+      fakeApi.cluster = 'c-2'
+      fakeApi.ctx.cluster = 'c-2'
+      await nextTick()
+      await flushAsync()
+      setupState.handleThreadNotification({ agentName: 'assistant-b', sessionId: 'sq-1', turnId: 't-other-agent', kind: 'completed', sideQuestion: true })
+      expect(playedFrequencies.splice(0).flat()).toEqual([523.25, 1046.5, 783.99, 1567.98])
+    } finally {
+      scope.stop()
+      resetNotificationAudioContextForTest()
+      if (!hadStorage) delete (globalThis as { localStorage?: unknown }).localStorage
+      else Object.defineProperty(globalThis, 'localStorage', { value: origStorage, configurable: true })
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      if (!hadDocument) delete (globalThis as { document?: unknown }).document
+      else Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true })
+      if (!hadAudioContext) delete (globalThis as { AudioContext?: unknown }).AudioContext
+      else Object.defineProperty(globalThis, 'AudioContext', { value: origAudioContext, configurable: true })
+    }
+  })
+
+  it('wires AgentChat history/session seeding and side-question turn-status forwarding safely', () => {
+    const loadEarlierMatch = chatSource.match(/async function loadEarlierMessages[\s\S]*?(?=\nfunction openSession)/)?.[0] ?? ''
+    expect(loadEarlierMatch).toContain('prevPendingRequestIDs')
+    expect(loadEarlierMatch).toContain('seenTerminalTurnIDs.add')
+    expect(loadEarlierMatch).toContain('seenPendingRequestIDs.add')
+
+    const openSessionMatch = chatSource.match(/function openSession[\s\S]*?(?=\n\/\/ A turn a Run started)/)?.[0] ?? ''
+    expect(openSessionMatch).toContain('opts?: { fresh?: boolean }')
+    expect(openSessionMatch).toContain('pendingRequests(state)')
+
+    const submitMatch = chatSource.match(/async function submitMessage[\s\S]*?(?=\nfunction send)/)?.[0] ?? ''
+    expect(submitMatch).toContain('openSession(session, { fresh: true })')
+    expect(submitMatch).toContain('if (props.name === name && sessionID.value === session)')
+
+    expect(workspaceSource).toContain('@turn-status="onAgentTurnStatus"')
   })
 })

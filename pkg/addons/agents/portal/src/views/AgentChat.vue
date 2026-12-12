@@ -66,7 +66,7 @@ import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type A
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
 import {
   activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, latestTurn, oldestItemSeq,
-  project, uiArtifactsOf, type ChatState,
+  pendingRequests, project, uiArtifactsOf, type ChatState,
 } from '../chat/reducer'
 import {
   authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
@@ -86,6 +86,7 @@ import { useAgentDOMID, useAgentsRuntime, useAuthorityGuard, useStoreRevision } 
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
 import type { ToolApp } from '../types'
+import type { ThreadNotificationEvent } from '../threadNotifications'
 import { citedObjectsFromItems, indexCitedObjects, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
 import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalog'
 
@@ -94,7 +95,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -220,6 +221,9 @@ function closeFollow(): void {
 
 const seenProjectToolItems = new Set<string>()
 const seenLiveUIMocks = new Set<string>()
+const seenTerminalTurnIDs = new Set<string>()
+const seenPendingRequestIDs = new Set<string>()
+const locallyStartedTurnIDs = new Set<string>()
 const persistedProjectBySession = new Map<string, string>()
 let lastEmittedUISig = ''
 let lastEmittedTurnSig = ''
@@ -237,6 +241,9 @@ function clearTransientState(): void {
   approvalBusy.value = {}
   seenProjectToolItems.clear()
   seenLiveUIMocks.clear()
+  seenTerminalTurnIDs.clear()
+  seenPendingRequestIDs.clear()
+  locallyStartedTurnIDs.clear()
   lastEmittedUISig = ''
   lastEmittedTurnSig = ''
   hasEarlierMessages.value = false
@@ -285,12 +292,23 @@ async function loadEarlierMessages(): Promise<void> {
     const el = log.value
     const prevHeight = el?.scrollHeight ?? 0
     const prevTop = el?.scrollTop ?? 0
+    const prevPendingRequestIDs = new Set(pendingRequests(state).map(r => r.id))
     atBottom.value = false
     applyHistoryPage(state, page)
     for (const item of page.items) {
       if (item.type !== 'tool_call' || item.status !== 'completed') continue
       seenProjectToolItems.add(item.id)
       seenLiveUIMocks.add(item.id)
+    }
+    for (const t of page.turns ?? []) {
+      if ((t.status === 'completed' || t.status === 'failed') && !locallyStartedTurnIDs.has(t.id)) {
+        seenTerminalTurnIDs.add(t.id)
+      }
+    }
+    for (const req of pendingRequests(state)) {
+      if (!prevPendingRequestIDs.has(req.id) && !locallyStartedTurnIDs.has(req.turnID)) {
+        seenPendingRequestIDs.add(req.id)
+      }
     }
     const nextOldest = oldestItemSeq(state)
     hasEarlierMessages.value = page.items.length >= SNAPSHOT_LIMIT && nextOldest > 1 && nextOldest < before
@@ -311,7 +329,7 @@ async function loadEarlierMessages(): Promise<void> {
   }
 }
 
-function openSession(id: string): void {
+function openSession(id: string, opts?: { fresh?: boolean }): void {
   closeFollow()
   loadError.value = ''
   sessionHydrated.value = false
@@ -385,6 +403,18 @@ function openSession(id: string): void {
         seenLiveUIMocks.add(item.id)
         const sig = extractProjectFromToolItem(item)
         if (sig) snapshotToolProject = sig.project
+      }
+      if (!opts?.fresh) {
+        for (const t of state.turns.values()) {
+          if ((t.status === 'completed' || t.status === 'failed') && !locallyStartedTurnIDs.has(t.id)) {
+            seenTerminalTurnIDs.add(t.id)
+          }
+        }
+        for (const r of pendingRequests(state)) {
+          if (!locallyStartedTurnIDs.has(r.turnID)) {
+            seenPendingRequestIDs.add(r.id)
+          }
+        }
       }
       emitUIArtifacts(uiArtifactsOf(state))
       const oldest = oldestItemSeq(state)
@@ -624,6 +654,48 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
       emit('project-updated', liveSignalProject)
     }
   }
+
+  const resolvedTitle = sessionLabel({
+    id,
+    title: (state.session?.id === id && state.session?.title) || currentSession?.title,
+  })
+  for (const t of state.turns.values()) {
+    if ((t.status !== 'completed' && t.status !== 'failed') || seenTerminalTurnIDs.has(t.id)) continue
+    seenTerminalTurnIDs.add(t.id)
+    let detail: string | undefined
+    if (t.status === 'failed') {
+      detail = t.error?.message || undefined
+    } else {
+      for (const item of state.items.values()) {
+        if (item.turnID === t.id && item.type === 'agent_message' && item.status === 'completed' && item.content?.trim()) {
+          detail = item.content
+        }
+      }
+    }
+    emit('turn-notification', {
+      agentName: props.name,
+      sessionId: id,
+      sessionTitle: resolvedTitle,
+      turnId: t.id,
+      kind: t.status,
+      sideQuestion: Boolean(props.sideQuestion),
+      detail,
+    })
+  }
+  for (const req of pendingRequests(state)) {
+    if (seenPendingRequestIDs.has(req.id)) continue
+    seenPendingRequestIDs.add(req.id)
+    emit('turn-notification', {
+      agentName: props.name,
+      sessionId: id,
+      sessionTitle: resolvedTitle,
+      turnId: req.turnID,
+      requestId: req.id,
+      kind: req.kind === 'input' ? 'question' : 'approval',
+      sideQuestion: Boolean(props.sideQuestion),
+      detail: req.prompt,
+    })
+  }
 }, { immediate: true })
 // A turn ending changes what the rail shows (its time) and may link a run.
 watch(() => turn.value?.id, (current, previous) => {
@@ -646,6 +718,7 @@ watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id 
       activeTurnStatus: nextStatus,
     })
   }
+  emit('turn-status', { agent: props.name, sessionId: id, turnId: nextID, status: nextStatus })
   const index = sessions.value.findIndex(item => item.id === id)
   if (index < 0) return
   const current = sessions.value[index]
@@ -1640,7 +1713,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       })
       // Follow the new session before the turn starts, so nothing is missed.
       sessionID.value = session
-      openSession(session)
+      openSession(session, { fresh: true })
       firstSelection = false
       if (!props.sideQuestion) {
         emit('navigate', { kind: 'agent', name, tab: 'chat', threadID: session }, 'replace')
@@ -1678,6 +1751,9 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       ...(skills.length ? { skills } : {}),
       ...(inlineParts?.length ? { data: { contentParts: inlineParts } } : {}),
     })
+    if (props.name === name && sessionID.value === session) {
+      locallyStartedTurnIDs.add(started.id)
+    }
     // The turn took the files: they are the session's now, not the
     // composer's to delete.
     requestComposer?.commitAttachments(ids, scope, owner)

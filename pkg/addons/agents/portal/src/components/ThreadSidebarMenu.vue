@@ -15,7 +15,7 @@ export interface SidebarAgentOption {
   toneClass: string
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   open: boolean
   anchorEl: HTMLElement | null
   prefs: ThreadSidebarPrefs
@@ -25,7 +25,12 @@ const props = defineProps<{
   agents: readonly SidebarAgentOption[]
   totalActiveCount: number
   unreadCount: number
-}>()
+  notificationSound?: boolean
+  notificationSoundSupported?: boolean
+}>(), {
+  notificationSound: false,
+  notificationSoundSupported: true,
+})
 
 const emit = defineEmits<{
   close: []
@@ -37,6 +42,7 @@ const emit = defineEmits<{
   'update:subtitle': [value: ThreadSubtitleMode]
   'update:showProviderIcon': [value: boolean]
   'update:showTimestamp': [value: boolean]
+  'toggle-notification-sound': []
   'mark-all-read': []
 }>()
 
@@ -145,7 +151,7 @@ function updatePanelPosition(): void {
   const MENU_WIDTH = 248
   const MARGIN = 10
   const GAP = 6
-  const ESTIMATED_HEIGHT = advancedOpen.value ? 310 : 184
+  const ESTIMATED_HEIGHT = advancedOpen.value ? 340 : 216
   const anchorRect = props.anchorEl.getBoundingClientRect()
   const railRect = props.anchorEl.closest('aside')?.getBoundingClientRect()
   const fitsBesideRail = Boolean(railRect && railRect.width > 0 && railRect.right + GAP + MENU_WIDTH + MARGIN <= window.innerWidth)
@@ -504,6 +510,23 @@ onBeforeUnmount(() => {
         >
           <span class="agents-thread-menu__label">Archived Only</span>
           <span class="agents-sidebar-menu__switch" :class="{ 'is-on': archivedOnly }" aria-hidden="true">
+            <span class="agents-sidebar-menu__switch-thumb" />
+          </span>
+        </button>
+
+        <button
+          v-if="notificationSoundSupported"
+          type="button"
+          class="agents-thread-menu__item"
+          role="menuitemcheckbox"
+          :aria-checked="notificationSound ? 'true' : 'false'"
+          title="Play a subtle chime when an agent finishes or needs input"
+          data-testid="threads-sidebar-notification-sound"
+          @mouseenter="activeSubmenu = ''"
+          @click="emit('toggle-notification-sound')"
+        >
+          <span class="agents-thread-menu__label">Notification Sound</span>
+          <span class="agents-sidebar-menu__switch" :class="{ 'is-on': notificationSound }" aria-hidden="true">
             <span class="agents-sidebar-menu__switch-thumb" />
           </span>
         </button>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, onScopeDispose, ref, watch } from 'vue'
 import {
   AppWindow,
   Bot,
@@ -123,6 +123,16 @@ import {
   type ThreadSidebarPrefs,
 } from '../threadSidebarPrefs'
 import {
+  isNotificationAudioSupported,
+  playThreadNotificationSound,
+  primeNotificationAudio,
+  readNotificationSoundEnabled,
+  shouldPlayThreadNotificationSound,
+  threadNotificationDedupeKey,
+  writeNotificationSoundEnabled,
+  type ThreadNotificationEvent,
+} from '../threadNotifications'
+import {
   buildMoveSessionSettings,
   buildThreadHref,
   copyTextToClipboard,
@@ -132,6 +142,7 @@ import {
   type MoveThreadTarget,
 } from '../threadActions'
 import { sessionLabel, type Session, type ToolUI, type TurnStatus } from '../types'
+import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { useAgentReadiness } from '../vue/agentReadiness'
 import { useAgentDOMID, useStoreRevision } from '../vue/runtime'
@@ -209,6 +220,36 @@ watch(() => props.api.cluster, () => {
   liveActiveTurn.value = null
 })
 
+let activeSilentSerial = 0
+let turnStatusSeq = 0
+
+const notificationSoundEnabled = ref(readNotificationSoundEnabled())
+const notificationSoundSupported = isNotificationAudioSupported()
+const notifiedEventKeys = new Set<string>()
+const trackedInFlightTurns = new Map<string, { turnId: string; status: TurnStatus }>()
+const liveTurnByKey = new Map<string, { turnId?: string; status?: TurnStatus; seq: number }>()
+let backgroundPollTimer: ReturnType<typeof setTimeout> | undefined
+
+function stopBackgroundTurnPoll(): void {
+  if (backgroundPollTimer !== undefined) {
+    clearTimeout(backgroundPollTimer)
+    backgroundPollTimer = undefined
+  }
+}
+
+function overlayLiveTurnStatus(entry: AggregateThread, fetchStartSeq: number): AggregateThread {
+  const live = liveTurnByKey.get(threadKey(entry.agentName, entry.session.id))
+  if (!live || live.seq <= fetchStartSeq) return entry
+  return {
+    ...entry,
+    session: {
+      ...entry.session,
+      activeTurnID: live.turnId,
+      activeTurnStatus: live.status,
+    },
+  }
+}
+
 function sideQuestionParentID(session: Session): string {
   return typeof session.settings?.parentSessionId === 'string' ? session.settings.parentSessionId.trim() : ''
 }
@@ -217,31 +258,48 @@ function sortByUpdatedDesc(items: AggregateThread[]): AggregateThread[] {
   return [...items].sort((a, b) => (b.session.updatedAt || '').localeCompare(a.session.updatedAt || ''))
 }
 
-async function loadAllThreads(): Promise<void> {
+async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
+  const silent = Boolean(opts?.silent)
+  if (silent && (loadingThreads.value || activeSilentSerial !== 0)) return
   const agents = agentsList.value
   const expectedStore = props.store
   const api = props.api
   const cluster = api.cluster
   if (!agents.length) {
     loadSerial += 1
+    activeSilentSerial = 0
     loadingThreads.value = false
     loadError.value = ''
     activeEntries.value = []
     settledEntries.value = []
     sideQuestionEntries.value = []
     archivedSideQuestionEntries.value = []
+    trackedInFlightTurns.clear()
+    liveTurnByKey.clear()
+    stopBackgroundTurnPoll()
     return
   }
+  const fetchStartSeq = turnStatusSeq
   const serial = ++loadSerial
-  loadingThreads.value = true
-  loadError.value = ''
+  if (silent) {
+    activeSilentSerial = serial
+  } else {
+    activeSilentSerial = 0
+    loadingThreads.value = true
+    loadError.value = ''
+  }
   try {
     const keepGoing = () => !unmounted && serial === loadSerial && props.store === expectedStore && props.api.cluster === cluster
     const jobs = agents.map(async agent => {
       const name = agent.metadata.name
       const displayName = agent.spec.displayName?.trim() || name
+      const activePromise = listSessionsWithTargetCount(api, name, { targetPrimaryCount: 100, pageSize: 100, shouldContinue: keepGoing })
+      if (silent) {
+        const [activeRes] = await Promise.allSettled([activePromise])
+        return { name, displayName, activeRes, archivedRes: null }
+      }
       const [activeRes, archivedRes] = await Promise.allSettled([
-        listSessionsWithTargetCount(api, name, { targetPrimaryCount: 100, pageSize: 100, shouldContinue: keepGoing }),
+        activePromise,
         listSessionsWithTargetCount(api, name, { archived: true, targetPrimaryCount: 50, pageSize: 50, shouldContinue: keepGoing }),
       ])
       return { name, displayName, activeRes, archivedRes }
@@ -264,7 +322,7 @@ async function loadAllThreads(): Promise<void> {
           syncSessionProjectFromServer(cluster, name, session)
           const fld = folderFromSession(session)
           if (fld) setSessionFolderCache(cluster, name, session.id, fld)
-          const entry: AggregateThread = { agentName: name, agentDisplayName: displayName, session }
+          const entry = overlayLiveTurnStatus({ agentName: name, agentDisplayName: displayName, session }, fetchStartSeq)
           if (isSideQuestionSession(session)) sideItems.push(entry)
           else activeItems.push(entry)
         }
@@ -272,7 +330,7 @@ async function loadAllThreads(): Promise<void> {
         completeSnapshot = false
         if (firstError === null) firstError = activeRes.reason
       }
-      if (archivedRes.status === 'fulfilled') {
+      if (archivedRes && archivedRes.status === 'fulfilled') {
         if (archivedRes.value.hasMore) completeSnapshot = false
         for (const session of archivedRes.value.items) {
           syncSessionProjectFromServer(cluster, name, session)
@@ -287,40 +345,51 @@ async function loadAllThreads(): Promise<void> {
       }
     }
     if (activeSucceeded === 0 && firstError !== null) {
-      loadError.value = firstError instanceof Error ? firstError.message : 'Could not load threads.'
+      if (!silent) {
+        loadError.value = firstError instanceof Error ? firstError.message : 'Could not load threads.'
+      }
       return
     }
     for (const item of [...activeItems, ...settledItems, ...sideItems, ...archivedSideItems]) {
       if (item.session.title?.trim()) clearPendingTitle(item.session.id)
     }
     activeEntries.value = sortByUpdatedDesc(activeItems)
-    settledEntries.value = sortByUpdatedDesc(settledItems)
     sideQuestionEntries.value = sortByUpdatedDesc(sideItems)
-    archivedSideQuestionEntries.value = sortByUpdatedDesc(archivedSideItems)
-    if (completeSnapshot && Object.keys(manualThreadOrder.value).length > 0) {
-      const validKeysByGroup = new Map<string, Set<string>>()
-      const addValid = (groupKey: string, key: string) => {
-        const set = validKeysByGroup.get(groupKey)
-        if (set) set.add(key)
-        else validKeysByGroup.set(groupKey, new Set([key]))
-      }
-      for (const entry of [...activeItems, ...settledItems]) {
-        const key = threadKey(entry.agentName, entry.session.id)
-        addValid('__flat__', key)
-        addValid(`a:${entry.agentName}`, key)
-        addValid(entryProjectOrFolderGroupKey(entry), key)
-      }
-      const pruned = pruneThreadManualOrder(manualThreadOrder.value, validKeysByGroup)
-      if (pruned.changed) {
-        manualThreadOrder.value = pruned.order
-        writeThreadManualOrder(cluster, userKey.value, pruned.order)
+    if (!silent) {
+      settledEntries.value = sortByUpdatedDesc(settledItems)
+      archivedSideQuestionEntries.value = sortByUpdatedDesc(archivedSideItems)
+      if (completeSnapshot && Object.keys(manualThreadOrder.value).length > 0) {
+        const validKeysByGroup = new Map<string, Set<string>>()
+        const addValid = (groupKey: string, key: string) => {
+          const set = validKeysByGroup.get(groupKey)
+          if (set) set.add(key)
+          else validKeysByGroup.set(groupKey, new Set([key]))
+        }
+        for (const entry of [...activeItems, ...settledItems]) {
+          const key = threadKey(entry.agentName, entry.session.id)
+          addValid('__flat__', key)
+          addValid(`a:${entry.agentName}`, key)
+          addValid(entryProjectOrFolderGroupKey(entry), key)
+        }
+        const pruned = pruneThreadManualOrder(manualThreadOrder.value, validKeysByGroup)
+        if (pruned.changed) {
+          manualThreadOrder.value = pruned.order
+          writeThreadManualOrder(cluster, userKey.value, pruned.order)
+        }
       }
     }
+    reconcileBackgroundTurnTransitions([...activeItems, ...sideItems])
   } catch (err) {
     if (unmounted || serial !== loadSerial || props.store !== expectedStore || props.api.cluster !== cluster) return
-    loadError.value = err instanceof Error ? err.message : 'Could not load threads.'
+    if (!silent) {
+      loadError.value = err instanceof Error ? err.message : 'Could not load threads.'
+    }
   } finally {
-    if (serial === loadSerial) loadingThreads.value = false
+    if (silent) {
+      if (activeSilentSerial === serial) activeSilentSerial = 0
+    } else if (serial === loadSerial) {
+      loadingThreads.value = false
+    }
   }
 }
 
@@ -1492,13 +1561,20 @@ function onResize(): void {
 }
 onMounted(() => {
   window.addEventListener('resize', onResize)
+  window.addEventListener('pointerdown', unlockNotificationAudioOnGesture, { passive: true })
+  window.addEventListener('keydown', unlockNotificationAudioOnGesture, { passive: true })
   if (initialDesktopAgentHandoff) {
     requestAnimationFrame(() => {
       if (viewportWidth.value >= 768) railOpen.value = true
     })
   }
 })
-onBeforeUnmount(() => window.removeEventListener('resize', onResize))
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onResize)
+  window.removeEventListener('pointerdown', unlockNotificationAudioOnGesture)
+  window.removeEventListener('keydown', unlockNotificationAudioOnGesture)
+  stopBackgroundTurnPoll()
+})
 watch(railOpen, open => {
   if (!open) filterMenuOpen.value = false
 })
@@ -2149,6 +2225,267 @@ function isEntryRunning(entry: AggregateThread): boolean {
   return status === 'running' || status === 'queued'
 }
 
+function isTurnStatusActive(status?: TurnStatus): boolean {
+  return status === 'running' || status === 'queued' || status === 'waiting'
+}
+
+function isEntryRunningOrWaiting(entry: AggregateThread): boolean {
+  return isTurnStatusActive(entry.session.activeTurnStatus)
+}
+
+function unlockNotificationAudioOnGesture(): void {
+  if (notificationSoundEnabled.value) {
+    primeNotificationAudio()
+  }
+}
+
+function toggleNotificationSound(): void {
+  if (!notificationSoundSupported) {
+    toast('info', 'This browser does not support audio chimes.')
+    return
+  }
+  const next = !notificationSoundEnabled.value
+  notificationSoundEnabled.value = next
+  writeNotificationSoundEnabled(next)
+  if (next) {
+    primeNotificationAudio()
+    playThreadNotificationSound('completed')
+    toast('ok', 'Notification sound enabled.')
+  } else {
+    toast('ok', 'Notification sound muted.')
+  }
+}
+
+function handleThreadNotification(rawEvent: ThreadNotificationEvent): void {
+  const dedupeKey = threadNotificationDedupeKey(rawEvent)
+  if (notifiedEventKeys.has(dedupeKey)) return
+  const documentHidden = typeof document !== 'undefined' ? Boolean(document.hidden) : false
+  const documentHasFocus = typeof document !== 'undefined' && typeof document.hasFocus === 'function'
+    ? document.hasFocus()
+    : true
+  const activeSideQuestionOpen = Boolean(
+    rawEvent.sideQuestion
+    && rawEvent.agentName === activeAgent.value
+    && workbenchVisible.value
+    && openSideQuestionTabs.value.some(t => t.id === workbenchTab.value && t.sideQuestion?.sessionId === rawEvent.sessionId),
+  )
+  if (!shouldPlayThreadNotificationSound({
+    enabled: notificationSoundEnabled.value,
+    documentHidden,
+    documentHasFocus,
+    activeAgent: activeAgent.value,
+    activeSessionId: activeSessionID.value,
+    activeSideQuestionOpen,
+    event: rawEvent,
+  })) {
+    return
+  }
+  if (notifiedEventKeys.size >= 500) {
+    const oldest = notifiedEventKeys.values().next().value
+    if (oldest) notifiedEventKeys.delete(oldest)
+  }
+  notifiedEventKeys.add(dedupeKey)
+  playThreadNotificationSound(rawEvent.kind)
+}
+
+function patchEntryTurnStatus(
+  list: AggregateThread[],
+  info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus },
+): void {
+  const idx = list.findIndex(e => e.agentName === info.agent && e.session.id === info.sessionId)
+  if (idx < 0) return
+  const entry = list[idx]
+  if (entry.session.activeTurnID === info.turnId && entry.session.activeTurnStatus === info.status) return
+  list.splice(idx, 1, {
+    ...entry,
+    session: {
+      ...entry.session,
+      activeTurnID: info.turnId,
+      activeTurnStatus: info.status,
+    },
+  })
+}
+
+function onAgentTurnStatus(info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }): void {
+  if (!info.agent || !info.sessionId) return
+  const key = threadKey(info.agent, info.sessionId)
+  const seq = ++turnStatusSeq
+  liveTurnByKey.set(key, { turnId: info.turnId, status: info.status, seq })
+  patchEntryTurnStatus(activeEntries.value, info)
+  patchEntryTurnStatus(sideQuestionEntries.value, info)
+  if (isTurnStatusActive(info.status) && info.status) {
+    trackedInFlightTurns.set(key, { turnId: info.turnId || '', status: info.status })
+  } else {
+    trackedInFlightTurns.delete(key)
+  }
+}
+
+function terminalTurnNotificationDetail(snapState: ReturnType<typeof emptyChatState>, turnID: string, status: 'completed' | 'failed', errorMessage?: string): string | undefined {
+  if (status === 'failed') {
+    return errorMessage || undefined
+  }
+  let detail: string | undefined
+  for (const item of snapState.items.values()) {
+    if (item.turnID === turnID && item.type === 'agent_message' && item.status === 'completed' && item.content?.trim()) {
+      detail = item.content
+    }
+  }
+  return detail
+}
+
+async function inspectAndNotifyBackgroundThread(entry: AggregateThread, prevTurnId: string): Promise<void> {
+  const cluster = props.api.cluster
+  try {
+    const snap = await props.api.snapshot(entry.agentName, { sessionID: entry.session.id, limit: 10 })
+    if (unmounted || props.api.cluster !== cluster) return
+    const snapState = applySnapshot(emptyChatState(entry.session.id), snap)
+    const sess = snap.session ?? entry.session
+    const title = sessionLabel(sess)
+    const sideQuestion = isSideQuestionSession(sess)
+
+    if (prevTurnId) {
+      const prevTurn = snapState.turns.get(prevTurnId)
+      if (prevTurn && (prevTurn.status === 'completed' || prevTurn.status === 'failed')) {
+        handleThreadNotification({
+          agentName: entry.agentName,
+          agentDisplayName: entry.agentDisplayName,
+          sessionId: entry.session.id,
+          sessionTitle: title,
+          turnId: prevTurn.id,
+          kind: prevTurn.status,
+          sideQuestion,
+          detail: terminalTurnNotificationDetail(snapState, prevTurn.id, prevTurn.status, prevTurn.error?.message),
+        })
+        return
+      }
+    }
+
+    if (sess.activeTurnStatus === 'waiting') {
+      const pending = pendingRequests(snapState)
+      const req = (prevTurnId ? pending.find(r => r.turnID === prevTurnId) : undefined) ?? pending[0]
+      if (!req) return
+      handleThreadNotification({
+        agentName: entry.agentName,
+        agentDisplayName: entry.agentDisplayName,
+        sessionId: entry.session.id,
+        sessionTitle: title,
+        turnId: req.turnID,
+        requestId: req.id,
+        kind: req.kind === 'input' ? 'question' : 'approval',
+        sideQuestion,
+        detail: req.prompt,
+      })
+      return
+    }
+
+    if (!isTurnStatusActive(sess.activeTurnStatus)) {
+      const targetTurn = [...snapState.turns.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+      if (!targetTurn || (targetTurn.status !== 'completed' && targetTurn.status !== 'failed')) return
+      handleThreadNotification({
+        agentName: entry.agentName,
+        agentDisplayName: entry.agentDisplayName,
+        sessionId: entry.session.id,
+        sessionTitle: title,
+        turnId: targetTurn.id,
+        kind: targetTurn.status,
+        sideQuestion,
+        detail: terminalTurnNotificationDetail(snapState, targetTurn.id, targetTurn.status, targetTurn.error?.message),
+      })
+    }
+  } catch {
+    // Ignore transient snapshot failures for background notifications.
+  }
+}
+
+const mountedSideQuestionKeys = computed(() => {
+  const keys = new Set<string>()
+  const ag = activeAgent.value
+  if (!ag) return keys
+  for (const tab of openSideQuestionTabs.value) {
+    const sid = tab.sideQuestion?.sessionId
+    if (sid) keys.add(threadKey(ag, sid))
+  }
+  return keys
+})
+
+function reconcileBackgroundTurnTransitions(allItems: AggregateThread[]): void {
+  const byKey = new Map<string, AggregateThread>()
+  for (const item of allItems) {
+    byKey.set(threadKey(item.agentName, item.session.id), item)
+  }
+  const activeKey = activeThreadKey.value
+  const mountedSQ = mountedSideQuestionKeys.value
+  for (const [key, prev] of trackedInFlightTurns.entries()) {
+    if (key === activeKey || mountedSQ.has(key)) continue
+    const current = byKey.get(key)
+    if (!current) continue
+    const nextStatus = current.session.activeTurnStatus
+    const leftRunning = (prev.status === 'running' || prev.status === 'queued') && (!isEntryRunningOrWaiting(current) || nextStatus === 'waiting')
+    const leftWaiting = prev.status === 'waiting' && !isEntryRunningOrWaiting(current)
+    const turnChanged = Boolean(prev.turnId && current.session.activeTurnID && prev.turnId !== current.session.activeTurnID)
+    if ((leftRunning || leftWaiting || turnChanged) && notificationSoundEnabled.value) {
+      void inspectAndNotifyBackgroundThread(current, prev.turnId)
+    }
+  }
+  trackedInFlightTurns.clear()
+  for (const item of allItems) {
+    if (isEntryRunningOrWaiting(item) && item.session.activeTurnStatus) {
+      trackedInFlightTurns.set(threadKey(item.agentName, item.session.id), {
+        turnId: item.session.activeTurnID || '',
+        status: item.session.activeTurnStatus,
+      })
+    }
+  }
+}
+
+const backgroundInFlightCount = computed(() => {
+  const activeKey = activeThreadKey.value
+  const mountedSQ = mountedSideQuestionKeys.value
+  const activeBg = activeEntries.value.filter(
+    e => isEntryRunningOrWaiting(e) && threadKey(e.agentName, e.session.id) !== activeKey,
+  ).length
+  const sideBg = sideQuestionEntries.value.filter(
+    e => isEntryRunningOrWaiting(e) && !mountedSQ.has(threadKey(e.agentName, e.session.id)),
+  ).length
+  return activeBg + sideBg
+})
+
+function scheduleBackgroundTurnPoll(): void {
+  stopBackgroundTurnPoll()
+  if (unmounted || backgroundInFlightCount.value <= 0 || !notificationSoundEnabled.value || typeof window === 'undefined') {
+    return
+  }
+  backgroundPollTimer = setTimeout(() => {
+    backgroundPollTimer = undefined
+    if (unmounted) return
+    void loadAllThreads({ silent: true }).finally(() => {
+      if (!unmounted && backgroundInFlightCount.value > 0 && notificationSoundEnabled.value) {
+        scheduleBackgroundTurnPoll()
+      }
+    })
+  }, 5000)
+}
+
+watch([backgroundInFlightCount, notificationSoundEnabled], ([count, notifyOn]) => {
+  if (count > 0 && notifyOn && typeof window !== 'undefined') {
+    if (backgroundPollTimer === undefined && activeSilentSerial === 0) {
+      scheduleBackgroundTurnPoll()
+    }
+  } else {
+    stopBackgroundTurnPoll()
+  }
+}, { immediate: true })
+
+watch(() => props.api.cluster, () => {
+  trackedInFlightTurns.clear()
+  notifiedEventKeys.clear()
+  liveTurnByKey.clear()
+  stopBackgroundTurnPoll()
+  activeSilentSerial = 0
+})
+
+onScopeDispose(stopBackgroundTurnPoll)
+
 function compactRelativeTime(iso?: string): string {
   if (!iso) return ''
   const ms = Date.parse(iso)
@@ -2323,6 +2660,8 @@ function isGroupExpanded(key: string): boolean {
           @invoke-btw="openNewSideQuestion"
           @open-ui="openUIMock"
           @ui-artifacts-change="onUIArtifactsChange"
+          @turn-notification="handleThreadNotification"
+          @turn-status="onAgentTurnStatus"
         >
           <template #leading>
             <button
@@ -2977,6 +3316,8 @@ function isGroupExpanded(key: string): boolean {
                 @session-change="onSideQuestionSessionChange(tab.id, $event)"
                 @navigate="handleChatNavigate"
                 @open-skills="openSkillsTab"
+                @turn-notification="handleThreadNotification"
+                @turn-status="onAgentTurnStatus"
               />
             </div>
           </template>
@@ -3083,6 +3424,8 @@ function isGroupExpanded(key: string): boolean {
       :agents="sidebarAgentOptions"
       :total-active-count="sourceEntries.length"
       :unread-count="unreadKeys.length"
+      :notification-sound="notificationSoundEnabled"
+      :notification-sound-supported="notificationSoundSupported"
       @close="filterMenuOpen = false"
       @update:group-by="updateSidebarPrefs({ groupBy: $event })"
       @update:sort-by="updateSidebarPrefs({ sortBy: $event })"
@@ -3092,6 +3435,7 @@ function isGroupExpanded(key: string): boolean {
       @update:subtitle="updateSidebarPrefs({ subtitle: $event })"
       @update:show-provider-icon="updateSidebarPrefs({ showProviderIcon: $event })"
       @update:show-timestamp="updateSidebarPrefs({ showTimestamp: $event })"
+      @toggle-notification-sound="toggleNotificationSound"
       @mark-all-read="markAllThreadsRead"
     />
   </div>
