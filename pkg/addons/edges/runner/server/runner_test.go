@@ -905,3 +905,67 @@ func TestHTTPStartRejectsReasoningEffort(t *testing.T) {
 		})
 	}
 }
+
+func TestHarnessCredentialOfAntigravity(t *testing.T) {
+	if _, err := harnessCredentialOf(nil); err == nil {
+		t.Fatal("expected nil harnessCredential to be rejected")
+	}
+	for _, tc := range []struct {
+		name    string
+		cred    runner.HarnessCredential
+		wantErr string
+	}{
+		{name: "host-empty", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityHost)}},
+		{name: "host-nonempty", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityHost), Value: "secret"}, wantErr: "must not carry"},
+		{name: "apikey-ok", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityAPIKey), Value: "AIzaSyTest"}},
+		{name: "apikey-empty", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityAPIKey)}, wantErr: "empty"},
+		{name: "apikey-newline", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityAPIKey), Value: "a\nb"}, wantErr: "whitespace"},
+		{name: "adc-ok", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityADC), Value: "{\n  \"type\": \"authorized_user\"\n}"}},
+		{name: "adc-bad-json", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityADC), Value: "not-json"}, wantErr: "JSON object"},
+		{name: "adc-array", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityADC), Value: "[]"}, wantErr: "JSON object"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := harnessCredentialOf(&tc.cred)
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("unexpected error: %v", err)
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
+			case tc.wantErr == "" && got.Empty():
+				t.Fatalf("converted credential unexpectedly Empty(): %+v", got)
+			}
+		})
+	}
+}
+
+type hostAuthRefreshingAdapter struct {
+	fakeAdapter
+	state atomic.Pointer[string]
+}
+
+func (a *hostAuthRefreshingAdapter) Probe(context.Context) (harness.Info, error) {
+	return harness.Info{Name: "antigravity", Version: "1.5.16", Ready: true, HostAuth: *a.state.Load()}, nil
+}
+
+func (a *hostAuthRefreshingAdapter) ProbeHostAuth(context.Context) string {
+	return *a.state.Load()
+}
+
+func TestCapabilitiesRefreshesHostAuth(t *testing.T) {
+	initial := "login_required"
+	ready := "ready"
+	adapter := &hostAuthRefreshingAdapter{}
+	adapter.state.Store(&initial)
+	r, err := New(Config{RunnerID: "host-auth-test", StateDir: t.TempDir(), Token: "test-token", Listen: "127.0.0.1:0"}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	if got := r.Capabilities().Harnesses[0].HostAuth; got != "login_required" {
+		t.Fatalf("initial HostAuth = %q, want login_required", got)
+	}
+	adapter.state.Store(&ready)
+	if got := r.Capabilities().Harnesses[0].HostAuth; got != "ready" {
+		t.Fatalf("refreshed HostAuth = %q, want ready", got)
+	}
+}

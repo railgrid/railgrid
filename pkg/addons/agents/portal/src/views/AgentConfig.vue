@@ -30,7 +30,6 @@ import type { Route } from '../routes'
 import type { AppStore } from '../store'
 import { condition, type Agent, type AgentChannelBinding, type Autonomy } from '../types'
 import {
-  MODEL_PROVIDER_CODEX,
   WORKSPACE_MODES,
   agentModels,
   agentToolConnections,
@@ -41,7 +40,9 @@ import {
   harnessProblem,
   modelLabel,
   orderedConditions,
+  providerAuthModeOf,
   providerTypeOf,
+  supportsHarnessReasoningEffort,
 } from '../agent-config'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import AgentsWorkbenchSection from './AgentsWorkbenchSection.vue'
@@ -63,7 +64,7 @@ type BackendType = 'model' | 'harness'
 // use the harness's own tools, so no grant here applies to it.
 const BACKEND_MODES: { id: BackendType; label: string; blurb: string }[] = [
   { id: 'model', label: 'Model', blurb: 'Uses a chat model and the tools configured for this agent.' },
-  { id: 'harness', label: 'Coding harness', blurb: 'Runs Claude Code or Codex on a Linux machine or a Mac with its own tools. Agent tool grants do not apply.' },
+  { id: 'harness', label: 'Coding harness', blurb: 'Runs Claude Code, Codex, or Antigravity on a Linux machine or a Mac with its own tools. Agent tool grants do not apply.' },
 ]
 
 interface ChannelRow extends AgentChannelBinding { key: number }
@@ -172,10 +173,11 @@ const harnessCredentialOptions = computed<FormSelectOption[]>(() => [
   })),
 ])
 const workspaceOptions = computed<FormSelectOption[]>(() => WORKSPACE_MODES.map(mode => ({ value: mode.id, label: mode.label })))
-const selectedHarnessProvider = computed(() =>
-  providerTypeOf(props.store, harnessModelList.value.find(model => model.metadata.name === harnessCredential.value)))
+const selectedHarnessModel = computed(() => harnessModelList.value.find(model => model.metadata.name === harnessCredential.value))
+const selectedHarnessProvider = computed(() => providerTypeOf(props.store, selectedHarnessModel.value))
+const selectedHarnessHostAuth = computed(() => providerAuthModeOf(props.store, selectedHarnessModel.value) === 'host')
 const selectedHarness = computed(() => harnessLabel(selectedHarnessProvider.value))
-const harnessWarning = computed(() => harnessProblem(selectedEdge.value, selectedHarnessProvider.value))
+const harnessWarning = computed(() => harnessProblem(selectedEdge.value, selectedHarnessProvider.value, selectedHarnessHostAuth.value))
 const githubConnectionOptions = computed<FormSelectOption[]>(() => [
   { value: '', label: '— none —' },
   ...toolConnections.value.filter(c => c.spec.type === 'github').map(c => ({ value: c.metadata.name, label: c.spec.displayName || c.metadata.name })),
@@ -421,7 +423,7 @@ function saveBackend(): void {
   }
   if (!harnessEdge.value) { harnessError.value = 'Pick the machine this agent runs its turns on.'; return }
   if (!harnessCredential.value) { harnessError.value = 'Pick the harness credential its turns run with.'; return }
-  const effort = selectedHarnessProvider.value === MODEL_PROVIDER_CODEX ? harnessReasoningEffort.value.trim() : ''
+  const effort = supportsHarnessReasoningEffort(selectedHarnessProvider.value) ? harnessReasoningEffort.value.trim() : ''
   if (effort && !/^[a-z][a-z0-9_-]{0,31}$/.test(effort)) {
     harnessError.value = 'Use up to 32 lowercase letters, digits, dashes, or underscores for the reasoning effort. Start with a letter.'
     return
@@ -890,17 +892,17 @@ const conditionList = computed(() => orderedConditions(agent.value?.status?.cond
                 <label :id="domID('agent-harness-credential-label')" :for="domID('agent-harness-credential-input')">Harness credential *</label>
                 <FormSelect :id="domID('agent-harness-credential-input')" v-model="harnessCredential" :options="harnessCredentialOptions" :required="true" :labelledby="domID('agent-harness-credential-label')" :invalid="Boolean(harnessError) && Boolean(harnessEdge) && !harnessCredential" :describedby="domID('agent-harness-credential-hint')" />
                 <span v-if="harnessModelList.length === 0" class="agents-hint">No harness credentials yet.
-                  <a :href="aiPageHref(api.ctx, 'providers')" target="_blank" rel="noopener noreferrer" class="k-btn k-btn--ghost">Add a Claude Code or Codex provider in AI (new tab)</a>
+                  <a :href="aiPageHref(api.ctx, 'providers')" target="_blank" rel="noopener noreferrer" class="k-btn k-btn--ghost">Add a Claude Code, Codex, or Antigravity provider in AI (new tab)</a>
                   <button type="button" class="k-btn k-btn--ghost" :disabled="modelSlice.loading" @click="store.refresh('models'); store.refresh('modelProviders')">Check again</button>
                 </span>
-                <span :id="domID('agent-harness-credential-hint')" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness} — decided by this credential’s provider.` : 'A claude-code Model means Claude Code; a codex one means Codex.' }}</span>
+                <span :id="domID('agent-harness-credential-hint')" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness} — decided by this credential’s provider.` : 'A claude-code Model means Claude Code; codex means Codex; antigravity means Antigravity.' }}</span>
               </div>
             </div>
             <div class="agents-grid2">
-              <label v-if="selectedHarnessProvider === MODEL_PROVIDER_CODEX">
+              <label v-if="supportsHarnessReasoningEffort(selectedHarnessProvider)">
                 <span :id="domID('agent-harness-effort-label')">Reasoning effort</span>
                 <input :id="domID('agent-harness-effort')" pattern="[a-z][a-z0-9_-]*" v-model="harnessReasoningEffort" class="k-input" placeholder="Harness default" maxlength="32" :aria-labelledby="domID('agent-harness-effort-label')" :aria-describedby="domID('agent-harness-effort-hint')" />
-                <span :id="domID('agent-harness-effort-hint')" class="agents-hint">Codex only. Enter an effort supported by the selected model, such as max. Leave blank for the harness default.</span>
+                <span :id="domID('agent-harness-effort-hint')" class="agents-hint">Codex and Antigravity. Enter an effort supported by the selected model, such as max. Leave blank for the harness default.</span>
               </label>
               <label>
                 <span :id="domID('agent-harness-workspace-label')">Working directory</span>

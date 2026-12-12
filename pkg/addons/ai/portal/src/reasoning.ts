@@ -28,7 +28,7 @@ export const WIRE_OPTIONS = [
 export function defaultWireLabel(type: string | undefined): string {
   if (type === 'openai') return 'Responses'
   if (type === 'anthropic') return 'Messages'
-  if (type === 'claude-code' || type === 'codex') return 'not called'
+  if (type === 'claude-code' || type === 'codex' || type === 'antigravity') return 'not called'
   return 'Chat Completions'
 }
 

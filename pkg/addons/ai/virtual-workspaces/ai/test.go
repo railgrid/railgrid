@@ -63,10 +63,11 @@ type Prober func(ctx context.Context, spec aiv1alpha1.ModelProviderSpec, credent
 // TestInput is the verb's input. Empty tests the saved provider; with APIKey
 // it tests the draft the other fields describe.
 type TestInput struct {
-	Type      aiv1alpha1.ModelProviderType `json:"type,omitempty"`
-	BaseURL   string                       `json:"baseURL,omitempty"`
-	SecretKey string                       `json:"secretKey,omitempty"`
-	APIKey    string                       `json:"apiKey,omitempty"`
+	Type      aiv1alpha1.ModelProviderType     `json:"type,omitempty"`
+	AuthMode  aiv1alpha1.ModelProviderAuthMode `json:"authMode,omitempty"`
+	BaseURL   string                           `json:"baseURL,omitempty"`
+	SecretKey string                           `json:"secretKey,omitempty"`
+	APIKey    string                           `json:"apiKey,omitempty"`
 }
 
 // TestResult is what a test that worked answers.
@@ -161,7 +162,7 @@ func readInput(w http.ResponseWriter, r *http.Request) (TestInput, error) {
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&body); err != nil {
-		return TestInput{}, errors.New(`the body must be {"input": {...}} with only type, baseURL, secretKey and apiKey`)
+		return TestInput{}, errors.New(`the body must be {"input": {...}} with only type, authMode, baseURL, secretKey and apiKey`)
 	}
 	if body.Input == nil {
 		return TestInput{}, nil
@@ -175,6 +176,22 @@ func (s *Server) test(ctx context.Context, req virtualworkspace.Request, in Test
 		credential string
 		what       string
 	)
+	switch in.AuthMode {
+	case "", aiv1alpha1.ModelProviderAuthSecret:
+	case aiv1alpha1.ModelProviderAuthHost:
+		if in.Type != aiv1alpha1.ModelProviderAntigravity {
+			return nil, &verbError{Code: "invalid_input", Message: `authMode "host" is only supported for antigravity`}
+		}
+		if in.APIKey != "" || in.SecretKey != "" || strings.TrimSpace(in.BaseURL) != "" {
+			return nil, &verbError{Code: "invalid_input", Message: `authMode "host" takes no baseURL, secretKey, or apiKey`}
+		}
+		return &TestResult{
+			Models:  []string{},
+			Message: "uses host-managed Antigravity login on the target edge; verify host auth status on the edge",
+		}, nil
+	default:
+		return nil, &verbError{Code: "invalid_input", Message: `authMode must be "secret" or "host"`}
+	}
 	if in.APIKey != "" {
 		var verr *verbError
 		if spec, credential, verr = draft(in); verr != nil {
@@ -188,6 +205,12 @@ func (s *Server) test(ctx context.Context, req virtualworkspace.Request, in Test
 		var verr *verbError
 		if spec, credential, verr = s.saved(ctx, req); verr != nil {
 			return nil, verr
+		}
+		if spec.HostAuth() {
+			return &TestResult{
+				Models:  []string{},
+				Message: "uses host-managed Antigravity login on the target edge; verify host auth status on the edge",
+			}, nil
 		}
 		what = fmt.Sprintf("the key in secret %q", spec.SecretRef.Name)
 	}
@@ -218,14 +241,14 @@ func draft(in TestInput) (aiv1alpha1.ModelProviderSpec, string, *verbError) {
 	invalid := func(format string, args ...any) (aiv1alpha1.ModelProviderSpec, string, *verbError) {
 		return aiv1alpha1.ModelProviderSpec{}, "", &verbError{Code: "invalid_input", Message: fmt.Sprintf(format, args...)}
 	}
-	spec := aiv1alpha1.ModelProviderSpec{Type: in.Type, BaseURL: strings.TrimSpace(in.BaseURL), SecretRef: aiv1alpha1.SecretKeyRef{Name: "draft", Key: in.SecretKey}}
+	spec := aiv1alpha1.ModelProviderSpec{Type: in.Type, AuthMode: in.AuthMode, BaseURL: strings.TrimSpace(in.BaseURL), SecretRef: &aiv1alpha1.SecretKeyRef{Name: "draft", Key: in.SecretKey}}
 	switch spec.Type {
 	case aiv1alpha1.ModelProviderOpenAICompatible:
 		if spec.BaseURL == "" {
 			return invalid("an openai-compatible provider needs baseURL")
 		}
 	case aiv1alpha1.ModelProviderOpenAI, aiv1alpha1.ModelProviderAnthropic, aiv1alpha1.ModelProviderGoogle:
-	case aiv1alpha1.ModelProviderClaudeCode, aiv1alpha1.ModelProviderCodex:
+	case aiv1alpha1.ModelProviderClaudeCode, aiv1alpha1.ModelProviderCodex, aiv1alpha1.ModelProviderAntigravity:
 		if spec.BaseURL != "" {
 			return invalid("a coding-harness credential has no baseURL")
 		}
@@ -240,11 +263,13 @@ func draft(in TestInput) (aiv1alpha1.ModelProviderSpec, string, *verbError) {
 		return invalid("a claude-code credential is an oauthToken or an apiKey")
 	case spec.Type == aiv1alpha1.ModelProviderCodex && in.SecretKey != "" && in.SecretKey != aiv1alpha1.SecretKeyCodexAuth:
 		return invalid("a codex credential is an auth.json")
+	case spec.Type == aiv1alpha1.ModelProviderAntigravity && in.SecretKey != "" && in.SecretKey != aiv1alpha1.SecretKeyAPIKey && in.SecretKey != aiv1alpha1.SecretKeyADC:
+		return invalid("an antigravity credential is an apiKey or an adc.json")
 	}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "draft"}, Data: map[string][]byte{spec.SecretKey(): []byte(in.APIKey)}}
 	credential, err := probe.Credential(spec, secret)
 	if err != nil {
-		return invalid("the key entered is not a %s credential", spec.Type)
+		return invalid("the key entered is not a %s credential: %s", spec.Type, err.Error())
 	}
 	return spec, credential, nil
 }
@@ -269,6 +294,12 @@ func (s *Server) saved(ctx context.Context, req virtualworkspace.Request) (aiv1a
 	var provider aiv1alpha1.ModelProvider
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, &provider); err != nil {
 		return none, "", &verbError{Code: "unavailable", Message: "the model provider could not be read"}
+	}
+	if provider.Spec.HostAuth() {
+		return provider.Spec, "", nil
+	}
+	if provider.Spec.SecretRef == nil || provider.Spec.SecretRef.Name == "" {
+		return none, "", &verbError{Code: "secret_unresolved", Message: "provider has no secretRef"}
 	}
 	raw, err := client.Resource(corev1.SchemeGroupVersion.WithResource("secrets")).Namespace(aiv1alpha1.SecretNamespace).
 		Get(ctx, provider.Spec.SecretRef.Name, metav1.GetOptions{})

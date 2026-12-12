@@ -283,7 +283,7 @@ func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Inp
 		return nil, nil, nil, fmt.Errorf("harness runtime: the plan's runtime configuration is %T, not a harness.Config", in.Config)
 	}
 	if len(in.Models) == 0 {
-		return nil, nil, nil, errors.New("harness runtime: a harness turn needs a Model naming a claude-code or codex credential")
+		return nil, nil, nil, errors.New("harness runtime: a harness turn needs a Model naming a claude-code, codex, or antigravity credential")
 	}
 	t := &run{r: r, turn: turn, cfg: cfg, model: in.Models[0], sink: sink}
 	var edgeHarness string
@@ -295,10 +295,24 @@ func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Inp
 		}
 	case aiv1alpha1.ModelProviderCodex:
 		t.kind, t.harness, edgeHarness = runnerharness.CredentialCodexAuth, "codex", "codex"
+	case aiv1alpha1.ModelProviderAntigravity:
+		t.harness, edgeHarness = "antigravity", "antigravity"
+		switch {
+		case t.model.AuthMode == aiv1alpha1.ModelProviderAuthHost:
+			t.kind = runnerharness.CredentialAntigravityHost
+		case t.model.SecretKey == aiv1alpha1.SecretKeyADC:
+			t.kind = runnerharness.CredentialAntigravityADC
+		default:
+			t.kind = runnerharness.CredentialAntigravityAPIKey
+		}
 	default:
 		return nil, nil, nil, fmt.Errorf("harness runtime: model %q is a %s model, not a coding-harness credential", t.model.Model, t.model.Type)
 	}
-	if strings.TrimSpace(t.model.APIKey) == "" {
+	if t.kind == runnerharness.CredentialAntigravityHost {
+		if strings.TrimSpace(t.model.APIKey) != "" {
+			return nil, nil, nil, fmt.Errorf("harness runtime: host-authenticated model %q must not carry a credential", t.model.Model)
+		}
+	} else if strings.TrimSpace(t.model.APIKey) == "" {
 		return nil, nil, nil, fmt.Errorf("harness runtime: model %q carries no credential", t.model.Model)
 	}
 	switch {

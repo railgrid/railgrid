@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-0eef8fd59.macosservers.edges.railgrid.ai
+  name: v261212-c63f720e1.macosservers.edges.railgrid.ai
 spec:
   group: edges.railgrid.ai
   names:
@@ -88,8 +88,20 @@ spec:
                     enum:
                     - claude
                     - codex
+                    - antigravity
                     type: string
                   maxItems: 8
+                  type: array
+                hostAuthHarnesses:
+                  description: |-
+                    HostAuthHarnesses lists harnesses on this machine that are allowed to use
+                    a host-cached login inside the runner's isolated home instead of a
+                    per-launch caller credential. Empty (default) forbids host auth everywhere.
+                  items:
+                    enum:
+                    - antigravity
+                    type: string
+                  maxItems: 4
                   type: array
                 mode:
                   default: auto
@@ -272,8 +284,18 @@ spec:
                     description: Enabled reports whether spec.harness asks for this
                       harness.
                     type: boolean
+                  hostAuth:
+                    description: |-
+                      HostAuth reports whether host-managed auth is enabled and signed in on
+                      this runner: "", "disabled", "login_required", or "ready".
+                    enum:
+                    - ""
+                    - disabled
+                    - login_required
+                    - ready
+                    type: string
                   name:
-                    description: 'Name is the harness: "claude" or "codex".'
+                    description: 'Name is the harness: "claude", "codex", or "antigravity".'
                     type: string
                   ready:
                     description: |-

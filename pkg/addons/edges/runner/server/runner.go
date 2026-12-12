@@ -206,7 +206,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		capabilities.Reasons = []string{reason}
 		harnessReasons = append(harnessReasons, reason)
 	}
-	capabilities.Harnesses = []runner.HarnessCapability{{Name: info.Name, Version: info.Version, Ready: probeErr == nil && info.Ready && len(info.Reasons) == 0, Reasons: harnessReasons}}
+	capabilities.Harnesses = []runner.HarnessCapability{{Name: info.Name, Version: info.Version, Ready: probeErr == nil && info.Ready && len(info.Reasons) == 0, HostAuth: info.HostAuth, Reasons: harnessReasons}}
 	capabilities.Reasons = append(capabilities.Reasons, info.Reasons...)
 	if !info.Ready && probeErr == nil && len(info.Reasons) == 0 {
 		capabilities.Reasons = append(capabilities.Reasons, "harness is not ready")
@@ -267,8 +267,15 @@ func NewServer(cfg Config, adapter harness.Adapter) (*Runner, error) {
 // Capabilities returns a copy of the current discovery document.
 func (r *Runner) Capabilities() runner.Capabilities {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.capabilitiesLocked()
+	c := r.capabilitiesLocked()
+	r.mu.Unlock()
+	if prober, ok := r.adapter.(harness.HostAuthProber); ok &&
+		len(c.Harnesses) == 1 && c.Harnesses[0].HostAuth != "" && c.Harnesses[0].HostAuth != "disabled" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		c.Harnesses[0].HostAuth = prober.ProbeHostAuth(ctx)
+		cancel()
+	}
+	return c
 }
 
 func (r *Runner) capabilitiesLocked() runner.Capabilities {
@@ -1868,27 +1875,40 @@ func harnessCredentialOf(value *runner.HarnessCredential) (harness.Credential, e
 	}
 	kind := harness.CredentialKind(strings.TrimSpace(value.Kind))
 	switch kind {
-	case harness.CredentialClaudeOAuth, harness.CredentialClaudeAPIKey, harness.CredentialCodexAuth:
+	case harness.CredentialClaudeOAuth, harness.CredentialClaudeAPIKey, harness.CredentialCodexAuth,
+		harness.CredentialAntigravityAPIKey, harness.CredentialAntigravityADC, harness.CredentialAntigravityHost:
 	default:
 		return harness.Credential{}, fmt.Errorf("harnessCredential kind %q is not supported", value.Kind)
 	}
 	raw := strings.TrimSpace(value.Value)
-	if raw == "" {
-		return harness.Credential{}, errors.New("harnessCredential value is empty")
-	}
-	if len(raw) > maxHarnessCredentialBytes {
-		return harness.Credential{}, errors.New("harnessCredential value is oversized")
-	}
-	// A NUL cannot survive either channel the adapters use (an environment
-	// value or a JSON file), and a value carrying one would be silently
-	// truncated into something that authenticates as nobody. Newlines are
-	// legal inside a Codex session file and refused for the env-injected
-	// kinds, where they would truncate the variable.
-	if strings.ContainsRune(raw, 0) {
-		return harness.Credential{}, errors.New("harnessCredential value contains a NUL")
-	}
-	if kind != harness.CredentialCodexAuth && strings.ContainsAny(raw, "\r\n") {
-		return harness.Credential{}, errors.New("harnessCredential value contains invalid whitespace")
+	if kind == harness.CredentialAntigravityHost {
+		if raw != "" {
+			return harness.Credential{}, errors.New("antigravity-host credential must not carry a secret value")
+		}
+	} else {
+		if raw == "" {
+			return harness.Credential{}, errors.New("harnessCredential value is empty")
+		}
+		if len(raw) > maxHarnessCredentialBytes {
+			return harness.Credential{}, errors.New("harnessCredential value is oversized")
+		}
+		// A NUL cannot survive either channel the adapters use (an environment
+		// value or a JSON file), and a value carrying one would be silently
+		// truncated into something that authenticates as nobody. Newlines are
+		// legal inside JSON session/ADC files and refused for the env-injected
+		// kinds, where they would truncate the variable.
+		if strings.ContainsRune(raw, 0) {
+			return harness.Credential{}, errors.New("harnessCredential value contains a NUL")
+		}
+		if kind != harness.CredentialCodexAuth && kind != harness.CredentialAntigravityADC && strings.ContainsAny(raw, "\r\n") {
+			return harness.Credential{}, errors.New("harnessCredential value contains invalid whitespace")
+		}
+		if kind == harness.CredentialAntigravityADC {
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(raw), &doc); err != nil || doc == nil {
+				return harness.Credential{}, errors.New("antigravity-adc credential must be a JSON object")
+			}
+		}
 	}
 	environment, err := credentialEnvironmentOf(value.Environment)
 	if err != nil {

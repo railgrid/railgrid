@@ -15,7 +15,7 @@ const id = useId().replace(/:/g, '')
 function set<K extends keyof ModelSettingsDraft>(key: K, value: string) {
   emit('update:modelValue', { ...props.modelValue, [key]: value })
 }
-const harness = computed(() => props.providerType === 'claude-code' || props.providerType === 'codex')
+const harness = computed(() => props.providerType === 'claude-code' || props.providerType === 'codex' || props.providerType === 'antigravity')
 const wireOptions = computed(() => WIRE_OPTIONS.map(option => option.value ? option : { ...option, label: `${option.label} (${defaultWireLabel(props.providerType)})` }))
 const advancedOpen = computed(() => !!(props.modelValue.wire || props.modelValue.contextWindow || props.modelValue.maxOutputTokens || props.modelValue.inputPerMillion || props.modelValue.outputPerMillion || props.errors?.contextWindow || props.errors?.maxOutputTokens || props.errors?.inputPerMillion || props.errors?.outputPerMillion))
 </script>

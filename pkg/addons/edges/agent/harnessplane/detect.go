@@ -102,10 +102,20 @@ func detectFrom(account RunAsAccount, candidates []string) (path, unusable strin
 	return "", unusable
 }
 
+// binaryName returns the executable name on disk for a harness selector.
+// Antigravity's selector is "antigravity" while its CLI binary is "agy".
+func binaryName(harnessName string) string {
+	if harnessName == HarnessAntigravity {
+		return "agy"
+	}
+	return harnessName
+}
+
 // candidates lists where name may be installed, in the order Detect documents.
 // An entry may repeat (a runner home that is the agent's own); a repeat costs a
 // stat and nothing else.
 func candidates(name string, account RunAsAccount) []string {
+	bin := binaryName(name)
 	var out []string
 	perUser := func(home string) {
 		if home == "" {
@@ -113,25 +123,25 @@ func candidates(name string, account RunAsAccount) []string {
 		}
 		for _, dir := range harness.WellKnownBinDirs {
 			if after, ok := strings.CutPrefix(dir, "~/"); ok {
-				out = append(out, filepath.Join(home, after, name))
+				out = append(out, filepath.Join(home, after, bin))
 			}
 		}
 	}
 	if !account.Inherited() {
 		perUser(account.Home)
 	}
-	if resolved, err := exec.LookPath(name); err == nil {
+	if resolved, err := exec.LookPath(bin); err == nil {
 		out = append(out, resolved)
 	}
 	agentHome, _ := os.UserHomeDir()
 	for _, dir := range harness.WellKnownBinDirs {
 		if after, ok := strings.CutPrefix(dir, "~/"); ok {
 			if agentHome != "" {
-				out = append(out, filepath.Join(agentHome, after, name))
+				out = append(out, filepath.Join(agentHome, after, bin))
 			}
 			continue
 		}
-		out = append(out, filepath.Join(dir, name))
+		out = append(out, filepath.Join(dir, bin))
 	}
 	return out
 }

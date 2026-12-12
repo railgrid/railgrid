@@ -24,6 +24,9 @@ func TestValidateReasoningEffort(t *testing.T) {
 		valid        bool
 	}{
 		{"codex", "max", true}, {"codex", "", true}, {"claude-code", "", true},
+		{"antigravity", "", true}, {"antigravity", "low", true}, {"antigravity", "medium", true},
+		{"antigravity", "high", true}, {"antigravity", "xhigh", true}, {"antigravity", "max", true},
+		{"antigravity", "MAX", false}, {"antigravity", "minimal", false},
 		{"claude-code", "max", false}, {"other", "max", false}, {"codex", "MAX", false}, {"codex", " max", false},
 	} {
 		if err := ValidateReasoningEffort(tc.name, tc.effort); (err == nil) != tc.valid {

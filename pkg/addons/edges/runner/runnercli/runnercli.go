@@ -38,6 +38,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/antigravity"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/claude"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/codex"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/server"
@@ -50,15 +51,19 @@ const (
 	HarnessCodex = "codex"
 	// HarnessClaude runs headless Claude Code.
 	HarnessClaude = "claude"
+	// HarnessAntigravity runs the Antigravity CLI ACP server (`agy acp`).
+	HarnessAntigravity = "antigravity"
 
 	// DefaultCodexBinary is the Codex executable looked up on PATH.
 	DefaultCodexBinary = "codex"
 	// DefaultClaudeBinary is the Claude Code executable looked up on PATH.
 	DefaultClaudeBinary = "claude"
+	// DefaultAntigravityBinary is the Antigravity CLI executable looked up on PATH.
+	DefaultAntigravityBinary = "agy"
 )
 
 // Harnesses are the accepted --harness values.
-var Harnesses = []string{HarnessCodex, HarnessClaude} //nolint:gochecknoglobals
+var Harnesses = []string{HarnessCodex, HarnessClaude, HarnessAntigravity} //nolint:gochecknoglobals
 
 // Options are the runner's launch inputs. Everything durable (identity,
 // enrollment, token) lives in the JSON configuration file; these only select
@@ -92,14 +97,22 @@ type Options struct {
 	ClaudePermissionMode string
 	// ClaudeAllowedTools are tool patterns granted up front, e.g. "Bash(git *)".
 	ClaudeAllowedTools []string
+
+	AntigravityHome           string
+	AntigravityBinary         string
+	AntigravityModel          string
+	AntigravityPermissionMode string
+	AntigravityAllowedTools   []string
+	AntigravityHostAuth       bool
 }
 
 // DefaultOptions returns the defaults both front ends advertise.
 func DefaultOptions() Options {
 	return Options{
-		Harness:      HarnessCodex,
-		CodexBinary:  DefaultCodexBinary,
-		ClaudeBinary: DefaultClaudeBinary,
+		Harness:           HarnessCodex,
+		CodexBinary:       DefaultCodexBinary,
+		ClaudeBinary:      DefaultClaudeBinary,
+		AntigravityBinary: DefaultAntigravityBinary,
 	}
 }
 
@@ -142,6 +155,16 @@ func (o *Options) Validate() error {
 			o.ClaudePermissionMode = string(mode)
 		default:
 			return fmt.Errorf("--claude-permission-mode must be %s or %s", claude.PermissionAcceptEdits, claude.PermissionBypass)
+		}
+	case HarnessAntigravity:
+		if o.AntigravityBinary == "" {
+			o.AntigravityBinary = DefaultAntigravityBinary
+		}
+		switch mode := antigravity.PermissionMode(strings.TrimSpace(o.AntigravityPermissionMode)); mode {
+		case "", antigravity.PermissionAcceptEdits, antigravity.PermissionBypass:
+			o.AntigravityPermissionMode = string(mode)
+		default:
+			return fmt.Errorf("--antigravity-permission-mode must be %s or %s", antigravity.PermissionAcceptEdits, antigravity.PermissionBypass)
 		}
 	}
 	return nil
@@ -250,6 +273,22 @@ func (o Options) adapter(stateRoot string) (harness.Adapter, error) {
 			WorktreeRoot:    worktreeRoot,
 			ExpectedVersion: o.VersionPin,
 		}), nil
+	case HarnessAntigravity:
+		home := o.AntigravityHome
+		if home == "" {
+			home = filepath.Join(stateRoot, "antigravity-home")
+		}
+		return antigravity.New(antigravity.Config{
+			Binary:          o.AntigravityBinary,
+			Environment:     environment,
+			Home:            home,
+			WorktreeRoot:    worktreeRoot,
+			Model:           o.AntigravityModel,
+			ExpectedVersion: o.VersionPin,
+			PermissionMode:  antigravity.PermissionMode(o.AntigravityPermissionMode),
+			AllowedTools:    o.AntigravityAllowedTools,
+			AllowHostAuth:   o.AntigravityHostAuth,
+		}), nil
 	default:
 		return nil, fmt.Errorf("unknown harness %q", o.Harness)
 	}
@@ -284,6 +323,15 @@ func Command(args []string) error {
 		opts.ClaudeAllowedTools = append(opts.ClaudeAllowedTools, v)
 		return nil
 	})
+	fs.StringVar(&opts.AntigravityHome, "antigravity-home", "", "runner-owned Antigravity HOME directory")
+	fs.StringVar(&opts.AntigravityBinary, "antigravity-binary", DefaultAntigravityBinary, "Antigravity CLI (agy) executable")
+	fs.StringVar(&opts.AntigravityModel, "antigravity-model", "", "model for Antigravity turns (empty uses the account default)")
+	fs.StringVar(&opts.AntigravityPermissionMode, "antigravity-permission-mode", "", "acceptEdits (default) or bypassPermissions")
+	fs.Func("antigravity-allowed-tool", "Antigravity tool pattern granted for every turn (repeatable)", func(v string) error {
+		opts.AntigravityAllowedTools = append(opts.AntigravityAllowedTools, v)
+		return nil
+	})
+	fs.BoolVar(&opts.AntigravityHostAuth, "antigravity-host-auth", false, "allow host-authenticated Antigravity turns using the runner home login")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

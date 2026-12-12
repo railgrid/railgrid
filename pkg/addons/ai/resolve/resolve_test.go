@@ -36,7 +36,7 @@ import (
 func provider(name string, t aiv1alpha1.ModelProviderType, baseURL string) *aiv1alpha1.ModelProvider {
 	return &aiv1alpha1.ModelProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       aiv1alpha1.ModelProviderSpec{Type: t, BaseURL: baseURL, SecretRef: aiv1alpha1.SecretKeyRef{Name: name + "-key"}},
+		Spec:       aiv1alpha1.ModelProviderSpec{Type: t, BaseURL: baseURL, SecretRef: &aiv1alpha1.SecretKeyRef{Name: name + "-key"}},
 	}
 }
 
@@ -100,6 +100,24 @@ func TestModelHarness(t *testing.T) {
 	got, err := Model(context.Background(), c, "sonnet")
 	if err != nil || got.SecretKey != "apiKey" || got.APIKey != "sk-ant" || got.BaseURL != "" || got.Wire != "" {
 		t.Fatalf("Model = %#v, %v, want the API key, said to be one, and no endpoint or wire", got, err)
+	}
+
+	agyHost := &aiv1alpha1.ModelProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "agy-host"},
+		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+	}
+	cHost := workspace(agyHost, model("neon", "agy-host", "gemini-4-neon"))
+	gotHost, err := Model(context.Background(), cHost, "neon")
+	if err != nil || gotHost.AuthMode != aiv1alpha1.ModelProviderAuthHost || gotHost.APIKey != "" || gotHost.SecretKey != "" {
+		t.Fatalf("Model(host) = %#v, %v, want host auth with empty secret/key", gotHost, err)
+	}
+
+	nonAgyHost := &aiv1alpha1.ModelProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "bad-host"},
+		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderCodex, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+	}
+	if _, err := Model(context.Background(), workspace(nonAgyHost, model("codex-bad", "bad-host", "gpt-5")), "codex-bad"); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("Model(non-antigravity host) = %v, want ErrNotReady", err)
 	}
 }
 

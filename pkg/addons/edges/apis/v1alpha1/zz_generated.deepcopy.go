@@ -78,6 +78,11 @@ func (in *EdgeHarnessSpec) DeepCopyInto(out *EdgeHarnessSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.HostAuthHarnesses != nil {
+		in, out := &in.HostAuthHarnesses, &out.HostAuthHarnesses
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.AllowedTools != nil {
 		in, out := &in.AllowedTools, &out.AllowedTools
 		*out = make([]string, len(*in))

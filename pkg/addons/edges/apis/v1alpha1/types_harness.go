@@ -24,10 +24,12 @@ const (
 	HarnessClaude = "claude"
 	// HarnessCodex is the Codex app-server.
 	HarnessCodex = "codex"
+	// HarnessAntigravity is the Antigravity CLI ACP server.
+	HarnessAntigravity = "antigravity"
 )
 
 // HarnessNames are every harness an agent knows how to supervise.
-var HarnessNames = []string{HarnessClaude, HarnessCodex} //nolint:gochecknoglobals
+var HarnessNames = []string{HarnessClaude, HarnessCodex, HarnessAntigravity} //nolint:gochecknoglobals
 
 // HarnessMode decides which harnesses a machine offers.
 type HarnessMode string
@@ -69,9 +71,17 @@ type EdgeHarnessSpec struct {
 	// "explicit" and rejected otherwise, so intent is never ambiguous: a list
 	// that is silently ignored under "auto" would be the worst outcome.
 	// +kubebuilder:validation:MaxItems=8
-	// +kubebuilder:validation:items:Enum=claude;codex
+	// +kubebuilder:validation:items:Enum=claude;codex;antigravity
 	// +optional
 	Enabled []string `json:"enabled,omitempty"`
+
+	// HostAuthHarnesses lists harnesses on this machine that are allowed to use
+	// a host-cached login inside the runner's isolated home instead of a
+	// per-launch caller credential. Empty (default) forbids host auth everywhere.
+	// +kubebuilder:validation:MaxItems=4
+	// +kubebuilder:validation:items:Enum=antigravity
+	// +optional
+	HostAuthHarnesses []string `json:"hostAuthHarnesses,omitempty"`
 
 	// PermissionMode is the most a harness on this machine may do without
 	// asking. Defaults to acceptEdits.
@@ -142,6 +152,16 @@ func (s *EdgeHarnessSpec) ResolveHarnesses(detected []string) []string {
 	}
 }
 
+// Host-managed authentication states reported on HarnessStatus.HostAuth.
+const (
+	// HostAuthDisabled means host-managed authentication is not enabled on the edge.
+	HostAuthDisabled = "disabled"
+	// HostAuthLoginRequired means host-managed authentication is enabled, but no cached login is present.
+	HostAuthLoginRequired = "login_required"
+	// HostAuthReady means host-managed authentication is enabled and signed in.
+	HostAuthReady = "ready"
+)
+
 // HarnessStatus is one coding harness as the agent on the machine sees it.
 //
 // Detected and Enabled are separate facts on purpose: Detected says the
@@ -150,7 +170,7 @@ func (s *EdgeHarnessSpec) ResolveHarnesses(detected []string) []string {
 // but not detected is a machine that needs the binary installed, and saying so
 // is more useful than dropping it from the list.
 type HarnessStatus struct {
-	// Name is the harness: "claude" or "codex".
+	// Name is the harness: "claude", "codex", or "antigravity".
 	Name string `json:"name"`
 	// Detected reports whether the executable was found on the machine.
 	Detected bool `json:"detected"`
@@ -160,6 +180,11 @@ type HarnessStatus struct {
 	// harness ready. False while it is starting, and false for a harness that
 	// is not enabled.
 	Ready bool `json:"ready"`
+	// HostAuth reports whether host-managed auth is enabled and signed in on
+	// this runner: "", "disabled", "login_required", or "ready".
+	// +kubebuilder:validation:Enum="";disabled;login_required;ready
+	// +optional
+	HostAuth string `json:"hostAuth,omitempty"`
 	// Version is the harness executable's version, when known.
 	// +kubebuilder:validation:MaxLength=64
 	// +optional

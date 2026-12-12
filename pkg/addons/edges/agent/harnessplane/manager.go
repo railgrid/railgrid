@@ -420,6 +420,7 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 		if err := c.ensure(ctx, binary, permissionLimits{
 			mode:         setting.ResolvePermissionMode(),
 			allowedTools: setting.AllowedTools,
+			hostAuth:     slices.Contains(setting.HostAuthHarnesses, name),
 		}); err != nil {
 			errs = append(errs, fmt.Errorf("harness %s: %w", name, err))
 			reasons[name] = []string{err.Error()}
@@ -543,6 +544,7 @@ func (m *Manager) Statuses() []HarnessStatus {
 			observed := c.snapshot()
 			status.Version = observed.Version
 			status.Ready = observed.Ready && c.supervised()
+			status.HostAuth = observed.HostAuth
 			if !status.Ready && len(status.Reasons) == 0 {
 				status.Reasons = observed.Reasons
 			}

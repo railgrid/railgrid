@@ -87,6 +87,11 @@ func TestDraft(t *testing.T) {
 		`{"input":{"type":"openai-compatible","apiKey":"k"}}`:                     "needs baseURL",
 		`{"input":{"type":"codex","apiKey":"not json"}}`:                          "not a codex credential",
 		`{"input":{"type":"claude-code","secretKey":"password","apiKey":"k"}}`:    "oauthToken or an apiKey",
+		`{"input":{"type":"antigravity","secretKey":"password","apiKey":"k"}}`:    "apiKey or an adc.json",
+		`{"input":{"type":"antigravity","secretKey":"adc.json","apiKey":"bad"}}`:  "not a JSON object",
+		`{"input":{"type":"codex","authMode":"host"}}`:                            "only supported for antigravity",
+		`{"input":{"type":"antigravity","authMode":"bogus","apiKey":"k"}}`:        `authMode must be "secret" or "host"`,
+		`{"input":{"type":"antigravity","authMode":"host","apiKey":"k"}}`:         "takes no baseURL, secretKey, or apiKey",
 		`{"input":{"type":"bedrock","apiKey":"k"}}`:                               "not a provider type",
 		`{"input":{"type":"openai","baseURL":"file:///etc/passwd","apiKey":"k"}}`: "http(s)",
 		`{"input":{"type":"openai"}}`:                                             "needs apiKey",
@@ -101,6 +106,15 @@ func TestDraft(t *testing.T) {
 	if code, _ := call(t, s, http.MethodGet, "x", ""); code != http.StatusMethodNotAllowed {
 		t.Errorf("GET answered %d, want 405", code)
 	}
+
+	code, env = call(t, s, http.MethodPost, "agy-host", `{"input":{"type":"antigravity","authMode":"host"}}`)
+	if code != http.StatusOK || !strings.Contains(string(env.Result), "host-managed Antigravity") {
+		t.Fatalf("antigravity host draft: %d %+v", code, env)
+	}
+	code, env = call(t, s, http.MethodPost, "agy-adc", `{"input":{"type":"antigravity","secretKey":"adc.json","apiKey":"{\"type\":\"authorized_user\"}"}}`)
+	if code != http.StatusOK || !strings.Contains(string(env.Result), "antigravity credential") {
+		t.Fatalf("antigravity adc draft: %d %+v", code, env)
+	}
 }
 
 func TestSaved(t *testing.T) {
@@ -109,12 +123,17 @@ func TestSaved(t *testing.T) {
 		&aiv1alpha1.ModelProvider{
 			TypeMeta:   metav1.TypeMeta{APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider"},
 			ObjectMeta: metav1.ObjectMeta{Name: "anthropic"},
-			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAnthropic, SecretRef: aiv1alpha1.SecretKeyRef{Name: "anthropic-key"}},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAnthropic, SecretRef: &aiv1alpha1.SecretKeyRef{Name: "anthropic-key"}},
 		},
 		&aiv1alpha1.ModelProvider{
 			TypeMeta:   metav1.TypeMeta{APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider"},
 			ObjectMeta: metav1.ObjectMeta{Name: "keyless"},
-			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAI, SecretRef: aiv1alpha1.SecretKeyRef{Name: "missing"}},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAI, SecretRef: &aiv1alpha1.SecretKeyRef{Name: "missing"}},
+		},
+		&aiv1alpha1.ModelProvider{
+			TypeMeta:   metav1.TypeMeta{APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider"},
+			ObjectMeta: metav1.ObjectMeta{Name: "agy-host"},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost},
 		},
 		&corev1.Secret{
 			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
@@ -137,5 +156,8 @@ func TestSaved(t *testing.T) {
 	}
 	if code, env := call(t, s, http.MethodPost, "keyless", `{"input":null}`); code != http.StatusUnprocessableEntity || !strings.Contains(env.Error.Message, "railgrid.ai/owner=ai") {
 		t.Fatalf("keyless provider: %d %+v", code, env.Error)
+	}
+	if code, env := call(t, s, http.MethodPost, "agy-host", `{"input":{}}`); code != http.StatusOK || !strings.Contains(string(env.Result), "host-managed Antigravity") {
+		t.Fatalf("saved antigravity host: %d %+v", code, env)
 	}
 }

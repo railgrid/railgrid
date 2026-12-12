@@ -37,7 +37,7 @@ import (
 
 // harnessPlan is a turn of a Harness agent: it runs on the coding harness of
 // the agent's server, a LinuxServer or a MacOSServer, logged in with the
-// agent's Model (a claude-code or codex credential), and reaches the edge as
+// agent's Model (a claude-code, codex, or antigravity credential), and reaches the edge as
 // the Agent: with a token of its ServiceAccount, which needs get on the edge
 // and get, create and update on its harness verb. The harness owns its tools, so the plan
 // offers none and gates none: what it may do is decided on the runner, and
@@ -112,7 +112,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		Resolve: func(ctx context.Context, name string) (resolve.Settings, error) {
 			settings, err := resolve.Model(ctx, tp.Workspace, name)
 			if err == nil && !settings.Type.Harness() {
-				err = fmt.Errorf("model %q is served by a %s provider; a Harness agent needs a claude-code or codex one", name, settings.Type)
+				err = fmt.Errorf("model %q is served by a %s provider; a Harness agent needs a claude-code, codex, or antigravity one", name, settings.Type)
 			}
 			return settings, err
 		},

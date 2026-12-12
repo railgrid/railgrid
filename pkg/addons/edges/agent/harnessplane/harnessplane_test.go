@@ -64,6 +64,7 @@ func TestParseSettingModesAndLists(t *testing.T) {
 		"claude":           {Mode: ModeExplicit, Enabled: []string{"claude"}},
 		" codex , claude ": {Mode: ModeExplicit, Enabled: []string{"claude", "codex"}},
 		"codex,codex":      {Mode: ModeExplicit, Enabled: []string{"codex"}},
+		"antigravity":      {Mode: ModeExplicit, Enabled: []string{"antigravity"}},
 	} {
 		got, err := ParseSetting(raw)
 		if err != nil {
@@ -227,5 +228,14 @@ func TestSettingFromObjectDecodesSpecHarness(t *testing.T) {
 	// Another edge's object is not this machine's instruction.
 	if _, ok := settingFromObject(edge(map[string]interface{}{}), "other-edge"); ok {
 		t.Error("accepted a spec.harness from an object that is not this agent's edge")
+	}
+}
+
+func TestSettingValidateHostAuthHarnesses(t *testing.T) {
+	if err := (Setting{Mode: ModeAuto, HostAuthHarnesses: []string{HarnessAntigravity}}).Validate(); err != nil {
+		t.Fatalf("antigravity hostAuthHarnesses rejected: %v", err)
+	}
+	if err := (Setting{Mode: ModeAuto, HostAuthHarnesses: []string{HarnessClaude}}).Validate(); err == nil {
+		t.Fatal("expected claude in hostAuthHarnesses to be rejected")
 	}
 }

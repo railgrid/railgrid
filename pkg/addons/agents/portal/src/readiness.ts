@@ -53,6 +53,7 @@ const REQUIRED_STEPS = new Set(['IdentityReady', 'PermissionsReady'])
 // Reasons a person must act on: waiting does not clear them.
 export const BLOCKING_REASONS = new Set([
   'InvalidSpec', 'NotFound', 'ModelNotReady', 'NotAHarnessCredential', 'HarnessNotReady',
+  'HarnessHostAuthDisabled', 'HarnessHostAuthRequired',
   'ChannelConflict', 'SecretMissing', 'SecretIncomplete', 'UnknownAgentRef',
 ])
 

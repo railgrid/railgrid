@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35.modelproviders.ai.railgrid.ai
+  name: v261212-c63f720e1.modelproviders.ai.railgrid.ai
 spec:
   group: ai.railgrid.ai
   names:
@@ -56,6 +56,15 @@ spec:
         spec:
           description: ModelProviderSpec is the endpoint and the credential.
           properties:
+            authMode:
+              description: |-
+                AuthMode selects how a harness ModelProvider authenticates. Empty
+                ("secret") reads credentials from secretRef; "host" uses an edge-managed
+                login on edges that opted into hostAuthHarnesses (antigravity only).
+              enum:
+              - secret
+              - host
+              type: string
             baseURL:
               description: |-
                 BaseURL is the API root, e.g. https://api.openai.com/v1. Empty is the
@@ -66,8 +75,10 @@ spec:
               type: string
             secretRef:
               description: |-
-                SecretRef is the Secret entry holding the credential. The key defaults
-                to apiKey, oauthToken for claude-code and auth.json for codex.
+                SecretRef is the Secret entry holding the credential. Required unless
+                authMode is "host", and forbidden when authMode is "host". The key
+                defaults to apiKey (and antigravity), oauthToken for claude-code, and
+                auth.json for codex.
               properties:
                 key:
                   description: |-
@@ -92,9 +103,9 @@ spec:
               - google
               - claude-code
               - codex
+              - antigravity
               type: string
           required:
-          - secretRef
           - type
           type: object
           x-kubernetes-validations:
@@ -102,14 +113,25 @@ spec:
             rule: self.type != 'openai-compatible' || (has(self.baseURL) && size(self.baseURL)
               > 0)
           - message: a coding-harness credential has no baseURL
-            rule: '!(self.type in [''claude-code'', ''codex'']) || !has(self.baseURL)
-              || size(self.baseURL) == 0'
+            rule: '!(self.type in [''claude-code'', ''codex'', ''antigravity'']) ||
+              !has(self.baseURL) || size(self.baseURL) == 0'
+          - message: authMode 'host' is only supported for antigravity
+            rule: '!has(self.authMode) || self.authMode != ''host'' || self.type ==
+              ''antigravity'''
+          - message: spec.secretRef is required unless authMode is 'host', and forbidden
+              when authMode is 'host'
+            rule: '(has(self.authMode) && self.authMode == ''host'') ? !has(self.secretRef)
+              : has(self.secretRef)'
           - message: a claude-code credential is the Secret entry oauthToken or apiKey
-            rule: self.type != 'claude-code' || !has(self.secretRef.key) || self.secretRef.key
-              in ['oauthToken', 'apiKey']
+            rule: self.type != 'claude-code' || !has(self.secretRef) || !has(self.secretRef.key)
+              || self.secretRef.key in ['oauthToken', 'apiKey']
           - message: a codex credential is the Secret entry auth.json
-            rule: self.type != 'codex' || !has(self.secretRef.key) || self.secretRef.key
-              == 'auth.json'
+            rule: self.type != 'codex' || !has(self.secretRef) || !has(self.secretRef.key)
+              || self.secretRef.key == 'auth.json'
+          - message: an antigravity Secret credential is the Secret entry apiKey or
+              adc.json
+            rule: self.type != 'antigravity' || !has(self.secretRef) || !has(self.secretRef.key)
+              || self.secretRef.key in ['apiKey', 'adc.json']
         status:
           description: ModelProviderStatus is what the reconciler last observed.
           properties:

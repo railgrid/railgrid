@@ -93,10 +93,11 @@ const InputFilesCapability = "input-files-v1"
 
 // HarnessCapability describes an installed harness and its readiness.
 type HarnessCapability struct {
-	Name    string   `json:"name"`
-	Version string   `json:"version"`
-	Ready   bool     `json:"ready"`
-	Reasons []string `json:"reasons,omitempty"`
+	Name     string   `json:"name"`
+	Version  string   `json:"version"`
+	Ready    bool     `json:"ready"`
+	HostAuth string   `json:"hostAuth,omitempty"`
+	Reasons  []string `json:"reasons,omitempty"`
 }
 
 // Capacity is the execution capacity advertised by a runner.
@@ -208,10 +209,12 @@ type RepositorySource struct {
 // what keeps a machine that hosts a harness from being a shared model account.
 type HarnessCredential struct {
 	// Kind is one of the harness.Credential kinds: claude-oauth,
-	// claude-apikey, codex-auth.
+	// claude-apikey, codex-auth, antigravity-apikey, antigravity-adc, or
+	// antigravity-host.
 	Kind string `json:"kind"`
 	// Value is the credential itself. It is never logged, never written to
-	// disk by the runner, and never placed on a command line.
+	// disk by the runner, and never placed on a command line. Empty only for
+	// antigravity-host when host auth is opted in on the edge.
 	Value string `json:"value"`
 	// Environment is what else the identity brings: further credentials the
 	// turn runs with, exported into the harness child's environment under the

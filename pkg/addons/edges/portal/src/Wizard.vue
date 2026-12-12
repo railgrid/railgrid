@@ -209,7 +209,7 @@ function duration(seconds: number) {
           :description="kind === 'kubernetes'
             ? 'You will need access to the cluster, and a place in or next to it to run the Railgrid agent.'
             : kind === 'mac'
-              ? 'You will need a terminal on this Mac, as the user whose Claude Code or Codex it should offer. A shell in the browser also needs Remote Login on.'
+              ? 'You will need a terminal on this Mac, as the user whose Claude Code, Codex, or Antigravity it should offer. A shell in the browser also needs Remote Login on.'
               : 'You will need access to this host to run the Railgrid agent on it.'"
         />
       </div>

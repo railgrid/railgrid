@@ -58,9 +58,11 @@ type Settings struct {
 	Model    string
 	Provider string
 
-	// Type is the provider's type: how it is called, or for claude-code and
-	// codex, which harness the credential is for.
+	// Type is the provider's type: how it is called, or for claude-code, codex,
+	// and antigravity, which harness the credential is for.
 	Type aiv1alpha1.ModelProviderType
+	// AuthMode says how a harness provider authenticates ("secret" or "host").
+	AuthMode aiv1alpha1.ModelProviderAuthMode
 	// BaseURL is the API root, the type's default when the provider names
 	// none. Empty for a coding-harness credential.
 	BaseURL string
@@ -115,26 +117,41 @@ func Model(ctx context.Context, c client.Reader, name string) (Settings, error) 
 	if err := get(ctx, c, types.NamespacedName{Name: model.Spec.ProviderRef.Name}, &provider, "model provider"); err != nil {
 		return Settings{}, fmt.Errorf("model %q: %w", name, err)
 	}
-	var secret corev1.Secret
-	key := types.NamespacedName{Namespace: aiv1alpha1.SecretNamespace, Name: provider.Spec.SecretRef.Name}
-	if err := get(ctx, c, key, &secret, "secret"); err != nil {
-		return Settings{}, fmt.Errorf("model %q, provider %q: %w", name, provider.Name, err)
+	var (
+		credential string
+		secretKey  string
+	)
+	if provider.Spec.AuthMode == aiv1alpha1.ModelProviderAuthHost && provider.Spec.Type != aiv1alpha1.ModelProviderAntigravity {
+		return Settings{}, fmt.Errorf("model %q, provider %q: authMode %q is only supported for antigravity: %w", name, provider.Name, provider.Spec.AuthMode, ErrNotReady)
 	}
-	credential, err := probe.Credential(provider.Spec, &secret)
-	if err != nil {
-		return Settings{}, fmt.Errorf("model %q, provider %q: %s: %w", name, provider.Name, err.Error(), ErrNotReady)
+	if !provider.Spec.HostAuth() {
+		if provider.Spec.SecretRef == nil || provider.Spec.SecretRef.Name == "" {
+			return Settings{}, fmt.Errorf("model %q, provider %q: secretRef is unset: %w", name, provider.Name, ErrNotReady)
+		}
+		var secret corev1.Secret
+		key := types.NamespacedName{Namespace: aiv1alpha1.SecretNamespace, Name: provider.Spec.SecretRef.Name}
+		if err := get(ctx, c, key, &secret, "secret"); err != nil {
+			return Settings{}, fmt.Errorf("model %q, provider %q: %w", name, provider.Name, err)
+		}
+		var err error
+		credential, err = probe.Credential(provider.Spec, &secret)
+		if err != nil {
+			return Settings{}, fmt.Errorf("model %q, provider %q: %s: %w", name, provider.Name, err.Error(), ErrNotReady)
+		}
+		secretKey = provider.Spec.SecretKey()
 	}
 	settings := Settings{
 		Model:           model.Name,
 		Provider:        provider.Name,
 		Type:            provider.Spec.Type,
+		AuthMode:        provider.Spec.AuthMode,
 		BaseURL:         provider.Spec.Endpoint(),
 		ModelID:         model.Spec.Model,
 		ReasoningEffort: model.Spec.ReasoningEffort,
 		Wire:            model.Spec.Wire,
 		ContextWindow:   model.Spec.ContextWindow,
 		MaxOutputTokens: model.Spec.MaxOutputTokens,
-		SecretKey:       provider.Spec.SecretKey(),
+		SecretKey:       secretKey,
 		APIKey:          credential,
 	}
 	if settings.Wire == "" || provider.Spec.Type.Harness() {

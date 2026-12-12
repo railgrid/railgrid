@@ -13,7 +13,7 @@ import { api, errorMessage, type ProviderDraft } from '../api'
 import ModelPickerList from '../components/ModelPickerList.vue'
 import ModelSettingsFields from '../components/ModelSettingsFields.vue'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
-import { CLAUDE_CODE_KEYS, PROVIDER_PRESETS, providerPreset, type ProviderFamily } from '../conn-defs'
+import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, PROVIDER_PRESETS, providerPreset, type ProviderFamily } from '../conn-defs'
 import { endpointInputError, isValidEndpoint } from '../endpoint'
 import { addonHref } from '../links'
 import { failedProbe, presentModelProbeResult } from '../model-probe-result'
@@ -45,6 +45,7 @@ const baseURL = ref(current.value.baseURL)
 const credential = ref('')
 const showKey = ref(false)
 const secretKey = ref<string>(CLAUDE_CODE_KEYS[0].value)
+const antigravityCredential = ref<string>(ANTIGRAVITY_CREDENTIAL_OPTIONS[0].value)
 const name = ref('')
 const nameTouched = ref(false)
 const connAdvancedOpen = ref(false)
@@ -73,6 +74,8 @@ watch(suggestedName, value => { if (!nameTouched.value) name.value = value }, { 
 watch(preset, () => {
   credential.value = ''
   showKey.value = false
+  secretKey.value = CLAUDE_CODE_KEYS[0].value
+  antigravityCredential.value = ANTIGRAVITY_CREDENTIAL_OPTIONS[0].value
   baseURL.value = current.value.baseURL
   result.value = null
   verifiedFingerprint.value = ''
@@ -94,13 +97,15 @@ watch(baseURL, () => {
 onBeforeUnmount(() => { credential.value = '' })
 
 const endpointError = computed(() => current.value.editableURL ? endpointInputError(baseURL.value) : '')
+const isAntigravityHost = computed(() => current.value.type === 'antigravity' && antigravityCredential.value === 'host')
 const draft = computed<ProviderDraft>(() => ({
   type: current.value.type,
+  authMode: current.value.type === 'antigravity' ? (isAntigravityHost.value ? 'host' : 'secret') : undefined,
   baseURL: harness.value ? undefined : baseURL.value.trim() || undefined,
-  secretKey: current.value.type === 'claude-code' ? secretKey.value : undefined,
-  credential: credential.value.trim(),
+  secretKey: current.value.type === 'claude-code' ? secretKey.value : current.value.type === 'antigravity' && !isAntigravityHost.value ? antigravityCredential.value : undefined,
+  credential: isAntigravityHost.value ? undefined : credential.value.trim(),
 }))
-const fingerprint = computed(() => JSON.stringify([draft.value.type, draft.value.baseURL, draft.value.secretKey, draft.value.credential]))
+const fingerprint = computed(() => JSON.stringify([draft.value.type, draft.value.authMode, draft.value.baseURL, draft.value.secretKey, draft.value.credential]))
 const verified = computed(() => verifiedFingerprint.value === fingerprint.value && !!result.value?.ok)
 watch(fingerprint, () => {
   createdProviderName.value = null
@@ -136,17 +141,23 @@ const locked = computed(() => busy.value || discovering.value)
 const credentialLabel = computed(() => {
   if (current.value.type === 'codex') return 'auth.json'
   if (current.value.type === 'claude-code') return secretKey.value === 'apiKey' ? 'Anthropic API key' : 'Claude Code token'
+  if (current.value.type === 'antigravity') {
+    if (antigravityCredential.value === 'host') return 'Host login (edge-managed)'
+    return antigravityCredential.value === 'adc.json' ? 'GCP ADC JSON' : 'Gemini API key'
+  }
   return 'API key'
 })
 const credentialPlaceholder = computed(() => {
   if (current.value.type === 'codex') return '{"tokens": …}'
   if (current.value.type === 'claude-code' && secretKey.value === 'oauthToken') return 'Paste token from claude setup-token'
+  if (current.value.type === 'antigravity' && antigravityCredential.value === 'adc.json') return '{"type": "authorized_user", …}'
   return 'Paste your API key'
 })
 
 const effectiveSecretKey = computed(() => {
   if (current.value.type === 'claude-code') return secretKey.value
   if (current.value.type === 'codex') return 'auth.json'
+  if (current.value.type === 'antigravity') return antigravityCredential.value === 'host' ? '' : antigravityCredential.value
   return 'apiKey'
 })
 
@@ -194,10 +205,15 @@ function valid(): boolean {
       return false
     }
   }
+  if (isAntigravityHost.value) return true
   const value = credential.value.trim()
   if (!value) {
     fieldErrorTarget.value = 'key'
-    fieldError.value = current.value.type === 'codex' ? 'Paste the contents of the auth.json file created by codex login.' : `Enter the ${credentialLabel.value}.`
+    fieldError.value = current.value.type === 'codex'
+      ? 'Paste the contents of the auth.json file created by codex login.'
+      : current.value.type === 'antigravity' && antigravityCredential.value === 'adc.json'
+        ? 'Paste the contents of your GCP application_default_credentials.json file.'
+        : `Enter the ${credentialLabel.value}.`
     return false
   }
   if (current.value.type === 'codex') {
@@ -207,6 +223,15 @@ function valid(): boolean {
     } catch {
       fieldErrorTarget.value = 'key'
       fieldError.value = 'This is not a JSON object. Paste the contents of the auth.json file created by codex login.'
+      return false
+    }
+  } else if (current.value.type === 'antigravity' && antigravityCredential.value === 'adc.json') {
+    try {
+      const parsed = JSON.parse(value) as Record<string, unknown>
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.type !== 'string' || !parsed.type.trim()) throw new Error()
+    } catch {
+      fieldErrorTarget.value = 'key'
+      fieldError.value = 'This is not a valid GCP ADC JSON object. Paste application_default_credentials.json (must include a "type" field).'
       return false
     }
   } else if (/\s/.test(value)) {
@@ -457,7 +482,7 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
           <section class="k-model-form-section" aria-labelledby="provider-key-heading">
             <div class="k-model-form-row">
               <h2 id="provider-key-heading" class="k-model-form-heading">{{ harness ? 'Credential' : 'API key' }}</h2>
-              <span class="k-model-form-hint">Stored as a workspace Secret · never returned to the browser</span>
+              <span class="k-model-form-hint">{{ isAntigravityHost ? 'Edge-managed host session · no workspace Secret' : 'Stored as a workspace Secret · never returned to the browser' }}</span>
             </div>
 
             <div v-if="current.type === 'claude-code'" class="ai-choice-list" role="group" aria-label="Credential type">
@@ -471,10 +496,30 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
                 @click="secretKey = opt.value; credential = ''"
               >{{ opt.label }}</button>
             </div>
+            <div v-else-if="current.type === 'antigravity'" class="ai-choice-list" role="group" aria-label="Authentication mode">
+              <button
+                v-for="opt in ANTIGRAVITY_CREDENTIAL_OPTIONS"
+                :key="opt.value"
+                type="button"
+                class="ai-choice-pill"
+                :aria-pressed="antigravityCredential === opt.value"
+                :disabled="locked"
+                @click="antigravityCredential = opt.value; credential = ''"
+              >{{ opt.label }}</button>
+            </div>
 
-            <label :for="'model-credential'" class="k-model-form-field">
+            <div v-if="isAntigravityHost" class="k-model-form-field">
+              <p class="k-model-form-hint">No secret is stored in the workspace. Opt each Linux or macOS edge into Antigravity host login on its Edges page and sign in once with <code>railgrid-agent harness login antigravity</code>.</p>
+              <div class="ai-form-actions ai-self-start">
+                <button type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="discover">
+                  <Loader2 v-if="discovering" :size="14" class="k-spin" aria-hidden="true" />
+                  {{ discovering ? 'Checking…' : verified ? 'Re-check' : 'Check configuration' }}
+                </button>
+              </div>
+            </div>
+            <label v-else :for="'model-credential'" class="k-model-form-field">
               <span>{{ credentialLabel }}</span>
-              <template v-if="current.type === 'codex'">
+              <template v-if="current.type === 'codex' || (current.type === 'antigravity' && antigravityCredential === 'adc.json')">
                 <textarea id="model-credential" v-model="credential" class="k-input ai-mono" rows="5" spellcheck="false" :placeholder="credentialPlaceholder" :disabled="locked" :aria-invalid="fieldErrorTarget === 'key'" />
                 <div class="ai-form-actions ai-self-start">
                   <button type="button" class="k-btn k-btn--ghost" :disabled="locked || !credential.trim()" @click="discover">
@@ -562,7 +607,11 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
               <dd><code>{{ summaryEndpoint }}</code></dd>
             </div>
             <div><dt>Resource name</dt><dd><code>{{ summaryName }}</code></dd></div>
-            <div><dt>Secret</dt><dd><code>{{ resolvedName ? `${resolvedName}-key · ${effectiveSecretKey}` : 'Not set' }}</code></dd></div>
+            <div>
+              <dt>{{ isAntigravityHost ? 'Authentication' : 'Secret' }}</dt>
+              <dd v-if="isAntigravityHost">Host login (edge-managed, no workspace secret)</dd>
+              <dd v-else><code>{{ resolvedName ? `${resolvedName}-key · ${effectiveSecretKey}` : 'Not set' }}</code></dd>
+            </div>
           </dl>
 
           <template v-if="!harness && verified">
@@ -632,7 +681,7 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
         </div>
         <div class="ai-create-actions__right">
           <button type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="cancel">Cancel</button>
-          <button type="submit" class="k-btn k-btn--primary" :disabled="locked || !credential.trim()" :aria-busy="locked || undefined">
+          <button type="submit" class="k-btn k-btn--primary" :disabled="locked || (!isAntigravityHost && !credential.trim())" :aria-busy="locked || undefined">
             <Loader2 v-if="locked" :size="14" class="k-spin" aria-hidden="true" />
             {{ primaryLabel }}
           </button>

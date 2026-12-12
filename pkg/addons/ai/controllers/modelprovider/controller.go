@@ -138,7 +138,7 @@ func providersForSecret(name multicluster.ClusterName, cl cluster.Cluster) mchan
 		}
 		var requests []reconcile.Request
 		for _, p := range providers.Items {
-			if p.Spec.SecretRef.Name == obj.GetName() {
+			if p.Spec.SecretRef != nil && p.Spec.SecretRef.Name == obj.GetName() {
 				requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Name}})
 			}
 		}
@@ -165,46 +165,56 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	status.ObservedGeneration = provider.Generation
 	result := ctrl.Result{}
 
-	var secret corev1.Secret
-	err = c.Get(ctx, types.NamespacedName{Namespace: aiv1alpha1.SecretNamespace, Name: provider.Spec.SecretRef.Name}, &secret)
-	switch {
-	case apierrors.IsNotFound(err):
-		// The add-on sees only labelled Secrets, so one without the label is
-		// indistinguishable from one that is not there; say both.
-		setReady(status, &provider, aiv1alpha1.ReasonSecretUnresolved, fmt.Sprintf(
-			"secret %q in namespace %q is not there, or does not carry the label %s=%s the add-on can only read Secrets with",
-			provider.Spec.SecretRef.Name, aiv1alpha1.SecretNamespace, aiv1alpha1.OwnerLabel, aiv1alpha1.Owner))
-	case err != nil:
-		return ctrl.Result{}, err
-	default:
-		credential, problem := probe.Credential(provider.Spec, &secret)
-		if problem != nil {
-			setReady(status, &provider, aiv1alpha1.ReasonSecretIncomplete, problem.Error())
-			break
-		}
-		models, err := r.probe(ctx, provider.Spec, credential)
-		if !provider.Spec.Type.Harness() {
-			status.LastProbeTime = &metav1.Time{Time: r.now()}
-		}
-		if errors.Is(err, probe.ErrAllowanceSpent) {
-			// The provider and the key are fine; it serves nothing on this
-			// credential until the allowance is raised or refills. The models
-			// listed last stay.
-			setReady(status, &provider, aiv1alpha1.ReasonAllowanceSpent, "the provider refuses this credential until its allowance is raised: "+err.Error())
-			result.RequeueAfter = backoff(status, r.now())
-			break
-		}
-		if err != nil {
-			setReady(status, &provider, aiv1alpha1.ReasonProbeFailed, "the provider did not list its models: "+err.Error())
-			result.RequeueAfter = backoff(status, r.now())
-			break
-		}
-		status.Models = models
-		if provider.Spec.Type.Harness() {
-			setReady(status, &provider, "", fmt.Sprintf("the Secret holds a %s credential; a coding harness cannot be asked which models it serves", provider.Spec.Type))
-		} else {
-			setReady(status, &provider, "", fmt.Sprintf("the provider listed %d model(s)", len(models)))
-			result.RequeueAfter = readyResync
+	if provider.Spec.AuthMode == aiv1alpha1.ModelProviderAuthHost && provider.Spec.Type != aiv1alpha1.ModelProviderAntigravity {
+		status.Models = nil
+		setReady(status, &provider, aiv1alpha1.ReasonSecretUnresolved, `authMode "host" is only supported for antigravity providers`)
+	} else if provider.Spec.HostAuth() {
+		status.Models = nil
+		setReady(status, &provider, "", "uses host-managed Antigravity login on edges that opt into hostAuthHarnesses")
+	} else if provider.Spec.SecretRef == nil || provider.Spec.SecretRef.Name == "" {
+		setReady(status, &provider, aiv1alpha1.ReasonSecretUnresolved, "spec.secretRef is required unless authMode is \"host\"")
+	} else {
+		var secret corev1.Secret
+		err = c.Get(ctx, types.NamespacedName{Namespace: aiv1alpha1.SecretNamespace, Name: provider.Spec.SecretRef.Name}, &secret)
+		switch {
+		case apierrors.IsNotFound(err):
+			// The add-on sees only labelled Secrets, so one without the label is
+			// indistinguishable from one that is not there; say both.
+			setReady(status, &provider, aiv1alpha1.ReasonSecretUnresolved, fmt.Sprintf(
+				"secret %q in namespace %q is not there, or does not carry the label %s=%s the add-on can only read Secrets with",
+				provider.Spec.SecretRef.Name, aiv1alpha1.SecretNamespace, aiv1alpha1.OwnerLabel, aiv1alpha1.Owner))
+		case err != nil:
+			return ctrl.Result{}, err
+		default:
+			credential, problem := probe.Credential(provider.Spec, &secret)
+			if problem != nil {
+				setReady(status, &provider, aiv1alpha1.ReasonSecretIncomplete, problem.Error())
+				break
+			}
+			models, err := r.probe(ctx, provider.Spec, credential)
+			if !provider.Spec.Type.Harness() {
+				status.LastProbeTime = &metav1.Time{Time: r.now()}
+			}
+			if errors.Is(err, probe.ErrAllowanceSpent) {
+				// The provider and the key are fine; it serves nothing on this
+				// credential until the allowance is raised or refills. The models
+				// listed last stay.
+				setReady(status, &provider, aiv1alpha1.ReasonAllowanceSpent, "the provider refuses this credential until its allowance is raised: "+err.Error())
+				result.RequeueAfter = backoff(status, r.now())
+				break
+			}
+			if err != nil {
+				setReady(status, &provider, aiv1alpha1.ReasonProbeFailed, "the provider did not list its models: "+err.Error())
+				result.RequeueAfter = backoff(status, r.now())
+				break
+			}
+			status.Models = models
+			if provider.Spec.Type.Harness() {
+				setReady(status, &provider, "", fmt.Sprintf("the Secret holds a %s credential; a coding harness cannot be asked which models it serves", provider.Spec.Type))
+			} else {
+				setReady(status, &provider, "", fmt.Sprintf("the provider listed %d model(s)", len(models)))
+				result.RequeueAfter = readyResync
+			}
 		}
 	}
 

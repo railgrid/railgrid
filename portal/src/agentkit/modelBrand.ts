@@ -8,7 +8,7 @@ export type AIProviderBrand =
   | 'xai'
   | 'openrouter'
 
-export const HARNESS_PROVIDER_TYPES = new Set(['claude-code', 'codex'])
+export const HARNESS_PROVIDER_TYPES = new Set(['claude-code', 'codex', 'antigravity'])
 
 /**
  * Returns whether a ModelProvider spec.type represents a CLI harness runtime.
@@ -41,6 +41,7 @@ function brandFromProviderType(type?: string): AIProviderBrand | null {
     case 'claude-code':
       return 'anthropic'
     case 'google':
+    case 'antigravity':
       return 'google'
     default:
       return null
@@ -59,7 +60,7 @@ function brandFromModelHint(hint?: string): AIProviderBrand | null {
   ) {
     return 'openai'
   }
-  if (s.includes('gemini') || s.includes('google')) return 'google'
+  if (s.includes('gemini') || s.includes('google') || s.includes('antigravity')) return 'google'
   if (s.includes('deepseek')) return 'deepseek'
   if (s.includes('mistral') || s.includes('mixtral') || s.includes('codestral')) return 'mistral'
   if (s.includes('llama') || s.includes('meta')) return 'meta'
