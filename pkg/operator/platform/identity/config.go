@@ -50,7 +50,7 @@ const (
 	// authentication.PathCallback. The hub is the only redirect target
 	// Dex sees; the CLI's and the portal's own callbacks are the hub's
 	// business.
-	callbackPath = "/services/authentication/callback"
+	callbackPath = "/services/authentication/oidc/callback"
 )
 
 // kubectlRedirectURIs are the addresses the kubectl oidc-login plugin listens

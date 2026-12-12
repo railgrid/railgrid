@@ -546,6 +546,10 @@ type TemplateDevelopmentScaffold struct {
 	Repository string `json:"repository"`
 
 	// Ref pins a branch or tag. Empty means the repository default branch.
+	// The add-on Templates the platform ships write ${railgrid.scaffold.<flavour>},
+	// which the infrastructure add-on resolves when it seeds them: to the
+	// flavour's tag of its own release, or to the flavour's branch in a
+	// build that is not a release (utils/catalog/scaffold.go).
 	// +optional
 	// +kubebuilder:validation:MaxLength=128
 	Ref string `json:"ref,omitempty"`

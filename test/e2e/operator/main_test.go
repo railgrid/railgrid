@@ -469,7 +469,7 @@ func signIn(ctx context.Context, email, password string) (string, error) {
 	if _, err := rand.Read(verifier); err != nil {
 		return "", err
 	}
-	start := env.apiURL + "/services/authentication/authorize?p=1&s=e2e&v=" + hex.EncodeToString(verifier)
+	start := env.apiURL + "/services/authentication/oidc/authorize?p=1&s=e2e&v=" + hex.EncodeToString(verifier)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, start, nil)
 	if err != nil {
 		return "", err

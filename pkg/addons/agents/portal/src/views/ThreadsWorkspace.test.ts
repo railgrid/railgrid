@@ -778,7 +778,10 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         unreadKeys: { value: string[] }
         archivedOnly: { value: boolean }
         sidebarAgentOptions: { value: Array<{ name: string; count: number }> }
+        activeEntries: { value: Array<{ agentName: string; session: typeof activeMain & { activeTurnID?: string; activeTurnStatus?: string } }> }
         sideQuestionEntries: { value: Array<{ session: { id: string } }> }
+        isEntryRunning: (entry: { agentName: string; session: { id: string; activeTurnID?: string; activeTurnStatus?: string } }) => boolean
+        onSessionTurnChange: (info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: string }) => void
         toggleUnreadThread: (entry: { agentName: string; agentDisplayName: string; session: typeof activeMain }) => void
         markAllThreadsRead: () => void
         startNewAgentThread: (agentName: string) => void
@@ -811,6 +814,28 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       expect(setupState.unreadKeys.value).toEqual([])
       await Promise.resolve()
       expect(setupState.unreadKeys.value).toEqual([])
+
+      // Live turn updates from AgentChat start and clear rail running state.
+      const beforeSessionsCalls = fakeApi.sessions.mock.calls.length
+      setupState.onSessionTurnChange({ id: 'main-1', agent: 'general-assistant', activeTurnID: 'turn-1', activeTurnStatus: 'running' })
+      let mainEntry = setupState.activeEntries.value.find(e => e.session.id === 'main-1')
+      expect(mainEntry?.session.activeTurnStatus).toBe('running')
+      expect(mainEntry ? setupState.isEntryRunning(mainEntry) : false).toBe(true)
+      expect(fakeApi.sessions.mock.calls.length).toBe(beforeSessionsCalls)
+
+      setupState.onSessionTurnChange({ id: 'main-1', agent: 'general-assistant', activeTurnID: undefined, activeTurnStatus: undefined })
+      mainEntry = setupState.activeEntries.value.find(e => e.session.id === 'main-1')
+      expect(mainEntry?.session.activeTurnStatus).toBeUndefined()
+      expect(mainEntry ? setupState.isEntryRunning(mainEntry) : true).toBe(false)
+      expect(fakeApi.sessions.mock.calls.length).toBeGreaterThan(beforeSessionsCalls)
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      // Stale session snapshot with activeTurnStatus:'running' does not re-spin when liveActiveTurn is idle.
+      setupState.onSessionTurnChange({ id: 'main-1', agent: 'general-assistant', activeTurnID: undefined, activeTurnStatus: undefined })
+      expect(setupState.isEntryRunning({
+        agentName: 'general-assistant',
+        session: { ...activeMain, activeTurnID: 'turn-stale', activeTurnStatus: 'running' },
+      })).toBe(false)
 
       // Cascade archive retains child side questions whose editSession rejected.
       await setupState.toggleArchiveThread({ agentName: 'general-assistant', agentDisplayName: 'General Assistant', session: activeMain })
@@ -1784,5 +1809,11 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       if (!hadLocalStorage) delete (globalThis as { localStorage?: unknown }).localStorage
       else Object.defineProperty(globalThis, 'localStorage', { value: origLocalStorage, configurable: true })
     }
+  })
+
+  it('wires AgentChat session-turn-change emitter and ThreadsWorkspace handler', () => {
+    expect(chatSource).toContain("'session-turn-change'")
+    expect(chatSource).toContain("emit('session-turn-change'")
+    expect(workspaceSource).toContain('@session-turn-change="onSessionTurnChange"')
   })
 })

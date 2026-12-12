@@ -763,7 +763,7 @@ spec:
                       # instance UID keeps never-configured instances opt-in;
                       # these entries override same-named apiEnv values.
                       - name: RAILGRID_AUTH_ISSUER
-                        value: '${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "${railgrid.hubPublicUrl}/auth/apps/identity" : ""}'
+                        value: '${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "${railgrid.hubPublicUrl}/services/authentication/apps/identity" : ""}'
                       - name: RAILGRID_AUTH_AUDIENCE
                         value: '${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? schema.spec.railgridAuthAppID : ""}'
                       - name: RAILGRID_AUTH_ORIGIN
@@ -1101,7 +1101,7 @@ spec:
                         value: instances
                       - name: RAILGRID_ACCESS_PROXY_INSTANCE_NAME
                         value: ${schema.spec.name}
-                      # The hub's origin: the gate appends /auth/apps/...,
+                      # The hub's origin: the gate appends /services/authentication/apps/...,
                       # which the hub serves there, and Railgrid Auth takes
                       # nothing but an origin.
                       - name: RAILGRID_HUB_URL
@@ -1112,7 +1112,7 @@ spec:
                       # Railgrid Auth is disabled; the explicit gate boolean
                       # above remains the sole SSO and identity-forwarding switch.
                       - name: RAILGRID_AUTH_ISSUER
-                        value: '${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "${railgrid.hubPublicUrl}/auth/apps/identity" : ""}'
+                        value: '${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "${railgrid.hubPublicUrl}/services/authentication/apps/identity" : ""}'
                       - name: RAILGRID_AUTH_AUDIENCE
                         value: '${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? schema.spec.railgridAuthAppID : ""}'
                       - name: RAILGRID_AUTH_ENVIRONMENT

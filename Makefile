@@ -298,9 +298,10 @@ docker-build-universal-dev: ## Build the universal coding sandbox's toolchain im
 # infrastructure add-on defaults it to ghcr.io/railgrid/railgrid-addon-dev:<its
 # version>, and the addon-database and addon-backend Templates run it too.
 # Its Go and npm caches are warmed on the three scaffolds in
-# ADDON_DEV_SCAFFOLD_DIR (base/, database/, backend/), by default the ones the
-# three Templates pin, fetched there (hack/addon-dev-scaffold.sh); a release
-# warms them on its own exports.
+# ADDON_DEV_SCAFFOLD_DIR (base/, database/, backend/): the ones the three
+# Templates pin as a build that is not a release resolves them, the
+# flavours' branches, fetched there (hack/addon-dev-scaffold.sh). A release
+# warms them on its own exports (release.yaml).
 ADDON_DEV_SCAFFOLD_DIR ?= _output/addon-dev-scaffold
 ADDON_DEV_SCAFFOLD_CONTEXTS = $(foreach f,base database backend,--build-context scaffold-$(f)=$(ADDON_DEV_SCAFFOLD_DIR)/$(f))
 
@@ -440,16 +441,6 @@ verify-codegen: codegen ## Verify codegen is up to date
 .PHONY: verify-addon-scaffold
 verify-addon-scaffold: ## Export the add-on scaffold against this checkout; it must build, vet, test and regenerate without a diff
 	./hack/verify-addon-scaffold.sh
-
-# The add-on sandbox's image is warmed on the scaffolds in
-# ADDON_DEV_SCAFFOLD_DIR; warmed on lock files no new project has, it would
-# only be larger. The default, the pinned scaffolds themselves, agrees by
-# construction; a release sets the directory to its own exports and
-# RELEASE_TAG to its tag.
-.PHONY: verify-addon-dev-scaffold
-verify-addon-dev-scaffold: ## Fail when a scaffold in ADDON_DEV_SCAFFOLD_DIR and the one its add-on Template pins differ in go.mod, go.sum or portal/package-lock.json
-	test -d $(ADDON_DEV_SCAFFOLD_DIR) || hack/addon-dev-scaffold.sh fetch $(ADDON_DEV_SCAFFOLD_DIR)
-	hack/addon-dev-scaffold.sh verify $(ADDON_DEV_SCAFFOLD_DIR) $(RELEASE_TAG)
 
 verify: verify-boilerplate verify-codegen verify-operator-chart verify-addon-scaffold vet lint build test ## Run all checks
 

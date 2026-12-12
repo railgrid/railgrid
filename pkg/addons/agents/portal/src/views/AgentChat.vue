@@ -70,7 +70,7 @@ import {
 } from '../chat/reducer'
 import {
   authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
-  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
+  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, stoppedAtToolLimit, workingLabel, writeChatDraft,
   type OptimisticMessage,
 } from '../chat/view'
 import AgentRichComposer from '../components/AgentRichComposer.vue'
@@ -94,7 +94,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -203,6 +203,7 @@ const seenProjectToolItems = new Set<string>()
 const seenLiveUIMocks = new Set<string>()
 const persistedProjectBySession = new Map<string, string>()
 let lastEmittedUISig = ''
+let lastEmittedTurnSig = ''
 
 function emitUIArtifacts(items: ToolUI[]): void {
   const sig = items.map(item => `${item.itemID}:${item.seq}`).join('|')
@@ -218,6 +219,7 @@ function clearTransientState(): void {
   seenProjectToolItems.clear()
   seenLiveUIMocks.clear()
   lastEmittedUISig = ''
+  lastEmittedTurnSig = ''
   hasEarlierMessages.value = false
   loadingEarlier.value = false
   earlierError.value = ''
@@ -303,6 +305,7 @@ function openSession(id: string): void {
     followStatus.value = 'closed'
     emit('session-project', '')
     lastEmittedUISig = ''
+    lastEmittedTurnSig = ''
     emit('ui-artifacts-change', [])
     return
   }
@@ -611,14 +614,24 @@ watch(() => turn.value?.id, (current, previous) => {
 })
 watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id ?? '', () => turn.value?.status ?? ''], ([id, hydrated, turnID, status]) => {
   if (!id || id !== sessionID.value || !hydrated) return
+  const nextID = turnID || undefined
+  const nextStatus = (status || undefined) as TurnStatus | undefined
+  const sig = `${props.name}:${id}:${nextID ?? ''}:${nextStatus ?? ''}`
+  if (sig !== lastEmittedTurnSig) {
+    lastEmittedTurnSig = sig
+    emit('session-turn-change', {
+      id,
+      agent: props.name,
+      activeTurnID: nextID,
+      activeTurnStatus: nextStatus,
+    })
+  }
   const index = sessions.value.findIndex(item => item.id === id)
   if (index < 0) return
   const current = sessions.value[index]
-  const nextID = turnID || undefined
-  const nextStatus = (status || undefined) as TurnStatus | undefined
   if (current.activeTurnID === nextID && current.activeTurnStatus === nextStatus) return
   sessions.value.splice(index, 1, { ...current, activeTurnID: nextID, activeTurnStatus: nextStatus })
-})
+}, { immediate: true })
 
 // ---- the route ----------------------------------------------------------------
 
@@ -799,7 +812,7 @@ watch([sessionID, () => props.name], () => {
 function startRename(id = sessionID.value): void {
   if (renameBusy.value) return
   const session = sessions.value.find(item => item.id === id)
-    ?? (chat.value?.session?.id === id ? chat.value.session : undefined)
+    ?? (id && id === sessionID.value && chat.value?.session?.id === id ? chat.value.session : undefined)
   if (!session) return
   inlineTitleEditing.value = false
   renameTarget.value = { id, title: sessionLabel(session) }
@@ -1732,7 +1745,8 @@ async function stopActiveRun(): Promise<void> {
   }
 }
 
-const continueOffered = computed(() => canContinue(latest.value, turn.value))
+const latestHitToolLimit = computed(() => stoppedAtToolLimit(latest.value, projected.value))
+const continueOffered = computed(() => canContinue(latest.value, turn.value, projected.value))
 async function continueTurn(): Promise<void> {
   const last = latest.value
   const sid = chat.value?.sessionID
@@ -2076,6 +2090,7 @@ function setDraft(text: string): void {
 
 defineExpose({
   startNewChat: createConversation,
+  startRename: () => startRename(),
   applyDraft,
   setDraft,
   sendPrompt,
@@ -2392,7 +2407,7 @@ onBeforeUnmount(() => {
             <div v-if="continueOffered" class="k-ai-composer-dock agents-continue-dock">
               <button type="button" class="k-btn k-btn--ghost" :disabled="continuing" @click="continueTurn">
                 <Play :size="14" :stroke-width="1.75" aria-hidden="true" />
-                {{ continuing ? 'Continuing…' : latest?.status === 'failed' ? 'Retry from where it failed' : 'Continue' }}
+                {{ continuing ? 'Continuing…' : latest?.status === 'failed' ? 'Retry from where it failed' : latestHitToolLimit ? 'Continue from tool limit' : 'Continue' }}
               </button>
             </div>
             <div v-if="!sessionInputReady && !loadError" class="k-ai-composer-dock">

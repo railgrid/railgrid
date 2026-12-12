@@ -28,6 +28,7 @@ package development
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -77,6 +78,7 @@ func newSyncBinaryCache() *utilcache.LRUExpireCache { return utilcache.NewLRUExp
 func (s *server) table() verbs.Table {
 	routes := map[string]verbs.Route{
 		"restart-development":           verbs.Post(s.restart),
+		"development-exec":              verbs.Post(s.exec),
 		"development-logs":              verbs.Get(s.logs),
 		"development-status":            verbs.Get(s.status),
 		"authorize-development-preview": verbs.Post(s.authorizePreview),
@@ -175,6 +177,133 @@ func (s *server) restart(w http.ResponseWriter, r *http.Request, call verbs.Call
 		results[component] = json.RawMessage(body)
 	}
 	verbs.WriteResult(w, r, call, results)
+}
+
+// ExecInput is the request payload for POST projects/{project}/development-exec.
+type ExecInput struct {
+	Component      string   `json:"component,omitempty"`
+	Argv           []string `json:"argv"`
+	Workdir        string   `json:"workdir,omitempty"`
+	TimeoutSeconds int32    `json:"timeoutSeconds,omitempty"`
+	IdempotencyKey string   `json:"idempotencyKey,omitempty"`
+}
+
+// exec runs one command inside a development component's executor container by
+// calling infrastructure's instances/exec verb on the project's dev Instance.
+func (s *server) exec(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+	var in ExecInput
+	if verr := verbs.DecodeInput(w, r, 1<<20, &in); verr != nil {
+		verbs.WriteError(w, r, call, verr)
+		return
+	}
+	if len(in.Argv) == 0 || strings.TrimSpace(in.Argv[0]) == "" {
+		verbs.WriteError(w, r, call, verbs.BadRequest("argv is required"))
+		return
+	}
+	if in.TimeoutSeconds < 0 {
+		verbs.WriteError(w, r, call, verbs.BadRequest("timeoutSeconds must not be negative"))
+		return
+	}
+	ctx := r.Context()
+	p, err := call.Project(ctx)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	target, err := resolveTarget(ctx, call.Workspace.Client, p)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	if err := validateInstance(ctx, call.Workspace.Client, target); err != nil {
+		verbs.WriteError(w, r, call, runtimeTargetError(err))
+		return
+	}
+	names := target.sortedComponents()
+	component := strings.TrimSpace(in.Component)
+	if component == "" {
+		component = strings.TrimSpace(r.URL.Query().Get("component"))
+	}
+	switch {
+	case component == "" && len(names) == 1:
+		component = names[0]
+	case component == "":
+		verbs.WriteError(w, r, call, verbs.BadRequest("name a development component: %s", strings.Join(names, ", ")))
+		return
+	default:
+		if _, ok := target.Components[component]; !ok {
+			verbs.WriteError(w, r, call, verbs.BadRequest("unknown development component %s; the components are %s", component, strings.Join(names, ", ")))
+			return
+		}
+	}
+	payload, err := json.Marshal(struct {
+		Action         string   `json:"action"`
+		Argv           []string `json:"argv"`
+		Workdir        string   `json:"workdir,omitempty"`
+		TimeoutSeconds int32    `json:"timeoutSeconds,omitempty"`
+	}{
+		Action:         "run",
+		Argv:           in.Argv,
+		Workdir:        strings.TrimSpace(in.Workdir),
+		TimeoutSeconds: in.TimeoutSeconds,
+	})
+	if err != nil {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusInternalServerError, "InternalError", "encode exec request: %v", err))
+		return
+	}
+	var headers http.Header
+	key := strings.TrimSpace(in.IdempotencyKey)
+	if key == "" {
+		key = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	}
+	if key != "" {
+		headers = http.Header{"Idempotency-Key": []string{key}}
+	}
+	rt := sandbox{config: call.Workspace.Config}
+	body, status, err := rt.postWithHeaders(ctx, ref{Name: target.ResourceName, Component: component}, verbExec, payload, headers, execCallTimeout)
+	if err != nil {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusBadGateway, "BadGateway", "component %s: %v", component, err))
+		return
+	}
+	if status < 200 || status >= 300 {
+		msg := strings.TrimSpace(string(body))
+		if len(msg) > 512 {
+			msg = msg[:512] + "..."
+		}
+		switch status {
+		case http.StatusBadRequest,
+			http.StatusNotFound,
+			http.StatusConflict,
+			http.StatusRequestEntityTooLarge,
+			http.StatusUnprocessableEntity,
+			http.StatusTooManyRequests:
+			code := strings.ReplaceAll(http.StatusText(status), " ", "")
+			verbs.WriteError(w, r, call, verbs.Errorf(status, code, "component %s exec: %s", component, msg))
+			return
+		default:
+			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusBadGateway, "BadGateway", "component %s exec returned %d: %s", component, status, msg))
+			return
+		}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(body, &out); err != nil {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusBadGateway, "BadGateway", "component %s exec returned invalid JSON: %v", component, err))
+		return
+	}
+	if out == nil {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusBadGateway, "BadGateway", "component %s exec returned empty JSON object", component))
+		return
+	}
+	out["component"] = component
+	if state, _ := out["state"].(string); state != "" {
+		switch state {
+		case "succeeded", "failed", "canceled", "timed_out":
+		default:
+			reqID, _ := out["requestID"].(string)
+			out["hint"] = fmt.Sprintf("the command is still %s; call exec_development again with the same argv, workdir, timeoutSeconds and idempotencyKey %q to keep waiting for this run", state, reqID)
+		}
+	}
+	verbs.WriteResult(w, r, call, out)
 }
 
 // logs streams one component's logs, the one ?component= names or the first.

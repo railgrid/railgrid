@@ -45,7 +45,7 @@ sign_in() {
   trap "rm -f '$jar'" RETURN
   # The hub redirects to Dex, which lands on its login form.
   url="$(curl -fsSk -c "$jar" -b "$jar" -L -o /dev/null -w '%{url_effective}' \
-    "$API_URL/services/authentication/authorize?p=1&s=dev-addon&v=$(openssl rand -hex 32)")"
+    "$API_URL/services/authentication/oidc/authorize?p=1&s=dev-addon&v=$(openssl rand -hex 32)")"
   # Posting the form leads, over a few redirects, to the callback the login
   # was started for. That one is not followed: it carries the answer.
   url="$(curl -fsSk -c "$jar" -b "$jar" -o /dev/null -w '%{redirect_url}' \

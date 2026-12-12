@@ -288,7 +288,7 @@ func TestDefaultInstall(t *testing.T) {
 	wantClient := map[string]any{
 		"id": "railgrid", "name": "Railgrid", "public": true,
 		"redirectURIs": []any{
-			"https://api.example.com/services/authentication/callback",
+			"https://api.example.com/services/authentication/oidc/callback",
 			"http://localhost:8000", "http://localhost:18000",
 		},
 	}
@@ -734,7 +734,7 @@ func TestOIDC(t *testing.T) {
 		if p.Status.Services.Dex != nil {
 			t.Errorf("status.services.dex = %+v, want none", p.Status.Services.Dex)
 		}
-		if !strings.Contains(result.Message, "https://api.example.com/services/authentication/callback") {
+		if !strings.Contains(result.Message, "https://api.example.com/services/authentication/oidc/callback") {
 			t.Errorf("message %q does not name the redirect URI to register", result.Message)
 		}
 		// Nothing of Dex is created.

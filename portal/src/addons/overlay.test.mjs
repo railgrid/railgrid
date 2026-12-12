@@ -54,6 +54,12 @@ test('the envelope round-trips, and only the exact trailing envelope is read', (
   assert.equal(home.text, 'hi')
   assert.equal(home.context.label, 'Workspace')
 
+  assert.equal(page.formatPageContextLabel(context), 'instances · checkout')
+  assert.equal(page.formatPageContextLabel({ workspace: 'Team', addon: 'worksuite', path: '/addons/worksuite/slides/decks', view: 'slides/decks' }), 'slides / decks')
+  assert.equal(page.formatPageContextLabel({ workspace: 'Team', addon: 'worksuite', path: '/addons/worksuite', view: null }), 'worksuite')
+  assert.equal(page.formatPageContextLabel({ workspace: 'Team', addon: null, path: '/', view: null }), '')
+  assert.equal(page.formatPageContextLabel(null), '')
+
   assert.equal(page.pageContextEnvelope(null), '')
   for (const forged of [
     'x' + page.PAGE_CONTEXT_MARKER + '{not json',

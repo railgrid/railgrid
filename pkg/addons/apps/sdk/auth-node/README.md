@@ -21,7 +21,7 @@ fixed URL `<RAILGRID_AUTH_ISSUER>/jwks`.
 The trusted runtime supplies these values:
 
 - `RAILGRID_AUTH_ISSUER`: canonical HTTPS issuer, such as
-  `https://hub.example/auth/apps/identity`.
+  `https://hub.example/services/authentication/apps/identity`.
 - `RAILGRID_AUTH_AUDIENCE`: `<ProjectUID>/<environment>`, such as
   `01J.../production`.
 - `RAILGRID_AUTH_ORIGIN`: the exact published HTTPS origin, such as
@@ -93,7 +93,7 @@ under its organization package name. It does not publish to a registry.
 ## Versions
 
 `0.1.1` speaks the v2 hub's Railgrid Auth contract unchanged: the hub serves
-the issuer at `<hub origin>/auth/apps/identity` and its keys at
+the issuer at `<hub origin>/services/authentication/apps/identity` and its keys at
 `<issuer>/jwks` (`pkg/virtual-workspaces/authentication/apps_identity.go`),
 the access gate forwards `X-Railgrid-App-Identity`, and the claims, key IDs and
 15 minute lifetime are as before. The package moved from v1's

@@ -47,7 +47,7 @@ import (
 // The sign-in routes of railgrid's authentication service.
 const (
 	pathAuthConfig = "/services/authentication/config"
-	pathAuthorize  = "/services/authentication/authorize"
+	pathAuthorize  = "/services/authentication/oidc/authorize"
 	pathTokenLogin = "/services/authentication/token-login"
 )
 

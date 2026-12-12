@@ -415,7 +415,7 @@ func TestApplicationAuthEnvironmentSurvivesDevelopmentOverlay(t *testing.T) {
 
 	configuredAuth := `schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != ""`
 	wantAuthEnv := map[string]string{
-		"RAILGRID_AUTH_ISSUER":       `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "https://console.auth-test.example/auth/apps/identity" : ""}`,
+		"RAILGRID_AUTH_ISSUER":       `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "https://console.auth-test.example/services/authentication/apps/identity" : ""}`,
 		"RAILGRID_AUTH_AUDIENCE":     `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? schema.spec.railgridAuthAppID : ""}`,
 		"RAILGRID_AUTH_ORIGIN":       `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "https://" + schema.spec.expose.fqdn + ":10443" : ""}`,
 		"RAILGRID_AUTH_INSTANCE_UID": `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? schema.spec.railgridAuthInstanceUID : ""}`,
@@ -451,7 +451,7 @@ func TestApplicationAuthEnvironmentSurvivesDevelopmentOverlay(t *testing.T) {
 	for name, want := range map[string]string{
 		"RAILGRID_HUB_URL":           "https://hub.internal.auth-test.example",
 		"RAILGRID_HUB_PUBLIC_URL":    "https://console.auth-test.example",
-		"RAILGRID_AUTH_ISSUER":       `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "https://console.auth-test.example/auth/apps/identity" : ""}`,
+		"RAILGRID_AUTH_ISSUER":       `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "https://console.auth-test.example/services/authentication/apps/identity" : ""}`,
 		"RAILGRID_AUTH_AUDIENCE":     `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? schema.spec.railgridAuthAppID : ""}`,
 		"RAILGRID_AUTH_ENVIRONMENT":  `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? schema.spec.railgridAuthEnvironment : ""}`,
 		"RAILGRID_AUTH_ORIGIN":       `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "https://" + schema.spec.expose.fqdn + ":10443" : ""}`,

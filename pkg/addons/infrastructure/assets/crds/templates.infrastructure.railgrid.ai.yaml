@@ -354,8 +354,12 @@ spec:
                       project bootstrap; opaque to the infrastructure provider.
                     properties:
                       ref:
-                        description: Ref pins a branch or tag. Empty means the repository
-                          default branch.
+                        description: |-
+                          Ref pins a branch or tag. Empty means the repository default branch.
+                          The add-on Templates the platform ships write ${railgrid.scaffold.<flavour>},
+                          which the infrastructure add-on resolves when it seeds them: to the
+                          flavour's tag of its own release, or to the flavour's branch in a
+                          build that is not a release (utils/catalog/scaffold.go).
                         maxLength: 128
                         type: string
                       repository:

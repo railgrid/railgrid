@@ -136,12 +136,11 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	}
 	// The MCP virtual workspace hands the caller's bearer on to kcp, and app
 	// access reviews it itself; the chain's authentication filter would have
-	// removed it. The app sign-in routes the access gate finds on the hub's
-	// origin are the authentication virtual workspace's.
+	// removed it.
 	// The payment provider's webhook is relayed to metering, which verifies
 	// the provider's signature: there is no caller for kcp to authenticate.
 	server.GenericAPIServer.Handler.FullHandlerChain = metering.WithWebhook(s.billing,
-		authentication.WithRootAppPaths(withoutAnonymousHTTP2Close(mcp.WithBearer(authentication.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain)))))
+		withoutAnonymousHTTP2Close(mcp.WithBearer(authentication.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain))))
 	return server.GenericAPIServer.PrepareRun().RunWithContext(ctx)
 }
 
@@ -192,10 +191,12 @@ func (s *Server) secureServingOptions() (*genericoptions.SecureServingOptionsWit
 }
 
 // isAnonymousVirtualWorkspacePath reports whether path targets a virtual
-// workspace that does not authenticate callers with kcp TokenReviews here.
-// kcp's proxy forwards these without authenticating the caller either (its
-// --unauthenticated-paths): the sign-in, which people reach before they have
-// a credential, and the MCP endpoints, which relay the caller's bearer.
+// workspace that does not authenticate callers with kcp TokenReviews here:
+// the sign-in, which people reach before they have a credential, and the
+// MCP endpoints, which relay the caller's bearer. kcp's front proxy forwards
+// every hub path without authenticating the caller (its
+// --unauthenticated-paths), these and the ones requestAuthenticator checks
+// alike: authenticated there, a request would arrive without the bearer.
 func isAnonymousVirtualWorkspacePath(path string) bool {
 	return builder.HasPathPrefix(path, authentication.PathPrefix) ||
 		builder.HasPathPrefix(path, mcp.PathPrefix)
@@ -254,6 +255,11 @@ func withoutAnonymousHTTP2Close(next http.Handler) http.Handler {
 // requestAuthenticator identifies callers by asking kcp: a bearer token is
 // checked with a TokenReview, so the hub accepts exactly the credentials kcp
 // does and holds none of its own. A request without a credential is anonymous.
+// The bearer has to reach the hub: embedded kcp's proxy forwards the hub's
+// paths as they came, and a front proxy must be told not to authenticate
+// them (--unauthenticated-paths), since an API server's authentication
+// filter deletes the Authorization header once it has decided who the
+// caller is.
 //
 // The authentication virtual workspace is for people who have no credential
 // yet, so a token sent to it is not checked at all. That keeps

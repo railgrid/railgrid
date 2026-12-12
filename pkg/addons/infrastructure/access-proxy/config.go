@@ -20,8 +20,8 @@ limitations under the License.
 //     Railgrid Auth is on and one of its reserved endpoints is used, so a hub
 //     outage cannot affect a public app.
 //   - private: a request needs the gate's own session. A browser without one
-//     is sent to the hub's /auth/apps/authorize once; the gate redeems the
-//     one-use code it comes back with at /auth/apps/exchange, server to
+//     is sent to the hub's /services/authentication/apps/gate/authorize once; the gate redeems the
+//     one-use code it comes back with at /services/authentication/apps/gate/exchange, server to
 //     server, and keeps a bounded in-memory session for the TTL the hub
 //     grants. A hub outage leaves existing sessions working; only new
 //     sign-ins fail.
@@ -94,9 +94,9 @@ const (
 	// authentication apps.go and apps_identity.go, served at the origin's
 	// root by WithRootAppPaths). The gate does not import the hub's package:
 	// the contract is these paths and their JSON.
-	hubAuthorizePath      = "/auth/apps/authorize"
-	hubExchangePath       = "/auth/apps/exchange"
-	identityIssuerPath    = "/auth/apps/identity"
+	hubAuthorizePath      = "/services/authentication/apps/gate/authorize"
+	hubExchangePath       = "/services/authentication/apps/gate/exchange"
+	identityIssuerPath    = "/services/authentication/apps/identity"
 	identityAuthorizePath = identityIssuerPath + "/authorize"
 	identityExchangePath  = identityIssuerPath + "/exchange"
 	identityJWKSPath      = identityIssuerPath + "/jwks"
