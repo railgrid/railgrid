@@ -6,6 +6,7 @@ import {
   Folder,
   FolderPlus,
   Maximize,
+  MessageSquareShare,
   Minimize,
   PanelLeft,
   PanelRight,
@@ -13,6 +14,7 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
+  Trash2,
   X,
 } from 'lucide-vue-next'
 import { followAddonTarget } from '@portal/addons/addonLinks'
@@ -26,7 +28,12 @@ import {
   reasoningEffortLabel,
 } from '@portal/agentkit/modelReasoning'
 import { ensureAgentUIStyles } from '@portal/agentkit/styles'
-import { readAssistantThreadPins, removeAssistantThreadPin, toggleAssistantThreadPin } from '@portal/agentkit/threadPins'
+import {
+  assistantThreadPinStorageKey,
+  readAssistantThreadPins,
+  removeAssistantThreadPin,
+  toggleAssistantThreadPin,
+} from '@portal/agentkit/threadPins'
 import {
   markAssistantThreadRead,
   markAssistantThreadUnread,
@@ -40,6 +47,7 @@ import { toast } from '@portal/portalkit/toast'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
 import ThreadHoverCard from '../components/ThreadHoverCard.vue'
+import ThreadNewFolderDialog from '../components/ThreadNewFolderDialog.vue'
 import ThreadRailItem from '../components/ThreadRailItem.vue'
 import ThreadRowMenu from '../components/ThreadRowMenu.vue'
 import ThreadsZeroAgentsState from '../components/ThreadsZeroAgentsState.vue'
@@ -49,9 +57,11 @@ import { bootstrapWorkspaceAssistant } from '../workspaceBootstrap'
 import {
   activateAgentWorkbenchTab,
   bindSideQuestionTabSession,
+  buildPromoteSideQuestionSettings,
   closeAgentWorkbenchTab,
   createDefaultAgentWorkbenchState,
   enrichWorkbenchForProject,
+  formatSideQuestionHeading,
   isProjectWorkbenchTab,
   isSideQuestionTab,
   isUIMockTab,
@@ -67,12 +77,15 @@ import {
   updateSideQuestionTabTitle,
   type AgentWorkbenchBuiltInTab,
   type AgentWorkbenchState,
+  type AgentWorkbenchTabDescriptor,
   type AgentWorkbenchTabDropPlacement,
   type AgentWorkbenchTabID,
   type ProjectBuiltInTab,
 } from '../agent-workbench'
 import {
+  clearSessionProjectCache,
   hasNewProjectDraftHandoff,
+  isSessionProjectUnlinked,
   resolveSessionProject,
   setSessionProjectCache,
   syncSessionProjectFromServer,
@@ -88,12 +101,18 @@ import {
   folderFromSession,
   folderRevision,
   groupAggregateThreadsByMode,
+  mergeGroupKeysForManualOrder,
   readCustomFolders,
+  readThreadManualOrder,
+  reorderThreadKeys,
   resolveSessionFolder,
   setSessionFolderCache,
   sortAggregateThreads,
+  writeThreadManualOrder,
   type AggregateThread,
+  type ThreadDropPlacement,
   type ThreadFolderGroup,
+  type ThreadManualOrderMap,
 } from '../threadFolders'
 import {
   DEFAULT_THREAD_SIDEBAR_PREFS,
@@ -306,11 +325,13 @@ function clearAgentFilter(): void {
 }
 
 const sidebarPrefs = ref<ThreadSidebarPrefs>({ ...DEFAULT_THREAD_SIDEBAR_PREFS })
+const manualThreadOrder = ref<ThreadManualOrderMap>({})
 const archivedOnly = ref(false)
 const unreadOnly = ref(false)
 
 watch([() => props.api.cluster, userKey], ([c, u]) => {
   sidebarPrefs.value = readThreadSidebarPrefs(c, u)
+  manualThreadOrder.value = readThreadManualOrder(c, u)
 }, { immediate: true })
 
 function updateSidebarPrefs(patch: Partial<ThreadSidebarPrefs>): void {
@@ -359,8 +380,8 @@ const newFolderOpen = ref(false)
 const newFolderName = ref('')
 const collapsedGroups = ref<Record<string, boolean>>({})
 
-function submitNewFolder(): void {
-  const clean = newFolderName.value.trim()
+function submitNewFolder(name?: string): void {
+  const clean = (name ?? newFolderName.value).trim()
   if (!clean) return
   customFolders.value = addCustomFolder(props.api.cluster, userKey.value, clean)
   newFolderName.value = ''
@@ -374,6 +395,12 @@ function submitNewFolder(): void {
 
 function toggleGroup(key: string): void {
   collapsedGroups.value = { ...collapsedGroups.value, [key]: !collapsedGroups.value[key] }
+}
+
+function openNewFolderDialog(): void {
+  filterMenuOpen.value = false
+  clearHoverCard()
+  newFolderOpen.value = true
 }
 
 const DEFAULT_VISIBLE_THREADS_PER_GROUP = 6
@@ -480,6 +507,8 @@ const groupedActive = computed(() => {
   folderRevision.value
   return groupAggregateThreadsByMode(unpinnedActive.value, props.api.cluster, allFolderNames.value, sidebarPrefs.value.groupBy, {
     includeEmptyFolders: !archivedOnly.value && !unreadOnly.value && !searchQuery.value.trim() && !agentFilter.value,
+    sortBy: sidebarPrefs.value.sortBy,
+    manualOrder: manualThreadOrder.value,
   })
 })
 
@@ -504,6 +533,220 @@ function markAllThreadsRead(): void {
   }
   unreadKeys.value = []
   if (marked > 0) toast('ok', 'All threads marked as read.')
+}
+
+const draggedThreadKey = ref('')
+const draggedSourceGroupKey = ref('')
+const dropGroupKey = ref('')
+const dropRowKey = ref('')
+const dropRowGroupKey = ref('')
+const dropRowPlacement = ref<ThreadDropPlacement>('before')
+
+function clearThreadDragState(): void {
+  draggedThreadKey.value = ''
+  draggedSourceGroupKey.value = ''
+  dropGroupKey.value = ''
+  dropRowKey.value = ''
+  dropRowGroupKey.value = ''
+  dropRowPlacement.value = 'before'
+}
+
+function findEntryByThreadKey(key: string): AggregateThread | undefined {
+  return sourceEntries.value.find(e => threadKey(e.agentName, e.session.id) === key)
+}
+
+function entryProjectOrFolderGroupKey(entry: AggregateThread): string {
+  const proj = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
+  if (proj) return `p:${proj}`
+  const fld = resolveSessionFolder(props.api.cluster, entry.agentName, entry.session)
+  if (fld) return `f:${fld}`
+  return '__none__'
+}
+
+function canDropInGroup(
+  entry: AggregateThread | undefined,
+  group: { kind: ThreadFolderGroup['kind'] | 'pinned'; agentName?: string },
+): boolean {
+  if (!entry) return false
+  if (group.kind === 'agent') return entry.agentName === group.agentName
+  return true
+}
+
+function startThreadDrag(entry: AggregateThread, groupKey: string, event: DragEvent): void {
+  const key = threadKey(entry.agentName, entry.session.id)
+  draggedThreadKey.value = key
+  draggedSourceGroupKey.value = groupKey
+  dropGroupKey.value = ''
+  dropRowKey.value = ''
+  dropRowGroupKey.value = ''
+  clearHoverCard()
+  closeRowMenu()
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', key)
+  }
+}
+
+function onThreadRowDragOver(
+  targetEntry: AggregateThread,
+  group: { key: string; kind: ThreadFolderGroup['kind'] | 'pinned'; agentName?: string },
+  event: DragEvent,
+  placement: ThreadDropPlacement,
+): void {
+  const draggedEntry = findEntryByThreadKey(draggedThreadKey.value)
+  const targetKey = threadKey(targetEntry.agentName, targetEntry.session.id)
+  if (!draggedEntry || targetKey === draggedThreadKey.value || !canDropInGroup(draggedEntry, group)) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dropRowKey.value = targetKey
+  dropRowGroupKey.value = group.key
+  dropRowPlacement.value = placement
+  dropGroupKey.value = group.key !== draggedSourceGroupKey.value ? group.key : ''
+}
+
+function onThreadRowDragLeave(targetEntry: AggregateThread, groupKey: string): void {
+  const targetKey = threadKey(targetEntry.agentName, targetEntry.session.id)
+  if (dropRowGroupKey.value !== groupKey || dropRowKey.value !== targetKey) return
+  dropRowKey.value = ''
+  dropRowGroupKey.value = ''
+}
+
+function onThreadGroupDragOver(
+  group: { key: string; kind: ThreadFolderGroup['kind'] | 'pinned'; agentName?: string },
+  event: DragEvent,
+): void {
+  const draggedEntry = findEntryByThreadKey(draggedThreadKey.value)
+  if (!canDropInGroup(draggedEntry, group)) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dropGroupKey.value = group.key
+  dropRowKey.value = ''
+  dropRowGroupKey.value = ''
+}
+
+function onThreadGroupDragLeave(groupKey: string, event: DragEvent): void {
+  const current = event.currentTarget
+  const related = event.relatedTarget
+  if (current instanceof HTMLElement && related instanceof Node && current.contains(related)) return
+  if (dropGroupKey.value === groupKey) dropGroupKey.value = ''
+  if (dropRowGroupKey.value === groupKey) {
+    dropRowKey.value = ''
+    dropRowGroupKey.value = ''
+  }
+}
+
+function persistPinnedOrder(nextPins: string[]): void {
+  pinnedKeys.value = nextPins
+  try {
+    window.localStorage.setItem(assistantThreadPinStorageKey(threadsRailScope.value), JSON.stringify(nextPins))
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
+async function dropThreadOnGroup(
+  group: {
+    key: string
+    kind: ThreadFolderGroup['kind'] | 'pinned'
+    label: string
+    agentName?: string
+    items?: readonly AggregateThread[]
+  },
+  targetRowKey = '',
+  placement: ThreadDropPlacement = 'before',
+  event?: DragEvent,
+): Promise<void> {
+  if (event) {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  const key = draggedThreadKey.value || event?.dataTransfer?.getData('text/plain') || ''
+  const sourceKey = draggedSourceGroupKey.value
+  const entry = findEntryByThreadKey(key)
+  clearThreadDragState()
+  if (!entry || !canDropInGroup(entry, group)) return
+
+  if (group.kind === 'pinned') {
+    if (targetRowKey && targetRowKey !== key) {
+      persistPinnedOrder(reorderThreadKeys(pinnedKeys.value, key, targetRowKey, placement))
+    } else if (!pinnedKeys.value.includes(key)) {
+      persistPinnedOrder([key, ...pinnedKeys.value])
+    }
+    return
+  }
+
+  const actualGroupKey = entryProjectOrFolderGroupKey(entry)
+  let moveTarget: MoveThreadTarget | null = null
+  if ((group.kind === 'folder' || group.kind === 'project' || group.kind === 'none') && actualGroupKey !== group.key) {
+    if (group.kind === 'folder') moveTarget = { kind: 'folder', name: group.label }
+    else if (group.kind === 'project') moveTarget = { kind: 'project', name: group.label }
+    else if (group.kind === 'none') moveTarget = { kind: 'none' }
+  }
+
+  if (moveTarget && actioningKey.value) return
+
+  const cluster = props.api.cluster
+  const prevPins = [...pinnedKeys.value]
+  const prevManualOrder: ThreadManualOrderMap = { ...manualThreadOrder.value }
+  const prevSortBy = sidebarPrefs.value.sortBy
+  const groupChanged = sourceKey !== group.key
+
+  if (pinnedKeySet.value.has(key)) {
+    removeAssistantThreadPin(threadsRailScope.value, key)
+    pinnedKeys.value = pinnedKeys.value.filter(k => k !== key)
+  }
+
+  if (targetRowKey && targetRowKey !== key) {
+    const visibleKeys = (group.items ?? []).map(e => threadKey(e.agentName, e.session.id))
+    const baseKeys = mergeGroupKeysForManualOrder(
+      visibleKeys,
+      manualThreadOrder.value[group.key],
+      sidebarPrefs.value.sortBy === 'manual',
+    )
+    const nextOrder: ThreadManualOrderMap = { ...manualThreadOrder.value }
+    nextOrder[group.key] = reorderThreadKeys(baseKeys, key, targetRowKey, placement)
+    if (groupChanged && nextOrder[sourceKey]) {
+      const cleanedSource = nextOrder[sourceKey].filter(k => k !== key)
+      if (cleanedSource.length) nextOrder[sourceKey] = cleanedSource
+      else delete nextOrder[sourceKey]
+    }
+    manualThreadOrder.value = nextOrder
+    writeThreadManualOrder(cluster, userKey.value, nextOrder)
+    if (sidebarPrefs.value.sortBy !== 'manual') {
+      updateSidebarPrefs({ sortBy: 'manual' })
+    }
+  } else if (groupChanged && sidebarPrefs.value.sortBy === 'manual') {
+    const visibleKeys = (group.items ?? []).map(e => threadKey(e.agentName, e.session.id))
+    const baseKeys = mergeGroupKeysForManualOrder(visibleKeys, manualThreadOrder.value[group.key], true)
+    const nextOrder: ThreadManualOrderMap = { ...manualThreadOrder.value }
+    nextOrder[group.key] = [key, ...baseKeys.filter(k => k !== key)]
+    if (nextOrder[sourceKey]) {
+      const cleanedSource = nextOrder[sourceKey].filter(k => k !== key)
+      if (cleanedSource.length) nextOrder[sourceKey] = cleanedSource
+      else delete nextOrder[sourceKey]
+    }
+    manualThreadOrder.value = nextOrder
+    writeThreadManualOrder(cluster, userKey.value, nextOrder)
+  }
+
+  if (groupChanged && collapsedGroups.value[group.key]) {
+    collapsedGroups.value = { ...collapsedGroups.value, [group.key]: false }
+  }
+
+  if (moveTarget) {
+    const moved = await moveThread(entry, moveTarget)
+    if (!moved && !unmounted && props.api.cluster === cluster) {
+      if (prevPins.length !== pinnedKeys.value.length || prevPins.some((p, i) => p !== pinnedKeys.value[i])) {
+        persistPinnedOrder(prevPins)
+      }
+      manualThreadOrder.value = prevManualOrder
+      writeThreadManualOrder(cluster, userKey.value, prevManualOrder)
+      if (sidebarPrefs.value.sortBy !== prevSortBy) {
+        updateSidebarPrefs({ sortBy: prevSortBy })
+      }
+    }
+  }
 }
 
 const menuEntryKey = ref('')
@@ -645,28 +888,33 @@ function toggleUnreadThread(entry: AggregateThread): void {
   }
 }
 
-async function moveThread(entry: AggregateThread, target: MoveThreadTarget): Promise<void> {
+async function moveThread(entry: AggregateThread, target: MoveThreadTarget): Promise<boolean> {
   const key = threadKey(entry.agentName, entry.session.id)
-  if (actioningKey.value) return
-  const resolvedProject = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
+  if (actioningKey.value) return false
+  const cluster = props.api.cluster
+  const resolvedProject = resolveSessionProject(cluster, entry.agentName, entry.session)
+  const resolvedFolder = resolveSessionFolder(cluster, entry.agentName, entry.session)
+  const wasProjectUnlinked = isSessionProjectUnlinked(cluster, entry.agentName, entry.session)
   const nextSettings = buildMoveSessionSettings(entry.session, resolvedProject, target)
+  const wasActive = activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName
+  const prevSessionProject = sessionProjectName.value
   if (target.kind === 'project') {
-    setSessionProjectCache(props.api.cluster, entry.agentName, entry.session.id, target.name)
-    setSessionFolderCache(props.api.cluster, entry.agentName, entry.session.id, null)
+    setSessionProjectCache(cluster, entry.agentName, entry.session.id, target.name)
+    setSessionFolderCache(cluster, entry.agentName, entry.session.id, null)
   } else if (target.kind === 'folder') {
-    if (resolvedProject) setSessionProjectCache(props.api.cluster, entry.agentName, entry.session.id, null)
-    setSessionFolderCache(props.api.cluster, entry.agentName, entry.session.id, target.name)
+    if (resolvedProject) setSessionProjectCache(cluster, entry.agentName, entry.session.id, null)
+    setSessionFolderCache(cluster, entry.agentName, entry.session.id, target.name)
   } else {
-    if (resolvedProject) setSessionProjectCache(props.api.cluster, entry.agentName, entry.session.id, null)
-    setSessionFolderCache(props.api.cluster, entry.agentName, entry.session.id, null)
+    if (resolvedProject) setSessionProjectCache(cluster, entry.agentName, entry.session.id, null)
+    setSessionFolderCache(cluster, entry.agentName, entry.session.id, null)
   }
-  if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+  if (wasActive) {
     sessionProjectName.value = target.kind === 'project' ? target.name : ''
   }
   actioningKey.value = key
   try {
     const updated = await props.api.editSession(entry.agentName, { sessionID: entry.session.id, settings: nextSettings })
-    if (unmounted) return
+    if (unmounted || props.api.cluster !== cluster) return false
     replaceEntryRecord(entry.agentName, updated)
     toast(
       'ok',
@@ -676,8 +924,17 @@ async function moveThread(entry: AggregateThread, target: MoveThreadTarget): Pro
           ? `Moved to folder ${target.name}.`
           : 'Removed from project and folder.',
     )
+    return true
   } catch (error) {
+    if (resolvedProject) setSessionProjectCache(cluster, entry.agentName, entry.session.id, resolvedProject)
+    else if (wasProjectUnlinked) setSessionProjectCache(cluster, entry.agentName, entry.session.id, null)
+    else clearSessionProjectCache(cluster, entry.agentName, entry.session.id)
+    setSessionFolderCache(cluster, entry.agentName, entry.session.id, resolvedFolder || null)
+    if (wasActive && props.api.cluster === cluster && activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+      sessionProjectName.value = prevSessionProject
+    }
     if (!unmounted) toast('error', `Could not move thread: ${(error as Error).message}`)
+    return false
   } finally {
     if (actioningKey.value === key) actioningKey.value = ''
   }
@@ -1406,6 +1663,118 @@ function onSideQuestionSessionChange(tabID: string, info: { id: string; title: s
   }
 }
 
+const sideQuestionActioningID = ref('')
+
+function closeSideQuestionTabAndCollapse(tabID: string): void {
+  workbench.value = closeAgentWorkbenchTab(workbench.value, tabID)
+  if (workbench.value.tabs.length === 1 && workbench.value.tabs[0]?.id === 'launcher') {
+    workspaceOpen.value = false
+    workbenchMaximized.value = false
+  }
+}
+
+async function continueSideQuestionAsConversation(tab: AgentWorkbenchTabDescriptor): Promise<void> {
+  const sessionId = tab.sideQuestion?.sessionId?.trim() || ''
+  const agentName = activeAgent.value
+  const cluster = props.api.cluster
+  if (!sessionId || !agentName || sideQuestionActioningID.value) return
+  const existing = [...sideQuestionEntries.value, ...archivedSideQuestionEntries.value].find(
+    e => e.session.id === sessionId && e.agentName === agentName,
+  )
+  sideQuestionActioningID.value = tab.id
+  try {
+    let baseSettings = existing?.session.settings
+    if (typeof props.api.snapshot === 'function') {
+      const snap = await props.api.snapshot(agentName, { sessionID: sessionId, limit: 1 })
+      if (unmounted || props.api.cluster !== cluster) return
+      if (snap?.session) baseSettings = snap.session.settings
+    }
+    const nextSettings = buildPromoteSideQuestionSettings(baseSettings)
+    const updated = await props.api.editSession(agentName, { sessionID: sessionId, settings: nextSettings })
+    if (unmounted || props.api.cluster !== cluster) return
+    syncSessionProjectFromServer(cluster, agentName, updated)
+    sideQuestionEntries.value = sideQuestionEntries.value.filter(
+      e => !(e.session.id === sessionId && e.agentName === agentName),
+    )
+    archivedSideQuestionEntries.value = archivedSideQuestionEntries.value.filter(
+      e => !(e.session.id === sessionId && e.agentName === agentName),
+    )
+    const agentDisplayName = existing?.agentDisplayName
+      || agentsList.value.find(a => a.metadata.name === agentName)?.spec.displayName?.trim()
+      || agentName
+    const promoted: AggregateThread = { agentName, agentDisplayName, session: updated }
+    if (updated.archived) {
+      settledEntries.value = sortByUpdatedDesc([
+        promoted,
+        ...settledEntries.value.filter(e => !(e.session.id === sessionId && e.agentName === agentName)),
+      ])
+    } else {
+      activeEntries.value = sortByUpdatedDesc([
+        promoted,
+        ...activeEntries.value.filter(e => !(e.session.id === sessionId && e.agentName === agentName)),
+      ])
+    }
+    closeSideQuestionTabAndCollapse(tab.id)
+    sessionProjectName.value = resolveSessionProject(cluster, agentName, updated) || ''
+    emit('navigate', { kind: 'threads', agent: agentName, threadID: sessionId })
+    toast('ok', 'Continued as a conversation.')
+    void loadAllThreads()
+  } catch (error) {
+    if (!unmounted && props.api.cluster === cluster) {
+      toast('error', `Could not continue as conversation: ${(error as Error).message}`)
+    }
+  } finally {
+    if (sideQuestionActioningID.value === tab.id) sideQuestionActioningID.value = ''
+  }
+}
+
+async function deleteSideQuestion(tab: AgentWorkbenchTabDescriptor): Promise<void> {
+  if (sideQuestionActioningID.value) return
+  const sessionId = tab.sideQuestion?.sessionId?.trim() || ''
+  const agentName = activeAgent.value
+  const cluster = props.api.cluster
+  if (!sessionId || !agentName) {
+    closeSideQuestionTabAndCollapse(tab.id)
+    return
+  }
+  const existing = [...sideQuestionEntries.value, ...archivedSideQuestionEntries.value].find(
+    e => e.session.id === sessionId && e.agentName === agentName,
+  )
+  const liveRunning = sideQuestionChatRefs.get(tab.id)?.hasActiveTurn?.() ?? false
+  if (liveRunning || (existing && isEntryRunning(existing))) {
+    toast('info', 'Stop the running turn before deleting this side question.')
+    return
+  }
+  const ok = await confirmDialog({
+    title: 'Delete this side question?',
+    message: 'The side question transcript will be permanently removed.',
+    danger: true,
+    confirmLabel: 'Delete',
+  })
+  if (!ok || unmounted || props.api.cluster !== cluster) return
+  sideQuestionActioningID.value = tab.id
+  try {
+    await props.api.discardSession(agentName, sessionId)
+    if (unmounted || props.api.cluster !== cluster) return
+    sideQuestionEntries.value = sideQuestionEntries.value.filter(
+      e => !(e.session.id === sessionId && e.agentName === agentName),
+    )
+    archivedSideQuestionEntries.value = archivedSideQuestionEntries.value.filter(
+      e => !(e.session.id === sessionId && e.agentName === agentName),
+    )
+    closeSideQuestionTabAndCollapse(tab.id)
+    toast('ok', 'Side question deleted.')
+  } catch (error) {
+    if (!unmounted && props.api.cluster === cluster) {
+      toast('error', error instanceof ApiError && error.code === 'turn_active'
+        ? 'Stop the running turn before deleting this side question.'
+        : `Could not delete side question: ${(error as Error).message}`)
+    }
+  } finally {
+    if (sideQuestionActioningID.value === tab.id) sideQuestionActioningID.value = ''
+  }
+}
+
 function ensureWorkbenchSurfaceMounted(tab: WorkbenchTab): void {
   if (tab === 'config' || tab === 'tools' || tab === 'automation') configMounted.value = true
   if (tab === 'runs') runsMounted.value = true
@@ -1897,9 +2266,11 @@ function isGroupExpanded(key: string): boolean {
                           class="agents-threads-header-btn"
                           :class="{ 'is-active': newFolderOpen }"
                           :aria-expanded="newFolderOpen ? 'true' : 'false'"
+                          aria-haspopup="dialog"
+                          data-testid="threads-new-folder-btn"
                           title="Create folder"
                           aria-label="Create folder"
-                          @click="newFolderOpen = !newFolderOpen"
+                          @click="openNewFolderDialog"
                         >
                           <FolderPlus :size="14" :stroke-width="1.75" aria-hidden="true" />
                         </button>
@@ -1949,17 +2320,6 @@ function isGroupExpanded(key: string): boolean {
                     </button>
                   </div>
                 </div>
-
-                <form v-if="newFolderOpen" class="agents-threads-new-folder" @submit.prevent="submitNewFolder">
-                  <input
-                    v-model="newFolderName"
-                    type="text"
-                    placeholder="New folder name…"
-                    aria-label="New folder name"
-                  />
-                  <button type="submit" class="k-btn k-btn--primary k-btn--sm">Add</button>
-                  <button type="button" class="k-btn k-btn--ghost k-btn--sm" @click="newFolderOpen = false">Cancel</button>
-                </form>
               </div>
 
               <div class="k-ai-conversation-rail__list" :aria-busy="loadingThreads && !activeEntries.length ? 'true' : undefined" @scroll="clearHoverCard">
@@ -1988,7 +2348,14 @@ function isGroupExpanded(key: string): boolean {
                 </div>
 
                 <div v-else class="k-ai-conversation-rail__sections" aria-label="Grouped workspace threads">
-                  <section v-if="pinnedActive.length" class="agents-threads-pinned">
+                  <section
+                    v-if="pinnedActive.length"
+                    class="agents-threads-pinned"
+                    :class="{ 'is-drop-target': dropGroupKey === '__pinned__' && draggedSourceGroupKey !== '__pinned__' }"
+                    @dragover="onThreadGroupDragOver({ key: '__pinned__', kind: 'pinned' }, $event)"
+                    @dragleave="onThreadGroupDragLeave('__pinned__', $event)"
+                    @drop="dropThreadOnGroup({ key: '__pinned__', kind: 'pinned', label: 'Pinned', items: pinnedActive }, '', 'before', $event)"
+                  >
                     <div class="agents-threads-pinned-head">
                       <Pin :size="11" :stroke-width="2" aria-hidden="true" />
                       <span>Pinned</span>
@@ -2012,6 +2379,9 @@ function isGroupExpanded(key: string): boolean {
                           :subtitle-label="entrySubtitleLabel(entry)"
                           :show-provider-icon="sidebarPrefs.showProviderIcon"
                           :show-timestamp="sidebarPrefs.showTimestamp"
+                          draggable
+                          :dragging="draggedThreadKey === threadKey(entry.agentName, entry.session.id)"
+                          :drop-placement="dropRowGroupKey === '__pinned__' && dropRowKey === threadKey(entry.agentName, entry.session.id) ? dropRowPlacement : null"
                           @select="selectThread(entry)"
                           @quick-archive="toggleArchiveThread(entry)"
                           @open-menu="openRowMenu(entry, $event)"
@@ -2020,12 +2390,26 @@ function isGroupExpanded(key: string): boolean {
                           @hover-end="clearHoverCard"
                           @rename-save="saveInlineRename(entry, $event)"
                           @rename-cancel="cancelInlineRename"
+                          @dragstart="startThreadDrag(entry, '__pinned__', $event)"
+                          @dragover="(e, p) => onThreadRowDragOver(entry, { key: '__pinned__', kind: 'pinned' }, e, p)"
+                          @dragleave="onThreadRowDragLeave(entry, '__pinned__')"
+                          @drop="(e, p) => dropThreadOnGroup({ key: '__pinned__', kind: 'pinned', label: 'Pinned', items: pinnedActive }, threadKey(entry.agentName, entry.session.id), p, e)"
+                          @dragend="clearThreadDragState"
                         />
                       </li>
                     </ul>
                   </section>
 
-                  <section v-for="group in groupedActive" :key="group.key" class="agents-threads-group" :data-thread-group-kind="group.kind">
+                  <section
+                    v-for="group in groupedActive"
+                    :key="group.key"
+                    class="agents-threads-group"
+                    :class="{ 'is-drop-target': dropGroupKey === group.key && draggedSourceGroupKey !== group.key }"
+                    :data-thread-group-kind="group.kind"
+                    @dragover="onThreadGroupDragOver(group, $event)"
+                    @dragleave="onThreadGroupDragLeave(group.key, $event)"
+                    @drop="dropThreadOnGroup(group, '', 'before', $event)"
+                  >
                     <div v-if="group.kind !== 'flat'" class="k-ai-conversation-rail__project-header">
                       <button
                         type="button"
@@ -2070,6 +2454,9 @@ function isGroupExpanded(key: string): boolean {
                           :subtitle-label="entrySubtitleLabel(entry)"
                           :show-provider-icon="sidebarPrefs.showProviderIcon"
                           :show-timestamp="sidebarPrefs.showTimestamp"
+                          draggable
+                          :dragging="draggedThreadKey === threadKey(entry.agentName, entry.session.id)"
+                          :drop-placement="dropRowGroupKey === group.key && dropRowKey === threadKey(entry.agentName, entry.session.id) ? dropRowPlacement : null"
                           @select="selectThread(entry)"
                           @quick-archive="toggleArchiveThread(entry)"
                           @open-menu="openRowMenu(entry, $event)"
@@ -2078,6 +2465,11 @@ function isGroupExpanded(key: string): boolean {
                           @hover-end="clearHoverCard"
                           @rename-save="saveInlineRename(entry, $event)"
                           @rename-cancel="cancelInlineRename"
+                          @dragstart="startThreadDrag(entry, group.key, $event)"
+                          @dragover="(e, p) => onThreadRowDragOver(entry, group, e, p)"
+                          @dragleave="onThreadRowDragLeave(entry, group.key)"
+                          @drop="(e, p) => dropThreadOnGroup(group, threadKey(entry.agentName, entry.session.id), p, e)"
+                          @dragend="clearThreadDragState"
                         />
                       </li>
                       <li v-if="hiddenGroupCount(group) > 0" class="agents-threads-show-more-item">
@@ -2380,7 +2772,37 @@ function isGroupExpanded(key: string): boolean {
           <template #side-question="{ tab }">
             <div v-if="tab.sideQuestion && activeAgent" class="agents-side-question-pane">
               <div class="agents-side-question-head">
-                <span class="agents-side-question-head__title">{{ tab.title }}</span>
+                <span
+                  class="agents-side-question-head__title"
+                  data-testid="side-question-head-title"
+                  :title="formatSideQuestionHeading(tab.title)"
+                >
+                  {{ formatSideQuestionHeading(tab.title) }}
+                </span>
+                <div class="agents-side-question-head__actions">
+                  <button
+                    type="button"
+                    class="agents-side-question-head__btn"
+                    data-testid="side-question-continue-btn"
+                    :disabled="!tab.sideQuestion.sessionId || sideQuestionActioningID === tab.id"
+                    title="Continue as a conversation"
+                    aria-label="Continue as a conversation"
+                    @click="continueSideQuestionAsConversation(tab)"
+                  >
+                    <MessageSquareShare :size="15" :stroke-width="1.75" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    class="agents-side-question-head__btn agents-side-question-head__btn--danger"
+                    data-testid="side-question-delete-btn"
+                    :disabled="sideQuestionActioningID === tab.id"
+                    title="Delete side question"
+                    aria-label="Delete side question"
+                    @click="deleteSideQuestion(tab)"
+                  >
+                    <Trash2 :size="15" :stroke-width="1.75" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
               <AgentChat
                 :ref="el => setSideQuestionChatRef(tab.id, el)"
@@ -2489,6 +2911,13 @@ function isGroupExpanded(key: string): boolean {
       :provider-brand="hoveredCardData.providerBrand"
       :updated-label="hoveredCardData.updatedLabel"
       :archived="hoveredCardData.archived"
+    />
+
+    <ThreadNewFolderDialog
+      :open="newFolderOpen"
+      :existing-folders="allFolderNames"
+      @create="submitNewFolder"
+      @close="newFolderOpen = false"
     />
 
     <ThreadSidebarMenu

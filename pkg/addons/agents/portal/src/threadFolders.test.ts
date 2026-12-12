@@ -1,13 +1,18 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   addCustomFolder,
+  applyManualOrderToGroup,
   folderFromSession,
   groupAggregateThreads,
   groupAggregateThreadsByMode,
+  mergeGroupKeysForManualOrder,
   readCustomFolders,
+  readThreadManualOrder,
+  reorderThreadKeys,
   resolveSessionFolder,
   setSessionFolderCache,
   sortAggregateThreads,
+  writeThreadManualOrder,
   type AggregateThread,
 } from './threadFolders'
 import {
@@ -172,5 +177,46 @@ describe('threadFolders', () => {
       showProviderIcon: false,
       showTimestamp: false,
     })
+
+    writeThreadSidebarPrefs('c-prefs', 'u-1', {
+      groupBy: 'project',
+      sortBy: 'manual',
+      subtitle: 'agent',
+      showProviderIcon: true,
+      showTimestamp: true,
+    })
+    expect(readThreadSidebarPrefs('c-prefs', 'u-1').sortBy).toBe('manual')
+  })
+
+  it('reorders thread keys, persists manual group order, and places new unordered threads first', () => {
+    expect(reorderThreadKeys(['a:1', 'a:2', 'a:3'], 'a:3', 'a:1', 'before')).toEqual(['a:3', 'a:1', 'a:2'])
+    expect(reorderThreadKeys(['a:1', 'a:2', 'a:3'], 'a:1', 'a:2', 'after')).toEqual(['a:2', 'a:1', 'a:3'])
+    expect(reorderThreadKeys(['a:1', 'a:2'], 'b:9', 'a:2', 'before')).toEqual(['a:1', 'b:9', 'a:2'])
+
+    writeThreadManualOrder('c-order', 'u-1', { 'f:Work': ['helper:2', 'helper:1'] })
+    expect(readThreadManualOrder('c-order', 'u-1')).toEqual({ 'f:Work': ['helper:2', 'helper:1'] })
+
+    const items: AggregateThread[] = [
+      entry('1', { settings: { folder: 'Work' } }),
+      entry('2', { settings: { folder: 'Work' } }),
+      entry('3', { settings: { folder: 'Work' } }),
+    ]
+    const ordered = applyManualOrderToGroup(items, ['helper:2', 'helper:1'])
+    expect(ordered.map(e => e.session.id)).toEqual(['3', '2', '1'])
+
+    const grouped = groupAggregateThreadsByMode(items, 'c-order', ['Work'], 'project', {
+      sortBy: 'manual',
+      manualOrder: { 'f:Work': ['helper:2', 'helper:1'] },
+    })
+    expect(grouped[0]?.items.map(e => e.session.id)).toEqual(['3', '2', '1'])
+
+    // Hidden/filtered-out keys stay in their saved manual positions when sorting in manual mode,
+    // and follow visible items when adopting order from another sort mode.
+    expect(
+      mergeGroupKeysForManualOrder(['helper:1', 'helper:3'], ['helper:2', 'helper:1'], true),
+    ).toEqual(['helper:3', 'helper:2', 'helper:1'])
+    expect(
+      mergeGroupKeysForManualOrder(['helper:1', 'helper:3'], ['helper:2', 'helper:1'], false),
+    ).toEqual(['helper:1', 'helper:3', 'helper:2'])
   })
 })

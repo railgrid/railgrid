@@ -23,15 +23,22 @@ const props = withDefaults(defineProps<{
   subtitleLabel?: string
   showProviderIcon?: boolean
   showTimestamp?: boolean
+  draggable?: boolean
+  dragging?: boolean
+  dropPlacement?: 'before' | 'after' | null
 }>(), {
   subtitleMode: 'agent',
   subtitleLabel: '',
   showProviderIcon: true,
   showTimestamp: true,
+  draggable: false,
+  dragging: false,
+  dropPlacement: null,
 })
 
-const showMetaRow = computed(() =>
-  props.subtitleMode !== 'none' || (props.showProviderIcon && Boolean(props.providerBrand)),
+const showMetaRow = computed(() => props.subtitleMode !== 'none')
+const showInlineProviderIcon = computed(() =>
+  props.subtitleMode === 'none' && props.showProviderIcon && Boolean(props.providerBrand),
 )
 
 const emit = defineEmits<{
@@ -43,6 +50,11 @@ const emit = defineEmits<{
   'hover-end': []
   'rename-save': [title: string]
   'rename-cancel': []
+  dragstart: [event: DragEvent]
+  dragover: [event: DragEvent, placement: 'before' | 'after']
+  dragleave: []
+  drop: [event: DragEvent, placement: 'before' | 'after']
+  dragend: []
 }>()
 
 const rowRef = ref<HTMLElement | null>(null)
@@ -98,6 +110,31 @@ function onContextMenu(event: MouseEvent): void {
     point: { x: event.clientX, y: event.clientY },
   })
 }
+function computeDropPlacement(event: DragEvent): 'before' | 'after' {
+  const rect = rowRef.value?.getBoundingClientRect()
+  if (!rect) return 'before'
+  return event.clientY > rect.top + rect.height / 2 ? 'after' : 'before'
+}
+
+function onDragLeave(event: DragEvent): void {
+  const related = event.relatedTarget
+  if (rowRef.value && typeof Node !== 'undefined' && related instanceof Node && rowRef.value.contains(related)) return
+  emit('dragleave')
+}
+
+function onDragStart(event: DragEvent): void {
+  if (!props.draggable || props.renaming || props.busy) {
+    event.preventDefault()
+    return
+  }
+  const target = event.target instanceof Element ? event.target : null
+  if (target?.closest('.agents-threads-item__actions')) {
+    event.preventDefault()
+    return
+  }
+  emit('hover-end')
+  emit('dragstart', event)
+}
 </script>
 
 <template>
@@ -110,10 +147,20 @@ function onContextMenu(event: MouseEvent): void {
       'is-menu-open': menuOpen,
       'is-renaming': renaming,
       'is-unread': unread && !active,
+      'is-compact': !showMetaRow,
+      'is-dragging': dragging,
+      'is-drop-before': dropPlacement === 'before',
+      'is-drop-after': dropPlacement === 'after',
     }"
+    :draggable="draggable && !renaming && !busy ? 'true' : undefined"
     @mouseenter="onMouseEnter"
     @mouseleave="emit('hover-end')"
     @contextmenu="onContextMenu"
+    @dragstart="onDragStart"
+    @dragover="emit('dragover', $event, computeDropPlacement($event))"
+    @dragleave="onDragLeave"
+    @drop="emit('drop', $event, computeDropPlacement($event))"
+    @dragend="emit('dragend')"
   >
     <div v-if="renaming" class="agents-threads-item__rename-wrap" @click.stop>
       <input
@@ -148,6 +195,12 @@ function onContextMenu(event: MouseEvent): void {
             aria-hidden="true"
           />
           <span class="k-ai-conversation-rail__item-title agents-threads-item__title">{{ title }}</span>
+          <ProviderBrandIcon
+            v-if="showInlineProviderIcon && providerBrand"
+            :brand="providerBrand"
+            :size="13"
+            class="agents-threads-item__provider agents-threads-item__provider--inline"
+          />
           <Loader2
             v-if="running"
             class="k-ai-conversation-rail__item-spinner agents-threads-item__status"

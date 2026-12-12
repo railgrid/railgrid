@@ -2041,6 +2041,7 @@ defineExpose({
   },
   currentModel: () => selectedModelID.value,
   currentReasoningEffortByModel: () => ({ ...sessionEffortMap.value }),
+  hasActiveTurn: () => Boolean(turn.value),
 })
 
 onMounted(() => {
