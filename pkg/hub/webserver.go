@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	genericapiserver "k8s.io/apiserver/pkg/server"
@@ -80,7 +81,23 @@ func webHandler(billing *metering.Billing, handlers webHandlers) http.Handler {
 	}))
 	// The webhook's prefix is answered before anything else: whatever is
 	// under it that is not the webhook is not found.
-	return metering.WithWebhook(billing, mux)
+	return withoutImpersonation(metering.WithWebhook(billing, mux))
+}
+
+// withoutImpersonation refuses a request that carries Impersonate-* headers.
+// Nobody acts as somebody else on the hub: the MCP endpoints and the app
+// sign-in hand the caller's bearer to kcp, which would honour the headers of
+// a caller allowed to impersonate, and the rest has no use for them.
+func withoutImpersonation(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for name := range r.Header {
+			if strings.HasPrefix(http.CanonicalHeaderKey(name), "Impersonate-") {
+				http.Error(w, "the hub does not let a caller impersonate anyone", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // runWebServer serves handler on Options.WebListenAddr over TLS, with the

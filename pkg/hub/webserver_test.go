@@ -19,6 +19,7 @@ package hub
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -57,6 +58,17 @@ func TestWebHandler(t *testing.T) {
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://console.example"+path, nil))
 		if rec.Code != http.StatusOK || rec.Body.String() != want {
 			t.Errorf("%s: %d %q, want 200 %q", path, rec.Code, rec.Body.String(), want)
+		}
+	}
+	// Impersonate-* headers are refused on every path, by whoever sends them.
+	for _, path := range []string{"/", "/services/authentication/config", "/services/mcp/clusters/abc/mcp", "/services/billing/webhook"} {
+		req := httptest.NewRequest(http.MethodGet, "https://console.example"+path, nil)
+		req.Header.Set("Impersonate-User", "someone")
+		req.Header.Set("Authorization", "Bearer x")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "impersonate") {
+			t.Errorf("%s with Impersonate-User: %d %q, want 403 refusing impersonation", path, rec.Code, rec.Body.String())
 		}
 	}
 	// Under the webhook's prefix only the webhook itself is anything.
