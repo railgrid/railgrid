@@ -431,7 +431,7 @@ function matchesFilter(entry: AggregateThread): boolean {
   if (agentFilter.value && entry.agentName !== agentFilter.value) return false
   const q = searchQuery.value.trim().toLowerCase()
   if (!q) return true
-  const title = sessionLabel(entry.session).toLowerCase()
+  const title = entryTitle(entry).toLowerCase()
   const proj = (resolveSessionProject(props.api.cluster, entry.agentName, entry.session) || '').toLowerCase()
   const fld = (resolveSessionFolder(props.api.cluster, entry.agentName, entry.session) || '').toLowerCase()
   return title.includes(q)
@@ -603,6 +603,7 @@ onBeforeUnmount(() => {
 })
 
 function replaceEntryRecord(agentName: string, updated: Session): void {
+  if (updated.title?.trim()) clearPendingTitle(updated.id)
   const replaceIn = (list: AggregateThread[]) => {
     const idx = list.findIndex(e => e.session.id === updated.id && e.agentName === agentName)
     if (idx >= 0) list.splice(idx, 1, { ...list[idx], session: { ...list[idx].session, ...updated } })
@@ -627,7 +628,7 @@ async function saveInlineRename(entry: AggregateThread, nextTitle: string): Prom
   const key = threadKey(entry.agentName, entry.session.id)
   if (renamingKey.value === key) renamingKey.value = ''
   const clean = nextTitle.trim()
-  if (!clean || clean === sessionLabel(entry.session) || actioningKey.value) return
+  if (!clean || clean === (entry.session.title?.trim() || '') || actioningKey.value) return
   actioningKey.value = key
   try {
     const updated = await props.api.editSession(entry.agentName, { sessionID: entry.session.id, title: clean })
@@ -838,6 +839,7 @@ async function deleteThread(entry: AggregateThread): Promise<void> {
   try {
     await props.api.discardSession(entry.agentName, entry.session.id)
     if (unmounted) return
+    clearPendingTitle(entry.session.id)
     activeEntries.value = activeEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
     settledEntries.value = settledEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
     const childSideQuestions = [...sideQuestionEntries.value, ...archivedSideQuestionEntries.value].filter(
@@ -855,6 +857,7 @@ async function deleteThread(entry: AggregateThread): Promise<void> {
       )
       const failedCount = childSideQuestions.length - succeededIDs.size
       if (succeededIDs.size) {
+        for (const id of succeededIDs) clearPendingTitle(id)
         sideQuestionEntries.value = sideQuestionEntries.value.filter(
           sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id)),
         )
@@ -1413,10 +1416,13 @@ function onSideQuestionSessionCreated(
   void loadAllThreads()
 }
 
-function onSideQuestionSessionChange(tabID: string, info: { id: string; title: string }): void {
+function onSideQuestionSessionChange(tabID: string, info: { id: string; title: string; provisional?: boolean }): void {
   if (!info.id || !info.title || info.title === 'New chat') return
   workbench.value = updateSideQuestionTabTitle(workbench.value, tabID, info.title)
-  if (pendingTitles.value[info.id] === info.title) return
+  if (info.provisional) {
+    pendingTitles.value = { ...pendingTitles.value, [info.id]: info.title }
+    return
+  }
   clearPendingTitle(info.id)
   const idx = sideQuestionEntries.value.findIndex(e => e.session.id === info.id)
   if (idx >= 0) {
@@ -1535,9 +1541,12 @@ function handleChatNavigate(route: Route, mode?: NavMode): void {
   emit('navigate', route, mode)
 }
 
-function onSessionChange(info: { id: string; title: string }): void {
+function onSessionChange(info: { id: string; title: string; provisional?: boolean }): void {
   if (!info.id || !info.title || info.title === 'New chat') return
-  if (pendingTitles.value[info.id] === info.title) return
+  if (info.provisional) {
+    pendingTitles.value = { ...pendingTitles.value, [info.id]: info.title }
+    return
+  }
   clearPendingTitle(info.id)
   const existingIdx = activeEntries.value.findIndex(e => e.session.id === info.id)
   const settledIdx = existingIdx < 0 ? settledEntries.value.findIndex(e => e.session.id === info.id) : -1

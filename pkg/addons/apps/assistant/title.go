@@ -43,24 +43,31 @@ type TitleModel = assistanttitle.ModelFunc
 // the model's, else its first message's first line. One that was titled in
 // the meantime keeps its title.
 func (a *Assistant) titleSession(ctx context.Context, session assistant.Session) assistant.Session {
-	message := assistanttitle.FirstUserMessage(ctx, a.opts.Store, session.Scope.Cluster, session.ID)
-	if message == "" {
+	current, err := a.opts.Store.GetSession(ctx, session.Scope, assistant.Viewer{System: true}, session.ID)
+	if err != nil {
 		return session
 	}
-	title := a.modelTitle(ctx, session, message)
+	if strings.TrimSpace(current.Title) != "" {
+		return current
+	}
+	message := assistanttitle.FirstUserMessage(ctx, a.opts.Store, current.Scope.Cluster, current.ID)
+	if message == "" {
+		return current
+	}
+	title := a.modelTitle(ctx, current, message)
 	if title == "" {
 		title = assistanttitle.FirstLine(message)
 	}
-	current, err := a.opts.Store.GetSession(ctx, session.Scope, assistant.Viewer{System: true}, session.ID)
+	current, err = a.opts.Store.GetSession(ctx, current.Scope, assistant.Viewer{System: true}, current.ID)
 	if err != nil || strings.TrimSpace(current.Title) != "" {
 		if err == nil {
 			return current
 		}
 		return session
 	}
-	updated, err := a.opts.Store.UpdateSession(ctx, session.Scope, session.ID, assistantstore.SessionUpdate{Title: &title})
+	updated, err := a.opts.Store.UpdateSession(ctx, current.Scope, current.ID, assistantstore.SessionUpdate{Title: &title})
 	if err != nil {
-		return session
+		return current
 	}
 	return updated
 }

@@ -18,6 +18,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -31,34 +32,50 @@ import (
 // onTurnEnd names an untitled interactive session once its first turn finishes.
 // Only completed turns ask a model for a title; failed or interrupted turns
 // fall back directly to the opening line without invoking a model.
-func (a *Adapter) onTurnEnd(ctx context.Context, session assistant.Session, turn assistant.Turn) {
+func (a *Adapter) onTurnEnd(_ context.Context, session assistant.Session, turn assistant.Turn) {
 	if Background(turn.Trigger) || strings.TrimSpace(session.Title) != "" {
 		return
 	}
-	a.titleSession(ctx, session, turn.Status == assistant.TurnCompleted)
+	a.titleMu.Lock()
+	if a.titleClosed {
+		a.titleMu.Unlock()
+		return
+	}
+	a.titleWG.Add(1)
+	a.titleMu.Unlock()
+
+	allowModel := turn.Status == assistant.TurnCompleted
+	go func() {
+		defer a.titleWG.Done()
+		a.titleSession(a.titleCtx, session, allowModel)
+	}()
 }
 
 func (a *Adapter) titleSession(ctx context.Context, session assistant.Session, allowModel bool) {
-	message := assistanttitle.FirstUserMessage(ctx, a.store, session.Scope.Cluster, session.ID)
+	current, err := a.engine.Session(ctx, session.Scope, system("system"), session.ID)
+	if err != nil || strings.TrimSpace(current.Title) != "" {
+		return
+	}
+	message := assistanttitle.FirstUserMessage(ctx, a.store, current.Scope.Cluster, current.ID)
 	if message == "" {
 		return
 	}
 	var generated string
 	if allowModel {
-		generated = a.modelTitle(ctx, session, message)
+		generated = a.modelTitle(ctx, current, message)
 	}
 	if generated == "" {
 		generated = assistanttitle.FirstLine(message)
 	}
-	if generated == "" {
+	if generated == "" || ctx.Err() != nil {
 		return
 	}
 	// Never overwrite a title a person set while the turn or model call ran.
-	current, err := a.engine.Session(ctx, session.Scope, system("system"), session.ID)
+	current, err = a.engine.Session(ctx, current.Scope, system("system"), current.ID)
 	if err != nil || strings.TrimSpace(current.Title) != "" {
 		return
 	}
-	_, _ = a.engine.EditSession(ctx, session.Scope, system("system"), session.ID, assistantstore.SessionUpdate{Title: &generated})
+	_, _ = a.engine.EditSession(ctx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{Title: &generated})
 }
 
 func (a *Adapter) modelTitle(ctx context.Context, session assistant.Session, message string) string {
@@ -78,14 +95,20 @@ func (a *Adapter) modelTitle(ctx context.Context, session assistant.Session, mes
 	candidates := titleModelCandidates(agent.Spec.Runtime.Model, session.Model, agent.Spec.Models(), agent.Spec.ModelFor(false))
 	ws := tools.Workspace{Cluster: session.Scope.Cluster, Owner: agent, Reader: c, Authorizer: a.hooks.Identities}
 	for _, modelName := range candidates {
+		if ctx.Err() != nil {
+			return ""
+		}
 		settings, err := ws.Model(ctx, modelName)
 		if err != nil {
 			continue
 		}
-		if generated, err := assistanttitle.Ask(ctx, a.titleModel, settings, message); err == nil {
+		generated, err := assistanttitle.Ask(ctx, a.titleModel, settings, message)
+		if err == nil {
 			return generated
 		}
-		return ""
+		if errors.Is(err, assistanttitle.ErrInvalidTitle) || ctx.Err() != nil {
+			return ""
+		}
 	}
 	return ""
 }

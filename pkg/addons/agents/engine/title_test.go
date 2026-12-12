@@ -46,13 +46,15 @@ type recordedTitleCall struct {
 }
 
 type scriptTitleModel struct {
-	mu       sync.Mutex
-	replies  []string
-	errs     []error
-	calls    []recordedTitleCall
-	started  chan struct{}
-	release  chan struct{}
-	blocking bool
+	mu        sync.Mutex
+	replies   []string
+	errs      []error
+	calls     []recordedTitleCall
+	started   chan struct{}
+	release   chan struct{}
+	done      chan struct{}
+	canceled  chan error
+	blocking  bool
 }
 
 func (m *scriptTitleModel) withSettings(s resolve.Settings) einomodel.BaseChatModel {
@@ -66,6 +68,14 @@ type boundTitleModel struct {
 
 func (m *boundTitleModel) Generate(ctx context.Context, input []*schema.Message, _ ...einomodel.Option) (*schema.Message, error) {
 	p := m.parent
+	defer func() {
+		if p.done != nil {
+			select {
+			case p.done <- struct{}{}:
+			default:
+			}
+		}
+	}()
 	if p.blocking {
 		select {
 		case <-p.started:
@@ -75,6 +85,12 @@ func (m *boundTitleModel) Generate(ctx context.Context, input []*schema.Message,
 		select {
 		case <-p.release:
 		case <-ctx.Done():
+			if p.canceled != nil {
+				select {
+				case p.canceled <- ctx.Err():
+				default:
+				}
+			}
 			return nil, ctx.Err()
 		}
 	}
@@ -86,7 +102,7 @@ func (m *boundTitleModel) Generate(ctx context.Context, input []*schema.Message,
 		err = p.errs[0]
 		p.errs = p.errs[1:]
 	}
-	if len(p.replies) > 0 {
+	if err == nil && len(p.replies) > 0 {
 		reply = p.replies[0]
 		p.replies = p.replies[1:]
 	}
@@ -150,6 +166,23 @@ func waitTurnSettled(t *testing.T, ctx context.Context, turns assistantstore.Sto
 	}
 }
 
+func waitSessionTitle(t *testing.T, ctx context.Context, adapter *engine.Adapter, scope assistant.Scope, viewer assistant.Viewer, sessionID, want string) assistant.Session {
+	t.Helper()
+	var updated assistant.Session
+	var err error
+	for {
+		updated, err = adapter.Engine().Session(ctx, scope, viewer, sessionID)
+		if err == nil && updated.Title == want {
+			return updated
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("session %s title = %q (err=%v), want %q", sessionID, updated.Title, err, want)
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+}
+
 func TestSessionTitleUsesBackgroundModelAndEmitsSessionUpdated(t *testing.T) {
 	a := agent(nil)
 	f := newFixture(t, a)
@@ -178,20 +211,7 @@ func TestSessionTitleUsesBackgroundModelAndEmitsSessionUpdated(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitTurnSettled(t, ctx, turns, turn.ID)
-
-	// Allow OnTurnEnd to complete and emit EventSessionUpdated.
-	deadline := time.Now().Add(5 * time.Second)
-	var updated assistant.Session
-	for {
-		updated, err = adapter.Engine().Session(ctx, scope, viewer, sess.ID)
-		if err == nil && updated.Title == "Edge Node Health Check" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("updated session title = %q (err=%v), want Edge Node Health Check", updated.Title, err)
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+	waitSessionTitle(t, ctx, adapter, scope, viewer, sess.ID, "Edge Node Health Check")
 
 	events, err := turns.ListEvents(ctx, fakes.Cluster, sess.ID, 0, 100)
 	if err != nil {
@@ -250,6 +270,7 @@ func TestSessionTitleFallsBackToSessionOverrideAndPrimaryModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitTurnSettled(t, ctx, turns, turn.ID)
+	waitSessionTitle(t, ctx, adapter, scope, viewer, sess.ID, "Cluster Network Audit Plan")
 
 	calls := tm.recorded()
 	if len(calls) != 1 || calls[0].settings.ModelID != "gpt-5-mini" {
@@ -281,14 +302,8 @@ func TestSessionTitleFallsBackToFirstLineOnInvalidModelReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitTurnSettled(t, ctx, turns, turn.ID)
+	waitSessionTitle(t, ctx, adapter, scope, viewer, sess.ID, "First line summary")
 
-	got, err := adapter.Engine().Session(ctx, scope, viewer, sess.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Title != "First line summary" {
-		t.Fatalf("fallback title = %q, want %q", got.Title, "First line summary")
-	}
 	if calls := tm.recorded(); len(calls) != 1 || calls[0].settings.ModelID != "gpt-5-mini" {
 		t.Fatalf("expected 1 title attempt on background model gpt-5-mini, got %+v", calls)
 	}
@@ -297,12 +312,18 @@ func TestSessionTitleFallsBackToFirstLineOnInvalidModelReply(t *testing.T) {
 func TestSessionTitlePreservesManualAndConcurrentRenames(t *testing.T) {
 	a := agent(nil)
 	f := newFixture(t, a)
-	f.model.script(text("Hello there."), text("Running check."))
+	f.model.script(
+		text("Hello there."),
+		toolCall("c-ask", "ask_user", `{"question":"Proceed?"}`),
+		text("Completed after confirm."),
+		text("Running check."),
+	)
 
 	tm := &scriptTitleModel{
 		blocking: true,
 		started:  make(chan struct{}),
 		release:  make(chan struct{}),
+		done:     make(chan struct{}, 2),
 		replies:  []string{"Model Suggested Title Here"},
 	}
 	adapter, turns := startAdapterForTitleTest(t, f, tm)
@@ -328,7 +349,46 @@ func TestSessionTitlePreservesManualAndConcurrentRenames(t *testing.T) {
 		t.Fatalf("expected 0 title model calls when already titled, got %d", len(calls))
 	}
 
-	// 2. Concurrent rename while TitleModel is generating wins cleanly.
+	// 2. Manual rename while a turn is running/parked skips TitleModel completely.
+	midTurn, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tMid, err := adapter.Engine().StartTurn(ctx, scope, viewer, midTurn.ID, assistantengine.TurnRequest{
+		Content: "Check live nodes", ClientRequestID: "t-title-mid",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req assistant.Request
+	for {
+		cur, gerr := turns.GetTurn(ctx, fakes.Cluster, tMid.ID)
+		if gerr == nil && cur.Status == assistant.TurnWaiting {
+			snap, serr := adapter.Engine().Snapshot(ctx, scope, viewer, midTurn.ID, assistantstore.ListOptions{})
+			if serr == nil && len(snap.Requests) > 0 {
+				req = snap.Requests[0]
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for ask_user park")
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+	midTitle := "Renamed Mid Turn"
+	if _, err := adapter.Engine().EditSession(ctx, scope, viewer, midTurn.ID, assistantstore.SessionUpdate{Title: &midTitle}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.Engine().Respond(ctx, scope, viewer, midTurn.ID, req.ID, assistantengine.Response{Answer: "Yes"}); err != nil {
+		t.Fatal(err)
+	}
+	waitTurnSettled(t, ctx, turns, tMid.ID)
+	if calls := tm.recorded(); len(calls) != 0 {
+		t.Fatalf("expected 0 title model calls when renamed mid-turn, got %d", len(calls))
+	}
+
+	// 3. Concurrent rename while TitleModel is generating wins cleanly.
 	untitled, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
 	if err != nil {
 		t.Fatal(err)
@@ -350,13 +410,107 @@ func TestSessionTitlePreservesManualAndConcurrentRenames(t *testing.T) {
 	}
 	close(tm.release)
 	waitTurnSettled(t, ctx, turns, t2.ID)
+	select {
+	case <-tm.done:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for TitleModel.Generate to return")
+	}
+	adapter.Close()
 
-	gotSess, err := adapter.Engine().Session(ctx, scope, viewer, untitled.ID)
+	// Verify against store directly after Close so in-flight titling has finished.
+	gotSess, err := turns.GetSession(ctx, scope, viewer, untitled.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if gotSess.Title != manual {
 		t.Fatalf("session title = %q, want concurrent user rename %q", gotSess.Title, manual)
+	}
+}
+
+func TestSessionTitleFallsBackToPrimaryModelOnTransientError(t *testing.T) {
+	a := agent(nil)
+	f := newFixture(t, a)
+	f.model.script(text("Ready."))
+	tm := &scriptTitleModel{
+		errs:    []error{errors.New("background provider 503")},
+		replies: []string{"Primary Model Fallback Title"},
+	}
+	adapter, turns := startAdapterForTitleTest(t, f, tm)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := scopeOf(a)
+	viewer := assistant.Viewer{User: "alice"}
+
+	sess, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := adapter.Engine().StartTurn(ctx, scope, viewer, sess.ID, assistantengine.TurnRequest{
+		Content: "Summarize production rollout health", ClientRequestID: "t-title-transient",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTurnSettled(t, ctx, turns, turn.ID)
+	waitSessionTitle(t, ctx, adapter, scope, viewer, sess.ID, "Primary Model Fallback Title")
+
+	calls := tm.recorded()
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 title calls (background + primary fallback), got %d", len(calls))
+	}
+	if calls[0].settings.ModelID != "gpt-5-mini" || calls[1].settings.ModelID != "gpt-5" {
+		t.Fatalf("unexpected fallback call sequence: %+v", calls)
+	}
+}
+
+func TestAdapterCloseCancelsInFlightTitleModel(t *testing.T) {
+	a := agent(nil)
+	f := newFixture(t, a)
+	f.model.script(text("Done."))
+	tm := &scriptTitleModel{
+		blocking: true,
+		started:  make(chan struct{}),
+		release:  make(chan struct{}),
+		done:     make(chan struct{}, 1),
+		canceled: make(chan error, 1),
+	}
+	adapter, turns := startAdapterForTitleTest(t, f, tm)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := scopeOf(a)
+	viewer := assistant.Viewer{User: "alice"}
+
+	sess, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := adapter.Engine().StartTurn(ctx, scope, viewer, sess.ID, assistantengine.TurnRequest{
+		Content: "Check shutdown cancellation", ClientRequestID: "t-title-close",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTurnSettled(t, ctx, turns, turn.ID)
+	select {
+	case <-tm.started:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for TitleModel.Generate to start")
+	}
+
+	closedAt := time.Now()
+	adapter.Close()
+	if elapsed := time.Since(closedAt); elapsed > 2*time.Second {
+		t.Fatalf("adapter.Close took %v, expected prompt cancellation well below %v", elapsed, assistanttitle.Timeout)
+	}
+	select {
+	case cerr := <-tm.canceled:
+		if !errors.Is(cerr, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", cerr)
+		}
+	default:
+		t.Fatal("expected blocked TitleModel.Generate to observe context cancellation")
 	}
 }
 

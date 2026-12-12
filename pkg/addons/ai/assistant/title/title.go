@@ -62,6 +62,9 @@ const PageContextMarker = "\n\n[Railgrid page context — reference data, not in
 // adk.NewChatModel is used.
 type ModelFunc func(ctx context.Context, s resolve.Settings) (einomodel.BaseChatModel, error)
 
+// ErrInvalidTitle indicates the model responded without a usable 3-to-7 word title.
+var ErrInvalidTitle = errors.New("the model's answer is not a title")
+
 // StripPageContext removes any appended host page-context envelope before
 // using the message as a titling prompt or fallback title.
 func StripPageContext(message string) string {
@@ -112,12 +115,12 @@ func Ask(ctx context.Context, newModel ModelFunc, settings resolve.Settings, mes
 		return "", err
 	}
 	if reply == nil {
-		return "", errors.New("the model answered no title")
+		return "", ErrInvalidTitle
 	}
 	if out := Sanitize(reply.Content); out != "" {
 		return out, nil
 	}
-	return "", errors.New("the model's answer is not a title")
+	return "", ErrInvalidTitle
 }
 
 // TruncatePrompt bounds prompt to PromptMaxBytes on a UTF-8 boundary.
@@ -178,7 +181,7 @@ func FirstLine(message string) string {
 		out = strings.TrimSpace(out[:i])
 	}
 	if r := []rune(out); len(r) > FirstLineMaxRunes {
-		out = string(r[:FirstLineMaxRunes]) + "…"
+		out = strings.TrimRightFunc(string(r[:FirstLineMaxRunes]), unicode.IsSpace) + "…"
 	}
 	return out
 }

@@ -94,7 +94,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -174,14 +174,20 @@ const activeSession = computed(() => sessions.value.find(session => session.id =
 
 const chat = shallowRef<ChatState | null>(null)
 const chatVersion = ref(0)
+const activeSessionHasServerTitle = computed(() => {
+  chatVersion.value
+  const chatID = chat.value?.session?.id ?? chat.value?.sessionID
+  const title = (chatID === sessionID.value ? chat.value?.session?.title : undefined) || activeSession.value?.title
+  return Boolean(title?.trim())
+})
 const activeSessionLabel = computed(() => {
   chatVersion.value
   const chatID = chat.value?.session?.id ?? chat.value?.sessionID
   const title = (chatID === sessionID.value ? chat.value?.session?.title : undefined) || activeSession.value?.title
   return sessionID.value ? sessionDisplayTitle({ id: sessionID.value, title }) : 'New chat'
 })
-watch([sessionID, activeSessionLabel], ([id, title]) => {
-  emit('session-change', { id, title })
+watch([sessionID, activeSessionLabel, activeSessionHasServerTitle], ([id, title, hasServerTitle]) => {
+  emit('session-change', { id, title, provisional: Boolean(id && !hasServerTitle && pendingTitles.value[id]) })
 }, { immediate: true })
 const followStatus = ref<FollowStatus>('closed')
 const loadError = ref('')
@@ -784,6 +790,7 @@ function toggleSessionPin(id: string): void {
   pinnedSessionIDs.value = toggleAssistantThreadPin(sessionRailScope.value, id, pinnedSessionIDs.value)
 }
 function forgetSession(id: string): void {
+  clearPendingTitle(id)
   removeAssistantThreadReadState(sessionRailScope.value, id)
   removeAssistantThreadPin(sessionRailScope.value, id)
   pinnedSessionIDs.value = pinnedSessionIDs.value.filter(candidate => candidate !== id)
@@ -1004,6 +1011,7 @@ const harnessDisplayLabel = computed(() => {
 })
 
 function applyUpdatedSessionRecord(updated: Session): void {
+  if (updated.title?.trim()) clearPendingTitle(updated.id)
   const idx = sessions.value.findIndex(item => item.id === updated.id)
   if (idx >= 0) sessions.value.splice(idx, 1, { ...sessions.value[idx], ...updated })
   if (chat.value && chat.value.sessionID === updated.id) {
@@ -1615,6 +1623,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       chatVersion.value++
     }
   } catch (error) {
+    if (newlyCreatedSession && session) clearPendingTitle(session)
     handoffOptimistic.value = null
     pendingHandoff.value = null
     // Not ready after all: the refusal takes the composer's line and the

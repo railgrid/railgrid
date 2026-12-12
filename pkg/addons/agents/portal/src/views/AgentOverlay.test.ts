@@ -157,23 +157,25 @@ function mountChatSessionLabelLogic() {
 
   const sessions = ref([{ id: 's-1', title: 'Initial title' }])
   const sessionID = ref('s-1')
+  const pendingTitles = ref<Record<string, string>>({})
   const emit = vi.fn()
   const sessionLabelFn = (info: { id: string; title?: string }) => info.title || info.id
   const result = new Function(
     'computed', 'ref', 'shallowRef', 'watch',
-    'sessions', 'sessionID', 'sessionLabel', 'sessionDisplayTitle', 'emit', 'emptyChatState',
+    'sessions', 'sessionID', 'sessionLabel', 'sessionDisplayTitle', 'pendingTitles', 'emit', 'emptyChatState',
     `${compiled}
-    return { chat, chatVersion, activeSessionLabel }`,
+    return { chat, chatVersion, activeSessionLabel, activeSessionHasServerTitle }`,
   )(
     computed, ref, shallowRef, watch,
     sessions, sessionID,
     sessionLabelFn,
-    sessionLabelFn,
+    (info: { id: string; title?: string }) => info.title?.trim() || pendingTitles.value[info.id] || sessionLabelFn(info),
+    pendingTitles,
     emit,
     () => ({}),
   )
 
-  return { ...result, sessions, sessionID, emit }
+  return { ...result, sessions, sessionID, pendingTitles, emit }
 }
 
 describe('AgentOverlay', () => {
@@ -309,13 +311,24 @@ describe('AgentChat overlay handoff guards', () => {
     expect(chat.draft.value).toBe('second session draft')
   })
 
-  it('initializes chat before immediate session-change watch and configures overlay conversation rail cleanly', () => {
+  it('initializes chat before immediate session-change watch and configures overlay conversation rail cleanly', async () => {
     const labelState = mountChatSessionLabelLogic()
-    expect(labelState.emit).toHaveBeenCalledWith('session-change', { id: 's-1', title: 'Initial title' })
+    expect(labelState.emit).toHaveBeenCalledWith('session-change', { id: 's-1', title: 'Initial title', provisional: false })
 
     labelState.chat.value = { session: { id: 's-1', title: 'Renamed live' } }
     labelState.chatVersion.value += 1
     expect(labelState.activeSessionLabel.value).toBe('Renamed live')
+
+    labelState.sessions.value = [{ id: 's-2', title: '' }]
+    labelState.pendingTitles.value = { 's-2': 'Local first-line preview' }
+    labelState.chat.value = null
+    labelState.sessionID.value = 's-2'
+    await nextTick()
+    expect(labelState.emit).toHaveBeenLastCalledWith('session-change', {
+      id: 's-2',
+      title: 'Local first-line preview',
+      provisional: true,
+    })
 
     expect(chatSource).toContain(":storage-scope=\"compact ? '' : sessionRailScope\"")
     expect(chatSource).toContain('if (isCompact && open && rail) rail.open?.()')

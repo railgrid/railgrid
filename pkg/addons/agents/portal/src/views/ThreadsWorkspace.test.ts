@@ -70,12 +70,13 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
   const takeNewProjectDraftHandoff = vi.fn(() => undefined)
   const hasNewProjectDraftHandoff = vi.fn(() => false)
   const agentReadyToMount = ref(true)
+  const entryTitle = (entry: { session: { title?: string; id: string } }) => entry.session.title?.trim() || entry.session.id
 
   const state = new Function(
     'computed', 'ref', 'watch',
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport',
-    'emit', 'resolveSessionProject', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
+    'emit', 'resolveSessionProject', 'entryTitle', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
     'draftKey', 'readChatDraft', 'writeChatDraft',
     `${compiled}
     return {
@@ -87,7 +88,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     computed, ref, watch,
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport,
-    emit, () => '', takePendingProjectHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
+    emit, () => '', entryTitle, takePendingProjectHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
     draftKey, readChatDraft, writeChatDraft,
   )
   state.chatRef.value = chatRefValue
@@ -225,13 +226,18 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(pendingFolder.value).toBe('')
     expect(setSessionProjectCache).toHaveBeenCalledWith('c-1', 'another-bot', 's-new', 'my-proj')
 
-    // Local preview echo does not write into server session.title or clear pendingTitles.
-    hooks.onSessionChange({ id: 's-new', title: 'Hello world' })
+    // Provisional local preview updates do not write into server session.title or clear pendingTitles.
+    hooks.onSessionChange({ id: 's-new', title: 'Hello world', provisional: true })
     expect(activeEntries.value[0].session.title).toBeUndefined()
     expect(pendingTitles.value['s-new']).toBe('Hello world')
 
-    // Server-generated title updates session.title and clears pendingTitles.
-    hooks.onSessionChange({ id: 's-new', title: 'Concise LLM Title' })
+    // Non-provisional server confirmation with the same text (e.g. FirstLine fallback or manual rename) promotes to session.title.
+    hooks.onSessionChange({ id: 's-new', title: 'Hello world', provisional: false })
+    expect(activeEntries.value[0].session.title).toBe('Hello world')
+    expect(pendingTitles.value['s-new']).toBeUndefined()
+
+    // Subsequent server-generated title updates session.title cleanly.
+    hooks.onSessionChange({ id: 's-new', title: 'Concise LLM Title', provisional: false })
     expect(activeEntries.value[0].session.title).toBe('Concise LLM Title')
     expect(pendingTitles.value['s-new']).toBeUndefined()
 

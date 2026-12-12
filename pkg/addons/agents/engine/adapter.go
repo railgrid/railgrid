@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -83,6 +84,12 @@ type Adapter struct {
 	verbs       http.Handler
 	hubURL      string
 	titleModel  assistanttitle.ModelFunc
+
+	titleCtx    context.Context
+	titleCancel context.CancelFunc
+	titleMu     sync.Mutex
+	titleClosed bool
+	titleWG     sync.WaitGroup
 }
 
 var _ Engine = (*Adapter)(nil)
@@ -92,6 +99,7 @@ func New(opts Options) (*Adapter, error) {
 	if opts.Hooks == nil || opts.Store == nil {
 		return nil, errors.New("agents engine: Hooks and Store are required")
 	}
+	titleCtx, titleCancel := context.WithCancel(context.Background())
 	a := &Adapter{
 		store:       opts.Store,
 		hooks:       opts.Hooks,
@@ -99,10 +107,13 @@ func New(opts Options) (*Adapter, error) {
 		fetchClient: opts.FetchClient,
 		hubURL:      strings.TrimRight(strings.TrimSpace(opts.HubExternalURL), "/"),
 		titleModel:  opts.TitleModel,
+		titleCtx:    titleCtx,
+		titleCancel: titleCancel,
 	}
 	if opts.KCP != nil {
 		addons, err := newAddonEndpoints(opts.KCP)
 		if err != nil {
+			titleCancel()
 			return nil, fmt.Errorf("agents engine: reaching kcp: %w", err)
 		}
 		a.addons = addons
@@ -122,6 +133,7 @@ func New(opts Options) (*Adapter, error) {
 		},
 	})
 	if err != nil {
+		titleCancel()
 		return nil, err
 	}
 	a.engine = e
@@ -146,7 +158,14 @@ func (a *Adapter) RunRecovery(ctx context.Context, interval time.Duration) {
 }
 
 // Close stops this replica's turns for another to recover.
-func (a *Adapter) Close() { a.engine.Close() }
+func (a *Adapter) Close() {
+	a.titleMu.Lock()
+	a.titleClosed = true
+	a.titleMu.Unlock()
+	a.titleCancel()
+	a.engine.Close()
+	a.titleWG.Wait()
+}
 
 // system is the viewer the add-on acts as: a Run's start, a cancel.
 func system(actor string) assistant.Viewer { return assistant.Viewer{System: true, User: actor} }

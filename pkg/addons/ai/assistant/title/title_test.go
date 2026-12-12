@@ -66,6 +66,11 @@ func TestStripPageContextAndFirstLine(t *testing.T) {
 	if !strings.HasSuffix(gotLong, "…") || len([]rune(gotLong)) != 81 {
 		t.Fatalf("FirstLine long = %q (runes=%d)", gotLong, len([]rune(gotLong)))
 	}
+
+	spaceBoundary := strings.Repeat("a", 79) + " trail"
+	if got := FirstLine(spaceBoundary); got != strings.Repeat("a", 79)+"…" {
+		t.Fatalf("FirstLine space boundary = %q, want trailing space trimmed before ellipsis", got)
+	}
 }
 
 func TestSanitize(t *testing.T) {
@@ -127,11 +132,17 @@ func TestFirstUserMessageAndAsk(t *testing.T) {
 		t.Fatalf("unexpected model input: %+v", stub.got)
 	}
 
-	// Rejects non-title answers.
+	// Rejects non-title answers with ErrInvalidTitle.
 	bad := &stubChatModel{reply: schema.AssistantMessage("Sure!", nil)}
 	if _, err := Ask(ctx, func(context.Context, resolve.Settings) (einomodel.BaseChatModel, error) {
 		return bad, nil
-	}, resolve.Settings{ModelID: "gpt-6-luna"}, gotMsg); err == nil {
-		t.Fatal("expected error for invalid 1-word answer")
+	}, resolve.Settings{ModelID: "gpt-6-luna"}, gotMsg); !errors.Is(err, ErrInvalidTitle) {
+		t.Fatalf("expected ErrInvalidTitle for invalid 1-word answer, got %v", err)
+	}
+	nilReply := &stubChatModel{reply: nil}
+	if _, err := Ask(ctx, func(context.Context, resolve.Settings) (einomodel.BaseChatModel, error) {
+		return nilReply, nil
+	}, resolve.Settings{ModelID: "gpt-6-luna"}, gotMsg); !errors.Is(err, ErrInvalidTitle) {
+		t.Fatalf("expected ErrInvalidTitle for nil reply, got %v", err)
 	}
 }
