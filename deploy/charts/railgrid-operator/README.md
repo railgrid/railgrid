@@ -61,12 +61,13 @@ things have to hold, and the operator checks none of them for you:
    two TLS backends each get a `BackendTLSPolicy` that names the operator's
    internal CA (ConfigMap `<platform>-internal-ca-bundle`); a controller
    without `BackendTLSPolicy` cannot publish either. With `spec.kcp.operator`
-   kcp's front proxy forwards the sign-in, the app sign-in and the billing
-   webhook without authenticating the caller (`--unauthenticated-paths`,
-   set by the operator), since the hub does that itself or the request
-   carries the provider's signature; it allows the console's origin
-   (`--cors-allowed-origins`). An external kcp has to be told both by its
-   administrator. With `manageRoutes: false`, send the console's host to
+   kcp's front proxy forwards every hub path without authenticating the
+   caller (`--unauthenticated-paths`, set by the operator): the hub asks
+   kcp who each bearer belongs to itself, and a proxy that authenticated
+   the request first would strip that bearer; the sign-in and the billing
+   webhook have no credential of kcp's anyway. It allows the console's
+   origin (`--cors-allowed-origins`). An external kcp has to be told both
+   by its administrator. With `manageRoutes: false`, send the console's host to
    `status.services.console` and the API's to `status.services.frontProxy`
    yourself.
 2. **The public URL answers from inside the cluster, under the same host and

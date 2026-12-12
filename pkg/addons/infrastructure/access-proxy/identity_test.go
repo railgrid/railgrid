@@ -1141,7 +1141,7 @@ func TestIdentityVerifierChecksClaimsBeforeFetchingUnknownKey(t *testing.T) {
 		client: &http.Client{Transport: hub}, timeout: time.Second, now: func() time.Time { return now },
 	}
 	claims := identityJWTClaims{
-		Issuer: "https://attacker.example/auth/apps/identity", Subject: "valid-shaped-user",
+		Issuer: "https://attacker.example/services/authentication/apps/identity", Subject: "valid-shaped-user",
 		IssuedAt: now.Unix(), ExpiresAt: now.Add(time.Minute).Unix(), AppID: testAuthAppID,
 		Environment: testAuthEnv, InstanceUID: testAuthInstanceUID,
 	}
@@ -1306,7 +1306,9 @@ func TestRailgridAuthConfigurationFailsClosedWhenRequiredValuesAreMissing(t *tes
 		"missing environment":         func(config *Config) { config.AuthEnvironment = "" },
 		"missing tenant instance UID": func(config *Config) { config.AuthInstanceUID = "" },
 		"missing origin":              func(config *Config) { config.AuthOrigin = "" },
-		"wrong issuer":                func(config *Config) { config.AuthIssuer = "https://attacker.example/auth/apps/identity" },
+		"wrong issuer": func(config *Config) {
+			config.AuthIssuer = "https://attacker.example/services/authentication/apps/identity"
+		},
 		"noncanonical issuer":         func(config *Config) { config.AuthIssuer += "/" },
 		"wrong audience shape":        func(config *Config) { config.AuthAudience = "project/development/other" },
 		"mismatched environment":      func(config *Config) { config.AuthEnvironment = "production" },

@@ -638,7 +638,7 @@ spec:
 			t.Errorf("--idp-client-id=%s, Dex's clients %+v", flag(t, hubArgs, "idp-client-id"), dex.StaticClients)
 		}
 		// The hub's callback, below the address it is told is public.
-		if want := flag(t, hubArgs, "api-url") + "/services/authentication/callback"; !slices.Contains(dex.StaticClients[0].RedirectURIs, want) {
+		if want := flag(t, hubArgs, "api-url") + "/services/authentication/oidc/callback"; !slices.Contains(dex.StaticClients[0].RedirectURIs, want) {
 			t.Errorf("Dex's redirect URIs %v do not have the hub's callback %s", dex.StaticClients[0].RedirectURIs, want)
 		}
 		// No CA: a default install trusts the Gateway's public certificate.

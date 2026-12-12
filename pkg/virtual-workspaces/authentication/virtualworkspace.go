@@ -50,8 +50,8 @@ import (
 const (
 	PathPrefix     = "/services/authentication"
 	PathConfig     = PathPrefix + "/config"
-	PathAuthorize  = PathPrefix + "/authorize"
-	PathCallback   = PathPrefix + "/callback"
+	PathAuthorize  = PathPrefix + "/oidc/authorize"
+	PathCallback   = PathPrefix + "/oidc/callback"
 	PathTokenLogin = PathPrefix + "/token-login"
 )
 

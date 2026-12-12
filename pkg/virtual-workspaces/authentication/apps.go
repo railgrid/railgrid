@@ -78,11 +78,13 @@ import (
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
 )
 
-// The app access routes. The two under /auth/apps are the gate's: it appends
-// them to the hub origin it is given (WithRootAppPaths serves them there).
+// The app access routes, all below PathPrefix + "/apps". The two under
+// apps/gate are the access gate's: it appends them to the API address it is
+// given. The other two are the console's, called with the signed-in
+// person's bearer from its app-access page.
 const (
-	PathAppAuthorize = PathPrefix + "/auth/apps/authorize"
-	PathAppExchange  = PathPrefix + "/auth/apps/exchange"
+	PathAppAuthorize = PathPrefix + "/apps/gate/authorize"
+	PathAppExchange  = PathPrefix + "/apps/gate/exchange"
 	PathAppGrant     = PathPrefix + "/apps/grant"
 	PathAppHandoff   = PathPrefix + "/apps/handoff"
 
@@ -580,7 +582,7 @@ func (a *AppAccess) handleHandoffOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: handoffCookie, Value: value, Path: RootAppPathPrefix + "/",
+		Name: handoffCookie, Value: value, Path: PathPrefix + "/apps/",
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: int(sessionTTL / time.Second),
 	})
 	http.Redirect(w, r, handoff.url, http.StatusFound)

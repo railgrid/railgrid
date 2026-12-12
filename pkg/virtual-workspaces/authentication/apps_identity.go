@@ -41,12 +41,9 @@ package authentication
 //     app's /api as X-Railgrid-App-Identity. The gate and the app's SDK check
 //     it against PathAppIdentityJWKS.
 //
-// The gate requires the hub's address to be an origin in this mode: it
-// appends /auth/apps/... itself, and the issuer is <origin>/auth/apps/identity.
-// So these routes are also served at RootAppPathPrefix on the hub's public
-// origin: kcp forwards the prefix to the hub (mappings.go), which serves it
-// as this virtual workspace's (WithRootAppPaths). The issuer is the hub's
-// external URL's origin with IdentityIssuerPath.
+// The gate is given the API's address as an origin and appends these paths
+// itself; the issuer is that origin with IdentityIssuerPath, a path of this
+// virtual workspace like every other route here.
 
 import (
 	"context"
@@ -61,7 +58,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -72,15 +68,13 @@ import (
 )
 
 const (
-	// RootAppPathPrefix is where the gate finds the app sign-in routes on the
-	// hub's origin; WithRootAppPaths serves it as PathPrefix+RootAppPathPrefix.
-	RootAppPathPrefix = "/auth/apps"
-	// IdentityIssuerPath is the issuer's path on the hub's origin.
-	IdentityIssuerPath = RootAppPathPrefix + "/identity"
+	// IdentityIssuerPath is the issuer's path on the API's origin: the
+	// issuer is IdentityIssuer(apiURL), and its routes are below it.
+	IdentityIssuerPath = PathPrefix + "/apps/identity"
 
-	PathAppIdentityAuthorize = PathPrefix + IdentityIssuerPath + "/authorize"
-	PathAppIdentityExchange  = PathPrefix + IdentityIssuerPath + "/exchange"
-	PathAppIdentityJWKS      = PathPrefix + IdentityIssuerPath + "/jwks"
+	PathAppIdentityAuthorize = IdentityIssuerPath + "/authorize"
+	PathAppIdentityExchange  = IdentityIssuerPath + "/exchange"
+	PathAppIdentityJWKS      = IdentityIssuerPath + "/jwks"
 
 	// AppIdentityCallbackPath is the gate's identity callback on the app's
 	// origin.
@@ -614,24 +608,6 @@ func displayName(name string) string {
 		}
 	}
 	return name
-}
-
-// WithRootAppPaths serves RootAppPathPrefix, where kcp forwards it on the
-// hub's origin, as this virtual workspace's. Nothing else is moved, and a
-// path that is not clean (dot segments, doubled or encoded slashes) is not
-// moved either: it cannot climb out of the prefix once it is under another.
-func WithRootAppPaths(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		if (p == RootAppPathPrefix || strings.HasPrefix(p, RootAppPathPrefix+"/")) && path.Clean(p) == p && r.URL.RawPath == "" {
-			rewritten := r.Clone(r.Context())
-			rewritten.URL.Path = PathPrefix + r.URL.Path
-			rewritten.URL.RawPath = ""
-			rewritten.RequestURI = rewritten.URL.RequestURI()
-			r = rewritten
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 // errIdentityKeys says the key store holds something it cannot use.

@@ -438,13 +438,13 @@ func frontProxySpec(p *operatorv1alpha1.Platform) map[string]any {
 		"additionalPathMappings": mappings,
 		"extraArgs": []any{
 			"--shard-peer-kubeconfig=" + frontProxyShardPeerKubeconfig,
-			// The hub authenticates the callers of these itself, or they
-			// have no credential (see hubUnauthenticatedPathPrefixes);
-			// the proxy would refuse a browser that has no token yet
-			// before consulting its mappings. The mapping entries cannot
-			// say it: kcp-operator renders them from a spec of its own
-			// with no such field.
-			"--unauthenticated-paths=" + strings.Join(hubUnauthenticatedPathPrefixes, ","),
+			// The hub authenticates the callers of every one of its paths
+			// itself, with kcp (see hubPathPrefixes); authenticated here,
+			// a request would lose the bearer the hub needs for that, and
+			// a browser that has no token yet would be refused before the
+			// sign-in. The mapping entries cannot say it: kcp-operator
+			// renders them from a spec of its own with no such field.
+			"--unauthenticated-paths=" + strings.Join(hubPathPrefixes, ","),
 			// The console, on spec.externalURL, calls the API across
 			// origins: the proxy answers its preflights and marks its
 			// responses for that one origin, and no other.

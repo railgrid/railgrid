@@ -79,7 +79,7 @@ const (
 	//     RAILGRID_HUB_URL, then to hubPublicURLToken).
 	//   - hubPublicURLToken — browser-reachable hub origin for sign-in
 	//     redirects (RAILGRID_ACCESS_HUB_PUBLIC_URL, falling back to hubURLToken).
-	//     The gate appends /auth/apps/..., which the hub serves on its origin.
+	//     The gate appends /services/authentication/apps/..., which the hub serves on its origin.
 	//   - hubInsecureToken — "true"/"false" TLS-verification skip for gate→hub
 	//     calls (RAILGRID_ACCESS_HUB_INSECURE; local self-signed hubs only).
 	accessProxyImageToken = "${railgrid.accessProxyImage}"

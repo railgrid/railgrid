@@ -646,7 +646,7 @@ func firstNonEmpty(a, b string) string {
 
 // authURL matches the platform's sign-in routes, whose state and code
 // parameters are credentials.
-var authURL = regexp.MustCompile(`(?i)(https?://[^/\s"'<>]+)?(/auth/apps/authorize|/__railgrid/auth/callback|/auth/apps/preview-handoff)(\?[^\s"'<>]*)?`)
+var authURL = regexp.MustCompile(`(?i)(https?://[^/\s"'<>]+)?(/services/authentication/apps/gate/authorize|/__railgrid/auth/callback|/auth/apps/preview-handoff)(\?[^\s"'<>]*)?`)
 
 // redactText replaces the state and code of sign-in URLs in text.
 func redactText(text string) string {
@@ -674,7 +674,7 @@ func redactText(text string) string {
 			if decoded, err := url.QueryUnescape(key); err == nil {
 				key = decoded
 			}
-			if strings.EqualFold(key, "state") || (path != "/auth/apps/authorize" && strings.EqualFold(key, "code")) {
+			if strings.EqualFold(key, "state") || (path != "/services/authentication/apps/gate/authorize" && strings.EqualFold(key, "code")) {
 				pairs[i] = strings.SplitN(pair, "=", 2)[0] + "=[redacted]"
 			}
 		}

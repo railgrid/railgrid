@@ -12,7 +12,7 @@ export const MANAGEMENT_API = '/services/management'
 export const API_PATHS = {
   authConfig: `${AUTHENTICATION_API}/config`,
   tokenLogin: `${AUTHENTICATION_API}/token-login`,
-  authorize: `${AUTHENTICATION_API}/authorize`,
+  authorize: `${AUTHENTICATION_API}/oidc/authorize`,
 } as const
 
 export const STORAGE_KEYS = {
