@@ -51,7 +51,6 @@ func TestPrepareSchema_RejectsInvalidInputs(t *testing.T) {
 		"null":                 `null`,
 		"array":                `[]`,
 		"non-object root type": `{"type":"string"}`,
-		"root oneOf":           `{"type":"object","oneOf":[{"required":["a"]},{"required":["b"]}]}`,
 		"external ref":         `{"type":"object","properties":{"x":{"$ref":"https://example.com/s.json"}}}`,
 		"dangling ref":         `{"type":"object","properties":{"x":{"$ref":"#/$defs/missing"}}}`,
 		"unbreakable cycle":    `{"type":"object","properties":{"x":{"$ref":"#/$defs/a"}},"$defs":{"a":{"$ref":"#/$defs/a"}}}`,
@@ -62,6 +61,14 @@ func TestPrepareSchema_RejectsInvalidInputs(t *testing.T) {
 				t.Fatalf("expected error for %s", name)
 			}
 		})
+	}
+	rootOneOf := json.RawMessage(`{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},"oneOf":[{"required":["a"]},{"required":["b"]}]}`)
+	got, err := PrepareSchema(rootOneOf)
+	if err != nil {
+		t.Fatalf("expected root oneOf preserved for non-Gemini providers, got %v", err)
+	}
+	if !bytes.Equal(got, rootOneOf) {
+		t.Fatalf("expected root oneOf unchanged, got %s", got)
 	}
 }
 
@@ -306,6 +313,19 @@ func TestMatchSchemaRejection(t *testing.T) {
 			t.Fatalf("expected bounded redacted notice, got %q (len=%d)", got, len(got))
 		}
 	})
+
+	t.Run("tightened heuristic ignores unrelated 400s", func(t *testing.T) {
+		for _, msg := range []string{
+			"tools[0].type is not supported",
+			"response_schema: invalid $defs.answer",
+			"ref loop in response_format at $defs.unknown",
+		} {
+			ok, indices := MatchSchemaRejection(400, msg, specs)
+			if ok || len(indices) != 0 {
+				t.Fatalf("msg=%q got ok=%v indices=%v, want false nil", msg, ok, indices)
+			}
+		}
+	})
 }
 
 func TestPrepareSchema_SharedDefsDAGAndNullQuirks(t *testing.T) {
@@ -435,6 +455,50 @@ func TestPrepareSchema_SharedDefsDAGAndNullQuirks(t *testing.T) {
 		xs := arrDoc["properties"].(map[string]any)["xs"].(map[string]any)
 		if _, ok := xs["items"].(map[string]any); !ok {
 			t.Fatalf("expected nullable array items object, got %T", xs["items"])
+		}
+	})
+
+	t.Run("map-value cycles break when minProperties absent and relax minProperties >= 1", func(t *testing.T) {
+		safeMap := json.RawMessage(`{
+			"type":"object",
+			"properties":{"node":{"$ref":"#/$defs/node"}},
+			"$defs":{
+				"node":{
+					"type":"object",
+					"additionalProperties":{"$ref":"#/$defs/node"}
+				}
+			}
+		}`)
+		got, err := PrepareSchema(safeMap)
+		if err != nil {
+			t.Fatalf("PrepareSchema(safeMap): %v", err)
+		}
+		if !bytes.Equal(got, safeMap) {
+			t.Fatalf("expected safe map cycle unchanged, got %s", got)
+		}
+
+		reqMap := json.RawMessage(`{
+			"type":"object",
+			"properties":{"node":{"$ref":"#/$defs/node"}},
+			"$defs":{
+				"node":{
+					"type":"object",
+					"minProperties":1,
+					"patternProperties":{"^a":{"$ref":"#/$defs/node"}}
+				}
+			}
+		}`)
+		repaired, err := PrepareSchema(reqMap)
+		if err != nil {
+			t.Fatalf("PrepareSchema(reqMap): %v", err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(repaired, &doc); err != nil {
+			t.Fatal(err)
+		}
+		node := doc["$defs"].(map[string]any)["node"].(map[string]any)
+		if _, hasMin := node["minProperties"]; hasMin {
+			t.Fatalf("expected minProperties removed, got %v", node["minProperties"])
 		}
 	})
 }

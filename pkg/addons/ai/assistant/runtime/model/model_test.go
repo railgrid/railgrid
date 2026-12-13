@@ -584,3 +584,34 @@ func TestJoinedMultiModelErrorsStillRecoverSchemaRejection(t *testing.T) {
 		t.Fatalf("expected notice naming semantic_ai__generate_sql, got %v", s.notices)
 	}
 }
+
+func TestDisabledToolRefusedAtExecutionTime(t *testing.T) {
+	var badRuns atomic.Int32
+	predicateSchema := json.RawMessage(`{"type":"object","properties":{"where":{"$ref":"#/$defs/predicate"}},"$defs":{"predicate":{"type":"object"}}}`)
+	ts := ledgered(t,
+		tool("look", assistant.ToolRead, tools.ApprovalNever, &atomic.Int32{}, func(json.RawMessage) (string, error) { return "ok", nil }),
+		tools.Tool{Name: "semantic_ai__generate_sql", Schema: predicateSchema, Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) {
+			badRuns.Add(1)
+			return "should not run", nil
+		}},
+	)
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, &llm.APIError{Status: 400, Message: "ref loop at $defs.predicate.oneOf.1.properties.all.items"}
+		},
+		// Model still hallucinates calling the dropped tool.
+		calls(runtime.ToolCall{ID: "c1", Name: "semantic_ai__generate_sql", Arguments: "{}"}),
+		say("acknowledged disabled"),
+	}}
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "acknowledged disabled" {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if badRuns.Load() != 0 {
+		t.Fatalf("expected disabled tool not to execute, ran %d times", badRuns.Load())
+	}
+	if len(s.ended) != 1 || !s.ended[0].Error || !strings.Contains(s.ended[0].Result, "disabled for this turn") {
+		t.Fatalf("expected failed tool result for disabled tool, got %+v", s.ended)
+	}
+}

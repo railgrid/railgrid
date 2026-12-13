@@ -33,15 +33,12 @@ const (
 	maxSchemaWalkVisits = 4096
 )
 
-var (
-	unsupportedRootKeywords = []string{"oneOf", "anyOf", "allOf", "not", "enum", "const"}
-	emptyObjectSchema       = json.RawMessage(`{"type":"object","properties":{}}`)
-)
+var emptyObjectSchema = json.RawMessage(`{"type":"object","properties":{}}`)
 
 // PrepareSchema validates a tool's parameter JSON Schema and repairs recursive
-// $ref cycles that lack an optional, nullable, or zero-minItems edge so model
-// APIs (such as Gemini) do not reject the entire request. Valid schemas that
-// need no repair are returned byte-for-byte unchanged.
+// $ref cycles that lack an optional, nullable, or zero-minItems/minProperties
+// edge so model APIs (such as Gemini) do not reject the entire request. Valid
+// schemas that need no repair are returned byte-for-byte unchanged.
 func PrepareSchema(raw json.RawMessage) (json.RawMessage, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return emptyObjectSchema, nil
@@ -52,11 +49,6 @@ func PrepareSchema(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	if root == nil {
 		return nil, errors.New("schema must be a JSON object")
-	}
-	for _, kw := range unsupportedRootKeywords {
-		if _, found := root[kw]; found {
-			return nil, fmt.Errorf("root schema uses unsupported keyword %q", kw)
-		}
 	}
 	changed := false
 	switch typ, hasType := root["type"]; {
@@ -135,16 +127,18 @@ const (
 	edgeWrapper schemaEdgeKind = iota
 	edgeProperty
 	edgeArrayItems
+	edgeMapValues
 )
 
 type schemaEdge struct {
-	kind     schemaEdgeKind
-	obj      map[string]any
-	propName string
-	optional bool
-	nullable bool
-	arr      map[string]any
-	minItems float64
+	kind          schemaEdgeKind
+	obj           map[string]any
+	propName      string
+	optional      bool
+	nullable      bool
+	arr           map[string]any
+	minItems      float64
+	minProperties float64
 }
 
 func (e *schemaEdge) breaksCycle() bool {
@@ -153,6 +147,8 @@ func (e *schemaEdge) breaksCycle() bool {
 		return e.optional || e.nullable
 	case edgeArrayItems:
 		return e.minItems <= 0
+	case edgeMapValues:
+		return e.minProperties <= 0
 	default:
 		return false
 	}
@@ -295,7 +291,13 @@ func (w *schemaWalker) walk(node map[string]any, refs []refFrame, edges []schema
 	}
 
 	if addProps, ok := node["additionalProperties"].(map[string]any); ok {
-		subMin, err := w.walk(addProps, refs, append(edges, schemaEdge{kind: edgeWrapper}), depth+1)
+		minProps, _ := asFloat(node["minProperties"])
+		edge := schemaEdge{
+			kind:          edgeMapValues,
+			obj:           node,
+			minProperties: minProps,
+		}
+		subMin, err := w.walk(addProps, refs, append(edges, edge), depth+1)
 		if err != nil {
 			return minBackIdx, err
 		}
@@ -303,12 +305,18 @@ func (w *schemaWalker) walk(node map[string]any, refs []refFrame, edges []schema
 	}
 
 	if patProps, ok := node["patternProperties"].(map[string]any); ok {
+		minProps, _ := asFloat(node["minProperties"])
 		for _, pat := range sortedMapKeys(patProps) {
 			patSchema, ok := patProps[pat].(map[string]any)
 			if !ok {
 				continue
 			}
-			subMin, err := w.walk(patSchema, refs, append(edges, schemaEdge{kind: edgeWrapper}), depth+1)
+			edge := schemaEdge{
+				kind:          edgeMapValues,
+				obj:           node,
+				minProperties: minProps,
+			}
+			subMin, err := w.walk(patSchema, refs, append(edges, edge), depth+1)
 			if err != nil {
 				return minBackIdx, err
 			}
@@ -355,6 +363,16 @@ func (w *schemaWalker) ensureCycleBreaker(ref string, cycleEdges []schemaEdge) e
 		if e.kind == edgeArrayItems && e.minItems >= 1 {
 			delete(e.arr, "minItems")
 			e.minItems = 0
+			w.changed = true
+			return nil
+		}
+	}
+	// Next relax a non-empty object minProperties constraint inside a map-value cycle.
+	for i := len(cycleEdges) - 1; i >= 0; i-- {
+		e := &cycleEdges[i]
+		if e.kind == edgeMapValues && e.minProperties >= 1 {
+			delete(e.obj, "minProperties")
+			e.minProperties = 0
 			w.changed = true
 			return nil
 		}
@@ -584,7 +602,8 @@ func MatchSchemaRejection(status int, message string, specs []SchemaRef) (isTool
 	if isNonSchemaRejection(lower) {
 		return false, nil
 	}
-	if !looksLikeToolSchemaError(lower) {
+	explicit, schemaOnly := classifyToolSchemaError(lower)
+	if !explicit && !schemaOnly {
 		return false, nil
 	}
 
@@ -641,6 +660,9 @@ func MatchSchemaRejection(status int, message string, specs []SchemaRef) (isTool
 	}
 
 	if len(matched) == 0 {
+		if !explicit {
+			return false, nil
+		}
 		return true, nil
 	}
 	out := make([]int, 0, len(matched))
@@ -667,38 +689,45 @@ func isNonSchemaRejection(lower string) bool {
 	return strings.Contains(lower, "token") && (strings.Contains(lower, "limit") || strings.Contains(lower, "maximum"))
 }
 
-func looksLikeToolSchemaError(lower string) bool {
-	strong := []string{
+func classifyToolSchemaError(lower string) (explicit, schemaOnly bool) {
+	explicitPhrases := []string{
 		"invalid schema for function",
 		"function_declarations",
 		"function.parameters",
 		"input_schema",
 		"parametersjsonschema",
+		"tool_declarations",
+		"tool schema",
+	}
+	for _, phrase := range explicitPhrases {
+		if strings.Contains(lower, phrase) {
+			return true, false
+		}
+	}
+	if strings.Contains(lower, "tools[") || strings.Contains(lower, "tools.") {
+		for _, detail := range []string{
+			"schema", "parameter", "properties", "items",
+			"oneof", "anyof", "allof", "additionalproperties",
+			"$defs", "definitions", "ref loop",
+		} {
+			if strings.Contains(lower, detail) {
+				return true, false
+			}
+		}
+	}
+	schemaOnlyPhrases := []string{
 		"ref loops are only supported",
 		"ref loop",
 		"$defs.",
 		"#/$defs/",
 		"definitions.",
-		"tool_declarations",
-		"tool schema",
 	}
-	for _, phrase := range strong {
+	for _, phrase := range schemaOnlyPhrases {
 		if strings.Contains(lower, phrase) {
-			return true
+			return false, true
 		}
 	}
-	if strings.Contains(lower, "tools[") || strings.Contains(lower, "tools.") {
-		for _, detail := range []string{
-			"schema", "parameter", "function", "invalid",
-			"unsupported", "property", "required", "items",
-			"oneof", "anyof", "type",
-		} {
-			if strings.Contains(lower, detail) {
-				return true
-			}
-		}
-	}
-	return false
+	return false, false
 }
 
 func addParsedIndex(matched map[int]bool, raw string, length int) {

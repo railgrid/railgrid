@@ -435,18 +435,14 @@ func (r *runner) input(ctx context.Context, plan Plan) (runtime.Input, func(), e
 		all = append(all, set.Tools...)
 		in.System = append(in.System, set.Instructions...)
 	}
-	usable, skipped := sanitizeTools(all)
+	assembled, skipped := tools.AssembleUsable(all, tools.Assembly{
+		Approver: plan.Approver, Middleware: plan.Middleware,
+		Ledger: &tools.Ledger{Store: r.e.cfg.Store, Cluster: r.cluster, TurnID: r.turnID},
+	})
 	if len(skipped) > 0 {
 		if nerr := r.notice(ctx, tools.FormatSkippedToolsNotice(skipped)); nerr != nil {
 			return in, closeAll, nerr
 		}
-	}
-	assembled, err := tools.Assemble(usable, tools.Assembly{
-		Approver: plan.Approver, Middleware: plan.Middleware,
-		Ledger: &tools.Ledger{Store: r.e.cfg.Store, Cluster: r.cluster, TurnID: r.turnID},
-	})
-	if err != nil {
-		return in, closeAll, err
 	}
 	in.Tools = assembled
 	if plan.Model != "" {
@@ -553,34 +549,6 @@ func (r *runner) Notice(ctx context.Context, text string) error {
 func (r *runner) notice(ctx context.Context, text string) error {
 	_, err := r.item(ctx, assistant.Item{ID: "n-" + r.turnID + "-" + rand.Text()[:10], Type: assistant.ItemNotice, Status: assistant.ItemCompleted, Content: text})
 	return err
-}
-
-func sanitizeTools(all []tools.Tool) (usable []tools.Tool, skipped []string) {
-	seen := make(map[string]bool, len(all))
-	usable = make([]tools.Tool, 0, len(all))
-	for _, tool := range all {
-		label := tool.Name
-		if label == "" {
-			label = "<unnamed>"
-		}
-		if err := tool.Validate(); err != nil {
-			skipped = append(skipped, fmt.Sprintf("%s (%v)", label, err))
-			continue
-		}
-		if seen[tool.Name] {
-			skipped = append(skipped, fmt.Sprintf("%s (duplicate tool name)", tool.Name))
-			continue
-		}
-		normalized, err := tools.PrepareSchema(tool.SchemaOrEmpty())
-		if err != nil {
-			skipped = append(skipped, fmt.Sprintf("%s (%v)", tool.Name, err))
-			continue
-		}
-		tool.Schema = normalized
-		seen[tool.Name] = true
-		usable = append(usable, tool)
-	}
-	return usable, skipped
 }
 
 // Sink.

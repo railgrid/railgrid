@@ -771,8 +771,11 @@ func TestInvalidAndDuplicateToolsIsolatedWithNotice(t *testing.T) {
 		{Name: "healthy", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) {
 			return "duplicate", nil
 		}},
-		{Name: "bad_root", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Schema: json.RawMessage(`{"type":"object","oneOf":[{"required":["a"]},{"required":["b"]}]}`), Exec: func(context.Context, json.RawMessage) (string, error) {
+		{Name: "bad_root_type", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Schema: json.RawMessage(`{"type":"string"}`), Exec: func(context.Context, json.RawMessage) (string, error) {
 			return "bad", nil
+		}},
+		{Name: "root_oneof", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Schema: json.RawMessage(`{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},"oneOf":[{"required":["a"]},{"required":["b"]}]}`), Exec: func(context.Context, json.RawMessage) (string, error) {
+			return "oneof", nil
 		}},
 		{Name: "bad_ext_ref", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Schema: json.RawMessage(`{"type":"object","properties":{"x":{"$ref":"https://example.com/s.json"}}}`), Exec: func(context.Context, json.RawMessage) (string, error) {
 			return "bad", nil
@@ -836,7 +839,7 @@ func TestInvalidAndDuplicateToolsIsolatedWithNotice(t *testing.T) {
 			repairedSchema = spec.Schema
 		}
 	}
-	if len(sentNames) != 2 || sentNames[0] != "healthy" || sentNames[1] != "repairable_pred" {
+	if len(sentNames) != 3 || sentNames[0] != "healthy" || sentNames[1] != "root_oneof" || sentNames[2] != "repairable_pred" {
 		t.Fatalf("unexpected tools sent to model: %v", sentNames)
 	}
 	if _, err := tools.PrepareSchema(repairedSchema); err != nil {
@@ -855,7 +858,7 @@ func TestInvalidAndDuplicateToolsIsolatedWithNotice(t *testing.T) {
 			notices = append(notices, it.Content)
 		}
 	}
-	if len(notices) != 1 || !strings.Contains(notices[0], "bad_root") || !strings.Contains(notices[0], "bad_ext_ref") || !strings.Contains(notices[0], "bad name!") || !strings.Contains(notices[0], "healthy (duplicate tool name)") {
+	if len(notices) != 1 || !strings.Contains(notices[0], "bad_root_type") || !strings.Contains(notices[0], "bad_ext_ref") || !strings.Contains(notices[0], "bad name!") || !strings.Contains(notices[0], "healthy (duplicate tool name)") {
 		t.Fatalf("expected one notice listing skipped tools, got %v", notices)
 	}
 }

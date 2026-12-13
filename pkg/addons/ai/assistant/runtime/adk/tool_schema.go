@@ -240,6 +240,9 @@ func (m *toolSchemaModel) handleSchemaError(ctx context.Context, err error, acti
 	if len(names) == 0 {
 		return false, nil
 	}
+	if m.turn != nil {
+		m.turn.disableTools(names)
+	}
 	if m.turn != nil && m.turn.sink != nil {
 		if ns, ok := m.turn.sink.(runtime.NoticeSink); ok {
 			if nerr := ns.Notice(ctx, tools.FormatDisabledToolsNotice(names, message)); nerr != nil {

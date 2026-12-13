@@ -149,7 +149,7 @@ func (r *Runtime) run(ctx context.Context, turn runtime.Turn, in runtime.Input, 
 	if err != nil {
 		return runtime.Outcome{Status: runtime.StatusFailed, Usage: st.Usage}, err
 	}
-	l := &loop{r: r, in: in, st: st, sink: sink, client: client, tools: map[string]tools.Tool{}}
+	l := &loop{r: r, in: in, st: st, sink: sink, client: client, tools: map[string]tools.Tool{}, disabled: map[string]bool{}}
 	for _, t := range in.Tools {
 		l.tools[t.Name] = t
 		l.specs = append(l.specs, llm.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.SchemaOrEmpty()})
@@ -173,6 +173,7 @@ type loop struct {
 	sink      runtime.Sink
 	client    Client
 	tools     map[string]tools.Tool
+	disabled  map[string]bool
 	specs     []llm.ToolSpec
 	maxRounds int
 	// hydrated is what Input.Hydrate read, by a message's attachments.
@@ -347,6 +348,10 @@ func (l *loop) dropRejectedTools(ctx context.Context, err error) (bool, error) {
 	droppedNames := make([]string, 0, len(dropSet))
 	for i, spec := range l.specs {
 		if dropSet[i] {
+			if l.disabled == nil {
+				l.disabled = map[string]bool{}
+			}
+			l.disabled[spec.Name] = true
 			droppedNames = append(droppedNames, spec.Name)
 			continue
 		}
@@ -546,6 +551,9 @@ func (l *loop) runBatch(ctx context.Context, batch []runtime.ToolCall) (*runtime
 
 func (l *loop) exec(ctx context.Context, call runtime.ToolCall) callResult {
 	started := time.Now()
+	if l.disabled[call.Name] {
+		return callResult{err: fmt.Errorf("tool %q is disabled for this turn", call.Name)}
+	}
 	tool, ok := l.tools[call.Name]
 	if !ok {
 		return callResult{err: fmt.Errorf("unknown tool %q", call.Name)}

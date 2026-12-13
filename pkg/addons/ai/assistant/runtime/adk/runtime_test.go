@@ -1110,3 +1110,97 @@ func TestToolSchemaModelPrunesAllowedAndDeferredToolsAndGuardsNilStream(t *testi
 		}
 	})
 }
+
+func TestADKDisabledToolRefusedAtExecutionTime(t *testing.T) {
+	var badRuns atomic.Int32
+	predicateSchema := json.RawMessage(`{"type":"object","properties":{"where":{"$ref":"#/$defs/predicate"}},"$defs":{"predicate":{"type":"object"}}}`)
+	in := input([]tools.Tool{
+		tool("look", assistant.ToolRead, tools.ApprovalNever, &atomic.Int32{}, func(json.RawMessage) (string, error) { return "ok", nil }),
+		{Name: "semantic_ai__generate_sql", Schema: predicateSchema, Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) {
+			badRuns.Add(1)
+			return "should not run", nil
+		}},
+	})
+	model := &scripted{steps: []step{
+		func([]*schema.Message, []einomodel.Option) (*schema.Message, error) {
+			return nil, genai.APIError{Code: 400, Message: "ref loop at $defs.predicate.oneOf.1.properties.all.items"}
+		},
+		call(runtime.ToolCall{ID: "c1", Name: "semantic_ai__generate_sql", Arguments: "{}"}),
+		say("acknowledged disabled"),
+	}}
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, in, s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "acknowledged disabled" {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if badRuns.Load() != 0 {
+		t.Fatalf("expected disabled tool not to execute, ran %d times", badRuns.Load())
+	}
+	if len(s.ended) != 1 || !s.ended[0].Error || !strings.Contains(s.ended[0].Result, "disabled for this turn") {
+		t.Fatalf("expected failed tool result for disabled tool, got %+v", s.ended)
+	}
+}
+
+type lazyOverflowModel struct {
+	mu       sync.Mutex
+	requests [][]*schema.Message
+	calls    int
+}
+
+func (m *lazyOverflowModel) Generate(context.Context, []*schema.Message, ...einomodel.Option) (*schema.Message, error) {
+	return nil, errors.New("unexpected Generate")
+}
+
+func (m *lazyOverflowModel) Stream(_ context.Context, input []*schema.Message, _ ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
+	m.mu.Lock()
+	m.calls++
+	n := m.calls
+	m.requests = append(m.requests, append([]*schema.Message(nil), input...))
+	m.mu.Unlock()
+
+	reader, writer := schema.Pipe[*schema.Message](1)
+	go func() {
+		defer writer.Close()
+		if n == 1 {
+			writer.Send(nil, genai.APIError{
+				Code:    400,
+				Message: "context_length_exceeded: too many tokens",
+				Status:  "INVALID_ARGUMENT",
+			})
+			return
+		}
+		writer.Send(&schema.Message{
+			Role:    schema.Assistant,
+			Content: "survived lazy overflow",
+			ResponseMeta: &schema.ResponseMeta{
+				FinishReason: "stop",
+				Usage:        &schema.TokenUsage{PromptTokens: 8, CompletionTokens: 3, TotalTokens: 11},
+			},
+		}, nil)
+	}()
+	return reader, nil
+}
+
+func TestADKLazyStreamOverflowTriggersEviction(t *testing.T) {
+	in := input([]tools.Tool{
+		tool("look", assistant.ToolRead, tools.ApprovalNever, &atomic.Int32{}, func(json.RawMessage) (string, error) { return "ok", nil }),
+	})
+	in.Messages = []runtime.Message{
+		{Role: runtime.RoleUser, Content: "oldest question"},
+		{Role: runtime.RoleAssistant, Content: "oldest answer"},
+		{Role: runtime.RoleUser, Content: "latest question"},
+	}
+	m := &lazyOverflowModel{}
+	rt := New(Options{NewModel: func(context.Context, resolve.Settings) (einomodel.BaseChatModel, error) { return m, nil }})
+	s := &sink{}
+	out, err := rt.Start(context.Background(), turn, in, s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "survived lazy overflow" {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if len(s.notices) != 0 {
+		t.Fatalf("expected no disabled-tool notices on overflow, got %v", s.notices)
+	}
+	if len(m.requests) != 2 || len(m.requests[1]) >= len(m.requests[0]) {
+		t.Fatalf("expected overflowModel to evict oldest message on retry, req lens=%d -> %d", len(m.requests[0]), len(m.requests[1]))
+	}
+}
