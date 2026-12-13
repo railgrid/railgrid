@@ -32,6 +32,7 @@ import (
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
+	"github.com/railgrid/railgrid/pkg/operator/systemworkspace"
 )
 
 const (
@@ -237,7 +238,7 @@ func podTemplate(p *pass, have corev1.PodTemplateSpec) corev1.PodTemplateSpec {
 
 	env := []corev1.EnvVar{
 		{Name: KubeconfigEnv, Value: kubeconfigDir + "/" + resources.KubeconfigKey},
-		{Name: WorkspaceEnv, Value: WorkspacePath(service.Name)},
+		{Name: WorkspaceEnv, Value: systemworkspace.Path(service.Name)},
 		{Name: PublicURLEnv, Value: publicURL(p)},
 		{Name: "POD_NAMESPACE", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.namespace"}}},
 	}

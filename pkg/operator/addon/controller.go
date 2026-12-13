@@ -46,7 +46,7 @@ limitations under the License.
 // applies and cannot watch: the init Job's ServiceAccount, Role and
 // RoleBinding, the volume claim, and an HTTPRoute when Gateway API was
 // installed after the operator started. A failed Job is run again after
-// jobRetryInterval.
+// jobrunner.RetryInterval.
 //
 // It reads the Platform's status (see package platform for what each part
 // means) and never writes to the Platform. Everything it creates is in the
