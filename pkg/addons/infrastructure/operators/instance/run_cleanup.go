@@ -35,9 +35,9 @@ import (
 // synthesizeControlToken) adds the same control-token resources to EVERY
 // template with a development block, not just the universal coding sandbox:
 // a "<instance>-dev-control" Secret, a "<instance>-dev-token-<hash>" Job
-// (one per agent image) and its pods, all labelled with devLabels(template). The universal sandbox keeps the
-// Job for the warm cache lifetime; the others give it a 600s TTL. Either way a
-// succeeded Job's pods (or the Job itself) have been observed outliving the
+// (one per agent image) and its pods, all labelled with devLabels(template).
+// The Job has no TTL and stays for the Instance's lifetime. A succeeded Job's
+// pods (or the Job itself) have been observed outliving the
 // runtime CR without ownerReferences, so finalize removes exactly these
 // objects for whichever template the Instance ran. An Instance of a template
 // without a development block has none, and the lookups find nothing.
