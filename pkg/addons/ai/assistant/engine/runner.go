@@ -251,7 +251,10 @@ type stream struct {
 	timer   *time.Timer
 }
 
-var _ runtime.Sink = (*runner)(nil)
+var (
+	_ runtime.Sink       = (*runner)(nil)
+	_ runtime.NoticeSink = (*runner)(nil)
+)
 
 func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runner {
 	ctx, cancel := context.WithCancelCause(e.base)
@@ -432,12 +435,14 @@ func (r *runner) input(ctx context.Context, plan Plan) (runtime.Input, func(), e
 		all = append(all, set.Tools...)
 		in.System = append(in.System, set.Instructions...)
 	}
-	assembled, err := tools.Assemble(all, tools.Assembly{
+	assembled, skipped := tools.AssembleUsable(all, tools.Assembly{
 		Approver: plan.Approver, Middleware: plan.Middleware,
 		Ledger: &tools.Ledger{Store: r.e.cfg.Store, Cluster: r.cluster, TurnID: r.turnID},
 	})
-	if err != nil {
-		return in, closeAll, err
+	if len(skipped) > 0 {
+		if nerr := r.notice(ctx, tools.FormatSkippedToolsNotice(skipped)); nerr != nil {
+			return in, closeAll, nerr
+		}
 	}
 	in.Tools = assembled
 	if plan.Model != "" {
@@ -535,6 +540,10 @@ func (r *runner) settle(ctx context.Context, it assistant.Item) error {
 		return err
 	}
 	return r.event(ctx, saved.ID, assistant.EventItemCompleted, map[string]any{"item": saved})
+}
+
+func (r *runner) Notice(ctx context.Context, text string) error {
+	return r.notice(ctx, text)
 }
 
 func (r *runner) notice(ctx context.Context, text string) error {
