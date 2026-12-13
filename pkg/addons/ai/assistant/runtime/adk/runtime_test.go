@@ -33,6 +33,7 @@ import (
 	fsmiddleware "github.com/cloudwego/eino/adk/middlewares/filesystem"
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"google.golang.org/genai"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
@@ -137,12 +138,16 @@ type sink struct {
 	compacted   []string
 	retained    [][]string
 	steering    []runtime.Message
+	notices     []string
 	events      []string
 	failToolEnd string
 	abort       error
 }
 
-var _ runtime.EventSink = (*sink)(nil)
+var (
+	_ runtime.EventSink  = (*sink)(nil)
+	_ runtime.NoticeSink = (*sink)(nil)
+)
 
 func (s *sink) Delta(text string) { s.mu.Lock(); s.text.WriteString(text); s.mu.Unlock() }
 func (s *sink) Reasoning(string)  {}
@@ -197,6 +202,12 @@ func (s *sink) Event(_ context.Context, typ assistant.EventType, data json.RawMe
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.events = append(s.events, string(typ)+" "+string(data))
+	return nil
+}
+func (s *sink) Notice(_ context.Context, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.notices = append(s.notices, text)
 	return nil
 }
 
@@ -903,4 +914,199 @@ func TestOutputCap(t *testing.T) {
 	if len(caps) != 1 || caps[0] != 2048 {
 		t.Fatalf("caps %v, want the model's own 2048", caps)
 	}
+}
+
+func TestBridgeFailureIsolatesBadToolWithNotice(t *testing.T) {
+	var runs atomic.Int32
+	model := &scripted{steps: []step{
+		call(runtime.ToolCall{ID: "1", Name: "look", Arguments: "{}"}),
+		say("done"),
+	}}
+	in := input([]tools.Tool{
+		{Name: "broken", Schema: json.RawMessage(`{not json`), Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) { return "", nil }},
+		tool("look", assistant.ToolRead, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) { return "ok", nil }),
+	})
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, in, s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "done" {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if runs.Load() != 1 {
+		t.Fatalf("expected look to run once, ran %d", runs.Load())
+	}
+	if len(model.tools) == 0 || len(model.tools[0]) != 1 || model.tools[0][0].Name != "look" {
+		t.Fatalf("expected only look passed to model, got %+v", model.tools)
+	}
+	if len(s.notices) != 1 || !strings.Contains(s.notices[0], "broken") {
+		t.Fatalf("expected notice naming broken tool, got %v", s.notices)
+	}
+}
+
+type lazyStreamErrorModel struct {
+	mu    sync.Mutex
+	tools [][]*schema.ToolInfo
+	calls int
+}
+
+func (m *lazyStreamErrorModel) Generate(context.Context, []*schema.Message, ...einomodel.Option) (*schema.Message, error) {
+	return nil, errors.New("unexpected Generate call")
+}
+
+func (m *lazyStreamErrorModel) Stream(_ context.Context, _ []*schema.Message, opts ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
+	m.mu.Lock()
+	m.calls++
+	n := m.calls
+	m.tools = append(m.tools, einomodel.GetCommonOptions(nil, opts...).Tools)
+	m.mu.Unlock()
+
+	reader, writer := schema.Pipe[*schema.Message](1)
+	go func() {
+		defer writer.Close()
+		if n == 1 {
+			// Mimic eino-ext/gemini returning HTTP 400 lazily on first Recv().
+			writer.Send(nil, genai.APIError{
+				Code:    400,
+				Message: "ref loops are only supported if they include optional or nullable property values, or a potentially-zero-length array items, but a ref loop of required fields was found at $defs.predicate.oneOf.1.properties.all.items",
+				Status:  "INVALID_ARGUMENT",
+			})
+			return
+		}
+		if n == 2 {
+			idx := 0
+			writer.Send(&schema.Message{
+				Role:      schema.Assistant,
+				ToolCalls: []schema.ToolCall{{Index: &idx, ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "look", Arguments: "{}"}}},
+				ResponseMeta: &schema.ResponseMeta{
+					FinishReason: "tool_calls",
+					Usage:        &schema.TokenUsage{PromptTokens: 10, CompletionTokens: 1, TotalTokens: 11},
+				},
+			}, nil)
+			return
+		}
+		writer.Send(&schema.Message{
+			Role:    schema.Assistant,
+			Content: "recovered after dropping predicate tool",
+			ResponseMeta: &schema.ResponseMeta{
+				FinishReason: "stop",
+				Usage:        &schema.TokenUsage{PromptTokens: 12, CompletionTokens: 3, TotalTokens: 15},
+			},
+		}, nil)
+	}()
+	return reader, nil
+}
+
+func TestADKLazyStreamSchemaRejectionDropsOffendingTool(t *testing.T) {
+	var runs atomic.Int32
+	predicateSchema := json.RawMessage(`{"type":"object","properties":{"where":{"$ref":"#/$defs/predicate"}},"$defs":{"predicate":{"type":"object"}}}`)
+	in := input([]tools.Tool{
+		tool("look", assistant.ToolRead, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) { return "ok", nil }),
+		{Name: "semantic_ai__generate_sql", Schema: predicateSchema, Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) { return "", nil }},
+		{Name: "dropbox_mcp__search", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) { return "", nil }},
+	})
+	m := &lazyStreamErrorModel{}
+	rt := New(Options{NewModel: func(context.Context, resolve.Settings) (einomodel.BaseChatModel, error) { return m, nil }})
+	s := &sink{}
+	out, err := rt.Start(context.Background(), turn, in, s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "recovered after dropping predicate tool" {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if runs.Load() != 1 {
+		t.Fatalf("expected look to run once, ran %d", runs.Load())
+	}
+	if len(m.tools) != 3 {
+		t.Fatalf("expected 3 model stream calls, got %d", len(m.tools))
+	}
+	for _, callIdx := range []int{1, 2} {
+		var names []string
+		for _, ti := range m.tools[callIdx] {
+			names = append(names, ti.Name)
+		}
+		if len(names) != 2 || names[0] != "look" || names[1] != "dropbox_mcp__search" {
+			t.Fatalf("call %d tools=%v, want [look dropbox_mcp__search]", callIdx, names)
+		}
+	}
+	if len(s.notices) != 1 || !strings.Contains(s.notices[0], "semantic_ai__generate_sql") {
+		t.Fatalf("expected notice naming semantic_ai__generate_sql, got %v", s.notices)
+	}
+}
+
+func TestADKNonSchema400DoesNotDropTools(t *testing.T) {
+	var runs atomic.Int32
+	in := input([]tools.Tool{
+		tool("look", assistant.ToolRead, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) { return "ok", nil }),
+	})
+	model := &scripted{steps: []step{
+		func([]*schema.Message, []einomodel.Option) (*schema.Message, error) {
+			return nil, genai.APIError{Code: 400, Message: "Function call is missing a thought_signature in functionCall parts."}
+		},
+	}}
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, in, s)
+	if err == nil || out.Status != runtime.StatusFailed {
+		t.Fatalf("expected failure, got out=%+v err=%v", out, err)
+	}
+	if len(s.notices) != 0 {
+		t.Fatalf("expected no notices for non-schema 400, got %v", s.notices)
+	}
+}
+
+type nilStreamModel struct{}
+
+func (nilStreamModel) Generate(context.Context, []*schema.Message, ...einomodel.Option) (*schema.Message, error) {
+	return nil, errors.New("unexpected Generate")
+}
+
+func (nilStreamModel) Stream(context.Context, []*schema.Message, ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
+	return nil, nil
+}
+
+func TestToolSchemaModelPrunesAllowedAndDeferredToolsAndGuardsNilStream(t *testing.T) {
+	t.Run("prunes AllowedToolNames and DeferredTools", func(t *testing.T) {
+		m := &toolSchemaModel{disabled: map[string]bool{"bad": true}}
+		opts := []einomodel.Option{
+			einomodel.WithTools([]*schema.ToolInfo{{Name: "good"}, {Name: "bad"}}),
+			einomodel.WithDeferredTools([]*schema.ToolInfo{{Name: "def_good"}, {Name: "bad"}}),
+			einomodel.WithToolChoice(schema.ToolChoiceAllowed, "good", "bad"),
+		}
+		callOpts, active := m.filterOpts(opts)
+		if len(active) != 2 || active[0].Name != "good" || active[1].Name != "def_good" {
+			t.Fatalf("unexpected active tools: %+v", active)
+		}
+		co := einomodel.GetCommonOptions(nil, callOpts...)
+		if len(co.Tools) != 1 || co.Tools[0].Name != "good" {
+			t.Fatalf("unexpected Tools: %+v", co.Tools)
+		}
+		if len(co.DeferredTools) != 1 || co.DeferredTools[0].Name != "def_good" {
+			t.Fatalf("unexpected DeferredTools: %+v", co.DeferredTools)
+		}
+		if len(co.AllowedToolNames) != 1 || co.AllowedToolNames[0] != "good" {
+			t.Fatalf("unexpected AllowedToolNames: %v", co.AllowedToolNames)
+		}
+	})
+
+	t.Run("Stream guards nil reader without panic", func(t *testing.T) {
+		m := &toolSchemaModel{BaseChatModel: nilStreamModel{}}
+		if _, err := m.Stream(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "no response stream") {
+			t.Fatalf("expected error for nil stream, got %v", err)
+		}
+	})
+
+	t.Run("downgrades ToolChoiceForced when all tools are disabled", func(t *testing.T) {
+		m := &toolSchemaModel{disabled: map[string]bool{"bad": true}}
+		opts := []einomodel.Option{
+			einomodel.WithTools([]*schema.ToolInfo{{Name: "bad"}}),
+			einomodel.WithToolChoice(schema.ToolChoiceForced, "bad"),
+		}
+		callOpts, active := m.filterOpts(opts)
+		if len(active) != 0 {
+			t.Fatalf("expected no active tools, got %+v", active)
+		}
+		co := einomodel.GetCommonOptions(nil, callOpts...)
+		if co.ToolChoice == nil || *co.ToolChoice != schema.ToolChoiceAllowed {
+			t.Fatalf("expected ToolChoiceAllowed, got %v", co.ToolChoice)
+		}
+		if len(co.AllowedToolNames) != 0 {
+			t.Fatalf("expected empty AllowedToolNames, got %v", co.AllowedToolNames)
+		}
+	})
 }

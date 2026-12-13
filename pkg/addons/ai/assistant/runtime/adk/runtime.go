@@ -520,14 +520,27 @@ type agent struct {
 // bridged tools, the models and the middleware.
 func (a *agent) prepare(ctx context.Context) error {
 	t := a.turn
+	var skipped []string
 	for _, tool := range a.in.Tools {
 		b, err := newBridge(tool, t)
 		if err != nil {
-			return err
+			label := tool.Name
+			if label == "" {
+				label = "<unnamed>"
+			}
+			skipped = append(skipped, fmt.Sprintf("%s (%v)", label, err))
+			continue
 		}
 		a.tools = append(a.tools, b)
 		t.bridged[tool.Name] = true
 		t.reads[tool.Name] = tool.Effect == assistant.ToolRead
+	}
+	if len(skipped) > 0 && t.sink != nil {
+		if ns, ok := t.sink.(runtime.NoticeSink); ok {
+			if err := ns.Notice(ctx, tools.FormatSkippedToolsNotice(skipped)); err != nil {
+				return err
+			}
+		}
 	}
 	if a.opts.WriteTodos {
 		t.reads[writeTodosTool] = true
@@ -567,7 +580,7 @@ func (a *agent) prepare(ctx context.Context) error {
 				return fmt.Errorf("adk runtime: summarization: %w", err)
 			}
 		}
-		a.models = append(a.models, &overflowModel{BaseChatModel: metered})
+		a.models = append(a.models, &overflowModel{BaseChatModel: &toolSchemaModel{BaseChatModel: metered, turn: t}})
 	}
 
 	// Eino calls the handlers' model hooks in this order and makes the first

@@ -738,6 +738,128 @@ func TestStartTurnDetachesJournalContextAndCleansUpOnJournalError(t *testing.T) 
 	}
 }
 
+func TestInvalidAndDuplicateToolsIsolatedWithNotice(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := memory.New()
+	scr := &script{}
+	scr.add(
+		call("c1", "healthy", `{}`),
+		say("done"),
+	)
+	var healthyRan atomic.Int32
+	brokenPredicateSchema := json.RawMessage(`{
+		"type":"object",
+		"properties":{
+			"where":{"$ref":"#/$defs/predicate"}
+		},
+		"$defs":{
+			"predicate":{
+				"oneOf":[
+					{"type":"object","properties":{"field":{"type":"string"}},"required":["field"]},
+					{"type":"object","properties":{"all":{"type":"array","minItems":1,"items":{"$ref":"#/$defs/predicate"}}},"required":["all"]},
+					{"type":"object","properties":{"not":{"$ref":"#/$defs/predicate"}},"required":["not"]}
+				]
+			}
+		}
+	}`)
+	sourceTools := []tools.Tool{
+		{Name: "healthy", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) {
+			healthyRan.Add(1)
+			return "ok", nil
+		}},
+		{Name: "healthy", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) {
+			return "duplicate", nil
+		}},
+		{Name: "bad_root", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Schema: json.RawMessage(`{"type":"object","oneOf":[{"required":["a"]},{"required":["b"]}]}`), Exec: func(context.Context, json.RawMessage) (string, error) {
+			return "bad", nil
+		}},
+		{Name: "bad_ext_ref", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Schema: json.RawMessage(`{"type":"object","properties":{"x":{"$ref":"https://example.com/s.json"}}}`), Exec: func(context.Context, json.RawMessage) (string, error) {
+			return "bad", nil
+		}},
+		{Name: "bad name!", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) {
+			return "bad", nil
+		}},
+		{Name: "repairable_pred", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Schema: brokenPredicateSchema, Exec: func(context.Context, json.RawMessage) (string, error) {
+			return "repaired", nil
+		}},
+	}
+	rt := modelruntime.New(modelruntime.Options{NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return scr, nil }})
+	e, err := New(Config{
+		Store: st, Worker: "w1", LeaseTTL: 300 * time.Millisecond, CoalesceInterval: 20 * time.Millisecond,
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: rt},
+		Hooks: Hooks{
+			Policy: func(assistant.Scope) Policy { return DefaultPolicy(assistant.VisibilityPrivate) },
+			PrepareTurn: func(context.Context, TurnContext) (Plan, error) {
+				return Plan{
+					Model: "m",
+					Resolve: func(_ context.Context, name string) (resolve.Settings, error) {
+						return resolve.Settings{Model: name}, nil
+					},
+					Sources: []tools.Source{tools.Static(sourceTools...)},
+				}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: "Agent", Owner: "helper", OwnerUID: "uid-1"}
+	sess, err := e.CreateSession(ctx, scope, alice, SessionSpec{Title: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := e.StartTurn(ctx, scope, alice, sess.ID, TurnRequest{Content: "go", ClientRequestID: "req-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := e.Wait(ctx, scope.Cluster, started.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.Status != assistant.TurnCompleted || answer(turn) != "done" {
+		t.Fatalf("expected turn completed with answer=done, got status=%s err=%s", turn.Status, turn.Error)
+	}
+	if healthyRan.Load() != 1 {
+		t.Fatalf("expected healthy tool to run once, ran %d", healthyRan.Load())
+	}
+	reqs := scr.requests()
+	if len(reqs) == 0 {
+		t.Fatal("expected model requests")
+	}
+	var sentNames []string
+	var repairedSchema json.RawMessage
+	for _, spec := range reqs[0].Tools {
+		sentNames = append(sentNames, spec.Name)
+		if spec.Name == "repairable_pred" {
+			repairedSchema = spec.Schema
+		}
+	}
+	if len(sentNames) != 2 || sentNames[0] != "healthy" || sentNames[1] != "repairable_pred" {
+		t.Fatalf("unexpected tools sent to model: %v", sentNames)
+	}
+	if _, err := tools.PrepareSchema(repairedSchema); err != nil {
+		t.Fatalf("repaired schema is invalid: %v", err)
+	}
+	if strings.Contains(string(repairedSchema), `"minItems"`) {
+		t.Fatalf("expected minItems removed from repaired predicate schema: %s", repairedSchema)
+	}
+	items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notices []string
+	for _, it := range items {
+		if it.Type == assistant.ItemNotice {
+			notices = append(notices, it.Content)
+		}
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "bad_root") || !strings.Contains(notices[0], "bad_ext_ref") || !strings.Contains(notices[0], "bad name!") || !strings.Contains(notices[0], "healthy (duplicate tool name)") {
+		t.Fatalf("expected one notice listing skipped tools, got %v", notices)
+	}
+}
+
 // answer is a completed turn's answer text; Postgres stores the result as
 // jsonb, which does not keep the bytes.
 func answer(turn assistant.Turn) string {

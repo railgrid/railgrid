@@ -277,9 +277,13 @@ func (l *loop) checkpoint(ctx context.Context) error {
 }
 
 // ask sends the conversation and streams the answer. An overflow compacts
-// the conversation and asks again, twice at most.
+// the conversation and asks again, twice at most. A tool-schema rejection
+// drops the offending tool declarations and asks again so healthy tools and
+// the conversation can continue.
 func (l *loop) ask(ctx context.Context) (llm.Response, error) {
-	for attempt := 0; ; attempt++ {
+	const maxSchemaRetries = 5
+	overflowAttempt, schemaAttempt := 0, 0
+	for {
 		messages, err := l.hydrate(ctx, l.st.Messages)
 		if err != nil {
 			return llm.Response{}, err
@@ -289,16 +293,94 @@ func (l *loop) ask(ctx context.Context) (llm.Response, error) {
 			l.st.Usage = addUsage(l.st.Usage, resp.Usage)
 			return resp, nil
 		}
-		if !llm.IsContextOverflow(err) || attempt == 2 {
-			return llm.Response{}, err
+		if llm.IsContextOverflow(err) {
+			if overflowAttempt >= 2 {
+				return llm.Response{}, err
+			}
+			overflowAttempt++
+			if err := l.compact(ctx); err != nil {
+				return llm.Response{}, err
+			}
+			if err := l.checkpoint(ctx); err != nil {
+				return llm.Response{}, err
+			}
+			continue
 		}
-		if err := l.compact(ctx); err != nil {
-			return llm.Response{}, err
+		if ctx.Err() != nil {
+			return llm.Response{}, ctx.Err()
 		}
-		if err := l.checkpoint(ctx); err != nil {
-			return llm.Response{}, err
+		if len(l.specs) > 0 && schemaAttempt < maxSchemaRetries {
+			dropped, noticeErr := l.dropRejectedTools(ctx, err)
+			if noticeErr != nil {
+				return llm.Response{}, noticeErr
+			}
+			if dropped {
+				schemaAttempt++
+				continue
+			}
+		}
+		return llm.Response{}, err
+	}
+}
+
+func (l *loop) dropRejectedTools(ctx context.Context, err error) (bool, error) {
+	refs := make([]tools.SchemaRef, len(l.specs))
+	for i, s := range l.specs {
+		refs[i] = tools.SchemaRef{Name: s.Name, Schema: s.Schema}
+	}
+	apiErr, matched, isSchemaErr := findRejectedTools(err, refs)
+	if !isSchemaErr {
+		return false, nil
+	}
+	drop := matched
+	if len(drop) == 0 {
+		drop = tools.SelectFallbackDrop(refs)
+	}
+	if len(drop) == 0 {
+		return false, nil
+	}
+	dropSet := make(map[int]bool, len(drop))
+	for _, idx := range drop {
+		dropSet[idx] = true
+	}
+	remaining := make([]llm.ToolSpec, 0, len(l.specs)-len(dropSet))
+	droppedNames := make([]string, 0, len(dropSet))
+	for i, spec := range l.specs {
+		if dropSet[i] {
+			droppedNames = append(droppedNames, spec.Name)
+			continue
+		}
+		remaining = append(remaining, spec)
+	}
+	l.specs = remaining
+	if ns, ok := l.sink.(runtime.NoticeSink); ok {
+		if nerr := ns.Notice(ctx, tools.FormatDisabledToolsNotice(droppedNames, apiErr.Message)); nerr != nil {
+			return false, nerr
 		}
 	}
+	return true, nil
+}
+
+func findRejectedTools(err error, refs []tools.SchemaRef) (*llm.APIError, []int, bool) {
+	if err == nil {
+		return nil, nil, false
+	}
+	if apiErr, ok := err.(*llm.APIError); ok && apiErr != nil {
+		if isSchemaErr, matched := tools.MatchSchemaRejection(apiErr.Status, apiErr.Message, refs); isSchemaErr {
+			return apiErr, matched, true
+		}
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, child := range joined.Unwrap() {
+			if apiErr, matched, ok := findRejectedTools(child, refs); ok {
+				return apiErr, matched, true
+			}
+		}
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		return findRejectedTools(wrapped.Unwrap(), refs)
+	}
+	return nil, nil, false
 }
 
 func (l *loop) forward(d llm.Delta) {

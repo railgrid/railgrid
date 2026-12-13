@@ -81,6 +81,7 @@ type sink struct {
 	ended       []runtime.ToolResult
 	checkpoints []json.RawMessage
 	compacted   []string
+	notices     []string
 	steering    []runtime.Message
 	failToolEnd string
 	abort       error
@@ -101,6 +102,12 @@ func (s *sink) AssistantMessage(_ context.Context, m runtime.AssistantMessage) e
 }
 func (s *sink) Compacted(_ context.Context, summary string, _ []string) error {
 	s.compacted = append(s.compacted, summary)
+	return nil
+}
+func (s *sink) Notice(_ context.Context, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.notices = append(s.notices, text)
 	return nil
 }
 func (s *sink) ToolStart(_ context.Context, call runtime.ToolCall) error {
@@ -460,5 +467,120 @@ func TestMaxToolRoundsEmitsToolLimitNoticeToSink(t *testing.T) {
 	}
 	if n := len(s.messages); n == 0 || s.messages[n-1].Content != toolLimitNotice || s.messages[n-1].Phase != assistant.PhaseFinal || s.messages[n-1].StopReason != runtime.StopReasonToolLimit {
 		t.Fatalf("expected final assistant message with toolLimitNotice and stopReason, got %+v", s.messages)
+	}
+}
+
+func TestToolSchemaRejectionDropsOnlyOffendingTools(t *testing.T) {
+	var runs atomic.Int32
+	badSchema := json.RawMessage(`{"type":"object","properties":{"where":{"$ref":"#/$defs/predicate"}},"$defs":{"predicate":{"type":"object"}}}`)
+	ts := ledgered(t,
+		tool("look", assistant.ToolRead, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) { return "ok", nil }),
+		tools.Tool{Name: "semantic_ai__generate_sql", Schema: badSchema, Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) { return "", nil }},
+		tools.Tool{Name: "dropbox_mcp__search", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) { return "", nil }},
+	)
+	geminiErr := &llm.APIError{
+		Status:  400,
+		Message: `[{"error":{"code":400,"message":"ref loops are only supported if they include optional or nullable property values, or a potentially-zero-length array items, but a ref loop of required fields was found at $defs.predicate.oneOf.1.properties.all.items","status":"INVALID_ARGUMENT"}}]`,
+	}
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) { return llm.Response{}, geminiErr },
+		calls(runtime.ToolCall{ID: "c1", Name: "look", Arguments: "{}"}),
+		say("completed without semantic_ai"),
+	}}
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "completed without semantic_ai" {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if runs.Load() != 1 {
+		t.Fatalf("expected look to run once, ran %d", runs.Load())
+	}
+	if len(model.reqs) != 3 {
+		t.Fatalf("expected 3 requests (1 failed + 2 succeeded), got %d", len(model.reqs))
+	}
+	for _, reqIdx := range []int{1, 2} {
+		var names []string
+		for _, spec := range model.reqs[reqIdx].Tools {
+			names = append(names, spec.Name)
+		}
+		if len(names) != 2 || names[0] != "look" || names[1] != "dropbox_mcp__search" {
+			t.Fatalf("req %d tools=%v, want [look dropbox_mcp__search]", reqIdx, names)
+		}
+	}
+	if len(s.notices) != 1 || !strings.Contains(s.notices[0], "semantic_ai__generate_sql") {
+		t.Fatalf("expected notice naming semantic_ai__generate_sql, got %v", s.notices)
+	}
+}
+
+func TestUnattributedToolSchemaRejectionDropsPrefixedToolsFirst(t *testing.T) {
+	var runs atomic.Int32
+	ts := ledgered(t,
+		tool("look", assistant.ToolRead, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) { return "ok", nil }),
+		tools.Tool{Name: "ext__broken", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) { return "", nil }},
+	)
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, &llm.APIError{Status: 400, Message: "tool schema invalid"}
+		},
+		say("continued with builtins"),
+	}}
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "continued with builtins" {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if len(model.reqs) != 2 || len(model.reqs[1].Tools) != 1 || model.reqs[1].Tools[0].Name != "look" {
+		t.Fatalf("expected only look on retry, got %+v", model.reqs)
+	}
+	if len(s.notices) != 1 || !strings.Contains(s.notices[0], "ext__broken") {
+		t.Fatalf("expected notice naming ext__broken, got %v", s.notices)
+	}
+}
+
+func TestNonSchema400DoesNotDropTools(t *testing.T) {
+	var runs atomic.Int32
+	ts := ledgered(t,
+		tool("look", assistant.ToolRead, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) { return "ok", nil }),
+	)
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, &llm.APIError{Status: 400, Message: "Function call is missing a thought_signature in functionCall parts."}
+		},
+	}}
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err == nil || out.Status != runtime.StatusFailed {
+		t.Fatalf("expected failure, got out=%+v err=%v", out, err)
+	}
+	if len(s.notices) != 0 {
+		t.Fatalf("expected no notices for non-schema 400, got %v", s.notices)
+	}
+}
+
+func TestJoinedMultiModelErrorsStillRecoverSchemaRejection(t *testing.T) {
+	var runs atomic.Int32
+	predicateSchema := json.RawMessage(`{"type":"object","properties":{"where":{"$ref":"#/$defs/predicate"}},"$defs":{"predicate":{"type":"object"}}}`)
+	ts := ledgered(t,
+		tool("look", assistant.ToolRead, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) { return "ok", nil }),
+		tools.Tool{Name: "semantic_ai__generate_sql", Schema: predicateSchema, Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) { return "", nil }},
+	)
+	joinedErr := fmt.Errorf("all 2 models failed: %w", errors.Join(
+		fmt.Errorf("primary: %w", &llm.APIError{Status: 503, Message: "service unavailable"}),
+		fmt.Errorf("fallback: %w", &llm.APIError{Status: 400, Message: "ref loop at $defs.predicate.oneOf.1.properties.all.items"}),
+	))
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) { return llm.Response{}, joinedErr },
+		say("recovered from joined error"),
+	}}
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "recovered from joined error" {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if len(model.reqs) != 2 || len(model.reqs[1].Tools) != 1 || model.reqs[1].Tools[0].Name != "look" {
+		t.Fatalf("expected only look on retry, got %+v", model.reqs)
+	}
+	if len(s.notices) != 1 || !strings.Contains(s.notices[0], "semantic_ai__generate_sql") {
+		t.Fatalf("expected notice naming semantic_ai__generate_sql, got %v", s.notices)
 	}
 }
