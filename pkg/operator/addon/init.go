@@ -30,6 +30,7 @@ import (
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/catalog"
+	"github.com/railgrid/railgrid/pkg/operator/jobrunner"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -124,7 +125,7 @@ func (r *Reconciler) reconcileInit(ctx context.Context, p *pass) (step, error) {
 	if len(p.optionalAvailable) > 0 {
 		hashInputs["optional"] = p.optionalAvailable
 	}
-	hash, err := hashOf(hashInputs)
+	hash, err := jobrunner.HashOf(hashInputs)
 	if err != nil {
 		return step{}, err
 	}
@@ -151,13 +152,13 @@ func (r *Reconciler) reconcileInit(ctx context.Context, p *pass) (step, error) {
 	job := initJob(addon, hash, image, args, env)
 	if addon.Status.InitHash == hash && hasKubeconfig {
 		// The record of this init is in status; its Job may be gone.
-		if err := r.deleteSupersededJobs(ctx, addon, componentInit, job.Name); err != nil {
+		if err := r.jobs().DeleteSuperseded(ctx, addon, jobLabels(addon, componentInit), job.Name); err != nil {
 			return step{}, err
 		}
 		return initialized(), nil
 	}
 
-	outcome, err := r.runJob(ctx, addon, componentInit, job, true)
+	outcome, err := r.jobs().Run(ctx, addon, jobLabels(addon, componentInit), job, true)
 	if err != nil {
 		return step{}, err
 	}
@@ -165,24 +166,24 @@ func (r *Reconciler) reconcileInit(ctx context.Context, p *pass) (step, error) {
 	if addon.Status.InitHash != "" && addon.Status.InitHash != hash {
 		rerun = ". The server keeps running as it was initialized until init has run for the changed inputs"
 	}
-	switch outcome.phase {
-	case jobSucceeded:
+	switch outcome.Phase {
+	case jobrunner.Succeeded:
 		if !hasKubeconfig {
 			// Someone emptied or replaced the Secret after init wrote
 			// it. init is idempotent: it is run again.
-			if err := r.deleteJob(ctx, job); err != nil {
+			if err := jobrunner.Delete(ctx, r.client, job); err != nil {
 				return step{}, err
 			}
 			return p.unsatisfied(condition, ReasonKubeconfigNotWritten, fmt.Sprintf(
 				"Job %s succeeded but Secret %s has no kubeconfig; init is run again", job.Name, kubeconfigSecret)), nil
 		}
 		return initialized(), nil
-	case jobFailed:
-		s := p.unsatisfied(condition, ReasonInitFailed, outcome.message+rerun)
-		s.after = outcome.after
+	case jobrunner.Failed:
+		s := p.unsatisfied(condition, ReasonInitFailed, outcome.Message+rerun)
+		s.after = outcome.After
 		return s, nil
 	default:
-		return p.unsatisfied(condition, ReasonInitRunning, outcome.message+rerun), nil
+		return p.unsatisfied(condition, ReasonInitRunning, outcome.Message+rerun), nil
 	}
 }
 
@@ -266,20 +267,20 @@ func initJob(addon *operatorv1alpha1.PlatformAddon, hash, image string, args []s
 			Labels:    labels,
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit: ptr.To[int32](jobBackoffLimit),
+			BackoffLimit: ptr.To[int32](jobrunner.BackoffLimit),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyNever,
 					ServiceAccountName:           resources.AddonInitServiceAccountName(addon),
 					AutomountServiceAccountToken: ptr.To(true),
-					SecurityContext:              restrictedPodSecurityContext(addonUID),
+					SecurityContext:              resources.RestrictedPodSecurityContext(addonUID),
 					Containers: []corev1.Container{{
 						Name:            "init",
 						Image:           image,
 						Args:            args,
 						Env:             env,
-						SecurityContext: restrictedContainerSecurityContext(),
+						SecurityContext: resources.RestrictedContainerSecurityContext(),
 						VolumeMounts: []corev1.VolumeMount{{
 							Name: adminVolume, MountPath: adminKubeconfigDir, ReadOnly: true,
 						}},

@@ -58,14 +58,14 @@ func (f *fakeSub) Reconcile(_ context.Context, platform *operatorv1alpha1.Platfo
 	return f.result, f.err
 }
 
-// harness is a Platform controller over four fake sub-reconcilers that are
+// harness is a Platform controller over five fake sub-reconcilers that are
 // all ready, a fake client, and a count of the status patches it received.
 type harness struct {
-	client                       client.Client
-	reconciler                   *Reconciler
-	calls                        []string
-	statusPatches, otherWrites   int
-	identity, kcp, database, hub *fakeSub
+	client                                 client.Client
+	reconciler                             *Reconciler
+	calls                                  []string
+	statusPatches, otherWrites             int
+	identity, kcp, database, hub, metering *fakeSub
 }
 
 func newHarness(t *testing.T) *harness {
@@ -91,6 +91,7 @@ func newHarness(t *testing.T) *harness {
 		}
 		p.Status.Services.Hub = &operatorv1alpha1.ServiceReference{Name: "railgrid-hub", Port: 9443}
 	}}
+	h.metering = &fakeSub{name: "metering", calls: &h.calls, result: Ready(), write: func(*operatorv1alpha1.Platform) {}}
 
 	platform := &operatorv1alpha1.Platform{
 		// As the first pass leaves it: TestDeletionWaitsForDependents
@@ -127,7 +128,7 @@ func newHarness(t *testing.T) *harness {
 			},
 		}).
 		Build()
-	h.reconciler = NewReconciler(h.client, SubReconcilers{Identity: h.identity, KCP: h.kcp, Database: h.database, Hub: h.hub})
+	h.reconciler = NewReconciler(h.client, SubReconcilers{Identity: h.identity, KCP: h.kcp, Database: h.database, Hub: h.hub, Metering: h.metering})
 	return h
 }
 
@@ -166,7 +167,7 @@ func TestAllReady(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := strings.Join(h.calls, ","); got != "identity,kcp,database,hub" {
+	if got := strings.Join(h.calls, ","); got != "identity,kcp,database,hub,metering" {
 		t.Errorf("sub-reconcilers ran as %q", got)
 	}
 	if h.statusPatches != 1 || h.otherWrites != 0 {
@@ -177,7 +178,7 @@ func TestAllReady(t *testing.T) {
 	for _, conditionType := range []string{
 		operatorv1alpha1.PlatformConditionIdentityReady, operatorv1alpha1.PlatformConditionKCPReady,
 		operatorv1alpha1.PlatformConditionDatabaseReady, operatorv1alpha1.PlatformConditionHubReady,
-		operatorv1alpha1.ConditionReady,
+		operatorv1alpha1.PlatformConditionMeteringReady, operatorv1alpha1.ConditionReady,
 	} {
 		expectCondition(t, platform, conditionType, metav1.ConditionTrue, "Ready")
 	}
@@ -232,6 +233,30 @@ func TestNotReadyStopsLaterOnes(t *testing.T) {
 	}
 	if platform.Status.ObservedGeneration != 3 {
 		t.Errorf("observedGeneration %d, want 3", platform.Status.ObservedGeneration)
+	}
+}
+
+// TestAdvisoryConditionIsNoPartOfReady: metering fails open, so a metering
+// that is not ready leaves the Platform Ready, with its version recorded,
+// while MeteringReady itself says what is wrong.
+func TestAdvisoryConditionIsNoPartOfReady(t *testing.T) {
+	h := newHarness(t)
+	h.metering.result = NotReady("WorkspaceNotReady", "Waiting for the hub to provision the workspace").After(5 * time.Second)
+
+	result, err := h.reconcile(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RequeueAfter != 5*time.Second {
+		t.Errorf("requeue after %s, want 5s", result.RequeueAfter)
+	}
+
+	platform := h.platform(t)
+	expectCondition(t, platform, operatorv1alpha1.PlatformConditionHubReady, metav1.ConditionTrue, "Ready")
+	expectCondition(t, platform, operatorv1alpha1.PlatformConditionMeteringReady, metav1.ConditionFalse, "WorkspaceNotReady")
+	expectCondition(t, platform, operatorv1alpha1.ConditionReady, metav1.ConditionTrue, "Ready")
+	if platform.Status.Version != "v2.0.0" {
+		t.Errorf("version %q, want v2.0.0: a metering that is not ready must not hold the version back", platform.Status.Version)
 	}
 }
 

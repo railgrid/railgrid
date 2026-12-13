@@ -103,7 +103,18 @@ func (r *reconciler) reconcileExternal(ctx context.Context, p *operatorv1alpha1.
 	}
 	setStatus(p, kubeconfig.baseURL, nil)
 
-	configMap, err := r.applyMappingsConfigMap(ctx, p)
+	// An external kcp mounts nothing of this cluster: what it needs to call
+	// metering is in the mappings ConfigMap, and the objects a kcp of the
+	// cluster would mount are not kept.
+	metering, err := r.meteringConfig(ctx, p)
+	if err != nil {
+		return platform.Result{}, err
+	}
+	if _, err := r.applyMeteringShardConfig(ctx, p, nil); err != nil {
+		return platform.Result{}, err
+	}
+
+	configMap, err := r.applyMappingsConfigMap(ctx, p, metering)
 	if err != nil {
 		return platform.Result{}, err
 	}
@@ -113,14 +124,21 @@ func (r *reconciler) reconcileExternal(ctx context.Context, p *operatorv1alpha1.
 		"to its proxy mapping file so that it forwards the hub's paths to %s, with the certificate under %q at %s, "+
 		"and run it with the flags under %q. Logins fail until it is",
 		kubeconfig.baseURL, MappingsKey, p.Namespace, configMap, resources.HubBackendURL(p), resources.CACertKey, externalCAFile, KCPFlagsKey)
+	if metering != nil {
+		result.Message += fmt.Sprintf(". For metering, put the files under keys %q, %q, %q and %q of the same ConfigMap in %s on kcp "+
+			"(the flags load them from there) and let kcp reach %s and %s; until then nothing is counted or limited",
+			resources.MeteringAdmissionConfigKey, resources.MeteringWebhookConfigKey, resources.MeteringAuditPolicyKey, resources.MeteringAuditKubeconfigKey,
+			MeteringShardConfigDir, resources.MeteringWebhookURL(p), resources.MeteringAuditURL(p))
+	}
 	return result, nil
 }
 
 // applyMappingsConfigMap publishes what an external kcp needs: the mapping
 // entries for the hub, the authority the hub's certificate is verified
-// against, and the flags that make kcp accept the platform's users. It
-// returns the ConfigMap's name.
-func (r *reconciler) applyMappingsConfigMap(ctx context.Context, p *operatorv1alpha1.Platform) (string, error) {
+// against, the flags that make kcp accept the platform's users and, with
+// metering, the files and flags that have kcp call it. It returns the
+// ConfigMap's name.
+func (r *reconciler) applyMappingsConfigMap(ctx context.Context, p *operatorv1alpha1.Platform, metering *meteringShardConfig) (string, error) {
 	ca, err := r.pki.EnsureCA(ctx, p)
 	if err != nil {
 		return "", err
@@ -136,10 +154,14 @@ func (r *reconciler) applyMappingsConfigMap(ctx context.Context, p *operatorv1al
 	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: p.Namespace, Name: resources.KCPHubMappingsConfigMapName(p)}}
 	if _, err := resources.Apply(ctx, r.deps.Client, r.deps.Scheme, p, configMap, func() error {
 		configMap.Labels = resources.MergeLabels(configMap.Labels, resources.Labels(p, resources.ComponentKCP))
+		files, meteringFlags := externalMeteringFiles(metering)
 		configMap.Data = map[string]string{
 			MappingsKey:         mappings,
 			resources.CACertKey: string(ca),
-			KCPFlagsKey:         strings.Join(externalKCPFlags(p), "\n") + "\n",
+			KCPFlagsKey:         strings.Join(append(externalKCPFlags(p), meteringFlags...), "\n") + "\n",
+		}
+		for key, value := range files {
+			configMap.Data[key] = value
 		}
 		return nil
 	}); err != nil {

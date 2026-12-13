@@ -157,7 +157,7 @@ func (r *Reconciler) reconcileRequirements(ctx context.Context, p *pass) (s step
 		// went with it. When the hub makes it again, init runs again: its
 		// record and its Job go. Nothing less certain than this NotFound
 		// does that.
-		if err := r.deleteSupersededJobs(ctx, addon, componentInit, ""); err != nil {
+		if err := r.jobs().DeleteSuperseded(ctx, addon, jobLabels(addon, componentInit), ""); err != nil {
 			return step{}, false, err
 		}
 		addon.Status.InitHash = ""

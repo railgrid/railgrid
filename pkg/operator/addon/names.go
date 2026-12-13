@@ -17,11 +17,6 @@ limitations under the License.
 package addon
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"fmt"
-
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
@@ -52,14 +47,4 @@ func jobLabels(addon *operatorv1alpha1.PlatformAddon, component string) map[stri
 		resources.LabelPlatform:  addon.Spec.PlatformRef.Name,
 		resources.LabelAddon:     addon.Name,
 	}
-}
-
-// hashOf is a hash of v's JSON form: the key of a Job by its inputs.
-func hashOf(v any) (string, error) {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return "", fmt.Errorf("hashing inputs: %w", err)
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
 }

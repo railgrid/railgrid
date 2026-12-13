@@ -89,6 +89,19 @@ limitations under the License.
 // that origin call it. When manageRoutes is turned off the route and its
 // policy are deleted again.
 //
+// # Metering
+//
+// With spec.metering, kcp calls metering on every shard: its global
+// validating webhook plugin calls the enforcement webhook, and its audit
+// backend sends to the audit sink. kcp reads both from files at start. The
+// files are rendered here (metering.go) into the ConfigMap and the Secret
+// resources.MeteringShardConfigName, owned by the Platform: kcp-operator's
+// shards mount them, through extraVolumes and spec.audit, and the hub's pod
+// mounts them for embedded kcp. An external kcp is given the same files and
+// flags in the mappings ConfigMap. Nothing waits for metering to run: the
+// webhook fails open. Without spec.metering the ConfigMap and the Secret
+// are deleted and the shards lose the wiring.
+//
 // # Changing the mode
 //
 // Going from one mode to another would start an empty kcp next to the one

@@ -32,6 +32,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/platform/kcp"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -88,6 +89,11 @@ const (
 	kcpKubeconfigMount  = "/etc/railgrid/kcp"
 	kcpKubeconfigFile   = "kubeconfig"
 
+	// meteringVolume is what embedded kcp reads to call metering: the
+	// ConfigMap and the Secret resources.MeteringShardConfigName, projected
+	// into the one directory admission.yaml expects them in.
+	meteringVolume = "metering"
+
 	identityCAVolume = "identity-ca"
 	identityCAMount  = "/etc/railgrid/identity-ca"
 	identityCAFile   = "ca.crt"
@@ -113,6 +119,7 @@ const (
 	annotationAddonClientHash   = operatorv1alpha1.GroupName + "/kcp-addon-client-hash"
 	annotationKCPKubeconfigHash = operatorv1alpha1.GroupName + "/kcp-kubeconfig-hash"
 	annotationIdentityCAHash    = operatorv1alpha1.GroupName + "/identity-ca-hash"
+	annotationMeteringHash      = operatorv1alpha1.GroupName + "/metering-shard-config-hash"
 )
 
 // hubSpec is spec.hub, empty when unset.
@@ -202,6 +209,15 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 			"--kcp-addon-client-key-file="+addonClientMount+"/"+resources.TLSKeyKey,
 			"--kcp-addon-ca-file="+addonTrustMount+"/"+resources.CACertKey,
 		)
+		if in.meteringHash != "" {
+			// kcp's global validating webhook calls metering's
+			// enforcement webhook, and its audit backend metering's sink.
+			args = append(args,
+				"--kcp-admission-config-file="+kcp.MeteringShardConfigDir+"/"+resources.MeteringAdmissionConfigKey,
+				"--kcp-audit-policy-file="+kcp.MeteringShardConfigDir+"/"+resources.MeteringAuditPolicyKey,
+				"--kcp-audit-webhook-config-file="+kcp.MeteringShardConfigDir+"/"+resources.MeteringAuditKubeconfigKey,
+			)
+		}
 	} else {
 		args = append(args,
 			"--backend-url="+resources.HubBackendURL(p),
@@ -218,8 +234,14 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 	if hub.FreeOrgsPerUser != nil {
 		args = append(args, "--free-orgs-per-user="+strconv.Itoa(int(*hub.FreeOrgsPerUser)))
 	}
-	if hub.MeteringDefaultPlan != "" {
-		args = append(args, "--metering-default-plan="+hub.MeteringDefaultPlan)
+	// The default plan is metering's unless spec.hub says otherwise; the
+	// hub's own default applies without either.
+	defaultPlan := hub.MeteringDefaultPlan
+	if defaultPlan == "" && p.Spec.Metering != nil {
+		defaultPlan = p.Spec.Metering.DefaultPlan
+	}
+	if defaultPlan != "" {
+		args = append(args, "--metering-default-plan="+defaultPlan)
 	}
 	if len(hub.TrustedProxyCIDRs) > 0 {
 		args = append(args, "--trusted-proxy-cidrs="+strings.Join(hub.TrustedProxyCIDRs, ","))
@@ -431,6 +453,7 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 		resources.AnnotationKCPAddonTrustHash: in.addonTrustHash,
 		annotationKCPKubeconfigHash:           in.kcpKubeconfigHash,
 		annotationIdentityCAHash:              in.identityCAHash,
+		annotationMeteringHash:                in.meteringHash,
 	} {
 		if hash == "" {
 			delete(annotations, key)
@@ -488,6 +511,20 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 		mounts = append(mounts, readOnly(kcpTLSVolume, kcpTLSMount), readOnly(addonClientVolume, addonClientMount),
 			readOnly(addonTrustVolume, addonTrustMount))
 		ports = append(ports, corev1.ContainerPort{Name: kcpPortName, ContainerPort: kcpPort, Protocol: corev1.ProtocolTCP})
+		if in.meteringHash != "" {
+			name := resources.MeteringShardConfigName(p)
+			volumes = append(volumes, corev1.Volume{Name: meteringVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+				Sources: []corev1.VolumeProjection{
+					{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: name}}},
+					{Secret: &corev1.SecretProjection{
+						LocalObjectReference: corev1.LocalObjectReference{Name: name},
+						Items:                []corev1.KeyToPath{{Key: kcp.MeteringAuditSecretKey, Path: resources.MeteringAuditKubeconfigKey}},
+					}},
+				},
+				DefaultMode: ptr.To[int32](secretMode),
+			}}})
+			mounts = append(mounts, readOnly(meteringVolume, kcp.MeteringShardConfigDir))
+		}
 		// kcp and its etcd run in this container too.
 		requests = corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("250m"),

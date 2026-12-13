@@ -15,12 +15,12 @@ limitations under the License.
 */
 
 // Package platform is the Platform controller. It does no work of its own:
-// it runs four sub-reconcilers in a fixed order and writes the Platform's
+// it runs five sub-reconcilers in a fixed order and writes the Platform's
 // status once per pass.
 //
 // # The contract of a sub-reconciler
 //
-// The order is identity, kcp, database, hub. Each implements SubReconciler
+// The order is identity, kcp, database, hub, metering. Each implements SubReconciler
 // in its own package below this one and owns one condition and one part of
 // status:
 //
@@ -28,6 +28,7 @@ limitations under the License.
 //	kcp       KCPReady       status.kcp, status.services.frontProxy
 //	database  DatabaseReady  status.database
 //	hub       HubReady       status.services.hub
+//	metering  MeteringReady  status.metering
 //
 // A sub-reconciler is given the Platform as the cache has it and changes it
 // in memory only. It writes its own part of status and nothing else: not the
@@ -46,6 +47,7 @@ limitations under the License.
 //	kcp       reads status.identity
 //	database  reads status.identity, status.kcp
 //	hub       reads status.identity, status.kcp, status.database
+//	metering  reads status.kcp, status.database
 //
 // "Complete" is checked: a sub-reconciler that returns Ready must have set
 // status.identity.issuerURL and clientID (identity); status.kcp.internalURL,
