@@ -416,6 +416,33 @@ tenants' workspaces is not decided here. A platform manager writes a
 `WorkspaceSeed` in the management console (Management, Seeds), which also
 shows the service's workspace and its objects (Management, Services).
 
+### Metering
+
+`spec.metering` installs [contrib-metering](https://github.com/railgrid/contrib-metering):
+plans, usage, limits and Stripe billing. The operator asks the hub for the
+workspace `root:railgrid:system:services:metering`, runs `metering init`
+there, runs the controller, the enforcement webhook and the audit sink next
+to the hub, provisions the ledger database from `spec.database`, and
+configures every kcp shard to call the webhook (as kcp's global validating
+webhook) and the audit sink. The image is not part of a release, so it is
+named here:
+
+```yaml
+spec:
+  metering:
+    image: ghcr.io/railgrid/contrib-metering:v0.0.14
+    defaultPlan: free
+    billing:                       # optional: without it nothing is sold
+      secretRef:
+        name: metering-stripe      # keys apiKey and webhookSecret
+```
+
+The Plans and the MeteringConfigs that say which resources count are yours
+to apply into the workspace, with the kubeconfig in
+`status.metering.kubeconfigSecretRef`; `docs/billing.md` in the Railgrid
+repository walks through Stripe. `MeteringReady` reports the install and is
+no part of `Ready`: metering fails open, so nothing waits for it.
+
 ## What is not deleted
 
 `helm uninstall` removes the operator and leaves the CRDs (`crds.keep`), and

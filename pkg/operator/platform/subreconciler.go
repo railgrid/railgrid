@@ -100,11 +100,12 @@ func (r Result) After(d time.Duration) Result {
 	return r
 }
 
-// SubReconcilers are the four parts of a Platform. The controller runs them
+// SubReconcilers are the five parts of a Platform. The controller runs them
 // in the order of the fields.
 type SubReconcilers struct {
 	Identity SubReconciler
 	KCP      SubReconciler
 	Database SubReconciler
 	Hub      SubReconciler
+	Metering SubReconciler
 }

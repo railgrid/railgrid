@@ -720,6 +720,181 @@ spec:
                 - message: exactly one of embedded, operator or external must be set
                   rule: '(has(self.embedded) ? 1 : 0) + (has(self.operator) ? 1 :
                     0) + (has(self.external) ? 1 : 0) == 1'
+              metering:
+                description: |-
+                  Metering installs contrib-metering as the platform's plans, usage,
+                  limits and billing service: a platform service the operator runs
+                  itself, in the kcp workspace root:railgrid:system:services:metering,
+                  and wires into every kcp shard as its global validating webhook and
+                  audit backend. Unset, there is no metering: Organizations have no
+                  Account, nothing is counted or limited, and nothing is sold.
+                properties:
+                  billing:
+                    description: |-
+                      Billing turns on selling plans through Stripe. Unset, plans limit
+                      and usage is counted, but nothing can be bought: a platform manager
+                      moves an Organization between plans.
+                    properties:
+                      resyncInterval:
+                        description: |-
+                          ResyncInterval is how often every subscription is re-read from
+                          Stripe, which repairs a lost webhook event. Unset, the controller's
+                          default (6h).
+                        type: string
+                      returnURL:
+                        description: |-
+                          ReturnURL is where Checkout and the Customer Portal send a user who
+                          was given no return address. Unset, spec.externalURL.
+                        maxLength: 2048
+                        type: string
+                      secretRef:
+                        description: |-
+                          SecretRef names the Secret, in the same namespace, with the Stripe
+                          credentials: a restricted API key under the key apiKey and the
+                          webhook destination's signing secret under webhookSecret. The
+                          destination's URL is spec.apiURL followed by /services/billing/webhook.
+                        properties:
+                          name:
+                            description: Name is the object's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                    required:
+                    - secretRef
+                    type: object
+                  databaseSecretRef:
+                    description: |-
+                      DatabaseSecretRef holds a postgres:// URL the controller keeps the
+                      usage ledger in. Unset, the operator provisions a database from
+                      spec.database, as it does for an add-on.
+                    properties:
+                      key:
+                        description: Key is the key in the Secret's data.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name is the Secret's name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                  defaultPlan:
+                    default: free
+                    description: |-
+                      DefaultPlan names the Plan a new Organization starts on. It is the
+                      controller's default plan and, unless spec.hub.meteringDefaultPlan
+                      says otherwise, the hub's. The Plan itself is the administrator's to
+                      apply.
+                    maxLength: 63
+                    type: string
+                  extraArgs:
+                    description: ExtraArgs are appended to the controller's command
+                      line as written.
+                    items:
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  image:
+                    description: |-
+                      Image is the contrib-metering image, a full image reference. It is
+                      not part of a Railgrid release, so the operator knows no default.
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  imagePullSecrets:
+                    description: |-
+                      ImagePullSecrets are the Secrets, in the same namespace, the image is
+                      pulled with.
+                    items:
+                      description: |-
+                        LocalObjectReference names an object in the namespace of the object that
+                        carries the reference.
+                      properties:
+                        name:
+                          description: Name is the object's name.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    maxItems: 8
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  resources:
+                    description: |-
+                      Resources are the controller container's resource requirements. The
+                      webhook and the audit sink get the operator's defaults.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                required:
+                - image
+                type: object
               version:
                 description: |-
                   Version is the Railgrid release to run. Every image the operator
@@ -917,6 +1092,37 @@ spec:
                     type: string
                   internalURL:
                     description: InternalURL is kcp's address for pods of the cluster.
+                    type: string
+                type: object
+              metering:
+                description: |-
+                  Metering is the metering installation, written by the metering
+                  sub-reconciler. Unset without spec.metering.
+                properties:
+                  kubeconfigSecretRef:
+                    description: |-
+                      KubeconfigSecretRef holds the kubeconfig metering runs with: an
+                      administrator of that workspace and nothing else. What an
+                      administrator applies into the workspace goes through it.
+                    properties:
+                      key:
+                        description: Key is the key in the Secret's data.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name is the Secret's name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                  workspacePath:
+                    description: |-
+                      WorkspacePath is the path of metering's kcp workspace: where the
+                      Plans and MeteringConfigs go.
                     type: string
                 type: object
               observedGeneration:

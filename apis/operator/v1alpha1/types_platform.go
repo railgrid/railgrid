@@ -43,6 +43,15 @@ const (
 	// PlatformConditionHubReady reports whether the hub is rolled out at
 	// spec.version and, when the operator manages routes, published.
 	PlatformConditionHubReady = "HubReady"
+
+	// PlatformConditionMeteringReady reports whether metering
+	// (spec.metering) is installed: its workspace exists, its three
+	// workloads are rolled out and kcp's shards are configured to call
+	// its webhook and audit sink. It is True for a Platform without
+	// metering, and it is no part of Ready: metering fails open, so a
+	// metering that is not ready holds back neither the add-ons nor the
+	// platform services that wait for Ready.
+	PlatformConditionMeteringReady = "MeteringReady"
 )
 
 // +kubebuilder:object:root=true
@@ -165,6 +174,102 @@ type PlatformSpec struct {
 	//
 	// +optional
 	Hub *PlatformHub `json:"hub,omitempty"`
+
+	// Metering installs contrib-metering as the platform's plans, usage,
+	// limits and billing service: a platform service the operator runs
+	// itself, in the kcp workspace root:railgrid:system:services:metering,
+	// and wires into every kcp shard as its global validating webhook and
+	// audit backend. Unset, there is no metering: Organizations have no
+	// Account, nothing is counted or limited, and nothing is sold.
+	//
+	// +optional
+	Metering *PlatformMetering `json:"metering,omitempty"`
+}
+
+// PlatformMetering is the metering installation an administrator asks for.
+// The Plans, and the MeteringConfigs that say which resources count, are
+// not here: an administrator applies them into metering's workspace with
+// the kubeconfig status.metering.kubeconfigSecretRef holds.
+type PlatformMetering struct {
+	// Image is the contrib-metering image, a full image reference. It is
+	// not part of a Railgrid release, so the operator knows no default.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	Image string `json:"image"`
+
+	// ImagePullSecrets are the Secrets, in the same namespace, the image is
+	// pulled with.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=8
+	ImagePullSecrets []LocalObjectReference `json:"imagePullSecrets,omitempty"`
+
+	// DefaultPlan names the Plan a new Organization starts on. It is the
+	// controller's default plan and, unless spec.hub.meteringDefaultPlan
+	// says otherwise, the hub's. The Plan itself is the administrator's to
+	// apply.
+	//
+	// +optional
+	// +kubebuilder:default=free
+	// +kubebuilder:validation:MaxLength=63
+	DefaultPlan string `json:"defaultPlan,omitempty"`
+
+	// DatabaseSecretRef holds a postgres:// URL the controller keeps the
+	// usage ledger in. Unset, the operator provisions a database from
+	// spec.database, as it does for an add-on.
+	//
+	// +optional
+	DatabaseSecretRef *SecretKeyReference `json:"databaseSecretRef,omitempty"`
+
+	// Billing turns on selling plans through Stripe. Unset, plans limit
+	// and usage is counted, but nothing can be bought: a platform manager
+	// moves an Organization between plans.
+	//
+	// +optional
+	Billing *MeteringBilling `json:"billing,omitempty"`
+
+	// Resources are the controller container's resource requirements. The
+	// webhook and the audit sink get the operator's defaults.
+	//
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// ExtraArgs are appended to the controller's command line as written.
+	//
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	ExtraArgs []string `json:"extraArgs,omitempty"`
+}
+
+// MeteringBilling is Stripe subscription billing: the controller runs with
+// the Stripe usage backend and sells the Plans that name a Stripe Price.
+type MeteringBilling struct {
+	// SecretRef names the Secret, in the same namespace, with the Stripe
+	// credentials: a restricted API key under the key apiKey and the
+	// webhook destination's signing secret under webhookSecret. The
+	// destination's URL is spec.apiURL followed by /services/billing/webhook.
+	//
+	// +kubebuilder:validation:Required
+	SecretRef LocalObjectReference `json:"secretRef"`
+
+	// ReturnURL is where Checkout and the Customer Portal send a user who
+	// was given no return address. Unset, spec.externalURL.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	ReturnURL string `json:"returnURL,omitempty"`
+
+	// ResyncInterval is how often every subscription is re-read from
+	// Stripe, which repairs a lost webhook event. Unset, the controller's
+	// default (6h).
+	//
+	// +optional
+	ResyncInterval *metav1.Duration `json:"resyncInterval,omitempty"`
 }
 
 // PlatformKCP is the source of kcp.
@@ -665,6 +770,28 @@ type PlatformStatus struct {
 	//
 	// +optional
 	Services *PlatformServicesStatus `json:"services,omitempty"`
+
+	// Metering is the metering installation, written by the metering
+	// sub-reconciler. Unset without spec.metering.
+	//
+	// +optional
+	Metering *PlatformMeteringStatus `json:"metering,omitempty"`
+}
+
+// PlatformMeteringStatus is where metering is.
+type PlatformMeteringStatus struct {
+	// WorkspacePath is the path of metering's kcp workspace: where the
+	// Plans and MeteringConfigs go.
+	//
+	// +optional
+	WorkspacePath string `json:"workspacePath,omitempty"`
+
+	// KubeconfigSecretRef holds the kubeconfig metering runs with: an
+	// administrator of that workspace and nothing else. What an
+	// administrator applies into the workspace goes through it.
+	//
+	// +optional
+	KubeconfigSecretRef *SecretKeyReference `json:"kubeconfigSecretRef,omitempty"`
 }
 
 // PlatformIdentityStatus is the resolved issuer.

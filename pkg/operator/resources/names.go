@@ -54,6 +54,21 @@ const (
 	TLSCertKey = "tls.crt"
 	TLSKeyKey  = "tls.key"
 	CACertKey  = "ca.crt"
+
+	// MeteringAdminTokenKey holds the bearer token of metering's operator
+	// API, in MeteringAdminTokenSecretName.
+	MeteringAdminTokenKey = "token"
+
+	// MeteringAdmissionConfigKey, MeteringWebhookConfigKey and
+	// MeteringAuditPolicyKey are the files of MeteringShardConfigName's
+	// ConfigMap. MeteringAuditKubeconfigKey is the file name the audit
+	// backend's kubeconfig is mounted and documented under; the Secret of
+	// MeteringShardConfigName stores it under KubeconfigKey, the key
+	// kcp-operator's audit webhook expects.
+	MeteringAdmissionConfigKey = "admission.yaml"
+	MeteringWebhookConfigKey   = "globalwebhook.yaml"
+	MeteringAuditPolicyKey     = "audit-policy.yaml"
+	MeteringAuditKubeconfigKey = "audit-webhook.kubeconfig"
 )
 
 // maxNameLength is the longest name every kind the operator creates accepts:
@@ -245,6 +260,69 @@ func KCPAddonClientCertSecretName(platform *operatorv1alpha1.Platform) string {
 // Dex serves with, signed by the internal authority.
 func DexServingCertSecretName(platform *operatorv1alpha1.Platform) string {
 	return platformName(platform, "dex-tls")
+}
+
+// MeteringControllerName is metering's controller: its Deployment and the
+// Service in front of it (the operator API and portal the hub calls).
+func MeteringControllerName(platform *operatorv1alpha1.Platform) string {
+	return platformName(platform, "metering")
+}
+
+// MeteringWebhookName is metering's enforcement webhook: its Deployment and
+// Service, which every kcp shard calls as its global validating webhook.
+func MeteringWebhookName(platform *operatorv1alpha1.Platform) string {
+	return platformName(platform, "metering-webhook")
+}
+
+// MeteringAuditName is metering's audit sink: its Deployment and Service,
+// every kcp shard's audit webhook backend.
+func MeteringAuditName(platform *operatorv1alpha1.Platform) string {
+	return platformName(platform, "metering-audit")
+}
+
+// MeteringKubeconfigSecretName is the Secret with the kubeconfig metering
+// runs with under KubeconfigKey: an administrator of its workspace, minted
+// by the hub for the SystemWorkspace.
+func MeteringKubeconfigSecretName(platform *operatorv1alpha1.Platform) string {
+	return platformName(platform, "metering-kubeconfig")
+}
+
+// MeteringAdminTokenSecretName is the Secret with the bearer token of the
+// controller's operator API under MeteringAdminTokenKey. init publishes the
+// same token into metering's workspace, where the hub reads it.
+func MeteringAdminTokenSecretName(platform *operatorv1alpha1.Platform) string {
+	return platformName(platform, "metering-admin")
+}
+
+// MeteringDatabaseSecretName is the Secret with the controller's postgres://
+// URL under DatabaseURLKey, when the operator provisions the database.
+func MeteringDatabaseSecretName(platform *operatorv1alpha1.Platform) string {
+	return platformName(platform, "metering-db")
+}
+
+// MeteringDatabaseJobName is the Job that creates metering's role and
+// database for the inputs that hash to hash, named as AddonDatabaseJobName
+// names an add-on's.
+func MeteringDatabaseJobName(platform *operatorv1alpha1.Platform, hash string) string {
+	if len(hash) > 10 {
+		hash = hash[:10]
+	}
+	return platformName(platform, "metering-db-"+hash)
+}
+
+// MeteringWebhookCertSecretName is the Secret with the certificate the
+// enforcement webhook serves with, signed by the internal authority, whose
+// certificate is the shards' caBundle.
+func MeteringWebhookCertSecretName(platform *operatorv1alpha1.Platform) string {
+	return platformName(platform, "metering-webhook-tls")
+}
+
+// MeteringShardConfigName is what a kcp shard mounts to call metering: a
+// ConfigMap with the AdmissionConfiguration, the
+// ValidatingWebhookConfiguration it points at and the audit policy, and a
+// Secret of the same name with the audit backend's kubeconfig.
+func MeteringShardConfigName(platform *operatorv1alpha1.Platform) string {
+	return platformName(platform, "metering-shard")
 }
 
 // RouteName is the HTTPRoute that publishes a component of the Platform, and

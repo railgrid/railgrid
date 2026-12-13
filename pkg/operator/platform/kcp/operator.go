@@ -187,6 +187,16 @@ func (r *reconciler) reconcileOperator(ctx context.Context, p *operatorv1alpha1.
 		return platform.Result{}, err
 	}
 
+	// Every shard mounts what has it call metering.
+	config, err := r.meteringConfig(ctx, p)
+	if err != nil {
+		return platform.Result{}, err
+	}
+	meteringHash, err := r.applyMeteringShardConfig(ctx, p, config)
+	if err != nil {
+		return platform.Result{}, err
+	}
+
 	shards := p.Spec.KCP.Operator.Shards
 	if shards < 1 {
 		shards = 1
@@ -203,14 +213,24 @@ func (r *reconciler) reconcileOperator(ctx context.Context, p *operatorv1alpha1.
 	if ownsIssuer(p) {
 		objects = append(objects, &desired{gvk: issuerGVK, name: resources.KCPIssuerName(p), spec: map[string]any{"selfSigned": map[string]any{}}})
 	}
+	// Without metering the hash annotation goes, with the rest of the
+	// wiring.
+	var removePaths [][]string
+	if meteringHash == "" {
+		removePaths = [][]string{meteringHashAnnotationPath}
+	}
 	objects = append(objects, &desired{
-		gvk: rootShardGVK, name: resources.KCPRootShardName(p), spec: withImage(rootShardSpec(p, external.Hostname(), host, port, trust.Hash), image), available: true,
+		gvk: rootShardGVK, name: resources.KCPRootShardName(p), available: true, removePaths: removePaths,
+		spec: withMetering(withImage(rootShardSpec(p, external.Hostname(), host, port, trust.Hash), image), p, meteringHash),
 	})
 	wanted := map[string]bool{}
 	for i := int32(1); i < shards; i++ {
 		name := resources.KCPShardName(p, i)
 		wanted[name] = true
-		objects = append(objects, &desired{gvk: shardGVK, name: name, spec: withImage(shardSpec(p, name, trust.Hash), image), available: true})
+		objects = append(objects, &desired{
+			gvk: shardGVK, name: name, available: true, removePaths: removePaths,
+			spec: withMetering(withImage(shardSpec(p, name, trust.Hash), image), p, meteringHash),
+		})
 	}
 	objects = append(objects,
 		&desired{gvk: frontProxyGVK, name: resources.KCPFrontProxyName(p), spec: withImage(frontProxySpec(p), image), available: true},
@@ -224,6 +244,9 @@ func (r *reconciler) reconcileOperator(ctx context.Context, p *operatorv1alpha1.
 			obj.SetLabels(resources.MergeLabels(obj.GetLabels(), resources.Labels(p, resources.ComponentKCP)))
 			spec, _, _ := unstructured.NestedMap(obj.Object, "spec")
 			obj.Object["spec"] = merge(spec, d.spec)
+			for _, path := range d.removePaths {
+				unstructured.RemoveNestedField(obj.Object, append([]string{"spec"}, path...)...)
+			}
 			return nil
 		}); err != nil {
 			return platform.Result{}, fmt.Errorf("%s %s: %w", d.gvk.Kind, d.name, err)
@@ -311,6 +334,10 @@ type desired struct {
 	// available is whether KCPReady waits for the object's Available
 	// condition.
 	available bool
+
+	// removePaths are fields, under spec, that are removed after spec is
+	// merged in: entries of maps that merge would leave alone.
+	removePaths [][]string
 }
 
 // rootShardSpec is the RootShard: kcp's first shard and the root of its PKI.

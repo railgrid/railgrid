@@ -169,6 +169,11 @@ const (
 	// not written kcp's admin kubeconfig into its Secret.
 	ReasonAdminKubeconfigNotPublished = "AdminKubeconfigNotPublished"
 
+	// ReasonMeteringShardConfigNotFound: the hub runs embedded kcp, the
+	// Platform has metering, and the ConfigMap or the Secret the kcp
+	// sub-reconciler writes for kcp to call metering is not there yet.
+	ReasonMeteringShardConfigNotFound = "MeteringShardConfigNotFound"
+
 	// ReasonGatewayAPINotServed: the operator manages the routes and the
 	// cluster does not serve the Gateway API kinds the console's route needs.
 	ReasonGatewayAPINotServed = "GatewayAPINotServed"
@@ -280,6 +285,11 @@ type inputs struct {
 	// against the system roots.
 	identityCA     *operatorv1alpha1.SecretKeyReference
 	identityCAHash string
+	// meteringHash is the hash of what embedded kcp reads to call
+	// metering: the ConfigMap and the Secret
+	// resources.MeteringShardConfigName. Empty, the hub is not embedded or
+	// the Platform has no metering, and kcp calls nothing.
+	meteringHash string
 	// coreAddons are the names of the Platform's add-ons, sorted.
 	coreAddons []string
 	// appFrameSources are the frame-src sources of the applications the
@@ -385,6 +395,18 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 		in.kcpCertHash = kcpCert.Hash
 		if kcpCert.RenewAt.Before(renewAt) {
 			renewAt = kcpCert.RenewAt
+		}
+		if p.Spec.Metering != nil {
+			hash, err := r.meteringShardConfigHash(ctx, p)
+			if err != nil {
+				return platform.Result{}, err
+			}
+			if hash == "" {
+				name := resources.MeteringShardConfigName(p)
+				return platform.NotReady(ReasonMeteringShardConfigNotFound, fmt.Sprintf(
+					"ConfigMap and Secret %s/%s, with which embedded kcp calls metering, are not there yet: the kcp sub-reconciler writes them", p.Namespace, name)), nil
+			}
+			in.meteringHash = hash
 		}
 	} else {
 		ref := p.Status.KCP.AdminKubeconfigSecretRef
@@ -562,6 +584,44 @@ func (r *reconciler) secretKeyHash(ctx context.Context, p *operatorv1alpha1.Plat
 	}
 	sum := sha256.Sum256(value)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// meteringShardConfigHash is the hash of the ConfigMap and the Secret
+// resources.MeteringShardConfigName, which the kcp sub-reconciler writes;
+// empty while either is missing.
+func (r *reconciler) meteringShardConfigHash(ctx context.Context, p *operatorv1alpha1.Platform) (string, error) {
+	key := types.NamespacedName{Namespace: p.Namespace, Name: resources.MeteringShardConfigName(p)}
+	var configMap corev1.ConfigMap
+	var secret corev1.Secret
+	for _, obj := range []client.Object{&configMap, &secret} {
+		if err := r.deps.Client.Get(ctx, key, obj); err != nil {
+			if apierrors.IsNotFound(err) {
+				return "", nil
+			}
+			return "", fmt.Errorf("reading %T %s: %w", obj, key, err)
+		}
+	}
+	sum := sha256.New()
+	for _, data := range []map[string][]byte{stringData(configMap.Data), secret.Data} {
+		keys := make([]string, 0, len(data))
+		for k := range data {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			_, _ = fmt.Fprintf(sum, "%s\x00%s\x00", k, data[k])
+		}
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// stringData is a ConfigMap's data as a Secret's.
+func stringData(data map[string]string) map[string][]byte {
+	out := make(map[string][]byte, len(data))
+	for k, v := range data {
+		out[k] = []byte(v)
+	}
+	return out
 }
 
 // addons are the names of the PlatformAddons that name the Platform, and the
