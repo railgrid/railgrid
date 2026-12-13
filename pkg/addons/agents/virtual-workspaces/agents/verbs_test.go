@@ -54,19 +54,25 @@ func newFixture(objects ...client.Object) fixture {
 	}
 }
 
-// call serves one verb as kcp would forward it, after the framework decided
-// alice may.
-func (f fixture) call(t *testing.T, method, resource, name, verb, tail, body string) *httptest.ResponseRecorder {
+// callAs serves one verb as kcp would forward it for userName.
+func (f fixture) callAs(t *testing.T, userName, method, resource, name, verb, tail, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(method, "/", strings.NewReader(body))
 	ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
 		Cluster: fakes.Cluster, Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version,
 		Resource: resource, Name: name, Verb: verb, Tail: tail,
 	})
-	ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: "alice"})
+	ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: userName})
 	w := httptest.NewRecorder()
 	f.server.ServeHTTP(w, r.WithContext(ctx))
 	return w
+}
+
+// call serves one verb as kcp would forward it, after the framework decided
+// alice may.
+func (f fixture) call(t *testing.T, method, resource, name, verb, tail, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return f.callAs(t, "alice", method, resource, name, verb, tail, body)
 }
 
 func agent() *agentsv1alpha1.Agent {
@@ -110,6 +116,29 @@ func TestRunStartsARunOnceForAKey(t *testing.T) {
 	}
 }
 
+func TestRunRejectsPrivateSessionID(t *testing.T) {
+	f := newFixture(agent())
+	ctx := context.Background()
+	scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: "helper", OwnerUID: "agent-uid"}
+	priv, err := f.turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, who := range []string{"bob", "alice"} {
+		w := f.callAs(t, who, http.MethodPost, "agents", "helper", "run", "", `{"task":"check","sessionId":"`+priv.ID+`"}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s run targeting private session = %d %s, want 400", who, w.Code, w.Body)
+		}
+	}
+	var list agentsv1alpha1.RunList
+	if err := f.client.List(ctx, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 0 {
+		t.Fatalf("runs created for rejected private session = %+v", list.Items)
+	}
+}
+
 func TestInboxListsTheAgentsPendingRequests(t *testing.T) {
 	f := newFixture(agent())
 	ctx := context.Background()
@@ -134,8 +163,54 @@ func TestInboxListsTheAgentsPendingRequests(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
 		t.Fatalf("inbox: %d %s", w.Code, w.Body)
 	}
-	if len(out.Items) != 1 || out.Items[0].RunID != "helper-1" || out.Items[0].Kind != "approval" || out.Items[0].Prompt != "merge PR #42?" {
+	if len(out.Items) != 1 || out.Items[0].RunID != "helper-1" || out.Items[0].Kind != "approval" || out.Items[0].Prompt != "merge PR #42?" || out.Items[0].Visibility != string(assistant.VisibilityShared) {
 		t.Errorf("inbox = %+v", out.Items)
+	}
+
+	// Alice's private session request appears in Alice's inbox with visibility=private,
+	// but is hidden from Bob's inbox.
+	privSess, err := f.turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	privTurn, _, err := f.turns.CreateTurn(ctx, assistant.Turn{Cluster: fakes.Cluster, SessionID: privSess.ID, Actor: "alice", Status: assistant.TurnWaiting})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.turns.CreateRequest(ctx, assistant.Request{Scope: scope, SessionID: privSess.ID, TurnID: privTurn.ID,
+		Kind: assistant.RequestInput, Prompt: "alice private question?", State: assistant.RequestPending}); err != nil {
+		t.Fatal(err)
+	}
+
+	wAlice := f.callAs(t, "alice", http.MethodGet, "agents", "helper", "inbox", "", "")
+	var outAlice struct {
+		Items []inboxItem `json:"items"`
+	}
+	if err := json.Unmarshal(wAlice.Body.Bytes(), &outAlice); err != nil || wAlice.Code != http.StatusOK {
+		t.Fatalf("alice inbox: %d %s", wAlice.Code, wAlice.Body)
+	}
+	if len(outAlice.Items) != 2 {
+		t.Fatalf("alice inbox count = %d, want 2: %+v", len(outAlice.Items), outAlice.Items)
+	}
+	var sawPrivate bool
+	for _, it := range outAlice.Items {
+		if it.SessionID == privSess.ID && it.Visibility == string(assistant.VisibilityPrivate) {
+			sawPrivate = true
+		}
+	}
+	if !sawPrivate {
+		t.Fatalf("alice inbox missing private item with visibility=private: %+v", outAlice.Items)
+	}
+
+	wBob := f.callAs(t, "bob", http.MethodGet, "agents", "helper", "inbox", "", "")
+	var outBob struct {
+		Items []inboxItem `json:"items"`
+	}
+	if err := json.Unmarshal(wBob.Body.Bytes(), &outBob); err != nil || wBob.Code != http.StatusOK {
+		t.Fatalf("bob inbox: %d %s", wBob.Code, wBob.Body)
+	}
+	if len(outBob.Items) != 1 || outBob.Items[0].SessionID != session.ID {
+		t.Fatalf("bob inbox leaked private item: %+v", outBob.Items)
 	}
 }
 

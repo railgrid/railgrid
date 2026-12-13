@@ -1,4 +1,4 @@
-export type ThreadGroupBy = 'project' | 'agent' | 'none'
+export type ThreadGroupBy = 'project' | 'agent' | 'visibility' | 'none'
 export type ThreadSortBy = 'updated' | 'created' | 'title' | 'manual'
 export type ThreadSubtitleMode = 'agent' | 'project' | 'none'
 
@@ -23,7 +23,7 @@ function prefsStorageKey(cluster: string, userKey: string): string {
 }
 
 function isGroupBy(v: unknown): v is ThreadGroupBy {
-  return v === 'project' || v === 'agent' || v === 'none'
+  return v === 'project' || v === 'agent' || v === 'visibility' || v === 'none'
 }
 
 function isSortBy(v: unknown): v is ThreadSortBy {

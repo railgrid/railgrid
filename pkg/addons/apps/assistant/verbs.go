@@ -273,6 +273,10 @@ func (a *Assistant) editSessionShared(w http.ResponseWriter, r *http.Request, ca
 		verbs.WriteError(w, r, call, verr)
 		return
 	}
+	if v, _ := in["visibility"].(string); v != "" && v != string(assistant.VisibilityPrivate) {
+		verbs.WriteError(w, r, call, verbs.BadRequest("an App Studio session is private to the person who starts it"))
+		return
+	}
 	if settings, ok := in["settings"].(map[string]any); ok {
 		if mode, ok := settings["approvalMode"].(string); ok {
 			if _, err := parseApprovalMode(mode); err != nil {

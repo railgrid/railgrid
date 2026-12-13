@@ -156,6 +156,25 @@ func TestInboxCommands(t *testing.T) {
 	if len(list.Items) != 0 {
 		t.Errorf("a command made %d runs", len(list.Items))
 	}
+
+	// Requests from private sessions are ignored by /inbox and /approve.
+	privSess, err := f.turns.CreateSession(context.Background(), assistant.Session{Scope: f.scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	privTurn, _, err := f.turns.CreateTurn(context.Background(), assistant.Turn{Cluster: fakes.Cluster, SessionID: privSess.ID, Actor: "alice", Status: assistant.TurnWaiting})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.turns.CreateRequest(context.Background(), assistant.Request{Scope: f.scope, SessionID: privSess.ID, TurnID: privTurn.ID, Kind: assistant.RequestApproval, CallID: "secret", Prompt: "PRIVATE_APPROVAL"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.say(t, "/inbox"); !strings.Contains(got, "Nothing needs your attention") || strings.Contains(got, "PRIVATE_APPROVAL") {
+		t.Errorf("channel /inbox leaked private request: %q", got)
+	}
+	if got := f.say(t, "/approve"); !strings.Contains(got, "Nothing is pending") {
+		t.Errorf("channel /approve acted on private request: %q", got)
+	}
 }
 
 func TestNewStartsAFreshSession(t *testing.T) {

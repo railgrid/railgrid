@@ -167,7 +167,7 @@ the session's journal (server-sent events, `?sessionID=&afterSequence=`).
 |------|-------|--------|
 | `sessions` | `{archived?, limit?, continue?}` | `{items, continue}` |
 | `create-session` | `{id?, title?, visibility?}` | the session |
-| `edit-session` | `{sessionID, title?, model?, archived?}` | the session |
+| `edit-session` | `{sessionID, title?, visibility?, model?, archived?}` | the session (one-way `private` -> `shared` promotion) |
 | `discard-session` | `{sessionID}` | `{}`; refused while a turn is active |
 | `items` | `{sessionID, after?, before?, limit?}` | `{items}`: the transcript |
 | `GET events` | `?sessionID=` | the journal, streamed |
@@ -178,10 +178,12 @@ the session's journal (server-sent events, `?sessionID=&afterSequence=`).
 | `respond` | `{sessionID, requestID, approved? \| answer?, note?}` | `{request}`: what `inbox` lists |
 | `turn-status` | `{sessionID, turnID?}` | `{turn, requests}` |
 
-An Agent's sessions are shared: whoever may call a chat verb on the Agent
-sees and acts in them (a session created `private` is its creator's). A
-Run's turn runs in the session the Run names, else in one of its own named
-`run-<run>`; a Schedule continues one session, a channel's chat its own.
+An Agent's human chat sessions start `private` to their creator (a caller
+may pass `visibility: "shared"` on `create-session`, or promote one-way from
+`private` to `shared` via `edit-session`). Shared sessions let everyone who may
+call a chat verb on the Agent see and act in them. A Run's turn runs in the
+session the Run names, else in a shared session of its own named `run-<run>`; a
+Schedule continues one shared session, a channel's chat its own shared session.
 
 ### What a turn runs with
 
@@ -676,7 +678,7 @@ reaches, configured as the code add-on's store is (`AGENTS_S3_ENDPOINT`,
   a session of the Agent, idempotent by client request id), `Interrupt` (a
   Run's cancel) and `Verbs()` (the engine's verbs, served next to the
   add-on's own).
-- `engine.Hooks` is what the engine calls: shared session visibility,
+- `engine.Hooks` is what the engine calls: private-by-default session visibility,
   `PrepareTurn` (the Agent's spec as a `TurnPlan`: model and fallbacks,
   system prompt, skills, tool connections and approvals for the kind of turn,
   memory notes, limits, a workspace reader and the Agent's token, after a

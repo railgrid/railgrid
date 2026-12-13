@@ -189,11 +189,12 @@ type sessionInput struct {
 }
 
 type editSessionInput struct {
-	SessionID string          `json:"sessionID"`
-	Title     *string         `json:"title,omitempty"`
-	Model     *string         `json:"model,omitempty"`
-	Settings  json.RawMessage `json:"settings,omitempty"`
-	Archived  *bool           `json:"archived,omitempty"`
+	SessionID  string                `json:"sessionID"`
+	Title      *string               `json:"title,omitempty"`
+	Visibility *assistant.Visibility `json:"visibility,omitempty"`
+	Model      *string               `json:"model,omitempty"`
+	Settings   json.RawMessage       `json:"settings,omitempty"`
+	Archived   *bool                 `json:"archived,omitempty"`
 }
 
 // itemsInput configures the "items" snapshot verb: omitting both After and
@@ -284,7 +285,7 @@ func (h *handler) verb(name string) verbFunc {
 				return nil, err
 			}
 			return e.EditSession(ctx, c.scope, c.viewer, in.SessionID, store.SessionUpdate{
-				Title: in.Title, Model: in.Model, Settings: in.Settings, Archived: in.Archived,
+				Title: in.Title, Visibility: in.Visibility, Model: in.Model, Settings: in.Settings, Archived: in.Archived,
 			})
 		}
 	case DiscardSession:

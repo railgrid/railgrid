@@ -129,9 +129,10 @@ func New(opts Options) (*Adapter, error) {
 			// No status hooks: a turn's changes reach its Run through the
 			// assistant store's turn feed (store.WatchTurns), which wakes the
 			// Run reconciler on the leader, whichever replica runs the turn.
-			Policy:      a.policy,
-			PrepareTurn: a.prepare,
-			OnTurnEnd:   a.onTurnEnd,
+			Policy:          a.policy,
+			PrepareTurn:     a.prepare,
+			OnTurnEnd:       a.onTurnEnd,
+			OnSessionEdited: a.onSessionEdited,
 		},
 	})
 	if err != nil {
@@ -185,11 +186,24 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 	if id == "" && req.ClientRequestID != "" {
 		id = ownSession(req.ClientRequestID)
 	}
-	switch _, err := a.engine.Session(ctx, req.Scope, viewer, id); {
+	switch sess, err := a.engine.Session(ctx, req.Scope, viewer, id); {
 	case id != "" && err == nil:
+		if sess.Visibility != assistant.VisibilityShared {
+			return assistant.Turn{}, fmt.Errorf("%w: runs cannot continue a private session", assistantengine.ErrInvalid)
+		}
 	case id == "" || errors.Is(err, assistantstore.ErrNotFound):
-		session, err := a.engine.CreateSession(ctx, req.Scope, viewer, assistantengine.SessionSpec{ID: id, Title: title(req.Title), CreatedBy: actor})
-		if err != nil && !errors.Is(err, assistantstore.ErrExists) {
+		session, err := a.engine.CreateSession(ctx, req.Scope, viewer, assistantengine.SessionSpec{
+			ID: id, Title: title(req.Title), Visibility: assistant.VisibilityShared, CreatedBy: actor,
+		})
+		if errors.Is(err, assistantstore.ErrExists) {
+			existing, gerr := a.engine.Session(ctx, req.Scope, viewer, id)
+			if gerr != nil {
+				return assistant.Turn{}, fmt.Errorf("reading existing session for run: %w", gerr)
+			}
+			if existing.Visibility != assistant.VisibilityShared {
+				return assistant.Turn{}, fmt.Errorf("%w: runs cannot continue a private session", assistantengine.ErrInvalid)
+			}
+		} else if err != nil {
 			return assistant.Turn{}, fmt.Errorf("creating the run's session: %w", err)
 		}
 		if id == "" {
@@ -223,9 +237,9 @@ func (a *Adapter) Respond(ctx context.Context, scope assistant.Scope, sessionID,
 	return a.engine.Respond(ctx, scope, system(by), sessionID, requestID, resp)
 }
 
-// policy: an Agent's sessions are shared with everyone who may get the
-// Agent, and everyone kcp let through to a chat verb may act in them. A
-// private session (create-session can ask for one) is its creator's.
+// policy: human chat sessions start private to their creator (create-session
+// can choose shared, or edit-session can promote private -> shared one-way).
+// Shared sessions allow everyone kcp let through to a chat verb to act.
 func (a *Adapter) policy(assistant.Scope) assistantengine.Policy {
 	return assistantengine.Policy{
 		Visibility: a.hooks.DefaultVisibility(),
@@ -233,6 +247,63 @@ func (a *Adapter) policy(assistant.Scope) assistantengine.Policy {
 			return v.System || (v.User != "" && (s.Visibility == assistant.VisibilityShared || v.User == s.CreatedBy))
 		},
 	}
+}
+
+// onSessionEdited cascades a one-way private -> shared promotion to any
+// private Side Questions attached to the promoted parent session.
+// It also allows the creator (or system) to retry a shared edit-session call to
+// promote any straggling private Side Questions.
+func (a *Adapter) onSessionEdited(ctx context.Context, viewer assistant.Viewer, before, after assistant.Session, update assistantstore.SessionUpdate) error {
+	if _, isSQ := parseSideQuestionSettings(after.Settings); isSQ {
+		return nil
+	}
+	isPromotion := before.Visibility == assistant.VisibilityPrivate && after.Visibility == assistant.VisibilityShared
+	isRetry := before.Visibility == assistant.VisibilityShared &&
+		after.Visibility == assistant.VisibilityShared &&
+		update.Visibility != nil &&
+		*update.Visibility == assistant.VisibilityShared &&
+		(viewer.System || (viewer.User != "" && viewer.User == after.CreatedBy))
+	if !isPromotion && !isRetry {
+		return nil
+	}
+	var toPromote []string
+	for _, archived := range []bool{false, true} {
+		continueToken := ""
+		for {
+			page, err := a.engine.Sessions(ctx, after.Scope, viewer, assistantstore.ListSessionsOptions{
+				Archived: archived,
+				Limit:    assistantstore.MaxLimit,
+				Continue: continueToken,
+			})
+			if err != nil {
+				return err
+			}
+			for _, sess := range page.Sessions {
+				if sess.ID == after.ID || sess.Visibility != assistant.VisibilityPrivate {
+					continue
+				}
+				sq, ok := parseSideQuestionSettings(sess.Settings)
+				if !ok || strings.TrimSpace(sq.ParentSessionID) != after.ID {
+					continue
+				}
+				toPromote = append(toPromote, sess.ID)
+			}
+			if page.Continue == "" {
+				break
+			}
+			continueToken = page.Continue
+		}
+	}
+	shared := assistant.VisibilityShared
+	var errs []error
+	for _, id := range toPromote {
+		if _, err := a.engine.EditSession(ctx, after.Scope, viewer, id, assistantstore.SessionUpdate{
+			Visibility: &shared,
+		}); err != nil && !errors.Is(err, assistantstore.ErrNotFound) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // scope is the Agent a chat verb is on, read as the add-on: its workspace,

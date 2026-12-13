@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { AppWindow, Clock, Folder } from 'lucide-vue-next'
+import { AppWindow, Clock, Folder, Lock, Users } from 'lucide-vue-next'
 import ProviderBrandIcon from './ProviderBrandIcon.vue'
 import type { ProviderBrand } from '../providerBrand'
 
@@ -17,6 +17,8 @@ const props = defineProps<{
   providerBrand: ProviderBrand | null
   updatedLabel: string
   archived: boolean
+  visibility?: 'private' | 'shared'
+  creatorLabel?: string
 }>()
 
 const cardStyle = computed<Record<string, string> | null>(() => {
@@ -71,6 +73,14 @@ const cardStyle = computed<Record<string, string> | null>(() => {
         <div v-if="updatedLabel" class="agents-thread-hover-card__row">
           <Clock :size="13" :stroke-width="1.75" class="agents-thread-hover-card__icon" aria-hidden="true" />
           <span class="agents-thread-hover-card__text">{{ updatedLabel }}</span>
+        </div>
+        <div class="agents-thread-hover-card__row" data-testid="thread-hover-visibility">
+          <Users v-if="visibility === 'shared'" :size="13" :stroke-width="1.75" class="agents-thread-hover-card__icon" aria-hidden="true" />
+          <Lock v-else :size="13" :stroke-width="1.75" class="agents-thread-hover-card__icon" aria-hidden="true" />
+          <span class="agents-thread-hover-card__text">
+            {{ visibility === 'shared' ? 'Shared with workspace' : 'Private' }}
+            <template v-if="creatorLabel"> · {{ creatorLabel }}</template>
+          </span>
         </div>
       </div>
     </aside>

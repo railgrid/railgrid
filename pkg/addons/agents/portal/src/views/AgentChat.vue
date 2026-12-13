@@ -78,6 +78,8 @@ import AgentApprovalCard from '../components/AgentApprovalCard.vue'
 import AgentBlockedState from '../components/AgentBlockedState.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
+import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
+import { isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
@@ -94,8 +96,8 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // the composer waits for it. not-ready: a turn was refused as not ready.
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -773,6 +775,9 @@ function createConversation(): void {
   draftReasoningEffortByModel.value = {}
   modelSaveError.value = ''
   lastModelSaveAction.value = null
+  draftVisibilityCustomized.value = false
+  draftVisibility.value = defaultDraftVisibility.value
+  visibilitySaveError.value = ''
   sessionID.value = ''
   openSession('')
   if (props.threadId && !props.sideQuestion) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' })
@@ -1001,10 +1006,15 @@ async function deleteSession(id = sessionID.value): Promise<void> {
     toast('info', 'Stop the running turn before deleting this chat.')
     return
   }
+  const target = sessions.value.find(item => item.id === id)
+    ?? (id === sessionID.value ? effectiveActiveSession.value : undefined)
+  const isShared = target?.visibility === 'shared'
   const authority = captureAuthority()
   const ok = await confirmDialog({
     title: 'Delete this chat?',
-    message: 'The transcript is removed for everyone who can see this agent’s chats.',
+    message: isShared
+      ? 'The transcript is removed for everyone in this workspace.'
+      : 'This private chat and its transcript will be permanently deleted.',
     danger: true,
     confirmLabel: 'Delete',
   })
@@ -1344,6 +1354,115 @@ function navigateForFailure(_target: FailureRecoveryTarget): void {
   emit('navigate', { kind: 'agent', name: props.name, tab: 'config' })
 }
 
+// ---- per-thread visibility ---------------------------------------------------
+
+const defaultDraftVisibility = computed<'private' | 'shared'>(() =>
+  props.initialVisibility ?? (props.pendingProject ? 'shared' : 'private'),
+)
+const draftVisibility = ref<'private' | 'shared'>(defaultDraftVisibility.value)
+const draftVisibilityCustomized = ref(false)
+const visibilitySaving = ref(false)
+const visibilitySaveError = ref('')
+
+watch([defaultDraftVisibility, sessionID], ([nextDefault, id]) => {
+  visibilitySaveError.value = ''
+  if (!id && !draftVisibilityCustomized.value) {
+    draftVisibility.value = nextDefault
+  }
+}, { immediate: true })
+
+function selectDraftVisibility(next: 'private' | 'shared'): void {
+  if (sessionID.value) return
+  draftVisibility.value = next
+  draftVisibilityCustomized.value = true
+  visibilitySaveError.value = ''
+}
+
+const activeSessionKnown = computed(() =>
+  !sessionID.value || Boolean(effectiveActiveSession.value),
+)
+const activeSessionVisibility = computed<'private' | 'shared'>(() => {
+  if (!sessionID.value) return draftVisibility.value
+  return effectiveActiveSession.value?.visibility === 'shared' ? 'shared' : 'private'
+})
+const activeSessionCreatedBy = computed(() => (effectiveActiveSession.value?.createdBy ?? '').trim())
+const activeSessionCreatedByLabel = computed(() => {
+  const creator = activeSessionCreatedBy.value
+  if (!creator) return ''
+  return authorLabel(creator, user.value)
+})
+const canShareActiveSession = computed(() => {
+  if (!sessionID.value || !effectiveActiveSession.value || activeSessionVisibility.value !== 'private') return false
+  return isSessionCreator(activeSessionCreatedBy.value, user.value)
+})
+const activeSessionHasAttachments = computed(() =>
+  messages.value.some(m => (m.attachments?.length ?? 0) > 0),
+)
+
+let lastSyncedSessionSig = ''
+watch([sessionID, () => props.name], () => {
+  lastSyncedSessionSig = ''
+})
+watch(
+  () => {
+    chatVersion.value
+    const s = chat.value?.session
+    if (!s || chat.value?.sessionID !== sessionID.value) return null
+    return s
+  },
+  liveSession => {
+    if (!liveSession || liveSession.id !== sessionID.value) return
+    const sig = `${liveSession.id}|${liveSession.visibility}|${liveSession.title ?? ''}|${liveSession.archived ? 1 : 0}|${liveSession.updatedAt ?? ''}`
+    if (sig === lastSyncedSessionSig) return
+    lastSyncedSessionSig = sig
+    const idx = sessions.value.findIndex(item => item.id === liveSession.id)
+    if (idx >= 0) {
+      sessions.value.splice(idx, 1, { ...sessions.value[idx], ...liveSession })
+    }
+    emit('session-updated', { agent: props.name, session: liveSession })
+  },
+)
+
+const visibilityStatePayload = computed(() => ({
+  visibility: activeSessionVisibility.value,
+  persisted: Boolean(sessionID.value),
+  ready: activeSessionKnown.value,
+  sessionKey: sessionID.value || 'draft',
+  canShare: canShareActiveSession.value,
+  busy: visibilitySaving.value,
+  createdBy: activeSessionCreatedByLabel.value,
+  hasAttachments: activeSessionHasAttachments.value,
+  error: visibilitySaveError.value,
+}))
+watch(visibilityStatePayload, state => {
+  emit('visibility-state', state)
+}, { immediate: true })
+
+async function shareActiveSession(): Promise<void> {
+  const id = sessionID.value
+  const targetAgent = props.name
+  if (!id || !canShareActiveSession.value || visibilitySaving.value) return
+  const authority = captureAuthority()
+  visibilitySaving.value = true
+  visibilitySaveError.value = ''
+  try {
+    const updated = await authority.api.editSession(targetAgent, {
+      sessionID: id,
+      visibility: 'shared',
+    })
+    if (!authorityIsCurrent(authority) || props.name !== targetAgent || sessionID.value !== id) return
+    lastSyncedSessionSig = `${updated.id}|${updated.visibility}|${updated.title ?? ''}|${updated.archived ? 1 : 0}|${updated.updatedAt ?? ''}`
+    applyUpdatedSessionRecord(updated)
+    emit('session-updated', { agent: targetAgent, session: updated })
+    toast('ok', 'Thread shared with workspace.')
+  } catch (error) {
+    if (!authorityIsCurrent(authority) || props.name !== targetAgent || sessionID.value !== id) return
+    visibilitySaveError.value = `Could not share thread: ${(error as Error).message}`
+  } finally {
+    if (sessionID.value === id && props.name === targetAgent) visibilitySaving.value = false
+  }
+}
+
 // ---- composer --------------------------------------------------------------------
 
 const composer = ref<InstanceType<typeof AgentRichComposer> | null>(null)
@@ -1680,14 +1799,19 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       if (Object.keys(draftEfforts).length) initialSettings.reasoningEffortByModel = draftEfforts
       const chosenModel = draftModel.value.trim()
       const initialModel = chosenModel && agentModelNames.value.includes(chosenModel) ? chosenModel : ''
+      const chosenVisibility: 'private' | 'shared' = props.sideQuestion
+        ? (props.sideQuestionVisibility ?? 'private')
+        : draftVisibility.value
       const created = await authority.api.createSession(name, {
         id: scope,
+        visibility: chosenVisibility,
         ...(initialModel ? { model: initialModel } : {}),
         ...(Object.keys(initialSettings).length ? { settings: initialSettings } : {}),
       })
       if (!authorityIsCurrent(authority)) return
       draftModel.value = ''
       draftReasoningEffortByModel.value = {}
+      draftVisibilityCustomized.value = false
       session = created.id
       newlyCreatedSession = true
       const previewTitle = firstLineTitlePreview(content)
@@ -1710,6 +1834,8 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
         agent: name,
         project: props.pendingProject || '',
         folder: props.pendingFolder || '',
+        visibility: created.visibility ?? chosenVisibility,
+        createdBy: created.createdBy,
       })
       // Follow the new session before the turn starts, so nothing is missed.
       sessionID.value = session
@@ -2023,6 +2149,9 @@ watch([() => props.api, () => props.name], () => {
   modelSwitchSerial += 1
   modelSwitching.value = false
   modelSwitchError.value = ''
+  draftVisibilityCustomized.value = false
+  draftVisibility.value = defaultDraftVisibility.value
+  visibilitySaveError.value = ''
   void props.store.ensure?.(['models', 'modelProviders'])
   void loadSessions()
 }, { immediate: true })
@@ -2151,6 +2280,13 @@ watch([pendingPrimedFocus, agentReady, sessionInputReady], ([wantFocus, ready, i
   pendingPrimedFocus.value = false
   focusComposer(true)
 }, { immediate: true, flush: 'post' })
+watch([sessionID, pendingAutoSend], ([id, armed], [prevID]) => {
+  if (!id && (prevID || armed)) {
+    draftVisibilityCustomized.value = false
+    draftVisibility.value = defaultDraftVisibility.value
+    visibilitySaveError.value = ''
+  }
+})
 
 function applyDraft(text: string): void {
   if (props.compact) emit('update:chatsOpen', false)
@@ -2206,6 +2342,8 @@ defineExpose({
   focusComposer,
   setSessionProject: (projectName: string | null) => setSessionProject(sessionID.value, projectName),
   applyExternalSessionUpdate: (updated: Session) => applyUpdatedSessionRecord(updated),
+  selectDraftVisibility,
+  shareActiveSession,
   latestItemSeq: () => {
     let maxSeq = chat.value?.session?.itemSeq ?? 0
     if (chat.value) {
@@ -2289,7 +2427,21 @@ onBeforeUnmount(() => {
         <TriangleAlert :size="12" :stroke-width="2" aria-hidden="true" />
         <span>{{ blockedHeaderBadge.label }}</span>
       </span>
-      <div v-if="$slots.actions" class="agents-chat-actions agents-detail-actions" role="group" aria-label="Agent workspace actions">
+      <div v-if="!sideQuestion || $slots.actions" class="agents-chat-actions agents-detail-actions" role="group" aria-label="Agent workspace actions">
+        <ThreadVisibilityControl
+          v-if="!sideQuestion && activeSessionKnown"
+          :visibility="activeSessionVisibility"
+          :persisted="Boolean(sessionID)"
+          :session-key="sessionID || 'draft'"
+          :can-share="canShareActiveSession"
+          :busy="visibilitySaving"
+          :created-by="activeSessionCreatedByLabel"
+          :side-question-count="sideQuestionCount"
+          :has-attachments="activeSessionHasAttachments"
+          :error="visibilitySaveError"
+          @select-draft="selectDraftVisibility"
+          @share="shareActiveSession"
+        />
         <slot name="actions" :has-draft="!!draft.trim()" :streaming="composerHasActiveRun" />
       </div>
     </AIConversationHeader>

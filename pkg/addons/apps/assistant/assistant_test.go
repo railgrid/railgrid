@@ -693,6 +693,9 @@ func TestSessionsArePrivate(t *testing.T) {
 	if w := f.serve("bob", http.MethodPost, verbs.ProjectsResource, projectName, "create-session", "", map[string]any{"visibility": "shared"}); w.Code != http.StatusBadRequest {
 		t.Fatalf("a shared session was answered %d", w.Code)
 	}
+	if w := f.serve("alice", http.MethodPost, verbs.ProjectsResource, projectName, "edit-session", "", map[string]any{"sessionID": s.ID, "visibility": "shared"}); w.Code != http.StatusBadRequest {
+		t.Fatalf("promoting an app studio session to shared was answered %d", w.Code)
+	}
 }
 
 // The Session object is created and deleted with the session, through

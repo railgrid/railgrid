@@ -161,6 +161,17 @@ describe('threadFolders', () => {
       ['flat', ['s-1', 's-2', 's-3']],
     ])
     expect(groupAggregateThreadsByMode([], 'c-1', [], 'none')).toEqual([])
+
+    const visItems: AggregateThread[] = [
+      { agentName: 'helper', agentDisplayName: 'Helper', session: { ...session('v-1'), visibility: 'shared' } },
+      { agentName: 'helper', agentDisplayName: 'Helper', session: { ...session('v-2'), visibility: 'private' } },
+      { agentName: 'helper', agentDisplayName: 'Helper', session: { ...session('v-3'), visibility: 'shared' } },
+    ]
+    const byVisibility = groupAggregateThreadsByMode(visItems, 'c-1', [], 'visibility')
+    expect(byVisibility.map(g => [g.kind, g.visibility, g.label, g.items.map(i => i.session.id)])).toEqual([
+      ['visibility', 'private', 'Private', ['v-2']],
+      ['visibility', 'shared', 'Shared with workspace', ['v-1', 'v-3']],
+    ])
   })
 
   it('reads, validates, and persists thread sidebar preferences', () => {

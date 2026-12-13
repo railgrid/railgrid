@@ -340,6 +340,17 @@ func testSessionVisibility(t *testing.T, s store.Store) {
 	wantErr(t, err, store.ErrNotFound)
 	must(s.GetSession(ctx(t), scope, bob, shared.ID))
 	must(s.GetSession(ctx(t), scope, system, private.ID))
+
+	badVis := assistant.Visibility("org")
+	_, err = s.UpdateSession(ctx(t), scope, private.ID, store.SessionUpdate{Visibility: &badVis})
+	wantErr(t, err, store.ErrInvalid)
+
+	visShared := assistant.VisibilityShared
+	promoted := must(s.UpdateSession(ctx(t), scope, private.ID, store.SessionUpdate{Visibility: &visShared}))
+	if promoted.Visibility != assistant.VisibilityShared {
+		t.Fatalf("promoted visibility = %q, want %q", promoted.Visibility, assistant.VisibilityShared)
+	}
+	must(s.GetSession(ctx(t), scope, bob, private.ID))
 }
 
 func testSessionPaging(t *testing.T, s store.Store) {

@@ -101,6 +101,13 @@ func Session(s assistant.Session) (assistant.Session, error) {
 
 // SessionUpdate validates a partial update.
 func SessionUpdate(u store.SessionUpdate) error {
+	if u.Visibility != nil {
+		switch *u.Visibility {
+		case assistant.VisibilityPrivate, assistant.VisibilityShared:
+		default:
+			return invalid("unknown visibility %q", *u.Visibility)
+		}
+	}
 	if err := JSON("settings", u.Settings); err != nil {
 		return err
 	}

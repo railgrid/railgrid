@@ -252,6 +252,7 @@ type SessionPage struct {
 // SessionUpdate is a partial session update; nil fields are left alone.
 type SessionUpdate struct {
 	Title        *string
+	Visibility   *assistant.Visibility
 	Model        *string
 	Settings     json.RawMessage
 	RuntimeState json.RawMessage

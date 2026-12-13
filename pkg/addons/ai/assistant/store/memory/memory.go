@@ -190,6 +190,9 @@ func (s *Store) UpdateSession(_ context.Context, scope assistant.Scope, id strin
 	if update.Title != nil {
 		session.Title = *update.Title
 	}
+	if update.Visibility != nil {
+		session.Visibility = *update.Visibility
+	}
 	if update.Model != nil {
 		session.Model = *update.Model
 	}

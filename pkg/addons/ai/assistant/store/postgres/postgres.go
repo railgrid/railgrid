@@ -383,6 +383,9 @@ func (s *Store) UpdateSession(ctx context.Context, scope assistant.Scope, id str
 	if update.Title != nil {
 		add("title", "", *update.Title)
 	}
+	if update.Visibility != nil {
+		add("visibility", "", *update.Visibility)
+	}
 	if update.Model != nil {
 		add("model", "", *update.Model)
 	}

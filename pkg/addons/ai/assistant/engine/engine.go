@@ -86,12 +86,16 @@ type Hooks struct {
 	// parks on a person, with the request it waits on. It runs on the turn's
 	// own goroutine, so it should be quick; its failures are its own.
 	OnTurnStatus func(ctx context.Context, session assistant.Session, turn assistant.Turn, waitingOn *assistant.Request)
+	// OnSessionEdited runs after EditSession persists and journals a change.
+	OnSessionEdited func(ctx context.Context, viewer assistant.Viewer, before, after assistant.Session, update store.SessionUpdate) error
 }
 
 // Policy is who may do what in a scope's sessions.
 type Policy struct {
 	// Visibility is a new session's, unless its creator chooses.
 	Visibility assistant.Visibility
+	// ForbidShared rejects creating or promoting sessions to VisibilityShared.
+	ForbidShared bool
 	// MayAct reports whether a viewer who can see a session may start
 	// turns, steer, interrupt, answer and edit there. nil: its creator and
 	// the system only.
@@ -230,8 +234,12 @@ func (e *Engine) CreateSession(ctx context.Context, scope assistant.Scope, viewe
 	if createdBy == "" {
 		return assistant.Session{}, fmt.Errorf("%w: a session needs a creator", ErrInvalid)
 	}
+	pol := e.policy(scope)
 	if spec.Visibility == "" {
-		spec.Visibility = e.policy(scope).Visibility
+		spec.Visibility = pol.Visibility
+	}
+	if spec.Visibility == assistant.VisibilityShared && pol.ForbidShared {
+		return assistant.Session{}, fmt.Errorf("%w: shared sessions are not allowed", ErrInvalid)
 	}
 	if spec.Runtime != "" && e.cfg.Runtimes[spec.Runtime] == nil {
 		return assistant.Session{}, fmt.Errorf("%w: unknown runtime %q", ErrInvalid, spec.Runtime)
@@ -271,16 +279,44 @@ func (e *Engine) actable(ctx context.Context, scope assistant.Scope, viewer assi
 	return session, nil
 }
 
-// EditSession updates a session.
+// EditSession updates a session. Visibility can only be promoted one-way
+// from private to shared by the session's creator (or system).
 func (e *Engine) EditSession(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string, update store.SessionUpdate) (assistant.Session, error) {
-	if _, err := e.actable(ctx, scope, viewer, id); err != nil {
+	before, err := e.actable(ctx, scope, viewer, id)
+	if err != nil {
 		return assistant.Session{}, err
+	}
+	if update.Visibility != nil {
+		switch *update.Visibility {
+		case assistant.VisibilityPrivate, assistant.VisibilityShared:
+		default:
+			return assistant.Session{}, fmt.Errorf("%w: unknown visibility %q", ErrInvalid, *update.Visibility)
+		}
+		if *update.Visibility != before.Visibility {
+			if !viewer.System && (viewer.User == "" || viewer.User != before.CreatedBy) {
+				return assistant.Session{}, ErrForbidden
+			}
+			if before.Visibility == assistant.VisibilityShared && *update.Visibility == assistant.VisibilityPrivate {
+				return assistant.Session{}, fmt.Errorf("%w: a shared session cannot be made private", ErrInvalid)
+			}
+			if *update.Visibility == assistant.VisibilityShared && e.policy(scope).ForbidShared {
+				return assistant.Session{}, fmt.Errorf("%w: shared sessions are not allowed", ErrInvalid)
+			}
+		}
 	}
 	session, err := e.cfg.Store.UpdateSession(ctx, scope, id, update)
 	if err != nil {
 		return assistant.Session{}, err
 	}
-	return session, e.event(ctx, scope.Cluster, id, "", "", assistant.EventSessionUpdated, map[string]any{"session": session})
+	if err := e.event(ctx, scope.Cluster, id, "", "", assistant.EventSessionUpdated, map[string]any{"session": session}); err != nil {
+		return session, err
+	}
+	if e.cfg.Hooks.OnSessionEdited != nil {
+		if err := e.cfg.Hooks.OnSessionEdited(ctx, viewer, before, session, update); err != nil {
+			return session, err
+		}
+	}
+	return session, nil
 }
 
 // DiscardSession deletes a session that has no active turn.
@@ -436,6 +472,9 @@ const continuePrompt = "Continue from where you stopped."
 
 // Continue starts a turn after TurnID, which must have finished.
 func (e *Engine) Continue(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req ContinueRequest) (assistant.Turn, error) {
+	if _, err := e.actable(ctx, scope, viewer, sessionID); err != nil {
+		return assistant.Turn{}, err
+	}
 	parent, err := e.cfg.Store.GetTurn(ctx, scope.Cluster, req.TurnID)
 	if err != nil {
 		return assistant.Turn{}, err

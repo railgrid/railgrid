@@ -52,31 +52,62 @@ func memories(t *testing.T, s store.Store) {
 	if _, err := s.PutMemory(ctx, "c2", "uid", store.Memory{Body: "another workspace"}); err != nil {
 		t.Fatal(err)
 	}
-	notes, err := s.ListMemories(ctx, "c1", "uid", 0)
+	notes, err := s.ListMemories(ctx, "c1", "uid", store.MemoryQuery{})
 	if err != nil || len(notes) != 1 || notes[0].Body != "likes coffee" {
 		t.Fatalf("ListMemories = %+v, %v; want the one note, updated", notes, err)
 	}
-	if notes, _ := s.ListMemories(ctx, "c1", "other-uid", 0); len(notes) != 0 {
+	if notes, _ := s.ListMemories(ctx, "c1", "other-uid", store.MemoryQuery{}); len(notes) != 0 {
 		t.Errorf("another incarnation of the agent sees %d notes", len(notes))
 	}
-	if err := s.DeleteMemory(ctx, "c1", "uid", first.ID); err != nil {
+	if err := s.DeleteMemory(ctx, "c1", "uid", "", first.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteMemory(ctx, "c1", "uid", first.ID); !errors.Is(err, store.ErrNotFound) {
+	if err := s.DeleteMemory(ctx, "c1", "uid", "", first.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("deleting it again: %v, want ErrNotFound", err)
 	}
-	for _, body := range []string{"one", "two"} {
-		if _, err := s.PutMemory(ctx, "c1", "uid", store.Memory{Body: body}); err != nil {
-			t.Fatal(err)
-		}
+
+	// Per-user private notes stay isolated from shared and other users.
+	sharedNote, err := s.PutMemory(ctx, "c1", "uid", store.Memory{Title: "team", Body: "shared context"})
+	if err != nil {
+		t.Fatal(err)
 	}
+	aliceNote, err := s.PutMemory(ctx, "c1", "uid", store.Memory{OwnerUser: "alice", Title: "alice", Body: "alice private"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobNote, err := s.PutMemory(ctx, "c1", "uid", store.Memory{OwnerUser: "bob", Title: "bob", Body: "bob private"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.ListMemories(ctx, "c1", "uid", store.MemoryQuery{}); len(got) != 1 || got[0].ID != sharedNote.ID {
+		t.Fatalf("shared list = %+v, want only sharedNote", got)
+	}
+	if got, _ := s.ListMemories(ctx, "c1", "uid", store.MemoryQuery{OwnerUser: "alice"}); len(got) != 1 || got[0].ID != aliceNote.ID {
+		t.Fatalf("alice private list = %+v, want only aliceNote", got)
+	}
+	if got, _ := s.ListMemories(ctx, "c1", "uid", store.MemoryQuery{OwnerUser: "alice", IncludeShared: true}); len(got) != 2 {
+		t.Fatalf("alice+shared list = %+v, want 2 notes", got)
+	}
+	if _, err := s.PutMemory(ctx, "c1", "uid", store.Memory{ID: sharedNote.ID, OwnerUser: "alice", Body: "hijack"}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("alice overwriting shared note = %v, want ErrNotFound", err)
+	}
+	if _, err := s.PutMemory(ctx, "c1", "uid", store.Memory{ID: bobNote.ID, OwnerUser: "alice", Body: "hijack"}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("alice overwriting bob note = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteMemory(ctx, "c1", "uid", "alice", sharedNote.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("alice deleting shared note = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteMemory(ctx, "c1", "uid", "alice", bobNote.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("alice deleting bob note = %v, want ErrNotFound", err)
+	}
+
 	if err := s.DeleteMemories(ctx, "c1", "uid"); err != nil {
 		t.Fatal(err)
 	}
-	if notes, _ := s.ListMemories(ctx, "c1", "uid", 0); len(notes) != 0 {
+	if notes, _ := s.ListMemories(ctx, "c1", "uid", store.MemoryQuery{OwnerUser: "alice", IncludeShared: true}); len(notes) != 0 {
 		t.Errorf("%d notes after the agent's purge", len(notes))
 	}
-	if notes, _ := s.ListMemories(ctx, "c2", "uid", 0); len(notes) != 1 {
+	if notes, _ := s.ListMemories(ctx, "c2", "uid", store.MemoryQuery{}); len(notes) != 1 {
 		t.Errorf("another workspace has %d notes after the purge, want 1", len(notes))
 	}
 }

@@ -47,13 +47,17 @@ var (
 
 // Store is the add-on's durable state.
 type Store interface {
-	// PutMemory creates a note, or replaces the one with its ID. An empty ID
-	// is generated; the store sets the timestamps.
+	// PutMemory creates a note, or replaces the one with its ID when the
+	// stored OwnerUser matches m.OwnerUser. An empty ID is generated; the
+	// store sets the timestamps. Replacing a note of another OwnerUser fails
+	// with ErrNotFound.
 	PutMemory(ctx context.Context, cluster, agentUID string, m Memory) (Memory, error)
-	// ListMemories returns up to limit notes, most recently updated first.
-	ListMemories(ctx context.Context, cluster, agentUID string, limit int) ([]Memory, error)
-	// DeleteMemory deletes a note; ErrNotFound if there is none.
-	DeleteMemory(ctx context.Context, cluster, agentUID, id string) error
+	// ListMemories returns up to q.Limit notes matching q, most recently
+	// updated first.
+	ListMemories(ctx context.Context, cluster, agentUID string, q MemoryQuery) ([]Memory, error)
+	// DeleteMemory deletes a note matching ownerUser and id; ErrNotFound if
+	// there is none.
+	DeleteMemory(ctx context.Context, cluster, agentUID, ownerUser, id string) error
 
 	// DeleteMemories deletes every note of an agent: its finalizer's purge.
 	DeleteMemories(ctx context.Context, cluster, agentUID string) error
@@ -147,13 +151,24 @@ type RunCallback struct {
 	Secret string `json:"secret,omitempty"`
 }
 
-// Memory is a note an agent wrote to recall later.
+// Memory is a note an agent wrote to recall later. Empty OwnerUser is shared
+// workspace memory; non-empty OwnerUser is private to that user.
 type Memory struct {
 	ID        string    `json:"id"`
+	OwnerUser string    `json:"ownerUser,omitempty"`
 	Title     string    `json:"title"`
 	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// MemoryQuery narrows ListMemories. An empty OwnerUser lists shared notes only;
+// a non-empty OwnerUser lists that user's private notes, and when IncludeShared
+// is true also includes shared notes.
+type MemoryQuery struct {
+	OwnerUser     string
+	IncludeShared bool
+	Limit         int
 }
 
 // WebhookDeliveryPreviewBytes is how much of a body a listed delivery

@@ -14,6 +14,7 @@ import { formatPageContextLabel, pageContextEnvelope } from '@portal/addons/page
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import type { ApiClient } from '../api'
+import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
 import ThreadsZeroAgentsState from '../components/ThreadsZeroAgentsState.vue'
 import { latestSessionForProject } from '../projectAffinity'
 import { listSessionsWithTargetCount } from '../sessionPagination'
@@ -58,14 +59,48 @@ const chatRef = ref<InstanceType<typeof AgentChat> | null>(null)
 const bootstrappingAgent = ref(false)
 const bootstrapError = ref('')
 const pendingBootstrapPrompt = ref('')
+const chatVisibilityState = ref<{
+  visibility: 'private' | 'shared'
+  persisted: boolean
+  ready: boolean
+  sessionKey: string
+  canShare: boolean
+  busy: boolean
+  createdBy: string
+  hasAttachments: boolean
+  error: string
+}>({
+  visibility: 'private',
+  persisted: false,
+  ready: true,
+  sessionKey: 'draft',
+  canShare: false,
+  busy: false,
+  createdBy: '',
+  hasAttachments: false,
+  error: '',
+})
 let bootstrapSeq = 0
 let unmounted = false
 let projectLookupSeq = 0
-watch(agent, () => {
+watch(agent, nextAgent => {
   threadID.value = undefined
   activeSessionTitle.value = ''
   chatsOpen.value = false
   agentMenuOpen.value = false
+  if (!nextAgent) {
+    chatVisibilityState.value = {
+      visibility: 'private',
+      persisted: false,
+      ready: true,
+      sessionKey: 'draft',
+      canShare: false,
+      busy: false,
+      createdBy: '',
+      hasAttachments: false,
+      error: '',
+    }
+  }
 })
 watch(activeProject, () => {
   threadID.value = undefined
@@ -509,6 +544,19 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       </div>
 
       <div class="agents-overlay__actions">
+        <ThreadVisibilityControl
+          v-if="agent && !chatsOpen && chatVisibilityState.ready"
+          :visibility="chatVisibilityState.visibility"
+          :persisted="chatVisibilityState.persisted"
+          :session-key="chatVisibilityState.sessionKey"
+          :can-share="chatVisibilityState.canShare"
+          :busy="chatVisibilityState.busy"
+          :created-by="chatVisibilityState.createdBy"
+          :has-attachments="chatVisibilityState.hasAttachments"
+          :error="chatVisibilityState.error"
+          @select-draft="chatRef?.selectDraftVisibility($event)"
+          @share="chatRef?.shareActiveSession()"
+        />
         <button
           v-if="agent"
           type="button"
@@ -617,9 +665,11 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       :projects="projectsList"
       :readiness="readiness"
       compact
+      initial-visibility="private"
       :page-context="pageContext"
       @not-ready="rearmReadiness"
       @session-change="onSessionChange"
+      @visibility-state="chatVisibilityState = $event"
       @project-updated="onProjectUpdated"
       @navigate="onNavigate"
       @open-skills="onNavigate({ kind: 'agent', name: agent, tab: 'skills', ...($event ? { skillID: $event } : {}) })"
