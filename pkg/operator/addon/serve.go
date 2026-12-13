@@ -329,7 +329,7 @@ func (r *Reconciler) secretsHash(ctx context.Context, p *pass, externalCA *opera
 		refs = append(refs, operatorv1alpha1.SecretKeyReference{Name: p.database.Name, Key: p.database.Key})
 	}
 	if p.runtime != nil {
-		refs = append(refs, p.runtime.Spec.KubeconfigSecretRef)
+		refs = append(refs, *p.runtime.Status.KubeconfigSecretRef)
 	}
 	if externalCA != nil {
 		refs = append(refs, *externalCA)
@@ -389,7 +389,7 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 	volumes := []corev1.Volume{secretVolume(kubeconfigVolume, resources.AddonKubeconfigSecretName(addon), resources.KubeconfigKey, kubeconfigFile)}
 	mounts := []corev1.VolumeMount{{Name: kubeconfigVolume, MountPath: kubeconfigDir, ReadOnly: true}}
 	if p.runtime != nil {
-		ref := p.runtime.Spec.KubeconfigSecretRef
+		ref := p.runtime.Status.KubeconfigSecretRef
 		volumes = append(volumes, secretVolume(runtimeVolume, ref.Name, ref.Key, kubeconfigFile))
 		mounts = append(mounts, corev1.VolumeMount{Name: runtimeVolume, MountPath: runtimeDir, ReadOnly: true})
 	}

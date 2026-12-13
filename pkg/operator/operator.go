@@ -148,8 +148,8 @@ func Run(ctx context.Context, opts *Options) error {
 // UncachedKinds are the kinds the operator reads from the API server instead
 // of a cache. It creates them, applies them again on every pass and watches
 // none of them, so a cache would be a list and a watch of every
-// ServiceAccount, Role, RoleBinding and volume claim it can see, kept for the
-// sake of a few reads by name. Without one the operator needs get on them and
+// ServiceAccount, Role, RoleBinding, ClusterRoleBinding and volume claim it
+// can see, kept for the sake of a few reads by name. Without one the operator needs get on them and
 // no list or watch. One that is deleted or changed by hand is brought back by
 // the next pass of its owner, and each controller that applies them makes a
 // pass at least every few minutes for that (the Platform's resync, the
@@ -159,6 +159,7 @@ func UncachedKinds() []client.Object {
 		&corev1.ServiceAccount{},
 		&rbacv1.Role{},
 		&rbacv1.RoleBinding{},
+		&rbacv1.ClusterRoleBinding{},
 		&corev1.PersistentVolumeClaim{},
 	}
 }

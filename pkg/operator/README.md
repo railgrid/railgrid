@@ -24,7 +24,7 @@ namespace of the object it is for, and owned by it.
 |---|---|
 | `Platform` | One installation of Railgrid: where kcp comes from (`spec.kcp`: `embedded`, `operator` or `external`), how users sign in (`spec.identity`: the managed `dex` or an external `oidc` issuer), where add-ons get databases (`spec.database`: `managed` or `external`), the Gateway it is published through (`spec.gateway`), and the hub. |
 | `PlatformAddon` | One add-on of a Platform, named after the add-on: `edges`, `code`, `infrastructure`, `ai`, `agents`, or any name with `spec.custom`. |
-| `RuntimeCluster` | A Kubernetes cluster, often another one, where the infrastructure add-on runs tenant workloads through kro. |
+| `RuntimeCluster` | A Kubernetes cluster where the infrastructure add-on runs tenant workloads through kro: the hosting cluster itself (`spec.local`) or another one (`spec.kubeconfigSecretRef`). |
 | `PlatformService` | A platform service that is not an add-on, named after the service: a program with an API of its own in kcp that nobody binds from the catalog. |
 
 The images are `<spec.imageRegistry>/railgrid-<component>:<spec.version>`
@@ -98,14 +98,36 @@ RuntimeCluster, and every flag and environment variable of its `init` and
 
 ## RuntimeCluster
 
-The cluster is outside the hosting cluster and cannot be watched, so the
-controller (`runtimecluster/`) polls it: every five minutes while all is
-well, sooner while kro rolls out, with a growing delay while something fails.
-`Ready` is True when the conditions below are.
+A RuntimeCluster is one of two kinds, exactly one of:
+
+- **`spec.local`: the hosting cluster.** The operator provisions the
+  add-ons' access and the kubeconfig for it, so `local: {}` is the whole
+  spec. It creates the ServiceAccount `runtimecluster-<name>`, binds it to
+  `cluster-admin` (ClusterRoleBinding
+  `railgrid-runtimecluster-<namespace>-<name>`), keeps a
+  `kubernetes.io/service-account-token` Secret for it
+  (`runtimecluster-<name>-token`, a token that does not expire) and writes
+  the kubeconfig `runtimecluster-<name>-kubeconfig` for the API server's
+  in-cluster address, `https://kubernetes.default.svc`. Binding
+  `cluster-admin` takes the chart's `rbac.localRuntimeCluster`. With
+  `spec.local.serviceAccountName` the account is the administrator's,
+  already granted what the add-ons need, and the operator creates and binds
+  nothing. The account, the Secrets and the binding go with the
+  RuntimeCluster.
+- **`spec.kubeconfigSecretRef`: another cluster**, through the
+  administrator's kubeconfig, which must carry its credentials inline.
+
+`status.kubeconfigSecretRef` names the kubeconfig either way, and it is what
+an add-on mounts; an add-on waits until it is set.
+
+The cluster cannot be watched from the manager's cache, so the controller
+(`runtimecluster/`) polls it: every five minutes while all is well, sooner
+while kro rolls out, with a growing delay while something fails. `Ready` is
+True when the conditions below are.
 
 | Condition | |
 |---|---|
-| `Reachable` | A client built from the kubeconfig in `spec.kubeconfigSecretRef` got the cluster's version. |
+| `Reachable` | A client built from the cluster's kubeconfig got the cluster's version. Before that, with `spec.local`: `ServiceAccountNotFound` (a named account that does not exist), `AccessForbidden` (the operator may not bind `cluster-admin`), `AccessConflict` or `TokenSecretConflict` (an object of that name that is not the RuntimeCluster's), `TokenPending` (the cluster has not filled the token yet). |
 | `KroReady` | With `spec.kro.managed` (the default), the kro release the operator carries (`KroVersion`, v0.9.3) is applied and its controller and CRD are up. Without it, a kro that is already there was found. `status.kroVersion` is what runs. |
 | `GatewayReady` | With `spec.gateway` set, the Gateway it names exists. Nothing of the Gateway API is installed there. |
 

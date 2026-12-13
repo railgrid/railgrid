@@ -51,6 +51,41 @@ subjects:
     name: {{ include "railgrid-operator.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 {{- end }}
+{{- if .Values.rbac.localRuntimeCluster }}
+---
+# A local RuntimeCluster's access: the operator binds the ServiceAccount it
+# creates for the add-ons to cluster-admin. It may bind that role and no
+# other, and holds none of its rights itself.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "railgrid-operator.fullname" . }}-local-runtime-cluster
+  labels:
+    {{- include "railgrid-operator.labels" . | nindent 4 }}
+rules:
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["clusterrolebindings"]
+  verbs: ["get", "create", "update", "delete"]
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["clusterroles"]
+  resourceNames: ["cluster-admin"]
+  verbs: ["bind"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "railgrid-operator.fullname" . }}-local-runtime-cluster
+  labels:
+    {{- include "railgrid-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "railgrid-operator.fullname" . }}-local-runtime-cluster
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "railgrid-operator.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- if .Values.leaderElection.enabled }}
 ---
 # The leader election Lease, and the events the election records on it.

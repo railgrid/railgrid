@@ -45,8 +45,9 @@ const (
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // RuntimeCluster is a Kubernetes cluster add-ons deploy workloads to: the
-// infrastructure add-on runs its templates there through kro. It may be the
-// hosting cluster itself or another one.
+// infrastructure add-on runs its templates there through kro. It is the
+// hosting cluster itself (spec.local) or another one
+// (spec.kubeconfigSecretRef).
 type RuntimeCluster struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -66,13 +67,24 @@ type RuntimeClusterList struct {
 }
 
 // RuntimeClusterSpec names the cluster and what the operator keeps on it.
+//
+// +kubebuilder:validation:XValidation:rule="has(self.kubeconfigSecretRef) != has(self.local)",message="set exactly one of kubeconfigSecretRef (another cluster) and local (the hosting cluster)"
 type RuntimeClusterSpec struct {
-	// KubeconfigSecretRef holds a kubeconfig for the cluster. It must be
+	// KubeconfigSecretRef holds a kubeconfig for another cluster. It must be
 	// allowed to install kro when spec.kro.managed is true, and its server
-	// must be reachable from the hosting cluster's pods.
+	// must be reachable from the hosting cluster's pods. Exactly one of this
+	// and Local is set.
 	//
-	// +kubebuilder:validation:Required
-	KubeconfigSecretRef SecretKeyReference `json:"kubeconfigSecretRef"`
+	// +optional
+	KubeconfigSecretRef *SecretKeyReference `json:"kubeconfigSecretRef,omitempty"`
+
+	// Local makes the cluster the hosting cluster, the one the operator runs
+	// on. The operator provisions the add-ons' access itself and writes the
+	// kubeconfig for it: `local: {}` is all it takes. Exactly one of this and
+	// KubeconfigSecretRef is set.
+	//
+	// +optional
+	Local *RuntimeClusterLocal `json:"local,omitempty"`
 
 	// Kro says who installs kro on the cluster. Unset, the operator does.
 	//
@@ -85,6 +97,24 @@ type RuntimeClusterSpec struct {
 	//
 	// +optional
 	Gateway *RuntimeClusterGateway `json:"gateway,omitempty"`
+}
+
+// RuntimeClusterLocal is the hosting cluster as a runtime cluster. The
+// add-ons act on it as a ServiceAccount of the RuntimeCluster's namespace;
+// the operator keeps a token Secret for that account and a kubeconfig that
+// reaches the API server at its in-cluster address.
+type RuntimeClusterLocal struct {
+	// ServiceAccountName is an account the administrator brings, already
+	// granted what the add-ons need on the cluster; the operator grants it
+	// nothing. Unset, the operator creates the account
+	// runtimecluster-<name> and binds it to cluster-admin (the
+	// infrastructure add-on applies whatever its templates hold), and
+	// removes both with the RuntimeCluster. That needs the operator chart's
+	// rbac.localRuntimeCluster.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
 }
 
 // RuntimeClusterKro says who installs kro.
@@ -156,6 +186,13 @@ type RuntimeClusterStatus struct {
 	// +patchStrategy=merge
 	// +patchMergeKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+
+	// KubeconfigSecretRef is the kubeconfig add-ons use for the cluster:
+	// spec.kubeconfigSecretRef, or with spec.local the Secret the operator
+	// writes. It is set once the operator could read it.
+	//
+	// +optional
+	KubeconfigSecretRef *SecretKeyReference `json:"kubeconfigSecretRef,omitempty"`
 
 	// KroVersion is the kro release found running on the cluster.
 	//
