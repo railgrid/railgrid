@@ -15,7 +15,7 @@ export interface SidebarAgentOption {
   toneClass: string
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   open: boolean
   anchorEl: HTMLElement | null
   prefs: ThreadSidebarPrefs
@@ -25,7 +25,12 @@ const props = defineProps<{
   agents: readonly SidebarAgentOption[]
   totalActiveCount: number
   unreadCount: number
-}>()
+  notificationSound?: boolean
+  notificationSoundSupported?: boolean
+}>(), {
+  notificationSound: false,
+  notificationSoundSupported: true,
+})
 
 const emit = defineEmits<{
   close: []
@@ -37,6 +42,7 @@ const emit = defineEmits<{
   'update:subtitle': [value: ThreadSubtitleMode]
   'update:showProviderIcon': [value: boolean]
   'update:showTimestamp': [value: boolean]
+  'toggle-notification-sound': []
   'mark-all-read': []
 }>()
 
@@ -70,6 +76,7 @@ const sortByLabels: Record<ThreadSortBy, string> = {
   updated: 'Updated',
   created: 'Created',
   title: 'Title',
+  manual: 'Manual',
 }
 
 const subtitleLabels: Record<ThreadSubtitleMode, string> = {
@@ -144,11 +151,16 @@ function updatePanelPosition(): void {
   const MENU_WIDTH = 248
   const MARGIN = 10
   const GAP = 6
-  const ESTIMATED_HEIGHT = advancedOpen.value ? 310 : 184
+  const ESTIMATED_HEIGHT = advancedOpen.value ? 340 : 216
   const anchorRect = props.anchorEl.getBoundingClientRect()
-  const left = Math.max(MARGIN, Math.min(anchorRect.left, window.innerWidth - MENU_WIDTH - MARGIN))
+  const railRect = props.anchorEl.closest('aside')?.getBoundingClientRect()
+  const fitsBesideRail = Boolean(railRect && railRect.width > 0 && railRect.right + GAP + MENU_WIDTH + MARGIN <= window.innerWidth)
+  const left = fitsBesideRail && railRect
+    ? railRect.right + GAP
+    : Math.max(MARGIN, Math.min(anchorRect.left, window.innerWidth - MENU_WIDTH - MARGIN))
   const maxTop = Math.max(MARGIN, window.innerHeight - ESTIMATED_HEIGHT - MARGIN)
-  const top = Math.max(MARGIN, Math.min(anchorRect.bottom + GAP, maxTop))
+  const preferredTop = fitsBesideRail ? anchorRect.top : anchorRect.bottom + GAP
+  const top = Math.max(MARGIN, Math.min(preferredTop, maxTop))
   panelStyle.value = {
     top: `${Math.round(top)}px`,
     left: `${Math.round(left)}px`,
@@ -358,7 +370,7 @@ onBeforeUnmount(() => {
 
         <template v-else-if="inlineSubmenu === 'sort'">
           <button
-            v-for="sort in (['updated', 'created', 'title'] as const)"
+            v-for="sort in (['updated', 'created', 'title', 'manual'] as const)"
             :key="`is:${sort}`"
             type="button"
             class="agents-thread-menu__item"
@@ -502,6 +514,23 @@ onBeforeUnmount(() => {
           </span>
         </button>
 
+        <button
+          v-if="notificationSoundSupported"
+          type="button"
+          class="agents-thread-menu__item"
+          role="menuitemcheckbox"
+          :aria-checked="notificationSound ? 'true' : 'false'"
+          title="Play a subtle chime when an agent finishes or needs input"
+          data-testid="threads-sidebar-notification-sound"
+          @mouseenter="activeSubmenu = ''"
+          @click="emit('toggle-notification-sound')"
+        >
+          <span class="agents-thread-menu__label">Notification Sound</span>
+          <span class="agents-sidebar-menu__switch" :class="{ 'is-on': notificationSound }" aria-hidden="true">
+            <span class="agents-sidebar-menu__switch-thumb" />
+          </span>
+        </button>
+
         <div class="agents-thread-menu__divider" />
 
         <button
@@ -617,7 +646,7 @@ onBeforeUnmount(() => {
 
       <template v-else-if="activeSubmenu === 'sort'">
         <button
-          v-for="sort in (['updated', 'created', 'title'] as const)"
+          v-for="sort in (['updated', 'created', 'title', 'manual'] as const)"
           :key="`ss:${sort}`"
           type="button"
           class="agents-thread-menu__item"

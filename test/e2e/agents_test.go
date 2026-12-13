@@ -27,8 +27,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,6 +41,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 )
@@ -61,7 +68,123 @@ var (
 	webhooksGVR  = schema.GroupVersionResource{Group: "agents.ai.railgrid.ai", Version: "v1alpha1", Resource: "webhooks"}
 	triggersGVR  = schema.GroupVersionResource{Group: "agents.ai.railgrid.ai", Version: "v1alpha1", Resource: "triggers"}
 	saGVR        = schema.GroupVersionResource{Version: "v1", Resource: "serviceaccounts"}
+	addonsGVR    = extensionsv1alpha1.SchemeGroupVersion.WithResource("addons")
 )
+
+// coreAddonInstalled is one core add-on installed for this test: its init run
+// as the platform's operator, and the address its server is to listen at.
+type coreAddonInstalled struct {
+	binary, server, serveKubeconfig string
+	ports                           []int
+}
+
+// coreAddonInstall runs the init of a core add-on, as kcp's admin, pointed at
+// the workspace the hub keeps for it.
+func coreAddonInstall(t *testing.T, addon, binaryEnv, defaultBinary string) coreAddonInstalled {
+	t.Helper()
+	binary := os.Getenv(binaryEnv)
+	if binary == "" {
+		binary = defaultBinary
+	}
+	binary, err := filepath.Abs(binary)
+	if err == nil {
+		_, err = os.Stat(binary)
+	}
+	if err != nil {
+		t.Fatalf("no %s binary (%v). Run `make e2e`, or build it and set %s.", addon, err, binaryEnv)
+	}
+	dir := t.TempDir()
+	authorKubeconfig := filepath.Join(dir, "author.kubeconfig")
+	kubeconfig, err := clientcmd.LoadFromFile(hub.adminKubeconfig)
+	if err != nil {
+		t.Fatalf("loading kcp's admin kubeconfig: %v", err)
+	}
+	current := kubeconfig.Contexts[kubeconfig.CurrentContext]
+	admin := kubeconfig.Clusters[current.Cluster].DeepCopy()
+	admin.Server = hub.url + "/clusters/root:railgrid:system:addons:" + addon
+	kubeconfig.Clusters["addon"] = admin
+	kubeconfig.Contexts["addon"] = &clientcmdapi.Context{Cluster: "addon", AuthInfo: current.AuthInfo}
+	kubeconfig.CurrentContext = "addon"
+	if err := clientcmd.WriteToFile(*kubeconfig, authorKubeconfig); err != nil {
+		t.Fatal(err)
+	}
+	ports, err := freePorts(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed := coreAddonInstalled{
+		binary:          binary,
+		server:          addonURL(ports[0]),
+		serveKubeconfig: filepath.Join(dir, "serve.kubeconfig"),
+		ports:           ports,
+	}
+	// The hub under test is shared, and the test of each core add-on starts
+	// from one the catalog does not offer: when the test ends, the add-on is
+	// unpublished the way the operator does it, its workspace kept.
+	t.Cleanup(func() {
+		addons := kcpAdmin(t, "root:railgrid:system:addons:"+addon).Resource(addonsGVR)
+		if _, err := addons.Patch(context.Background(), addon, types.MergePatchType, []byte(`{"spec":{"export":null,"ui":null}}`), metav1.PatchOptions{}); err != nil {
+			t.Errorf("unpublishing the %s add-on: %v", addon, err)
+		}
+	})
+	init := exec.CommandContext(t.Context(), binary, "init", "--url", installed.server, "--write-kubeconfig", installed.serveKubeconfig)
+	init.Env = append(os.Environ(), "KUBECONFIG="+authorKubeconfig)
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("%s init: %v\n%s", addon, err, out)
+	}
+	return installed
+}
+
+// serve runs the add-on's server, as the identity its init created, until
+// the test ends.
+func (a coreAddonInstalled) serve(t *testing.T, name string, env ...string) {
+	t.Helper()
+	logFile, err := os.Create(filepath.Join(t.TempDir(), name+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve := exec.Command(a.binary, "serve")
+	serve.Env = append(append(os.Environ(),
+		fmt.Sprintf("PORT=%d", a.ports[0]),
+		fmt.Sprintf("RAILGRID_METRICS_LISTEN=127.0.0.1:%d", a.ports[1]),
+		"RAILGRID_PROVIDER_KUBECONFIG="+a.serveKubeconfig,
+	), append(addonServing(name), env...)...)
+	serve.Stdout, serve.Stderr = logFile, logFile
+	if err := serve.Start(); err != nil {
+		t.Fatalf("starting the %s server: %v", name, err)
+	}
+	t.Cleanup(func() {
+		_ = serve.Process.Signal(syscall.SIGTERM)
+		_ = serve.Wait()
+		_ = logFile.Close()
+		if t.Failed() {
+			t.Logf("the end of the %s server log:\n%s", name, tail(logFile.Name(), 40))
+		}
+	})
+}
+
+// coreAddonBind binds an add-on in a workspace and waits for kcp to apply every
+// claim its export declares.
+func coreAddonBind(t *testing.T, who *caller, scope, cluster, addon, exportName string) {
+	t.Helper()
+	if _, err := who.addonBindings(t, scope).Create(t.Context(), object(extensionsv1alpha1.SchemeGroupVersion.String(), "AddonBinding", addon, nil), metav1.CreateOptions{}); err != nil {
+		t.Fatalf("binding the %s add-on in %s: %v", addon, scope, err)
+	}
+	apiBindings := schema.GroupVersionResource{Group: "apis.kcp.io", Version: "v1alpha2", Resource: "apibindings"}
+	wait(t, "the permission claims of the "+addon+" binding in "+scope+" to apply", func(ctx context.Context) (bool, error) {
+		binding, err := kcpAdmin(t, cluster).Resource(apiBindings).Get(ctx, addon, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		applied, _, _ := unstructured.NestedSlice(binding.Object, "status", "appliedPermissionClaims")
+		export, err := kcpAdmin(t, "root:railgrid:system:addons:"+addon).Resource(apiExportsGVR).Get(ctx, exportName, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		declared, _, _ := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
+		return len(applied) == len(declared), fmt.Errorf("%d of %d claims applied: %v", len(applied), len(declared), binding.Object["status"])
+	})
+}
 
 // fakeChat is an OpenAI-compatible chat completions endpoint that answers
 // every request with reply, streamed.
@@ -109,9 +232,9 @@ func TestAgentsAddon(t *testing.T) {
 	}
 
 	// The add-ons agents requires are installed first: its init binds them.
-	ai := appsInstall(t, aiAddon, aiBinaryEnv, defaultAIBinary)
-	appsInstall(t, edgesAddon, edgesBinaryEnv, defaultEdgesBinary)
-	agents := appsInstall(t, agentsAddon, agentsBinaryEnv, defaultAgentsBinary)
+	ai := coreAddonInstall(t, aiAddon, aiBinaryEnv, defaultAIBinary)
+	coreAddonInstall(t, edgesAddon, edgesBinaryEnv, defaultEdgesBinary)
+	agents := coreAddonInstall(t, agentsAddon, agentsBinaryEnv, defaultAgentsBinary)
 
 	export, err := kcpAdmin(t, agentsWorkspace).Resource(apiExportsGVR).Get(ctx, agentsExport, metav1.GetOptions{})
 	if err != nil {
@@ -130,9 +253,9 @@ func TestAgentsAddon(t *testing.T) {
 	if _, err := alice.addonBindings(t, scope).Create(ctx, object(extensionsv1alpha1.SchemeGroupVersion.String(), "AddonBinding", agentsAddon, nil), metav1.CreateOptions{}); err == nil {
 		t.Fatal("agents was bound in a workspace that binds none of the add-ons it requires")
 	}
-	appsBind(t, alice, scope, teamCluster, aiAddon, "ai.providers.railgrid.ai")
-	appsBind(t, alice, scope, teamCluster, edgesAddon, edgesExport)
-	appsBind(t, alice, scope, teamCluster, agentsAddon, agentsExport)
+	coreAddonBind(t, alice, scope, teamCluster, aiAddon, "ai.providers.railgrid.ai")
+	coreAddonBind(t, alice, scope, teamCluster, edgesAddon, edgesExport)
+	coreAddonBind(t, alice, scope, teamCluster, agentsAddon, agentsExport)
 	entry(t, alice, agentsWorkspace, false)
 
 	// The server, with its public listener on a port of its own and its

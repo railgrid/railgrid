@@ -38,6 +38,21 @@ export interface ProjectThumbnail {
   revision?: string
 }
 
+export interface TemplateProvides {
+  persistence: string[]
+  compute: string[]
+  userInterface: string[]
+}
+
+export interface DevelopmentTemplate {
+  name: string
+  displayName?: string
+  description?: string
+  category?: string
+  browserPreview?: boolean
+  provides?: TemplateProvides
+}
+
 export interface ProjectSummary {
   name: string
   uid?: string
@@ -316,6 +331,11 @@ export async function getProjectView(ctx: RailgridContext, name: string): Promis
   return callVerb<ProjectView>(ctx, 'projects', name, 'view')
 }
 
+export async function listDevelopmentTemplates(ctx: RailgridContext): Promise<DevelopmentTemplate[]> {
+  const body = await callVerb<{ templates?: DevelopmentTemplate[] }>(ctx, 'studios', STUDIO_NAME, 'development-templates')
+  return body?.templates ?? []
+}
+
 export async function getProjectThumbnail(
   ctx: RailgridContext,
   name: string,
@@ -378,6 +398,13 @@ export async function deleteProject(ctx: RailgridContext, name: string, uid?: st
 
 export async function authorizeDevelopmentPreview(ctx: RailgridContext, name: string): Promise<DevelopmentPreviewAuthorization> {
   return callVerb<DevelopmentPreviewAuthorization>(ctx, 'projects', name, 'authorize-development-preview', {
+    method: 'POST',
+    input: {},
+  })
+}
+
+export async function requestDevelopmentAddon(ctx: RailgridContext, name: string): Promise<ProjectDevelopmentAddon> {
+  return callVerb<ProjectDevelopmentAddon>(ctx, 'projects', name, 'request-development-addon', {
     method: 'POST',
     input: {},
   })

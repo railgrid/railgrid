@@ -24,7 +24,7 @@ const compiled = ts.transpileModule(script.replace(/^import .*$/gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText
 
-function setup({ open = true, routeName = 'dashboard' } = {}) {
+function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
   const overlay = reactive({
     available: true,
     open,
@@ -36,6 +36,7 @@ function setup({ open = true, routeName = 'dashboard' } = {}) {
     agentsLoading: false,
     panelWidthPref: 440,
     overlayFailed: false,
+    addonOverlayMode: 'default',
     pendingDraft: null,
     pendingSend: null,
     activeSession: null,
@@ -95,7 +96,7 @@ function setup({ open = true, routeName = 'dashboard' } = {}) {
     'useRoute', 'useRouter', 'Hexagon', 'Loader2', 'AIPaneDivider',
     'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog',
     'coreAddonScript', 'loadAddonScript', 'offerAssistantEvent',
-    'pageResource',
+    'pageResource', 'getActiveAddonViewState',
     'gettingStartedFocused', 'useLayoutInsets', 'useScopedNavigation',
     'toastBottomOffsetPx', 'maxSidePanelWidth', 'resizeSidePanel',
     'portalRoutePath', 'InlineNotification', 'useAddonsStore',
@@ -115,8 +116,8 @@ function setup({ open = true, routeName = 'dashboard' } = {}) {
       return fn
     },
     () => null, () => [],
-    () => ({ tag: 'railgrid-addon-agents' }), async () => {}, () => false,
-    () => null,
+    () => ({ tag: 'railgrid-addon-agents' }), overrides.loadAddonScript ?? (async () => {}), () => false,
+    () => null, () => undefined,
     ref(false), () => insets, () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => 16, maxSidePanelWidth, resizeSidePanel,
     p => p, {}, () => addons,
@@ -253,19 +254,24 @@ test('AgentsOverlay steps aside on Home and Threads without closing overlay.open
   assert.equal(s.overlay.open, true)
   assert.equal(s.getElement(), el)
 
-  // Visiting Threads also steps aside without closing overlay.open.
+  // Any add-on suppressing the overlay steps it aside without closing overlay.open.
   s.route.params = { addon: 'agents', subPath: ['threads'] }
+  s.overlay.addonOverlayMode = 'hidden'
   await nextTick()
   assert.equal(s.offered.value, false)
   assert.equal(s.overlay.open, true)
+  s.overlay.addonOverlayMode = 'default'
+  await nextTick()
+  assert.equal(s.offered.value, true)
 
   s.detach()
   assert.equal(s.overlay.activeSession, null)
 })
 
-test('AgentsOverlay hides on Threads and defaults to collapsed with project context on Projects detail pages', async () => {
+test('AgentsOverlay hides when addonOverlayMode is hidden and defaults to collapsed with project context on Projects detail pages', async () => {
   const onThreads = setup({ open: true, routeName: 'addon' })
   onThreads.route.params = { addon: 'agents', subPath: ['threads'] }
+  onThreads.overlay.addonOverlayMode = 'hidden'
   await nextTick()
   assert.equal(onThreads.offered.value, false)
   assert.equal(onThreads.panelVisible.value, false)
@@ -315,10 +321,21 @@ test('AgentsOverlay collapses on fullscreen project routes even when overlay.ava
   await nextTick()
   assert.equal(s.overlay.open, false)
 
-  // Normalized routeSubPath detects //threads as onThreadsPage.
+  // Any add-on route that sets overlay.addonOverlayMode = 'hidden' hides the floating overlay.
   s.route.params = { addon: 'agents', subPath: ['', 'threads'] }
+  s.overlay.addonOverlayMode = 'hidden'
   await nextTick()
   assert.equal(s.offered.value, false)
+  assert.equal(s.launcherVisible.value, false)
+
+  s.route.params = { addon: 'ops-copilot', subPath: ['ask'] }
+  await nextTick()
+  assert.equal(s.offered.value, false)
+
+  s.overlay.addonOverlayMode = 'default'
+  await nextTick()
+  assert.equal(s.offered.value, true)
+  assert.equal(s.launcherVisible.value, true)
 })
 
 test('AgentsOverlay does not push activeProjectName into a collapsed mounted element on theme or agent changes', async () => {
@@ -348,4 +365,50 @@ test('AgentsOverlay does not push activeProjectName into a collapsed mounted ele
   assert.equal(el.railgridContext.overlay.project, 'pto-tracker')
   assert.equal(el.railgridContext.theme, 'light')
   assert.equal(el.railgridContext.overlay.agent, 'other-agent')
+})
+
+test('AgentsOverlay aborts mounting if panelVisible flips false while loadAddonScript is in flight', async () => {
+  let resolveScript
+  const s = setup({
+    open: true,
+    routeName: 'addon',
+    loadAddonScript: () => new Promise(resolve => { resolveScript = resolve }),
+  })
+  s.route.params = { addon: 'ops-copilot', subPath: ['dashboard'] }
+  await nextTick()
+  assert.equal(s.panelVisible.value, true)
+
+  // Suppress overlay while script is still loading.
+  s.overlay.addonOverlayMode = 'hidden'
+  await nextTick()
+  assert.equal(s.panelVisible.value, false)
+
+  resolveScript?.()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(s.getElement(), null)
+  assert.equal(s.elements.length, 0)
+})
+
+test('AgentsOverlay refreshes mounted context when route changes while open and hides protruding resize grip svg', async () => {
+  assert.match(style, /\.agents-overlay-panel \.agents-overlay-resize :deep\(svg\)\s*\{\s*display:\s*none;\s*\}/)
+  const s = setup({ open: true, routeName: 'addon' })
+  s.route.params = { addon: 'agents', subPath: ['projects'] }
+  s.route.path = '/org-1/ws-1/addons/agents/projects'
+  await s.attach()
+  const el = s.getElement()
+  const initialContext = el.railgridContext
+  const initialFetch = initialContext.fetch
+
+  s.route.params = { addon: 'infrastructure', subPath: ['instances', 'checkout'] }
+  s.route.path = '/org-1/ws-1/addons/infrastructure/instances/checkout'
+  await nextTick()
+
+  assert.notEqual(el.railgridContext, initialContext)
+  assert.equal(el.railgridContext.fetch, initialFetch)
+  assert.deepEqual(el.railgridContext.overlay.pageContext(), {
+    workspace: 'Workspace 1',
+    addon: 'infrastructure',
+    path: '/org-1/ws-1/addons/infrastructure/instances/checkout',
+    view: 'instances/checkout',
+  })
 })

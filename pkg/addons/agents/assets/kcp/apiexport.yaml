@@ -673,6 +673,15 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: apps.ai.railgrid.ai
+    name: projects/development-exec
+    schema: v261212-989c22bc4.development-exec.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: apps.ai.railgrid.ai
     name: projects/development-logs
     schema: v261205-7f985ee35.development-logs.apps.ai.railgrid.ai
     storage:
@@ -846,6 +855,15 @@ spec:
   - group: apps.ai.railgrid.ai
     name: projects/set-template
     schema: v261205-7f985ee35.set-template.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: apps.ai.railgrid.ai
+    name: projects/request-development-addon
+    schema: v261211-24c277586.request-development-addon.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:

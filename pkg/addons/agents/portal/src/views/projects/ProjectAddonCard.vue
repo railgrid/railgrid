@@ -6,24 +6,34 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import type { ProjectDevelopmentAddon } from '../../projectsApi'
 import type { RailgridContext } from '../../types'
-import { addonPreviewStatus, developmentAddonTarget, isAddonBound } from './addonPreview'
+import { addonPreviewStatus, canRequestDevelopmentAddon, developmentAddonTarget, isAddonBound } from './addonPreview'
 
 const props = defineProps<{
   ctx: RailgridContext
   addon: ProjectDevelopmentAddon
   templateName?: string
   loading?: boolean
+  requesting?: boolean
+  requestError?: string
   showThreadAction?: boolean
   modal?: boolean
 }>()
 
 const emit = defineEmits<{
   refresh: []
+  'request-addon': []
   'open-thread': []
   'opened-addon': []
 }>()
 
 const bound = computed(() => isAddonBound(props.addon))
+const canRequest = computed(() => canRequestDevelopmentAddon(props.addon))
+const requestLabel = computed(() => {
+  if (props.requesting) return 'Requesting…'
+  return props.addon.phase === 'Failed' || Boolean(props.addon.problem)
+    ? 'Retry development add-on'
+    : 'Request development add-on'
+})
 const target = computed(() => developmentAddonTarget(props.addon))
 const href = computed(() => addonTargetHref(props.ctx, target.value))
 const status = computed(() => addonPreviewStatus(props.addon))
@@ -55,13 +65,29 @@ function openAddon(event: MouseEvent): void {
     </p>
 
     <InlineNotification
-      v-if="!bound && (addon.problem || addon.phase === 'Failed')"
+      v-if="requestError"
+      tone="warning"
+      title="Could not request development add-on"
+      :message="requestError"
+    />
+
+    <InlineNotification
+      v-if="addon.problem || (!bound && addon.phase === 'Failed')"
       tone="warning"
       title="Development add-on needs attention"
       :message="addon.problem || addon.message || 'The development add-on request failed.'"
     />
 
     <div class="agents-addon-preview__actions">
+      <button
+        v-if="canRequest"
+        type="button"
+        class="k-btn k-btn--primary"
+        :disabled="requesting || loading"
+        @click="emit('request-addon')"
+      >
+        {{ requestLabel }}
+      </button>
       <a
         v-if="bound && href"
         :href="href"
@@ -87,7 +113,7 @@ function openAddon(event: MouseEvent): void {
         {{ loading ? 'Checking…' : 'Check again' }}
       </button>
       <a
-        v-if="!bound && href"
+        v-if="!bound && addon.addon && href"
         :href="href"
         class="k-btn k-btn--ghost"
         @click="openAddon"

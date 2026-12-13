@@ -36,6 +36,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/install"
 	"github.com/railgrid/railgrid/pkg/client/clientset/versioned"
 	extensionsclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/extensions/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
@@ -355,15 +356,21 @@ func (b *Bootstrapper) addonClaims(ctx context.Context, orgUUID, addon, export s
 // every change of an APIExport in the workspace of an add-on it binds
 // (pkg/hub/controllers/addonroles).
 func (b *Bootstrapper) boundAddonRules(ctx context.Context, orgUUID, wsUUID string) ([]rbacv1.PolicyRule, error) {
+	all, _, err := b.boundAddonRulesWithReadOnly(ctx, orgUUID, wsUUID)
+	return all, err
+}
+
+func (b *Bootstrapper) boundAddonRulesWithReadOnly(ctx context.Context, orgUUID, wsUUID string) ([]rbacv1.PolicyRule, []rbacv1.PolicyRule, error) {
 	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
-		return nil, fmt.Errorf("creating workspace client: %w", err)
+		return nil, nil, fmt.Errorf("creating workspace client: %w", err)
 	}
 	bindings, err := client.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{LabelSelector: extensionsv1alpha1.AddonLabel})
 	if err != nil {
-		return nil, fmt.Errorf("listing add-on bindings in %s/%s: %w", orgUUID, wsUUID, err)
+		return nil, nil, fmt.Errorf("listing add-on bindings in %s/%s: %w", orgUUID, wsUUID, err)
 	}
 	var rules []rbacv1.PolicyRule
+	var readOnlySubresources []rbacv1.PolicyRule
 	for i := range bindings.Items {
 		binding := &bindings.Items[i]
 		if binding.GetDeletionTimestamp() != nil {
@@ -372,7 +379,7 @@ func (b *Bootstrapper) boundAddonRules(ctx context.Context, orgUUID, wsUUID stri
 		exportName, _, _ := unstructured.NestedString(binding.Object, "spec", "reference", "export", "name")
 		exportClient, err := dynamic.NewForConfig(configForPath(b.config, addonPath(orgUUID, binding.GetName())))
 		if err != nil {
-			return nil, fmt.Errorf("creating add-on workspace client: %w", err)
+			return nil, nil, fmt.Errorf("creating add-on workspace client: %w", err)
 		}
 		export, err := exportClient.Resource(apiExportGVR).Get(ctx, exportName, metav1.GetOptions{})
 		if errors.IsNotFound(err) || errors.IsForbidden(err) {
@@ -380,8 +387,9 @@ func (b *Bootstrapper) boundAddonRules(ctx context.Context, orgUUID, wsUUID stri
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("reading APIExport %s of add-on %s: %w", exportName, binding.GetName(), err)
+			return nil, nil, fmt.Errorf("reading APIExport %s of add-on %s: %w", exportName, binding.GetName(), err)
 		}
+		readOnly := parseReadOnlyVerbs(export)
 		resources, _, _ := unstructured.NestedSlice(export.Object, "spec", "resources")
 		for _, r := range resources {
 			res, _ := r.(map[string]interface{})
@@ -399,11 +407,31 @@ func (b *Bootstrapper) boundAddonRules(ctx context.Context, orgUUID, wsUUID stri
 				// A verb the add-on serves on the resource. kcp names the
 				// permission after the HTTP method the caller used.
 				verbs = []string{"*"}
+				if readOnly[name] {
+					readOnlySubresources = append(readOnlySubresources, rbacv1.PolicyRule{
+						APIGroups: []string{group}, Resources: []string{name}, Verbs: []string{"create"},
+					})
+				}
 			}
 			rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{group}, Resources: []string{name}, Verbs: verbs})
 		}
 	}
-	return rules, nil
+	return rules, readOnlySubresources, nil
+}
+
+func parseReadOnlyVerbs(export *unstructured.Unstructured) map[string]bool {
+	raw := export.GetAnnotations()[install.ReadOnlyVerbsAnnotation]
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if strings.Contains(entry, "/") {
+			out[entry] = true
+		}
+	}
+	return out
 }
 
 // GetAddonBinding reads the team workspace's binding of addon. A workspace

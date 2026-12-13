@@ -16,6 +16,7 @@ function mountPreviewState(deps: {
   props: Record<string, unknown>
   getProjectView: ReturnType<typeof vi.fn>
   authorizeDevelopmentPreview: ReturnType<typeof vi.fn>
+  requestDevelopmentAddon?: ReturnType<typeof vi.fn>
   addonTargetHref?: (ctx: unknown, target: { addon?: string; console?: string }) => string | undefined
 }) {
   let unmountCb: (() => void) | undefined
@@ -23,18 +24,18 @@ function mountPreviewState(deps: {
     'computed', 'onBeforeUnmount', 'ref', 'watch',
     'ExternalLink', 'Loader2', 'Monitor', 'RefreshCw', 'Smartphone',
     'addonTargetHref', 'followAddonTarget', 'InlineNotification',
-    'authorizeDevelopmentPreview', 'getProjectView',
+    'authorizeDevelopmentPreview', 'getProjectView', 'requestDevelopmentAddon',
     'developmentAddonTarget', 'isAddonBound', 'shouldPollDevelopmentAddon',
     'ProjectAddonCard',
     'defineProps', 'defineEmits',
     `${compiledPreview}
-    return { previewURL, readinessMessage, setupBlocker, error, loading, developmentAddon, isAddonProject, addonBound, addonHref }`,
+    return { previewURL, readinessMessage, setupBlocker, error, loading, requestError, developmentAddon, isAddonProject, addonBound, addonHref, handleRequestAddon }`,
   )(
     computed, (cb: () => void) => { unmountCb = cb }, ref, watch,
     {}, {}, {}, {}, {},
     deps.addonTargetHref ?? ((_ctx: unknown, target: { addon?: string; console?: string }) => (target.addon ? `/ws/addons/${target.addon}` : '/ws')),
     vi.fn(), {},
-    deps.authorizeDevelopmentPreview, deps.getProjectView,
+    deps.authorizeDevelopmentPreview, deps.getProjectView, deps.requestDevelopmentAddon ?? vi.fn(),
     developmentAddonTarget, isAddonBound, shouldPollDevelopmentAddon,
     {},
     () => deps.props, () => vi.fn(),
@@ -105,7 +106,7 @@ describe('ProjectPreviewPane polling and setup diagnostics', () => {
   it('skips browser preview authorization and links to the bound add-on for add-on projects', async () => {
     vi.useFakeTimers()
     const props = reactive({
-      api: { ctx: { basePath: '/services/portal/o/w/addons/agents' } },
+      api: { ctx: { basePath: '/o/w/addons/agents' } },
       projectName: 'renewal-radar',
       active: true,
       refreshTick: 0,
@@ -228,6 +229,7 @@ describe('ProjectPreviewPane polling and setup diagnostics', () => {
     expect(addonPreviewStatus(failed.state.developmentAddon.value).tone).toBe('danger')
     await vi.advanceTimersByTimeAsync(20_000)
     expect(failedView).toHaveBeenCalledTimes(1)
+    expect(addonCardSource).toContain('requestLabel')
     failed.unmount()
   })
 

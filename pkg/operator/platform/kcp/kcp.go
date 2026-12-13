@@ -80,12 +80,14 @@ limitations under the License.
 //
 // # The public route
 //
-// kcp is the platform's front door. Unless spec.gateway.manageRoutes is
-// false or kcp is external, an HTTPRoute sends the host of spec.externalURL,
-// from "/" down, to status.services.frontProxy, with a BackendTLSPolicy for
-// the certificate that Service serves. The managed Dex's route on "/dex" is
-// more specific and takes precedence by Gateway API's own rules. When
-// manageRoutes is turned off the route and its policy are deleted again.
+// kcp is the platform's API, on a host of its own, spec.apiURL. Unless
+// spec.gateway.manageRoutes is false or kcp is external, an HTTPRoute sends
+// that host, from "/" down, to status.services.frontProxy, with a
+// BackendTLSPolicy for the certificate that Service serves. Nothing on this
+// host is served without a credential: the console and the sign-in are the
+// hub's, on spec.externalURL (the hub sub-reconciler's route), and kcp lets
+// that origin call it. When manageRoutes is turned off the route and its
+// policy are deleted again.
 //
 // # Changing the mode
 //
@@ -374,7 +376,7 @@ func setStatus(p *operatorv1alpha1.Platform, internalURL string, frontProxy *ope
 			Key:  resources.KubeconfigKey,
 		},
 		InternalURL: internalURL,
-		ExternalURL: p.Spec.ExternalURL,
+		ExternalURL: p.Spec.APIURL,
 	}
 	switch {
 	case frontProxy != nil:
@@ -395,6 +397,10 @@ type publicRoute struct {
 
 	// hostname is a name the backend's serving certificate is issued for.
 	hostname string
+
+	// sectionName, set, is the port's name on the Service: embedded kcp's
+	// on the hub's Service, which has the hub's own ports too.
+	sectionName string
 
 	// caConfigMap holds the authority of that certificate under
 	// resources.CACertKey. Empty, it is the Platform's internal one, which
@@ -418,9 +424,9 @@ func (r *reconciler) ensurePublicRoute(ctx context.Context, p *operatorv1alpha1.
 			"spec.gateway.parentRef is not set: name the Gateway kcp is published through, or set spec.gateway.manageRoutes to false and route to the Service in status.services.frontProxy yourself")
 		return &result, nil
 	}
-	external, err := url.Parse(p.Spec.ExternalURL)
-	if err != nil || external.Hostname() == "" {
-		return nil, fmt.Errorf("spec.externalURL %q has no host", p.Spec.ExternalURL)
+	api, err := url.Parse(p.Spec.APIURL)
+	if err != nil || api.Hostname() == "" {
+		return nil, fmt.Errorf("spec.apiURL %q has no host", p.Spec.APIURL)
 	}
 
 	if route.caConfigMap == "" {
@@ -428,23 +434,14 @@ func (r *reconciler) ensurePublicRoute(ctx context.Context, p *operatorv1alpha1.
 			return nil, err
 		}
 	}
-	// Everything goes to kcp, the hub's paths included: kcp's mappings
-	// forward those to the hub, and nothing is routed to the hub itself. A
-	// more specific route on the same host, the managed Dex's, wins over
-	// the rule for "/". The bare address, "/" itself, is the one path kcp
-	// has nothing for (a "/" mapping would be the proxy's default handler
-	// and take everything): the Gateway answers it with a redirect to the
-	// portal, with no backend involved.
-	rules := []resources.HTTPRouteRule{
-		{PathPrefix: "/", ServiceName: route.service, Port: route.port},
-		{PathPrefix: "/", Exact: true, RedirectTo: portalPath},
-	}
+	// Everything on the API's host goes to kcp, the hub's virtual
+	// workspaces included: kcp's mappings forward those to the hub.
 	name := resources.RouteName(p, resources.ComponentKCP)
 	err = resources.EnsureHTTPRoute(ctx, r.deps.Client, r.deps.Scheme, p, p, resources.HTTPRoute{
 		Name:      name,
 		Component: resources.ComponentKCP,
-		Hostnames: []string{external.Hostname()},
-		Rules:     rules,
+		Hostnames: []string{api.Hostname()},
+		Rules:     []resources.HTTPRouteRule{{PathPrefix: "/", ServiceName: route.service, Port: route.port}},
 		// A watch, an exec and a tunnel last as long as the client likes.
 		DisableTimeouts: true,
 	})
@@ -454,6 +451,7 @@ func (r *reconciler) ensurePublicRoute(ctx context.Context, p *operatorv1alpha1.
 			Component:       resources.ComponentKCP,
 			ServiceName:     route.service,
 			Hostname:        route.hostname,
+			SectionName:     route.sectionName,
 			CAConfigMapName: route.caConfigMap,
 		})
 	}

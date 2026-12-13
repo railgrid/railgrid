@@ -421,3 +421,59 @@ func TestPickDefaultTemplatePrefersWebAppOverAddon(t *testing.T) {
 		t.Fatalf("expected simple-webapp over addon, got %s", resJSON)
 	}
 }
+
+func TestExecDevelopmentTool(t *testing.T) {
+	var (
+		gotMethod string
+		gotPath   string
+		gotIdem   string
+		gotInput  map[string]any
+	)
+	kcpStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = strings.TrimPrefix(r.URL.Path, "/clusters/c1")
+		gotIdem = r.Header.Get("Idempotency-Key")
+		raw, _ := io.ReadAll(r.Body)
+		var env struct {
+			Input map[string]any `json:"input"`
+		}
+		_ = json.Unmarshal(raw, &env)
+		gotInput = env.Input
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"result": map[string]any{
+				"component": "app",
+				"state":     "succeeded",
+				"exitCode":  0,
+				"stdout":    "ok",
+			},
+		})
+	}))
+	defer kcpStub.Close()
+
+	session, ctx := connectTestMCP(t, NewHandler(&testCallers{baseURL: kcpStub.URL}), "c1", "alice")
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "exec_development",
+		Arguments: map[string]any{
+			"project":        "ops-copilot",
+			"component":      "app",
+			"argv":           []string{"make", "generated"},
+			"workdir":        ".",
+			"timeoutSeconds": 120,
+			"idempotencyKey": "req-42",
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("exec_development failed: err=%v res=%+v", err, res)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/apis/apps.ai.railgrid.ai/v1alpha1/projects/ops-copilot/development-exec" {
+		t.Fatalf("unexpected verb request: %s %s", gotMethod, gotPath)
+	}
+	if gotIdem != "req-42" || gotInput["workdir"] != "." || gotInput["idempotencyKey"] != "req-42" || gotInput["timeoutSeconds"] != float64(120) {
+		t.Fatalf("unexpected forwarded header/input: idem=%q input=%+v", gotIdem, gotInput)
+	}
+	resJSON, _ := json.Marshal(res)
+	if !strings.Contains(string(resJSON), `"project":"ops-copilot"`) || !strings.Contains(string(resJSON), `"state":"succeeded"`) {
+		t.Fatalf("unexpected tool output: %s", resJSON)
+	}
+}

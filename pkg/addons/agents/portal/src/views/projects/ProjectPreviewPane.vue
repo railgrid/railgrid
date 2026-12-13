@@ -4,7 +4,7 @@ import { ExternalLink, Loader2, Monitor, RefreshCw, Smartphone } from 'lucide-vu
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import type { ApiClient } from '../../api'
-import { authorizeDevelopmentPreview, getProjectView, type ProjectView } from '../../projectsApi'
+import { authorizeDevelopmentPreview, getProjectView, requestDevelopmentAddon, type ProjectView } from '../../projectsApi'
 import { developmentAddonTarget, isAddonBound, shouldPollDevelopmentAddon } from './addonPreview'
 import ProjectAddonCard from './ProjectAddonCard.vue'
 
@@ -26,7 +26,9 @@ const MAX_AUTH_RETRY_ATTEMPTS = 6
 
 const loading = ref(false)
 const authorizing = ref(false)
+const requesting = ref(false)
 const error = ref('')
+const requestError = ref('')
 const previewURL = ref('')
 const readinessMessage = ref('')
 const projectView = ref<ProjectView | null>(null)
@@ -34,6 +36,7 @@ const viewport = ref<'desktop' | 'mobile'>('desktop')
 const frameKey = ref(0)
 
 let authSerial = 0
+let requestSeq = 0
 let authRetryDelay = AUTH_RETRY_MS
 let authRetryAttempts = 0
 let authRetryTimer: ReturnType<typeof setTimeout> | undefined
@@ -164,7 +167,33 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
   }
 }
 
+async function handleRequestAddon(): Promise<void> {
+  const name = props.projectName
+  const cluster = props.api.cluster
+  if (!name || requesting.value) return
+  const seq = ++requestSeq
+  clearAuthRetry()
+  requesting.value = true
+  requestError.value = ''
+  try {
+    const next = await requestDevelopmentAddon(props.api.ctx, name)
+    if (seq !== requestSeq || unmounted || props.projectName !== name || props.api.cluster !== cluster) return
+    if (projectView.value) {
+      projectView.value = { ...projectView.value, developmentAddon: next }
+    }
+    await refresh({ resetBackoff: true })
+  } catch (err) {
+    if (seq !== requestSeq || unmounted || props.projectName !== name || props.api.cluster !== cluster) return
+    requestError.value = err instanceof Error ? err.message : 'Could not request the development add-on.'
+  } finally {
+    if (seq === requestSeq) requesting.value = false
+  }
+}
+
 watch([() => props.projectName, () => props.api.cluster], () => {
+  requestSeq += 1
+  requesting.value = false
+  requestError.value = ''
   authSerial += 1
   clearAuthRetry()
   authRetryDelay = AUTH_RETRY_MS
@@ -283,12 +312,23 @@ onBeforeUnmount(() => {
       :class="!isAddonProject && viewport === 'mobile' ? 'is-mobile' : 'is-desktop'"
     >
       <div v-if="isAddonProject && developmentAddon" class="agents-addon-preview">
+        <InlineNotification
+          v-if="error"
+          tone="warning"
+          title="Could not refresh add-on status"
+          :message="error"
+          action-label="Retry"
+          @action="refresh({ resetBackoff: true })"
+        />
         <ProjectAddonCard
           :ctx="api.ctx"
           :addon="developmentAddon"
           :template-name="projectView?.template"
           :loading="loading"
+          :requesting="requesting"
+          :request-error="requestError"
           @refresh="refresh({ resetBackoff: true })"
+          @request-addon="handleRequestAddon"
         />
       </div>
       <div v-else-if="authorizing && !previewURL && !readinessMessage && !error" class="agents-project-state">

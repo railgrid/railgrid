@@ -25,17 +25,41 @@ Rules:
    `ResourceBackLink`, `InlineNotification`, `ConfirmDialog` with
    `confirmDialog` (never `window.confirm`), `toast`, `useWatchedCollection`
    / `useWatchRefresh` (live data, no timers). Style with the console's
-   `k-*` classes (`k-btn`, `k-btn--primary`, `k-input`, `k-create-*`); keep
-   `style.css` to layout under `.qs-app`. Icons: `lucide-vue-next`.
+   `k-*` classes (`k-card`, `k-table`, `k-input`, `k-create-*`, `k-badge`,
+   `k-eyebrow`, `k-kpi`); always pair `.k-btn` with a variant
+   (`.k-btn--primary`, `.k-btn--ghost`, `.k-btn--text`, `.k-btn--danger`)—bare
+   `.k-btn` has a transparent border and background. Keep `style.css`
+   formatted and scoped under `.qs-app` (or your root class), using exact
+   console tokens (light theme is default; never invent `--color-border` or
+   dark `#171827`/`#2c2d43` fallbacks):
+   - Surfaces: `--color-surface` (canvas), `--color-surface-raised` (cards),
+     `--color-surface-overlay` (recessed fills), `--color-surface-hover`
+   - Borders: `--color-border-subtle` (cards/dividers),
+     `--color-border-default` (inputs/ghost buttons)
+   - Text & accents: `--color-text-primary`, `--color-text-secondary`,
+     `--color-text-muted`, `--color-accent`, `--color-accent-subtle`,
+     `--color-on-accent`, `--color-success`, `--color-warning`, `--color-danger`
+   - Radii: cards `6px`, controls `4px`, badges `3px`. Add
+     `padding-bottom: 72px` on chat/page shells so bottom-right controls stay
+     clear of the console's floating assistant button. Icons: `lucide-vue-next`.
+   For conversational pages (`Uses: agents`), prefer `useAgentThread` from
+   `@portal/agentkit/thread` + `<AgentThread>` from
+   `@portal/agentkit/AgentThread.vue` (with `#composer`, `#tool-call`,
+   `#message-actions`, `#request`, and `#empty` slots — handling snapshots, SSE
+   reconnects, GFM Markdown, `[name](#resource=o_...)` citations, approvals,
+   and `render_ui` widgets automatically). `<AgentMarkdown>`,
+   `<AgentRequestCard>`, `<AgentGenerativeUIView>`, `@portal/agentkit/markdown`,
+   and `@portal/agentkit/agentClient` are also vendored for custom views.
 3. **The element's name is the console's.** `main.ts` defines
    `elementTag(document.currentScript)`: the name in the `<script>`'s
    `data-railgrid-element` attribute (an organization's add-on is named by
    the hub, per build). Never hardcode a tag or call
    `customElements.define` anywhere else. `BUILD_NAME` is only the fallback.
-4. **Vendored code.** `portal/src/portalkit`, `portal/src/addons` and
-   `portal/src/lib` are copies of railgrid's console source, imported as
-   `@portal/...`. Never edit them: a newer scaffold replaces them. If a
-   component is missing something, build it in your own `views/`.
+4. **Vendored code.** `portal/src/portalkit`, `portal/src/agentkit`,
+   `portal/src/addons` and `portal/src/lib` are copies of railgrid's console
+   source, imported as `@portal/...`. Never edit them: a newer scaffold
+   replaces them. If a component is missing something, build it in your own
+   `views/`.
 5. **Source vs build.** Source: `portal/src/**`, `package.json`,
    `package-lock.json`, `vite.config.ts`, `tsconfig.json`, `env.d.ts`,
    `portal/dist/.gitkeep`. Build output, never written by hand nor synced:

@@ -1,0 +1,652 @@
+// Canonical: portal/src/agentkit (the console). Add-on bundles import it from source as @portal/agentkit/...
+//
+// The chat's state, fed by the assistant engine's session journal (the
+// `events` verb) and projected onto the messages the chat components render.
+//
+// v1 spoke its own chat grammar (tool_start, tool_end, approval frames…); v2
+// has one journal for every add-on (pkg/addons/ai/assistant/types.go):
+//
+//   turn.started|running|continued|waiting|completed|failed|interrupted  {turn}
+//   turn.steered                                               {item}
+//   item.started|completed                                     {item}
+//   item.delta                                                 {delta}   (itemID on the event)
+//   approval.requested|resolved, input.requested|resolved      {request}
+//   usage                                                      {usage}   (turnID on the event)
+//   session.created|updated                                    {session}
+//
+// applyEvent folds one event into a ChatState; project() turns the state
+// into ChatMessage[]. Neither does any I/O, so a session can be replayed from
+// any point and the result tested.
+
+import type {
+  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, Request, Session, SessionEvent, SessionSnapshot, ToolCall, ToolUI, Turn,
+  TurnStatus, Usage,
+} from './types'
+import type { AgentKitComposerPart } from '../composer'
+import type { AITurnProgressStatus } from '../conversation'
+
+export interface ChatState {
+  sessionID: string
+  // lastSeq is the highest event sequence applied: where a dropped stream
+  // resumes (afterSequence).
+  lastSeq: number
+  session?: Session
+  items: Map<string, Item>
+  turns: Map<string, Turn>
+  requests: Map<string, Request>
+  // version changes on every applied change, for a view that holds the state
+  // in a shallowRef.
+  version: number
+}
+
+export function emptyChatState(sessionID: string): ChatState {
+  return { sessionID, lastSeq: 0, items: new Map(), turns: new Map(), requests: new Map(), version: 0 }
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+function upsertItem(state: ChatState, item: Item): void {
+  const prev = state.items.get(item.id)
+  // A settled item never goes back to in progress: a replayed item.started
+  // after its item.completed changes nothing.
+  if (prev && prev.status !== 'in_progress' && item.status === 'in_progress') return
+  // The store's UpdateItem may leave out what it did not change.
+  const next: Item = prev ? { ...prev, ...dropUndefined(item) } : item
+  if (!next.seq && prev?.seq) next.seq = prev.seq
+  state.items.set(item.id, next)
+  const request = requestOfItem(next)
+  if (request) upsertRequest(state, request)
+}
+
+function dropUndefined<T extends object>(value: T): Partial<T> {
+  const out: Partial<T> = {}
+  for (const [k, v] of Object.entries(value)) if (v !== undefined && v !== null && v !== '') (out as Record<string, unknown>)[k] = v
+  return out
+}
+
+function isTerminalTurnStatus(status: TurnStatus | undefined): boolean {
+  return status === 'completed' || status === 'failed' || status === 'interrupted'
+}
+
+function upsertTurn(state: ChatState, turn: Turn): void {
+  const prev = state.turns.get(turn.id)
+  if (prev) {
+    if (typeof prev.revision === 'number' && typeof turn.revision === 'number' && prev.revision > 0 && turn.revision > 0 && turn.revision < prev.revision) {
+      return
+    }
+    if (isTerminalTurnStatus(prev.status) && !isTerminalTurnStatus(turn.status)) {
+      return
+    }
+  }
+  state.turns.set(turn.id, prev ? { ...prev, ...dropUndefined(turn) } : turn)
+}
+
+function upsertRequest(state: ChatState, request: Request): void {
+  const prev = state.requests.get(request.id)
+  // A request leaves pending exactly once.
+  if (prev && prev.state !== 'pending' && request.state === 'pending') return
+  state.requests.set(request.id, prev ? { ...prev, ...dropUndefined(request) } : request)
+}
+
+// The approval and input items carry their request as data.
+function requestOfItem(item: Item): Request | null {
+  if (item.type !== 'approval' && item.type !== 'input') return null
+  const data = record(item.data)
+  if (typeof data.id !== 'string' || !data.id) return null
+  return data as unknown as Request
+}
+
+// applyItems folds transcript items (the `items` verb, or a run's trace) into
+// the state.
+export function applyItems(state: ChatState, items: readonly Item[]): ChatState {
+  for (const item of items) upsertItem(state, item)
+  if (items.length) state.version++
+  return state
+}
+
+export function applyTurn(state: ChatState, turn: Turn): ChatState {
+  upsertTurn(state, turn)
+  state.version++
+  return state
+}
+
+export function applyRequests(state: ChatState, requests: readonly Request[]): ChatState {
+  for (const request of requests) upsertRequest(state, request)
+  if (requests.length) state.version++
+  return state
+}
+
+// oldestItemSeq is the lowest item sequence in state, or 0 if none.
+export function oldestItemSeq(state: ChatState): number {
+  let minSeq = 0
+  for (const item of state.items.values()) {
+    if (item.seq > 0 && (minSeq === 0 || item.seq < minSeq)) minSeq = item.seq
+  }
+  return minSeq
+}
+
+// applyHistoryPage folds an older snapshot page (`before=<seq>`) without
+// touching lastSeq, pending requests, or session metadata so concurrent live
+// SSE events remain intact.
+export function applyHistoryPage(state: ChatState, snapshot: SessionSnapshot): ChatState {
+  const turns = snapshot.turns ?? []
+  const items = snapshot.items ?? []
+  for (const turn of turns) upsertTurn(state, turn)
+  for (const item of items) upsertItem(state, item)
+  if (turns.length || items.length) state.version++
+  return state
+}
+
+// applySnapshot folds an atomic session snapshot (session, turns, items,
+// pending requests, and eventSeq) in one pass.
+export function applySnapshot(state: ChatState, snapshot: SessionSnapshot): ChatState {
+  if (snapshot.session) state.session = snapshot.session
+  for (const turn of snapshot.turns ?? []) upsertTurn(state, turn)
+  for (const item of snapshot.items ?? []) upsertItem(state, item)
+  for (const request of snapshot.requests ?? []) upsertRequest(state, request)
+  if (typeof snapshot.eventSeq === 'number' && snapshot.eventSeq > state.lastSeq) {
+    state.lastSeq = snapshot.eventSeq
+  }
+  state.version++
+  return state
+}
+
+// applyEvent folds one journal event into the state. An event at or below
+// lastSeq was already applied (a stream resumed with an overlap) and is
+// ignored; an unknown type is ignored too (x.<addon>.<name> events are an
+// add-on's own).
+export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
+  if (event.seq && event.seq <= state.lastSeq) return state
+  if (event.sessionID && event.sessionID !== state.sessionID) return state
+  const data = record(event.data)
+  switch (event.type) {
+    case 'session.created':
+    case 'session.updated':
+      if (data.session) state.session = data.session as Session
+      break
+    case 'turn.started':
+    case 'turn.running':
+    case 'turn.continued':
+    case 'turn.waiting':
+    case 'turn.completed':
+    case 'turn.failed':
+    case 'turn.interrupted':
+      if (data.turn) upsertTurn(state, data.turn as Turn)
+      if (data.request) upsertRequest(state, data.request as Request)
+      break
+    case 'turn.steered':
+    case 'item.started':
+    case 'item.completed':
+      if (data.item) upsertItem(state, data.item as Item)
+      break
+    case 'item.delta': {
+      const id = event.itemID
+      const item = id ? state.items.get(id) : undefined
+      const delta = typeof data.delta === 'string' ? data.delta : ''
+      // A delta after its item settled is already in the settled content.
+      if (item && item.status === 'in_progress' && delta) {
+        state.items.set(item.id, { ...item, content: (item.content ?? '') + delta })
+      }
+      break
+    }
+    case 'approval.requested':
+    case 'approval.resolved':
+    case 'input.requested':
+    case 'input.resolved':
+      if (data.request) upsertRequest(state, data.request as Request)
+      break
+    case 'usage': {
+      const turn = event.turnID ? state.turns.get(event.turnID) : undefined
+      if (turn && data.usage) state.turns.set(turn.id, { ...turn, usage: data.usage as Usage })
+      break
+    }
+    default:
+      break
+  }
+  if (event.seq) state.lastSeq = Math.max(state.lastSeq, event.seq)
+  state.version++
+  return state
+}
+
+export function isTurnActive(turn: Turn | undefined): boolean {
+  return !!turn && (turn.status === 'queued' || turn.status === 'running' || turn.status === 'waiting')
+}
+
+// activeTurn is the session's one active turn, if any.
+export function activeTurn(state: ChatState): Turn | undefined {
+  let found: Turn | undefined
+  for (const turn of state.turns.values()) {
+    if (isTurnActive(turn) && (!found || turn.createdAt > found.createdAt)) found = turn
+  }
+  return found
+}
+
+// latestTurn is the most recent turn: the one `continue` resumes.
+export function latestTurn(state: ChatState): Turn | undefined {
+  let found: Turn | undefined
+  for (const turn of state.turns.values()) if (!found || turn.createdAt > found.createdAt) found = turn
+  return found
+}
+
+// pendingRequests are the approvals and questions the session waits on now.
+export function pendingRequests(state: ChatState): Request[] {
+  return [...state.requests.values()]
+    .filter(request => request.state === 'pending' && !turnEnded(state, request.turnID))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+}
+
+function turnEnded(state: ChatState, turnID: string): boolean {
+  const turn = state.turns.get(turnID)
+  return !!turn && !isTurnActive(turn)
+}
+
+export function progressStatus(status: TurnStatus | undefined, cancelRequested?: boolean): AITurnProgressStatus {
+  switch (status) {
+    case 'queued': return 'pending'
+    case 'running': return cancelRequested ? 'stopping' : 'running'
+    case 'waiting': return cancelRequested ? 'stopping' : 'waiting'
+    case 'completed': return 'completed'
+    case 'failed': return 'failed'
+    case 'interrupted': return 'interrupted'
+    default: return 'running'
+  }
+}
+
+function argsText(value: unknown): string {
+  if (value === undefined || value === null || value === '') return ''
+  if (typeof value === 'string') return value
+  try { return JSON.stringify(value) } catch { return String(value) }
+}
+
+function toolOf(item: Item): ToolCall {
+  const data = record(item.data)
+  const failed = item.status === 'failed' || data.error === true
+  return {
+    id: typeof data.callID === 'string' && data.callID ? data.callID : item.id,
+    name: typeof data.name === 'string' ? data.name : 'tool',
+    args: argsText(data.arguments),
+    result: item.status === 'in_progress' ? undefined : item.content ?? '',
+    error: failed ? (item.content || true) : undefined,
+    pending: item.status === 'in_progress',
+    ...appOf(item, data, failed),
+    ...uiOf(item, data, failed),
+  }
+}
+
+// uiOf is the Generative UI receipt of a settled, successful render_ui item.
+function uiOf(item: Item, data: Record<string, unknown>, failed: boolean): { ui?: ToolUI } {
+  const ui = record(data.ui)
+  if (failed || item.status !== 'completed' || !item.seq) return {}
+  const id = typeof ui.id === 'string' ? ui.id.trim() : ''
+  const title = typeof ui.title === 'string' ? ui.title.trim() : ''
+  const html = typeof ui.html === 'string' ? ui.html : ''
+  if (!id || !title || !html.trim()) return {}
+  const placement = ui.placement === 'inline' ? 'inline' : 'workbench'
+  const summary = typeof ui.summary === 'string' && ui.summary.trim() ? ui.summary.trim() : undefined
+  return {
+    ui: {
+      itemID: item.id,
+      seq: item.seq,
+      id,
+      title,
+      placement,
+      ...(summary ? { summary } : {}),
+      html,
+    },
+  }
+}
+
+// uiArtifactsOf returns the latest settled Generative UI receipt for each id in state,
+// ordered newest first.
+export function uiArtifactsOf(state: ChatState): ToolUI[] {
+  const byID = new Map<string, ToolUI>()
+  const items = Array.from(state.items.values()).sort((a, b) => a.seq - b.seq)
+  for (const item of items) {
+    if (item.type !== 'tool_call') continue
+    const data = record(item.data)
+    const failed = item.status === 'failed' || data.error === true
+    const { ui } = uiOf(item, data, failed)
+    if (ui) byID.set(ui.id, ui)
+  }
+  return Array.from(byID.values()).sort((a, b) => b.seq - a.seq)
+}
+
+// appOf is the MCP App receipt of a settled, successful tool item
+// (ai/assistant/tools AppReceipt): which view the mcp-app verb may be asked
+// for. It grants nothing; the add-on checks everything again.
+function appOf(item: Item, data: Record<string, unknown>, failed: boolean): { app?: ToolCall['app'] } {
+  const app = record(data.app)
+  if (failed || item.status !== 'completed' || !item.seq) return {}
+  const { connection, resourceUri, resultSha256 } = app
+  if (typeof connection !== 'string' || typeof resourceUri !== 'string' || typeof resultSha256 !== 'string' || !connection || !resourceUri) return {}
+  return { app: { itemID: item.id, seq: item.seq, connection, resourceUri, resultSha256 } }
+}
+
+const delegationTools = new Set(['delegate', 'spawn', 'join'])
+
+// delegationOf is a delegate, spawn or join call as a delegated-call row:
+// the agent and task it was asked for, and the Runs its result names. The
+// add-on opens every Run's part of the result with
+// "run <name> (agent <agent>): <phase>" (engine/delegation.go).
+export function delegationOf(tool: ToolCall): DelegatedCall | null {
+  if (!delegationTools.has(tool.name)) return null
+  let args: Record<string, unknown> = {}
+  try { args = record(JSON.parse(tool.args || '{}')) } catch { /* the model's arguments as they came */ }
+  const runs: { name: string; agent: string; phase: string }[] = []
+  const pattern = /^run (\S+) \(agent (\S+)\): (\w+)/gm
+  for (const match of (tool.result ?? '').matchAll(pattern)) {
+    if (!runs.some(run => run.name === match[1])) runs.push({ name: match[1], agent: match[2], phase: match[3] })
+  }
+  const call: DelegatedCall = {
+    tool: tool.name as DelegatedCall['tool'],
+    runs,
+    pending: tool.pending,
+    ...(typeof args.agent === 'string' && args.agent ? { agent: args.agent } : {}),
+    ...(typeof args.task === 'string' && args.task ? { task: args.task } : {}),
+    ...(tool.error ? { error: typeof tool.error === 'string' ? tool.error : 'The call failed.' } : {}),
+  }
+  return call
+}
+
+// The request an approval/input item is about, as the state knows it now.
+function currentRequest(state: ChatState, item: Item): Request | null {
+  const fromItem = requestOfItem(item)
+  if (!fromItem) return null
+  return state.requests.get(fromItem.id) ?? fromItem
+}
+
+function approvalPayload(request: Request): { tool: string; args: string } {
+  const payload = record(request.payload)
+  // A tool gate carries args; a harness permission prompt carries input.
+  return { tool: typeof payload.tool === 'string' ? payload.tool : '', args: argsText(payload.args ?? payload.input) }
+}
+
+// A harness question may come as several (payload.questions).
+function questionsOf(request: Request): AgentQuestion[] | undefined {
+  const list = record(request.payload).questions
+  if (!Array.isArray(list)) return undefined
+  const out: AgentQuestion[] = []
+  list.forEach((raw, index) => {
+    const q = record(raw)
+    const prompt = typeof q.prompt === 'string' && q.prompt.trim()
+      ? q.prompt.trim()
+      : typeof q.question === 'string' && q.question.trim()
+        ? q.question.trim()
+        : ''
+    if (!prompt) return
+    const id = typeof q.id === 'string' && q.id.trim() ? q.id.trim() : String(index)
+    const options = Array.isArray(q.options)
+      ? q.options.flatMap(entry => {
+        const opt = record(entry)
+        const label = typeof opt.label === 'string' ? opt.label.trim() : ''
+        if (!label) return []
+        const description = typeof opt.description === 'string' ? opt.description.trim() : ''
+        return [{ label, ...(description && description !== label ? { description } : {}) }]
+      })
+      : undefined
+    out.push({ id, prompt, ...(options?.length ? { options } : {}) })
+  })
+  return out.length ? out : undefined
+}
+
+function isSteer(item: Item): boolean {
+  return record(item.data).steer === true
+}
+
+// attachmentsOf is the files a person's message carried: the engine puts
+// their ids on the user message's data as "attachments".
+export function attachmentsOf(item: Item): string[] | undefined {
+  const list = record(item.data).attachments
+  if (!Array.isArray(list)) return undefined
+  const ids = list.filter((id): id is string => typeof id === 'string' && id.length > 0)
+  return ids.length ? ids : undefined
+}
+
+// skillsOf extracts the skill ids a person's message carried in data.skills.
+export function skillsOf(item: Item): string[] | undefined {
+  const list = record(item.data).skills
+  if (!Array.isArray(list)) return undefined
+  const seen = new Set<string>()
+  const ids: string[] = []
+  for (const entry of list) {
+    if (typeof entry !== 'string') continue
+    const trimmed = entry.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    ids.push(trimmed)
+    if (ids.length >= 8) break
+  }
+  return ids.length ? ids : undefined
+}
+
+// contentPartsOf extracts validated inline text/skill parts recorded on
+// data.contentParts so sent user bubbles preserve inline skill positions.
+export function contentPartsOf(item: Item): AgentKitComposerPart[] | undefined {
+  const list = record(item.data).contentParts
+  if (!Array.isArray(list)) return undefined
+  const seenSkills = new Set<string>()
+  const out: AgentKitComposerPart[] = []
+  for (const entry of list.slice(0, 64)) {
+    if (!entry || typeof entry !== 'object') continue
+    const candidate = entry as Record<string, unknown>
+    if (candidate.type === 'text' && typeof candidate.text === 'string' && candidate.text.length > 0) {
+      const prev = out[out.length - 1]
+      if (prev?.type === 'text') prev.text += candidate.text
+      else out.push({ type: 'text', text: candidate.text })
+      continue
+    }
+    if (candidate.type === 'skill' && typeof candidate.skillID === 'string') {
+      const skillID = candidate.skillID.trim()
+      if (!skillID || seenSkills.has(skillID) || seenSkills.size >= 8) continue
+      seenSkills.add(skillID)
+      out.push({ type: 'skill', skillID })
+    }
+  }
+  return out.some(part => part.type === 'skill') ? out : undefined
+}
+
+function userMessage(item: Item, fields: Omit<ChatMessage, 'id' | 'role' | 'content' | 'createdAt' | 'tools'>): ChatMessage {
+  const message: ChatMessage = { id: item.id, role: 'user', content: item.content ?? '', createdAt: item.createdAt, tools: [], ...fields }
+  const attachments = attachmentsOf(item)
+  if (attachments) message.attachments = attachments
+  const skills = skillsOf(item)
+  if (skills) message.skills = skills
+  const contentParts = contentPartsOf(item)
+  if (contentParts) message.contentParts = contentParts
+  return message
+}
+
+interface Segment {
+  id: string
+  trace: ChatTraceBlock[]
+  tools: ToolCall[]
+  messages: Item[]
+  approval?: PendingApproval
+  createdAt?: string
+}
+
+function newSegment(id: string): Segment {
+  return { id, trace: [], tools: [], messages: [] }
+}
+
+export interface ProjectOptions {
+  // runIDs maps a turn to the Run that started it, for the run link.
+  runIDs?: ReadonlyMap<string, string>
+}
+
+// project is the conversation as ChatMessage[], oldest first: per turn the
+// person's message, then the assistant's answer with the work it did (tool
+// calls, commentary, approval decisions) as its trace. A question the turn
+// asked and the person answered splits the answer around the reply, as v1's
+// transcript did. Steering messages follow the turn they were sent into.
+export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessage[] {
+  const byTurn = new Map<string, Item[]>()
+  const order: { key: string; seq: number; at: string }[] = []
+  const loose: Item[] = []
+  for (const item of [...state.items.values()].sort((a, b) => a.seq - b.seq)) {
+    if (!item.turnID) {
+      loose.push(item)
+      continue
+    }
+    let list = byTurn.get(item.turnID)
+    if (!list) {
+      list = []
+      byTurn.set(item.turnID, list)
+      order.push({ key: item.turnID, seq: item.seq, at: item.createdAt })
+    }
+    list.push(item)
+  }
+  // A turn the journal announced before any of its items arrived.
+  for (const turn of state.turns.values()) {
+    if (!byTurn.has(turn.id)) {
+      byTurn.set(turn.id, [])
+      order.push({ key: turn.id, seq: Number.MAX_SAFE_INTEGER, at: turn.createdAt })
+    }
+  }
+  order.sort((a, b) => a.seq - b.seq || a.at.localeCompare(b.at))
+
+  const out: ChatMessage[] = []
+  for (const item of loose) {
+    if (item.type === 'user_message' && (item.content || attachmentsOf(item) || skillsOf(item))) out.push(userMessage(item, {}))
+  }
+  for (const { key: turnID } of order) {
+    out.push(...projectTurn(state, turnID, byTurn.get(turnID) ?? [], opts))
+  }
+  return out
+}
+
+function projectTurn(state: ChatState, turnID: string, items: Item[], opts: ProjectOptions): ChatMessage[] {
+  const turn = state.turns.get(turnID)
+  const runID = opts.runIDs?.get(turnID)
+  const out: ChatMessage[] = []
+  const steers: ChatMessage[] = []
+  let segment = newSegment(`turn:${turnID}`)
+  let sawInput = false
+
+  for (const item of items) {
+    switch (item.type) {
+      case 'user_message':
+        if (isSteer(item)) {
+          steers.push({ id: item.id, role: 'user', content: item.content ?? '', createdAt: item.createdAt, turnID, steer: true, tools: [], actorID: turn?.actor })
+        } else if (!sawInput) {
+          sawInput = true
+          if (item.content || attachmentsOf(item) || skillsOf(item)) out.push(userMessage(item, { turnID, runID, actorID: turn?.actor }))
+        }
+        break
+      case 'agent_message':
+        segment.createdAt ??= item.createdAt
+        if (item.content || item.status === 'in_progress') segment.messages.push(item)
+        break
+      case 'tool_call': {
+        segment.createdAt ??= item.createdAt
+        settleMessages(segment)
+        const tool = toolOf(item)
+        segment.tools.push(tool)
+        const delegation = delegationOf(tool)
+        if (delegation) segment.trace.push({ id: item.id, kind: 'delegation', delegation, tool, createdAt: item.createdAt })
+        else segment.trace.push({ id: item.id, kind: 'tool', tool, createdAt: item.createdAt })
+        break
+      }
+      case 'notice':
+        if (item.content) segment.trace.push({ id: item.id, kind: 'commentary', content: item.content, createdAt: item.createdAt })
+        break
+      case 'approval': {
+        const request = currentRequest(state, item)
+        if (!request) break
+        const { tool, args } = approvalPayload(request)
+        if (request.state === 'resolved') {
+          settleMessages(segment)
+          segment.trace.push({ id: item.id, kind: 'permission', decision: request.response?.approved ? 'approved' : 'denied', tool, args })
+        } else if (request.state === 'pending' && isTurnActive(turn ?? inferredTurn(turnID, items))) {
+          segment.approval = { turnID, runID, inboxID: request.id, kind: 'approval', tool, args }
+        }
+        break
+      }
+      case 'input': {
+        const request = currentRequest(state, item)
+        if (!request) break
+        const prompt = request.prompt || item.content || ''
+        const questions = questionsOf(request)
+        if (request.state === 'resolved') {
+          out.push(...flush([segment], turn, turnID, runID, false))
+          out.push({
+            id: item.id, role: 'user', content: request.response?.answer ?? '', questionPrompt: prompt,
+            ...(questions ? { questions } : {}),
+            createdAt: request.resolvedAt || item.updatedAt, turnID, runID, tools: [], actorID: request.resolvedBy,
+          })
+          segment = newSegment(`turn:${turnID}:${item.id}`)
+        } else if (request.state === 'pending' && isTurnActive(turn ?? inferredTurn(turnID, items))) {
+          segment.approval = { turnID, runID, inboxID: request.id, kind: 'question', tool: '', args: '', question: prompt }
+          if (questions) segment.approval.questions = questions
+        }
+        break
+      }
+      default:
+        // reasoning and compaction are the model's, not the conversation's.
+        break
+    }
+  }
+  out.push(...flush([segment], turn, turnID, runID, true))
+  out.push(...steers)
+  return out
+}
+
+// A turn the state has no record of: active while any of its items is.
+function inferredTurn(turnID: string, items: Item[]): Turn {
+  const active = items.some(item => item.status === 'in_progress')
+  return { id: turnID, sessionID: '', actor: '', status: active ? 'running' : 'completed', createdAt: items[0]?.createdAt ?? '' }
+}
+
+// settleMessages moves every message of the segment so far into the trace:
+// the model kept working after it, so it was commentary, not the answer.
+function settleMessages(segment: Segment): void {
+  for (const item of segment.messages) {
+    if (item.content) segment.trace.push({ id: item.id, kind: 'commentary', content: item.content, createdAt: item.createdAt })
+  }
+  segment.messages = []
+}
+
+function flush(segments: Segment[], turn: Turn | undefined, turnID: string, runID: string | undefined, last: boolean): ChatMessage[] {
+  const out: ChatMessage[] = []
+  segments.forEach((segment, index) => {
+    const final = last && index === segments.length - 1
+    // Of the messages still in the segment, commentary-phase ones are trace;
+    // the last of the rest is the answer.
+    const answers = segment.messages.filter(item => item.phase !== 'commentary')
+    const answer = answers[answers.length - 1]
+    for (const item of segment.messages) {
+      if (item !== answer && item.content) segment.trace.push({ id: item.id, kind: 'commentary', content: item.content, createdAt: item.createdAt })
+    }
+    if (!final && !answer && segment.trace.length === 0) return
+    const status = final ? progressStatus(turn?.status, turn?.cancelRequested) : 'completed'
+    const active = final && isTurnActive(turn)
+    const progress: ChatProgress = {
+      status,
+      startedAt: turn?.startedAt || turn?.createdAt,
+      durationMS: final ? turn?.workedMS : undefined,
+      trace: segment.trace,
+    }
+    const message: ChatMessage = {
+      id: segment.id,
+      role: 'assistant',
+      content: answer?.content ?? '',
+      createdAt: segment.createdAt || turn?.createdAt,
+      turnID,
+      runID,
+      tools: segment.tools,
+      streaming: active,
+      progress,
+    }
+    if (segment.approval) message.approval = segment.approval
+    const stopReason = typeof record(answer?.data).stopReason === 'string' ? (record(answer?.data).stopReason as string).trim() : ''
+    if (stopReason) message.stopReason = stopReason
+    if (final && turn?.status === 'failed') message.error = turn.error?.message || 'The turn failed.'
+    if (final && turn?.usage && (turn.usage.inputTokens || turn.usage.outputTokens || turn.usage.usdMicros)) {
+      message.usage = { inputTokens: turn.usage.inputTokens, outputTokens: turn.usage.outputTokens, usdMicros: turn.usage.usdMicros }
+    }
+    out.push(message)
+  })
+  return out
+}

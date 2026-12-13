@@ -43,12 +43,13 @@ for another flavour, start a new project.
   before you start.
 - **Done means:** none of the example's names left (AGENTS.md, contract 2,
   lists them: `Greeting`, `Guestbook` or `Rota`, and the rest) outside
-  `AGENTS.md` and the vendored `portal/src/portalkit`, `portal/src/addons`,
-  `portal/src/lib` (search for them, fix every hit, pages included),
-  `make generated` prints only `=== END`, `make portal` and
-  `make portal-test` pass (when the project has `portal/`), and
+  `AGENTS.md` and the vendored `portal/src/portalkit`, `portal/src/agentkit`,
+  `portal/src/addons`, `portal/src/lib` (search for them, fix every hit, pages
+  included), `make generated` prints only `=== END`, `make portal` and
+  `make portal-test` pass (when the project has `portal/`), every item in
+  `ui-guide.md`'s **UI & Visual Quality Review Checklist** passes, and
   `go build ./...`, `go vet ./...`, `go test ./...` pass
-  through `exec_command` (`go test` checks the add-on would install: same
+  through `apps__exec_development` (`go test` checks the add-on would install: same
   API group in `groupversion_info.go` and `doc.go`, verbs on the CRD's
   plural, set with `+kubebuilder:resource:path=<plural>`). Then confirm the
   development add-on serves it (section 3).
@@ -57,7 +58,7 @@ for another flavour, start a new project.
   done.
 - **Generated files:** never write, edit or delete
   `apis/*/zz_generated.deepcopy.go` or `crds/*.yaml` from your own knowledge.
-  Run `exec_command ["make","generated"]` and write exactly what it prints
+  Run `apps__exec_development` (`project`, `argv: ["make", "generated"]`) and write exactly what it prints
   (AGENTS.md, "Generate"). If make answers "No rule to make target
   'generated'" (a project from an earlier scaffold), first add it: read this
   skill's resource `generated.mk`, create it unchanged as `generated.mk` in
@@ -66,16 +67,23 @@ for another flavour, start a new project.
   the sandbox (`make generate`, `go mod tidy`, `gofmt -w`): the sandbox then
   refuses every further command.
 - **Slow first build:** the first `go build` or `make generated` downloads
-  and compiles the SDK's dependencies; give `exec_command` a
-  `timeoutSeconds` of up to 600.
-- **Sandbox not ready:** if `exec_command` says the runtime is not ready or
+  and compiles the SDK's dependencies; give `apps__exec_development` a
+  `timeoutSeconds` of up to 600 (each call waits up to ~90s; if `state` is
+  `"running"`, re-call with `idempotencyKey: <requestID>` to keep waiting).
+- **Sandbox not ready:** if `apps__exec_development` says the runtime is not ready or
   not synced, say so once, wait, and retry. Do not improvise around it.
 
 - **Pages:** every request through `ctx.fetch` (`portal/src/api.ts`), only
-  the console's components (`@portal/portalkit/...`, `k-*` classes), never
-  edit the vendored directories, never write `portal/dist` or
-  `portal/node_modules` (build output; the sandbox's watcher rebuilds the
-  pages on every sync). AGENTS.md, "Pages", has the rules and how to add a
+  the console's components (`@portal/portalkit/...`, `@portal/agentkit/...` when
+  wrapping `agents`, and `k-*` classes), never edit the vendored directories
+  (`portal/src/portalkit`, `portal/src/agentkit`, `portal/src/addons`,
+  `portal/src/lib`), never write `portal/dist` or `portal/node_modules` (build
+  output; the sandbox's watcher rebuilds the pages on every sync). Before
+  writing custom CSS, dashboard cards, or conversational views, read this
+  skill's `ui-guide.md` (`apps__read_guide` `"build-addon/ui-guide.md"`) for the
+  exact `--color-*` tokens (Light theme is default), `k-*` recipes,
+  `@portal/agentkit/agentClient` usage, and the mandatory **UI & Visual Quality
+  Review Checklist**. AGENTS.md, "Pages", has the rules and how to add a
   page; its "Turn ... into your kind" renames them.
 
 ## 1. Design before code
@@ -159,16 +167,18 @@ The project has two add-ons, and they are separate:
   migrations), so a minute or two after your change the new kinds, verbs,
   endpoints and tools are served here. A database flavour's development
   add-on has a development database of its own; commands run through
-  `exec_command` do not see it, so its tests are skipped there: try the
+  `apps__exec_development` do not see it, so its tests are skipped there: try the
   change through the add-on.
 - **production**: served by the image the project's workflow builds, for the
   organization's other workspaces (section 4).
 
 `list_addon_requests` shows both, and the project's `development` entry. If
-it reports a `problem` (none asked for, or refused), call
-`request_addon({})`; the person approves it (only a
-workspace admin may). It hands the kubeconfig to the sandbox, which then
-serves the add-on and the hub binds it here.
+it reports a `problem` (none asked for, or refused — for example when a request
+was authored before a workspace admin signed in), have a workspace admin click
+**Request / Retry development add-on** on the project's **Add-on** card
+(`POST /apis/apps.ai.railgrid.ai/v1alpha1/projects/<name>/request-development-addon`).
+Once the hub marks the request Ready, it hands the kubeconfig to the sandbox,
+which then serves the add-on and binds it here.
 
 Check a change: create one object of the kind in this workspace and read
 its `status`, call a verb or an endpoint, or use the MCP tools

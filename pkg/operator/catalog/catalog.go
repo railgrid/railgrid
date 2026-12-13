@@ -223,10 +223,14 @@ const (
 	PortEnv = "PORT"
 
 	// ExternalURLEnv is kcp's public address, for the add-ons that hand it
-	// to something outside the cluster (edges, code, agents).
+	// to something outside the cluster (edges, agents).
 	ExternalURLEnv = "RAILGRID_HUB_EXTERNAL_URL"
 
-	// ActionsExternalURLEnv is the same address under the name the apps
+	// ConsoleURLEnv is the console's public address, the hub's, for the
+	// add-ons whose pages a browser is sent back to (code).
+	ConsoleURLEnv = "RAILGRID_CONSOLE_URL"
+
+	// ActionsExternalURLEnv is the same address under the name the agents
 	// add-on reads it by: where an application it generated, running on a
 	// runtime cluster, reaches kcp to call its actions.
 	ActionsExternalURLEnv = "RAILGRID_ACTIONS_EXTERNAL_URL"

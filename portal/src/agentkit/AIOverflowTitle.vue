@@ -1,6 +1,9 @@
 <!-- Canonical: portal/src/agentkit (the console). Add-on bundles import it from source as @portal/agentkit/... -->
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ensureAgentUIStyles } from './styles'
+
+ensureAgentUIStyles()
 
 const props = defineProps<{ text: string; active: boolean }>()
 const viewport = ref<HTMLElement | null>(null)
@@ -51,14 +54,3 @@ onBeforeUnmount(() => {
     <span ref="content" class="k-ai-overflow-title__text">{{ text }}</span>
   </span>
 </template>
-
-<style scoped>
-.k-ai-overflow-title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.k-ai-overflow-title__text { white-space: nowrap; }
-.k-ai-overflow-title.is-active .k-ai-overflow-title__text { display: inline-block; }
-.k-ai-overflow-title.is-active { text-overflow: clip; }
-@media (prefers-reduced-motion: reduce) {
-  .k-ai-overflow-title.is-active { overflow-x: auto; scrollbar-width: none; }
-  .k-ai-overflow-title.is-active::-webkit-scrollbar { display: none; }
-}
-</style>

@@ -14,6 +14,15 @@
 
 import { EDGE_RESOURCES, LINUX_SERVER, MACOS_SERVER, edgeRefOf, isEdgeKind } from './edges'
 import { createKubeClient, isKubeNotFound, kubeResourcePath, type KubeClient, type KubeResourceRef } from '@portal/portalkit/kube'
+import {
+  APP_BUILDER_ROLE,
+  WORKSPACE_TOOLS_ROLE,
+  agentAppBuilderGrantName,
+  agentServiceAccountName,
+  agentWorkspaceRoleGrantName,
+  agentWorkspaceToolsGrantName,
+  type WorkspaceRoleName,
+} from '@portal/portalkit/agentIdentity'
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import type { AgentTemplate } from './agent-template'
@@ -157,6 +166,14 @@ export interface AccessGrant {
 // spec.workspaceAccess is on (README, Identity): reading the workspace and
 // calling the other add-ons' tools. Shown, never written here.
 export const WORKSPACE_ACCESS_ROLE = 'railgrid:workspace-access'
+export {
+  APP_BUILDER_ROLE,
+  WORKSPACE_TOOLS_ROLE,
+  agentAppBuilderGrantName,
+  agentServiceAccountName,
+  agentWorkspaceToolsGrantName,
+  type WorkspaceRoleName,
+}
 
 // The agent's own binding to its machine.
 export function agentEdgeGrantName(agent: string): string {
@@ -179,6 +196,10 @@ export interface AgentAccess {
   // workspaceAccess is whether the add-on has bound the agent to the
   // workspace-access role (spec.workspaceAccess, reconciled).
   workspaceAccess: boolean
+  appBuilder: boolean
+  appBuilderBindings: string[]
+  workspaceTools: boolean
+  workspaceToolsBindings: string[]
 }
 
 export class ApiClient {
@@ -498,11 +519,13 @@ export class ApiClient {
   // workspace's ClusterRoles and ClusterRoleBindings.
   agentAccess = async (agent: Agent): Promise<AgentAccess> => {
     const sa = agent.status?.serviceAccount
+    const saName = sa?.name
+      || (agent.metadata.uid ? await agentServiceAccountName(agent.metadata.name, agent.metadata.uid) : '')
     const [roles, bindings] = await Promise.all([
       this.kube.listAll(R.clusterroles) as unknown as Promise<ClusterRole[]>,
       this.kube.listAll(R.clusterrolebindings) as unknown as Promise<ClusterRoleBinding[]>,
     ])
-    const subject = sa?.name ? serviceAccountSubject(sa.namespace || 'default', sa.name) : null
+    const subject = saName ? serviceAccountSubject(sa?.namespace || 'default', saName) : null
     const held = (list: Grant[]) => subject ? list.filter(grant => sameSubject(grant.subject, subject)) : []
     const uses: UseGrant[] = [
       ...agentModels(agent).map(name => ({ resource: 'models' as const, name, grants: held(grantsFor(roles, bindings, 'models', name)) })),
@@ -520,12 +543,95 @@ export class ApiClient {
       .map(role => [role.metadata.name, role.metadata.labels![OWNER_LABEL]]))
     const edgeManagedBy = !subject || !edgeName ? '' : bindings.find(binding => binding.roleRef.kind === 'ClusterRole' && ownedEdgeRoles.has(binding.roleRef.name) &&
       binding.metadata.labels?.[OWNER_LABEL] === ownedEdgeRoles.get(binding.roleRef.name) && (binding.subjects ?? []).some(item => sameSubject(item, subject)))?.metadata.labels?.[OWNER_LABEL] ?? ''
+    const findRoleBindings = (roleName: string, preferredName: string): string[] => {
+      if (!subject) return []
+      const matching = bindings.filter(binding =>
+        binding.roleRef.kind === 'ClusterRole' &&
+        binding.roleRef.name === roleName &&
+        (binding.subjects ?? []).some(item => sameSubject(item, subject)),
+      )
+      const names = matching.map(b => b.metadata.name)
+      if (!preferredName) return names
+      return names.sort((a, b) => (a === preferredName ? -1 : b === preferredName ? 1 : 0))
+    }
+    const appBuilderBindings = findRoleBindings(APP_BUILDER_ROLE, agentAppBuilderGrantName(agent.metadata.name))
+    const workspaceToolsBindings = findRoleBindings(WORKSPACE_TOOLS_ROLE, agentWorkspaceToolsGrantName(agent.metadata.name))
     return {
       uses,
       edge: bound(agentEdgeGrantName(agent.metadata.name)),
       edgeManagedBy,
-      workspaceAccess: !!subject && bindings.some(binding => binding.roleRef.kind === 'ClusterRole' && binding.roleRef.name === WORKSPACE_ACCESS_ROLE &&
-        (binding.subjects ?? []).some(item => sameSubject(item, subject))),
+      workspaceAccess: findRoleBindings(WORKSPACE_ACCESS_ROLE, '').length > 0,
+      appBuilder: appBuilderBindings.length > 0,
+      appBuilderBindings,
+      workspaceTools: workspaceToolsBindings.length > 0,
+      workspaceToolsBindings,
+    }
+  }
+
+  grantWorkspaceRole = async (agent: Agent, role: WorkspaceRoleName): Promise<void> => {
+    const saNamespace = agent.status?.serviceAccount?.namespace || 'default'
+    const saName = agent.status?.serviceAccount?.name
+      || (agent.metadata.uid ? await agentServiceAccountName(agent.metadata.name, agent.metadata.uid) : '')
+    if (!saName) throw new Error('The agent has no ServiceAccount yet: wait for IdentityReady.')
+    const subject = serviceAccountSubject(saNamespace, saName)
+    const name = agentWorkspaceRoleGrantName(agent.metadata.name, role)
+    const owner = agent.metadata.uid
+      ? [{ apiVersion: `${GROUP}/${VERSION}`, kind: 'Agent', name: agent.metadata.name, uid: agent.metadata.uid }]
+      : undefined
+    const agentLabel = agent.metadata.name.slice(0, 63).replace(/[-_.]+$/, '')
+    const labels = agentLabel ? { [RUN_AGENT_LABEL]: agentLabel } : undefined
+    await this.kube.apply(R.clusterrolebindings, {
+      apiVersion: 'rbac.authorization.k8s.io/v1',
+      kind: 'ClusterRoleBinding',
+      metadata: {
+        name,
+        ...(labels ? { labels } : {}),
+        ...(owner ? { ownerReferences: owner } : {}),
+      },
+      roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: role },
+      subjects: [subject],
+    } as never, { force: true })
+  }
+
+  revokeWorkspaceRole = async (agent: Agent, role: WorkspaceRoleName, bindingNames?: string | string[]): Promise<void> => {
+    const saNamespace = agent.status?.serviceAccount?.namespace || 'default'
+    const saName = agent.status?.serviceAccount?.name
+      || (agent.metadata.uid ? await agentServiceAccountName(agent.metadata.name, agent.metadata.uid) : '')
+    const ownName = agentWorkspaceRoleGrantName(agent.metadata.name, role)
+    const rawTargets = Array.isArray(bindingNames)
+      ? bindingNames
+      : bindingNames
+        ? [bindingNames]
+        : [ownName]
+    const targets = Array.from(new Set(rawTargets.filter(Boolean)))
+    if (!targets.length) targets.push(ownName)
+    if (!saName) {
+      await this.kube.delete(R.clusterrolebindings, ownName).catch(e => { if (!isKubeNotFound(e)) throw e })
+      return
+    }
+    const subject = serviceAccountSubject(saNamespace, saName)
+    for (const targetName of targets) {
+      let current: ClusterRoleBinding
+      try {
+        current = await this.kube.get(R.clusterrolebindings, targetName) as unknown as ClusterRoleBinding
+      } catch (e) {
+        if (isKubeNotFound(e)) continue
+        throw e
+      }
+      const subjects = withoutSubject(current.subjects, subject)
+      if (targetName === ownName && !subjects.length) {
+        await this.kube.delete(R.clusterrolebindings, targetName, current.metadata.resourceVersion
+          ? { preconditions: { resourceVersion: current.metadata.resourceVersion } }
+          : {}).catch(e => { if (!isKubeNotFound(e)) throw e })
+        continue
+      }
+      if (subjects.length === (current.subjects ?? []).length) continue
+      await this.kube.update(R.clusterrolebindings, {
+        ...current,
+        apiVersion: 'rbac.authorization.k8s.io/v1',
+        kind: 'ClusterRoleBinding',
+        subjects,
+      } as never)
     }
   }
 

@@ -76,10 +76,6 @@ function routeSubPath(): string[] {
 }
 
 const onDashboard = computed(() => route.name === 'dashboard')
-const onThreadsPage = computed(() => {
-  if (route.name !== 'addon' || route.params.addon !== AGENTS_ADDON) return false
-  return routeSubPath()[0] === 'threads'
-})
 const activeProjectName = computed<string | null>(() => {
   if (route.name !== 'addon' || route.params.addon !== AGENTS_ADDON) return null
   const [head, second] = routeSubPath()
@@ -91,17 +87,9 @@ const activeAgentsChatAgent = computed(() => {
   if (section !== 'agents' || !agent || tab !== 'chat') return null
   return agent
 })
-const onAppsWorkspace = computed(() => {
-  if (route.name !== 'addon' || route.params.addon !== 'apps') return false
-  const [head, second] = routeSubPath()
-  if (!head) return false
-  if (head === '~new' || head === '~settings' || head === '~models') return false
-  if (head.startsWith('~')) return head === '~projects' && !!second
-  return true
-})
 const selectedOrOnlyAgent = computed(() => overlay.agent || (overlay.agents.length === 1 ? overlay.agents[0].name : null))
 const onSameAgentChat = computed(() => !!activeAgentsChatAgent.value && activeAgentsChatAgent.value === selectedOrOnlyAgent.value)
-const onFullScreenChatPage = computed(() => !!activeAgentsChatAgent.value || onAppsWorkspace.value)
+const onFullScreenChatPage = computed(() => !!activeAgentsChatAgent.value)
 
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
 const mobileLayout = computed(() => viewportWidth.value < 768)
@@ -124,7 +112,8 @@ let epoch = 0
 let ended = new AbortController()
 let addonFetch: AddonContext['fetch'] | null = null
 
-const onChatNativePage = computed(() => onDashboard.value || onThreadsPage.value)
+const suppressedByAddon = computed(() => route.name === 'addon' && overlay.addonOverlayMode === 'hidden')
+const onChatNativePage = computed(() => onDashboard.value || suppressedByAddon.value)
 const offered = computed(() =>
   overlay.available &&
   !gettingStartedFocused.value &&
@@ -382,7 +371,7 @@ async function attach() {
   } finally {
     if (current === epoch) loading.value = false
   }
-  if (current !== epoch || !mount.value) return
+  if (current !== epoch || !mount.value || !panelVisible.value) return
   element = document.createElement(coreAddonScript(AGENTS_ADDON).tag) as AddonElement
   mountedScope.value = targetScope
   mountedCluster.value = targetCluster
@@ -412,11 +401,11 @@ watch(
   { flush: 'post' },
 )
 
-// Push updated agent choice, active project, theme, and live draft/send prompts into the
+// Push updated agent choice, active project, theme, route, and live draft/send prompts into the
 // already-mounted custom element without tearing it down. Never push while collapsed
 // (`!panelVisible.value`), because `watch(panelVisible)` pushes fresh context on reopen.
 watch(
-  [() => overlay.agent, activeProjectName, () => theme.resolved, () => overlay.pendingDraft, () => overlay.pendingSend, () => addons.withPages],
+  [() => overlay.agent, activeProjectName, () => theme.resolved, () => overlay.pendingDraft, () => overlay.pendingSend, () => addons.withPages, () => route.path, () => route.fullPath],
   ([, , , draft, send]) => {
     if (draft || send) cancelClosingAnimation()
     if (!panelVisible.value || !element?.railgridContext) return
@@ -656,9 +645,28 @@ onBeforeUnmount(() => {
   user-select: none;
   -webkit-user-select: none;
 }
+.agents-overlay-panel .agents-overlay-resize :deep(svg) {
+  display: none;
+}
+.agents-overlay-panel .agents-overlay-resize::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
 .agents-overlay-panel .agents-overlay-resize:hover,
-.agents-overlay-panel .agents-overlay-resize:focus-visible {
-  background: color-mix(in srgb, var(--color-accent) 28%, transparent);
+.agents-overlay-panel .agents-overlay-resize:focus-visible,
+.agents-overlay-panel .agents-overlay-resize.k-ai-pane-divider--resizing {
+  background: transparent;
+}
+.agents-overlay-panel .agents-overlay-resize:hover::before,
+.agents-overlay-panel .agents-overlay-resize:focus-visible::before,
+.agents-overlay-panel .agents-overlay-resize.k-ai-pane-divider--resizing::before {
+  background: var(--color-accent);
 }
 .agents-overlay-panel .agents-overlay-resize:focus-visible {
   outline: 2px solid var(--color-accent);

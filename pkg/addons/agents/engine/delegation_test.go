@@ -93,7 +93,7 @@ func childOf(t *testing.T, f *fixture, turnID string) *agentsv1alpha1.Run {
 func (f *fixture) chat(content string) (assistant.Session, assistant.Turn) {
 	f.t.Helper()
 	var session assistant.Session
-	f.invoke("create-session", nil, &session)
+	f.invoke("create-session", map[string]any{"title": "chat"}, &session)
 	var started struct{ Turn assistant.Turn }
 	f.invoke("turn", map[string]any{"sessionID": session.ID, "content": content}, &started)
 	return session, started.Turn

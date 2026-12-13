@@ -104,8 +104,8 @@ func named(source map[string]string, variable string) bool {
 // directory, as far as the variables it reads go.
 func sharedSource(name string) []string {
 	dirs := []string{addonDir("sdk")}
-	if name == "apps" || name == "agents" {
-		// The blob store both open, each under its own prefix.
+	if name == "agents" {
+		// The blob store it opens, under its own prefix.
 		dirs = append(dirs, filepath.Join(addonDir("ai"), "assistant", "blobs"))
 	}
 	return dirs
@@ -133,7 +133,7 @@ func companionDirs() []string {
 }
 
 func TestNames(t *testing.T) {
-	want := []string{"edges", "code", "infrastructure", "ai", "apps", "agents"}
+	want := []string{"edges", "code", "infrastructure", "ai", "agents"}
 	if got := Names(); !slices.Equal(got, want) {
 		t.Fatalf("Names() = %v, want %v", got, want)
 	}
@@ -151,11 +151,11 @@ func TestNames(t *testing.T) {
 }
 
 func TestGetReturnsACopy(t *testing.T) {
-	entry, _ := Get("apps")
+	entry, _ := Get("agents")
 	entry.Requires[0] = "changed"
 	entry.Settings[0].Name = "changed"
 	entry.Database.Env = "changed"
-	again, _ := Get("apps")
+	again, _ := Get("agents")
 	if again.Requires[0] == "changed" || again.Settings[0].Name == "changed" || again.Database.Env == "changed" {
 		t.Fatal("changing what Get returned changed the catalog")
 	}

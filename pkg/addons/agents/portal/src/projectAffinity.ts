@@ -27,6 +27,13 @@ export function setSessionProjectCache(cluster: string, agentName: string, sessi
   affinityRevision.value++
 }
 
+export function clearSessionProjectCache(cluster: string, agentName: string, sessionID: string): void {
+  if (!cluster || !agentName || !sessionID) return
+  const key = cacheKey(cluster, agentName, sessionID)
+  if (!sessionProjectCache.delete(key)) return
+  affinityRevision.value++
+}
+
 export function getSessionProjectCache(cluster: string, agentName: string, sessionID: string): string | null {
   affinityRevision.value
   if (!cluster || !agentName || !sessionID) return null
@@ -129,6 +136,18 @@ const newProjectDraftHandoffs = new Map<string, { draft: string; expiresAt: numb
 export function offerNewProjectDraftHandoff(cluster: string, draft = NEW_PROJECT_PRIMED_DRAFT): void {
   if (!cluster || !draft.trim()) return
   newProjectDraftHandoffs.set(cluster, { draft, expiresAt: Date.now() + 30_000 })
+}
+
+/** Check whether a non-expired New Project draft handoff is waiting for this cluster. */
+export function hasNewProjectDraftHandoff(cluster: string): boolean {
+  if (!cluster) return false
+  const entry = newProjectDraftHandoffs.get(cluster)
+  if (!entry) return false
+  if (Date.now() > entry.expiresAt) {
+    newProjectDraftHandoffs.delete(cluster)
+    return false
+  }
+  return true
 }
 
 export function takeNewProjectDraftHandoff(cluster: string): string | undefined {

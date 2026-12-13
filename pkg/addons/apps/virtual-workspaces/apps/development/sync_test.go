@@ -103,11 +103,12 @@ func (t *tree) RecordPreviewCheckpoint(_ context.Context, _ Scope, change Source
 }
 
 type sentSync struct {
-	Files          []syncFile `json:"files"`
-	DeletedPaths   []string   `json:"deletePaths"`
-	SourceRevision uint64     `json:"sourceRevision"`
-	SourceDigest   string     `json:"explicitSourceDigest"`
-	Restart        string     `json:"restart"`
+	Files                []syncFile `json:"files"`
+	DeletedPaths         []string   `json:"deletePaths"`
+	SourceRevision       uint64     `json:"sourceRevision"`
+	SourceDigest         string     `json:"sourceDigest"`
+	ExplicitSourceDigest string     `json:"explicitSourceDigest"`
+	Restart              string     `json:"restart"`
 }
 
 func sentSyncs(t *testing.T, calls []call) map[string]sentSync {
@@ -165,7 +166,7 @@ func TestSyncRoutesTheWorkingCopy(t *testing.T) {
 	if !reflect.DeepEqual(sent["web"].DeletedPaths, []string{"old.js"}) || len(sent["api"].DeletedPaths) != 0 {
 		t.Errorf("deletions api %v web %v", sent["api"].DeletedPaths, sent["web"].DeletedPaths)
 	}
-	if sent["api"].SourceRevision != 7 || sent["api"].Restart != "auto" || sent["api"].SourceDigest != syncDigest(sent["api"].Files) {
+	if sent["api"].SourceRevision != 7 || sent["api"].Restart != "auto" || sent["api"].SourceDigest != syncDigest(sent["api"].Files) || sent["api"].ExplicitSourceDigest != "" {
 		t.Errorf("api sync %+v", sent["api"])
 	}
 	if got.Target.ResourceName != "shop-dev" || !strings.Contains(string(got.Result), `"api"`) {
@@ -173,6 +174,21 @@ func TestSyncRoutesTheWorkingCopy(t *testing.T) {
 	}
 	if !reflect.DeepEqual(wc.checkpoints, []SourceChange{{ThreadID: "t1", RunID: "r1", SourceRevision: 7}}) {
 		t.Errorf("checkpoints %+v", wc.checkpoints)
+	}
+	// Regression check: skipped files fall back to explicitSourceDigest so the agent preserves them.
+	wc.revision = 8
+	wc.change.SourceRevision = 8
+	wc.files["web/big.txt"] = strings.Repeat("x", maxTextBytes+1)
+	var skippedResp syncAnswer
+	result(t, e.syncNow(), &skippedResp)
+	resMap := map[string]json.RawMessage{}
+	_ = json.Unmarshal(skippedResp.Result, &resMap)
+	if !strings.Contains(string(resMap["web"]), `"big.txt"`) {
+		t.Errorf("expected big.txt in web skipped list, got %s", resMap["web"])
+	}
+	afterSkip := sentSyncs(t, e.runtime.recorded())
+	if afterSkip["web"].ExplicitSourceDigest == "" || afterSkip["web"].SourceDigest != "" {
+		t.Errorf("expected explicitSourceDigest when files are skipped, got %+v", afterSkip["web"])
 	}
 }
 

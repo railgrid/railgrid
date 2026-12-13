@@ -7,7 +7,9 @@ import { listSessionsWithTargetCount } from '../sessionPagination'
 import { pathFor } from '../routes'
 
 const overlayScript = overlaySource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
-const overlayTemplate = overlaySource.match(/<template>([\s\S]*?)<\/template>/)?.[1] ?? ''
+const templateStart = overlaySource.indexOf('<template>')
+const templateEnd = overlaySource.lastIndexOf('</template>')
+const overlayTemplate = templateStart >= 0 && templateEnd > templateStart ? overlaySource.slice(templateStart + 10, templateEnd) : ''
 const compiledOverlay = ts.transpileModule(overlayScript.replace(/^import .*$/gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText
@@ -22,7 +24,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     pendingDraft: null as { id: number; text: string } | null,
     pendingSend: null as { id: number; agent: string; text: string } | null,
     selectAgent: vi.fn((name: string) => { overlayCtrl.agent = name }),
-    pageContext: () => null,
+    pageContext: vi.fn<() => { workspace: string; addon: string | null; path: string; view: string | null; resource?: { group: string; version: string; resource: string; name: string } } | null>(() => null),
     close: vi.fn(),
     reportSession: vi.fn(),
     consumeDraft: vi.fn((id: number) => {
@@ -57,6 +59,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     applyDraft: vi.fn(),
     sendPrompt: vi.fn(),
     startNewChat: vi.fn(),
+    startRename: vi.fn(),
   }
 
   class FakeElement {
@@ -68,19 +71,26 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     return 'workspace-assistant'
   })
 
+  const formatPageContextLabelMock = (ctx: { addon?: string | null; view?: string | null; resource?: { resource: string; name: string } } | null) => {
+    if (!ctx) return ''
+    if (ctx.resource) return `${ctx.resource.resource} · ${ctx.resource.name}`
+    if (ctx.view) return ctx.view.split('/').filter(Boolean).join(' / ')
+    return ctx.addon || ''
+  }
+
   const wrapped = new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'Element',
-    'ArrowLeft', 'MessageSquare', 'PanelRightClose', 'SquarePen',
-    'addonTargetHref', 'followAddonTarget', 'pageContextEnvelope',
+    'ArrowLeft', 'Check', 'ChevronDown', 'History', 'Maximize2', 'PanelRightClose', 'Pencil', 'SquarePen',
+    'addonTargetHref', 'followAddonTarget', 'formatPageContextLabel', 'pageContextEnvelope',
     'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg',
     `${compiledOverlay}
     chatRef.value = chatSpiesArg
-    return { agent, activeProject, threadID, fullTarget, chatsOpen, onSessionChange, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError }`,
+    return { agent, activeProject, threadID, fullTarget, chatsOpen, agentMenuOpen, agentMenuRef, agentTriggerRef, menuItems, selectMenu, selectAgentChoice, onAgentTriggerKeydown, onAgentMenuKeydown, livePageContextLabel, contextBadgeLabel, contextBadgeTitle, showContextStrip, onSessionChange, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError }`,
   )(
     computed, nextTick, () => {}, () => {}, ref, watch, FakeElement,
-    {}, {}, {}, {},
+    {}, {}, {}, {}, {}, {}, {}, {},
     (_ctx: unknown, t: { addon: string; path?: string }) => `/org-1/ws-1/addons/${t.addon}/${t.path ?? ''}`,
-    () => {}, () => '',
+    () => {}, formatPageContextLabelMock, () => '',
     {}, {}, {},
     (_cluster: string, _agent: string, project: string, items: Array<{ id: string; settings?: Record<string, unknown> }>) =>
       items.find(item => item.settings?.project === project)?.id ?? null,
@@ -157,21 +167,25 @@ function mountChatSessionLabelLogic() {
 
   const sessions = ref([{ id: 's-1', title: 'Initial title' }])
   const sessionID = ref('s-1')
+  const pendingTitles = ref<Record<string, string>>({})
   const emit = vi.fn()
+  const sessionLabelFn = (info: { id: string; title?: string }) => info.title || info.id
   const result = new Function(
     'computed', 'ref', 'shallowRef', 'watch',
-    'sessions', 'sessionID', 'sessionLabel', 'emit', 'emptyChatState',
+    'sessions', 'sessionID', 'sessionLabel', 'sessionDisplayTitle', 'pendingTitles', 'emit', 'emptyChatState',
     `${compiled}
-    return { chat, chatVersion, activeSessionLabel }`,
+    return { chat, chatVersion, activeSessionLabel, activeSessionHasServerTitle }`,
   )(
     computed, ref, shallowRef, watch,
     sessions, sessionID,
-    (info: { id: string; title?: string }) => info.title || info.id,
+    sessionLabelFn,
+    (info: { id: string; title?: string }) => info.title?.trim() || pendingTitles.value[info.id] || sessionLabelFn(info),
+    pendingTitles,
     emit,
     () => ({}),
   )
 
-  return { ...result, sessions, sessionID, emit }
+  return { ...result, sessions, sessionID, pendingTitles, emit }
 }
 
 describe('AgentOverlay', () => {
@@ -196,7 +210,88 @@ describe('AgentOverlay', () => {
 
   it('uses distinct icons for opening vs closing the chats drawer', () => {
     expect(overlayTemplate).toContain('<ArrowLeft v-if="chatsOpen"')
-    expect(overlayTemplate).toContain('<MessageSquare v-else')
+    expect(overlayTemplate).toContain('<History v-else')
+  })
+
+  it('uses a quiet ActionMenu, promotes Open in Threads to the header, and exposes Rename chat when a thread is active', () => {
+    expect(overlayTemplate).toContain('<ActionMenu v-if="menuItems.length" class="agents-overlay__more" label="Chat options" quiet')
+    expect(overlayTemplate).toContain('<Maximize2 :size="14"')
+
+    const view = mountOverlay('helper')
+    expect(view.menuItems.value.some((i: { id: string }) => i.id === 'rename-chat')).toBe(false)
+
+    view.onSessionChange({ id: 'thread-42', title: 'Investigate cluster' })
+    expect(view.menuItems.value.some((i: { id: string }) => i.id === 'rename-chat')).toBe(true)
+    view.chatsOpen.value = true
+    expect(view.menuItems.value.some((i: { id: string }) => i.id === 'rename-chat')).toBe(false)
+    view.chatsOpen.value = false
+    view.selectMenu('rename-chat')
+    expect(view.chatSpies.startRename).toHaveBeenCalledTimes(1)
+  })
+
+  it('switches agent via chromeless picker and differentiates project vs pageContext tooltip', () => {
+    const view = mountOverlay('helper')
+    expect(view.showContextStrip.value).toBe(false)
+
+    view.agentMenuOpen.value = true
+    view.selectAgentChoice('builder')
+    expect(view.overlayCtrl.selectAgent).toHaveBeenCalledWith('builder')
+    expect(view.agentMenuOpen.value).toBe(false)
+
+    view.overlayCtrl.pageContext = () => ({
+      workspace: 'WS',
+      addon: 'infrastructure',
+      path: '/addons/infrastructure/instances/checkout',
+      view: 'instances/checkout',
+      resource: { group: 'infrastructure.railgrid.ai', version: 'v1alpha1', resource: 'instances', name: 'checkout' },
+    })
+    expect(view.livePageContextLabel.value).toBe('instances · checkout')
+    expect(view.contextBadgeLabel.value).toBe('instances · checkout')
+    expect(view.contextBadgeTitle.value).toBe('Page context sent with your message: instances · checkout')
+    expect(view.showContextStrip.value).toBe(true)
+
+    const projView = mountOverlay('helper', 'checkout-app')
+    projView.overlayCtrl.pageContext = () => ({
+      workspace: 'WS',
+      addon: 'agents',
+      path: '/addons/agents/projects',
+      view: 'projects',
+    })
+    expect(projView.contextBadgeLabel.value).toBe('checkout-app')
+    expect(projView.contextBadgeTitle.value).toBe('Project: checkout-app · Page context: projects')
+  })
+
+  it('handles ArrowUp/ArrowDown keyboard navigation including empty/single focus safely', async () => {
+    const view = mountOverlay('helper')
+    const itemA = { focus: vi.fn(), getAttribute: () => 'true' } as unknown as HTMLButtonElement
+    const itemB = { focus: vi.fn(), getAttribute: () => 'false' } as unknown as HTMLButtonElement
+    view.agentMenuRef.value = {
+      querySelectorAll: () => [itemA, itemB],
+    } as unknown as HTMLElement
+
+    const origDoc = (globalThis as { document?: unknown }).document
+    ;(globalThis as { document?: unknown }).document = { activeElement: null }
+    try {
+      const triggerUp = { key: 'ArrowUp', preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent
+      view.onAgentTriggerKeydown(triggerUp)
+      expect(view.agentMenuOpen.value).toBe(true)
+      await nextTick()
+      expect(itemB.focus).toHaveBeenCalledTimes(1)
+
+      const menuUp = { key: 'ArrowUp', preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent
+      view.onAgentMenuKeydown(menuUp)
+      expect(itemB.focus).toHaveBeenCalledTimes(2)
+
+      const menuDown = { key: 'ArrowDown', preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent
+      view.onAgentMenuKeydown(menuDown)
+      expect(itemA.focus).toHaveBeenCalledTimes(1)
+
+      ;(globalThis as { document?: unknown }).document = { activeElement: itemA }
+      view.onAgentMenuKeydown(menuUp)
+      expect(itemB.focus).toHaveBeenCalledTimes(3)
+    } finally {
+      ;(globalThis as { document?: unknown }).document = origDoc
+    }
   })
 
   it('aborts pendingSend/pendingDraft dispatch if agent changes during nextTick', async () => {
@@ -264,7 +359,7 @@ describe('AgentOverlay', () => {
     const fsSpec = ['node', 'fs'].join(':')
     const { readFileSync } = await import(/* @vite-ignore */ fsSpec) as { readFileSync: (p: URL, enc: string) => string }
     const styleSource = readFileSync(new URL('../style.css', import.meta.url), 'utf8')
-    expect(styleSource).toMatch(/@media\s*\(pointer:\s*coarse\),\s*\(any-pointer:\s*coarse\)\s*\{[\s\S]*\.agents-overlay__icon-btn\s*\{[\s\S]*min-height:\s*44px[\s\S]*\.agents-overlay__new-chat\s*\{[\s\S]*min-height:\s*44px[\s\S]*\.agents-overlay__select\s*\{[\s\S]*min-height:\s*44px/)
+    expect(styleSource).toMatch(/@media\s*\(pointer:\s*coarse\),\s*\(any-pointer:\s*coarse\)\s*\{[\s\S]*\.agents-overlay__icon-btn\s*\{[\s\S]*min-height:\s*44px[\s\S]*\.agents-overlay__new-chat\s*\{[\s\S]*min-height:\s*44px[\s\S]*\.agents-overlay__agent-trigger\s*\{[\s\S]*min-height:\s*44px/)
   })
 
   it('renders ThreadsZeroAgentsState when 0 agents exist and bootstraps Workspace Assistant on first message', async () => {
@@ -307,13 +402,24 @@ describe('AgentChat overlay handoff guards', () => {
     expect(chat.draft.value).toBe('second session draft')
   })
 
-  it('initializes chat before immediate session-change watch and configures overlay conversation rail cleanly', () => {
+  it('initializes chat before immediate session-change watch and configures overlay conversation rail cleanly', async () => {
     const labelState = mountChatSessionLabelLogic()
-    expect(labelState.emit).toHaveBeenCalledWith('session-change', { id: 's-1', title: 'Initial title' })
+    expect(labelState.emit).toHaveBeenCalledWith('session-change', { id: 's-1', title: 'Initial title', provisional: false })
 
     labelState.chat.value = { session: { id: 's-1', title: 'Renamed live' } }
     labelState.chatVersion.value += 1
     expect(labelState.activeSessionLabel.value).toBe('Renamed live')
+
+    labelState.sessions.value = [{ id: 's-2', title: '' }]
+    labelState.pendingTitles.value = { 's-2': 'Local first-line preview' }
+    labelState.chat.value = null
+    labelState.sessionID.value = 's-2'
+    await nextTick()
+    expect(labelState.emit).toHaveBeenLastCalledWith('session-change', {
+      id: 's-2',
+      title: 'Local first-line preview',
+      provisional: true,
+    })
 
     expect(chatSource).toContain(":storage-scope=\"compact ? '' : sessionRailScope\"")
     expect(chatSource).toContain('if (isCompact && open && rail) rail.open?.()')

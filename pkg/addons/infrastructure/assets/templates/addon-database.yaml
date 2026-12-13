@@ -229,10 +229,12 @@ spec:
     build:
       workflowPath: .github/workflows/build.yaml
     # The scaffold's database flavour (hack/export-addon-scaffold.sh),
-    # published as railgrid/scaffold-addon at a database-* tag.
+    # published as railgrid/scaffold-addon: the token is resolved when the
+    # Templates are seeded, to this release's database-<tag>, or to the
+    # database branch in a build that is not a release.
     scaffold:
       repository: https://github.com/railgrid/scaffold-addon
-      ref: database-v0.4.0-rc.4
+      ref: ${railgrid.scaffold.database}
     components:
       addon:
         workspacePath: .

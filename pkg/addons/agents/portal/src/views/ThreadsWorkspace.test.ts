@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { computed, effectScope, reactive, ref, watch } from 'vue'
+import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('vue', async importOriginal => {
   const actual = await importOriginal<typeof import('vue')>()
@@ -9,6 +9,9 @@ vi.mock('@portal/agentkit/styles', () => ({ ensureAgentUIStyles: () => {} }))
 vi.mock('@portal/portalkit/toast', () => ({ toast: () => {} }))
 vi.mock('@portal/portalkit/confirm', () => ({ confirmDialog: vi.fn(async () => true) }))
 vi.mock('dompurify', () => ({ default: { addHook: () => {}, sanitize: (html: string) => html } }))
+import { confirmDialog } from '@portal/portalkit/confirm'
+import { isSessionProjectUnlinked, syncSessionProjectFromServer } from '../projectAffinity'
+import { resetNotificationAudioContextForTest } from '../threadNotifications'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import ThreadsWorkspace from './ThreadsWorkspace.vue'
 import workspaceSource from './ThreadsWorkspace.vue?raw'
@@ -68,13 +71,15 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
   const chatRefValue = { startNewChat: vi.fn(), applyDraft: vi.fn() }
   const takePendingProjectHandoff = vi.fn(() => undefined)
   const takeNewProjectDraftHandoff = vi.fn(() => undefined)
+  const hasNewProjectDraftHandoff = vi.fn(() => false)
   const agentReadyToMount = ref(true)
+  const entryTitle = (entry: { session: { title?: string; id: string } }) => entry.session.title?.trim() || entry.session.id
 
   const state = new Function(
     'computed', 'ref', 'watch',
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport',
-    'emit', 'resolveSessionProject', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'agentReadyToMount',
+    'emit', 'resolveSessionProject', 'entryTitle', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
     'draftKey', 'readChatDraft', 'writeChatDraft',
     `${compiled}
     return {
@@ -86,12 +91,12 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     computed, ref, watch,
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport,
-    emit, () => '', takePendingProjectHandoff, takeNewProjectDraftHandoff, agentReadyToMount,
+    emit, () => '', entryTitle, takePendingProjectHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
     draftKey, readChatDraft, writeChatDraft,
   )
   state.chatRef.value = chatRefValue
 
-  return { props, composeAgent, emit, chatRefValue, ...state }
+  return { props, composeAgent, emit, chatRefValue, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, ...state }
 }
 
 describe('ThreadsWorkspace agent filter and composer state', () => {
@@ -135,6 +140,23 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(s.composeAgent.value).toBe('another-bot')
   })
 
+  it('switches to default assistant before consuming a New Project draft handoff on remount', async () => {
+    const s = setupThreadsState({ agent: 'another-bot' })
+    expect(s.activeAgent.value).toBe('another-bot')
+    s.hasNewProjectDraftHandoff.mockImplementation(() => true)
+    s.takeNewProjectDraftHandoff.mockReturnValueOnce('Create a new project ')
+    s.props.agent = undefined
+    s.props.threadId = 't-prev'
+    await Promise.resolve()
+    s.props.threadId = undefined
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(s.composeAgent.value).toBe('general-assistant')
+    expect(s.agentFilter.value).toBe('')
+    expect(s.activeAgent.value).toBe('general-assistant')
+    expect(s.chatRefValue.applyDraft).toHaveBeenCalledWith('Create a new project ')
+  })
+
   it('clears agentFilter when navigating from an open thread back to plain threads', async () => {
     const s = setupThreadsState({ agent: 'another-bot' })
     expect(s.agentFilter.value).toBe('another-bot')
@@ -167,11 +189,19 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const setSessionFolderCache = vi.fn()
     const ensureWorkbenchSurfaceMounted = vi.fn()
     const emit = vi.fn()
+    const pendingTitles = ref<Record<string, string>>({})
+    const clearPendingTitle = (id: string) => {
+      if (!(id in pendingTitles.value)) return
+      const next = { ...pendingTitles.value }
+      delete next[id]
+      pendingTitles.value = next
+    }
     const hooks = new Function(
       'emit', 'runId', 'workbench', 'workspaceOpen', 'activeAgent', 'activeProjectName',
       'activeEntries', 'settledEntries', 'pendingProject', 'pendingFolder', 'agentsList',
       'props', 'userKey', 'loadAllThreads', 'setSessionProjectCache', 'setSessionFolderCache',
       'ensureWorkbenchSurfaceMounted', 'openAgentWorkbenchTab', 'isProjectWorkbenchTab',
+      'pendingTitles', 'clearPendingTitle',
       `${compiledWorkbench}
       return { handleChatNavigate, onSessionChange, onSessionCreated }`,
     )(
@@ -181,6 +211,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       ensureWorkbenchSurfaceMounted,
       (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
       (tab: string) => ['preview', 'code', 'publishing', 'history', 'integrations', 'project-settings'].includes(tab),
+      pendingTitles, clearPendingTitle,
     )
 
     // onSessionChange on an uncached deep-linked session must NOT fabricate a fake entry or clobber pending caches.
@@ -192,9 +223,33 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     hooks.onSessionCreated({ id: 's-new', title: 'Hello world', agent: 'another-bot', project: 'my-proj', folder: '' })
     expect(activeEntries.value).toHaveLength(1)
     expect(activeEntries.value[0].session.id).toBe('s-new')
+    expect(activeEntries.value[0].session.title).toBeUndefined()
+    expect(pendingTitles.value['s-new']).toBe('Hello world')
     expect(pendingProject.value).toBe('')
     expect(pendingFolder.value).toBe('')
     expect(setSessionProjectCache).toHaveBeenCalledWith('c-1', 'another-bot', 's-new', 'my-proj')
+
+    // Provisional local preview updates do not write into server session.title or clear pendingTitles.
+    hooks.onSessionChange({ id: 's-new', title: 'Hello world', provisional: true })
+    expect(activeEntries.value[0].session.title).toBeUndefined()
+    expect(pendingTitles.value['s-new']).toBe('Hello world')
+
+    // Non-provisional server confirmation with the same text (e.g. FirstLine fallback or manual rename) promotes to session.title.
+    hooks.onSessionChange({ id: 's-new', title: 'Hello world', provisional: false })
+    expect(activeEntries.value[0].session.title).toBe('Hello world')
+    expect(pendingTitles.value['s-new']).toBeUndefined()
+
+    // Subsequent server-generated title updates session.title cleanly.
+    hooks.onSessionChange({ id: 's-new', title: 'Concise LLM Title', provisional: false })
+    expect(activeEntries.value[0].session.title).toBe('Concise LLM Title')
+    expect(pendingTitles.value['s-new']).toBeUndefined()
+
+    // Non-provisional fallback to 'New chat' (e.g. failed first turn) clears pending preview without writing 'New chat'.
+    hooks.onSessionCreated({ id: 's-fail', title: 'Unsent prompt', agent: 'another-bot', project: '', folder: '' })
+    expect(pendingTitles.value['s-fail']).toBe('Unsent prompt')
+    hooks.onSessionChange({ id: 's-fail', title: 'New chat', provisional: false })
+    expect(pendingTitles.value['s-fail']).toBeUndefined()
+    expect(activeEntries.value.find(e => e.session.id === 's-fail')?.session.title).toBeUndefined()
 
     // handleChatNavigate sets runId for run drilldown and clears it for Back to Runs.
     hooks.handleChatNavigate({ kind: 'agent', name: 'another-bot', tab: 'runs', runID: 'run-42' })
@@ -297,6 +352,13 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     hooks.newFolderName.value = 'Notes'
     hooks.submitNewFolder()
     expect(pendingFolder.value).toBe('')
+
+    pendingProject.value = ''
+    hooks.submitNewFolder('DirectName')
+    expect(pendingFolder.value).toBe('DirectName')
+    expect(workspaceSource).toContain('<ThreadNewFolderDialog')
+    expect(workspaceSource).toContain('data-testid="threads-new-folder-btn"')
+    expect(workspaceSource).not.toContain('agents-threads-new-folder')
   })
 
   it('switches activeProjectName cleanly across synchronous new-thread clicks without stale pendingProject re-emit', () => {
@@ -366,6 +428,8 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workspaceSource).toContain('<ThreadRailItem')
     expect(workspaceSource).toContain('<ThreadRowMenu')
     expect(workspaceSource).toContain('<ThreadHoverCard')
+    expect(workspaceSource).toContain('@rename-start="startInlineRename(entry)"')
+    expect(workspaceSource.match(/@rename-start="startInlineRename\(entry\)"/g)).toHaveLength(2)
     expect(workspaceSource).toContain('aria-label="Pinned threads"')
     expect(workspaceSource).toContain('reconcileAssistantThreadReadState')
     expect(workspaceSource).toContain('toggleAssistantThreadPin')
@@ -646,6 +710,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(sidebarMenuSource.default).toContain('Group By')
     expect(sidebarMenuSource.default).toContain('Sort By')
     expect(sidebarMenuSource.default).toContain('Archived Only')
+    expect(sidebarMenuSource.default).toContain('Notification Sound')
+    expect(sidebarMenuSource.default).toContain('data-testid="threads-sidebar-notification-sound"')
+    expect(sidebarMenuSource.default).not.toContain('Desktop Notifications')
     expect(sidebarMenuSource.default).toContain('Advanced')
     expect(sidebarMenuSource.default).toContain('Filters')
     expect(sidebarMenuSource.default).toContain('Subtitle')
@@ -749,7 +816,10 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         unreadKeys: { value: string[] }
         archivedOnly: { value: boolean }
         sidebarAgentOptions: { value: Array<{ name: string; count: number }> }
+        activeEntries: { value: Array<{ agentName: string; session: typeof activeMain & { activeTurnID?: string; activeTurnStatus?: string } }> }
         sideQuestionEntries: { value: Array<{ session: { id: string } }> }
+        isEntryRunning: (entry: { agentName: string; session: { id: string; activeTurnID?: string; activeTurnStatus?: string } }) => boolean
+        onSessionTurnChange: (info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: string }) => void
         toggleUnreadThread: (entry: { agentName: string; agentDisplayName: string; session: typeof activeMain }) => void
         markAllThreadsRead: () => void
         startNewAgentThread: (agentName: string) => void
@@ -783,6 +853,28 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       await Promise.resolve()
       expect(setupState.unreadKeys.value).toEqual([])
 
+      // Live turn updates from AgentChat start and clear rail running state.
+      const beforeSessionsCalls = fakeApi.sessions.mock.calls.length
+      setupState.onSessionTurnChange({ id: 'main-1', agent: 'general-assistant', activeTurnID: 'turn-1', activeTurnStatus: 'running' })
+      let mainEntry = setupState.activeEntries.value.find(e => e.session.id === 'main-1')
+      expect(mainEntry?.session.activeTurnStatus).toBe('running')
+      expect(mainEntry ? setupState.isEntryRunning(mainEntry) : false).toBe(true)
+      expect(fakeApi.sessions.mock.calls.length).toBe(beforeSessionsCalls)
+
+      setupState.onSessionTurnChange({ id: 'main-1', agent: 'general-assistant', activeTurnID: undefined, activeTurnStatus: undefined })
+      mainEntry = setupState.activeEntries.value.find(e => e.session.id === 'main-1')
+      expect(mainEntry?.session.activeTurnStatus).toBeUndefined()
+      expect(mainEntry ? setupState.isEntryRunning(mainEntry) : true).toBe(false)
+      expect(fakeApi.sessions.mock.calls.length).toBeGreaterThan(beforeSessionsCalls)
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      // Stale session snapshot with activeTurnStatus:'running' does not re-spin when liveActiveTurn is idle.
+      setupState.onSessionTurnChange({ id: 'main-1', agent: 'general-assistant', activeTurnID: undefined, activeTurnStatus: undefined })
+      expect(setupState.isEntryRunning({
+        agentName: 'general-assistant',
+        session: { ...activeMain, activeTurnID: 'turn-stale', activeTurnStatus: 'running' },
+      })).toBe(false)
+
       // Cascade archive retains child side questions whose editSession rejected.
       await setupState.toggleArchiveThread({ agentName: 'general-assistant', agentDisplayName: 'General Assistant', session: activeMain })
       expect(setupState.sideQuestionEntries.value.map(e => e.session.id)).toEqual(['sq-busy'])
@@ -797,6 +889,93 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     }
   })
 
+  it('optimistically updates and rolls back thread title on saveInlineRename failure in ThreadsWorkspace', async () => {
+    const renameSlice = workspaceSource.match(
+      /function replaceEntryRecord[\s\S]*?(?=\nfunction togglePinThread)/,
+    )?.[0] ?? ''
+    expect(renameSlice).toBeTruthy()
+    const compiledRename = ts.transpileModule(renameSlice, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+
+    const entry: {
+      agentName: string
+      agentDisplayName: string
+      session: { id: string; title?: string; createdBy: string; visibility: string; eventSeq: number; itemSeq: number; createdAt: string; updatedAt: string }
+    } = {
+      agentName: 'general-assistant',
+      agentDisplayName: 'General Assistant',
+      session: { id: 't-1', title: 'Initial Title', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' },
+    }
+    const activeEntries = ref([entry])
+    const settledEntries = ref<typeof activeEntries.value>([])
+    const activeSessionID = ref('t-1')
+    const activeAgent = ref('general-assistant')
+    const menuEntryKey = ref('general-assistant:t-1')
+    const renamingKey = ref('')
+    const actioningKey = ref('')
+    const clearHoverCard = vi.fn()
+    const closeRowMenu = vi.fn(() => { menuEntryKey.value = '' })
+    const applyExternalSessionUpdate = vi.fn()
+    const toast = vi.fn()
+    const pendingTitles = ref<Record<string, string>>({})
+    const clearPendingTitle = (id: string) => {
+      if (!(id in pendingTitles.value)) return
+      const next = { ...pendingTitles.value }
+      delete next[id]
+      pendingTitles.value = next
+    }
+    let rejectEdit!: (err: Error) => void
+    const editSession = vi.fn(() => new Promise((_, reject) => { rejectEdit = reject }))
+
+    const hooks = new Function(
+      'activeEntries', 'settledEntries', 'activeSessionID', 'activeAgent', 'chatRef',
+      'renamingKey', 'actioningKey', 'clearHoverCard', 'closeRowMenu',
+      'threadKey', 'pendingTitles', 'clearPendingTitle', 'sessionLabel', 'props', 'toast', 'unmounted',
+      `${compiledRename}
+      return { startInlineRename, cancelInlineRename, saveInlineRename }`,
+    )(
+      activeEntries, settledEntries, activeSessionID, activeAgent, ref({ applyExternalSessionUpdate }),
+      renamingKey, actioningKey, clearHoverCard, closeRowMenu,
+      (agent: string, id: string) => `${agent}:${id}`,
+      pendingTitles,
+      clearPendingTitle,
+      (s: { id: string; title?: string }) => s.title || s.id,
+      { api: { editSession } },
+      toast,
+      false,
+    )
+
+    hooks.startInlineRename(entry)
+    expect(clearHoverCard).toHaveBeenCalledTimes(1)
+    expect(closeRowMenu).toHaveBeenCalledTimes(1)
+    expect(renamingKey.value).toBe('general-assistant:t-1')
+
+    const pending = hooks.saveInlineRename(entry, 'Renamed Optimistic')
+    expect(renamingKey.value).toBe('')
+    expect(activeEntries.value[0].session.title).toBe('Renamed Optimistic')
+    expect(applyExternalSessionUpdate).toHaveBeenCalledWith(expect.objectContaining({ id: 't-1', title: 'Renamed Optimistic' }))
+
+    rejectEdit(new Error('forbidden'))
+    await pending
+    expect(activeEntries.value[0].session.title).toBe('Initial Title')
+    expect(applyExternalSessionUpdate).toHaveBeenLastCalledWith(expect.objectContaining({ id: 't-1', title: 'Initial Title' }))
+    expect(toast).toHaveBeenCalledWith('error', 'Could not rename thread: forbidden')
+
+    // Rollback also clears title back to undefined when the session initially had no title key.
+    const untitledEntry = {
+      agentName: 'general-assistant',
+      agentDisplayName: 'General Assistant',
+      session: { id: 't-untitled', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' },
+    }
+    activeEntries.value.push(untitledEntry)
+    const pendingUntitled = hooks.saveInlineRename(untitledEntry, 'Titled Temporarily')
+    expect(activeEntries.value[1].session.title).toBe('Titled Temporarily')
+    rejectEdit(new Error('boom'))
+    await pendingUntitled
+    expect(activeEntries.value[1].session.title).toBeUndefined()
+  })
+
   it('wires Generative UI mock tabs, live workbench open, and Build as App seeding', () => {
     expect(workspaceSource).toContain(':can-open-ui-in-workbench="true"')
     expect(workspaceSource).toContain('@open-ui="openUIMock"')
@@ -808,5 +987,1420 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(chatSource).toContain('uiArtifactsOf')
     expect(chatSource).toContain('canOpenUiInWorkbench?: boolean')
     expect(chatSource).toContain('setDraft')
+  })
+
+  it('defers session title persistence to the server while keeping a first-line preview locally', () => {
+    const createCall = chatSource.match(/authority\.api\.createSession\(name,\s*\{[\s\S]*?\}\)/)?.[0] ?? ''
+    expect(createCall).toBeTruthy()
+    expect(createCall).not.toContain('title:')
+    expect(chatSource).toContain('firstLineTitlePreview(content)')
+    expect(chatSource).toContain('pendingTitles')
+    expect(chatSource).toContain('clearPendingTitle')
+
+    expect(workspaceSource).toContain('pendingTitles')
+    expect(workspaceSource).toContain('entryTitle(entry)')
+    expect(workspaceSource).toContain('clearPendingTitle')
+  })
+
+  it('continues side questions as conversations, deletes persisted and draft side questions, and wires header actions', async () => {
+    expect(workspaceSource).toContain('formatSideQuestionHeading(tab.title)')
+    expect(workspaceSource).toContain('data-testid="side-question-head-title"')
+    expect(workspaceSource).toContain('data-testid="side-question-continue-btn"')
+    expect(workspaceSource).toContain('data-testid="side-question-delete-btn"')
+
+    const scope = effectScope()
+    try {
+      const editSession = vi.fn(async (_agent: string, req: { sessionID: string; settings?: Record<string, unknown> }) => ({
+        id: req.sessionID,
+        title: 'Side thread',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: req.settings,
+        eventSeq: 2,
+        itemSeq: 2,
+        createdAt: '2026-12-01T00:02:00Z',
+        updatedAt: '2026-12-01T00:03:00Z',
+      }))
+      const discardSession = vi.fn(async () => {})
+      const emit = vi.fn()
+      const agents = [
+        {
+          metadata: { name: 'general-assistant', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'General Assistant', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const mainSession = {
+        id: 'main-1',
+        title: 'Main Thread',
+        createdBy: 'u-1',
+        visibility: 'private',
+        model: 'm-1',
+        eventSeq: 2,
+        itemSeq: 4,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const sqPromote = {
+        id: 'sq-promote',
+        title: 'Promote me',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { kind: 'side-question', parentSessionId: 'main-1', parentItemSeq: 4, project: 'cat-club' },
+        eventSeq: 2,
+        itemSeq: 2,
+        createdAt: '2026-12-01T00:02:00Z',
+        updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const sqDelete = {
+        id: 'sq-delete',
+        title: 'Delete me',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { kind: 'side-question', parentSessionId: 'main-1', parentItemSeq: 4 },
+        eventSeq: 2,
+        itemSeq: 2,
+        createdAt: '2026-12-01T00:02:30Z',
+        updatedAt: '2026-12-01T00:02:30Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-1',
+        ctx: {
+          cluster: 'c-1',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [mainSession, sqPromote, sqDelete],
+        })),
+        editSession,
+        discardSession,
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'general-assistant', threadId: 'main-1' },
+          { emit, expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        activeEntries: { value: Array<{ session: { id: string } }> }
+        sideQuestionEntries: { value: Array<{ session: { id: string } }> }
+        openSideQuestionTabs: { value: Array<{ id: string; kind: string; title: string; closeable: boolean; sideQuestion?: { parentSessionId: string; parentItemSeq: number; sessionId?: string; draftKey: string } }> }
+        openNewSideQuestion: (prompt?: string) => void
+        reopenSideQuestion: (sessionId: string) => void
+        continueSideQuestionAsConversation: (tab: unknown) => Promise<void>
+        deleteSideQuestion: (tab: unknown) => Promise<void>
+      }
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      // Unsent draft side-question closes without calling discardSession.
+      setupState.openNewSideQuestion()
+      expect(setupState.openSideQuestionTabs.value).toHaveLength(1)
+      const draftTab = setupState.openSideQuestionTabs.value[0]
+      await setupState.deleteSideQuestion(draftTab)
+      expect(discardSession).not.toHaveBeenCalled()
+      expect(setupState.openSideQuestionTabs.value).toHaveLength(0)
+
+      // Promoting a persisted side question clears side-question settings, moves it to activeEntries, and navigates.
+      setupState.reopenSideQuestion('sq-promote')
+      const promoteTab = setupState.openSideQuestionTabs.value.find(t => t.sideQuestion?.sessionId === 'sq-promote')
+      expect(promoteTab).toBeTruthy()
+      await setupState.continueSideQuestionAsConversation(promoteTab)
+      expect(editSession).toHaveBeenCalledWith('general-assistant', {
+        sessionID: 'sq-promote',
+        settings: { project: 'cat-club' },
+      })
+      expect(setupState.sideQuestionEntries.value.some(e => e.session.id === 'sq-promote')).toBe(false)
+      expect(setupState.activeEntries.value.some(e => e.session.id === 'sq-promote')).toBe(true)
+      expect(setupState.openSideQuestionTabs.value.some(t => t.id === promoteTab?.id)).toBe(false)
+      expect(emit).toHaveBeenCalledWith('navigate', {
+        kind: 'threads',
+        agent: 'general-assistant',
+        threadID: 'sq-promote',
+      })
+
+      // Deleting a persisted side question confirms, calls discardSession, removes from sideQuestionEntries, and closes the tab.
+      vi.mocked(confirmDialog).mockClear()
+      setupState.reopenSideQuestion('sq-delete')
+      const deleteTab = setupState.openSideQuestionTabs.value.find(t => t.sideQuestion?.sessionId === 'sq-delete')
+      expect(deleteTab).toBeTruthy()
+      await setupState.deleteSideQuestion(deleteTab)
+      expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Delete this side question?',
+        danger: true,
+        confirmLabel: 'Delete',
+      }))
+      expect(discardSession).toHaveBeenCalledWith('general-assistant', 'sq-delete')
+      expect(setupState.sideQuestionEntries.value.some(e => e.session.id === 'sq-delete')).toBe(false)
+      expect(setupState.openSideQuestionTabs.value.some(t => t.id === deleteTab?.id)).toBe(false)
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('supports drag-and-drop across folders, manual reordering, rail-side menu positioning, and inline model icon on compact rows', async () => {
+    const sidebarMenuSource = await import('../components/ThreadSidebarMenu.vue?raw')
+    expect(sidebarMenuSource.default).toContain("manual: 'Manual'")
+    expect(sidebarMenuSource.default).toContain("closest('aside')")
+    expect(railItemSource).toContain('showInlineProviderIcon')
+    expect(railItemSource).toContain("'is-compact': !showMetaRow")
+
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const editSession = vi.fn(async (_agent: string, req: { sessionID: string; settings?: Record<string, unknown> }) => ({
+        id: req.sessionID,
+        title: req.sessionID === 't-1' ? 'Thread 1' : req.sessionID === 't-2' ? 'Thread 2' : 'Thread 3',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: req.settings,
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: req.sessionID === 't-1' ? '2026-12-01T00:03:00Z' : req.sessionID === 't-2' ? '2026-12-01T00:02:00Z' : '2026-12-01T00:01:00Z',
+      }))
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+        {
+          metadata: { name: 'assistant-b', resourceVersion: '1', uid: 'u-b' },
+          spec: { displayName: 'Assistant B', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const t1 = {
+        id: 't-1',
+        title: 'Thread 1',
+        createdBy: 'u-1',
+        visibility: 'private',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:03:00Z',
+      }
+      const t2 = {
+        id: 't-2',
+        title: 'Thread 2',
+        createdBy: 'u-1',
+        visibility: 'private',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const t3 = {
+        id: 't-3',
+        title: 'Thread 3',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'test' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-drag',
+        ctx: {
+          cluster: 'c-drag',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : (agent === 'assistant-a' ? [t1, t2] : [t3]),
+        })),
+        editSession,
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 't-1' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        sidebarPrefs: { value: { groupBy: string; sortBy: string } }
+        groupedActive: { value: Array<{ key: string; kind: string; label: string; agentName?: string; items: Array<{ agentName: string; session: { id: string } }> }> }
+        startThreadDrag: (entry: { agentName: string; agentDisplayName: string; session: typeof t1 }, groupKey: string, event: DragEvent) => void
+        dropThreadOnGroup: (group: { key: string; kind: string; label: string; agentName?: string; items?: unknown[] }, targetRowKey?: string, placement?: 'before' | 'after') => Promise<void>
+        canDropInGroup: (entry: unknown, group: { kind: string; agentName?: string }) => boolean
+        updateSidebarPrefs: (patch: Record<string, unknown>) => void
+      }
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      const noneGroup = setupState.groupedActive.value.find(g => g.key === '__none__')
+      const testGroup = setupState.groupedActive.value.find(g => g.key === 'f:test')
+      expect(noneGroup?.items.map(e => e.session.id)).toEqual(['t-1', 't-2'])
+      expect(testGroup?.items.map(e => e.session.id)).toEqual(['t-3'])
+
+      // Reorder t-2 before t-1 inside No project: switches sortBy to manual and updates groupedActive order immediately.
+      setupState.startThreadDrag(
+        { agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t2 },
+        '__none__',
+        {} as DragEvent,
+      )
+      await setupState.dropThreadOnGroup(noneGroup!, 'assistant-a:t-1', 'before')
+      expect(setupState.sidebarPrefs.value.sortBy).toBe('manual')
+      expect(setupState.groupedActive.value.find(g => g.key === '__none__')?.items.map(e => e.session.id)).toEqual(['t-2', 't-1'])
+
+      // Drag t-1 from No project into folder 'test': calls editSession with folder='test' and moves it into f:test.
+      setupState.startThreadDrag(
+        { agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 },
+        '__none__',
+        {} as DragEvent,
+      )
+      await setupState.dropThreadOnGroup(testGroup!, '', 'before')
+      expect(editSession).toHaveBeenCalledWith('assistant-a', {
+        sessionID: 't-1',
+        settings: { folder: 'test' },
+      })
+      expect(setupState.groupedActive.value.find(g => g.key === 'f:test')?.items.map(e => e.session.id)).toEqual(['t-1', 't-3'])
+
+      // Cross-agent drop is rejected in agent grouping mode.
+      expect(
+        setupState.canDropInGroup(
+          { agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 },
+          { kind: 'agent', agentName: 'assistant-b' },
+        ),
+      ).toBe(false)
+      editSession.mockClear()
+      setupState.startThreadDrag(
+        { agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 },
+        'a:assistant-a',
+        {} as DragEvent,
+      )
+      await setupState.dropThreadOnGroup({ key: 'a:assistant-b', kind: 'agent', label: 'Assistant B', agentName: 'assistant-b', items: [] })
+      expect(editSession).not.toHaveBeenCalled()
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+    }
+  })
+
+  it('handles unpinning to own folder without editSession, rolls back failed drags, preserves snapshot settings on promote, and guards live running side questions', async () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const editSession = vi.fn(async (_agent: string, req: { sessionID: string; settings?: Record<string, unknown> }) => ({
+        id: req.sessionID,
+        title: 'Promoted',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: req.settings,
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:03:00Z',
+      }))
+      const discardSession = vi.fn(async () => {})
+      const snapshot = vi.fn(async (_agent: string, req: { sessionID: string }) => ({
+        session: {
+          id: req.sessionID,
+          title: 'Detached SQ',
+          createdBy: 'u-1',
+          visibility: 'private',
+          settings: {
+            kind: 'side-question',
+            parentSessionId: 'main-1',
+            parentItemSeq: 2,
+            project: 'cat-club',
+            reasoningEffortByModel: { 'm-1': 'high' },
+          },
+          eventSeq: 2,
+          itemSeq: 2,
+          createdAt: '2026-12-01T00:00:00Z',
+          updatedAt: '2026-12-01T00:02:00Z',
+        },
+        items: [],
+      }))
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const t1 = {
+        id: 't-1',
+        title: 'Thread 1',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'test' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:03:00Z',
+      }
+      const t2 = {
+        id: 't-2',
+        title: 'Thread 2',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'test' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const t3 = {
+        id: 't-3',
+        title: 'Thread 3',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'other' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-r1',
+        ctx: {
+          cluster: 'c-r1',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [t1, t2, t3],
+        })),
+        editSession,
+        discardSession,
+        snapshot,
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 't-1' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        sidebarPrefs: { value: { sortBy: string } }
+        pinnedKeys: { value: string[] }
+        manualThreadOrder: { value: Record<string, string[]> }
+        groupedActive: { value: Array<{ key: string; kind: string; label: string; items: Array<{ session: { id: string } }> }> }
+        togglePinThread: (entry: { agentName: string; agentDisplayName: string; session: typeof t1 }) => void
+        startThreadDrag: (entry: { agentName: string; agentDisplayName: string; session: typeof t1 }, groupKey: string, event: DragEvent) => void
+        dropThreadOnGroup: (group: { key: string; kind: string; label: string; items?: unknown[] }, targetRowKey?: string, placement?: 'before' | 'after') => Promise<void>
+        setSideQuestionChatRef: (tabID: string, el: unknown) => void
+        continueSideQuestionAsConversation: (tab: { id: string; kind: 'side-question'; title: string; closeable: boolean; sideQuestion: { parentSessionId: string; parentItemSeq: number; sessionId?: string; draftKey: string } }) => Promise<void>
+        deleteSideQuestion: (tab: { id: string; kind: 'side-question'; title: string; closeable: boolean; sideQuestion: { parentSessionId: string; parentItemSeq: number; sessionId?: string; draftKey: string } }) => Promise<void>
+      }
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      // 1. Unpinning t-1 onto its own folder ('f:test') unpins without calling editSession.
+      setupState.togglePinThread({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 })
+      expect(setupState.pinnedKeys.value).toEqual(['assistant-a:t-1'])
+      const testGroup = setupState.groupedActive.value.find(g => g.key === 'f:test')!
+      setupState.startThreadDrag({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 }, '__pinned__', {} as DragEvent)
+      await setupState.dropThreadOnGroup(testGroup, '', 'before')
+      expect(setupState.pinnedKeys.value).toEqual([])
+      expect(editSession).not.toHaveBeenCalled()
+
+      // 2. Failed cross-folder drag rolls back pin, folder cache, manual order, and sortBy.
+      setupState.togglePinThread({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 })
+      expect(setupState.pinnedKeys.value).toEqual(['assistant-a:t-1'])
+      const otherGroup = setupState.groupedActive.value.find(g => g.key === 'f:other')!
+      editSession.mockRejectedValueOnce(new Error('network error'))
+      setupState.startThreadDrag({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: t1 }, '__pinned__', {} as DragEvent)
+      await setupState.dropThreadOnGroup(otherGroup, 'assistant-a:t-3', 'before')
+      expect(setupState.pinnedKeys.value).toEqual(['assistant-a:t-1'])
+      expect(setupState.sidebarPrefs.value.sortBy).toBe('updated')
+      expect(setupState.manualThreadOrder.value['f:other']).toBeUndefined()
+      expect(setupState.groupedActive.value.find(g => g.key === 'f:other')?.items.map(e => e.session.id)).toEqual(['t-3'])
+
+      // 3. Promoting a side question not present in sideQuestionEntries fetches snapshot so settings aren't wiped.
+      editSession.mockClear()
+      await setupState.continueSideQuestionAsConversation({
+        id: 'side-question:sq-missing',
+        kind: 'side-question',
+        title: 'Detached SQ',
+        closeable: true,
+        sideQuestion: { parentSessionId: 'main-1', parentItemSeq: 2, sessionId: 'sq-missing', draftKey: 'sq-missing' },
+      })
+      expect(snapshot).toHaveBeenCalledWith('assistant-a', { sessionID: 'sq-missing', limit: 1 })
+      expect(editSession).toHaveBeenCalledWith('assistant-a', {
+        sessionID: 'sq-missing',
+        settings: { project: 'cat-club', reasoningEffortByModel: { 'm-1': 'high' } },
+      })
+
+      // 4. deleteSideQuestion blocks without opening confirmDialog when live chat reports hasActiveTurn() === true.
+      vi.mocked(confirmDialog).mockClear()
+      setupState.setSideQuestionChatRef('side-question:sq-live', { hasActiveTurn: () => true })
+      await setupState.deleteSideQuestion({
+        id: 'side-question:sq-live',
+        kind: 'side-question',
+        title: 'Live SQ',
+        closeable: true,
+        sideQuestion: { parentSessionId: 'main-1', parentItemSeq: 2, sessionId: 'sq-live', draftKey: 'sq-live' },
+      })
+      expect(confirmDialog).not.toHaveBeenCalled()
+      expect(discardSession).not.toHaveBeenCalled()
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+    }
+  })
+
+  it('preserves hidden manual-order keys under filters, avoids poisoning unlinked cache on failed move, and fetches snapshot when existing optimistic SQ lacks settings', async () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const editSession = vi.fn(async (_agent: string, req: { sessionID: string; settings?: Record<string, unknown> }) => ({
+        id: req.sessionID,
+        title: 'Updated',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: req.settings,
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:04:00Z',
+      }))
+      const snapshot = vi.fn(async (_agent: string, req: { sessionID: string }) => ({
+        session: {
+          id: req.sessionID,
+          title: 'Optimistic SQ',
+          createdBy: 'u-1',
+          visibility: 'private',
+          settings: {
+            kind: 'side-question',
+            parentSessionId: 'v-1',
+            parentItemSeq: 1,
+            project: 'proj-a',
+            reasoningEffortByModel: { 'm-1': 'medium' },
+          },
+          eventSeq: 1,
+          itemSeq: 1,
+          createdAt: '2026-12-01T00:00:00Z',
+          updatedAt: '2026-12-01T00:02:00Z',
+        },
+        items: [],
+      }))
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const v1 = {
+        id: 'v-1',
+        title: 'Alpha visible',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'work' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:03:00Z',
+      }
+      const hidden = {
+        id: 'h-1',
+        title: 'Zeta hidden',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'work' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const v2 = {
+        id: 'v-2',
+        title: 'Alpha second',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'work' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const ungrouped = {
+        id: 'u-none',
+        title: 'Ungrouped',
+        createdBy: 'u-1',
+        visibility: 'private',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:30Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-r2',
+        ctx: {
+          cluster: 'c-r2',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [v1, hidden, v2, ungrouped],
+        })),
+        editSession,
+        snapshot,
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 'v-1' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        searchQuery: { value: string }
+        sidebarPrefs: { value: { sortBy: string } }
+        manualThreadOrder: { value: Record<string, string[]> }
+        groupedActive: { value: Array<{ key: string; kind: string; label: string; items: Array<{ session: { id: string } }> }> }
+        startThreadDrag: (entry: { agentName: string; agentDisplayName: string; session: typeof v1 }, groupKey: string, event: DragEvent) => void
+        dropThreadOnGroup: (group: { key: string; kind: string; label: string; items?: unknown[] }, targetRowKey?: string, placement?: 'before' | 'after') => Promise<void>
+        moveThread: (entry: { agentName: string; agentDisplayName: string; session: typeof ungrouped }, target: { kind: 'project'; name: string }) => Promise<boolean>
+        openNewSideQuestion: (prompt?: string) => void
+        openSideQuestionTabs: { value: Array<{ id: string; kind: 'side-question'; title: string; closeable: boolean; sideQuestion?: { parentSessionId: string; parentItemSeq: number; sessionId?: string; draftKey: string } }> }
+        onSideQuestionSessionCreated: (tabID: string, info: { id: string; title: string; agent: string; project: string; folder: string }) => void
+        continueSideQuestionAsConversation: (tab: { id: string; kind: 'side-question'; title: string; closeable: boolean; sideQuestion?: { parentSessionId: string; parentItemSeq: number; sessionId?: string; draftKey: string } }) => Promise<void>
+      }
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      // 1. Seed manual order for 'f:work', then filter out 'h-1' via searchQuery and drag 'v-2' before 'v-1'.
+      setupState.sidebarPrefs.value = { ...setupState.sidebarPrefs.value, sortBy: 'manual' }
+      setupState.manualThreadOrder.value = { 'f:work': ['assistant-a:v-1', 'assistant-a:h-1', 'assistant-a:v-2'] }
+      setupState.searchQuery.value = 'Alpha'
+      const filteredWorkGroup = setupState.groupedActive.value.find(g => g.key === 'f:work')!
+      expect(filteredWorkGroup.items.map(e => e.session.id)).toEqual(['v-1', 'v-2'])
+
+      setupState.startThreadDrag({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: v2 }, 'f:work', {} as DragEvent)
+      await setupState.dropThreadOnGroup(filteredWorkGroup, 'assistant-a:v-1', 'before')
+      expect(setupState.manualThreadOrder.value['f:work']).toEqual(['assistant-a:v-2', 'assistant-a:v-1', 'assistant-a:h-1'])
+
+      // 2. Failed moveThread from No project -> project does NOT leave an explicit unlinked ('') entry in sessionProjectCache.
+      editSession.mockRejectedValueOnce(new Error('boom'))
+      const moved = await setupState.moveThread(
+        { agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: ungrouped },
+        { kind: 'project', name: 'proj-a' },
+      )
+      expect(moved).toBe(false)
+      expect(isSessionProjectUnlinked('c-r2', 'assistant-a', ungrouped)).toBe(false)
+      syncSessionProjectFromServer('c-r2', 'assistant-a', { id: 'u-none', settings: { project: 'proj-a' } })
+      expect(isSessionProjectUnlinked('c-r2', 'assistant-a', { id: 'u-none', settings: { project: 'proj-a' } })).toBe(false)
+
+      // 3. Optimistic side question in sideQuestionEntries still fetches snapshot so server reasoningEffortByModel isn't wiped.
+      setupState.openNewSideQuestion()
+      const sqTab = setupState.openSideQuestionTabs.value[0]!
+      setupState.onSideQuestionSessionCreated(sqTab.id, {
+        id: 'sq-optimistic',
+        title: 'Optimistic SQ',
+        agent: 'assistant-a',
+        project: 'proj-a',
+        folder: '',
+      })
+      const boundTab = setupState.openSideQuestionTabs.value.find(t => t.sideQuestion?.sessionId === 'sq-optimistic')!
+      editSession.mockClear()
+      await setupState.continueSideQuestionAsConversation(boundTab)
+      expect(snapshot).toHaveBeenCalledWith('assistant-a', { sessionID: 'sq-optimistic', limit: 1 })
+      expect(editSession).toHaveBeenCalledWith('assistant-a', {
+        sessionID: 'sq-optimistic',
+        settings: { project: 'proj-a', reasoningEffortByModel: { 'm-1': 'medium' } },
+      })
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+    }
+  })
+
+  it('snapshots sibling groups on implicit switch to manual sort and prunes stale manual order on delete and complete snapshot', async () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const hadLocalStorage = 'localStorage' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: memStorage,
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      // Seed pre-existing stale manual order before setup mounts (simulating deleted threads/folders from earlier session).
+      const storageKey = 'railgrid:agents:threads:manual-order:c-r3:u-1'
+      memStorage.setItem(storageKey, JSON.stringify({
+        'f:group-a': ['assistant-a:a-z', 'assistant-a:stale-1', 'assistant-a:a-a'],
+        'f:deleted-folder': ['assistant-a:gone-1'],
+      }))
+
+      let nextContinue = false
+      let cursorSeq = 0
+      const a1 = {
+        id: 'a-a',
+        title: 'Alpha A',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'group-a' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const a2 = {
+        id: 'a-z',
+        title: 'Zeta A',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'group-a' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:05:00Z',
+      }
+      const b1 = {
+        id: 'b-a',
+        title: 'Alpha B',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'group-b' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const b2 = {
+        id: 'b-z',
+        title: 'Zeta B',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'group-b' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:05:00Z',
+      }
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const discardSession = vi.fn(async () => {})
+      const fakeApi = {
+        cluster: 'c-r3',
+        ctx: {
+          cluster: 'c-r3',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [a1, a2, b1, b2],
+          ...(nextContinue && !opts?.archived ? { continue: `cursor-${++cursorSeq}` } : {}),
+        })),
+        discardSession,
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 'a-a' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        sidebarPrefs: { value: { sortBy: string } }
+        manualThreadOrder: { value: Record<string, string[]> }
+        groupedActive: { value: Array<{ key: string; kind: string; label: string; items: Array<{ session: { id: string } }> }> }
+        startThreadDrag: (entry: { agentName: string; agentDisplayName: string; session: typeof a1 }, groupKey: string, event: DragEvent) => void
+        dropThreadOnGroup: (group: { key: string; kind: string; label: string; items?: unknown[] }, targetRowKey?: string, placement?: 'before' | 'after') => Promise<void>
+        deleteThread: (entry: { agentName: string; agentDisplayName: string; session: typeof b2 }) => Promise<void>
+        loadAllThreads: () => Promise<void>
+      }
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      // 1. Initial complete snapshot pruned stale thread keys & deleted folder group while preserving valid order.
+      expect(setupState.manualThreadOrder.value).toEqual({
+        'f:group-a': ['assistant-a:a-z', 'assistant-a:a-a'],
+      })
+
+      // 2. Switch sortBy to 'title' (Alpha B comes before Zeta B even though b-z has newer updatedAt),
+      //    then drag a-a before a-z. Sibling 'f:group-b' must keep its Title order ['b-a', 'b-z']!
+      setupState.sidebarPrefs.value = { ...setupState.sidebarPrefs.value, sortBy: 'title' }
+      const groupA = setupState.groupedActive.value.find(g => g.key === 'f:group-a')!
+      const groupB = setupState.groupedActive.value.find(g => g.key === 'f:group-b')!
+      expect(groupB.items.map(e => e.session.id)).toEqual(['b-a', 'b-z'])
+
+      setupState.startThreadDrag({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: a1 }, 'f:group-a', {} as DragEvent)
+      await setupState.dropThreadOnGroup(groupA, 'assistant-a:a-z', 'before')
+
+      expect(setupState.sidebarPrefs.value.sortBy).toBe('manual')
+      expect(setupState.manualThreadOrder.value['f:group-b']).toEqual(['assistant-a:b-a', 'assistant-a:b-z'])
+      expect(setupState.groupedActive.value.find(g => g.key === 'f:group-b')?.items.map(e => e.session.id)).toEqual(['b-a', 'b-z'])
+
+      // 3. Partial snapshot (hasMore = true) must NOT prune manualThreadOrder keys outside fetched pages.
+      setupState.manualThreadOrder.value = {
+        ...setupState.manualThreadOrder.value,
+        'f:group-older-page': ['assistant-a:old-1'],
+      }
+      nextContinue = true
+      await setupState.loadAllThreads()
+      expect(setupState.manualThreadOrder.value['f:group-older-page']).toEqual(['assistant-a:old-1'])
+
+      // 4. deleteThread removes the deleted thread key from manualThreadOrder and persists immediately.
+      await setupState.deleteThread({ agentName: 'assistant-a', agentDisplayName: 'Assistant A', session: b2 })
+      expect(discardSession).toHaveBeenCalledWith('assistant-a', 'b-z')
+      expect(setupState.manualThreadOrder.value['f:group-b']).toEqual(['assistant-a:b-a'])
+      expect(JSON.parse(memStorage.getItem(storageKey) || '{}')['f:group-b']).toEqual(['assistant-a:b-a'])
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      if (!hadLocalStorage) delete (globalThis as { localStorage?: unknown }).localStorage
+      else Object.defineProperty(globalThis, 'localStorage', { value: origLocalStorage, configurable: true })
+    }
+  })
+
+  it('wires AgentChat session-turn-change emitter and ThreadsWorkspace handler', () => {
+    expect(chatSource).toContain("'session-turn-change'")
+    expect(chatSource).toContain("emit('session-turn-change'")
+    expect(workspaceSource).toContain('@session-turn-change="onSessionTurnChange"')
+  })
+  it('toggles Notification Sound, suppresses active focused thread chimes, plays unfocused/background chimes, and deduplicates', async () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadStorage = 'localStorage' in globalThis
+    const origStorage = (globalThis as { localStorage?: unknown }).localStorage
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const hadDocument = 'document' in globalThis
+    const origDocument = (globalThis as { document?: unknown }).document
+    const hadAudioContext = 'AudioContext' in globalThis
+    const origAudioContext = (globalThis as { AudioContext?: unknown }).AudioContext
+
+    resetNotificationAudioContextForTest()
+    const playedFrequencies: number[][] = []
+    class FakeAudioContext {
+      state: AudioContextState = 'running'
+      currentTime = 0
+      destination = {}
+      resume = vi.fn(async () => {
+        this.state = 'running'
+      })
+      createOscillator() {
+        const freqBucket: number[] = []
+        playedFrequencies.push(freqBucket)
+        return {
+          type: 'sine',
+          frequency: {
+            setValueAtTime: (freq: number) => {
+              freqBucket.push(freq)
+            },
+          },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        }
+      }
+      createGain() {
+        return {
+          gain: {
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+        }
+      }
+    }
+
+    const fakeDocument = {
+      hidden: false,
+      hasFocus: () => true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+
+    Object.defineProperty(globalThis, 'localStorage', { value: memStorage, configurable: true })
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {}, focus: vi.fn() },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true })
+    Object.defineProperty(globalThis, 'AudioContext', { value: FakeAudioContext, configurable: true })
+
+    const scope = effectScope()
+    try {
+      const emit = vi.fn()
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const s1 = {
+        id: 's-1',
+        title: 'Active Thread',
+        createdBy: 'u-1',
+        visibility: 'private',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-notif',
+        ctx: {
+          cluster: 'c-notif',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [s1],
+        })),
+        snapshot: vi.fn(async () => ({ session: s1, items: [], turns: [], requests: [], eventSeq: 1 })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 's-1' },
+          { emit, expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        notificationSoundEnabled: { value: boolean }
+        notificationSoundSupported: boolean
+        toggleNotificationSound: () => void
+        handleThreadNotification: (ev: {
+          agentName: string
+          sessionId: string
+          sessionTitle?: string
+          turnId?: string
+          kind: 'completed' | 'failed' | 'approval' | 'question'
+          detail?: string
+        }) => void
+      }
+
+      expect(setupState.notificationSoundSupported).toBe(true)
+      expect(setupState.notificationSoundEnabled.value).toBe(false)
+
+      // Enabling plays a preview chime immediately (4 oscillators = 2 notes + harmonics) and persists '1'.
+      setupState.toggleNotificationSound()
+      expect(setupState.notificationSoundEnabled.value).toBe(true)
+      expect(storeMap.get('railgrid:agents:threads:notification-sound')).toBe('1')
+      expect(playedFrequencies.splice(0).flat()).toEqual([523.25, 1046.5, 783.99, 1567.98])
+
+      // Suppressed when user is focused on the exact same active thread.
+      setupState.handleThreadNotification({
+        agentName: 'assistant-a',
+        sessionId: 's-1',
+        sessionTitle: 'Active Thread',
+        turnId: 'turn-1',
+        kind: 'completed',
+      })
+      expect(playedFrequencies).toHaveLength(0)
+
+      // Plays when tab becomes hidden.
+      fakeDocument.hidden = true
+      setupState.handleThreadNotification({
+        agentName: 'assistant-a',
+        sessionId: 's-1',
+        sessionTitle: 'Active Thread',
+        turnId: 'turn-1',
+        kind: 'completed',
+      })
+      expect(playedFrequencies.splice(0).flat()).toEqual([523.25, 1046.5, 783.99, 1567.98])
+
+      // Deduplicated if fired again for the same turn.
+      setupState.handleThreadNotification({
+        agentName: 'assistant-a',
+        sessionId: 's-1',
+        sessionTitle: 'Active Thread',
+        turnId: 'turn-1',
+        kind: 'completed',
+      })
+      expect(playedFrequencies).toHaveLength(0)
+
+      // Background thread plays approval chime even when tab is visible & focused.
+      fakeDocument.hidden = false
+      setupState.handleThreadNotification({
+        agentName: 'assistant-a',
+        sessionId: 's-bg',
+        sessionTitle: 'Background Task',
+        turnId: 'turn-bg',
+        kind: 'approval',
+      })
+      expect(playedFrequencies.splice(0).flat()).toEqual([659.25, 1318.5, 880, 1760])
+
+      // Background failure plays soft descending tone.
+      setupState.handleThreadNotification({
+        agentName: 'assistant-a',
+        sessionId: 's-bg-2',
+        sessionTitle: 'Background Fail',
+        turnId: 'turn-fail',
+        kind: 'failed',
+      })
+      expect(playedFrequencies.splice(0).flat()).toEqual([329.63, 659.26, 261.63, 523.26])
+
+      // Toggling off mutes sound and persists '0'.
+      setupState.toggleNotificationSound()
+      expect(setupState.notificationSoundEnabled.value).toBe(false)
+      expect(storeMap.get('railgrid:agents:threads:notification-sound')).toBe('0')
+      expect(playedFrequencies).toHaveLength(0)
+    } finally {
+      scope.stop()
+      resetNotificationAudioContextForTest()
+      if (!hadStorage) delete (globalThis as { localStorage?: unknown }).localStorage
+      else Object.defineProperty(globalThis, 'localStorage', { value: origStorage, configurable: true })
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      if (!hadDocument) delete (globalThis as { document?: unknown }).document
+      else Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true })
+      if (!hadAudioContext) delete (globalThis as { AudioContext?: unknown }).AudioContext
+      else Object.defineProperty(globalThis, 'AudioContext', { value: origAudioContext, configurable: true })
+    }
+  })
+
+  it('handles background transitions safely: live-status overlay, side questions, item-embedded requests, silent polling, and cluster reset', async () => {
+    const storeMap = new Map<string, string>()
+    storeMap.set('railgrid:agents:threads:notification-sound', '1')
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadStorage = 'localStorage' in globalThis
+    const origStorage = (globalThis as { localStorage?: unknown }).localStorage
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const hadDocument = 'document' in globalThis
+    const origDocument = (globalThis as { document?: unknown }).document
+    const hadAudioContext = 'AudioContext' in globalThis
+    const origAudioContext = (globalThis as { AudioContext?: unknown }).AudioContext
+
+    resetNotificationAudioContextForTest()
+    const playedFrequencies: number[][] = []
+    class FakeAudioContext {
+      state: AudioContextState = 'running'
+      currentTime = 0
+      destination = {}
+      resume = vi.fn(async () => {
+        this.state = 'running'
+      })
+      createOscillator() {
+        const freqBucket: number[] = []
+        playedFrequencies.push(freqBucket)
+        return {
+          type: 'sine',
+          onended: null as (() => void) | null,
+          frequency: {
+            setValueAtTime: (freq: number) => {
+              freqBucket.push(freq)
+            },
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        }
+      }
+      createGain() {
+        return {
+          gain: {
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }
+      }
+    }
+
+    const fakeDocument = {
+      hidden: false,
+      hasFocus: () => true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+
+    Object.defineProperty(globalThis, 'localStorage', { value: memStorage, configurable: true })
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {}, focus: vi.fn() },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true })
+    Object.defineProperty(globalThis, 'AudioContext', { value: FakeAudioContext, configurable: true })
+
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+        {
+          metadata: { name: 'assistant-b', resourceVersion: '1', uid: 'u-b' },
+          spec: { displayName: 'Assistant B', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      let resolveInitialSessions!: (res: { items: Record<string, unknown>[] }) => void
+      const initialSessionsPromise = new Promise<{ items: Record<string, unknown>[] }>(resolve => {
+        resolveInitialSessions = resolve
+      })
+
+      let sessionsPhase: 'initial' | 'sq-running' | 'sq-done' | 'bg-item-wait' | 'bg-turn-changed' | 'cluster-b' = 'initial'
+      const sessionsMock = vi.fn(async (agent: string, opts?: { archived?: boolean }) => {
+        if (opts?.archived) return { items: [] }
+        if (agent === 'assistant-b') return { items: [] }
+        if (sessionsPhase === 'initial') return initialSessionsPromise
+        if (sessionsPhase === 'sq-running') {
+          return {
+            items: [
+              { id: 's-1', title: 'Main 1', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z', activeTurnID: 't-1', activeTurnStatus: 'running' },
+              { id: 's-2', title: 'Main 2', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+              { id: 'sq-1', title: 'Side Q', createdBy: 'u-1', visibility: 'private', settings: { kind: 'side-question', parentSessionId: 's-1', parentItemSeq: 1 }, eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:02:00Z', activeTurnID: 't-sq', activeTurnStatus: 'running' },
+            ],
+          }
+        }
+        if (sessionsPhase === 'sq-done') {
+          return {
+            items: [
+              { id: 's-1', title: 'Main 1', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z', activeTurnID: 't-1', activeTurnStatus: 'running' },
+              { id: 's-2', title: 'Main 2', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z', activeTurnID: 't-item-wait', activeTurnStatus: 'running' },
+              { id: 'sq-1', title: 'Side Q', createdBy: 'u-1', visibility: 'private', settings: { kind: 'side-question', parentSessionId: 's-1', parentItemSeq: 1 }, eventSeq: 2, itemSeq: 2, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:03:00Z' },
+            ],
+          }
+        }
+        if (sessionsPhase === 'bg-item-wait') {
+          return {
+            items: [
+              { id: 's-1', title: 'Main 1', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+              { id: 's-2', title: 'Main 2', createdBy: 'u-1', visibility: 'private', eventSeq: 2, itemSeq: 2, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:04:00Z', activeTurnID: 't-item-wait', activeTurnStatus: 'waiting' },
+            ],
+          }
+        }
+        if (sessionsPhase === 'bg-turn-changed') {
+          return {
+            items: [
+              { id: 's-1', title: 'Main 1', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+              { id: 's-2', title: 'Main 2', createdBy: 'u-1', visibility: 'private', eventSeq: 4, itemSeq: 4, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:05:00Z', activeTurnID: 't-next-2', activeTurnStatus: 'running' },
+            ],
+          }
+        }
+        return {
+          items: [
+            { id: 's-2', title: 'Cluster B Thread', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:06:00Z' },
+          ],
+        }
+      })
+
+      const snapshotMock = vi.fn(async (_agent: string, opts: { sessionID: string }) => {
+        if (opts.sessionID === 'sq-1') {
+          return {
+            session: { id: 'sq-1', title: 'Side Q', settings: { kind: 'side-question', parentSessionId: 's-1', parentItemSeq: 1 } },
+            turns: [{ id: 't-sq', sessionID: 'sq-1', status: 'completed', createdAt: '2026-12-01T00:02:00Z' }],
+            items: [{ id: 'i-sq', turnID: 't-sq', seq: 1, type: 'agent_message', status: 'completed', content: 'Side answer' }],
+            requests: [],
+          }
+        }
+        if (sessionsPhase === 'bg-item-wait') {
+          return {
+            session: { id: 's-2', title: 'Main 2', activeTurnID: 't-item-wait', activeTurnStatus: 'waiting' },
+            turns: [{ id: 't-item-wait', sessionID: 's-2', status: 'waiting', createdAt: '2026-12-01T00:03:00Z' }],
+            items: [
+              {
+                id: 'i-req',
+                turnID: 't-item-wait',
+                seq: 2,
+                type: 'approval',
+                status: 'in_progress',
+                data: { id: 'req-embedded-1', turnID: 't-item-wait', kind: 'approval', state: 'pending', prompt: 'Allow tool?', createdAt: '2026-12-01T00:03:01Z' },
+              },
+            ],
+            requests: [],
+          }
+        }
+        if (sessionsPhase === 'bg-turn-changed') {
+          return {
+            session: { id: 's-2', title: 'Main 2', activeTurnID: 't-next-2', activeTurnStatus: 'running' },
+            turns: [
+              { id: 't-item-wait', sessionID: 's-2', status: 'completed', createdAt: '2026-12-01T00:03:00Z' },
+              { id: 't-next-2', sessionID: 's-2', status: 'running', createdAt: '2026-12-01T00:05:00Z' },
+            ],
+            items: [{ id: 'i-prev', turnID: 't-item-wait', seq: 3, type: 'agent_message', status: 'completed', content: 'Finished prior turn' }],
+            requests: [],
+          }
+        }
+        return {
+          session: { id: opts.sessionID },
+          turns: [{ id: 't-1', sessionID: opts.sessionID, status: 'completed', createdAt: '2026-12-01T00:01:00Z' }],
+          items: [],
+          requests: [],
+        }
+      })
+
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = reactive({
+        cluster: 'c-1',
+        ctx: {
+          cluster: 'c-1',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: sessionsMock,
+        snapshot: snapshotMock,
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      })
+      const componentProps = reactive({
+        store: fakeStore,
+        api: fakeApi,
+        agent: 'assistant-a',
+        threadId: 's-1',
+      })
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(componentProps, { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} }),
+      ) as {
+        activeEntries: { value: Array<{ agentName: string; session: { id: string; activeTurnID?: string; activeTurnStatus?: string } }> }
+        loadingThreads: { value: boolean }
+        onAgentTurnStatus: (info: { agent: string; sessionId: string; turnId?: string; status?: string }) => void
+        loadAllThreads: (opts?: { silent?: boolean }) => Promise<void>
+        handleThreadNotification: (ev: { agentName: string; sessionId: string; turnId?: string; kind: 'completed' | 'failed' | 'approval' | 'question'; sideQuestion?: boolean }) => void
+        workbench: { value: { tabs: unknown[]; activeTabID: string } }
+        workspaceOpen: { value: boolean }
+      }
+
+      // 1. Live turn status emitted while initial loadAllThreads is in flight is preserved after stale snapshot resolves.
+      const flushAsync = async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve()
+      }
+      setupState.onAgentTurnStatus({ agent: 'assistant-a', sessionId: 's-1', turnId: 't-1', status: 'running' })
+      resolveInitialSessions({
+        items: [
+          { id: 's-1', title: 'Main 1', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+          { id: 's-2', title: 'Main 2', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+        ],
+      })
+      await flushAsync()
+      const s1AfterInitial = setupState.activeEntries.value.find(e => e.session.id === 's-1')
+      expect(s1AfterInitial?.session.activeTurnStatus).toBe('running')
+      expect(s1AfterInitial?.session.activeTurnID).toBe('t-1')
+
+      // Switch active thread away to s-2; background sq-1 running and completing in silent poll plays chime & skips archived/loadingThreads.
+      componentProps.threadId = 's-2'
+      await nextTick()
+      sessionsPhase = 'sq-running'
+      sessionsMock.mockClear()
+      await setupState.loadAllThreads({ silent: true })
+      expect(setupState.loadingThreads.value).toBe(false)
+      expect(sessionsMock.mock.calls.some(call => call[1]?.archived === true)).toBe(false)
+
+      sessionsPhase = 'sq-done'
+      await setupState.loadAllThreads({ silent: true })
+      await flushAsync()
+      expect(playedFrequencies.splice(0).flat()).toEqual([523.25, 1046.5, 783.99, 1567.98])
+
+      // 2. Background transition into 'waiting' via item-embedded request plays approval chime.
+      componentProps.threadId = 's-1'
+      await nextTick()
+      sessionsPhase = 'bg-item-wait'
+      await setupState.loadAllThreads({ silent: true })
+      await flushAsync()
+      expect(playedFrequencies.splice(0).flat()).toEqual([659.25, 1318.5, 880, 1760])
+
+      // 3. Turn-ID replacement (previous turn completed and a new turn is already running) detects prior turn completion.
+      sessionsPhase = 'bg-turn-changed'
+      await setupState.loadAllThreads({ silent: true })
+      await flushAsync()
+      expect(playedFrequencies.splice(0).flat()).toEqual([523.25, 1046.5, 783.99, 1567.98])
+
+      // 4. Side-question suppression requires matching agentName even if same session ID existed in a tab.
+      setupState.workspaceOpen.value = true
+      setupState.workbench.value = {
+        activeTabID: 'sq-tab-1',
+        tabs: [
+          { id: 'sq-tab-1', kind: 'side-question', title: 'SQ', closable: true, sideQuestion: { parentSessionId: 's-1', parentItemSeq: 1, sessionId: 'sq-1', draftKey: 'k' } },
+        ],
+      }
+      setupState.handleThreadNotification({ agentName: 'assistant-b', sessionId: 'sq-1', turnId: 't-other-agent', kind: 'completed', sideQuestion: true })
+      expect(playedFrequencies.splice(0).flat()).toEqual([523.25, 1046.5, 783.99, 1567.98])
+
+      // 5. Switching cluster resets notifiedEventKeys (so the same turnKey notifies again in another cluster) and clears stale tracking.
+      sessionsPhase = 'cluster-b'
+      fakeApi.cluster = 'c-2'
+      fakeApi.ctx.cluster = 'c-2'
+      await nextTick()
+      await flushAsync()
+      setupState.handleThreadNotification({ agentName: 'assistant-b', sessionId: 'sq-1', turnId: 't-other-agent', kind: 'completed', sideQuestion: true })
+      expect(playedFrequencies.splice(0).flat()).toEqual([523.25, 1046.5, 783.99, 1567.98])
+    } finally {
+      scope.stop()
+      resetNotificationAudioContextForTest()
+      if (!hadStorage) delete (globalThis as { localStorage?: unknown }).localStorage
+      else Object.defineProperty(globalThis, 'localStorage', { value: origStorage, configurable: true })
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      if (!hadDocument) delete (globalThis as { document?: unknown }).document
+      else Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true })
+      if (!hadAudioContext) delete (globalThis as { AudioContext?: unknown }).AudioContext
+      else Object.defineProperty(globalThis, 'AudioContext', { value: origAudioContext, configurable: true })
+    }
+  })
+
+  it('wires AgentChat history/session seeding and side-question turn-status forwarding safely', () => {
+    const loadEarlierMatch = chatSource.match(/async function loadEarlierMessages[\s\S]*?(?=\nfunction openSession)/)?.[0] ?? ''
+    expect(loadEarlierMatch).toContain('prevPendingRequestIDs')
+    expect(loadEarlierMatch).toContain('seenTerminalTurnIDs.add')
+    expect(loadEarlierMatch).toContain('seenPendingRequestIDs.add')
+
+    const openSessionMatch = chatSource.match(/function openSession[\s\S]*?(?=\n\/\/ A turn a Run started)/)?.[0] ?? ''
+    expect(openSessionMatch).toContain('opts?: { fresh?: boolean }')
+    expect(openSessionMatch).toContain('pendingRequests(state)')
+
+    const submitMatch = chatSource.match(/async function submitMessage[\s\S]*?(?=\nfunction send)/)?.[0] ?? ''
+    expect(submitMatch).toContain('openSession(session, { fresh: true })')
+    expect(submitMatch).toContain('if (props.name === name && sessionID.value === session)')
+
+    expect(workspaceSource).toContain('@turn-status="onAgentTurnStatus"')
   })
 })

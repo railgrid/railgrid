@@ -3,6 +3,7 @@ import {
   extractProjectFromPageContext,
   extractProjectFromToolItem,
   getSessionProjectCache,
+  hasNewProjectDraftHandoff,
   isSessionProjectUnlinked,
   latestSessionForProject,
   NEW_PROJECT_PRIMED_DRAFT,
@@ -79,8 +80,11 @@ describe('projectAffinity', () => {
   it('offers a one-shot primed draft for new projects with trailing space per cluster', () => {
     expect(NEW_PROJECT_PRIMED_DRAFT).toBe('Create a new project ')
     offerNewProjectDraftHandoff('c1')
+    expect(hasNewProjectDraftHandoff('c1')).toBe(true)
+    expect(hasNewProjectDraftHandoff('c2')).toBe(false)
     expect(takeNewProjectDraftHandoff('c2')).toBeUndefined()
     expect(takeNewProjectDraftHandoff('c1')).toBe('Create a new project ')
+    expect(hasNewProjectDraftHandoff('c1')).toBe(false)
     expect(takeNewProjectDraftHandoff('c1')).toBeUndefined()
   })
 

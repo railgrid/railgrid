@@ -39,12 +39,12 @@ func TestSPAHandler(t *testing.T) {
 		path string
 		want string
 	}{
-		"bare prefix serves the application without a redirect": {PathPrefix, "<html>console</html>"},
-		"prefix root":                      {PathPrefix + "/", "<html>console</html>"},
-		"existing asset":                   {PathPrefix + "/assets/app.js", "console.log(1)"},
-		"client-side route falls back":     {PathPrefix + "/org-1/ws-1/settings", "<html>console</html>"},
-		"missing asset falls back":         {PathPrefix + "/assets/gone.js", "<html>console</html>"},
-		"traversal stays inside the build": {PathPrefix + "/../../etc/passwd", "<html>console</html>"},
+		"bare address serves the application without a redirect": {"", "<html>console</html>"},
+		"root":                             {"/", "<html>console</html>"},
+		"existing asset":                   {"/assets/app.js", "console.log(1)"},
+		"client-side route falls back":     {"/org-1/ws-1/settings", "<html>console</html>"},
+		"missing asset falls back":         {"/assets/gone.js", "<html>console</html>"},
+		"traversal stays inside the build": {"/../../etc/passwd", "<html>console</html>"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
@@ -73,7 +73,7 @@ func TestNewWithoutBuildOrDevURLFails(t *testing.T) {
 		t.Fatalf("with add-ons to serve: %v", err)
 	}
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://kcp"+PathPrefix+"/", nil))
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://kcp/", nil))
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("the console without a build: %d, want 503", recorder.Code)
 	}
@@ -192,7 +192,7 @@ func TestDevURLZeroLengthBody(t *testing.T) {
 	}
 
 	// Zero-length non-nil body (as HTTP/2 server requests deliver) succeeds.
-	req := httptest.NewRequest(http.MethodGet, "https://kcp"+PathPrefix+"/assets/app.js", io.NopCloser(strings.NewReader("")))
+	req := httptest.NewRequest(http.MethodGet, "https://kcp/assets/app.js", io.NopCloser(strings.NewReader("")))
 	req.ProtoMajor = 2
 	req.ContentLength = 0
 	req.GetBody = nil
@@ -203,7 +203,7 @@ func TestDevURLZeroLengthBody(t *testing.T) {
 	}
 
 	// Non-empty body still streams through.
-	postReq := httptest.NewRequest(http.MethodPost, "https://kcp"+PathPrefix+"/api", strings.NewReader("hello"))
+	postReq := httptest.NewRequest(http.MethodPost, "https://kcp/api", strings.NewReader("hello"))
 	postRec := httptest.NewRecorder()
 	handler.ServeHTTP(postRec, postReq)
 	if postRec.Code != http.StatusOK || seenBody != "hello" {

@@ -1,5 +1,5 @@
 export type ThreadGroupBy = 'project' | 'agent' | 'none'
-export type ThreadSortBy = 'updated' | 'created' | 'title'
+export type ThreadSortBy = 'updated' | 'created' | 'title' | 'manual'
 export type ThreadSubtitleMode = 'agent' | 'project' | 'none'
 
 export interface ThreadSidebarPrefs {
@@ -27,7 +27,7 @@ function isGroupBy(v: unknown): v is ThreadGroupBy {
 }
 
 function isSortBy(v: unknown): v is ThreadSortBy {
-  return v === 'updated' || v === 'created' || v === 'title'
+  return v === 'updated' || v === 'created' || v === 'title' || v === 'manual'
 }
 
 function isSubtitleMode(v: unknown): v is ThreadSubtitleMode {

@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import projectsListSource from './ProjectsList.vue?raw'
 import { offerNewProjectDraftHandoff, takeNewProjectDraftHandoff } from '../projectAffinity'
+import { classifyProjectThumbnail, tintTokenStyles } from '../projectThumbnailArchetype'
 
 const projectsListScript = projectsListSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const projectsListTemplate = projectsListSource.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
@@ -22,6 +23,8 @@ function setupProjectsList(opts?: {
   projectsAvailable?: boolean
   layout?: 'grid' | 'table'
   getProjectView?: ReturnType<typeof vi.fn>
+  getProjectThumbnail?: ReturnType<typeof vi.fn>
+  listDevelopmentTemplates?: ReturnType<typeof vi.fn>
 }) {
   let unmountCb: (() => void) | undefined
   const cluster = opts?.cluster ?? 'root:org:ws'
@@ -38,7 +41,7 @@ function setupProjectsList(opts?: {
   })
   const api = {
     cluster,
-    ctx: { basePath: '/services/portal', cluster },
+    ctx: { basePath: '/', cluster },
   }
   const emit = vi.fn()
   const useStoreRevision = () => ref(0)
@@ -53,15 +56,19 @@ function setupProjectsList(opts?: {
     setTimeout: globalThis.setTimeout.bind(globalThis),
   }
 
+  const getProjectThumbnailMock = opts?.getProjectThumbnail ?? vi.fn(async () => new Blob())
+  const listDevelopmentTemplatesMock = opts?.listDevelopmentTemplates ?? vi.fn(async () => [])
+
   const state = new Function(
     'window',
     'computed', 'onBeforeUnmount', 'ref', 'watch',
-    'AppWindow', 'ArrowRight', 'Blocks', 'ClipboardList', 'LayoutGrid', 'Loader2', 'Plus', 'Search', 'Trash2', 'TrendingUp', 'X',
+    'AppWindow', 'ArrowRight', 'ClipboardList', 'LayoutGrid', 'Loader2', 'Plus', 'Search', 'Trash2', 'TrendingUp', 'X',
     'FirstRunGuide', 'InlineNotification', 'LayoutSelector', 'LoadingSkeleton', 'ResourcePage', 'ResourceTable', 'ResourceTableDeleteButton', 'StatusBadge',
     'confirmDialog', 'readLayoutPreference', 'writeLayoutPreference', 'toast',
-    'deleteProject', 'getProjectThumbnail', 'getProjectView',
+    'deleteProject', 'getProjectThumbnail', 'getProjectView', 'listDevelopmentTemplates',
     'offerNewProjectDraftHandoff', 'offerPendingProjectHandoff',
     'pathFor', 'useAuthorityGuard', 'useStoreRevision',
+    'classifyProjectThumbnail', 'tintTokenStyles', 'ProjectCardThumbnail',
     'ProjectAddonDialog',
     'defineProps', 'defineEmits',
     `${compiledProjectsList}
@@ -69,17 +76,18 @@ function setupProjectsList(opts?: {
   )(
     windowStub,
     computed, (cb: () => void) => { unmountCb = cb }, ref, watch,
-    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+    {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
     {}, {}, {}, {}, {}, {}, {}, {},
     async () => true, readLayoutPreference, writeLayoutPreference, () => {},
-    vi.fn(), vi.fn(async () => new Blob()), opts?.getProjectView ?? vi.fn(),
+    vi.fn(), getProjectThumbnailMock, opts?.getProjectView ?? vi.fn(), listDevelopmentTemplatesMock,
     offerNewProjectDraftHandoff, vi.fn(),
     (route: { name?: string }) => `projects/${route.name ?? ''}`, useAuthorityGuard, useStoreRevision,
+    classifyProjectThumbnail, tintTokenStyles, {},
     {},
     () => ({ store, api }), () => emit,
   )
 
-  return { state, store, emit, cluster, unmount: () => unmountCb?.() }
+  return { state, store, emit, cluster, getProjectThumbnailMock, listDevelopmentTemplatesMock, unmount: () => unmountCb?.() }
 }
 
 async function flushMicrotasks(ticks = 6): Promise<void> {
@@ -271,6 +279,71 @@ describe('ProjectsList openProject negative-cache and race guards', () => {
 
     expect(state.addonDialogProject.value).toMatchObject({ name: 'fast-addon' })
     expect(emit).not.toHaveBeenCalled()
+    unmount()
+  })
+})
+
+describe('ProjectsList archetype thumbnails and template loading', () => {
+  it('renders ProjectCardThumbnail instead of the legacy browser wireframe', () => {
+    expect(projectsListTemplate).toContain('<ProjectCardThumbnail')
+    expect(projectsListTemplate).not.toContain('agents-project-thumb-card__wireframe')
+  })
+
+  it('skips listDevelopmentTemplates on empty workspaces and loads templates when projects reference them', async () => {
+    const empty = setupProjectsList({ projects: [], layout: 'grid' })
+    await flushMicrotasks()
+    expect(empty.listDevelopmentTemplatesMock).not.toHaveBeenCalled()
+    empty.unmount()
+
+    const withProject = setupProjectsList({
+      projects: [{ name: 'worker-1', uid: 'uid-w', displayName: 'Worker 1', template: 'worker', createdAt: '' }],
+      getProjectView: vi.fn(async () => ({
+        name: 'worker-1',
+        uid: 'uid-w',
+        displayName: 'Worker 1',
+        template: 'worker',
+        createdAt: '',
+      })),
+      layout: 'grid',
+    })
+    await flushMicrotasks()
+    expect(withProject.listDevelopmentTemplatesMock).toHaveBeenCalledTimes(1)
+    withProject.unmount()
+  })
+
+  it('skips getProjectThumbnail for headless worker projects', async () => {
+    const workerProject = {
+      name: 'invoice-worker',
+      uid: 'uid-worker',
+      displayName: 'Invoice Worker',
+      template: 'worker',
+      createdAt: '',
+    }
+    const getProjectView = vi.fn(async () => ({
+      ...workerProject,
+      thumbnail: { available: true, revision: 'stale-rev' },
+    }))
+    const listDevelopmentTemplates = vi.fn(async () => [{
+      name: 'worker',
+      browserPreview: false,
+      provides: {
+        persistence: ['DatabaseConnection'],
+        compute: ['Worker'],
+        userInterface: ['None'],
+      },
+    }])
+
+    const { getProjectThumbnailMock, unmount } = setupProjectsList({
+      projects: [workerProject],
+      getProjectView,
+      listDevelopmentTemplates,
+      layout: 'grid',
+    })
+
+    await flushMicrotasks(10)
+    expect(listDevelopmentTemplates).toHaveBeenCalledTimes(1)
+    expect(getProjectView).toHaveBeenCalledTimes(1)
+    expect(getProjectThumbnailMock).not.toHaveBeenCalled()
     unmount()
   })
 })

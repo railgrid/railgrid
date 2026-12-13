@@ -21,41 +21,27 @@ import (
 )
 
 // hubPathPrefixes are the paths kcp forwards to the hub: one per virtual
-// workspace the hub serves, the app sign-in routes and the payment
-// provider's webhook. They repeat virtualWorkspacePrefixes of package
+// workspace the hub serves and the payment provider's webhook. They repeat virtualWorkspacePrefixes of package
 // hub, which cannot be imported here: it links kcp's server and its etcd
 // into whatever imports it, and the packages that declare the PathPrefix
 // constants link the API server library. A test keeps the two lists equal.
+// The console is not here: it is the hub's own address, spec.externalURL.
+//
+// kcp's front proxy forwards every one of them without authenticating the
+// caller (its --unauthenticated-paths, which the fork made for backends
+// that authenticate their callers themselves). The hub does: it asks kcp
+// who the bearer belongs to on every request (a TokenReview), or relays
+// the bearer to kcp as it is (the MCP endpoints), and the sign-in and the
+// payment provider's webhook have no credential of kcp's to begin with. Authenticated at the proxy, a request would reach
+// the hub without its Authorization header, which the proxy's
+// authentication filter removes once it has decided who the caller is, and
+// the hub would take every caller for anonymous.
 var hubPathPrefixes = []string{
 	"/services/authentication",
 	"/services/tenancy",
 	"/services/extensions",
 	"/services/management",
 	"/services/mcp",
-	"/services/portal",
-	"/auth/apps",
-	"/services/billing",
-}
-
-// portalPath is where a browser at the platform's bare address is sent: the
-// hub's portal, as kcp's mappings forward it.
-const portalPath = "/services/portal/"
-
-// hubUnauthenticatedPathPrefixes are those of hubPathPrefixes whose callers
-// the hub authenticates itself, so that kcp's front proxy must forward
-// requests below them without authenticating them (its
-// --unauthenticated-paths): the sign-in and the portal, which people reach
-// before they have a credential; the app sign-in routes the access gate
-// sends browsers to; the MCP endpoints, which relay the caller's bearer to
-// kcp and act on its answer; and the payment provider's webhook, which
-// carries the provider's signature and no credential of kcp's. The other
-// hub paths are APIs for signed-in callers and stay authenticated by the
-// proxy.
-var hubUnauthenticatedPathPrefixes = []string{
-	"/services/authentication",
-	"/services/mcp",
-	"/services/portal",
-	"/auth/apps",
 	"/services/billing",
 }
 

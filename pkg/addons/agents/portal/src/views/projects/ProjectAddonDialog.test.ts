@@ -24,7 +24,7 @@ function mountDialogState(deps: {
     'computed', 'nextTick', 'onBeforeUnmount', 'ref', 'watch',
     'Blocks', 'X',
     'InlineNotification', 'LoadingSkeleton', 'StatusBadge',
-    'getProjectView', 'addonPreviewStatus', 'shouldPollDevelopmentAddon',
+    'getProjectView', 'requestDevelopmentAddon', 'addonPreviewStatus', 'shouldPollDevelopmentAddon',
     'ProjectAddonCard',
     'defineProps', 'defineEmits',
     `${compiledDialog}
@@ -33,7 +33,7 @@ function mountDialogState(deps: {
     computed, nextTick, (cb: () => void) => { unmountCb = cb }, ref, watch,
     {}, {},
     {}, {}, {},
-    deps.getProjectView, addonPreviewStatus, shouldPollDevelopmentAddon,
+    deps.getProjectView, vi.fn(), addonPreviewStatus, shouldPollDevelopmentAddon,
     {},
     () => deps.props, () => emit,
   )
@@ -147,7 +147,7 @@ describe('ProjectAddonDialog and ProjectsList modal handoff', () => {
 
   it('enforces card click/warning guards and list view add-on modal contracts', () => {
     expect(addonCardSource).toContain('isPlainClick(event)')
-    expect(addonCardSource).toContain('v-if="!bound && (addon.problem || addon.phase === \'Failed\')"')
+    expect(addonCardSource).toContain('addon.problem || (!bound && addon.phase === \'Failed\')')
     expect(projectsListSource).toContain('openingSerial')
     expect(projectsListSource).toContain('@updated="onAddonDialogUpdated"')
     expect(projectsListSource.match(/agents-project-addon-tag/g)?.length).toBeGreaterThanOrEqual(2)

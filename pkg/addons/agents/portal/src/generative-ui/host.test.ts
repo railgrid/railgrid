@@ -29,20 +29,21 @@ describe('generative-ui host and bridge', () => {
       placement: 'workbench',
     })
     expect(fullDoc.match(/<!doctype html>/gi)).toHaveLength(1)
-    expect(fullDoc).toContain('<head data-x="1"><meta charset="utf-8">')
+    expect(fullDoc.startsWith('<!doctype html><html class="light"><head><meta charset="utf-8">')).toBe(true)
     expect(fullDoc).toContain('<script data-railgrid-ui-theme>')
-    expect(fullDoc.indexOf('<script data-railgrid-ui-theme>')).toBeLessThan(fullDoc.indexOf('<body>'))
-    expect(fullDoc).toContain("document.documentElement.classList.toggle('light',true)")
-    expect(fullDoc).toContain('const x = "</body>";</script><main>Mock</main><script data-railgrid-ui-host>')
     expect(fullDoc).toContain('data-railgrid-ui-host')
-    expect(fullDoc).toContain('<main>Mock</main>')
+    expect(fullDoc.indexOf('<meta http-equiv="Content-Security-Policy"')).toBeLessThan(fullDoc.indexOf('<html lang="en">'))
+    expect(fullDoc.indexOf('data-railgrid-ui-host')).toBeLessThan(fullDoc.indexOf('</head><html lang="en">'))
+    expect(fullDoc).toContain("document.documentElement.classList.toggle('light',true)")
+    expect(fullDoc).toContain('const x = "</body>";</script><main>Mock</main>')
     expect(fullDoc).not.toContain('ui/notifications/size-changed')
 
     const noHeadDoc = buildGenerativeUIHTML('<html lang="en"><body><p>Body</p></body></html>', {
       theme: 'light',
       placement: 'inline',
     })
-    expect(noHeadDoc).toContain('<html lang="en"><head><meta charset="utf-8">')
+    expect(noHeadDoc.startsWith('<!doctype html><html class="light"><head><meta charset="utf-8">')).toBe(true)
+    expect(noHeadDoc.indexOf('data-railgrid-ui-host')).toBeLessThan(noHeadDoc.indexOf('</head><html lang="en">'))
     expect(noHeadDoc).toContain('display: flow-root;')
     expect(noHeadDoc).toContain('body.scrollHeight > window.innerHeight')
   })

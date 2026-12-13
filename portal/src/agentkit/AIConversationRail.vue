@@ -379,7 +379,7 @@ function close(options: { restoreFocus?: boolean } = {}): void {
 
 function scheduleHoverOpen(): void {
   clearCloseTimer()
-  if (anchored.value || expanded.value || hoverOpenTimer) return
+  if (anchored.value || expanded.value || hoverOpenTimer || mobileOpen.value || isMobileViewport()) return
   hoverOpenTimer = setTimeout(() => {
     hoverOpenTimer = undefined
     open()
@@ -390,7 +390,7 @@ function scheduleClose(): void {
   clearHoverOpenTimer()
   clearCloseTimer()
   if (contextMenu.value || resizing.value) return
-  if (anchored.value && !mobileOpen.value) return
+  if (anchored.value || mobileOpen.value || isMobileViewport()) return
   closeTimer = setTimeout(() => {
     closeTimer = undefined
     if (!root.value?.matches(':focus-within')) close()
@@ -498,7 +498,7 @@ function togglePanel(returnFocus?: HTMLElement | null): void {
   syncMobileViewport()
   if (mobileViewport.value) {
     if (mobileOpen.value) close()
-    else open(false, returnFocus)
+    else open(true, returnFocus)
     return
   }
   toggleAnchored()
@@ -567,8 +567,10 @@ function renameThread(threadID: string): void {
 
 function deleteThread(threadID: string): void {
   if (!capabilities.value.delete || props.disabled || props.busy || props.actioningThreadID) return
+  const returnFocus = contextMenuReturnFocus.value
+  closeContextMenu()
+  returnFocus?.focus()
   emit('delete', threadID)
-  closeContextMenu(true)
 }
 
 function clampContextMenuPosition(left: number, top: number, menuWidth: number, menuHeight: number): { left: number; top: number } {
@@ -590,7 +592,7 @@ async function positionAndFocusContextMenu(threadID: string): Promise<void> {
   if (contextMenu.value?.threadID !== threadID) return
   const first = menu.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
   contextMenuActiveIndex.value = first ? Number(first.dataset.menuIndex ?? -1) : -1
-  first?.focus()
+  ;(first ?? menu).focus()
 }
 
 function showContextMenu(threadID: string, left: number, top: number, returnFocus: HTMLElement | null = null): void {
@@ -659,7 +661,9 @@ function handleContextMenuKeydown(event: KeyboardEvent): void {
   if (!menu) return
   const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'))
   if (!items.length) return
-  const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement)
+  const rootNode = menu.getRootNode()
+  const active = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement
+  const currentIndex = items.indexOf(active as HTMLButtonElement)
   let nextIndex = currentIndex
   if (event.key === 'Home') nextIndex = 0
   else if (event.key === 'End') nextIndex = items.length - 1
@@ -716,13 +720,20 @@ onBeforeUnmount(() => {
   window.removeEventListener('scroll', dismissContextMenu, true)
 })
 
+const inlineActionCount = computed(() =>
+  Number(Boolean(capabilities.value.pin))
+  + Number(Boolean(capabilities.value.archive))
+  + Number(Boolean(capabilities.value.delete)),
+)
+
 defineExpose({
   open: () => open(false),
   openAndFocus: () => open(true),
   close,
   expanded: visibleExpanded,
+  mobileOpen,
   layoutWidth,
-  panelID: props.panelId,
+  panelID: computed(() => props.panelId),
   toggle: togglePanel,
   focusThread,
   previewEnter,
@@ -826,7 +837,8 @@ defineExpose({
                 <li v-for="thread in section.threads" :key="thread.id">
                   <div
                     class="k-ai-conversation-rail__item"
-                    :class="{ 'is-active': activeThreadID === thread.id, 'is-running': thread.status === 'active', 'has-actions': capabilities.pin || capabilities.archive || capabilities.delete }"
+                    :class="{ 'is-active': activeThreadID === thread.id, 'is-running': thread.status === 'active', 'has-actions': inlineActionCount > 0 }"
+                    :style="inlineActionCount > 0 ? { '--k-ai-rail-action-count': String(inlineActionCount) } : undefined"
                     @mouseenter="hoveredThreadID = thread.id"
                     @mouseleave="hoveredThreadID = ''"
                     @focusin="focusedThreadID = thread.id"
@@ -846,7 +858,7 @@ defineExpose({
                       @keydown="handleThreadKeydown($event, thread.id)"
                     >
                       <span v-if="unreadThreadIDSet.has(thread.id) && thread.status !== 'active'" class="k-ai-conversation-rail__unread" :aria-label="labels.unread" />
-                      <span v-else class="k-ai-conversation-rail__unread k-ai-conversation-rail__unread--empty" aria-hidden="true" />
+                      <span v-else-if="capabilities.unread" class="k-ai-conversation-rail__unread k-ai-conversation-rail__unread--empty" aria-hidden="true" />
                       <AIOverflowTitle class="k-ai-conversation-rail__item-title" :text="displayTitle(thread)" :active="hoveredThreadID === thread.id || focusedThreadID === thread.id" />
                       <Loader2 v-if="threadIsBusy(thread)" class="k-ai-conversation-rail__item-spinner" :stroke-width="1.75" :aria-label="thread.status === 'active' ? 'Running' : labels.updating" />
                     </button>
@@ -918,6 +930,7 @@ defineExpose({
       v-if="contextMenu && contextMenuThread"
       ref="actionMenu"
       role="menu"
+      tabindex="-1"
       :aria-label="`Actions for ${displayTitle(contextMenuThread)}`"
       class="k-menu k-ai-conversation-rail__context-menu"
       :style="{ left: `${contextMenu.left}px`, top: `${contextMenu.top}px` }"

@@ -22,7 +22,7 @@ limitations under the License.
 -->
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Blocks, Bot, Layers, MessageSquare, Sparkles } from 'lucide-vue-next'
+import { Blocks, Bot, Layers, MessageSquare } from 'lucide-vue-next'
 import type { NavItem } from '@/lib/shellNavigation'
 
 const props = defineProps<{ item: NavItem }>()
@@ -38,7 +38,6 @@ const mask = computed(() => {
 <template>
   <span v-if="mask" class="nav-icon nav-icon--mask" :style="{ '--nav-icon': mask }" aria-hidden="true" />
   <img v-else-if="logo" :src="logo" alt="" class="nav-icon rounded-sm object-contain" aria-hidden="true" />
-  <Sparkles v-else-if="item.iconName === 'studio'" class="nav-icon" :stroke-width="1.75" aria-hidden="true" />
   <MessageSquare v-else-if="item.iconName === 'threads'" class="nav-icon" :stroke-width="1.75" aria-hidden="true" />
   <Layers v-else-if="item.iconName === 'projects'" class="nav-icon" :stroke-width="1.75" aria-hidden="true" />
   <Bot v-else-if="item.iconName === 'agents'" class="nav-icon" :stroke-width="1.75" aria-hidden="true" />

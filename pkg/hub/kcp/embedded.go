@@ -95,6 +95,11 @@ type EmbeddedKCPOptions struct {
 	// hub's virtual workspaces are mounted on kcp's address.
 	MappingsFile string
 
+	// CORSAllowedOrigins are the origins a browser may call kcp from, as
+	// anchored regular expressions: the console's, which the hub serves on
+	// an address of its own. Empty allows none.
+	CORSAllowedOrigins []string
+
 	OIDCIssuerURL      string
 	OIDCClientID       string
 	OIDCCAFile         string
@@ -173,6 +178,7 @@ func (e *EmbeddedKCP) Run(ctx context.Context) error {
 	}
 
 	kcpOpts.Extra.AdditionalMappingsFile = e.opts.MappingsFile
+	kcpOpts.GenericControlPlane.GenericServerRunOptions.CorsAllowedOriginList = e.opts.CORSAllowedOrigins
 
 	// What kcp is to an add-on's server. It forwards requests there and
 	// names who they are from; the certificate is how the add-on knows the

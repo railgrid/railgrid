@@ -1,12 +1,16 @@
 // Zero-friction Workspace Assistant bootstrap and model readiness helpers
 // for Threads and the docked Agents side panel when a workspace has 0 agents.
 
+import {
+  DEFAULT_WORKSPACE_AGENT,
+  DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS,
+} from '@portal/portalkit/agentIdentity'
 import { chatModels, isHarnessProviderType, modelReady } from './agent-config'
-import { ApiError, type ApiClient } from './api'
+import { APP_BUILDER_ROLE, ApiError, type ApiClient } from './api'
 import type { AppStore } from './store'
 import type { Model } from './types'
 
-export const DEFAULT_WORKSPACE_AGENT = 'workspace-assistant'
+export { DEFAULT_WORKSPACE_AGENT, DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS }
 
 /**
  * Selects the best chat model from `store` in priority order:
@@ -94,7 +98,7 @@ export async function bootstrapWorkspaceAssistant(api: ApiClient, store: AppStor
   const modelName = pickDefaultChatModel(store)?.metadata.name || 'default'
 
   try {
-    await api.createAgent({
+    const created = await api.createAgent({
       metadata: { name: DEFAULT_WORKSPACE_AGENT },
       spec: {
         displayName: 'Workspace Assistant',
@@ -103,8 +107,12 @@ export async function bootstrapWorkspaceAssistant(api: ApiClient, store: AppStor
           type: 'Model',
           model: { modelRef: { name: modelName } },
         },
+        limits: { maxToolTurns: DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS },
       },
     })
+    if (typeof api.grantWorkspaceRole === 'function') {
+      await api.grantWorkspaceRole(created, APP_BUILDER_ROLE).catch(() => {})
+    }
   } catch (err) {
     if (!(err instanceof ApiError && err.status === 409)) {
       throw err

@@ -164,11 +164,10 @@ echo "Generating OpenAPI definitions with openapi-gen..."
 
 # 6. The add-ons (pkg/addons/<name>). Each one's API is generated the same
 #    way, into the files its binary embeds and `init` applies.
-for ADDON in edges code infrastructure ai apps agents; do
+for ADDON in edges code infrastructure ai agents; do
     echo "Generating the ${ADDON} add-on API..."
     DIR="${REPO_ROOT}/pkg/addons/${ADDON}"
-    # The API group is the one the add-on's types declare: not always
-    # <add-on>.railgrid.ai (apps is apps.ai.railgrid.ai).
+    # The API group is the one the add-on's types declare.
     GROUP="$(sed -n 's|^// +groupName=||p' "${DIR}/apis/v1alpha1/doc.go")"
     CRDS="$(mktemp -d)"
     (
@@ -189,24 +188,32 @@ for ADDON in edges code infrastructure ai apps agents; do
         cp "${CRDS}/infrastructure.railgrid.ai_templates.yaml" \
             "${DIR}/assets/crds/templates.infrastructure.railgrid.ai.yaml"
     fi
+    if [[ "${ADDON}" == "agents" ]]; then
+        APPS_CRDS="$(mktemp -d)"
+        (
+            cd "${REPO_ROOT}"
+            "${REPO_ROOT}/${CONTROLLER_GEN}" object paths="./pkg/addons/apps/apis/..."
+            "${REPO_ROOT}/${CONTROLLER_GEN}" crd paths="./pkg/addons/apps/apis/..." \
+                output:crd:artifacts:config="${APPS_CRDS}"
+        )
+        for crd in "${APPS_CRDS}"/apps.ai.railgrid.ai_*.yaml; do
+            plural="${crd##*/apps.ai.railgrid.ai_}"
+            plural="${plural%.yaml}"
+            if grep -qE "schema: v[0-9]+-[0-9a-f]+\.${plural//./\\.}\.apps\.ai\.railgrid\.ai$" "${DIR}/assets/kcp/apiexport.yaml"; then
+                cp "${crd}" "${CRDS}/"
+            fi
+        done
+        rm -rf "${APPS_CRDS}"
+    fi
     (
         cd "${REPO_ROOT}"
         "${REPO_ROOT}/hack/apigen.sh" --input-dir "${CRDS}" --output-dir "${DIR}/assets/kcp"
     )
     rm -rf "${CRDS}"
-    # apigen writes an APIExport for the group. The add-on's own is
+    # apigen writes an APIExport per group. The add-on's own is
     # apiexport.yaml, hand-written because it also carries the permission
     # claims and the verbs; it takes only the schema names from here.
-    rm -f "${DIR}/assets/kcp/apiexport-${GROUP}.yaml"
-    if [[ "${ADDON}" == "agents" ]]; then
-        for schema in "${REPO_ROOT}"/pkg/addons/apps/assets/kcp/apiresourceschema-*.apps.ai.railgrid.ai.yaml; do
-            name="$(grep -m1 '^  name: v[0-9]' "${schema}" | awk '{print $2}')"
-            suffix="${name#*.}"
-            if grep -qE "schema: v[0-9]+-[0-9a-f]+\.${suffix//./\\.}$" "${DIR}/assets/kcp/apiexport.yaml"; then
-                cp "${schema}" "${DIR}/assets/kcp/"
-            fi
-        done
-    fi
+    rm -f "${DIR}/assets/kcp/apiexport-"*.yaml
     for schema in "${DIR}"/assets/kcp/apiresourceschema-*.yaml; do
         name="$(grep -m1 '^  name: v[0-9]' "${schema}" | awk '{print $2}')"
         suffix="${name#*.}"

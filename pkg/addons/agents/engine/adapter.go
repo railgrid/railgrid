@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -34,6 +35,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/stream"
+	assistanttitle "github.com/railgrid/railgrid/pkg/addons/ai/assistant/title"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
@@ -64,6 +66,9 @@ type Options struct {
 	// harness finds its agent's self-configuration tools (the add-on's mcp
 	// resource). Empty gives a harness none.
 	HubExternalURL string
+	// TitleModel builds the chat model queried to name an untitled session
+	// after its first turn; nil uses adk.NewChatModel.
+	TitleModel assistanttitle.ModelFunc
 }
 
 // Adapter is the assistant engine with the agents add-on's hooks: what
@@ -71,12 +76,21 @@ type Options struct {
 // workspace mounts the chat verbs of.
 type Adapter struct {
 	engine      *assistantengine.Engine
+	store       assistantstore.Store
 	hooks       *Hooks
 	runtimes    map[string]runtime.Runtime
 	addons      *addonEndpoints
 	fetchClient *http.Client
 	verbs       http.Handler
 	hubURL      string
+	titleModel  assistanttitle.ModelFunc
+
+	titleCtx      context.Context
+	titleCancel   context.CancelFunc
+	titleMu       sync.Mutex
+	titleClosed   bool
+	titleInFlight map[string]struct{}
+	titleWG       sync.WaitGroup
 }
 
 var _ Engine = (*Adapter)(nil)
@@ -86,10 +100,22 @@ func New(opts Options) (*Adapter, error) {
 	if opts.Hooks == nil || opts.Store == nil {
 		return nil, errors.New("agents engine: Hooks and Store are required")
 	}
-	a := &Adapter{hooks: opts.Hooks, runtimes: opts.Runtimes, fetchClient: opts.FetchClient, hubURL: strings.TrimRight(strings.TrimSpace(opts.HubExternalURL), "/")}
+	titleCtx, titleCancel := context.WithCancel(context.Background())
+	a := &Adapter{
+		store:         opts.Store,
+		hooks:         opts.Hooks,
+		runtimes:      opts.Runtimes,
+		fetchClient:   opts.FetchClient,
+		hubURL:        strings.TrimRight(strings.TrimSpace(opts.HubExternalURL), "/"),
+		titleModel:    opts.TitleModel,
+		titleCtx:      titleCtx,
+		titleCancel:   titleCancel,
+		titleInFlight: map[string]struct{}{},
+	}
 	if opts.KCP != nil {
 		addons, err := newAddonEndpoints(opts.KCP)
 		if err != nil {
+			titleCancel()
 			return nil, fmt.Errorf("agents engine: reaching kcp: %w", err)
 		}
 		a.addons = addons
@@ -105,9 +131,11 @@ func New(opts Options) (*Adapter, error) {
 			// Run reconciler on the leader, whichever replica runs the turn.
 			Policy:      a.policy,
 			PrepareTurn: a.prepare,
+			OnTurnEnd:   a.onTurnEnd,
 		},
 	})
 	if err != nil {
+		titleCancel()
 		return nil, err
 	}
 	a.engine = e
@@ -132,7 +160,14 @@ func (a *Adapter) RunRecovery(ctx context.Context, interval time.Duration) {
 }
 
 // Close stops this replica's turns for another to recover.
-func (a *Adapter) Close() { a.engine.Close() }
+func (a *Adapter) Close() {
+	a.titleMu.Lock()
+	a.titleClosed = true
+	a.titleMu.Unlock()
+	a.titleCancel()
+	a.engine.Close()
+	a.titleWG.Wait()
+}
 
 // system is the viewer the add-on acts as: a Run's start, a cancel.
 func system(actor string) assistant.Viewer { return assistant.Viewer{System: true, User: actor} }

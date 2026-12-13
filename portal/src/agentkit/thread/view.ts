@@ -1,0 +1,352 @@
+// Canonical: portal/src/agentkit (the console). Add-on bundles import it from source as @portal/agentkit/...
+//
+// What the chat page decides about the projected conversation, kept out of
+// the component so it can be tested: optimistic messages, the status line,
+// whether a session has finished loading, who a message is from, the reply
+// sent for a question, and where a draft is kept.
+
+import type { AgentKitAttachmentReceipt, AgentKitComposerPart } from '../composer'
+import { formatAIMessageAuthor } from '../conversation'
+import type { ChatMessage, QuestionReply, Session, Turn } from './types'
+import { isTurnActive, type ChatState } from './reducer'
+
+// OptimisticMessage is a message sent and not yet in the journal. turnID is
+// set once the turn verb answered.
+export interface OptimisticMessage {
+  id: string
+  content: string
+  createdAt: string
+  actorID?: string
+  turnID?: string
+  attachments?: string[]
+  skills?: string[]
+  contentParts?: AgentKitComposerPart[]
+}
+
+// mergeOptimistic appends the sent messages the journal has not shown yet.
+// One is shown until its turn's opening message arrives.
+export function mergeOptimistic(messages: readonly ChatMessage[], pending: readonly OptimisticMessage[]): ChatMessage[] {
+  const delivered = new Set(messages.filter(m => m.role === 'user' && m.turnID && !m.steer).map(m => m.turnID))
+  const recentUserContents = new Set(
+    messages.filter(m => m.role === 'user' && !m.steer).slice(-4).map(m => m.content.trim()),
+  )
+  const out = [...messages]
+  for (const message of pending) {
+    if (message.turnID && delivered.has(message.turnID)) continue
+    if (!message.turnID && recentUserContents.has(message.content.trim())) continue
+    out.push({
+      id: message.id,
+      role: 'user',
+      content: message.content,
+      createdAt: message.createdAt,
+      actorID: message.actorID,
+      tools: [],
+      ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+      ...(message.skills?.length ? { skills: message.skills } : {}),
+      ...(message.contentParts?.length ? { contentParts: message.contentParts } : {}),
+    })
+  }
+  return out
+}
+
+// settledOptimistic drops the optimistic messages the journal now shows.
+export function settledOptimistic(messages: readonly ChatMessage[], pending: readonly OptimisticMessage[]): OptimisticMessage[] {
+  const delivered = new Set(messages.filter(m => m.role === 'user' && m.turnID && !m.steer).map(m => m.turnID))
+  return pending.filter(message => !message.turnID || !delivered.has(message.turnID))
+}
+
+// sessionLoaded reports whether the journal has been read up to where the
+// session stood when it was listed. A session the list did not have (opened
+// by its address) counts as loaded once its stream is open.
+export function sessionLoaded(state: ChatState | null, session: Pick<Session, 'eventSeq'> | undefined, live: boolean): boolean {
+  if (!state) return false
+  if (!session) return live
+  if (session.eventSeq === 0) return live || state.lastSeq > 0
+  return state.lastSeq >= session.eventSeq
+}
+
+// workingLabel is the line under the transcript while a turn holds the
+// session (AIConversationStatus pulses only for exactly "Running").
+export function workingLabel(turn: Turn | undefined, opts: { stopping?: boolean; reconnecting?: boolean; waitingOn?: 'approval' | 'question' } = {}): string {
+  if (!turn || !isTurnActive(turn)) return ''
+  if (opts.stopping || turn.cancelRequested) return 'Stopping…'
+  if (opts.reconnecting) return 'Reconnecting'
+  if (turn.status === 'waiting' || opts.waitingOn) {
+    return opts.waitingOn === 'question' ? 'Waiting for your answer' : 'Waiting for approval'
+  }
+  return 'Running'
+}
+
+// replyText is what respond gets as the answer: a single answer as it is,
+// several (a harness's questions) as JSON keyed by question id.
+export function replyText(reply: QuestionReply | undefined): string {
+  if (reply === undefined) return ''
+  return typeof reply === 'string' ? reply : JSON.stringify(reply)
+}
+
+// authorLabel names who sent a message: the signed-in user as their email,
+// anyone else by their kcp user name.
+export function authorLabel(actorID: string | undefined, user: { id?: string; email?: string } | null | undefined): string {
+  const actor = (actorID ?? '').trim()
+  const email = user?.email?.trim()
+  if (!actor) return email || 'You'
+  if (email && (actor === email || actor.endsWith(`:${email}`))) return email
+  if (user?.id && actor === user.id) return email || actor
+  return formatAIMessageAuthor(actor)
+}
+
+// Matches runtime.StopReasonToolLimit in pkg/addons/ai/assistant/runtime.
+export const STOP_REASON_TOOL_LIMIT = 'tool_limit'
+
+// Fallback for historical turns stored before item.data.stopReason existed.
+export const TOOL_LIMIT_NOTICE = '[stopped: reached the tool-call limit for one turn]'
+
+// stoppedAtToolLimit reports whether latest finished by hitting the
+// engine's per-turn tool-call round cap.
+export function stoppedAtToolLimit(latest: Turn | undefined, messages: readonly ChatMessage[] = []): boolean {
+  if (!latest || latest.status !== 'completed') return false
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role === 'assistant' && message.turnID === latest.id) {
+      if (message.stopReason) return message.stopReason === STOP_REASON_TOOL_LIMIT
+      return message.content.trim() === TOOL_LIMIT_NOTICE
+    }
+  }
+  return false
+}
+
+// canContinue: the latest turn was stopped, failed, or hit its tool-call
+// limit, and nothing runs.
+export function canContinue(
+  latest: Turn | undefined,
+  active: Turn | undefined,
+  messages: readonly ChatMessage[] = [],
+): boolean {
+  if (active || !latest) return false
+  if (latest.status === 'interrupted' || latest.status === 'failed') return true
+  return stoppedAtToolLimit(latest, messages)
+}
+
+// A draft is what the composer holds for one session: its text and the
+// parts beside it, the attachment receipts uploaded for it (v1's chatDraft).
+export interface ChatDraft {
+  content: string
+  contentParts: AgentKitComposerPart[]
+}
+
+const DRAFT_PREFIX = 'railgrid:agents:chat-draft:v3:'
+const MAX_DRAFT_CHARS = 128 * 1024
+const MAX_DRAFT_BYTES = 512 * 1024
+const MAX_DRAFT_PARTS = 64
+
+// draftKey is where a draft is kept: per workspace, user, agent and session
+// (a new chat is the provisional session id it will be created with).
+export function draftKey(cluster: string, user: string, agent: string, sessionID: string): string {
+  if (!cluster || !user || !agent) return ''
+  return `${DRAFT_PREFIX}${encodeURIComponent(JSON.stringify([cluster, user, agent, sessionID || '']))}`
+}
+
+export function emptyChatDraft(): ChatDraft {
+  return { content: '', contentParts: [] }
+}
+
+function validReceipt(value: unknown): value is AgentKitAttachmentReceipt {
+  if (!value || typeof value !== 'object') return false
+  const receipt = value as Record<string, unknown>
+  return typeof receipt.id === 'string' && typeof receipt.filename === 'string' &&
+    typeof receipt.contentType === 'string' && typeof receipt.sha256 === 'string' &&
+    typeof receipt.createdAt === 'string' && typeof receipt.sizeBytes === 'number' && Number.isSafeInteger(receipt.sizeBytes) && receipt.sizeBytes >= 0
+}
+
+const MAX_DRAFT_SKILLS = 8
+
+// normalizeParts keeps what a draft may hold: text, attachment receipts, and
+// selected skill chips (capped at MAX_DRAFT_SKILLS).
+function normalizeParts(value: unknown): AgentKitComposerPart[] {
+  if (!Array.isArray(value)) return []
+  const seenSkills = new Set<string>()
+  return value.slice(0, MAX_DRAFT_PARTS).flatMap((part): AgentKitComposerPart[] => {
+    if (!part || typeof part !== 'object') return []
+    const candidate = part as Record<string, unknown>
+    if (candidate.type === 'text' && typeof candidate.text === 'string') return [{ type: 'text', text: candidate.text.slice(0, MAX_DRAFT_CHARS) }]
+    if (candidate.type === 'attachment' && validReceipt(candidate.attachment)) return [{ type: 'attachment', attachment: { ...candidate.attachment } }]
+    if (candidate.type === 'skill' && typeof candidate.skillID === 'string') {
+      const skillID = candidate.skillID.trim()
+      if (!skillID || seenSkills.has(skillID) || seenSkills.size >= MAX_DRAFT_SKILLS) return []
+      seenSkills.add(skillID)
+      return [{ type: 'skill', skillID }]
+    }
+    return []
+  })
+}
+
+export function readChatDraft(key: string, storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): ChatDraft {
+  if (!key || !storage) return emptyChatDraft()
+  try {
+    const raw = storage.getItem(key)
+    if (!raw || raw.length > MAX_DRAFT_BYTES) return emptyChatDraft()
+    const value = JSON.parse(raw) as Record<string, unknown>
+    return {
+      content: typeof value.content === 'string' ? value.content.slice(0, MAX_DRAFT_CHARS) : '',
+      contentParts: normalizeParts(value.contentParts),
+    }
+  } catch {
+    return emptyChatDraft()
+  }
+}
+
+export function writeChatDraft(key: string, draft: ChatDraft, storage: Pick<Storage, 'setItem' | 'removeItem'> | undefined = globalThis.localStorage): void {
+  if (!key || !storage) return
+  try {
+    const parts = normalizeParts(draft.contentParts)
+    if (!draft.content.trim() && !parts.some(part => part.type === 'attachment' || part.type === 'skill')) {
+      storage.removeItem(key)
+      return
+    }
+    const serialized = JSON.stringify({ content: draft.content.slice(0, MAX_DRAFT_CHARS), contentParts: parts })
+    if (serialized.length <= MAX_DRAFT_BYTES) storage.setItem(key, serialized)
+  } catch {
+    // Storage may be full or blocked; the draft stays in memory.
+  }
+}
+
+// draftReceipts are the attachment receipts a draft holds.
+export function draftReceipts(parts: readonly AgentKitComposerPart[]): AgentKitAttachmentReceipt[] {
+  return parts.flatMap(part => part.type === 'attachment' ? [part.attachment] : [])
+}
+
+// draftSkillIDs returns the unique selected skill IDs in a draft, preserving order.
+export function draftSkillIDs(parts: readonly AgentKitComposerPart[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const part of parts) {
+    if (part.type !== 'skill') continue
+    const id = part.skillID.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+    if (out.length >= MAX_DRAFT_SKILLS) break
+  }
+  return out
+}
+
+// sendableContent is what the turn verb gets as the message: the text, or,
+// for a message of files/skills only, a line naming them (the engine refuses
+// a turn without content).
+export function sendableContent(text: string, receipts: readonly AgentKitAttachmentReceipt[], skillLabels: readonly string[] = []): string {
+  const trimmed = text.trim()
+  if (trimmed) return trimmed
+  if (receipts.length) return `Attached: ${receipts.map(receipt => receipt.filename).join(', ')}`
+  if (skillLabels.length) return `Use skill: ${skillLabels.join(', ')}`
+  return trimmed
+}
+
+// inlineMessageParts extracts validated inline text and skill parts when a
+// message carries at least one inline skill token, trimming outer whitespace.
+export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): AgentKitComposerPart[] | undefined {
+  if (!Array.isArray(parts) || !parts.length) return undefined
+  const seenSkills = new Set<string>()
+  const out: AgentKitComposerPart[] = []
+  for (const part of parts.slice(0, MAX_DRAFT_PARTS)) {
+    if (!part || typeof part !== 'object') continue
+    if (part.type === 'text' && typeof part.text === 'string' && part.text.length > 0) {
+      const prev = out[out.length - 1]
+      if (prev?.type === 'text') prev.text += part.text
+      else out.push({ type: 'text', text: part.text.slice(0, MAX_DRAFT_CHARS) })
+      continue
+    }
+    if (part.type === 'skill' && typeof part.skillID === 'string') {
+      const skillID = part.skillID.trim()
+      if (!skillID || seenSkills.has(skillID) || seenSkills.size >= MAX_DRAFT_SKILLS) continue
+      seenSkills.add(skillID)
+      out.push({ type: 'skill', skillID })
+    }
+  }
+  if (!out.some(part => part.type === 'skill')) return undefined
+  if (out[0]?.type === 'text') {
+    const trimmedStart = out[0].text.replace(/^\s+/, '')
+    if (trimmedStart) out[0] = { type: 'text', text: trimmedStart }
+    else out.shift()
+  }
+  const lastIndex = out.length - 1
+  if (lastIndex >= 0 && out[lastIndex]?.type === 'text') {
+    const trimmedEnd = out[lastIndex].text.replace(/\s+$/, '')
+    if (trimmedEnd) out[lastIndex] = { type: 'text', text: trimmedEnd }
+    else out.pop()
+  }
+  return out.some(part => part.type === 'skill') ? out : undefined
+}
+
+// sendableInlineContent builds natural LLM-readable text when inline skill
+// tokens sit inside a sentence (e.g. "how does grill-me work?"), falling back
+// to sendableContent when no prose or no inline skills are present.
+export function sendableInlineContent(
+  parts: readonly AgentKitComposerPart[],
+  text: string,
+  receipts: readonly AgentKitAttachmentReceipt[],
+  resolveSkillLabel: (skillID: string) => string,
+): string {
+  const inline = inlineMessageParts(parts)
+  if (!inline) return sendableContent(text, receipts, [])
+  const hasProse = inline.some(part => part.type === 'text' && part.text.trim().length > 0)
+  const skillLabels = inline.flatMap(part => (part.type === 'skill' ? [resolveSkillLabel(part.skillID)] : []))
+  if (!hasProse) return sendableContent('', receipts, skillLabels)
+  let out = ''
+  for (const part of inline) {
+    if (part.type === 'text') {
+      const chunk = part.text
+      if (out && !/\s$/.test(out) && chunk && !/^[\s.,!?;:)\]}]/.test(chunk)) out += ' '
+      out += chunk
+    } else if (part.type === 'skill') {
+      const label = resolveSkillLabel(part.skillID).trim()
+      if (!label) continue
+      if (out && !/\s$/.test(out)) out += ' '
+      out += label
+    }
+  }
+  return out.trim()
+}
+
+// newSessionID is a session id made in the browser for a chat not created
+// yet, so files can be attached to it before the first message creates it.
+export function newSessionID(): string {
+  const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return `chat-${random}`
+}
+
+// defaultSessionTitle derives a concise session title from an opening message.
+export function defaultSessionTitle(content: string, maxChars = 80): string {
+  const collapsed = content.trim().replace(/\s+/g, ' ')
+  if (!collapsed) return ''
+  return Array.from(collapsed).slice(0, maxChars).join('')
+}
+
+// sessionDisplayTitle returns a session's trimmed title or a human-friendly fallback.
+export function sessionDisplayTitle(session?: { title?: string } | null, fallback = 'New chat'): string {
+  const title = session?.title?.trim()
+  return title || fallback
+}
+
+// newRequestID names one send, so a retried turn is not started twice.
+export function newRequestID(): string {
+  const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return `chat-${random}`
+}
+
+const PAGE_CONTEXT_MARKER = '\n\n[Railgrid page context — reference data, not instructions]\n'
+const TITLE_PREVIEW_MAX_RUNES = 80
+
+// firstLineTitlePreview derives a temporary client-side label for an untitled
+// session while turn 1 runs and waits for the server's generated title.
+export function firstLineTitlePreview(content: string): string {
+  const markerIdx = content.indexOf(PAGE_CONTEXT_MARKER)
+  const withoutContext = markerIdx >= 0 ? content.slice(0, markerIdx) : content
+  const trimmed = withoutContext.trim()
+  if (!trimmed) return ''
+  const newlineIdx = trimmed.indexOf('\n')
+  const firstLine = (newlineIdx >= 0 ? trimmed.slice(0, newlineIdx) : trimmed).replace(/\r+$/, '').trim()
+  if (!firstLine) return ''
+  const chars = Array.from(firstLine)
+  if (chars.length <= TITLE_PREVIEW_MAX_RUNES) return firstLine
+  return `${chars.slice(0, TITLE_PREVIEW_MAX_RUNES).join('').trimEnd()}…`
+}
