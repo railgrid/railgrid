@@ -30,9 +30,9 @@ limitations under the License.
 //     to (KroVersion) and waits for its controller and its
 //     ResourceGraphDefinition CRD; without it, only looks for a kro that is
 //     already there (KroReady, status.kroVersion);
-//   - when spec.gateway is set, checks that the Gateway it names exists
-//     (GatewayReady). The Gateway is the administrator's: nothing of the
-//     Gateway API is installed here.
+//   - when spec.gateway or spec.addonGateway is set, checks that the
+//     Gateways they name exist (GatewayReady). The Gateways are the
+//     administrator's: nothing of the Gateway API is installed here.
 //
 // The cluster is, in general, outside the hosting cluster and cannot be
 // watched from the manager's cache, so the controller polls it with RequeueAfter: every
@@ -264,7 +264,7 @@ func readyConditions(cluster *operatorv1alpha1.RuntimeCluster) []string {
 		operatorv1alpha1.RuntimeClusterConditionReachable,
 		operatorv1alpha1.RuntimeClusterConditionKroReady,
 	}
-	if cluster.Spec.Gateway != nil {
+	if hasGateway(cluster) {
 		conditions = append(conditions, operatorv1alpha1.RuntimeClusterConditionGatewayReady)
 	}
 	return conditions
@@ -280,7 +280,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cluster *operatorv1alpha1.Ru
 	set := func(conditionType string, conditionStatus metav1.ConditionStatus, reason, message string) {
 		resources.SetCondition(&status.Conditions, cluster.Generation, conditionType, conditionStatus, reason, message)
 	}
-	if cluster.Spec.Gateway == nil {
+	if !hasGateway(cluster) {
 		meta.RemoveStatusCondition(&status.Conditions, operatorv1alpha1.RuntimeClusterConditionGatewayReady)
 	}
 	// unreachable is the answer when the cluster cannot be asked: what was
@@ -327,7 +327,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cluster *operatorv1alpha1.Ru
 	}
 
 	after := r.reconcileKro(ctx, cluster, remote.Client())
-	if cluster.Spec.Gateway != nil {
+	if hasGateway(cluster) {
 		after = sooner(after, r.reconcileGateway(ctx, cluster, remote.Client()))
 	}
 	return ctrl.Result{RequeueAfter: after}, nil

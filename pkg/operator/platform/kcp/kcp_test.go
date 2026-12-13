@@ -18,6 +18,8 @@ package kcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -688,17 +690,35 @@ var (
 		"--feature-gates=CacheAPIs=true",
 		"--virtual-resource-endpoint-client-cert-file=/etc/railgrid/kcp-addon-client/tls.crt",
 		"--virtual-resource-endpoint-client-key-file=/etc/railgrid/kcp-addon-client/tls.key",
-		"--virtual-resource-endpoint-ca-file=/etc/railgrid/kcp-addon-client/ca.crt",
+		"--virtual-resource-endpoint-ca-file=/etc/railgrid/kcp-addon-trust/ca.crt",
 	}
-	wantAddonClientVolumes = []any{map[string]any{
-		"name": "railgrid-kcp-addon-client", "secret": map[string]any{"secretName": "railgrid-kcp-addon-client"},
-	}}
-	wantAddonClientMounts = []any{map[string]any{
-		"name": "railgrid-kcp-addon-client", "mountPath": "/etc/railgrid/kcp-addon-client", "readOnly": true,
-	}}
+	wantAddonClientVolumes = []any{
+		map[string]any{"name": "railgrid-kcp-addon-client", "secret": map[string]any{"secretName": "railgrid-kcp-addon-client"}},
+		map[string]any{"name": "railgrid-kcp-addon-trust", "configMap": map[string]any{"name": "railgrid-kcp-addon-trust"}},
+	}
+	wantAddonClientMounts = []any{
+		map[string]any{"name": "railgrid-kcp-addon-client", "mountPath": "/etc/railgrid/kcp-addon-client", "readOnly": true},
+		map[string]any{"name": "railgrid-kcp-addon-trust", "mountPath": "/etc/railgrid/kcp-addon-trust", "readOnly": true},
+	}
 	// The kcp the shards run unless spec.images["kcp"] says otherwise.
 	wantDefaultImage = map[string]any{"repository": resources.DefaultKCPImageRepository, "tag": resources.DefaultKCPImageTag}
 )
+
+// wantTrustTemplate is the deploymentTemplate that carries the hash of the
+// add-on trust bundle the shards mount, read from where it was published.
+func wantTrustTemplate(t *testing.T, h *harness) map[string]any {
+	t.Helper()
+	var configMap corev1.ConfigMap
+	h.get("railgrid-kcp-addon-trust", &configMap)
+	bundle := configMap.Data[resources.CACertKey]
+	if !strings.Contains(bundle, "BEGIN CERTIFICATE") {
+		t.Fatalf("the add-on trust bundle holds no certificate: %q", bundle)
+	}
+	sum := sha256.Sum256([]byte(bundle))
+	return map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{
+		"annotations": map[string]any{resources.AnnotationKCPAddonTrustHash: hex.EncodeToString(sum[:8])},
+	}}}}
+}
 
 func TestOperatorObjects(t *testing.T) {
 	h := newHarness(t, append(gatewayKinds, kcpKinds...))
@@ -728,26 +748,28 @@ func TestOperatorObjects(t *testing.T) {
 			"privateHostname": proxyHost,
 			"privatePort":     int64(443),
 		},
-		"certificates":      map[string]any{"issuerRef": map[string]any{"group": "cert-manager.io", "kind": "Issuer", "name": "railgrid-kcp-selfsigned"}},
-		"cache":             map[string]any{},
-		"etcd":              wantEtcd(""),
-		"auth":              wantAuth,
-		"extraArgs":         wantAddonClientArgs,
-		"extraVolumes":      wantAddonClientVolumes,
-		"extraVolumeMounts": wantAddonClientMounts,
+		"certificates":       map[string]any{"issuerRef": map[string]any{"group": "cert-manager.io", "kind": "Issuer", "name": "railgrid-kcp-selfsigned"}},
+		"cache":              map[string]any{},
+		"etcd":               wantEtcd(""),
+		"auth":               wantAuth,
+		"extraArgs":          wantAddonClientArgs,
+		"extraVolumes":       wantAddonClientVolumes,
+		"extraVolumeMounts":  wantAddonClientMounts,
+		"deploymentTemplate": wantTrustTemplate(t, h),
 	})
 
 	// Three shards are the root shard and two more, each with its own
 	// keys in the one etcd.
 	for _, shard := range []string{"railgrid-shard-1", "railgrid-shard-2"} {
 		assertSpec(t, h.object(shardGVK, shard), map[string]any{
-			"image":             wantDefaultImage,
-			"rootShard":         map[string]any{"ref": map[string]any{"name": "railgrid-root"}},
-			"etcd":              wantEtcd("/" + shard),
-			"auth":              wantAuth,
-			"extraArgs":         wantAddonClientArgs,
-			"extraVolumes":      wantAddonClientVolumes,
-			"extraVolumeMounts": wantAddonClientMounts,
+			"image":              wantDefaultImage,
+			"rootShard":          map[string]any{"ref": map[string]any{"name": "railgrid-root"}},
+			"etcd":               wantEtcd("/" + shard),
+			"auth":               wantAuth,
+			"extraArgs":          wantAddonClientArgs,
+			"extraVolumes":       wantAddonClientVolumes,
+			"extraVolumeMounts":  wantAddonClientMounts,
+			"deploymentTemplate": wantTrustTemplate(t, h),
 		})
 	}
 	// What the shards mount exists: the client certificate they present

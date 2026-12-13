@@ -130,6 +130,43 @@ func TestAddonTemplateWiresTheKCPEndpoint(t *testing.T) {
 	}
 }
 
+// With a Gateway for add-ons, every add-on Template routes through it, on its
+// port, and the exposure Gateway is not named at all.
+func TestAddonTemplatesUseTheAddonGateway(t *testing.T) {
+	for _, file := range []string{"addon.yaml", "addon-database.yaml", "addon-backend.yaml"} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "..", "assets", "templates", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens := testTokens()
+		tokens[appPublicPortToken] = ":10443"
+		tokens[addonGatewayNameToken] = "railgrid-addons"
+		tokens[addonGatewayNamespaceToken] = "envoy-gateway-system"
+		tokens[addonPublicPortToken] = ""
+		rgd, err := buildRGD(decodeTemplate(t, raw), tokens)
+		if err != nil {
+			t.Fatalf("%s: buildRGD: %v", file, err)
+		}
+		route := findResource(t, rgd, "tlsRoute")
+		if route == nil {
+			t.Fatalf("%s: the graph has no TLSRoute", file)
+		}
+		parents, _, _ := unstructured.NestedSlice(route, "template", "spec", "parentRefs")
+		if len(parents) != 1 || parents[0].(map[string]any)["name"] != "railgrid-addons" || parents[0].(map[string]any)["namespace"] != "envoy-gateway-system" {
+			t.Errorf("%s: TLSRoute parents = %v, want envoy-gateway-system/railgrid-addons", file, parents)
+		}
+		encoded, err := json.Marshal(rgd.Object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, leak := range []string{DefaultGatewayName, ":10443", "${railgrid."} {
+			if strings.Contains(string(encoded), leak) {
+				t.Errorf("%s: the graph names %q with a Gateway for add-ons", file, leak)
+			}
+		}
+	}
+}
+
 // The addon Template passes the checks the Template controller runs, its
 // sample provisions, and an Instance naming no kubeconfig is refused rather
 // than left waiting on a Secret that will never come.

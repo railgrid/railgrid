@@ -33,6 +33,18 @@ const (
 	gatewayNameToken      = "${railgrid.gatewayName}"
 	gatewayNamespaceToken = "${railgrid.gatewayNamespace}"
 
+	// addonGatewayNameToken and addonGatewayNamespaceToken are the Gateway an
+	// add-on Template's TLSRoute attaches to: the one kcp reaches add-ons
+	// through (RAILGRID_ADDON_GATEWAY_NAME/_NAMESPACE). Unset, they are the
+	// exposure Gateway above, which then needs a TLS passthrough listener.
+	addonGatewayNameToken      = "${railgrid.addonGatewayName}"
+	addonGatewayNamespaceToken = "${railgrid.addonGatewayNamespace}"
+
+	// addonPublicPortToken is the ":<port>" suffix of the address kcp dials
+	// an add-on at (RAILGRID_ADDON_PUBLIC_PORT). Unset, it is
+	// appPublicPortToken's value: the add-on shares the exposure Gateway.
+	addonPublicPortToken = "${railgrid.addonPublicPort}"
+
 	// devImageTokenPrefix is the reserved token family template authors put in
 	// spec.development.components[].devImage — ${railgrid.devImage.<toolchain>},
 	// resolved from RAILGRID_DEV_IMAGE_<TOOLCHAIN>. Platform-managed: tenants
@@ -407,6 +419,16 @@ func substituteTokens(raw []byte, tokens map[string]string) []byte {
 	// the RGD when a caller's token map omits it.
 	if _, ok := resolved[appPublicPortToken]; !ok {
 		resolved[appPublicPortToken] = ""
+	}
+	// Without a Gateway of their own, add-ons are routed through the
+	// exposure Gateway, on its port.
+	if resolved[addonGatewayNameToken] == "" || resolved[addonGatewayNamespaceToken] == "" {
+		resolved[addonGatewayNameToken] = resolved[gatewayNameToken]
+		resolved[addonGatewayNamespaceToken] = resolved[gatewayNamespaceToken]
+		resolved[addonPublicPortToken] = resolved[appPublicPortToken]
+	}
+	if _, ok := resolved[addonPublicPortToken]; !ok {
+		resolved[addonPublicPortToken] = ""
 	}
 	for token, value := range resolved {
 		if token == previewBridgePortalOriginsConfigKey || token == sandboxRuntimeClassNameConfigKey ||

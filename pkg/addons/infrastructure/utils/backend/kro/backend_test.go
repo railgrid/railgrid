@@ -214,6 +214,33 @@ func TestSubstituteTokensAppPublicPort(t *testing.T) {
 	}
 }
 
+func TestSubstituteTokensAddonGateway(t *testing.T) {
+	in := []byte(`{"parent":"${railgrid.addonGatewayNamespace}/${railgrid.addonGatewayName}","url":"${railgrid.addonPublicPort}"}`)
+
+	// No Gateway of their own: add-ons share the exposure Gateway and its port.
+	out := string(substituteTokens(in, map[string]string{
+		gatewayNameToken: "tunnel", gatewayNamespaceToken: "cfgate", appPublicPortToken: ":10443",
+	}))
+	if want := `{"parent":"cfgate/tunnel","url":":10443"}`; out != want {
+		t.Errorf("shared Gateway: substituteTokens = %s, want %s", out, want)
+	}
+
+	// A Gateway of their own, on 443: its port, not the apps'.
+	out = string(substituteTokens(in, map[string]string{
+		gatewayNameToken: "tunnel", gatewayNamespaceToken: "cfgate", appPublicPortToken: ":10443",
+		addonGatewayNameToken: "addons", addonGatewayNamespaceToken: "envoy", addonPublicPortToken: "",
+	}))
+	if want := `{"parent":"envoy/addons","url":""}`; out != want {
+		t.Errorf("own Gateway: substituteTokens = %s, want %s", out, want)
+	}
+
+	// Half a Gateway is none.
+	out = string(substituteTokens(in, map[string]string{addonGatewayNameToken: "addons"}))
+	if want := `{"parent":"` + DefaultGatewayNamespace + `/` + DefaultGatewayName + `","url":""}`; out != want {
+		t.Errorf("half a Gateway: substituteTokens = %s, want %s", out, want)
+	}
+}
+
 // testTokens is the platform-config token map the backend builds from env (the
 // exposure-layer Gateway parent + the dev-overlay images), for buildRGD tests.
 func testTokens() map[string]string {

@@ -277,7 +277,7 @@ func (c *Controller) applyExposure(ctx context.Context, tenantClient client.Clie
 		// The hostname the certificate names is the one computed here, not
 		// whatever spec.values says: a certificate kcp trusts is only ever
 		// issued for this Instance's own host.
-		if out.servingHost, err = c.instanceHost(tenant, inst); err != nil {
+		if out.servingHost, err = c.instanceHost(tenant, inst, true); err != nil {
 			return d.cond, exposureOutcome{}, err
 		}
 	}
@@ -292,7 +292,7 @@ func (c *Controller) applyExposure(ctx context.Context, tenantClient client.Clie
 // was written.
 func (c *Controller) stampValues(ctx context.Context, tenantClient client.Client, tenant string, inst *unstructured.Unstructured, withCredentials, withCluster, withServing bool) (bool, error) {
 	curFQDN := nestedString(inst, "spec", "values", "expose", "fqdn")
-	fqdn, err := c.instanceHost(tenant, inst)
+	fqdn, err := c.instanceHost(tenant, inst, withServing)
 	if err != nil {
 		return false, err
 	}
@@ -334,14 +334,20 @@ func (c *Controller) stampValues(ctx context.Context, tenantClient client.Client
 	return true, nil
 }
 
-// instanceHost is the public hostname of the Instance's app, computed from
-// its name, its workspace and the installation's base domain.
-func (c *Controller) instanceHost(tenant string, inst *unstructured.Unstructured) (string, error) {
-	if c.cfg.BaseDomain == "" {
+// instanceHost is the hostname of the Instance, computed from its name, its
+// workspace and the installation's base domain: the app's public one, or for
+// an add-on (one kcp is served, addon) the one below the add-on domain kcp
+// reaches it at.
+func (c *Controller) instanceHost(tenant string, inst *unstructured.Unstructured, addon bool) (string, error) {
+	domain := c.cfg.BaseDomain
+	if addon && c.cfg.AddonBaseDomain != "" {
+		domain = c.cfg.AddonBaseDomain
+	}
+	if domain == "" {
 		return "", fmt.Errorf("cannot compute the public hostname: RAILGRID_APP_BASE_DOMAIN is not configured on this provider")
 	}
 	prefix := nestedString(inst, "spec", "values", "expose", "hostnamePrefix")
-	fqdn, err := apphost.Host(prefix, inst.GetName(), tenant, c.cfg.BaseDomain)
+	fqdn, err := apphost.Host(prefix, inst.GetName(), tenant, domain)
 	if err != nil {
 		return "", fmt.Errorf("computing fqdn: %w", err)
 	}

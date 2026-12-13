@@ -24,7 +24,7 @@ Kubernetes 1.29 or later. The rest depends on what the `Platform` asks for:
 | `spec.gateway.manageRoutes: true` (the default) | Gateway API with `HTTPRoute` (v1) and `BackendTLSPolicy` (v1, or v1alpha3 on an older release), a Gateway controller that implements both, and a `Gateway` you created: the operator installs neither. See [The Gateway](#the-gateway) below for what the Gateway and the cluster's DNS have to do. |
 | `spec.gateway.manageRoutes: false` | No Gateway API. You route to the Services named in `status.services` yourself. |
 | `spec.kcp.operator` | [kcp-operator](https://github.com/kcp-dev/kcp-operator) and cert-manager, both installed and running, and an etcd the spec points at: the operator runs none. The shards run the kcp build the hub embeds (`ghcr.io/railgrid/kcp`, tagged with its commit), not the kcp release kcp-operator would pick: they are started with that build's flags and serve the add-ons' custom subresources. `spec.images["kcp"]` overrides it with another build of the same code. |
-| `spec.kcp.external` | A kcp you run. The operator publishes the proxy mappings that kcp must load in ConfigMap `<platform>-kcp-hub-mappings`; applying them, and making that kcp trust the platform's issuer, is yours to do. So is giving it the client certificate it presents to the add-ons' servers, Secret `<platform>-kcp-addon-client`: its `tls.crt` and `tls.key` as `--virtual-resource-endpoint-client-cert-file` and `--virtual-resource-endpoint-client-key-file`, its `ca.crt` as `--virtual-resource-endpoint-ca-file`. Without them that kcp cannot serve what an add-on exports through it (its pages, its MCP server). With `spec.kcp.embedded` and `spec.kcp.operator` the operator wires this itself. |
+| `spec.kcp.external` | A kcp you run. The operator publishes the proxy mappings that kcp must load in ConfigMap `<platform>-kcp-hub-mappings`; applying them, and making that kcp trust the platform's issuer, is yours to do. So is giving it the client certificate it presents to the add-ons' servers, Secret `<platform>-kcp-addon-client`: its `tls.crt` and `tls.key` as `--virtual-resource-endpoint-client-cert-file` and `--virtual-resource-endpoint-client-key-file`, and the `ca.crt` of ConfigMap `<platform>-kcp-addon-trust` (the internal CA and the add-on endpoint CA) as `--virtual-resource-endpoint-ca-file`. Without them that kcp cannot serve what an add-on exports through it (its pages, its MCP server). With `spec.kcp.embedded` and `spec.kcp.operator` the operator wires this itself. |
 | `spec.database.external` | A Postgres and a Secret with an admin `postgres://` URL. |
 | `spec.identity.oidc` | An OIDC issuer with a public client for the platform. |
 
@@ -327,6 +327,37 @@ spec:
   runtimeClusterRef:
     name: apps
 ```
+
+**Add-ons run as Instances.** The `addon`, `addon-database` and
+`addon-backend` Templates run an add-on that kcp forwards requests to. kcp
+reaches it over TLS that must arrive at the add-on's server as kcp opened
+it, client certificate included, so its route is a `TLSRoute` (Gateway API
+v1.5 or later) on a Gateway listener of protocol `TLS` in mode
+`Passthrough`. Until the cluster serves `TLSRoute`, kro keeps those three
+Templates Inactive. A Gateway behind an edge that ends TLS, such as a
+Cloudflare tunnel, cannot carry the route. Name a second Gateway for
+add-ons, one inside the cluster that kcp reaches directly:
+
+```yaml
+spec:
+  gateway: {name: apps, namespace: gateway-system, appBaseDomain: apps.example.com}
+  addonGateway:
+    # Yours too: a listener of protocol TLS, mode Passthrough, that admits
+    # TLSRoutes. kcp must resolve *.addons.apps.example.com to it; the names
+    # need no public DNS.
+    name: addons
+    namespace: envoy-gateway-system
+    baseDomain: addons.apps.example.com
+```
+
+Without `addonGateway` the add-ons' TLSRoutes attach to `gateway`, which then
+needs that TLS listener on its own port. Either way the operator keeps a CA
+for the add-ons' serving certificates, Secret `<platform>-addon-endpoint-ca`,
+name-constrained to the add-on domains, hands it to the infrastructure add-on,
+and makes kcp trust it next to the internal CA (ConfigMap
+`<platform>-kcp-addon-trust`, which embedded kcp and kcp-operator's shards
+mount; a change restarts them). An external kcp has to be given that bundle
+as `--virtual-resource-endpoint-ca-file` by its administrator.
 
 The infrastructure add-on acts on that cluster with this kubeconfig alone
 (or, on a local cluster with an account of your own, as that account), so
