@@ -23,26 +23,15 @@ import (
 )
 
 const (
-	// GroupName is the API group of the apps add-on.
+	// GroupName is the API group of the apps module.
 	GroupName = "apps.ai.railgrid.ai"
 	// Version is the served and stored version.
 	Version = "v1alpha1"
-	// APIExportName is the APIExport the add-on publishes this group in.
-	APIExportName = "apps.providers.railgrid.ai"
 
-	// OwnerLabel and Owner mark an object the apps add-on wrote into a
-	// workspace that bound it. The export claims ServiceAccounts, and each
-	// Project's ClusterRole and ClusterRoleBinding, only with OwnerLabel=Owner
-	// as their defaultSelector (assets/kcp/apiexport.yaml), so kcp shows the
-	// add-on exactly those; its Secrets claim reaches the ai add-on's too.
+	// OwnerLabel and Owner mark objects owned by the legacy apps owner label
+	// (such as Project production pull credentials).
 	OwnerLabel = "railgrid.ai/owner"
 	Owner      = "apps"
-
-	// SessionModelAnnotation, on a Session, is the Model its conversation
-	// runs on, as the add-on last saw the engine's session name it; none
-	// runs on the Studio's defaultModel. The Project's ServiceAccount is
-	// granted `use` on every Model its Sessions name.
-	SessionModelAnnotation = "apps.ai.railgrid.ai/model"
 )
 
 var (
@@ -55,12 +44,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(SchemeGroupVersion,
 		&Project{},
 		&ProjectList{},
-		&Session{},
-		&SessionList{},
 		&Studio{},
 		&StudioList{},
-		&EndpointSlice{},
-		&EndpointSliceList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

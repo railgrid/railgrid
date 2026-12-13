@@ -17,7 +17,7 @@ a new project from an add-on Template instead of converting this one.
 
 Each starts from a working add-on with pages in the console; choose by what
 the add-on keeps and does. The last two columns are what each Template
-declares in `spec.provides` (the words App Studio's planner and the
+declares in `spec.provides` (the words the project planner and the
 New-project catalog use):
 
 | Template | Starts from | Choose it when | persistence | compute |
@@ -54,7 +54,7 @@ for another flavour, start a new project.
   plural, set with `+kubebuilder:resource:path=<plural>`). Then confirm the
   development add-on serves it (section 3).
 - **A rejected file edit changed nothing.** Read the file again and redo it
-  (`replace_file` for larger changes); never report an edit that failed as
+  (`apps__write_file` for larger changes); never report an edit that failed as
   done.
 - **Generated files:** never write, edit or delete
   `apis/*/zz_generated.deepcopy.go` or `crds/*.yaml` from your own knowledge.
@@ -161,7 +161,7 @@ refuses a claim on a group nothing required serves, and says what to add.
 The project has two add-ons, and they are separate:
 
 - **development** (`<project>-dev`, "<project> (dev)" in the catalog): served
-  by the sandbox (`go run . run`), bound in THIS workspace. App Studio asked
+  by the sandbox (`go run . run`), bound in THIS workspace. Railgrid asked
   for it when the project was created. Every synced Go, CRD or migration
   change restarts it and it re-installs its API (and applies new
   migrations), so a minute or two after your change the new kinds, verbs,
@@ -172,27 +172,28 @@ The project has two add-ons, and they are separate:
 - **production**: served by the image the project's workflow builds, for the
   organization's other workspaces (section 4).
 
-`list_addon_requests` shows both, and the project's `development` entry. If
-it reports a `problem` (none asked for, or refused — for example when a request
-was authored before a workspace admin signed in), have a workspace admin click
-**Request / Retry development add-on** on the project's **Add-on** card
-(`POST /apis/apps.ai.railgrid.ai/v1alpha1/projects/<name>/request-development-addon`).
+The workspace's `AddonRequest` objects track both (`<project>-dev` and
+`<project>-prod`), and `apps__get_project` shows the project's `developmentAddon`
+status. If it reports a `problem` (none asked for, or refused — for example when
+a request was authored before a workspace admin signed in), have a workspace
+admin click **Request / Retry development add-on** on the project's **Add-on**
+card (`POST /apis/apps.ai.railgrid.ai/v1alpha1/projects/<name>/request-development-addon`).
 Once the hub marks the request Ready, it hands the kubeconfig to the sandbox,
 which then serves the add-on and binds it here.
 
 Check a change: create one object of the kind in this workspace and read
 its `status`, call a verb or an endpoint, or use the MCP tools
-`<binding>__<tool>`. If
-nothing happens, read the runtime logs (`get_runtime_logs`): a compile error
-or an install error is there. The pages are under the development add-on
-in the console's navigation, for the project's authors: a page change is
-there seconds after its sync (no restart); a page that does not build is in
-the runtime logs, and `make portal` shows its type errors.
+`<binding>__<tool>`. If nothing happens, read the runtime logs
+(`apps__development_logs`): a compile error or an install error is there. The
+pages are under the development add-on in the console's navigation, for the
+project's authors: a page change is there seconds after its sync (no restart);
+a page that does not build is in the runtime logs, and `make portal` shows its
+type errors.
 
 ## 4. Ship it: promote, like any project
 
 Shipping an add-on is promoting the project, in its Publishing tab, exactly
-as for any App Studio project. You do not promote and there is no tool that
+as for any Railgrid project. You do not promote and there is no tool that
 runs an image: tell the person what to do and what will happen.
 
 1. Commit. The scaffold's workflow builds the image
@@ -204,7 +205,7 @@ runs an image: tell the person what to do and what will happen.
    add-on `<project>-prod`, shown in the catalog under the project's name; a
    database flavour's production database is made then, with the size the
    deployment configuration chose (`database.size`, fixed after the first
-   deployment). App Studio runs the image as the Instance `<project>-prod`
+   deployment). Railgrid runs the image as the Instance `<project>-prod`
    once the hub has written the add-on server's kubeconfig; the tab shows
    each step and what it waits for. The server applies its migrations,
    installs the API and publishes the add-on to the organization's
@@ -220,11 +221,11 @@ runs an image: tell the person what to do and what will happen.
    that workspace has approved it on the add-on's page there. Nobody
    approves for another workspace.
 5. Binding: this workspace keeps the development add-on bound; other
-   workspaces bind the production one from their Add-ons page. Both serve
-   the same API group, so a workspace binds only one: to use the production
-   add-on here, unbind the development one first
-   (`bind_addon({"request": "<project>-dev", "bind": false})`), then
-   `bind_addon({"request": "<project>-prod"})`; `bind_addon` refuses otherwise.
+   workspaces bind the production one from their **Add-ons** page. Both serve
+   the same API group, so a workspace binds only one: to switch this
+   workspace to the production add-on, an admin first unbinds `<project>-dev`
+   on its `AddonRequest` (`spec.bind: false`) or from the **Add-ons** catalog
+   and then binds `<project>-prod`.
 
 Deleting an AddonRequest unbinds its add-on here and removes it; it waits
 while another workspace still binds it. Deleting the project deletes its

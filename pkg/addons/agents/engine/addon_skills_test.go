@@ -453,7 +453,7 @@ func TestReadAddonSkillFilesDoesNotFollowRedirects(t *testing.T) {
 
 func TestAddonSkillsCannotShadowBuiltinsOrEachOther(t *testing.T) {
 	systemFS := fstest.MapFS{
-		"build-app/SKILL.md": {Data: []byte("---\nname: build-app\ndescription: Platform App Studio skill.\n---\nOfficial platform build-app instructions.\n")},
+		"build-app/SKILL.md": {Data: []byte("---\nname: build-app\ndescription: Platform build-app skill.\n---\nOfficial platform build-app instructions.\n")},
 	}
 	makeSrv := func(name string, docs map[string]string) http.Handler {
 		s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: name, Version: "v1"}, nil)

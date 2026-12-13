@@ -1,12 +1,12 @@
 ## Generate
 
 - **On a workstation or in CI** (the files may be written): `make generate`.
-- **In an App Studio sandbox** (`exec_command`): commands there must never
+- **In a project sandbox** (`apps__exec_development`): commands there must never
   write project files. The sandbox's files are the project's working copy;
   a command that writes or deletes one makes the sandbox refuse every further
   command. So never run `make generate`, `go mod tidy`, `gofmt -w` or any
   other writing command there. Instead:
-  1. `exec_command ["make", "generated"]`. It writes nothing and prints each
+  1. `apps__exec_development` with `argv: ["make", "generated"]`. It writes nothing and prints each
      generated file that must change as `=== FILE <path>` followed by its
      whole content, `=== DELETE <path>` for one that must go, and `=== END`.
   2. Write each `=== FILE` with the file tools, content exactly as printed,

@@ -10,7 +10,7 @@
 # prints every generated file that differs, each after a line
 # "=== FILE <path>", and "=== DELETE <path>" for a generated file the types no
 # longer make. It is `make generate` for where a command must not write the
-# source (an App Studio sandbox, whose files are the project's working copy):
+# source (a project sandbox, whose files are the project's working copy):
 # write each printed file as it is, delete each deleted one.
 generated: $(CONTROLLER_GEN) ## Print what `make generate` would change, writing nothing
 	@set -e; tmp="$$(mktemp -d)"; trap 'rm -r -f -- "$$tmp"' EXIT; \

@@ -16,8 +16,8 @@ limitations under the License.
 
 <!--
   Workspace Home canvas: floating faded Railgrid Hexagon mark, personalized
-  greeting, borderless branch-out links to core workspace experiences (App
-  Studio, Documents/Slides/Sheets when bound, plus platform add-ons and MCP),
+  greeting, borderless branch-out links to core workspace experiences (Projects,
+  Documents/Slides/Sheets when bound, plus platform add-ons and MCP),
   and the standard Railgrid chat composer. Submitting hands the prompt straight
   into the full Agent chat view; selecting a supporting add-on opens that
   experience with the Agents side panel expanded. When the Agents side panel was
@@ -65,7 +65,7 @@ import {
 import { authFetch } from '@/auth/session'
 import { coreAddonScript, loadAddonScript } from '@/addons/addonScript'
 import { chatHandoffKey, offerChatHandoff } from '@/addons/chatHandoff'
-import { ensureWorkspaceAgent } from '@/addons/studioAgentBootstrap'
+import { ensureWorkspaceAgent } from '@/addons/workspaceAgentBootstrap'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useAddonsStore } from '@/stores/addons'
@@ -158,7 +158,7 @@ const agent = computed(() => {
   return overlay.agents[0]?.name ?? ''
 })
 const activeAgentChoice = computed(() => overlay.agents.find(a => a.name === agent.value))
-const agentLabel = computed(() => activeAgentChoice.value?.displayName || agent.value || 'Railgrid Studio')
+const agentLabel = computed(() => activeAgentChoice.value?.displayName || agent.value || 'Agents')
 const homeAgentChoices = computed<AIAgentMenuChoice[]>(() =>
   overlay.agents.map(ag => {
     const modelCR = ag.defaultModel ? workspaceModels.value.find(m => m.metadata?.name === ag.defaultModel) : undefined

@@ -19,7 +19,6 @@ package project
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -106,10 +105,6 @@ type commitFixture struct {
 	store store.Store
 	code  *codeAddon
 	scope appsworkspace.Scope
-	// purged are the project incarnations the teardown purged the
-	// conversations of; purgeErr is what that answers.
-	purged   []string
-	purgeErr error
 }
 
 func newCommitFixture(t *testing.T, annotations map[string]string) *commitFixture {
@@ -157,10 +152,7 @@ func newCommitFixture(t *testing.T, annotations map[string]string) *commitFixtur
 
 func (f *commitFixture) reconcile(t *testing.T) error {
 	t.Helper()
-	r := &Reconciler{Files: f.files, Store: f.store, clusters: f.workspace, Conversations: func(_ context.Context, cluster, name, uid string) error {
-		f.purged = append(f.purged, cluster+"/"+name+"/"+uid)
-		return f.purgeErr
-	}}
+	r := &Reconciler{Files: f.files, Store: f.store, clusters: f.workspace}
 	_, err := r.Reconcile(t.Context(), mcreconcile.Request{ClusterName: testCluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "shop"}}})
 	return err
 }
@@ -334,11 +326,9 @@ func TestInitializeRepository(t *testing.T) {
 	}
 }
 
-// Deleting a project deletes its working copy, its stored rows and its
-// conversations; a purge that fails keeps the finalizer.
+// Deleting a project deletes its working copy and its stored rows.
 func TestTeardownDeletesTheWorkingCopy(t *testing.T) {
 	f := newCommitFixture(t, nil)
-	f.purgeErr = errors.New("the assistant store is down")
 	f.write(t, "a.txt", "one")
 	if err := f.store.PutProjectThumbnail(t.Context(), store.Scope{Cluster: testCluster, ProjectName: "shop", ProjectUID: "uid-shop"},
 		store.ProjectThumbnail{PreviewRevision: 1, Variant: "v", ContentType: store.ContentTypePNG, SHA256: "d", Data: []byte("x"), CapturedAt: metav1.Now().Time}); err != nil {
@@ -347,15 +337,8 @@ func TestTeardownDeletesTheWorkingCopy(t *testing.T) {
 	if err := f.client.Delete(t.Context(), f.project(t, "shop")); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.reconcile(t); err == nil || len(f.project(t, "shop").Finalizers) == 0 {
-		t.Fatalf("a failed purge let the project go: %v", err)
-	}
-	f.purgeErr = nil
 	if err := f.reconcile(t); err != nil {
 		t.Fatal(err)
-	}
-	if want := testCluster + "/shop/uid-shop"; len(f.purged) != 2 || f.purged[1] != want {
-		t.Errorf("purged %v, want %s", f.purged, want)
 	}
 	if exists, err := f.files.SourceTreeExists(f.ctx(t), f.scope); err != nil || exists {
 		t.Errorf("the working copy is still there: %v %v", exists, err)

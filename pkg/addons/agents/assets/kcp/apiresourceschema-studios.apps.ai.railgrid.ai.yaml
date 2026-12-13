@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35.studios.apps.ai.railgrid.ai
+  name: v261213-253909d66.studios.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -23,7 +23,7 @@ spec:
     name: v1alpha1
     schema:
       description: |-
-        Studio is the workspace's shared App Studio services, which every project
+        Studio is the workspace's shared project services, which every project
         uses rather than running its own: web search (one searxng for the
         workspace, a search index has no per-project state) and a headless browser
         for inspecting previews. Both are infrastructure Instances the Studio owns:

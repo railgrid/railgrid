@@ -142,7 +142,7 @@
 
 /* ── AI workbench tabs ────────────────────────────────────────────────────
  * The conversation workbench uses a denser tab treatment than provider route
- * navigation. App Studio owns the tab lifecycle (drag, close, reorder), while
+ * navigation. Callers own the tab lifecycle (drag, close, reorder), while
  * the shared recipe owns geometry, typography, state, and touch sizing. */
 .k-workbench-tabs {
   display: flex;
@@ -499,7 +499,7 @@ button.k-workbench-tab {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Conversation title button, matching the Studio conversation heading. */
+/* Conversation title button for thread conversation headings. */
 .k-ai-conversation-title {
   display: flex;
   align-items: center;

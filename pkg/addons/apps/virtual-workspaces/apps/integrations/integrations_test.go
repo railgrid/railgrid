@@ -92,16 +92,29 @@ func (k *kcp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/clusters/ws1/apis/apis.kcp.io/v1alpha2/apibindings":
 		_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"infrastructure"},"spec":{"reference":{"export":{"name":"infrastructure.providers.railgrid.ai"}}},
-			"status":{"phase":"Bound","boundResources":[{"group":"infrastructure.railgrid.ai","resource":"instances"},{"group":"infrastructure.railgrid.ai","resource":"ui"}]}}]}`))
+			"status":{"phase":"Bound","boundResources":[{"group":"infrastructure.railgrid.ai","resource":"instances"},{"group":"infrastructure.railgrid.ai","resource":"ui"}]}},{"metadata":{"name":"agents"},"spec":{"reference":{"export":{"name":"agents.providers.railgrid.ai"}}},
+			"status":{"phase":"Bound","boundResources":[{"group":"agents.ai.railgrid.ai","resource":"agents"},{"group":"apps.ai.railgrid.ai","resource":"projects"}]}}]}`))
 		return
 	case "/clusters/ws1/apis/rbac.authorization.k8s.io/v1/clusterroles/railgrid:workspace-tools":
-		_, _ = w.Write([]byte(`{"rules":[{"apiGroups":["infrastructure.railgrid.ai"],"resources":["instances","instances/env","instances/restart"]}]}`))
+		_, _ = w.Write([]byte(`{"rules":[{"apiGroups":["infrastructure.railgrid.ai"],"resources":["instances","instances/env","instances/restart"]},{"apiGroups":["agents.ai.railgrid.ai"],"resources":["agents","agents/run"]},{"apiGroups":["apps.ai.railgrid.ai"],"resources":["projects","projects/view"]}]}`))
 		return
 	case "/clusters/ws1/apis/infrastructure.railgrid.ai":
 		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
 		return
 	case "/clusters/ws1/apis/infrastructure.railgrid.ai/v1alpha1":
 		_, _ = w.Write([]byte(`{"resources":[{"name":"instances","kind":"Instance"}]}`))
+		return
+	case "/clusters/ws1/apis/agents.ai.railgrid.ai":
+		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
+		return
+	case "/clusters/ws1/apis/agents.ai.railgrid.ai/v1alpha1":
+		_, _ = w.Write([]byte(`{"resources":[{"name":"agents","kind":"Agent"}]}`))
+		return
+	case "/clusters/ws1/apis/apps.ai.railgrid.ai":
+		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
+		return
+	case "/clusters/ws1/apis/apps.ai.railgrid.ai/v1alpha1":
+		_, _ = w.Write([]byte(`{"resources":[{"name":"projects","kind":"Project"}]}`))
 		return
 	}
 	if verb, ok := strings.CutPrefix(r.URL.Path, "/clusters/ws1/apis/infrastructure.railgrid.ai/v1alpha1/instances/"); ok && r.Method == http.MethodPost {
@@ -168,7 +181,8 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.server = New(Options{
 		Identities: f.minter, KCP: front, Reviewer: f.reviewer, IdentityPrefix: "project", ExternalURL: "https://kcp.example",
-		Now: func() time.Time { return time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC) },
+		SkipGroup: appsv1alpha1.GroupName,
+		Now:       func() time.Time { return time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC) },
 	})
 	f.table = f.server.Table()
 	return f
@@ -245,8 +259,11 @@ func TestList(t *testing.T) {
 	f.reviewer.allow["alice create instances/env orders-db"] = true
 	var got integrations.ListResponse
 	result(t, f.call("alice", http.MethodGet, integrations.Verb, "", nil), http.StatusOK, &got)
-	if len(got.Providers) != 1 || got.Providers[0].Name != "infrastructure" || !got.Providers[0].UI || len(got.Providers[0].Export.Resources[0].Actions) != 2 {
+	if len(got.Providers) != 2 || got.Providers[0].Name != "agents" || got.Providers[1].Name != "infrastructure" || !got.Providers[1].UI || len(got.Providers[1].Export.Resources[0].Actions) != 2 {
 		t.Fatalf("providers = %+v", got.Providers)
+	}
+	if len(got.Providers[0].Export.Resources) != 1 || got.Providers[0].Export.Resources[0].APIVersion != "agents.ai.railgrid.ai/v1alpha1" {
+		t.Fatalf("agents provider should keep agents.ai.railgrid.ai and omit apps.ai.railgrid.ai: %+v", got.Providers[0])
 	}
 	if got.Discovery.State != integrations.DiscoveryAvailable || len(got.Items) != 0 {
 		t.Errorf("discovery %+v items %+v", got.Discovery, got.Items)
@@ -255,7 +272,7 @@ func TestList(t *testing.T) {
 		len(got.Available[0].Actions) != 1 || got.Available[0].Actions[0].Name != "env" {
 		t.Errorf("available = %+v", got.Available)
 	}
-	if len(got.Listed) != 1 || got.Listed[0] != "infrastructure.railgrid.ai/instances" {
+	if len(got.Listed) != 2 || got.Listed[0] != "agents.ai.railgrid.ai/agents" || got.Listed[1] != "infrastructure.railgrid.ai/instances" {
 		t.Errorf("listed = %v", got.Listed)
 	}
 	if f.minter.minted != 1 {

@@ -14,7 +14,7 @@ async function loadBootstrap(authFetchImpl) {
   const identityMod = { exports: {} }
   new Function('module', 'exports', identityOut)(identityMod, identityMod.exports)
 
-  const source = await readFile(path.join(here, 'studioAgentBootstrap.ts'), 'utf8')
+  const source = await readFile(path.join(here, 'workspaceAgentBootstrap.ts'), 'utf8')
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   })
