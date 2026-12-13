@@ -87,9 +87,11 @@ const (
 
 var versionPattern = regexp.MustCompile(`([0-9]+\.[0-9]+\.[0-9]+)`) //nolint:gochecknoglobals
 
-// unsafeHomeEntries are interactive customization files that must not be
-// pre-seeded in a runner-owned home. `.gemini` and `.agents` are allowed only
-// when created by the runner or agy itself with no symlinks or hooks/MCP files.
+// unsafeHomeEntries are interactive customization entries refused at the root
+// of the runner home and directly inside .gemini, .gemini/antigravity-cli,
+// and .agents (along with any symlinks in those directories). agy's own
+// auto-managed .gemini/config and .gemini/antigravity-cli/builtin trees are
+// left alone.
 var unsafeHomeEntries = map[string]struct{}{ //nolint:gochecknoglobals // immutable worker-home policy
 	"hooks.json":      {},
 	"mcp_config.json": {},
@@ -353,12 +355,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 	defer func() {
 		stopErr := procHandle.stop()
-		if stopErr != nil {
-			if err == nil {
-				err = stopErr
-			} else {
-				err = errors.Join(err, stopErr)
-			}
+		// The turn's outcome is already known from the ACP response; the child's
+		// exit status after stdin closes must not turn a completed turn into a
+		// failed one. Surface stop problems only when the turn itself failed.
+		if stopErr != nil && err != nil {
+			err = errors.Join(err, stopErr)
 		}
 		if ctx.Err() != nil && err == nil {
 			result.Phase = "cancelled"
@@ -578,16 +579,46 @@ func ensureHomeDir(home string) error {
 	if err := os.Chmod(home, 0o700); err != nil {
 		return fmt.Errorf("protecting antigravity runner home: %w", err)
 	}
-	entries, err := os.ReadDir(home)
+	for _, rel := range []string{"", ".gemini", filepath.Join(".gemini", "antigravity-cli"), ".agents"} {
+		dir := home
+		if rel != "" {
+			dir = filepath.Join(home, rel)
+		}
+		if err := inspectHomeEntries(dir, rel); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func inspectHomeEntries(dir, rel string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("inspecting antigravity runner home %s: %w", rel, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("antigravity runner home contains symlink %q; use a dedicated worker home", rel)
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("reading antigravity runner home: %w", err)
 	}
 	for _, entry := range entries {
+		display := entry.Name()
+		if rel != "" {
+			display = filepath.Join(rel, display)
+		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("antigravity runner home contains symlink %q; use a dedicated worker home", entry.Name())
+			return fmt.Errorf("antigravity runner home contains symlink %q; use a dedicated worker home", display)
 		}
 		if _, unsafe := unsafeHomeEntries[strings.ToLower(entry.Name())]; unsafe {
-			return fmt.Errorf("antigravity runner home contains interactive configuration %q; use a dedicated worker home", entry.Name())
+			return fmt.Errorf("antigravity runner home contains interactive configuration %q; use a dedicated worker home", display)
 		}
 	}
 	return nil

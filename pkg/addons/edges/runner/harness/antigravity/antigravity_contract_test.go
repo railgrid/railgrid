@@ -412,6 +412,9 @@ func runFakeAgy(args []string) int {
 			}
 		}
 	}
+	if scenario == "nonzero-exit-after-turn" {
+		return 1
+	}
 	return 0
 }
 
@@ -968,6 +971,87 @@ func TestIteration1RegressionFixes(t *testing.T) {
 		if got := adapter.ProbeHostAuth(ctx); got != hostAuthReady {
 			t.Fatalf("ProbeHostAuth on timeout = %q, want preserved %q", got, hostAuthReady)
 		}
+	})
+
+	t.Run("completed turn ignores non-zero child exit after stdin closes", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "nonzero-exit-after-turn")
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "a-nonzero",
+			Workdir:      t.TempDir(),
+			Instructions: "hello",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "k"},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if res.Phase != "completed" || res.SessionID != "agy-sess-1" {
+			t.Fatalf("res = %+v, want completed agy-sess-1", res)
+		}
+	})
+
+	t.Run("ensureHomeDir inspects .gemini and .agents subdirs while allowing agy-managed trees", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			rel  string
+		}{
+			{name: "antigravity-cli mcp_config.json", rel: filepath.Join(".gemini", "antigravity-cli", "mcp_config.json")},
+			{name: "antigravity-cli hooks.json", rel: filepath.Join(".gemini", "antigravity-cli", "hooks.json")},
+			{name: "antigravity-cli plugins dir", rel: filepath.Join(".gemini", "antigravity-cli", "plugins")},
+			{name: ".gemini hooks.json", rel: filepath.Join(".gemini", "hooks.json")},
+			{name: ".agents mcp_config.json", rel: filepath.Join(".agents", "mcp_config.json")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				full := filepath.Join(home, tc.rel)
+				if strings.HasSuffix(tc.name, "dir") {
+					if err := os.MkdirAll(full, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(full, []byte("{}"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := ensureHomeDir(home); err == nil || !strings.Contains(err.Error(), "interactive configuration") {
+					t.Fatalf("ensureHomeDir(%s) = %v, want interactive configuration error", tc.rel, err)
+				}
+			})
+		}
+
+		t.Run("symlink inside .gemini/antigravity-cli", func(t *testing.T) {
+			home := t.TempDir()
+			cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+			if err := os.MkdirAll(cliDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), filepath.Join(cliDir, "linked")); err != nil {
+				t.Fatal(err)
+			}
+			if err := ensureHomeDir(home); err == nil || !strings.Contains(err.Error(), "symlink") {
+				t.Fatalf("ensureHomeDir symlink = %v, want symlink error", err)
+			}
+		})
+
+		t.Run("agy-managed config and builtin trees allowed", func(t *testing.T) {
+			home := t.TempDir()
+			for _, dir := range []string{
+				filepath.Join(home, ".gemini", "config"),
+				filepath.Join(home, ".gemini", "antigravity-cli", "builtin", "plugins"),
+			} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(home, ".gemini", "config", "mcp_config.json"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := ensureHomeDir(home); err != nil {
+				t.Fatalf("ensureHomeDir unexpectedly rejected agy-managed layout: %v", err)
+			}
+		})
 	})
 
 	t.Run("writeRunnerSettings refuses symlinked settings dir or file", func(t *testing.T) {
