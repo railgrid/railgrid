@@ -90,9 +90,10 @@ type Hydrated struct {
 
 // ToolCall is a call a model asked for. Arguments is the model's JSON text.
 type ToolCall struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Arguments        string `json:"arguments"`
+	ThoughtSignature string `json:"thoughtSignature,omitempty"`
 }
 
 // Turn names the turn a runtime works on.

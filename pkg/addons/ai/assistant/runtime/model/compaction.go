@@ -68,7 +68,7 @@ func messagesTokens(messages []runtime.Message) int {
 	for _, m := range messages {
 		n += tokens(m.Content) + tokens(string(m.Continuation)) + 8
 		for _, c := range m.ToolCalls {
-			n += tokens(c.Name) + tokens(c.Arguments) + 8
+			n += tokens(c.Name) + tokens(c.Arguments) + tokens(c.ThoughtSignature) + 8
 		}
 	}
 	return n

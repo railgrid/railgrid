@@ -287,3 +287,193 @@ func TestHarnessCredentialRefused(t *testing.T) {
 		t.Fatal("a harness credential was accepted")
 	}
 }
+
+func googleSettings(name, url string) resolve.Settings {
+	s := settings(name, url, aiv1alpha1.ModelWireChat)
+	s.Type = aiv1alpha1.ModelProviderGoogle
+	return s
+}
+
+func TestGoogleThoughtSignatureRoundTrip(t *testing.T) {
+	f := &fake{replies: []func(http.ResponseWriter){
+		sse(
+			`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"look","arguments":"{\"a\""},"extra_content":{"google":{"thought_signature":"sig-xyz"}}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":":1}"}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"look","arguments":"{}"}}]}}]}`,
+			`{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}`,
+			`[DONE]`,
+		),
+		sse(
+			`{"choices":[{"delta":{"content":"done"}}]}`,
+			`{"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":3}}`,
+			`[DONE]`,
+		),
+	}}
+	c, err := New([]resolve.Settings{googleSettings("gemini-4-hydrogen", serve(t, f))}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstReq := request()
+	first, err := c.Stream(context.Background(), firstReq, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCalls := []runtime.ToolCall{
+		{ID: "c1", Name: "look", Arguments: `{"a":1}`, ThoughtSignature: "sig-xyz"},
+		{ID: "c2", Name: "look", Arguments: `{}`},
+	}
+	if len(first.ToolCalls) != 2 || first.ToolCalls[0] != wantCalls[0] || first.ToolCalls[1] != wantCalls[1] {
+		t.Fatalf("captured tool calls = %+v, want %+v", first.ToolCalls, wantCalls)
+	}
+
+	followReq := request()
+	followReq.Messages = append(followReq.Messages,
+		runtime.Message{Role: runtime.RoleAssistant, ToolCalls: first.ToolCalls},
+		runtime.Message{Role: runtime.RoleTool, ToolCallID: "c1", Name: "look", Content: "ok1"},
+		runtime.Message{Role: runtime.RoleTool, ToolCallID: "c2", Name: "look", Content: "ok2"},
+	)
+	if _, err := c.Stream(context.Background(), followReq, nil); err != nil {
+		t.Fatal(err)
+	}
+	messages := f.bodies[1]["messages"].([]any)
+	assistantMsg := messages[2].(map[string]any)
+	toolCalls := assistantMsg["tool_calls"].([]any)
+	tc0 := toolCalls[0].(map[string]any)
+	tc1 := toolCalls[1].(map[string]any)
+	extra0, _ := tc0["extra_content"].(map[string]any)
+	google0, _ := extra0["google"].(map[string]any)
+	if google0["thought_signature"] != "sig-xyz" {
+		t.Fatalf("tool_calls[0] extra_content = %v, want sig-xyz", tc0["extra_content"])
+	}
+	if _, hasExtra := tc1["extra_content"]; hasExtra {
+		t.Fatalf("expected tool_calls[1] to omit extra_content, got %v", tc1["extra_content"])
+	}
+}
+
+func TestGoogleUnsignedHistoryFallback(t *testing.T) {
+	f := &fake{replies: []func(http.ResponseWriter){sse(
+		`{"choices":[{"delta":{"content":"ok"}}]}`,
+		`[DONE]`,
+	)}}
+	c, err := New([]resolve.Settings{googleSettings("gemini-4-hydrogen", serve(t, f))}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := request()
+	req.Messages = append(req.Messages,
+		runtime.Message{
+			Role: runtime.RoleAssistant,
+			ToolCalls: []runtime.ToolCall{
+				{ID: "c1", Name: "look", Arguments: "{}"},
+				{ID: "c2", Name: "look", Arguments: "{}"},
+			},
+		},
+		runtime.Message{Role: runtime.RoleTool, ToolCallID: "c1", Name: "look", Content: "r1"},
+		runtime.Message{Role: runtime.RoleTool, ToolCallID: "c2", Name: "look", Content: "r2"},
+	)
+	if _, err := c.Stream(context.Background(), req, nil); err != nil {
+		t.Fatal(err)
+	}
+	messages := f.bodies[0]["messages"].([]any)
+	assistantMsg := messages[2].(map[string]any)
+	toolCalls := assistantMsg["tool_calls"].([]any)
+	tc0 := toolCalls[0].(map[string]any)
+	tc1 := toolCalls[1].(map[string]any)
+	extra0, _ := tc0["extra_content"].(map[string]any)
+	google0, _ := extra0["google"].(map[string]any)
+	if google0["thought_signature"] != googleSkipThoughtSignature {
+		t.Fatalf("tool_calls[0] extra_content = %v, want %q", tc0["extra_content"], googleSkipThoughtSignature)
+	}
+	if _, hasExtra := tc1["extra_content"]; hasExtra {
+		t.Fatalf("expected tool_calls[1] to omit extra_content fallback, got %v", tc1["extra_content"])
+	}
+}
+
+func TestNonGoogleOmitsExtraContent(t *testing.T) {
+	for _, providerType := range []aiv1alpha1.ModelProviderType{aiv1alpha1.ModelProviderOpenAI, aiv1alpha1.ModelProviderOpenAICompatible} {
+		f := &fake{replies: []func(http.ResponseWriter){sse(
+			`{"choices":[{"delta":{"content":"ok"}}]}`,
+			`[DONE]`,
+		)}}
+		s := settings("gpt-m", serve(t, f), aiv1alpha1.ModelWireChat)
+		s.Type = providerType
+		c, err := New([]resolve.Settings{s}, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := request()
+		req.Messages = append(req.Messages,
+			runtime.Message{
+				Role: runtime.RoleAssistant,
+				ToolCalls: []runtime.ToolCall{
+					{ID: "c1", Name: "look", Arguments: "{}", ThoughtSignature: "sig-xyz"},
+				},
+			},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: "c1", Name: "look", Content: "r1"},
+		)
+		if _, err := c.Stream(context.Background(), req, nil); err != nil {
+			t.Fatal(err)
+		}
+		messages := f.bodies[0]["messages"].([]any)
+		assistantMsg := messages[2].(map[string]any)
+		tc0 := assistantMsg["tool_calls"].([]any)[0].(map[string]any)
+		if _, hasExtra := tc0["extra_content"]; hasExtra {
+			t.Fatalf("%s leaked extra_content: %v", providerType, tc0["extra_content"])
+		}
+	}
+}
+
+func TestGoogleNilIndexStreamingAndFirstParallelFallback(t *testing.T) {
+	// Chunk 1 omits index and starts call c1; chunk 2 omits index/id/name and
+	// appends arguments + trailing thought_signature onto c1 (must not create
+	// a second bogus tool call).
+	f := &fake{replies: []func(http.ResponseWriter){
+		sse(
+			`{"choices":[{"delta":{"tool_calls":[{"id":"c1","function":{"name":"look","arguments":"{\"a\":"}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"1}"},"extra_content":{"google":{"thought_signature":"nil-idx-sig"}}}]}}]}`,
+			`{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2}}`,
+			`[DONE]`,
+		),
+		sse(
+			`{"choices":[{"delta":{"content":"ok"}}]}`,
+			`[DONE]`,
+		),
+	}}
+	c, err := New([]resolve.Settings{googleSettings("gemini-4-hydrogen", serve(t, f))}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := c.Stream(context.Background(), request(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []runtime.ToolCall{{ID: "c1", Name: "look", Arguments: `{"a":1}`, ThoughtSignature: "nil-idx-sig"}}
+	if len(first.ToolCalls) != 1 || first.ToolCalls[0] != want[0] {
+		t.Fatalf("nil-index tool calls = %+v, want %+v", first.ToolCalls, want)
+	}
+
+	// If ToolCalls[0] lacks ThoughtSignature even while ToolCalls[1] has one,
+	// ToolCalls[0] must still receive skip_thought_signature_validator.
+	req := request()
+	req.Messages = append(req.Messages,
+		runtime.Message{
+			Role: runtime.RoleAssistant,
+			ToolCalls: []runtime.ToolCall{
+				{ID: "c1", Name: "look", Arguments: "{}"},
+				{ID: "c2", Name: "look", Arguments: "{}", ThoughtSignature: "sig-second"},
+			},
+		},
+		runtime.Message{Role: runtime.RoleTool, ToolCallID: "c1", Name: "look", Content: "1"},
+		runtime.Message{Role: runtime.RoleTool, ToolCallID: "c2", Name: "look", Content: "2"},
+	)
+	if _, err := c.Stream(context.Background(), req, nil); err != nil {
+		t.Fatal(err)
+	}
+	messages := f.bodies[1]["messages"].([]any)
+	tcs := messages[2].(map[string]any)["tool_calls"].([]any)
+	extra0 := tcs[0].(map[string]any)["extra_content"].(map[string]any)["google"].(map[string]any)
+	extra1 := tcs[1].(map[string]any)["extra_content"].(map[string]any)["google"].(map[string]any)
+	if extra0["thought_signature"] != googleSkipThoughtSignature || extra1["thought_signature"] != "sig-second" {
+		t.Fatalf("parallel fallback mismatch: tc0=%v tc1=%v", tcs[0], tcs[1])
+	}
+}
