@@ -79,6 +79,7 @@ import AgentBlockedState from '../components/AgentBlockedState.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
+import WorkspaceActionsNav from '../components/WorkspaceActionsNav.vue'
 import { isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
@@ -2674,6 +2675,12 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="!sessionInputReady && !loadError" class="k-ai-composer-dock">
               <p class="muted agents-composer-readiness" role="status" aria-live="polite">Loading conversation…</p>
+            </div>
+            <div
+              v-if="!sessionID && !compact && !sideQuestion && !pendingProject && !showBlockedCard && agentReady && messagesHasSnapshot && messages.length === 0"
+              class="k-ai-composer-dock agents-chat-actions-dock"
+            >
+              <WorkspaceActionsNav :ctx="liveCtx" />
             </div>
             <form class="agents-composer k-ai-composer-dock" @submit.prevent="send">
               <div

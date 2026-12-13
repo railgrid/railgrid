@@ -47,6 +47,11 @@ import AIComposer from '@/agentkit/AIComposer.vue'
 import AIPrimaryAction from '@/agentkit/AIPrimaryAction.vue'
 import AIConversationComposer from '@/agentkit/AIConversationComposer.vue'
 import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@/agentkit/AIAgentModelMenu.vue'
+import {
+  selectWorkspaceActions,
+  type WorkspaceActionDefinition,
+  type WorkspaceActionIconKey,
+} from '@/agentkit/workspaceActions'
 import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
 import { detectAIModelBrand, isHarnessProviderType } from '@/agentkit/modelBrand'
@@ -404,42 +409,30 @@ watch([() => overlay.cluster, () => overlay.available], ([clusterName]) => {
   void loadWorkspaceModels(clusterName)
 }, { immediate: true })
 
-interface WorkspaceAction {
-  key: string
-  addon?: string
-  label: string
-  path: string
+type WorkspaceAction = WorkspaceActionDefinition & {
   icon: Component
-  priority: 'core' | 'platform'
-  expandOverlay?: boolean
 }
 
-const actionDefinitions: WorkspaceAction[] = [
-  { key: 'apps', addon: 'agents', label: 'Browse app projects', path: '/addons/agents/projects', icon: PanelsTopLeft, priority: 'core' },
-  { key: 'agents', addon: 'agents', label: 'Manage agents and automations', path: '/addons/agents', icon: Bot, priority: 'core' },
-  { key: 'worksuite', addon: 'worksuite', label: 'Open Worksuite docs, sheets & slides', path: '/addons/worksuite', icon: FileText, priority: 'core', expandOverlay: true },
-  { key: 'documents', addon: 'documents', label: 'Draft a collaborative document or spec', path: '/addons/documents', icon: FileText, priority: 'core', expandOverlay: true },
-  { key: 'slides', addon: 'slides', label: 'Create a slide deck', path: '/addons/slides', icon: Presentation, priority: 'core', expandOverlay: true },
-  { key: 'sheets', addon: 'sheets', label: 'Start a live data sheet or tracker', path: '/addons/sheets', icon: Table, priority: 'core', expandOverlay: true },
-  { key: 'edges', addon: 'edges', label: 'Connect a Kubernetes cluster or Linux server', path: '/addons/edges/connect', icon: Network, priority: 'platform', expandOverlay: true },
-  { key: 'code', addon: 'code', label: 'Browse code repositories', path: '/addons/code/repositories', icon: GitBranch, priority: 'platform', expandOverlay: true },
-  { key: 'infrastructure', addon: 'infrastructure', label: 'Browse application templates', path: '/addons/infrastructure/templates', icon: Boxes, priority: 'platform', expandOverlay: true },
-  { key: 'mcp', label: 'Connect Claude Code or Codex via MCP', path: '/mcp', icon: Terminal, priority: 'platform' },
-]
-
-const MAX_ACTIONS = 4
+const WORKSPACE_ACTION_ICONS: Record<WorkspaceActionIconKey, Component> = {
+  projects: PanelsTopLeft,
+  agents: Bot,
+  worksuite: FileText,
+  documents: FileText,
+  slides: Presentation,
+  sheets: Table,
+  edges: Network,
+  code: GitBranch,
+  infrastructure: Boxes,
+  mcp: Terminal,
+}
 
 const actions = computed(() => {
   const bound = new Set(addons.withPages.map(row => row.name))
-  const available = actionDefinitions.filter(item => !item.addon || bound.has(item.addon))
-  const core = available.filter(item => item.priority === 'core')
-  const platform = available.filter(item => item.priority === 'platform')
-  // Prioritize core creation experiences (App Studio, Documents, Slides, Sheets);
-  // fill remaining slots up to MAX_ACTIONS with bound platform add-ons and MCP.
-  const selected = core.length >= MAX_ACTIONS
-    ? core.slice(0, MAX_ACTIONS)
-    : [...core, ...platform.slice(0, MAX_ACTIONS - core.length)]
-  return selected.map(item => ({ ...item, to: scopePath(item.path) }))
+  return selectWorkspaceActions(addonName => bound.has(addonName)).map(item => ({
+    ...item,
+    icon: WORKSPACE_ACTION_ICONS[item.iconKey],
+    to: scopePath(item.path),
+  }))
 })
 
 function onActionClick(action: WorkspaceAction, event: MouseEvent) {
