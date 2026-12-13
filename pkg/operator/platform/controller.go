@@ -96,6 +96,10 @@ func SetupWithManager(mgr ctrl.Manager, subs SubReconcilers) error {
 		// Secrets the administrator wrote (a kubeconfig, a database URL, a
 		// CA), and a change to one of those has to reconcile as well.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.platformsInNamespace)).
+		// A RuntimeCluster's Gateways decide the add-on domains, which the
+		// add-on endpoint CA is constrained to: a change has to re-issue it
+		// before the add-ons issue certificates for the new domain.
+		Watches(&operatorv1alpha1.RuntimeCluster{}, handler.EnqueueRequestsFromMapFunc(r.platformsInNamespace)).
 		// A Platform being deleted waits for the objects that run for it:
 		// one of them going reconciles it.
 		Watches(&operatorv1alpha1.PlatformAddon{}, handler.EnqueueRequestsFromMapFunc(r.platformBeingDeleted)).

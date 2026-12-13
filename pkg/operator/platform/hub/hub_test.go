@@ -1074,6 +1074,46 @@ func TestExternalKCPReachesTheHubAtItsOwnAddress(t *testing.T) {
 	}
 }
 
+// An external kcp is given the add-on trust bundle by its administrator, so
+// the bundle and the add-on endpoint CA in it are kept in that mode too: the
+// infrastructure add-on issues from the CA whichever kcp it serves.
+func TestExternalKCPKeepsTheAddonEndpointTrust(t *testing.T) {
+	p := newPlatform(externalKCP())
+	infrastructure := addon("infrastructure", name)
+	infrastructure.Spec.RuntimeClusterRef = &operatorv1alpha1.LocalObjectReference{Name: "dev"}
+	cluster := &operatorv1alpha1.RuntimeCluster{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "dev"},
+		Spec: operatorv1alpha1.RuntimeClusterSpec{
+			AddonGateway: &operatorv1alpha1.RuntimeClusterAddonGateway{Name: "addons", Namespace: "envoy", BaseDomain: "addons.example.com"},
+		},
+	}
+	h := newHarness(t, adminSecret("a kubeconfig"), infrastructure, cluster)
+	h.reconcile(p)
+
+	var ca corev1.Secret
+	h.get(resources.AddonEndpointCASecretName(p), &ca)
+	block, _ := pem.Decode(ca.Data[corev1.TLSCertKey])
+	if block == nil {
+		t.Fatal("no certificate in the add-on endpoint CA Secret")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cert.PermittedDNSDomains) != 1 || cert.PermittedDNSDomains[0] != "addons.example.com" {
+		t.Errorf("the add-on endpoint CA is constrained to %v, want addons.example.com", cert.PermittedDNSDomains)
+	}
+	var trust corev1.ConfigMap
+	h.get(resources.KCPAddonTrustConfigMapName(p), &trust)
+	if n := strings.Count(trust.Data[resources.CACertKey], "BEGIN CERTIFICATE"); n != 2 {
+		t.Errorf("the trust bundle holds %d certificates, want the internal and the add-on endpoint CA", n)
+	}
+	// The hub runs no kcp here, so nothing of it restarts with the bundle.
+	if _, set := h.deployment().Spec.Template.Annotations[resources.AnnotationKCPAddonTrustHash]; set {
+		t.Error("the hub's pods carry the trust hash without embedded kcp")
+	}
+}
+
 // TestNewLeavesTheSchemeAlone pins that the sub-reconciler registers nothing:
 // the kinds it writes are in operator.NewScheme.
 func TestNewLeavesTheSchemeAlone(t *testing.T) {

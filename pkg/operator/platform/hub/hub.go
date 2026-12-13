@@ -305,16 +305,21 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 	if clientCert.RenewAt.Before(renewAt) {
 		renewAt = clientCert.RenewAt
 	}
+	// And the bundle kcp verifies the add-ons' servers by, with the add-on
+	// endpoint CA in it: kept in every mode, because the infrastructure
+	// add-on issues from that CA whichever kcp it serves. Embedded kcp
+	// mounts the bundle here; kcp-operator's shards mount it too; an
+	// external kcp is given it by the administrator.
+	domains, err := resources.AddonDomains(ctx, r.deps.Client, p)
+	if err != nil {
+		return platform.Result{}, err
+	}
+	trust, err := pki.EnsureAddonEndpointTrust(ctx, p, domains)
+	if err != nil {
+		return platform.Result{}, err
+	}
 	if in.embedded {
 		in.addonClientCertHash = clientCert.Hash
-		domains, err := resources.AddonDomains(ctx, r.deps.Client, p)
-		if err != nil {
-			return platform.Result{}, err
-		}
-		trust, err := pki.EnsureAddonEndpointTrust(ctx, p, domains)
-		if err != nil {
-			return platform.Result{}, err
-		}
 		in.addonTrustHash = trust.Hash
 		request := resources.ServingCertRequest{
 			SecretName: resources.KCPServingCertSecretName(p),
