@@ -2499,6 +2499,7 @@ onBeforeUnmount(() => {
                 :question-id="dockedQuestion.inboxID"
                 :prompt="dockedQuestion.question"
                 :questions="dockedQuestion.questions"
+                collapsible
                 :busy="approvalBusy[dockedQuestion.inboxID] === 'answer'"
                 :disabled="!!approvalBusy[dockedQuestion.inboxID]"
                 @answer="resolveApproval(dockedQuestion.inboxID, 'answer', $event)"

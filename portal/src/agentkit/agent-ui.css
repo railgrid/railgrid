@@ -1231,6 +1231,12 @@ button.k-workbench-tab {
 .k-ai-composer__add-item:hover .k-ai-composer__add-icon {
   color: var(--color-text-primary, #e9e9f2);
 }
+.k-ai-composer .assistant-rich-composer {
+  box-sizing: border-box;
+  max-height: var(--k-ai-composer-input-max-height, min(260px, 35dvh));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .k-ai-composer .assistant-rich-composer:focus-visible { outline: none; }
 .k-ai-composer:has(.assistant-rich-composer:focus-visible) { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 .k-ai-composer__footer {
@@ -1286,6 +1292,10 @@ button.k-workbench-tab {
     max-height: var(--k-ai-bar-height);
     overflow: auto;
     padding-inline-start: var(--k-ai-bar-inset);
+  }
+  & .assistant-rich-composer {
+    max-height: none;
+    overflow-y: visible;
   }
   & .k-ai-rich-editor .k-ai-composer__controls {
     position: absolute;

@@ -2273,12 +2273,11 @@ railgrid-addon-agents .agents-inbox-detail .agents-question-card {
   gap: 8px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none;
 }
 /* The detail heading already presents the single question. */
-railgrid-addon-agents .agents-inbox-detail .agents-question-card__prompt {
+railgrid-addon-agents .agents-inbox-detail .agents-question-card__header--plain {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
-railgrid-addon-agents .agents-inbox-detail .agents-question-card__custom,
-railgrid-addon-agents .agents-inbox-detail .agents-question-card__group > .agents-question-card__input {
-  padding-inline: 8px; border: 1px solid var(--color-border-default); border-radius: 8px;
+railgrid-addon-agents .agents-inbox-detail .agents-question-card__custom {
+  padding-inline: 10px; border: 1px solid var(--color-border-default); border-radius: 4px;
   background: var(--color-surface);
 }
 railgrid-addon-agents .agents-inbox-detail .agents-question-card__footer { gap: 8px; }
