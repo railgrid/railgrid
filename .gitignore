@@ -52,8 +52,6 @@ portal/dist/
 portal/.vite-cache/
 portal/node_modules/
 providers/*/portal/node_modules
-providers/app-studio/portal/dist/*
-!providers/app-studio/portal/dist/.gitkeep
 providers/quickstart/portal/dist/
 providers/infrastructure/portal/dist/
 # Compiled provider binary (go build . into the provider dir); build via

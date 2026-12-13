@@ -45,7 +45,7 @@ const (
 	StudioServiceDisabled = "Disabled"
 )
 
-// Studio is the workspace's shared App Studio services, which every project
+// Studio is the workspace's shared project services, which every project
 // uses rather than running its own: web search (one searxng for the
 // workspace, a search index has no per-project state) and a headless browser
 // for inspecting previews. Both are infrastructure Instances the Studio owns:

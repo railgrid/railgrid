@@ -49,12 +49,11 @@ import (
 // The resources verbs are on.
 const (
 	ProjectsResource = "projects"
-	SessionsResource = "sessions"
 	StudiosResource  = "studios"
 )
 
 // kinds names the kind of each resource, for the envelope.
-var kinds = map[string]string{ProjectsResource: "Project", SessionsResource: "Session", StudiosResource: "Studio"}
+var kinds = map[string]string{ProjectsResource: "Project", StudiosResource: "Studio"}
 
 // Workspace is what a verb acts through in one workspace, as the add-on.
 type Workspace struct {

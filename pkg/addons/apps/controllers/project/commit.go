@@ -72,7 +72,7 @@ const retryPendingCommitAnnotation = "apps.ai.railgrid.ai/retry-pending-commit"
 
 const (
 	repositoryCommitFailedReason     = "RepositoryCommitFailed"
-	repositoryCommitFailedMessage    = "The RepositoryCommit failed. App Studio will automatically retry these dirty source files after a 30-second cooldown."
+	repositoryCommitFailedMessage    = "The RepositoryCommit failed. Railgrid will automatically retry these dirty source files after a 30-second cooldown."
 	repositoryCommitFailedRetryDelay = 30 * time.Second
 )
 

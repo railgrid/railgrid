@@ -31,7 +31,7 @@ describe('AgentSkillsWorkbench built-in skills', () => {
             {
               id: 'system:build-app',
               name: 'build-app',
-              description: 'Build web apps in App Studio.',
+              description: 'Build web apps in Railgrid.',
               scope: 'system',
               packagePath: 'build-app',
               packageName: 'build-app',
@@ -63,7 +63,7 @@ describe('AgentSkillsWorkbench built-in skills', () => {
         skillDetail: vi.fn(async () => ({
           id: 'system:build-app',
           name: 'build-app',
-          description: 'Build web apps in App Studio.',
+          description: 'Build web apps in Railgrid.',
           scope: 'system',
           packagePath: 'build-app',
           packageName: 'build-app',
@@ -127,7 +127,7 @@ describe('AgentSkillsWorkbench built-in skills', () => {
           {
             id: 'system:build-app',
             name: 'build-app',
-            description: 'Build web apps in App Studio.',
+            description: 'Build web apps in Railgrid.',
             scope: 'system',
             packagePath: 'build-app',
             packageName: 'build-app',

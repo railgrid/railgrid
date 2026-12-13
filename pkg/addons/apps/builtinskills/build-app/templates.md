@@ -1,4 +1,4 @@
-# App Studio Templates & Component Contracts
+# Project Templates & Component Contracts
 
 Always call `apps__list_templates` first to inspect what templates exist in the workspace. When building an app, read the scaffold's root `AGENTS.md` and `package.json` with `apps__read_file`.
 

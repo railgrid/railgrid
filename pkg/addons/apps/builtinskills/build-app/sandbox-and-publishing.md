@@ -2,7 +2,7 @@
 
 ## 1. Syncing & inspecting the development sandbox
 
-Workspace file writes (`apps__write_file`, `apps__edit_file`, `apps__delete_file`) update the project's durable working copy and trigger App Studio's background reconciler:
+Workspace file writes (`apps__write_file`, `apps__edit_file`, `apps__delete_file`) update the project's durable working copy and trigger Railgrid's background reconciler:
 - Call `apps__sync_development` after completing a coherent batch of edits so changes reach the running development container immediately.
 - Call `apps__development_status` to check `developmentComponents`, sandbox running state, and the preview URL.
 - Call `apps__development_logs` (passing `component`: `"app"` for `simple-webapp`, or `"api"` / `"web"` for `application`) whenever diagnosing build/startup errors or verifying server readiness.
@@ -16,7 +16,7 @@ Workspace file writes (`apps__write_file`, `apps__edit_file`, `apps__delete_file
 
 ## 2. Repository commits & checkpoints
 
-- App Studio commits changed working-copy files to the project's repository automatically.
+- Railgrid commits changed working-copy files to the project's repository automatically.
 - Use `apps__list_checkpoints` (`project`) or `apps__get_project` to verify real committed SHAs and timestamps before citing any commit.
 - File size limits: 256 KiB per workspace UTF-8 file; up to 500 files / 48 MiB total per commit/sync bundle.
 

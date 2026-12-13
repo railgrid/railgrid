@@ -472,7 +472,7 @@ railgrid-addon-agents .agents-workbench-tabstrip { min-width: 0; max-width: 100%
   railgrid-addon-agents .agents-workbench-tab-grip { display: none; }
 }
 railgrid-addon-agents .agents-config-sec { scroll-margin-top: 12px; }
-/* Config follows the shared document pane and App Studio settings rhythm. */
+/* Config follows the shared document pane and project settings rhythm. */
 railgrid-addon-agents .agents-config-pane .agents-fieldset { padding: 0; border: 0; }
 railgrid-addon-agents .agents-config-pane .agents-radiocards { gap: 8px; }
 

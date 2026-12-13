@@ -39,8 +39,10 @@ func TestBuildAddonSkillAndUIGuideAreEmbedded(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected system:build-addon in snapshot; entries=%d warnings=%+v", len(snapshot.Entries), snapshot.Warnings)
 	}
-	if strings.Contains(entry.Content, "request_addon(") {
-		t.Fatalf("build-addon SKILL.md should not mention obsolete request_addon(")
+	for _, stale := range []string{"request_addon(", "list_addon_requests", "bind_addon", "get_runtime_logs", "replace_file", "exec_command"} {
+		if strings.Contains(entry.Content, stale) {
+			t.Fatalf("build-addon SKILL.md should not mention obsolete %s", stale)
+		}
 	}
 	for _, want := range []string{"ui-guide.md", "portal/src/agentkit", "request-development-addon"} {
 		if !strings.Contains(entry.Content, want) {

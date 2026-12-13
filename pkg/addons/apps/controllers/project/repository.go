@@ -175,7 +175,7 @@ func createRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 			"connectionRef": b.ConnectionRef,
 			"name":          name,
 			"visibility":    "private",
-			"description":   "Created by App Studio for " + p.Spec.DisplayName,
+			"description":   "Created by Railgrid for " + p.Spec.DisplayName,
 			"autoInit":      true,
 		},
 	}}

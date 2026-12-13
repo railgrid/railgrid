@@ -91,6 +91,11 @@ type Options struct {
 	// (RAILGRID_ACTIONS_EXTERNAL_URL); empty, the application is told no
 	// address to call its actions at.
 	ExternalURL string
+	// SkipGroup is the API group omitted from the workspace integration
+	// catalog (defaults to apps.ai.railgrid.ai so a Project does not
+	// integrate with Projects while still exposing agents.ai.railgrid.ai
+	// from the same export).
+	SkipGroup string
 	// CatalogTTL is how long a workspace's catalog is reused; zero is
 	// DefaultCatalogTTL.
 	CatalogTTL time.Duration
@@ -130,6 +135,9 @@ func New(opts Options) *Server {
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if strings.TrimSpace(opts.SkipGroup) == "" {
+		opts.SkipGroup = appsv1alpha1.GroupName
 	}
 	return &Server{opts: opts, catalogs: map[string]cachedCatalog{}}
 }
@@ -185,7 +193,7 @@ func (s *Server) Catalog(ctx context.Context, cluster string, p *appsv1alpha1.Pr
 	if err != nil {
 		return Catalog{}, err
 	}
-	catalog := Catalog{Entries: integrations.Build(bound, verbRules, appsv1alpha1.APIExportName), Issues: issues}
+	catalog := Catalog{Entries: integrations.Build(bound, verbRules, s.opts.SkipGroup), Issues: issues}
 	s.mu.Lock()
 	s.catalogs[cluster] = cachedCatalog{catalog: catalog, at: now}
 	s.mu.Unlock()

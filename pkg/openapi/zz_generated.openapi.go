@@ -414,7 +414,7 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonBindingUIStatus(ref common.Re
 					},
 					"development": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Development says the add-on was asked for as a development add-on (an App Studio project's sandbox): it runs for its authors alone, and cannot be approved for a workspace.",
+							Description: "Development says the add-on was asked for as a development add-on (a project's sandbox): it runs for its authors alone, and cannot be approved for a workspace.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
