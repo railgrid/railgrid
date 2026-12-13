@@ -103,7 +103,7 @@ func newHarness(t *testing.T, mutate func(*operatorv1alpha1.RuntimeCluster), rem
 	cluster := &operatorv1alpha1.RuntimeCluster{
 		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: testName, Generation: 4},
 		Spec: operatorv1alpha1.RuntimeClusterSpec{
-			KubeconfigSecretRef: operatorv1alpha1.SecretKeyReference{Name: testSecret, Key: testKey},
+			KubeconfigSecretRef: &operatorv1alpha1.SecretKeyReference{Name: testSecret, Key: testKey},
 			Kro:                 operatorv1alpha1.RuntimeClusterKro{Managed: ptr.To(true)},
 		},
 	}
@@ -235,6 +235,9 @@ func TestSecretMissing(t *testing.T) {
 	}
 	if h.connects != 0 {
 		t.Errorf("connected %d times without a kubeconfig", h.connects)
+	}
+	if cluster.Status.KubeconfigSecretRef != nil {
+		t.Errorf("status.kubeconfigSecretRef = %+v without a kubeconfig", cluster.Status.KubeconfigSecretRef)
 	}
 	if cluster.Status.ObservedGeneration != cluster.Generation {
 		t.Errorf("observedGeneration = %d, want %d", cluster.Status.ObservedGeneration, cluster.Generation)

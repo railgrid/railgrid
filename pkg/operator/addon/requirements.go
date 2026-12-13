@@ -303,6 +303,12 @@ func (r *Reconciler) resolveRuntimeCluster(ctx context.Context, p *pass) (*step,
 		s := p.unsatisfied(condition, ReasonRuntimeClusterNotReady, fmt.Sprintf("RuntimeCluster %s is not Ready: %s", cluster.Name, message))
 		return &s, nil
 	}
+	// The add-on mounts the kubeconfig the RuntimeCluster reports, which
+	// is the operator's own for a local cluster.
+	if cluster.Status.KubeconfigSecretRef == nil {
+		s := p.unsatisfied(condition, ReasonRuntimeClusterNotReady, fmt.Sprintf("RuntimeCluster %s reports no kubeconfig in status.kubeconfigSecretRef yet", cluster.Name))
+		return &s, nil
+	}
 	p.runtime = cluster
 	return nil, nil
 }

@@ -35,8 +35,9 @@ spec:
       openAPIV3Schema:
         description: |-
           RuntimeCluster is a Kubernetes cluster add-ons deploy workloads to: the
-          infrastructure add-on runs its templates there through kro. It may be the
-          hosting cluster itself or another one.
+          infrastructure add-on runs its templates there through kro. It is the
+          hosting cluster itself (spec.local) or another one
+          (spec.kubeconfigSecretRef).
         properties:
           apiVersion:
             description: |-
@@ -118,9 +119,10 @@ spec:
                   rule: '!has(self.version) || !has(self.managed) || self.managed'
               kubeconfigSecretRef:
                 description: |-
-                  KubeconfigSecretRef holds a kubeconfig for the cluster. It must be
+                  KubeconfigSecretRef holds a kubeconfig for another cluster. It must be
                   allowed to install kro when spec.kro.managed is true, and its server
-                  must be reachable from the hosting cluster's pods.
+                  must be reachable from the hosting cluster's pods. Exactly one of this
+                  and Local is set.
                 properties:
                   key:
                     description: Key is the key in the Secret's data.
@@ -136,9 +138,30 @@ spec:
                 - key
                 - name
                 type: object
-            required:
-            - kubeconfigSecretRef
+              local:
+                description: |-
+                  Local makes the cluster the hosting cluster, the one the operator runs
+                  on. The operator provisions the add-ons' access itself and writes the
+                  kubeconfig for it: `local: {}` is all it takes. Exactly one of this and
+                  KubeconfigSecretRef is set.
+                properties:
+                  serviceAccountName:
+                    description: |-
+                      ServiceAccountName is an account the administrator brings, already
+                      granted what the add-ons need on the cluster; the operator grants it
+                      nothing. Unset, the operator creates the account
+                      runtimecluster-<name> and binds it to cluster-admin (the
+                      infrastructure add-on applies whatever its templates hold), and
+                      removes both with the RuntimeCluster. That needs the operator chart's
+                      rbac.localRuntimeCluster.
+                    maxLength: 253
+                    type: string
+                type: object
             type: object
+            x-kubernetes-validations:
+            - message: set exactly one of kubeconfigSecretRef (another cluster) and
+                local (the hosting cluster)
+              rule: has(self.kubeconfigSecretRef) != has(self.local)
           status:
             description: RuntimeClusterStatus is what the operator observed.
             properties:
@@ -207,6 +230,26 @@ spec:
               kroVersion:
                 description: KroVersion is the kro release found running on the cluster.
                 type: string
+              kubeconfigSecretRef:
+                description: |-
+                  KubeconfigSecretRef is the kubeconfig add-ons use for the cluster:
+                  spec.kubeconfigSecretRef, or with spec.local the Secret the operator
+                  writes. It is set once the operator could read it.
+                properties:
+                  key:
+                    description: Key is the key in the Secret's data.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  name:
+                    description: Name is the Secret's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - key
+                - name
+                type: object
               observedGeneration:
                 description: ObservedGeneration is the generation the conditions describe.
                 format: int64

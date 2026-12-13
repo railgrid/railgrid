@@ -271,7 +271,25 @@ A `PlatformAddon` is named after the add-on it runs. The infrastructure
 add-on runs tenant workloads through kro on a `RuntimeCluster`, which may be
 this cluster or another one.
 
-The kubeconfig must carry its credentials inline: a token or
+On this cluster nothing has to be prepared. The operator creates a
+ServiceAccount for the add-ons, binds it to `cluster-admin` and writes the
+kubeconfig itself (with `rbac.localRuntimeCluster`, on by default):
+
+```yaml
+apiVersion: operator.railgrid.ai/v1alpha1
+kind: RuntimeCluster
+metadata:
+  name: local
+  namespace: railgrid
+spec:
+  local: {}
+  # Optional: an account of your own, already granted what the add-ons need,
+  # instead of the one the operator provisions.
+  #   local: {serviceAccountName: runtime-cluster}
+```
+
+For another cluster, give it a kubeconfig. The kubeconfig must carry its
+credentials inline: a token or
 `client-certificate-data`, and `certificate-authority-data`. One that names
 files or runs a command (`exec`) is refused.
 `kubectl config view --minify --flatten` produces the inline form.
@@ -310,8 +328,9 @@ spec:
     name: apps
 ```
 
-The infrastructure add-on acts on that cluster with this kubeconfig alone,
-so its credential must be allowed, cluster-wide: to create, label and
+The infrastructure add-on acts on that cluster with this kubeconfig alone
+(or, on a local cluster with an account of your own, as that account), so
+its credential must be allowed, cluster-wide: to create, label and
 **delete** namespaces (each workspace's runtime namespace goes with its last
 Instance); to get, create, update, delete and **list/watch** Secrets (the
 copies it bridges are watched, filtered by label); to get and update
@@ -434,7 +453,9 @@ objects. It does not delete:
 - **kro and the workloads on a runtime cluster.** Deleting a
   `RuntimeCluster`, or setting its `spec.kro.managed` to false, changes
   nothing on that cluster: kro is not uninstalled, managed or not, because
-  removing its CRDs would delete the tenants' instances.
+  removing its CRDs would delete the tenants' instances. What goes is the
+  access the operator provisioned for a `local: {}` one: its ServiceAccount,
+  token, kubeconfig and `cluster-admin` binding.
 
 ## Known limitations
 

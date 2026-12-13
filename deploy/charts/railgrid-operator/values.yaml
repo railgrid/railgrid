@@ -18,7 +18,8 @@ replicaCount: 1
 #   cluster    Platforms in every namespace; a ClusterRole and ClusterRoleBinding.
 #              The operator caches, and so may read, every Secret of the cluster.
 #   namespace  Platforms of one namespace (--watch-namespace); a Role and
-#              RoleBinding in that namespace and nothing cluster-wide.
+#              RoleBinding in that namespace and nothing cluster-wide but
+#              rbac.localRuntimeCluster.
 scope: cluster
 # With scope: namespace, the namespace that is watched. Empty: the release's.
 # Another namespace has to exist before the chart is installed.
@@ -44,6 +45,13 @@ rbac:
   gatewayAPI: true
   kcpOperator: true
   certManager: true
+  # A RuntimeCluster with `local: {}` is the hosting cluster: the operator
+  # creates a ServiceAccount for the add-ons and binds it to cluster-admin.
+  # This is the one grant outside the watched namespaces, with either scope:
+  # a ClusterRole that may create, change and delete ClusterRoleBindings and
+  # bind cluster-admin, and nothing else. false: a local RuntimeCluster names
+  # an account of the administrator's (spec.local.serviceAccountName).
+  localRuntimeCluster: true
 
 serviceAccount:
   create: true

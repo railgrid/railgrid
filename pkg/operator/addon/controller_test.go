@@ -1101,12 +1101,15 @@ func TestInfrastructureNeedsAReadyRuntimeCluster(t *testing.T) {
 		return &operatorv1alpha1.RuntimeCluster{
 			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "runtime", Generation: 4},
 			Spec: operatorv1alpha1.RuntimeClusterSpec{
-				KubeconfigSecretRef: operatorv1alpha1.SecretKeyReference{Name: "runtime-kubeconfig", Key: "value"},
+				KubeconfigSecretRef: &operatorv1alpha1.SecretKeyReference{Name: "runtime-kubeconfig", Key: "value"},
 				Gateway: &operatorv1alpha1.RuntimeClusterGateway{
 					Name: "apps", Namespace: "gateways", AppBaseDomain: "apps.example.com", PublicPort: ptr.To[int32](8443),
 				},
 			},
-			Status: operatorv1alpha1.RuntimeClusterStatus{Conditions: readyCondition(4, status)},
+			Status: operatorv1alpha1.RuntimeClusterStatus{
+				Conditions:          readyCondition(4, status),
+				KubeconfigSecretRef: &operatorv1alpha1.SecretKeyReference{Name: "runtime-kubeconfig", Key: "value"},
+			},
 		}
 	}
 
@@ -1129,6 +1132,16 @@ func TestInfrastructureNeedsAReadyRuntimeCluster(t *testing.T) {
 		h.wantCondition("infrastructure", requirements, metav1.ConditionFalse, ReasonRuntimeClusterNotReady)
 		if len(h.jobs(componentInit)) != 0 {
 			t.Fatal("init ran without a runtime cluster")
+		}
+	})
+	t.Run("ready without a kubeconfig in its status", func(t *testing.T) {
+		c := cluster(metav1.ConditionTrue)
+		c.Status.KubeconfigSecretRef = nil
+		h := newHarness(t, testAddon("infrastructure", withRef), c)
+		h.reconcile("infrastructure")
+		condition := h.wantCondition("infrastructure", requirements, metav1.ConditionFalse, ReasonRuntimeClusterNotReady)
+		if !strings.Contains(condition.Message, "status.kubeconfigSecretRef") {
+			t.Fatalf("unexpected message: %s", condition.Message)
 		}
 	})
 	t.Run("ready", func(t *testing.T) {

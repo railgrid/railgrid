@@ -19,8 +19,13 @@ limitations under the License.
 // infrastructure add-on runs tenant Instances through kro. Each pass the
 // controller
 //
-//   - builds a client from the kubeconfig in spec.kubeconfigSecretRef and
-//     asks the cluster for its version (Reachable);
+//   - builds a client from the cluster's kubeconfig and asks the cluster for
+//     its version (Reachable). The kubeconfig is the administrator's Secret
+//     in spec.kubeconfigSecretRef, for another cluster; or, with
+//     spec.local, one the controller writes for the hosting cluster: it
+//     keeps a token Secret of the ServiceAccount spec.local names and a
+//     kubeconfig for the in-cluster address of the API server made of it.
+//     Either way status.kubeconfigSecretRef names it, for the add-ons;
 //   - with spec.kro.managed, applies the kro release this operator is pinned
 //     to (KroVersion) and waits for its controller and its
 //     ResourceGraphDefinition CRD; without it, only looks for a kro that is
@@ -29,8 +34,8 @@ limitations under the License.
 //     (GatewayReady). The Gateway is the administrator's: nothing of the
 //     Gateway API is installed here.
 //
-// The cluster is outside the hosting cluster and cannot be watched from the
-// manager's cache, so the controller polls it with RequeueAfter: every
+// The cluster is, in general, outside the hosting cluster and cannot be
+// watched from the manager's cache, so the controller polls it with RequeueAfter: every
 // recheckInterval while all is well, sooner while kro rolls out, and with a
 // growing delay while something fails. That delay is derived from how long
 // the failing condition has been failing, so nothing about a cluster is kept
@@ -49,12 +54,12 @@ package runtimecluster
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -134,8 +139,9 @@ func SetupWithManager(mgr ctrl.Manager) error {
 		// A pass talks to another cluster, so the controller's own status
 		// write must not start the next one.
 		For(&operatorv1alpha1.RuntimeCluster{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		// The kubeconfig Secret is the administrator's, not owned: a change
-		// to a Secret reconciles the RuntimeClusters that name it.
+		// A change to a Secret reconciles the RuntimeClusters that read it:
+		// the administrator's kubeconfig Secret, or with spec.local the
+		// token Secret the cluster fills and the kubeconfig made of it.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.clustersUsingSecret)).
 		// A RuntimeCluster being deleted waits for the add-ons that name it.
 		Watches(&operatorv1alpha1.PlatformAddon{}, handler.EnqueueRequestsFromMapFunc(r.clusterBeingDeleted)).
@@ -164,7 +170,8 @@ func (r *Reconciler) clusterBeingDeleted(ctx context.Context, obj client.Object)
 const ReasonInUse = "InUse"
 
 // finalize holds a RuntimeCluster being deleted while a PlatformAddon names
-// it, and releases it once none does. Nothing on the cluster is removed.
+// it, and releases it once none does. Nothing on the cluster is removed but
+// the access the operator provisioned for a local one.
 func (r *Reconciler) finalize(ctx context.Context, cluster *operatorv1alpha1.RuntimeCluster) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(cluster, operatorv1alpha1.Finalizer) {
 		return ctrl.Result{}, nil
@@ -191,12 +198,18 @@ func (r *Reconciler) finalize(ctx context.Context, cluster *operatorv1alpha1.Run
 		}
 		return ctrl.Result{}, nil
 	}
+	// The account the operator provisioned may no longer act on the
+	// cluster; the account and the Secrets go with the RuntimeCluster.
+	if provisioned(cluster) {
+		if err := r.unprovision(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	controllerutil.RemoveFinalizer(cluster, operatorv1alpha1.Finalizer)
 	return ctrl.Result{}, client.IgnoreNotFound(r.client.Update(ctx, cluster))
 }
 
-// clustersUsingSecret maps a Secret to the RuntimeClusters whose kubeconfig
-// it holds.
+// clustersUsingSecret maps a Secret to the RuntimeClusters that read it.
 func (r *Reconciler) clustersUsingSecret(ctx context.Context, obj client.Object) []reconcile.Request {
 	var clusters operatorv1alpha1.RuntimeClusterList
 	if err := r.client.List(ctx, &clusters, client.InNamespace(obj.GetNamespace())); err != nil {
@@ -205,7 +218,7 @@ func (r *Reconciler) clustersUsingSecret(ctx context.Context, obj client.Object)
 	}
 	var requests []reconcile.Request
 	for i := range clusters.Items {
-		if clusters.Items[i].Spec.KubeconfigSecretRef.Name != obj.GetName() {
+		if !slices.Contains(secretNames(&clusters.Items[i]), obj.GetName()) {
 			continue
 		}
 		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
@@ -280,27 +293,25 @@ func (r *Reconciler) reconcile(ctx context.Context, cluster *operatorv1alpha1.Ru
 		}
 	}
 
-	// A kubeconfig that is missing or unusable is fixed by writing the
-	// Secret, which is watched: there is nothing to poll for.
-	ref := cluster.Spec.KubeconfigSecretRef
-	var secret corev1.Secret
-	if err := r.client.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: ref.Name}, &secret); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, fmt.Errorf("reading the kubeconfig Secret %s/%s: %w", cluster.Namespace, ref.Name, err)
-		}
-		unreachable(ReasonKubeconfigSecretNotFound, fmt.Sprintf("Secret %s does not exist", ref.Name))
-		return ctrl.Result{}, nil
+	kubeconfig, ref, problem, err := r.kubeconfig(ctx, cluster)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	kubeconfig := secret.Data[ref.Key]
-	if len(kubeconfig) == 0 {
-		unreachable(ReasonKubeconfigInvalid, fmt.Sprintf("Secret %s has no key %q, or it is empty", ref.Name, ref.Key))
+	if problem != nil {
+		status.KubeconfigSecretRef = nil
+		unreachable(problem.reason, problem.message)
+		if problem.poll {
+			return ctrl.Result{RequeueAfter: retryAfter(status.Conditions, operatorv1alpha1.RuntimeClusterConditionReachable, retryMax)}, nil
+		}
 		return ctrl.Result{}, nil
 	}
 	config, err := restConfigFromKubeconfig(kubeconfig)
 	if err != nil {
+		status.KubeconfigSecretRef = nil
 		unreachable(ReasonKubeconfigInvalid, fmt.Sprintf("Key %q of Secret %s cannot be used: %v", ref.Key, ref.Name, err))
 		return ctrl.Result{}, nil
 	}
+	status.KubeconfigSecretRef = &ref
 
 	remote, err := r.connect(config)
 	if err == nil {
