@@ -114,11 +114,12 @@ const gateBlocked = computed(() => !!gate.value && gate.value.access !== 'Allowe
 const expectedCheckEnabled = computed(() => catalogReady.value && !!addon.value && !gateBlocked.value && !failure.value)
 const expectedObjectNotice = useExpectedObjectCheck(expectedCheckEnabled)
 const agentThreadReturn = useAgentThreadReturn()
-const claimedThreadReturn = shallowRef<{ element: HTMLElement; path: string; token: symbol } | null>(null)
+const claimedThreadReturn = shallowRef<{ element: HTMLElement; path: string; tokens: Set<symbol> } | null>(null)
 const addonOwnsThreadReturn = computed(() =>
   !!claimedThreadReturn.value &&
   claimedThreadReturn.value.element === element &&
-  claimedThreadReturn.value.path === `${name.value}/${subPath.value}`,
+  claimedThreadReturn.value.path === `${name.value}/${subPath.value}` &&
+  claimedThreadReturn.value.tokens.size > 0,
 )
 const agentThreadReturnHref = computed(() => (agentThreadReturn.value ? router.resolve(agentThreadReturn.value).href : ''))
 function goBackToThread(): void {
@@ -264,9 +265,20 @@ function buildAgentThreadReturn(current: number, addonName: string, currentSubPa
     claim: () => {
       if (current !== epoch || !targetEl) return
       const token = Symbol('thread-return-claim')
-      claimedThreadReturn.value = { element: targetEl, path: routeKey, token }
+      const existing = claimedThreadReturn.value
+      const tokens = existing && existing.element === targetEl && existing.path === routeKey
+        ? new Set(existing.tokens)
+        : new Set<symbol>()
+      tokens.add(token)
+      claimedThreadReturn.value = { element: targetEl, path: routeKey, tokens }
       return () => {
-        if (claimedThreadReturn.value?.token === token) claimedThreadReturn.value = null
+        const cur = claimedThreadReturn.value
+        if (!cur || cur.element !== targetEl || cur.path !== routeKey || !cur.tokens.has(token)) return
+        const remaining = new Set(cur.tokens)
+        remaining.delete(token)
+        claimedThreadReturn.value = remaining.size > 0
+          ? { element: targetEl, path: routeKey, tokens: remaining }
+          : null
       }
     },
   }

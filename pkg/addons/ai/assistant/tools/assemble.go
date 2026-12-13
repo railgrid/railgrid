@@ -102,16 +102,56 @@ func Assemble(tools []Tool, a Assembly) ([]Tool, error) {
 			return nil, fmt.Errorf("two tools are named %s", tool.Name)
 		}
 		seen[tool.Name] = true
-		wrapped := tool
-		if a.Ledger != nil {
-			wrapped = a.Ledger.Wrap(wrapped)
-		}
-		for i := len(a.Middleware) - 1; i >= 0; i-- {
-			wrapped = a.Middleware[i](wrapped)
-		}
-		out = append(out, withApproval(wrapped, tool, approver, a.Ledger))
+		out = append(out, wrapTool(tool, approver, a))
 	}
 	return out, nil
+}
+
+// AssembleUsable validates tools, normalizes/repairs schemas with PrepareSchema,
+// skips invalid, duplicate, or unrepairable tools (returning a bounded reason
+// string per skipped tool), and wraps the usable tools with approval,
+// middleware, and ledger.
+func AssembleUsable(tools []Tool, a Assembly) (assembled []Tool, skipped []string) {
+	approver := a.Approver
+	if approver == nil {
+		approver = DefaultApprover
+	}
+	seen := make(map[string]bool, len(tools))
+	assembled = make([]Tool, 0, len(tools))
+	for _, tool := range tools {
+		label := tool.Name
+		if label == "" {
+			label = "<unnamed>"
+		}
+		if err := tool.Validate(); err != nil {
+			skipped = append(skipped, fmt.Sprintf("%s (%v)", label, err))
+			continue
+		}
+		if seen[tool.Name] {
+			skipped = append(skipped, fmt.Sprintf("%s (duplicate tool name)", tool.Name))
+			continue
+		}
+		normalized, err := PrepareSchema(tool.SchemaOrEmpty())
+		if err != nil {
+			skipped = append(skipped, fmt.Sprintf("%s (%v)", tool.Name, err))
+			continue
+		}
+		tool.Schema = normalized
+		seen[tool.Name] = true
+		assembled = append(assembled, wrapTool(tool, approver, a))
+	}
+	return assembled, skipped
+}
+
+func wrapTool(tool Tool, approver Approver, a Assembly) Tool {
+	wrapped := tool
+	if a.Ledger != nil {
+		wrapped = a.Ledger.Wrap(wrapped)
+	}
+	for i := len(a.Middleware) - 1; i >= 0; i-- {
+		wrapped = a.Middleware[i](wrapped)
+	}
+	return withApproval(wrapped, tool, approver, a.Ledger)
 }
 
 // withApproval asks approver about every call of tool, unless the call is

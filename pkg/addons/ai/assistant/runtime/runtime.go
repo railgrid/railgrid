@@ -267,6 +267,12 @@ type EventSink interface {
 	Event(ctx context.Context, typ assistant.EventType, data json.RawMessage) error
 }
 
+// NoticeSink is a Sink that records a turn notice in the transcript. A
+// runtime asks for it with a type assertion; a Sink without it is not told.
+type NoticeSink interface {
+	Notice(ctx context.Context, text string) error
+}
+
 // Runtime executes turns.
 type Runtime interface {
 	// Start runs a fresh turn.
