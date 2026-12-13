@@ -61,7 +61,7 @@ func testSideQuestionAdapter(t *testing.T) (*Adapter, assistantstore.Store) {
 		ObjectMeta: metav1.ObjectMeta{Name: "openai"},
 		Spec: aiv1alpha1.ModelProviderSpec{
 			Type:      aiv1alpha1.ModelProviderOpenAI,
-			SecretRef: aiv1alpha1.SecretKeyRef{Name: "api-key"},
+			SecretRef: &aiv1alpha1.SecretKeyRef{Name: "api-key"},
 		},
 	}
 	primary := &aiv1alpha1.Model{

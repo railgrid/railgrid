@@ -1,0 +1,1074 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package antigravity
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+)
+
+func TestHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_FAKE_AGY") != "1" {
+		return
+	}
+	args := os.Args[1:]
+	for i, a := range args {
+		if a == "--" {
+			args = args[i+1:]
+			break
+		}
+	}
+	os.Exit(runFakeAgy(args))
+}
+
+func runFakeAgy(args []string) int {
+	if len(args) > 0 && args[0] == "--version" {
+		fmt.Println("agy 1.5.16")
+		return 0
+	}
+	scenario := os.Getenv("FAKE_AGY_SCENARIO")
+	stateDir := os.Getenv("FAKE_AGY_STATE_DIR")
+	if stateDir != "" {
+		_ = os.WriteFile(filepath.Join(stateDir, "args.json"), mustMarshal(args), 0o600)
+		_ = os.WriteFile(filepath.Join(stateDir, "env.json"), mustMarshal(os.Environ()), 0o600)
+		if gac := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); gac != "" {
+			if data, err := os.ReadFile(gac); err == nil {
+				_ = os.WriteFile(filepath.Join(stateDir, "seen-adc.json"), data, 0o600)
+			}
+		}
+		if home := os.Getenv("HOME"); home != "" {
+			settingsPath := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+			if data, err := os.ReadFile(settingsPath); err == nil {
+				_ = os.WriteFile(filepath.Join(stateDir, "seen-settings.json"), data, 0o600)
+			}
+			hostMarker := filepath.Join(home, "host-oauth-token.txt")
+			if _, err := os.Stat(hostMarker); err == nil {
+				_ = os.WriteFile(filepath.Join(stateDir, "saw-host-marker"), []byte("1"), 0o600)
+			}
+		}
+	}
+
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 4096), 2<<20)
+	var requests []map[string]any
+	sessionID := "agy-sess-1"
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var req map[string]any
+		if json.Unmarshal([]byte(line), &req) != nil {
+			return 2
+		}
+		requests = append(requests, req)
+		if stateDir != "" {
+			_ = os.WriteFile(filepath.Join(stateDir, "requests.json"), mustMarshal(requests), 0o600)
+		}
+		method, _ := req["method"].(string)
+		id := req["id"]
+		switch method {
+		case "initialize":
+			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"protocolVersion": 1}})
+		case "session/list":
+			switch scenario {
+			case "probe-login-required":
+				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
+			case "probe-hang-if-token-present":
+				if home := os.Getenv("HOME"); home != "" {
+					if _, err := os.Stat(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")); err == nil {
+						time.Sleep(5 * time.Second)
+						continue
+					}
+				}
+				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessions": []any{}}})
+			default:
+				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessions": []any{}}})
+			}
+		case "session/new":
+			result := map[string]any{"sessionId": sessionID}
+			if scenario == "accept-edits" {
+				result["configOptions"] = []map[string]any{{
+					"id":           "mode",
+					"currentValue": "default",
+					"options":      []map[string]any{{"value": "default"}, {"value": "accept-edits"}},
+				}}
+			}
+			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+		case "session/resume":
+			params, _ := req["params"].(map[string]any)
+			sid, _ := params["sessionId"].(string)
+			if scenario == "missing-session" {
+				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32002, "message": "session not found"}})
+				continue
+			}
+			if scenario == "foreign-session" {
+				sid = "foreign-sess-999"
+			}
+			sessionID = sid
+			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessionId": sessionID}})
+		case "session/set_config_option":
+			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
+		case "session/prompt":
+			switch scenario {
+			case "auth-required":
+				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
+			case "permission-allow", "permission-deny":
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "perm-1",
+					"method":  "session/request_permission",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"toolCall": map[string]any{
+							"toolCallId": "tc-1",
+							"title":      "Bash",
+							"kind":       "execute",
+							"rawInput":   map[string]any{"command": "echo hi"},
+						},
+						"options": []map[string]any{
+							{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
+							{"optionId": "reject-once", "name": "Reject once", "kind": "reject_once"},
+						},
+					},
+				})
+				if !scanner.Scan() {
+					return 3
+				}
+				var permResp map[string]any
+				_ = json.Unmarshal(scanner.Bytes(), &permResp)
+				if stateDir != "" {
+					_ = os.WriteFile(filepath.Join(stateDir, "perm-response.json"), mustMarshal(permResp), 0o600)
+				}
+				outcome, _ := permResp["result"].(map[string]any)["outcome"].(map[string]any)
+				chosen, _ := outcome["optionId"].(string)
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "verdict=" + chosen},
+						},
+					},
+				})
+				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"stopReason": "end_turn"}})
+			case "elicitation":
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "elicit-1",
+					"method":  "elicitation/create",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"message":   "Which target environment?",
+						"questions": []map[string]any{{"id": "env", "prompt": "Which target environment?"}},
+					},
+				})
+			case "cancel":
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "waiting"},
+						},
+					},
+				})
+				if !scanner.Scan() {
+					return 0
+				}
+				var cancelMsg map[string]any
+				_ = json.Unmarshal(scanner.Bytes(), &cancelMsg)
+				if stateDir != "" {
+					_ = os.WriteFile(filepath.Join(stateDir, "cancel-msg.json"), mustMarshal(cancelMsg), 0o600)
+				}
+				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"stopReason": "cancelled"}})
+			case "echo-secret":
+				secret := os.Getenv("GEMINI_API_KEY")
+				if secret == "" {
+					secret = "none"
+				}
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "leaked=" + secret},
+						},
+					},
+				})
+				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"stopReason": "end_turn"}})
+			case "unknown-request":
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "srv-req-1",
+					"method":  "fs/read_text_file",
+					"params":  map[string]any{"sessionId": sessionID, "path": "/etc/hosts"},
+				})
+				if !scanner.Scan() {
+					return 4
+				}
+				var errResp map[string]any
+				_ = json.Unmarshal(scanner.Bytes(), &errResp)
+				if stateDir != "" {
+					_ = os.WriteFile(filepath.Join(stateDir, "unknown-req-resp.json"), mustMarshal(errResp), 0o600)
+				}
+				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"stopReason": "end_turn"}})
+			case "permission-cancel":
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "perm-cancel-1",
+					"method":  "session/request_permission",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"toolCall":  map[string]any{"toolCallId": "tc-1", "title": "Bash"},
+						"options": []map[string]any{
+							{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
+							{"optionId": "reject-once", "name": "Reject once", "kind": "reject_once"},
+						},
+					},
+				})
+				if scanner.Scan() {
+					if stateDir != "" {
+						_ = os.WriteFile(filepath.Join(stateDir, "perm-cancel-resp.json"), scanner.Bytes(), 0o600)
+					}
+				}
+			case "flood-early-exit":
+				for i := 0; i < 200; i++ {
+					writeRPC(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/update",
+						"params": map[string]any{
+							"sessionId": sessionID,
+							"update": map[string]any{
+								"sessionUpdate": "agent_message_chunk",
+								"content":       map[string]any{"type": "text", "text": "x"},
+							},
+						},
+					})
+				}
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "elicit-flood",
+					"method":  "elicitation/create",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"message":   "Stop early?",
+					},
+				})
+			case "clarification-usage":
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content": map[string]any{
+								"type": "text",
+								"text": harness.ClarificationOpen + "\nWhich region?\n" + harness.ClarificationClose,
+							},
+						},
+					},
+				})
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      id,
+					"result": map[string]any{
+						"stopReason": "end_turn",
+						"usage":      map[string]any{"inputTokens": 123, "outputTokens": 45},
+					},
+				})
+			case "large-output":
+				big := strings.Repeat("a", 80<<10)
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": big},
+						},
+					},
+				})
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      id,
+					"result": map[string]any{
+						"stopReason": "end_turn",
+						"usage":      map[string]any{"inputTokens": 999, "outputTokens": 88},
+					},
+				})
+			case "multiline-adc-secret":
+				gac, _ := os.ReadFile(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+				var doc map[string]any
+				_ = json.Unmarshal(gac, &doc)
+				pk, _ := doc["private_key"].(string)
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "key=" + pk},
+						},
+					},
+				})
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "elicit-sec",
+					"method":  "elicitation/create",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"message":   "Confirm with " + pk,
+						"questions": []map[string]any{{
+							"id":     "q1",
+							"prompt": "Prompt " + pk,
+							"options": []map[string]any{{
+								"label":       "Label " + pk,
+								"description": "Desc " + pk,
+							}},
+						}},
+					},
+				})
+			default:
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "tc-1",
+							"title":         "ReadFile",
+							"status":        "in_progress",
+							"rawInput":      map[string]any{"path": "README.md"},
+						},
+					},
+				})
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "tc-1",
+							"status":        "completed",
+							"rawOutput":     map[string]any{"ok": true},
+						},
+					},
+				})
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "done"},
+						},
+					},
+				})
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      id,
+					"result": map[string]any{
+						"stopReason": "end_turn",
+						"usage":      map[string]any{"inputTokens": 42, "outputTokens": 7},
+					},
+				})
+			}
+		}
+	}
+	if scenario == "nonzero-exit-after-turn" {
+		return 1
+	}
+	return 0
+}
+
+func writeRPC(v any) {
+	b, _ := json.Marshal(v)
+	fmt.Println(string(b))
+}
+
+func mustMarshal(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func fakeAgyBinary(t *testing.T, scenario string) (binary string, stateDir string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	stateDir = filepath.Join(dir, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(dir, "agy")
+	script := fmt.Sprintf("#!/bin/sh\nexport GO_WANT_FAKE_AGY=1\nexport FAKE_AGY_SCENARIO=%q\nexport FAKE_AGY_STATE_DIR=%q\nexec %q -test.run=^TestHelperProcess$ -- \"$@\"\n", scenario, stateDir, exe)
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return wrapper, stateDir
+}
+
+func TestProbeHostAuthStates(t *testing.T) {
+	t.Run("disabled", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "success")
+		info, err := New(Config{Binary: bin, Home: t.TempDir(), AllowHostAuth: false}).Probe(context.Background())
+		if err != nil {
+			t.Fatalf("Probe: %v", err)
+		}
+		if !info.Ready || info.Version != "1.5.16" || info.HostAuth != "disabled" {
+			t.Fatalf("info = %+v", info)
+		}
+	})
+	t.Run("login_required", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "probe-login-required")
+		info, err := New(Config{Binary: bin, Home: t.TempDir(), AllowHostAuth: true}).Probe(context.Background())
+		if err != nil {
+			t.Fatalf("Probe: %v", err)
+		}
+		if !info.Ready || info.HostAuth != "login_required" {
+			t.Fatalf("info = %+v", info)
+		}
+	})
+	t.Run("ready", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "success")
+		info, err := New(Config{Binary: bin, Home: t.TempDir(), AllowHostAuth: true}).Probe(context.Background())
+		if err != nil {
+			t.Fatalf("Probe: %v", err)
+		}
+		if !info.Ready || info.HostAuth != "ready" {
+			t.Fatalf("info = %+v", info)
+		}
+	})
+}
+
+func TestRunHostAuthOptInAndCredentialIsolation(t *testing.T) {
+	t.Run("host auth rejected when disabled", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "success")
+		res, err := New(Config{Binary: bin, Home: t.TempDir(), AllowHostAuth: false}).Run(context.Background(), harness.Launch{
+			AttemptID:    "a1",
+			Workdir:      t.TempDir(),
+			Instructions: "hello",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityHost},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if res.Phase != "failed" || !strings.Contains(res.Blocker, "not enabled") {
+			t.Fatalf("res = %+v", res)
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, "requests.json")); err == nil {
+			t.Fatal("agy should not have been launched when host auth is disabled")
+		}
+	})
+
+	t.Run("host auth succeeds when enabled", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "success")
+		home := t.TempDir()
+		if err := os.WriteFile(filepath.Join(home, "host-oauth-token.txt"), []byte("host-session"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var events []harness.Event
+		res, err := New(Config{Binary: bin, Home: home, AllowHostAuth: true}).Run(context.Background(), harness.Launch{
+			AttemptID:       "a2",
+			Workdir:         t.TempDir(),
+			Instructions:    "hello",
+			Model:           "gemini-4-neon",
+			ReasoningEffort: "xhigh",
+			Credential:      harness.Credential{Kind: harness.CredentialAntigravityHost},
+		}, func(e harness.Event) error {
+			events = append(events, e)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if res.Phase != "completed" || res.SessionID != "agy-sess-1" {
+			t.Fatalf("res = %+v", res)
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, "saw-host-marker")); err != nil {
+			t.Fatalf("host auth turn did not use host home: %v", err)
+		}
+		if len(events) == 0 {
+			t.Fatal("expected emitted events")
+		}
+	})
+
+	t.Run("apikey isolates from host home and redacts key", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "echo-secret")
+		home := t.TempDir()
+		if err := os.WriteFile(filepath.Join(home, "host-oauth-token.txt"), []byte("host-session"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		var events []harness.Event
+		res, err := New(Config{Binary: bin, Home: home, AllowHostAuth: true}).Run(context.Background(), harness.Launch{
+			AttemptID:    "a3",
+			Workdir:      t.TempDir(),
+			Instructions: "hello",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaSuperSecretKey"},
+		}, func(e harness.Event) error {
+			mu.Lock()
+			events = append(events, e)
+			mu.Unlock()
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if res.Phase != "completed" {
+			t.Fatalf("res = %+v", res)
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, "saw-host-marker")); err == nil {
+			t.Fatal("apikey launch saw host home OAuth marker!")
+		}
+		rawSettings, err := os.ReadFile(filepath.Join(stateDir, "seen-settings.json"))
+		if err != nil || !strings.Contains(string(rawSettings), `"modelProvider": "gemini"`) {
+			t.Fatalf("apikey settings = %q, err=%v", rawSettings, err)
+		}
+		for _, e := range events {
+			if strings.Contains(e.Message, "AIzaSuperSecretKey") || strings.Contains(string(e.Data), "AIzaSuperSecretKey") {
+				t.Fatalf("secret leaked in event: %+v", e)
+			}
+		}
+	})
+
+	t.Run("adc materializes ephemeral file and cleans up", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "success")
+		home := t.TempDir()
+		if err := os.WriteFile(filepath.Join(home, "host-oauth-token.txt"), []byte("host-session"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		adcJSON := `{"type":"service_account","project_id":"proj-1","private_key":"secret-key-material"}`
+		res, err := New(Config{Binary: bin, Home: home, AllowHostAuth: true}).Run(context.Background(), harness.Launch{
+			AttemptID:    "a4",
+			Workdir:      t.TempDir(),
+			Instructions: "hello",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityADC, Value: adcJSON},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if res.Phase != "completed" {
+			t.Fatalf("res = %+v", res)
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, "saw-host-marker")); err == nil {
+			t.Fatal("adc launch saw host home OAuth marker!")
+		}
+		seenADC, err := os.ReadFile(filepath.Join(stateDir, "seen-adc.json"))
+		if err != nil || !strings.Contains(string(seenADC), "proj-1") {
+			t.Fatalf("seen-adc = %q, err=%v", seenADC, err)
+		}
+		envRaw, _ := os.ReadFile(filepath.Join(stateDir, "env.json"))
+		if !strings.Contains(string(envRaw), "AGY_ADC_AUTH=true") || !strings.Contains(string(envRaw), "GOOGLE_CLOUD_PROJECT=proj-1") {
+			t.Fatalf("env missing ADC variables: %s", envRaw)
+		}
+		var envList []string
+		_ = json.Unmarshal(envRaw, &envList)
+		for _, kv := range envList {
+			if after, ok := strings.CutPrefix(kv, "GOOGLE_APPLICATION_CREDENTIALS="); ok {
+				if _, err := os.Stat(after); !os.IsNotExist(err) {
+					t.Fatalf("ephemeral ADC file was not deleted: %s", after)
+				}
+			}
+		}
+	})
+}
+
+func TestRunPermissionsClarificationMCPResumeAndCancel(t *testing.T) {
+	t.Run("permission asker allow and unattended deny", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "permission-allow")
+		var asked harness.PermissionRequest
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "p1",
+			Workdir:      t.TempDir(),
+			Instructions: "run cmd",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "k"},
+			Permissions: permissionFunc(func(_ context.Context, req harness.PermissionRequest) (harness.PermissionVerdict, error) {
+				asked = req
+				return harness.PermissionVerdict{Allow: true}, nil
+			}),
+		}, nil)
+		if err != nil || res.Phase != "completed" {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		if asked.Tool != "Bash" || !strings.Contains(asked.Input, "echo hi") {
+			t.Fatalf("asked = %+v", asked)
+		}
+		permResp, _ := os.ReadFile(filepath.Join(stateDir, "perm-response.json"))
+		if !strings.Contains(string(permResp), `"allow-once"`) {
+			t.Fatalf("perm response = %s", permResp)
+		}
+
+		// Without PermissionAsker, must deny automatically.
+		bin2, stateDir2 := fakeAgyBinary(t, "permission-deny")
+		res2, err := New(Config{Binary: bin2, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "p2",
+			Workdir:      t.TempDir(),
+			Instructions: "run cmd",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "k"},
+		}, nil)
+		if err != nil || res2.Phase != "completed" {
+			t.Fatalf("res2=%+v err=%v", res2, err)
+		}
+		permResp2, _ := os.ReadFile(filepath.Join(stateDir2, "perm-response.json"))
+		if !strings.Contains(string(permResp2), `"reject-once"`) {
+			t.Fatalf("unattended perm response = %s", permResp2)
+		}
+	})
+
+	t.Run("elicitation maps to clarification needs_input", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "elicitation")
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "e1",
+			Workdir:      t.TempDir(),
+			Instructions: "deploy",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "k"},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if res.Phase != "needs_input" || res.Clarification == nil || !strings.Contains(res.Clarification.Text, "Which target environment") {
+			t.Fatalf("res = %+v", res)
+		}
+	})
+
+	t.Run("resume and mcp servers", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "success")
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "r1",
+			Workdir:      t.TempDir(),
+			SessionID:    "sess-prev",
+			Instructions: "continue",
+			Credential: harness.Credential{
+				Kind:       harness.CredentialAntigravityAPIKey,
+				Value:      "k",
+				MCPServers: []harness.MCPServer{{Name: "agent", URL: "https://mcp.example/sse", Token: "tok-123"}},
+			},
+		}, nil)
+		if err != nil || res.Phase != "completed" || res.SessionID != "sess-prev" {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		rawReqs, _ := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+		if !strings.Contains(string(rawReqs), `"session/resume"`) || !strings.Contains(string(rawReqs), `"Bearer tok-123"`) {
+			t.Fatalf("requests = %s", rawReqs)
+		}
+	})
+
+	t.Run("foreign session on resume is rejected", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "foreign-session")
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "r2",
+			Workdir:      t.TempDir(),
+			SessionID:    "sess-prev",
+			Instructions: "continue",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "k"},
+		}, nil)
+		if err != nil || res.Phase != "failed" || !strings.Contains(res.Blocker, "foreign session") {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("host auth error returns actionable needs_input", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "auth-required")
+		res, err := New(Config{Binary: bin, Home: t.TempDir(), AllowHostAuth: true}).Run(context.Background(), harness.Launch{
+			AttemptID:    "h1",
+			Workdir:      t.TempDir(),
+			Instructions: "hi",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityHost},
+		}, nil)
+		if err != nil || res.Phase != "needs_input" || !strings.Contains(res.Blocker, "railgrid-agent harness login antigravity") {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("cancel sends session/cancel", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "cancel")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(ctx, harness.Launch{
+			AttemptID:    "c1",
+			Workdir:      t.TempDir(),
+			Instructions: "wait",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+		}, func(e harness.Event) error {
+			if e.Type == "message" {
+				cancel()
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if res.Phase != "cancelled" {
+			t.Fatalf("res = %+v, want cancelled", res)
+		}
+		rawCancel, err := os.ReadFile(filepath.Join(stateDir, "cancel-msg.json"))
+		if err != nil || !strings.Contains(string(rawCancel), `"session/cancel"`) {
+			t.Fatalf("cancel msg = %s, err=%v", rawCancel, err)
+		}
+	})
+}
+
+func TestIteration1RegressionFixes(t *testing.T) {
+	t.Run("unknown server request receives JSON-RPC -32601 error", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "unknown-request")
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "unk-1",
+			Workdir:      t.TempDir(),
+			Instructions: "hi",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+		}, nil)
+		if err != nil || res.Phase != "completed" {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		resp, err := os.ReadFile(filepath.Join(stateDir, "unknown-req-resp.json"))
+		if err != nil || !strings.Contains(string(resp), `-32601`) {
+			t.Fatalf("unknown req resp = %s, err=%v", resp, err)
+		}
+	})
+
+	t.Run("cancelled permission request responds with cancelled outcome", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "permission-cancel")
+		ctx, cancel := context.WithCancel(context.Background())
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(ctx, harness.Launch{
+			AttemptID:    "pc-1",
+			Workdir:      t.TempDir(),
+			Instructions: "hi",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+			Permissions: permissionFunc(func(_ context.Context, _ harness.PermissionRequest) (harness.PermissionVerdict, error) {
+				cancel()
+				return harness.PermissionVerdict{}, context.Canceled
+			}),
+		}, nil)
+		if err != nil || res.Phase != "cancelled" {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		raw, err := os.ReadFile(filepath.Join(stateDir, "perm-cancel-resp.json"))
+		if err != nil || !strings.Contains(string(raw), `"cancelled"`) {
+			t.Fatalf("perm cancel resp = %s, err=%v", raw, err)
+		}
+	})
+
+	t.Run("flooded stdout with early exit closes cleanly", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "flood-early-exit")
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "fld-1",
+			Workdir:      t.TempDir(),
+			Instructions: "hi",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+		}, nil)
+		if err != nil || res.Phase != "needs_input" {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("clarification marker still emits result with usage", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "clarification-usage")
+		var events []harness.Event
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "cu-1",
+			Workdir:      t.TempDir(),
+			Instructions: "hi",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+		}, func(e harness.Event) error {
+			events = append(events, e)
+			return nil
+		})
+		if err != nil || res.Phase != "needs_input" || res.Clarification == nil {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		var sawNeedsInput, sawResultWithUsage bool
+		for _, e := range events {
+			if e.Type == "needs_input" {
+				sawNeedsInput = true
+			}
+			if e.Type == "result" && strings.Contains(string(e.Data), `"input_tokens":123`) {
+				sawResultWithUsage = true
+			}
+		}
+		if !sawNeedsInput || !sawResultWithUsage {
+			t.Fatalf("events = %+v", events)
+		}
+	})
+
+	t.Run("large result text keeps bounded result payload with usage", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "large-output")
+		var events []harness.Event
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "big-1",
+			Workdir:      t.TempDir(),
+			Instructions: "hi",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+		}, func(e harness.Event) error {
+			events = append(events, e)
+			return nil
+		})
+		if err != nil || res.Phase != "completed" {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		var sawResult bool
+		for _, e := range events {
+			if e.Type == "result" {
+				sawResult = true
+				if !strings.Contains(string(e.Data), `"type":"result"`) || !strings.Contains(string(e.Data), `"input_tokens":999`) {
+					t.Fatalf("result payload lost structure or usage: %s", string(e.Data))
+				}
+			}
+		}
+		if !sawResult {
+			t.Fatal("missing result event")
+		}
+	})
+
+	t.Run("redacts multiline ADC private_key in JSON data and clarification questions", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "multiline-adc-secret")
+		adcJSON := `{"type":"service_account","project_id":"proj-1","private_key":"-----BEGIN KEY-----\nSECRET_LINE_1\nSECRET_LINE_2\n-----END KEY-----\n"}`
+		var events []harness.Event
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "sec-1",
+			Workdir:      t.TempDir(),
+			Instructions: "hi",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityADC, Value: adcJSON},
+		}, func(e harness.Event) error {
+			events = append(events, e)
+			return nil
+		})
+		if err != nil || res.Phase != "needs_input" || res.Clarification == nil {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		if strings.Contains(res.Blocker, "SECRET_LINE_1") ||
+			strings.Contains(res.Clarification.Text, "SECRET_LINE_1") ||
+			strings.Contains(res.Clarification.Questions[0].Prompt, "SECRET_LINE_1") ||
+			strings.Contains(res.Clarification.Questions[0].Options[0].Label, "SECRET_LINE_1") ||
+			strings.Contains(res.Clarification.Questions[0].Options[0].Description, "SECRET_LINE_1") {
+			t.Fatalf("secret leaked in result clarification: %+v", res.Clarification)
+		}
+		for _, e := range events {
+			if strings.Contains(string(e.Data), "SECRET_LINE_1") || strings.Contains(e.Message, "SECRET_LINE_1") {
+				t.Fatalf("escaped secret leaked in event: %+v", e)
+			}
+		}
+	})
+
+	t.Run("accept-edits config option is applied when advertised", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "accept-edits")
+		res, err := New(Config{Binary: bin, Home: t.TempDir(), PermissionMode: PermissionAcceptEdits}).Run(context.Background(), harness.Launch{
+			AttemptID:    "ae-1",
+			Workdir:      t.TempDir(),
+			Instructions: "hi",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+		}, nil)
+		if err != nil || res.Phase != "completed" {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		rawReqs, _ := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+		if !strings.Contains(string(rawReqs), `"configId":"mode"`) || !strings.Contains(string(rawReqs), `"value":"accept-edits"`) {
+			t.Fatalf("requests missing accept-edits mode config option: %s", rawReqs)
+		}
+	})
+
+	t.Run("Probe and ProbeHostAuth pass --log-file and invalidate cache on token change", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "success")
+		home := t.TempDir()
+		adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: true}).(*Adapter)
+		if _, err := adapter.Probe(context.Background()); err != nil {
+			t.Fatalf("Probe: %v", err)
+		}
+		argsRaw, _ := os.ReadFile(filepath.Join(stateDir, "args.json"))
+		if !strings.Contains(string(argsRaw), `"--log-file"`) {
+			t.Fatalf("Probe did not pass --log-file: %s", argsRaw)
+		}
+
+		// Warm cache, remove requests.json, verify cached call avoids spawning.
+		if got := adapter.ProbeHostAuth(context.Background()); got != hostAuthReady {
+			t.Fatalf("first ProbeHostAuth = %q, want ready", got)
+		}
+		_ = os.Remove(filepath.Join(stateDir, "requests.json"))
+		if got := adapter.ProbeHostAuth(context.Background()); got != hostAuthReady {
+			t.Fatalf("cached ProbeHostAuth = %q, want ready", got)
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, "requests.json")); err == nil {
+			t.Fatal("cached ProbeHostAuth unexpectedly spawned agy")
+		}
+
+		// Touching oauth token invalidates cache immediately.
+		cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(cliDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cliDir, "antigravity-oauth-token"), []byte("tok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := adapter.ProbeHostAuth(context.Background()); got != hostAuthReady {
+			t.Fatalf("invalidated ProbeHostAuth = %q, want ready", got)
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, "requests.json")); err != nil {
+			t.Fatalf("token change did not invalidate ProbeHostAuth cache: %v", err)
+		}
+	})
+
+	t.Run("ProbeHostAuth preserves prior ready state on transient timeout", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "probe-hang-if-token-present")
+		home := t.TempDir()
+		adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: true}).(*Adapter)
+		info, err := adapter.Probe(context.Background())
+		if err != nil {
+			t.Fatalf("Probe: %v", err)
+		}
+		if info.HostAuth != hostAuthReady {
+			t.Fatalf("initial HostAuth = %q, want ready", info.HostAuth)
+		}
+
+		// Force cache invalidation via token write, then trigger a probe timeout.
+		cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(cliDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cliDir, "antigravity-oauth-token"), []byte("tok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		if got := adapter.ProbeHostAuth(ctx); got != hostAuthReady {
+			t.Fatalf("ProbeHostAuth on timeout = %q, want preserved %q", got, hostAuthReady)
+		}
+	})
+
+	t.Run("completed turn ignores non-zero child exit after stdin closes", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "nonzero-exit-after-turn")
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "a-nonzero",
+			Workdir:      t.TempDir(),
+			Instructions: "hello",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "k"},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if res.Phase != "completed" || res.SessionID != "agy-sess-1" {
+			t.Fatalf("res = %+v, want completed agy-sess-1", res)
+		}
+	})
+
+	t.Run("ensureHomeDir inspects .gemini and .agents subdirs while allowing agy-managed trees", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			rel  string
+		}{
+			{name: "antigravity-cli mcp_config.json", rel: filepath.Join(".gemini", "antigravity-cli", "mcp_config.json")},
+			{name: "antigravity-cli hooks.json", rel: filepath.Join(".gemini", "antigravity-cli", "hooks.json")},
+			{name: "antigravity-cli plugins dir", rel: filepath.Join(".gemini", "antigravity-cli", "plugins")},
+			{name: ".gemini hooks.json", rel: filepath.Join(".gemini", "hooks.json")},
+			{name: ".agents mcp_config.json", rel: filepath.Join(".agents", "mcp_config.json")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				full := filepath.Join(home, tc.rel)
+				if strings.HasSuffix(tc.name, "dir") {
+					if err := os.MkdirAll(full, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(full, []byte("{}"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := ensureHomeDir(home); err == nil || !strings.Contains(err.Error(), "interactive configuration") {
+					t.Fatalf("ensureHomeDir(%s) = %v, want interactive configuration error", tc.rel, err)
+				}
+			})
+		}
+
+		t.Run("symlink inside .gemini/antigravity-cli", func(t *testing.T) {
+			home := t.TempDir()
+			cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+			if err := os.MkdirAll(cliDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), filepath.Join(cliDir, "linked")); err != nil {
+				t.Fatal(err)
+			}
+			if err := ensureHomeDir(home); err == nil || !strings.Contains(err.Error(), "symlink") {
+				t.Fatalf("ensureHomeDir symlink = %v, want symlink error", err)
+			}
+		})
+
+		t.Run("agy-managed config and builtin trees allowed", func(t *testing.T) {
+			home := t.TempDir()
+			for _, dir := range []string{
+				filepath.Join(home, ".gemini", "config"),
+				filepath.Join(home, ".gemini", "antigravity-cli", "builtin", "plugins"),
+			} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(home, ".gemini", "config", "mcp_config.json"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := ensureHomeDir(home); err != nil {
+				t.Fatalf("ensureHomeDir unexpectedly rejected agy-managed layout: %v", err)
+			}
+		})
+	})
+
+	t.Run("writeRunnerSettings refuses symlinked settings dir or file", func(t *testing.T) {
+		home := t.TempDir()
+		target := t.TempDir()
+		if err := os.Symlink(target, filepath.Join(home, ".gemini")); err != nil {
+			t.Fatal(err)
+		}
+		a := &Adapter{}
+		if err := a.writeRunnerSettings(home, "gemini"); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error for .gemini, got %v", err)
+		}
+	})
+}
+
+type permissionFunc func(context.Context, harness.PermissionRequest) (harness.PermissionVerdict, error)
+
+func (f permissionFunc) AskPermission(ctx context.Context, req harness.PermissionRequest) (harness.PermissionVerdict, error) {
+	return f(ctx, req)
+}

@@ -31,6 +31,7 @@ type Info struct {
 	SandboxMode string   `json:"sandboxMode,omitempty"`
 	Version     string   `json:"version"`
 	Ready       bool     `json:"ready"`
+	HostAuth    string   `json:"hostAuth,omitempty"`
 	Reasons     []string `json:"reasons,omitempty"`
 }
 
@@ -50,6 +51,15 @@ const (
 	// CredentialCodexAuth is a Codex login session file, materialized as the
 	// home's auth.json for the duration of one launch.
 	CredentialCodexAuth CredentialKind = "codex-auth"
+	// CredentialAntigravityAPIKey is a Gemini Developer API key, injected as
+	// GEMINI_API_KEY with modelProvider=gemini in an isolated home.
+	CredentialAntigravityAPIKey CredentialKind = "antigravity-apikey"
+	// CredentialAntigravityADC is a Google Cloud Application Default Credentials
+	// JSON document, materialized as a 0600 temp file for one launch.
+	CredentialAntigravityADC CredentialKind = "antigravity-adc"
+	// CredentialAntigravityHost is an explicit sentinel requesting the edge's
+	// opted-in host-managed Antigravity login, carrying an empty Value.
+	CredentialAntigravityHost CredentialKind = "antigravity-host"
 )
 
 // Credential is the caller's harness identity for ONE launch.
@@ -109,7 +119,9 @@ type EnvironmentVariable struct {
 }
 
 // Empty reports whether c carries nothing to inject.
-func (c Credential) Empty() bool { return c.Kind == "" || c.Value == "" }
+func (c Credential) Empty() bool {
+	return c.Kind == "" || (c.Kind != CredentialAntigravityHost && c.Value == "")
+}
 
 // Launch identifies one worker attempt and the thread turn it should execute.
 //
@@ -236,4 +248,11 @@ type Emit func(Event) error
 type Adapter interface {
 	Probe(context.Context) (Info, error)
 	Run(context.Context, Launch, Emit) (Result, error)
+}
+
+// HostAuthProber is optionally implemented by adapters that support
+// opt-in host-managed authentication and can refresh host auth status
+// without restarting the runner.
+type HostAuthProber interface {
+	ProbeHostAuth(context.Context) string
 }

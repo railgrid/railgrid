@@ -296,7 +296,7 @@ defineExpose({ focusComposer })
             <div class="agents-zero-step-copy">
               <span class="agents-zero-step-title">Create a Harness agent</span>
               <p class="agents-zero-step-desc">
-                Run Claude Code or Codex directly — brings its own model runtime without workspace AI setup.
+                Run Claude Code, Codex, or Antigravity directly — brings its own model runtime without workspace AI setup.
               </p>
             </div>
           </div>

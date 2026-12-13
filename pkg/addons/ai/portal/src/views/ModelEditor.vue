@@ -324,10 +324,9 @@ const submitLabel = computed(() => {
               :show-refresh="!harness"
               :refreshing="refreshing"
               :disabled="busy"
-              :empty-text="harness ? (connection.type === 'codex' ? 'Codex cannot list models; enter the exact ID above.' : 'Type a Claude alias or exact model ID above.') : undefined"
+              :empty-text="harness ? (connection.type === 'codex' ? 'Codex cannot list models; enter the exact ID above.' : connection.type === 'antigravity' ? 'Antigravity cannot list models; enter the Gemini model ID above (e.g. gemini-4-carbon-low).' : 'Type a Claude alias or exact model ID above.') : undefined"
               @refresh="refreshModels"
             />
-
             <template v-if="refreshFailure">
               <InlineNotification tone="warning" :message="`${refreshFailure.error} You can still enter a model ID manually.`" />
               <TechnicalDetails compact :diagnostic="refreshFailure.technicalDiagnostic" />

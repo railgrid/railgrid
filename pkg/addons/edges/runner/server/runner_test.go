@@ -905,3 +905,202 @@ func TestHTTPStartRejectsReasoningEffort(t *testing.T) {
 		})
 	}
 }
+
+func TestHarnessCredentialOfAntigravity(t *testing.T) {
+	if _, err := harnessCredentialOf(nil); err == nil {
+		t.Fatal("expected nil harnessCredential to be rejected")
+	}
+	for _, tc := range []struct {
+		name    string
+		cred    runner.HarnessCredential
+		wantErr string
+	}{
+		{name: "host-empty", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityHost)}},
+		{name: "host-nonempty", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityHost), Value: "secret"}, wantErr: "must not carry"},
+		{name: "apikey-ok", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityAPIKey), Value: "AIzaSyTest"}},
+		{name: "apikey-empty", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityAPIKey)}, wantErr: "empty"},
+		{name: "apikey-newline", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityAPIKey), Value: "a\nb"}, wantErr: "whitespace"},
+		{name: "adc-ok", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityADC), Value: "{\n  \"type\": \"authorized_user\"\n}"}},
+		{name: "adc-bad-json", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityADC), Value: "not-json"}, wantErr: "JSON object"},
+		{name: "adc-array", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityADC), Value: "[]"}, wantErr: "JSON object"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := harnessCredentialOf(&tc.cred)
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("unexpected error: %v", err)
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
+			case tc.wantErr == "" && got.Empty():
+				t.Fatalf("converted credential unexpectedly Empty(): %+v", got)
+			}
+		})
+	}
+}
+
+type hostAuthRefreshingAdapter struct {
+	fakeAdapter
+	state     atomic.Pointer[string]
+	calls     atomic.Int32
+	gate      chan struct{}
+	started   chan struct{}
+	startOnce sync.Once
+}
+
+func (a *hostAuthRefreshingAdapter) Probe(context.Context) (harness.Info, error) {
+	return harness.Info{Name: "antigravity", Version: "1.5.16", Ready: true, HostAuth: *a.state.Load()}, nil
+}
+
+func (a *hostAuthRefreshingAdapter) ProbeHostAuth(ctx context.Context) string {
+	a.calls.Add(1)
+	if a.started != nil {
+		a.startOnce.Do(func() { close(a.started) })
+	}
+	if a.gate != nil {
+		select {
+		case <-a.gate:
+		case <-ctx.Done():
+			return ""
+		}
+	}
+	return *a.state.Load()
+}
+
+func TestCapabilitiesRefreshesHostAuth(t *testing.T) {
+	initial := "login_required"
+	ready := "ready"
+	adapter := &hostAuthRefreshingAdapter{}
+	adapter.state.Store(&initial)
+	r, err := New(Config{RunnerID: "host-auth-test", StateDir: t.TempDir(), Token: "test-token", Listen: "127.0.0.1:0"}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	if got := r.Capabilities().Harnesses[0].HostAuth; got != "login_required" {
+		t.Fatalf("initial HostAuth = %q, want login_required", got)
+	}
+	adapter.state.Store(&ready)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := r.Capabilities().Harnesses[0].HostAuth; got == "ready" {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("refreshed HostAuth = %q, want ready", r.Capabilities().Harnesses[0].HostAuth)
+}
+
+func TestCapabilitiesNonBlockingDuringSlowHostAuthProbe(t *testing.T) {
+	initial := "login_required"
+	ready := "ready"
+	adapter := &hostAuthRefreshingAdapter{
+		gate:    make(chan struct{}),
+		started: make(chan struct{}),
+	}
+	adapter.state.Store(&initial)
+	r, err := New(Config{RunnerID: "host-auth-slow", StateDir: t.TempDir(), Token: "test-token", Listen: "127.0.0.1:0"}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	start := time.Now()
+	first := r.Capabilities()
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("first Capabilities blocked for %v", elapsed)
+	}
+	if first.Harnesses[0].HostAuth != "login_required" {
+		t.Fatalf("first HostAuth = %q, want login_required", first.Harnesses[0].HostAuth)
+	}
+	select {
+	case <-adapter.started:
+	case <-time.After(time.Second):
+		t.Fatal("background host-auth probe did not start")
+	}
+
+	// Subsequent calls while a refresh is in flight stay non-blocking and coalesced.
+	for range 5 {
+		callStart := time.Now()
+		got := r.Capabilities()
+		if elapsed := time.Since(callStart); elapsed > 100*time.Millisecond {
+			t.Fatalf("coalesced Capabilities blocked for %v", elapsed)
+		}
+		if got.Harnesses[0].HostAuth != "login_required" {
+			t.Fatalf("coalesced HostAuth = %q, want login_required", got.Harnesses[0].HostAuth)
+		}
+	}
+	if calls := adapter.calls.Load(); calls != 1 {
+		t.Fatalf("ProbeHostAuth call count = %d, want 1", calls)
+	}
+
+	adapter.state.Store(&ready)
+	close(adapter.gate)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := r.Capabilities().Harnesses[0].HostAuth; got == "ready" {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("HostAuth did not update to ready after gate released: %q", r.Capabilities().Harnesses[0].HostAuth)
+}
+
+func TestCloseCancelsInFlightHostAuthProbe(t *testing.T) {
+	initial := "login_required"
+	adapter := &hostAuthRefreshingAdapter{
+		gate:    make(chan struct{}),
+		started: make(chan struct{}),
+	}
+	adapter.state.Store(&initial)
+	r, err := New(Config{RunnerID: "host-auth-close", StateDir: t.TempDir(), Token: "test-token", Listen: "127.0.0.1:0"}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_ = r.Capabilities()
+	select {
+	case <-adapter.started:
+	case <-time.After(time.Second):
+		t.Fatal("background host-auth probe did not start")
+	}
+	done := make(chan error, 1)
+	go func() { done <- r.Close() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Close returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close hung waiting on in-flight host-auth probe")
+	}
+}
+
+func TestStartWithReasoningEffortDoesNotProbeHostAuth(t *testing.T) {
+	source, commit := testGitSource(t)
+	ready := "ready"
+	adapter := &hostAuthRefreshingAdapter{}
+	adapter.state.Store(&ready)
+	r, err := New(Config{
+		RunnerID: "test-runner",
+		Version:  "test",
+		StateDir: t.TempDir(),
+		Token:    "test-token",
+		Listen:   "127.0.0.1:0",
+		Repositories: map[string]RepositoryConfig{
+			"repo": {Source: source, BaseCommit: commit},
+		},
+	}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	req := testStartRequest(commit)
+	req.RequiredHarness = ""
+	req.ReasoningEffort = "high"
+	if _, err := r.Start(context.Background(), req); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if calls := adapter.calls.Load(); calls != 0 {
+		t.Fatalf("Start with ReasoningEffort triggered %d ProbeHostAuth calls, want 0", calls)
+	}
+}

@@ -3,8 +3,9 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import pickerSource from './components/ModelPickerList.vue?raw'
 import modelEditorSource from './views/ModelEditor.vue?raw'
+import providerDetailSource from './views/ProviderDetail.vue?raw'
 import providerEditorSource from './views/ProviderEditor.vue?raw'
-import { presetFor, CLAUDE_CODE_KEYS, PROVIDER_PRESETS, providerPreset } from './conn-defs'
+import { presetFor, ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, PROVIDER_PRESETS, providerPreset } from './conn-defs'
 import { endpointInputError, isValidEndpoint } from './endpoint'
 import { failedProbe, presentModelProbeResult } from './model-probe-result'
 import {
@@ -28,6 +29,7 @@ function compileScript(source: string): string {
 
 const compiledPicker = compileScript(pickerSource)
 const compiledModelEditor = compileScript(modelEditorSource)
+const compiledProviderDetail = compileScript(providerDetailSource)
 const compiledProviderEditor = compileScript(providerEditorSource)
 
 describe('ModelPickerList', () => {
@@ -268,6 +270,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'defineEmits',
       'api',
       'errorMessage',
+      'ANTIGRAVITY_CREDENTIAL_OPTIONS',
       'CLAUDE_CODE_KEYS',
       'PROVIDER_PRESETS',
       'providerPreset',
@@ -303,6 +306,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
         testProvider,
       },
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
+      ANTIGRAVITY_CREDENTIAL_OPTIONS,
       CLAUDE_CODE_KEYS,
       PROVIDER_PRESETS,
       providerPreset,
@@ -438,6 +442,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'defineEmits',
       'api',
       'errorMessage',
+      'ANTIGRAVITY_CREDENTIAL_OPTIONS',
       'CLAUDE_CODE_KEYS',
       'PROVIDER_PRESETS',
       'providerPreset',
@@ -473,6 +478,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
         testProvider: vi.fn(async () => ({ ok: true, models: ['gpt-5', 'gpt-4.1'] })),
       },
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
+      ANTIGRAVITY_CREDENTIAL_OPTIONS,
       CLAUDE_CODE_KEYS,
       PROVIDER_PRESETS,
       providerPreset,
@@ -512,5 +518,83 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       ['gpt-4.1', false],
     ])
     expect(emitPE).toHaveBeenCalledWith('saved', 'openai', ['gpt-5', 'gpt-4.1'])
+  })
+
+  it('requires a new credential when switching an antigravity provider between apiKey and adc.json in ProviderDetail', async () => {
+    const providerObj = ref({
+      name: 'agy',
+      uid: 'uid-agy',
+      type: 'antigravity',
+      authMode: 'secret',
+      secretName: 'agy-key',
+      secretKey: 'apiKey',
+      endpoint: '',
+      models: [],
+      ready: true,
+    })
+    const updateProvider = vi.fn(async () => undefined)
+    const testProvider = vi.fn(async () => ({ ok: true, models: [] }))
+    const pd = new Function(
+      'computed',
+      'ref',
+      'watch',
+      'defineProps',
+      'defineEmits',
+      'api',
+      'errorMessage',
+      'ANTIGRAVITY_CREDENTIAL_OPTIONS',
+      'CLAUDE_CODE_KEYS',
+      'presetFor',
+      'endpointInputError',
+      'isValidEndpoint',
+      'failedProbe',
+      'presentModelProbeResult',
+      'addonHref',
+      'isHarness',
+      'PROVIDER_TYPE_LABELS',
+      'useRead',
+      'confirmDialog',
+      'toast',
+      'isKubeNotFound',
+      `${compiledProviderDetail}
+      return { antigravityMode, credential, saveError, save }`,
+    )(
+      computed,
+      ref,
+      watch,
+      () => ({ name: 'agy' }),
+      () => vi.fn(),
+      {
+        getProvider: vi.fn(),
+        listModels: vi.fn(),
+        updateProvider,
+        testProvider,
+        deleteProvider: vi.fn(),
+      },
+      (e: unknown) => (e instanceof Error ? e.message : String(e)),
+      ANTIGRAVITY_CREDENTIAL_OPTIONS,
+      CLAUDE_CODE_KEYS,
+      presetFor,
+      endpointInputError,
+      isValidEndpoint,
+      failedProbe,
+      presentModelProbeResult,
+      () => '/ai',
+      isHarness,
+      {},
+      (fn: unknown) => (fn === undefined ? undefined : { value: providerObj, error: ref(''), loading: ref(false), reload: vi.fn(async () => undefined) }),
+      vi.fn(async () => true),
+      vi.fn(),
+      () => false,
+    )
+
+    await nextTick()
+    expect(pd.antigravityMode.value).toBe('apiKey')
+    pd.antigravityMode.value = 'adc.json'
+    await pd.save()
+
+    expect(pd.saveError.value).toContain('Enter the new credential')
+    expect(updateProvider).not.toHaveBeenCalled()
+    expect(testProvider).not.toHaveBeenCalled()
   })
 })

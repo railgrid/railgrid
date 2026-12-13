@@ -22,7 +22,7 @@ import ConfigSaveFeedback from '../components/ConfigSaveFeedback.vue'
 import SecretHandoff from '../components/SecretHandoff.vue'
 import type { Route } from '../routes'
 import type { AppStore } from '../store'
-import { MODEL_PROVIDER_CODEX } from '../agent-config'
+import { supportsHarnessReasoningEffort } from '../agent-config'
 import { AUTONOMY_MODES, BACKEND_MODES, useAgentConfig } from '../vue/useAgentConfig'
 import AgentsWorkbenchSection from './AgentsWorkbenchSection.vue'
 import AgentDelegationConfig from '../components/AgentDelegationConfig.vue'
@@ -352,17 +352,17 @@ const {
                 <label :id="domID('agent-harness-credential-label')" :for="domID('agent-harness-credential-input')">Harness credential *</label>
                 <FormSelect :id="domID('agent-harness-credential-input')" v-model="harnessCredential" :options="harnessCredentialOptions" :required="true" :labelledby="domID('agent-harness-credential-label')" :invalid="Boolean(harnessError) && Boolean(harnessEdge) && !harnessCredential" :describedby="domID('agent-harness-credential-hint')" />
                 <span v-if="harnessModelList.length === 0" class="agents-hint">No harness credentials yet.
-                  <a :href="aiPageHref(api.ctx, 'providers')" target="_blank" rel="noopener noreferrer" class="k-btn k-btn--ghost">Add a Claude Code or Codex provider in AI (new tab)</a>
+                  <a :href="aiPageHref(api.ctx, 'providers')" target="_blank" rel="noopener noreferrer" class="k-btn k-btn--ghost">Add a Claude Code, Codex, or Antigravity provider in AI (new tab)</a>
                   <button type="button" class="k-btn k-btn--ghost" :disabled="modelSlice.loading" @click="store.refresh('models'); store.refresh('modelProviders')">Check again</button>
                 </span>
-                <span :id="domID('agent-harness-credential-hint')" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness} — decided by this credential’s provider.` : 'A claude-code Model means Claude Code; a codex one means Codex.' }}</span>
+                <span :id="domID('agent-harness-credential-hint')" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness} — decided by this credential’s provider.` : 'A claude-code Model means Claude Code; codex means Codex; antigravity means Antigravity.' }}</span>
               </div>
             </div>
             <div class="agents-grid2">
-              <label v-if="selectedHarnessProvider === MODEL_PROVIDER_CODEX">
+              <label v-if="supportsHarnessReasoningEffort(selectedHarnessProvider)">
                 <span :id="domID('agent-harness-effort-label')">Reasoning effort</span>
                 <input :id="domID('agent-harness-effort')" pattern="[a-z][a-z0-9_-]*" v-model="harnessReasoningEffort" class="k-input" placeholder="Harness default" maxlength="32" :aria-labelledby="domID('agent-harness-effort-label')" :aria-describedby="domID('agent-harness-effort-hint')" />
-                <span :id="domID('agent-harness-effort-hint')" class="agents-hint">Codex only. Enter an effort supported by the selected model, such as max. Leave blank for the harness default.</span>
+                <span :id="domID('agent-harness-effort-hint')" class="agents-hint">Codex and Antigravity. Enter an effort supported by the selected model, such as max. Leave blank for the harness default.</span>
               </label>
               <label>
                 <span :id="domID('agent-harness-workspace-label')">Working directory</span>

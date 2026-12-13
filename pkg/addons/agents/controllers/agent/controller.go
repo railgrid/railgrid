@@ -50,6 +50,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
@@ -130,6 +132,7 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		Watches(&rbacv1.ClusterRole{}, ownerOf).
 		Watches(&rbacv1.ClusterRoleBinding{}, ownerOf).
 		Watches(&aiv1alpha1.Model{}, shared.AgentsNaming(func(s *agentsv1alpha1.AgentSpec) []string { return s.Models() })).
+		Watches(&aiv1alpha1.ModelProvider{}, agentsForModelProvider).
 		Watches(&aiv1alpha1.ToolConnection{}, shared.AgentsNaming(func(s *agentsv1alpha1.AgentSpec) []string { return s.ToolConnections() })).
 		Watches(&aiv1alpha1.Skill{}, shared.AgentsNaming(skills)).
 		Watches(&agentsv1alpha1.Channel{}, shared.AgentsNaming(channels)).
@@ -164,6 +167,44 @@ func edges(s *agentsv1alpha1.AgentSpec) []string {
 		return []string{h.EdgeRef.Name}
 	}
 	return nil
+}
+
+// agentsForModelProvider enqueues Agents whose referenced Models depend on the
+// changed ModelProvider (e.g. when a provider switches between secret and host auth).
+func agentsForModelProvider(name multicluster.ClusterName, cl cluster.Cluster) mchandler.EventHandler {
+	return mchandler.ForCluster(handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		return requestsForModelProvider(ctx, cl.GetClient(), obj.GetName())
+	}), name)
+}
+
+func requestsForModelProvider(ctx context.Context, c client.Reader, providerName string) []reconcile.Request {
+	var models aiv1alpha1.ModelList
+	if err := c.List(ctx, &models); err != nil {
+		return nil
+	}
+	matchedModels := make(map[string]struct{})
+	for i := range models.Items {
+		if models.Items[i].Spec.ProviderRef.Name == providerName {
+			matchedModels[models.Items[i].Name] = struct{}{}
+		}
+	}
+	if len(matchedModels) == 0 {
+		return nil
+	}
+	var agents agentsv1alpha1.AgentList
+	if err := c.List(ctx, &agents); err != nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range agents.Items {
+		for _, ref := range agents.Items[i].Spec.Models() {
+			if _, ok := matchedModels[ref]; ok {
+				requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: agents.Items[i].Name}})
+				break
+			}
+		}
+	}
+	return requests
 }
 
 // otherAgentsOnChannels enqueues the other Agents that share a Channel with
@@ -422,7 +463,7 @@ func (r *Reconciler) models(ctx context.Context, c client.Client, agent *agentsv
 			}
 			if !provider.Spec.Type.Harness() {
 				return shared.Fail(agentsv1alpha1.ReasonNotAHarnessCredential,
-					fmt.Sprintf("Model %q is served by a %s provider; a Harness runtime needs a claude-code or codex one", name, provider.Spec.Type)), nil
+					fmt.Sprintf("Model %q is served by a %s provider; a Harness runtime needs a claude-code, codex, or antigravity one", name, provider.Spec.Type)), nil
 			}
 		}
 	}
@@ -490,9 +531,10 @@ func resolveChannels(ctx context.Context, c client.Client, agent *agentsv1alpha1
 }
 
 // backendReady is whether a harness Agent's edge is there and reports the
-// harness its Model logs in to (claude for claude-code, codex for codex)
-// ready in status.harnesses. A Model that is no harness credential is
-// ModelUsable's to report.
+// harness its Model logs in to (claude for claude-code, codex for codex,
+// antigravity for antigravity) ready in status.harnesses. When the Model uses
+// host-managed auth, the edge must also report hostAuth == "ready". A Model
+// that is no harness credential is ModelUsable's to report.
 func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.AgentSpec) (shared.Verdict, error) {
 	h := spec.Runtime.Harness
 	if h == nil {
@@ -511,7 +553,7 @@ func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.Age
 	if err != nil {
 		return shared.Verdict{}, err
 	}
-	want, err := harnessOf(ctx, c, h.ModelRef.Name)
+	want, hostAuth, err := harnessOf(ctx, c, h.ModelRef.Name)
 	if err != nil || want == "" {
 		return shared.OK(fmt.Sprintf("the agent runs on %s %q", h.EdgeRef.Kind, h.EdgeRef.Name)), err
 	}
@@ -522,7 +564,20 @@ func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.Age
 			continue
 		}
 		if ready, _ := reported["ready"].(bool); ready {
-			return shared.OK(fmt.Sprintf("the agent runs on %s %q, whose %s harness is ready", h.EdgeRef.Kind, h.EdgeRef.Name, want)), nil
+			if !hostAuth {
+				return shared.OK(fmt.Sprintf("the agent runs on %s %q, whose %s harness is ready", h.EdgeRef.Kind, h.EdgeRef.Name, want)), nil
+			}
+			hostState, _ := reported["hostAuth"].(string)
+			switch hostState {
+			case "ready":
+				return shared.OK(fmt.Sprintf("the agent runs on %s %q, whose %s harness is ready (host-authenticated)", h.EdgeRef.Kind, h.EdgeRef.Name, want)), nil
+			case "login_required":
+				return shared.Fail(agentsv1alpha1.ReasonHarnessHostAuthRequired,
+					fmt.Sprintf("%s %q has host-authenticated Antigravity enabled but is not signed in: run `railgrid-agent harness login antigravity` on the machine", h.EdgeRef.Kind, h.EdgeRef.Name)), nil
+			default:
+				return shared.Fail(agentsv1alpha1.ReasonHarnessHostAuthDisabled,
+					fmt.Sprintf("%s %q does not allow host-authenticated Antigravity: enable it in spec.harness.hostAuthHarnesses on the edge", h.EdgeRef.Kind, h.EdgeRef.Name)), nil
+			}
 		}
 	}
 	return shared.Fail(agentsv1alpha1.ReasonHarnessNotReady,
@@ -530,23 +585,26 @@ func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.Age
 }
 
 // harnessOf is the harness a Model's credential is for: "claude", "codex",
-// or "" for a Model that is not there or is no harness credential.
-func harnessOf(ctx context.Context, c client.Reader, model string) (string, error) {
+// "antigravity", or "" for a Model that is not there or is no harness
+// credential, along with whether the provider uses host-managed auth.
+func harnessOf(ctx context.Context, c client.Reader, model string) (string, bool, error) {
 	var m aiv1alpha1.Model
 	if err := c.Get(ctx, types.NamespacedName{Name: model}, &m); err != nil {
-		return "", client.IgnoreNotFound(err)
+		return "", false, client.IgnoreNotFound(err)
 	}
 	var provider aiv1alpha1.ModelProvider
 	if err := c.Get(ctx, types.NamespacedName{Name: m.Spec.ProviderRef.Name}, &provider); err != nil {
-		return "", client.IgnoreNotFound(err)
+		return "", false, client.IgnoreNotFound(err)
 	}
 	switch provider.Spec.Type {
 	case aiv1alpha1.ModelProviderClaudeCode:
-		return "claude", nil
+		return "claude", false, nil
 	case aiv1alpha1.ModelProviderCodex:
-		return "codex", nil
+		return "codex", false, nil
+	case aiv1alpha1.ModelProviderAntigravity:
+		return "antigravity", provider.Spec.HostAuth(), nil
 	}
-	return "", nil
+	return "", false, nil
 }
 
 // equalStatus reports whether writing b over a changes nothing.

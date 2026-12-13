@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // New agent: v1's guided create form. A name, instructions, and where its
-// turns run: a chat Model, or a coding harness (Claude Code or Codex, as the
+// turns run: a chat Model, or a coding harness (Claude Code, Codex, or Antigravity, as the
 // harness credential's provider says) on a LinuxServer. Models and tool
 // connections are the ai add-on's: they are picked here and created there.
 //
@@ -41,7 +41,6 @@ import type { AppStore } from '../store'
 import type { Route } from '../routes'
 import type { Agent, AgentSpec } from '../types'
 import {
-  MODEL_PROVIDER_CODEX,
   WORKSPACE_MODES,
   chatModels,
   edgeHarnessSummary,
@@ -50,7 +49,9 @@ import {
   harnessProblem,
   modelLabel,
   modelReady,
+  providerAuthModeOf,
   providerTypeOf,
+  supportsHarnessReasoningEffort,
 } from '../agent-config'
 import { useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 
@@ -107,12 +108,13 @@ const harnessCredentialOptions = computed<FormSelectOption[]>(() => [
 ])
 const workspaceOptions = computed<FormSelectOption[]>(() => WORKSPACE_MODES.map(mode => ({ value: mode.id, label: mode.label })))
 // The harness is NOT chosen here: it is derived from the credential's provider.
-const selectedHarnessProvider = computed(() =>
-  providerTypeOf(props.store, harnessModelList.value.find(model => model.metadata.name === harnessCredential.value)))
+const selectedHarnessModel = computed(() => harnessModelList.value.find(model => model.metadata.name === harnessCredential.value))
+const selectedHarnessProvider = computed(() => providerTypeOf(props.store, selectedHarnessModel.value))
+const selectedHarnessHostAuth = computed(() => providerAuthModeOf(props.store, selectedHarnessModel.value) === 'host')
 const selectedHarness = computed(() => harnessLabel(selectedHarnessProvider.value))
-const usesCodex = computed(() => selectedHarnessProvider.value === MODEL_PROVIDER_CODEX)
-const reasoningEffort = computed(() => usesCodex.value ? harnessReasoningEffort.value.trim() : '')
-const harnessWarning = computed(() => harnessProblem(selectedEdge.value, selectedHarnessProvider.value))
+const supportsEffort = computed(() => supportsHarnessReasoningEffort(selectedHarnessProvider.value))
+const reasoningEffort = computed(() => supportsEffort.value ? harnessReasoningEffort.value.trim() : '')
+const harnessWarning = computed(() => harnessProblem(selectedEdge.value, selectedHarnessProvider.value, selectedHarnessHostAuth.value))
 const githubConnections = computed(() => { revision.value; return props.store.toolConnections.data.filter(c => c.spec.type === 'github') })
 const githubConnectionOptions = computed(() => [
   { value: '', label: '— none —' },
@@ -822,22 +824,22 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
                         :describedby="['agent-create-harnesscred-hint', harnessModelList.length === 0 ? 'agent-create-harnesscred-empty' : '', errors.harnessCredential ? 'agent-create-harnesscred-error' : ''].filter(Boolean).join(' ')"
                       />
                       <span v-if="errors.harnessCredential" id="agent-create-harnesscred-error" class="agents-fielderr" role="alert">{{ errors.harnessCredential }}</span>
-                      <span id="agent-create-harnesscred-hint" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness}.` : 'A Model of a claude-code or codex provider.' }}</span>
+                      <span id="agent-create-harnesscred-hint" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness}.` : 'A Model of a claude-code, codex, or antigravity provider.' }}</span>
                       <span v-if="harnessModelList.length === 0" id="agent-create-harnesscred-empty" class="agents-hint">
                         No harness credentials yet —
                         <a class="k-dashboard-action agents-setup-link" :href="aiPageHref(api.ctx, 'providers')" target="_blank" rel="noopener noreferrer" @click="pendingRefresh.add('models')">
-                          add a Claude Code or Codex provider and model in AI <ExternalLink :size="14" aria-hidden="true" />
+                          add a Claude Code, Codex, or Antigravity provider and model in AI <ExternalLink :size="14" aria-hidden="true" />
                         </a>
                       </span>
                     </label>
                   </div>
                   <div v-if="!selectedTemplate" class="agents-template-parameter">
-                    <label v-if="usesCodex">
+                    <label v-if="supportsEffort">
                       <span id="agent-create-harness-effort-label">Reasoning effort</span>
                       <input id="agent-create-harness-effort" :disabled="busy" v-model="harnessReasoningEffort" class="k-input" placeholder="Harness default" maxlength="32" aria-labelledby="agent-create-harness-effort-label" :aria-invalid="!!errors.harnessReasoningEffort || undefined"
                         :aria-describedby="errors.harnessReasoningEffort ? 'agent-create-harness-effort-hint agent-create-harness-effort-error' : 'agent-create-harness-effort-hint'" />
                       <span v-if="errors.harnessReasoningEffort" id="agent-create-harness-effort-error" class="agents-fielderr" role="alert">{{ errors.harnessReasoningEffort }}</span>
-                      <span id="agent-create-harness-effort-hint" class="agents-hint">Codex only. Enter an effort supported by the selected model, such as max. Leave blank for the harness default.</span>
+                      <span id="agent-create-harness-effort-hint" class="agents-hint">Codex and Antigravity. Enter an effort supported by the selected model, such as max. Leave blank for the harness default.</span>
                     </label>
                     <label>
                       <span id="agent-create-workspace-label">Working directory</span>
@@ -937,12 +939,12 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
                 </details>
                 <p class="agents-hint">{{ isHarness ? 'Execution uses a coding harness.' : 'Execution uses a chat model.' }}</p>
                 <template v-if="isHarness">
-                  <label v-if="usesCodex">
+                  <label v-if="supportsEffort">
                     <span id="agent-create-template-effort-label">Reasoning effort</span>
                     <input id="agent-create-template-effort" v-model="harnessReasoningEffort" :disabled="busy" class="k-input" placeholder="Harness default" maxlength="32" aria-labelledby="agent-create-template-effort-label" :aria-invalid="!!errors.harnessReasoningEffort || undefined"
                       :aria-describedby="errors.harnessReasoningEffort ? 'agent-create-template-effort-hint agent-create-template-effort-error' : 'agent-create-template-effort-hint'" />
                     <span v-if="errors.harnessReasoningEffort" id="agent-create-template-effort-error" class="agents-fielderr" role="alert">{{ errors.harnessReasoningEffort }}</span>
-                    <span id="agent-create-template-effort-hint" class="agents-hint">Codex only. Enter an effort supported by the selected model, such as max. Leave blank for the harness default.</span>
+                    <span id="agent-create-template-effort-hint" class="agents-hint">Codex and Antigravity. Enter an effort supported by the selected model, such as max. Leave blank for the harness default.</span>
                   </label>
                   <label>
                     <span id="agent-create-template-workspace-label">Working directory</span>

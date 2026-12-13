@@ -117,19 +117,22 @@ type child struct {
 	// covers them so a change actually takes effect.
 	permissionMode string
 	allowedTools   []string
+	hostAuth       bool
 }
 
 // permissionLimits is the machine's ceiling, passed to each reconcile.
 type permissionLimits struct {
 	mode         string
 	allowedTools []string
+	hostAuth     bool
 }
 
 // observation is the readable part of a capabilities response.
 type observation struct {
-	Version string
-	Ready   bool
-	Reasons []string
+	Version  string
+	Ready    bool
+	HostAuth string
+	Reasons  []string
 }
 
 func newChild(harnessName string, port int, cfg childConfig) *child {
@@ -159,7 +162,7 @@ func (c *child) runnerID() string { return c.cfg.EdgeName + "-" + c.harness }
 // binary is the detected executable, or empty when the harness is enabled but
 // not installed; the caller refuses that case before calling ensure.
 func (c *child) ensure(ctx context.Context, binary string, limits permissionLimits) error {
-	c.permissionMode, c.allowedTools = limits.mode, limits.allowedTools
+	c.permissionMode, c.allowedTools, c.hostAuth = limits.mode, limits.allowedTools, limits.hostAuth
 	uid, gid := c.cfg.Account.chown()
 	for _, dir := range []string{c.stateDir(), c.harnessHome(), c.runnerState()} {
 		if err := safeio.EnsureDir(dir, 0700, uid, gid); err != nil {
@@ -298,6 +301,20 @@ func (c *child) childArgs(binary string) []string {
 		args = append(args, "--codex-home", c.harnessHome())
 		if binary != "" {
 			args = append(args, "--codex-binary", binary)
+		}
+	case HarnessAntigravity:
+		args = append(args, "--antigravity-home", c.harnessHome())
+		if binary != "" {
+			args = append(args, "--antigravity-binary", binary)
+		}
+		args = append(args, "--antigravity-permission-mode", c.permissionMode)
+		for _, tool := range c.allowedTools {
+			if tool = strings.TrimSpace(tool); tool != "" {
+				args = append(args, "--antigravity-allowed-tool", tool)
+			}
+		}
+		if c.hostAuth {
+			args = append(args, "--antigravity-host-auth")
 		}
 	}
 	return args
@@ -464,9 +481,10 @@ func (c *child) probeOnce(ctx context.Context, url, token string) (observation, 
 	}
 	h := caps.Harnesses[0]
 	return observation{
-		Version: truncateField(h.Version),
-		Ready:   h.Ready,
-		Reasons: truncateReasons(h.Reasons),
+		Version:  truncateField(h.Version),
+		Ready:    h.Ready,
+		HostAuth: truncateField(h.HostAuth),
+		Reasons:  truncateReasons(h.Reasons),
 	}, nil
 }
 
@@ -481,10 +499,11 @@ type capabilitiesResponse struct {
 
 // harnessCapabilities mirrors runner.HarnessCapability.
 type harnessCapabilities struct {
-	Name    string   `json:"name"`
-	Version string   `json:"version"`
-	Ready   bool     `json:"ready"`
-	Reasons []string `json:"reasons,omitempty"`
+	Name     string   `json:"name"`
+	Version  string   `json:"version"`
+	Ready    bool     `json:"ready"`
+	HostAuth string   `json:"hostAuth,omitempty"`
+	Reasons  []string `json:"reasons,omitempty"`
 }
 
 // maxCapabilitiesBytes bounds the probe response. The runner is our own

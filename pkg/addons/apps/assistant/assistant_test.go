@@ -244,7 +244,7 @@ func newFixture(t *testing.T) *fixture {
 					Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.Now()}}}},
 			&appsv1alpha1.Studio{ObjectMeta: metav1.ObjectMeta{Name: appsv1alpha1.StudioName}, Spec: appsv1alpha1.StudioSpec{DefaultModel: "gpt"}},
 			&aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "gateway"}, Spec: aiv1alpha1.ModelProviderSpec{
-				Type: aiv1alpha1.ModelProviderOpenAICompatible, BaseURL: "http://127.0.0.1:1/v1", SecretRef: aiv1alpha1.SecretKeyRef{Name: "gateway-key"}}},
+				Type: aiv1alpha1.ModelProviderOpenAICompatible, BaseURL: "http://127.0.0.1:1/v1", SecretRef: &aiv1alpha1.SecretKeyRef{Name: "gateway-key"}}},
 			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: aiv1alpha1.SecretNamespace, Name: "gateway-key"}, Data: map[string][]byte{"apiKey": []byte("sk-test")}},
 			&aiv1alpha1.Model{ObjectMeta: metav1.ObjectMeta{Name: "gpt", Generation: 1},
 				Spec: aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "gateway"}, Model: "gpt-5"}},

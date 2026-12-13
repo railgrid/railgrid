@@ -34,18 +34,21 @@ describe('providerBrand', () => {
       model('gpt-5', 'p-openai', 'gpt-5'),
       model('claude-max', 'p-claude-code', 'claude'),
       model('codex-pro', 'p-codex', 'codex'),
+      model('agy-pro', 'p-antigravity', 'gemini-2.5-pro'),
       model('gemini-pro', 'p-google', 'gemini-2.5-pro'),
     ]
     const providers = [
       provider('p-openai', 'openai'),
       provider('p-claude-code', 'claude-code'),
       provider('p-codex', 'codex'),
+      provider('p-antigravity', 'antigravity'),
       provider('p-google', 'google'),
     ]
 
     expect(detectModelProvider({ agent: agent('gpt-5'), models, modelProviders: providers })).toBe('openai')
     expect(detectModelProvider({ agent: agent('claude-max', true), models, modelProviders: providers })).toBe('anthropic')
     expect(detectModelProvider({ agent: agent('codex-pro', true), models, modelProviders: providers })).toBe('openai')
+    expect(detectModelProvider({ agent: agent('agy-pro', true), models, modelProviders: providers })).toBe('google')
     expect(detectModelProvider({ agent: agent('gemini-pro'), models, modelProviders: providers })).toBe('google')
     expect(providerBrandLabel('anthropic')).toBe('Claude')
   })

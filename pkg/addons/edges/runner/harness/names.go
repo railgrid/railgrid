@@ -37,17 +37,20 @@ const (
 	SelectorClaude = "claude"
 	// SelectorCodex is how a person selects the Codex app-server.
 	SelectorCodex = "codex"
+	// SelectorAntigravity is how a person selects the Antigravity ACP server.
+	SelectorAntigravity = "antigravity"
 )
 
 // Selectors are every harness a railgrid agent can supervise, in the order a
 // port allocator should consider them.
-var Selectors = []string{SelectorClaude, SelectorCodex} //nolint:gochecknoglobals
+var Selectors = []string{SelectorClaude, SelectorCodex, SelectorAntigravity} //nolint:gochecknoglobals
 
 // advertisedBySelector maps a selector to the name its harness reports. It is
 // the one table; AdvertisedName and SelectorFor are both views of it.
 var advertisedBySelector = map[string]string{ //nolint:gochecknoglobals // immutable name table
-	SelectorClaude: "claude-code",
-	SelectorCodex:  "codex",
+	SelectorClaude:      "claude-code",
+	SelectorCodex:       "codex",
+	SelectorAntigravity: "antigravity",
 }
 
 // AdvertisedName returns the name the harness selected by selector reports in a

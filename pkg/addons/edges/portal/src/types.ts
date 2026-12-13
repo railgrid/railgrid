@@ -69,7 +69,7 @@ export interface EdgeObject {
     sshHostKeyPolicy?: string
     sshHostKey?: string
     sshCredentialsRef?: { name?: string }
-    harness?: { mode?: string; enabled?: string[] }
+    harness?: { mode?: string; enabled?: string[]; hostAuthHarnesses?: string[] }
   }
   status?: {
     phase?: string
@@ -93,6 +93,7 @@ export interface HarnessStatus {
   detected: boolean
   enabled: boolean
   ready: boolean
+  hostAuth?: 'disabled' | 'login_required' | 'ready' | string
   version?: string
   reasons?: string[]
 }

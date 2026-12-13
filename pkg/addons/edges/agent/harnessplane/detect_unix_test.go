@@ -188,4 +188,8 @@ func TestCandidatesLookInTheRunnerAccountsHomeFirst(t *testing.T) {
 			t.Fatalf("an inherited account searched a separate runner home: %s", candidate)
 		}
 	}
+	agy := candidates(HarnessAntigravity, account)
+	if len(agy) == 0 || agy[0] != filepath.Join(home, ".local", "bin", "agy") {
+		t.Fatalf("antigravity candidates = %v; want agy binary under ~/.local/bin first", agy)
+	}
 }

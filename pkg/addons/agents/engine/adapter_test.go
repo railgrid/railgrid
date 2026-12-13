@@ -332,14 +332,14 @@ func newFixture(t *testing.T, a *agentsv1alpha1.Agent) *fixture {
 	f.runEvents = &fakes.RunEvents{}
 	f.client = fakes.ClientWithRunEvents(f.runEvents, a,
 		&aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "gateway"}, Spec: aiv1alpha1.ModelProviderSpec{
-			Type: aiv1alpha1.ModelProviderOpenAICompatible, BaseURL: modelSrv.URL + "/v1", SecretRef: aiv1alpha1.SecretKeyRef{Name: "gateway-key"}}},
+			Type: aiv1alpha1.ModelProviderOpenAICompatible, BaseURL: modelSrv.URL + "/v1", SecretRef: &aiv1alpha1.SecretKeyRef{Name: "gateway-key"}}},
 		secret("gateway-key", map[string]string{"apiKey": "sk-test"}),
 		model("gpt", "gpt-5"), model("mini", "gpt-5-mini"),
 		&agentsv1alpha1.Channel{ObjectMeta: metav1.ObjectMeta{Name: "tg", UID: "ch-uid"},
 			Spec: agentsv1alpha1.ChannelSpec{Type: agentsv1alpha1.ChannelTelegram, Target: "42", SecretRef: &agentsv1alpha1.LocalObjectReference{Name: "tg-bot"}}},
 		secret("tg-bot", map[string]string{agentsv1alpha1.SecretKeyToken: "bot-token"}),
 		&aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "claude"}, Spec: aiv1alpha1.ModelProviderSpec{
-			Type: aiv1alpha1.ModelProviderClaudeCode, SecretRef: aiv1alpha1.SecretKeyRef{Name: "claude-key", Key: "apiKey"}}},
+			Type: aiv1alpha1.ModelProviderClaudeCode, SecretRef: &aiv1alpha1.SecretKeyRef{Name: "claude-key", Key: "apiKey"}}},
 		secret("claude-key", map[string]string{"apiKey": "sk-ant-test"}),
 		&aiv1alpha1.Model{ObjectMeta: metav1.ObjectMeta{Name: "sonnet", Generation: 1},
 			Spec: aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "claude"}, Model: "sonnet"}},
@@ -911,7 +911,7 @@ func TestAHarnessAgentNeedsAHarnessCredential(t *testing.T) {
 	run := createRun(t, f, "helper-api-3", agentsv1alpha1.RunTriggerAPI, "fix the build", nil)
 	f.reconcileRun(run.Name)
 	failed := f.waitRun(run.Name, agentsv1alpha1.RunPhaseFailed)
-	if !strings.Contains(failed.Status.Message, "claude-code or codex") {
+	if !strings.Contains(failed.Status.Message, "claude-code, codex, or antigravity") {
 		t.Errorf("status = %+v", failed.Status)
 	}
 }

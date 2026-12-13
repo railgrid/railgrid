@@ -104,6 +104,12 @@ func NewHTTPClient(allowPrivate bool) *http.Client {
 // spec.secretRef names. The error says what is wrong with the Secret, in
 // words a person can act on; it never quotes the value.
 func Credential(spec aiv1alpha1.ModelProviderSpec, secret *corev1.Secret) (string, error) {
+	if spec.HostAuth() {
+		return "", nil
+	}
+	if secret == nil {
+		return "", errors.New("secret is required")
+	}
 	key := spec.SecretKey()
 	value := strings.TrimSpace(string(secret.Data[key]))
 	if value == "" {
@@ -117,17 +123,27 @@ func Credential(spec aiv1alpha1.ModelProviderSpec, secret *corev1.Secret) (strin
 			return "", fmt.Errorf("secret %q entry %q is not a JSON object; it must be Codex's auth.json as it is", secret.Name, key)
 		}
 	}
+	if spec.Type == aiv1alpha1.ModelProviderAntigravity && key == aiv1alpha1.SecretKeyADC {
+		var adc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(value), &adc); err != nil || adc == nil {
+			return "", fmt.Errorf("secret %q entry %q is not a JSON object; it must be Google Cloud ADC JSON", secret.Name, key)
+		}
+		var adcType string
+		if rawType, ok := adc["type"]; !ok || json.Unmarshal(rawType, &adcType) != nil || strings.TrimSpace(adcType) == "" {
+			return "", fmt.Errorf("secret %q entry %q must be Google Cloud ADC JSON with a non-empty \"type\" field", secret.Name, key)
+		}
+	}
 	return value, nil
 }
 
 // Models asks the provider which models it serves with credential, and
 // returns their ids, sorted, at most MaxModels. A coding-harness credential is
-// not asked: claude-code serves its aliases, codex nothing anyone can list.
+// not asked: claude-code serves its aliases, codex and antigravity nothing anyone can list.
 func Models(ctx context.Context, client *http.Client, spec aiv1alpha1.ModelProviderSpec, credential string) ([]string, error) {
 	switch spec.Type {
 	case aiv1alpha1.ModelProviderClaudeCode:
 		return slices.Clone(claudeCodeAliases), nil
-	case aiv1alpha1.ModelProviderCodex:
+	case aiv1alpha1.ModelProviderCodex, aiv1alpha1.ModelProviderAntigravity:
 		return nil, nil
 	}
 	endpoint := spec.Endpoint()

@@ -61,7 +61,7 @@ func (c fakeCluster) GetClient() client.Client { return c.c }
 func provider(t aiv1alpha1.ModelProviderType) *aiv1alpha1.ModelProvider {
 	return &aiv1alpha1.ModelProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "p", Generation: 1},
-		Spec:       aiv1alpha1.ModelProviderSpec{Type: t, BaseURL: "http://gw/v1", SecretRef: aiv1alpha1.SecretKeyRef{Name: "p-key"}},
+		Spec:       aiv1alpha1.ModelProviderSpec{Type: t, BaseURL: "http://gw/v1", SecretRef: &aiv1alpha1.SecretKeyRef{Name: "p-key"}},
 	}
 }
 
@@ -196,5 +196,29 @@ func TestReconcileHarness(t *testing.T) {
 	requeue, got = reconcileOnce(t, r, c)
 	if cond := ready(got); cond == nil || cond.Status != metav1.ConditionTrue || requeue != 0 || got.Status.LastProbeTime != nil {
 		t.Fatalf("codex login: Ready = %+v, requeue %s, probed at %v", cond, requeue, got.Status.LastProbeTime)
+	}
+}
+
+func TestReconcileAntigravityHostAuth(t *testing.T) {
+	p := &aiv1alpha1.ModelProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "p", Generation: 1},
+		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+	}
+	c := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithStatusSubresource(&aiv1alpha1.ModelProvider{}).WithObjects(p).Build()
+	r := &Reconciler{Manager: fakeManager{c: c}}
+	requeue, got := reconcileOnce(t, r, c)
+	if cond := ready(got); cond == nil || cond.Status != metav1.ConditionTrue || requeue != 0 || !strings.Contains(cond.Message, "host-managed") {
+		t.Fatalf("antigravity host auth: Ready = %+v, requeue %s", cond, requeue)
+	}
+
+	nonAgy := &aiv1alpha1.ModelProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "p", Generation: 1},
+		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAI, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+	}
+	c2 := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithStatusSubresource(&aiv1alpha1.ModelProvider{}).WithObjects(nonAgy).Build()
+	r2 := &Reconciler{Manager: fakeManager{c: c2}}
+	_, got2 := reconcileOnce(t, r2, c2)
+	if cond := ready(got2); cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != aiv1alpha1.ReasonSecretUnresolved {
+		t.Fatalf("non-antigravity host auth: Ready = %+v, want False/%s", cond, aiv1alpha1.ReasonSecretUnresolved)
 	}
 }

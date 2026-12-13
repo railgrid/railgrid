@@ -17,7 +17,6 @@ import { mutate } from '../mutate'
 import type { AppStore } from '../store'
 import { condition, type Agent, type AgentChannelBinding, type Autonomy } from '../types'
 import {
-  MODEL_PROVIDER_CODEX,
   WORKSPACE_MODES,
   agentModels,
   agentToolConnections,
@@ -28,7 +27,9 @@ import {
   harnessProblem,
   modelLabel,
   orderedConditions,
+  providerAuthModeOf,
   providerTypeOf,
+  supportsHarnessReasoningEffort,
 } from '../agent-config'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from './runtime'
 
@@ -46,7 +47,7 @@ export type BackendType = 'model' | 'harness'
 // use the harness's own tools, so no grant here applies to it.
 export const BACKEND_MODES: { id: BackendType; label: string; blurb: string }[] = [
   { id: 'model', label: 'Model', blurb: 'Uses a chat model and the tools configured for this agent.' },
-  { id: 'harness', label: 'Coding harness', blurb: 'Runs Claude Code or Codex on a Linux machine or a Mac with its own tools. Agent tool grants do not apply.' },
+  { id: 'harness', label: 'Coding harness', blurb: 'Runs Claude Code, Codex, or Antigravity on a Linux machine or a Mac with its own tools. Agent tool grants do not apply.' },
 ]
 
 export interface ChannelRow extends AgentChannelBinding { key: number }
@@ -156,10 +157,11 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     })),
   ])
   const workspaceOptions = computed<FormSelectOption[]>(() => WORKSPACE_MODES.map(mode => ({ value: mode.id, label: mode.label })))
-  const selectedHarnessProvider = computed(() =>
-    providerTypeOf(options.store(), harnessModelList.value.find(model => model.metadata.name === harnessCredential.value)))
+  const selectedHarnessModel = computed(() => harnessModelList.value.find(model => model.metadata.name === harnessCredential.value))
+  const selectedHarnessProvider = computed(() => providerTypeOf(options.store(), selectedHarnessModel.value))
+  const selectedHarnessHostAuth = computed(() => providerAuthModeOf(options.store(), selectedHarnessModel.value) === 'host')
   const selectedHarness = computed(() => harnessLabel(selectedHarnessProvider.value))
-  const harnessWarning = computed(() => harnessProblem(selectedEdge.value, selectedHarnessProvider.value))
+  const harnessWarning = computed(() => harnessProblem(selectedEdge.value, selectedHarnessProvider.value, selectedHarnessHostAuth.value))
   const githubConnectionOptions = computed<FormSelectOption[]>(() => [
     { value: '', label: '— none —' },
     ...toolConnections.value.filter(c => c.spec.type === 'github').map(c => ({ value: c.metadata.name, label: c.spec.displayName || c.metadata.name })),
@@ -417,7 +419,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   function validateHarnessFields(): { ok: boolean; effort: string; error: string } {
     if (!harnessEdge.value) return { ok: false, effort: '', error: 'Pick the machine this agent runs its turns on.' }
     if (!harnessCredential.value) return { ok: false, effort: '', error: 'Pick the harness credential its turns run with.' }
-    const effort = selectedHarnessProvider.value === MODEL_PROVIDER_CODEX ? harnessReasoningEffort.value.trim() : ''
+    const effort = supportsHarnessReasoningEffort(selectedHarnessProvider.value) ? harnessReasoningEffort.value.trim() : ''
     if (effort && !/^[a-z][a-z0-9_-]{0,31}$/.test(effort)) {
       return { ok: false, effort: '', error: 'Use up to 32 lowercase letters, digits, dashes, or underscores for the reasoning effort. Start with a letter.' }
     }
