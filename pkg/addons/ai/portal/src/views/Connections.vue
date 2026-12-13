@@ -39,6 +39,7 @@ import {
   type HeaderDraft,
 } from '../toolConnectionForm'
 import type {
+  OAuthDiscoverResult,
   OAuthStatusResult,
   ToolConnection,
   ToolConnectionAuthMode,
@@ -179,6 +180,7 @@ let activeOAuthAbort: AbortController | null = null
 let activeOAuthPopup: Window | null = null
 let createOAuthRedirectOnAbort = false
 let detailOAuthToastOnAbort = false
+const createDiscoverCache = new Map<string, OAuthDiscoverResult>()
 
 function abortActiveOAuth() {
   activeOAuthAbort?.abort()
@@ -233,6 +235,7 @@ function clearCreateAuthState() {
 
 function resetCreateState(targetScreen: CreateScreen = screenForRouteType(props.type)) {
   abortActiveOAuth()
+  createDiscoverCache.clear()
   createScreen.value = targetScreen
   createState.url = ''
   createState.webMode = 'brave'
@@ -415,13 +418,22 @@ async function probeCreateLink() {
   }
   createProbeBusy.value = true
   try {
-    const slugHint = NAME.test(derivedSlug.value) ? derivedSlug.value : 'draft'
-    const discovered = await api.discoverToolConnectionOAuth(slugHint, {
-      url,
-      redirectURI: fullCallbackURL.value,
-      clientID: createState.clientID.trim() || undefined,
-      scopes: parseScopesInput(createState.scopesText),
-    })
+    const scopes = parseScopesInput(createState.scopesText)
+    const manualClientID = createState.clientID.trim()
+    const cacheKey = `${url}\0${fullCallbackURL.value}\0${scopes.join(' ')}`
+    let discovered = !manualClientID ? createDiscoverCache.get(cacheKey) : undefined
+    if (!discovered) {
+      const slugHint = NAME.test(derivedSlug.value) ? derivedSlug.value : 'draft'
+      discovered = await api.discoverToolConnectionOAuth(slugHint, {
+        url,
+        redirectURI: fullCallbackURL.value,
+        clientID: manualClientID || undefined,
+        scopes,
+      })
+      if (!manualClientID && discovered.supportsOAuth && discovered.dcrUsed) {
+        createDiscoverCache.set(cacheKey, discovered)
+      }
+    }
     if (discovered.supportsOAuth) {
       createState.authMode = 'oauth'
       createState.authorizationEndpoint = discovered.authorizationEndpoint ?? ''

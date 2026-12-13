@@ -555,8 +555,12 @@ export const api = {
   },
 }
 
-// postVerb posts {"input": input} to a custom subresource verb and returns result.
-async function postVerb<T>(path: string, input: unknown): Promise<T> {
+type VerbOutcome<T> =
+  | { ok: true; result: T }
+  | { ok: false; status: number; statusText: string; message: string; rawText: string; parseError: boolean }
+
+// callVerb posts {"input": input} to a custom subresource verb and parses its envelope.
+async function callVerb<T>(path: string, input: unknown): Promise<VerbOutcome<T>> {
   if (!verbFetch) throw new Error('the console has not said which workspace this is yet')
   const res = await verbFetch(path, {
     method: 'POST',
@@ -569,33 +573,44 @@ async function postVerb<T>(path: string, input: unknown): Promise<T> {
   try {
     envelope = text ? JSON.parse(text) : {}
   } catch {
-    throw new Error(text.slice(0, 300) || `request failed with ${res.status}`)
+    return {
+      ok: false,
+      status: res.status,
+      statusText: res.statusText,
+      message: text.slice(0, 300) || `request failed with ${res.status}`,
+      rawText: text,
+      parseError: true,
+    }
   }
   if (!res.ok || !envelope.result) {
-    throw new Error(envelope.error?.message || envelope.message || `request failed with ${res.status}`)
+    return {
+      ok: false,
+      status: res.status,
+      statusText: res.statusText,
+      message: envelope.error?.message || envelope.message || `request failed with ${res.status}`,
+      rawText: text,
+      parseError: false,
+    }
   }
-  return envelope.result
+  return { ok: true, result: envelope.result }
 }
 
-// fetchVerb posts {"input": input} to the verb and reads its envelope.
+// postVerb posts {"input": input} to a custom subresource verb and returns result.
+async function postVerb<T>(path: string, input: unknown): Promise<T> {
+  const out = await callVerb<T>(path, input)
+  if (!out.ok) throw new Error(out.message)
+  return out.result
+}
+
+// fetchVerb posts {"input": input} to the test verb and returns a ProbeResult.
 async function fetchVerb(path: string, input: unknown): Promise<ProbeResult> {
-  if (!verbFetch) throw new Error('the console has not said which workspace this is yet')
-  const res = await verbFetch(path, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ input }),
-  })
-  const text = await res.text()
-  let envelope: { result?: { models?: string[]; message?: string }; error?: { message?: string }; message?: string } = {}
-  try {
-    envelope = text ? JSON.parse(text) : {}
-  } catch {
-    return { ok: false, models: [], error: `the test answered ${res.status}`, technicalDiagnostic: text.slice(0, 500) || res.statusText }
-  }
-  if (!res.ok || !envelope.result) {
-    const message = envelope.error?.message || envelope.message || `the test answered ${res.status}`
+  const out = await callVerb<{ models?: string[]; message?: string }>(path, input)
+  if (!out.ok) {
+    if (out.parseError) {
+      return { ok: false, models: [], error: `the test answered ${out.status}`, technicalDiagnostic: out.rawText.slice(0, 500) || out.statusText }
+    }
+    const message = out.message === `request failed with ${out.status}` ? `the test answered ${out.status}` : out.message
     return { ok: false, models: [], error: message, technicalDiagnostic: message }
   }
-  return { ok: true, models: envelope.result.models ?? [], message: envelope.result.message ?? '' }
+  return { ok: true, models: out.result.models ?? [], message: out.result.message ?? '' }
 }
