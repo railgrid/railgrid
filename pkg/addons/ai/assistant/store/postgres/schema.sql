@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS assistant_sessions (
 CREATE INDEX IF NOT EXISTS assistant_sessions_owner
     ON assistant_sessions (cluster, owner_kind, owner_name, owner_uid, archived, updated_at DESC, id DESC);
 
+CREATE INDEX IF NOT EXISTS assistant_sessions_settings
+    ON assistant_sessions USING gin (settings)
+    WHERE settings IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS assistant_turns (
     cluster            text        NOT NULL,
     id                 text        NOT NULL,

@@ -53,6 +53,7 @@ func Run(t *testing.T, newStore Factory) {
 		{"SessionScopeIsolation", testSessionScopeIsolation},
 		{"SessionVisibility", testSessionVisibility},
 		{"SessionPaging", testSessionPaging},
+		{"SessionListFilters", testSessionListFilters},
 		{"SessionDeleteCascades", testSessionDeleteCascades},
 		{"TurnCreateIdempotent", testTurnCreateIdempotent},
 		{"TurnOneActive", testTurnOneActive},
@@ -340,6 +341,17 @@ func testSessionVisibility(t *testing.T, s store.Store) {
 	wantErr(t, err, store.ErrNotFound)
 	must(s.GetSession(ctx(t), scope, bob, shared.ID))
 	must(s.GetSession(ctx(t), scope, system, private.ID))
+
+	badVis := assistant.Visibility("org")
+	_, err = s.UpdateSession(ctx(t), scope, private.ID, store.SessionUpdate{Visibility: &badVis})
+	wantErr(t, err, store.ErrInvalid)
+
+	visShared := assistant.VisibilityShared
+	promoted := must(s.UpdateSession(ctx(t), scope, private.ID, store.SessionUpdate{Visibility: &visShared}))
+	if promoted.Visibility != assistant.VisibilityShared {
+		t.Fatalf("promoted visibility = %q, want %q", promoted.Visibility, assistant.VisibilityShared)
+	}
+	must(s.GetSession(ctx(t), scope, bob, private.ID))
 }
 
 func testSessionPaging(t *testing.T, s store.Store) {
@@ -390,6 +402,91 @@ func testSessionPaging(t *testing.T, s store.Store) {
 	}
 
 	_, err := s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Continue: "not a cursor!"})
+	wantErr(t, err, store.ErrInvalid)
+}
+
+func testSessionListFilters(t *testing.T, s store.Store) {
+	scope := newScope()
+	alice := assistant.Viewer{User: "alice"}
+
+	privSQ := must(s.CreateSession(ctx(t), assistant.Session{
+		Scope:      scope,
+		CreatedBy:  "alice",
+		Visibility: assistant.VisibilityPrivate,
+		Settings:   json.RawMessage(`{"kind":"side-question","parentSessionId":"p-1","parentItemSeq":2}`),
+	}))
+	sharedSQ := must(s.CreateSession(ctx(t), assistant.Session{
+		Scope:      scope,
+		CreatedBy:  "alice",
+		Visibility: assistant.VisibilityShared,
+		Settings:   json.RawMessage(`{"kind":"side-question","parentSessionId":"p-1","parentItemSeq":3}`),
+	}))
+	otherSQ := must(s.CreateSession(ctx(t), assistant.Session{
+		Scope:      scope,
+		CreatedBy:  "alice",
+		Visibility: assistant.VisibilityPrivate,
+		Settings:   json.RawMessage(`{"kind":"side-question","parentSessionId":"p-2"}`),
+	}))
+	nilSettings := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	numParent := must(s.CreateSession(ctx(t), assistant.Session{
+		Scope:      scope,
+		CreatedBy:  "alice",
+		Visibility: assistant.VisibilityPrivate,
+		Settings:   json.RawMessage(`{"kind":"side-question","parentSessionId":123}`),
+	}))
+	archSQ := must(s.CreateSession(ctx(t), assistant.Session{
+		Scope:      scope,
+		CreatedBy:  "alice",
+		Visibility: assistant.VisibilityPrivate,
+		Settings:   json.RawMessage(`{"kind":"side-question","parentSessionId":"p-1"}`),
+	}))
+	yes := true
+	must(s.UpdateSession(ctx(t), scope, archSQ.ID, store.SessionUpdate{Archived: &yes}))
+
+	idsOf := func(opts store.ListSessionsOptions) []string {
+		t.Helper()
+		page := must(s.ListSessions(ctx(t), scope, alice, opts))
+		out := make([]string, len(page.Sessions))
+		for i, sess := range page.Sessions {
+			out[i] = sess.ID
+		}
+		sort.Strings(out)
+		return out
+	}
+	sorted := func(ids ...string) []string { sort.Strings(ids); return ids }
+
+	if got, want := idsOf(store.ListSessionsOptions{Visibility: assistant.VisibilityPrivate}), sorted(privSQ.ID, otherSQ.ID, nilSettings.ID, numParent.ID); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("private filter = %v, want %v", got, want)
+	}
+	if got, want := idsOf(store.ListSessionsOptions{Visibility: assistant.VisibilityShared}), sorted(sharedSQ.ID); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("shared filter = %v, want %v", got, want)
+	}
+	if got, want := idsOf(store.ListSessionsOptions{
+		SettingsMatch: map[string]string{"kind": "side-question", "parentSessionId": "p-1"},
+	}), sorted(privSQ.ID, sharedSQ.ID); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("settings filter = %v, want %v", got, want)
+	}
+	if got, want := idsOf(store.ListSessionsOptions{
+		Visibility:    assistant.VisibilityPrivate,
+		SettingsMatch: map[string]string{"kind": "side-question", "parentSessionId": "p-1"},
+	}), sorted(privSQ.ID); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("private + settings filter = %v, want %v", got, want)
+	}
+	if got, want := idsOf(store.ListSessionsOptions{
+		Archived:      true,
+		Visibility:    assistant.VisibilityPrivate,
+		SettingsMatch: map[string]string{"kind": "side-question", "parentSessionId": "p-1"},
+	}), sorted(archSQ.ID); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("archived + private + settings filter = %v, want %v", got, want)
+	}
+	if got := idsOf(store.ListSessionsOptions{
+		Visibility:    assistant.VisibilityPrivate,
+		SettingsMatch: map[string]string{"parentSessionId": "123"},
+	}); len(got) != 0 {
+		t.Fatalf("non-string settings value matched %v, want empty", got)
+	}
+
+	_, err := s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Visibility: assistant.Visibility("org")})
 	wantErr(t, err, store.ErrInvalid)
 }
 

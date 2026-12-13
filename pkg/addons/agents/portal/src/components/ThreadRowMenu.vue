@@ -17,6 +17,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Share2,
   Trash2,
 } from 'lucide-vue-next'
 import type { ProjectSummary } from '../projectsApi'
@@ -35,6 +36,7 @@ const props = defineProps<{
   folders: readonly string[]
   currentProject: string | null
   currentFolder: string | null
+  canShare?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -43,6 +45,7 @@ const emit = defineEmits<{
   'toggle-pin': []
   'toggle-unread': []
   move: [target: MoveThreadTarget]
+  share: []
   'copy-link': []
   'copy-id': []
   'copy-transcript': []
@@ -379,6 +382,19 @@ onBeforeUnmount(() => {
           <FolderInput :size="13" :stroke-width="1.75" class="agents-thread-menu__icon" aria-hidden="true" />
           <span class="agents-thread-menu__label">Move to…</span>
           <ChevronRight :size="12" :stroke-width="1.8" class="agents-thread-menu__chev" aria-hidden="true" />
+        </button>
+        <button
+          v-if="canShare"
+          type="button"
+          class="agents-thread-menu__item"
+          role="menuitem"
+          :disabled="busy"
+          data-testid="thread-menu-share"
+          @mouseenter="activeSubmenu = ''"
+          @click="handleAction(() => emit('share'))"
+        >
+          <Share2 :size="13" :stroke-width="1.75" class="agents-thread-menu__icon" aria-hidden="true" />
+          <span class="agents-thread-menu__label">Share with workspace</span>
         </button>
 
         <div class="agents-thread-menu__divider" />

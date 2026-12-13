@@ -245,7 +245,8 @@ func (a *Assistant) Close() { a.engine.Close() }
 // else may act in it, whatever kcp let them do to the Project.
 func policy(assistant.Scope) assistantengine.Policy {
 	return assistantengine.Policy{
-		Visibility: assistant.VisibilityPrivate,
+		Visibility:   assistant.VisibilityPrivate,
+		ForbidShared: true,
 		MayAct: func(v assistant.Viewer, s assistant.Session) bool {
 			return v.System || (v.User != "" && v.User == s.CreatedBy)
 		},

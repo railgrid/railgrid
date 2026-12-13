@@ -531,6 +531,111 @@ func TestSharedSessionPolicy(t *testing.T) {
 	h.wait(turn, assistant.TurnCompleted)
 }
 
+func TestVisibilityPromotionAndGuards(t *testing.T) {
+	var hookBefore, hookAfter assistant.Visibility
+	var hookCalls int
+	h := newHarness(t, Policy{
+		Visibility: assistant.VisibilityPrivate,
+		MayAct: func(v assistant.Viewer, s assistant.Session) bool {
+			return v.System || (v.User != "" && (s.Visibility == assistant.VisibilityShared || v.User == s.CreatedBy))
+		},
+	})
+	h.a.cfg.Hooks.OnSessionEdited = func(_ context.Context, _ assistant.Viewer, before, after assistant.Session, _ store.SessionUpdate) error {
+		hookCalls++
+		hookBefore, hookAfter = before.Visibility, after.Visibility
+		return nil
+	}
+
+	s := h.session(h.a, alice)
+	if s.Visibility != assistant.VisibilityPrivate {
+		t.Fatalf("initial visibility = %q, want private", s.Visibility)
+	}
+	shared := assistant.VisibilityShared
+	priv := assistant.VisibilityPrivate
+
+	// Non-creator cannot see a private session, so promotion returns ErrNotFound.
+	if _, err := h.a.EditSession(h.ctx(), h.scope, bob, s.ID, store.SessionUpdate{Visibility: &shared}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("bob promoting private session = %v, want ErrNotFound", err)
+	}
+
+	// Creator promotes private -> shared.
+	promoted, err := h.a.EditSession(h.ctx(), h.scope, alice, s.ID, store.SessionUpdate{Visibility: &shared})
+	if err != nil || promoted.Visibility != assistant.VisibilityShared {
+		t.Fatalf("promote = %+v, %v", promoted, err)
+	}
+	if hookCalls != 1 || hookBefore != assistant.VisibilityPrivate || hookAfter != assistant.VisibilityShared {
+		t.Fatalf("hook = (%d, %q -> %q)", hookCalls, hookBefore, hookAfter)
+	}
+	var updatedEvt bool
+	for _, ev := range h.events(s) {
+		if ev.Type == assistant.EventSessionUpdated {
+			updatedEvt = true
+		}
+	}
+	if !updatedEvt {
+		t.Fatal("expected session.updated event after visibility promotion")
+	}
+
+	// Demoting shared -> private is refused.
+	if _, err := h.a.EditSession(h.ctx(), h.scope, alice, s.ID, store.SessionUpdate{Visibility: &priv}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("demote shared -> private = %v, want ErrInvalid", err)
+	}
+
+	// Non-creator who can act on a shared session cannot change visibility.
+	other := h.session(h.a, alice)
+	if _, err := h.a.EditSession(h.ctx(), h.scope, alice, other.ID, store.SessionUpdate{Visibility: &shared}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.a.EditSession(h.ctx(), h.scope, bob, other.ID, store.SessionUpdate{Visibility: &priv}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("bob changing visibility on shared session = %v, want ErrForbidden", err)
+	}
+
+	// ForbidShared rejects both create and edit to shared.
+	strict := newHarness(t, Policy{Visibility: assistant.VisibilityPrivate, ForbidShared: true})
+	if _, err := strict.a.CreateSession(strict.ctx(), strict.scope, alice, SessionSpec{Visibility: assistant.VisibilityShared}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("strict create shared = %v, want ErrInvalid", err)
+	}
+	strictSess := strict.session(strict.a, alice)
+	if _, err := strict.a.EditSession(strict.ctx(), strict.scope, alice, strictSess.ID, store.SessionUpdate{Visibility: &shared}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("strict promote shared = %v, want ErrInvalid", err)
+	}
+}
+
+func TestContinueEnforcesSessionAccessBeforeTurnLookup(t *testing.T) {
+	h := newHarness(t, Policy{
+		Visibility: assistant.VisibilityPrivate,
+		MayAct: func(v assistant.Viewer, s assistant.Session) bool {
+			return v.System || (v.User != "" && (s.Visibility == assistant.VisibilityShared || v.User == s.CreatedBy))
+		},
+	})
+	s := h.session(h.a, alice)
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	h.script.add(block(release, say("done")))
+	turn, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		got, err := h.store.GetTurn(h.ctx(), h.scope.Cluster, turn.ID)
+		return err == nil && got.Status == assistant.TurnRunning
+	})
+
+	// Bob cannot see Alice's private session, so Continue must fail with ErrNotFound
+	// rather than checking turn active status and leaking ErrTurnActive.
+	if _, err := h.a.Continue(h.ctx(), h.scope, bob, s.ID, ContinueRequest{TurnID: turn.ID}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("bob Continue on private active turn = %v, want store.ErrNotFound", err)
+	}
+	close(release)
+	h.wait(turn, assistant.TurnCompleted)
+}
+
 func TestDeltasAreCoalesced(t *testing.T) {
 	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
 	h.a.cfg.CoalesceBytes, h.a.cfg.CoalesceInterval = 8, time.Hour

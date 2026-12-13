@@ -82,6 +82,7 @@ func (s *Store) PutMemory(_ context.Context, cluster, agentUID string, m store.M
 	if err := required(map[string]string{"cluster": cluster, "agent uid": agentUID, "body": m.Body}); err != nil {
 		return store.Memory{}, err
 	}
+	m.OwnerUser = strings.TrimSpace(m.OwnerUser)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := key(cluster, agentUID)
@@ -90,6 +91,9 @@ func (s *Store) PutMemory(_ context.Context, cluster, agentUID string, m store.M
 	if m.ID != "" {
 		for i := range notes {
 			if notes[i].ID == m.ID {
+				if notes[i].OwnerUser != m.OwnerUser {
+					return store.Memory{}, store.ErrNotFound
+				}
 				m.CreatedAt, m.UpdatedAt = notes[i].CreatedAt, now
 				notes[i] = m
 				return m, nil
@@ -103,24 +107,42 @@ func (s *Store) PutMemory(_ context.Context, cluster, agentUID string, m store.M
 	return m, nil
 }
 
-func (s *Store) ListMemories(_ context.Context, cluster, agentUID string, limit int) ([]store.Memory, error) {
+func (s *Store) ListMemories(_ context.Context, cluster, agentUID string, q store.MemoryQuery) ([]store.Memory, error) {
+	q.OwnerUser = strings.TrimSpace(q.OwnerUser)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := slices.Clone(s.memories[key(cluster, agentUID)])
+	var out []store.Memory
+	for _, m := range s.memories[key(cluster, agentUID)] {
+		switch {
+		case q.OwnerUser == "":
+			if m.OwnerUser == "" {
+				out = append(out, m)
+			}
+		case q.IncludeShared:
+			if m.OwnerUser == "" || m.OwnerUser == q.OwnerUser {
+				out = append(out, m)
+			}
+		default:
+			if m.OwnerUser == q.OwnerUser {
+				out = append(out, m)
+			}
+		}
+	}
 	slices.SortStableFunc(out, func(a, b store.Memory) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
-	if limit = store.ClampLimit(limit); len(out) > limit {
+	if limit := store.ClampLimit(q.Limit); len(out) > limit {
 		out = out[:limit]
 	}
 	return out, nil
 }
 
-func (s *Store) DeleteMemory(_ context.Context, cluster, agentUID, id string) error {
+func (s *Store) DeleteMemory(_ context.Context, cluster, agentUID, ownerUser, id string) error {
+	ownerUser = strings.TrimSpace(ownerUser)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := key(cluster, agentUID)
 	notes := s.memories[k]
 	for i := range notes {
-		if notes[i].ID == id {
+		if notes[i].ID == id && notes[i].OwnerUser == ownerUser {
 			s.memories[k] = slices.Delete(notes, i, i+1)
 			return nil
 		}

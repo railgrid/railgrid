@@ -409,6 +409,7 @@ export interface InboxItem {
   agentName: string
   runID?: string
   sessionID: string
+  visibility?: 'private' | 'shared'
   turnID: string
   kind: 'approval' | 'question' | string
   state: 'pending' | 'resolved' | 'canceled' | string

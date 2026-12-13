@@ -467,6 +467,31 @@ func TestItemsVerbSnapshotAndCursorPagination(t *testing.T) {
 	}
 }
 
+func TestEditSessionVisibilityPromotion(t *testing.T) {
+	var deploys atomic.Int32
+	srv := server(t, &script{}, &deploys)
+
+	var session assistant.Session
+	if status, code := invoke(t, srv, "alice", verbs.CreateSession, map[string]any{"title": "draft"}, &session); code != "" {
+		t.Fatalf("create-session: %d %s", status, code)
+	}
+	if session.Visibility != assistant.VisibilityPrivate {
+		t.Fatalf("initial visibility = %q, want private", session.Visibility)
+	}
+
+	var edited assistant.Session
+	if status, code := invoke(t, srv, "alice", verbs.EditSession, map[string]any{"sessionID": session.ID, "visibility": "shared"}, &edited); code != "" {
+		t.Fatalf("edit-session promote: %d %s", status, code)
+	}
+	if edited.Visibility != assistant.VisibilityShared {
+		t.Fatalf("edited visibility = %q, want shared", edited.Visibility)
+	}
+
+	if status, code := invoke(t, srv, "alice", verbs.EditSession, map[string]any{"sessionID": session.ID, "visibility": "private"}, nil); status != http.StatusBadRequest || code != "invalid_input" {
+		t.Fatalf("demote shared -> private: %d %s, want 400 invalid_input", status, code)
+	}
+}
+
 func streamStatus(t *testing.T, srv *httptest.Server, who, sessionID string) int {
 	req, _ := http.NewRequest(http.MethodGet, path(srv, verbs.Events)+"?sessionID="+sessionID, nil)
 	req.Header.Set("X-Test-User", who)

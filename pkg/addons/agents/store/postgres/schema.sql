@@ -96,3 +96,10 @@ CREATE TABLE IF NOT EXISTS agents_channel_inbound (
 
 CREATE INDEX IF NOT EXISTS agents_channel_inbound_age
     ON agents_channel_inbound (cluster, received_at);
+
+-- Per-user private memory notes: empty owner_user is shared workspace memory;
+-- non-empty owner_user belongs to that user alone.
+ALTER TABLE agents_memories ADD COLUMN IF NOT EXISTS owner_user text NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS agents_memories_owner_recent
+    ON agents_memories (cluster, agent_uid, owner_user, updated_at DESC);

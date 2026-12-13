@@ -282,6 +282,22 @@ func TestSideQuestionSystemPrompts(t *testing.T) {
 		if !strings.Contains(strings.Join(planMissing.System, "\n"), "Parent conversation context could not be loaded") {
 			t.Fatalf("expected fallback note for missing parent")
 		}
+
+		// Defense-in-depth: a shared side question must never inject a private parent's transcript even for the creator.
+		planSharedSQ, err := adapter.prepare(ctx, assistantengine.TurnContext{
+			Session: assistant.Session{ID: "sq-shared", Scope: scope, CreatedBy: "bob", Visibility: assistant.VisibilityShared, Settings: sqSettings},
+			Turn:    assistant.Turn{ID: "t2", Actor: "bob"},
+		})
+		if err != nil {
+			t.Fatalf("prepare shared sq: %v", err)
+		}
+		joinedSharedSQ := strings.Join(planSharedSQ.System, "\n")
+		if strings.Contains(joinedSharedSQ, "BOB_PRIVATE_SECRET") {
+			t.Fatalf("shared side question leaked private parent transcript!")
+		}
+		if !strings.Contains(joinedSharedSQ, "Parent conversation context could not be loaded") {
+			t.Fatalf("expected fallback note for shared SQ over private parent, got:\n%s", joinedSharedSQ)
+		}
 	})
 
 	t.Run("ignores non-side-question sessions, unattended triggers, and self-parenting", func(t *testing.T) {

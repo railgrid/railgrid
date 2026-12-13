@@ -95,9 +95,10 @@ export interface AggregateThread {
 
 export interface ThreadFolderGroup {
   key: string
-  kind: 'project' | 'folder' | 'agent' | 'none' | 'flat'
+  kind: 'project' | 'folder' | 'agent' | 'visibility' | 'none' | 'flat'
   label: string
   agentName?: string
+  visibility?: 'private' | 'shared'
   items: AggregateThread[]
 }
 
@@ -299,6 +300,20 @@ export function groupAggregateThreadsByMode(
         agentName,
         items: data.items,
       }))
+  } else if (mode === 'visibility') {
+    const privateItems: AggregateThread[] = []
+    const sharedItems: AggregateThread[] = []
+    for (const entry of threads) {
+      if (entry.session.visibility === 'shared') sharedItems.push(entry)
+      else privateItems.push(entry)
+    }
+    groups = []
+    if (privateItems.length) {
+      groups.push({ key: 'v:private', kind: 'visibility', visibility: 'private', label: 'Private', items: privateItems })
+    }
+    if (sharedItems.length) {
+      groups.push({ key: 'v:shared', kind: 'visibility', visibility: 'shared', label: 'Shared with workspace', items: sharedItems })
+    }
   } else {
     groups = groupAggregateThreads(threads, cluster, customFolders, options)
   }

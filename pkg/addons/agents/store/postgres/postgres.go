@@ -128,26 +128,54 @@ func (s *Store) PutMemory(ctx context.Context, cluster, agentUID string, m store
 	if cluster == "" || agentUID == "" || strings.TrimSpace(m.Body) == "" {
 		return store.Memory{}, invalid("cluster, agent uid and body")
 	}
+	m.OwnerUser = strings.TrimSpace(m.OwnerUser)
 	if m.ID == "" {
 		m.ID = uuid.NewString()
 	}
 	err := s.db.QueryRowContext(ctx, `
-		INSERT INTO agents_memories (cluster, agent_uid, id, title, body, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, now(), now())
-		ON CONFLICT (cluster, agent_uid, id) DO UPDATE SET title = EXCLUDED.title, body = EXCLUDED.body, updated_at = now()
+		INSERT INTO agents_memories (cluster, agent_uid, id, owner_user, title, body, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, now(), now())
+		ON CONFLICT (cluster, agent_uid, id) DO UPDATE
+		SET title = EXCLUDED.title, body = EXCLUDED.body, updated_at = now()
+		WHERE agents_memories.owner_user = EXCLUDED.owner_user
 		RETURNING created_at, updated_at`,
-		cluster, agentUID, m.ID, m.Title, m.Body).Scan(&m.CreatedAt, &m.UpdatedAt)
+		cluster, agentUID, m.ID, m.OwnerUser, m.Title, m.Body).Scan(&m.CreatedAt, &m.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.Memory{}, store.ErrNotFound
+	}
 	if err != nil {
 		return store.Memory{}, fmt.Errorf("put memory: %w", err)
 	}
 	return m, nil
 }
 
-func (s *Store) ListMemories(ctx context.Context, cluster, agentUID string, limit int) ([]store.Memory, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, title, body, created_at, updated_at FROM agents_memories
-		WHERE cluster = $1 AND agent_uid = $2 ORDER BY updated_at DESC, id LIMIT $3`,
-		cluster, agentUID, store.ClampLimit(limit))
+func (s *Store) ListMemories(ctx context.Context, cluster, agentUID string, q store.MemoryQuery) ([]store.Memory, error) {
+	q.OwnerUser = strings.TrimSpace(q.OwnerUser)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	limit := store.ClampLimit(q.Limit)
+	switch {
+	case q.OwnerUser == "":
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT id, owner_user, title, body, created_at, updated_at FROM agents_memories
+			WHERE cluster = $1 AND agent_uid = $2 AND owner_user = ''
+			ORDER BY updated_at DESC, id LIMIT $3`,
+			cluster, agentUID, limit)
+	case q.IncludeShared:
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT id, owner_user, title, body, created_at, updated_at FROM agents_memories
+			WHERE cluster = $1 AND agent_uid = $2 AND owner_user IN ('', $3)
+			ORDER BY updated_at DESC, id LIMIT $4`,
+			cluster, agentUID, q.OwnerUser, limit)
+	default:
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT id, owner_user, title, body, created_at, updated_at FROM agents_memories
+			WHERE cluster = $1 AND agent_uid = $2 AND owner_user = $3
+			ORDER BY updated_at DESC, id LIMIT $4`,
+			cluster, agentUID, q.OwnerUser, limit)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list memories: %w", err)
 	}
@@ -155,7 +183,7 @@ func (s *Store) ListMemories(ctx context.Context, cluster, agentUID string, limi
 	out := []store.Memory{}
 	for rows.Next() {
 		var m store.Memory
-		if err := rows.Scan(&m.ID, &m.Title, &m.Body, &m.CreatedAt, &m.UpdatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.OwnerUser, &m.Title, &m.Body, &m.CreatedAt, &m.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -163,8 +191,9 @@ func (s *Store) ListMemories(ctx context.Context, cluster, agentUID string, limi
 	return out, rows.Err()
 }
 
-func (s *Store) DeleteMemory(ctx context.Context, cluster, agentUID, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM agents_memories WHERE cluster = $1 AND agent_uid = $2 AND id = $3`, cluster, agentUID, id)
+func (s *Store) DeleteMemory(ctx context.Context, cluster, agentUID, ownerUser, id string) error {
+	ownerUser = strings.TrimSpace(ownerUser)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM agents_memories WHERE cluster = $1 AND agent_uid = $2 AND owner_user = $3 AND id = $4`, cluster, agentUID, ownerUser, id)
 	if err != nil {
 		return fmt.Errorf("delete memory: %w", err)
 	}

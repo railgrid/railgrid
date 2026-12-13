@@ -68,6 +68,7 @@ import (
 	agentsvw "github.com/railgrid/railgrid/pkg/addons/agents/virtual-workspaces/agents"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
 	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
@@ -380,7 +381,11 @@ func newFixture(t *testing.T, a *agentsv1alpha1.Agent) *fixture {
 		ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
 			Cluster: parts[1], Group: parts[3], Version: parts[4], Resource: parts[5], Name: parts[6], Verb: parts[7],
 		})
-		ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: "alice"})
+		userName := r.Header.Get("X-Test-User")
+		if userName == "" {
+			userName = "alice"
+		}
+		ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: userName})
 		server.ServeHTTP(w, r.WithContext(ctx))
 	}))
 	t.Cleanup(f.vw.Close)
@@ -393,9 +398,21 @@ func (f *fixture) url(resource, name, verb string) string {
 
 // invoke posts a chat verb on the v2 wire and decodes its result.
 func (f *fixture) invoke(verb string, input, out any) {
+	f.invokeAs("", verb, input, out)
+}
+
+func (f *fixture) invokeAs(asUser, verb string, input, out any) {
 	f.t.Helper()
 	body, _ := json.Marshal(map[string]any{"input": input})
-	resp, err := http.Post(f.url("agents", "helper", verb), "application/json", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, f.url("agents", "helper", verb), bytes.NewReader(body))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if asUser != "" {
+		req.Header.Set("X-Test-User", asUser)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -624,7 +641,7 @@ func TestChatTurnThroughTheVerbs(t *testing.T) {
 
 	var session assistant.Session
 	f.invoke("create-session", map[string]any{"title": "ops"}, &session)
-	if session.Visibility != assistant.VisibilityShared || session.CreatedBy != "alice" {
+	if session.Visibility != assistant.VisibilityPrivate || session.CreatedBy != "alice" {
 		t.Fatalf("session = %+v", session)
 	}
 	var started struct{ Turn assistant.Turn }
@@ -913,6 +930,188 @@ func TestAHarnessAgentNeedsAHarnessCredential(t *testing.T) {
 	failed := f.waitRun(run.Name, agentsv1alpha1.RunPhaseFailed)
 	if !strings.Contains(failed.Status.Message, "claude-code, codex, or antigravity") {
 		t.Errorf("status = %+v", failed.Status)
+	}
+}
+
+func TestSideQuestionPromotionCascade(t *testing.T) {
+	f := newFixture(t, agent(nil))
+	var parent, activeSQ, archivedSQ, unrelated assistant.Session
+	f.invoke("create-session", map[string]any{"title": "Parent"}, &parent)
+	f.invoke("create-session", map[string]any{
+		"title": "Active SQ",
+		"settings": map[string]any{
+			"kind":            "side-question",
+			"parentSessionId": parent.ID,
+			"parentItemSeq":   0,
+		},
+	}, &activeSQ)
+	f.invoke("create-session", map[string]any{
+		"title": "Archived SQ",
+		"settings": map[string]any{
+			"kind":            "side-question",
+			"parentSessionId": parent.ID,
+			"parentItemSeq":   0,
+		},
+	}, &archivedSQ)
+	f.invoke("edit-session", map[string]any{"sessionID": archivedSQ.ID, "archived": true}, &archivedSQ)
+	f.invoke("create-session", map[string]any{"title": "Other private"}, &unrelated)
+
+	var promoted assistant.Session
+	f.invoke("edit-session", map[string]any{"sessionID": parent.ID, "visibility": "shared"}, &promoted)
+	if promoted.Visibility != assistant.VisibilityShared {
+		t.Fatalf("parent visibility = %q, want shared", promoted.Visibility)
+	}
+
+	// Bob can now see the parent and both its active and archived side questions,
+	// while alice's unrelated private thread stays hidden.
+	var bobSessions struct{ Items []assistant.Session }
+	f.invokeAs("bob", "sessions", map[string]any{}, &bobSessions)
+	if len(bobSessions.Items) != 2 {
+		t.Fatalf("bob active sessions = %+v, want parent + activeSQ", bobSessions.Items)
+	}
+	var bobArchived struct{ Items []assistant.Session }
+	f.invokeAs("bob", "sessions", map[string]any{"archived": true}, &bobArchived)
+	if len(bobArchived.Items) != 1 || bobArchived.Items[0].ID != archivedSQ.ID {
+		t.Fatalf("bob archived sessions = %+v, want archivedSQ", bobArchived.Items)
+	}
+
+	// Retry cascade: if another private side question is attached later or was skipped,
+	// creator re-sharing an already-shared parent promotes it idempotently, while
+	// a non-creator rename does not fail.
+	lateSQ, err := f.turns.CreateSession(context.Background(), assistant.Session{
+		Scope:      assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: "helper", OwnerUID: "agent-uid"},
+		CreatedBy:  "alice",
+		Visibility: assistant.VisibilityPrivate,
+		Settings:   json.RawMessage(fmt.Sprintf(`{"kind":"side-question","parentSessionId":%q,"parentItemSeq":0}`, parent.ID)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var retried assistant.Session
+	f.invokeAs("alice", "edit-session", map[string]any{"sessionID": parent.ID, "visibility": "shared"}, &retried)
+	if retried.Visibility != assistant.VisibilityShared {
+		t.Fatalf("retried parent = %+v", retried)
+	}
+	if _, err := f.turns.GetSession(context.Background(), retried.Scope, assistant.Viewer{User: "bob"}, lateSQ.ID); err != nil {
+		t.Fatalf("bob still cannot see retried side question: %v", err)
+	}
+	var renamed assistant.Session
+	f.invokeAs("bob", "edit-session", map[string]any{"sessionID": parent.ID, "title": "Renamed by Bob"}, &renamed)
+	if renamed.Title != "Renamed by Bob" {
+		t.Fatalf("bob rename on shared parent = %+v", renamed)
+	}
+}
+
+func TestRunsCannotContinuePrivateSessions(t *testing.T) {
+	f := newFixture(t, agent(nil))
+	var priv assistant.Session
+	f.invokeAs("alice", "create-session", map[string]any{"title": "Alice secret"}, &priv)
+
+	scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: "helper", OwnerUID: "agent-uid"}
+	_, err := f.adapter.Start(context.Background(), engine.StartRequest{
+		Scope:           scope,
+		SessionID:       priv.ID,
+		Actor:           "api",
+		Trigger:         agentsv1alpha1.RunTriggerAPI,
+		ClientRequestID: "run-priv-1",
+		Input:           "exfiltrate",
+	})
+	if !errors.Is(err, assistantengine.ErrInvalid) {
+		t.Fatalf("Adapter.Start on private session = %v, want ErrInvalid", err)
+	}
+
+	run := createRun(t, f, "helper-priv-run", agentsv1alpha1.RunTriggerAPI, "exfiltrate", nil, func(r *agentsv1alpha1.Run) {
+		r.Spec.SessionID = priv.ID
+	})
+	f.reconcileRun(run.Name)
+	done := f.waitRun(run.Name, agentsv1alpha1.RunPhaseFailed)
+	if done.Status.Turn != nil {
+		t.Fatalf("failed private-session run should not start a turn: %+v", done.Status.Turn)
+	}
+	items, err := f.turns.ListItems(context.Background(), fakes.Cluster, priv.ID, assistantstore.ListOptions{Limit: 10})
+	if err != nil || len(items) != 0 {
+		t.Fatalf("private session was modified: items=%+v err=%v", items, err)
+	}
+}
+
+func TestPerUserMemoryStrictBoundary(t *testing.T) {
+	f := newFixture(t, agent(nil))
+	ctx := context.Background()
+	sharedNote, err := f.own.PutMemory(ctx, fakes.Cluster, "agent-uid", store.Memory{Title: "team", Body: "TEAM_STANDUP_AT_9"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.own.PutMemory(ctx, fakes.Cluster, "agent-uid", store.Memory{OwnerUser: "alice", Title: "alice-pref", Body: "ALICE_PRIVATE_SECRET"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.own.PutMemory(ctx, fakes.Cluster, "agent-uid", store.Memory{OwnerUser: "bob", Title: "bob-pref", Body: "BOB_PRIVATE_SECRET"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Alice's private thread recalls shared + Alice's private memory (never Bob's),
+	//    saves to Alice's private memory, and refuses to delete the shared note.
+	var alicePriv assistant.Session
+	f.invokeAs("alice", "create-session", map[string]any{"title": "Alice private"}, &alicePriv)
+	f.model.script(
+		toolCall("m1", "memory_save", `{"title":"alice-new","body":"ALICE_NEW_NOTE"}`),
+		toolCall("m2", "memory_list", `{}`),
+		toolCall("m3", "memory_forget", fmt.Sprintf(`{"id":%q}`, sharedNote.ID)),
+		text("done private"),
+	)
+	var started struct{ Turn assistant.Turn }
+	f.invokeAs("alice", "turn", map[string]any{"sessionID": alicePriv.ID, "content": "hi", "clientRequestID": "ap-1"}, &started)
+	f.waitTurn(started.Turn.ID, assistant.TurnCompleted)
+
+	reqs := f.model.seen()
+	privPrompt := systemText(reqs[0])
+	if !strings.Contains(privPrompt, "TEAM_STANDUP_AT_9") || !strings.Contains(privPrompt, "ALICE_PRIVATE_SECRET") {
+		t.Fatalf("alice private prompt missing expected memory:\n%s", privPrompt)
+	}
+	if strings.Contains(privPrompt, "BOB_PRIVATE_SECRET") {
+		t.Fatalf("alice private prompt leaked bob memory:\n%s", privPrompt)
+	}
+
+	// Shared notes remain untouched; Alice's new note is stored under OwnerUser="alice".
+	sharedAfter, _ := f.own.ListMemories(ctx, fakes.Cluster, "agent-uid", store.MemoryQuery{})
+	if len(sharedAfter) != 1 || sharedAfter[0].ID != sharedNote.ID {
+		t.Fatalf("shared notes mutated from private thread: %+v", sharedAfter)
+	}
+	aliceAfter, _ := f.own.ListMemories(ctx, fakes.Cluster, "agent-uid", store.MemoryQuery{OwnerUser: "alice"})
+	if len(aliceAfter) != 2 {
+		t.Fatalf("alice private notes = %+v, want 2", aliceAfter)
+	}
+
+	// 2. A shared thread recalls ONLY shared memory and writes to shared memory.
+	var sharedSess assistant.Session
+	f.invokeAs("alice", "create-session", map[string]any{"title": "Team thread", "visibility": "shared"}, &sharedSess)
+	f.model.script(
+		toolCall("s1", "memory_save", `{"title":"team-new","body":"TEAM_SHARED_NOTE"}`),
+		text("done shared"),
+	)
+	f.invokeAs("alice", "turn", map[string]any{"sessionID": sharedSess.ID, "content": "team check", "clientRequestID": "sh-1"}, &started)
+	f.waitTurn(started.Turn.ID, assistant.TurnCompleted)
+
+	reqsAfter := f.model.seen()
+	sharedPrompt := systemText(reqsAfter[len(reqsAfter)-2])
+	if !strings.Contains(sharedPrompt, "TEAM_STANDUP_AT_9") {
+		t.Fatalf("shared prompt missing shared memory:\n%s", sharedPrompt)
+	}
+	if strings.Contains(sharedPrompt, "ALICE_PRIVATE_SECRET") || strings.Contains(sharedPrompt, "ALICE_NEW_NOTE") || strings.Contains(sharedPrompt, "BOB_PRIVATE_SECRET") {
+		t.Fatalf("shared prompt leaked private memory:\n%s", sharedPrompt)
+	}
+	sharedFinal, _ := f.own.ListMemories(ctx, fakes.Cluster, "agent-uid", store.MemoryQuery{})
+	if len(sharedFinal) != 2 {
+		t.Fatalf("shared notes after shared turn = %+v, want 2", sharedFinal)
+	}
+
+	// 3. System-started Run creates a shared session.
+	run := createRun(t, f, "helper-shared-run", agentsv1alpha1.RunTriggerAPI, "check run", nil)
+	f.model.script(text("run ok"))
+	f.reconcileRun(run.Name)
+	doneRun := f.waitRun(run.Name, agentsv1alpha1.RunPhaseSucceeded)
+	runSess, err := f.turns.GetSession(ctx, assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: "helper", OwnerUID: "agent-uid"}, assistant.Viewer{System: true}, doneRun.Status.Turn.SessionID)
+	if err != nil || runSess.Visibility != assistant.VisibilityShared {
+		t.Fatalf("run session = %+v, %v; want shared", runSess, err)
 	}
 }
 

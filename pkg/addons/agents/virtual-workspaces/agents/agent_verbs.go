@@ -36,6 +36,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 // runRequest is the body of agents/{name}/run.
@@ -95,6 +96,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		writeStatus(w, http.StatusBadRequest, "BadRequest", "task is required")
 		return
 	}
+	in.SessionID = strings.TrimSpace(in.SessionID)
 	var opts store.RunOptions
 	if cb := in.Callback; cb != nil {
 		u, err := url.Parse(strings.TrimSpace(cb.URL))
@@ -153,6 +155,18 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		in.Repository = repo
 	}
+	if in.SessionID != "" && s.opts.Turns != nil {
+		scope := assistant.Scope{Cluster: c.Cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+		sess, err := s.opts.Turns.GetSession(r.Context(), scope, assistant.Viewer{System: true}, in.SessionID)
+		if err != nil && !errors.Is(err, assistantstore.ErrNotFound) {
+			writeError(w, err)
+			return
+		}
+		if err == nil && sess.Visibility != assistant.VisibilityShared {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", "a run cannot continue a private session")
+			return
+		}
+	}
 	run, created, err := runs.Create(r.Context(), c.client, s.opts.Store, c.Cluster, runs.Request{
 		Agent:           &agent,
 		Trigger:         agentsv1alpha1.RunTriggerAPI,
@@ -196,18 +210,19 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 
 // inboxItem is one approval or question an agent's turn waits on.
 type inboxItem struct {
-	ID        string          `json:"id"`
-	AgentName string          `json:"agentName"`
-	RunID     string          `json:"runID,omitempty"`
-	SessionID string          `json:"sessionID"`
-	TurnID    string          `json:"turnID"`
-	Kind      string          `json:"kind"`
-	State     string          `json:"state"`
-	Prompt    string          `json:"prompt"`
-	Payload   json.RawMessage `json:"payload,omitempty"`
-	Response  json.RawMessage `json:"response,omitempty"`
-	CreatedAt time.Time       `json:"createdAt"`
-	UpdatedAt time.Time       `json:"updatedAt"`
+	ID         string          `json:"id"`
+	AgentName  string          `json:"agentName"`
+	RunID      string          `json:"runID,omitempty"`
+	SessionID  string          `json:"sessionID"`
+	Visibility string          `json:"visibility,omitempty"`
+	TurnID     string          `json:"turnID"`
+	Kind       string          `json:"kind"`
+	State      string          `json:"state"`
+	Prompt     string          `json:"prompt"`
+	Payload    json.RawMessage `json:"payload,omitempty"`
+	Response   json.RawMessage `json:"response,omitempty"`
+	CreatedAt  time.Time       `json:"createdAt"`
+	UpdatedAt  time.Time       `json:"updatedAt"`
 }
 
 // inbox lists the agent's requests across its sessions, from the assistant
@@ -234,14 +249,38 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	scope := assistant.Scope{Cluster: c.Cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+	viewer := assistant.Viewer{User: c.caller}
+	if who, ok := virtualworkspace.CallerFrom(r.Context()); ok {
+		viewer = assistant.Viewer{User: who.GetName(), Groups: who.GetGroups()}
+	}
 	requests, err := s.opts.Turns.ListRequests(r.Context(), scope, filter)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	sessionVis := map[string]assistant.Visibility{}
+	sessionVisible := map[string]bool{}
 	runOf := map[string]string{}
 	items := make([]inboxItem, 0, len(requests))
 	for _, req := range requests {
+		visOk, checked := sessionVisible[req.SessionID]
+		if !checked {
+			sess, err := s.opts.Turns.GetSession(r.Context(), scope, viewer, req.SessionID)
+			switch {
+			case err == nil:
+				visOk = true
+				sessionVis[req.SessionID] = sess.Visibility
+			case errors.Is(err, assistantstore.ErrNotFound):
+				visOk = false
+			default:
+				writeError(w, err)
+				return
+			}
+			sessionVisible[req.SessionID] = visOk
+		}
+		if !visOk {
+			continue
+		}
 		run, seen := runOf[req.TurnID]
 		if !seen {
 			if turn, err := s.opts.Turns.GetTurn(r.Context(), c.Cluster, req.TurnID); err == nil {
@@ -258,7 +297,8 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request, c *call) {
 			updated = req.ResolvedAt
 		}
 		items = append(items, inboxItem{
-			ID: req.ID, AgentName: agent.Name, RunID: run, SessionID: req.SessionID, TurnID: req.TurnID,
+			ID: req.ID, AgentName: agent.Name, RunID: run, SessionID: req.SessionID,
+			Visibility: string(sessionVis[req.SessionID]), TurnID: req.TurnID,
 			Kind: kind, State: string(req.State), Prompt: req.Prompt, Payload: req.Payload, Response: req.Response,
 			CreatedAt: req.CreatedAt, UpdatedAt: updated,
 		})
