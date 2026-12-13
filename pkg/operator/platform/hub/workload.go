@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -224,7 +225,9 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 		args = append(args, "--management-users="+strings.Join(managers, ","))
 	}
 	// One flag per source: a source expression is not the hub's to split.
-	for _, source := range hub.PortalFrameSources {
+	// The applications the add-ons' RuntimeClusters serve first, then what
+	// the administrator adds; the hub drops a repeat.
+	for _, source := range append(slices.Clone(in.appFrameSources), hub.PortalFrameSources...) {
 		args = append(args, "--portal-frame-source="+source)
 	}
 	// Last, so that what the administrator writes wins over the above.
