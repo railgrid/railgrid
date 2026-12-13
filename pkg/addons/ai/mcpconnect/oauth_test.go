@@ -43,11 +43,11 @@ func TestDiscoverWithRFC9728RFC8414AndDCR(t *testing.T) {
 	})
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server/auth", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":                            baseURL + "/auth",
-			"authorization_endpoint":            baseURL + "/oauth/authorize",
-			"token_endpoint":                    baseURL + "/oauth/token",
-			"registration_endpoint":             baseURL + "/oauth/register",
-			"code_challenge_methods_supported":  []string{"S256"},
+			"issuer":                           baseURL + "/auth",
+			"authorization_endpoint":           baseURL + "/oauth/authorize",
+			"token_endpoint":                   baseURL + "/oauth/token",
+			"registration_endpoint":            baseURL + "/oauth/register",
+			"code_challenge_methods_supported": []string{"S256"},
 		})
 	})
 	mux.HandleFunc("POST /oauth/register", func(w http.ResponseWriter, r *http.Request) {
@@ -105,9 +105,9 @@ func TestDiscoverOpenAndStaticClientFallback(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 		case "/.well-known/oauth-authorization-server":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"issuer":                          asURL,
-				"authorization_endpoint":          asURL + "/authorize",
-				"token_endpoint":                  asURL + "/token",
+				"issuer":                           asURL,
+				"authorization_endpoint":           asURL + "/authorize",
+				"token_endpoint":                   asURL + "/token",
 				"code_challenge_methods_supported": []string{"S256"},
 			})
 		default:
@@ -296,11 +296,11 @@ func TestDiscoverDCRNegotiatesClientSecretPostAndGitHubHTTP200Error(t *testing.T
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 		case "/.well-known/oauth-authorization-server":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"issuer":                             srvURL,
-				"authorization_endpoint":             srvURL + "/authorize",
-				"token_endpoint":                     srvURL + "/token",
-				"registration_endpoint":              srvURL + "/register",
-				"code_challenge_methods_supported":   []string{"S256"},
+				"issuer":                                srvURL,
+				"authorization_endpoint":                srvURL + "/authorize",
+				"token_endpoint":                        srvURL + "/token",
+				"registration_endpoint":                 srvURL + "/register",
+				"code_challenge_methods_supported":      []string{"S256"},
 				"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post"},
 			})
 		case "/register":

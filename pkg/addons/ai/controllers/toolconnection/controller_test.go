@@ -56,7 +56,9 @@ func TestEvaluateBasicAndHeaders(t *testing.T) {
 			Data: map[string][]byte{"apiKey": []byte("sk-mp")},
 		},
 	).Build()
-	ref := func(name string) *aiv1alpha1.LocalObjectReference { return &aiv1alpha1.LocalObjectReference{Name: name} }
+	ref := func(name string) *aiv1alpha1.LocalObjectReference {
+		return &aiv1alpha1.LocalObjectReference{Name: name}
+	}
 	bearer := func(key string) aiv1alpha1.ToolConnectionAuthSpec {
 		var b *aiv1alpha1.ToolConnectionBearerAuth
 		if key != "" {

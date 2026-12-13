@@ -210,7 +210,7 @@ func (s *Server) oauthDiscover(ctx context.Context, req virtualworkspace.Request
 		return nil, &verbError{Code: "invalid_input", Message: "url is required for OAuth discovery"}
 	}
 	callbackURL, cbErr := s.callbackURL(in.RedirectURI)
-	if cbErr != nil && !(s.opts.ConsoleURL == "" && !s.opts.AllowPrivateEndpoints) {
+	if cbErr != nil && (s.opts.ConsoleURL != "" || s.opts.AllowPrivateEndpoints) {
 		return nil, cbErr
 	}
 	res, err := mcpconnect.Discover(ctx, s.httpClient(), mcpconnect.DiscoverRequest{

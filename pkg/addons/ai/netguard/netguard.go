@@ -34,10 +34,10 @@ import (
 
 var (
 	metadataPrefixes = []netip.Prefix{
-		netip.MustParsePrefix("169.254.0.0/16"),     // AWS/GCP/Azure link-local IMDS
-		netip.MustParsePrefix("fe80::/10"),          // IPv6 link-local
-		netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud IMDS
-		netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS IPv6 IMDS
+		netip.MustParsePrefix("169.254.0.0/16"),           // AWS/GCP/Azure link-local IMDS
+		netip.MustParsePrefix("fe80::/10"),                // IPv6 link-local
+		netip.MustParsePrefix("100.100.100.200/32"),       // Alibaba Cloud IMDS
+		netip.MustParsePrefix("fd00:ec2::254/128"),        // AWS IPv6 IMDS
 		netip.MustParsePrefix("64:ff9b::169.254.0.0/112"), // NAT64-mapped link-local IMDS
 	}
 	nonPublicPrefixes = []netip.Prefix{
