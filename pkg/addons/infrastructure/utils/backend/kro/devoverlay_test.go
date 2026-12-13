@@ -525,7 +525,9 @@ func TestDevOverlayUniversalControlTokenJobIsRetainedForWarmCache(t *testing.T) 
 	}
 }
 
-func TestDevOverlayOrdinaryControlTokenJobKeepsShortTTL(t *testing.T) {
+// The Job is a resource of the graph: kro recreates one the TTL controller
+// removed, so a TTL makes the one-shot bootstrap run again every TTL.
+func TestDevOverlayOrdinaryControlTokenJobHasNoTTL(t *testing.T) {
 	rgd, err := buildRGD(devTestTemplate(t), devTestTokens())
 	if err != nil {
 		t.Fatalf("build RGD: %v", err)
@@ -533,8 +535,8 @@ func TestDevOverlayOrdinaryControlTokenJobKeepsShortTTL(t *testing.T) {
 	job := rgdResources(t, rgd)["railgridDevTokenJob"]
 	template, _ := job["template"].(map[string]any)
 	spec, _ := template["spec"].(map[string]any)
-	if got := numberValue(spec["ttlSecondsAfterFinished"]); got != 600 {
-		t.Fatalf("ordinary development token Job TTL = %d, want 600", got)
+	if _, found := spec["ttlSecondsAfterFinished"]; found {
+		t.Fatal("development token Job has a TTL; kro would recreate and rerun it every TTL")
 	}
 }
 

@@ -1144,11 +1144,11 @@ func synthesizeControlToken(templateName, namespace, agentImage string, byID map
 	jobSpec := map[string]any{
 		"activeDeadlineSeconds": devTokenBootstrapActiveDeadlineSeconds,
 		"backoffLimit":          int64(2),
-		// The universal sandbox is a warm, platform-owned workspace. Its
-		// completed bootstrap Job must remain present for the cache lifetime;
-		// finalization removes this exact Job (and any orphaned pod) when the
-		// Instance is deleted. Ordinary development templates keep their
-		// existing short-lived Job behavior below.
+		// No ttlSecondsAfterFinished: the Job is a resource of the graph, so
+		// kro recreates one the TTL controller removed and the bootstrap would
+		// run again every TTL. The completed Job stays for the Instance's
+		// lifetime; finalization removes this exact Job (and any orphaned
+		// pod) when the Instance is deleted.
 		"template": map[string]any{
 			"metadata": map[string]any{"labels": labels},
 			"spec": map[string]any{
@@ -1182,10 +1182,6 @@ func synthesizeControlToken(templateName, namespace, agentImage string, byID map
 			},
 		},
 	}
-	if templateName != infrav1alpha1.UniversalCodingSandboxTemplateName {
-		jobSpec["ttlSecondsAfterFinished"] = int64(600)
-	}
-
 	return []any{
 		map[string]any{
 			"id": "railgridDevControlSecret", "includeWhen": include,

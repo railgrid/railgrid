@@ -714,9 +714,8 @@ func (c *Controller) finalize(ctx context.Context, tenantClient client.Client, t
 		}
 	}
 
-	// The development overlay's control-token Job is retained (the universal
-	// sandbox keeps it for the warm cache lifetime, the others for its TTL),
-	// and its succeeded pod/Job/Secret have outlived the runtime CR without
+	// The development overlay's control-token Job is retained for the
+	// Instance's lifetime, and its succeeded pod/Job/Secret have outlived the runtime CR without
 	// ownerReferences. Clean those exact resources before dropping the
 	// Instance finalizer; an Instance whose template has no development block
 	// has none, and the cleanup finds nothing.

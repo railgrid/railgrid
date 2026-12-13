@@ -378,7 +378,8 @@ spec:
             namespace: default
           spec:
             backoffLimit: 5
-            ttlSecondsAfterFinished: 600
+            # No ttlSecondsAfterFinished: kro recreates a Job the TTL controller
+            # removed, so the Job would run again every TTL.
             template:
               spec:
                 serviceAccountName: ${dbPwgenAccount.metadata.name}
