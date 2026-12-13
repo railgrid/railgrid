@@ -18,9 +18,10 @@
 //                                        (main.js alone, at a granted
 //                                        address: addonScript.ts)
 //
-// A relative path is resolved against the API origin, so a bundle reaches
-// its workspace with the paths it always used; its own files it names on
-// the console's origin (addonScript.ts does).
+// A relative path is resolved against the origin its place is on: one below
+// /addons or /organization-addons against the console's, any other against
+// the API's. So a bundle reaches its workspace with the paths it always
+// used, and its own files (the code add-on's oauth-config) with theirs.
 
 // A relative import: this file is built into the add-ons' micro-frontends
 // too, through their @portal alias, where the console's @ alias does not
@@ -143,10 +144,19 @@ function joinSignals(signals: (AbortSignal | null | undefined)[]): AbortSignal |
   return controller.signal
 }
 
-function requestURL(input: RequestInfo | URL, origin: string): URL {
-  if (typeof Request !== 'undefined' && input instanceof Request) return new URL(input.url, origin)
-  if (input instanceof URL) return new URL(input.href, origin)
-  return new URL(String(input), origin)
+// isConsolePath says whether a relative path is one the hub serves on the
+// console's origin: the bundles' files. Everything else is on the API's.
+function isConsolePath(path: string): boolean {
+  const pathname = path.split(/[?#]/, 1)[0]
+  return [CORE_ADDONS_UI, ORGANIZATION_ADDONS_UI].some(prefix => pathname === prefix || pathname.startsWith(prefix + '/'))
+}
+
+// requestURL is the request's absolute URL. A Request's is already absolute;
+// a relative string or URL is resolved against the origin its path is on.
+function requestURL(input: RequestInfo | URL, origins: AddonFetchOrigins): URL {
+  if (typeof Request !== 'undefined' && input instanceof Request) return new URL(input.url, origins.api)
+  const given = input instanceof URL ? input.href : String(input)
+  return new URL(given, isConsolePath(given) ? origins.console : origins.api)
 }
 
 export function createAddonFetch(options: AddonFetchOptions): AddonFetch {
@@ -157,7 +167,7 @@ export function createAddonFetch(options: AddonFetchOptions): AddonFetch {
   }
   return async (input, init) => {
     assertCurrent()
-    const url = requestURL(input, origins.api)
+    const url = requestURL(input, origins)
     if (!isAddonFetchAllowed(url, origins, options.addon, options.cluster, options.organization)) {
       throw new AddonFetchDeniedError(options.addon, url.toString())
     }
