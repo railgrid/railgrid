@@ -86,7 +86,11 @@ type Hooks struct {
 	// parks on a person, with the request it waits on. It runs on the turn's
 	// own goroutine, so it should be quick; its failures are its own.
 	OnTurnStatus func(ctx context.Context, session assistant.Session, turn assistant.Turn, waitingOn *assistant.Request)
-	// OnSessionEdited runs after EditSession persists and journals a change.
+	// OnSessionEdited runs after EditSession persists UpdateSession and journals
+	// EventSessionUpdated. When it returns an error, EditSession returns both
+	// the updated session and that error so callers know the primary edit has
+	// already taken effect while post-edit side effects failed; implementations
+	// should be idempotent for retry.
 	OnSessionEdited func(ctx context.Context, viewer assistant.Viewer, before, after assistant.Session, update store.SessionUpdate) error
 }
 
@@ -281,6 +285,10 @@ func (e *Engine) actable(ctx context.Context, scope assistant.Scope, viewer assi
 
 // EditSession updates a session. Visibility can only be promoted one-way
 // from private to shared by the session's creator (or system).
+//
+// Hooks.OnSessionEdited runs after UpdateSession persists and
+// EventSessionUpdated is journaled; if journaling or the hook fails,
+// EditSession still returns the committed session alongside the error.
 func (e *Engine) EditSession(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string, update store.SessionUpdate) (assistant.Session, error) {
 	before, err := e.actable(ctx, scope, viewer, id)
 	if err != nil {

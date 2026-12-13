@@ -1160,7 +1160,10 @@ async function shareThread(entry: AggregateThread): Promise<void> {
     void loadAllThreads()
     toast('ok', 'Thread shared with workspace.')
   } catch (error) {
-    if (!unmounted && props.api === api) toast('error', `Could not share thread: ${(error as Error).message}`)
+    if (!unmounted && props.api === api) {
+      toast('error', `Could not share thread: ${(error as Error).message}`)
+      void loadAllThreads()
+    }
   } finally {
     if (actioningKey.value === key) actioningKey.value = ''
   }

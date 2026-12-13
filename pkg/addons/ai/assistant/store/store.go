@@ -235,10 +235,15 @@ type TurnChange struct {
 }
 
 // ListSessionsOptions pages ListSessions. Archived lists the archived
-// sessions instead of the live ones.
+// sessions instead of the live ones; empty Visibility and SettingsMatch leave
+// those dimensions unfiltered.
 type ListSessionsOptions struct {
-	Archived bool
-	Limit    int
+	Archived   bool
+	Visibility assistant.Visibility
+	// SettingsMatch requires every key to exist as a top-level string property
+	// with the given value in the session's Settings JSON object.
+	SettingsMatch map[string]string
+	Limit         int
 	// Continue is SessionPage.Continue from the previous page.
 	Continue string
 }

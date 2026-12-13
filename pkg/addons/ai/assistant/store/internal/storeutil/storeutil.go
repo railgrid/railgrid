@@ -102,16 +102,54 @@ func Session(s assistant.Session) (assistant.Session, error) {
 // SessionUpdate validates a partial update.
 func SessionUpdate(u store.SessionUpdate) error {
 	if u.Visibility != nil {
-		switch *u.Visibility {
-		case assistant.VisibilityPrivate, assistant.VisibilityShared:
-		default:
-			return invalid("unknown visibility %q", *u.Visibility)
+		if err := Visibility(*u.Visibility); err != nil {
+			return err
 		}
 	}
 	if err := JSON("settings", u.Settings); err != nil {
 		return err
 	}
 	return JSON("runtime state", u.RuntimeState)
+}
+
+// Visibility validates a session visibility value.
+func Visibility(v assistant.Visibility) error {
+	switch v {
+	case assistant.VisibilityPrivate, assistant.VisibilityShared:
+		return nil
+	default:
+		return invalid("unknown visibility %q", v)
+	}
+}
+
+// ListSessionsOptions validates session listing filters.
+func ListSessionsOptions(opts store.ListSessionsOptions) error {
+	if opts.Visibility != "" {
+		return Visibility(opts.Visibility)
+	}
+	return nil
+}
+
+// SettingsMatch reports whether raw JSON object settings contains every key
+// in match with an equal string value.
+func SettingsMatch(raw json.RawMessage, match map[string]string) bool {
+	if len(match) == 0 {
+		return true
+	}
+	if len(raw) == 0 {
+		return false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return false
+	}
+	for k, want := range match {
+		got, ok := obj[k].(string)
+		if !ok || got != want {
+			return false
+		}
+	}
+	return true
 }
 
 // Turn validates a new turn and fills its defaults.

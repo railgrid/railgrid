@@ -196,9 +196,15 @@ Agent as it is then:
   ServiceAccount is granted `use` on each (above), asked live; without it
   the turn fails before the model is called.
 - **Prompt**: `systemPrompt`, who the agent is, whether nobody is watching,
-  and up to `memory.maxNotes` memory notes.
+  and up to `memory.maxNotes` memory notes — workspace-wide shared notes on
+  shared sessions and unattended runs, or both workspace-wide shared notes and
+  the creator's per-user private notes on private chat sessions.
 - **Tools**, a tool whose name another already has being left out:
-  - `memory_save`, `memory_list`, `memory_forget` while `memory.enabled`;
+  - `memory_save`, `memory_list`, `memory_forget` while `memory.enabled`; in
+    private chat sessions `memory_save` and `memory_forget` act only on the
+    creator's per-user private notes while `memory_list` includes both private
+    and read-only shared notes, whereas shared sessions and unattended runs
+    read and write workspace-wide shared notes only;
   - `ask_user` in a chat (not a channel or an unattended run);
   - the `skills`' documents, and `read_skill_resource`;
   - `web_fetch` (public addresses only), and `web_search` through the first

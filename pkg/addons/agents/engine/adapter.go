@@ -271,7 +271,12 @@ func (a *Adapter) onSessionEdited(ctx context.Context, viewer assistant.Viewer, 
 		continueToken := ""
 		for {
 			page, err := a.engine.Sessions(ctx, after.Scope, viewer, assistantstore.ListSessionsOptions{
-				Archived: archived,
+				Archived:   archived,
+				Visibility: assistant.VisibilityPrivate,
+				SettingsMatch: map[string]string{
+					"kind":            "side-question",
+					"parentSessionId": after.ID,
+				},
 				Limit:    assistantstore.MaxLimit,
 				Continue: continueToken,
 			})
