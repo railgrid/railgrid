@@ -327,14 +327,21 @@ func Discover(ctx context.Context, client *http.Client, req DiscoverRequest) (Di
 		resource = parsedRes.String()
 	}
 
+	explicitScopes := normalizeScopes(req.Scopes)
 	var scopes []string
 	switch {
-	case len(req.Scopes) > 0:
-		scopes = normalizeScopes(req.Scopes)
+	case len(explicitScopes) > 0:
+		scopes = explicitScopes
 	case wwwScope != "":
 		scopes = normalizeScopes(strings.Fields(wwwScope))
 	case prmFound && len(prm.ScopesSupported) > 0:
 		scopes = normalizeScopes(prm.ScopesSupported)
+	}
+	supportsRefresh := len(asMeta.GrantTypesSupported) == 0 || slices.Contains(asMeta.GrantTypesSupported, "refresh_token")
+	if len(explicitScopes) == 0 && len(scopes) > 0 && supportsRefresh &&
+		slices.Contains(asMeta.ScopesSupported, "offline_access") &&
+		!slices.Contains(scopes, "offline_access") {
+		scopes = normalizeScopes(append(scopes, "offline_access"))
 	}
 
 	callbackURL := strings.TrimSpace(req.CallbackURL)
@@ -584,6 +591,7 @@ type authorizationServerMetadata struct {
 	TokenEndpoint                     string   `json:"token_endpoint"`
 	RegistrationEndpoint              string   `json:"registration_endpoint"`
 	ScopesSupported                   []string `json:"scopes_supported"`
+	GrantTypesSupported               []string `json:"grant_types_supported"`
 	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
 	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
 }

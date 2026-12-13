@@ -31,6 +31,48 @@ describe('mcpOAuth', () => {
     expect(url.searchParams.get('code_challenge_method')).toBe('S256')
     expect(url.searchParams.get('scope')).toBe('calendar.readonly profile')
     expect(url.searchParams.get('resource')).toBe('https://mcp.example.com/mcp')
+    expect(url.searchParams.has('token_access_type')).toBe(false)
+    expect(url.searchParams.has('access_type')).toBe(false)
+  })
+
+  it('adds offline-access query parameters for Dropbox and Google without overriding explicit params', () => {
+    const dbx = new URL(buildAuthorizeURL({
+      authorizationEndpoint: 'https://www.dropbox.com/oauth2/authorize',
+      clientID: 'dbx-cid',
+      redirectURI: `https://console.example.com${OAUTH_CALLBACK_PATH}`,
+      state: 'st-dbx',
+      codeChallenge: 'ch-dbx',
+    }))
+    expect(dbx.searchParams.get('token_access_type')).toBe('offline')
+
+    const dbxExplicit = new URL(buildAuthorizeURL({
+      authorizationEndpoint: 'https://dropbox.com/oauth2/authorize?token_access_type=online',
+      clientID: 'dbx-cid',
+      redirectURI: `https://console.example.com${OAUTH_CALLBACK_PATH}`,
+      state: 'st-dbx',
+      codeChallenge: 'ch-dbx',
+    }))
+    expect(dbxExplicit.searchParams.get('token_access_type')).toBe('online')
+
+    const google = new URL(buildAuthorizeURL({
+      authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+      clientID: 'g-cid',
+      redirectURI: `https://console.example.com${OAUTH_CALLBACK_PATH}`,
+      state: 'st-g',
+      codeChallenge: 'ch-g',
+    }))
+    expect(google.searchParams.get('access_type')).toBe('offline')
+    expect(google.searchParams.get('prompt')).toBe('consent')
+
+    const googleExplicit = new URL(buildAuthorizeURL({
+      authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth?access_type=online&prompt=select_account',
+      clientID: 'g-cid',
+      redirectURI: `https://console.example.com${OAUTH_CALLBACK_PATH}`,
+      state: 'st-g',
+      codeChallenge: 'ch-g',
+    }))
+    expect(googleExplicit.searchParams.get('access_type')).toBe('online')
+    expect(googleExplicit.searchParams.get('prompt')).toBe('select_account')
   })
 
   it('returns null for cross-origin popup and parses inert JSON callback payload on matching origin', () => {

@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -346,5 +347,112 @@ func TestDiscoverDCRNegotiatesClientSecretPostAndGitHubHTTP200Error(t *testing.T
 	})
 	if !IsPermanentError(err) || !strings.Contains(err.Error(), "bad_refresh_token") {
 		t.Fatalf("expected HTTP 200 bad_refresh_token as PermanentError, got %v", err)
+	}
+}
+
+func TestDiscoverOfflineAccessScope(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		asScopes        []string
+		grantTypes      []string
+		prmScopes       []string
+		wwwHeader       string
+		reqScopes       []string
+		wantOffline     bool
+		wantScopesExact []string
+	}{
+		{
+			name:        "appends offline_access when advertised by AS",
+			asScopes:    []string{"read", "offline_access"},
+			grantTypes:  []string{"authorization_code", "refresh_token"},
+			prmScopes:   []string{"read"},
+			wantOffline: true,
+		},
+		{
+			name:        "omits offline_access when not advertised by AS",
+			asScopes:    []string{"read", "write"},
+			grantTypes:  []string{"authorization_code", "refresh_token"},
+			prmScopes:   []string{"read"},
+			wantOffline: false,
+		},
+		{
+			name:        "omits offline_access when no resource scopes are discovered",
+			asScopes:    []string{"read", "offline_access"},
+			grantTypes:  []string{"authorization_code", "refresh_token"},
+			wantOffline: false,
+		},
+		{
+			name:        "omits offline_access when AS does not support refresh_token grant",
+			asScopes:    []string{"read", "offline_access"},
+			grantTypes:  []string{"authorization_code"},
+			prmScopes:   []string{"read"},
+			wantOffline: false,
+		},
+		{
+			name:            "respects explicit caller scopes",
+			asScopes:        []string{"read", "offline_access"},
+			grantTypes:      []string{"authorization_code", "refresh_token"},
+			prmScopes:       []string{"read"},
+			reqScopes:       []string{"custom.read"},
+			wantOffline:     false,
+			wantScopesExact: []string{"custom.read"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var srvURL string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/mcp":
+					hdr := `Bearer resource_metadata="` + srvURL + `/.well-known/oauth-protected-resource"`
+					if tc.wwwHeader != "" {
+						hdr += ", " + tc.wwwHeader
+					}
+					w.Header().Set("WWW-Authenticate", hdr)
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+				case "/.well-known/oauth-protected-resource":
+					prm := map[string]any{
+						"resource":              srvURL + "/mcp",
+						"authorization_servers": []string{srvURL},
+					}
+					if len(tc.prmScopes) > 0 {
+						prm["scopes_supported"] = tc.prmScopes
+					}
+					_ = json.NewEncoder(w).Encode(prm)
+				case "/.well-known/oauth-authorization-server":
+					as := map[string]any{
+						"issuer":                                srvURL,
+						"authorization_endpoint":                srvURL + "/authorize",
+						"token_endpoint":                        srvURL + "/token",
+						"scopes_supported":                      tc.asScopes,
+						"code_challenge_methods_supported":      []string{"S256"},
+						"token_endpoint_auth_methods_supported": []string{"none"},
+					}
+					if len(tc.grantTypes) > 0 {
+						as["grant_types_supported"] = tc.grantTypes
+					}
+					_ = json.NewEncoder(w).Encode(as)
+				}
+			}))
+			defer srv.Close()
+			srvURL = srv.URL
+
+			res, err := Discover(context.Background(), srv.Client(), DiscoverRequest{
+				MCPURL:       srvURL + "/mcp",
+				CallbackURL:  "https://console.example.com/addons/ai/oauth-callback",
+				ClientID:     "cid",
+				Scopes:       tc.reqScopes,
+				AllowPrivate: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hasOffline := slices.Contains(res.Scopes, "offline_access")
+			if hasOffline != tc.wantOffline {
+				t.Fatalf("has offline_access = %v, want %v (scopes=%v)", hasOffline, tc.wantOffline, res.Scopes)
+			}
+			if tc.wantScopesExact != nil && !slices.Equal(res.Scopes, tc.wantScopesExact) {
+				t.Fatalf("scopes = %v, want %v", res.Scopes, tc.wantScopesExact)
+			}
+		})
 	}
 }

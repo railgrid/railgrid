@@ -63,6 +63,23 @@ export function buildAuthorizeURL(params: {
   if (params.resource?.trim()) {
     url.searchParams.set('resource', params.resource.trim())
   }
+  // Dropbox and Google require provider-specific query parameters on the
+  // authorization endpoint to issue a refresh_token alongside access_token.
+  if (url.protocol === 'https:') {
+    const host = url.hostname.toLowerCase()
+    if (host === 'www.dropbox.com' || host === 'dropbox.com') {
+      if (!url.searchParams.has('token_access_type')) {
+        url.searchParams.set('token_access_type', 'offline')
+      }
+    } else if (host === 'accounts.google.com') {
+      if (!url.searchParams.has('access_type')) {
+        url.searchParams.set('access_type', 'offline')
+      }
+      if (!url.searchParams.has('prompt')) {
+        url.searchParams.set('prompt', 'consent')
+      }
+    }
+  }
   return url.toString()
 }
 
