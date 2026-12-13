@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/secretgen"
 )
 
 // Reserved ${railgrid.*} placeholders a Template author writes in backendConfig to
@@ -186,6 +187,10 @@ func buildRGD(tmpl *infrav1alpha1.Template, tokens map[string]string) (*unstruct
 	if err := stripPlaceholderNamespaces(tmpl.Name, resources); err != nil {
 		return nil, err
 	}
+	// After the dev overlay, whose control Secret declares a generated key.
+	if err := labelGeneratedSecrets(tmpl.Name, resources); err != nil {
+		return nil, err
+	}
 
 	schemaBlock := map[string]any{
 		"apiVersion": tmpl.Spec.InstanceCRD.Version,
@@ -231,7 +236,7 @@ func buildRGD(tmpl *infrav1alpha1.Template, tokens map[string]string) (*unstruct
 // namespace on SA subjects (no inheritance exists for them), so the
 // placeholder becomes ${schema.metadata.namespace}, kro's reference to the
 // instance's own namespace. Without this the grant points at the literal
-// "default" namespace and every credential-minting Job in the graph is
+// "default" namespace and every workload's ServiceAccount grant is
 // Forbidden — the job the retired fork's localizeBindingSubjects used to do.
 func stripPlaceholderNamespaces(templateName string, resources []any) error {
 	for _, raw := range resources {
@@ -438,4 +443,38 @@ func substituteTokens(raw []byte, tokens map[string]string) []byte {
 		raw = bytes.ReplaceAll(raw, []byte(token), []byte(value))
 	}
 	return raw
+}
+
+// labelGeneratedSecrets validates the generated keys a graph Secret declares
+// in its generate.infrastructure.railgrid.ai/<key> annotations and labels it
+// so the generated-secret controller fills them (utils/secretgen). The
+// annotations are only meaningful on a Secret.
+func labelGeneratedSecrets(templateName string, resources []any) error {
+	for _, r := range resources {
+		res, _ := r.(map[string]any)
+		tmpl, _ := res["template"].(map[string]any)
+		meta, _ := tmpl["metadata"].(map[string]any)
+		raw, _ := meta["annotations"].(map[string]any)
+		annotations := make(map[string]string, len(raw))
+		for k, v := range raw {
+			s, _ := v.(string)
+			annotations[k] = s
+		}
+		if !secretgen.Declares(annotations) {
+			continue
+		}
+		if tmpl["apiVersion"] != "v1" || tmpl["kind"] != "Secret" {
+			return fmt.Errorf("template %q: resource %v declares generated keys but is not a v1 Secret", templateName, res["id"])
+		}
+		if _, err := secretgen.Parse(annotations); err != nil {
+			return fmt.Errorf("template %q: resource %v: %w", templateName, res["id"], err)
+		}
+		labels, _ := meta["labels"].(map[string]any)
+		if labels == nil {
+			labels = map[string]any{}
+			meta["labels"] = labels
+		}
+		labels[secretgen.Label] = secretgen.LabelValue
+	}
+	return nil
 }

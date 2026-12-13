@@ -17,7 +17,7 @@ import "testing"
 // placeholder (kro inherits the instance namespace), while RBAC
 // ServiceAccount subjects — where RBAC demands an explicit namespace — are
 // rewritten to the instance's own. Getting the subjects half wrong is
-// silent until a credential-minting Job is Forbidden at runtime.
+// silent until a workload's API call is Forbidden at runtime.
 func TestStripPlaceholderNamespaces(t *testing.T) {
 	resources := []any{
 		map[string]any{

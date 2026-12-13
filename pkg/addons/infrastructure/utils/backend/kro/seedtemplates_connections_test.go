@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/secretgen"
 )
 
 // The connections input of the shipped workload templates (simple-webapp,
@@ -197,8 +199,8 @@ func TestSeedTemplatesWorkloadConnectionsRenderSecretEnv(t *testing.T) {
 }
 
 // assertCredentialsContract pins the producer side of connections: the
-// template's credentials Secret is named wantName and its pwgen Job writes the
-// full connection URI under key uri.
+// template's credentials Secret is named wantName and the platform generates
+// the full connection URI into it under key uri.
 func assertCredentialsContract(t *testing.T, rgd *unstructured.Unstructured, wantName string) {
 	t.Helper()
 	creds := findResource(t, rgd, "credentials")
@@ -211,17 +213,8 @@ func assertCredentialsContract(t *testing.T, rgd *unstructured.Unstructured, wan
 	if name, _, _ := unstructured.NestedString(creds, "template", "metadata", "name"); name != wantName {
 		t.Fatalf("credentials Secret name = %q, want %q (workload connections resolve to it)", name, wantName)
 	}
-	pwgen := findResource(t, rgd, "pwgen")
-	if pwgen == nil {
-		t.Fatal("RGD has no pwgen Job")
-	}
-	containers, _, _ := unstructured.NestedSlice(pwgen, "template", "spec", "template", "spec", "containers")
-	if len(containers) != 1 {
-		t.Fatalf("pwgen containers = %#v, want one", containers)
-	}
-	command, _, _ := unstructured.NestedStringSlice(containers[0].(map[string]any), "command")
-	if script := strings.Join(command, " "); !strings.Contains(script, `\"uri\":`) {
-		t.Fatalf("pwgen Job does not write the uri key: %q", script)
+	if got, _, _ := unstructured.NestedString(creds, "template", "metadata", "annotations", secretgen.AnnotationPrefix+"uri"); !strings.HasPrefix(got, "template:") || !strings.Contains(got, "{{password}}") {
+		t.Fatalf("credentials Secret generates uri as %q, want a template over the generated password", got)
 	}
 }
 

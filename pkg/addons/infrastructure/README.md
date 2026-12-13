@@ -171,12 +171,11 @@ operator) is the add-on's only credential on the runtime cluster. It needs:
 | Resource | Verbs | For |
 |----------|-------|-----|
 | `namespaces` | get, create, patch, **delete** | each workspace's runtime namespace; it is deleted with the workspace's last Instance (a Forbidden delete leaves it behind and is logged) |
-| `secrets` | get, create, update, delete; **list, watch cluster-wide** | the bridged pull, OIDC and actions-credential Secrets, watched (filtered on `railgrid.ai/managed-by`) so a deleted copy is restored; the dev overlay's control-token Secret |
+| `secrets` | get, create, update, delete; **list, watch cluster-wide** | the bridged pull, OIDC and actions-credential Secrets, watched (filtered on `railgrid.ai/managed-by`) so a deleted copy is restored; the Secrets with generated values, watched (filtered on `infrastructure.railgrid.ai/generate-secret`) and updated once |
 | `serviceaccounts` | get, update | the default ServiceAccount's `imagePullSecrets` |
 | `networkpolicies` (networking.k8s.io) | get, create, update, delete; **list, watch cluster-wide** when `RAILGRID_TENANT_NETWORK_POLICY_ENABLED` | the tenant isolation policy, watched so it is restored |
 | each Template's runtime kind (`spec.instanceCRD`) | get, list, watch, create, update, patch, delete | the runtime CR of each Instance; patch is the activity marker |
 | `resourcegraphdefinitions` (kro.run) | get, list, watch, create, update, delete | the Template's RGD |
-| `pods`, `jobs` (batch) | list/get, delete | the development overlay's control-token Job and its pods at finalize |
 | `services/proxy`, and `secrets` get for the control token | every verb the data plane forwards | the data-plane verbs (unchanged by this release) |
 
 A Secret or NetworkPolicy informer that cannot sync (no cluster-wide
@@ -405,6 +404,38 @@ App Studio's tests fail when two Templates a project can be created from or
 switched to have identical facts (`TestSeedTemplatesAreDistinguishableByFacts`):
 a new Template must say what sets it apart.
 
+### Generated Secret values
+
+A password, cookie secret or token a Template needs is not minted by a Job in
+its graph: kro recreates a completed Job its TTL removed, and one without a
+TTL stays in the namespace for good. The Secret stays in the graph (kro
+creates it with its static keys and removes it with the Instance) and names
+each generated key in an annotation:
+
+```yaml
+- id: credentials
+  template:
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: ${schema.spec.name}-db-credentials
+      annotations:
+        generate.infrastructure.railgrid.ai/password: 'random:lowernum:24'
+        generate.infrastructure.railgrid.ai/uri: 'template:postgres://appuser:{{password}}@${schema.spec.name}-db:5432/appdb'
+    stringData:
+      host: ${schema.spec.name}-db
+```
+
+`random:<lowernum|alnum>:<length>` and `bytes:<base64|hex>:<n>` generate a
+value; `template:<text>` renders text with `{{key}}` replaced by a generated
+key of the same Secret (kro has already substituted its `${...}`). The kro
+backend refuses a Template with a malformed annotation and labels the Secret
+`infrastructure.railgrid.ai/generate-secret: "true"`; the generated-secret
+controller (`operators/secretgen`) writes the keys the live Secret lacks, once.
+A key with a value is never rewritten, so nothing rotates. A workload that
+reads a generated key waits in `CreateContainerConfigError` for the moment
+between kro creating the Secret and the controller filling it.
+
 ### Three add-on Templates
 
 | Template | Instance kind | What it adds | Scaffold |
@@ -435,8 +466,8 @@ one, with separate data. A `StatefulSet` `<name>-db` with one
 `ReadWriteOnce` claim (`database.size`: small 1Gi, medium 5Gi, large 20Gi;
 `database.version`: 16 or 17; both fixed once the Instance exists, the
 Template's `railgrid.ai/immutable-inputs`), a Service, and a Secret
-`<name>-db-credentials` whose passwords and URI a Job generates once and
-never rotates; kro sees none of them. The image's own user, `postgres`, is
+`<name>-db-credentials` whose passwords and URI the add-on generates once
+and never rotates (see "Generated Secret values"); kro sees none of them. The image's own user, `postgres`, is
 the server's superuser: its password (`admin-password`) is read by the
 Postgres container alone. The add-on connects as `addon`, a login role
 with no superuser, `BYPASSRLS`, `CREATEDB` or `CREATEROLE` that owns the

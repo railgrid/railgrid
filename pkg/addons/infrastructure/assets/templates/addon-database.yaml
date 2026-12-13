@@ -314,13 +314,17 @@ spec:
     resources:
       # ───────────────────── Postgres ─────────────────────
       # The credentials Secret. The non-sensitive fields are set here; the
-      # pwgen Job below fills the password and the full URI, once. kro never
-      # sees either.
+      # platform generates the password and the full URI into it, once, from
+      # the annotations. kro never sees either.
       - id: dbCredentials
         template:
           apiVersion: v1
           kind: Secret
           metadata:
+            annotations:
+              generate.infrastructure.railgrid.ai/admin-password: 'random:lowernum:32'
+              generate.infrastructure.railgrid.ai/password: 'random:lowernum:32'
+              generate.infrastructure.railgrid.ai/uri: 'template:postgres://addon:{{password}}@${schema.spec.name}-db:5432/addon?sslmode=disable'
             name: ${schema.spec.name}-db-credentials
             namespace: default
           stringData:
@@ -328,79 +332,6 @@ spec:
             port: "5432"
             user: addon
             dbname: addon
-      - id: dbPwgenAccount
-        template:
-          apiVersion: v1
-          kind: ServiceAccount
-          metadata:
-            name: ${schema.spec.name}-db-pwgen
-            namespace: default
-      # The generator may read and patch the one Secret it fills, no other.
-      - id: dbPwgenRole
-        template:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: Role
-          metadata:
-            name: ${schema.spec.name}-db-pwgen
-            namespace: default
-          rules:
-            - apiGroups: [""]
-              resources: ["secrets"]
-              resourceNames: ["${dbCredentials.metadata.name}"]
-              verbs: ["get", "patch"]
-      - id: dbPwgenBinding
-        template:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: RoleBinding
-          metadata:
-            name: ${schema.spec.name}-db-pwgen
-            namespace: default
-          roleRef:
-            apiGroup: rbac.authorization.k8s.io
-            kind: Role
-            name: ${dbPwgenRole.metadata.name}
-          subjects:
-            - kind: ServiceAccount
-              name: ${dbPwgenAccount.metadata.name}
-              namespace: default
-      # Mints, once, the password of the server's superuser (admin-password,
-      # which only the Postgres pod reads) and the password and URI of the
-      # add-on's own role (password, uri): it does nothing when they are
-      # there, so a re-reconcile never rotates them under the data. The URI
-      # says sslmode=disable because the in-cluster Postgres serves no TLS;
-      # the NetworkPolicy below is what keeps the connection private.
-      - id: dbPwgen
-        template:
-          apiVersion: batch/v1
-          kind: Job
-          metadata:
-            name: ${schema.spec.name}-db-pwgen
-            namespace: default
-          spec:
-            backoffLimit: 5
-            ttlSecondsAfterFinished: 600
-            template:
-              spec:
-                serviceAccountName: ${dbPwgenAccount.metadata.name}
-                restartPolicy: OnFailure
-                containers:
-                  - name: pwgen
-                    image: bitnami/kubectl
-                    command:
-                      - /bin/sh
-                      - -c
-                      - |
-                        set -eu
-                        SECRET="${dbCredentials.metadata.name}"
-                        if [ -z "$(kubectl get secret "$SECRET" -o jsonpath='{.data.password}' 2>/dev/null)" ]; then
-                          PW="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 32)"
-                          ADMIN="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 32)"
-                          kubectl patch secret "$SECRET" --type merge \
-                            -p "{\"stringData\":{\"admin-password\":\"$ADMIN\",\"password\":\"$PW\",\"uri\":\"postgres://addon:$PW@${schema.spec.name}-db:5432/addon?sslmode=disable\"}}"
-                          echo "generated database credentials for $SECRET"
-                        else
-                          echo "database credentials already present for $SECRET"
-                        fi
       # The add-on's role. The image's own user (POSTGRES_USER) is a
       # superuser, and Postgres applies no row-level security to a
       # superuser or a BYPASSRLS role, which the SDK's per-workspace policies
