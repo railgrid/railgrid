@@ -1621,6 +1621,14 @@ const skillsUnavailableReason = computed(() =>
 const composerAttachmentsUnavailableLabel = computed(() =>
   !skillsAvailable.value ? 'Files & skills' : 'Files',
 )
+const composerAttachmentsUnavailableReason = computed(() => {
+  const fileReason = attachmentsUnavailable.value.trim()
+  const skillReason = !skillsAvailable.value ? skillsUnavailableReason.value.trim() : ''
+  if (fileReason && skillReason && skillReason !== fileReason) {
+    return `${fileReason} ${skillReason}`
+  }
+  return fileReason || skillReason
+})
 const enabledComposerSkills = computed<AgentKitSkill[]>(() => {
   if (!skillsAvailable.value || skillCatalogAgent.value !== props.name) return []
   return (skillCatalog.value?.skills ?? [])
@@ -2829,7 +2837,7 @@ onBeforeUnmount(() => {
                     :model-value="draft"
                     :content-parts="contentParts"
                     :attachments-available="!attachmentsUnavailable"
-                    :attachments-unavailable-reason="attachmentsUnavailable"
+                    :attachments-unavailable-reason="composerAttachmentsUnavailableReason"
                     :attachments-unavailable-label="composerAttachmentsUnavailableLabel"
                     :skills="enabledComposerSkills"
                     :selected-skills="selectedComposerSkills"

@@ -32,7 +32,7 @@ import {
   agentKitAttachmentReceipt,
   type AssistantAttachmentStatus,
 } from './composerAttachments'
-import { dragCarriesFiles, droppedFiles } from './attachmentDrag'
+import { dragCarriesFiles, droppedFiles, fileDragDropEffect, shouldHighlightFileDrop, unavailableAttachmentFeedback } from './attachmentDrag'
 import { createSkillIconSVG, resolveSkillVisual } from './skillIcons'
 import AIHoverDetailCard from './AIHoverDetailCard.vue'
 import { useHoverDetailCard } from './useHoverDetailCard'
@@ -294,24 +294,9 @@ const singleSkillCommand = computed(() =>
   props.commands.some((command) => command.id === 'skill')
   && props.commands.every((command) => command.id === 'skill' || command.action === true),
 )
-const ADD_MENU_NOTE_WIDTH = 236
 const hasUnavailableContextNote = computed(() =>
   !props.attachmentsAvailable && Boolean(props.attachmentsUnavailableReason?.trim()),
 )
-const attachmentMenuPanelStyle = computed<Record<string, string>>(() => {
-  const base = attachmentMenuStyle.value
-  if (!hasUnavailableContextNote.value) return base
-  if (typeof window === 'undefined') return { ...base, width: `${ADD_MENU_NOTE_WIDTH}px` }
-  const leftNum = Number.parseFloat(base.left || '')
-  const clampedLeft = Number.isFinite(leftNum)
-    ? Math.max(8, Math.min(leftNum, Math.max(8, window.innerWidth - ADD_MENU_NOTE_WIDTH - 8)))
-    : 8
-  return {
-    ...base,
-    left: `${clampedLeft}px`,
-    width: `${ADD_MENU_NOTE_WIDTH}px`,
-  }
-})
 const addMenuTriggerTitle = computed(() => {
   if (!props.attachmentsAvailable) return 'Add context'
   return props.commands.length
@@ -951,18 +936,26 @@ function attachmentsBlocked(): boolean {
   return props.disabled || props.activeRun
 }
 
+function attachmentDropPolicy() {
+  return {
+    blocked: attachmentsBlocked(),
+    attachmentsAvailable: props.attachmentsAvailable,
+    unavailableReason: props.attachmentsUnavailableReason,
+  }
+}
+
 function handleDragEnter(event: DragEvent) {
   if (!dragCarriesFiles(event)) return
   event.preventDefault()
   dragDepth += 1
-  dropActive.value = !attachmentsBlocked() && props.attachmentsAvailable
+  dropActive.value = shouldHighlightFileDrop(attachmentDropPolicy())
 }
 
 function handleDragOver(event: DragEvent) {
   if (!dragCarriesFiles(event)) return
   // Always claim the drop so the browser never navigates to the file.
   event.preventDefault()
-  if (event.dataTransfer) event.dataTransfer.dropEffect = attachmentsBlocked() || !props.attachmentsAvailable ? 'none' : 'copy'
+  if (event.dataTransfer) event.dataTransfer.dropEffect = fileDragDropEffect(attachmentDropPolicy())
 }
 
 function handleDragLeave(event: DragEvent) {
@@ -976,10 +969,11 @@ function handleDrop(event: DragEvent) {
   event.preventDefault()
   dragDepth = 0
   dropActive.value = false
-  if (attachmentsBlocked()) return
-  if (!props.attachmentsAvailable) {
-    const reason = props.attachmentsUnavailableReason?.trim()
-    if (reason) emit('attachmentUnavailable', reason)
+  const policy = attachmentDropPolicy()
+  if (policy.blocked) return
+  if (!policy.attachmentsAvailable) {
+    const feedback = unavailableAttachmentFeedback(policy)
+    if (feedback) emit('attachmentUnavailable', feedback)
     return
   }
   const { files } = droppedFiles(event.dataTransfer)
@@ -1276,11 +1270,12 @@ function handlePaste(event: ClipboardEvent) {
       closePalette(false)
       return
     }
-    if (!text) {
-      const reason = props.attachmentsUnavailableReason?.trim()
-      if (reason) emit('attachmentUnavailable', reason)
+    const feedback = unavailableAttachmentFeedback({ blocked: false, attachmentsAvailable: props.attachmentsAvailable, unavailableReason: props.attachmentsUnavailableReason }, { hasPlainText: Boolean(text) })
+    if (feedback) {
+      emit('attachmentUnavailable', feedback)
       return
     }
+    if (!text) return
   }
   if (!text) return
   if (props.attachmentsAvailable && new TextEncoder().encode(text).byteLength > ASSISTANT_LARGE_PASTE_BYTES) {
@@ -1648,7 +1643,7 @@ defineExpose({
               v-if="attachmentMenuOpen"
               ref="attachmentMenuRef"
               :class="['k-ai-composer__add-menu', { 'k-ai-composer__add-menu--note': hasUnavailableContextNote }]"
-              :style="attachmentMenuPanelStyle"
+              :style="attachmentMenuStyle"
               role="menu"
               aria-label="Add Context"
               data-testid="composer-add-menu"
