@@ -58,8 +58,10 @@ func TestPlanProject(t *testing.T) {
 	}
 	plan, err = PlanProject(ctx, PlanRequest{Prompt: "create a blank project"}, PlanInputs[planTemplateFixture]{
 		DefersImplementation: in.DefersImplementation,
-		Infer:                func(context.Context, string, []planTemplateFixture) (string, string, string, error) { return "", "", "", nil },
-		Slugify:              strings.ToLower,
+		Infer: func(context.Context, string, []planTemplateFixture) (string, string, string, error) {
+			return "", "", "", nil
+		},
+		Slugify: strings.ToLower,
 	})
 	if err != nil || plan.Template != "" || !plan.AllowEmptyTemplate {
 		t.Fatalf("blank = %+v, %v", plan, err)

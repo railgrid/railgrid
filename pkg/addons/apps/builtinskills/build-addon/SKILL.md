@@ -173,7 +173,7 @@ The project has two add-ons, and they are separate:
   organization's other workspaces (section 4).
 
 The workspace's `AddonRequest` objects track both (`<project>-dev` and
-`<project>-prod`), and `apps__get_project` shows the project's `development`
+`<project>-prod`), and `apps__get_project` shows the project's `developmentAddon`
 status. If it reports a `problem` (none asked for, or refused — for example when
 a request was authored before a workspace admin signed in), have a workspace
 admin click **Request / Retry development add-on** on the project's **Add-on**

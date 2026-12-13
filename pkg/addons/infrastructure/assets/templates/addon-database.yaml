@@ -251,7 +251,7 @@ spec:
             (cd portal && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npx vite build --logLevel warn && { npx vite build --watch --logLevel warn & }) || echo 'The pages did not build (above); the add-on serves without them until they do.'
           fi
           if [ -s "$RAILGRID_ADDON_KUBECONFIG" ]; then exec go run . run; fi
-          echo 'No add-on kubeconfig yet: ask for the development add-on (App Studio: request_addon) to serve it. Building and testing work without one.'
+          echo 'No add-on kubeconfig yet: click Request / Retry development add-on on the Add-on card to serve it. Building and testing work without one.'
           go build ./...
           exec sleep infinity
         port: https
