@@ -12,6 +12,7 @@ import { watchChanges } from '@portal/portalkit/watch'
 import type { AppStore } from '../store'
 import { fmtDuration, fmtTokens, fmtUSD, type InboxItem, type QuestionReply, type RunPhase } from '../types'
 import ResourcePage from '@portal/portalkit/ResourcePage.vue'
+import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
@@ -36,7 +37,9 @@ const props = withDefaults(defineProps<{
   api: ApiClient
   agent?: string
   activityTab?: ActivityTab
+  workbench?: boolean
 }>(), { agent: '' })
+const isWorkbench = computed(() => props.workbench ?? Boolean(props.agent))
 
 const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace'] }>()
 const revision = useStoreRevision(() => props.store)
@@ -219,7 +222,7 @@ const columns = computed(() => {
     fullValue: (row: Record<string, unknown>) => props.agent ? String(row.fullInput) : `${row.fullInput} · ${row.agent}`,
   }
   const phase = { key: 'phase', label: 'Phase' }
-  if (props.agent) return [{
+  if (isWorkbench.value) return [{
     ...primary,
     isValueTruncated: (row: Record<string, unknown>) => row.input !== row.fullInput,
   }, phase]
@@ -466,12 +469,12 @@ onBeforeUnmount(() => {
 
 <template>
   <component
-    :is="agent ? AIWorkbenchPane : ResourcePage"
-    :class="agent ? 'agents-runs-pane' : 'agents-panel agents-activity-panel'"
-    :title="agent ? 'Runs' : 'Activity'"
-    :variant="agent ? undefined : 'collection'"
-    :subtitle="agent ? undefined : 'Run history and requests for review.'"
-    :description="agent ? 'Run history and actions waiting for your review.' : undefined"
+    :is="isWorkbench ? AIWorkbenchPane : agent ? 'div' : ResourcePage"
+    :class="isWorkbench ? 'agents-runs-pane' : agent ? 'agents-manage-stack' : 'agents-panel agents-activity-panel'"
+    :title="isWorkbench ? 'Runs' : agent ? undefined : 'Activity'"
+    :variant="isWorkbench || agent ? undefined : 'collection'"
+    :subtitle="isWorkbench || agent ? undefined : 'Run history and requests for review.'"
+    :description="isWorkbench ? 'Run history and actions waiting for your review.' : undefined"
   >
     <template v-if="!agent" #actions>
       <button
@@ -488,6 +491,22 @@ onBeforeUnmount(() => {
     </template>
     <Tabs v-if="!agent" class="agents-activity-tabs" variant="secondary" :tabs="activityTabs" :active="section" aria-label="Activity sections" @select="selectActivityTab" />
     <template v-if="agent || viewingInbox">
+      <component
+        :is="agent && !isWorkbench ? ResourceSectionCard : 'div'"
+        v-if="viewingInbox || inboxSlice.error || pending.length"
+        :eyebrow="agent && !isWorkbench ? 'Attention' : undefined"
+        :title="agent && !isWorkbench ? (pending.length ? `Needs your attention (${pending.length})` : 'Pending requests') : undefined"
+        :description="agent && !isWorkbench ? 'Actions from this agent waiting for your review.' : undefined"
+      >
+        <template v-if="agent && !isWorkbench && (pending.length > 1 || bulkDismiss)" #actions>
+          <button
+            class="k-btn k-btn--ghost secondary"
+            type="button"
+            :disabled="bulkDismiss !== null"
+            :aria-busy="bulkDismiss !== null || undefined"
+            @click="dismissAll"
+          ><X :stroke-width="1.75" aria-hidden="true" /> {{ bulkDismiss ? `Dismissing ${bulkDismiss.done} of ${bulkDismiss.total}…` : 'Dismiss all' }}</button>
+        </template>
       <div v-if="inboxSlice.error && !inboxSlice.hasSnapshot" class="agents-state agents-state-error" role="alert">
         <span>{{ inboxSlice.error }}</span>
         <button class="k-btn k-btn--ghost secondary" type="button" @click="store.refresh('inbox')">Retry</button>
@@ -504,7 +523,7 @@ onBeforeUnmount(() => {
           class="agents-approvals"
           :class="{ 'agents-inbox-review': viewingInbox, 'agents-inbox-review--queue': viewingInbox && mobileQueue }"
           :aria-label="agent ? undefined : 'Pending requests'"
-          :aria-labelledby="agent ? domID('agent-run-attention-heading') : undefined"
+          :aria-labelledby="agent && isWorkbench ? domID('agent-run-attention-heading') : undefined"
         >
           <div v-if="viewingInbox" ref="inboxQueue" class="agents-inbox-queue">
             <ul class="agents-inbox-list">
@@ -527,9 +546,9 @@ onBeforeUnmount(() => {
               </li>
             </ul>
           </div>
-          <div :class="viewingInbox ? 'agents-inbox-review-tools' : 'agents-inbox-legacy-detail'">
-            <div v-if="agent || pending.length > 1 || bulkDismiss" class="agents-attention-head">
-              <h3 v-if="agent" :id="domID('agent-run-attention-heading')" class="agents-attention-title">Needs your attention ({{ pending.length }})</h3>
+          <div v-if="viewingInbox || isWorkbench" :class="viewingInbox ? 'agents-inbox-review-tools' : 'agents-inbox-legacy-detail'">
+            <div v-if="isWorkbench || pending.length > 1 || bulkDismiss" class="agents-attention-head">
+              <h3 v-if="isWorkbench" :id="domID('agent-run-attention-heading')" class="agents-attention-title">Needs your attention ({{ pending.length }})</h3>
               <button
                 v-if="pending.length > 1 || bulkDismiss"
                 class="k-btn k-btn--ghost secondary agents-attention-dismiss-all"
@@ -594,13 +613,16 @@ onBeforeUnmount(() => {
           </div>
         </section>
       </template>
+      </component>
     </template>
 
     <component
-      :is="agent ? AgentsWorkbenchSection : 'div'"
+      :is="isWorkbench ? AgentsWorkbenchSection : agent ? ResourceSectionCard : 'div'"
       v-show="!viewingInbox"
       class="agents-activity-run-history"
-      :title="agent ? 'Run history' : undefined"
+      :eyebrow="agent && !isWorkbench ? 'Execution history' : undefined"
+      :title="isWorkbench ? 'Run history' : agent ? 'Runs' : undefined"
+      :description="agent && !isWorkbench ? 'Interactive and background runs recorded for this agent.' : undefined"
       :heading-id="agent ? domID('agent-run-history-heading') : undefined"
     >
       <template v-if="agent" #actions>
@@ -618,7 +640,7 @@ onBeforeUnmount(() => {
         :rows="tableRows"
         aria-label="Runs"
         variant="queryable"
-        :appearance="agent ? 'workbench' : undefined"
+        :appearance="isWorkbench ? 'workbench' : undefined"
         row-key="id"
         :loaded="loaded"
         :loading="loading"
@@ -646,14 +668,17 @@ onBeforeUnmount(() => {
       >
         <template #input="{ row }">
           <strong class="agents-run-preview">{{ row.input }}</strong>
-          <span v-if="agent" class="agents-run-compact-meta agents-run-secondary">
+          <span v-if="isWorkbench" class="agents-run-compact-meta agents-run-secondary">
             <span>{{ row.trigger }} · {{ row.class }}</span>
             <span v-if="row.durationMS">{{ fmtDuration(Number(row.durationMS)) }}</span>
             <ResourceTimestamp :value="String(row.when)" label="Run started" />
             <span v-if="ranOnHarness(row)" class="k-badge k-badge--muted k-badge--label agents-badge" title="This run's turn ran on a coding harness on an edge machine.">harness</span>
           </span>
-          <template v-else>
+          <template v-else-if="!agent">
             <br><span class="agents-run-secondary">{{ row.agent }}<template v-if="row.sessionID"> · <a class="k-dashboard-action" href="#" @click.stop.prevent="openSession(row)">conversation</a></template></span>
+          </template>
+          <template v-else-if="row.sessionID">
+            <br><span class="agents-run-secondary"><a class="k-dashboard-action" href="#" @click.stop.prevent="openSession(row)">Open conversation</a></span>
           </template>
         </template>
         <template #trigger="{ row }">
@@ -662,7 +687,7 @@ onBeforeUnmount(() => {
             <span class="agents-run-secondary">{{ row.class }}</span>
           </span>
         </template>
-        <template #phase="{ row }"><span :class="{ 'agents-run-compact-phase': agent }"><StatusBadge class="agents-phase" :class="`agents-phase-${phaseMeta(row.phase as RunPhase).cls}`" :status="phaseMeta(row.phase as RunPhase).label" :tone="phaseMeta(row.phase as RunPhase).tone" /></span></template>
+        <template #phase="{ row }"><span :class="{ 'agents-run-compact-phase': isWorkbench }"><StatusBadge class="agents-phase" :class="`agents-phase-${phaseMeta(row.phase as RunPhase).cls}`" :status="phaseMeta(row.phase as RunPhase).label" :tone="phaseMeta(row.phase as RunPhase).tone" /></span></template>
         <template #duration="{ row }"><span class="muted">{{ row.durationMS ? fmtDuration(Number(row.durationMS)) : '—' }}</span></template>
         <template #usage="{ row }"><span class="agents-run-cell mono">{{ fmtTokens(Number(row.inputTokens) + Number(row.outputTokens)) }}<span class="agents-run-secondary">{{ fmtUSD(Number(row.usdMicros)) }}</span></span></template>
         <template #when="{ row }"><ResourceTimestamp :value="String(row.when)" label="Run started" /></template>
