@@ -77,6 +77,7 @@ function setupAgentChatSkills(options: {
   const stopping = ref(false)
   const draft = ref('')
   const contentParts = ref<Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>>([])
+  const attachmentsUnavailable = ref('')
   const sending = ref(false)
   const agentReady = ref(true)
   const draftLoading = false
@@ -85,26 +86,27 @@ function setupAgentChatSkills(options: {
   const state = new Function(
     'computed', 'ref', 'watch', 'props', 'agent',
     'sessionID', 'messagesHasSnapshot', 'selectingSessionID', 'chat', 'turn', 'stopping',
-    'draft', 'contentParts', 'sending', 'agentReady', 'draftLoading',
+    'draft', 'contentParts', 'attachmentsUnavailable', 'sending', 'agentReady', 'draftLoading',
     'draftReceipts', 'draftSkillIDs', 'toast', 'captureAuthority', 'authorityIsCurrent',
     `return (() => {
       const propsProxy = new Proxy({}, { get: (_t, k) => props.value[k] });
       ${compiledSkills.replace(/props\./g, 'propsProxy.')}
       return {
         agentSkills, skillCatalog, skillCatalogAgent, skillInputCapabilities, skillsAvailable,
-        skillsUnavailableReason, enabledComposerSkills, composerCommands, skillLabels,
+        skillsUnavailableReason, composerAttachmentsUnavailableLabel, composerAttachmentsUnavailableReason,
+        enabledComposerSkills, composerCommands, skillLabels,
         selectedComposerSkills, draftSkills, composerHasContent, harnessBacked, loadSkillCatalog,
       };
     })()`,
   )(
     computed, ref, watch, props, agent,
     sessionID, messagesHasSnapshot, selectingSessionID, chat, turn, stopping,
-    draft, contentParts, sending, agentReady, draftLoading,
+    draft, contentParts, attachmentsUnavailable, sending, agentReady, draftLoading,
     () => [], draftSkillIDs, (kind: string, message: string) => toasts.push({ kind, message }),
     () => ({ api: props.value.api }), () => true,
   )
 
-  return { props, agent, draft, contentParts, toasts, ...state }
+  return { props, agent, draft, contentParts, attachmentsUnavailable, toasts, ...state }
 }
 
 describe('AgentChat /skill command palette integration', () => {
@@ -257,5 +259,44 @@ describe('AgentChat /skill command palette integration', () => {
     ]
     expect(inlineMessageParts(handoffParts)).toEqual(handoffParts)
     expect(sendableInlineContent(handoffParts, 'how does  work?', [], id => id.replace(/^[^:]+:/, ''))).toBe('how does grill-me work?')
+  })
+
+  it('merges distinct attachment and skill unavailable reasons without duplicating shared harness copy', async () => {
+    const sharedReason = 'A harness agent cannot receive files or skill packages yet.'
+    const s = setupAgentChatSkills({
+      runtimeType: 'Harness',
+      supported: false,
+      reason: sharedReason,
+    })
+    s.attachmentsUnavailable.value = sharedReason
+    await nextTick()
+    await Promise.resolve()
+
+    expect(s.composerAttachmentsUnavailableLabel.value).toBe('Files & skills')
+    expect(s.composerAttachmentsUnavailableReason.value).toBe(sharedReason)
+
+    // When attachment storage returns 501 on a harness agent, keep both reasons visible.
+    const storageReason = 'File attachments are not available: the agents add-on has no attachment storage configured.'
+    s.attachmentsUnavailable.value = storageReason
+    await nextTick()
+    expect(s.composerAttachmentsUnavailableReason.value).toBe(`${storageReason} ${sharedReason}`)
+
+    // Model agent without attachment storage keeps the 'Files' label and storage reason only.
+    const modelState = setupAgentChatSkills({ runtimeType: 'Model', supported: true })
+    modelState.attachmentsUnavailable.value = storageReason
+    await nextTick()
+    await Promise.resolve()
+    expect(modelState.composerAttachmentsUnavailableLabel.value).toBe('Files')
+    expect(modelState.composerAttachmentsUnavailableReason.value).toBe(storageReason)
+  })
+
+  it('surfaces unavailable attachment reason inside Add Context menu and drop toast instead of a composer footer strip', () => {
+    expect(chatSource).not.toContain('agents-composer-note')
+    expect(chatSource).toContain(':attachments-unavailable-reason="composerAttachmentsUnavailableReason"')
+    expect(chatSource).toContain(':attachments-unavailable-label="composerAttachmentsUnavailableLabel"')
+    expect(chatSource).toContain('@attachment-unavailable="toast(\'info\', $event)"')
+    expect(richComposerSource).toContain('attachmentsUnavailableReason')
+    expect(richComposerSource).toContain('attachmentsUnavailableLabel')
+    expect(richComposerSource).toContain("@attachment-unavailable=\"emit('attachmentUnavailable', $event)\"")
   })
 })

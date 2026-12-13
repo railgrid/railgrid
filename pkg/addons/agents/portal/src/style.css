@@ -1315,8 +1315,6 @@ railgrid-addon-agents .agents-message-attachments { display: flex; flex-directio
 railgrid-addon-agents .agents-message-attachment-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 railgrid-addon-agents .agents-message-attachment-download { display: inline-flex; align-items: center; gap: 4px; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 railgrid-addon-agents .agents-message-attachment-note { margin: 0; text-align: right; overflow-wrap: anywhere; }
-railgrid-addon-agents .agents-composer-note { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; color: var(--color-text-secondary); font-size: 12px; overflow-wrap: anywhere; }
-railgrid-addon-agents .agents-composer-note svg { flex: none; }
 
 /* --- connection picker + type-driven form --- */
 railgrid-addon-agents .agents-conn-picker { display: flex; flex-direction: column; gap: 12px; }
