@@ -22,7 +22,7 @@ limitations under the License.
     - launcher: other UI add-ons are bound, Agents is not
 -->
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   ArrowRight,
   ArrowUpRight,
@@ -31,6 +31,8 @@ import {
   Sparkles,
   Terminal,
 } from 'lucide-vue-next'
+import AIWelcomeHero from '@/agentkit/AIWelcomeHero.vue'
+import { welcomeGreeting } from '@/agentkit/welcome'
 import { authFetch } from '@/auth/session'
 import AddonLogo from '@/components/AddonLogo.vue'
 import {
@@ -54,19 +56,13 @@ const addons = useAddonsStore()
 const tenant = useTenantStore()
 const { scopePath } = useScopedNavigation()
 
-const markGradientId = `rg-home-empty-mark-${useId()}`
-
 const canBind = computed(() => tenant.activeWorkspace?.role === 'admin')
 const mode = computed(() => homeEmptyMode(addons.addons, addons.withPages))
 const agentsAddon = computed(() => addons.addons.find(a => a.name === 'agents'))
 const starters = computed(() => featuredStarterAddons(addons.addons, 3))
 
-const heading = computed(() => {
-  if (mode.value === 'fresh') {
-    return props.userName ? `Good to see you, ${props.userName}. What's next?` : "Good to see you. What's next?"
-  }
-  return props.userName ? `Good to see you, ${props.userName}.` : 'Good to see you.'
-})
+const heading = computed(() =>
+  welcomeGreeting(props.userName, { prompt: mode.value === 'fresh' ? "What's next?" : '' }))
 
 const agentsRequiredSteps = computed(() =>
   agentsAddon.value ? resolveBindOrder(addons.addons, 'agents') : [],
@@ -192,34 +188,17 @@ function starterCardDescription(addon: AddonRow): string {
 
     <div class="home-empty__stack">
       <div class="home-empty__hero">
-        <svg class="home-empty__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <defs>
-            <linearGradient :id="markGradientId" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.95" />
-              <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.24" />
-            </linearGradient>
-          </defs>
-          <path
-            d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
-            fill="none"
-            :stroke="`url(#${markGradientId})`"
-            stroke-width="2.25"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-
-        <h1 id="dashboard-agent-heading" class="home-empty__heading">{{ heading }}</h1>
-
-        <p v-if="mode === 'bare'" class="home-empty__subtitle">
-          This cluster doesn't have any add-ons deployed yet. Install add-ons to bring capabilities into your workspace, or connect an external client right away.
-        </p>
-        <p v-else-if="mode === 'fresh'" class="home-empty__meta font-mono">
-          New workspace · {{ addons.addons.length }} {{ addons.addons.length === 1 ? 'add-on' : 'add-ons' }} available in catalog
-        </p>
-        <p v-else class="home-empty__subtitle">
-          Pick up where you left off across your bound workspace tools.
-        </p>
+        <AIWelcomeHero :heading="heading" heading-id="dashboard-agent-heading" :mark-stroke-width="2.25">
+          <p v-if="mode === 'bare'" class="home-empty__subtitle">
+            This cluster doesn't have any add-ons deployed yet. Install add-ons to bring capabilities into your workspace, or connect an external client right away.
+          </p>
+          <p v-else-if="mode === 'fresh'" class="home-empty__meta font-mono">
+            New workspace · {{ addons.addons.length }} {{ addons.addons.length === 1 ? 'add-on' : 'add-ons' }} available in catalog
+          </p>
+          <p v-else class="home-empty__subtitle">
+            Pick up where you left off across your bound workspace tools.
+          </p>
+        </AIWelcomeHero>
       </div>
 
       <!-- State A: Bare Cluster (0 add-ons deployed) -->
@@ -470,19 +449,6 @@ function starterCardDescription(addon: AddonRow): string {
   flex-direction: column;
   align-items: center;
   text-align: center;
-}
-.home-empty__mark {
-  width: 3rem;
-  height: 3rem;
-  margin-block-end: 0.875rem;
-}
-.home-empty__heading {
-  color: var(--color-text-primary);
-  font-size: clamp(1.375rem, 2.6vw, 1.625rem);
-  font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.02em;
-  text-wrap: balance;
 }
 .home-empty__subtitle {
   margin-top: 0.5rem;

@@ -26,14 +26,13 @@ limitations under the License.
   promote the paused thread into full view or dismiss it.
 -->
 <script setup lang="ts">
-import { computed, ref, useId, watch, type Component } from 'vue'
+import { computed, ref, watch, type Component } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowRight,
   ArrowUpRight,
   Bot,
   Boxes,
-  Cpu,
   FileText,
   GitBranch,
   Network,
@@ -52,6 +51,9 @@ import {
   type WorkspaceActionDefinition,
   type WorkspaceActionIconKey,
 } from '@/agentkit/workspaceActions'
+import AINoModelsSetupCard from '@/agentkit/AINoModelsSetupCard.vue'
+import AIWelcomeCanvas from '@/agentkit/AIWelcomeCanvas.vue'
+import { welcomeFirstName, welcomeGreeting } from '@/agentkit/welcome'
 import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
 import { detectAIModelBrand, isHarnessProviderType } from '@/agentkit/modelBrand'
@@ -81,7 +83,6 @@ watch(() => overlay.available, available => {
   if (available) void loadAddonScript(coreAddonScript(AGENTS_ADDON)).catch(() => {})
 }, { immediate: true })
 
-const markGradientId = `rg-home-mark-${useId()}`
 const input = ref<InstanceType<typeof AIConversationComposer> | null>(null)
 const draft = ref('')
 const contentParts = ref<AgentKitComposerPart[]>([])
@@ -127,28 +128,10 @@ watch(() => overlay.scope, () => {
 }, { immediate: true })
 watch(() => overlay.available, available => { if (available) void overlay.loadAgents() })
 
-function firstNameOf(displayName?: string | null, email?: string | null): string {
-  const cleanName = displayName?.trim() ?? ''
-  if (cleanName && !cleanName.includes('@')) {
-    const first = cleanName.split(/\s+/)[0]
-    if (first) return first
-  }
-  const cleanEmail = email?.trim() ?? ''
-  const at = cleanEmail.indexOf('@')
-  if (at > 0) {
-    const segment = cleanEmail.slice(0, at).split(/[._+-]/)[0]
-    if (segment && /[a-zA-Z]/.test(segment)) {
-      return segment.charAt(0).toUpperCase() + segment.slice(1)
-    }
-  }
-  return ''
-}
-
 const userName = computed(() =>
-  firstNameOf(auth.self?.displayName, auth.self?.email || auth.user?.email))
+  welcomeFirstName(auth.self?.displayName, auth.self?.email || auth.user?.email))
 
-const greeting = computed(() =>
-  userName.value ? `Good to see you, ${userName.value}. What's next?` : "Good to see you. What's next?")
+const greeting = computed(() => welcomeGreeting(userName.value))
 
 const agentsReady = computed(() => overlay.agentsScope === overlay.scope && !overlay.agentsLoading)
 // Option 2 routes every Home prompt as a new thread using the remembered or first agent.
@@ -507,37 +490,15 @@ async function send() {
 
 <template>
   <DashboardHomeEmptyState v-if="!overlay.available && addons.loaded" :user-name="userName" />
-  <section
+  <AIWelcomeCanvas
     v-else
     class="dashboard-home"
-    :class="{ 'dashboard-home--setup': showNoModelsSetup }"
-    aria-labelledby="dashboard-agent-heading"
+    :heading="greeting"
+    heading-id="dashboard-agent-heading"
+    :setup-mode="showNoModelsSetup"
+    :show-dock="overlay.available || addons.loaded"
   >
-    <div
-      v-if="showNoModelsSetup"
-      class="contour-grid dashboard-home__contour"
-      aria-hidden="true"
-    />
-    <!-- Floating Railgrid Hexagon mark + personalized greeting -->
-    <div class="dashboard-home__hero">
-      <svg class="dashboard-home__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <defs>
-          <linearGradient :id="markGradientId" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
-            <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
-          </linearGradient>
-        </defs>
-        <path
-          d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
-          fill="none"
-          :stroke="`url(#${markGradientId})`"
-          stroke-width="2.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
-      <h1 id="dashboard-agent-heading" class="dashboard-home__heading">{{ greeting }}</h1>
-
+    <template #hero-extra>
       <div v-if="hasPausedSideChat" class="dashboard-home__resume-pill" data-testid="home-resume-side-chat">
         <button
           type="button"
@@ -564,11 +525,11 @@ async function send() {
           <X class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
         </button>
       </div>
-    </div>
+    </template>
 
-    <div v-if="overlay.available || addons.loaded" class="dashboard-home__dock">
+    <template v-if="actions.length" #actions>
       <!-- Borderless branch-out rows (always visible; sit directly above the composer) -->
-      <nav v-if="actions.length" aria-label="Workspace actions" class="dashboard-home__actions">
+      <nav aria-label="Workspace actions" class="dashboard-home__actions">
         <ul class="space-y-0.5">
           <li v-for="action in actions" :key="action.key">
             <router-link
@@ -589,187 +550,112 @@ async function send() {
           </li>
         </ul>
       </nav>
+    </template>
 
-      <!-- Standard Railgrid chat composer -->
-      <div
-        v-if="overlay.available"
-        class="dashboard-home__composer-shell"
+    <!-- Standard Railgrid chat composer or zero-models setup card -->
+    <template v-if="overlay.available" #dock>
+      <AINoModelsSetupCard
+        v-if="showNoModelsSetup"
+        data-home-no-models
+        :title="noModelsSetupAction.title"
+        :badge="noModelsSetupAction.badge"
+        :description="noModelsSetupAction.description"
       >
-        <div class="dashboard-home__composer-wrap">
-          <div
-            v-if="showNoModelsSetup"
-            class="k-card k-card--flat dashboard-home__model-setup"
-            data-home-no-models
+        <template #primary>
+          <router-link :to="noModelsSetupAction.to" class="k-btn k-btn--primary">
+            <span>{{ noModelsSetupAction.ctaLabel }}</span>
+            <ArrowRight :size="14" :stroke-width="1.75" aria-hidden="true" />
+          </router-link>
+        </template>
+        <template #secondary>
+          <button
+            v-if="availableHarnessAgent"
+            type="button"
+            class="k-ai-model-setup__link"
+            @click="selectHomeAgent(availableHarnessAgent.name)"
           >
-            <div class="dashboard-home__model-setup-lead">
-              <span class="dashboard-home__model-setup-badge" aria-hidden="true">
-                <Cpu :size="18" :stroke-width="1.75" />
-              </span>
-              <div class="dashboard-home__model-setup-copy">
-                <div class="dashboard-home__model-setup-title-row">
-                  <h2 class="dashboard-home__model-setup-title">{{ noModelsSetupAction.title }}</h2>
-                  <span class="dashboard-home__model-setup-tag">{{ noModelsSetupAction.badge }}</span>
-                </div>
-                <p class="dashboard-home__model-setup-desc">{{ noModelsSetupAction.description }}</p>
-              </div>
-            </div>
-            <div class="dashboard-home__model-setup-actions">
-              <router-link :to="noModelsSetupAction.to" class="k-btn k-btn--primary">
-                <span>{{ noModelsSetupAction.ctaLabel }}</span>
-                <ArrowRight :size="14" :stroke-width="1.75" aria-hidden="true" />
-              </router-link>
-              <button
-                v-if="availableHarnessAgent"
-                type="button"
-                class="dashboard-home__model-setup-link"
-                @click="selectHomeAgent(availableHarnessAgent.name)"
-              >
-                Switch to {{ availableHarnessAgent.displayName || availableHarnessAgent.name }}
-              </button>
-              <router-link v-else :to="createHarnessAgentPath" class="dashboard-home__model-setup-link">
-                Create a Harness agent
-              </router-link>
-            </div>
-          </div>
-          <template v-else>
-            <form class="dashboard-composer" @submit.prevent="send">
-              <AIComposer
-                :class="{ 'k-ai-composer--adaptive': !showHomeUnifiedMenu }"
-                :disabled="sending"
-              >
-                <template #editor>
-                  <AIConversationComposer
-                    id="dashboard-agent-composer"
-                    ref="input"
-                    :model-value="draft"
-                    :content-parts="contentParts"
-                    :skills="enabledSkills"
-                    :selected-skills="selectedSkills"
-                    :commands="composerCommands"
-                    :attachments-available="false"
-                    :disabled="sending"
-                    :submitting="false"
-                    :queueing-enabled="false"
-                    :manage-skills-label="skillsAvailable ? 'Manage skills' : undefined"
-                    placeholder="Ask about apps, edges, or infrastructure…"
-                    @update:model-value="draft = $event"
-                    @update:content-parts="contentParts = $event"
-                    @update:selected-skills="selectedSkills = $event"
-                    @manage-skills="openManageSkills"
-                    @submit="send"
-                  >
-                    <template v-if="showHomeUnifiedMenu" #actions>
-                      <AIAgentModelMenu
-                        :agents="homeAgentChoices"
-                        :selected-agent="agent"
-                        :agent-label="agentLabel"
-                        :can-switch-agent="homeAgentChoices.length > 1"
-                        :models="homeMenuModels"
-                        :selected-model-i-d="selectedModelID"
-                        :harness-label="activeAgentChoice?.runtimeType === 'Harness' ? 'Harness' : ''"
-                        :configure-label="agent ? 'Configure agent' : ''"
-                        :disabled="sending"
-                        @select-agent="selectHomeAgent"
-                        @select-model="selectHomeModel"
-                        @select-model-effort="selectHomeModelAndEffort"
-                        @configure="openConfigureAgent"
-                      />
-                    </template>
-                  </AIConversationComposer>
-                </template>
-                <template #primary>
-                  <AIPrimaryAction
-                    state="send"
-                    type="submit"
-                    aria-label="Send"
-                    title="Send"
-                    :disabled="!canSend"
-                    :loading="sending"
-                  />
-                </template>
-              </AIComposer>
-            </form>
-            <p v-if="sendError" role="alert" class="mt-2 text-[12px] text-danger">{{ sendError }}</p>
-            <p v-else-if="overlay.agentsError" role="status" class="mt-2 text-[12px] text-text-secondary">{{ overlay.agentsError }}</p>
-            <p v-else-if="agentsReady && !overlay.agents.length" role="status" class="mt-2 text-[12px] text-text-secondary">
-              Your first message automatically creates a Workspace Assistant.
-            </p>
+            Switch to {{ availableHarnessAgent.displayName || availableHarnessAgent.name }}
+          </button>
+          <router-link v-else :to="createHarnessAgentPath" class="k-ai-model-setup__link">
+            Create a Harness agent
+          </router-link>
+        </template>
+      </AINoModelsSetupCard>
+      <form v-else class="dashboard-composer" @submit.prevent="send">
+        <AIComposer
+          :class="{ 'k-ai-composer--adaptive': !showHomeUnifiedMenu }"
+          :disabled="sending"
+        >
+          <template #editor>
+            <AIConversationComposer
+              id="dashboard-agent-composer"
+              ref="input"
+              :model-value="draft"
+              :content-parts="contentParts"
+              :skills="enabledSkills"
+              :selected-skills="selectedSkills"
+              :commands="composerCommands"
+              :attachments-available="false"
+              :disabled="sending"
+              :submitting="false"
+              :queueing-enabled="false"
+              :manage-skills-label="skillsAvailable ? 'Manage skills' : undefined"
+              placeholder="Ask about apps, edges, or infrastructure…"
+              @update:model-value="draft = $event"
+              @update:content-parts="contentParts = $event"
+              @update:selected-skills="selectedSkills = $event"
+              @manage-skills="openManageSkills"
+              @submit="send"
+            >
+              <template v-if="showHomeUnifiedMenu" #actions>
+                <AIAgentModelMenu
+                  :agents="homeAgentChoices"
+                  :selected-agent="agent"
+                  :agent-label="agentLabel"
+                  :can-switch-agent="homeAgentChoices.length > 1"
+                  :models="homeMenuModels"
+                  :selected-model-i-d="selectedModelID"
+                  :harness-label="activeAgentChoice?.runtimeType === 'Harness' ? 'Harness' : ''"
+                  :configure-label="agent ? 'Configure agent' : ''"
+                  :disabled="sending"
+                  @select-agent="selectHomeAgent"
+                  @select-model="selectHomeModel"
+                  @select-model-effort="selectHomeModelAndEffort"
+                  @configure="openConfigureAgent"
+                />
+              </template>
+            </AIConversationComposer>
           </template>
-        </div>
-      </div>
-    </div>
-  </section>
+          <template #primary>
+            <AIPrimaryAction
+              state="send"
+              type="submit"
+              aria-label="Send"
+              title="Send"
+              :disabled="!canSend"
+              :loading="sending"
+            />
+          </template>
+        </AIComposer>
+      </form>
+    </template>
+
+    <template
+      v-if="overlay.available && !showNoModelsSetup && (sendError || overlay.agentsError || (agentsReady && !overlay.agents.length))"
+      #caption
+    >
+      <p v-if="sendError" role="alert" class="text-[12px] text-danger">{{ sendError }}</p>
+      <p v-else-if="overlay.agentsError" role="status" class="text-[12px] text-text-secondary">{{ overlay.agentsError }}</p>
+      <p v-else role="status" class="text-[12px] text-text-secondary">
+        Your first message automatically creates a Workspace Assistant.
+      </p>
+    </template>
+  </AIWelcomeCanvas>
 </template>
 
 <style scoped>
 .dashboard-home {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  inline-size: 100%;
   min-block-size: 100%;
-  margin-inline: auto;
-  padding-block: 0;
-  overflow-x: hidden;
-}
-.dashboard-home__contour {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  -webkit-mask-image: linear-gradient(to bottom, black 0%, rgba(0, 0, 0, 0.48) 45%, transparent 80%);
-  mask-image: linear-gradient(to bottom, black 0%, rgba(0, 0, 0, 0.48) 45%, transparent 80%);
-}
-.dashboard-home--setup {
-  justify-content: center;
-  gap: 1.5rem;
-  padding: 2rem 1rem;
-}
-.dashboard-home--setup .dashboard-home__hero {
-  position: relative;
-  z-index: 1;
-  flex: 0 0 auto;
-  padding: 0;
-}
-.dashboard-home--setup .dashboard-home__dock {
-  position: relative;
-  z-index: 1;
-  margin-top: 0;
-  gap: 1.25rem;
-  padding: 0;
-}
-.dashboard-home--setup .dashboard-home__dock > * {
-  max-width: 37.5rem;
-}
-.dashboard-home--setup .dashboard-home__composer-shell {
-  max-width: calc(37.5rem + 8px);
-}
-.dashboard-home__hero {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 2rem 1rem;
-}
-.dashboard-home__dock {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  margin-top: auto;
-  width: 100%;
-  padding: 0 16px 12px;
-}
-.dashboard-home__dock > * {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: var(--k-ai-conversation-content-width, 51.25rem);
-  margin-inline: auto;
-}
-.dashboard-home__composer-shell {
-  max-width: calc(var(--k-ai-conversation-content-width, 51.25rem) + 8px);
-  margin-block: -4px;
 }
 .dashboard-home__resume-pill {
   margin-top: 1rem;
@@ -830,116 +716,12 @@ async function send() {
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
 }
-.dashboard-home__mark {
-  width: 3.25rem;
-  height: 3.25rem;
-  margin-block-end: 1.125rem;
-}
-.dashboard-home__heading {
-  color: var(--color-text-primary);
-  font-size: clamp(1.375rem, 2.8vw, 1.625rem);
-  font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.02em;
-  text-wrap: balance;
-}
 .dashboard-home__live-dot {
   box-shadow: 0 0 8px var(--color-accent-glow);
 }
 .dashboard-home__action-link:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
-}
-.dashboard-home__composer-wrap {
-  padding: 4px;
-}
-.dashboard-home__model-setup {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  padding: 1.25rem;
-  border-radius: 6px;
-}
-.dashboard-home__model-setup-lead {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.875rem;
-}
-.dashboard-home__model-setup-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  inline-size: 2.25rem;
-  block-size: 2.25rem;
-  border-radius: 4px;
-  border: 1px solid color-mix(in srgb, var(--color-accent) 24%, transparent);
-  background: var(--color-accent-subtle);
-  color: var(--color-accent);
-}
-.dashboard-home__model-setup-copy {
-  min-width: 0;
-  flex: 1;
-}
-.dashboard-home__model-setup-title-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-.dashboard-home__model-setup-title {
-  margin: 0;
-  color: var(--color-text-primary);
-  font-size: 0.9375rem;
-  font-weight: 600;
-  line-height: 1.35;
-}
-.dashboard-home__model-setup-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.125rem 0.375rem;
-  border-radius: 3px;
-  border: 1px solid var(--color-border-default);
-  background: var(--color-surface-overlay);
-  color: var(--color-text-muted);
-  font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
-  font-size: 0.6875rem;
-  line-height: 1.25;
-}
-.dashboard-home__model-setup-desc {
-  margin: 0.375rem 0 0;
-  color: var(--color-text-secondary);
-  font-size: 0.8125rem;
-  line-height: 1.5;
-}
-.dashboard-home__model-setup-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-.dashboard-home__model-setup-actions .k-btn {
-  border-radius: 4px;
-}
-.dashboard-home__model-setup-link {
-  color: var(--color-accent);
-  font-size: 0.75rem;
-  font-weight: 500;
-  text-decoration: none;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  border-radius: 4px;
-  padding: 0.25rem 0.375rem;
-}
-.dashboard-home__model-setup-link:hover {
-  color: var(--color-accent-hover);
-  text-decoration: underline;
-}
-.dashboard-home__model-setup-link:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 .dashboard-composer {
   display: block;
