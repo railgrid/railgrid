@@ -78,6 +78,16 @@ type Backend struct {
 
 var _ backend.Backend = (*Backend)(nil)
 
+// AddonGatewayNamespace is the namespace of the Gateway kcp reaches add-ons
+// through, resolved the way ${railgrid.addonGatewayNamespace} is: empty
+// when add-ons share the exposure Gateway.
+func AddonGatewayNamespace() string {
+	if strings.TrimSpace(os.Getenv("RAILGRID_ADDON_GATEWAY_NAME")) == "" {
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv("RAILGRID_ADDON_GATEWAY_NAMESPACE"))
+}
+
 // DefaultGatewayName / DefaultGatewayNamespace are used when
 // RAILGRID_GATEWAY_NAME / RAILGRID_GATEWAY_NAMESPACE are unset. They point at the
 // cfgate Cloudflare Tunnel Gateway we ship with (the Gateway API exposure
@@ -105,6 +115,11 @@ const (
 //     synthesized exposure URLs via ${railgrid.appPublicPort}. Unset in
 //     production (443 implied); local kind sets 10443 (the envoy
 //     port-forward).
+//   - RAILGRID_ADDON_GATEWAY_NAME / RAILGRID_ADDON_GATEWAY_NAMESPACE /
+//     RAILGRID_ADDON_PUBLIC_PORT — the Gateway an add-on Template's TLSRoute
+//     attaches to and the port of its TLS listener
+//     (${railgrid.addonGatewayName}, ${railgrid.addonGatewayNamespace},
+//     ${railgrid.addonPublicPort}). Unset, the exposure Gateway and its port.
 //
 // Per-instance inputs (container images, etc.) are NOT env tokens — templates
 // declare them as schema fields (e.g. simple-webapp's spec.image, database's
@@ -123,6 +138,9 @@ func New(runtime dynamic.Interface) *Backend {
 		gatewayNameToken:                 gatewayName,
 		gatewayNamespaceToken:            gatewayNamespace,
 		appPublicPortToken:               appPublicPortSuffix(os.Getenv("RAILGRID_APP_PUBLIC_PORT")),
+		addonGatewayNameToken:            strings.TrimSpace(os.Getenv("RAILGRID_ADDON_GATEWAY_NAME")),
+		addonGatewayNamespaceToken:       strings.TrimSpace(os.Getenv("RAILGRID_ADDON_GATEWAY_NAMESPACE")),
+		addonPublicPortToken:             appPublicPortSuffix(os.Getenv("RAILGRID_ADDON_PUBLIC_PORT")),
 		sandboxRuntimeClassNameConfigKey: strings.TrimSpace(os.Getenv("RAILGRID_SANDBOX_RUNTIME_CLASS_NAME")),
 		gatewayBackendHealthCheckConfigKey: strings.TrimSpace(
 			os.Getenv("RAILGRID_GATEWAY_BACKEND_HEALTH_CHECK"),

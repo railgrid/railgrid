@@ -29,9 +29,9 @@ const (
 	// cluster at the version in status.kroVersion.
 	RuntimeClusterConditionKroReady = "KroReady"
 
-	// RuntimeClusterConditionGatewayReady reports whether the Gateway
-	// spec.gateway names exists on the cluster. It is set, and counts
-	// towards Ready, only while spec.gateway is set.
+	// RuntimeClusterConditionGatewayReady reports whether the Gateways
+	// spec.gateway and spec.addonGateway name exist on the cluster. It is
+	// set, and counts towards Ready, only while one of them is set.
 	RuntimeClusterConditionGatewayReady = "GatewayReady"
 )
 
@@ -97,6 +97,19 @@ type RuntimeClusterSpec struct {
 	//
 	// +optional
 	Gateway *RuntimeClusterGateway `json:"gateway,omitempty"`
+
+	// AddonGateway is the Gateway kcp reaches the add-ons deployed to the
+	// cluster through, when that is not spec.gateway. kcp forwards an
+	// add-on's verbs over TLS that has to reach the add-on's server as kcp
+	// opened it, client certificate included, so this Gateway needs a
+	// listener of protocol TLS in mode Passthrough that admits TLSRoutes. A
+	// Gateway behind an edge that ends TLS (a Cloudflare tunnel) cannot
+	// carry that; this one can be inside the cluster, next to kcp, with the
+	// add-on hosts resolving to it there. It is brought by the
+	// administrator. Unset, add-ons are routed through spec.gateway.
+	//
+	// +optional
+	AddonGateway *RuntimeClusterAddonGateway `json:"addonGateway,omitempty"`
 }
 
 // RuntimeClusterLocal is the hosting cluster as a runtime cluster. The
@@ -170,6 +183,42 @@ type RuntimeClusterGateway struct {
 	PublicPort *int32 `json:"publicPort,omitempty"`
 }
 
+// RuntimeClusterAddonGateway names the Gateway kcp reaches the cluster's
+// add-ons through.
+type RuntimeClusterAddonGateway struct {
+	// Name is the Gateway's name.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+
+	// Namespace is the Gateway's namespace on the cluster.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Namespace string `json:"namespace"`
+
+	// BaseDomain is the domain add-ons are served to kcp under: each gets a
+	// host below it, and the CA their serving certificates come from may
+	// issue for nothing else. kcp must resolve those hosts to this Gateway;
+	// they need no public DNS.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	BaseDomain string `json:"baseDomain"`
+
+	// Port is the port of the Gateway's TLS listener when it is not 443. It
+	// becomes part of the address kcp dials.
+	//
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port *int32 `json:"port,omitempty"`
+}
+
 // RuntimeClusterStatus is what the operator observed.
 type RuntimeClusterStatus struct {
 	// ObservedGeneration is the generation the conditions describe.
@@ -178,7 +227,7 @@ type RuntimeClusterStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
 	// Conditions are Reachable, KroReady, GatewayReady while spec.gateway
-	// is set, and their aggregate, Ready.
+	// or spec.addonGateway is set, and their aggregate, Ready.
 	//
 	// +optional
 	// +listType=map

@@ -267,6 +267,9 @@ type inputs struct {
 	hubCertHash         string
 	kcpCertHash         string
 	addonClientCertHash string
+	// addonTrustHash is the hash of the bundle embedded kcp verifies the
+	// add-ons' servers by; empty unless embedded.
+	addonTrustHash string
 	// kcpKubeconfig is the key kcp's admin kubeconfig is mounted from and
 	// kcpKubeconfigHash the hash of its value. Both are unset when
 	// embedded: there the hub writes that Secret, it does not read it.
@@ -347,8 +350,22 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 	if clientCert.RenewAt.Before(renewAt) {
 		renewAt = clientCert.RenewAt
 	}
+	// And the bundle kcp verifies the add-ons' servers by, with the add-on
+	// endpoint CA in it: kept in every mode, because the infrastructure
+	// add-on issues from that CA whichever kcp it serves. Embedded kcp
+	// mounts the bundle here; kcp-operator's shards mount it too; an
+	// external kcp is given it by the administrator.
+	domains, err := resources.AddonDomains(ctx, r.deps.Client, p)
+	if err != nil {
+		return platform.Result{}, err
+	}
+	trust, err := pki.EnsureAddonEndpointTrust(ctx, p, domains)
+	if err != nil {
+		return platform.Result{}, err
+	}
 	if in.embedded {
 		in.addonClientCertHash = clientCert.Hash
+		in.addonTrustHash = trust.Hash
 		request := resources.ServingCertRequest{
 			SecretName: resources.KCPServingCertSecretName(p),
 			Component:  resources.ComponentKCP,

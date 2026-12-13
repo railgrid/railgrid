@@ -72,6 +72,10 @@ const (
 	// is mounted, as externalCAFile, for the add-on that hands it on.
 	externalCADir  = "/etc/railgrid/external-ca"
 	externalCAFile = "ca.crt"
+	// addonEndpointCADir is where the Platform's add-on endpoint CA, with
+	// its key, is mounted for the add-on that issues add-on Instances'
+	// serving certificates from it.
+	addonEndpointCADir = "/etc/railgrid/addon-endpoint-ca"
 	// tlsDir is where the server's serving certificate is mounted, with
 	// the internal CA that signed it, which also signed the client
 	// certificate kcp presents.
@@ -152,6 +156,28 @@ func (r *Reconciler) reconcileServer(ctx context.Context, p *pass) (step, error)
 			input.Runtime.GatewayNamespace = gateway.Namespace
 			input.Runtime.AppBaseDomain = gateway.AppBaseDomain
 			input.Runtime.AppPublicPort = ptr.Deref(gateway.PublicPort, 0)
+		}
+		if gateway := p.runtime.Spec.AddonGateway; gateway != nil {
+			input.Runtime.AddonGatewayName = gateway.Name
+			input.Runtime.AddonGatewayNamespace = gateway.Namespace
+			input.Runtime.AddonBaseDomain = gateway.BaseDomain
+			input.Runtime.AddonPort = ptr.Deref(gateway.Port, 0)
+		}
+		// The CA the add-on issues add-on Instances' certificates from,
+		// which the Platform keeps while some add-on domain needs it.
+		p.addonEndpointCA = ""
+		if _, issues := entry.Setting("RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE"); issues {
+			secret := &corev1.Secret{}
+			name := resources.AddonEndpointCASecretName(platform)
+			err := r.client.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: name}, secret)
+			if err != nil && !apierrors.IsNotFound(err) {
+				return step{}, err
+			}
+			if err == nil && len(secret.Data[resources.TLSCertKey]) > 0 && len(secret.Data[resources.TLSKeyKey]) > 0 {
+				p.addonEndpointCA = name
+				input.Runtime.AddonEndpointCACertFile = path.Join(addonEndpointCADir, resources.TLSCertKey)
+				input.Runtime.AddonEndpointCAKeyFile = path.Join(addonEndpointCADir, resources.TLSKeyKey)
+			}
 		}
 	}
 	route := publicRouteFor(p)
@@ -315,7 +341,8 @@ func (r *Reconciler) ensureDataClaim(ctx context.Context, addon *operatorv1alpha
 
 // secretsHash is a hash of the content of every Secret key the server's pod
 // reads: its kubeconfig, its database URL, its RuntimeCluster's kubeconfig,
-// the CA bundle of the Platform's public address when it mounts one, and
+// the CA bundle of the Platform's public address when it mounts one, the
+// add-on endpoint CA when it mounts that, and
 // what spec.env takes from Secrets. A pod does not see a Secret change
 // (a variable never, a kubeconfig file not until it is read again), so the
 // hash is put on the pod template and a changed Secret rolls the pods.
@@ -333,6 +360,9 @@ func (r *Reconciler) secretsHash(ctx context.Context, p *pass, externalCA *opera
 	}
 	if externalCA != nil {
 		refs = append(refs, *externalCA)
+	}
+	if p.addonEndpointCA != "" {
+		refs = append(refs, operatorv1alpha1.SecretKeyReference{Name: p.addonEndpointCA, Key: resources.TLSCertKey})
 	}
 	for _, variable := range addon.Spec.Env {
 		if variable.ValueFrom != nil && variable.ValueFrom.SecretKeyRef != nil {
@@ -373,6 +403,7 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 		kubeconfigVolume = "kubeconfig"
 		runtimeVolume    = "runtime-kubeconfig"
 		externalCAVolume = "external-ca"
+		endpointCAVolume = "addon-endpoint-ca"
 		dataVolume       = "data"
 		scratchVolume    = "scratch"
 		tlsVolume        = "tls"
@@ -396,6 +427,17 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 	if externalCA != nil {
 		volumes = append(volumes, secretVolume(externalCAVolume, externalCA.Name, externalCA.Key, externalCAFile))
 		mounts = append(mounts, corev1.VolumeMount{Name: externalCAVolume, MountPath: externalCADir, ReadOnly: true})
+	}
+	if p.addonEndpointCA != "" {
+		volumes = append(volumes, corev1.Volume{Name: endpointCAVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: p.addonEndpointCA,
+			Items: []corev1.KeyToPath{
+				{Key: resources.TLSCertKey, Path: resources.TLSCertKey},
+				{Key: resources.TLSKeyKey, Path: resources.TLSKeyKey},
+			},
+			DefaultMode: ptr.To[int32](corev1.SecretVolumeSourceDefaultMode),
+		}}})
+		mounts = append(mounts, corev1.VolumeMount{Name: endpointCAVolume, MountPath: addonEndpointCADir, ReadOnly: true})
 	}
 	if hasData {
 		source := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}

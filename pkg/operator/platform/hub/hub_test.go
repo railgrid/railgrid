@@ -509,7 +509,7 @@ func TestEmbeddedRunsAStatefulSetOfOne(t *testing.T) {
 		"--kcp-admin-kubeconfig-ca-file=/etc/railgrid/kcp-tls/ca.crt",
 		"--kcp-addon-client-cert-file=/etc/railgrid/kcp-addon-client/tls.crt",
 		"--kcp-addon-client-key-file=/etc/railgrid/kcp-addon-client/tls.key",
-		"--kcp-addon-ca-file=/etc/railgrid/kcp-addon-client/ca.crt",
+		"--kcp-addon-ca-file=/etc/railgrid/kcp-addon-trust/ca.crt",
 		"--backend-url=https://127.0.0.1:9443",
 	)
 	assertNoArg(t, args, "--external-kcp-kubeconfig")
@@ -518,6 +518,20 @@ func TestEmbeddedRunsAStatefulSetOfOne(t *testing.T) {
 	}
 	if secretName, _ := secretMount(t, sts.Spec.Template, "/etc/railgrid/kcp-addon-client"); secretName != "railgrid-kcp-addon-client" {
 		t.Errorf("kcp's client certificate for the add-ons is mounted from %s, want railgrid-kcp-addon-client", secretName)
+	}
+	// The bundle kcp verifies the add-ons' servers by, and its hash, which
+	// restarts kcp when it changes.
+	trustMounted := false
+	for _, volume := range sts.Spec.Template.Spec.Volumes {
+		if volume.ConfigMap != nil && volume.ConfigMap.Name == "railgrid-kcp-addon-trust" {
+			trustMounted = true
+		}
+	}
+	if !trustMounted {
+		t.Error("the add-on trust bundle ConfigMap railgrid-kcp-addon-trust is not mounted")
+	}
+	if sts.Spec.Template.Annotations[resources.AnnotationKCPAddonTrustHash] == "" {
+		t.Errorf("the pod template has no %s annotation", resources.AnnotationKCPAddonTrustHash)
 	}
 
 	var service corev1.Service
@@ -1121,6 +1135,46 @@ func TestExternalKCPReachesTheHubAtItsOwnAddress(t *testing.T) {
 		if err := cert.VerifyHostname(host); err != nil {
 			t.Errorf("the hub's certificate is not for %s: %v", host, err)
 		}
+	}
+}
+
+// An external kcp is given the add-on trust bundle by its administrator, so
+// the bundle and the add-on endpoint CA in it are kept in that mode too: the
+// infrastructure add-on issues from the CA whichever kcp it serves.
+func TestExternalKCPKeepsTheAddonEndpointTrust(t *testing.T) {
+	p := newPlatform(externalKCP())
+	infrastructure := addon("infrastructure", name)
+	infrastructure.Spec.RuntimeClusterRef = &operatorv1alpha1.LocalObjectReference{Name: "dev"}
+	cluster := &operatorv1alpha1.RuntimeCluster{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "dev"},
+		Spec: operatorv1alpha1.RuntimeClusterSpec{
+			AddonGateway: &operatorv1alpha1.RuntimeClusterAddonGateway{Name: "addons", Namespace: "envoy", BaseDomain: "addons.example.com"},
+		},
+	}
+	h := newHarness(t, adminSecret("a kubeconfig"), infrastructure, cluster)
+	h.reconcile(p)
+
+	var ca corev1.Secret
+	h.get(resources.AddonEndpointCASecretName(p), &ca)
+	block, _ := pem.Decode(ca.Data[corev1.TLSCertKey])
+	if block == nil {
+		t.Fatal("no certificate in the add-on endpoint CA Secret")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cert.PermittedDNSDomains) != 1 || cert.PermittedDNSDomains[0] != "addons.example.com" {
+		t.Errorf("the add-on endpoint CA is constrained to %v, want addons.example.com", cert.PermittedDNSDomains)
+	}
+	var trust corev1.ConfigMap
+	h.get(resources.KCPAddonTrustConfigMapName(p), &trust)
+	if n := strings.Count(trust.Data[resources.CACertKey], "BEGIN CERTIFICATE"); n != 2 {
+		t.Errorf("the trust bundle holds %d certificates, want the internal and the add-on endpoint CA", n)
+	}
+	// The hub runs no kcp here, so nothing of it restarts with the bundle.
+	if _, set := h.deployment().Spec.Template.Annotations[resources.AnnotationKCPAddonTrustHash]; set {
+		t.Error("the hub's pods carry the trust hash without embedded kcp")
 	}
 }
 

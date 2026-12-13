@@ -152,6 +152,7 @@ as the caller, with the bearer kcp forwarded.
 | `RAILGRID_INFRASTRUCTURE_TLS_CERT_FILE`, `RAILGRID_INFRASTRUCTURE_TLS_KEY_FILE` | serve TLS instead of plain HTTP |
 | `RAILGRID_METRICS_LISTEN` | Prometheus listener |
 | `RAILGRID_APP_BASE_DOMAIN`, `RAILGRID_GATEWAY_NAME`, `RAILGRID_GATEWAY_NAMESPACE`, `RAILGRID_APP_PUBLIC_PORT` | exposing an Instance's app through the runtime's Gateway |
+| `RAILGRID_ADDON_BASE_DOMAIN`, `RAILGRID_ADDON_GATEWAY_NAME`, `RAILGRID_ADDON_GATEWAY_NAMESPACE`, `RAILGRID_ADDON_PUBLIC_PORT` | serving an add-on Instance to kcp through a Gateway of its own with a TLS passthrough listener; unset, the app Gateway and domain above (see "Add-ons on the runtime") |
 | `RAILGRID_ACCESS_HUB_PUBLIC_URL` | the hub's public origin (kcp's address), where a private app's gate sends a browser to sign in; unset (and no `RAILGRID_ACCESS_HUB_URL`), no Instance can be private |
 | `RAILGRID_ACCESS_HUB_URL` | the hub's origin as the gate reaches it from the runtime cluster, when that is another; defaults to the public one |
 | `RAILGRID_ACCESS_HUB_INSECURE` | `true`: the gate does not verify the hub's certificate (a self-signed dev hub only) |
@@ -195,13 +196,20 @@ TLS connection on which kcp presented its client certificate, and kcp dials
 only a server whose certificate it trusts. So the connection must be kcp's
 end to end:
 
-- **Route.** A `TLSRoute` on the platform Gateway, by SNI hostname, with TLS
-  passed through, never an HTTPRoute: a Gateway that terminated TLS would
-  drop kcp's client certificate and the add-on could not tell kcp from
-  anyone else. The Gateway (`RAILGRID_GATEWAY_NAME`/`_NAMESPACE`) must
-  therefore have a listener of protocol `TLS`, mode `Passthrough`, that
-  admits TLSRoutes for the apps domain, on the port `RAILGRID_APP_PUBLIC_PORT`
-  names.
+- **Route.** A `TLSRoute` by SNI hostname, with TLS passed through, never
+  an HTTPRoute: a Gateway that terminated TLS would drop kcp's client
+  certificate and the add-on could not tell kcp from anyone else. It
+  attaches to the add-on Gateway (`RAILGRID_ADDON_GATEWAY_NAME`/`_NAMESPACE`,
+  the operator's RuntimeCluster `spec.addonGateway`), or without one to the
+  platform Gateway (`RAILGRID_GATEWAY_NAME`/`_NAMESPACE`). That Gateway must
+  have a listener of protocol `TLS`, mode `Passthrough`, that admits
+  TLSRoutes, on the port `RAILGRID_ADDON_PUBLIC_PORT` names (without an
+  add-on Gateway, `RAILGRID_APP_PUBLIC_PORT`). An add-on Instance's host is
+  below `RAILGRID_ADDON_BASE_DOMAIN` when that is set, else below the apps
+  domain, and kcp has to resolve it to that Gateway. A Gateway behind an
+  edge that ends TLS (a Cloudflare tunnel) cannot be it; an add-on Gateway
+  inside the cluster, next to kcp, can, with the add-on hosts resolving to
+  it there and no public DNS. Tenant network policies admit its namespace.
 - **Serving certificate.** A Template that declares
   `railgridAddonServingSecret` in its schema gets one: the controller issues
   a certificate for the Instance's hostname (the one it computes, never one
@@ -214,8 +222,10 @@ end to end:
   must be one kcp trusts (`--virtual-resource-endpoint-ca-file`, the hub's
   `--kcp-addon-ca-file`), and should be its own, not the one that signs
   kcp's client certificate, name-constrained to the apps domain: whoever
-  holds it can be any add-on to kcp at a name it permits. `make
-  addon-endpoint-certs` makes such a CA for the dev loop.
+  holds it can be any add-on to kcp at a name it permits. The operator
+  keeps one per Platform (Secret `<platform>-addon-endpoint-ca`,
+  constrained to the add-on domains) and adds it to kcp's trust bundle;
+  `make addon-endpoint-certs` makes one for the dev loop.
 - **Kubeconfig.** A Template's `secretFiles` values object declares slots;
   each slot's value names a Secret in the workspace's `default` namespace,
   which the controller copies, every key, to the runtime Secret
@@ -230,7 +240,7 @@ end to end:
   it empty, the kubeconfig and serving-certificate volumes are optional.
 
 The pod gets `RAILGRID_ADDON_KUBECONFIG`, `RAILGRID_ADDON_URL`
-(`https://<host><RAILGRID_APP_PUBLIC_PORT>`), `RAILGRID_ADDON_TLS_CERT_FILE`,
+(`https://<host><RAILGRID_ADDON_PUBLIC_PORT>`), `RAILGRID_ADDON_TLS_CERT_FILE`,
 `RAILGRID_ADDON_TLS_KEY_FILE`, `RAILGRID_ADDON_KCP_CLIENT_CA_FILE` and `PORT`,
 and reaches kcp at the kubeconfig's server. Its image must run as a numeric
 user (the pod is `runAsNonRoot`); the scaffold's Dockerfile does.

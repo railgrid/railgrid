@@ -248,6 +248,22 @@ func infrastructure() Entry {
 				Description: "port apps are reached on, appended to their URLs, when it is not 443.",
 			},
 			{
+				Name: "RAILGRID_ADDON_GATEWAY_NAME", Serve: true, Level: Optional, Source: FromOperator, Default: "RAILGRID_GATEWAY_NAME",
+				Description: "the runtime cluster's Gateway kcp reaches add-ons run as Instances through (RuntimeCluster spec.addonGateway): their TLSRoutes attach to it, so it needs a TLS listener in mode Passthrough.",
+			},
+			{
+				Name: "RAILGRID_ADDON_GATEWAY_NAMESPACE", Serve: true, Level: Optional, Source: FromOperator, Default: "RAILGRID_GATEWAY_NAMESPACE",
+				Description: "that Gateway's namespace, which tenant network policies also admit.",
+			},
+			{
+				Name: "RAILGRID_ADDON_BASE_DOMAIN", Serve: true, Level: Optional, Source: FromOperator, Default: "RAILGRID_APP_BASE_DOMAIN",
+				Description: "domain an add-on run as an Instance is served to kcp under.",
+			},
+			{
+				Name: "RAILGRID_ADDON_PUBLIC_PORT", Serve: true, Level: Optional, Source: FromOperator, Default: "RAILGRID_APP_PUBLIC_PORT with the app Gateway, else none (443 implied)",
+				Description: "port of the add-on Gateway's TLS listener, part of the address kcp dials, when it is not 443.",
+			},
+			{
 				Name: "INFRASTRUCTURE_SKIP_SEED_TEMPLATES", Init: true, Level: Optional, Source: FromConfig, Default: "false",
 				Description: "true keeps init from writing the Templates the add-on ships into the catalog (the flag form is --seed-templates=false).",
 			},
@@ -292,11 +308,11 @@ func infrastructure() Entry {
 				Description: "image of the access gate in front of a published app.",
 			},
 			{
-				Name: "RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE", Serve: true, Level: Optional, Source: FromUser,
-				Description: "certificate of the CA that issues the serving certificate of an Instance that serves an add-on to kcp, which kcp must trust for add-on endpoints. Without it and its key no such Instance can run, and each says so.",
+				Name: "RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE", Serve: true, Level: Optional, Source: FromOperator,
+				Description: "certificate of the CA that issues the serving certificate of an Instance that serves an add-on to kcp, which kcp must trust for add-on endpoints. The operator keeps one per Platform (Secret <platform>-addon-endpoint-ca), name-constrained to the add-on domains, and adds it to kcp's trust bundle. Without it and its key no such Instance can run, and each says so.",
 			},
 			{
-				Name: "RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE", Serve: true, Level: Optional, Source: FromUser,
+				Name: "RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE", Serve: true, Level: Optional, Source: FromOperator,
 				Description: "key of the CA in RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE.",
 			},
 			{

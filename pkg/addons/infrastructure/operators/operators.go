@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -89,6 +90,11 @@ func Start(ctx context.Context, config *rest.Config, ready *vwhealth.Readiness) 
 		gatewayNamespace = krobackend.DefaultGatewayNamespace
 	}
 	netpol, err := networkpolicy.FromEnv(gatewayNamespace)
+	// The Gateway kcp reaches add-ons through dials them too.
+	if addonNamespace := krobackend.AddonGatewayNamespace(); err == nil && addonNamespace != "" &&
+		addonNamespace != netpol.GatewayNamespace && !slices.Contains(netpol.AllowedNamespaces, addonNamespace) {
+		netpol.AllowedNamespaces = append(netpol.AllowedNamespaces, addonNamespace)
+	}
 	if err == nil {
 		err = netpol.Validate()
 	}
@@ -105,6 +111,7 @@ func Start(ctx context.Context, config *rest.Config, ready *vwhealth.Readiness) 
 		ProviderConfig:       config,
 		APIExportName:        infrav1alpha1.APIExportName,
 		BaseDomain:           os.Getenv("RAILGRID_APP_BASE_DOMAIN"),
+		AddonBaseDomain:      strings.TrimSpace(os.Getenv("RAILGRID_ADDON_BASE_DOMAIN")),
 		Runtime:              runtimeClient,
 		RuntimeConfig:        runtimeConfig,
 		CodingSandboxEnabled: CodingSandboxEnabled(),

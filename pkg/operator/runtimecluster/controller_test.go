@@ -602,6 +602,45 @@ func TestGateway(t *testing.T) {
 		}
 	})
 
+	withAddonGateway := func(c *operatorv1alpha1.RuntimeCluster) {
+		withGateway(c)
+		c.Spec.AddonGateway = &operatorv1alpha1.RuntimeClusterAddonGateway{Name: "addons", Namespace: "envoy", BaseDomain: "addons.example.com"}
+	}
+
+	t.Run("add-on Gateway missing", func(t *testing.T) {
+		h := newHarness(t, withAddonGateway, append(kro(), gatewayObject("gateways", "apps"))...)
+		result, cluster := h.reconcile()
+
+		condition := expectCondition(t, cluster, operatorv1alpha1.RuntimeClusterConditionGatewayReady, metav1.ConditionFalse, ReasonGatewayNotFound)
+		if !strings.Contains(condition.Message, "envoy/addons") || !strings.Contains(condition.Message, "spec.addonGateway") {
+			t.Errorf("message %q does not name the add-on Gateway and its field", condition.Message)
+		}
+		expectCondition(t, cluster, operatorv1alpha1.ConditionReady, metav1.ConditionFalse, "NotReady")
+		expectRetry(t, result, retryMax)
+	})
+
+	t.Run("both present", func(t *testing.T) {
+		h := newHarness(t, withAddonGateway, append(kro(), gatewayObject("gateways", "apps"), gatewayObject("envoy", "addons"))...)
+		_, cluster := h.reconcile()
+
+		condition := expectCondition(t, cluster, operatorv1alpha1.RuntimeClusterConditionGatewayReady, metav1.ConditionTrue, ReasonGatewayFound)
+		if !strings.Contains(condition.Message, "gateways/apps") || !strings.Contains(condition.Message, "envoy/addons") {
+			t.Errorf("message %q does not name both Gateways", condition.Message)
+		}
+		expectCondition(t, cluster, operatorv1alpha1.ConditionReady, metav1.ConditionTrue, "Ready")
+	})
+
+	t.Run("add-on Gateway alone", func(t *testing.T) {
+		h := newHarness(t, func(c *operatorv1alpha1.RuntimeCluster) {
+			c.Spec.Kro.Managed = ptr.To(false)
+			c.Spec.AddonGateway = &operatorv1alpha1.RuntimeClusterAddonGateway{Name: "addons", Namespace: "envoy", BaseDomain: "addons.example.com"}
+		}, append(kro(), gatewayObject("envoy", "addons"))...)
+		_, cluster := h.reconcile()
+
+		expectCondition(t, cluster, operatorv1alpha1.RuntimeClusterConditionGatewayReady, metav1.ConditionTrue, ReasonGatewayFound)
+		expectCondition(t, cluster, operatorv1alpha1.ConditionReady, metav1.ConditionTrue, "Ready")
+	})
+
 	t.Run("no longer named", func(t *testing.T) {
 		h := newHarness(t, func(c *operatorv1alpha1.RuntimeCluster) {
 			c.Spec.Kro.Managed = ptr.To(false)

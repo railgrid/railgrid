@@ -316,6 +316,10 @@ type pass struct {
 	// optionalAvailable holds the sorted names of optional add-ons on the
 	// same Platform whose exports are published. Set by the requirements step.
 	optionalAvailable []string
+	// addonEndpointCA is the Secret of the Platform's add-on endpoint CA
+	// when the add-on issues add-on Instances' certificates from it and the
+	// CA exists; empty otherwise. Set by the server step.
+	addonEndpointCA string
 }
 
 // step is how one step of a pass ended. after, when set, asks for another

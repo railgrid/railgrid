@@ -60,6 +60,50 @@ spec:
             description: RuntimeClusterSpec names the cluster and what the operator
               keeps on it.
             properties:
+              addonGateway:
+                description: |-
+                  AddonGateway is the Gateway kcp reaches the add-ons deployed to the
+                  cluster through, when that is not spec.gateway. kcp forwards an
+                  add-on's verbs over TLS that has to reach the add-on's server as kcp
+                  opened it, client certificate included, so this Gateway needs a
+                  listener of protocol TLS in mode Passthrough that admits TLSRoutes. A
+                  Gateway behind an edge that ends TLS (a Cloudflare tunnel) cannot
+                  carry that; this one can be inside the cluster, next to kcp, with the
+                  add-on hosts resolving to it there. It is brought by the
+                  administrator. Unset, add-ons are routed through spec.gateway.
+                properties:
+                  baseDomain:
+                    description: |-
+                      BaseDomain is the domain add-ons are served to kcp under: each gets a
+                      host below it, and the CA their serving certificates come from may
+                      issue for nothing else. kcp must resolve those hosts to this Gateway;
+                      they need no public DNS.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  name:
+                    description: Name is the Gateway's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: Namespace is the Gateway's namespace on the cluster.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                  port:
+                    description: |-
+                      Port is the port of the Gateway's TLS listener when it is not 443. It
+                      becomes part of the address kcp dials.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                required:
+                - baseDomain
+                - name
+                - namespace
+                type: object
               gateway:
                 description: |-
                   Gateway is the cluster's own Gateway, the one that serves the
@@ -168,7 +212,7 @@ spec:
               conditions:
                 description: |-
                   Conditions are Reachable, KroReady, GatewayReady while spec.gateway
-                  is set, and their aggregate, Ready.
+                  or spec.addonGateway is set, and their aggregate, Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

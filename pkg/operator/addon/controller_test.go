@@ -1191,6 +1191,63 @@ func TestInfrastructureNeedsAReadyRuntimeCluster(t *testing.T) {
 			t.Fatal("a changed runtime kubeconfig did not change the pod template")
 		}
 	})
+	t.Run("add-on Gateway and endpoint CA", func(t *testing.T) {
+		c := cluster(metav1.ConditionTrue)
+		c.Spec.AddonGateway = &operatorv1alpha1.RuntimeClusterAddonGateway{
+			Name: "addons", Namespace: "envoy", BaseDomain: "addons.example.com", Port: ptr.To[int32](9443),
+		}
+		caName := testPlatform + "-addon-endpoint-ca"
+		h := newHarness(t, testAddon("infrastructure", withRef), c,
+			secret("runtime-kubeconfig", map[string]string{"value": "runtime"}))
+		h.reconcile("infrastructure")
+		h.completeInit("infrastructure")
+		h.reconcile("infrastructure")
+
+		deployment := &appsv1.Deployment{}
+		h.get("railgrid-addon-infrastructure", deployment)
+		env := envOf(deployment.Spec.Template.Spec.Containers[0])
+		for name, want := range map[string]string{
+			"RAILGRID_ADDON_GATEWAY_NAME":      "addons",
+			"RAILGRID_ADDON_GATEWAY_NAMESPACE": "envoy",
+			"RAILGRID_ADDON_BASE_DOMAIN":       "addons.example.com",
+			"RAILGRID_ADDON_PUBLIC_PORT":       "9443",
+		} {
+			if env[name].Value != want {
+				t.Fatalf("%s=%q, want %q", name, env[name].Value, want)
+			}
+		}
+		// No CA yet: nothing is mounted, and the add-on says why each
+		// add-on Instance cannot run.
+		if _, set := env["RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE"]; set {
+			t.Fatal("the endpoint CA is named before the Platform has one")
+		}
+
+		// The Platform's CA arrives: it is mounted, named, and rolls the pods.
+		before := deployment.Spec.Template.Annotations[secretsHashAnnotation]
+		if err := h.client.Create(t.Context(), secret(caName, map[string]string{"tls.crt": "cert", "tls.key": "key", "ca.crt": "cert"})); err != nil {
+			t.Fatal(err)
+		}
+		h.reconcile("infrastructure")
+		h.get("railgrid-addon-infrastructure", deployment)
+		pod := deployment.Spec.Template.Spec
+		env = envOf(pod.Containers[0])
+		if env["RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE"].Value != "/etc/railgrid/addon-endpoint-ca/tls.crt" ||
+			env["RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE"].Value != "/etc/railgrid/addon-endpoint-ca/tls.key" {
+			t.Fatalf("endpoint CA env: %v / %v", env["RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE"], env["RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE"])
+		}
+		var mounted bool
+		for _, volume := range pod.Volumes {
+			if volume.Secret != nil && volume.Secret.SecretName == caName {
+				mounted = len(volume.Secret.Items) == 2
+			}
+		}
+		if !mounted {
+			t.Fatalf("the endpoint CA is not mounted with its key: %+v", pod.Volumes)
+		}
+		if deployment.Spec.Template.Annotations[secretsHashAnnotation] == before {
+			t.Fatal("the endpoint CA's arrival did not change the pod template")
+		}
+	})
 }
 
 func TestReplicaRuleAndDataVolume(t *testing.T) {
