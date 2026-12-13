@@ -1138,6 +1138,10 @@ spec:
                         memory: 128Mi
                     securityContext:
                       runAsNonRoot: true
+                      # Numeric so the kubelet can verify runAsNonRoot whatever
+                      # user the image names (distroless's nonroot).
+                      runAsUser: 65532
+                      runAsGroup: 65532
                       allowPrivilegeEscalation: false
                       readOnlyRootFilesystem: true
                       capabilities:

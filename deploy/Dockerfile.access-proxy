@@ -30,5 +30,7 @@ FROM gcr.io/distroless/static:nonroot
 COPY --from=builder /railgrid-access-proxy /railgrid-access-proxy
 # 8080 is the gate container's port in the templates.
 EXPOSE 8080
-USER nonroot:nonroot
+# Numeric, distroless's nonroot: the templates set runAsNonRoot, and the
+# kubelet can only verify that against a numeric user.
+USER 65532:65532
 ENTRYPOINT ["/railgrid-access-proxy"]
