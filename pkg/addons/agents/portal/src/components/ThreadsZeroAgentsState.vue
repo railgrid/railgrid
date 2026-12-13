@@ -1,27 +1,21 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
-import { ArrowRight, Bot, Cpu, Sparkles } from 'lucide-vue-next'
+import { computed, ref, useId } from 'vue'
+import { ArrowRight, Cpu } from 'lucide-vue-next'
 import { addonTargetHref } from '@portal/addons/addonLinks'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
+import AIConversationComposer from '@portal/agentkit/AIConversationComposer.vue'
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
-import { modelLabel } from '../agent-config'
+import WorkspaceActionsNav from './WorkspaceActionsNav.vue'
 import type { ApiClient } from '../api'
 import type { AppStore } from '../store'
-import { useStoreRevision } from '../vue/runtime'
+import { useAgentsRuntime, useStoreRevision } from '../vue/runtime'
 import {
   aiModelSetupAction,
   hasChatModelProvider,
   modelsLoadError,
   noConfirmedChatModels,
-  pickDefaultChatModel,
 } from '../workspaceBootstrap'
-
-const STARTER_CHIPS = [
-  'Inspect connected clusters',
-  'Summarize open workspace tasks',
-  'Scaffold a new web app',
-]
 
 const props = withDefaults(defineProps<{
   store: AppStore
@@ -42,17 +36,34 @@ const emit = defineEmits<{
 }>()
 
 const revision = useStoreRevision(() => props.store)
+const agentsRuntime = useAgentsRuntime()
+const liveCtx = computed(() => agentsRuntime?.ctx.value ?? props.api.ctx)
+const markGradientId = `rg-threads-zero-mark-${useId()}`
 const draft = ref('')
-const textareaRef = ref<HTMLTextAreaElement | null>(null)
+const composerRef = ref<InstanceType<typeof AIConversationComposer> | null>(null)
 const primaryCtaRef = ref<HTMLElement | null>(null)
 
 const hasChatProvider = computed(() => { revision.value; return hasChatModelProvider(props.store) })
 const setupAction = computed(() => { revision.value; return aiModelSetupAction(props.store) })
-const aiModelsHref = computed(() => addonTargetHref(props.api.ctx, { addon: 'ai', path: setupAction.value.path }))
+const aiModelsHref = computed(() => addonTargetHref(liveCtx.value, { addon: 'ai', path: setupAction.value.path }))
 const modelsError = computed(() => { revision.value; return modelsLoadError(props.store) })
-const defaultModel = computed(() => { revision.value; return pickDefaultChatModel(props.store) })
 const noChatModels = computed(() => { revision.value; return noConfirmedChatModels(props.store) })
-const defaultModelName = computed(() => (defaultModel.value ? modelLabel(defaultModel.value) : ''))
+const isReady = computed(() => !modelsError.value && !noChatModels.value)
+
+const firstName = computed(() => {
+  const email = liveCtx.value?.user?.email?.trim() ?? ''
+  const at = email.indexOf('@')
+  if (at > 0) {
+    const segment = email.slice(0, at).split(/[._+-]/)[0]
+    if (segment && /[a-zA-Z]/.test(segment)) {
+      return segment.charAt(0).toUpperCase() + segment.slice(1)
+    }
+  }
+  return ''
+})
+
+const greeting = computed(() =>
+  firstName.value ? `Good to see you, ${firstName.value}. What's next?` : "Good to see you. What's next?")
 
 const canSend = computed(() => Boolean(draft.value.trim()) && !props.submitting)
 
@@ -64,36 +75,15 @@ function retryModels(): void {
   void props.store.refresh('models')
 }
 
-function autoGrow(): void {
-  const el = textareaRef.value
-  if (!el) return
-  el.style.height = 'auto'
-  el.style.height = `${Math.min(el.scrollHeight, 160)}px`
-}
-
 function submit(): void {
   const prompt = draft.value.trim()
   if (!prompt || props.submitting) return
   emit('send', prompt)
 }
 
-function handleKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-    event.preventDefault()
-    submit()
-  }
-}
-
-async function applyChip(chip: string): Promise<void> {
-  draft.value = chip
-  await nextTick()
-  autoGrow()
-  textareaRef.value?.focus()
-}
-
 function focusComposer(): void {
-  if (textareaRef.value) {
-    textareaRef.value.focus()
+  if (composerRef.value) {
+    composerRef.value.focus()
     return
   }
   primaryCtaRef.value?.focus()
@@ -166,62 +156,67 @@ defineExpose({ focusComposer })
 
     <template v-else>
       <div class="agents-zero-compact-center">
-        <span class="agents-zero-badge agents-zero-badge--accent" aria-hidden="true">
-          <Bot :size="18" :stroke-width="1.75" />
-        </span>
-        <h2 class="agents-zero-title">Ready to help</h2>
-        <p class="agents-zero-desc">
-          Your first message automatically creates a <strong>Workspace Assistant</strong> with page context.
-        </p>
-        <button
-          type="button"
-          class="agents-zero-link"
-          @click="emit('create-agent')"
-        >
-          Create custom agent
-        </button>
+        <svg class="agents-chat-welcome__mark agents-zero-mark--compact" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient :id="markGradientId" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
+              <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
+            fill="none"
+            :stroke="`url(#${markGradientId})`"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <h2 class="agents-zero-hero__heading agents-zero-hero__heading--compact">{{ greeting }}</h2>
       </div>
 
-      <form class="agents-zero-compact-form" @submit.prevent="submit">
-        <AIComposer compact :disabled="submitting">
-          <template #editor>
-            <textarea
-              ref="textareaRef"
-              v-model="draft"
-              rows="2"
-              class="agents-zero-textarea"
-              placeholder="Ask about this page…"
-              aria-label="Message Workspace Assistant"
-              :disabled="submitting"
-              @input="autoGrow"
-              @keydown="handleKeydown"
-            />
-          </template>
-          <template #primary>
-            <AIPrimaryAction
-              state="send"
-              type="submit"
-              aria-label="Send"
-              title="Send"
-              :disabled="!canSend"
-              :loading="submitting"
-            />
-          </template>
-          <template #footer>
-            <div class="agents-zero-composer-meta">
-              <span class="agents-zero-tag">Auto-create assistant</span>
-              <span v-if="defaultModelName" class="agents-zero-model-name">· {{ defaultModelName }}</span>
-            </div>
-          </template>
-        </AIComposer>
+      <div class="agents-zero-compact-form">
+        <form class="agents-zero-composer-form" @submit.prevent="submit">
+          <AIComposer compact class="k-ai-composer--adaptive" :disabled="submitting">
+            <template #editor>
+              <AIConversationComposer
+                ref="composerRef"
+                :model-value="draft"
+                :skills="[]"
+                :commands="[]"
+                :attachments-available="false"
+                :disabled="submitting"
+                :submitting="false"
+                :queueing-enabled="false"
+                placeholder="Ask about this page…"
+                @update:model-value="draft = $event"
+                @submit="submit"
+              />
+            </template>
+            <template #primary>
+              <AIPrimaryAction
+                state="send"
+                type="submit"
+                aria-label="Send"
+                title="Send"
+                :disabled="!canSend"
+                :loading="submitting"
+              />
+            </template>
+          </AIComposer>
+        </form>
         <p v-if="error" role="alert" class="agents-zero-error">{{ error }}</p>
-      </form>
+        <p v-else role="status" class="agents-zero-status">
+          Your first message creates a Workspace Assistant, or
+          <button type="button" class="agents-zero-status-link" @click="emit('create-agent')">create a custom agent</button>.
+        </p>
+      </div>
     </template>
   </div>
 
   <!-- Full Threads workspace variant -->
-  <div v-else class="agents-zero-state">
-    <div class="agents-zero-contour" aria-hidden="true" />
+  <div v-else class="agents-zero-state" :class="{ 'agents-zero-state--ready': isReady }">
+    <div v-if="!isReady" class="agents-zero-contour" aria-hidden="true" />
 
     <div v-if="modelsError" class="agents-zero-stack agents-zero-stack--models agents-zero-error-block">
       <InlineNotification
@@ -312,72 +307,68 @@ defineExpose({ focusComposer })
       </div>
     </div>
 
-    <div v-else class="agents-zero-stack">
-      <span class="agents-zero-badge agents-zero-badge--accent" aria-hidden="true">
-        <Sparkles :size="20" :stroke-width="1.75" />
-      </span>
-      <h1 class="agents-zero-heading">Start your first thread</h1>
-      <p class="agents-zero-subtitle">
-        Send a message below to automatically create a Workspace Assistant, or set up a custom agent.
-      </p>
-
-      <form class="agents-zero-form" @submit.prevent="submit">
-        <AIComposer :disabled="submitting">
-          <template #editor>
-            <textarea
-              ref="textareaRef"
-              v-model="draft"
-              rows="3"
-              class="agents-zero-textarea"
-              placeholder="Ask Workspace Assistant to inspect edges, check repos, or build an app…"
-              aria-label="Start your first thread"
-              :disabled="submitting"
-              @input="autoGrow"
-              @keydown="handleKeydown"
-            />
-          </template>
-          <template #primary>
-            <AIPrimaryAction
-              state="send"
-              type="submit"
-              aria-label="Send"
-              title="Send"
-              :disabled="!canSend"
-              :loading="submitting"
-            />
-          </template>
-          <template #footer>
-            <div class="agents-zero-composer-meta">
-              <span class="agents-zero-tag">
-                <Bot :size="12" :stroke-width="1.75" aria-hidden="true" />
-                <span>Workspace Assistant (auto)</span>
-              </span>
-              <span v-if="defaultModelName" class="agents-zero-model-name">· {{ defaultModelName }}</span>
-            </div>
-          </template>
-        </AIComposer>
-        <p v-if="error" role="alert" class="agents-zero-error">{{ error }}</p>
-      </form>
-
-      <div class="agents-zero-chips" role="group" aria-label="Starter prompts">
-        <button
-          v-for="chip in STARTER_CHIPS"
-          :key="chip"
-          type="button"
-          class="agents-zero-chip"
-          :disabled="submitting"
-          @click="applyChip(chip)"
-        >
-          {{ chip }}
-        </button>
+    <template v-else>
+      <div class="agents-zero-hero">
+        <svg class="agents-chat-welcome__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient :id="markGradientId" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
+              <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
+            fill="none"
+            :stroke="`url(#${markGradientId})`"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <h1 class="agents-zero-hero__heading">{{ greeting }}</h1>
       </div>
 
-      <p class="agents-zero-footer">
-        Need custom instructions, restricted tools, or a Harness runtime?
-        <button type="button" class="agents-zero-link" @click="emit('create-agent')">
-          Create custom agent →
-        </button>
-      </p>
-    </div>
+      <div class="agents-zero-dock">
+        <WorkspaceActionsNav :ctx="liveCtx" />
+
+        <div class="agents-zero-composer-shell">
+          <div class="agents-zero-composer-wrap">
+            <form class="agents-zero-composer-form" @submit.prevent="submit">
+              <AIComposer class="k-ai-composer--adaptive" :disabled="submitting">
+                <template #editor>
+                  <AIConversationComposer
+                    ref="composerRef"
+                    :model-value="draft"
+                    :skills="[]"
+                    :commands="[]"
+                    :attachments-available="false"
+                    :disabled="submitting"
+                    :submitting="false"
+                    :queueing-enabled="false"
+                    placeholder="Ask about apps, edges, or infrastructure…"
+                    @update:model-value="draft = $event"
+                    @submit="submit"
+                  />
+                </template>
+                <template #primary>
+                  <AIPrimaryAction
+                    state="send"
+                    type="submit"
+                    aria-label="Send"
+                    title="Send"
+                    :disabled="!canSend"
+                    :loading="submitting"
+                  />
+                </template>
+              </AIComposer>
+            </form>
+            <p v-if="error" role="alert" class="agents-zero-error">{{ error }}</p>
+            <p v-else role="status" class="agents-zero-status">
+              Your first message automatically creates a Workspace Assistant.
+            </p>
+          </div>
+        </div>
+      </div>
+    </template>
   </div>
 </template>
