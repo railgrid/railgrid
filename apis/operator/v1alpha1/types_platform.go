@@ -605,7 +605,9 @@ type PlatformHub struct {
 	// PortalFrameSources are further sources the portal may show in a
 	// frame, each a source expression of the Content-Security-Policy
 	// frame-src directive, such as https://*.preview.example.com. Keep it
-	// narrow.
+	// narrow. The API's origin (spec.apiURL) and the application domain of
+	// every add-on's RuntimeCluster (https://*.<appBaseDomain>) are allowed
+	// without being listed here.
 	//
 	// +optional
 	// +listType=set

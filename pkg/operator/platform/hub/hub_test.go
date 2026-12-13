@@ -1027,6 +1027,70 @@ func TestPortalFrameSourcesAreOneFlagEach(t *testing.T) {
 	)
 }
 
+func runtimeCluster(clusterName string, gateway *operatorv1alpha1.RuntimeClusterGateway) *operatorv1alpha1.RuntimeCluster {
+	return &operatorv1alpha1.RuntimeCluster{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: clusterName},
+		Spec:       operatorv1alpha1.RuntimeClusterSpec{Local: &operatorv1alpha1.RuntimeClusterLocal{}, Gateway: gateway},
+	}
+}
+
+func addonOn(addonName, platformName, clusterName string) *operatorv1alpha1.PlatformAddon {
+	a := addon(addonName, platformName)
+	a.Spec.RuntimeClusterRef = &operatorv1alpha1.LocalObjectReference{Name: clusterName}
+	return a
+}
+
+// The console frames the applications an add-on's RuntimeCluster serves (an
+// App Studio preview): each Gateway's app domain is a frame source, before
+// the administrator's, without anyone listing it.
+func TestRuntimeClusterAppDomainsAreFrameSources(t *testing.T) {
+	p := newPlatform(operatorKCP())
+	p.Spec.Hub = &operatorv1alpha1.PlatformHub{PortalFrameSources: []string{"https://docs.example.com"}}
+	h := newHarness(t, adminSecret("a kubeconfig"),
+		runtimeCluster("local", &operatorv1alpha1.RuntimeClusterGateway{Name: "gw", Namespace: "gw", AppBaseDomain: "apps.example.com."}),
+		runtimeCluster("edge", &operatorv1alpha1.RuntimeClusterGateway{Name: "gw", Namespace: "gw", AppBaseDomain: "edge.example.com", PublicPort: ptr.To[int32](8443)}),
+		runtimeCluster("gatewayless", nil),
+		runtimeCluster("theirs", &operatorv1alpha1.RuntimeClusterGateway{Name: "gw", Namespace: "gw", AppBaseDomain: "other.example.com"}),
+		addonOn("infrastructure", name, "local"),
+		addonOn("agents", name, "local"),
+		addonOn("edges", name, "edge"),
+		addonOn("code", name, "gatewayless"),
+		addonOn("ai", name, "missing"),
+		addonOn("apps", "another-platform", "theirs"),
+	)
+	h.reconcile(p)
+	got := slices.DeleteFunc(hubArgs(t, h.deployment().Spec.Template), func(arg string) bool {
+		return !strings.HasPrefix(arg, "--portal-frame-source=")
+	})
+	want := []string{
+		"--portal-frame-source=https://*.apps.example.com",
+		"--portal-frame-source=https://*.edge.example.com:8443",
+		"--portal-frame-source=https://docs.example.com",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("frame source flags = %q, want %q", got, want)
+	}
+}
+
+func TestARuntimeClusterReconcilesThePlatformsOnIt(t *testing.T) {
+	h := newHarness(t,
+		addonOn("infrastructure", name, "local"),
+		addonOn("agents", name, "local"),
+		addonOn("apps", "another-platform", "local"),
+		addonOn("edges", "third-platform", "elsewhere"),
+	)
+	got := platformsOfRuntimeCluster(h.client)(context.Background(), runtimeCluster("local", nil))
+	want := []types.NamespacedName{{Namespace: namespace, Name: name}, {Namespace: namespace, Name: "another-platform"}}
+	var names []types.NamespacedName
+	for _, request := range got {
+		names = append(names, request.NamespacedName)
+	}
+	slices.SortFunc(names, func(a, b types.NamespacedName) int { return strings.Compare(b.Name, a.Name) })
+	if !slices.Equal(names, want) {
+		t.Errorf("requests = %v, want %v", names, want)
+	}
+}
+
 // TestExternalKCPReachesTheHubAtItsOwnAddress checks spec.kcp.external.hubURL:
 // the hub is started with it as its backend address, the same one the kcp
 // sub-reconciler renders into the mappings, and serves a certificate for it.

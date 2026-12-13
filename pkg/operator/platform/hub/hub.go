@@ -24,8 +24,14 @@ limitations under the License.
 // managed Dex's local user, and kcp's address and admin kubeconfig in
 // status.kcp. The
 // workload it writes is a function of the Platform, the Secrets it mounts and
-// the PlatformAddons that name the Platform, and of nothing else: the same
-// inputs give the same pod, and a changed one rolls it.
+// the PlatformAddons that name the Platform, with the Gateways of the
+// RuntimeClusters they run on, and of nothing else: the same inputs give the
+// same pod, and a changed one rolls it.
+//
+// The console frames the applications those Gateways serve (an App Studio
+// preview), so each RuntimeCluster's spec.gateway.appBaseDomain becomes a
+// --portal-frame-source, https://*.<appBaseDomain>[:publicPort], next to
+// spec.hub.portalFrameSources.
 //
 // # With a kcp of its own (spec.kcp.operator, spec.kcp.external)
 //
@@ -121,6 +127,8 @@ import (
 	"net"
 	"net/url"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -129,6 +137,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -185,6 +194,11 @@ func (r *reconciler) Setup(mgr ctrl.Manager, b *builder.Builder) error {
 	b.Watches(&operatorv1alpha1.PlatformAddon{},
 		handler.EnqueueRequestsFromMapFunc(platformOfAddon),
 		builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+	// A RuntimeCluster's Gateway is a frame source of the console of every
+	// Platform an add-on runs it for.
+	b.Watches(&operatorv1alpha1.RuntimeCluster{},
+		handler.EnqueueRequestsFromMapFunc(platformsOfRuntimeCluster(mgr.GetClient())),
+		builder.WithPredicates(predicate.GenerationChangedPredicate{}))
 	// The console's route and its policy, when the cluster serves them.
 	mapper := mgr.GetRESTMapper()
 	if route, _ := resources.GatewayKindsServed(mapper); route {
@@ -213,6 +227,34 @@ func platformOfAddon(_ context.Context, obj client.Object) []reconcile.Request {
 	}}}
 }
 
+// platformsOfRuntimeCluster maps a RuntimeCluster to the Platforms of the
+// PlatformAddons that run on it.
+func platformsOfRuntimeCluster(c client.Reader) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		var addons operatorv1alpha1.PlatformAddonList
+		if err := c.List(ctx, &addons, client.InNamespace(obj.GetNamespace())); err != nil {
+			ctrl.LoggerFrom(ctx).Error(err, "Listing PlatformAddons failed", "namespace", obj.GetNamespace())
+			return nil
+		}
+		seen := map[string]struct{}{}
+		var requests []reconcile.Request
+		for i := range addons.Items {
+			spec := addons.Items[i].Spec
+			if spec.RuntimeClusterRef == nil || spec.RuntimeClusterRef.Name != obj.GetName() || spec.PlatformRef.Name == "" {
+				continue
+			}
+			if _, ok := seen[spec.PlatformRef.Name]; ok {
+				continue
+			}
+			seen[spec.PlatformRef.Name] = struct{}{}
+			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
+				Namespace: obj.GetNamespace(), Name: spec.PlatformRef.Name,
+			}})
+		}
+		return requests
+	}
+}
+
 // inputs is everything the hub's workload is made from besides the Platform
 // itself.
 type inputs struct {
@@ -237,6 +279,9 @@ type inputs struct {
 	identityCAHash string
 	// coreAddons are the names of the Platform's add-ons, sorted.
 	coreAddons []string
+	// appFrameSources are the frame-src sources of the applications the
+	// add-ons' RuntimeClusters serve, sorted.
+	appFrameSources []string
 }
 
 // Reconcile brings the hub to what the Platform asks for and names its
@@ -352,7 +397,7 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 		in.identityCA, in.identityCAHash = ref, hash
 	}
 
-	if in.coreAddons, err = r.coreAddons(ctx, p); err != nil {
+	if in.coreAddons, in.appFrameSources, err = r.addons(ctx, p); err != nil {
 		return platform.Result{}, err
 	}
 
@@ -502,21 +547,65 @@ func (r *reconciler) secretKeyHash(ctx context.Context, p *operatorv1alpha1.Plat
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// coreAddons are the names of the PlatformAddons that name the Platform,
-// sorted.
-func (r *reconciler) coreAddons(ctx context.Context, p *operatorv1alpha1.Platform) ([]string, error) {
+// addons are the names of the PlatformAddons that name the Platform, and the
+// frame sources of the applications served by the RuntimeClusters they run
+// on, both sorted. A RuntimeCluster that is not there, or has no Gateway,
+// serves no applications; the add-on's own conditions say why.
+func (r *reconciler) addons(ctx context.Context, p *operatorv1alpha1.Platform) ([]string, []string, error) {
 	var addons operatorv1alpha1.PlatformAddonList
 	if err := r.deps.Client.List(ctx, &addons, client.InNamespace(p.Namespace)); err != nil {
-		return nil, fmt.Errorf("listing PlatformAddons in namespace %s: %w", p.Namespace, err)
+		return nil, nil, fmt.Errorf("listing PlatformAddons in namespace %s: %w", p.Namespace, err)
 	}
 	var names []string
+	clusters := map[string]struct{}{}
 	for i := range addons.Items {
-		if addons.Items[i].Spec.PlatformRef.Name == p.Name {
-			names = append(names, addons.Items[i].Name)
+		if addons.Items[i].Spec.PlatformRef.Name != p.Name {
+			continue
+		}
+		names = append(names, addons.Items[i].Name)
+		if ref := addons.Items[i].Spec.RuntimeClusterRef; ref != nil && ref.Name != "" {
+			clusters[ref.Name] = struct{}{}
 		}
 	}
 	sort.Strings(names)
-	return names, nil
+
+	sources := map[string]struct{}{}
+	for clusterName := range clusters {
+		var cluster operatorv1alpha1.RuntimeCluster
+		if err := r.deps.Client.Get(ctx, client.ObjectKey{Namespace: p.Namespace, Name: clusterName}, &cluster); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, nil, fmt.Errorf("getting RuntimeCluster %s/%s: %w", p.Namespace, clusterName, err)
+		}
+		if source := appFrameSource(cluster.Spec.Gateway); source != "" {
+			sources[source] = struct{}{}
+		}
+	}
+	frameSources := make([]string, 0, len(sources))
+	for source := range sources {
+		frameSources = append(frameSources, source)
+	}
+	sort.Strings(frameSources)
+	return names, frameSources, nil
+}
+
+// appFrameSource is the frame-src source expression of every application a
+// Gateway serves: the infrastructure add-on publishes each at
+// https://<host>.<appBaseDomain>[:publicPort]. Empty without a Gateway.
+func appFrameSource(gateway *operatorv1alpha1.RuntimeClusterGateway) string {
+	if gateway == nil {
+		return ""
+	}
+	domain := strings.Trim(strings.TrimSpace(gateway.AppBaseDomain), ".")
+	if domain == "" {
+		return ""
+	}
+	source := "https://*." + domain
+	if port := ptr.Deref(gateway.PublicPort, 0); port != 0 && port != 443 {
+		source += ":" + strconv.Itoa(int(port))
+	}
+	return source
 }
 
 // deploymentWaiting says what a Deployment's rollout is waiting for; empty
