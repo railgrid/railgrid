@@ -24,11 +24,13 @@ import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
 import AIConversationRail from '@portal/agentkit/AIConversationRail.vue'
 import RenameChatDialog from '@portal/agentkit/AIConversationRenameDialog.vue'
 import AIConversationStatus from '@portal/agentkit/AIConversationStatus.vue'
+import AIWelcomeHero from '@portal/agentkit/AIWelcomeHero.vue'
 import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
 import { parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
+import { welcomeFirstName as extractWelcomeFirstName } from '@portal/agentkit/welcome'
 import type { AgentWorkbenchSideQuestion } from '../agent-workbench'
 import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
 import {
@@ -2105,17 +2107,7 @@ watch(sessionID, () => { atBottom.value = true; scrollToBottom() })
 
 // ---- empty state welcome -----------------------------------------------------------------
 
-const welcomeFirstName = computed(() => {
-  const email = user.value?.email?.trim() ?? ''
-  const at = email.indexOf('@')
-  if (at > 0) {
-    const segment = email.slice(0, at).split(/[._+-]/)[0]
-    if (segment && /[a-zA-Z]/.test(segment)) {
-      return segment.charAt(0).toUpperCase() + segment.slice(1)
-    }
-  }
-  return ''
-})
+const welcomeFirstName = computed(() => extractWelcomeFirstName(null, user.value?.email))
 const welcomeProjectLabel = computed(() => {
   const projectName = (props.pendingProject ?? '').trim()
   if (!projectName) return ''
@@ -2608,28 +2600,16 @@ onBeforeUnmount(() => {
                 <section
                   v-else-if="messagesHasSnapshot && messages.length === 0"
                   class="agents-chat-welcome agents-chat-welcome--hero"
-                  :class="{ 'agents-chat-welcome--compact': compact }"
                   aria-label="Start a conversation"
                 >
-                  <svg class="agents-chat-welcome__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <defs>
-                      <linearGradient :id="domID('agents-welcome-mark')" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
-                        <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
-                        <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
-                      </linearGradient>
-                    </defs>
-                    <path
-                      d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
-                      fill="none"
-                      :stroke="`url(#${domID('agents-welcome-mark')})`"
-                      stroke-width="2.5"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                  <h2 class="agents-chat-welcome__heading">{{ welcomeHeading }}</h2>
-                  <p v-if="welcomeDescription" class="agents-chat-welcome__subtitle">{{ welcomeDescription }}</p>
-                  <slot name="empty-setup" />
+                  <AIWelcomeHero
+                    :heading="welcomeHeading"
+                    heading-tag="h2"
+                    :subtitle="welcomeDescription"
+                    :compact="compact"
+                  >
+                    <slot name="empty-setup" />
+                  </AIWelcomeHero>
                 </section>
                 <AIConversationStatus :label="conversationWorkingLabel" />
               </AITranscript>

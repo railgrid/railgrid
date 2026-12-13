@@ -25,6 +25,13 @@ const {
   featuredStarterAddons,
 } = bindMod.exports
 
+const welcomeSource = readFileSync(new URL('../agentkit/welcome.ts', import.meta.url), 'utf8')
+const welcomeMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(welcomeSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(welcomeMod, welcomeMod.exports)
+const { welcomeGreeting } = welcomeMod.exports
+
 const emptyStateSource = readFileSync(new URL('./DashboardHomeEmptyState.vue', import.meta.url), 'utf8')
 const emptyScript = emptyStateSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const compiledEmpty = ts.transpileModule(
@@ -64,17 +71,19 @@ function mountEmptyState({
   }
 
   const state = new Function(
-    'computed', 'ref', 'useId', 'watch',
+    'computed', 'ref', 'watch',
     'ArrowRight', 'ArrowUpRight', 'Blocks', 'Loader2', 'Sparkles', 'Terminal',
-    'authFetch', 'AddonLogo', 'featuredStarterAddons', 'homeEmptyMode', 'missingCatalogRequires', 'resolveBindOrder',
+    'authFetch', 'AddonLogo', 'AIWelcomeHero', 'welcomeGreeting',
+    'featuredStarterAddons', 'homeEmptyMode', 'missingCatalogRequires', 'resolveBindOrder',
     'useScopedNavigation', 'addonBindingsURL', 'bindAddonRequest', 'statusMessage', 'toast',
     'useAddonsStore', 'useTenantStore', 'defineProps',
     `${compiledEmpty}
     return { canBind, mode, agentsAddon, missingAgentsDeps, agentsBindBlockedReason, starterBlockedReason, bindingTarget, bindingSteps, bindingIndex, bindingError, enableAddon }`,
   )(
-    computed, ref, () => 'test-id', watch,
+    computed, ref, watch,
     {}, {}, {}, {}, {}, {},
-    authFetchMock, {}, featuredStarterAddons, homeEmptyMode, missingCatalogRequires, resolveBindOrder,
+    authFetchMock, {}, {}, welcomeGreeting,
+    featuredStarterAddons, homeEmptyMode, missingCatalogRequires, resolveBindOrder,
     () => ({ scopePath: p => `/${orgUUID}/${workspaceUUID}${p}` }),
     (o, w, n) => (n ? `/bindings/${o}:${w}/${n}` : `/bindings/${o}:${w}`),
     name => ({ method: 'POST', body: JSON.stringify({ metadata: { name } }) }),

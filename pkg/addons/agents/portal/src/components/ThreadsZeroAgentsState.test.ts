@@ -2,6 +2,7 @@ import ts from 'typescript'
 import { computed, reactive, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import zeroSource from './ThreadsZeroAgentsState.vue?raw'
+import { welcomeFirstName, welcomeGreeting } from '../../../../../../portal/src/agentkit/welcome'
 import { aiModelSetupAction, hasChatModelProvider, modelsLoadError, noConfirmedChatModels } from '../workspaceBootstrap'
 
 const zeroScript = zeroSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
@@ -51,17 +52,19 @@ function mountZeroState({
   const revision = ref(0)
 
   const state = new Function(
-    'computed', 'ref', 'useId',
-    'ArrowRight', 'Cpu',
-    'addonTargetHref', 'AIComposer', 'AIConversationComposer', 'AIPrimaryAction', 'InlineNotification', 'WorkspaceActionsNav',
+    'computed', 'ref',
+    'ArrowRight',
+    'addonTargetHref', 'AIComposer', 'AIConversationComposer', 'AINoModelsSetupCard', 'AIPrimaryAction', 'AIWelcomeCanvas',
+    'welcomeFirstName', 'welcomeGreeting', 'InlineNotification', 'WorkspaceActionsNav',
     'useAgentsRuntime', 'useStoreRevision', 'aiModelSetupAction', 'hasChatModelProvider', 'modelsLoadError', 'noConfirmedChatModels',
     'defineProps', 'withDefaults', 'defineEmits', 'defineExpose', 'revRef',
     `${compiledZero}
-    return { draft, composerRef, primaryCtaRef, hasChatProvider, setupAction, aiModelsHref, modelsError, noChatModels, isReady, greeting, canSend, submit, focusComposer, retryModels }`,
+    return { draft, composerRef, primaryCtaRef, hasChatProvider, setupAction, aiModelsHref, modelsError, noChatModels, isReady, setupMode, greeting, canSend, submit, focusComposer, retryModels }`,
   )(
-    computed, ref, () => '1',
-    {}, {},
+    computed, ref,
+    {},
     (_ctx: unknown, target: { addon: string; path: string }) => (boundAddons.includes(target.addon) ? `/org/ws/addons/${target.addon}/${target.path}` : `/org/ws/addons?addon=${target.addon}`), {}, {}, {}, {}, {},
+    welcomeFirstName, welcomeGreeting, {}, {},
     () => null, () => revision, aiModelSetupAction, hasChatModelProvider, modelsLoadError, noConfirmedChatModels,
     () => props,
     () => props,
@@ -82,6 +85,7 @@ describe('ThreadsZeroAgentsState', () => {
     })
     expect(view.modelsError.value).toBe('Forbidden')
     expect(view.noChatModels.value).toBe(false)
+    expect(view.setupMode.value).toBe(true)
 
     const provFailed = mountZeroState({
       modelsHasSnapshot: true,
@@ -100,6 +104,7 @@ describe('ThreadsZeroAgentsState', () => {
     const view = mountZeroState({ models: [], providers: [], modelsHasSnapshot: true, modelsLoaded: true })
     expect(view.modelsError.value).toBe('')
     expect(view.noChatModels.value).toBe(true)
+    expect(view.setupMode.value).toBe(true)
     expect(view.hasChatProvider.value).toBe(false)
     expect(view.setupAction.value).toEqual({ path: 'create/provider', label: 'Connect a model provider' })
     expect(view.aiModelsHref.value).toBe('/org/ws/addons/ai/create/provider')
@@ -120,7 +125,7 @@ describe('ThreadsZeroAgentsState', () => {
     expect(ctaFocus).toHaveBeenCalledTimes(1)
   })
 
-  it('renders home-aligned ready state, personalizes greeting, focuses composer, and emits trimmed prompt on submit', () => {
+  it('renders home-aligned shared welcome canvas, personalizes greeting, focuses composer, and emits trimmed prompt on submit', () => {
     const view = mountZeroState({
       models: [{
         metadata: { name: 'gpt-5' },
@@ -130,6 +135,7 @@ describe('ThreadsZeroAgentsState', () => {
     })
     expect(view.noChatModels.value).toBe(false)
     expect(view.isReady.value).toBe(true)
+    expect(view.setupMode.value).toBe(false)
     expect(view.greeting.value).toBe("Good to see you, Admin. What's next?")
     expect(view.canSend.value).toBe(false)
 
@@ -160,13 +166,14 @@ describe('ThreadsZeroAgentsState', () => {
     view.submit()
     expect(view.emitted).toHaveLength(1)
 
+    expect(zeroSource).toContain('<AIWelcomeCanvas')
+    expect(zeroSource).toContain(":heading-tag=\"compact ? 'h2' : 'h1'\"")
+    expect(zeroSource).toContain('<AINoModelsSetupCard')
     expect(zeroSource).toContain('<AIConversationComposer')
-    expect(zeroSource.match(/:commands="\[\]"/g) ?? []).toHaveLength(2)
+    expect(zeroSource).toContain(':commands="[]"')
     expect(zeroSource).toContain('k-ai-composer--adaptive')
-    expect(zeroSource).toContain('M21 16V8a2 2 0 0 0-1-1.73l-7-4')
     expect(zeroSource).toContain('Your first message automatically creates a Workspace Assistant.')
     expect(zeroSource).toContain('agents-zero-status-link')
-    expect(zeroSource).toContain('v-if="!isReady" class="agents-zero-contour"')
     expect(zeroSource).toContain('<WorkspaceActionsNav')
     expect(zeroSource).not.toContain('Start your first thread')
     expect(zeroSource).not.toContain('Workspace Assistant (auto)')
