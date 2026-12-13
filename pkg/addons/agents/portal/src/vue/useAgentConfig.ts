@@ -1,0 +1,1218 @@
+import { computed, reactive, ref, watch } from 'vue'
+import { confirmDialog } from '@portal/portalkit/confirm'
+import { toast } from '@portal/portalkit/toast'
+import type { FormSelectOption } from '@portal/portalkit/FormSelect.vue'
+import {
+  APP_BUILDER_ROLE,
+  WORKSPACE_TOOLS_ROLE,
+  errorMessage,
+  type AgentAccess,
+  type ApiClient,
+  type WorkspaceRoleName,
+} from '../api'
+import { serviceAccountSubject, subjectLabel, useGrantName, type Grant, type UseResource } from '../access'
+import type { ConfigSaveStatus } from '../components/ConfigSaveFeedback.vue'
+import { MACOS_SERVER, edgeKey, edgeKeyOf, edgeLabel, edgeRefOf } from '../edges'
+import { mutate } from '../mutate'
+import type { AppStore } from '../store'
+import { condition, type Agent, type AgentChannelBinding, type Autonomy } from '../types'
+import {
+  WORKSPACE_MODES,
+  agentModels,
+  agentToolConnections,
+  chatModels,
+  edgeHarnessSummary,
+  harnessLabel,
+  harnessModels,
+  harnessProblem,
+  modelLabel,
+  orderedConditions,
+  providerAuthModeOf,
+  providerTypeOf,
+  supportsHarnessReasoningEffort,
+} from '../agent-config'
+import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from './runtime'
+
+export const AUTONOMY_MODES: { id: Autonomy; label: string; blurb: string }[] = [
+  { id: 'suggest', label: 'Suggest', blurb: 'Every tool call waits for approval; memory, asking you and reading skills never wait.' },
+  { id: 'ask', label: 'Ask', blurb: 'Only tools matched by a grant’s approval patterns wait for you.' },
+  { id: 'auto', label: 'Auto', blurb: 'Tools run without asking. Use only with tools you trust unattended.' },
+]
+
+export type BackendType = 'model' | 'harness'
+
+// An agent has exactly ONE backend. The two are not variants of each other: a
+// model-backed agent's turns run in the add-on against a chat Model and use
+// the tools granted below; a harness-backed agent's turns run on a machine and
+// use the harness's own tools, so no grant here applies to it.
+export const BACKEND_MODES: { id: BackendType; label: string; blurb: string }[] = [
+  { id: 'model', label: 'Model', blurb: 'Uses a chat model and the tools configured for this agent.' },
+  { id: 'harness', label: 'Coding harness', blurb: 'Runs Claude Code, Codex, or Antigravity on a Linux machine or a Mac with its own tools. Agent tool grants do not apply.' },
+]
+
+export interface ChannelRow extends AgentChannelBinding { key: number }
+
+export type SaveRegion = 'persona' | 'model' | 'policy' | 'backend' | 'tools' | 'channels' | 'identity'
+
+export interface UseAgentConfigOptions {
+  store: () => AppStore
+  api: () => ApiClient
+  name: () => string
+  domID?: (id: string) => string
+  authorityGuard?: ReturnType<typeof useAuthorityGuard>
+}
+
+export function useAgentConfig(options: UseAgentConfigOptions) {
+  const domID = options.domID ?? useAgentDOMID()
+  const revision = useStoreRevision(options.store)
+  const { captureAuthority, authorityIsCurrent } = options.authorityGuard ?? useAuthorityGuard(options.store, options.api)
+
+  const executionSummary = ref<HTMLElement | null>(null)
+  const displayName = ref('')
+  const description = ref('')
+  const systemPrompt = ref('')
+  const modelRef = ref('')
+  const backgroundModel = ref('')
+  const fallbacks = ref<string[]>([])
+  const backendType = ref<BackendType>('model')
+  const harnessEdge = ref('')
+  const harnessCredential = ref('')
+  const harnessReasoningEffort = ref('')
+  const harnessWorkspace = ref<'persistent' | 'ephemeral'>('persistent')
+  const harnessGitHubConnection = ref('')
+  const harnessError = ref('')
+  const autonomy = ref<Autonomy>('ask')
+  const maxToolTurns = ref('')
+  const timeoutSeconds = ref('')
+  const memoryEnabled = ref(true)
+  const maxNotes = ref('')
+  const channels = ref<ChannelRow[]>([])
+  const channelError = ref('')
+  const slackRequestURL = ref('')
+  // spec.workspaceAccess as the server has it: the toggle writes it at once.
+  const workspaceAccess = computed(() => agent.value?.spec.workspaceAccess !== false)
+  const formHydrated = ref(false)
+  const executionSettingsOpen = ref(false)
+  let rowKey = 0
+
+  const saveState = reactive<Record<SaveRegion, { status: ConfigSaveStatus; error: string }>>({
+    persona: { status: 'idle', error: '' },
+    model: { status: 'idle', error: '' },
+    policy: { status: 'idle', error: '' },
+    backend: { status: 'idle', error: '' },
+    tools: { status: 'idle', error: '' },
+    channels: { status: 'idle', error: '' },
+    identity: { status: 'idle', error: '' },
+  })
+
+  const agent = computed(() => { revision.value; return options.store().agent(options.name()) })
+  const agentReadState = computed(() => { revision.value; return options.store().agents })
+  const modelSlice = computed(() => { revision.value; return options.store().models })
+  const toolSlice = computed(() => { revision.value; return options.store().toolConnections })
+  const channelSlice = computed(() => { revision.value; return options.store().channels })
+  const edgeSlice = computed(() => { revision.value; return options.store().edges })
+  const chatModelList = computed(() => { revision.value; return chatModels(options.store()) })
+  const harnessModelList = computed(() => { revision.value; return harnessModels(options.store()) })
+  const toolConnections = computed(() => toolSlice.value.data)
+  const channelObjects = computed(() => channelSlice.value.data)
+  const harnessStored = computed(() => agent.value?.spec.runtime?.type === 'Harness')
+  const modelBacked = computed(() => backendType.value === 'model')
+
+  const missingModel = computed(() => modelSlice.value.hasSnapshot && Boolean(modelRef.value) &&
+    !chatModelList.value.some(model => model.metadata.name === modelRef.value))
+  const missingFallbacks = computed(() => modelSlice.value.hasSnapshot
+    ? fallbacks.value.filter(name => !chatModelList.value.some(model => model.metadata.name === name))
+    : [])
+  const availableFallbacks = computed(() => chatModelList.value.filter(model =>
+    model.metadata.name !== modelRef.value && !fallbacks.value.includes(model.metadata.name)))
+  const credentialOptions = computed<FormSelectOption[]>(() => [
+    { value: '', label: '— no model —' },
+    ...(missingModel.value ? [{ value: modelRef.value, label: `${modelRef.value} — unavailable`, disabled: true }] : []),
+    ...chatModelList.value.map(model => ({ value: model.metadata.name, label: modelLabel(model) })),
+  ])
+  const backgroundOptions = computed<FormSelectOption[]>(() => [
+    { value: '', label: 'Same as the default model' },
+    ...chatModelList.value.map(model => ({ value: model.metadata.name, label: modelLabel(model) })),
+  ])
+  const fallbackOptions = computed<FormSelectOption[]>(() => [
+    { value: '', label: '+ add fallback…' },
+    ...availableFallbacks.value.map(model => ({ value: model.metadata.name, label: modelLabel(model) })),
+  ])
+  const fallbackSummary = computed(() => fallbacks.value.length ? fallbacks.value.join(', ') : 'None')
+
+  const selectedEdge = computed(() => edgeSlice.value.data.find(edge => edgeKeyOf(edge) === harnessEdge.value))
+  const edgeOptions = computed<FormSelectOption[]>(() => [
+    { value: '', label: '— pick a machine —' },
+    ...(harnessEdge.value && edgeSlice.value.hasSnapshot && !selectedEdge.value ? [{ value: harnessEdge.value, label: `${edgeLabel(harnessEdge.value)} — not found`, disabled: true }] : []),
+    ...edgeSlice.value.data.map(edge => ({
+      value: edgeKeyOf(edge),
+      label: `${edge.spec?.displayName || edge.metadata.name}${edge.kind === MACOS_SERVER ? ', Mac' : ''} (${edgeHarnessSummary(edge)})`,
+    })),
+  ])
+  const harnessCredentialOptions = computed<FormSelectOption[]>(() => [
+    { value: '', label: '— pick a harness credential —' },
+    ...harnessModelList.value.map(model => ({
+      value: model.metadata.name,
+      label: `${modelLabel(model)} (${harnessLabel(providerTypeOf(options.store(), model))})`,
+    })),
+  ])
+  const workspaceOptions = computed<FormSelectOption[]>(() => WORKSPACE_MODES.map(mode => ({ value: mode.id, label: mode.label })))
+  const selectedHarnessModel = computed(() => harnessModelList.value.find(model => model.metadata.name === harnessCredential.value))
+  const selectedHarnessProvider = computed(() => providerTypeOf(options.store(), selectedHarnessModel.value))
+  const selectedHarnessHostAuth = computed(() => providerAuthModeOf(options.store(), selectedHarnessModel.value) === 'host')
+  const selectedHarness = computed(() => harnessLabel(selectedHarnessProvider.value))
+  const harnessWarning = computed(() => harnessProblem(selectedEdge.value, selectedHarnessProvider.value, selectedHarnessHostAuth.value))
+  const githubConnectionOptions = computed<FormSelectOption[]>(() => [
+    { value: '', label: '— none —' },
+    ...toolConnections.value.filter(c => c.spec.type === 'github').map(c => ({ value: c.metadata.name, label: c.spec.displayName || c.metadata.name })),
+  ])
+  const channelOptions = computed<FormSelectOption[]>(() => [
+    { value: '', label: '— pick a channel —' },
+    ...channelObjects.value.map(channel => ({
+      value: channel.metadata.name,
+      label: `${channel.spec.displayName || channel.metadata.name} (${channel.spec.type})`,
+    })),
+  ])
+
+  const backendCondition = computed(() => condition(agent.value, 'BackendReady'))
+  const backendReadinessStale = computed(() => {
+    const c = backendCondition.value
+    const generation = agent.value?.metadata.generation
+    return Boolean(c && typeof generation === 'number' && typeof c.observedGeneration === 'number' && c.observedGeneration < generation)
+  })
+  const backendSummary = computed(() => {
+    if (backendType.value === 'harness') {
+      return harnessEdge.value ? `${selectedHarness.value || 'Coding harness'} on ${edgeLabel(harnessEdge.value)}` : 'Coding harness'
+    }
+    return 'Model'
+  })
+  const policySummary = computed(() => {
+    const mode = AUTONOMY_MODES.find(item => item.id === autonomy.value)?.label ?? autonomy.value
+    return `${mode} · memory ${memoryEnabled.value ? 'on' : 'off'}`
+  })
+
+  // ---- hydration ------------------------------------------------------------
+
+  function snapshotPersona(a: Agent) {
+    return { displayName: (a.spec.displayName || a.metadata.name).trim(), description: (a.spec.description || '').trim(), systemPrompt: a.spec.systemPrompt || '' }
+  }
+  function snapshotModel(a: Agent) {
+    const m = a.spec.runtime?.model
+    return { modelRef: m?.modelRef?.name || '', background: m?.background?.name || '', fallbacks: (m?.fallbacks || []).map(f => f.name) }
+  }
+  function snapshotPolicy(a: Agent) {
+    return {
+      autonomy: (a.spec.autonomy || 'ask') as Autonomy,
+      maxToolTurns: a.spec.limits?.maxToolTurns ? String(a.spec.limits.maxToolTurns) : '',
+      timeoutSeconds: a.spec.limits?.timeoutSeconds ? String(a.spec.limits.timeoutSeconds) : '',
+      memoryEnabled: a.spec.memory?.enabled !== false,
+      maxNotes: a.spec.memory?.maxNotes ? String(a.spec.memory.maxNotes) : '',
+    }
+  }
+  function snapshotBackend(a: Agent) {
+    const h = a.spec.runtime?.harness
+    return {
+      type: (a.spec.runtime?.type === 'Harness' ? 'harness' : 'model') as BackendType,
+      edge: edgeKey(h?.edgeRef?.kind, h?.edgeRef?.name || ''),
+      credential: h?.modelRef?.name || '',
+      reasoningEffort: h?.reasoningEffort || '',
+      workspace: (h?.workspace === 'ephemeral' ? 'ephemeral' : 'persistent') as 'persistent' | 'ephemeral',
+      github: h?.githubConnectionRef?.name || '',
+    }
+  }
+  function snapshotChannels(a: Agent): AgentChannelBinding[] {
+    return (a.spec.channels || []).map(c => ({ name: c.name, channelRef: { name: c.channelRef?.name || '' }, ...(c.primary ? { primary: true } : {}) }))
+  }
+
+  const draftPersona = computed(() => ({ displayName: displayName.value.trim(), description: description.value.trim(), systemPrompt: systemPrompt.value }))
+  const draftModel = computed(() => ({ modelRef: modelRef.value, background: backgroundModel.value, fallbacks: [...fallbacks.value] }))
+  const draftPolicy = computed(() => ({ autonomy: autonomy.value, maxToolTurns: maxToolTurns.value.trim(), timeoutSeconds: timeoutSeconds.value.trim(), memoryEnabled: memoryEnabled.value, maxNotes: maxNotes.value.trim() }))
+  const draftBackend = computed(() => ({
+    type: backendType.value, edge: harnessEdge.value, credential: harnessCredential.value,
+    reasoningEffort: harnessReasoningEffort.value.trim(), workspace: harnessWorkspace.value, github: harnessGitHubConnection.value,
+  }))
+  const draftChannels = computed(() => channels.value.map(({ key: _key, ...rest }) => ({ name: rest.name, channelRef: { name: rest.channelRef.name }, ...(rest.primary ? { primary: true } : {}) })))
+
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+  const personaDirty = computed(() => !!agent.value && !same(draftPersona.value, snapshotPersona(agent.value)))
+  const modelDirty = computed(() => !!agent.value && !same(draftModel.value, snapshotModel(agent.value)))
+  const policyDirty = computed(() => !!agent.value && !same(draftPolicy.value, snapshotPolicy(agent.value)))
+  const backendDirty = computed(() => !!agent.value && !same(draftBackend.value, snapshotBackend(agent.value)))
+  const channelsDirty = computed(() => !!agent.value && !same(draftChannels.value, snapshotChannels(agent.value)))
+
+  function hydrate(a: Agent, regions: { persona?: boolean; model?: boolean; policy?: boolean; backend?: boolean; channels?: boolean }): void {
+    if (regions.persona) {
+      const p = snapshotPersona(a)
+      displayName.value = p.displayName; description.value = p.description; systemPrompt.value = p.systemPrompt
+    }
+    if (regions.model) {
+      const m = snapshotModel(a)
+      modelRef.value = m.modelRef; backgroundModel.value = m.background; fallbacks.value = [...m.fallbacks]
+    }
+    if (regions.policy) {
+      const p = snapshotPolicy(a)
+      autonomy.value = p.autonomy; maxToolTurns.value = p.maxToolTurns; timeoutSeconds.value = p.timeoutSeconds
+      memoryEnabled.value = p.memoryEnabled; maxNotes.value = p.maxNotes
+    }
+    if (regions.backend) {
+      const b = snapshotBackend(a)
+      backendType.value = b.type; harnessEdge.value = b.edge; harnessCredential.value = b.credential
+      harnessReasoningEffort.value = b.reasoningEffort; harnessWorkspace.value = b.workspace; harnessGitHubConnection.value = b.github
+    }
+    if (regions.channels) {
+      channels.value = snapshotChannels(a).map(c => ({ ...c, key: ++rowKey }))
+    }
+  }
+
+  // Whether the person has edited a section since it was last saved or read.
+  const personaDirtyAtEdit = ref(false)
+  const modelDirtyAtEdit = ref(false)
+  const policyDirtyAtEdit = ref(false)
+  const backendDirtyAtEdit = ref(false)
+  const channelsDirtyAtEdit = ref(false)
+  const approvalsDirtyAtEdit = ref(false)
+  // A section the person has not touched follows the server; one they are
+  // editing keeps their draft.
+  let hydratedVersion = ''
+  watch(agent, current => {
+    if (!current) return
+    const version = current.metadata.resourceVersion || ''
+    if (!formHydrated.value) {
+      hydrate(current, { persona: true, model: true, policy: true, backend: true, channels: true })
+      formHydrated.value = true
+      hydratedVersion = version
+      return
+    }
+    if (version === hydratedVersion) return
+    hydratedVersion = version
+    hydrate(current, {
+      persona: !personaDirtyAtEdit.value,
+      model: !modelDirtyAtEdit.value,
+      policy: !policyDirtyAtEdit.value,
+      backend: !backendDirtyAtEdit.value,
+      channels: !channelsDirtyAtEdit.value,
+    })
+  }, { immediate: true })
+  watch(draftPersona, () => { if (formHydrated.value) personaDirtyAtEdit.value = personaDirty.value })
+  watch(draftModel, () => { if (formHydrated.value) modelDirtyAtEdit.value = modelDirty.value })
+  watch(draftPolicy, () => { if (formHydrated.value) policyDirtyAtEdit.value = policyDirty.value })
+  watch(draftBackend, () => { if (formHydrated.value) backendDirtyAtEdit.value = backendDirty.value })
+  watch(draftChannels, () => { if (formHydrated.value) channelsDirtyAtEdit.value = channelsDirty.value })
+
+  function feedbackStatus(region: SaveRegion, dirty = false): ConfigSaveStatus {
+    const state = saveState[region]
+    if (state.status === 'pending' || state.status === 'error') return state.status
+    if (dirty) return 'dirty'
+    return state.status
+  }
+  function feedbackDescription(region: SaveRegion, dirty = false): string | undefined {
+    return feedbackStatus(region, dirty) === 'idle' ? undefined : domID(`agent-${region}-save-feedback`)
+  }
+
+  // save writes one section as a merge patch of the fields it owns.
+  async function save(region: SaveRegion, spec: Record<string, unknown>, label: string, after?: () => void): Promise<boolean> {
+    if (saveState[region].status === 'pending' || !agent.value) return false
+    const authority = captureAuthority()
+    const name = options.name()
+    saveState[region].status = 'pending'
+    saveState[region].error = ''
+    const result = await mutate(authority.store, {
+      run: () => authority.api.patchAgent(name, { spec }),
+      failure: `Could not save ${label}`,
+      reload: ['agents'],
+      awaitReload: true,
+      onFailure: e => {
+        if (!authorityIsCurrent(authority)) return false
+        saveState[region].status = 'error'
+        saveState[region].error = `Could not save ${label}. ${errorMessage(e)}`
+        return true
+      },
+    })
+    if (!authorityIsCurrent(authority)) return false
+    if (result) {
+      saveState[region].status = 'saved'
+      after?.()
+      return true
+    }
+    return false
+  }
+
+  function savePersona(): void {
+    const submitted = draftPersona.value
+    void save('persona', {
+      displayName: submitted.displayName || options.name(),
+      description: submitted.description || null,
+      systemPrompt: submitted.systemPrompt || null,
+    }, 'persona', () => {
+      const clean = same(draftPersona.value, submitted)
+      if (clean && agent.value) {
+        hydrate(agent.value, { persona: true })
+        hydratedVersion = agent.value.metadata.resourceVersion || hydratedVersion
+      }
+      personaDirtyAtEdit.value = clean ? false : personaDirty.value
+    })
+  }
+
+  function saveModel(): void {
+    if (!modelRef.value) {
+      saveState.model.status = 'error'
+      saveState.model.error = 'Choose a default model.'
+      return
+    }
+    const submitted = draftModel.value
+    void save('model', {
+      runtime: {
+        type: 'Model',
+        harness: null,
+        model: {
+          modelRef: { name: submitted.modelRef },
+          background: submitted.background ? { name: submitted.background } : null,
+          fallbacks: submitted.fallbacks.length ? submitted.fallbacks.map(name => ({ name })) : null,
+        },
+      },
+    }, 'model', () => {
+      const clean = same(draftModel.value, submitted)
+      if (clean && agent.value) {
+        hydrate(agent.value, { model: true })
+        hydratedVersion = agent.value.metadata.resourceVersion || hydratedVersion
+      }
+      modelDirtyAtEdit.value = clean ? false : modelDirty.value
+    })
+  }
+
+  function addFallback(value: string): void {
+    if (value && !fallbacks.value.includes(value)) fallbacks.value = [...fallbacks.value, value]
+  }
+  function removeFallback(index: number): void {
+    fallbacks.value = fallbacks.value.filter((_, i) => i !== index)
+  }
+
+  function validateLimit(raw: string): string {
+    const v = raw.trim()
+    if (!v) return ''
+    if (!/^\d+$/.test(v) || Number(v) <= 0 || Number(v) > 2147483647) return 'Enter a whole number greater than zero, or leave blank.'
+    return ''
+  }
+  const maxToolTurnsError = computed(() => validateLimit(maxToolTurns.value))
+  const timeoutSecondsError = computed(() => validateLimit(timeoutSeconds.value))
+  const maxNotesError = computed(() => validateLimit(maxNotes.value))
+  const policyInvalid = computed(() => Boolean(maxToolTurnsError.value || timeoutSecondsError.value || maxNotesError.value))
+
+  function savePolicy(): void {
+    if (policyInvalid.value) return
+    const submitted = draftPolicy.value
+    const n = (v: string) => (v.trim() ? Number(v.trim()) : null)
+    void save('policy', {
+      autonomy: submitted.autonomy,
+      limits: { maxToolTurns: n(submitted.maxToolTurns), timeoutSeconds: n(submitted.timeoutSeconds) },
+      memory: { enabled: submitted.memoryEnabled, maxNotes: n(submitted.maxNotes) },
+    }, 'autonomy, memory and limits', () => {
+      const clean = same(draftPolicy.value, submitted)
+      if (clean && agent.value) {
+        hydrate(agent.value, { policy: true })
+        hydratedVersion = agent.value.metadata.resourceVersion || hydratedVersion
+      }
+      policyDirtyAtEdit.value = clean ? false : policyDirty.value
+    })
+  }
+
+  function validateHarnessFields(): { ok: boolean; effort: string; error: string } {
+    if (!harnessEdge.value) return { ok: false, effort: '', error: 'Pick the machine this agent runs its turns on.' }
+    if (!harnessCredential.value) return { ok: false, effort: '', error: 'Pick the harness credential its turns run with.' }
+    const effort = supportsHarnessReasoningEffort(selectedHarnessProvider.value) ? harnessReasoningEffort.value.trim() : ''
+    if (effort && !/^[a-z][a-z0-9_-]{0,31}$/.test(effort)) {
+      return { ok: false, effort: '', error: 'Use up to 32 lowercase letters, digits, dashes, or underscores for the reasoning effort. Start with a letter.' }
+    }
+    return { ok: true, effort, error: '' }
+  }
+
+  function saveBackend(): void {
+    harnessError.value = ''
+    if (backendType.value === 'model') {
+      // A model backend is the default model section's to write: it names the
+      // Model. Switching back keeps the last model the agent had, if any.
+      if (!modelRef.value) {
+        harnessError.value = 'Choose a default model below Instructions, then save the backend.'
+        return
+      }
+      const submitted = draftBackend.value
+      const modelName = modelRef.value
+      void save('backend', {
+        runtime: { type: 'Model', harness: null, model: { modelRef: { name: modelName } } },
+      }, 'the backend', () => {
+        const clean = same(draftBackend.value, submitted)
+        if (clean && agent.value) {
+          hydrate(agent.value, { backend: true })
+          hydratedVersion = agent.value.metadata.resourceVersion || hydratedVersion
+        }
+        backendDirtyAtEdit.value = clean ? false : backendDirty.value
+      })
+      return
+    }
+    const check = validateHarnessFields()
+    if (!check.ok) {
+      harnessError.value = check.error
+      return
+    }
+    const submitted = draftBackend.value
+    void save('backend', {
+      runtime: {
+        type: 'Harness',
+        model: null,
+        harness: {
+          edgeRef: edgeRefOf(submitted.edge),
+          modelRef: { name: submitted.credential },
+          reasoningEffort: check.effort || null,
+          workspace: submitted.workspace,
+          githubConnectionRef: submitted.github ? { name: submitted.github } : null,
+        },
+      },
+    }, 'the backend', () => {
+      const clean = same(draftBackend.value, submitted)
+      if (clean && agent.value) {
+        hydrate(agent.value, { backend: true })
+        hydratedVersion = agent.value.metadata.resourceVersion || hydratedVersion
+      }
+      backendDirtyAtEdit.value = clean ? false : backendDirty.value
+    })
+  }
+
+  // ---- tools ----------------------------------------------------------------
+
+  function grantConnections(a: Agent, background: boolean): string[] {
+    return ((background ? a.spec.tools?.background : a.spec.tools?.interactive)?.connections || []).map(c => c.name)
+  }
+  function toolEnabled(a: Agent, name: string, background = false): boolean {
+    return grantConnections(a, background).includes(name)
+  }
+  const approvalDrafts = reactive<{ interactive: string; background: string }>({ interactive: '', background: '' })
+  function hydrateApprovals(a: Agent): void {
+    approvalDrafts.interactive = (a.spec.tools?.interactive?.requireApproval || []).join(', ')
+    approvalDrafts.background = (a.spec.tools?.background?.requireApproval || []).join(', ')
+  }
+  let approvalsHydrated = false
+  let approvalsHydratedVersion = ''
+  watch(agent, a => {
+    if (!a) return
+    const version = a.metadata.resourceVersion || ''
+    if (!approvalsHydrated) {
+      hydrateApprovals(a)
+      approvalsHydrated = true
+      approvalsHydratedVersion = version
+      return
+    }
+    if (version === approvalsHydratedVersion) return
+    approvalsHydratedVersion = version
+    if (!approvalsDirtyAtEdit.value && saveState.tools.status !== 'pending') {
+      hydrateApprovals(a)
+    }
+  }, { immediate: true })
+
+  function patterns(text: string): string[] {
+    return text.split(/[,\n]/).map(p => p.trim()).filter(Boolean)
+  }
+
+  const approvalsDirty = computed(() => {
+    const a = agent.value
+    if (!a) return false
+    const eq = (x: string[], y: string[]) => JSON.stringify(x) === JSON.stringify(y)
+    return !eq(patterns(approvalDrafts.interactive), a.spec.tools?.interactive?.requireApproval || [])
+      || !eq(patterns(approvalDrafts.background), a.spec.tools?.background?.requireApproval || [])
+  })
+  watch(approvalDrafts, () => {
+    if (approvalsHydrated) approvalsDirtyAtEdit.value = approvalsDirty.value
+  })
+
+  async function writeTools(
+    interactive: string[],
+    background: string[],
+    interactiveApproval: string[],
+    backgroundApproval: string[],
+    after?: () => void,
+  ): Promise<void> {
+    await save('tools', {
+      tools: {
+        interactive: { connections: interactive.map(name => ({ name })), requireApproval: interactiveApproval },
+        background: { connections: background.map(name => ({ name })), requireApproval: backgroundApproval },
+      },
+    }, 'tool access', after)
+  }
+
+  function setToolLinked(a: Agent, name: string, on: boolean): void {
+    const interactive = grantConnections(a, false).filter(n => n !== name)
+    let background = grantConnections(a, true)
+    if (on) interactive.push(name)
+    else background = background.filter(n => n !== name)
+    void writeTools(
+      interactive,
+      background,
+      a.spec.tools?.interactive?.requireApproval || [],
+      a.spec.tools?.background?.requireApproval || [],
+    )
+  }
+  function setToolBackground(a: Agent, name: string, on: boolean): void {
+    const background = grantConnections(a, true).filter(n => n !== name)
+    if (on) background.push(name)
+    void writeTools(
+      grantConnections(a, false),
+      background,
+      a.spec.tools?.interactive?.requireApproval || [],
+      a.spec.tools?.background?.requireApproval || [],
+    )
+  }
+  function saveApprovals(): void {
+    if (!agent.value) return
+    const submitted = { interactive: approvalDrafts.interactive, background: approvalDrafts.background }
+    void writeTools(
+      grantConnections(agent.value, false),
+      grantConnections(agent.value, true),
+      patterns(submitted.interactive),
+      patterns(submitted.background),
+      () => {
+        const clean = approvalDrafts.interactive === submitted.interactive
+          && approvalDrafts.background === submitted.background
+        if (clean && agent.value) {
+          hydrateApprovals(agent.value)
+          approvalsHydratedVersion = agent.value.metadata.resourceVersion || approvalsHydratedVersion
+        }
+        approvalsDirtyAtEdit.value = clean ? false : approvalsDirty.value
+      },
+    )
+  }
+
+  // ---- channels -------------------------------------------------------------
+
+  function addChannel(): void {
+    const first = channels.value.length === 0
+    channels.value = [...channels.value, { key: ++rowKey, name: first ? 'primary' : '', channelRef: { name: '' }, ...(first ? { primary: true } : {}) }]
+  }
+  function removeChannel(key: number): void {
+    channels.value = channels.value.filter(row => row.key !== key)
+  }
+  function patchChannelRow(key: number, patch: { name?: string; channel?: string }): void {
+    channels.value = channels.value.map(row => row.key !== key ? row : {
+      ...row,
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.channel !== undefined ? { channelRef: { name: patch.channel } } : {}),
+    })
+  }
+  function setPrimaryChannel(key: number): void {
+    channels.value = channels.value.map(row => {
+      const { primary: _primary, ...rest } = row
+      return row.key === key ? { ...rest, primary: true } : rest
+    })
+  }
+  function validateChannelRows(): string {
+    const names = new Set<string>()
+    for (const row of channels.value) {
+      if (!row.name.trim()) return 'Give every channel a role name, such as primary or incidents.'
+      if (names.has(row.name.trim())) return `The role “${row.name.trim()}” is used twice.`
+      names.add(row.name.trim())
+      if (!row.channelRef.name) return `Pick a channel for “${row.name.trim()}”.`
+    }
+    return ''
+  }
+  function saveChannels(): void {
+    channelError.value = validateChannelRows()
+    if (channelError.value) return
+    const submitted = draftChannels.value
+    void save('channels', {
+      channels: submitted.length ? submitted.map(c => ({ ...c, name: c.name.trim() })) : null,
+    }, 'channels', () => {
+      const clean = same(draftChannels.value, submitted)
+      if (clean && agent.value) {
+        hydrate(agent.value, { channels: true })
+        hydratedVersion = agent.value.metadata.resourceVersion || hydratedVersion
+      }
+      channelsDirtyAtEdit.value = clean ? false : channelsDirty.value
+    })
+  }
+
+  function channelObject(name: string) {
+    return channelObjects.value.find(channel => channel.metadata.name === name)
+  }
+  function inboundState(name: string): { found: boolean; on: boolean; canEnable: boolean; note: string } {
+    const channel = channelObject(name)
+    if (!channel) return { found: false, on: false, canEnable: false, note: '' }
+    const type = channel.spec.type
+    const url = channel.status?.inboundURL || ''
+    if (type === 'telegram') return { found: true, on: Boolean(url), canEnable: true, note: url ? 'Messages to the bot reach this agent once inbound is enabled.' : 'Waiting for the inbound URL.' }
+    if (type === 'slack') return { found: true, on: Boolean(url), canEnable: true, note: 'Paste the request URL into the Slack app’s event subscriptions.' }
+    if (type === 'smtp') return { found: true, on: false, canEnable: false, note: 'Outbound email only.' }
+    return { found: true, on: false, canEnable: false, note: 'Outbound only.' }
+  }
+  async function enableInbound(name: string): Promise<void> {
+    const authority = captureAuthority()
+    const result = await mutate(authority.store, {
+      run: () => authority.api.enableInbound(name),
+      failure: 'Could not enable inbound',
+      reload: ['channels'],
+    })
+    if (!result || !authorityIsCurrent(authority)) return
+    if (channelObject(name)?.spec.type === 'slack' && result.webhookURL) slackRequestURL.value = result.webhookURL
+    toast(result.registered ? 'ok' : 'info', result.note || (result.registered ? 'Inbound messages are on.' : 'Inbound URL ready.'))
+  }
+  async function testChannel(name: string): Promise<void> {
+    const authority = captureAuthority()
+    const result = await mutate(authority.store, {
+      run: () => authority.api.testChannel(name),
+      failure: 'Channel test failed',
+    })
+    if (result && authorityIsCurrent(authority)) toast(result.ok ? 'ok' : 'error', result.message || (result.ok ? 'Test message sent.' : 'The test failed.'))
+  }
+
+  // ---- Console unified spec save / discard ----------------------------------
+
+  const specDirtySections = computed<string[]>(() => [
+    personaDirty.value ? 'Profile & instructions' : '',
+    (modelDirty.value || backendDirty.value) ? 'Runtime configuration' : '',
+    policyDirty.value ? 'Autonomy, memory & limits' : '',
+    channelsDirty.value ? 'Channels' : '',
+  ].filter(Boolean))
+  const hasDirtySpec = computed(() => specDirtySections.value.length > 0)
+  const specSaving = ref(false)
+  const specSaveError = ref('')
+
+  function discardSpecChanges(): void {
+    if (!agent.value) return
+    hydrate(agent.value, { persona: true, model: true, policy: true, backend: true, channels: true })
+    personaDirtyAtEdit.value = false
+    modelDirtyAtEdit.value = false
+    policyDirtyAtEdit.value = false
+    backendDirtyAtEdit.value = false
+    channelsDirtyAtEdit.value = false
+    harnessError.value = ''
+    channelError.value = ''
+    specSaveError.value = ''
+  }
+
+  async function saveAllDirtySpec(): Promise<boolean> {
+    if (specSaving.value || !agent.value || !hasDirtySpec.value) return false
+    specSaveError.value = ''
+    harnessError.value = ''
+    channelError.value = ''
+
+    const savedPersona = personaDirty.value ? draftPersona.value : null
+    const savedModel = (modelDirty.value || backendDirty.value) ? draftModel.value : null
+    const savedBackend = (modelDirty.value || backendDirty.value) ? draftBackend.value : null
+    const savedPolicy = policyDirty.value ? draftPolicy.value : null
+    const savedChannels = channelsDirty.value ? draftChannels.value : null
+
+    const spec: Record<string, unknown> = {}
+    if (savedPersona) {
+      spec.displayName = savedPersona.displayName || options.name()
+      spec.description = savedPersona.description || null
+      spec.systemPrompt = savedPersona.systemPrompt || null
+    }
+    if (savedModel && savedBackend) {
+      if (savedBackend.type === 'model') {
+        if (!savedModel.modelRef) {
+          specSaveError.value = 'Choose a default model in Runtime configuration.'
+          return false
+        }
+        if (missingModel.value) {
+          specSaveError.value = `The configured model "${savedModel.modelRef}" is unavailable. Choose a replacement before saving.`
+          return false
+        }
+        if (missingFallbacks.value.length > 0) {
+          specSaveError.value = 'Remove unavailable fallback models before saving.'
+          return false
+        }
+        spec.runtime = {
+          type: 'Model',
+          harness: null,
+          model: {
+            modelRef: { name: savedModel.modelRef },
+            background: savedModel.background ? { name: savedModel.background } : null,
+            fallbacks: savedModel.fallbacks.length ? savedModel.fallbacks.map(name => ({ name })) : null,
+          },
+        }
+      } else {
+        const check = validateHarnessFields()
+        if (!check.ok) {
+          harnessError.value = check.error
+          specSaveError.value = check.error
+          return false
+        }
+        spec.runtime = {
+          type: 'Harness',
+          model: null,
+          harness: {
+            edgeRef: edgeRefOf(savedBackend.edge),
+            modelRef: { name: savedBackend.credential },
+            reasoningEffort: check.effort || null,
+            workspace: savedBackend.workspace,
+            githubConnectionRef: savedBackend.github ? { name: savedBackend.github } : null,
+          },
+        }
+      }
+    }
+    if (savedPolicy) {
+      if (policyInvalid.value) {
+        specSaveError.value = 'Fix invalid limit values in Autonomy, memory & limits before saving.'
+        return false
+      }
+      const n = (v: string) => (v.trim() ? Number(v.trim()) : null)
+      spec.autonomy = savedPolicy.autonomy
+      spec.limits = { maxToolTurns: n(savedPolicy.maxToolTurns), timeoutSeconds: n(savedPolicy.timeoutSeconds) }
+      spec.memory = { enabled: savedPolicy.memoryEnabled, maxNotes: n(savedPolicy.maxNotes) }
+    }
+    if (savedChannels) {
+      const err = validateChannelRows()
+      if (err) {
+        channelError.value = err
+        specSaveError.value = err
+        return false
+      }
+      spec.channels = savedChannels.length ? savedChannels.map(c => ({ ...c, name: c.name.trim() })) : null
+    }
+
+    const authority = captureAuthority()
+    const name = options.name()
+    specSaving.value = true
+    try {
+      const result = await mutate(authority.store, {
+        run: () => authority.api.patchAgent(name, { spec }),
+        success: 'Saved agent configuration.',
+        failure: 'Could not save agent configuration',
+        reload: ['agents'],
+        awaitReload: true,
+        onFailure: e => {
+          if (!authorityIsCurrent(authority)) return false
+          specSaveError.value = errorMessage(e)
+          return true
+        },
+      })
+      if (!authorityIsCurrent(authority) || !result) return false
+      const current = agent.value
+      const toHydrate: { persona?: boolean; model?: boolean; policy?: boolean; backend?: boolean; channels?: boolean } = {}
+      const cleanPersona = savedPersona ? same(draftPersona.value, savedPersona) : false
+      const cleanModel = savedModel ? same(draftModel.value, savedModel) : false
+      const cleanBackend = savedBackend ? same(draftBackend.value, savedBackend) : false
+      const cleanPolicy = savedPolicy ? same(draftPolicy.value, savedPolicy) : false
+      const cleanChannels = savedChannels ? same(draftChannels.value, savedChannels) : false
+      if (current) {
+        if (cleanPersona) toHydrate.persona = true
+        if (cleanModel) toHydrate.model = true
+        if (cleanBackend) toHydrate.backend = true
+        if (cleanPolicy) toHydrate.policy = true
+        if (cleanChannels) toHydrate.channels = true
+        hydrate(current, toHydrate)
+        hydratedVersion = current.metadata.resourceVersion || hydratedVersion
+      }
+      if (savedPersona) personaDirtyAtEdit.value = cleanPersona ? false : personaDirty.value
+      if (savedModel) modelDirtyAtEdit.value = cleanModel ? false : modelDirty.value
+      if (savedBackend) backendDirtyAtEdit.value = cleanBackend ? false : backendDirty.value
+      if (savedPolicy) policyDirtyAtEdit.value = cleanPolicy ? false : policyDirty.value
+      if (savedChannels) channelsDirtyAtEdit.value = cleanChannels ? false : channelsDirty.value
+      return true
+    } finally {
+      if (authorityIsCurrent(authority)) specSaving.value = false
+    }
+  }
+
+  // ---- identity -------------------------------------------------------------
+
+  const serviceAccount = computed(() => agent.value?.status?.serviceAccount)
+  const identityCondition = computed(() => condition(agent.value, 'IdentityReady'))
+  const modelUsable = computed(() => condition(agent.value, 'ModelUsable'))
+  const toolsUsable = computed(() => condition(agent.value, 'ToolConnectionsUsable'))
+  const grantModels = computed(() => agent.value ? agentModels(agent.value) : [])
+  const grantTools = computed(() => agent.value ? agentToolConnections(agent.value) : [])
+  const grantEdge = computed(() => agent.value?.spec.runtime?.type === 'Harness' ? agent.value.spec.runtime.harness?.edgeRef?.name || '' : '')
+  const usesDenied = computed(() => [modelUsable.value, toolsUsable.value].filter(c => c && c.status === 'False'))
+
+  // What the agent's ServiceAccount holds now: per Model and ToolConnection
+  // the grants (shared with the ai add-on's pages) it is on, and its own
+  // machine and workspace-tools bindings.
+  const access = ref<AgentAccess | null>(null)
+  const accessError = ref('')
+  const accessLoading = ref(false)
+  const revoking = ref('')
+  let accessSerial = 0
+  async function loadAccess(): Promise<void> {
+    const target = agent.value
+    if (!target?.status?.serviceAccount?.name && !target?.metadata.uid) { access.value = null; return }
+    const serial = ++accessSerial
+    const authority = captureAuthority()
+    accessLoading.value = true
+    try {
+      const out = await authority.api.agentAccess(target)
+      if (serial !== accessSerial || !authorityIsCurrent(authority)) return
+      access.value = out
+      accessError.value = ''
+    } catch (e) {
+      if (serial === accessSerial && authorityIsCurrent(authority)) accessError.value = errorMessage(e)
+    } finally {
+      if (serial === accessSerial) accessLoading.value = false
+    }
+  }
+  watch(() => {
+    const target = agent.value
+    if (!target) return ''
+    return JSON.stringify([target.metadata.uid, target.status?.serviceAccount?.name, workspaceAccess.value, ...grantModels.value, '|', ...grantTools.value, grantEdge.value])
+  }, () => { void loadAccess() }, { immediate: true })
+  const missingUses = computed(() => (access.value?.uses ?? []).filter(use => !use.grants.length))
+  const roleUpdating = ref<WorkspaceRoleName | null>(null)
+  const roleFeedback = reactive<Record<string, { status: ConfigSaveStatus; error: string }>>({
+    [APP_BUILDER_ROLE]: { status: 'idle', error: '' },
+    [WORKSPACE_TOOLS_ROLE]: { status: 'idle', error: '' },
+  })
+  const workspaceAccessBadge = computed<{ status: string; tone: 'success' | 'warning' | 'muted' }>(() => {
+    if (!workspaceAccess.value) {
+      return access.value?.workspaceAccess
+        ? { status: 'Removing', tone: 'warning' }
+        : { status: 'Off', tone: 'muted' }
+    }
+    if (access.value?.workspaceAccess) return { status: 'Bound', tone: 'success' }
+    if (!access.value && accessLoading.value) return { status: 'Checking', tone: 'muted' }
+    if (accessError.value && !access.value) return { status: 'Unknown', tone: 'muted' }
+    return { status: 'Binding', tone: 'warning' }
+  })
+  function roleGrantBadge(held: boolean | undefined, role: WorkspaceRoleName): { status: string; tone: 'success' | 'warning' | 'muted' } {
+    if (roleUpdating.value === role) return { status: held ? 'Removing' : 'Binding', tone: 'warning' }
+    if (held) return { status: 'Bound', tone: 'success' }
+    if (!access.value && accessLoading.value) return { status: 'Checking', tone: 'muted' }
+    if (accessError.value && !access.value) return { status: 'Unknown', tone: 'muted' }
+    return { status: 'Off', tone: 'muted' }
+  }
+  const appBuilderBadge = computed(() => roleGrantBadge(access.value?.appBuilder, APP_BUILDER_ROLE))
+  const workspaceToolsBadge = computed(() => roleGrantBadge(access.value?.workspaceTools, WORKSPACE_TOOLS_ROLE))
+  async function setWorkspaceRole(role: WorkspaceRoleName, enabled: boolean, input?: HTMLInputElement | null): Promise<void> {
+    const target = agent.value
+    const currentAccess = access.value
+    const isAppBuilder = role === APP_BUILDER_ROLE
+    const currentlyHeld = isAppBuilder ? Boolean(currentAccess?.appBuilder) : Boolean(currentAccess?.workspaceTools)
+    const revert = () => { if (input) input.checked = currentlyHeld }
+    if (!target || !currentAccess || roleUpdating.value || currentlyHeld === enabled) {
+      revert()
+      return
+    }
+
+    const authority = captureAuthority()
+    const label = isAppBuilder ? 'app building' : 'workspace tools'
+    if (!enabled) {
+      if (!(await confirmDialog({
+        title: `Revoke ${label} access?`,
+        message: isAppBuilder
+          ? `${target.metadata.name} will no longer be able to create or edit development apps in this workspace.`
+          : `${target.metadata.name} will no longer hold ${role} write access across bound add-ons.`,
+        confirmLabel: 'Revoke',
+        danger: true,
+      }))) {
+        revert()
+        return
+      }
+    } else if (!isAppBuilder) {
+      if (!(await confirmDialog({
+        title: 'Grant full workspace tools?',
+        message: `This binds ${role} to ${target.metadata.name}, allowing it to create, update, and delete objects across every add-on bound in this workspace.`,
+        confirmLabel: 'Grant access',
+      }))) {
+        revert()
+        return
+      }
+    }
+
+    if (!authorityIsCurrent(authority) || agent.value?.metadata.uid !== target.metadata.uid || roleUpdating.value) {
+      revert()
+      return
+    }
+    roleUpdating.value = role
+    roleFeedback[role] = { status: 'pending', error: '' }
+    try {
+      if (enabled) {
+        await authority.api.grantWorkspaceRole(target, role)
+      } else {
+        const bindingNames = isAppBuilder ? currentAccess.appBuilderBindings : currentAccess.workspaceToolsBindings
+        await authority.api.revokeWorkspaceRole(target, role, bindingNames)
+      }
+      if (!authorityIsCurrent(authority)) return
+      roleFeedback[role] = { status: 'saved', error: '' }
+      toast('ok', enabled ? `Granted ${label} access to ${target.metadata.name}.` : `Removed ${label} access from ${target.metadata.name}.`)
+      await loadAccess()
+    } catch (e) {
+      revert()
+      const msg = errorMessage(e)
+      if (authorityIsCurrent(authority)) {
+        roleFeedback[role] = { status: 'error', error: msg }
+        toast('error', `Could not update ${label}: ${msg}`)
+      }
+    } finally {
+      if (roleUpdating.value === role) roleUpdating.value = null
+    }
+  }
+  const setAppBuilder = (enabled: boolean, input?: HTMLInputElement | null) => setWorkspaceRole(APP_BUILDER_ROLE, enabled, input)
+  const setWorkspaceTools = (enabled: boolean, input?: HTMLInputElement | null) => setWorkspaceRole(WORKSPACE_TOOLS_ROLE, enabled, input)
+  function useLabel(resource: UseResource): string { return resource === 'models' ? 'Model' : 'Tool connection' }
+  function managedByLabel(addon: string): string {
+    const trimmed = addon.trim()
+    if (!trimmed) return 'Add-on managed'
+    const titled = trimmed[0].toUpperCase() + trimmed.slice(1)
+    return /\badd-on$/i.test(titled) ? titled : `${titled} add-on`
+  }
+  function grantVia(grant: Grant, resource: UseResource, name: string): string {
+    if (grant.binding === useGrantName(resource, name)) return 'this object\'s grant'
+    return grant.broad ? `${grant.role} (every ${resource === 'models' ? 'model' : 'tool connection'})` : grant.binding
+  }
+
+  async function revokeUse(resource: UseResource, name: string, grant: Grant): Promise<void> {
+    const target = agent.value
+    const sa = target?.status?.serviceAccount
+    if (!target || !sa?.name || revoking.value) return
+    const authority = captureAuthority()
+    const saNamespace = sa.namespace || 'default'
+    const saName = sa.name
+    const kind = useLabel(resource).toLowerCase()
+    const message = grant.broad
+      ? `This revokes ${grant.role} across every ${kind} in the workspace from ${target.metadata.name}, not just ${name}.`
+      : `Remove ${grant.binding} so ${target.metadata.name} can no longer use ${kind} ${name}.`
+    if (!(await confirmDialog({
+      title: `Revoke ${name}?`,
+      message,
+      confirmLabel: 'Revoke',
+      danger: true,
+    }))) return
+    const currentSA = agent.value?.status?.serviceAccount
+    if (
+      !authorityIsCurrent(authority) ||
+      agent.value?.metadata.uid !== target.metadata.uid ||
+      currentSA?.name !== saName ||
+      (currentSA?.namespace || 'default') !== saNamespace ||
+      revoking.value
+    ) return
+    const key = `${resource}/${name}/${grant.binding}`
+    revoking.value = key
+    try {
+      await authority.api.revokeUse(resource, name, grant.binding, serviceAccountSubject(saNamespace, saName))
+      if (!authorityIsCurrent(authority)) return
+      toast('ok', `Removed ${subjectLabel(grant.subject)} from ${grant.binding}.`)
+      await loadAccess()
+    } catch (e) {
+      if (authorityIsCurrent(authority)) toast('error', `Could not revoke: ${errorMessage(e)}`)
+    } finally {
+      if (revoking.value === key) revoking.value = ''
+    }
+  }
+
+  async function revokeOwn(kind: 'edge'): Promise<void> {
+    const target = agent.value
+    if (!target || revoking.value) return
+    const authority = captureAuthority()
+    if (!(await confirmDialog({
+      title: `Revoke access to ${grantEdge.value}?`,
+      message: `Remove the grant allowing ${target.metadata.name} to use its machine and harness.`,
+      confirmLabel: 'Revoke',
+      danger: true,
+    }))) return
+    if (!authorityIsCurrent(authority) || agent.value?.metadata.uid !== target.metadata.uid || revoking.value) return
+    revoking.value = kind
+    try {
+      await authority.api.revokeEdge(target.metadata.name)
+      if (!authorityIsCurrent(authority)) return
+      toast('ok', 'Removed the agent\'s access to its machine.')
+      await loadAccess()
+    } catch (e) {
+      if (authorityIsCurrent(authority)) toast('error', `Could not revoke: ${errorMessage(e)}`)
+    } finally {
+      if (revoking.value === kind) revoking.value = ''
+    }
+  }
+
+  // The add-on grants the agent's ServiceAccount the use of the Models and
+  // ToolConnections it names, its machine, and the workspace-access role
+  // while spec.workspaceAccess is on, itself (PermissionsReady says when). The
+  // toggle writes the spec; the binding follows.
+  async function setWorkspaceAccess(enabled: boolean): Promise<void> {
+    if (!agent.value || workspaceAccess.value === enabled) return
+    await save('identity', { workspaceAccess: enabled }, 'workspace access', () => { void loadAccess() })
+  }
+
+  const conditionList = computed(() => orderedConditions(agent.value?.status?.conditions))
+
+  watch([options.store, options.name], () => {
+    personaDirtyAtEdit.value = false
+    modelDirtyAtEdit.value = false
+    policyDirtyAtEdit.value = false
+    backendDirtyAtEdit.value = false
+    channelsDirtyAtEdit.value = false
+    approvalsDirtyAtEdit.value = false
+    harnessError.value = ''
+    channelError.value = ''
+    slackRequestURL.value = ''
+    specSaving.value = false
+    specSaveError.value = ''
+    executionSettingsOpen.value = false
+    for (const region of Object.values(saveState)) {
+      region.status = 'idle'
+      region.error = ''
+    }
+    accessSerial += 1
+    access.value = null
+    accessError.value = ''
+    accessLoading.value = false
+    revoking.value = ''
+    roleUpdating.value = null
+    roleFeedback[APP_BUILDER_ROLE] = { status: 'idle', error: '' }
+    roleFeedback[WORKSPACE_TOOLS_ROLE] = { status: 'idle', error: '' }
+    const current = agent.value
+    if (current) {
+      hydrate(current, { persona: true, model: true, policy: true, backend: true, channels: true })
+      formHydrated.value = true
+      hydratedVersion = current.metadata.resourceVersion || ''
+      hydrateApprovals(current)
+      approvalsHydrated = true
+      approvalsHydratedVersion = current.metadata.resourceVersion || ''
+      return
+    }
+    formHydrated.value = false
+    hydratedVersion = ''
+    approvalsHydrated = false
+    approvalsHydratedVersion = ''
+    displayName.value = ''
+    description.value = ''
+    systemPrompt.value = ''
+    modelRef.value = ''
+    backgroundModel.value = ''
+    fallbacks.value = []
+    backendType.value = 'model'
+    harnessEdge.value = ''
+    harnessCredential.value = ''
+    harnessReasoningEffort.value = ''
+    harnessWorkspace.value = 'persistent'
+    harnessGitHubConnection.value = ''
+    autonomy.value = 'ask'
+    maxToolTurns.value = ''
+    timeoutSeconds.value = ''
+    memoryEnabled.value = true
+    maxNotes.value = ''
+    channels.value = []
+    approvalDrafts.interactive = ''
+    approvalDrafts.background = ''
+  }, { flush: 'sync' })
+
+  return {
+    domID,
+    executionSummary,
+    displayName,
+    description,
+    systemPrompt,
+    modelRef,
+    backgroundModel,
+    fallbacks,
+    backendType,
+    harnessEdge,
+    harnessCredential,
+    harnessReasoningEffort,
+    harnessWorkspace,
+    harnessGitHubConnection,
+    harnessError,
+    autonomy,
+    maxToolTurns,
+    timeoutSeconds,
+    memoryEnabled,
+    maxNotes,
+    channels,
+    channelError,
+    slackRequestURL,
+    workspaceAccess,
+    formHydrated,
+    executionSettingsOpen,
+    saveState,
+    agent,
+    agentReadState,
+    modelSlice,
+    toolSlice,
+    channelSlice,
+    edgeSlice,
+    chatModelList,
+    harnessModelList,
+    toolConnections,
+    channelObjects,
+    harnessStored,
+    modelBacked,
+    missingModel,
+    missingFallbacks,
+    availableFallbacks,
+    credentialOptions,
+    backgroundOptions,
+    fallbackOptions,
+    fallbackSummary,
+    selectedEdge,
+    edgeOptions,
+    harnessCredentialOptions,
+    workspaceOptions,
+    selectedHarnessProvider,
+    selectedHarness,
+    harnessWarning,
+    githubConnectionOptions,
+    channelOptions,
+    backendCondition,
+    backendReadinessStale,
+    backendSummary,
+    policySummary,
+    personaDirty,
+    modelDirty,
+    policyDirty,
+    backendDirty,
+    channelsDirty,
+    approvalsDirty,
+    specDirtySections,
+    hasDirtySpec,
+    specSaving,
+    specSaveError,
+    discardSpecChanges,
+    saveAllDirtySpec,
+    feedbackStatus,
+    feedbackDescription,
+    savePersona,
+    saveModel,
+    addFallback,
+    removeFallback,
+    maxToolTurnsError,
+    timeoutSecondsError,
+    maxNotesError,
+    policyInvalid,
+    savePolicy,
+    saveBackend,
+    toolEnabled,
+    approvalDrafts,
+    setToolLinked,
+    setToolBackground,
+    saveApprovals,
+    addChannel,
+    removeChannel,
+    patchChannelRow,
+    setPrimaryChannel,
+    saveChannels,
+    inboundState,
+    enableInbound,
+    testChannel,
+    serviceAccount,
+    identityCondition,
+    grantEdge,
+    usesDenied,
+    access,
+    accessError,
+    accessLoading,
+    revoking,
+    loadAccess,
+    missingUses,
+    APP_BUILDER_ROLE,
+    WORKSPACE_TOOLS_ROLE,
+    roleUpdating,
+    roleFeedback,
+    workspaceAccessBadge,
+    appBuilderBadge,
+    workspaceToolsBadge,
+    setAppBuilder,
+    setWorkspaceTools,
+    useLabel,
+    managedByLabel,
+    grantVia,
+    revokeUse,
+    revokeOwn,
+    setWorkspaceAccess,
+    conditionList,
+  }
+}

@@ -26,3 +26,17 @@ test('compact composer keeps two-row flow layout when model or extra action cont
     /:has\([^)]*:has\(/,
   )
 })
+
+test('rich composer caps height with internal scroll and avoids nested scroll in compact bar mode', async () => {
+  const css = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
+
+  assert.match(
+    css,
+    /\.k-ai-composer \.assistant-rich-composer\s*\{[\s\S]*max-height:\s*var\(--k-ai-composer-input-max-height,\s*min\(260px,\s*35dvh\)\);[\s\S]*overflow-y:\s*auto;[\s\S]*overscroll-behavior:\s*contain;/,
+  )
+
+  assert.match(
+    css,
+    /\.k-ai-composer--compact:not\(:has\(\.k-ai-composer__actions > \*, \.k-ai-composer__control-group > :not\(\.k-ai-composer__add-control\)\)\)[\s\S]*& \.assistant-rich-composer\s*\{[\s\S]*max-height:\s*none;[\s\S]*overflow-y:\s*visible;/,
+  )
+})

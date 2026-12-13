@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import questionCardSource from '../components/AgentQuestionCard.vue?raw'
 import chatMessageSource from './ChatMessage.vue?raw'
@@ -18,27 +18,29 @@ const replySlice = chatMessageSource.match(
 const compiledReply = ts.transpileModule(replySlice, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText
 
 function setupQuestionCard(questions: Array<{ id: string; prompt: string; options?: Array<{ label: string; description?: string }> }>) {
-  const props = {
+  const props = reactive({
     questionId: 'q-req-1',
     prompt: questions.map(q => q.prompt).join('\n'),
     questions,
     blocking: true,
     busy: false,
     disabled: false,
-  }
+    collapsible: true,
+    resolved: undefined as 'answered' | 'dismissed' | undefined,
+  })
   const emit = vi.fn()
   const state = new Function(
     'computed', 'nextTick', 'ref', 'useId', 'watch',
     'questionPresentation', 'skippedQuestionResponse',
     'withDefaults', 'defineProps', 'defineEmits',
     `${compiledCard}
-    return { replies, customDrafts, activeIndex, activeQuestion, skipQuestion, setReply, advanceGroup }`,
+    return { replies, customDrafts, activeIndex, activeQuestion, hasOtherInvalidReply, collapsed, isCollapsed, skipQuestion, dismissQuestion, setReply, advanceGroup }`,
   )(
     computed, nextTick, ref, () => 'qid', watch,
     questionPresentation, skippedQuestionResponse,
     <T,>(p: T) => p, () => props, () => emit,
   )
-  return { emit, ...state }
+  return { emit, props, ...state }
 }
 
 function evalQuestionReplies(message: { id: string; content: string; questionPrompt?: string; questions?: Array<{ id: string; prompt: string }> }) {
@@ -52,10 +54,78 @@ function evalQuestionReplies(message: { id: string; content: string; questionPro
 }
 
 describe('AgentQuestionCard structured multi-choice UX', () => {
-  it('renders numbered multi-choice pills and pencil custom input for structured questions', () => {
-    expect(questionCardSource).toContain("questions && questions.length > 1 ? 'Waiting for your answers' : 'Waiting for your answer'")
+  it('renders single-row header with collapse control, numbered badges, and pencil custom input', () => {
+    expect(questionCardSource).toContain('class="agents-question-card__header"')
+    expect(questionCardSource).toContain('class="agents-question-card__dot"')
+    expect(questionCardSource).toContain('class="k-btn k-btn--text agents-question-card__header-btn agents-question-card__collapse"')
+    expect(questionCardSource).toContain('class="k-btn k-btn--text agents-question-card__header-btn agents-question-card__dismiss"')
+    expect(questionCardSource).toContain("hasOtherInvalidReply ? 'Review replies' : 'Send'")
+    expect(questionCardSource).toContain(':has([aria-invalid="true"])')
+    expect(questionCardSource).not.toContain('.agents-question-card__group .agents-question-card__input')
     expect(questionCardSource).toContain('<span class="agents-question-card__number" aria-hidden="true">{{ index + 1 }}</span>')
     expect(questionCardSource).toContain('<Pencil :size="16" :stroke-width="1.75" aria-hidden="true" />')
+  })
+
+  it('does not show Review replies when only the active single or final question is unanswered', () => {
+    const single = setupQuestionCard([
+      {
+        id: 'q1',
+        prompt: 'What kind of project do you most enjoy coding?',
+        options: [{ label: 'Web apps' }, { label: 'Games' }],
+      },
+    ])
+    expect(single.hasOtherInvalidReply.value).toBe(false)
+
+    const multi = setupQuestionCard([
+      { id: 'unit', prompt: 'Which unit?', options: [{ label: 'Fahrenheit' }, { label: 'Celsius' }] },
+      { id: 'theme', prompt: 'Which theme?', options: [{ label: 'Light' }, { label: 'Dark' }] },
+    ])
+    expect(multi.hasOtherInvalidReply.value).toBe(false)
+    multi.activeIndex.value = 1
+    expect(multi.hasOtherInvalidReply.value).toBe(true)
+    multi.setReply('unit', 'Celsius')
+    expect(multi.hasOtherInvalidReply.value).toBe(false)
+    multi.setReply('unit', null)
+    expect(multi.hasOtherInvalidReply.value).toBe(false)
+  })
+
+  it('resets collapsed state when resolved or when questionId changes', async () => {
+    const card = setupQuestionCard([
+      { id: 'q1', prompt: 'Which branch?', options: [{ label: 'main' }, { label: 'dev' }] },
+    ])
+    expect(card.collapsed.value).toBe(false)
+    expect(card.isCollapsed.value).toBe(false)
+
+    card.collapsed.value = true
+    expect(card.isCollapsed.value).toBe(true)
+
+    card.props.resolved = 'answered'
+    expect(card.isCollapsed.value).toBe(false)
+    await nextTick()
+    expect(card.collapsed.value).toBe(false)
+
+    card.props.resolved = undefined
+    card.collapsed.value = true
+    expect(card.isCollapsed.value).toBe(true)
+
+    card.props.questionId = 'q-req-2'
+    await nextTick()
+    expect(card.collapsed.value).toBe(false)
+    expect(card.isCollapsed.value).toBe(false)
+  })
+
+  it('dismisses single plain and multi-question cards in one click', () => {
+    const plain = setupQuestionCard([])
+    plain.dismissQuestion()
+    expect(plain.emit).toHaveBeenCalledWith('answer', skippedQuestionResponse)
+
+    const multi = setupQuestionCard([
+      { id: 'unit', prompt: 'Which unit?', options: [{ label: 'Fahrenheit' }, { label: 'Celsius' }] },
+      { id: 'theme', prompt: 'Which theme?', options: [{ label: 'Light' }, { label: 'Dark' }] },
+    ])
+    multi.dismissQuestion()
+    expect(multi.replies.value).toEqual({ unit: null, theme: null })
+    expect(multi.emit).toHaveBeenCalledWith('answer', { unit: null, theme: null })
   })
 
   it('submits skip immediately in one click for a single structured question', () => {

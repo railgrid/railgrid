@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -112,6 +113,16 @@ func TestAskUserStructuredOptionsAndQuestions(t *testing.T) {
 		}
 		if payload.Questions[0].ID != "unit" || payload.Questions[0].Header != "Units" || payload.Questions[1].ID != "q2" {
 			t.Fatalf("unexpected normalized questions: %+v", payload.Questions[:2])
+		}
+	})
+
+	t.Run("schema instructs model to omit catch-all Other options", func(t *testing.T) {
+		if !strings.Contains(ask.Description, "Other") || !strings.Contains(ask.Description, "Something else") {
+			t.Fatalf("expected ask_user description to tell model not to include Other / Something else options: %q", ask.Description)
+		}
+		schema := string(ask.Schema)
+		if !strings.Contains(schema, "Omit catch-all 'Other' / 'Something else' options") {
+			t.Fatalf("expected ask_user schema options descriptions to omit catch-all Other options")
 		}
 	})
 

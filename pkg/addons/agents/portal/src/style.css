@@ -2273,12 +2273,11 @@ railgrid-addon-agents .agents-inbox-detail .agents-question-card {
   gap: 8px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none;
 }
 /* The detail heading already presents the single question. */
-railgrid-addon-agents .agents-inbox-detail .agents-question-card__prompt {
+railgrid-addon-agents .agents-inbox-detail .agents-question-card__header--plain {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
-railgrid-addon-agents .agents-inbox-detail .agents-question-card__custom,
-railgrid-addon-agents .agents-inbox-detail .agents-question-card__group > .agents-question-card__input {
-  padding-inline: 8px; border: 1px solid var(--color-border-default); border-radius: 8px;
+railgrid-addon-agents .agents-inbox-detail .agents-question-card__custom {
+  padding-inline: 10px; border: 1px solid var(--color-border-default); border-radius: 4px;
   background: var(--color-surface);
 }
 railgrid-addon-agents .agents-inbox-detail .agents-question-card__footer { gap: 8px; }
@@ -5690,8 +5689,226 @@ railgrid-addon-agents .agents-manage-body {
 railgrid-addon-agents .agents-manage-tabs {
   margin-bottom: 0;
 }
+railgrid-addon-agents .agents-manage-content,
 railgrid-addon-agents .agents-manage-workbench {
   min-width: 0;
+}
+railgrid-addon-agents .agents-manage-stack {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+railgrid-addon-agents .agents-console-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 760px;
+  min-width: 0;
+}
+railgrid-addon-agents .agents-console-form .agents-fieldset {
+  padding: 0;
+  border: 0;
+}
+railgrid-addon-agents .agents-console-savebar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 20;
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px;
+  border-color: var(--color-accent, #8b6bff);
+  box-shadow: 0 12px 28px rgba(10, 11, 18, 0.18), 0 0 0 1px color-mix(in srgb, var(--color-accent, #8b6bff) 22%, transparent);
+}
+railgrid-addon-agents .agents-console-savebar__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+railgrid-addon-agents .agents-console-savebar__copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+}
+railgrid-addon-agents .agents-console-savebar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+railgrid-addon-agents .agents-console-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+railgrid-addon-agents .agents-console-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  border-radius: 4px;
+  background: var(--color-surface, #0a0b12);
+}
+railgrid-addon-agents .agents-console-segmented__btn {
+  border: 0;
+  border-radius: 3px;
+  padding: 5px 10px;
+  background: transparent;
+  color: var(--color-text-secondary, #8a8ca6);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+railgrid-addon-agents .agents-console-segmented__btn:hover {
+  color: var(--color-text-primary, #e9e9f2);
+}
+railgrid-addon-agents .agents-console-segmented__btn.is-active {
+  background: var(--color-surface-raised, #111320);
+  color: var(--color-text-primary, #e9e9f2);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-surface, #0a0b12) 25%, transparent);
+}
+railgrid-addon-agents .agents-console-table table {
+  table-layout: auto;
+  width: 100%;
+}
+
+railgrid-addon-agents .agents-console-table tbody th,
+railgrid-addon-agents .agents-console-table tbody td {
+  vertical-align: top;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+railgrid-addon-agents .agents-console-table tbody th {
+  font-family: var(--font-sans, inherit);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--color-text-primary);
+  white-space: normal;
+}
+
+railgrid-addon-agents .agents-console-table .agents-console-table__primary {
+  min-width: 180px;
+}
+
+railgrid-addon-agents .agents-console-table tbody td.agents-console-table__wrap {
+  white-space: normal;
+  min-width: 240px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+railgrid-addon-agents .agents-console-table__skill {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+railgrid-addon-agents .agents-console-table__skill .agents-skill-activation__icon {
+  margin-top: 2px;
+  flex: none;
+}
+
+railgrid-addon-agents .agents-console-table .agents-console-table__skill-btn {
+  text-align: left;
+  font: inherit;
+  font-weight: 600;
+  color: var(--color-accent, #6d5dfc);
+  padding: 0;
+  text-decoration: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+railgrid-addon-agents .agents-console-table .agents-console-table__skill-btn:hover,
+railgrid-addon-agents .agents-console-table .agents-console-table__skill-btn:focus-visible {
+  text-decoration: underline;
+}
+
+railgrid-addon-agents .agents-console-check {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+railgrid-addon-agents .agents-console-table .agents-console-table-actions {
+  text-align: end;
+  white-space: nowrap;
+}
+.agents-console-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--k-layer-modal, 2147483000);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(10, 11, 18, 0.6);
+}
+.agents-console-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 680px;
+  max-height: 85vh;
+  padding: 20px;
+  overflow: hidden;
+  color: var(--color-text-primary, #e9e9f2);
+}
+.agents-console-modal:focus {
+  outline: none;
+}
+.agents-console-modal__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.agents-console-modal__heading {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.agents-console-modal__heading h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.agents-console-modal__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.agents-console-modal__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.agents-console-modal__desc,
+.agents-console-modal__meta,
+.agents-console-modal__muted {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-text-secondary, #9c9cae);
 }
 railgrid-addon-agents .agents-manage-workbench .agents-workbench-panel {
   overflow: visible;

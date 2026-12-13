@@ -3,33 +3,38 @@ import { computed, ref, watch } from 'vue'
 import {
   BookOpen,
   CalendarClock,
+  Cpu,
   Gauge,
   MessageSquare,
+  RefreshCw,
+  ShieldCheck,
   SlidersHorizontal,
-  Trash2,
   Wrench,
 } from 'lucide-vue-next'
+import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
 import ResourceDeleteFailure from '@portal/portalkit/ResourceDeleteFailure.vue'
 import ResourcePage from '@portal/portalkit/ResourcePage.vue'
+import ResourceStatCards, { type ResourceStatCard } from '@portal/portalkit/ResourceStatCards.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import Tabs, { type PortalTabItem } from '@portal/portalkit/Tabs.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
-import { ensureAgentUIStyles } from '@portal/agentkit/styles'
+import { toast } from '@portal/portalkit/toast'
+import { isHarnessAgent, runtimeSummary } from '../agent-config'
 import type { ApiClient } from '../api'
 import { mutate } from '../mutate'
 import { pathFor, type AgentTab, type Route } from '../routes'
 import type { AppStore } from '../store'
 import { isReady } from '../types'
 import { sameDeleteTarget } from '../vue/tableDeletion'
-import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
+import { useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import Activity from './Activity.vue'
-import AgentConfig from './AgentConfig.vue'
-import AgentSkillsWorkbench from './AgentSkillsWorkbench.vue'
-import AgentWorkbench from './AgentWorkbench.vue'
-import AgentsWorkbenchSection from './AgentsWorkbenchSection.vue'
+import AgentConfigConsole from './AgentConfigConsole.vue'
+import AgentSkillsConsole from './AgentSkillsConsole.vue'
+import AgentToolsConsole from './AgentToolsConsole.vue'
+import Automation from './Automation.vue'
 import RunDetail from './RunDetail.vue'
 
 type ManageTab = 'config' | 'tools' | 'automation' | 'runs' | 'skills'
@@ -49,9 +54,6 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{ navigate: [route: Route, mode?: NavMode] }>()
 
-ensureAgentUIStyles()
-
-const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
 
@@ -64,6 +66,7 @@ const readError = computed(() => {
   return !slice.value.hasSnapshot ? `Could not load this agent. ${slice.value.error}` : slice.value.error
 })
 
+const deleting = computed(() => Boolean(agent.value?.metadata.deletionTimestamp))
 const notReady = computed(() => {
   const a = agent.value
   const ready = a?.status?.conditions?.find(c => c.type === 'Ready')
@@ -72,6 +75,18 @@ const notReady = computed(() => {
   return ready.reason || 'Not ready'
 })
 const notReadyMessage = computed(() => agent.value?.status?.conditions?.find(c => c.type === 'Ready')?.message || '')
+
+const statusLabel = computed(() => {
+  if (deleteBusy.value || deleting.value) return 'Deleting'
+  if (notReady.value) return notReady.value
+  if (agent.value && isReady(agent.value)) return 'Ready'
+  return 'Reconciling'
+})
+const statusTone = computed<'success' | 'warning' | 'muted'>(() => {
+  if (deleteBusy.value || deleting.value || notReady.value) return 'warning'
+  if (agent.value && isReady(agent.value)) return 'success'
+  return 'muted'
+})
 
 const activeTab = computed<ManageTab>(() => {
   if (props.automationCreateOpen) return 'automation'
@@ -97,12 +112,77 @@ function href(route: Route): string {
 
 const backHref = computed(() => href({ kind: 'menu', menu: 'agents' }))
 
+const interactiveToolCount = computed(() => {
+  const a = agent.value
+  if (!a || isHarnessAgent(a)) return undefined
+  const names = new Set<string>([
+    ...(a.spec.tools?.interactive?.connections || []).map(c => c.name),
+    ...(a.spec.tools?.background?.connections || []).map(c => c.name),
+  ])
+  return names.size || undefined
+})
+const scheduleCount = computed(() => {
+  revision.value
+  return props.store.schedules.data.filter(s => s.spec.agentRef === props.name).length
+})
+const triggerCount = computed(() => {
+  revision.value
+  return props.store.triggers.data.filter(t => t.spec.agentRef === props.name).length
+})
+const automationCount = computed(() => (scheduleCount.value + triggerCount.value) || undefined)
+const enabledSkillsCount = computed(() => agent.value?.spec.skills?.length || undefined)
+const pendingReviewCount = computed(() => {
+  revision.value
+  return props.store.pendingInbox().filter(item => item.agentName === props.name).length
+})
+
+const summaryCards = computed<ResourceStatCard[]>(() => {
+  const a = agent.value
+  if (!a) return []
+  const harness = isHarnessAgent(a)
+  const runtime = runtimeSummary(props.store, a)
+  const runtimeValue = runtime.label || a.spec.runtime?.model?.modelRef?.name || 'Not configured'
+  const sa = a.status?.serviceAccount
+  const workspaceAccessOn = a.spec.workspaceAccess !== false
+  const channelCount = a.spec.channels?.length ?? 0
+  const autoTotal = scheduleCount.value + triggerCount.value
+  return [
+    {
+      id: 'runtime',
+      label: 'Runtime & model',
+      value: runtimeValue,
+      detail: runtime.blocker || (harness ? 'Coding harness' : 'Model runtime'),
+      icon: Cpu,
+      tone: runtime.blocker ? 'warning' : 'default',
+      mono: !harness && Boolean(runtime.label),
+    },
+    {
+      id: 'access',
+      label: 'Identity & access',
+      value: workspaceAccessOn ? 'Workspace access on' : 'Scoped grants only',
+      detail: sa?.name ? `${sa.namespace || 'default'}/${sa.name}` : 'Provisioning ServiceAccount…',
+      icon: ShieldCheck,
+      tone: sa?.name ? 'success' : 'default',
+    },
+    {
+      id: 'automation',
+      label: 'Channels & automation',
+      value: `${channelCount} ${channelCount === 1 ? 'channel' : 'channels'} · ${autoTotal} ${autoTotal === 1 ? 'automation' : 'automations'}`,
+      detail: pendingReviewCount.value > 0
+        ? `${pendingReviewCount.value} pending review`
+        : `${enabledSkillsCount.value ?? 0} workspace ${(enabledSkillsCount.value ?? 0) === 1 ? 'skill' : 'skills'} configured`,
+      icon: CalendarClock,
+      tone: pendingReviewCount.value > 0 ? 'warning' : 'default',
+    },
+  ]
+})
+
 const tabs = computed<PortalTabItem[]>(() => [
   { id: 'config', label: 'Config', icon: SlidersHorizontal, href: href({ kind: 'agent', name: props.name, tab: 'config' }) },
-  { id: 'tools', label: 'Tools', icon: Wrench, href: href({ kind: 'agent', name: props.name, tab: 'tools' }) },
-  { id: 'automation', label: 'Schedules & triggers', icon: CalendarClock, href: href({ kind: 'agent', name: props.name, tab: 'automation' }) },
-  { id: 'runs', label: 'Runs', icon: Gauge, href: href({ kind: 'agent', name: props.name, tab: 'runs' }) },
-  { id: 'skills', label: 'Skills', icon: BookOpen, href: href({ kind: 'agent', name: props.name, tab: 'skills' }) },
+  { id: 'tools', label: 'Tools', icon: Wrench, count: interactiveToolCount.value, href: href({ kind: 'agent', name: props.name, tab: 'tools' }) },
+  { id: 'automation', label: 'Schedules & triggers', icon: CalendarClock, count: automationCount.value, href: href({ kind: 'agent', name: props.name, tab: 'automation' }) },
+  { id: 'runs', label: 'Runs', icon: Gauge, count: pendingReviewCount.value || undefined, href: href({ kind: 'agent', name: props.name, tab: 'runs' }) },
+  { id: 'skills', label: 'Skills', icon: BookOpen, count: enabledSkillsCount.value, href: href({ kind: 'agent', name: props.name, tab: 'skills' }) },
 ])
 
 function selectTab(id: string): void {
@@ -113,6 +193,23 @@ function selectTab(id: string): void {
 
 function openChat(): void {
   emit('navigate', { kind: 'threads', agent: props.name })
+}
+
+const refreshing = ref(false)
+let refreshOperation = 0
+watch([() => props.store, () => props.name], () => {
+  refreshOperation++
+  refreshing.value = false
+}, { flush: 'sync' })
+async function refreshAll(): Promise<void> {
+  if (refreshing.value) return
+  const operation = ++refreshOperation
+  refreshing.value = true
+  try {
+    await props.store.refreshAll(['agents', 'models', 'toolConnections', 'channels', 'schedules', 'triggers', 'edges', 'inbox'])
+  } finally {
+    if (operation === refreshOperation) refreshing.value = false
+  }
 }
 
 function handleChildNavigate(route: Route, mode?: NavMode): void {
@@ -128,7 +225,6 @@ function handleChildNavigate(route: Route, mode?: NavMode): void {
 }
 
 const deleteBusy = ref(false)
-const deleteButton = ref<HTMLButtonElement | null>(null)
 const deleteFailure = ref('')
 let deleteOperation = 0
 watch([() => props.store, () => props.name], () => {
@@ -136,6 +232,40 @@ watch([() => props.store, () => props.name], () => {
   deleteBusy.value = false
   deleteFailure.value = ''
 }, { flush: 'sync' })
+
+const actionItems = computed<ActionMenuItem[]>(() => [
+  { id: 'copy-name', label: 'Copy resource name', disabled: !agent.value },
+  {
+    id: 'delete',
+    label: deleteBusy.value ? 'Deleting agent…' : 'Delete agent',
+    tone: 'danger',
+    disabled: !agent.value || deleteBusy.value || deleting.value,
+    busy: deleteBusy.value,
+  },
+])
+
+async function copyResourceName(): Promise<void> {
+  const resourceName = agent.value?.metadata.name || props.name
+  const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
+  if (!clipboard?.writeText) {
+    toast('error', `Could not copy ${resourceName}.`)
+    return
+  }
+  try {
+    await clipboard.writeText(resourceName)
+    toast('ok', `Copied ${resourceName}.`)
+  } catch {
+    toast('error', `Could not copy ${resourceName}.`)
+  }
+}
+
+function selectHeaderAction(id: string): void {
+  if (id === 'copy-name') {
+    void copyResourceName()
+    return
+  }
+  if (id === 'delete') void remove()
+}
 
 async function remove(): Promise<void> {
   if (deleteBusy.value) return
@@ -200,13 +330,23 @@ async function remove(): Promise<void> {
       retryable
       @retry="store.refresh('agents')"
     >
-      <template #actions>
+      <template v-if="agent" #meta>
+        <template v-if="agent.spec.displayName && agent.spec.displayName !== agent.metadata.name">
+          <code>{{ agent.metadata.name }}</code>
+          <span class="k-resource-page__separator" aria-hidden="true">·</span>
+        </template>
+        <span>{{ isHarnessAgent(agent) ? 'Coding harness runtime' : 'Model runtime' }}</span>
+      </template>
+
+      <template v-if="agent" #status>
         <StatusBadge
-          v-if="notReady"
-          :status="notReady"
-          tone="warning"
-          :title="notReadyMessage || notReady"
+          :status="statusLabel"
+          :tone="statusTone"
+          :title="notReadyMessage || statusLabel"
         />
+      </template>
+
+      <template #actions>
         <button
           v-if="agent"
           type="button"
@@ -216,6 +356,31 @@ async function remove(): Promise<void> {
           <MessageSquare :size="14" :stroke-width="1.75" aria-hidden="true" />
           Chat in Threads
         </button>
+        <button
+          v-if="agent"
+          type="button"
+          class="k-btn k-btn--ghost"
+          aria-label="Refresh agent"
+          :disabled="deleteBusy"
+          :aria-busy="refreshing || undefined"
+          @click="refreshAll"
+        >
+          <RefreshCw :size="14" :class="{ 'k-spin': refreshing }" :stroke-width="1.75" aria-hidden="true" />
+          {{ refreshing ? 'Refreshing…' : 'Refresh' }}
+        </button>
+        <ActionMenu
+          v-if="agent"
+          label="More agent actions"
+          :items="actionItems"
+          :busy="deleteBusy"
+          busy-label="Deleting agent…"
+          :disabled="!agent || deleteBusy"
+          @select="selectHeaderAction"
+        />
+      </template>
+
+      <template v-if="agent" #summary>
+        <ResourceStatCards :cards="summaryCards" density="compact" aria-label="Agent summary" />
       </template>
 
       <template #body>
@@ -229,6 +394,20 @@ async function remove(): Promise<void> {
           @action="emit('navigate', { kind: 'menu', menu: 'agents' })"
         />
         <div v-else class="agents-manage-body">
+          <ResourceDeleteFailure
+            v-if="deleteFailure"
+            :title="`Could not delete agent ${name}`"
+            :message="deleteFailure"
+            retry-hint="Use More agent actions → Delete agent to try again."
+            @dismiss="deleteFailure = ''"
+          />
+          <InlineNotification
+            v-if="notReady"
+            tone="warning"
+            :title="`Agent not ready (${notReady})`"
+            :message="notReadyMessage || 'Review Runtime configuration and Health conditions below.'"
+          />
+
           <Tabs
             class="agents-manage-tabs"
             :tabs="tabs"
@@ -237,83 +416,69 @@ async function remove(): Promise<void> {
             @select="selectTab"
           />
 
-          <div class="agents-manage-workbench">
-            <AgentWorkbench :active="activeTab" :has-project="false">
-              <template #config>
-                <AgentConfig
-                  :store="store"
-                  :api="api"
-                  :name="name"
-                  workbench-sections
-                  :automation-active="activeTab === 'automation'"
-                  @navigate="handleChildNavigate"
-                >
-                  <template #destructive-actions>
-                    <AgentsWorkbenchSection
-                      class="agents-config-sec"
-                      :heading-id="domID('agent-delete-heading')"
-                      title="Delete agent"
-                      description="Delete this agent, its chat history and its ServiceAccount."
-                    >
-                      <ResourceDeleteFailure
-                        v-if="deleteFailure"
-                        :title="`Could not delete agent ${name}`"
-                        :message="deleteFailure"
-                        :return-focus="deleteButton"
-                        retry-hint="Use Delete agent to try again."
-                        @dismiss="deleteFailure = ''"
-                      />
-                      <div class="agents-form-actions">
-                        <button
-                          ref="deleteButton"
-                          class="k-btn k-btn--danger-solid"
-                          type="button"
-                          aria-label="Delete agent"
-                          :aria-disabled="deleteBusy || undefined"
-                          :aria-busy="deleteBusy ? 'true' : undefined"
-                          @click="remove"
-                        >
-                          <Trash2 :stroke-width="1.75" aria-hidden="true" />
-                          {{ deleteBusy ? 'Deleting agent…' : 'Delete agent' }}
-                        </button>
-                      </div>
-                    </AgentsWorkbenchSection>
-                  </template>
-                </AgentConfig>
-              </template>
-
-              <template #runs>
-                <Activity
-                  v-if="runsMounted"
-                  v-show="!runId"
-                  :store="store"
-                  :api="api"
-                  :agent="name"
-                  @navigate="handleChildNavigate"
-                />
-                <RunDetail
-                  v-if="runsMounted && runId"
-                  :key="runId"
-                  :store="store"
-                  :api="api"
-                  :run-id="runId"
-                  :embedded-agent="name"
-                  @navigate="handleChildNavigate"
-                />
-              </template>
-
-              <template #skills>
-                <AgentSkillsWorkbench
-                  v-if="skillsMounted"
-                  :store="store"
-                  :api="api"
-                  :name="name"
-                  :active="activeTab === 'skills'"
-                  :requested-skill="requestedSkill"
-                  @requested-skill-handled="nonce => { if (requestedSkill?.nonce === nonce) requestedSkill = null }"
-                />
-              </template>
-            </AgentWorkbench>
+          <div class="agents-manage-content">
+            <AgentConfigConsole
+              v-show="activeTab === 'config'"
+              :store="store"
+              :api="api"
+              :name="name"
+              @navigate="handleChildNavigate"
+            />
+            <AgentToolsConsole
+              v-if="activeTab === 'tools'"
+              :store="store"
+              :api="api"
+              :name="name"
+            />
+            <div v-if="activeTab === 'automation'" class="agents-manage-stack">
+              <Automation
+                :store="store"
+                :api="api"
+                kind="schedule"
+                :agent="name"
+                :workbench="false"
+                :workbench-active="true"
+                @navigate="handleChildNavigate"
+              />
+              <Automation
+                :store="store"
+                :api="api"
+                kind="trigger"
+                :agent="name"
+                :workbench="false"
+                :workbench-active="true"
+                @navigate="handleChildNavigate"
+              />
+            </div>
+            <div v-if="runsMounted" v-show="activeTab === 'runs'">
+              <Activity
+                v-show="!runId"
+                :store="store"
+                :api="api"
+                :agent="name"
+                :workbench="false"
+                @navigate="handleChildNavigate"
+              />
+              <RunDetail
+                v-if="runId"
+                :key="runId"
+                :store="store"
+                :api="api"
+                :run-id="runId"
+                :embedded-agent="name"
+                @navigate="handleChildNavigate"
+              />
+            </div>
+            <div v-if="skillsMounted" v-show="activeTab === 'skills'">
+              <AgentSkillsConsole
+                :store="store"
+                :api="api"
+                :name="name"
+                :active="activeTab === 'skills'"
+                :requested-skill="requestedSkill"
+                @requested-skill-handled="nonce => { if (requestedSkill?.nonce === nonce) requestedSkill = null }"
+              />
+            </div>
           </div>
         </div>
       </template>
