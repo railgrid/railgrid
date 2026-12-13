@@ -25,6 +25,7 @@ const emit = defineEmits<{ cancel: []; saved: [names: string[]]; navigate: [subP
 
 const providers = useRead(() => api.listProviders(), undefined, ['modelproviders'])
 const models = useRead(() => api.listModels(), undefined, ['models'])
+const edgeHarnessModels = useRead(() => api.listEdgeHarnessModels())
 
 const selected = ref(props.provider ?? '')
 const selectedModels = ref<string[]>(props.model ? [props.model] : [])
@@ -73,11 +74,20 @@ watch(selected, (_next, prev) => {
   }
 })
 
+const edgeCatalogEntries = computed(() => {
+  if (!harness.value || !connection.value) return []
+  return edgeHarnessModels.value.value?.[connection.value.type] ?? []
+})
+const edgeCatalogById = computed(() => new Map(edgeCatalogEntries.value.map(entry => [entry.id, entry])))
+function defaultDisplayNameFor(id: string): string {
+  return edgeCatalogById.value.get(id)?.displayName || id
+}
+
 watch(selectedModels, ids => {
   if (!ids.includes(defaultModelID.value)) defaultModelID.value = ids[0] ?? ''
   if (ids.length === 1) {
     const single = ids[0]
-    if (!displayTouched.value) settings.value = { ...settings.value, displayName: single }
+    if (!displayTouched.value) settings.value = { ...settings.value, displayName: defaultDisplayNameFor(single) }
     if (!nameTouched.value) name.value = uniqueName(modelName(single), (models.value.value ?? []).map(m => m.name))
   } else {
     settings.value = { ...settings.value, displayName: '' }
@@ -94,7 +104,7 @@ watch(() => models.value.value, () => {
 })
 
 watch(() => settings.value.displayName, (value, previous) => {
-  if (previous !== undefined && selectedModels.value.length === 1 && value !== selectedModels.value[0]) {
+  if (previous !== undefined && selectedModels.value.length === 1 && value !== defaultDisplayNameFor(selectedModels.value[0])) {
     displayTouched.value = true
   }
 })
@@ -104,7 +114,11 @@ watch(noDefaultYet, value => {
   if (value && !defaultTouched.value) makeDefault.value = true
 }, { immediate: true })
 
-const catalog = computed(() => refreshed.value ?? connection.value?.models ?? [])
+const catalog = computed(() => {
+  const base = refreshed.value ?? connection.value?.models ?? []
+  if (!harness.value) return base
+  return Array.from(new Set([...base, ...edgeCatalogEntries.value.map(entry => entry.id)]))
+})
 const alreadyAddedIds = computed(() => (models.value.value ?? []).filter(m => m.provider === selected.value).map(m => m.model))
 
 function statusDotClass(p: ModelProvider): string {
@@ -258,6 +272,11 @@ const submitLabel = computed(() => {
   const count = selectedModels.value.length
   return count ? `Add ${count} model${count === 1 ? '' : 's'}` : 'Add model'
 })
+function connectionModelCountLabel(conn: ModelProvider): string {
+  if (!isHarness(conn.type)) return `${conn.models.length} models`
+  const discovered = new Set([...conn.models, ...(edgeHarnessModels.value.value?.[conn.type] ?? []).map(m => m.id)])
+  return discovered.size > 0 ? `${discovered.size} models` : 'Harness'
+}
 </script>
 
 <template>
@@ -293,7 +312,7 @@ const submitLabel = computed(() => {
                 <AIProviderBrandIcon v-if="brandForPreset(presetFor(conn).id)" :brand="brandForPreset(presetFor(conn).id)" :size="14" />
                 <Server v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
                 <span class="ai-mono">{{ conn.name }}</span>
-                <span class="ai-muted">{{ isHarness(conn.type) ? 'Harness' : `${conn.models.length} models` }}</span>
+                <span class="ai-muted">{{ connectionModelCountLabel(conn) }}</span>
               </button>
             </div>
             <p v-else-if="providers.loaded.value" class="k-model-form-hint">No saved provider connections yet. Connect a provider to add your first model.</p>
@@ -324,7 +343,7 @@ const submitLabel = computed(() => {
               :show-refresh="!harness"
               :refreshing="refreshing"
               :disabled="busy"
-              :empty-text="harness ? (connection.type === 'codex' ? 'Codex cannot list models; enter the exact ID above.' : connection.type === 'antigravity' ? 'Antigravity cannot list models; enter the Gemini model ID above (e.g. gemini-4-carbon-low).' : 'Type a Claude alias or exact model ID above.') : undefined"
+              :empty-text="harness ? (connection.type === 'codex' ? 'Codex cannot list models; enter the exact ID above.' : connection.type === 'antigravity' ? 'No connected Antigravity runner reported models yet; enter a base Gemini model ID above (e.g. gemini-4-hydrogen).' : 'Type a Claude alias or exact model ID above.') : undefined"
               @refresh="refreshModels"
             />
             <template v-if="refreshFailure">

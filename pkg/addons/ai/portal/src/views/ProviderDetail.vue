@@ -30,6 +30,7 @@ const emit = defineEmits<{ navigate: [subPath: string, replace?: boolean] }>()
 
 const provider = useRead(() => api.getProvider(props.name), p => p.ready === undefined, ['modelproviders'])
 const models = useRead(() => api.listModels(), undefined, ['models'])
+const edgeHarnessModels = useRead(() => api.listEdgeHarnessModels())
 const p = computed(() => provider.value.value)
 const harness = computed(() => isHarness(p.value?.type))
 const notFound = computed(() => !!provider.error.value && /not found/i.test(provider.error.value))
@@ -66,10 +67,18 @@ const changed = computed(() => {
   return baseURL.value.trim() !== (value.baseURL ?? '') || secretKey.value !== value.secretKey
 })
 
+const discoveredModels = computed(() => {
+  const value = p.value
+  if (!value) return [] as string[]
+  const base = value.models ?? []
+  if (!harness.value) return base
+  const fromEdges = (edgeHarnessModels.value.value?.[value.type] ?? []).map(m => m.id)
+  return Array.from(new Set([...base, ...fromEdges]))
+})
 const modelRows = computed(() => {
   const added = new Map<string, string>()
   for (const m of models.value.value ?? []) if (m.provider === props.name) added.set(m.model, m.displayName || m.name)
-  return (p.value?.models ?? []).map(id => ({ id, model: id, added: added.get(id) ?? '' }))
+  return discoveredModels.value.map(id => ({ id, model: id, added: added.get(id) ?? '' }))
 })
 const statusLabel = computed(() => {
   const value = p.value
@@ -224,7 +233,7 @@ async function remove(value: ModelProvider) {
       <template v-if="p" #status><StatusBadge :status="statusLabel" :tone="statusTone" /></template>
       <template v-if="p" #actions>
         <button type="button" class="k-btn" :disabled="testing" @click="test"><Loader2 v-if="testing" :size="14" class="k-spin" aria-hidden="true" /><Play v-else :size="14" :stroke-width="1.75" aria-hidden="true" /> {{ testing ? 'Testing…' : 'Test connection' }}</button>
-        <a v-if="!harness" class="k-btn k-btn--primary" :href="addonHref(`create/model/${encodeURIComponent(name)}`)" @click="follow($event, `create/model/${encodeURIComponent(name)}`)"><Plus :size="14" :stroke-width="1.75" aria-hidden="true" /> Add model</a>
+        <a class="k-btn k-btn--primary" :href="addonHref(`create/model/${encodeURIComponent(name)}`)" @click="follow($event, `create/model/${encodeURIComponent(name)}`)"><Plus :size="14" :stroke-width="1.75" aria-hidden="true" /> Add model</a>
         <button type="button" class="k-icon-action ai-danger" :disabled="deleting" :aria-label="`Delete ${name}`" :title="`Delete ${name}`" @click="remove(p)"><Loader2 v-if="deleting" class="k-spin" aria-hidden="true" /><Trash2 v-else :stroke-width="1.75" aria-hidden="true" /></button>
       </template>
       <template #body>
@@ -272,7 +281,7 @@ async function remove(value: ModelProvider) {
             </form>
           </ResourceSectionCard>
 
-          <ResourceSectionCard v-if="!harness || p.models.length" eyebrow="Models" :title="`Available models (${p.models.length})`" :description="harness ? 'The aliases the harness accepts.' : 'What the provider listed the last time it was asked. Add the ones agents and apps may use as Models.'">
+          <ResourceSectionCard v-if="!harness || discoveredModels.length" eyebrow="Models" :title="`Available models (${discoveredModels.length})`" :description="harness ? 'Models reported by your connected edge runners or accepted as aliases. Add the ones agents may use as Models.' : 'What the provider listed the last time it was asked. Add the ones agents and apps may use as Models.'">
             <ResourceTable
               :columns="[{ key: 'model', label: 'Model ID', primary: true }, { key: 'added', label: 'In this workspace' }, { key: 'actions', label: '', ariaLabel: 'Actions', align: 'end' }]"
               :rows="modelRows"
@@ -289,7 +298,7 @@ async function remove(value: ModelProvider) {
               <template #model="{ row }"><code>{{ row.model }}</code></template>
               <template #added="{ row }"><span v-if="row.added">Added as {{ row.added }}</span><span v-else class="ai-muted">—</span></template>
               <template #actions="{ row }">
-                <a v-if="!row.added && !harness" class="k-btn k-btn--ghost" :href="addonHref(`create/model/${encodeURIComponent(name)}/${encodeURIComponent(String(row.model))}`)" @click="follow($event, `create/model/${encodeURIComponent(name)}/${encodeURIComponent(String(row.model))}`)">Add</a>
+                <a v-if="!row.added" class="k-btn k-btn--ghost" :href="addonHref(`create/model/${encodeURIComponent(name)}/${encodeURIComponent(String(row.model))}`)" @click="follow($event, `create/model/${encodeURIComponent(name)}/${encodeURIComponent(String(row.model))}`)">Add</a>
               </template>
             </ResourceTable>
           </ResourceSectionCard>

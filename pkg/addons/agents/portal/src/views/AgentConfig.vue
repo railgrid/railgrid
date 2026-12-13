@@ -50,6 +50,12 @@ const {
   backendType,
   harnessEdge,
   harnessCredential,
+  harnessAdditionalModels,
+  availableHarnessModels,
+  harnessAdditionalModelOptions,
+  missingHarnessAdditionalModels,
+  addHarnessModel,
+  removeHarnessModel,
   harnessReasoningEffort,
   harnessWorkspace,
   harnessGitHubConnection,
@@ -360,6 +366,24 @@ const {
                 </span>
                 <span :id="domID('agent-harness-credential-hint')" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness} — decided by this credential’s provider.` : 'A claude-code Model means Claude Code; codex means Codex; antigravity means Antigravity.' }}</span>
               </div>
+            </div>
+            <div v-if="harnessCredential" class="agents-form-field">
+              <span :id="domID('agent-harness-models-label')">Additional models</span>
+              <p class="agents-hint">Additional models of the same harness provider that users can switch to inside a chat thread.</p>
+              <div v-if="harnessAdditionalModels.length" class="agents-chiprow">
+                <span v-for="(modelName, index) in harnessAdditionalModels" :key="`${modelName}-${index}`" class="agents-chip">
+                  {{ modelName }}{{ missingHarnessAdditionalModels.includes(modelName) ? ' — unavailable' : '' }}
+                  <button class="k-icon-action agents-chip-x" :aria-label="`Remove model ${modelName}`" type="button" @click="removeHarnessModel(index)"><X :stroke-width="1.75" aria-hidden="true" /></button>
+                </span>
+              </div>
+              <FormSelect
+                v-if="availableHarnessModels.length"
+                class="agents-addselect"
+                :model-value="''"
+                :options="harnessAdditionalModelOptions"
+                :labelledby="domID('agent-harness-models-label')"
+                @update:model-value="addHarnessModel"
+              />
             </div>
             <div class="agents-grid2">
               <label v-if="supportsHarnessReasoningEffort(selectedHarnessProvider)">

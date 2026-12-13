@@ -133,6 +133,7 @@ type observation struct {
 	Ready    bool
 	HostAuth string
 	Reasons  []string
+	Models   []HarnessModel
 }
 
 func newChild(harnessName string, port int, cfg childConfig) *child {
@@ -485,6 +486,7 @@ func (c *child) probeOnce(ctx context.Context, url, token string) (observation, 
 		Ready:    h.Ready,
 		HostAuth: truncateField(h.HostAuth),
 		Reasons:  truncateReasons(h.Reasons),
+		Models:   truncateModels(h.Models),
 	}, nil
 }
 
@@ -499,11 +501,12 @@ type capabilitiesResponse struct {
 
 // harnessCapabilities mirrors runner.HarnessCapability.
 type harnessCapabilities struct {
-	Name     string   `json:"name"`
-	Version  string   `json:"version"`
-	Ready    bool     `json:"ready"`
-	HostAuth string   `json:"hostAuth,omitempty"`
-	Reasons  []string `json:"reasons,omitempty"`
+	Name     string         `json:"name"`
+	Version  string         `json:"version"`
+	Ready    bool           `json:"ready"`
+	HostAuth string         `json:"hostAuth,omitempty"`
+	Reasons  []string       `json:"reasons,omitempty"`
+	Models   []HarnessModel `json:"models,omitempty"`
 }
 
 // maxCapabilitiesBytes bounds the probe response. The runner is our own
@@ -514,16 +517,61 @@ const maxCapabilitiesBytes = 1 << 20
 // status.harnesses, so a long reason is trimmed here rather than rejected by
 // admission on every heartbeat.
 const (
-	maxHarnessReasons = 16
-	maxHarnessField   = 64
-	maxReasonBytes    = 2048
+	maxHarnessReasons     = 16
+	maxHarnessField       = 64
+	maxReasonBytes        = 2048
+	maxHarnessModels      = 64
+	maxHarnessModelID     = 253
+	maxHarnessDisplayName = 128
+	maxHarnessEfforts     = 16
+	maxHarnessEffortBytes = 32
 )
 
-func truncateField(value string) string {
-	if len(value) <= maxHarnessField {
+func truncateTo(value string, limit int) string {
+	if len(value) <= limit {
 		return value
 	}
-	return value[:maxHarnessField]
+	return value[:limit]
+}
+
+func truncateField(value string) string {
+	return truncateTo(value, maxHarnessField)
+}
+
+func truncateModels(models []HarnessModel) []HarnessModel {
+	if len(models) == 0 {
+		return nil
+	}
+	if len(models) > maxHarnessModels {
+		models = models[:maxHarnessModels]
+	}
+	out := make([]HarnessModel, 0, len(models))
+	for _, m := range models {
+		id := truncateTo(strings.TrimSpace(m.ID), maxHarnessModelID)
+		if id == "" {
+			continue
+		}
+		efforts := m.ReasoningEfforts
+		if len(efforts) > maxHarnessEfforts {
+			efforts = efforts[:maxHarnessEfforts]
+		}
+		var cleanEfforts []string
+		for _, e := range efforts {
+			if clean := truncateTo(strings.TrimSpace(e), maxHarnessEffortBytes); clean != "" {
+				cleanEfforts = append(cleanEfforts, clean)
+			}
+		}
+		out = append(out, HarnessModel{
+			ID:                     id,
+			DisplayName:            truncateTo(strings.TrimSpace(m.DisplayName), maxHarnessDisplayName),
+			ReasoningEfforts:       cleanEfforts,
+			DefaultReasoningEffort: truncateTo(strings.TrimSpace(m.DefaultReasoningEffort), maxHarnessEffortBytes),
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func truncateReasons(reasons []string) []string {

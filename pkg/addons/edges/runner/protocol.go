@@ -93,11 +93,12 @@ const InputFilesCapability = "input-files-v1"
 
 // HarnessCapability describes an installed harness and its readiness.
 type HarnessCapability struct {
-	Name     string   `json:"name"`
-	Version  string   `json:"version"`
-	Ready    bool     `json:"ready"`
-	HostAuth string   `json:"hostAuth,omitempty"`
-	Reasons  []string `json:"reasons,omitempty"`
+	Name     string          `json:"name"`
+	Version  string          `json:"version"`
+	Ready    bool            `json:"ready"`
+	HostAuth string          `json:"hostAuth,omitempty"`
+	Reasons  []string        `json:"reasons,omitempty"`
+	Models   []harness.Model `json:"models,omitempty"`
 }
 
 // Capacity is the execution capacity advertised by a runner.

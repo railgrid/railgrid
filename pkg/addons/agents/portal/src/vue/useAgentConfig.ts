@@ -94,6 +94,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const backendType = ref<BackendType>('model')
   const harnessEdge = ref('')
   const harnessCredential = ref('')
+  const harnessAdditionalModels = ref<string[]>([])
   const harnessReasoningEffort = ref('')
   const harnessWorkspace = ref<'persistent' | 'ephemeral'>('persistent')
   const harnessGitHubConnection = ref('')
@@ -178,6 +179,17 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const selectedHarnessProvider = computed(() => providerTypeOf(options.store(), selectedHarnessModel.value))
   const selectedHarnessHostAuth = computed(() => providerAuthModeOf(options.store(), selectedHarnessModel.value) === 'host')
   const selectedHarness = computed(() => harnessLabel(selectedHarnessProvider.value))
+  const availableHarnessModels = computed(() => harnessModelList.value.filter(model =>
+    model.metadata.name !== harnessCredential.value
+    && !harnessAdditionalModels.value.includes(model.metadata.name)
+    && (!selectedHarnessProvider.value || providerTypeOf(options.store(), model) === selectedHarnessProvider.value)))
+  const harnessAdditionalModelOptions = computed<FormSelectOption[]>(() => [
+    { value: '', label: '+ add model…' },
+    ...availableHarnessModels.value.map(model => ({ value: model.metadata.name, label: modelLabel(model) })),
+  ])
+  const missingHarnessAdditionalModels = computed(() => modelSlice.value.hasSnapshot
+    ? harnessAdditionalModels.value.filter(name => !harnessModelList.value.some(model => model.metadata.name === name))
+    : [])
   const harnessWarning = computed(() => harnessProblem(selectedEdge.value, selectedHarnessProvider.value, selectedHarnessHostAuth.value))
   const githubConnectionOptions = computed<FormSelectOption[]>(() => [
     { value: '', label: '— none —' },
@@ -232,6 +244,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       type: (a.spec.runtime?.type === 'Harness' ? 'harness' : 'model') as BackendType,
       edge: edgeKey(h?.edgeRef?.kind, h?.edgeRef?.name || ''),
       credential: h?.modelRef?.name || '',
+      models: (h?.models || []).map(m => m.name),
       reasoningEffort: h?.reasoningEffort || '',
       workspace: (h?.workspace === 'ephemeral' ? 'ephemeral' : 'persistent') as 'persistent' | 'ephemeral',
       github: h?.githubConnectionRef?.name || '',
@@ -246,6 +259,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const draftPolicy = computed(() => ({ autonomy: autonomy.value, maxToolTurns: maxToolTurns.value.trim(), timeoutSeconds: timeoutSeconds.value.trim(), memoryEnabled: memoryEnabled.value, maxNotes: maxNotes.value.trim() }))
   const draftBackend = computed(() => ({
     type: backendType.value, edge: harnessEdge.value, credential: harnessCredential.value,
+    models: [...harnessAdditionalModels.value],
     reasoningEffort: harnessReasoningEffort.value.trim(), workspace: harnessWorkspace.value, github: harnessGitHubConnection.value,
   }))
   const draftChannels = computed(() => channels.value.map(({ key: _key, ...rest }) => ({ name: rest.name, channelRef: { name: rest.channelRef.name }, ...(rest.primary ? { primary: true } : {}) })))
@@ -274,6 +288,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     if (regions.backend) {
       const b = snapshotBackend(a)
       backendType.value = b.type; harnessEdge.value = b.edge; harnessCredential.value = b.credential
+      harnessAdditionalModels.value = [...b.models]
       harnessReasoningEffort.value = b.reasoningEffort; harnessWorkspace.value = b.workspace; harnessGitHubConnection.value = b.github
     }
     if (regions.channels) {
@@ -403,6 +418,26 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   function removeFallback(index: number): void {
     fallbacks.value = fallbacks.value.filter((_, i) => i !== index)
   }
+  function addHarnessModel(value: string): void {
+    if (value && value !== harnessCredential.value && !harnessAdditionalModels.value.includes(value)) {
+      harnessAdditionalModels.value = [...harnessAdditionalModels.value, value]
+    }
+  }
+  function removeHarnessModel(index: number): void {
+    harnessAdditionalModels.value = harnessAdditionalModels.value.filter((_, i) => i !== index)
+  }
+
+  watch(selectedHarnessProvider, provider => {
+    if (!provider || harnessAdditionalModels.value.length === 0) return
+    const filtered = harnessAdditionalModels.value.filter(name => {
+      if (name === harnessCredential.value) return false
+      const m = harnessModelList.value.find(model => model.metadata.name === name)
+      return !m || providerTypeOf(options.store(), m) === provider
+    })
+    if (filtered.length !== harnessAdditionalModels.value.length) {
+      harnessAdditionalModels.value = filtered
+    }
+  })
 
   function validateLimit(raw: string): string {
     const v = raw.trim()
@@ -479,6 +514,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
         harness: {
           edgeRef: edgeRefOf(submitted.edge),
           modelRef: { name: submitted.credential },
+          models: submitted.models.length ? submitted.models.map(name => ({ name })) : null,
           reasoningEffort: check.effort || null,
           workspace: submitted.workspace,
           githubConnectionRef: submitted.github ? { name: submitted.github } : null,
@@ -757,6 +793,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
           harness: {
             edgeRef: edgeRefOf(savedBackend.edge),
             modelRef: { name: savedBackend.credential },
+            models: savedBackend.models.length ? savedBackend.models.map(name => ({ name })) : null,
             reasoningEffort: check.effort || null,
             workspace: savedBackend.workspace,
             githubConnectionRef: savedBackend.github ? { name: savedBackend.github } : null,
@@ -1120,6 +1157,12 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     backendType,
     harnessEdge,
     harnessCredential,
+    harnessAdditionalModels,
+    availableHarnessModels,
+    harnessAdditionalModelOptions,
+    missingHarnessAdditionalModels,
+    addHarnessModel,
+    removeHarnessModel,
     harnessReasoningEffort,
     harnessWorkspace,
     harnessGitHubConnection,

@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261210-9d0fa39ad.agents.agents.ai.railgrid.ai
+  name: v261213-41b430acb.agents.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -202,6 +202,19 @@ spec:
                 harness:
                   description: Harness configures a Harness runtime.
                   properties:
+                    background:
+                      description: |-
+                        Background is the Model unattended turns (schedules, triggers) run on.
+                        Must be served by the same harness provider type as ModelRef.
+                      properties:
+                        name:
+                          description: Name is the object's name.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
                     edgeRef:
                       description: EdgeRef names the machine whose runner executes
                         the agent's turns.
@@ -237,9 +250,8 @@ spec:
                       type: object
                     modelRef:
                       description: |-
-                        ModelRef names an ai.railgrid.ai Model whose provider is claude-code or
-                        codex: the credential every turn runs with, and the model passed to the
-                        harness.
+                        ModelRef names an ai.railgrid.ai Model whose provider is claude-code,
+                        codex, or antigravity: the default Model interactive turns run on.
                       properties:
                         name:
                           description: Name is the object's name.
@@ -249,6 +261,27 @@ spec:
                       required:
                       - name
                       type: object
+                    models:
+                      description: |-
+                        Models are additional Models (same harness provider type as ModelRef)
+                        that interactive chats may switch to.
+                      items:
+                        description: LocalObjectReference names an object in the same
+                          workspace.
+                        properties:
+                          name:
+                            description: Name is the object's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      maxItems: 16
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
                     reasoningEffort:
                       description: |-
                         ReasoningEffort selects Codex reasoning effort. Empty is the harness's

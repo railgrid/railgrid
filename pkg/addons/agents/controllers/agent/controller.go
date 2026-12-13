@@ -434,12 +434,14 @@ func identity(agent *agentsv1alpha1.Agent) shared.Verdict {
 }
 
 // models checks every Model the Agent names: there, Ready, a coding-harness
-// credential for a Harness runtime, and granted to the Agent's identity.
+// credential for a Harness runtime (all sharing one harness provider type), and
+// granted to the Agent's identity.
 func (r *Reconciler) models(ctx context.Context, c client.Client, agent *agentsv1alpha1.Agent) (shared.Verdict, error) {
 	names := agent.Spec.Models()
 	if len(names) == 0 {
 		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "the agent names no Model"), nil
 	}
+	var primaryProviderType aiv1alpha1.ModelProviderType
 	for _, name := range names {
 		var model aiv1alpha1.Model
 		err := c.Get(ctx, types.NamespacedName{Name: name}, &model)
@@ -464,6 +466,12 @@ func (r *Reconciler) models(ctx context.Context, c client.Client, agent *agentsv
 			if !provider.Spec.Type.Harness() {
 				return shared.Fail(agentsv1alpha1.ReasonNotAHarnessCredential,
 					fmt.Sprintf("Model %q is served by a %s provider; a Harness runtime needs a claude-code, codex, or antigravity one", name, provider.Spec.Type)), nil
+			}
+			if primaryProviderType == "" {
+				primaryProviderType = provider.Spec.Type
+			} else if provider.Spec.Type != primaryProviderType {
+				return shared.Fail(agentsv1alpha1.ReasonInvalidSpec,
+					fmt.Sprintf("Model %q uses %s, which does not match the agent's %s harness", name, provider.Spec.Type, primaryProviderType)), nil
 			}
 		}
 	}
@@ -553,7 +561,7 @@ func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.Age
 	if err != nil {
 		return shared.Verdict{}, err
 	}
-	want, hostAuth, err := harnessOf(ctx, c, h.ModelRef.Name)
+	want, hostAuth, err := harnessOfModels(ctx, c, spec.Models())
 	if err != nil || want == "" {
 		return shared.OK(fmt.Sprintf("the agent runs on %s %q", h.EdgeRef.Kind, h.EdgeRef.Name)), err
 	}
@@ -582,6 +590,24 @@ func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.Age
 	}
 	return shared.Fail(agentsv1alpha1.ReasonHarnessNotReady,
 		fmt.Sprintf("%s %q does not report the %s harness ready (status.harnesses): enable it on the machine and check its runner", h.EdgeRef.Kind, h.EdgeRef.Name, want)), nil
+}
+
+// harnessOfModels resolves the harness name across the agent's models, and
+// whether any of those models uses host-managed auth.
+func harnessOfModels(ctx context.Context, c client.Reader, models []string) (string, bool, error) {
+	var want string
+	hostAuth := false
+	for _, model := range models {
+		h, ha, err := harnessOf(ctx, c, model)
+		if err != nil {
+			return "", false, err
+		}
+		if want == "" {
+			want = h
+		}
+		hostAuth = hostAuth || ha
+	}
+	return want, hostAuth, nil
 }
 
 // harnessOf is the harness a Model's credential is for: "claude", "codex",

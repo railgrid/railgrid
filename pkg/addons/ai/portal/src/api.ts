@@ -8,6 +8,7 @@ import type { WatchTarget } from '@portal/portalkit/watch'
 import { grantsFor, useGrantName, useRole, withSubject, withoutSubject, USE_GRANT_LABEL, type ClusterRole, type ClusterRoleBinding, type Grant, type Subject, type UseResource } from './access'
 import type {
   ConditionInfo,
+  HarnessModelCatalogEntry,
   Model,
   ModelPrice,
   ModelProvider,
@@ -61,6 +62,14 @@ const SECRETS: KubeResourceRef = { group: '', version: 'v1', resource: 'secrets'
 const SERVICE_ACCOUNTS: KubeResourceRef = { group: '', version: 'v1', resource: 'serviceaccounts', namespaced: true }
 const CLUSTER_ROLES: KubeResourceRef = { group: 'rbac.authorization.k8s.io', version: 'v1', resource: 'clusterroles' }
 const CLUSTER_ROLE_BINDINGS: KubeResourceRef = { group: 'rbac.authorization.k8s.io', version: 'v1', resource: 'clusterrolebindings' }
+const LINUX_SERVERS: KubeResourceRef = { group: 'edges.railgrid.ai', version: 'v1alpha1', resource: 'linuxservers' }
+const MACOS_SERVERS: KubeResourceRef = { group: 'edges.railgrid.ai', version: 'v1alpha1', resource: 'macosservers' }
+
+const EDGE_HARNESS_TO_PROVIDER: Record<string, ProviderType> = {
+  antigravity: 'antigravity',
+  claude: 'claude-code',
+  codex: 'codex',
+}
 
 let client: KubeClient | null = null
 // verbFetch is the console's fetch, kept for the verb, whose body is the
@@ -308,6 +317,40 @@ function modelSpec(settings: ModelSettings): Record<string, unknown> {
 }
 
 export const api = {
+  // ---- edge harness catalog -----------------------------------------------
+  async listEdgeHarnessModels(): Promise<Record<string, HarnessModelCatalogEntry[]>> {
+    const [linux, mac] = await Promise.all([
+      kube().listAll<Raw>(LINUX_SERVERS).catch(() => [] as Raw[]),
+      kube().listAll<Raw>(MACOS_SERVERS).catch(() => [] as Raw[]),
+    ])
+    const byProvider: Record<string, Map<string, HarnessModelCatalogEntry>> = {}
+    for (const edge of [...linux, ...mac]) {
+      const harnesses = Array.isArray(edge.status?.harnesses) ? edge.status.harnesses : []
+      for (const h of harnesses as Array<{ name?: string; ready?: boolean; models?: HarnessModelCatalogEntry[] }>) {
+        if (!h?.ready || !h.name) continue
+        const providerType = EDGE_HARNESS_TO_PROVIDER[h.name]
+        if (!providerType || !Array.isArray(h.models)) continue
+        const map = byProvider[providerType] ?? (byProvider[providerType] = new Map())
+        for (const m of h.models) {
+          const id = (m?.id ?? '').trim()
+          if (!id || map.has(id)) continue
+          map.set(id, {
+            id,
+            ...(m.displayName?.trim() ? { displayName: m.displayName.trim() } : {}),
+            ...(Array.isArray(m.reasoningEfforts) && m.reasoningEfforts.length ? { reasoningEfforts: m.reasoningEfforts } : {}),
+            ...(m.defaultReasoningEffort?.trim() ? { defaultReasoningEffort: m.defaultReasoningEffort.trim() } : {}),
+          })
+        }
+      }
+    }
+    const out: Record<string, HarnessModelCatalogEntry[]> = {}
+    for (const [providerType, map] of Object.entries(byProvider)) {
+      out[providerType] = Array.from(map.values())
+    }
+    return out
+  },
+
+  // ---- providers ------------------------------------------------------------
   async listProviders(): Promise<ModelProvider[]> {
     return (await kube().listAll<Raw>(PROVIDERS)).map(provider)
   },

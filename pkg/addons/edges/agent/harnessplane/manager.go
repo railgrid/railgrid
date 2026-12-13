@@ -545,6 +545,9 @@ func (m *Manager) Statuses() []HarnessStatus {
 			status.Version = observed.Version
 			status.Ready = observed.Ready && c.supervised()
 			status.HostAuth = observed.HostAuth
+			if status.Ready {
+				status.Models = observed.Models
+			}
 			if !status.Ready && len(status.Reasons) == 0 {
 				status.Reasons = observed.Reasons
 			}

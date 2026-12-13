@@ -190,6 +190,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	if err := conn.notify("initialized", map[string]any{}); err != nil {
 		return info, err
 	}
+	info.Models = probeCodexModels(ctx, conn, handler)
 	return infoWithReady(info), nil
 }
 

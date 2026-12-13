@@ -250,6 +250,11 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	if _, err := a.permissionMode(); err != nil {
 		info.Reasons = append(info.Reasons, err.Error())
 	}
+	info.Models = []harness.Model{
+		{ID: "opus", DisplayName: "Claude Opus"},
+		{ID: "sonnet", DisplayName: "Claude Sonnet"},
+		{ID: "haiku", DisplayName: "Claude Haiku"},
+	}
 	info.Ready = len(info.Reasons) == 0
 	return info, nil
 }
