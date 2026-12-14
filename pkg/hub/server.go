@@ -375,6 +375,14 @@ func (s *Server) Run(ctx context.Context) error {
 	virtualWorkspaces = append(virtualWorkspaces, management.NamedVirtualWorkspaces(
 		management.New(management.Options{Users: s.opts.ManagementUsers}, userClient, bootstrapper, tenancyManager).
 			WithPlatformServices(managementClientset.ManagementV1alpha1(), bootstrapper))...)
+	// The add-ons the hub hosts, each at /services/<name> and acting as
+	// itself: kcp forwards their verbs here because their EndpointSlices say
+	// so, not through the front proxy's mappings.
+	hosted, err := s.startHostedAddons(ctx)
+	if err != nil {
+		return err
+	}
+	virtualWorkspaces = append(virtualWorkspaces, hosted.virtualWorkspaces...)
 	// The web console, at the root of the hub's public address.
 	var web http.Handler
 	if console, err := portal.New(portal.Options{DevURL: s.opts.PortalDevURL, APIURL: s.opts.APIURL, FrameSources: s.opts.PortalFrameSources, AddonUI: bootstrapper.CoreAddonUI, OrganizationAddons: organizationAddons}); err != nil {
@@ -528,7 +536,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// kcp forwards its /services paths to; the public one serves the console.
 	serverErrCh := make(chan error, 2)
 	go func() {
-		if err := s.runRootAPIServer(ctx, bootstrapper.ControllersConfig(), virtualWorkspaces); err != nil {
+		if err := s.runRootAPIServer(ctx, bootstrapper.ControllersConfig(), virtualWorkspaces, hosted); err != nil {
 			serverErrCh <- fmt.Errorf("virtual workspace server: %w", err)
 			return
 		}

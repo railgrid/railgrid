@@ -28,6 +28,7 @@ Markdown, and all are required.
 | `pull-railgrid-v2-test` | Go unit tests with `-race` | `make test GOFLAGS=-race` |
 | `pull-railgrid-v2-portal` | portal build and type check, hub with the portal embedded, portal unit tests | `make build-hub-portal test-portal` |
 | `pull-railgrid-v2-e2e` | the end-to-end suite | `make e2e` |
+| `pull-railgrid-v2-e2e-hosted` | the hosted add-ons' end-to-end tests with the hub running them in-process (`placement: Hub`) | `make e2e-hosted` |
 
 ## The e2e suite
 

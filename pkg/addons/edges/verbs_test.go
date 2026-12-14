@@ -16,6 +16,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/agents"
@@ -99,22 +100,32 @@ func TestEndpointSliceCRDIsTheKindTheExportNames(t *testing.T) {
 }
 
 // The whole HTTP surface: health, what kcp forwards (the verbs, the agent
-// tunnel, the micro-frontend's files), and nothing else.
+// tunnel, the micro-frontend's files), and nothing else, on a server of its
+// own and hosted at /services/edges alike.
 func TestRoutes(t *testing.T) {
+	for _, prefix := range []string{"", "/services/edges"} {
+		t.Run("prefix="+prefix, func(t *testing.T) { testRoutes(t, prefix) })
+	}
+}
+
+func testRoutes(t *testing.T, prefix string) {
 	conns, bound := tunnel.NewConnManager(), clustertest.New("11tcw27t4rdtnacy", clustertest.Reviews{})
-	server, err := newServer(serverOptions{
-		verbs: edgesvw.New(edgesvw.Options{
-			Conns: conns, Clusters: bound,
-			Agents: agents.New(agents.Options{Conns: conns, Clusters: bound}).Handler(),
-			UI:     fstest.MapFS{"main.js": {Data: []byte("bundle")}},
-		}),
+	verbs := edgesvw.New(edgesvw.Options{
+		Conns: conns, Clusters: bound,
+		Agents:     agents.New(agents.Options{Conns: conns, Clusters: bound}).Handler(),
+		UI:         fstest.MapFS{"main.js": {Data: []byte("bundle")}},
+		PathPrefix: prefix,
+	})
+	server, err := virtualworkspace.New(virtualworkspace.Options{
+		Name:              "edges",
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{verbs.VirtualWorkspace(nil)},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler := server.Handler()
 
-	api := "/clusters/11tcw27t4rdtnacy/apis/" + edgesv1alpha1.GroupName + "/" + edgesv1alpha1.Version
+	api := prefix + "/clusters/11tcw27t4rdtnacy/apis/" + edgesv1alpha1.GroupName + "/" + edgesv1alpha1.Version
 	// Health is the API server's own, and readiness includes each virtual
 	// workspace's. (Its post-start hooks run only once the server runs.)
 	rec := httptest.NewRecorder()
@@ -125,7 +136,7 @@ func TestRoutes(t *testing.T) {
 		}
 	}
 
-	for path, want := range map[string]int{
+	routes := map[string]int{
 		// What kcp forwards, with nothing saying who asked: each reached
 		// the gate. The agent's tunnel and the micro-frontend are resources
 		// like the verbs.
@@ -143,7 +154,12 @@ func TestRoutes(t *testing.T) {
 		"/api/edges":  http.StatusForbidden,
 		"/clusters":   http.StatusForbidden,
 		"/agentproxy": http.StatusForbidden,
-	} {
+	}
+	if prefix != "" {
+		// Hosted, the add-on is only at its prefix.
+		routes["/clusters/11tcw27t4rdtnacy/apis/"+edgesv1alpha1.GroupName+"/"+edgesv1alpha1.Version+"/linuxservers/edge-1/ssh"] = http.StatusForbidden
+	}
+	for path, want := range routes {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != want {

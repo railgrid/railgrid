@@ -96,6 +96,50 @@ port and listeners, whether it has a database or durable files or runs on a
 RuntimeCluster, and every flag and environment variable of its `init` and
 `serve`. `catalog_test.go` checks those names against the add-ons' source.
 
+### Placement: a server of its own, or inside the hub
+
+`spec.placement` is `Dedicated` (the default: the Deployment above) or `Hub`.
+With `Hub`, the add-on runs inside the hub's process, at `/services/<name>` of
+the hub's virtual workspace listener, and has no pod of its own.
+
+- The add-on controller renders what the add-on needs of the hub's pod (its
+  environment, its Secrets as volumes, scratch space for its data
+  directories) into a ConfigMap, `<platform>-addon-<name>-hosted`, labelled
+  `operator.railgrid.ai/hosted-in=<platform>`.
+- The hub sub-reconciler merges those ConfigMaps into the hub's pod and
+  passes `--hosted-addons`, `--hosted-addon-kubeconfig` and
+  `--addon-kcp-client-ca-file`. It records `<name>=<hash>` of each one in the
+  pod template annotation `operator.railgrid.ai/hosted-addons`.
+  - What two add-ons share (the Platform's public CA bundle, the variables
+    every add-on gets alike) goes on the pod once.
+  - An add-on whose variable, volume or mount path the hub or another hosted
+    add-on has set differently is left out. The hub's `HubReady` message says
+    which one and why.
+- A hosted add-on runs at the hub's replica count, with no volume. Its
+  configuration has to allow that count (and at least two when it keeps
+  durable files: they go to the object store). Otherwise `Available` is
+  `ReplicasNotAllowed` and the hub is not asked to host it.
+- Changing the placement brings the new placement up first, then `init`
+  points kcp at it, then the old one goes. Each move rolls the hub, and so
+  does any change to a hosted add-on. With a kcp of its own and two or more
+  hub replicas, nothing goes unserved. With embedded kcp, the hub is kcp, so
+  that rollout restarts the platform (`test/e2e/operator` measures how long
+  the tenant's loads fail during a move):
+  - **Into the hub:** the ConfigMap is written and the hub rolls out with it
+    (`MovingToHub`, the old server still serving). Once a rolled-out hub
+    template names the add-on, `init` registers
+    `<hub backend URL>/services/<name>`. Once that is registered, the
+    Deployment is deleted (`ServedByHub`).
+  - **Out of the hub:** the Deployment comes up while the hub serves
+    (`MovingOutOfHub`). Once it is available, `init` registers the Service's
+    URL, and only then is the ConfigMap deleted, which rolls the hub without
+    the add-on.
+- The add-on's Service stays in either placement and selects the hub's pods
+  while the hub serves, so a public listener (agents' webhooks) keeps its
+  route.
+- Only add-ons of the catalog can be hosted: the hub binary carries their
+  code (`spec.custom` requires `Dedicated`).
+
 ## RuntimeCluster
 
 A RuntimeCluster is one of two kinds, exactly one of:

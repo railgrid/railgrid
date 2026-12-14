@@ -96,6 +96,9 @@ type Options struct {
 	UI fs.FS
 	// Ready reports whether the add-on can serve.
 	Ready func() error
+	// PathPrefix is where the add-on is mounted on its server
+	// (virtualworkspace.WorkspacesOptions.PathPrefix).
+	PathPrefix string
 }
 
 // Server answers what kcp forwards to the ai add-on.
@@ -109,11 +112,12 @@ func New(opts Options) *Server { return &Server{opts: opts} }
 // VirtualWorkspace is the ai add-on's API, as kcp forwards it.
 func (s *Server) VirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
 	return virtualworkspace.Workspaces(Name, s, virtualworkspace.WorkspacesOptions{
-		Group:     aiv1alpha1.GroupName,
-		Resources: []string{ResourceMCP},
-		UI:        s.opts.UI,
-		Reviewer:  s.opts.Reviewer,
-		Ready:     s.opts.Ready,
+		Group:      aiv1alpha1.GroupName,
+		Resources:  []string{ResourceMCP},
+		UI:         s.opts.UI,
+		Reviewer:   s.opts.Reviewer,
+		Ready:      s.opts.Ready,
+		PathPrefix: s.opts.PathPrefix,
 	})
 }
 

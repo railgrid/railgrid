@@ -69,7 +69,7 @@ const (
 	tmpMount  = "/tmp"
 
 	hubTLSVolume = "hub-tls"
-	hubTLSMount  = "/etc/railgrid/hub-tls"
+	hubTLSMount  = resources.HubTLSDir
 
 	kcpTLSVolume = "kcp-tls"
 	kcpTLSMount  = "/etc/railgrid/kcp-tls"
@@ -258,6 +258,8 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 	for _, source := range append(slices.Clone(in.appFrameSources), hub.PortalFrameSources...) {
 		args = append(args, "--portal-frame-source="+source)
 	}
+	// The add-ons the hub runs in-process, at /services/<name>.
+	args = append(args, hostedArgs(in.hosted)...)
 	// Last, so that what the administrator writes wins over the above.
 	return append(args, hub.ExtraArgs...)
 }
@@ -466,6 +468,13 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 	annotations["prometheus.io/scrape"] = "true"
 	annotations["prometheus.io/port"] = strconv.Itoa(metricsPort)
 	annotations["prometheus.io/path"] = "/metrics"
+	// Which add-ons the pods host, at which hash: a changed add-on rolls the
+	// hub, and the add-on controller reads here when the hub serves it.
+	if len(in.hosted) > 0 {
+		annotations[resources.AnnotationHostedAddons] = hostedHashes(in.hosted)
+	} else {
+		delete(annotations, resources.AnnotationHostedAddons)
+	}
 
 	secretVolume := func(name, secretName string, items ...corev1.KeyToPath) corev1.Volume {
 		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
@@ -549,6 +558,10 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 		// those as well: Go reads every file of the directories SSL_CERT_DIR
 		// lists, after the image's own bundle.
 		env = append(env, corev1.EnvVar{Name: "SSL_CERT_DIR", Value: systemCertDir + ":" + identityCAMount})
+	}
+
+	for _, h := range in.hosted {
+		env, volumes, mounts = mergeHosted(env, volumes, mounts, h)
 	}
 
 	containerResources := hub.Resources

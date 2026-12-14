@@ -174,6 +174,9 @@ type Options struct {
 	Ready func() error
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+	// PathPrefix is where the add-on is mounted on its server
+	// (virtualworkspace.WorkspacesOptions.PathPrefix).
+	PathPrefix string
 }
 
 // Server answers what kcp forwards to the agents add-on.
@@ -202,11 +205,12 @@ func (s *Server) now() time.Time {
 // VirtualWorkspace is the agents add-on's API, as kcp forwards it.
 func (s *Server) VirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
 	return virtualworkspace.Workspaces(Name, s, virtualworkspace.WorkspacesOptions{
-		Group:     agentsv1alpha1.GroupName,
-		Resources: []string{ResourceMCP, ResourceAgentTemplates},
-		UI:        s.opts.UI,
-		Reviewer:  s.opts.Reviewer,
-		Ready:     s.opts.Ready,
+		Group:      agentsv1alpha1.GroupName,
+		Resources:  []string{ResourceMCP, ResourceAgentTemplates},
+		UI:         s.opts.UI,
+		Reviewer:   s.opts.Reviewer,
+		Ready:      s.opts.Ready,
+		PathPrefix: s.opts.PathPrefix,
 	})
 }
 

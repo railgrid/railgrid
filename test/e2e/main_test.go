@@ -35,6 +35,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -48,6 +50,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclientset "github.com/railgrid/railgrid/pkg/client/clientset/versioned"
@@ -87,7 +90,30 @@ var hub struct {
 	// sends an add-on no credential, so it presents a client certificate,
 	// and an add-on serves TLS to be presented one.
 	addons *vwtest.Certificates
+	// listen is the hub's virtual workspace listener, where kcp forwards
+	// /services and, in hosted mode, the hosted add-ons.
+	listen string
 }
+
+// hostedAddonsEnv names the add-ons the hub runs in-process (comma
+// separated): the suite runs their init before the hub hosts them, as the
+// operator does, and their tests use the hub instead of starting a server.
+const hostedAddonsEnv = "RAILGRID_E2E_HOSTED_ADDONS"
+
+// hostable are the add-ons the suite can have the hub host: their binary
+// (for init) and workspace.
+var hostable = map[string]struct{ binaryEnv, defaultBinary, workspace string }{
+	edgesAddon: {edgesBinaryEnv, defaultEdgesBinary, edgesWorkspace},
+}
+
+// hostedAddons are the add-ons the hub hosts in this run.
+var hostedAddons = map[string]bool{}
+
+// hosted says whether the hub hosts the add-on name in this run.
+func hosted(name string) bool { return hostedAddons[name] }
+
+// hostedAddonURL is where kcp reaches an add-on the hub hosts.
+func hostedAddonURL(name string) string { return hub.listen + "/services/" + name }
 
 // The identities the hub knows, one static token each.
 var tokens = []string{"e2e-alice", "e2e-bob", "e2e-carol", "e2e-dave"}
@@ -140,9 +166,20 @@ func run(m *testing.M) int {
 	hub.url = fmt.Sprintf("https://127.0.0.1:%d", kcpPort)
 	hub.console = fmt.Sprintf("https://127.0.0.1:%d", webPort)
 	hub.adminKubeconfig = filepath.Join(dir, "kcp", "admin.kubeconfig")
+	hub.listen = fmt.Sprintf("https://127.0.0.1:%d", hubPort)
 	if hub.addons, err = vwtest.Generate(dir); err != nil {
 		fmt.Fprintln(os.Stderr, "e2e: the add-ons' certificates:", err)
 		return 1
+	}
+	for _, name := range strings.Split(os.Getenv(hostedAddonsEnv), ",") {
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		if _, ok := hostable[name]; !ok {
+			fmt.Fprintf(os.Stderr, "e2e: %s names %s, which the suite cannot have the hub host\n", hostedAddonsEnv, name)
+			return 1
+		}
+		hostedAddons[name] = true
 	}
 
 	args := []string{
@@ -173,26 +210,24 @@ func run(m *testing.M) int {
 		args = append(args, "--static-auth-token="+token)
 	}
 	args = append(args, "--static-auth-token="+managerToken, "--management-users="+identity.NewStaticToken(managerToken).RBACIdentity)
-	cmd := exec.Command(binary, args...)
-	cmd.Dir = dir
-	cmd.Stdout, cmd.Stderr = logFile, logFile
-	if err := cmd.Start(); err != nil {
-		fmt.Fprintln(os.Stderr, "e2e: starting the hub:", err)
+	if len(hostedAddons) > 0 {
+		// kcp verifies the hub as it does an add-on's server: the hub
+		// serves with a certificate of the add-ons' authority.
+		args = append(args, "--serving-cert-file="+hub.addons.ServingCertFile, "--serving-key-file="+hub.addons.ServingKeyFile)
+	}
+	readyz := hub.listen + "/readyz"
+
+	started, err := startHub(binary, dir, args, nil, logFile)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "e2e:", err)
 		return 1
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
-	defer func() {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-exited:
-		case <-time.After(30 * time.Second):
-			_ = cmd.Process.Kill()
-		}
-	}()
+	defer func() { started.stop() }()
 
 	code := 1
-	if err := waitForHub(fmt.Sprintf("https://127.0.0.1:%d/readyz", hubPort), exited); err != nil {
+	if err := waitForHub(readyz, started.exited); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e:", err)
+	} else if err := hostAddons(binary, dir, args, logFile, &started, readyz); err != nil {
 		fmt.Fprintln(os.Stderr, "e2e:", err)
 	} else {
 		code = m.Run()
@@ -201,6 +236,107 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "\ne2e: the end of the hub log (%s):\n%s\n", logPath, tail(logPath, 40))
 	}
 	return code
+}
+
+// runningHub is a hub process the suite started.
+type runningHub struct {
+	cmd    *exec.Cmd
+	exited chan error
+}
+
+func startHub(binary, dir string, args, env []string, log *os.File) (runningHub, error) {
+	cmd := exec.Command(binary, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		return runningHub{}, fmt.Errorf("starting the hub: %w", err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	return runningHub{cmd: cmd, exited: exited}, nil
+}
+
+func (h runningHub) stop() {
+	_ = h.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-h.exited:
+	case <-time.After(30 * time.Second):
+		_ = h.cmd.Process.Kill()
+	}
+}
+
+// hostAddons has the hub host the add-ons of this run, as the operator
+// does: each add-on's init registers the hub's address for it and writes
+// the kubeconfig it runs with, and the hub is restarted with them. kcp's
+// data is on disk and outlives the restart.
+func hostAddons(binary, dir string, args []string, log *os.File, running *runningHub, readyz string) error {
+	if len(hostedAddons) == 0 {
+		return nil
+	}
+	var names, kubeconfigs []string
+	for name := range hostedAddons {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		spec := hostable[name]
+		addonBinary := os.Getenv(spec.binaryEnv)
+		if addonBinary == "" {
+			addonBinary = spec.defaultBinary
+		}
+		addonBinary, err := filepath.Abs(addonBinary)
+		if err != nil {
+			return err
+		}
+		author, err := addonAuthorKubeconfig(dir, name, spec.workspace)
+		if err != nil {
+			return err
+		}
+		kubeconfig := filepath.Join(dir, name+"-hosted.kubeconfig")
+		init := exec.Command(addonBinary, "init", "--url", hostedAddonURL(name), "--write-kubeconfig", kubeconfig)
+		init.Env = append(os.Environ(), "KUBECONFIG="+author)
+		if out, err := init.CombinedOutput(); err != nil {
+			return fmt.Errorf("%s init for the hub to host it: %v\n%s", name, err, out)
+		}
+		kubeconfigs = append(kubeconfigs, name+"="+kubeconfig)
+	}
+
+	running.stop()
+	args = append(slices.Clone(args),
+		"--hosted-addons="+strings.Join(names, ","),
+		"--hosted-addon-kubeconfig="+strings.Join(kubeconfigs, ","),
+		"--addon-kcp-client-ca-file="+hub.addons.CAFile,
+	)
+	// What `make run-<name>` hands the add-on's server, the hub's process
+	// gets for the add-ons it hosts.
+	env := []string{"RAILGRID_HUB_EXTERNAL_URL=" + hub.url}
+	restarted, err := startHub(binary, dir, args, env, log)
+	if err != nil {
+		return err
+	}
+	*running = restarted
+	if err := waitForHub(readyz, restarted.exited); err != nil {
+		return fmt.Errorf("the hub hosting %s: %w", strings.Join(names, ", "), err)
+	}
+	return nil
+}
+
+// addonAuthorKubeconfig writes kcp's admin kubeconfig pointed at an
+// add-on's workspace, which its init runs with, and returns its path.
+func addonAuthorKubeconfig(dir, name, workspace string) (string, error) {
+	kubeconfig, err := clientcmd.LoadFromFile(hub.adminKubeconfig)
+	if err != nil {
+		return "", fmt.Errorf("loading kcp's admin kubeconfig: %w", err)
+	}
+	current := kubeconfig.Contexts[kubeconfig.CurrentContext]
+	admin := kubeconfig.Clusters[current.Cluster].DeepCopy()
+	admin.Server = hub.url + "/clusters/" + workspace
+	kubeconfig.Clusters["addon"] = admin
+	kubeconfig.Contexts["addon"] = &clientcmdapi.Context{Cluster: "addon", AuthInfo: current.AuthInfo}
+	kubeconfig.CurrentContext = "addon"
+	path := filepath.Join(dir, name+"-author.kubeconfig")
+	return path, clientcmd.WriteToFile(*kubeconfig, path)
 }
 
 // freePorts asks the kernel for n ports nobody is listening on.

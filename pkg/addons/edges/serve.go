@@ -4,41 +4,22 @@
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//	http://www.apache.org/licenses/LICENSE-2.0
+//     http://www.apache.org/licenses/LICENSE-2.0
 
 package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
-	"net"
-	"net/http"
 	"os"
-	"strconv"
-	"time"
 
-	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/client-go/discovery"
-
-	"github.com/go-logr/logr"
-	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
-	"k8s.io/klog/v2"
 
-	"github.com/railgrid/railgrid/pkg/addons/edges/agents"
-	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/edges/controllers"
-	edgescheme "github.com/railgrid/railgrid/pkg/addons/edges/scheme"
-	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
-	edgesvw "github.com/railgrid/railgrid/pkg/addons/edges/virtual-workspaces/edges"
+	edgesmodule "github.com/railgrid/railgrid/pkg/addons/edges/module"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
-	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
-	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
-	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
-	"github.com/railgrid/railgrid/pkg/addons/sdk/workspaces"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/module"
 )
 
 // serveOptions are the switches of `serve`. Each has a flag and an
@@ -52,7 +33,7 @@ type serveOptions struct {
 
 // allowUnverifiedEnvVar is the environment form of
 // --allow-unverified-ssh-host-key.
-const allowUnverifiedEnvVar = "RAILGRID_EDGES_ALLOW_UNVERIFIED_SSH_HOST_KEY"
+const allowUnverifiedEnvVar = edgesmodule.AllowUnverifiedEnvVar
 
 func parseServeOptions(args []string) (serveOptions, error) {
 	var opts serveOptions
@@ -65,192 +46,44 @@ func parseServeOptions(args []string) (serveOptions, error) {
 	// A malformed value is refused, not read as false: this switch decides
 	// whether SSH sessions verify the server at all, and a typo must not land
 	// on a different answer than the one asked for.
-	if raw, set := os.LookupEnv(allowUnverifiedEnvVar); set && raw != "" {
-		v, err := strconv.ParseBool(raw)
-		if err != nil {
-			return opts, fmt.Errorf("%s=%q is not a boolean: %w (use true or false)", allowUnverifiedEnvVar, raw, err)
-		}
-		opts.allowUnverifiedSSHHostKey = opts.allowUnverifiedSSHHostKey || v
+	v, err := edgesmodule.ParseAllowUnverified(os.Getenv(allowUnverifiedEnvVar))
+	if err != nil {
+		return opts, err
 	}
+	opts.allowUnverifiedSSHHostKey = opts.allowUnverifiedSSHHostKey || v
 	return opts, nil
 }
 
-// runServe runs the add-on until ctx ends: the tunnels, the two things it
-// serves, and the reconcilers.
+// runServe runs the add-on on a server of its own until ctx ends: the
+// dedicated placement. The hub runs the same module at /services/edges.
 func runServe(ctx context.Context, opts serveOptions) error {
-	log := klog.Background().WithName("edges")
-	if opts.allowUnverifiedSSHHostKey {
-		log.Info("WARNING: --allow-unverified-ssh-host-key is set: SSH sessions to LinuxServers with no known host key will NOT verify the server; pin spec.sshHostKey or let agents report keys, then remove the flag")
-	}
-
 	config, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("serve needs the kubeconfig `init --write-kubeconfig` wrote (set RAILGRID_PROVIDER_KUBECONFIG): %w", err)
 	}
-	hubURL, hubCA := os.Getenv("RAILGRID_HUB_EXTERNAL_URL"), hubCAData(log)
 
 	// Prometheus metrics on a listener of their own, never the serving port.
 	go metrics.Serve(ctx, metrics.ListenFromEnv())
 
-	conns := tunnel.NewConnManager()
-	// Everything below talks to kcp, and gives up if it cannot when it starts.
-	// kcp restarting is not a reason for the add-on to be down afterwards.
-	if err := waitForKCP(ctx, log, config); err != nil {
-		return err
-	}
-	startRegistry(ctx, log, config, conns)
-	conns.StartSweeper(ctx.Done())
-
-	clusters, err := workspaces.Start(ctx, config, edgesv1alpha1.APIExportName, edgescheme.NewScheme())
-	if err != nil {
-		return err
-	}
-	// Ready means this replica is watching every workspace that bound the
-	// export and, while it leads, that the reconcilers are too. A replica
-	// whose watches are dead is alive and not ready.
-	ready := &vwhealth.Readiness{}
-	ready.Attach("workspaces", clusters)
-	controllers.Start(ctx, config, conns, ready)
-
 	// The add-on's server is a virtual-workspace root API server, like the
-	// hub's: what kcp forwards is authenticated and authorized there, in the
-	// workspace it is for, before the verbs or the MCP endpoint see it. Edge
-	// agents come through kcp too, on their edge's proxy verb.
-	kinds, err := readtools.KindsFromExport(assets, "assets/kcp/apiexport.yaml", edgesv1alpha1.GroupName, edgesv1alpha1.Version)
-	if err != nil {
-		return fmt.Errorf("the add-on's kinds: %w", err)
-	}
-	verbs := edgesvw.New(edgesvw.Options{
-		Conns: conns, Clusters: clusters, HubExternalURL: hubURL,
-		AllowUnverifiedSSHHostKey: opts.allowUnverifiedSSHHostKey,
-		UI:                        portalFiles(),
-		Kinds:                     kinds,
-		Agents: agents.New(agents.Options{
-			Conns: conns, Clusters: clusters, HubExternalURL: hubURL, HubCAData: hubCA,
-		}).Handler(),
-	})
-	server, err := newServer(serverOptions{
-		addr:     ":" + envOr("PORT", "8088"),
-		certFile: os.Getenv("RAILGRID_EDGES_TLS_CERT_FILE"),
-		keyFile:  os.Getenv("RAILGRID_EDGES_TLS_KEY_FILE"),
+	// hub's, with
+	//
+	//	/clusters/   what kcp forwards: the verbs (the agents' tunnels among
+	//	             them), the mcp resource and the micro-frontend's files
+	//	             (ui), authenticated and authorized in the workspace they
+	//	             are for
+	//
+	// and the API server's own /healthz, /livez and /readyz.
+	return module.Serve(ctx, edgesmodule.New(edgesmodule.Options{AllowUnverifiedSSHHostKey: opts.allowUnverifiedSSHHostKey}), config, module.ServeOptions{
+		Addr:           ":" + envOr("PORT", "8088"),
+		KubeconfigPath: os.Getenv("RAILGRID_PROVIDER_KUBECONFIG"),
+		CertFile:       os.Getenv("RAILGRID_EDGES_TLS_CERT_FILE"),
+		KeyFile:        os.Getenv("RAILGRID_EDGES_TLS_KEY_FILE"),
 		// What kcp is known by when it forwards a request (kcp's
 		// --virtual-resource-endpoint-client-cert-file): the CA of that
 		// certificate. Without it, and TLS, nothing kcp forwards is served.
-		clientCAFile: os.Getenv("RAILGRID_EDGES_KCP_CLIENT_CA_FILE"),
-		verbs:        verbs,
-		ready:        ready.Check,
+		ClientCAFile: os.Getenv("RAILGRID_EDGES_KCP_CLIENT_CA_FILE"),
 	})
-	if err != nil {
-		return err
-	}
-	return server.Run(ctx)
-}
-
-// serverOptions are the parts of the add-on's server.
-type serverOptions struct {
-	addr              string
-	certFile, keyFile string
-	clientCAFile      string
-	verbs             *edgesvw.Server
-	ready             func() error
-}
-
-// newServer is the add-on's whole HTTP surface: a virtual-workspace root API
-// server, like the hub's, with
-//
-//	/clusters/   what kcp forwards: the verbs (the agents' tunnels among them),
-//	             the mcp resource and the micro-frontend's files (ui),
-//	             authenticated and authorized in the workspace they are for
-//
-// and the API server's own /healthz, /livez and /readyz.
-func newServer(opts serverOptions) (*virtualworkspace.Server, error) {
-	return virtualworkspace.New(virtualworkspace.Options{
-		Name: "edges",
-		Addr: opts.addr,
-		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
-			opts.verbs.VirtualWorkspace(opts.ready),
-		},
-		CertFile:     opts.certFile,
-		KeyFile:      opts.keyFile,
-		ClientCAFile: opts.clientCAFile,
-	})
-}
-
-// waitForKCP returns once the add-on's workspace answers, however long that
-// takes. It says so while it waits; only ctx ending stops it.
-func waitForKCP(ctx context.Context, log logr.Logger, config *rest.Config) error {
-	client, err := discovery.NewDiscoveryClientForConfig(config)
-	if err != nil {
-		return err
-	}
-	waited := false
-	return wait.PollUntilContextCancel(ctx, 2*time.Second, true, func(context.Context) (bool, error) {
-		if _, err := client.ServerVersion(); err != nil {
-			if !waited {
-				log.Info("Waiting for kcp to answer", "address", config.Host, "err", err.Error())
-				waited = true
-			}
-			return false, nil
-		}
-		if waited {
-			log.Info("kcp answers")
-		}
-		return true, nil
-	})
-}
-
-// startRegistry wires the tunnel registry: a Lease in the add-on workspace
-// per tunnel, claimed by the replica that holds it. The lifecycle reconciler
-// derives every edge's connectivity from those Leases.
-//
-// With POD_IP set the replicas also route between themselves: an agent dials
-// one replica, and the others reach its tunnel through that one, over a
-// listener only pods can reach (EDGES_INTERNAL_PORT).
-func startRegistry(ctx context.Context, log logr.Logger, config *rest.Config, conns *tunnel.ConnManager) {
-	replica := tunnel.SanitizeReplicaID(envOr("POD_NAME", hostname()))
-	podIP, port := os.Getenv("POD_IP"), envOr("EDGES_INTERNAL_PORT", "8090")
-	routed := podIP != "" && config.BearerToken != ""
-
-	address := "local/" + replica
-	if routed {
-		address = net.JoinHostPort(podIP, port)
-	}
-	registry, err := tunnel.NewRegistry(config, replica, address)
-	if err != nil {
-		log.Error(err, "no tunnel registry; edges will not report Connected", "replica", replica)
-		return
-	}
-	if !routed {
-		log.Info("one replica: tunnels are not routed between replicas (POD_IP unset)")
-		conns.SetRegistry(registry, "")
-		return
-	}
-	conns.SetRegistry(registry, config.BearerToken)
-	internal := &http.Server{Addr: ":" + port, Handler: conns.InternalHandler(), ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		log.Info("internal listener for peer replicas", "addr", internal.Addr, "replica", replica)
-		if err := listenAndServe(ctx, internal); err != nil {
-			log.Error(err, "internal listener failed; peer replicas cannot reach this one's tunnels")
-		}
-	}()
-}
-
-// listenAndServe serves until ctx ends, then shuts down.
-func listenAndServe(ctx context.Context, srv *http.Server) error {
-	failed := make(chan error, 1)
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			failed <- err
-		}
-	}()
-	select {
-	case err := <-failed:
-		return err
-	case <-ctx.Done():
-	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return srv.Shutdown(shutdown)
 }
 
 // loadConfig is the add-on's own kcp credential, for the add-on workspace:
@@ -264,34 +97,9 @@ func loadConfig() (*rest.Config, error) {
 	return rest.InClusterConfig()
 }
 
-// hubCAData is the CA bundle (PEM) of kcp's public address, which agents are
-// handed so they can verify it. From RAILGRID_HUB_CA_FILE (a path) or
-// RAILGRID_HUB_CA_DATA (PEM); neither means the system pool.
-func hubCAData(log logr.Logger) []byte {
-	if path := os.Getenv("RAILGRID_HUB_CA_FILE"); path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			log.Error(err, "RAILGRID_HUB_CA_FILE is set but unreadable")
-		}
-		return data
-	}
-	if data := os.Getenv("RAILGRID_HUB_CA_DATA"); data != "" {
-		return []byte(data)
-	}
-	return nil
-}
-
 func envOr(name, fallback string) string {
 	if value := os.Getenv(name); value != "" {
 		return value
 	}
 	return fallback
-}
-
-func hostname() string {
-	name, err := os.Hostname()
-	if err != nil {
-		return "replica"
-	}
-	return name
 }

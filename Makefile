@@ -405,7 +405,21 @@ E2E_TIMEOUT ?= 20m
 E2E_FLAGS ?=
 
 e2e: build-hub build-cli build-edges build-agent build-code build-quickstart build-quickstart-database build-quickstart-backend build-infrastructure build-ai build-agents ## Run the end-to-end suite against the hub binary (embedded kcp); the flavours' tests need RAILGRID_TEST_POSTGRES_URL (make run-postgres)
-	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CODE_BIN=$(abspath $(BINDIR))/railgrid-code RAILGRID_QUICKSTART_BIN=$(abspath $(BINDIR))/railgrid-quickstart RAILGRID_QUICKSTART_DATABASE_BIN=$(abspath $(BINDIR))/railgrid-quickstart-database RAILGRID_QUICKSTART_BACKEND_BIN=$(abspath $(BINDIR))/railgrid-quickstart-backend RAILGRID_INFRASTRUCTURE_BIN=$(abspath $(BINDIR))/railgrid-infrastructure RAILGRID_AI_BIN=$(abspath $(BINDIR))/railgrid-ai RAILGRID_AGENTS_BIN=$(abspath $(BINDIR))/railgrid-agents RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e
+	$(E2E_BINS) go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e
+
+E2E_BINS = RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CODE_BIN=$(abspath $(BINDIR))/railgrid-code RAILGRID_QUICKSTART_BIN=$(abspath $(BINDIR))/railgrid-quickstart RAILGRID_QUICKSTART_DATABASE_BIN=$(abspath $(BINDIR))/railgrid-quickstart-database RAILGRID_QUICKSTART_BACKEND_BIN=$(abspath $(BINDIR))/railgrid-quickstart-backend RAILGRID_INFRASTRUCTURE_BIN=$(abspath $(BINDIR))/railgrid-infrastructure RAILGRID_AI_BIN=$(abspath $(BINDIR))/railgrid-ai RAILGRID_AGENTS_BIN=$(abspath $(BINDIR))/railgrid-agents RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid
+
+# The same tests with the hub hosting add-ons in-process (PlatformAddon
+# spec.placement Hub): their init registers <hub>/services/<name>, the hub is
+# restarted to host them, and kcp forwards to it instead of to a server of the
+# add-on's own (test/e2e/main_test.go hostAddons). The hub embeds the hosted
+# add-ons' pages, so it is built after their micro-frontends.
+E2E_HOSTED_ADDONS ?= edges
+E2E_HOSTED_RUN ?= ^TestEdgesAddon$$
+.PHONY: e2e-hosted
+e2e-hosted: build-cli build-edges build-agent ## Run the e2e tests of the add-ons the hub hosts (E2E_HOSTED_ADDONS) with the hub hosting them
+	$(MAKE) build-hub
+	RAILGRID_E2E_HOSTED_ADDONS=$(E2E_HOSTED_ADDONS) $(E2E_BINS) go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) -run '$(E2E_HOSTED_RUN)' $(E2E_FLAGS) ./test/e2e
 
 lint: $(GOLANGCI_LINT) ## Run golangci-lint
 	$(GOLANGCI_LINT) run ./...

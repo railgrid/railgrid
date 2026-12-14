@@ -46,6 +46,7 @@ import (
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/endpoints/responsewriter"
 	genericapiserver "k8s.io/apiserver/pkg/server"
+	"k8s.io/apiserver/pkg/server/dynamiccertificates"
 	genericfilters "k8s.io/apiserver/pkg/server/filters"
 	genericoptions "k8s.io/apiserver/pkg/server/options"
 	"k8s.io/client-go/kubernetes"
@@ -68,7 +69,7 @@ const requestTimeout = 2 * time.Minute
 // ask kcp who a caller is. kcp forwards every /services path here; the
 // console is not one of them, it is the hub's own public listener
 // (webserver.go).
-func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, virtualWorkspaces []rootapiserver.NamedVirtualWorkspace) error {
+func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, virtualWorkspaces []rootapiserver.NamedVirtualWorkspace, hosted hostedAddons) error {
 	scheme := runtime.NewScheme()
 	metav1.AddToGroupVersion(scheme, schema.GroupVersion{Group: "", Version: "v1"})
 	recommended := genericapiserver.NewRecommendedConfig(serializer.NewCodecFactory(scheme))
@@ -107,12 +108,34 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	if err := serving.ApplyTo(&recommended.SecureServing, &recommended.LoopbackClientConfig); err != nil {
 		return fmt.Errorf("configuring serving: %w", err)
 	}
+	if len(hosted.prefixes) > 0 {
+		// kcp's client certificate is how a hosted add-on knows a request
+		// came from kcp. Asked for, not required: the hub's own callers
+		// present none, and the authenticator decides what one is worth.
+		clientCA, err := dynamiccertificates.NewDynamicCAContentFromFile("kcp-addon-client", s.opts.AddonKCPClientCAFile)
+		if err != nil {
+			return fmt.Errorf("--addon-kcp-client-ca-file: %w", err)
+		}
+		recommended.SecureServing.ClientCA = clientCA
+	}
 
-	recommended.Authentication.Authenticator, err = requestAuthenticator(kcpConfig)
+	own, err := requestAuthenticator(kcpConfig)
 	if err != nil {
 		return err
 	}
-	recommended.LongRunningFunc = longRunning
+	// A hosted add-on's request is authenticated as on the add-on's own
+	// server, by kcp's certificate and the caller kcp names; the hub's own
+	// as before. Which is which is decided by the path alone, before this.
+	recommended.Authentication.Authenticator, err = virtualworkspace.HostedAuthentication(own, s.opts.AddonKCPClientCAFile, nil)
+	if err != nil {
+		return err
+	}
+	// An add-on's verbs bound themselves: a tunnel, a stream or a tool call
+	// lasts as long as it needs, as on the add-on's own server.
+	recommended.LongRunningFunc = func(r *http.Request, info *genericapirequest.RequestInfo) bool {
+		return hosted.servesHostedAddon(r) || longRunning(r, info)
+	}
+	recommended.ReadyzChecks = append(recommended.ReadyzChecks, hosted.readyChecks...)
 
 	config, err := rootapiserver.NewConfig(recommended)
 	if err != nil {
@@ -125,6 +148,10 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	// kcp passes Impersonate-* headers through to the hub, and the virtual
 	// workspaces' authorizers would grant them to anyone they serve.
 	recommended.Authorization.Authorizer = virtualworkspace.RefuseImpersonation(recommended.Authorization.Authorizer)
+	// A hosted add-on's caller arrives with the groups kcp names, so no
+	// group (system:masters included) gets through without the add-on
+	// asking kcp, as on its own server.
+	recommended.Authorization.Authorizer = virtualworkspace.HostedAuthorization(recommended.Authorization.Authorizer, registered)
 	if err := frameworkoptions.NewAdmission().ApplyTo(&recommended.Config, registered); err != nil {
 		return err
 	}

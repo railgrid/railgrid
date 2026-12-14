@@ -28,23 +28,6 @@ import (
 //go:embed assets
 var assets embed.FS
 
-// portalDist is the add-on's micro-frontend: the build of portal/, one
-// main.js the console loads and runs as <railgrid-addon-infrastructure>.
-// `make build-infrastructure` builds it first; a binary built without it
-// serves no UI.
-//
-//go:embed all:portal/dist
-var portalDist embed.FS
-
-// portalFiles is the built micro-frontend's files.
-func portalFiles() fs.FS {
-	files, err := fs.Sub(portalDist, "portal/dist")
-	if err != nil {
-		panic(err)
-	}
-	return files
-}
-
 func sub(dir string) fs.FS {
 	files, err := fs.Sub(assets, dir)
 	if err != nil {
