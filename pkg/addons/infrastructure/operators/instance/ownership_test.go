@@ -91,10 +91,8 @@ func tenantClient(t *testing.T, objects ...ctrlclient.Object) ctrlclient.Client 
 
 func runtimeClient(objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		ownGVR:     "WebAppList",
-		podsGVR:    "PodList",
-		jobsGVR:    "JobList",
-		secretsGVR: "SecretList",
+		ownGVR:    "WebAppList",
+		secretGVR: "SecretList",
 	}, objects...)
 }
 

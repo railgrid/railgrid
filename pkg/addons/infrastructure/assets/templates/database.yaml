@@ -29,8 +29,8 @@ spec:
     version: "16"
   agent:
     usage: |
-      Provisions only a PostgreSQL database: a credentials Secret, password
-      generator Job, StatefulSet, PVC, and ClusterIP Service. Choose this when an
+      Provisions only a PostgreSQL database: a credentials Secret with a
+      generated password, StatefulSet, PVC, and ClusterIP Service. Choose this when an
       app already has a runtime or development sandbox and needs a standalone
       relational database, without deploying a new web app stack, ingress, OAuth
       proxy, frontend, or backend.
@@ -111,13 +111,17 @@ spec:
       - name
   backendConfig:
     resources:
-      # Connection Secret. Non-sensitive fields are set here; the pwgen Job
-      # below fills password + a full postgres:// URI once.
+      # Connection Secret. Non-sensitive fields are set here; the platform
+      # generates password + a full postgres:// URI once, from the
+      # annotations, and never rotates them.
       - id: credentials
         template:
           apiVersion: v1
           kind: Secret
           metadata:
+            annotations:
+              generate.infrastructure.railgrid.ai/password: 'random:lowernum:24'
+              generate.infrastructure.railgrid.ai/uri: 'template:postgres://appuser:{{password}}@${schema.spec.name}-db:5432/appdb'
             name: ${schema.spec.name}-db-credentials
             namespace: default
           stringData:
@@ -125,74 +129,6 @@ spec:
             port: "5432"
             user: appuser
             dbname: appdb
-      - id: pwgenAccount
-        template:
-          apiVersion: v1
-          kind: ServiceAccount
-          metadata:
-            name: ${schema.spec.name}-db-pwgen
-            namespace: default
-      - id: pwgenRole
-        template:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: Role
-          metadata:
-            name: ${schema.spec.name}-db-pwgen
-            namespace: default
-          rules:
-            - apiGroups: [""]
-              resources: ["secrets"]
-              verbs: ["get", "patch"]
-      - id: pwgenBinding
-        template:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: RoleBinding
-          metadata:
-            name: ${schema.spec.name}-db-pwgen
-            namespace: default
-          roleRef:
-            apiGroup: rbac.authorization.k8s.io
-            kind: Role
-            name: ${pwgenRole.metadata.name}
-          subjects:
-            - kind: ServiceAccount
-              name: ${pwgenAccount.metadata.name}
-              namespace: default
-      # Mints a random password and a complete postgres:// URI into the
-      # credentials Secret. It no-ops when password already exists, so
-      # re-reconciles do not rotate credentials.
-      - id: pwgen
-        template:
-          apiVersion: batch/v1
-          kind: Job
-          metadata:
-            name: ${schema.spec.name}-db-pwgen
-            namespace: default
-          spec:
-            backoffLimit: 5
-            # No ttlSecondsAfterFinished: kro recreates a Job the TTL controller
-            # removed, so the Job would run again every TTL.
-            template:
-              spec:
-                serviceAccountName: ${pwgenAccount.metadata.name}
-                restartPolicy: OnFailure
-                containers:
-                  - name: pwgen
-                    image: bitnami/kubectl
-                    command:
-                      - /bin/sh
-                      - -c
-                      - |
-                        set -eu
-                        SECRET="${credentials.metadata.name}"
-                        if [ -z "$(kubectl get secret "$SECRET" -o jsonpath='{.data.password}' 2>/dev/null)" ]; then
-                          PW="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 24)"
-                          kubectl patch secret "$SECRET" --type merge \
-                            -p "{\"stringData\":{\"password\":\"$PW\",\"uri\":\"postgres://appuser:$PW@${schema.spec.name}-db:5432/appdb\"}}"
-                          echo "generated database credentials for $SECRET"
-                        else
-                          echo "database credentials already present for $SECRET"
-                        fi
       - id: statefulset
         template:
           apiVersion: apps/v1

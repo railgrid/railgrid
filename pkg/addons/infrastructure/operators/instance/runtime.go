@@ -714,21 +714,6 @@ func (c *Controller) finalize(ctx context.Context, tenantClient client.Client, t
 		}
 	}
 
-	// The development overlay's control-token Job is retained for the
-	// Instance's lifetime, and its succeeded pod/Job/Secret have outlived the runtime CR without
-	// ownerReferences. Clean those exact resources before dropping the
-	// Instance finalizer; an Instance whose template has no development block
-	// has none, and the cleanup finds nothing.
-	done, err := cleanupDevTokenResources(ctx, c.cfg.Runtime, instanceTemplateName(inst), ns, inst.GetName())
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("cleanup development token resources: %w", err)
-	}
-	if !done {
-		// The deletes are issued; the pods and Job are not watched here, so
-		// confirm on a short backoff before claiming the namespace is clean.
-		return ctrl.Result{RequeueAfter: time.Second}, nil
-	}
-
 	if err := c.deleteBridgedSecret(ctx, tenant, inst.GetNamespace(), inst.GetName()); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup bridged secret: %w", err)
 	}

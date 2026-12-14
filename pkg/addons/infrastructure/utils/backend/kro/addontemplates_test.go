@@ -31,6 +31,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/instancespec"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/networkpolicy"
+	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/secretgen"
 )
 
 // The add-on Templates are three plain YAML files that must agree on
@@ -250,7 +251,7 @@ func envNamed(container map[string]any, name string) map[string]any {
 // development overlay rewrites the add-on's workload and leaves every
 // database resource as it is, so the sandbox has a database of its own.
 func TestAddonDatabaseTemplatesWireTheDatabase(t *testing.T) {
-	dbResources := []string{"dbCredentials", "dbPwgenAccount", "dbPwgenRole", "dbPwgenBinding", "dbPwgen", "dbInit", "dbStatefulSet", "dbService", "dbNetworkPolicy"}
+	dbResources := []string{"dbCredentials", "dbInit", "dbStatefulSet", "dbService", "dbNetworkPolicy"}
 	for _, name := range databaseAddonTemplates {
 		t.Run(name, func(t *testing.T) {
 			rgd, err := buildRGD(decodeTemplate(t, readTemplateRaw(t, name)), testTokens())
@@ -366,10 +367,14 @@ func TestAddonDatabaseTemplatesWireTheDatabase(t *testing.T) {
 			if !mounted {
 				t.Error("the init script is not where the image runs it")
 			}
-			pwgen := mustJSON(t, findResource(t, rgd, "dbPwgen"))
-			for _, want := range []string{`admin-password`, `postgres://addon:$PW@`, `/addon?sslmode=disable`} {
-				if !strings.Contains(pwgen, want) {
-					t.Errorf("the generator does not write %s", want)
+			generated, _, _ := unstructured.NestedStringMap(findResource(t, rgd, "dbCredentials"), "template", "metadata", "annotations")
+			for key, want := range map[string]string{
+				"admin-password": "random:",
+				"password":       "random:",
+				"uri":            "template:postgres://addon:{{password}}@",
+			} {
+				if got := generated[secretgen.AnnotationPrefix+key]; !strings.HasPrefix(got, want) || (key == "uri" && !strings.HasSuffix(got, "/addon?sslmode=disable")) {
+					t.Errorf("the credentials Secret generates %s as %q, want %s…", key, got, want)
 				}
 			}
 

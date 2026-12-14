@@ -58,16 +58,15 @@ func TestSeedTemplatesBuildRGD(t *testing.T) {
 			if _, found, _ := unstructured.NestedSlice(rgd.Object, "spec", "resources"); !found {
 				t.Errorf("%s: RGD has no spec.resources", e.Name())
 			}
-			// A Job of the graph with a TTL is recreated by kro each time the
-			// TTL controller removes it, so a one-shot Job runs forever.
+			// Generated Secret values come from the generated-secret
+			// controller, not from a Job in the graph: kro recreates a
+			// completed Job its TTL removed, and one without a TTL stays
+			// in the namespace for good.
 			resources, _, _ := unstructured.NestedSlice(rgd.Object, "spec", "resources")
 			for _, r := range resources {
 				res, _ := r.(map[string]any)
-				if kind, _, _ := unstructured.NestedString(res, "template", "kind"); kind != "Job" {
-					continue
-				}
-				if _, found, _ := unstructured.NestedFieldNoCopy(res, "template", "spec", "ttlSecondsAfterFinished"); found {
-					t.Errorf("%s: Job %v sets ttlSecondsAfterFinished; kro would recreate and rerun it every TTL", e.Name(), res["id"])
+				if kind, _, _ := unstructured.NestedString(res, "template", "kind"); kind == "Job" {
+					t.Errorf("%s: graph declares Job %v", e.Name(), res["id"])
 				}
 			}
 			// No railgrid tokens may survive into the authored RGD.
@@ -241,7 +240,7 @@ func TestSeedTemplatesIncludeStandaloneDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildRGD(database): %v", err)
 	}
-	for _, id := range []string{"credentials", "pwgenAccount", "pwgenRole", "pwgenBinding", "pwgen", "statefulset", "service"} {
+	for _, id := range []string{"credentials", "statefulset", "service"} {
 		if findResource(t, rgd, id) == nil {
 			t.Fatalf("database template missing %s resource", id)
 		}
@@ -412,7 +411,7 @@ func TestSeedTemplatesInternalByDefaultServices(t *testing.T) {
 	// published. If a resource is added to the exposure path it belongs here.
 	exposureResources := []string{
 		"httpRoute", "oauthDeployment", "oauthService",
-		"oauthCookieSecret", "oauthPwgen", "oauthPwgenAccount", "oauthPwgenRole", "oauthPwgenBinding",
+		"oauthCookieSecret",
 	}
 	const gate = "${schema.spec.expose.enabled}"
 
