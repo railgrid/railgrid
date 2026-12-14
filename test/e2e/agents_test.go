@@ -273,13 +273,24 @@ func TestAgentsAddon(t *testing.T) {
 	ws := alice.cluster(t, teamCluster)
 
 	// An Agent gets its own ServiceAccount, recorded on its status, and says
-	// it cannot run: its Model is not there.
-	if _, err := ws.Resource(agentsGVR).Create(ctx, object("agents.ai.railgrid.ai/v1alpha1", "Agent", "helper", map[string]any{
-		"displayName": "Helper",
-		"runtime":     map[string]any{"type": "Model", "model": map[string]any{"modelRef": map[string]any{"name": "smart"}}},
-	}), metav1.CreateOptions{}); err != nil {
-		t.Fatalf("creating an Agent: %v", err)
-	}
+	// it cannot run: its Model is not there. alice may write Agents once the
+	// hub has granted the workspace's roles on the newly bound API, which it
+	// does after the binding: until then the create is Forbidden.
+	wait(t, "alice allowed to create an Agent", func(ctx context.Context) (bool, error) {
+		_, err := ws.Resource(agentsGVR).Create(ctx, object("agents.ai.railgrid.ai/v1alpha1", "Agent", "helper", map[string]any{
+			"displayName": "Helper",
+			"runtime":     map[string]any{"type": "Model", "model": map[string]any{"modelRef": map[string]any{"name": "smart"}}},
+		}), metav1.CreateOptions{})
+		switch {
+		case err == nil:
+			return true, nil
+		case apierrors.IsForbidden(err):
+			return false, err
+		default:
+			t.Fatalf("creating an Agent: %v", err)
+			return false, err
+		}
+	})
 	var account string
 	wait(t, "the Agent's ServiceAccount and conditions", func(ctx context.Context) (bool, error) {
 		agent, err := ws.Resource(agentsGVR).Get(ctx, "helper", metav1.GetOptions{})

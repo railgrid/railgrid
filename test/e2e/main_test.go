@@ -51,6 +51,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+	"k8s.io/utils/ptr"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclientset "github.com/railgrid/railgrid/pkg/client/clientset/versioned"
@@ -319,7 +320,50 @@ func hostAddons(binary, dir string, args []string, log *os.File, running *runnin
 	if err := waitForHub(readyz, restarted.exited); err != nil {
 		return fmt.Errorf("the hub hosting %s: %w", strings.Join(names, ", "), err)
 	}
+	// The hub that ran init held the controllers' lease. Its embedded kcp
+	// stops serving before the lease can be released, so the restarted hub
+	// is ready long before it runs the singleton controllers (organizations,
+	// add-on requests): it gets the lease only when the old one expires.
+	if err := waitForControllers(restarted); err != nil {
+		return fmt.Errorf("the hub hosting %s: %w", strings.Join(names, ", "), err)
+	}
 	return nil
+}
+
+// waitForControllers returns once running holds the hub's controllers
+// lease, which is when it runs the singleton controllers. The lease is
+// railgrid-hub-controllers in system:controllers, held as <host>_<pid>.
+func waitForControllers(running runningHub) error {
+	config, err := clientcmd.BuildConfigFromFlags("", hub.adminKubeconfig)
+	if err != nil {
+		return fmt.Errorf("loading kcp's admin kubeconfig: %w", err)
+	}
+	config.Host = hub.url + "/clusters/root:railgrid:system:controllers"
+	client, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		return err
+	}
+	suffix := fmt.Sprintf("_%d", running.cmd.Process.Pid)
+	deadline := time.Now().Add(eventually)
+	var last string
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-running.exited:
+			return fmt.Errorf("the hub exited while starting: %v", err)
+		default:
+		}
+		lease, err := client.CoordinationV1().Leases("railgrid-hub").Get(context.Background(), "railgrid-hub-controllers", metav1.GetOptions{})
+		switch {
+		case err != nil:
+			last = err.Error()
+		case lease.Spec.HolderIdentity != nil && strings.HasSuffix(*lease.Spec.HolderIdentity, suffix):
+			return nil
+		default:
+			last = fmt.Sprintf("the lease is held by %v", ptr.Deref(lease.Spec.HolderIdentity, "nobody"))
+		}
+		time.Sleep(time.Second)
+	}
+	return fmt.Errorf("the hub did not take the controllers' lease within %s: %s", eventually, last)
 }
 
 // addonAuthorKubeconfig writes kcp's admin kubeconfig pointed at an
