@@ -373,6 +373,26 @@ e2e-operator-test: ## Run test/e2e/operator against the cluster operator-e2e.sh 
 e2e-operator-down: ## Delete the operator's kind cluster and its state
 	hack/dev/operator-e2e.sh down
 
+# A whole railgrid on a kind cluster (railgrid-local), made by the operator
+# from this checkout: `railgrid local up` with the images built here under
+# LOCAL_VERSION and loaded into the cluster, and the chart of this checkout.
+# Every add-on of LOCAL_ADDONS is served by the hub. `railgrid local status`
+# says where it is and how to sign in.
+LOCAL_VERSION ?= local
+LOCAL_ADDONS ?= edges,code,infrastructure,ai,agents
+LOCAL_FLAGS ?=
+comma := ,
+.PHONY: local-up local-images local-down
+local-up: build-cli local-images ## Run a whole railgrid on a kind cluster, built from this checkout (LOCAL_ADDONS, LOCAL_FLAGS)
+	$(BINDIR)/railgrid local up --version $(LOCAL_VERSION) --load-images --chart $(OPERATOR_CHART) --addons $(LOCAL_ADDONS) $(LOCAL_FLAGS)
+
+local-images: ## Build the images local-up loads, tagged LOCAL_VERSION
+	$(MAKE) docker-build-operator docker-build-dex-release docker-build-hub \
+		$(addprefix docker-build-,$(subst $(comma), ,$(LOCAL_ADDONS))) VERSION=$(LOCAL_VERSION)
+
+local-down: build-cli ## Delete the kind cluster local-up made
+	$(BINDIR)/railgrid local down
+
 # --- Test / lint ---
 
 test: ## Run Go unit tests

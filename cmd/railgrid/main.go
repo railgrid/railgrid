@@ -18,15 +18,18 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/spf13/cobra"
+
 	edgescli "github.com/railgrid/railgrid/pkg/addons/edges/cli"
 	"github.com/railgrid/railgrid/pkg/cli"
+	"github.com/railgrid/railgrid/pkg/cli/local"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	root := cli.NewRoot(cli.Options{
-		Commands:    edgescli.Commands,
+		Commands:    append(edgescli.Commands, func(*cli.Session) *cobra.Command { return local.NewCommand() }),
 		KubeTargets: []func(context.Context, *cli.Workspace) ([]cli.KubeTarget, error){edgescli.KubeTargets},
 	})
 	if err := root.ExecuteContext(ctx); err != nil {
