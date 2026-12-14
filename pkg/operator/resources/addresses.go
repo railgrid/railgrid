@@ -82,3 +82,33 @@ func HubBackendHost(platform *operatorv1alpha1.Platform) string {
 func EmbeddedKCPURL(platform *operatorv1alpha1.Platform) string {
 	return fmt.Sprintf("https://%s:%d", ServiceHost(platform, HubServiceName(platform)), EmbeddedKCPPort)
 }
+
+// Metering's three servers listen on the ports contrib-metering's image
+// exposes; their Services use the same numbers.
+const (
+	// MeteringControllerPort is the controller's HTTP port: /healthz,
+	// /readyz, the operator API under /api/ and the portal.
+	MeteringControllerPort int32 = 8094
+	// MeteringWebhookPort is the enforcement webhook's TLS port.
+	MeteringWebhookPort int32 = 9443
+	// MeteringAuditPort is the audit sink's port, plain HTTP in-cluster.
+	MeteringAuditPort int32 = 9444
+)
+
+// MeteringControllerURL is where the hub and the operator reach metering's
+// controller: what init publishes as the portal URL.
+func MeteringControllerURL(platform *operatorv1alpha1.Platform) string {
+	return fmt.Sprintf("http://%s:%d", ServiceHost(platform, MeteringControllerName(platform)), MeteringControllerPort)
+}
+
+// MeteringWebhookURL is the enforcement webhook's address: what every kcp
+// shard's global validating webhook calls, and what init publishes.
+func MeteringWebhookURL(platform *operatorv1alpha1.Platform) string {
+	return fmt.Sprintf("https://%s:%d/validate", ServiceHost(platform, MeteringWebhookName(platform)), MeteringWebhookPort)
+}
+
+// MeteringAuditURL is the audit sink's address: every kcp shard's audit
+// webhook backend, and what init publishes.
+func MeteringAuditURL(platform *operatorv1alpha1.Platform) string {
+	return fmt.Sprintf("http://%s:%d/audit", ServiceHost(platform, MeteringAuditName(platform)), MeteringAuditPort)
+}

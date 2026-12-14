@@ -10,14 +10,16 @@ Install the exact server dependency in the app's server `package.json`:
 }
 ```
 
-For the `application` template, edit `api/package.json`. Once App Studio syncs
-the change, the API component installs dependencies and reloads the process
-automatically. A separate registry lookup or install command is unnecessary.
-A separate `restart_runtime` is unnecessary for this manifest change. Run
-`verify_development_runtime` to check sync and process health. If
-verification reports a blocker, use the API component's install and startup
-logs to diagnose it. Report any registry or install error and keep the pinned
-SDK. The production build uses the same manifest.
+For the `application` template, edit `api/package.json` and call
+`apps__sync_development`. Once Railgrid syncs the change, the API component
+installs dependencies and reloads the process automatically. A separate registry
+lookup or install command is unnecessary. A separate `apps__restart_development`
+is usually unnecessary for this manifest change. Run `apps__development_status`
+and `apps__development_logs` (or `apps__restart_development` if needed) to check
+sync and process health. If verification reports a blocker, use the API
+component's install and startup logs to diagnose it. Report any registry or
+install error and keep the pinned SDK. The production build uses the same
+manifest.
 
 ```js
 import express from 'express';
@@ -53,8 +55,10 @@ The user ID is the assertion's opaque `sub`. The optional signed `name` claim
 becomes `displayName`. Do not return or persist the assertion, use email as a
 key, or create a second auth cookie inside the app.
 
-Use `get_project_authentication` to confirm `enabled` for the project and
-`configured` and `runtimeReady` for development. Verify through the app's
+Inspect the project's `authentication` verb (`GET
+/apis/apps.ai.railgrid.ai/v1alpha1/projects/<name>/authentication`) or
+**Publishing / Authentication** settings to confirm `enabled` for the project
+and `configured` and `runtimeReady` for development. Verify through the app's
 preview URL so requests pass through the access gate. Check that `/api/me`
 returns 401 without an app session, returns the user's ID after sign-in, and
 returns 401 again after logout. Keep preview access requirements in place

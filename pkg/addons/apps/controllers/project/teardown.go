@@ -28,11 +28,9 @@ package project
 //     undone;
 //  2. delete the infrastructure Instances it owns (label and owner);
 //  3. delete its working copy and what the add-on's store keeps for it;
-//  4. purge what the assistant keeps outside kcp for it: its sessions'
-//     transcripts and its attachments (Reconciler.Conversations);
-//  5. release the finalizer.
+//  4. release the finalizer.
 //
-// The ServiceAccount of the project's identity, its Sessions and the Secrets
+// The ServiceAccount of the project's identity and the Secrets
 // the add-on wrote for it carry an owner reference to it, so kcp's garbage
 // collector removes them; nothing here has to.
 //
@@ -81,11 +79,6 @@ func (r *Reconciler) finalize(ctx context.Context, c client.Client, scope appswo
 	if r.Store != nil {
 		if err := r.Store.DeleteProject(ctx, store.Scope{Cluster: scope.Cluster, ProjectName: scope.ProjectName, ProjectUID: scope.ProjectUID}); err != nil {
 			return fmt.Errorf("deleting the project's stored rows: %w", err)
-		}
-	}
-	if r.Conversations != nil {
-		if err := r.Conversations(ctx, scope.Cluster, scope.ProjectName, scope.ProjectUID); err != nil {
-			return fmt.Errorf("purging the project's conversations: %w", err)
 		}
 	}
 	controllerutil.RemoveFinalizer(p, appsv1alpha1.ProjectFinalizer)

@@ -30,6 +30,8 @@ import (
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/catalog"
+	"github.com/railgrid/railgrid/pkg/operator/dbprovision"
+	"github.com/railgrid/railgrid/pkg/operator/jobrunner"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -59,7 +61,7 @@ func TestDatabaseIsProvisioned(t *testing.T) {
 	if !metav1.IsControlledBy(own, h.addon("my-addon")) {
 		t.Fatal("the database Secret is not owned by the PlatformAddon")
 	}
-	password := string(own.Data[databasePasswordKey])
+	password := string(own.Data[dbprovision.PasswordKey])
 	u, err := url.Parse(string(own.Data[resources.DatabaseURLKey]))
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +88,7 @@ func TestDatabaseIsProvisioned(t *testing.T) {
 		t.Fatalf("the admin URL must come from the Platform's Secret: %+v", env["ADMIN_DATABASE_URL"])
 	}
 	passwordRef := env["ADDON_PASSWORD"].ValueFrom
-	if passwordRef == nil || passwordRef.SecretKeyRef.Name != own.Name || passwordRef.SecretKeyRef.Key != databasePasswordKey {
+	if passwordRef == nil || passwordRef.SecretKeyRef.Name != own.Name || passwordRef.SecretKeyRef.Key != dbprovision.PasswordKey {
 		t.Fatalf("the add-on's password must come from its Secret: %+v", env["ADDON_PASSWORD"])
 	}
 	if env["ADDON_ROLE"].Value != "railgrid_my_addon" || env["ADDON_DATABASE"].Value != "railgrid_my_addon" {
@@ -104,7 +106,7 @@ func TestDatabaseIsProvisioned(t *testing.T) {
 	}
 	// Identifiers and the password are quoted by psql and the server.
 	for _, want := range []string{`:"role"`, `:'pass'`, `%I`, `\getenv pass ADDON_PASSWORD`} {
-		if !strings.Contains(provisionScript, want) {
+		if !strings.Contains(strings.Join(container.Command, " "), want) {
 			t.Fatalf("the script lacks %s", want)
 		}
 	}
@@ -112,7 +114,7 @@ func TestDatabaseIsProvisioned(t *testing.T) {
 	// Unchanged inputs: the same Job, the same password.
 	h.reconcile("my-addon")
 	h.get("railgrid-addon-my-addon-database", own)
-	if string(own.Data[databasePasswordKey]) != password || h.oneJob(componentDatabase).Name != job.Name {
+	if string(own.Data[dbprovision.PasswordKey]) != password || h.oneJob(componentDatabase).Name != job.Name {
 		t.Fatal("a second pass generated a password or a Job again")
 	}
 
@@ -162,7 +164,7 @@ func TestDatabaseProvisioningFailureAndAdminURL(t *testing.T) {
 		job := h.oneJob(componentDatabase)
 		// A pod's message is not shown for this Job, whatever it says.
 		if err := h.client.Create(t.Context(), &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "p", Labels: map[string]string{jobNameLabel: job.Name}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "p", Labels: map[string]string{jobrunner.NameLabel: job.Name}},
 			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
 				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 3, Message: "LINE 1: ALTER ROLE x PASSWORD 'leak'"}},
 			}}},
@@ -170,7 +172,7 @@ func TestDatabaseProvisioningFailureAndAdminURL(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.finish(job, batchv1.JobFailed)
-		if result := h.reconcile("my-addon"); result.RequeueAfter != jobRetryInterval {
+		if result := h.reconcile("my-addon"); result.RequeueAfter != jobrunner.RetryInterval {
 			t.Fatalf("got %v", result)
 		}
 		condition := h.wantCondition("my-addon", databaseReady, metav1.ConditionFalse, ReasonDatabaseProvisioningFailed)
@@ -240,8 +242,8 @@ func TestDatabaseIdentifierAndImage(t *testing.T) {
 	long := databaseIdentifier(addon)
 	other := testAddon("my-addon-y")
 	other.Spec.PlatformRef.Name = addon.Spec.PlatformRef.Name
-	if len(long) != maxIdentifierLength || long == databaseIdentifier(other) {
-		t.Fatalf("long names must be cut to %d and stay distinct: %q", maxIdentifierLength, long)
+	if len(long) != dbprovision.MaxIdentifierLength || long == databaseIdentifier(other) {
+		t.Fatalf("long names must be cut to %d and stay distinct: %q", dbprovision.MaxIdentifierLength, long)
 	}
 	if strings.ContainsFunc(long, func(c rune) bool { return !slices.Contains([]rune("abcdefghijklmnopqrstuvwxyz0123456789_"), c) }) {
 		t.Fatalf("unexpected character in %q", long)

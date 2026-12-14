@@ -158,7 +158,7 @@ type AddonBindingUIStatus struct {
 	// +optional
 	Author bool `json:"author,omitempty"`
 	// Development says the add-on was asked for as a development add-on
-	// (an App Studio project's sandbox): it runs for its authors alone, and
+	// (a project's sandbox): it runs for its authors alone, and
 	// cannot be approved for a workspace.
 	//
 	// +optional

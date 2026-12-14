@@ -1269,3 +1269,110 @@ func TestConsoleRoute(t *testing.T) {
 		t.Errorf("without a Gateway: %+v, want %s", result, ReasonGatewayNotConfigured)
 	}
 }
+
+// meteringShardConfig is what the kcp sub-reconciler writes for embedded kcp
+// to call metering.
+func meteringShardConfig(policy string) []client.Object {
+	return []client.Object{
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "railgrid-metering-shard"},
+			Data:       map[string]string{"admission.yaml": "a", "globalwebhook.yaml": "w", "audit-policy.yaml": policy},
+		},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "railgrid-metering-shard"},
+			Data:       map[string][]byte{"kubeconfig": []byte("k")},
+		},
+	}
+}
+
+var meteringFlags = []string{"--kcp-admission-config-file", "--kcp-audit-policy-file", "--kcp-audit-webhook-config-file"}
+
+func TestEmbeddedKCPCallsMetering(t *testing.T) {
+	p := newPlatform(embedded())
+	p.Spec.Metering = &operatorv1alpha1.PlatformMetering{Image: "metering:v1", DefaultPlan: "free"}
+
+	// Before the kcp sub-reconciler wrote the files there is nothing to
+	// start kcp with.
+	h := newHarness(t, adminSecret(""))
+	if result := h.reconcile(p); result.Ready || result.Reason != ReasonMeteringShardConfigNotFound {
+		t.Fatalf("got Ready=%v reason %q, want %s", result.Ready, result.Reason, ReasonMeteringShardConfigNotFound)
+	}
+
+	h = newHarness(t, append(meteringShardConfig("p"), adminSecret(""))...)
+	h.reconcile(p)
+	template := h.statefulSet().Spec.Template
+	assertArgs(t, hubArgs(t, template),
+		"--kcp-admission-config-file=/etc/railgrid/metering/admission.yaml",
+		"--kcp-audit-policy-file=/etc/railgrid/metering/audit-policy.yaml",
+		"--kcp-audit-webhook-config-file=/etc/railgrid/metering/audit-webhook.kubeconfig",
+		"--metering-default-plan=free",
+	)
+	var volume *corev1.Volume
+	for _, mount := range template.Spec.Containers[0].VolumeMounts {
+		if mount.MountPath != "/etc/railgrid/metering" {
+			continue
+		}
+		if !mount.ReadOnly {
+			t.Error("the metering files are mounted writable")
+		}
+		for i := range template.Spec.Volumes {
+			if template.Spec.Volumes[i].Name == mount.Name {
+				volume = &template.Spec.Volumes[i]
+			}
+		}
+	}
+	if volume == nil || volume.Projected == nil || len(volume.Projected.Sources) != 2 {
+		t.Fatalf("the metering files are not projected into /etc/railgrid/metering: %+v", volume)
+	}
+	configMap, secret := volume.Projected.Sources[0].ConfigMap, volume.Projected.Sources[1].Secret
+	if configMap == nil || configMap.Name != "railgrid-metering-shard" || len(configMap.Items) != 0 {
+		t.Errorf("projected ConfigMap = %+v, want all of railgrid-metering-shard", configMap)
+	}
+	if secret == nil || secret.Name != "railgrid-metering-shard" ||
+		!reflect.DeepEqual(secret.Items, []corev1.KeyToPath{{Key: "kubeconfig", Path: "audit-webhook.kubeconfig"}}) {
+		t.Errorf("projected Secret = %+v, want its kubeconfig as audit-webhook.kubeconfig", secret)
+	}
+	hash := template.Annotations[annotationMeteringHash]
+	if hash == "" {
+		t.Fatal("the pod template has no hash of the metering files")
+	}
+
+	// kcp reads the files once: a change rolls the pod.
+	var cm corev1.ConfigMap
+	h.get("railgrid-metering-shard", &cm)
+	cm.Data["audit-policy.yaml"] = "another policy"
+	if err := h.client.Update(context.Background(), &cm); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile(p)
+	if got := h.statefulSet().Spec.Template.Annotations[annotationMeteringHash]; got == hash || got == "" {
+		t.Error("a changed metering ConfigMap left the hash as it was")
+	}
+
+	// Without spec.metering the flags, the mount and the hash go.
+	p.Spec.Metering = nil
+	h.reconcile(p)
+	template = h.statefulSet().Spec.Template
+	assertNoArg(t, hubArgs(t, template), meteringFlags...)
+	for _, mount := range template.Spec.Containers[0].VolumeMounts {
+		if mount.MountPath == "/etc/railgrid/metering" {
+			t.Error("the metering files are still mounted")
+		}
+	}
+	if _, ok := template.Annotations[annotationMeteringHash]; ok {
+		t.Error("the metering hash is still on the pod template")
+	}
+}
+
+func TestOnlyEmbeddedKCPIsGivenMeteringFlags(t *testing.T) {
+	p := newPlatform(operatorKCP())
+	p.Spec.Metering = &operatorv1alpha1.PlatformMetering{Image: "metering:v1"}
+	h := newHarness(t, adminSecret("a kubeconfig"))
+	h.reconcile(p)
+	template := h.deployment().Spec.Template
+	// kcp-operator's shards are given the files; the hub runs no kcp.
+	assertNoArg(t, hubArgs(t, template), meteringFlags...)
+	if _, ok := template.Annotations[annotationMeteringHash]; ok {
+		t.Error("a hub without kcp carries the metering hash")
+	}
+}

@@ -74,7 +74,7 @@ const (
 	ProjectConditionDevelopmentSynced = "DevelopmentSynced"
 )
 
-// Project is one application in App Studio: the template its development
+// Project is one Railgrid application: the template its development
 // sandbox runs, the repository its source is in, the environments it runs
 // in, and the identity it acts as.
 //

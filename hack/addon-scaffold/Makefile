@@ -40,7 +40,7 @@ generate: $(CONTROLLER_GEN) ## Regenerate apis/*/zz_generated.deepcopy.go and cr
 	$(CONTROLLER_GEN) crd paths=./apis/... output:crd:artifacts:config=crds
 
 # generated: `make generate` for where the source must not be written (an
-# App Studio sandbox). In a file of its own, so a project made from an
+# a project sandbox). In a file of its own, so a project made from an
 # earlier scaffold can take it as it is.
 include generated.mk
 

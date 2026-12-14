@@ -48,6 +48,7 @@ import (
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/catalog"
+	"github.com/railgrid/railgrid/pkg/operator/jobrunner"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -1020,7 +1021,7 @@ func TestInitFailureIsReportedAndRetried(t *testing.T) {
 	h.reconcile("edges")
 	job := h.oneJob(componentInit)
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: job.Name + "-x", Labels: map[string]string{jobNameLabel: job.Name}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: job.Name + "-x", Labels: map[string]string{jobrunner.NameLabel: job.Name}},
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
 			Name: "init", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: "this workspace has no Addon \"edges\"\n"}},
 		}}},
@@ -1030,8 +1031,8 @@ func TestInitFailureIsReportedAndRetried(t *testing.T) {
 	}
 	h.finish(job, batchv1.JobFailed)
 
-	if result := h.reconcile("edges"); result.RequeueAfter != jobRetryInterval {
-		t.Fatalf("a failed Job is run again after %s, got %v", jobRetryInterval, result)
+	if result := h.reconcile("edges"); result.RequeueAfter != jobrunner.RetryInterval {
+		t.Fatalf("a failed Job is run again after %s, got %v", jobrunner.RetryInterval, result)
 	}
 	condition := h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonInitFailed)
 	for _, want := range []string{job.Name, "BackoffLimitExceeded", `this workspace has no Addon "edges"`} {
@@ -1044,13 +1045,13 @@ func TestInitFailureIsReportedAndRetried(t *testing.T) {
 	}
 
 	// Later the failed Job is deleted, and the pass after that makes it anew.
-	h.now = h.now.Add(jobRetryInterval + time.Second)
+	h.now = h.now.Add(jobrunner.RetryInterval + time.Second)
 	h.reconcile("edges")
 	if len(h.jobs(componentInit)) != 0 {
 		t.Fatal("the failed Job was not deleted for its retry")
 	}
 	h.reconcile("edges")
-	if again := h.oneJob(componentInit); again.Name != job.Name || finishedCondition(again) != nil {
+	if again := h.oneJob(componentInit); again.Name != job.Name || jobrunner.Finished(again) != nil {
 		t.Fatalf("the retry is Job %s", again.Name)
 	}
 	h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonInitRunning)

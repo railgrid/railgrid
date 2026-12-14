@@ -3,16 +3,19 @@ name: railgrid-auth
 description: Add sign-in, show my orders, and protect personal data with Railgrid Auth.
 ---
 
-Use Railgrid Auth for first-party sign-in to this App Studio project. It gives
+Use Railgrid Auth for first-party sign-in to this Railgrid project. It gives
 the app a stable, opaque user ID and an optional display name. It does not add
 organization membership or third-party identity providers.
 
-Before changing platform auth, call `get_project_authentication` to inspect the
-current project setting. Discussion, code examples, and loading this skill are
-read-only. Call `configure_project_authentication({"enabled":true})` only
-after the project owner explicitly asks to enable or set up Railgrid Auth. Do
-not change the setting because the user only asked how auth works or asked for
-an implementation discussion.
+Before changing platform auth, inspect the project's authentication setting in
+the console (**Publishing / Authentication** settings, or `GET
+/apis/apps.ai.railgrid.ai/v1alpha1/projects/<name>/authentication`). Discussion,
+code examples, and loading this skill are read-only. Enable Railgrid Auth
+(`POST /apis/apps.ai.railgrid.ai/v1alpha1/projects/<name>/authentication` with
+`{"enabled":true}` or via project settings) only after the project owner
+explicitly asks to enable or set up Railgrid Auth. Do not change the setting
+because the user only asked how auth works or asked for an implementation
+discussion.
 
 Use `supported`, `supportReason`, and `supportMessage` from that inspection
 before enabling. If `supportReason` is `pending`, explain that the Template

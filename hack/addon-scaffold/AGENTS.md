@@ -33,7 +33,7 @@ in the console (`portal/`) included.
    the running add-on.
 5. **Every failed edit is redone.** A file edit that was rejected (stale,
    text not found) changed nothing: read the file again and redo it, with
-   `replace_file` when much of the file changes. Before reporting, check
+   `apps__write_file` when much of the file changes. Before reporting, check
    each file you meant to change really changed.
 6. **Sandbox not ready?** If a command cannot run because the development
    sandbox is not ready (no runtime, not synced), say so once, wait, and try
@@ -175,7 +175,7 @@ time (leader election, handled by the SDK).
    kinds themselves, through kcp.
 5. Keep `make verify-generate vet test build` passing; CI runs exactly these.
 
-## Trying it in App Studio
+## Trying it in Railgrid
 
 A project made from the "Add-on" Template has a **development add-on**
 (`<project>-dev`, "<project> (dev)" in the catalog), served by the sandbox
@@ -184,14 +184,14 @@ CRD change restarts it, and it re-installs its API: within a few minutes
 the new kinds, verbs and tools are served in the project's workspace. Try
 them there: create an object and read its status, call a verb, or use the
 MCP tools (`<binding>__<tool>`). A change that does not compile stops the
-add-on until it does: `get_runtime_logs` shows the compiler's error, and
-`go build ./...` through `exec_command` shows it too.
+add-on until it does: `apps__development_logs` shows the compiler's error, and
+`go build ./...` through `apps__exec_development` shows it too.
 
 The pages rebuild without a restart: the sandbox runs `vite build --watch`
 on `portal/` and the add-on serves `portal/dist` from disk
 (`RAILGRID_ADDON_UI_DIR`), so a synced page change is in the console within
 seconds (the console loads each new build itself). A page that does not
-build shows in `get_runtime_logs`; `exec_command ["make","portal"]` also
+build shows in `apps__development_logs`; `apps__exec_development` (`["make", "portal"]`) also
 runs the typecheck, which the watcher skips. The console shows a
 development add-on's pages to its authors only.
 

@@ -262,10 +262,15 @@ test('AddonPage suppresses host thread-return fallback while claimed and restore
   assert.equal(page.addonOwnsThreadReturn.value, false)
 
   const ctx = page.context(page.getEpoch())
-  const release = ctx.agentThreadReturn?.claim()
+  const release1 = ctx.agentThreadReturn?.claim()
+  const release2 = ctx.agentThreadReturn?.claim()
   assert.equal(page.addonOwnsThreadReturn.value, true)
 
-  release?.()
+  // Overlapping claim release must preserve ownership while the first claim remains active.
+  release2?.()
+  assert.equal(page.addonOwnsThreadReturn.value, true)
+
+  release1?.()
   assert.equal(page.addonOwnsThreadReturn.value, false)
 })
 

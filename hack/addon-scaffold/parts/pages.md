@@ -67,7 +67,7 @@ Rules:
 6. **Dependencies.** Avoid new ones: vue, lucide-vue-next and portalkit
    cover pages. If one is unavoidable, `npm install` writes source, so in
    the sandbox run it in a copy and write the result with the file tools:
-   `exec_command ["sh","-c","rm -rf /tmp/p && cp -r portal /tmp/p && cd /tmp/p && npm install --package-lock-only <pkg> >/dev/null && cat package.json && echo === && cat package-lock.json"]`.
+   `apps__exec_development` with `argv: ["sh","-c","rm -rf /tmp/p && cp -r portal /tmp/p && cd /tmp/p && npm install --package-lock-only <pkg> >/dev/null && cat package.json && echo === && cat package-lock.json"]`.
 
 Add a page: a view in `portal/src/views/`, a case in `routes.ts`
 (`parseRoute`, `routePath`), its branch in `App.vue`, and, for a section of

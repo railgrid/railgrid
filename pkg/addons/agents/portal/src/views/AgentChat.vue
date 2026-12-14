@@ -17,18 +17,20 @@
 // AIModelReasoningPicker, strictly scoped to the Agent's configured models
 // (engine/plan.go). Skill commands use AgentRichComposer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
-import { ArrowDown, ArrowRight, BookOpen, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, Paperclip, Play, TriangleAlert } from 'lucide-vue-next'
+import { ArrowDown, ArrowRight, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, Play, TriangleAlert } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
 import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
 import AIConversationRail from '@portal/agentkit/AIConversationRail.vue'
 import RenameChatDialog from '@portal/agentkit/AIConversationRenameDialog.vue'
 import AIConversationStatus from '@portal/agentkit/AIConversationStatus.vue'
+import AIWelcomeHero from '@portal/agentkit/AIWelcomeHero.vue'
 import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
 import { parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
+import { welcomeFirstName as extractWelcomeFirstName } from '@portal/agentkit/welcome'
 import type { AgentWorkbenchSideQuestion } from '../agent-workbench'
 import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
 import {
@@ -79,6 +81,7 @@ import AgentBlockedState from '../components/AgentBlockedState.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
+import WorkspaceActionsNav from '../components/WorkspaceActionsNav.vue'
 import { isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
@@ -1617,6 +1620,17 @@ const skillsAvailable = computed(() =>
 const skillsUnavailableReason = computed(() =>
   (!skillsAvailable.value ? skillInputCapabilities.value?.reason : '') || '',
 )
+const composerAttachmentsUnavailableLabel = computed(() =>
+  !skillsAvailable.value ? 'Files & skills' : 'Files',
+)
+const composerAttachmentsUnavailableReason = computed(() => {
+  const fileReason = attachmentsUnavailable.value.trim()
+  const skillReason = !skillsAvailable.value ? skillsUnavailableReason.value.trim() : ''
+  if (fileReason && skillReason && skillReason !== fileReason) {
+    return `${fileReason} ${skillReason}`
+  }
+  return fileReason || skillReason
+})
 const enabledComposerSkills = computed<AgentKitSkill[]>(() => {
   if (!skillsAvailable.value || skillCatalogAgent.value !== props.name) return []
   return (skillCatalog.value?.skills ?? [])
@@ -2104,17 +2118,7 @@ watch(sessionID, () => { atBottom.value = true; scrollToBottom() })
 
 // ---- empty state welcome -----------------------------------------------------------------
 
-const welcomeFirstName = computed(() => {
-  const email = user.value?.email?.trim() ?? ''
-  const at = email.indexOf('@')
-  if (at > 0) {
-    const segment = email.slice(0, at).split(/[._+-]/)[0]
-    if (segment && /[a-zA-Z]/.test(segment)) {
-      return segment.charAt(0).toUpperCase() + segment.slice(1)
-    }
-  }
-  return ''
-})
+const welcomeFirstName = computed(() => extractWelcomeFirstName(null, user.value?.email))
 const welcomeProjectLabel = computed(() => {
   const projectName = (props.pendingProject ?? '').trim()
   if (!projectName) return ''
@@ -2607,28 +2611,16 @@ onBeforeUnmount(() => {
                 <section
                   v-else-if="messagesHasSnapshot && messages.length === 0"
                   class="agents-chat-welcome agents-chat-welcome--hero"
-                  :class="{ 'agents-chat-welcome--compact': compact }"
                   aria-label="Start a conversation"
                 >
-                  <svg class="agents-chat-welcome__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <defs>
-                      <linearGradient :id="domID('agents-welcome-mark')" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
-                        <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
-                        <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
-                      </linearGradient>
-                    </defs>
-                    <path
-                      d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
-                      fill="none"
-                      :stroke="`url(#${domID('agents-welcome-mark')})`"
-                      stroke-width="2.5"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                  <h2 class="agents-chat-welcome__heading">{{ welcomeHeading }}</h2>
-                  <p v-if="welcomeDescription" class="agents-chat-welcome__subtitle">{{ welcomeDescription }}</p>
-                  <slot name="empty-setup" />
+                  <AIWelcomeHero
+                    :heading="welcomeHeading"
+                    heading-tag="h2"
+                    :subtitle="welcomeDescription"
+                    :compact="compact"
+                  >
+                    <slot name="empty-setup" />
+                  </AIWelcomeHero>
                 </section>
                 <AIConversationStatus :label="conversationWorkingLabel" />
               </AITranscript>
@@ -2674,6 +2666,12 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="!sessionInputReady && !loadError" class="k-ai-composer-dock">
               <p class="muted agents-composer-readiness" role="status" aria-live="polite">Loading conversation…</p>
+            </div>
+            <div
+              v-if="!sessionID && !compact && !sideQuestion && !pendingProject && !showBlockedCard && agentReady && messagesHasSnapshot && messages.length === 0"
+              class="k-ai-composer-dock agents-chat-actions-dock"
+            >
+              <WorkspaceActionsNav :ctx="liveCtx" />
             </div>
             <form class="agents-composer k-ai-composer-dock" @submit.prevent="send">
               <div
@@ -2819,6 +2817,8 @@ onBeforeUnmount(() => {
                     :model-value="draft"
                     :content-parts="contentParts"
                     :attachments-available="!attachmentsUnavailable"
+                    :attachments-unavailable-reason="composerAttachmentsUnavailableReason"
+                    :attachments-unavailable-label="composerAttachmentsUnavailableLabel"
                     :skills="enabledComposerSkills"
                     :selected-skills="selectedComposerSkills"
                     :commands="composerCommands"
@@ -2831,6 +2831,7 @@ onBeforeUnmount(() => {
                     @update:model-value="draft = $event"
                     @update:content-parts="contentParts = $event"
                     @update:attachments-pending="attachmentsPending = $event"
+                    @attachment-unavailable="toast('info', $event)"
                     @manage-skills="emit('open-skills')"
                     @open-skill="emit('open-skills', $event)"
                     @invoke-command="handleComposerInvokeCommand"
@@ -2884,10 +2885,6 @@ onBeforeUnmount(() => {
                 </template>
                 <template v-if="showBlockedCard && composerHasContent" #footer>
                   <span class="agents-composer-draft-cue" data-agent-draft-cue>Draft saved — ready once resolved</span>
-                </template>
-                <template v-if="attachmentsUnavailable || (!skillsAvailable && skillsUnavailableReason)" #help>
-                  <span v-if="attachmentsUnavailable" class="agents-composer-note" role="status"><Paperclip :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ attachmentsUnavailable }}</span>
-                  <span v-if="!skillsAvailable && skillsUnavailableReason && skillsUnavailableReason !== attachmentsUnavailable" class="agents-composer-note" role="status"><BookOpen :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ skillsUnavailableReason }}</span>
                 </template>
               </AIComposer>
             </form>

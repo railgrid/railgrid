@@ -6,7 +6,7 @@ name: Build
 # whose first stage builds the pages. Pushes happen on main (latest +
 # sha-<commit>) and on v* tags (<tag> + latest); PRs run the checks only.
 #
-# The image is ghcr.io/<owner>/<repo>/addon. App Studio finds a commit's build
+# The image is ghcr.io/<owner>/<repo>/addon. Railgrid finds a commit's build
 # as the repository's package "<repo>/<component>" with a version tagged
 # sha-<full commit sha>; keep that shape. workflow_dispatch lets it re-run a
 # build without a code change.

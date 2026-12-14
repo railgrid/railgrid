@@ -157,10 +157,15 @@ func TestAIAddon(t *testing.T) {
 		if _, err := who.addonBindings(t, scope).Create(ctx, object(extensionsv1alpha1.SchemeGroupVersion.String(), "AddonBinding", aiAddon, nil), metav1.CreateOptions{}); err != nil {
 			t.Fatalf("binding the ai add-on in %s: %v", scope, err)
 		}
-		wait(t, "the permission claims of the binding in "+scope+" to apply", func(ctx context.Context) (bool, error) {
+		wait(t, "the binding in "+scope+" to be bound with its permission claims applied", func(ctx context.Context) (bool, error) {
 			binding, err := kcpAdmin(t, cluster).Resource(apiBindings).Get(ctx, aiAddon, metav1.GetOptions{})
 			if err != nil {
 				return false, err
+			}
+			// Claims apply before the bound APIs are established; until
+			// the binding is Bound, requests for its resources are denied.
+			if phase, _, _ := unstructured.NestedString(binding.Object, "status", "phase"); phase != "Bound" {
+				return false, nil
 			}
 			applied, _, _ := unstructured.NestedSlice(binding.Object, "status", "appliedPermissionClaims")
 			export, err := kcpAdmin(t, aiWorkspace).Resource(apiExportsGVR).Get(ctx, aiExport, metav1.GetOptions{})

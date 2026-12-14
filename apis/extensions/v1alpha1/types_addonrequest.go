@@ -59,7 +59,7 @@ const (
 	AddonRequestNameAnnotation = "extensions.railgrid.ai/addonrequest"
 	AddonRequestUIDAnnotation  = "extensions.railgrid.ai/addonrequest-uid"
 
-	// AddonRequestStageLabel says which of an App Studio project's add-ons
+	// AddonRequestStageLabel says which of a project's add-ons
 	// an AddonRequest asks for (pkg/addons/apps/utils/addonrequests).
 	// AddonRequestStageDevelopment is the one its development sandbox runs:
 	// the hub runs that add-on's micro-frontend for the add-on's authors

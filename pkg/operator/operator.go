@@ -48,6 +48,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/operator/platform/hub"
 	"github.com/railgrid/railgrid/pkg/operator/platform/identity"
 	"github.com/railgrid/railgrid/pkg/operator/platform/kcp"
+	"github.com/railgrid/railgrid/pkg/operator/platform/metering"
 	"github.com/railgrid/railgrid/pkg/operator/runtimecluster"
 	"github.com/railgrid/railgrid/pkg/operator/service"
 )
@@ -176,6 +177,7 @@ func SetupControllers(mgr ctrl.Manager) error {
 		KCP:      kcp.New(deps),
 		Database: database.New(deps),
 		Hub:      hub.New(deps),
+		Metering: metering.New(deps),
 	}); err != nil {
 		return fmt.Errorf("setting up the Platform controller: %w", err)
 	}

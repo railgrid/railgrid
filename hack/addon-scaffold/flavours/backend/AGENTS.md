@@ -44,7 +44,7 @@ included.
    development add-on.
 5. **Every failed edit is redone.** A file edit that was rejected (stale,
    text not found) changed nothing: read the file again and redo it, with
-   `replace_file` when much of the file changes. Before reporting, check
+   `apps__write_file` when much of the file changes. Before reporting, check
    each file you meant to change really changed.
 6. **Sandbox not ready?** If a command cannot run because the development
    sandbox is not ready (no runtime, not synced), say so once, wait, and try
@@ -213,7 +213,7 @@ a header.
 - **Tests:** `shifts/shifts_test.go` opens a fresh schema with
   `databasetest.Open(t, migrations.Files())`; they need
   `RAILGRID_TEST_POSTGRES_URL` (`make postgres` then `make test-database`;
-  CI has a Postgres). An App Studio sandbox's commands do not see the
+  CI has a Postgres). A project sandbox's commands do not see the
   database: there they are skipped.
 
 ## Add an MCP tool
@@ -257,7 +257,7 @@ never from configuration. Reconcilers run on one replica at a time.
 6. Keep `make verify-generate vet test build` passing; CI runs exactly these,
    with a Postgres.
 
-## Trying it in App Studio
+## Trying it in Railgrid
 
 A project made from the "Add-on with a backend" Template (`addon-backend`)
 has a **development add-on** (`<project>-dev`), served by the sandbox with
@@ -268,12 +268,12 @@ restarts it: it re-installs its API and applies new migrations. Try it
 there: create an object, read its status, call the endpoints
 (`/clusters/<workspace>/apis/<group>/<version>/<endpoint>`) and the MCP
 tools. A change that does not compile, or a migration that fails, stops the
-add-on: `get_runtime_logs` shows why. Commands run through `exec_command`
+add-on: `apps__development_logs` shows why. Commands run through `apps__exec_development`
 do not see the database.
 
 The pages rebuild without a restart (`vite build --watch`, served from
 `portal/dist` by `RAILGRID_ADDON_UI_DIR`): a synced page change is in the
-console within seconds. `exec_command ["make","portal"]` also runs the
+console within seconds. `apps__exec_development` (`["make", "portal"]`) also runs the
 typecheck. The console shows a development add-on's pages to its authors
 only.
 

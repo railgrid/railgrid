@@ -4,7 +4,7 @@
   AIWorkbenchTab owns the shared wrapper/control frame for workbench tabs.
   Callers own tab collections, selection and keyboard behavior, while the
   optional leading, after-label, and trailing slots provide lifecycle chrome
-  such as App Studio's drag and close controls without forcing those controls
+  such as drag and close controls without forcing those controls
   onto simpler fixed tab sets.
 -->
 <script setup lang="ts">

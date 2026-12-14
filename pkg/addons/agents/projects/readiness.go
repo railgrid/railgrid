@@ -53,7 +53,7 @@ type Permissions interface {
 
 // Readiness keeps each Project's assigned Model and readiness conditions
 // in sync with the workspace's Models, Studio, and Project identity without
-// relying on App Studio's legacy Session resource.
+// relying on a separate Session resource.
 type Readiness struct {
 	Manager     mcmanager.Manager
 	Permissions Permissions

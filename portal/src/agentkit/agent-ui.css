@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 82;
+  --railgrid-agent-ui-version: 83;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 820px;
   --k-ai-pane-enter-duration: 280ms;
@@ -142,7 +142,7 @@
 
 /* ── AI workbench tabs ────────────────────────────────────────────────────
  * The conversation workbench uses a denser tab treatment than provider route
- * navigation. App Studio owns the tab lifecycle (drag, close, reorder), while
+ * navigation. Callers own the tab lifecycle (drag, close, reorder), while
  * the shared recipe owns geometry, typography, state, and touch sizing. */
 .k-workbench-tabs {
   display: flex;
@@ -499,7 +499,7 @@ button.k-workbench-tab {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Conversation title button, matching the Studio conversation heading. */
+/* Conversation title button for thread conversation headings. */
 .k-ai-conversation-title {
   display: flex;
   align-items: center;
@@ -1227,6 +1227,45 @@ button.k-workbench-tab {
   flex: none;
   color: var(--color-text-secondary, #8a8ca6);
   transition: color 110ms ease;
+}
+.k-ai-composer__add-menu--note {
+  width: 236px;
+}
+.k-ai-composer__add-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--color-border-subtle, rgba(255, 255, 255, .07));
+}
+.k-ai-composer__add-unavailable-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  opacity: 0.65;
+  cursor: not-allowed;
+  user-select: none;
+}
+.k-ai-composer__add-unavailable-row .k-ai-composer__add-icon {
+  margin-top: 2px;
+}
+.k-ai-composer__add-unavailable-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.k-ai-composer__add-unavailable-label {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 400;
+  color: var(--color-text-primary, #e9e9f2);
+}
+.k-ai-composer__add-unavailable-reason {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-text-muted, #8587a1);
+  overflow-wrap: anywhere;
 }
 .k-ai-composer__add-item:hover .k-ai-composer__add-icon {
   color: var(--color-text-primary, #e9e9f2);

@@ -37,6 +37,7 @@ import (
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/catalog"
+	"github.com/railgrid/railgrid/pkg/operator/jobrunner"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -386,7 +387,7 @@ func (r *Reconciler) secretsHash(ctx context.Context, p *pass, externalCA *opera
 		sum := sha256.Sum256(secret.Data[ref.Key])
 		sums[ref.Name+"/"+ref.Key] = hex.EncodeToString(sum[:])
 	}
-	return hashOf(sums)
+	return jobrunner.HashOf(sums)
 }
 
 // serverPodTemplate is the server's pod. Fields the API server defaults are
@@ -488,7 +489,7 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 			// to nothing of this cluster. Without a token it also cannot
 			// mistake this cluster for the one it should deploy to.
 			AutomountServiceAccountToken: ptr.To(false),
-			SecurityContext:              restrictedPodSecurityContext(addonUID),
+			SecurityContext:              resources.RestrictedPodSecurityContext(addonUID),
 			Containers: []corev1.Container{{
 				Name:                     serverContainer,
 				Image:                    resources.AddonImage(p.platform, addon),
@@ -500,7 +501,7 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 				VolumeMounts:             mounts,
 				ReadinessProbe:           defaultedProbe(entry.ReadinessProbe(true)),
 				LivenessProbe:            defaultedProbe(entry.LivenessProbe(true)),
-				SecurityContext:          restrictedContainerSecurityContext(),
+				SecurityContext:          resources.RestrictedContainerSecurityContext(),
 				TerminationMessagePath:   corev1.TerminationMessagePathDefault,
 				TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 			}},

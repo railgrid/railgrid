@@ -107,6 +107,7 @@ type turnState struct {
 	steps        []planStep
 	// interrupted is the interrupt the agent's run stopped on.
 	interrupted *adk.InterruptInfo
+	disabled    map[string]bool
 }
 
 func (t *turnState) modelCalls() int {
@@ -142,6 +143,31 @@ func (t *turnState) takeSteeringDeferral() bool {
 }
 
 func (t *turnState) isRead(name string) bool { return t.reads[name] }
+
+func (t *turnState) disableTools(names []string) {
+	if len(names) == 0 {
+		return
+	}
+	t.mu.Lock()
+	if t.disabled == nil {
+		t.disabled = map[string]bool{}
+	}
+	for _, name := range names {
+		if name != "" {
+			t.disabled[name] = true
+		}
+	}
+	t.mu.Unlock()
+}
+
+func (t *turnState) isDisabled(name string) bool {
+	if t == nil || name == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.disabled[name]
+}
 
 // checkpoint stores the conversation, the system prompt left out, and the
 // response whose calls are about to run, if any.

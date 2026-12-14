@@ -41,7 +41,7 @@ the console (`portal/`) included.
    development add-on.
 5. **Every failed edit is redone.** A file edit that was rejected (stale,
    text not found) changed nothing: read the file again and redo it, with
-   `replace_file` when much of the file changes. Before reporting, check
+   `apps__write_file` when much of the file changes. Before reporting, check
    each file you meant to change really changed.
 6. **Sandbox not ready?** If a command cannot run because the development
    sandbox is not ready (no runtime, not synced), say so once, wait, and try
@@ -185,7 +185,7 @@ header: only from `call.Cluster` or `req.ClusterName`.
 - **Tests:** `entries/entries_test.go` opens a fresh schema with
   `databasetest.Open(t, migrations.Files())`. They need
   `RAILGRID_TEST_POSTGRES_URL`: on a workstation `make postgres` then
-  `make test-database`; CI has a Postgres service. In an App Studio sandbox
+  `make test-database`; CI has a Postgres service. In a project sandbox
   commands do not see the database, so these tests are skipped there.
 - **Run it against a database yourself:** `make postgres` prints a
   `RAILGRID_ADDON_DATABASE_URL` to export before `make run`.
@@ -254,7 +254,7 @@ configuration. Reconcilers run on one replica at a time.
 6. Keep `make verify-generate vet test build` passing; CI runs exactly these,
    with a Postgres.
 
-## Trying it in App Studio
+## Trying it in Railgrid
 
 A project made from the "Add-on with a database" Template (`addon-database`)
 has a **development add-on** (`<project>-dev`, "<project> (dev)" in the
@@ -265,13 +265,13 @@ CRD or migration change restarts it: it re-installs its API and applies new
 migrations. Try the change there: create an object, call a verb, read its
 rows back, use the MCP tools (`<binding>__<tool>`). A change that does not
 compile, or a migration that fails, stops the add-on until it is fixed:
-`get_runtime_logs` shows why. Commands run through `exec_command` do not see
+`apps__development_logs` shows why. Commands run through `apps__exec_development` do not see
 the database: test SQL through the development add-on, not with `psql`.
 
 The pages rebuild without a restart: the sandbox runs `vite build --watch`
 on `portal/` and the add-on serves `portal/dist` from disk
 (`RAILGRID_ADDON_UI_DIR`), so a synced page change is in the console within
-seconds. `exec_command ["make","portal"]` also runs the typecheck, which the
+seconds. `apps__exec_development` (`["make", "portal"]`) also runs the typecheck, which the
 watcher skips. The console shows a development add-on's pages to its authors
 only.
 

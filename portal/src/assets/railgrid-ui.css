@@ -2,8 +2,8 @@
  * railgrid-ui — shared component recipes for the whole portal surface.
  *
  * WHY THIS FILE EXISTS
- * Every provider micro-frontend (including the self-contained code / kuery /
- * app-studio bundles) renders inside the HOST portal's light DOM, so any class
+ * Every provider micro-frontend (including the self-contained code / agents /
+ * infrastructure bundles) renders inside the HOST portal's light DOM, so any class
  * defined here reaches all of them — the same mechanism that already lets the
  * global `.live-dot` rule style provider StatusBadge copies. These are the
  * canonical "Precision Flat" recipes; host components and providers should use
@@ -714,7 +714,7 @@ html.light .k-create-surface {
   background: color-mix(in srgb, var(--color-danger, #ff5d5d) 18%, transparent);
 }
 
-/* Prominent destructive settings actions follow App Studio's solid treatment. */
+/* Prominent destructive settings actions use a solid treatment. */
 .k-btn--danger-solid {
   height: 36px;
   flex-shrink: 0;

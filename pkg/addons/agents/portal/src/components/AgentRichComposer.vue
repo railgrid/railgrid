@@ -22,6 +22,8 @@ const props = withDefaults(defineProps<{
   // draftScopeKey is the session the uploads belong to.
   draftScopeKey: string
   attachmentsAvailable?: boolean
+  attachmentsUnavailableReason?: string
+  attachmentsUnavailableLabel?: string
   skills?: AgentKitSkill[]
   selectedSkills?: AgentKitSkill[]
   commands?: AgentKitSlashCommand[]
@@ -35,6 +37,8 @@ const props = withDefaults(defineProps<{
 }>(), {
   contentParts: () => [],
   attachmentsAvailable: true,
+  attachmentsUnavailableReason: '',
+  attachmentsUnavailableLabel: 'Files',
   skills: () => [],
   selectedSkills: () => [],
   commands: () => [],
@@ -50,6 +54,7 @@ const emit = defineEmits<{
   'update:contentParts': [value: AgentKitComposerPart[]]
   'update:selectedSkills': [value: AgentKitSkill[]]
   'update:attachmentsPending': [value: boolean]
+  attachmentUnavailable: [reason: string]
   state: [value: AgentKitComposerState]
   submit: [value: AgentKitComposerState]
   invokeCommand: [detail: { id: string; argument: string }]
@@ -112,6 +117,8 @@ defineExpose({ focus, commitAttachments, adoptAttachmentDraftScope })
     :attachment-owner-key="ownerKey"
     :attachment-transport="attachmentTransport"
     :attachments-available="attachmentsAvailable"
+    :attachments-unavailable-reason="attachmentsUnavailableReason"
+    :attachments-unavailable-label="attachmentsUnavailableLabel"
     :skills="skills"
     :selected-skills="selectedSkills"
     :commands="commands"
@@ -126,6 +133,7 @@ defineExpose({ focus, commitAttachments, adoptAttachmentDraftScope })
     @update:content-parts="updateContentParts"
     @update:selected-skills="emit('update:selectedSkills', $event)"
     @update:attachments-pending="emit('update:attachmentsPending', $event)"
+    @attachment-unavailable="emit('attachmentUnavailable', $event)"
     @state="forwardState"
     @submit="forwardSubmit"
     @invoke-command="emit('invokeCommand', $event)"

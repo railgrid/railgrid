@@ -1,9 +1,9 @@
 ---
 name: build-app
-description: Create, build, edit, sync, verify, and publish web apps in Railgrid App Studio using apps__* tools. Load this skill before calling apps__create_project or modifying an App Studio project.
+description: Create, build, edit, sync, verify, and publish web apps in Railgrid using apps__* tools. Load this skill before calling apps__create_project or modifying a project.
 ---
 
-Use this guide whenever building, modifying, debugging, or publishing a web application in Railgrid App Studio (`apps__*` MCP tools). Note: if the user explicitly asks to build a Railgrid **add-on** (custom KRM kinds, reconcilers, and console pages in Go + Vue), load `system:build-addon` instead.
+Use this guide whenever building, modifying, debugging, or publishing a web application in Railgrid (`apps__*` MCP tools). Note: if the user explicitly asks to build a Railgrid **add-on** (custom KRM kinds, reconcilers, and console pages in Go + Vue), load `system:build-addon` instead.
 
 ## 1. Clarify only when the request has no goal
 
@@ -29,7 +29,7 @@ Load supporting resource `templates.md` with `read_skill_resource` (or `apps__re
 4. Keep previewable source inside the template's declared component directories (`web/` and `api/` on `application`; repo root / `src/` / `public/` on `simple-webapp`). Keep `package.json` `dev` and `start` scripts working and listening on `0.0.0.0:$PORT`.
 5. Wait for `apps__write_file` / `apps__edit_file` receipts (`version`) before replacing/updating the same path; if an edit fails due to a stale version, re-read the file and retry.
 6. If the app needs first-party user sign-in or per-user data ownership, load `system:railgrid-auth` (or `apps__read_guide` `railgrid-auth/SKILL.md`) before writing auth code.
-7. Never invent commits: App Studio's reconciler commits workspace edits to the project repository automatically. Check `apps__list_checkpoints` when inspecting history.
+7. Never invent commits: Railgrid's reconciler commits workspace edits to the project repository automatically. Check `apps__list_checkpoints` when inspecting history.
 
 ## 4. Sync, verify, and report evidence honestly
 

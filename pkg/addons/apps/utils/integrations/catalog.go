@@ -178,24 +178,31 @@ type VerbRule struct {
 }
 
 // Build is the catalog of the bound add-ons and the verbs the workspace
-// serves, but skip's (the apps add-on's own: a project does not integrate
-// with itself). Every add-on is listed, with the resources of its groups
-// that serve verbs; a resource whose kind discovery did not name is left
-// out, it cannot be addressed.
-func Build(bound []Bound, verbs []VerbRule, skip string) []Entry {
+// serves, omitting skipGroup (apps.ai.railgrid.ai: a project does not integrate
+// with itself, while still exposing sibling groups such as agents.ai.railgrid.ai
+// when served by the same add-on). Every add-on with at least one remaining
+// group is listed, with the resources of its groups that serve verbs; a
+// resource whose kind discovery did not name is left out, it cannot be addressed.
+func Build(bound []Bound, verbs []VerbRule, skipGroup string) []Entry {
 	byGroup := map[string][]VerbRule{}
 	for _, v := range verbs {
 		byGroup[v.Group] = append(byGroup[v.Group], v)
 	}
 	out := make([]Entry, 0, len(bound))
 	for _, b := range bound {
-		if b.Name == "" || (skip != "" && b.Export == skip) {
+		if b.Name == "" {
 			continue
 		}
 		entry := Entry{Name: b.Name, DisplayName: displayName(b.Name), Ready: b.Ready, Export: Export{Name: b.Export, Resources: []ExportResource{}}}
 		groups := make([]string, 0, len(b.Groups))
 		for group := range b.Groups {
+			if skipGroup != "" && group == skipGroup {
+				continue
+			}
 			groups = append(groups, group)
+		}
+		if len(b.Groups) > 0 && len(groups) == 0 {
+			continue
 		}
 		sort.Strings(groups)
 		for _, group := range groups {

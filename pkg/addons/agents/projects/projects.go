@@ -30,9 +30,9 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"k8s.io/client-go/rest"
 
+	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
-	appsassistant "github.com/railgrid/railgrid/pkg/addons/apps/assistant"
-	"github.com/railgrid/railgrid/pkg/addons/apps/assistant/preview"
+	"github.com/railgrid/railgrid/pkg/addons/apps/preview"
 	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
 	storememory "github.com/railgrid/railgrid/pkg/addons/apps/store/memory"
@@ -111,7 +111,7 @@ func Open(ctx context.Context, log logr.Logger, config *rest.Config, clusters wo
 	thumbs := thumbnail.New(thumbnail.Options{
 		Store:   store,
 		Files:   files,
-		Capture: preview.CaptureThumbnail(appsassistant.ThumbnailOptions(dev)),
+		Capture: preview.CaptureThumbnail(preview.NewThumbnailOptions(dev)),
 		Serves:  dev.PreviewServes,
 	})
 	return &Module{
@@ -177,7 +177,7 @@ func (m *Module) VirtualWorkspace(reviewer *virtualworkspace.Reviewer, ready fun
 		m.Thumbnails.Table(),
 		skills.New(skillOpts).Table(),
 		m.Integrations.Table(),
-		sharing.Table(),
+		sharing.Table(sharing.Options{Owner: agentsv1alpha1.Owner}),
 	)
 	handler := &verbServer{verbs: tbl, workspaces: m.Workspaces, mcp: m.MCP}
 	return virtualworkspace.Workspaces(Name, handler, virtualworkspace.WorkspacesOptions{
@@ -200,7 +200,7 @@ func Served() map[string][]string {
 		thumbs.Table(),
 		skills.New(skills.Options{}).Table(),
 		integrations.New(integrations.Options{}).Table(),
-		sharing.Table(),
+		sharing.Table(sharing.Options{Owner: agentsv1alpha1.Owner}),
 	).Verbs()
 }
 
@@ -266,6 +266,7 @@ func newIntegrations(clusters virtualworkspace.Clusters, config *rest.Config, ex
 		Reviewer:       virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters)),
 		IdentityPrefix: ProjectIdentityPrefix,
 		ExternalURL:    externalURL,
+		SkipGroup:      appsv1alpha1.GroupName,
 	}), nil
 }
 

@@ -16,6 +16,7 @@ async function load(file) {
 }
 const { resolveAddonTarget } = await load('addonNavigation.ts')
 const { addonTargetHref, followAddonTarget, isPlainClick } = await load('addonLinks.ts')
+const { isAddonTargetBound, selectWorkspaceActions } = await load('../agentkit/workspaceActions.ts')
 
 const bound = name => ['ai', 'agents', 'edges', 'code'].includes(name)
 const resolve = target => resolveAddonTarget(target, bound)
@@ -130,4 +131,26 @@ test('a link that opens in a new tab is left to open there', () => {
   assert.equal(went, 0)
   followAddonTarget(ctx, { addon: 'ai' }, click({ currentTarget: { target: '' } }))
   assert.equal(went, 1)
+})
+
+test('isAddonTargetBound pairs with resolveAddonTarget to distinguish bound and unbound add-ons', () => {
+  const ctx = {
+    addon: 'agents',
+    hrefFor: target => {
+      const resolved = resolve(target)
+      if (!resolved) return null
+      const search = new URLSearchParams(resolved.query).toString()
+      return `/o/w${resolved.path}${search ? `?${search}` : ''}${resolved.hash}`
+    },
+  }
+  for (const name of ['ai', 'agents', 'edges', 'code']) {
+    assert.equal(isAddonTargetBound(ctx, name), true, name)
+  }
+  for (const name of ['worksuite', 'documents', 'infrastructure']) {
+    assert.equal(isAddonTargetBound(ctx, name), false, name)
+  }
+  assert.deepEqual(
+    selectWorkspaceActions(name => isAddonTargetBound(ctx, name)).map(a => a.key),
+    ['apps', 'agents', 'edges', 'code'],
+  )
 })
