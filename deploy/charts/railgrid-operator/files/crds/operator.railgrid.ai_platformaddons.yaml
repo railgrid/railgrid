@@ -326,6 +326,23 @@ spec:
                 maxLength: 512
                 minLength: 1
                 type: string
+              placement:
+                default: Dedicated
+                description: |-
+                  Placement is where the add-on's server runs: Dedicated, a Deployment
+                  of its own, or Hub, inside the hub's process at /services/<name>. A
+                  hosted add-on runs at the hub's replica count, so it must be
+                  configured to run correctly at that count, and at more than one when
+                  it keeps durable files (it has no volume in the hub). Changing the
+                  placement brings the new placement up first, points kcp at it, and
+                  takes the old one down after. That rolls the hub: with a kcp of its
+                  own and more than one hub replica nothing goes unserved, while with
+                  embedded kcp the rollout restarts kcp, and the platform with it. With
+                  Hub, image, replicas, resources and storage do not apply.
+                enum:
+                - Dedicated
+                - Hub
+                type: string
               platformRef:
                 description: |-
                   PlatformRef names the Platform, in the same namespace, the add-on
@@ -463,6 +480,10 @@ spec:
             - message: 'image is required with custom: the operator knows no image
                 for an add-on outside its catalog'
               rule: '!has(self.custom) || has(self.image)'
+            - message: 'placement Hub is only for add-ons of the catalog: the hub
+                carries no custom add-on''s code'
+              rule: '!has(self.custom) || !has(self.placement) || self.placement ==
+                ''Dedicated'''
           status:
             description: PlatformAddonStatus is what the operator observed.
             properties:
@@ -559,7 +580,8 @@ spec:
               url:
                 description: |-
                   URL is the address init registered with kcp for the add-on's server:
-                  its Service, or spec.url.
+                  its Service, spec.url, or the hub's /services/<name> when the hub
+                  hosts it.
                 type: string
             type: object
         type: object

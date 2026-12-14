@@ -28,11 +28,30 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/klog/v2"
 
+	agentsmodule "github.com/railgrid/railgrid/pkg/addons/agents/module"
+	aimodule "github.com/railgrid/railgrid/pkg/addons/ai/module"
+	codemodule "github.com/railgrid/railgrid/pkg/addons/code/module"
+	edgesmodule "github.com/railgrid/railgrid/pkg/addons/edges/module"
+	inframodule "github.com/railgrid/railgrid/pkg/addons/infrastructure/module"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/module"
 	"github.com/railgrid/railgrid/pkg/hub"
 )
 
+// addonModules are the add-ons this binary carries: the ones --hosted-addons
+// can name. An add-on not here runs only on a server of its own.
+var addonModules = []module.Module{
+	agentsmodule.New(),
+	aimodule.New(),
+	codemodule.New(),
+	// Hosted, edges takes its switches from the environment only
+	// (edgesmodule.AllowUnverifiedEnvVar).
+	edgesmodule.New(edgesmodule.Options{}),
+	inframodule.New(),
+}
+
 func main() {
 	opts := hub.NewOptions()
+	opts.AddonModules = addonModules
 
 	cmd := &cobra.Command{
 		Use:   "railgrid-hub",
@@ -70,6 +89,9 @@ func main() {
 	cmd.Flags().StringVar(&opts.ServingKeyFile, "serving-key-file", "", "TLS key file for HTTPS serving")
 	cmd.Flags().StringVar(&opts.ExternalURL, "external-url", opts.ExternalURL, "Public address of the console (--web-listen-addr)")
 	cmd.Flags().StringVar(&opts.APIURL, "api-url", opts.APIURL, "Public address of kcp's API: its front proxy's, or embedded kcp's. Every /services path is there, the sign-in included: the identity provider redirects back to it, login kubeconfigs point at it, the console calls it across origins (kcp must allow --external-url's origin: embedded kcp does, a front proxy needs --cors-allowed-origins), and add-ons hand it to what dials in from outside")
+	cmd.Flags().StringSliceVar(&opts.HostedAddons, "hosted-addons", nil, "Add-ons the hub runs itself (comma-separated or repeated), each mounted at /services/<name> on --listen-addr instead of on a server of its own. Each needs --hosted-addon-kubeconfig, and its EndpointSlice must name <backend URL>/services/<name>")
+	cmd.Flags().StringToStringVar(&opts.HostedAddonKubeconfigs, "hosted-addon-kubeconfig", nil, "Per hosted add-on, <name>=<path> of the kubeconfig its init wrote: the identity the add-on acts as (repeated)")
+	cmd.Flags().StringVar(&opts.AddonKCPClientCAFile, "addon-kcp-client-ca-file", "", "CA of the client certificate kcp presents to an add-on (kcp's --virtual-resource-endpoint-client-cert-file). Required with --hosted-addons")
 	cmd.Flags().StringSliceVar(&opts.CoreAddons, "core-addons", nil, "Names of the core add-ons (comma-separated or repeated): add-ons the platform runs once for every organization. The hub creates a workspace for each at root:railgrid:system:addons:<name> and offers it in every workspace's catalog once the add-on's own init has published its API there")
 	cmd.Flags().BoolVar(&opts.DevMode, "dev-mode", false, "Enable dev mode (skip TLS verification for OIDC)")
 	cmd.Flags().StringSliceVar(&opts.StaticAuthTokens, "static-auth-token", nil, "Static bearer tokens for access (can be specified multiple times)")

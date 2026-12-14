@@ -95,7 +95,7 @@ func (r *Reconciler) reconcileInit(ctx context.Context, p *pass) (step, error) {
 	image := resources.AddonImage(p.platform, addon)
 	input := catalog.InitInput{
 		AdminKubeconfigPath:   path.Join(adminKubeconfigDir, kubeconfigFile),
-		URL:                   serviceURL(addon, entry),
+		URL:                   p.placement.endpoint(addon.Status.URL),
 		WriteKubeconfigSecret: addon.Namespace + "/" + kubeconfigSecret,
 		ExtraEnv:              addon.Spec.Env,
 	}

@@ -157,7 +157,7 @@ func (m *Module) ControllerOptions(hasInfra, hasCode bool) ControllerOptions {
 // VirtualWorkspace exposes the apps.ai.railgrid.ai verbs and mcp resource
 // inside railgrid-agents. It serves no UI (agents serves the unified portal)
 // and no separate assistant/sessions verbs.
-func (m *Module) VirtualWorkspace(reviewer *virtualworkspace.Reviewer, ready func() error) rootapiserver.NamedVirtualWorkspace {
+func (m *Module) VirtualWorkspace(reviewer *virtualworkspace.Reviewer, ready func() error, prefix string) rootapiserver.NamedVirtualWorkspace {
 	dev := development.New(m.Development)
 	projectOpts := appsprojects.Options{
 		Files:            m.Files,
@@ -181,10 +181,11 @@ func (m *Module) VirtualWorkspace(reviewer *virtualworkspace.Reviewer, ready fun
 	)
 	handler := &verbServer{verbs: tbl, workspaces: m.Workspaces, mcp: m.MCP}
 	return virtualworkspace.Workspaces(Name, handler, virtualworkspace.WorkspacesOptions{
-		Group:     appsv1alpha1.GroupName,
-		Resources: []string{ResourceMCP},
-		Reviewer:  reviewer,
-		Ready:     ready,
+		Group:      appsv1alpha1.GroupName,
+		Resources:  []string{ResourceMCP},
+		Reviewer:   reviewer,
+		Ready:      ready,
+		PathPrefix: prefix,
 	})
 }
 

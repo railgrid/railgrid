@@ -61,7 +61,7 @@ var shared struct {
 }
 
 // TestOperator takes a Platform from creation to deletion: the Platform, an
-// add-on, an add-on that waits for another, a restart of the operator, and
+// add-on, its move into the hub and back, an add-on that waits for another, a restart of the operator, and
 // the deletion of both. The steps build on each other and run in order; a
 // failed one ends the test.
 func TestOperator(t *testing.T) {
@@ -71,6 +71,7 @@ func TestOperator(t *testing.T) {
 	}{
 		{"Platform", testPlatform},
 		{"Addon", testAddon},
+		{"Placement", testPlacement},
 		{"Requirements", testRequirements},
 		{"OperatorRestart", testOperatorRestart},
 		{"Deletion", testDeletion},

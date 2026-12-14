@@ -126,6 +126,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -199,6 +200,14 @@ func (r *reconciler) Setup(mgr ctrl.Manager, b *builder.Builder) error {
 	b.Watches(&operatorv1alpha1.PlatformAddon{},
 		handler.EnqueueRequestsFromMapFunc(platformOfAddon),
 		builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+	// An add-on the hub hosts describes what it needs of the hub's pod in a
+	// ConfigMap the add-on controller keeps.
+	b.Watches(&corev1.ConfigMap{},
+		handler.EnqueueRequestsFromMapFunc(platformOfHostedAddon),
+		builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			_, hosted := obj.GetLabels()[resources.LabelHostedIn]
+			return hosted
+		})))
 	// A RuntimeCluster's Gateway is a frame source of the console of every
 	// Platform an add-on runs it for.
 	b.Watches(&operatorv1alpha1.RuntimeCluster{},
@@ -295,6 +304,9 @@ type inputs struct {
 	// appFrameSources are the frame-src sources of the applications the
 	// add-ons' RuntimeClusters serve, sorted.
 	appFrameSources []string
+	// hosted are the add-ons the hub runs in-process (placement Hub), sorted
+	// by name: those of them that fit into its pod (acceptHosted).
+	hosted []resources.HostedAddon
 }
 
 // Reconcile brings the hub to what the Platform asks for and names its
@@ -440,6 +452,20 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 		return platform.Result{}, err
 	}
 
+	// The add-ons the hub hosts, those of them that fit into its pod as it
+	// is without them. One that does not is said in the Ready message: the
+	// hub runs without it, and the add-on waits.
+	requested, hostedNotes, err := r.hostedAddons(ctx, p)
+	if err != nil {
+		return platform.Result{}, err
+	}
+	if len(requested) > 0 {
+		base := podTemplate(p, in, nil, corev1.PodTemplateSpec{})
+		var notes []string
+		in.hosted, notes = acceptHosted(base.Spec.Containers[0], base.Spec.Volumes, requested)
+		hostedNotes = append(hostedNotes, notes...)
+	}
+
 	if in.embedded {
 		if err := r.applyIdentity(ctx, p); err != nil {
 			return platform.Result{}, err
@@ -493,7 +519,7 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 	}
 
 	ready := platform.Ready()
-	ready.Message = message
+	ready.Message = strings.Join(slices.DeleteFunc(append([]string{message}, hostedNotes...), func(s string) bool { return s == "" }), "; ")
 	// A certificate is issued again by the first pass after it is due, and
 	// nothing in the cluster changes at that moment to cause one.
 	return ready.After(max(time.Until(renewAt), time.Minute)), nil

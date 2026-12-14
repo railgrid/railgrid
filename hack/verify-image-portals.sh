@@ -10,8 +10,8 @@
 #
 #   hack/verify-image-portals.sh [Dockerfile...]    default: deploy/Dockerfile.*
 #
-# What is replayed is read from the Dockerfile itself: the stage from
-# `FROM ... AS portal` to the next FROM, its WORKDIR, its COPY lines (sources
+# What is replayed is read from the Dockerfile itself: each stage from
+# `FROM ... AS portal` or `FROM ... AS portal-<name>` to the next FROM, its WORKDIR, its COPY lines (sources
 # relative to the repository, destinations absolute or relative to WORKDIR)
 # and its RUN lines with the --mount flags dropped. Nothing else of a
 # Dockerfile is understood, on purpose: the stage is kept simple enough to
@@ -30,11 +30,15 @@ trap 'rm -rf "${root}"' EXIT
 
 failed=0
 for dockerfile in "${files[@]}"; do
-    # The portal stage's lines, FROM excluded, up to the next FROM.
-    stage=$(awk '/^FROM .* AS portal$/ { in_stage = 1; next } /^FROM / { in_stage = 0 } in_stage' "${dockerfile}")
+  # Every portal stage: `portal`, and `portal-<name>` where an image builds
+  # more than one micro-frontend (the hub carries the add-ons' too).
+  for stage_name in $(sed -nE 's/^FROM .* AS (portal(-[a-z0-9-]+)?)$/\1/p' "${dockerfile}"); do
+    # The stage's lines, FROM excluded, up to the next FROM.
+    stage=$(awk -v want="${stage_name}" '$1 == "FROM" && $NF == want && $(NF-1) == "AS" { in_stage = 1; next } /^FROM / { in_stage = 0 } in_stage' "${dockerfile}")
     [[ -n "${stage}" ]] || continue
 
     name=${dockerfile##*/Dockerfile.}
+    [[ "${stage_name}" == portal ]] || name="${name}-${stage_name#portal-}"
     work="${root}/${name}"
     mkdir -p "${work}"
     workdir=/
@@ -75,6 +79,7 @@ for dockerfile in "${files[@]}"; do
                 ;;
         esac
     done <<<"${stage}"
+  done
 done
 
 if [[ ${failed} -ne 0 ]]; then

@@ -51,6 +51,9 @@ type Options struct {
 	MCP http.Handler
 	// Ready reports whether the add-on can serve.
 	Ready func() error
+	// PathPrefix is where the add-on is mounted on its server
+	// (virtualworkspace.WorkspacesOptions.PathPrefix).
+	PathPrefix string
 }
 
 // VirtualWorkspace is the code add-on's API, as kcp forwards it.
@@ -62,6 +65,7 @@ func VirtualWorkspace(opts Options) rootapiserver.NamedVirtualWorkspace {
 		UIHandlers: opts.UIHandlers,
 		Reviewer:   opts.Reviewer,
 		Ready:      opts.Ready,
+		PathPrefix: opts.PathPrefix,
 	})
 }
 

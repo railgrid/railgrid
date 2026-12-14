@@ -382,13 +382,16 @@ func TestPortsAndImagesMatchTheSource(t *testing.T) {
 					t.Errorf("the entry does not match %s", what)
 				}
 			}
+			// The add-on's other listeners are opened by its module, which
+			// the hub runs too, and read through the module's options.
+			module := readFile(t, addonDir(name), "module", "module.go")
 			for _, listener := range entry.Listeners {
 				value := fmt.Sprint(listener.Port)
 				if listener.AddrEnv {
 					value = ":" + value
 				}
-				if !strings.Contains(serve, fmt.Sprintf(`envOr("%s", "%s")`, listener.Env, value)) {
-					t.Errorf("serve.go does not default %s to %s", listener.Env, value)
+				if !strings.Contains(module, fmt.Sprintf(`envOr(opts, "%s", "%s")`, listener.Env, value)) {
+					t.Errorf("module/module.go does not default %s to %s", listener.Env, value)
 				}
 			}
 		})

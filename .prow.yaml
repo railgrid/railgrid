@@ -157,3 +157,38 @@ presubmits:
             limits:
               cpu: "4"
               memory: 8Gi
+
+  # The add-ons' end-to-end tests with the hub hosting them in-process
+  # (PlatformAddon spec.placement Hub): kcp forwards to <hub>/services/<name>
+  # instead of to a server of the add-on's own. The hub log is an artifact.
+  - name: pull-railgrid-v2-e2e-hosted
+    skip_if_only_changed: '\.md$'
+    branches:
+      - ^main$
+      - ^v2$
+    decoration_config:
+      timeout: 45m
+    spec:
+      # As pull-railgrid-v2-e2e: the suite signals the hub it started.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values: [sk4, sk5]
+      containers:
+        - image: ghcr.io/railgrid/railgrid-ci:v3
+          command:
+            - runner.sh
+          args:
+            - hack/ci/prow/job.sh
+            - e2e-hosted
+          resources:
+            requests:
+              cpu: "4"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
