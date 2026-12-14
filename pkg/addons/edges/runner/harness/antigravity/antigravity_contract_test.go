@@ -1184,6 +1184,20 @@ func TestIteration1RegressionFixes(t *testing.T) {
 		if models, err := catProber.ProbeModels(context.Background()); err != nil || len(models) != 2 || models[0].ID != "gemini-4-hydrogen" {
 			t.Fatalf("ProbeModels = %+v, err=%v, want 2 normalized models", models, err)
 		}
+
+		// Aging the model catalog cache past modelCatalogCacheTTL must re-probe
+		// even if hostAuthCacheAt was freshly updated by ProbeHostAuth.
+		rawAdapter := adapter.(*Adapter)
+		rawAdapter.hostAuthMu.Lock()
+		rawAdapter.hostAuthCacheModels[0].ID = "stale-marker"
+		rawAdapter.hostAuthCacheModelsAt = time.Now().Add(-modelCatalogCacheTTL - time.Second)
+		rawAdapter.hostAuthMu.Unlock()
+		if gotState := rawAdapter.ProbeHostAuth(context.Background()); gotState != hostAuthReady {
+			t.Fatalf("ProbeHostAuth = %q, want %q", gotState, hostAuthReady)
+		}
+		if refreshed, err := catProber.ProbeModels(context.Background()); err != nil || len(refreshed) != 2 || refreshed[0].ID != "gemini-4-hydrogen" {
+			t.Fatalf("expired model catalog should re-probe after ProbeHostAuth, got %+v, err=%v", refreshed, err)
+		}
 	})
 }
 

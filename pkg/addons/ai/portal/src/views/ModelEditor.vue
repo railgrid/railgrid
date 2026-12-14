@@ -74,6 +74,7 @@ watch(selected, (_next, prev) => {
   if (prev) {
     selectedModels.value = []
     settings.value = emptyDraft('')
+    defaultTouched.value = false
   }
 })
 
@@ -113,8 +114,9 @@ watch(() => settings.value.displayName, (value, previous) => {
 })
 
 const noDefaultYet = computed(() => models.loaded.value && !(models.value.value ?? []).some(m => m.markedDefault))
-watch(noDefaultYet, value => {
-  if (value && !defaultTouched.value && !harness.value) makeDefault.value = true
+watch([noDefaultYet, harness, () => providers.loaded.value], ([noDefault, isHarnessProvider, providersLoaded]) => {
+  if (defaultTouched.value) return
+  makeDefault.value = Boolean(noDefault && providersLoaded && !isHarnessProvider)
 }, { immediate: true })
 
 const selectedEffortOptions = computed(() =>

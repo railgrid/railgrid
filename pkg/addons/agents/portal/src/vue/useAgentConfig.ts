@@ -493,6 +493,12 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   function validateHarnessFields(): { ok: boolean; error: string } {
     if (!harnessEdge.value) return { ok: false, error: 'Pick the machine this agent runs its turns on.' }
     if (!harnessCredential.value) return { ok: false, error: 'Pick the harness credential its turns run with.' }
+    if (missingHarnessBackground.value) {
+      return { ok: false, error: 'Choose an available background model or clear it before saving.' }
+    }
+    if (missingHarnessAdditionalModels.value.length > 0) {
+      return { ok: false, error: 'Remove unavailable additional models before saving.' }
+    }
     if (harnessAdditionalModels.value.length > MAX_HARNESS_MODELS) {
       return { ok: false, error: `Choose at most ${MAX_HARNESS_MODELS} additional models.` }
     }

@@ -62,8 +62,9 @@ const (
 	maxMessageText     = 8 << 10
 	processStopGrace   = 750 * time.Millisecond
 	processStopTimeout = 2 * time.Second
-	interruptTimeout   = 1500 * time.Millisecond
-	hostAuthCacheTTL   = 60 * time.Second
+	interruptTimeout     = 1500 * time.Millisecond
+	hostAuthCacheTTL     = 60 * time.Second
+	modelCatalogCacheTTL = 5 * time.Minute
 )
 
 // PermissionMode names an Antigravity permission ceiling supported by the runner.
@@ -122,11 +123,12 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
-	hostAuthMu          sync.Mutex
-	hostAuthCacheState  string
-	hostAuthCacheSig    string
-	hostAuthCacheAt     time.Time
-	hostAuthCacheModels []harness.Model
+	hostAuthMu            sync.Mutex
+	hostAuthCacheState    string
+	hostAuthCacheSig      string
+	hostAuthCacheAt       time.Time
+	hostAuthCacheModels   []harness.Model
+	hostAuthCacheModelsAt time.Time
 }
 
 var (
@@ -201,9 +203,11 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		if state, definitive := a.probeHostAuth(ctx, procHandle.conn, env); definitive {
 			info.HostAuth = state
 			var models []harness.Model
+			var modelsAt time.Time
 			if state == hostAuthReady {
 				if probed, mErr := a.probeModels(ctx, env); mErr == nil {
 					models = probed
+					modelsAt = time.Now()
 					info.Models = cloneHarnessModels(models)
 				}
 			}
@@ -212,6 +216,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 			a.hostAuthCacheSig = sig
 			a.hostAuthCacheAt = time.Now()
 			a.hostAuthCacheModels = cloneHarnessModels(models)
+			a.hostAuthCacheModelsAt = modelsAt
 			a.hostAuthMu.Unlock()
 		} else {
 			info.HostAuth = hostAuthLoginRequired
@@ -276,6 +281,7 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 		a.hostAuthCacheAt = time.Now()
 		if state != hostAuthReady || sig != prevSig {
 			a.hostAuthCacheModels = nil
+			a.hostAuthCacheModelsAt = time.Time{}
 		}
 		a.hostAuthMu.Unlock()
 		return state
@@ -296,7 +302,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	}
 	sig := hostAuthFileSignature(a.cfg.Home)
 	a.hostAuthMu.Lock()
-	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL && len(a.hostAuthCacheModels) > 0 {
+	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && len(a.hostAuthCacheModels) > 0 {
 		cached := cloneHarnessModels(a.hostAuthCacheModels)
 		a.hostAuthMu.Unlock()
 		return cached, nil
@@ -314,6 +320,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	if ctx.Err() == nil {
 		a.hostAuthMu.Lock()
 		a.hostAuthCacheModels = cloneHarnessModels(models)
+		a.hostAuthCacheModelsAt = time.Now()
 		if a.hostAuthCacheSig == "" {
 			a.hostAuthCacheSig = sig
 		}

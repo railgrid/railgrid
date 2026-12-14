@@ -521,6 +521,25 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
     expect(cfg.harnessBackgroundModel.value).toBe('')
     expect(cfg.harnessAdditionalModels.value).toEqual([])
 
+    // Unavailable stored background or additional models block saving until cleared/removed.
+    cfg.harnessBackgroundModel.value = 'deleted-model'
+    await nextTick()
+    cfg.saveBackend()
+    expect(cfg.harnessError.value).toContain('background model')
+    expect(patchAgent).not.toHaveBeenCalled()
+
+    cfg.harnessBackgroundModel.value = ''
+    cfg.harnessAdditionalModels.value = ['deleted-extra']
+    await nextTick()
+    cfg.saveBackend()
+    expect(cfg.harnessError.value).toContain('unavailable additional models')
+    expect(patchAgent).not.toHaveBeenCalled()
+
+    cfg.harnessAdditionalModels.value = []
+    await nextTick()
+    cfg.saveBackend()
+    await vi.waitFor(() => expect(patchAgent).toHaveBeenCalledTimes(1))
+
     scope.stop()
   })
 })
