@@ -27,6 +27,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,10 +91,29 @@ ALTER DATABASE :"db" OWNER TO :"role";
 REVOKE ALL ON DATABASE :"db" FROM PUBLIC;
 `
 
-// provisionCommand runs psql on the script. The admin URL reaches psql from
-// the Job's environment, which takes it from the Platform's Secret: it is in
-// no object the operator writes. -X keeps psql from reading a psqlrc.
-var provisionCommand = []string{"sh", "-ec", "exec psql -X --quiet --dbname=\"$ADMIN_DATABASE_URL\" --file=- <<'EOSQL'\n" + provisionScript + "EOSQL\n"}
+// connectWait is how many times, a second apart, the Job asks Postgres
+// whether it accepts a connection before psql runs anyway and reports why it
+// cannot. Each pg_isready gives up after one second (-t 1): where a policy
+// drops rather than refuses, its default three would make the wait minutes.
+const connectWait = 30
+
+// provisionCommand waits for Postgres to accept a connection, then runs psql
+// on the script. The wait is for the pod, not the server: under a
+// NetworkPolicy the network-policy controller admits a new pod's address a
+// moment after the pod starts, and until then Postgres's node refuses it.
+// psql tries once, and every Job retry is a new pod with a new address, so
+// without the wait each attempt is refused the same way. The admin URL
+// reaches psql from the Job's environment, which takes it from the
+// Platform's Secret: it is in no object the operator writes. -X keeps psql
+// from reading a psqlrc.
+var provisionCommand = []string{"sh", "-ec", provisionShell}
+
+var provisionShell = "i=0\n" +
+	"until pg_isready -q -t 1 --dbname=\"$ADMIN_DATABASE_URL\"; do\n" +
+	"  i=$((i+1)); [ \"$i\" -ge " + strconv.Itoa(connectWait) + " ] && break\n" +
+	"  sleep 1\n" +
+	"done\n" +
+	"exec psql -X --quiet --dbname=\"$ADMIN_DATABASE_URL\" --file=- <<'EOSQL'\n" + provisionScript + "EOSQL\n"
 
 // Request is one consumer's database.
 type Request struct {
