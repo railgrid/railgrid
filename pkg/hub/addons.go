@@ -20,12 +20,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"k8s.io/apiserver/pkg/server/healthz"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/klog/v2"
 
@@ -85,8 +90,13 @@ func (s *Server) startHostedAddons(ctx context.Context) (hostedAddons, error) {
 		if err != nil {
 			return out, fmt.Errorf("the kubeconfig of hosted add-on %s: %w", name, err)
 		}
+		if loopback := s.opts.embeddedKCPLoopback(); loopback != "" {
+			if config, err = loopbackConfig(config, loopback); err != nil {
+				return out, fmt.Errorf("the kubeconfig of hosted add-on %s: %w", name, err)
+			}
+		}
 		prefix := module.HostedPrefix(name)
-		klog.FromContext(ctx).Info("Starting hosted add-on", "addon", name, "path", prefix)
+		klog.FromContext(ctx).Info("Starting hosted add-on", "addon", name, "path", prefix, "kcp", config.Host, "dialing", s.opts.embeddedKCPLoopback())
 		// TODO(module): an add-on that fails or waits for kcp blocks the
 		// hub's start here; start them concurrently and mount each when it
 		// is ready, its readyz failing until then.
@@ -101,6 +111,55 @@ func (s *Server) startHostedAddons(ctx context.Context) (hostedAddons, error) {
 		out.virtualWorkspaces = append(out.virtualWorkspaces, mount.VirtualWorkspaces...)
 		out.readyChecks = append(out.readyChecks, mount.ReadyChecks...)
 		out.prefixes = append(out.prefixes, prefix)
+	}
+	return out, nil
+}
+
+// embeddedKCPLoopback is the address this process reaches its embedded kcp
+// at, host:port; empty without embedded kcp.
+func (o *Options) embeddedKCPLoopback() string {
+	if !o.EmbeddedKCP {
+		return ""
+	}
+	host := o.KCPBindAddress
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, strconv.Itoa(o.KCPSecurePort))
+}
+
+// loopbackConfig is a hosted add-on's config whose connections to the kcp
+// its kubeconfig names go to embedded kcp at loopback (host:port) instead.
+// That address is the hub's Service, whose endpoints are the hub's ready
+// pods: the hub is not ready before its hosted add-ons are, and they are not
+// before they reach kcp, at the address of their workspace and at the
+// virtual workspace URLs kcp hands out under the same address
+// (/services/apiexport/...). So the dial is redirected, not the URL: every
+// request keeps its URL, its credentials, and TLS verified for the name the
+// URL carries.
+func loopbackConfig(config *rest.Config, loopback string) (*rest.Config, error) {
+	u, err := url.Parse(config.Host)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("server %q is not a URL", config.Host)
+	}
+	target := u.Host
+	if u.Port() == "" {
+		port := "443"
+		if u.Scheme == "http" {
+			port = "80"
+		}
+		target = net.JoinHostPort(u.Hostname(), port)
+	}
+	out := rest.CopyConfig(config)
+	dial := config.Dial
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
+	out.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == target {
+			addr = loopback
+		}
+		return dial(ctx, network, addr)
 	}
 	return out, nil
 }
