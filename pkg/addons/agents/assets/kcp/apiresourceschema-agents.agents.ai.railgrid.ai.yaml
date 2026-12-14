@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261213-41b430acb.agents.agents.ai.railgrid.ai
+  name: v261214-55d4e70ef.agents.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -282,13 +282,6 @@ spec:
                       x-kubernetes-list-map-keys:
                       - name
                       x-kubernetes-list-type: map
-                    reasoningEffort:
-                      description: |-
-                        ReasoningEffort selects Codex reasoning effort. Empty is the harness's
-                        default.
-                      maxLength: 32
-                      pattern: ^$|^[a-z][a-z0-9_-]*$
-                      type: string
                     workspace:
                       default: persistent
                       description: |-

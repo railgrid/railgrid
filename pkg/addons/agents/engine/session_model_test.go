@@ -260,11 +260,10 @@ func TestAdapterPrepareHarnessSessionModelAndReasoningOverrides(t *testing.T) {
 			Runtime: agentsv1alpha1.AgentRuntime{
 				Type: agentsv1alpha1.RuntimeHarness,
 				Harness: &agentsv1alpha1.AgentHarnessRuntime{
-					EdgeRef:         agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
-					ModelRef:        agentsv1alpha1.LocalObjectReference{Name: "agy-hydrogen"},
-					Background:      &agentsv1alpha1.LocalObjectReference{Name: "agy-flash"},
-					Models:          []agentsv1alpha1.LocalObjectReference{{Name: "agy-neon"}},
-					ReasoningEffort: "medium",
+					EdgeRef:    agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+					ModelRef:   agentsv1alpha1.LocalObjectReference{Name: "agy-hydrogen"},
+					Background: &agentsv1alpha1.LocalObjectReference{Name: "agy-flash"},
+					Models:     []agentsv1alpha1.LocalObjectReference{{Name: "agy-neon"}},
 				},
 			},
 		},
@@ -283,7 +282,7 @@ func TestAdapterPrepareHarnessSessionModelAndReasoningOverrides(t *testing.T) {
 	}
 	flash := &aiv1alpha1.Model{
 		ObjectMeta: metav1.ObjectMeta{Name: "agy-flash"},
-		Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "antigravity"}, Model: "gemini-4-carbon"},
+		Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "antigravity"}, Model: "gemini-4-carbon", ReasoningEffort: "low"},
 	}
 	ungranted := &aiv1alpha1.Model{
 		ObjectMeta: metav1.ObjectMeta{Name: "agy-other"},
@@ -337,8 +336,11 @@ func TestAdapterPrepareHarnessSessionModelAndReasoningOverrides(t *testing.T) {
 	if planBg.Model != "agy-flash" {
 		t.Fatalf("schedule plan.Model = %q, want agy-flash", planBg.Model)
 	}
-	if cfgBg, _ := planBg.RuntimeConfig.(harnessruntime.Config); cfgBg.ReasoningEffort != "medium" {
-		t.Fatalf("schedule ReasoningEffort = %q, want agent default medium", cfgBg.ReasoningEffort)
+	if cfgBg, _ := planBg.RuntimeConfig.(harnessruntime.Config); cfgBg.ReasoningEffort != "" {
+		t.Fatalf("schedule RuntimeConfig.ReasoningEffort = %q, want empty (resolved from Model CR)", cfgBg.ReasoningEffort)
+	}
+	if resBg, err := planBg.Resolve(ctx, "agy-flash"); err != nil || resBg.ReasoningEffort != "low" {
+		t.Fatalf("Resolve(agy-flash) = %+v, err=%v, want ReasoningEffort=low", resBg, err)
 	}
 
 	// Resolve preserves harness check.

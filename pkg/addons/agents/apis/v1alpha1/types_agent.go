@@ -375,7 +375,8 @@ type AgentModelRuntime struct {
 // AgentHarnessRuntime points an agent at a coding harness on an edge.
 //
 // Which harness answers follows from modelRef's provider: a claude-code
-// credential drives Claude Code, a codex one Codex.
+// credential drives Claude Code, a codex one Codex, and an antigravity one
+// Antigravity.
 type AgentHarnessRuntime struct {
 	// EdgeRef names the machine whose runner executes the agent's turns.
 	// +kubebuilder:validation:Required
@@ -398,13 +399,6 @@ type AgentHarnessRuntime struct {
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=16
 	Models []LocalObjectReference `json:"models,omitempty"`
-
-	// ReasoningEffort selects Codex reasoning effort. Empty is the harness's
-	// default.
-	// +optional
-	// +kubebuilder:validation:MaxLength=32
-	// +kubebuilder:validation:Pattern=`^$|^[a-z][a-z0-9_-]*$`
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 
 	// Workspace decides whether consecutive turns share the runner's working
 	// directory: persistent (the default) keeps one per agent, ephemeral

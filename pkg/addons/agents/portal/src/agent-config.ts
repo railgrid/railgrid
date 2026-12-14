@@ -12,10 +12,6 @@ export const MODEL_PROVIDER_CLAUDE_CODE = 'claude-code'
 export const MODEL_PROVIDER_CODEX = 'codex'
 export const MODEL_PROVIDER_ANTIGRAVITY = 'antigravity'
 
-export function supportsHarnessReasoningEffort(providerType: string | undefined): boolean {
-  return providerType === MODEL_PROVIDER_CODEX || providerType === MODEL_PROVIDER_ANTIGRAVITY
-}
-
 export { isHarnessProviderType }
 
 export const WORKSPACE_MODES: { id: 'persistent' | 'ephemeral'; label: string }[] = [

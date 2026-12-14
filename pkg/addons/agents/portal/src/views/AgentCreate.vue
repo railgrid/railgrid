@@ -51,13 +51,11 @@ import {
   modelReady,
   providerAuthModeOf,
   providerTypeOf,
-  supportsHarnessReasoningEffort,
 } from '../agent-config'
 import { useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 
 type BackendType = 'model' | 'harness'
 
-const REASONING_EFFORT_RE = /^[a-z][a-z0-9_-]{0,31}$/
 const NAME_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/
 const executionHeading = ref<HTMLElement | null>(null)
 const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; initialTemplate?: string }>(), { initialTemplate: '' })
@@ -70,7 +68,6 @@ const backendType = ref<BackendType>('model')
 const modelRef = ref('')
 const harnessEdge = ref('')
 const harnessCredential = ref('')
-const harnessReasoningEffort = ref('')
 const harnessWorkspace = ref<'persistent' | 'ephemeral'>('persistent')
 const harnessGitHubConnection = ref('')
 const systemPrompt = ref('')
@@ -112,8 +109,6 @@ const selectedHarnessModel = computed(() => harnessModelList.value.find(model =>
 const selectedHarnessProvider = computed(() => providerTypeOf(props.store, selectedHarnessModel.value))
 const selectedHarnessHostAuth = computed(() => providerAuthModeOf(props.store, selectedHarnessModel.value) === 'host')
 const selectedHarness = computed(() => harnessLabel(selectedHarnessProvider.value))
-const supportsEffort = computed(() => supportsHarnessReasoningEffort(selectedHarnessProvider.value))
-const reasoningEffort = computed(() => supportsEffort.value ? harnessReasoningEffort.value.trim() : '')
 const harnessWarning = computed(() => harnessProblem(selectedEdge.value, selectedHarnessProvider.value, selectedHarnessHostAuth.value))
 const githubConnections = computed(() => { revision.value; return props.store.toolConnections.data.filter(c => c.spec.type === 'github') })
 const githubConnectionOptions = computed(() => [
@@ -369,7 +364,7 @@ function clearErrors(): void {
 // A changed field has a new value to validate; keep unrelated errors visible.
 for (const [value, key] of [
   [name, 'name'], [modelRef, 'modelRef'], [harnessEdge, 'harnessEdge'],
-  [harnessCredential, 'harnessCredential'], [harnessReasoningEffort, 'harnessReasoningEffort'],
+  [harnessCredential, 'harnessCredential'],
   [harnessGitHubConnection, 'harnessGitHubConnection'], [channel, 'channel'],
 ] as const) watch(value, () => { delete errors[key] }, { flush: 'sync' })
 watch(() => ({ ...parameters.value }), (current, previous) => {
@@ -398,12 +393,8 @@ async function submit(): Promise<void> {
   else if (!NAME_RE.test(normalizedName)) errors.name = 'Lowercase letters, digits and dashes only.'
   else if (agents.value.data.some(agent => agent.metadata.name === normalizedName)) errors.name = 'An agent with that name already exists.'
   if (isHarness.value) {
-    if (reasoningEffort.value && !REASONING_EFFORT_RE.test(reasoningEffort.value)) {
-      errors.harnessReasoningEffort = 'Use up to 32 lowercase letters, digits, dashes, or underscores. Start with a letter.'
-    }
     if (!hasOption(edgeOptions.value, harnessEdge.value)) errors.harnessEdge = 'Pick the machine this agent runs its turns on.'
     if (!hasOption(harnessCredentialOptions.value, harnessCredential.value)) errors.harnessCredential = 'Pick the harness credential its turns run with.'
-    if (errors.harnessReasoningEffort && settings.value) settings.value.open = true
   } else if (!hasOption(credentialOptions.value, modelRef.value)) {
     errors.modelRef = 'Pick the model this agent reasons with.'
   }
@@ -445,7 +436,6 @@ async function submit(): Promise<void> {
       harness: {
         edgeRef: edgeRefOf(harnessEdge.value),
         modelRef: { name: harnessCredential.value },
-        ...(reasoningEffort.value ? { reasoningEffort: reasoningEffort.value } : {}),
         workspace: harnessWorkspace.value,
         ...(harnessGitHubConnection.value ? { githubConnectionRef: { name: harnessGitHubConnection.value } } : {}),
       },
@@ -516,7 +506,6 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
   }
   const harness = instance.agent.spec.runtime.harness
   if (harness) {
-    if (reasoningEffort.value) harness.reasoningEffort = reasoningEffort.value
     harness.workspace = harnessWorkspace.value
   }
   const { agent, schedules } = instance
@@ -834,13 +823,6 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
                     </label>
                   </div>
                   <div v-if="!selectedTemplate" class="agents-template-parameter">
-                    <label v-if="supportsEffort">
-                      <span id="agent-create-harness-effort-label">Reasoning effort</span>
-                      <input id="agent-create-harness-effort" :disabled="busy" v-model="harnessReasoningEffort" class="k-input" placeholder="Harness default" maxlength="32" aria-labelledby="agent-create-harness-effort-label" :aria-invalid="!!errors.harnessReasoningEffort || undefined"
-                        :aria-describedby="errors.harnessReasoningEffort ? 'agent-create-harness-effort-hint agent-create-harness-effort-error' : 'agent-create-harness-effort-hint'" />
-                      <span v-if="errors.harnessReasoningEffort" id="agent-create-harness-effort-error" class="agents-fielderr" role="alert">{{ errors.harnessReasoningEffort }}</span>
-                      <span id="agent-create-harness-effort-hint" class="agents-hint">Codex and Antigravity. Enter an effort supported by the selected model, such as max. Leave blank for the harness default.</span>
-                    </label>
                     <label>
                       <span id="agent-create-workspace-label">Working directory</span>
                       <FormSelect v-model="harnessWorkspace" :options="workspaceOptions" :disabled="busy" labelledby="agent-create-workspace-label" />
@@ -939,13 +921,6 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
                 </details>
                 <p class="agents-hint">{{ isHarness ? 'Execution uses a coding harness.' : 'Execution uses a chat model.' }}</p>
                 <template v-if="isHarness">
-                  <label v-if="supportsEffort">
-                    <span id="agent-create-template-effort-label">Reasoning effort</span>
-                    <input id="agent-create-template-effort" v-model="harnessReasoningEffort" :disabled="busy" class="k-input" placeholder="Harness default" maxlength="32" aria-labelledby="agent-create-template-effort-label" :aria-invalid="!!errors.harnessReasoningEffort || undefined"
-                      :aria-describedby="errors.harnessReasoningEffort ? 'agent-create-template-effort-hint agent-create-template-effort-error' : 'agent-create-template-effort-hint'" />
-                    <span v-if="errors.harnessReasoningEffort" id="agent-create-template-effort-error" class="agents-fielderr" role="alert">{{ errors.harnessReasoningEffort }}</span>
-                    <span id="agent-create-template-effort-hint" class="agents-hint">Codex and Antigravity. Enter an effort supported by the selected model, such as max. Leave blank for the harness default.</span>
-                  </label>
                   <label>
                     <span id="agent-create-template-workspace-label">Working directory</span>
                     <FormSelect v-model="harnessWorkspace" :options="workspaceOptions" :disabled="busy" labelledby="agent-create-template-workspace-label" />

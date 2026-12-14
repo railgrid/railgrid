@@ -29,7 +29,6 @@ import {
   orderedConditions,
   providerAuthModeOf,
   providerTypeOf,
-  supportsHarnessReasoningEffort,
 } from '../agent-config'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from './runtime'
 
@@ -95,7 +94,6 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const harnessEdge = ref('')
   const harnessCredential = ref('')
   const harnessAdditionalModels = ref<string[]>([])
-  const harnessReasoningEffort = ref('')
   const harnessWorkspace = ref<'persistent' | 'ephemeral'>('persistent')
   const harnessGitHubConnection = ref('')
   const harnessError = ref('')
@@ -245,7 +243,6 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       edge: edgeKey(h?.edgeRef?.kind, h?.edgeRef?.name || ''),
       credential: h?.modelRef?.name || '',
       models: (h?.models || []).map(m => m.name),
-      reasoningEffort: h?.reasoningEffort || '',
       workspace: (h?.workspace === 'ephemeral' ? 'ephemeral' : 'persistent') as 'persistent' | 'ephemeral',
       github: h?.githubConnectionRef?.name || '',
     }
@@ -260,7 +257,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const draftBackend = computed(() => ({
     type: backendType.value, edge: harnessEdge.value, credential: harnessCredential.value,
     models: [...harnessAdditionalModels.value],
-    reasoningEffort: harnessReasoningEffort.value.trim(), workspace: harnessWorkspace.value, github: harnessGitHubConnection.value,
+    workspace: harnessWorkspace.value, github: harnessGitHubConnection.value,
   }))
   const draftChannels = computed(() => channels.value.map(({ key: _key, ...rest }) => ({ name: rest.name, channelRef: { name: rest.channelRef.name }, ...(rest.primary ? { primary: true } : {}) })))
 
@@ -289,7 +286,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       const b = snapshotBackend(a)
       backendType.value = b.type; harnessEdge.value = b.edge; harnessCredential.value = b.credential
       harnessAdditionalModels.value = [...b.models]
-      harnessReasoningEffort.value = b.reasoningEffort; harnessWorkspace.value = b.workspace; harnessGitHubConnection.value = b.github
+      harnessWorkspace.value = b.workspace; harnessGitHubConnection.value = b.github
     }
     if (regions.channels) {
       channels.value = snapshotChannels(a).map(c => ({ ...c, key: ++rowKey }))
@@ -468,14 +465,10 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     })
   }
 
-  function validateHarnessFields(): { ok: boolean; effort: string; error: string } {
-    if (!harnessEdge.value) return { ok: false, effort: '', error: 'Pick the machine this agent runs its turns on.' }
-    if (!harnessCredential.value) return { ok: false, effort: '', error: 'Pick the harness credential its turns run with.' }
-    const effort = supportsHarnessReasoningEffort(selectedHarnessProvider.value) ? harnessReasoningEffort.value.trim() : ''
-    if (effort && !/^[a-z][a-z0-9_-]{0,31}$/.test(effort)) {
-      return { ok: false, effort: '', error: 'Use up to 32 lowercase letters, digits, dashes, or underscores for the reasoning effort. Start with a letter.' }
-    }
-    return { ok: true, effort, error: '' }
+  function validateHarnessFields(): { ok: boolean; error: string } {
+    if (!harnessEdge.value) return { ok: false, error: 'Pick the machine this agent runs its turns on.' }
+    if (!harnessCredential.value) return { ok: false, error: 'Pick the harness credential its turns run with.' }
+    return { ok: true, error: '' }
   }
 
   function saveBackend(): void {
@@ -515,7 +508,6 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
           edgeRef: edgeRefOf(submitted.edge),
           modelRef: { name: submitted.credential },
           models: submitted.models.length ? submitted.models.map(name => ({ name })) : null,
-          reasoningEffort: check.effort || null,
           workspace: submitted.workspace,
           githubConnectionRef: submitted.github ? { name: submitted.github } : null,
         },
@@ -794,7 +786,6 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
             edgeRef: edgeRefOf(savedBackend.edge),
             modelRef: { name: savedBackend.credential },
             models: savedBackend.models.length ? savedBackend.models.map(name => ({ name })) : null,
-            reasoningEffort: check.effort || null,
             workspace: savedBackend.workspace,
             githubConnectionRef: savedBackend.github ? { name: savedBackend.github } : null,
           },
@@ -1132,7 +1123,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     backendType.value = 'model'
     harnessEdge.value = ''
     harnessCredential.value = ''
-    harnessReasoningEffort.value = ''
+    harnessAdditionalModels.value = []
     harnessWorkspace.value = 'persistent'
     harnessGitHubConnection.value = ''
     autonomy.value = 'ask'
@@ -1163,7 +1154,6 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     missingHarnessAdditionalModels,
     addHarnessModel,
     removeHarnessModel,
-    harnessReasoningEffort,
     harnessWorkspace,
     harnessGitHubConnection,
     harnessError,

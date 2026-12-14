@@ -1,14 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   MODEL_PROVIDER_ANTIGRAVITY,
-  MODEL_PROVIDER_CLAUDE_CODE,
-  MODEL_PROVIDER_CODEX,
   agentModels,
   edgeHarnessModelsForAgent,
   harnessLabel,
   harnessName,
   harnessProblem,
-  supportsHarnessReasoningEffort,
 } from './agent-config'
 import type { AppStore } from './store'
 import type { Agent, EdgeServer, HarnessStatus } from './types'
@@ -23,12 +20,9 @@ function edgeWithHarness(harnesses: HarnessStatus[]): EdgeServer {
 }
 
 describe('antigravity harness config helpers', () => {
-  it('maps antigravity label, name, and reasoning effort support', () => {
+  it('maps antigravity label and harness name', () => {
     expect(harnessLabel(MODEL_PROVIDER_ANTIGRAVITY)).toBe('Antigravity')
     expect(harnessName(MODEL_PROVIDER_ANTIGRAVITY)).toBe('antigravity')
-    expect(supportsHarnessReasoningEffort(MODEL_PROVIDER_ANTIGRAVITY)).toBe(true)
-    expect(supportsHarnessReasoningEffort(MODEL_PROVIDER_CODEX)).toBe(true)
-    expect(supportsHarnessReasoningEffort(MODEL_PROVIDER_CLAUDE_CODE)).toBe(false)
   })
 
   it('reports host auth blockers for antigravity host-mode providers', () => {

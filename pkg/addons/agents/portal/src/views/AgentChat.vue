@@ -1157,7 +1157,7 @@ const menuModels = computed<AIModelMenuChoice[]>(() =>
         : reasoningOptionsForModel({ providerType: provider?.spec.type, modelID })
     const effort = effectiveEffortForModel(sessionEffortMap.value, id)
     const baseline = modelCR?.spec.reasoningEffort?.trim()
-      || (harnessBacked.value ? agent.value?.spec.runtime.harness?.reasoningEffort?.trim() || edgeEntry?.defaultReasoningEffort || '' : '')
+      || (harnessBacked.value ? edgeEntry?.defaultReasoningEffort || '' : '')
     return [{
       id,
       name: modelCR?.spec.displayName?.trim() || edgeEntry?.displayName?.trim() || id,

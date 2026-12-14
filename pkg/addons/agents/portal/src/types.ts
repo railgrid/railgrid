@@ -71,7 +71,6 @@ export interface AgentSpec {
       modelRef: LocalRef
       background?: LocalRef
       models?: LocalRef[]
-      reasoningEffort?: string
       workspace?: string
       githubConnectionRef?: LocalRef
     }

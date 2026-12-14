@@ -50,7 +50,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	if a.runtimes[harness.Name] == nil || a.addons == nil || h == nil {
 		return assistantengine.Plan{}, ErrHarnessUnavailable
 	}
-	model, effort := tp.Model, h.ReasoningEffort
+	model, effort := tp.Model, ""
 	if override := strings.TrimSpace(tc.Session.Model); override != "" && override != model && chat(tc.Turn.Trigger) && !tp.Background {
 		if slices.Contains(tp.Agent.Spec.Models(), override) {
 			if err := ws.Use(ctx, tools.Models, override); err != nil {
