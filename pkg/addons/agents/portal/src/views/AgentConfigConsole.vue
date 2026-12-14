@@ -39,6 +39,8 @@ const {
   missingHarnessAdditionalModels,
   addHarnessModel,
   removeHarnessModel,
+  harnessBackgroundModel,
+  harnessBackgroundOptions,
   harnessWorkspace,
   harnessGitHubConnection,
   harnessError,
@@ -305,6 +307,11 @@ const {
                 </span>
                 <span :id="domID('agent-harness-credential-hint')" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness} — decided by this credential’s provider.` : 'A claude-code Model means Claude Code; codex means Codex; antigravity means Antigravity.' }}</span>
               </div>
+            </div>
+            <div v-if="harnessCredential" class="agents-form-field">
+              <label :id="domID('agent-harness-background-label')" :for="domID('agent-harness-background-input')">Background model</label>
+              <FormSelect :id="domID('agent-harness-background-input')" v-model="harnessBackgroundModel" :options="harnessBackgroundOptions" :labelledby="domID('agent-harness-background-label')" :describedby="domID('agent-harness-background-hint')" />
+              <span :id="domID('agent-harness-background-hint')" class="agents-hint">Optional — model of the same harness provider used for unattended schedules and triggers.</span>
             </div>
             <div v-if="harnessCredential" class="agents-form-field">
               <span :id="domID('agent-harness-models-label')">Additional models</span>

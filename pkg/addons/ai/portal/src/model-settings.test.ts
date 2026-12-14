@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { collectEdgeHarnessModels } from './api'
 import { draftOf, emptyDraft, settingsOf } from './model-settings'
-import { modelName, uniqueName } from './reasoning'
+import { modelName, reasoningEffortOptions, uniqueName } from './reasoning'
 import type { Model } from './types'
 
 describe('settingsOf', () => {
@@ -29,5 +30,47 @@ describe('model names', () => {
     expect(modelName('///')).toBe('model')
     expect(uniqueName('gpt-5', ['gpt-5', 'gpt-5-2'])).toBe('gpt-5-3')
     expect(uniqueName('gpt-5', [])).toBe('gpt-5')
+  })
+})
+
+describe('reasoningEffortOptions and collectEdgeHarnessModels', () => {
+  it('scopes options to supported levels while preserving custom saved values', () => {
+    expect(reasoningEffortOptions(undefined, ['low', 'high', 'xhigh', 'max', 'ultra']).map(o => o.value)).toEqual([
+      '', 'low', 'high', 'xhigh', 'max', 'ultra',
+    ])
+    expect(reasoningEffortOptions('custom_level', ['low', 'high']).map(o => o.label)).toEqual([
+      'Automatic (provider default)', 'Low', 'High', 'custom_level (saved value)',
+    ])
+  })
+
+  it('merges edge harness model metadata across ready edges without dropping fields', () => {
+    const merged = collectEdgeHarnessModels([
+      {
+        status: {
+          harnesses: [{
+            name: 'antigravity',
+            ready: true,
+            models: [{ id: 'gemini-4-hydrogen', reasoningEfforts: ['low', 'medium'] }],
+          }],
+        },
+      },
+      {
+        status: {
+          harnesses: [{
+            name: 'antigravity',
+            ready: true,
+            models: [{ id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', reasoningEfforts: ['xhigh', 'high'], defaultReasoningEffort: 'high' }],
+          }],
+        },
+      },
+    ])
+    expect(merged.antigravity).toEqual([
+      {
+        id: 'gemini-4-hydrogen',
+        displayName: 'Gemini 4 Hydrogen',
+        reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+        defaultReasoningEffort: 'high',
+      },
+    ])
   })
 })

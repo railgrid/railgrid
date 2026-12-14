@@ -11,6 +11,7 @@ import { condition, type Agent, type Condition, type EdgeServer, type HarnessMod
 export const MODEL_PROVIDER_CLAUDE_CODE = 'claude-code'
 export const MODEL_PROVIDER_CODEX = 'codex'
 export const MODEL_PROVIDER_ANTIGRAVITY = 'antigravity'
+export const MAX_HARNESS_MODELS = 16
 
 export { isHarnessProviderType }
 

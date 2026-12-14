@@ -85,6 +85,7 @@ test('AIAgentModelMenu and brand icon provide unified agent, model, and hover th
   assert.match(menuSource, /ChevronRight/)
   assert.match(menuSource, /select-model-effort/)
   assert.match(menuSource, /select-agent/)
+  assert.doesNotMatch(menuSource, /if \(agent\.runtimeType === 'Harness'\) close\(\)/)
   assert.match(menuSource, /useAnchoredPopover/)
   assert.match(iconSource, /linearGradient/)
   assert.match(cssSource, /\.k-ai-model-menu__panel/)

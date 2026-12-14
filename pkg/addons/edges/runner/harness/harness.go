@@ -270,5 +270,5 @@ type HostAuthProber interface {
 // their discovered model catalog without restarting the runner (e.g. after
 // host-managed sign-in completes).
 type ModelCatalogProber interface {
-	ProbeModels(context.Context) []Model
+	ProbeModels(context.Context) ([]Model, error)
 }

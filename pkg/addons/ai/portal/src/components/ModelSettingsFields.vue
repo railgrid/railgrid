@@ -8,7 +8,7 @@ import { defaultWireLabel, reasoningEffortOptions, WIRE_OPTIONS } from '../reaso
 import type { ModelSettingsDraft } from '../model-settings'
 
 
-const props = defineProps<{ modelValue: ModelSettingsDraft; providerType?: string; disabled?: boolean; errors?: Partial<Record<keyof ModelSettingsDraft, string>>; hideDisplayName?: boolean }>()
+const props = defineProps<{ modelValue: ModelSettingsDraft; providerType?: string; effortOptions?: string[]; disabled?: boolean; errors?: Partial<Record<keyof ModelSettingsDraft, string>>; hideDisplayName?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: ModelSettingsDraft] }>()
 const id = useId().replace(/:/g, '')
 
@@ -26,8 +26,8 @@ const advancedOpen = computed(() => !!(props.modelValue.wire || props.modelValue
       <input :id="`${id}-display`" :value="modelValue.displayName" class="k-input" maxlength="128" :disabled="disabled" @input="set('displayName', ($event.target as HTMLInputElement).value)">
       <span class="k-model-form-hint">Shown in model lists. Empty shows the name.</span>
     </label>
-    <label v-if="!harness" class="k-model-form-field"><span :id="`${id}-effort-label`">Default reasoning effort</span>
-      <FormSelect :id="`${id}-effort`" :model-value="modelValue.reasoningEffort" :options="reasoningEffortOptions(modelValue.reasoningEffort)" :labelledby="`${id}-effort-label`" :describedby="`${id}-effort-hint`" :disabled="disabled" @update:model-value="set('reasoningEffort', $event)" />
+    <label v-if="providerType !== 'claude-code'" class="k-model-form-field"><span :id="`${id}-effort-label`">Default reasoning effort</span>
+      <FormSelect :id="`${id}-effort`" :model-value="modelValue.reasoningEffort" :options="reasoningEffortOptions(modelValue.reasoningEffort, props.effortOptions)" :labelledby="`${id}-effort-label`" :describedby="`${id}-effort-hint`" :disabled="disabled" @update:model-value="set('reasoningEffort', $event)" />
       <span :id="`${id}-effort-hint`" class="k-model-form-hint">Sent with every request. What a model accepts is the model’s; one that takes none ignores it or refuses.</span>
     </label>
     <details v-if="!harness" class="ai-advanced" :open="advancedOpen">

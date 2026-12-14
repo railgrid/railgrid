@@ -1111,7 +1111,8 @@ func TestIteration1RegressionFixes(t *testing.T) {
 	t.Run("parseModelsCatalog normalizes effort-suffixed models", func(t *testing.T) {
 		raw := []byte("Fetching available models...\n" +
 			"gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n" +
-			"gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n" +
+			"gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (Extra)\n" +
+			"gemini-4-hydrogen-minimal\tGemini 4 Hydrogen (Minimal)\n" +
 			"gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n" +
 			"gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n" +
 			"gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n")
@@ -1122,7 +1123,7 @@ func TestIteration1RegressionFixes(t *testing.T) {
 		if got[0].ID != "gemini-4-hydrogen" || got[0].DisplayName != "Gemini 4 Hydrogen" || got[0].DefaultReasoningEffort != "high" {
 			t.Fatalf("got[0] = %+v, want gemini-4-hydrogen / Gemini 4 Hydrogen / high", got[0])
 		}
-		if want := []string{"low", "medium", "high", "xhigh"}; !slices.Equal(got[0].ReasoningEfforts, want) {
+		if want := []string{"minimal", "low", "medium", "high", "xhigh"}; !slices.Equal(got[0].ReasoningEfforts, want) {
 			t.Fatalf("got[0].ReasoningEfforts = %v, want %v", got[0].ReasoningEfforts, want)
 		}
 		if got[1].ID != "gemini-pro-orchestrator-neon" || got[1].DisplayName != "Orchestrator (Neon)" || len(got[1].ReasoningEfforts) != 0 {
@@ -1132,23 +1133,33 @@ func TestIteration1RegressionFixes(t *testing.T) {
 
 	t.Run("resolveSessionModelAndEffort maps base and effort against configOptions", func(t *testing.T) {
 		suffixedResp := json.RawMessage(`{"configOptions":[{"id":"model","options":[{"value":"gemini-4-hydrogen-low"},{"value":"gemini-4-hydrogen-medium"},{"value":"gemini-4-hydrogen-high"},{"value":"gemini-4-hydrogen-xhigh"}]}]}`)
-		if m, tLevel := resolveSessionModelAndEffort(suffixedResp, "gemini-4-hydrogen", "low"); m != "gemini-4-hydrogen-low" || tLevel != "" {
-			t.Fatalf("bare + low = (%q, %q), want (gemini-4-hydrogen-low, \"\")", m, tLevel)
+		if m, tLevel, err := resolveSessionModelAndEffort(suffixedResp, "gemini-4-hydrogen", "low"); err != nil || m != "gemini-4-hydrogen-low" || tLevel != "" {
+			t.Fatalf("bare + low = (%q, %q, %v), want (gemini-4-hydrogen-low, \"\", nil)", m, tLevel, err)
 		}
-		if m, tLevel := resolveSessionModelAndEffort(suffixedResp, "gemini-4-hydrogen", ""); m != "gemini-4-hydrogen-high" || tLevel != "" {
-			t.Fatalf("bare + empty = (%q, %q), want (gemini-4-hydrogen-high, \"\")", m, tLevel)
+		if m, tLevel, err := resolveSessionModelAndEffort(suffixedResp, "gemini-4-hydrogen", ""); err != nil || m != "gemini-4-hydrogen-high" || tLevel != "" {
+			t.Fatalf("bare + empty = (%q, %q, %v), want (gemini-4-hydrogen-high, \"\", nil)", m, tLevel, err)
 		}
-		if m, tLevel := resolveSessionModelAndEffort(suffixedResp, "gemini-4-hydrogen-high", "xhigh"); m != "gemini-4-hydrogen-xhigh" || tLevel != "" {
-			t.Fatalf("legacy suffixed + override = (%q, %q), want (gemini-4-hydrogen-xhigh, \"\")", m, tLevel)
+		if m, tLevel, err := resolveSessionModelAndEffort(suffixedResp, "gemini-4-hydrogen-high", "xhigh"); err != nil || m != "gemini-4-hydrogen-xhigh" || tLevel != "" {
+			t.Fatalf("legacy suffixed + override = (%q, %q, %v), want (gemini-4-hydrogen-xhigh, \"\", nil)", m, tLevel, err)
+		}
+
+		subsetResp := json.RawMessage(`{"configOptions":[{"id":"model","options":[{"value":"gemini-4-hydrogen-low"},{"value":"gemini-4-hydrogen-high"}]}]}`)
+		if _, _, err := resolveSessionModelAndEffort(subsetResp, "gemini-4-hydrogen", "medium"); err == nil || !strings.Contains(err.Error(), "low, high") {
+			t.Fatalf("unsupported effort on suffixed-only options = %v, want error listing supported levels", err)
 		}
 
 		splitResp := json.RawMessage(`{"configOptions":[{"id":"model","options":[{"value":"gemini-4-hydrogen"}]},{"id":"thinking_level","options":[{"value":"Low"},{"value":"High"}]}]}`)
-		if m, tLevel := resolveSessionModelAndEffort(splitResp, "gemini-4-hydrogen", "low"); m != "gemini-4-hydrogen" || tLevel != "Low" {
-			t.Fatalf("split configOptions = (%q, %q), want (gemini-4-hydrogen, Low)", m, tLevel)
+		if m, tLevel, err := resolveSessionModelAndEffort(splitResp, "gemini-4-hydrogen", "low"); err != nil || m != "gemini-4-hydrogen" || tLevel != "Low" {
+			t.Fatalf("split configOptions = (%q, %q, %v), want (gemini-4-hydrogen, Low, nil)", m, tLevel, err)
 		}
 
-		if m, tLevel := resolveSessionModelAndEffort(nil, "gemini-4-hydrogen", "high"); m != "gemini-4-hydrogen" || tLevel != "High" {
-			t.Fatalf("empty configOptions fallback = (%q, %q), want (gemini-4-hydrogen, High)", m, tLevel)
+		noThinkingResp := json.RawMessage(`{"configOptions":[{"id":"model","options":[{"value":"gemini-pro-orchestrator-neon"}]}]}`)
+		if m, tLevel, err := resolveSessionModelAndEffort(noThinkingResp, "gemini-pro-orchestrator-neon", "high"); err != nil || m != "gemini-pro-orchestrator-neon" || tLevel != "" {
+			t.Fatalf("bare without thinking_level option = (%q, %q, %v), want (gemini-pro-orchestrator-neon, \"\", nil)", m, tLevel, err)
+		}
+
+		if m, tLevel, err := resolveSessionModelAndEffort(nil, "gemini-4-hydrogen", "high"); err != nil || m != "gemini-4-hydrogen" || tLevel != "High" {
+			t.Fatalf("empty configOptions fallback = (%q, %q, %v), want (gemini-4-hydrogen, High, nil)", m, tLevel, err)
 		}
 	})
 
@@ -1170,8 +1181,8 @@ func TestIteration1RegressionFixes(t *testing.T) {
 		if !ok {
 			t.Fatal("adapter does not implement ModelCatalogProber")
 		}
-		if models := catProber.ProbeModels(context.Background()); len(models) != 2 || models[0].ID != "gemini-4-hydrogen" {
-			t.Fatalf("ProbeModels = %+v, want 2 normalized models", models)
+		if models, err := catProber.ProbeModels(context.Background()); err != nil || len(models) != 2 || models[0].ID != "gemini-4-hydrogen" {
+			t.Fatalf("ProbeModels = %+v, err=%v, want 2 normalized models", models, err)
 		}
 	})
 }

@@ -204,7 +204,6 @@ function chooseAgent(agent: AIAgentMenuChoice): void {
   hoveredModelID.value = ''
   inlineEffortModelID.value = ''
   emit('select-agent', agent.name)
-  if (agent.runtimeType === 'Harness') close()
 }
 
 function chooseModel(model: AIModelMenuChoice): void {

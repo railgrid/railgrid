@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 )
@@ -175,5 +176,23 @@ func TestChildArgsCarryNoCredential(t *testing.T) {
 	agy.hostAuth = true
 	if got := strings.Join(agy.childArgs("/opt/bin/agy"), " "); !strings.Contains(got, "--antigravity-host-auth") || !strings.Contains(got, "--antigravity-binary /opt/bin/agy") {
 		t.Errorf("child args missing host-auth or binary flags: %s", got)
+	}
+}
+
+func TestTruncateModelsPreservesValidUTF8(t *testing.T) {
+	prefix := strings.Repeat("a", maxHarnessDisplayName-1)
+	name := prefix + "é" // 2-byte UTF-8 rune crossing byte limit 128
+	got := truncateModels([]HarnessModel{{
+		ID:          "gemini-4-hydrogen",
+		DisplayName: name,
+	}})
+	if len(got) != 1 {
+		t.Fatalf("len(truncateModels) = %d, want 1", len(got))
+	}
+	if !utf8.ValidString(got[0].DisplayName) {
+		t.Fatalf("truncated DisplayName is invalid UTF-8: %q", got[0].DisplayName)
+	}
+	if len(got[0].DisplayName) != maxHarnessDisplayName-1 {
+		t.Fatalf("len(DisplayName) = %d, want %d", len(got[0].DisplayName), maxHarnessDisplayName-1)
 	}
 }

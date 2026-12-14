@@ -319,10 +319,11 @@ func (r *Runner) refreshHostAuth() {
 	ctx, cancel := context.WithTimeout(r.hostAuthCtx, hostAuthProbeTimeout)
 	state := prober.ProbeHostAuth(ctx)
 	var models []harness.Model
+	var modelsErr error
 	hasModels := false
 	if state == "ready" {
 		if cat, ok := r.adapter.(harness.ModelCatalogProber); ok {
-			models = cat.ProbeModels(ctx)
+			models, modelsErr = cat.ProbeModels(ctx)
 			hasModels = true
 		}
 	}
@@ -336,7 +337,7 @@ func (r *Runner) refreshHostAuth() {
 		switch {
 		case state != "ready":
 			r.capabilities.Harnesses[0].Models = nil
-		case hasModels:
+		case hasModels && modelsErr == nil:
 			r.capabilities.Harnesses[0].Models = cloneHarnessModels(models)
 		}
 	}

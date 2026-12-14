@@ -316,6 +316,55 @@ function modelSpec(settings: ModelSettings): Record<string, unknown> {
   return spec
 }
 
+const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+
+function mergeEfforts(existing: string[] | undefined, incoming: string[] | undefined): string[] | undefined {
+  const combined = [...(existing ?? []), ...(incoming ?? [])].map(e => e.trim()).filter(Boolean)
+  if (!combined.length) return undefined
+  const seen = new Set(combined)
+  const sorted: string[] = []
+  for (const level of EFFORT_ORDER) {
+    if (seen.has(level)) {
+      sorted.push(level)
+      seen.delete(level)
+    }
+  }
+  for (const extra of seen) sorted.push(extra)
+  return sorted
+}
+
+export function collectEdgeHarnessModels(edges: ReadonlyArray<{ status?: Record<string, any> }>): Record<string, HarnessModelCatalogEntry[]> {
+  const byProvider: Record<string, Map<string, HarnessModelCatalogEntry>> = {}
+  for (const edge of edges) {
+    const harnesses = Array.isArray(edge.status?.harnesses) ? edge.status.harnesses : []
+    for (const h of harnesses as Array<{ name?: string; ready?: boolean; models?: HarnessModelCatalogEntry[] }>) {
+      if (!h?.ready || !h.name) continue
+      const providerType = EDGE_HARNESS_TO_PROVIDER[h.name]
+      if (!providerType || !Array.isArray(h.models)) continue
+      const map = byProvider[providerType] ?? (byProvider[providerType] = new Map())
+      for (const m of h.models) {
+        const id = (m?.id ?? '').trim()
+        if (!id) continue
+        const prev = map.get(id)
+        const displayName = m.displayName?.trim() || prev?.displayName
+        const defaultReasoningEffort = m.defaultReasoningEffort?.trim() || prev?.defaultReasoningEffort
+        const reasoningEfforts = mergeEfforts(prev?.reasoningEfforts, Array.isArray(m.reasoningEfforts) ? m.reasoningEfforts : undefined)
+        map.set(id, {
+          id,
+          ...(displayName ? { displayName } : {}),
+          ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
+          ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+        })
+      }
+    }
+  }
+  const out: Record<string, HarnessModelCatalogEntry[]> = {}
+  for (const [providerType, map] of Object.entries(byProvider)) {
+    out[providerType] = Array.from(map.values())
+  }
+  return out
+}
+
 export const api = {
   // ---- edge harness catalog -----------------------------------------------
   async listEdgeHarnessModels(): Promise<Record<string, HarnessModelCatalogEntry[]>> {
@@ -323,31 +372,7 @@ export const api = {
       kube().listAll<Raw>(LINUX_SERVERS).catch(() => [] as Raw[]),
       kube().listAll<Raw>(MACOS_SERVERS).catch(() => [] as Raw[]),
     ])
-    const byProvider: Record<string, Map<string, HarnessModelCatalogEntry>> = {}
-    for (const edge of [...linux, ...mac]) {
-      const harnesses = Array.isArray(edge.status?.harnesses) ? edge.status.harnesses : []
-      for (const h of harnesses as Array<{ name?: string; ready?: boolean; models?: HarnessModelCatalogEntry[] }>) {
-        if (!h?.ready || !h.name) continue
-        const providerType = EDGE_HARNESS_TO_PROVIDER[h.name]
-        if (!providerType || !Array.isArray(h.models)) continue
-        const map = byProvider[providerType] ?? (byProvider[providerType] = new Map())
-        for (const m of h.models) {
-          const id = (m?.id ?? '').trim()
-          if (!id || map.has(id)) continue
-          map.set(id, {
-            id,
-            ...(m.displayName?.trim() ? { displayName: m.displayName.trim() } : {}),
-            ...(Array.isArray(m.reasoningEfforts) && m.reasoningEfforts.length ? { reasoningEfforts: m.reasoningEfforts } : {}),
-            ...(m.defaultReasoningEffort?.trim() ? { defaultReasoningEffort: m.defaultReasoningEffort.trim() } : {}),
-          })
-        }
-      }
-    }
-    const out: Record<string, HarnessModelCatalogEntry[]> = {}
-    for (const [providerType, map] of Object.entries(byProvider)) {
-      out[providerType] = Array.from(map.values())
-    }
-    return out
+    return collectEdgeHarnessModels([...linux, ...mac])
   },
 
   // ---- providers ------------------------------------------------------------

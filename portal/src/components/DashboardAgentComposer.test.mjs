@@ -538,3 +538,76 @@ test('Home DashboardAgentComposer does not flash no-models card when /models or 
   assert.equal(staleRace.modelsSettled.value, true)
   assert.deepEqual(staleRace.workspaceChatModels.value.map(m => m.metadata.name), ['gpt-c2'])
 })
+
+test('Home DashboardAgentComposer populates Harness agent models and edge-reported thinking levels', async () => {
+  const mounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    initialAgents: [{
+      name: 'agy-bot',
+      displayName: 'Agy Bot',
+      runtimeType: 'Harness',
+      defaultModel: 'agy-hydrogen',
+      models: ['agy-hydrogen', 'agy-neon'],
+      harnessEdgeRef: { kind: 'LinuxServer', name: 'dev-server' },
+    }],
+    modelsList: [
+      { metadata: { name: 'agy-hydrogen' }, spec: { displayName: 'Gemini 4 Hydrogen', providerRef: { name: 'antigravity' }, model: 'gemini-4-hydrogen', reasoningEffort: 'high' } },
+      { metadata: { name: 'agy-neon' }, spec: { displayName: 'Gemini 4 Neon', providerRef: { name: 'antigravity' }, model: 'gemini-4-neon' } },
+    ],
+    providersList: [
+      { metadata: { name: 'antigravity' }, spec: { type: 'antigravity' } },
+    ],
+    authFetchImpl: async url => {
+      if (url.endsWith('/models')) {
+        return new Response(JSON.stringify({
+          items: [
+            { metadata: { name: 'agy-hydrogen' }, spec: { displayName: 'Gemini 4 Hydrogen', providerRef: { name: 'antigravity' }, model: 'gemini-4-hydrogen', reasoningEffort: 'high' } },
+            { metadata: { name: 'agy-neon' }, spec: { displayName: 'Gemini 4 Neon', providerRef: { name: 'antigravity' }, model: 'gemini-4-neon' } },
+          ],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/modelproviders')) {
+        return new Response(JSON.stringify({
+          items: [{ metadata: { name: 'antigravity' }, spec: { type: 'antigravity' } }],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/linuxservers')) {
+        return new Response(JSON.stringify({
+          items: [{
+            metadata: { name: 'dev-server' },
+            status: {
+              harnesses: [{
+                name: 'antigravity',
+                ready: true,
+                models: [
+                  { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', reasoningEfforts: ['low', 'medium', 'high'], defaultReasoningEffort: 'high' },
+                  { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', reasoningEfforts: ['low', 'medium', 'high', 'xhigh'], defaultReasoningEffort: 'medium' },
+                ],
+              }],
+            },
+          }],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/macosservers')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(mounted.showModelReasoningPicker.value, true)
+  assert.deepEqual(mounted.homeMenuModels.value.map(m => m.id), ['agy-hydrogen', 'agy-neon'])
+  const neon = mounted.homeMenuModels.value.find(m => m.id === 'agy-neon')
+  assert.deepEqual(neon?.effortOptions.map(o => o.value), ['low', 'medium', 'high', 'xhigh'])
+  assert.equal(neon?.defaultEffortLabel, 'Medium')
+
+  mounted.selectHomeModelAndEffort({ modelID: 'agy-neon', effort: 'xhigh' })
+  mounted.draft.value = 'Inspect the edge runner'
+  await mounted.send()
+  assert.deepEqual(mounted.handoffs[0], {
+    key: 'c-1:u-1:agy-bot',
+    prompt: 'Inspect the edge runner',
+    model: 'agy-neon',
+    reasoningEffortByModel: { 'agy-neon': 'xhigh' },
+  })
+})

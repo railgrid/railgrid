@@ -1104,3 +1104,91 @@ func TestStartWithReasoningEffortDoesNotProbeHostAuth(t *testing.T) {
 		t.Fatalf("Start with ReasoningEffort triggered %d ProbeHostAuth calls, want 0", calls)
 	}
 }
+
+type modelCatalogRefreshingAdapter struct {
+	fakeAdapter
+	state       atomic.Pointer[string]
+	modelsErr   atomic.Bool
+	modelCalls  atomic.Int32
+}
+
+func (a *modelCatalogRefreshingAdapter) Probe(context.Context) (harness.Info, error) {
+	return harness.Info{Name: "antigravity", Version: "1.5.30", Ready: true, HostAuth: *a.state.Load()}, nil
+}
+
+func (a *modelCatalogRefreshingAdapter) ProbeHostAuth(context.Context) string {
+	return *a.state.Load()
+}
+
+func (a *modelCatalogRefreshingAdapter) ProbeModels(context.Context) ([]harness.Model, error) {
+	a.modelCalls.Add(1)
+	if a.modelsErr.Load() {
+		return nil, errors.New("transient probe failure")
+	}
+	return []harness.Model{{
+		ID:                     "gemini-4-hydrogen",
+		DisplayName:            "Gemini 4 Hydrogen",
+		ReasoningEfforts:       []string{"low", "high"},
+		DefaultReasoningEffort: "high",
+	}}, nil
+}
+
+func TestCapabilitiesRefreshesModelsAndPreservesOnTransientError(t *testing.T) {
+	initial := "login_required"
+	ready := "ready"
+	adapter := &modelCatalogRefreshingAdapter{}
+	adapter.state.Store(&initial)
+	r, err := New(Config{RunnerID: "models-refresh", StateDir: t.TempDir(), Token: "test-token", Listen: "127.0.0.1:0"}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	if len(r.Capabilities().Harnesses[0].Models) != 0 {
+		t.Fatalf("initial Models = %+v, want empty", r.Capabilities().Harnesses[0].Models)
+	}
+
+	adapter.state.Store(&ready)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if h := r.Capabilities().Harnesses[0]; h.HostAuth == "ready" && len(h.Models) == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if h := r.Capabilities().Harnesses[0]; h.HostAuth != "ready" || len(h.Models) != 1 || h.Models[0].ID != "gemini-4-hydrogen" {
+		t.Fatalf("after login ready = %+v, want populated models", h)
+	}
+
+	// Simulate transient ProbeModels error: existing models must be preserved.
+	callsBefore := adapter.modelCalls.Load()
+	adapter.modelsErr.Store(true)
+	_ = r.Capabilities()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if adapter.modelCalls.Load() > callsBefore {
+			r.mu.Lock()
+			refreshing := r.hostAuthRefreshing
+			r.mu.Unlock()
+			if !refreshing {
+				break
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if h := r.Capabilities().Harnesses[0]; len(h.Models) != 1 || h.Models[0].ID != "gemini-4-hydrogen" {
+		t.Fatalf("transient ProbeModels error cleared Models: %+v", h.Models)
+	}
+
+	// Sign-out (hostAuth != ready) clears Models.
+	adapter.modelsErr.Store(false)
+	adapter.state.Store(&initial)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if h := r.Capabilities().Harnesses[0]; h.HostAuth == "login_required" && len(h.Models) == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("after sign-out = %+v, want login_required with empty Models", r.Capabilities().Harnesses[0])
+}

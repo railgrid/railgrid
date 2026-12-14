@@ -25,7 +25,10 @@ const emit = defineEmits<{ cancel: []; saved: [names: string[]]; navigate: [subP
 
 const providers = useRead(() => api.listProviders(), undefined, ['modelproviders'])
 const models = useRead(() => api.listModels(), undefined, ['models'])
-const edgeHarnessModels = useRead(() => api.listEdgeHarnessModels())
+const edgeHarnessModels = useRead(
+  () => api.listEdgeHarnessModels(),
+  catalog => harness.value && (catalog[connection.value?.type ?? '']?.length ?? 0) === 0,
+)
 
 const selected = ref(props.provider ?? '')
 const selectedModels = ref<string[]>(props.model ? [props.model] : [])
@@ -111,8 +114,14 @@ watch(() => settings.value.displayName, (value, previous) => {
 
 const noDefaultYet = computed(() => models.loaded.value && !(models.value.value ?? []).some(m => m.markedDefault))
 watch(noDefaultYet, value => {
-  if (value && !defaultTouched.value) makeDefault.value = true
+  if (value && !defaultTouched.value && !harness.value) makeDefault.value = true
 }, { immediate: true })
+
+const selectedEffortOptions = computed(() =>
+  harness.value && selectedModels.value.length === 1
+    ? edgeCatalogById.value.get(selectedModels.value[0])?.reasoningEfforts
+    : undefined,
+)
 
 const catalog = computed(() => {
   const base = refreshed.value ?? connection.value?.models ?? []
@@ -224,6 +233,7 @@ async function save() {
     for (const plan of plans) {
       const created = await api.createModel(plan.name, connection.value.name, plan.id, {
         ...values,
+        displayName: single ? values.displayName : (edgeCatalogById.value.get(plan.id)?.displayName || undefined),
         default: plan.isDefault,
       })
       createdModelNames.value.push(created.name)
@@ -400,7 +410,7 @@ function connectionModelCountLabel(conn: ModelProvider): string {
                 <input id="model-name" v-model="name" class="k-input ai-mono" maxlength="253" autocomplete="off" :disabled="busy" :aria-invalid="fieldErrorTarget === 'name'" @input="nameTouched = true">
                 <span class="k-model-form-hint">How agents, apps, and grants name this model.</span>
               </label>
-              <ModelSettingsFields v-model="settings" :provider-type="connection?.type" :disabled="busy" :errors="settingsErrors" :hide-display-name="selectedModels.length > 1" />
+              <ModelSettingsFields v-model="settings" :provider-type="connection?.type" :effort-options="selectedEffortOptions" :disabled="busy" :errors="settingsErrors" :hide-display-name="selectedModels.length > 1" />
             </div>
           </template>
 

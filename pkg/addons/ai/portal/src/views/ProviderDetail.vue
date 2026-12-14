@@ -30,7 +30,10 @@ const emit = defineEmits<{ navigate: [subPath: string, replace?: boolean] }>()
 
 const provider = useRead(() => api.getProvider(props.name), p => p.ready === undefined, ['modelproviders'])
 const models = useRead(() => api.listModels(), undefined, ['models'])
-const edgeHarnessModels = useRead(() => api.listEdgeHarnessModels())
+const edgeHarnessModels = useRead(
+  () => api.listEdgeHarnessModels(),
+  catalog => harness.value && (catalog[p.value?.type ?? '']?.length ?? 0) === 0,
+)
 const p = computed(() => provider.value.value)
 const harness = computed(() => isHarness(p.value?.type))
 const notFound = computed(() => !!provider.error.value && /not found/i.test(provider.error.value))
