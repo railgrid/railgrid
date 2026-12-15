@@ -939,10 +939,14 @@ REPO_ADDON_DEFAULT_DATABASE_URL = postgres://railgrid:railgrid@127.0.0.1:$(POSTG
 REPO_ADDON_DATABASE_URL ?= $(or $(RAILGRID_ADDON_DATABASE_URL),$(REPO_ADDON_DEFAULT_DATABASE_URL))
 
 .PHONY: build-repo-addon repo-addon-dev-init run-repo-addon
+# Tilt's `<name>-init` and `<name>` both build the add-on in its directory, and
+# may run at once: one build at a time, or one's `npm ci` empties node_modules
+# under the other's typecheck (hack/dev/with-lock.sh). The lock is in the
+# add-on's bin/, which Tilt does not watch.
 build-repo-addon: ## Build the add-on REPO_ADDON of the checkout ADDONS_REPO_DIR, its pages too
 	@test -n "$(REPO_ADDON)" || { echo "set REPO_ADDON to the add-on's name"; exit 1; }
 	@test -f "$(REPO_ADDON_DIR)/main.go" || { echo "no add-on at $(REPO_ADDON_DIR): set ADDONS_REPO_DIR to a checkout that has addons/$(REPO_ADDON)"; exit 1; }
-	$(MAKE) -C "$(REPO_ADDON_DIR)" build
+	hack/dev/with-lock.sh "$(REPO_ADDON_DIR)/bin/.build.lock" $(MAKE) -C "$(REPO_ADDON_DIR)" build
 
 repo-addon-dev-init: build-repo-addon ## Dev loop: install REPO_ADDON as a core add-on as kcp's admin and bind it in the dev user's workspaces (needs the hub with Dex and the name in EXTRA_CORE_ADDONS)
 	@umask 077; kubectl --kubeconfig=$(KCP_DATA_DIR)/admin.kubeconfig config view --minify --flatten --context=root \
