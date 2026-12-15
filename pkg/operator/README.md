@@ -117,10 +117,22 @@ the hub's virtual workspace listener, and has no pod of its own.
   - An add-on whose variable, volume or mount path the hub or another hosted
     add-on has set differently is left out. The hub's `HubReady` message says
     which one and why.
-- A hosted add-on runs at the hub's replica count, with no volume. Its
-  configuration has to allow that count (and at least two when it keeps
-  durable files: they go to the object store). Otherwise `Available` is
+- A hosted add-on runs at the hub's replica count. Its configuration has to
+  allow that count (and at least two when it keeps durable files, which the
+  hub's rollouts would otherwise take away). Otherwise `Available` is
   `ReplicasNotAllowed` and the hub is not asked to host it.
+- A hosted add-on has a volume only with `spec.storage.accessMode:
+  ReadWriteMany`: the claim `<platform>-addon-<name>-shared-data`, mounted
+  into every hub pod at the add-on's data directory. A `ReadWriteOnce`
+  `spec.storage` is refused with placement `Hub`. An add-on whose replicas
+  must share files that no object store holds (the catalog's `Shared`
+  directories: agents' working copies) needs that volume to run in the hub,
+  or at more than one replica of its own.
+- Moving an add-on with a `ReadWriteOnce` volume into the hub moves it to a
+  different, empty claim: copy the files from `<platform>-addon-<name>-data`
+  to the `-shared-data` claim (create it first, of the class and size
+  `spec.storage` names, and the operator adopts it) before changing the
+  placement.
 - Changing the placement brings the new placement up first, then `init`
   points kcp at it, then the old one goes. Each move rolls the hub, and so
   does any change to a hosted add-on. With a kcp of its own and two or more

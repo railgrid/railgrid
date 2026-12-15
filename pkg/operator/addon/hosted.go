@@ -162,9 +162,20 @@ func (r *Reconciler) reconcileHosted(ctx context.Context, p *pass) (step, error)
 	const condition = operatorv1alpha1.PlatformAddonConditionAvailable
 	addon, entry, pl := p.addon, p.entry, p.placement
 
-	if addon.Spec.Storage != nil {
+	// The hub's replicas, and every hub rollout, share one volume of the
+	// add-on's or none: a ReadWriteOnce claim is one pod's.
+	shared := addon.Spec.Storage.Shared()
+	switch {
+	case addon.Spec.Storage != nil && !entry.DurableDataDirs():
 		return p.unsatisfied(condition, ReasonInvalidSpec, fmt.Sprintf(
-			"The hub hosts the %s add-on without a volume: remove spec.storage, or set spec.placement to Dedicated", addon.Name)), nil
+			"The %s add-on keeps no files that need a volume: remove spec.storage", addon.Name)), nil
+	case addon.Spec.Storage != nil && !shared:
+		return p.unsatisfied(condition, ReasonInvalidSpec, fmt.Sprintf(
+			"The hub's replicas cannot share the %s add-on's ReadWriteOnce volume: set spec.storage.accessMode to ReadWriteMany, or spec.placement to Dedicated", addon.Name)), nil
+	case !shared:
+		if err := checkSharedFiles(entry, "In the hub, the replicas"); err != nil {
+			return p.unsatisfied(condition, ReasonReplicasNotAllowed, err.Error()), nil
+		}
 	}
 
 	files := hostedFiles(addon.Name)
@@ -184,9 +195,11 @@ func (r *Reconciler) reconcileHosted(ctx context.Context, p *pass) (step, error)
 	env = slices.DeleteFunc(env, func(v corev1.EnvVar) bool {
 		return v.Name == catalog.ServeKubeconfigEnv || v.Name == catalog.PortEnv || v.Name == catalog.MetricsEnv
 	})
-	// A hosted add-on runs at the hub's replica count, and its files are
-	// the hub's scratch space: one with durable files has to keep them in
-	// an object store, as more replicas of it would.
+	// A hosted add-on runs at the hub's replica count, and its durable
+	// files outlive no hub rollout but on its ReadWriteMany volume: an
+	// add-on with durable files is held to what more than one replica of it
+	// needs (an object store for what one can hold), whatever the hub's
+	// count.
 	replicas := max(pl.hubReplicas, 1)
 	if entry.DurableDataDirs() {
 		replicas = max(replicas, 2)
@@ -195,9 +208,15 @@ func (r *Reconciler) reconcileHosted(ctx context.Context, p *pass) (step, error)
 		return p.unsatisfied(condition, ReasonReplicasNotAllowed, "In the hub: "+err.Error()), nil
 	}
 
+	volumeNote := ""
+	if shared {
+		if volumeNote, err = r.ensureDataClaim(ctx, addon); err != nil {
+			return dataClaimStep(p, condition, err)
+		}
+	}
 	volumes, mounts := serverVolumes(p, files, func(volume string) string {
 		return resources.HostedAddonVolumeName(addon.Name, volume)
-	}, len(entry.DataDirs) > 0, false, externalCA)
+	}, len(entry.DataDirs) > 0, shared, externalCA)
 	secrets, err := r.secretsHash(ctx, p, externalCA)
 	if err != nil {
 		return step{}, err
@@ -245,7 +264,7 @@ func (r *Reconciler) reconcileHosted(ctx context.Context, p *pass) (step, error)
 			}
 		}
 		return p.satisfied(condition, ReasonServedByHub, fmt.Sprintf(
-			"The hub's %d replica(s) serve the add-on at %s", pl.hubReplicas, pl.hubURL)), nil
+			"The hub's %d replica(s) serve the add-on at %s", pl.hubReplicas, pl.hubURL)+volumeNote), nil
 	case !servedByHub && pl.dedicatedAvailable:
 		return p.satisfied(condition, ReasonMovingToHub, fmt.Sprintf(
 			"The add-on's own server serves while the hub rolls out with it (Platform %s): %s", p.platform.Name, hubWaiting(pl))), nil

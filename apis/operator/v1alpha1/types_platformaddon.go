@@ -136,7 +136,8 @@ type PlatformAddonSpec struct {
 	// takes the old one down after. That rolls the hub: with a kcp of its
 	// own and more than one hub replica nothing goes unserved, while with
 	// embedded kcp the rollout restarts kcp, and the platform with it. With
-	// Hub, image, replicas, resources and storage do not apply.
+	// Hub, image, replicas and resources do not apply, and storage must be
+	// ReadWriteMany: the hub's replicas mount it all.
 	//
 	// +optional
 	// +kubebuilder:default=Dedicated
@@ -178,11 +179,16 @@ type PlatformAddonSpec struct {
 
 	// Storage is the volume the add-on keeps its durable files on: the ones
 	// that must outlive its pods. Only an add-on that has such files takes
-	// it (apps, agents), and the volume is used only while the add-on runs a
-	// single replica: more replicas keep their files in an object store. A
-	// volume claim cannot be changed, so a change here after the claim
+	// it (agents). With accessMode ReadWriteOnce, the default, the volume is
+	// used only while the add-on runs a single replica of its own: more
+	// replicas, or the hub's, keep what they can in an object store and
+	// cannot run an add-on whose replicas must share files. With
+	// ReadWriteMany every replica mounts the same volume, in a Deployment
+	// of the add-on's own or in the hub, which is how an add-on whose
+	// replicas must share files (agents' working copies) runs more than one.
+	// A volume claim cannot be changed, so a change here after the claim
 	// exists is reported and not applied. Unset, the volume is 10Gi of the
-	// cluster's default storage class.
+	// cluster's default storage class, ReadWriteOnce.
 	//
 	// +optional
 	Storage *AddonStorage `json:"storage,omitempty"`
@@ -239,6 +245,37 @@ type AddonStorage struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	StorageClassName *string `json:"storageClassName,omitempty"`
+
+	// AccessMode is how the volume is mounted: ReadWriteOnce, by one
+	// replica of the add-on's own, or ReadWriteMany, by every replica,
+	// the hub's included. ReadWriteMany needs a storage class that offers
+	// it (NFS, CephFS and the like). The two are different claims,
+	// <platform>-addon-<name>-data and <platform>-addon-<name>-shared-data,
+	// so changing the mode starts on an empty volume: copy the files from
+	// the one claim to the other before the add-on moves.
+	//
+	// +optional
+	// +kubebuilder:default=ReadWriteOnce
+	AccessMode StorageAccessMode `json:"accessMode,omitempty"`
+}
+
+// StorageAccessMode says how many replicas mount an add-on's volume.
+//
+// +kubebuilder:validation:Enum=ReadWriteOnce;ReadWriteMany
+type StorageAccessMode string
+
+const (
+	// StorageReadWriteOnce is a volume one replica of the add-on's own
+	// mounts.
+	StorageReadWriteOnce StorageAccessMode = "ReadWriteOnce"
+	// StorageReadWriteMany is a volume every replica mounts, the hub's
+	// included.
+	StorageReadWriteMany StorageAccessMode = "ReadWriteMany"
+)
+
+// Shared reports whether every replica mounts the volume.
+func (s *AddonStorage) Shared() bool {
+	return s != nil && s.AccessMode == StorageReadWriteMany
 }
 
 // AddonRequirement names an add-on another one builds on.

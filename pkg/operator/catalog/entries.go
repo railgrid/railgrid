@@ -456,14 +456,17 @@ func agents() Entry {
 		},
 		DataDirs: []DataDir{
 			{Env: "AGENTS_BLOB_DIR", Subdir: "blobs", Durable: true, Description: "chat attachments of the file blob store"},
-			{Env: "AGENTS_WORKSPACE_ROOT", Subdir: "workspaces", Durable: true, Description: "the projects' working copies"},
+			// The bytes of what is not committed yet are only here: the
+			// ledger on the Project names the paths, git has the rest. A
+			// replica without them answers WorkspaceSourceUnavailable.
+			{Env: "AGENTS_WORKSPACE_ROOT", Subdir: "workspaces", Durable: true, Shared: true, Description: "the projects' working copies"},
 		},
 		Replicas: Replicas{
 			Needs: []EnvCondition{
 				{Name: "AGENTS_DATABASE_URL", Reason: "without a database every replica keeps its own turns in memory"},
 				{Name: "AGENTS_BLOB_STORE", Value: "s3", Reason: "the file blob store is one replica's disk"},
 			},
-			Description: "safe with a database and AGENTS_BLOB_STORE=s3: any replica runs the turns whose lease it holds; reconcilers and the Discord gateway are on the leader.",
+			Description: "safe with a database, AGENTS_BLOB_STORE=s3 and a ReadWriteMany volume for the working copies: any replica runs the turns whose lease it holds; reconcilers and the Discord gateway are on the leader.",
 		},
 		Settings: append(settings, s3Settings("AGENTS")...),
 		Config: append([]ConfigKey{

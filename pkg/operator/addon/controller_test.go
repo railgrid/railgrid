@@ -1373,7 +1373,9 @@ func TestReplicaRuleAndDataVolume(t *testing.T) {
 		}
 	})
 
-	t.Run("replicas with an object store share no disk", func(t *testing.T) {
+	t.Run("replicas that must share files need a shared volume", func(t *testing.T) {
+		// The blobs go to the object store, but the working copies have
+		// none: each replica would serve its own.
 		h := newHarness(t, agents(func(a *operatorv1alpha1.PlatformAddon) {
 			a.Spec.Replicas = ptr.To[int32](2)
 			a.Spec.Config = &runtime.RawExtension{Raw: []byte(`{"blobStore":"s3"}`)}
@@ -1381,16 +1383,42 @@ func TestReplicaRuleAndDataVolume(t *testing.T) {
 		h.reconcile("agents")
 		h.completeInit("agents")
 		h.reconcile("agents")
+		condition := h.wantCondition("agents", operatorv1alpha1.PlatformAddonConditionAvailable, metav1.ConditionFalse, ReasonReplicasNotAllowed)
+		if !strings.Contains(condition.Message, "AGENTS_WORKSPACE_ROOT") || !strings.Contains(condition.Message, "ReadWriteMany") {
+			t.Fatalf("unexpected message: %s", condition.Message)
+		}
+		if h.exists("railgrid-addon-agents", &appsv1.Deployment{}) {
+			t.Fatal("a Deployment was made at a replica count the add-on does not run correctly with")
+		}
+	})
+
+	t.Run("replicas share a ReadWriteMany volume", func(t *testing.T) {
+		h := newHarness(t, agents(func(a *operatorv1alpha1.PlatformAddon) {
+			a.Spec.Replicas = ptr.To[int32](2)
+			a.Spec.Config = &runtime.RawExtension{Raw: []byte(`{"blobStore":"s3"}`)}
+			a.Spec.Storage = &operatorv1alpha1.AddonStorage{StorageClassName: ptr.To("nfs"), AccessMode: operatorv1alpha1.StorageReadWriteMany}
+		})...)
+		h.reconcile("agents")
+		h.completeInit("agents")
+		h.reconcile("agents")
+		claim := &corev1.PersistentVolumeClaim{}
+		h.get("railgrid-addon-agents-shared-data", claim)
+		if !slices.Equal(claim.Spec.AccessModes, []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}) {
+			t.Fatalf("access modes %v", claim.Spec.AccessModes)
+		}
+		if h.exists("railgrid-addon-agents-data", &corev1.PersistentVolumeClaim{}) {
+			t.Fatal("a ReadWriteOnce claim was made too")
+		}
 		deployment := &appsv1.Deployment{}
 		h.get("railgrid-addon-agents", deployment)
+		// Every pod mounts the claim, so the old ones need not go first.
 		if deployment.Spec.Strategy.Type != appsv1.RollingUpdateDeploymentStrategyType {
 			t.Fatalf("strategy %+v", deployment.Spec.Strategy)
 		}
-		if !slices.ContainsFunc(deployment.Spec.Template.Spec.Volumes, func(v corev1.Volume) bool { return v.EmptyDir != nil }) {
-			t.Fatalf("want an emptyDir: %+v", deployment.Spec.Template.Spec.Volumes)
-		}
-		if h.exists("railgrid-addon-agents-data", &corev1.PersistentVolumeClaim{}) {
-			t.Fatal("a claim was made for replicas that cannot share it")
+		if !slices.ContainsFunc(deployment.Spec.Template.Spec.Volumes, func(v corev1.Volume) bool {
+			return v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == claim.Name
+		}) {
+			t.Fatalf("the claim is not mounted: %+v", deployment.Spec.Template.Spec.Volumes)
 		}
 	})
 }
