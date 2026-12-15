@@ -492,7 +492,8 @@ objects. It does not delete:
 - **Volume claims.** `data-<platform>-hub-0` (embedded kcp: every
   organization, workspace and object of the platform),
   `data-<platform>-postgres-0` (the managed Postgres) and an add-on's
-  `<platform>-addon-<name>-data`. A Platform created again under the same
+  `<platform>-addon-<name>-data` (or `-shared-data`, with
+  `spec.storage.accessMode: ReadWriteMany`). A Platform created again under the same
   name picks the volumes up, and the managed Postgres then needs the old
   `<platform>-postgres-admin` Secret back, or its claim deleted.
 - **Dex's objects** of `dex.coreos.com` in the namespace (signing keys,

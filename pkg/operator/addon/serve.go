@@ -97,16 +97,23 @@ func (r *Reconciler) reconcileServer(ctx context.Context, p *pass) (step, error)
 	addon, entry, platform := p.addon, p.entry, p.platform
 
 	replicas := ptr.Deref(addon.Spec.Replicas, 1)
-	// Files that must outlive the pod go on a volume claim, and a claim is
-	// one replica's disk. An add-on that may run more replicas only may with
-	// its files in an object store (CheckReplicas), and its directories are
-	// then scratch space of which each replica has its own. Directories
-	// that hold only what is in flight are scratch space at any number.
+	// Files that must outlive the pod go on a volume claim. A ReadWriteOnce
+	// claim is one replica's disk: an add-on that may run more replicas
+	// only may with its files in an object store (CheckReplicas), and its
+	// directories are then scratch space of which each replica has its own.
+	// A ReadWriteMany claim is every replica's. Directories that hold only
+	// what is in flight are scratch space at any number.
 	hasData := len(entry.DataDirs) > 0
-	persistent := entry.DurableDataDirs() && replicas <= 1
+	shared := addon.Spec.Storage.Shared()
+	persistent := entry.DurableDataDirs() && (replicas <= 1 || shared)
 	if addon.Spec.Storage != nil && !entry.DurableDataDirs() {
 		return p.unsatisfied(condition, ReasonInvalidSpec, fmt.Sprintf(
 			"The %s add-on keeps no files that need a volume: remove spec.storage", addon.Name)), nil
+	}
+	if replicas > 1 && !shared {
+		if err := checkSharedFiles(entry, fmt.Sprintf("%d replicas", replicas)); err != nil {
+			return p.unsatisfied(condition, ReasonReplicasNotAllowed, err.Error()), nil
+		}
 	}
 
 	// The server serves TLS with a certificate of the Platform's internal
@@ -181,7 +188,7 @@ func (r *Reconciler) reconcileServer(ctx context.Context, p *pass) (step, error)
 		deployment.Spec.Selector = &metav1.LabelSelector{MatchLabels: resources.AddonSelectorLabels(addon)}
 		deployment.Spec.RevisionHistoryLimit = ptr.To[int32](10)
 		deployment.Spec.ProgressDeadlineSeconds = ptr.To[int32](600)
-		if persistent {
+		if persistent && !shared {
 			// The claim is mounted by one pod at a time: the old pod
 			// goes before the new one comes.
 			deployment.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
@@ -341,6 +348,18 @@ func (r *Reconciler) applyService(ctx context.Context, p *pass) error {
 	return nil
 }
 
+// checkSharedFiles says whether the add-on may run as where says (more than
+// one replica, or in the hub) without a ReadWriteMany volume: not when its
+// replicas must share files that only a volume holds.
+func checkSharedFiles(entry catalog.Entry, where string) error {
+	dir, ok := entry.SharedDataDir()
+	if !ok {
+		return nil
+	}
+	return fmt.Errorf("%s of the %s add-on must share %s (%s) on one volume: set spec.storage.accessMode to ReadWriteMany, with a storage class that offers it",
+		where, entry.Name, dir.Description, dir.Env)
+}
+
 // storageSpec is spec.storage with its defaults.
 func storageSpec(addon *operatorv1alpha1.PlatformAddon) operatorv1alpha1.AddonStorage {
 	var spec operatorv1alpha1.AddonStorage
@@ -380,10 +399,14 @@ func (r *Reconciler) ensureDataClaim(ctx context.Context, addon *operatorv1alpha
 	if !apierrors.IsNotFound(err) {
 		return "", err
 	}
+	mode := corev1.ReadWriteOnce
+	if addon.Spec.Storage.Shared() {
+		mode = corev1.ReadWriteMany
+	}
 	claim := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, Labels: resources.AddonLabels(addon)},
 		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			AccessModes:      []corev1.PersistentVolumeAccessMode{mode},
 			StorageClassName: spec.StorageClassName,
 			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{
 				corev1.ResourceStorage: spec.Size,

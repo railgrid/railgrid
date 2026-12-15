@@ -17,13 +17,18 @@ limitations under the License.
 package addon
 
 import (
+	"path"
+	"slices"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/catalog"
@@ -231,6 +236,85 @@ func TestHostedAddonMustRunAtTheHubsReplicas(t *testing.T) {
 	if _, ok := h.hostedAddon("code"); ok {
 		t.Fatal("the hub was asked to run an add-on that does not run at its replica count")
 	}
+}
+
+// The hub's replicas and its rollouts keep agents' working copies only on a
+// volume every hub pod mounts: without one the add-on is refused, a
+// ReadWriteOnce one is refused, and a ReadWriteMany one is mounted into the
+// hub's pod.
+func TestHostedAddonVolume(t *testing.T) {
+	agents := func(storage *operatorv1alpha1.AddonStorage) []client.Object {
+		addon := testAddon("agents", func(a *operatorv1alpha1.PlatformAddon) {
+			a.Spec.Placement = operatorv1alpha1.PlacementHub
+			a.Spec.DatabaseSecretRef = &operatorv1alpha1.SecretKeyReference{Name: "agents-db", Key: "url"}
+			a.Spec.Config = &runtime.RawExtension{Raw: []byte(`{"blobStore":"s3"}`)}
+			a.Spec.Storage = storage
+		})
+		return []client.Object{addon, availableAddon("edges"), availableAddon("ai"), secret("agents-db", map[string]string{"url": "postgres://x"})}
+	}
+	run := func(t *testing.T, storage *operatorv1alpha1.AddonStorage) *harness {
+		h := newHarness(t, agents(storage)...)
+		h.hubRuns(nil)
+		h.reconcile("agents")
+		h.completeInit("agents")
+		h.reconcile("agents")
+		return h
+	}
+
+	t.Run("no volume", func(t *testing.T) {
+		h := run(t, nil)
+		condition := h.wantCondition("agents", operatorv1alpha1.PlatformAddonConditionAvailable, metav1.ConditionFalse, ReasonReplicasNotAllowed)
+		if !strings.Contains(condition.Message, "AGENTS_WORKSPACE_ROOT") {
+			t.Fatalf("unexpected message: %s", condition.Message)
+		}
+		if _, ok := h.hostedAddon("agents"); ok {
+			t.Fatal("the hub was asked to host working copies it would lose")
+		}
+	})
+
+	t.Run("ReadWriteOnce", func(t *testing.T) {
+		h := run(t, &operatorv1alpha1.AddonStorage{AccessMode: operatorv1alpha1.StorageReadWriteOnce})
+		h.wantCondition("agents", operatorv1alpha1.PlatformAddonConditionAvailable, metav1.ConditionFalse, ReasonInvalidSpec)
+		if _, ok := h.hostedAddon("agents"); ok {
+			t.Fatal("the hub was asked to share one pod's volume")
+		}
+	})
+
+	t.Run("ReadWriteMany", func(t *testing.T) {
+		h := run(t, &operatorv1alpha1.AddonStorage{StorageClassName: ptr.To("nfs"), AccessMode: operatorv1alpha1.StorageReadWriteMany})
+		claim := &corev1.PersistentVolumeClaim{}
+		h.get("railgrid-addon-agents-shared-data", claim)
+		if !slices.Equal(claim.Spec.AccessModes, []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}) || ptr.Deref(claim.Spec.StorageClassName, "") != "nfs" {
+			t.Fatalf("claim %+v", claim.Spec)
+		}
+		hosted, ok := h.hostedAddon("agents")
+		if !ok {
+			t.Fatal("no HostedAddon")
+		}
+		volume := slices.IndexFunc(hosted.Volumes, func(v corev1.Volume) bool {
+			return v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == claim.Name
+		})
+		if volume < 0 {
+			t.Fatalf("the claim is not one of the hub's volumes: %+v", hosted.Volumes)
+		}
+		dataDir := resources.HostedAddonDataDir("agents")
+		if !slices.ContainsFunc(hosted.VolumeMounts, func(m corev1.VolumeMount) bool {
+			return m.Name == hosted.Volumes[volume].Name && m.MountPath == dataDir
+		}) {
+			t.Fatalf("the claim is not mounted at %s: %+v", dataDir, hosted.VolumeMounts)
+		}
+		env := map[string]string{}
+		for _, v := range hosted.Env {
+			env[v.Name] = v.Value
+		}
+		if got := env["AGENTS_WORKSPACE_ROOT"]; got != path.Join(dataDir, "workspaces") {
+			t.Fatalf("AGENTS_WORKSPACE_ROOT=%q", got)
+		}
+
+		h.hubRuns(map[string]string{"agents": hosted.Hash})
+		h.reconcile("agents")
+		h.wantCondition("agents", operatorv1alpha1.PlatformAddonConditionAvailable, metav1.ConditionTrue, ReasonServedByHub)
+	})
 }
 
 func TestEndpoint(t *testing.T) {

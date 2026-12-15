@@ -401,9 +401,14 @@ func AddonDatabaseJobName(addon *operatorv1alpha1.PlatformAddon, hash string) st
 }
 
 // AddonDataClaimName is the volume claim of the add-on's durable data
-// directories. It is not owned by the PlatformAddon and stays when that is
-// deleted.
+// directories: <platform>-addon-<name>-data, or -shared-data with
+// spec.storage.accessMode ReadWriteMany. A claim's access mode cannot be
+// changed, so the two are different claims. It is not owned by the
+// PlatformAddon and stays when that is deleted.
 func AddonDataClaimName(addon *operatorv1alpha1.PlatformAddon) string {
+	if addon.Spec.Storage.Shared() {
+		return addonName(addon, "shared-data")
+	}
 	return addonName(addon, "data")
 }
 

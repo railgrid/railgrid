@@ -130,6 +130,12 @@ type DataDir struct {
 	// claim. One that is not durable holds what is in flight or can be made
 	// again, and a pod's own scratch space will do.
 	Durable bool
+	// Shared says every replica must see the same files, and nothing but a
+	// volume holds them: the add-on has no object store for them. Each
+	// replica serves from its own copy of what another one wrote otherwise.
+	// An add-on with such a directory runs more than one replica, or in the
+	// hub, only on a ReadWriteMany volume. Shared implies Durable.
+	Shared bool
 	// Description says what is kept there.
 	Description string
 }
@@ -331,6 +337,16 @@ func (e Entry) UsesExternalCA() bool {
 // its pod, and so whether the add-on needs a volume claim.
 func (e Entry) DurableDataDirs() bool {
 	return slices.ContainsFunc(e.DataDirs, func(d DataDir) bool { return d.Durable })
+}
+
+// SharedDataDir is the first of the add-on's directories that every replica
+// must share on one volume, and whether there is one.
+func (e Entry) SharedDataDir() (DataDir, bool) {
+	i := slices.IndexFunc(e.DataDirs, func(d DataDir) bool { return d.Shared })
+	if i < 0 {
+		return DataDir{}, false
+	}
+	return e.DataDirs[i], true
 }
 
 // CustomInput describes an add-on the catalog does not know
