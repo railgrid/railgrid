@@ -54,11 +54,18 @@ take_over_stale_lock() {
   if ! (set -C; printf '%s\n' "$$" >"$takeover") 2>/dev/null; then
     local taker
     taker=$(cat "$takeover" 2>/dev/null || true)
-    if [ -n "$taker" ] && ! kill -0 "$taker" 2>/dev/null; then
+    if [ -z "$taker" ]; then
+      takeover_empty_polls=$((takeover_empty_polls + 1))
+    else
+      takeover_empty_polls=0
+    fi
+    if { [ -n "$taker" ] && ! kill -0 "$taker" 2>/dev/null; } || [ "$takeover_empty_polls" -ge 3 ]; then
       rm -f "$takeover"
+      takeover_empty_polls=0
     fi
     return 1
   fi
+  takeover_empty_polls=0
   local holder
   holder=$(cat "$lock" 2>/dev/null || true)
   if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } || [ "$empty_polls" -ge 3 ]; then
@@ -77,6 +84,7 @@ trap 'exit 143' TERM
 
 announced=false
 empty_polls=0
+takeover_empty_polls=0
 until (set -C; printf '%s\n' "$$" >"$lock") 2>/dev/null; do
   holder=$(cat "$lock" 2>/dev/null || true)
   if [ -z "$holder" ]; then

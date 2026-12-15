@@ -122,3 +122,31 @@ func TestWithLockConcurrentStaleTakeoverDoesNotOverlap(t *testing.T) {
 	}
 	assertSerializedRuns(t, dir, lock)
 }
+
+// An empty takeover guard left by a waiter killed between O_CREAT and writing
+// its pid must clear after the empty-poll threshold instead of blocking forever.
+func TestWithLockRecoversFromEmptyTakeoverGuard(t *testing.T) {
+	dir := t.TempDir()
+	lock := filepath.Join(dir, ".build.lock")
+	takeover := lock + ".takeover"
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, []byte(strconv.Itoa(dead.Process.Pid)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(takeover, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if out, err := withLock(t, lock, "exit 0").CombinedOutput(); err != nil {
+		t.Fatalf("withLock failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatalf("lock left behind: %v", err)
+	}
+	if _, err := os.Stat(takeover); !os.IsNotExist(err) {
+		t.Fatalf("takeover guard left behind: %v", err)
+	}
+}
