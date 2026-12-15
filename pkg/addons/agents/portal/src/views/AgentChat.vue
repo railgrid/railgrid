@@ -27,9 +27,10 @@ import AIConversationStatus from '@portal/agentkit/AIConversationStatus.vue'
 import AIWelcomeHero from '@portal/agentkit/AIWelcomeHero.vue'
 import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
+import AITextSelectionMenu from '@portal/agentkit/AITextSelectionMenu.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
-import { parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
+import { assistantComposerPlainContent, parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
 import { welcomeFirstName as extractWelcomeFirstName } from '@portal/agentkit/welcome'
 import type { AgentWorkbenchSideQuestion } from '../agent-workbench'
 import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
@@ -101,7 +102,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -1736,7 +1737,8 @@ const composerHelp = computed(() => composerHasActiveRun.value
   : 'Enter to send · Shift+Enter for a new line')
 const draftAttachments = computed(() => draftReceipts(contentParts.value))
 const draftSkills = computed(() => draftSkillIDs(contentParts.value))
-const composerHasContent = computed(() => Boolean(draft.value.trim()) || draftAttachments.value.length > 0 || draftSkills.value.length > 0)
+const draftQuotes = computed(() => contentParts.value.filter(part => part.type === 'quote' && Boolean(part.text.trim())))
+const composerHasContent = computed(() => Boolean(draft.value.trim()) || draftAttachments.value.length > 0 || draftSkills.value.length > 0 || draftQuotes.value.length > 0)
 // A harness turn drops steering messages (README, Known gaps of the runtime).
 const steerUnsupported = computed(() => composerHasActiveRun.value && harnessBacked.value)
 const placeholder = computed(() => !agentReady.value
@@ -1751,6 +1753,21 @@ const placeholder = computed(() => !agentReady.value
 
 function focusComposer(atEnd = false): void {
   void nextTick(() => composer.value?.focus(atEnd))
+}
+
+function handleQuoteSelection(quoteText: string): void {
+  const clean = quoteText.trim()
+  if (!clean || !sessionInputReady.value || !agentReady.value || steerUnsupported.value) return
+  if (composer.value?.insertQuote(clean)) return
+  contentParts.value = [...contentParts.value, { type: 'quote', text: clean }, { type: 'text', text: ' ' }]
+  draft.value = assistantComposerPlainContent(contentParts.value)
+  focusComposer(true)
+}
+
+function handleSideQuestionSelection(quoteText: string): void {
+  const clean = quoteText.trim()
+  if (!clean || !props.allowBtw || props.sideQuestion || !sessionID.value) return
+  emit('side-question-quote', clean)
 }
 
 async function submitMessage(handoff?: PendingHandoff): Promise<void> {
@@ -1971,11 +1988,15 @@ async function steer(content: string): Promise<void> {
   if (steerUnsupported.value) return
   const authority = captureAuthority()
   const session = sessionID.value
+  const prevDraft = draft.value
+  const prevParts = contentParts.value
   sending.value = true
   draft.value = ''
+  contentParts.value = []
   try {
     const item = await authority.api.steer(props.name, { sessionID: session, content, turnID: turn.value?.id, clientRequestID: newRequestID() })
     if (!authorityIsCurrent(authority) || sessionID.value !== session) return
+    writeChatDraft(currentDraftKey.value, { content: '', contentParts: [] })
     if (chat.value && item) {
       applyItems(chat.value, [item])
       chatVersion.value++
@@ -1983,7 +2004,10 @@ async function steer(content: string): Promise<void> {
     scrollToBottom()
   } catch (error) {
     if (!authorityIsCurrent(authority)) return
-    if (!draft.value) draft.value = content
+    if (!draft.value && !contentParts.value.length) {
+      draft.value = prevDraft
+      contentParts.value = prevParts
+    }
     if (isNotReadyAnswer(error)) {
       emit('not-ready', notReadyText(error))
       return
@@ -2238,6 +2262,10 @@ if (props.sideQuestion && !props.threadId) {
       attachments: [],
     }
     pendingAutoSend.value = true
+  } else if (props.sideQuestion.initialDraftParts?.length && !draft.value && !contentParts.value.length) {
+    contentParts.value = props.sideQuestion.initialDraftParts
+    draft.value = assistantComposerPlainContent(props.sideQuestion.initialDraftParts)
+    pendingPrimedFocus.value = true
   }
 }
 if (handoffPayload) {
@@ -2646,6 +2674,13 @@ onBeforeUnmount(() => {
                 </section>
                 <AIConversationStatus :label="conversationWorkingLabel" />
               </AITranscript>
+              <AITextSelectionMenu
+                :container="log"
+                :can-quote="sessionInputReady && agentReady && !steerUnsupported"
+                :can-side-question="Boolean(allowBtw && !sideQuestion && sessionID)"
+                @quote="handleQuoteSelection"
+                @side-question="handleSideQuestionSelection"
+              />
             </div>
 
             <div v-if="!atBottom && messages.length" class="agents-return-latest-anchor">

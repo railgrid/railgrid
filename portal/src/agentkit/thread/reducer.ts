@@ -23,6 +23,9 @@ import type {
   TurnStatus, Usage,
 } from './types'
 import type { AgentKitComposerPart } from '../composer'
+
+const MAX_QUOTE_CHARS = 4000
+const MAX_QUOTE_CHIPS = 12
 import type { AITurnProgressStatus } from '../conversation'
 
 export interface ChatState {
@@ -421,12 +424,13 @@ export function skillsOf(item: Item): string[] | undefined {
   return ids.length ? ids : undefined
 }
 
-// contentPartsOf extracts validated inline text/skill parts recorded on
-// data.contentParts so sent user bubbles preserve inline skill positions.
+// contentPartsOf extracts validated inline text, skill, and quote parts recorded on
+// data.contentParts so sent user bubbles preserve inline skill and quote positions.
 export function contentPartsOf(item: Item): AgentKitComposerPart[] | undefined {
   const list = record(item.data).contentParts
   if (!Array.isArray(list)) return undefined
   const seenSkills = new Set<string>()
+  let quoteCount = 0
   const out: AgentKitComposerPart[] = []
   for (const entry of list.slice(0, 64)) {
     if (!entry || typeof entry !== 'object') continue
@@ -442,9 +446,16 @@ export function contentPartsOf(item: Item): AgentKitComposerPart[] | undefined {
       if (!skillID || seenSkills.has(skillID) || seenSkills.size >= 8) continue
       seenSkills.add(skillID)
       out.push({ type: 'skill', skillID })
+      continue
+    }
+    if (candidate.type === 'quote' && typeof candidate.text === 'string') {
+      const text = Array.from(candidate.text.trim()).slice(0, MAX_QUOTE_CHARS).join('').trim()
+      if (!text || quoteCount >= MAX_QUOTE_CHIPS) continue
+      quoteCount++
+      out.push({ type: 'quote', text })
     }
   }
-  return out.some(part => part.type === 'skill') ? out : undefined
+  return out.some(part => part.type === 'skill' || part.type === 'quote') ? out : undefined
 }
 
 function userMessage(item: Item, fields: Omit<ChatMessage, 'id' | 'role' | 'content' | 'createdAt' | 'tools'>): ChatMessage {

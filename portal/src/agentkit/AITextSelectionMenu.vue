@@ -1,0 +1,305 @@
+<!--
+  Canonical: portal/src/agentkit (the console). Add-on bundles import it from source as @portal/agentkit/...
+
+  Floating selection action pill for assistant responses: highlights within a
+  [data-quote-source="assistant"] region offer Quote (⌘L / Ctrl+L) and
+  Side Question (⌘E / Ctrl+E).
+-->
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ensureAgentUIStyles } from './styles'
+import {
+  computeSelectionMenuPosition,
+  extractSelectedQuoteText,
+  isMacPlatform,
+  selectionShortcutLabel,
+  type SelectionRect,
+} from './textSelection'
+
+const props = withDefaults(defineProps<{
+  container: HTMLElement | null
+  canQuote?: boolean
+  canSideQuestion?: boolean
+  sourceSelector?: string
+}>(), {
+  canQuote: true,
+  canSideQuestion: false,
+  sourceSelector: '[data-quote-source="assistant"]',
+})
+
+const emit = defineEmits<{
+  quote: [text: string]
+  'side-question': [text: string]
+}>()
+
+ensureAgentUIStyles()
+
+const mac = isMacPlatform()
+const quoteShortcut = selectionShortcutLabel('L', mac)
+const sideQuestionShortcut = selectionShortcutLabel('E', mac)
+
+const active = ref<{ text: string; rect: SelectionRect } | null>(null)
+const menuRef = ref<HTMLElement | null>(null)
+const menuStyle = ref<Record<string, string> | null>(null)
+let rafID: number | null = null
+
+const hasAnyAction = computed(() => props.canQuote || props.canSideQuestion)
+
+function containerBounds(el: HTMLElement | null): SelectionRect | null {
+  if (!el || typeof el.getBoundingClientRect !== 'function') return null
+  const r = el.getBoundingClientRect()
+  if (r.width <= 0 && r.height <= 0) return null
+  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }
+}
+
+function updateMenuPosition(anchor: SelectionRect): void {
+  if (typeof window === 'undefined') return
+  const menuEl = menuRef.value
+  const measured = menuEl?.getBoundingClientRect()
+  const menuSize = {
+    width: measured && measured.width > 0 ? measured.width : (props.canQuote && props.canSideQuestion ? 228 : 112),
+    height: measured && measured.height > 0 ? measured.height : 34,
+  }
+  const pos = computeSelectionMenuPosition(
+    anchor,
+    menuSize,
+    { width: window.innerWidth, height: window.innerHeight },
+    containerBounds(props.container),
+  )
+  if (!pos.visible) {
+    menuStyle.value = null
+    return
+  }
+  menuStyle.value = {
+    left: `${pos.left}px`,
+    top: `${pos.top}px`,
+  }
+}
+
+function cancelPendingFrame(): void {
+  if (rafID !== null && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(rafID)
+  }
+  rafID = null
+}
+
+function clearMenu(): void {
+  cancelPendingFrame()
+  active.value = null
+  menuStyle.value = null
+}
+
+function refreshFromSelection(): void {
+  if (!hasAnyAction.value || typeof window === 'undefined') {
+    clearMenu()
+    return
+  }
+  const extracted = extractSelectedQuoteText(window.getSelection(), props.container, props.sourceSelector)
+  if (!extracted) {
+    clearMenu()
+    return
+  }
+  active.value = extracted
+  updateMenuPosition(extracted.rect)
+  void nextTick(() => {
+    if (active.value) updateMenuPosition(active.value.rect)
+  })
+}
+
+function onPointerUp(event: Event): void {
+  const target = event.target as Node | null
+  if (target && menuRef.value?.contains(target)) return
+  // Defer slightly so double-click / triple-click word selection settles.
+  if (typeof window !== 'undefined') {
+    cancelPendingFrame()
+    rafID = window.requestAnimationFrame(() => {
+      rafID = null
+      refreshFromSelection()
+    })
+  } else {
+    refreshFromSelection()
+  }
+}
+
+function onKeyUp(event: KeyboardEvent): void {
+  if (event.key === 'Escape') return
+  const selectionChangedByKey = event.shiftKey
+    || event.key === 'Shift'
+    || ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'a')
+  if (!selectionChangedByKey) return
+  refreshFromSelection()
+}
+
+function onSelectionChange(): void {
+  if (typeof window === 'undefined') return
+  const extracted = extractSelectedQuoteText(window.getSelection(), props.container, props.sourceSelector)
+  if (!extracted) {
+    if (active.value) clearMenu()
+    return
+  }
+  if (active.value) {
+    active.value = extracted
+    updateMenuPosition(extracted.rect)
+  }
+}
+
+function onPointerDown(event: PointerEvent): void {
+  const target = event.target as Node | null
+  if (target && menuRef.value?.contains(target)) return
+  if (active.value) clearMenu()
+}
+
+function onViewportChange(): void {
+  if (!active.value || typeof window === 'undefined') return
+  const extracted = extractSelectedQuoteText(window.getSelection(), props.container, props.sourceSelector)
+  if (!extracted) {
+    clearMenu()
+    return
+  }
+  active.value = extracted
+  updateMenuPosition(extracted.rect)
+}
+
+function clearBrowserSelection(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.getSelection()?.removeAllRanges()
+  } catch {
+    // ignore
+  }
+}
+
+function triggerQuote(): void {
+  const text = active.value?.text
+  if (!text || !props.canQuote) return
+  clearMenu()
+  clearBrowserSelection()
+  emit('quote', text)
+}
+
+function triggerSideQuestion(): void {
+  const text = active.value?.text
+  if (!text || !props.canSideQuestion) return
+  clearMenu()
+  clearBrowserSelection()
+  emit('side-question', text)
+}
+
+function onDocKeydown(event: KeyboardEvent): void {
+  if (!active.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    clearMenu()
+    return
+  }
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
+  const key = event.key.toLowerCase()
+  if (key === 'l' && props.canQuote) {
+    event.preventDefault()
+    event.stopPropagation()
+    triggerQuote()
+  } else if (key === 'e' && props.canSideQuestion) {
+    event.preventDefault()
+    event.stopPropagation()
+    triggerSideQuestion()
+  }
+}
+
+let listeningContainer: HTMLElement | null = null
+
+function attachScrollListener(el: HTMLElement | null): void {
+  if (listeningContainer) {
+    listeningContainer.removeEventListener('scroll', onViewportChange)
+    listeningContainer = null
+  }
+  if (el) {
+    el.addEventListener('scroll', onViewportChange, { passive: true })
+    listeningContainer = el
+  }
+}
+
+watch(() => props.container, (el) => {
+  attachScrollListener(el)
+  if (!el) clearMenu()
+}, { immediate: true })
+
+watch([() => props.canQuote, () => props.canSideQuestion], () => {
+  if (!hasAnyAction.value) {
+    clearMenu()
+    return
+  }
+  if (active.value) {
+    void nextTick(() => {
+      if (active.value) updateMenuPosition(active.value.rect)
+    })
+  }
+})
+
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('mouseup', onPointerUp, true)
+    document.addEventListener('touchend', onPointerUp, true)
+    document.addEventListener('keyup', onKeyUp, true)
+    document.addEventListener('selectionchange', onSelectionChange)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onDocKeydown, true)
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', onViewportChange)
+  }
+})
+
+onBeforeUnmount(() => {
+  cancelPendingFrame()
+  attachScrollListener(null)
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('mouseup', onPointerUp, true)
+    document.removeEventListener('touchend', onPointerUp, true)
+    document.removeEventListener('keyup', onKeyUp, true)
+    document.removeEventListener('selectionchange', onSelectionChange)
+    document.removeEventListener('pointerdown', onPointerDown, true)
+    document.removeEventListener('keydown', onDocKeydown, true)
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('resize', onViewportChange)
+  }
+})
+</script>
+
+<template>
+  <Teleport to="body">
+    <div
+      v-if="active && menuStyle && hasAnyAction"
+      ref="menuRef"
+      class="k-ai-selection-menu"
+      :style="menuStyle"
+      role="toolbar"
+      aria-label="Selection actions"
+      data-testid="text-selection-menu"
+      @mousedown.prevent
+    >
+      <button
+        v-if="canQuote"
+        type="button"
+        class="k-ai-selection-menu__btn"
+        data-testid="selection-quote-btn"
+        @click="triggerQuote"
+      >
+        <span>Quote</span>
+        <kbd class="k-ai-selection-menu__kbd">{{ quoteShortcut }}</kbd>
+      </button>
+      <span v-if="canQuote && canSideQuestion" class="k-ai-selection-menu__divider" aria-hidden="true" />
+      <button
+        v-if="canSideQuestion"
+        type="button"
+        class="k-ai-selection-menu__btn"
+        data-testid="selection-side-question-btn"
+        @click="triggerSideQuestion"
+      >
+        <span>Side Question</span>
+        <kbd class="k-ai-selection-menu__kbd">{{ sideQuestionShortcut }}</kbd>
+      </button>
+    </div>
+  </Teleport>
+</template>

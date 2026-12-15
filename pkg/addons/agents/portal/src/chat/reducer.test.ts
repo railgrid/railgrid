@@ -481,6 +481,39 @@ describe('reducer', () => {
     ])
   })
 
+  it('extracts inline quote contentParts onto projected user messages', () => {
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      items: [
+        item('in-quote-1', 't1', 'user_message', 'completed', {
+          content: 'Why "Gemini 4 Carbon"?',
+          data: {
+            contentParts: [
+              { type: 'text', text: 'Why ' },
+              { type: 'quote', text: '  Gemini 4 Carbon  ' },
+              { type: 'text', text: '?' },
+            ],
+          },
+        }),
+      ],
+      turns: [turn('t1', 'completed')],
+      requests: [],
+      eventSeq: 1,
+    })
+    expect(contentPartsOf(state.items.get('in-quote-1')!)).toEqual([
+      { type: 'text', text: 'Why ' },
+      { type: 'quote', text: 'Gemini 4 Carbon' },
+      { type: 'text', text: '?' },
+    ])
+    const msgs = project(state)
+    expect(msgs[0].contentParts).toEqual([
+      { type: 'text', text: 'Why ' },
+      { type: 'quote', text: 'Gemini 4 Carbon' },
+      { type: 'text', text: '?' },
+    ])
+  })
+
   it('extracts settled render_ui tool receipts and deduplicates updated mocks by id', () => {
     itemSeq = 0
     const state = emptyChatState(S)

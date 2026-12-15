@@ -430,22 +430,6 @@ railgrid-addon-agents .agents-side-question-chat {
   min-height: 0;
   flex: 1 1 auto;
 }
-railgrid-addon-agents .agents-chat-welcome--side-question {
-  gap: 8px;
-  color: var(--color-text-muted);
-}
-railgrid-addon-agents .agents-chat-welcome__side-icon {
-  color: var(--color-text-muted);
-  opacity: 0.75;
-}
-railgrid-addon-agents .agents-chat-welcome__side-desc {
-  margin: 0;
-  max-width: 34ch;
-  font-size: 13px;
-  line-height: 1.45;
-  color: var(--color-text-muted);
-  text-align: center;
-}
 railgrid-addon-agents .agents-workbench-panel > .agents-panel { min-height: 100%; padding: 18px; }
 railgrid-addon-agents .agents-workbench-panel > .agents-detail { box-sizing: border-box; min-width: 0; min-height: 100%; padding: 16px; }
 railgrid-addon-agents .agents-chat-actions {
@@ -1311,6 +1295,42 @@ railgrid-addon-agents .agents-inline-skill__label {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+railgrid-addon-agents .agents-inline-quote {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0 4px;
+  margin-inline: 1px;
+  border-radius: 4px;
+  vertical-align: baseline;
+  font: inherit;
+  font-weight: 500;
+  line-height: inherit;
+  color: var(--color-accent-text, var(--color-accent));
+  cursor: default;
+  transition: background-color 120ms ease;
+}
+railgrid-addon-agents .agents-inline-quote:hover,
+railgrid-addon-agents .agents-inline-quote:focus-visible {
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+}
+railgrid-addon-agents .agents-inline-quote:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+railgrid-addon-agents .agents-inline-quote__icon {
+  flex: none;
+  align-self: center;
+  opacity: 0.9;
+}
+railgrid-addon-agents .agents-inline-quote__label {
+  min-width: 0;
+  max-width: 16rem;
+  overflow: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 railgrid-addon-agents .agents-message-attachments { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 100%; }
 railgrid-addon-agents .agents-message-attachment-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 railgrid-addon-agents .agents-message-attachment-download { display: inline-flex; align-items: center; gap: 4px; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1909,6 +1929,33 @@ railgrid-addon-agents .agents-chat-welcome p:where(:not(.k-ai-welcome-hero__subt
   color: var(--color-text-secondary);
   line-height: 1.6;
   overflow-wrap: anywhere;
+}
+railgrid-addon-agents .agents-chat-welcome--side-question {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  width: 100%;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 32px 24px;
+  color: var(--color-text-muted);
+}
+railgrid-addon-agents .agents-chat-welcome__side-icon {
+  flex: none;
+  color: var(--color-text-muted);
+  opacity: 0.75;
+}
+railgrid-addon-agents .agents-chat-welcome--side-question .agents-chat-welcome__side-desc {
+  margin: 0;
+  max-width: 34ch;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+  text-align: center;
 }
 railgrid-addon-agents .agents-chat-starters {
   display: grid;

@@ -111,6 +111,22 @@ describe('agent workbench side question tabs', () => {
     const stripped = stripSideQuestionTabs(state, 'main-2')
     expect(stripped.tabs.some(t => t.kind === 'side-question')).toBe(false)
     expect(stripped.activeTabID).toBe('preview')
+
+    // Opening with initialDraftParts seeds quote parts on the tab without overwriting title with prompt text.
+    const withQuote = openSideQuestionTab(createDefaultAgentWorkbenchState(), {
+      parentSessionId: 'main-1',
+      parentItemSeq: 14,
+      initialDraftParts: [
+        { type: 'quote', text: 'Gemini 4 Carbon' },
+        { type: 'text', text: ' ' },
+      ],
+    })
+    const quoteTab = withQuote.tabs.find(t => t.kind === 'side-question')
+    expect(quoteTab?.title).toBe('New Side Question')
+    expect(quoteTab?.sideQuestion?.initialDraftParts).toEqual([
+      { type: 'quote', text: 'Gemini 4 Carbon' },
+      { type: 'text', text: ' ' },
+    ])
   })
 
   it('formats side question headings without double-prefixing and builds promoted conversation settings', () => {

@@ -1612,12 +1612,12 @@ function selectComposeAgent(next: string): void {
     if (sourceKey && targetKey) {
       const sourceDraft = readChatDraft(sourceKey)
       const targetDraft = readChatDraft(targetKey)
-      const sourceHasTransferable = Boolean(sourceDraft.content.trim()) || sourceDraft.contentParts.some(part => part.type === 'skill')
-      const targetHasDraft = Boolean(targetDraft.content.trim()) || targetDraft.contentParts.some(part => part.type === 'attachment' || part.type === 'skill')
+      const sourceHasTransferable = Boolean(sourceDraft.content.trim()) || sourceDraft.contentParts.some(part => part.type === 'skill' || part.type === 'quote')
+      const targetHasDraft = Boolean(targetDraft.content.trim()) || targetDraft.contentParts.some(part => part.type === 'attachment' || part.type === 'skill' || part.type === 'quote')
       if (sourceHasTransferable && !targetHasDraft) {
         writeChatDraft(targetKey, {
           content: sourceDraft.content,
-          contentParts: sourceDraft.contentParts.filter(part => part.type === 'text' || part.type === 'skill'),
+          contentParts: sourceDraft.contentParts.filter(part => part.type === 'text' || part.type === 'skill' || part.type === 'quote'),
         })
         if (!sourceDraft.contentParts.some(part => part.type === 'attachment')) {
           writeChatDraft(sourceKey, { content: '', contentParts: [] })
@@ -1853,6 +1853,34 @@ function openNewSideQuestion(initialPrompt = ''): void {
     const newTabID = nextState.activeTabID
     void nextTick(() => sideQuestionChatRefs.get(newTabID)?.focusComposer?.())
   }
+}
+
+function openSideQuestionWithQuote(quoteText: string): void {
+  const cleaned = quoteText.trim()
+  if (!cleaned) {
+    openNewSideQuestion()
+    return
+  }
+  const parentSessionId = activeSessionID.value
+  const agentName = activeAgent.value
+  if (!parentSessionId || !agentName) return
+  const parentItemSeq = chatRef.value?.latestItemSeq?.() || selectedEntry.value?.session.itemSeq || 0
+  const initialModel = chatRef.value?.currentModel?.() || selectedEntry.value?.session.model || ''
+  const initialReasoningEffortByModel = chatRef.value?.currentReasoningEffortByModel?.() || {}
+  const nextState = openSideQuestionTab(workbench.value, {
+    parentSessionId,
+    parentItemSeq,
+    initialDraftParts: [
+      { type: 'quote', text: cleaned },
+      { type: 'text', text: ' ' },
+    ],
+    ...(initialModel ? { initialModel } : {}),
+    ...(Object.keys(initialReasoningEffortByModel).length ? { initialReasoningEffortByModel } : {}),
+  })
+  workbench.value = nextState
+  workspaceOpen.value = true
+  const newTabID = nextState.activeTabID
+  void nextTick(() => sideQuestionChatRefs.get(newTabID)?.focusComposer?.(true))
 }
 
 function reopenSideQuestion(sessionId: string): void {
@@ -2772,6 +2800,7 @@ function isGroupExpanded(key: string): boolean {
           @navigate="handleChatNavigate"
           @open-skills="openSkillsTab"
           @invoke-btw="openNewSideQuestion"
+          @side-question-quote="openSideQuestionWithQuote"
           @open-ui="openUIMock"
           @ui-artifacts-change="onUIArtifactsChange"
           @turn-notification="handleThreadNotification"

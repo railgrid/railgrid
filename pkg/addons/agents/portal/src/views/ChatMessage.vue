@@ -16,7 +16,7 @@ import AIHoverDetailCard from '@portal/agentkit/AIHoverDetailCard.vue'
 import { useHoverDetailCard } from '@portal/agentkit/useHoverDetailCard'
 import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import { resolveSkillVisual } from '@portal/agentkit/skillIcons'
-import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
+import { formatAgentKitQuoteLabel, type AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import { assistantAttachmentContentTypeKind } from '@portal/agentkit/composerAttachments'
 import AITimestamp from '@portal/agentkit/AITimestamp.vue'
 import AITranscriptActivity from '@portal/agentkit/AITranscriptActivity.vue'
@@ -164,14 +164,21 @@ function resolveSkillLabel(skillID: string): string {
   return props.skillLabels?.[skillID] || (skillID.includes(':') ? skillID.slice(skillID.indexOf(':') + 1) : skillID)
 }
 
-const userInlineParts = computed<Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>>(() => {
+type UserInlinePart =
+  | { type: 'text'; text: string }
+  | { type: 'skill'; skillID: string }
+  | { type: 'quote'; text: string }
+
+const userInlineParts = computed<UserInlinePart[]>(() => {
   if (props.message.role !== 'user' || props.message.questionPrompt !== undefined) return []
   const stored = props.message.contentParts
-  if (stored?.some(part => part.type === 'skill')) {
-    const out: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }> = []
+  if (stored?.some(part => part.type === 'skill' || part.type === 'quote')) {
+    const out: UserInlinePart[] = []
     for (const part of stored) {
       if (part.type === 'skill') {
         out.push({ type: 'skill', skillID: part.skillID })
+      } else if (part.type === 'quote' && part.text.trim()) {
+        out.push({ type: 'quote', text: part.text.trim() })
       } else if (part.type === 'text') {
         const clean = splitPageContext(part.text).text
         if (clean) out.push({ type: 'text', text: clean })
@@ -181,7 +188,7 @@ const userInlineParts = computed<Array<{ type: 'text'; text: string } | { type: 
   }
   const legacySkills = props.message.skills
   if (!legacySkills?.length) return []
-  const out: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }> = []
+  const out: UserInlinePart[] = []
   legacySkills.forEach((skillID, index) => {
     if (index > 0) out.push({ type: 'text', text: ' ' })
     out.push({ type: 'skill', skillID })
@@ -211,43 +218,56 @@ function resolveSkillMeta(skillID: string): { id: string; name: string; descript
 
 const root = ref<HTMLElement | null>(null)
 
-const skillHover = useHoverDetailCard<string>()
+type InlineHoverPayload =
+  | { kind: 'skill'; skillID: string }
+  | { kind: 'quote'; text: string }
+
+const inlineHover = useHoverDetailCard<InlineHoverPayload>()
 
 function triggerOpenSkill(): void {
-  const skillID = skillHover.state.value?.payload
-  skillHover.close()
-  if (skillID) emit('open-skill', skillID)
+  const payload = inlineHover.state.value?.payload
+  inlineHover.close()
+  if (payload?.kind === 'skill') emit('open-skill', payload.skillID)
 }
 
 function triggerInlineSkillClick(skillID: string): void {
   if (!props.canOpenSkill) return
-  skillHover.close()
+  inlineHover.close()
   emit('open-skill', skillID)
 }
 
 function handleInlineSkillKeydown(skillID: string, event: KeyboardEvent): void {
   if (event.key === 'Escape') {
-    skillHover.close()
+    inlineHover.close()
     return
   }
   if (!props.canOpenSkill) return
   if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
     event.preventDefault()
-    skillHover.close()
+    inlineHover.close()
     emit('open-skill', skillID)
   }
 }
 
-const hoveredSkillCard = computed(() => {
-  const current = skillHover.state.value
+const hoveredInlineCard = computed(() => {
+  const current = inlineHover.state.value
   if (!current) return null
-  const meta = resolveSkillMeta(current.payload)
+  if (current.payload.kind === 'quote') {
+    return {
+      rect: current.rect,
+      title: 'Quoted text',
+      subtitle: undefined as string | undefined,
+      description: current.payload.text,
+      actionLabel: undefined as string | undefined,
+    }
+  }
+  const meta = resolveSkillMeta(current.payload.skillID)
   return {
-    skillID: current.payload,
     rect: current.rect,
-    title: resolveSkillLabel(current.payload),
+    title: resolveSkillLabel(current.payload.skillID),
     subtitle: resolveSkillVisual(meta).sourceLabel,
     description: meta.description?.trim() || 'No description provided for this skill.',
+    actionLabel: props.canOpenSkill ? 'Open skill details' : undefined,
   }
 })
 
@@ -372,7 +392,7 @@ watch([() => props.message.id, () => props.message.usage], ([, nextUsage]) => {
   if (!nextUsage || usagePopoverOpen.value) closeUsagePopover()
 })
 watch(() => props.message.id, () => {
-  skillHover.close()
+  inlineHover.close()
 })
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
@@ -749,6 +769,7 @@ onBeforeUnmount(() => {
       <div
         v-if="message.role === 'assistant' && assistantHTML"
         class="agents-body k-ai-prose"
+        data-quote-source="assistant"
         @click="onBodyClick"
         v-html="assistantHTML"
       ></div>
@@ -763,7 +784,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
-        <div v-if="userInlineParts.length" class="agents-body"><template v-for="(part, index) in userInlineParts" :key="index"><span v-if="part.type === 'skill'" class="agents-inline-skill" :class="{ 'is-clickable': canOpenSkill }" :role="canOpenSkill ? 'button' : undefined" :aria-label="canOpenSkill ? `Skill ${resolveSkillLabel(part.skillID)} — open details` : `Skill ${resolveSkillLabel(part.skillID)}`" tabindex="0" data-testid="message-inline-skill" :data-skill-id="part.skillID" @click="triggerInlineSkillClick(part.skillID)" @keydown="handleInlineSkillKeydown(part.skillID, $event)" @mouseenter="skillHover.scheduleOpen(part.skillID, $event.currentTarget)" @mouseleave="skillHover.scheduleClose()" @focus="skillHover.openNow(part.skillID, $event.currentTarget)" @blur="skillHover.scheduleClose()"><AISkillIcon :skill="resolveSkillMeta(part.skillID)" :size="14" class="agents-inline-skill__icon" /><span class="agents-inline-skill__label">{{ resolveSkillLabel(part.skillID) }}</span></span><template v-else>{{ part.text }}</template></template></div>
+        <div v-if="userInlineParts.length" class="agents-body"><template v-for="(part, index) in userInlineParts" :key="index"><span v-if="part.type === 'skill'" class="agents-inline-skill" :class="{ 'is-clickable': canOpenSkill }" :role="canOpenSkill ? 'button' : undefined" :aria-label="canOpenSkill ? `Skill ${resolveSkillLabel(part.skillID)} — open details` : `Skill ${resolveSkillLabel(part.skillID)}`" tabindex="0" data-testid="message-inline-skill" :data-skill-id="part.skillID" @click="triggerInlineSkillClick(part.skillID)" @keydown="handleInlineSkillKeydown(part.skillID, $event)" @mouseenter="inlineHover.scheduleOpen({ kind: 'skill', skillID: part.skillID }, $event.currentTarget)" @mouseleave="inlineHover.scheduleClose()" @focus="inlineHover.openNow({ kind: 'skill', skillID: part.skillID }, $event.currentTarget)" @blur="inlineHover.scheduleClose()"><AISkillIcon :skill="resolveSkillMeta(part.skillID)" :size="14" class="agents-inline-skill__icon" /><span class="agents-inline-skill__label">{{ resolveSkillLabel(part.skillID) }}</span></span><span v-else-if="part.type === 'quote'" class="agents-inline-quote" tabindex="0" data-testid="message-inline-quote" :aria-label="`Quoted text: ${formatAgentKitQuoteLabel(part.text, 60)}`" @mouseenter="inlineHover.scheduleOpen({ kind: 'quote', text: part.text }, $event.currentTarget)" @mouseleave="inlineHover.scheduleClose()" @focus="inlineHover.openNow({ kind: 'quote', text: part.text }, $event.currentTarget)" @blur="inlineHover.scheduleClose()" @keydown.esc="inlineHover.close()"><svg class="agents-inline-quote__icon" viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M6.6 3.5C4.5 4.4 3.2 6.2 3.2 8.7c0 2 1.2 3.3 2.8 3.3 1.4 0 2.4-1 2.4-2.3 0-1.3-.9-2.2-2.2-2.2-.3 0-.6.1-.9.2.2-1.3 1-2.4 2.1-3l-.8-1.2zm6.4 0c-2.1.9-3.4 2.7-3.4 5.2 0 2 1.2 3.3 2.8 3.3 1.4 0 2.4-1 2.4-2.3 0-1.3-.9-2.2-2.2-2.2-.3 0-.6.1-.9.2.2-1.3 1-2.4 2.1-3L13 3.5z" /></svg><span class="agents-inline-quote__label">{{ formatAgentKitQuoteLabel(part.text, 72) }}</span></span><template v-else>{{ part.text }}</template></template></div>
         <div v-else class="agents-body">{{ userText }}</div>
       </div>
 
@@ -898,19 +919,19 @@ onBeforeUnmount(() => {
     </Teleport>
 
     <AIHoverDetailCard
-      :open="Boolean(hoveredSkillCard)"
-      :anchor-rect="hoveredSkillCard?.rect ?? null"
-      :title="hoveredSkillCard?.title ?? ''"
-      :subtitle="hoveredSkillCard?.subtitle"
-      :description="hoveredSkillCard?.description"
-      :action-label="canOpenSkill ? 'Open skill details' : undefined"
+      :open="Boolean(hoveredInlineCard)"
+      :anchor-rect="hoveredInlineCard?.rect ?? null"
+      :title="hoveredInlineCard?.title ?? ''"
+      :subtitle="hoveredInlineCard?.subtitle"
+      :description="hoveredInlineCard?.description"
+      :action-label="hoveredInlineCard?.actionLabel"
       test-id="skill-hover-card"
-      @mouseenter="skillHover.cancelClose"
-      @mouseleave="skillHover.scheduleClose"
-      @focusin="skillHover.cancelClose"
-      @focusout="skillHover.scheduleClose"
+      @mouseenter="inlineHover.cancelClose"
+      @mouseleave="inlineHover.scheduleClose"
+      @focusin="inlineHover.cancelClose"
+      @focusout="inlineHover.scheduleClose"
       @action="triggerOpenSkill"
-      @close="skillHover.close"
+      @close="inlineHover.close"
     />
   </div>
 </template>
