@@ -59,13 +59,15 @@ const (
 	HarnessClaude = "claude"
 	// HarnessCodex is the Codex app-server.
 	HarnessCodex = "codex"
+	// HarnessAntigravity is the Antigravity CLI ACP server.
+	HarnessAntigravity = "antigravity"
 )
 
 // Names are every harness this agent build can supervise, in the order ports
 // are allocated. The order is fixed rather than sorted-on-the-fly so two
 // machines with the same harnesses land on the same ports, and so a reconcile
 // never renumbers a harness that is already running.
-var Names = []string{HarnessClaude, HarnessCodex} //nolint:gochecknoglobals
+var Names = []string{HarnessClaude, HarnessCodex, HarnessAntigravity} //nolint:gochecknoglobals
 
 // Mode mirrors v1alpha1.HarnessMode.
 type Mode string
@@ -84,8 +86,9 @@ const (
 // Setting is the effective harness selection: the mirror of the edge object's
 // spec.harness, and the shape written to the on-disk cache.
 type Setting struct {
-	Mode    Mode     `json:"mode,omitempty"`
-	Enabled []string `json:"enabled,omitempty"`
+	Mode              Mode     `json:"mode,omitempty"`
+	Enabled           []string `json:"enabled,omitempty"`
+	HostAuthHarnesses []string `json:"hostAuthHarnesses,omitempty"`
 	// PermissionMode and AllowedTools are the MACHINE's ceiling on what a turn
 	// may do without asking. They are the machine owner's to set, which is why
 	// they live on the edge: a tenant asking for more cannot grant themselves
@@ -180,6 +183,11 @@ func (s Setting) Validate() error {
 	default:
 		return fmt.Errorf("unknown harness mode %q; must be %s, %s or %s", s.Mode, ModeAuto, ModeNone, ModeExplicit)
 	}
+	for _, name := range s.HostAuthHarnesses {
+		if name != HarnessAntigravity {
+			return fmt.Errorf("hostAuthHarnesses does not support harness %q (only %s is supported)", name, HarnessAntigravity)
+		}
+	}
 	return nil
 }
 
@@ -247,6 +255,7 @@ type HarnessStatus struct {
 	Detected bool     `json:"detected"`
 	Enabled  bool     `json:"enabled"`
 	Ready    bool     `json:"ready"`
+	HostAuth string   `json:"hostAuth,omitempty"`
 	Version  string   `json:"version,omitempty"`
 	Reasons  []string `json:"reasons,omitempty"`
 }

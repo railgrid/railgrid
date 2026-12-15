@@ -217,7 +217,7 @@ spec:
             (cd portal && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npx vite build --logLevel warn && { npx vite build --watch --logLevel warn & }) || echo 'The pages did not build (above); the add-on serves without them until they do.'
           fi
           if [ -s "$RAILGRID_ADDON_KUBECONFIG" ]; then exec go run . run; fi
-          echo 'No add-on kubeconfig yet: ask for the development add-on (App Studio: request_addon) to serve it. Building and testing work without one.'
+          echo 'No add-on kubeconfig yet: click Request / Retry development add-on on the Add-on card to serve it. Building and testing work without one.'
           go build ./...
           exec sleep infinity
         port: https
@@ -321,7 +321,7 @@ spec:
                       # The address kcp dials: the Instance's host on the
                       # Gateway's port. `addon run` publishes it.
                       - name: RAILGRID_ADDON_URL
-                        value: ${"https://" + schema.spec.expose.fqdn + "${railgrid.appPublicPort}"}
+                        value: ${"https://" + schema.spec.expose.fqdn + "${railgrid.addonPublicPort}"}
                       - name: RAILGRID_ADDON_KUBECONFIG
                         value: /var/run/secrets/railgrid/addon-kubeconfig/kubeconfig
                       - name: RAILGRID_ADDON_TLS_CERT_FILE
@@ -406,8 +406,8 @@ spec:
             parentRefs:
               - group: gateway.networking.k8s.io
                 kind: Gateway
-                name: ${railgrid.gatewayName}
-                namespace: ${railgrid.gatewayNamespace}
+                name: ${railgrid.addonGatewayName}
+                namespace: ${railgrid.addonGatewayNamespace}
             hostnames:
               - ${schema.spec.expose.fqdn}
             rules:
@@ -415,9 +415,9 @@ spec:
                   - name: ${addonService.metadata.name}
                     port: ${schema.spec.port}
         readyWhen:
-          - '${tlsRoute.status.parents.exists(p, p.parentRef.name == "${railgrid.gatewayName}" && p.parentRef.namespace == "${railgrid.gatewayNamespace}" && p.conditions.exists(c, c.type == "Accepted" && c.status == "True") && p.conditions.exists(c, c.type == "ResolvedRefs" && c.status == "True"))}'
+          - '${tlsRoute.status.parents.exists(p, p.parentRef.name == "${railgrid.addonGatewayName}" && p.parentRef.namespace == "${railgrid.addonGatewayNamespace}" && p.conditions.exists(c, c.type == "Accepted" && c.status == "True") && p.conditions.exists(c, c.type == "ResolvedRefs" && c.status == "True"))}'
     status:
-      url: ${"https://" + tlsRoute.spec.hostnames[0] + "${railgrid.appPublicPort}"}
+      url: ${"https://" + tlsRoute.spec.hostnames[0] + "${railgrid.addonPublicPort}"}
       host: ${tlsRoute.spec.hostnames[0]}
       ready: ${addonDeployment.status.readyReplicas}
       runtimeNamespace: ${addonService.metadata.namespace}

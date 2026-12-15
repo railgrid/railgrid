@@ -92,6 +92,13 @@ func (b *bridge) InvokableRun(ctx context.Context, args string, _ ...einotool.Op
 	if err := b.turn.sink.Aborted(ctx); err != nil {
 		return "", &abortError{err}
 	}
+	if b.turn.isDisabled(b.tool.Name) {
+		if err := b.turn.sink.ToolStart(ctx, call); err != nil {
+			return "", err
+		}
+		text := fmt.Sprintf("error: tool %q is disabled for this turn", b.tool.Name)
+		return text, b.settle(ctx, call, text, true, 0)
+	}
 	if err := b.turn.sink.ToolStart(ctx, call); err != nil {
 		return "", err
 	}

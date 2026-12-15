@@ -57,6 +57,26 @@ test('and nothing else', () => {
   assert.equal(allowed('/clusters//api', 'edges', ''), false, 'no workspace, no reach')
 })
 
+test('a relative path is resolved against the origin its place is on', async () => {
+  const seen = []
+  const fetchImpl = async input => {
+    seen.push(String(input))
+    return new Response('{}', { headers: { 'Content-Type': 'application/json' } })
+  }
+  const fetch = createAddonFetch({ addon: 'code', cluster: 'c1', origins: { api: apiOrigin, console: origin }, fetchImpl, getToken: async () => 'host-token' })
+  await fetch('/addons/code/oauth-config')
+  await fetch('/addons/code/oauth-config?x=1')
+  await fetch('/clusters/c1/apis/code.railgrid.ai/v1alpha1/connections')
+  assert.deepEqual(seen, [
+    `${origin}/addons/code/oauth-config`,
+    `${origin}/addons/code/oauth-config?x=1`,
+    `${apiOrigin}/clusters/c1/apis/code.railgrid.ai/v1alpha1/connections`,
+  ])
+  // A path that is neither place is denied, whichever origin it would be on.
+  await assert.rejects(fetch('/addons-evil/code/x'), AddonFetchDeniedError)
+  await assert.rejects(fetch('/organization-addons/o/code/x'), AddonFetchDeniedError)
+})
+
 test('the host sets the credentials, and the bundle cannot', async () => {
   const sent = []
   const fetchImpl = async (url, init) => {

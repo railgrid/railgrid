@@ -113,6 +113,9 @@ type Options struct {
 	UIHandlers map[string]http.Handler
 	// Ready reports whether the add-on can serve.
 	Ready func() error
+	// PathPrefix is where the add-on is mounted on its server
+	// (virtualworkspace.WorkspacesOptions.PathPrefix).
+	PathPrefix string
 }
 
 // Server answers what kcp forwards to the ai add-on.
@@ -139,6 +142,7 @@ func (s *Server) VirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
 		UIHandlers: s.opts.UIHandlers,
 		Reviewer:   s.opts.Reviewer,
 		Ready:      s.opts.Ready,
+		PathPrefix: s.opts.PathPrefix,
 	})
 }
 

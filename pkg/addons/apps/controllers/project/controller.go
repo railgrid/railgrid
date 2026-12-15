@@ -105,10 +105,6 @@ type Reconciler struct {
 	// Store is what the add-on keeps outside kcp; a deleted project's rows
 	// are deleted with it. Nil deletes none.
 	Store store.Store
-	// Conversations deletes what the assistant keeps outside kcp for a
-	// deleted project incarnation (assistant.PurgeProject): its sessions'
-	// transcripts and its attachments. Nil deletes none.
-	Conversations func(ctx context.Context, cluster, name, uid string) error
 	// Tokens mints the actions token a project with an approved action
 	// hands its development sandbox (actionstoken.go). Nil hands none.
 	Tokens Minter

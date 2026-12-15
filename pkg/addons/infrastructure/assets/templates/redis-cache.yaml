@@ -26,8 +26,8 @@ spec:
   # same convention as the database template.
   agent:
     usage: |
-      Provisions only a Redis instance: a credentials Secret, password
-      generator Job, StatefulSet, and ClusterIP Service. Choose this when an
+      Provisions only a Redis instance: a credentials Secret with a generated
+      password, StatefulSet, and ClusterIP Service. Choose this when an
       app already has a runtime or development environment and needs a
       standalone cache or ephemeral key-value store, without deploying a new
       web app stack.
@@ -114,89 +114,22 @@ spec:
   backendConfig:
     resources:
       # The connection Secret. kro creates it with the non-sensitive
-      # connection details; the generator Job below fills in a random
-      # password + full URI. Lives on the runtime cluster next to the
+      # connection details; the platform generates a random password + full
+      # URI into it from the annotations, once. Lives on the runtime cluster next to the
       # workload — its values never reach the control plane.
       - id: credentials
         template:
           apiVersion: v1
           kind: Secret
           metadata:
+            annotations:
+              generate.infrastructure.railgrid.ai/password: 'random:lowernum:24'
+              generate.infrastructure.railgrid.ai/uri: 'template:redis://:{{password}}@${schema.spec.name}:6379'
             name: ${schema.spec.name}-credentials
             namespace: default
           stringData:
             host: ${schema.spec.name}
             port: "6379"
-      # Password generation, in-graph (no external operator). A one-shot
-      # Job mints a random password and patches it (plus a complete
-      # redis://:<pw>@host:port URI) into the credentials Secret — once;
-      # it no-ops if the password key already exists, so re-reconciles
-      # don't rotate it. kro never sees the value (the Job runs the shell);
-      # status only ever references the Secret.
-      - id: pwgenAccount
-        template:
-          apiVersion: v1
-          kind: ServiceAccount
-          metadata:
-            name: ${schema.spec.name}-pwgen
-            namespace: default
-      - id: pwgenRole
-        template:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: Role
-          metadata:
-            name: ${schema.spec.name}-pwgen
-            namespace: default
-          rules:
-            - apiGroups: [""]
-              resources: ["secrets"]
-              verbs: ["get", "patch"]
-      - id: pwgenBinding
-        template:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: RoleBinding
-          metadata:
-            name: ${schema.spec.name}-pwgen
-            namespace: default
-          roleRef:
-            apiGroup: rbac.authorization.k8s.io
-            kind: Role
-            name: ${pwgenRole.metadata.name}
-          subjects:
-            - kind: ServiceAccount
-              name: ${pwgenAccount.metadata.name}
-              namespace: default
-      - id: pwgen
-        template:
-          apiVersion: batch/v1
-          kind: Job
-          metadata:
-            name: ${schema.spec.name}-pwgen
-            namespace: default
-          spec:
-            backoffLimit: 5
-            ttlSecondsAfterFinished: 600
-            template:
-              spec:
-                serviceAccountName: ${pwgenAccount.metadata.name}
-                restartPolicy: OnFailure
-                containers:
-                  - name: pwgen
-                    image: bitnami/kubectl
-                    command:
-                      - /bin/sh
-                      - -c
-                      - |
-                        set -eu
-                        SECRET="${credentials.metadata.name}"
-                        if [ -z "$(kubectl get secret "$SECRET" -o jsonpath='{.data.password}' 2>/dev/null)" ]; then
-                          PW="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 24)"
-                          kubectl patch secret "$SECRET" --type merge \
-                            -p "{\"stringData\":{\"password\":\"$PW\",\"uri\":\"redis://:$PW@${schema.spec.name}:6379\"}}"
-                          echo "generated credentials for $SECRET"
-                        else
-                          echo "credentials already present for $SECRET"
-                        fi
       - id: statefulset
         template:
           apiVersion: apps/v1

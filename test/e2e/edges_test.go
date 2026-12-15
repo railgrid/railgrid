@@ -41,8 +41,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/clientcmd"
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
@@ -89,38 +87,34 @@ func TestEdgesAddon(t *testing.T) {
 	org := createOrganization(t, alice, "Edges")
 	team, teamCluster := firstWorkspace(t, alice, org)
 	scope := org + ":" + team
-	// The hub made the add-on's workspace when it started. Until init has
-	// run there the add-on is a draft, offered to nobody.
-	if slices.Contains(catalog(t, alice, scope), "Edges") {
-		t.Fatal("the catalog offers Edges before init")
-	}
-
-	// init, as the platform's operator: kcp's admin kubeconfig, pointed at
-	// the add-on's workspace.
-	authorKubeconfig := filepath.Join(dir, "author.kubeconfig")
-	serveKubeconfig := filepath.Join(dir, "serve.kubeconfig")
-	kubeconfig, err := clientcmd.LoadFromFile(hub.adminKubeconfig)
-	if err != nil {
-		t.Fatalf("loading kcp's admin kubeconfig: %v", err)
-	}
-	current := kubeconfig.Contexts[kubeconfig.CurrentContext]
-	admin := kubeconfig.Clusters[current.Cluster].DeepCopy()
-	admin.Server = hub.url + "/clusters/" + edgesWorkspace
-	kubeconfig.Clusters["addon"] = admin
-	kubeconfig.Contexts["addon"] = &clientcmdapi.Context{Cluster: "addon", AuthInfo: current.AuthInfo}
-	kubeconfig.CurrentContext = "addon"
-	if err := clientcmd.WriteToFile(*kubeconfig, authorKubeconfig); err != nil {
-		t.Fatal(err)
-	}
+	// Where kcp forwards the add-on: the hub, when it hosts the add-on (its
+	// init ran before the hub started hosting it), or a server of its own,
+	// started below once init has run.
+	server := hostedAddonURL(edgesAddon)
 	ports, err := freePorts(2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := addonURL(ports[0])
-	init := exec.CommandContext(ctx, binary, "init", "--url", server, "--write-kubeconfig", serveKubeconfig)
-	init.Env = append(os.Environ(), "KUBECONFIG="+authorKubeconfig)
-	if out, err := init.CombinedOutput(); err != nil {
-		t.Fatalf("edges init: %v\n%s", err, out)
+	serveKubeconfig := filepath.Join(dir, "serve.kubeconfig")
+	if !hosted(edgesAddon) {
+		// The hub made the add-on's workspace when it started. Until init
+		// has run there the add-on is a draft, offered to nobody.
+		if slices.Contains(catalog(t, alice, scope), "Edges") {
+			t.Fatal("the catalog offers Edges before init")
+		}
+
+		// init, as the platform's operator: kcp's admin kubeconfig, pointed
+		// at the add-on's workspace.
+		authorKubeconfig, err := addonAuthorKubeconfig(dir, edgesAddon, edgesWorkspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server = addonURL(ports[0])
+		init := exec.CommandContext(ctx, binary, "init", "--url", server, "--write-kubeconfig", serveKubeconfig)
+		init.Env = append(os.Environ(), "KUBECONFIG="+authorKubeconfig)
+		if out, err := init.CombinedOutput(); err != nil {
+			t.Fatalf("edges init: %v\n%s", err, out)
+		}
 	}
 
 	// init published the add-on; binding it accepts what it claims.
@@ -155,31 +149,34 @@ func TestEdgesAddon(t *testing.T) {
 	// tenant no way into it.
 	entry(t, alice, edgesWorkspace, false)
 
-	// The server, as the identity init created for it.
-	logFile, err := os.Create(filepath.Join(dir, "edges.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	serve := exec.Command(binary, "serve")
-	serve.Env = append(os.Environ(),
-		fmt.Sprintf("PORT=%d", ports[0]),
-		fmt.Sprintf("RAILGRID_METRICS_LISTEN=127.0.0.1:%d", ports[1]),
-		"RAILGRID_PROVIDER_KUBECONFIG="+serveKubeconfig,
-		"RAILGRID_HUB_EXTERNAL_URL="+hub.url,
-	)
-	serve.Env = append(serve.Env, addonServing("edges")...)
-	serve.Stdout, serve.Stderr = logFile, logFile
-	if err := serve.Start(); err != nil {
-		t.Fatalf("starting the edges server: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = serve.Process.Signal(syscall.SIGTERM)
-		_ = serve.Wait()
-		_ = logFile.Close()
-		if t.Failed() {
-			t.Logf("the end of the edges server log:\n%s", tail(logFile.Name(), 40))
+	// The server, as the identity init created for it, unless the hub
+	// serves the add-on.
+	if !hosted(edgesAddon) {
+		logFile, err := os.Create(filepath.Join(dir, "edges.log"))
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
+		serve := exec.Command(binary, "serve")
+		serve.Env = append(os.Environ(),
+			fmt.Sprintf("PORT=%d", ports[0]),
+			fmt.Sprintf("RAILGRID_METRICS_LISTEN=127.0.0.1:%d", ports[1]),
+			"RAILGRID_PROVIDER_KUBECONFIG="+serveKubeconfig,
+			"RAILGRID_HUB_EXTERNAL_URL="+hub.url,
+		)
+		serve.Env = append(serve.Env, addonServing("edges")...)
+		serve.Stdout, serve.Stderr = logFile, logFile
+		if err := serve.Start(); err != nil {
+			t.Fatalf("starting the edges server: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = serve.Process.Signal(syscall.SIGTERM)
+			_ = serve.Wait()
+			_ = logFile.Close()
+			if t.Failed() {
+				t.Logf("the end of the edges server log:\n%s", tail(logFile.Name(), 40))
+			}
+		})
+	}
 
 	// init also said which API serves the add-on's micro-frontend, which is
 	// what makes the console show its pages. The hub reads them through kcp,

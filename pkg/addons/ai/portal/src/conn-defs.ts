@@ -48,6 +48,11 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     guidance: 'The login a Codex harness on an edge runs as. There is no endpoint: the value is handed to the harness for one turn.',
     origin: 'Run codex login on a machine you control, then paste the contents of its auth.json file.',
   },
+  {
+    id: 'antigravity', label: 'Antigravity (harness identity)', type: 'antigravity', family: 'harness', baseURL: '', editableURL: false, modelHint: '',
+    guidance: 'Runs Google Antigravity CLI (`agy acp`) on an edge. Choose Host login (edge-managed) to use an edge’s cached `agy acp --login` session, or store a Gemini API key or GCP ADC JSON credential here.',
+    origin: 'For Host login, opt the edge in and run `railgrid-agent harness login antigravity` on that machine. Otherwise paste a Gemini API key or `application_default_credentials.json`.',
+  },
 ]
 
 export const DEFAULT_PROVIDER_PRESET = PROVIDER_PRESETS[0]
@@ -72,6 +77,13 @@ export function presetFor(provider: { type?: string; baseURL?: string } | undefi
 export const CLAUDE_CODE_KEYS = [
   { value: 'oauthToken', label: 'Subscription token (claude setup-token)' },
   { value: 'apiKey', label: 'Anthropic API key' },
+] as const
+
+/** The credential modes an antigravity identity offers, in the order shown. */
+export const ANTIGRAVITY_CREDENTIAL_OPTIONS = [
+  { value: 'host', label: 'Host login (edge-managed)' },
+  { value: 'apiKey', label: 'Gemini API key' },
+  { value: 'adc.json', label: 'GCP ADC JSON' },
 ] as const
 
 // ---- tool connections ------------------------------------------------------

@@ -301,6 +301,78 @@ func TestAHarnessAgentWaitsForItsHarness(t *testing.T) {
 	}
 }
 
+func TestAntigravityHostAuthBackendReadiness(t *testing.T) {
+	agent := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"},
+		Spec: agentsv1alpha1.AgentSpec{DisplayName: "Coder", Runtime: agentsv1alpha1.AgentRuntime{
+			Type: agentsv1alpha1.RuntimeHarness,
+			Harness: &agentsv1alpha1.AgentHarnessRuntime{
+				EdgeRef:  agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+				ModelRef: agentsv1alpha1.LocalObjectReference{Name: "neon"},
+			},
+		}},
+		Status: agentsv1alpha1.AgentStatus{ServiceAccount: &agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "sa"}},
+	}
+	provider := &aiv1alpha1.ModelProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "agy-host"},
+		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+	}
+	makeEdge := func(hostAuth string) *unstructured.Unstructured {
+		entry := map[string]any{"name": "antigravity", "ready": true}
+		if hostAuth != "" {
+			entry["hostAuth"] = hostAuth
+		}
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "box"},
+			"status":   map[string]any{"harnesses": []any{entry}},
+		}}
+		u.SetGroupVersionKind(LinuxServerGVK)
+		return u
+	}
+	for _, tc := range []struct {
+		hostAuth string
+		want     metav1.ConditionStatus
+		reason   string
+	}{
+		{"disabled", metav1.ConditionFalse, agentsv1alpha1.ReasonHarnessHostAuthDisabled},
+		{"", metav1.ConditionFalse, agentsv1alpha1.ReasonHarnessHostAuthDisabled},
+		{"login_required", metav1.ConditionFalse, agentsv1alpha1.ReasonHarnessHostAuthRequired},
+		{"ready", metav1.ConditionTrue, ""},
+	} {
+		c := fakes.Client(agent.DeepCopy(), readyModel("neon", "agy-host"), provider.DeepCopy(), makeEdge(tc.hostAuth))
+		got, _ := reconcileAgent(t, c)
+		cond := condition(got, agentsv1alpha1.ConditionBackendReady)
+		if cond.Status != tc.want || (tc.reason != "" && cond.Reason != tc.reason) {
+			t.Errorf("hostAuth=%q: BackendReady = %+v, want status=%s reason=%q", tc.hostAuth, cond, tc.want, tc.reason)
+		}
+	}
+}
+
+func TestRequestsForModelProvider(t *testing.T) {
+	a1 := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "a1"},
+		Spec: agentsv1alpha1.AgentSpec{Runtime: agentsv1alpha1.AgentRuntime{
+			Type:    agentsv1alpha1.RuntimeHarness,
+			Harness: &agentsv1alpha1.AgentHarnessRuntime{EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"}, ModelRef: agentsv1alpha1.LocalObjectReference{Name: "neon"}},
+		}},
+	}
+	a2 := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "a2"},
+		Spec: agentsv1alpha1.AgentSpec{Runtime: agentsv1alpha1.AgentRuntime{
+			Type:  agentsv1alpha1.RuntimeModel,
+			Model: &agentsv1alpha1.AgentModelRuntime{ModelRef: agentsv1alpha1.LocalObjectReference{Name: "gpt"}},
+		}},
+	}
+	c := fakes.Client(a1, a2, readyModel("neon", "agy-host"), readyModel("gpt", "openai"))
+	reqs := requestsForModelProvider(context.Background(), c, "agy-host")
+	if len(reqs) != 1 || reqs[0].Name != "a1" {
+		t.Fatalf("requestsForModelProvider(agy-host) = %+v, want [a1]", reqs)
+	}
+	if empty := requestsForModelProvider(context.Background(), c, "unused"); len(empty) != 0 {
+		t.Fatalf("requestsForModelProvider(unused) = %+v, want empty", empty)
+	}
+}
+
 // purger records what it was asked to purge, and fails while fail is set.
 type purger struct {
 	purged []string

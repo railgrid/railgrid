@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/antigravity"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/claude"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/codex"
 )
@@ -29,8 +30,9 @@ import (
 // that renames itself breaks this test rather than breaking dispatch.
 func TestAdvertisedNamesMatchWhatTheAdaptersReport(t *testing.T) {
 	for selector, want := range map[string]string{
-		harness.SelectorClaude: claude.HarnessName,
-		harness.SelectorCodex:  codex.HarnessName,
+		harness.SelectorClaude:      claude.HarnessName,
+		harness.SelectorCodex:       codex.HarnessName,
+		harness.SelectorAntigravity: antigravity.HarnessName,
 	} {
 		if got := harness.AdvertisedName(selector); got != want {
 			t.Errorf("AdvertisedName(%q) = %q, want %q (the adapter's own HarnessName)", selector, got, want)

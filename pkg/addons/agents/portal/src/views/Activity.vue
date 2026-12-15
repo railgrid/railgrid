@@ -6,7 +6,7 @@
 // engine's `respond` in the request's session.
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, ChevronRight, CircleHelp, Inbox, MessageSquare, RefreshCw, ShieldCheck, X } from 'lucide-vue-next'
+import { ArrowLeft, ChevronRight, CircleHelp, Inbox, Lock, MessageSquare, RefreshCw, ShieldCheck, X } from 'lucide-vue-next'
 import { ApiError, R, RUN_AGENT_LABEL, type ApiClient } from '../api'
 import { watchChanges } from '@portal/portalkit/watch'
 import type { AppStore } from '../store'
@@ -538,7 +538,13 @@ onBeforeUnmount(() => {
                   <component :is="inboxIsQuestion(item) ? CircleHelp : ShieldCheck" :size="17" :stroke-width="1.75" aria-hidden="true" />
                   <span class="agents-inbox-row-copy">
                     <span class="agents-inbox-prompt">{{ inboxPreview(item) }}</span>
-                    <span class="agents-inbox-meta">{{ item.agentName }} · {{ inboxKindLabel(item) }}</span>
+                    <span class="agents-inbox-meta">
+                      {{ item.agentName }} · {{ inboxKindLabel(item) }}
+                      <span v-if="item.visibility === 'private'" class="agents-inbox-private-badge" data-testid="inbox-private-badge">
+                        <Lock :size="10" :stroke-width="2" aria-hidden="true" />
+                        <span>Private</span>
+                      </span>
+                    </span>
                   </span>
                   <ChevronRight :size="14" aria-hidden="true" />
                 </button>
@@ -572,7 +578,13 @@ onBeforeUnmount(() => {
                 <span class="agents-inbox-meta">Request {{ selectedInboxIndex + 1 }} of {{ pending.length }}</span>
               </div>
               <div :ref="el => inboxDetail = el as HTMLElement | null" class="agents-inbox-detail-heading" tabindex="-1">
-                <span class="agents-inbox-meta">{{ item.agentName }} · {{ inboxKindLabel(item) }} · <ResourceTimestamp :value="item.createdAt" label="Request created" /></span>
+                <span class="agents-inbox-meta">
+                  {{ item.agentName }} · {{ inboxKindLabel(item) }} · <ResourceTimestamp :value="item.createdAt" label="Request created" />
+                  <span v-if="item.visibility === 'private'" class="agents-inbox-private-badge" data-testid="inbox-private-detail-badge">
+                    <Lock :size="10" :stroke-width="2" aria-hidden="true" />
+                    <span>Private thread</span>
+                  </span>
+                </span>
                 <h2 v-if="!inboxIsQuestion(item) || !itemQuestions(item)?.length">{{ item.prompt }}</h2>
               </div>
             </template>
@@ -582,6 +594,10 @@ onBeforeUnmount(() => {
                 <div class="agents-approval-meta">
                   <template v-if="!viewingInbox">
                     <span class="k-badge k-badge--muted k-badge--label agents-badge">{{ item.agentName }}</span>
+                    <span v-if="item.visibility === 'private'" class="agents-inbox-private-badge" data-testid="inbox-private-agent-badge">
+                      <Lock :size="10" :stroke-width="2" aria-hidden="true" />
+                      <span>Private</span>
+                    </span>
                     <ResourceTimestamp :value="item.createdAt" label="Request created" />
                   </template>
                   <button v-if="item.runID" class="k-dashboard-action" type="button" @click="openRequest(item)">View run</button>

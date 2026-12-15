@@ -47,7 +47,7 @@ spec:
   resources:
   - group: ai.railgrid.ai
     name: modelproviders
-    schema: v261205-7f985ee35.modelproviders.ai.railgrid.ai
+    schema: v261212-c63f720e1.modelproviders.ai.railgrid.ai
     storage:
       crd: {}
   - group: ai.railgrid.ai

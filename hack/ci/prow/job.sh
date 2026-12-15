@@ -44,6 +44,11 @@ case "${job}" in
     make e2e E2E_FLAGS=-v
     ;;
 
+  # The add-ons' tests with the hub hosting them in-process (placement Hub).
+  e2e-hosted)
+    make e2e-hosted E2E_FLAGS=-v
+    ;;
+
   *)
     echo "unknown job: ${job}" >&2
     exit 2

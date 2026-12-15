@@ -11,8 +11,6 @@ You may obtain a copy of the License at
 package kro
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -21,6 +19,7 @@ import (
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
 	runtimekro "github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/kro"
+	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/secretgen"
 )
 
 // Dev-overlay synthesis (docs/app-studio-template-sandboxes.md §1, §6.1).
@@ -48,8 +47,8 @@ import (
 //   - A per-component RWO workspace PVC, a separate fixed-size platform-state
 //     PVC, and a per-component control Service are added.
 //
-// Once per template, an instance-wide control-token Secret + generator Job
-// (the sandbox-runner pattern) is added, and the RGD status is extended with
+// Once per template, an instance-wide control-token Secret, whose token the
+// generated-secret controller fills in (utils/secretgen), is added, and the RGD status is extended with
 // controlSecretRef + components.<name>.controlServiceRef so the declared
 // spec.verbs components can resolve.
 
@@ -107,8 +106,6 @@ const (
 	// stable, but default omitted values to empty strings: kro evaluates every
 	// referenced schema field even when a project has no action grant.
 	devActionsSchemaFieldMarker = `string | default=""`
-
-	devTokenBootstrapActiveDeadlineSeconds = int64(120)
 )
 
 // applyDevOverlay extends simpleSpec (railgridMode field), the resource graph,
@@ -231,7 +228,7 @@ func applyDevOverlay(tmpl *infrav1alpha1.Template, simpleSpec map[string]any, re
 		}
 	}
 
-	tokenRes, err := synthesizeControlToken(tmpl.Name, namespaceExpr, agentImage, byID)
+	tokenRes, err := synthesizeControlToken(tmpl.Name, namespaceExpr, byID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1126,129 +1123,31 @@ func appendDevRuntimeEnv(container map[string]any, comp infrav1alpha1.TemplateDe
 	return append(filtered, env...)
 }
 
-// synthesizeControlToken is the instance-wide control-token Secret + one-shot
-// generator Job (the proven sandbox-runner pattern), gated to development
-// mode. The token authenticates every component's data-plane control calls.
-func synthesizeControlToken(templateName, namespace, agentImage string, byID map[string]map[string]any) ([]any, error) {
-	for _, id := range []string{"railgridDevControlSecret", "railgridDevTokenAccount", "railgridDevTokenRole", "railgridDevTokenBinding", "railgridDevTokenJob"} {
-		if _, taken := byID[id]; taken {
-			return nil, fmt.Errorf("template %q: graph already declares resource id %q (reserved for the dev overlay)", templateName, id)
-		}
+// synthesizeControlToken is the instance-wide control-token Secret, gated to
+// development mode. The token authenticates every component's data-plane
+// control calls. The generated-secret controller fills it in once, from the
+// annotation (utils/secretgen); nothing in the graph runs to mint it.
+func synthesizeControlToken(templateName, namespace string, byID map[string]map[string]any) ([]any, error) {
+	if _, taken := byID["railgridDevControlSecret"]; taken {
+		return nil, fmt.Errorf("template %q: graph already declares resource id %q (reserved for the dev overlay)", templateName, "railgridDevControlSecret")
 	}
-	labels := devLabels(templateName)
-	meta := func(name string) map[string]any {
-		return map[string]any{"name": name, "namespace": namespace, "labels": labels}
-	}
-	include := []any{devModeCondition}
-
-	jobSpec := map[string]any{
-		"activeDeadlineSeconds": devTokenBootstrapActiveDeadlineSeconds,
-		"backoffLimit":          int64(2),
-		// The universal sandbox is a warm, platform-owned workspace. Its
-		// completed bootstrap Job must remain present for the cache lifetime;
-		// finalization removes this exact Job (and any orphaned pod) when the
-		// Instance is deleted. Ordinary development templates keep their
-		// existing short-lived Job behavior below.
-		"template": map[string]any{
-			"metadata": map[string]any{"labels": labels},
-			"spec": map[string]any{
-				"serviceAccountName":           "${railgridDevTokenAccount.metadata.name}",
-				"automountServiceAccountToken": true,
-				"restartPolicy":                "OnFailure",
-				"securityContext": map[string]any{
-					"runAsNonRoot": true,
-					"runAsUser":    int64(1001),
-					"runAsGroup":   int64(1001),
-					"seccompProfile": map[string]any{
-						"type": "RuntimeDefault",
-					},
-				},
-				"containers": []any{map[string]any{
-					"name":            "token",
-					"image":           agentImage,
-					"imagePullPolicy": "IfNotPresent",
-					"command":         []any{"/railgrid-dev-agent", "--bootstrap-control-token", "${railgridDevControlSecret.metadata.name}"},
-					"securityContext": map[string]any{
-						"runAsNonRoot":             true,
-						"runAsUser":                int64(1001),
-						"runAsGroup":               int64(1001),
-						"allowPrivilegeEscalation": false,
-						"readOnlyRootFilesystem":   true,
-						"capabilities": map[string]any{
-							"drop": []any{"ALL"},
-						},
-					},
-				}},
-			},
-		},
-	}
-	if templateName != infrav1alpha1.UniversalCodingSandboxTemplateName {
-		jobSpec["ttlSecondsAfterFinished"] = int64(600)
-	}
-
 	return []any{
 		map[string]any{
-			"id": "railgridDevControlSecret", "includeWhen": include,
+			"id": "railgridDevControlSecret", "includeWhen": []any{devModeCondition},
 			"template": map[string]any{
 				"apiVersion": "v1", "kind": "Secret",
-				"metadata": meta("${schema.spec.name}-dev-control"),
-				"type":     "Opaque",
-			},
-		},
-		map[string]any{
-			"id": "railgridDevTokenAccount", "includeWhen": include,
-			"template": map[string]any{
-				"apiVersion": "v1", "kind": "ServiceAccount",
-				"metadata": meta("${schema.spec.name}-dev-token"),
-			},
-		},
-		map[string]any{
-			"id": "railgridDevTokenRole", "includeWhen": include,
-			"template": map[string]any{
-				"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role",
-				"metadata": meta("${schema.spec.name}-dev-token"),
-				"rules": []any{map[string]any{
-					"apiGroups":     []any{""},
-					"resources":     []any{"secrets"},
-					"resourceNames": []any{"${railgridDevControlSecret.metadata.name}"},
-					"verbs":         []any{"get", "patch"},
-				}},
-			},
-		},
-		map[string]any{
-			"id": "railgridDevTokenBinding", "includeWhen": include,
-			"template": map[string]any{
-				"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
-				"metadata": meta("${schema.spec.name}-dev-token"),
-				"roleRef": map[string]any{
-					"apiGroup": "rbac.authorization.k8s.io", "kind": "Role",
-					"name": "${railgridDevTokenRole.metadata.name}",
+				"metadata": map[string]any{
+					"name":      "${schema.spec.name}-dev-control",
+					"namespace": namespace,
+					"labels":    devLabels(templateName),
+					"annotations": map[string]any{
+						secretgen.AnnotationPrefix + "token": "bytes:hex:32",
+					},
 				},
-				"subjects": []any{map[string]any{
-					"kind": "ServiceAccount", "name": "${railgridDevTokenAccount.metadata.name}", "namespace": namespace,
-				}},
-			},
-		},
-		map[string]any{
-			"id": "railgridDevTokenJob", "includeWhen": include,
-			"template": map[string]any{
-				"apiVersion": "batch/v1", "kind": "Job",
-				"metadata": meta("${schema.spec.name}" + DevTokenJobSuffix(agentImage)),
-				"spec":     jobSpec,
+				"type": "Opaque",
 			},
 		},
 	}, nil
-}
-
-// DevTokenJobSuffix is what follows the instance's name in its control-token
-// Job's name: "-dev-token-" and a hash of the agent image the Job runs. A
-// Job's pod template is immutable, so a Job of the same name could never
-// follow a new agent image: kro's update would be refused and the Instance
-// would fail until the old Job was gone (never, for the universal sandbox,
-// which keeps it). A new image is a new Job; kro removes the old one.
-func DevTokenJobSuffix(agentImage string) string {
-	sum := sha256.Sum256([]byte(agentImage))
-	return "-dev-token-" + hex.EncodeToString(sum[:])[:8]
 }
 
 func devLabels(templateName string) map[string]any {

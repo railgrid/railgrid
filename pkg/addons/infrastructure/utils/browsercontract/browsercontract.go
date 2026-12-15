@@ -44,10 +44,6 @@ var supportedBrowserResources = map[string]struct {
 	"deployment":        {apiVersion: "apps/v1", kind: "Deployment"},
 	"service":           {apiVersion: "v1", kind: "Service"},
 	"oauthCookieSecret": {apiVersion: "v1", kind: "Secret"},
-	"oauthPwgenAccount": {apiVersion: "v1", kind: "ServiceAccount"},
-	"oauthPwgenRole":    {apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role"},
-	"oauthPwgenBinding": {apiVersion: "rbac.authorization.k8s.io/v1", kind: "RoleBinding"},
-	"oauthPwgen":        {apiVersion: "batch/v1", kind: "Job"},
 	"oauthDeployment":   {apiVersion: "apps/v1", kind: "Deployment"},
 	"oauthService":      {apiVersion: "v1", kind: "Service"},
 	"httpRoute":         {apiVersion: "gateway.networking.k8s.io/v1", kind: "HTTPRoute"},
@@ -380,14 +376,8 @@ func browserNoAdditionalPodMatchesService(resources map[string]map[string]any) b
 			if !found || len(labels) != 1 || labels[browserAppLabel] != "${schema.spec.name}-oauth" {
 				return false
 			}
-		case "oauthPwgen":
-			// The seed Job has no pod labels. In particular it must never gain
-			// an app label that could route Browser Service traffic to its pod.
-			if found && len(labels) != 0 {
-				return false
-			}
 		default:
-			if supportedBrowserResources[id].kind == "Deployment" || supportedBrowserResources[id].kind == "Job" {
+			if supportedBrowserResources[id].kind == "Deployment" {
 				return false
 			}
 		}

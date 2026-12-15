@@ -79,6 +79,16 @@ export async function createEdge(ctx: EdgesContext, kind: EdgeKind, name: string
   return edgeFrom(kind, (await response.json()) as EdgeObject)
 }
 
+export async function patchEdge(ctx: EdgesContext, kind: EdgeKind, name: string, patch: Record<string, unknown>): Promise<Edge> {
+  const response = await ctx.fetch(url(ctx, kind, name), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/merge-patch+json' },
+    body: JSON.stringify(patch),
+  })
+  if (!response.ok) throw await failure(response, `Updating ${name}`)
+  return edgeFrom(kind, (await response.json()) as EdgeObject)
+}
+
 // deleteEdge deletes an edge; one already gone is deleted.
 export async function deleteEdge(ctx: EdgesContext, kind: EdgeKind, name: string): Promise<void> {
   const response = await ctx.fetch(url(ctx, kind, name), { method: 'DELETE' })

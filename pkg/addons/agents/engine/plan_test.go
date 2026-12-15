@@ -79,7 +79,7 @@ func testPlanLimitsAdapter(t *testing.T, maxToolTurns int32) *Adapter {
 		ObjectMeta: metav1.ObjectMeta{Name: "openai"},
 		Spec: aiv1alpha1.ModelProviderSpec{
 			Type:      aiv1alpha1.ModelProviderOpenAI,
-			SecretRef: aiv1alpha1.SecretKeyRef{Name: "api-key"},
+			SecretRef: &aiv1alpha1.SecretKeyRef{Name: "api-key"},
 		},
 	}
 	model := &aiv1alpha1.Model{

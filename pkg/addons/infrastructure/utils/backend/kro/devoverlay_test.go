@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -22,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/secretgen"
 )
 
 // devTestTemplate is a minimal two-tier application-shaped Template with a
@@ -352,7 +352,7 @@ func TestDevOverlayGatesProdWorkloadsAndAddsDevVariants(t *testing.T) {
 		"backendDevCABundle",
 		"frontendDevDeployment", "frontendDevWorkspace", "frontendDevPlatformState", "frontendDevControlService",
 		"frontendDevCABundle",
-		"railgridDevControlSecret", "railgridDevTokenJob",
+		"railgridDevControlSecret",
 	} {
 		res, ok := byID[id]
 		if !ok {
@@ -493,126 +493,35 @@ func TestApplicationAuthEnvironmentSurvivesDevelopmentOverlay(t *testing.T) {
 	}
 }
 
-func TestDevOverlayUniversalControlTokenJobIsRetainedForWarmCache(t *testing.T) {
-	tmpl := devTestTemplate(t)
-	tmpl.Name = infrav1alpha1.UniversalCodingSandboxTemplateName
-
-	first, err := buildRGD(tmpl, devTestTokens())
-	if err != nil {
-		t.Fatalf("build universal RGD: %v", err)
-	}
-	second, err := buildRGD(tmpl, devTestTokens())
-	if err != nil {
-		t.Fatalf("rebuild universal RGD: %v", err)
-	}
-	firstResources := rgdResources(t, first)
-	secondResources := rgdResources(t, second)
-
-	firstSecret := firstResources["railgridDevControlSecret"]
-	secondSecret := secondResources["railgridDevControlSecret"]
-	if !reflect.DeepEqual(firstSecret, secondSecret) {
-		t.Fatalf("control Secret changed across an equivalent graph rebuild:\nfirst=%v\nsecond=%v", firstSecret, secondSecret)
-	}
-	firstJob := firstResources["railgridDevTokenJob"]
-	secondJob := secondResources["railgridDevTokenJob"]
-	if !reflect.DeepEqual(firstJob, secondJob) {
-		t.Fatalf("control token Job changed across an equivalent graph rebuild:\nfirst=%v\nsecond=%v", firstJob, secondJob)
-	}
-	jobTemplate, _ := firstJob["template"].(map[string]any)
-	jobSpec, _ := jobTemplate["spec"].(map[string]any)
-	if _, found := jobSpec["ttlSecondsAfterFinished"]; found {
-		t.Fatal("universal coding sandbox token Job has a TTL; a warm cache must retain the completed bootstrap")
-	}
-}
-
-func TestDevOverlayOrdinaryControlTokenJobKeepsShortTTL(t *testing.T) {
-	rgd, err := buildRGD(devTestTemplate(t), devTestTokens())
-	if err != nil {
-		t.Fatalf("build RGD: %v", err)
-	}
-	job := rgdResources(t, rgd)["railgridDevTokenJob"]
-	template, _ := job["template"].(map[string]any)
-	spec, _ := template["spec"].(map[string]any)
-	if got := numberValue(spec["ttlSecondsAfterFinished"]); got != 600 {
-		t.Fatalf("ordinary development token Job TTL = %d, want 600", got)
-	}
-}
-
-// A Job's pod template is immutable: the control-token Job runs the agent
-// image, so a new agent image must be a new Job, not an update kro's apply
-// would have refused. Its name carries the image's hash.
-func TestDevOverlayControlTokenJobFollowsTheAgentImage(t *testing.T) {
-	jobName := func(agentImage string) string {
-		tokens := devTestTokens()
-		tokens[devAgentImageToken] = agentImage
-		rgd, err := buildRGD(devTestTemplate(t), tokens)
-		if err != nil {
-			t.Fatalf("build RGD: %v", err)
-		}
-		name, _, _ := unstructured.NestedString(rgdResources(t, rgd)["railgridDevTokenJob"], "template", "metadata", "name")
-		return name
-	}
-	first, second := jobName("example.com/agent:one"), jobName("example.com/agent:two")
-	if first == second {
-		t.Fatalf("both agent images name the Job %q", first)
-	}
-	if want := "${schema.spec.name}" + DevTokenJobSuffix("example.com/agent:one"); first != want {
-		t.Fatalf("Job name = %q, want %q", first, want)
-	}
-	if again := jobName("example.com/agent:one"); again != first {
-		t.Fatalf("the same image names the Job %q, then %q", first, again)
-	}
-}
-
-func TestDevOverlayControlTokenBootstrapIsScopedAndHardened(t *testing.T) {
-	tmpl := devTestTemplate(t)
-	tmpl.Name = infrav1alpha1.UniversalCodingSandboxTemplateName
-	rgd, err := buildRGD(tmpl, devTestTokens())
-	if err != nil {
-		t.Fatalf("build universal RGD: %v", err)
-	}
-	byID := rgdResources(t, rgd)
-
-	job := byID["railgridDevTokenJob"]["template"].(map[string]any)
-	spec := job["spec"].(map[string]any)
-	if got := numberValue(spec["activeDeadlineSeconds"]); got <= 0 {
-		t.Fatalf("token Job activeDeadlineSeconds = %d, want positive deadline", got)
-	}
-	jobTemplate := spec["template"].(map[string]any)
-	podSpec := jobTemplate["spec"].(map[string]any)
-	if podSpec["automountServiceAccountToken"] != true || podSpec["restartPolicy"] != "OnFailure" {
-		t.Fatalf("token Job pod spec = %v, want ServiceAccount token and OnFailure", podSpec)
-	}
-	podSecurity := podSpec["securityContext"].(map[string]any)
-	if podSecurity["runAsNonRoot"] != true || numberValue(podSecurity["runAsUser"]) != 1001 || numberValue(podSecurity["runAsGroup"]) != 1001 {
-		t.Fatalf("token Job pod securityContext = %v", podSecurity)
-	}
-	seccomp := podSecurity["seccompProfile"].(map[string]any)
-	if seccomp["type"] != "RuntimeDefault" {
-		t.Fatalf("token Job seccompProfile = %v, want RuntimeDefault", seccomp)
-	}
-	containers := podSpec["containers"].([]any)
-	container := containers[0].(map[string]any)
-	if container["image"] != "ghcr.io/example/dev-agent@sha256:"+strings.Repeat("b", 64) {
-		t.Fatalf("token bootstrap image = %q, want immutable dev-agent image", container["image"])
-	}
-	if got := container["command"]; !reflect.DeepEqual(got, []any{"/railgrid-dev-agent", "--bootstrap-control-token", "${railgridDevControlSecret.metadata.name}"}) {
-		t.Fatalf("token bootstrap command = %v", got)
-	}
-	containerSecurity := container["securityContext"].(map[string]any)
-	if containerSecurity["runAsNonRoot"] != true || numberValue(containerSecurity["runAsUser"]) != 1001 || numberValue(containerSecurity["runAsGroup"]) != 1001 || containerSecurity["allowPrivilegeEscalation"] != false || containerSecurity["readOnlyRootFilesystem"] != true {
-		t.Fatalf("token container securityContext = %v", containerSecurity)
-	}
-	capabilities := containerSecurity["capabilities"].(map[string]any)
-	if !reflect.DeepEqual(capabilities["drop"], []any{"ALL"}) {
-		t.Fatalf("token container capabilities = %v, want drop ALL", capabilities)
-	}
-
-	role := byID["railgridDevTokenRole"]["template"].(map[string]any)
-	rules := role["rules"].([]any)
-	rule := rules[0].(map[string]any)
-	if !reflect.DeepEqual(rule["resourceNames"], []any{"${railgridDevControlSecret.metadata.name}"}) {
-		t.Fatalf("token Role resourceNames = %v, want exact control Secret", rule["resourceNames"])
+// The control token is generated into its Secret by the generated-secret
+// controller; the graph runs nothing to mint it, so it has no Job, and no
+// ServiceAccount or Role able to write the Secret.
+func TestDevOverlayControlTokenIsAGeneratedSecret(t *testing.T) {
+	for _, name := range []string{"example-dev", infrav1alpha1.UniversalCodingSandboxTemplateName} {
+		t.Run(name, func(t *testing.T) {
+			tmpl := devTestTemplate(t)
+			tmpl.Name = name
+			rgd, err := buildRGD(tmpl, devTestTokens())
+			if err != nil {
+				t.Fatalf("build RGD: %v", err)
+			}
+			byID := rgdResources(t, rgd)
+			secret := byID["railgridDevControlSecret"]
+			if got, _, _ := unstructured.NestedString(secret, "template", "metadata", "annotations", secretgen.AnnotationPrefix+"token"); got != "bytes:hex:32" {
+				t.Fatalf("control Secret token annotation = %q, want bytes:hex:32", got)
+			}
+			if got, _, _ := unstructured.NestedString(secret, "template", "metadata", "labels", secretgen.Label); got != secretgen.LabelValue {
+				t.Fatalf("control Secret label %s = %q, want %q", secretgen.Label, got, secretgen.LabelValue)
+			}
+			for id, res := range byID {
+				switch kind, _, _ := unstructured.NestedString(res, "template", "kind"); kind {
+				case "Job", "ServiceAccount", "Role", "RoleBinding":
+					if strings.HasPrefix(id, "railgridDev") {
+						t.Errorf("the overlay still synthesizes %s %s", kind, id)
+					}
+				}
+			}
+		})
 	}
 }
 

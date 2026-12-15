@@ -82,10 +82,15 @@ const (
 
 	// addonClientVolume and addonClientDir are the client certificate a
 	// shard presents to an add-on's server when it forwards a request
-	// there, with the internal CA the server's certificate is verified
-	// against, in the shard's pod.
+	// there, in the shard's pod.
 	addonClientVolume = "railgrid-kcp-addon-client"
 	addonClientDir    = "/etc/railgrid/kcp-addon-client"
+
+	// addonTrustVolume and addonTrustDir are the bundle a shard verifies an
+	// add-on's server certificate against (resources.KCPAddonTrustConfigMapName):
+	// the internal CA and the add-on endpoint CA.
+	addonTrustVolume = "railgrid-kcp-addon-trust"
+	addonTrustDir    = "/etc/railgrid/kcp-addon-trust"
 
 	// frontProxyClientCert and frontProxyClientKey are the front proxy's
 	// request header client certificate, where kcp-operator mounts it. The
@@ -172,6 +177,25 @@ func (r *reconciler) reconcileOperator(ctx context.Context, p *operatorv1alpha1.
 	}); err != nil {
 		return platform.Result{}, err
 	}
+	// And the bundle they verify those servers by.
+	domains, err := resources.AddonDomains(ctx, r.deps.Client, p)
+	if err != nil {
+		return platform.Result{}, err
+	}
+	trust, err := r.pki.EnsureAddonEndpointTrust(ctx, p, domains)
+	if err != nil {
+		return platform.Result{}, err
+	}
+
+	// Every shard mounts what has it call metering.
+	config, err := r.meteringConfig(ctx, p)
+	if err != nil {
+		return platform.Result{}, err
+	}
+	meteringHash, err := r.applyMeteringShardConfig(ctx, p, config)
+	if err != nil {
+		return platform.Result{}, err
+	}
 
 	shards := p.Spec.KCP.Operator.Shards
 	if shards < 1 {
@@ -189,14 +213,24 @@ func (r *reconciler) reconcileOperator(ctx context.Context, p *operatorv1alpha1.
 	if ownsIssuer(p) {
 		objects = append(objects, &desired{gvk: issuerGVK, name: resources.KCPIssuerName(p), spec: map[string]any{"selfSigned": map[string]any{}}})
 	}
+	// Without metering the hash annotation goes, with the rest of the
+	// wiring.
+	var removePaths [][]string
+	if meteringHash == "" {
+		removePaths = [][]string{meteringHashAnnotationPath}
+	}
 	objects = append(objects, &desired{
-		gvk: rootShardGVK, name: resources.KCPRootShardName(p), spec: withImage(rootShardSpec(p, external.Hostname(), host, port), image), available: true,
+		gvk: rootShardGVK, name: resources.KCPRootShardName(p), available: true, removePaths: removePaths,
+		spec: withMetering(withImage(rootShardSpec(p, external.Hostname(), host, port, trust.Hash), image), p, meteringHash),
 	})
 	wanted := map[string]bool{}
 	for i := int32(1); i < shards; i++ {
 		name := resources.KCPShardName(p, i)
 		wanted[name] = true
-		objects = append(objects, &desired{gvk: shardGVK, name: name, spec: withImage(shardSpec(p, name), image), available: true})
+		objects = append(objects, &desired{
+			gvk: shardGVK, name: name, available: true, removePaths: removePaths,
+			spec: withMetering(withImage(shardSpec(p, name, trust.Hash), image), p, meteringHash),
+		})
 	}
 	objects = append(objects,
 		&desired{gvk: frontProxyGVK, name: resources.KCPFrontProxyName(p), spec: withImage(frontProxySpec(p), image), available: true},
@@ -210,6 +244,9 @@ func (r *reconciler) reconcileOperator(ctx context.Context, p *operatorv1alpha1.
 			obj.SetLabels(resources.MergeLabels(obj.GetLabels(), resources.Labels(p, resources.ComponentKCP)))
 			spec, _, _ := unstructured.NestedMap(obj.Object, "spec")
 			obj.Object["spec"] = merge(spec, d.spec)
+			for _, path := range d.removePaths {
+				unstructured.RemoveNestedField(obj.Object, append([]string{"spec"}, path...)...)
+			}
 			return nil
 		}); err != nil {
 			return platform.Result{}, fmt.Errorf("%s %s: %w", d.gvk.Kind, d.name, err)
@@ -297,10 +334,14 @@ type desired struct {
 	// available is whether KCPReady waits for the object's Available
 	// condition.
 	available bool
+
+	// removePaths are fields, under spec, that are removed after spec is
+	// merged in: entries of maps that merge would leave alone.
+	removePaths [][]string
 }
 
 // rootShardSpec is the RootShard: kcp's first shard and the root of its PKI.
-func rootShardSpec(p *operatorv1alpha1.Platform, externalHostname, frontProxyHost string, port int64) map[string]any {
+func rootShardSpec(p *operatorv1alpha1.Platform, externalHostname, frontProxyHost string, port int64, trustHash string) map[string]any {
 	return map[string]any{
 		"external": map[string]any{
 			"hostname": externalHostname,
@@ -314,40 +355,65 @@ func rootShardSpec(p *operatorv1alpha1.Platform, externalHostname, frontProxyHos
 		},
 		"certificates": map[string]any{"issuerRef": issuerRef(p)},
 		// Nothing set: the cache server embedded in the root shard.
-		"cache":             map[string]any{},
-		"etcd":              etcdConfig(p, ""),
-		"auth":              authSpec(p),
-		"extraArgs":         append([]any{cacheAPIsFeatureGate}, addonClientArgs()...),
-		"extraVolumes":      addonClientVolumes(p),
-		"extraVolumeMounts": addonClientVolumeMounts(),
+		"cache":              map[string]any{},
+		"etcd":               etcdConfig(p, ""),
+		"auth":               authSpec(p),
+		"extraArgs":          append([]any{cacheAPIsFeatureGate}, addonClientArgs()...),
+		"extraVolumes":       addonClientVolumes(p),
+		"extraVolumeMounts":  addonClientVolumeMounts(),
+		"deploymentTemplate": addonTrustTemplate(trustHash),
 	}
 }
 
 // addonClientArgs, addonClientVolumes and addonClientVolumeMounts give a
 // shard the client certificate it presents to an add-on's server when it
 // forwards a request there (the hub's --kcp-addon-client-cert-file for
-// embedded kcp), and the CA the server's certificate is verified against.
+// embedded kcp), and the bundle the server's certificate is verified
+// against: the internal CA, which signs the Platform's own add-ons', and the
+// add-on endpoint CA, which signs those of add-ons run as Instances.
 func addonClientArgs() []any {
 	return []any{
 		"--virtual-resource-endpoint-client-cert-file=" + addonClientDir + "/" + resources.TLSCertKey,
 		"--virtual-resource-endpoint-client-key-file=" + addonClientDir + "/" + resources.TLSKeyKey,
-		"--virtual-resource-endpoint-ca-file=" + addonClientDir + "/" + resources.CACertKey,
+		"--virtual-resource-endpoint-ca-file=" + addonTrustDir + "/" + resources.CACertKey,
 	}
 }
 
 func addonClientVolumes(p *operatorv1alpha1.Platform) []any {
-	return []any{map[string]any{
-		"name":   addonClientVolume,
-		"secret": map[string]any{"secretName": resources.KCPAddonClientCertSecretName(p)},
-	}}
+	return []any{
+		map[string]any{
+			"name":   addonClientVolume,
+			"secret": map[string]any{"secretName": resources.KCPAddonClientCertSecretName(p)},
+		},
+		map[string]any{
+			"name":      addonTrustVolume,
+			"configMap": map[string]any{"name": resources.KCPAddonTrustConfigMapName(p)},
+		},
+	}
 }
 
 func addonClientVolumeMounts() []any {
-	return []any{map[string]any{
-		"name":      addonClientVolume,
-		"mountPath": addonClientDir,
-		"readOnly":  true,
-	}}
+	return []any{
+		map[string]any{
+			"name":      addonClientVolume,
+			"mountPath": addonClientDir,
+			"readOnly":  true,
+		},
+		map[string]any{
+			"name":      addonTrustVolume,
+			"mountPath": addonTrustDir,
+			"readOnly":  true,
+		},
+	}
+}
+
+// addonTrustTemplate is the deploymentTemplate that puts the trust bundle's
+// hash on a shard's pods: kcp reads the bundle once, at start, so a new one
+// has to start the pods again.
+func addonTrustTemplate(trustHash string) map[string]any {
+	return map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{
+		"annotations": map[string]any{resources.AnnotationKCPAddonTrustHash: trustHash},
+	}}}}
 }
 
 // issuerRef is the cert-manager issuer kcp's PKI starts from:
@@ -398,14 +464,15 @@ func withImage(spec, image map[string]any) map[string]any {
 
 // shardSpec is a further Shard. The Platform names one etcd for all of kcp,
 // so every shard but the root one keeps its data under a prefix of its own.
-func shardSpec(p *operatorv1alpha1.Platform, name string) map[string]any {
+func shardSpec(p *operatorv1alpha1.Platform, name, trustHash string) map[string]any {
 	return map[string]any{
-		"rootShard":         map[string]any{"ref": map[string]any{"name": resources.KCPRootShardName(p)}},
-		"etcd":              etcdConfig(p, "/"+name),
-		"auth":              authSpec(p),
-		"extraArgs":         append([]any{cacheAPIsFeatureGate}, addonClientArgs()...),
-		"extraVolumes":      addonClientVolumes(p),
-		"extraVolumeMounts": addonClientVolumeMounts(),
+		"rootShard":          map[string]any{"ref": map[string]any{"name": resources.KCPRootShardName(p)}},
+		"etcd":               etcdConfig(p, "/"+name),
+		"auth":               authSpec(p),
+		"extraArgs":          append([]any{cacheAPIsFeatureGate}, addonClientArgs()...),
+		"extraVolumes":       addonClientVolumes(p),
+		"extraVolumeMounts":  addonClientVolumeMounts(),
+		"deploymentTemplate": addonTrustTemplate(trustHash),
 	}
 }
 

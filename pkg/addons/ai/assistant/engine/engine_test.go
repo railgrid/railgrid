@@ -531,6 +531,111 @@ func TestSharedSessionPolicy(t *testing.T) {
 	h.wait(turn, assistant.TurnCompleted)
 }
 
+func TestVisibilityPromotionAndGuards(t *testing.T) {
+	var hookBefore, hookAfter assistant.Visibility
+	var hookCalls int
+	h := newHarness(t, Policy{
+		Visibility: assistant.VisibilityPrivate,
+		MayAct: func(v assistant.Viewer, s assistant.Session) bool {
+			return v.System || (v.User != "" && (s.Visibility == assistant.VisibilityShared || v.User == s.CreatedBy))
+		},
+	})
+	h.a.cfg.Hooks.OnSessionEdited = func(_ context.Context, _ assistant.Viewer, before, after assistant.Session, _ store.SessionUpdate) error {
+		hookCalls++
+		hookBefore, hookAfter = before.Visibility, after.Visibility
+		return nil
+	}
+
+	s := h.session(h.a, alice)
+	if s.Visibility != assistant.VisibilityPrivate {
+		t.Fatalf("initial visibility = %q, want private", s.Visibility)
+	}
+	shared := assistant.VisibilityShared
+	priv := assistant.VisibilityPrivate
+
+	// Non-creator cannot see a private session, so promotion returns ErrNotFound.
+	if _, err := h.a.EditSession(h.ctx(), h.scope, bob, s.ID, store.SessionUpdate{Visibility: &shared}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("bob promoting private session = %v, want ErrNotFound", err)
+	}
+
+	// Creator promotes private -> shared.
+	promoted, err := h.a.EditSession(h.ctx(), h.scope, alice, s.ID, store.SessionUpdate{Visibility: &shared})
+	if err != nil || promoted.Visibility != assistant.VisibilityShared {
+		t.Fatalf("promote = %+v, %v", promoted, err)
+	}
+	if hookCalls != 1 || hookBefore != assistant.VisibilityPrivate || hookAfter != assistant.VisibilityShared {
+		t.Fatalf("hook = (%d, %q -> %q)", hookCalls, hookBefore, hookAfter)
+	}
+	var updatedEvt bool
+	for _, ev := range h.events(s) {
+		if ev.Type == assistant.EventSessionUpdated {
+			updatedEvt = true
+		}
+	}
+	if !updatedEvt {
+		t.Fatal("expected session.updated event after visibility promotion")
+	}
+
+	// Demoting shared -> private is refused.
+	if _, err := h.a.EditSession(h.ctx(), h.scope, alice, s.ID, store.SessionUpdate{Visibility: &priv}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("demote shared -> private = %v, want ErrInvalid", err)
+	}
+
+	// Non-creator who can act on a shared session cannot change visibility.
+	other := h.session(h.a, alice)
+	if _, err := h.a.EditSession(h.ctx(), h.scope, alice, other.ID, store.SessionUpdate{Visibility: &shared}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.a.EditSession(h.ctx(), h.scope, bob, other.ID, store.SessionUpdate{Visibility: &priv}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("bob changing visibility on shared session = %v, want ErrForbidden", err)
+	}
+
+	// ForbidShared rejects both create and edit to shared.
+	strict := newHarness(t, Policy{Visibility: assistant.VisibilityPrivate, ForbidShared: true})
+	if _, err := strict.a.CreateSession(strict.ctx(), strict.scope, alice, SessionSpec{Visibility: assistant.VisibilityShared}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("strict create shared = %v, want ErrInvalid", err)
+	}
+	strictSess := strict.session(strict.a, alice)
+	if _, err := strict.a.EditSession(strict.ctx(), strict.scope, alice, strictSess.ID, store.SessionUpdate{Visibility: &shared}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("strict promote shared = %v, want ErrInvalid", err)
+	}
+}
+
+func TestContinueEnforcesSessionAccessBeforeTurnLookup(t *testing.T) {
+	h := newHarness(t, Policy{
+		Visibility: assistant.VisibilityPrivate,
+		MayAct: func(v assistant.Viewer, s assistant.Session) bool {
+			return v.System || (v.User != "" && (s.Visibility == assistant.VisibilityShared || v.User == s.CreatedBy))
+		},
+	})
+	s := h.session(h.a, alice)
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	h.script.add(block(release, say("done")))
+	turn, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		got, err := h.store.GetTurn(h.ctx(), h.scope.Cluster, turn.ID)
+		return err == nil && got.Status == assistant.TurnRunning
+	})
+
+	// Bob cannot see Alice's private session, so Continue must fail with ErrNotFound
+	// rather than checking turn active status and leaking ErrTurnActive.
+	if _, err := h.a.Continue(h.ctx(), h.scope, bob, s.ID, ContinueRequest{TurnID: turn.ID}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("bob Continue on private active turn = %v, want store.ErrNotFound", err)
+	}
+	close(release)
+	h.wait(turn, assistant.TurnCompleted)
+}
+
 func TestDeltasAreCoalesced(t *testing.T) {
 	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
 	h.a.cfg.CoalesceBytes, h.a.cfg.CoalesceInterval = 8, time.Hour
@@ -735,6 +840,131 @@ func TestStartTurnDetachesJournalContextAndCleansUpOnJournalError(t *testing.T) 
 	}
 	if failedPayload.Turn.Status != assistant.TurnFailed {
 		t.Fatalf("turn.failed payload status=%s, want %s", failedPayload.Turn.Status, assistant.TurnFailed)
+	}
+}
+
+func TestInvalidAndDuplicateToolsIsolatedWithNotice(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := memory.New()
+	scr := &script{}
+	scr.add(
+		call("c1", "healthy", `{}`),
+		say("done"),
+	)
+	var healthyRan atomic.Int32
+	brokenPredicateSchema := json.RawMessage(`{
+		"type":"object",
+		"properties":{
+			"where":{"$ref":"#/$defs/predicate"}
+		},
+		"$defs":{
+			"predicate":{
+				"oneOf":[
+					{"type":"object","properties":{"field":{"type":"string"}},"required":["field"]},
+					{"type":"object","properties":{"all":{"type":"array","minItems":1,"items":{"$ref":"#/$defs/predicate"}}},"required":["all"]},
+					{"type":"object","properties":{"not":{"$ref":"#/$defs/predicate"}},"required":["not"]}
+				]
+			}
+		}
+	}`)
+	sourceTools := []tools.Tool{
+		{Name: "healthy", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) {
+			healthyRan.Add(1)
+			return "ok", nil
+		}},
+		{Name: "healthy", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) {
+			return "duplicate", nil
+		}},
+		{Name: "bad_root_type", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Schema: json.RawMessage(`{"type":"string"}`), Exec: func(context.Context, json.RawMessage) (string, error) {
+			return "bad", nil
+		}},
+		{Name: "root_oneof", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Schema: json.RawMessage(`{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},"oneOf":[{"required":["a"]},{"required":["b"]}]}`), Exec: func(context.Context, json.RawMessage) (string, error) {
+			return "oneof", nil
+		}},
+		{Name: "bad_ext_ref", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Schema: json.RawMessage(`{"type":"object","properties":{"x":{"$ref":"https://example.com/s.json"}}}`), Exec: func(context.Context, json.RawMessage) (string, error) {
+			return "bad", nil
+		}},
+		{Name: "bad name!", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(context.Context, json.RawMessage) (string, error) {
+			return "bad", nil
+		}},
+		{Name: "repairable_pred", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Schema: brokenPredicateSchema, Exec: func(context.Context, json.RawMessage) (string, error) {
+			return "repaired", nil
+		}},
+	}
+	rt := modelruntime.New(modelruntime.Options{NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return scr, nil }})
+	e, err := New(Config{
+		Store: st, Worker: "w1", LeaseTTL: 300 * time.Millisecond, CoalesceInterval: 20 * time.Millisecond,
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: rt},
+		Hooks: Hooks{
+			Policy: func(assistant.Scope) Policy { return DefaultPolicy(assistant.VisibilityPrivate) },
+			PrepareTurn: func(context.Context, TurnContext) (Plan, error) {
+				return Plan{
+					Model: "m",
+					Resolve: func(_ context.Context, name string) (resolve.Settings, error) {
+						return resolve.Settings{Model: name}, nil
+					},
+					Sources: []tools.Source{tools.Static(sourceTools...)},
+				}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: "Agent", Owner: "helper", OwnerUID: "uid-1"}
+	sess, err := e.CreateSession(ctx, scope, alice, SessionSpec{Title: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := e.StartTurn(ctx, scope, alice, sess.ID, TurnRequest{Content: "go", ClientRequestID: "req-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := e.Wait(ctx, scope.Cluster, started.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.Status != assistant.TurnCompleted || answer(turn) != "done" {
+		t.Fatalf("expected turn completed with answer=done, got status=%s err=%s", turn.Status, turn.Error)
+	}
+	if healthyRan.Load() != 1 {
+		t.Fatalf("expected healthy tool to run once, ran %d", healthyRan.Load())
+	}
+	reqs := scr.requests()
+	if len(reqs) == 0 {
+		t.Fatal("expected model requests")
+	}
+	var sentNames []string
+	var repairedSchema json.RawMessage
+	for _, spec := range reqs[0].Tools {
+		sentNames = append(sentNames, spec.Name)
+		if spec.Name == "repairable_pred" {
+			repairedSchema = spec.Schema
+		}
+	}
+	if len(sentNames) != 3 || sentNames[0] != "healthy" || sentNames[1] != "root_oneof" || sentNames[2] != "repairable_pred" {
+		t.Fatalf("unexpected tools sent to model: %v", sentNames)
+	}
+	if _, err := tools.PrepareSchema(repairedSchema); err != nil {
+		t.Fatalf("repaired schema is invalid: %v", err)
+	}
+	if strings.Contains(string(repairedSchema), `"minItems"`) {
+		t.Fatalf("expected minItems removed from repaired predicate schema: %s", repairedSchema)
+	}
+	items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notices []string
+	for _, it := range items {
+		if it.Type == assistant.ItemNotice {
+			notices = append(notices, it.Content)
+		}
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "bad_root_type") || !strings.Contains(notices[0], "bad_ext_ref") || !strings.Contains(notices[0], "bad name!") || !strings.Contains(notices[0], "healthy (duplicate tool name)") {
+		t.Fatalf("expected one notice listing skipped tools, got %v", notices)
 	}
 }
 

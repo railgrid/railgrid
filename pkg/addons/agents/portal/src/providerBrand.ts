@@ -34,6 +34,7 @@ function brandFromProviderType(type?: string): ProviderBrand | null {
     case 'claude-code':
       return 'anthropic'
     case 'google':
+    case 'antigravity':
       return 'google'
     default:
       return null
@@ -52,7 +53,7 @@ function brandFromModelHint(hint?: string): ProviderBrand | null {
   ) {
     return 'openai'
   }
-  if (s.includes('gemini') || s.includes('google')) return 'google'
+  if (s.includes('gemini') || s.includes('google') || s.includes('antigravity')) return 'google'
   if (s.includes('deepseek')) return 'deepseek'
   if (s.includes('mistral') || s.includes('mixtral') || s.includes('codestral')) return 'mistral'
   if (s.includes('llama') || s.includes('meta')) return 'meta'

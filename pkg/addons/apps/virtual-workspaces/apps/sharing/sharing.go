@@ -88,29 +88,45 @@ const (
 	conditionAccessReady = "AccessReady"
 )
 
+// Options configures the sharing verbs.
+type Options struct {
+	// Owner is the railgrid.ai/owner label value used when reading and
+	// creating grant ClusterRoles and ClusterRoleBindings. Empty defaults to
+	// appsv1alpha1.Owner.
+	Owner string
+}
+
+func resolveOwner(owner string) string {
+	if trimmed := strings.TrimSpace(owner); trimmed != "" {
+		return trimmed
+	}
+	return appsv1alpha1.Owner
+}
+
 // Table is the sharing verbs.
-func Table() verbs.Table {
+func Table(opts Options) verbs.Table {
+	owner := resolveOwner(opts.Owner)
 	return verbs.Table{verbs.ProjectsResource: {
 		"publishing": {
-			http.MethodGet:    getPublishing,
-			http.MethodPost:   setPublishing,
-			http.MethodDelete: unpublish,
+			http.MethodGet:    getPublishing(owner),
+			http.MethodPost:   setPublishing(owner),
+			http.MethodDelete: unpublish(owner),
 		},
 		"publishing-grants": {
-			http.MethodGet:  listGrants(production),
-			http.MethodPost: planGrant(production),
+			http.MethodGet:  listGrants(production, owner),
+			http.MethodPost: planGrant(production, owner),
 		},
 		"preview-grants": {
-			http.MethodGet:  listGrants(preview),
-			http.MethodPost: planGrant(preview),
+			http.MethodGet:  listGrants(preview, owner),
+			http.MethodPost: planGrant(preview, owner),
 		},
 		"authentication": {
 			http.MethodGet:  getAuthentication,
 			http.MethodPost: setAuthentication,
 		},
 		"authentication-grants": {
-			http.MethodGet:  listGrants(production),
-			http.MethodPost: planAuthenticationGrant,
+			http.MethodGet:  listGrants(production, owner),
+			http.MethodPost: planAuthenticationGrant(owner),
 		},
 	}}
 }
@@ -209,7 +225,7 @@ func (c channel) runtime(ctx context.Context, reader client.Reader, p *appsv1alp
 	}, nil
 }
 
-// GrantView is one grant, App Studio's shape: its name (the binding's, what
+// GrantView is one grant: its name (the binding's, what
 // the console deletes to revoke it), the person, and the Instance.
 type GrantView struct {
 	Name string `json:"name"`
@@ -306,11 +322,11 @@ func emailOf(user string) string {
 }
 
 // Grant is the objects that give user access to the Instance of rt.
-func Grant(p *appsv1alpha1.Project, rt runtime, user string) GrantWrite {
+func Grant(p *appsv1alpha1.Project, rt runtime, user, ownerLabelValue string) GrantWrite {
 	owner := []metav1.OwnerReference{{
 		APIVersion: rt.target.APIVersion, Kind: rt.target.Kind, Name: rt.target.Name, UID: types.UID(rt.target.UID),
 	}}
-	labels := map[string]string{ownerLabel: appsv1alpha1.Owner, AccessLabel: AccessLabelValue(rt.target.Name)}
+	labels := map[string]string{ownerLabel: resolveOwner(ownerLabelValue), AccessLabel: AccessLabelValue(rt.target.Name)}
 	role := &rbacv1.ClusterRole{
 		TypeMeta: metav1.TypeMeta{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "ClusterRole"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -345,9 +361,9 @@ func Grant(p *appsv1alpha1.Project, rt runtime, user string) GrantWrite {
 // grants lists the grants on the Instance of rt: the bindings with its label
 // that bind its role to one person. Anything else carrying the label is not
 // a grant this add-on describes, and is left out.
-func grants(ctx context.Context, reader client.Reader, rt runtime) ([]GrantView, error) {
+func grants(ctx context.Context, reader client.Reader, rt runtime, ownerLabelValue string) ([]GrantView, error) {
 	list := &rbacv1.ClusterRoleBindingList{}
-	if err := reader.List(ctx, list, client.MatchingLabels{ownerLabel: appsv1alpha1.Owner, AccessLabel: AccessLabelValue(rt.target.Name)}); err != nil {
+	if err := reader.List(ctx, list, client.MatchingLabels{ownerLabel: resolveOwner(ownerLabelValue), AccessLabel: AccessLabelValue(rt.target.Name)}); err != nil {
 		return nil, fmt.Errorf("listing the grants of %s: %w", rt.target.Name, err)
 	}
 	out := []GrantView{}
@@ -365,7 +381,7 @@ func grants(ctx context.Context, reader client.Reader, rt runtime) ([]GrantView,
 	return out, nil
 }
 
-func listGrants(c channel) verbs.Handler {
+func listGrants(c channel, ownerLabelValue string) verbs.Handler {
 	return func(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 		p, err := call.Project(r.Context())
 		if err != nil {
@@ -382,7 +398,7 @@ func listGrants(c channel) verbs.Handler {
 			verbs.WriteError(w, r, call, err)
 			return
 		}
-		items, err := grants(r.Context(), call.Workspace.Client, rt)
+		items, err := grants(r.Context(), call.Workspace.Client, rt, ownerLabelValue)
 		if err != nil {
 			verbs.WriteError(w, r, call, err)
 			return
@@ -391,7 +407,7 @@ func listGrants(c channel) verbs.Handler {
 	}
 }
 
-func planGrant(c channel) verbs.Handler {
+func planGrant(c channel, ownerLabelValue string) verbs.Handler {
 	return func(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 		var req GrantRequest
 		if verr := verbs.DecodeInput(w, r, 0, &req); verr != nil {
@@ -416,22 +432,22 @@ func planGrant(c channel) verbs.Handler {
 			verbs.WriteError(w, r, call, verbs.BadRequest("grants require private access; the app is currently public: switch it to workspace and invited people first"))
 			return
 		}
-		writePlan(w, r, call, p, rt, req.User)
+		writePlan(w, r, call, p, rt, req.User, ownerLabelValue)
 	}
 }
 
-func writePlan(w http.ResponseWriter, r *http.Request, call verbs.Call, p *appsv1alpha1.Project, rt runtime, rawUser string) {
+func writePlan(w http.ResponseWriter, r *http.Request, call verbs.Call, p *appsv1alpha1.Project, rt runtime, rawUser, ownerLabelValue string) {
 	user, err := NormalizeUser(rawUser)
 	if err != nil {
 		verbs.WriteError(w, r, call, verbs.BadRequest("%s", err.Error()))
 		return
 	}
-	items, err := grants(r.Context(), call.Workspace.Client, rt)
+	items, err := grants(r.Context(), call.Workspace.Client, rt, ownerLabelValue)
 	if err != nil {
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	write := Grant(p, rt, user)
+	write := Grant(p, rt, user, ownerLabelValue)
 	plan := GrantPlan{
 		Items: items, Write: write,
 		Grant: GrantView{Name: write.ClusterRoleBinding.Name, User: user, Email: emailOf(user), Publication: rt.target.Name, Phase: "Pending"},

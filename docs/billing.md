@@ -144,23 +144,40 @@ Customer, and such an Organization has none yet.
 
 ## Production
 
-Metering needs, on its controller:
+The operator installs metering from `Platform.spec.metering`: the
+contrib-metering image, the default plan, an optional database Secret, and
+`billing` for Stripe. With `spec.metering` set it asks the hub for metering's
+workspace, runs `metering init` there, runs the controller, the enforcement
+webhook and the audit sink next to the hub, provisions the ledger database
+from `spec.database`, and configures every kcp shard to call the webhook and
+the audit sink. The hub needs nothing: it finds metering through the
+ConfigMap `metering-endpoints` and the Secret `metering-admin` that init
+writes, and `/services/billing` is already among the paths kcp forwards to
+it. `spec.hub.meteringDefaultPlan` defaults to `spec.metering.defaultPlan`,
+and `spec.hub.freeOrgsPerUser` caps the shared organizations on it.
 
-- `--backend=stripe --billing=stripe`;
-- `--billing-return-url`, the console's address, for a session started
-  without one;
-- `STRIPE_API_KEY` (step 3) and `STRIPE_WEBHOOK_SECRET` (step 4) in its
-  environment, from a Secret.
+```yaml
+spec:
+  metering:
+    image: ghcr.io/railgrid/contrib-metering:v0.0.14
+    defaultPlan: free
+    billing:
+      # Keys apiKey (step 3) and webhookSecret (step 4).
+      secretRef: {name: metering-stripe}
+      returnURL: https://console.example.com/
+```
 
-Its chart takes these as `controller.backend`, `billing.*` and
-`controller.backendSecrets`. The Price goes on the Plan object of that
-environment (`spec.subscription.priceID`), in metering's workspace.
+Without `billing`, metering runs with `--backend=noop --billing=off`: plans
+limit and usage is counted, nothing is sold. With it, the controller runs
+`--backend=stripe --billing=stripe` with `STRIPE_API_KEY` and
+`STRIPE_WEBHOOK_SECRET` from the Secret, and the webhook destination (step 4)
+is `spec.apiURL` followed by `/services/billing/webhook`.
 
-The hub needs nothing for Stripe. It finds metering through the ConfigMap
-`metering-endpoints` and the Secret `metering-admin` that `metering init`
-writes in metering's workspace, and `/services/billing` is already among the
-paths kcp forwards to it. `Platform` has `spec.hub.meteringDefaultPlan` and
-`spec.hub.freeOrgsPerUser` for the two hub settings.
+The Plans and MeteringConfigs are the administrator's: apply them into
+metering's workspace (`status.metering.workspacePath`) with the kubeconfig in
+`status.metering.kubeconfigSecretRef`. `hack/dev/metering-plans.yaml` is the
+development set and a template. The Price goes on the Plan object of that
+environment (`spec.subscription.priceID`).
 
 The controller ignores events of the other Stripe mode, so a sandbox payment
 cannot change a production Organization.

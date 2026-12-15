@@ -49,6 +49,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "harness" {
+		if err := agent.HarnessCommand(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "railgrid-agent harness: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	opts := agent.Options{
 		Credential: os.Getenv("RAILGRID_AGENT_CREDENTIAL"),
 		StateDir:   os.Getenv("RAILGRID_AGENT_STATE_DIR"),

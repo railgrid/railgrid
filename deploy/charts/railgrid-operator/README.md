@@ -24,7 +24,7 @@ Kubernetes 1.29 or later. The rest depends on what the `Platform` asks for:
 | `spec.gateway.manageRoutes: true` (the default) | Gateway API with `HTTPRoute` (v1) and `BackendTLSPolicy` (v1, or v1alpha3 on an older release), a Gateway controller that implements both, and a `Gateway` you created: the operator installs neither. See [The Gateway](#the-gateway) below for what the Gateway and the cluster's DNS have to do. |
 | `spec.gateway.manageRoutes: false` | No Gateway API. You route to the Services named in `status.services` yourself. |
 | `spec.kcp.operator` | [kcp-operator](https://github.com/kcp-dev/kcp-operator) and cert-manager, both installed and running, and an etcd the spec points at: the operator runs none. The shards run the kcp build the hub embeds (`ghcr.io/railgrid/kcp`, tagged with its commit), not the kcp release kcp-operator would pick: they are started with that build's flags and serve the add-ons' custom subresources. `spec.images["kcp"]` overrides it with another build of the same code. |
-| `spec.kcp.external` | A kcp you run. The operator publishes the proxy mappings that kcp must load in ConfigMap `<platform>-kcp-hub-mappings`; applying them, and making that kcp trust the platform's issuer, is yours to do. So is giving it the client certificate it presents to the add-ons' servers, Secret `<platform>-kcp-addon-client`: its `tls.crt` and `tls.key` as `--virtual-resource-endpoint-client-cert-file` and `--virtual-resource-endpoint-client-key-file`, its `ca.crt` as `--virtual-resource-endpoint-ca-file`. Without them that kcp cannot serve what an add-on exports through it (its pages, its MCP server). With `spec.kcp.embedded` and `spec.kcp.operator` the operator wires this itself. |
+| `spec.kcp.external` | A kcp you run. The operator publishes the proxy mappings that kcp must load in ConfigMap `<platform>-kcp-hub-mappings`; applying them, and making that kcp trust the platform's issuer, is yours to do. So is giving it the client certificate it presents to the add-ons' servers, Secret `<platform>-kcp-addon-client`: its `tls.crt` and `tls.key` as `--virtual-resource-endpoint-client-cert-file` and `--virtual-resource-endpoint-client-key-file`, and the `ca.crt` of ConfigMap `<platform>-kcp-addon-trust` (the internal CA and the add-on endpoint CA) as `--virtual-resource-endpoint-ca-file`. Without them that kcp cannot serve what an add-on exports through it (its pages, its MCP server). With `spec.kcp.embedded` and `spec.kcp.operator` the operator wires this itself. |
 | `spec.database.external` | A Postgres and a Secret with an admin `postgres://` URL. |
 | `spec.identity.oidc` | An OIDC issuer with a public client for the platform. |
 
@@ -271,7 +271,25 @@ A `PlatformAddon` is named after the add-on it runs. The infrastructure
 add-on runs tenant workloads through kro on a `RuntimeCluster`, which may be
 this cluster or another one.
 
-The kubeconfig must carry its credentials inline: a token or
+On this cluster nothing has to be prepared. The operator creates a
+ServiceAccount for the add-ons, binds it to `cluster-admin` and writes the
+kubeconfig itself (with `rbac.localRuntimeCluster`, on by default):
+
+```yaml
+apiVersion: operator.railgrid.ai/v1alpha1
+kind: RuntimeCluster
+metadata:
+  name: local
+  namespace: railgrid
+spec:
+  local: {}
+  # Optional: an account of your own, already granted what the add-ons need,
+  # instead of the one the operator provisions.
+  #   local: {serviceAccountName: runtime-cluster}
+```
+
+For another cluster, give it a kubeconfig. The kubeconfig must carry its
+credentials inline: a token or
 `client-certificate-data`, and `certificate-authority-data`. One that names
 files or runs a command (`exec`) is refused.
 `kubectl config view --minify --flatten` produces the inline form.
@@ -310,8 +328,40 @@ spec:
     name: apps
 ```
 
-The infrastructure add-on acts on that cluster with this kubeconfig alone,
-so its credential must be allowed, cluster-wide: to create, label and
+**Add-ons run as Instances.** The `addon`, `addon-database` and
+`addon-backend` Templates run an add-on that kcp forwards requests to. kcp
+reaches it over TLS that must arrive at the add-on's server as kcp opened
+it, client certificate included, so its route is a `TLSRoute` (Gateway API
+v1.5 or later) on a Gateway listener of protocol `TLS` in mode
+`Passthrough`. Until the cluster serves `TLSRoute`, kro keeps those three
+Templates Inactive. A Gateway behind an edge that ends TLS, such as a
+Cloudflare tunnel, cannot carry the route. Name a second Gateway for
+add-ons, one inside the cluster that kcp reaches directly:
+
+```yaml
+spec:
+  gateway: {name: apps, namespace: gateway-system, appBaseDomain: apps.example.com}
+  addonGateway:
+    # Yours too: a listener of protocol TLS, mode Passthrough, that admits
+    # TLSRoutes. kcp must resolve *.addons.apps.example.com to it; the names
+    # need no public DNS.
+    name: addons
+    namespace: envoy-gateway-system
+    baseDomain: addons.apps.example.com
+```
+
+Without `addonGateway` the add-ons' TLSRoutes attach to `gateway`, which then
+needs that TLS listener on its own port. Either way the operator keeps a CA
+for the add-ons' serving certificates, Secret `<platform>-addon-endpoint-ca`,
+name-constrained to the add-on domains, hands it to the infrastructure add-on,
+and makes kcp trust it next to the internal CA (ConfigMap
+`<platform>-kcp-addon-trust`, which embedded kcp and kcp-operator's shards
+mount; a change restarts them). An external kcp has to be given that bundle
+as `--virtual-resource-endpoint-ca-file` by its administrator.
+
+The infrastructure add-on acts on that cluster with this kubeconfig alone
+(or, on a local cluster with an account of your own, as that account), so
+its credential must be allowed, cluster-wide: to create, label and
 **delete** namespaces (each workspace's runtime namespace goes with its last
 Instance); to get, create, update, delete and **list/watch** Secrets (the
 copies it bridges are watched, filtered by label); to get and update
@@ -365,6 +415,33 @@ needs a listener and a certificate for it. What the service then does in
 tenants' workspaces is not decided here. A platform manager writes a
 `WorkspaceSeed` in the management console (Management, Seeds), which also
 shows the service's workspace and its objects (Management, Services).
+
+### Metering
+
+`spec.metering` installs [contrib-metering](https://github.com/railgrid/contrib-metering):
+plans, usage, limits and Stripe billing. The operator asks the hub for the
+workspace `root:railgrid:system:services:metering`, runs `metering init`
+there, runs the controller, the enforcement webhook and the audit sink next
+to the hub, provisions the ledger database from `spec.database`, and
+configures every kcp shard to call the webhook (as kcp's global validating
+webhook) and the audit sink. The image is not part of a release, so it is
+named here:
+
+```yaml
+spec:
+  metering:
+    image: ghcr.io/railgrid/contrib-metering:v0.0.14
+    defaultPlan: free
+    billing:                       # optional: without it nothing is sold
+      secretRef:
+        name: metering-stripe      # keys apiKey and webhookSecret
+```
+
+The Plans and the MeteringConfigs that say which resources count are yours
+to apply into the workspace, with the kubeconfig in
+`status.metering.kubeconfigSecretRef`; `docs/billing.md` in the Railgrid
+repository walks through Stripe. `MeteringReady` reports the install and is
+no part of `Ready`: metering fails open, so nothing waits for it.
 
 ## What is not deleted
 
@@ -434,7 +511,9 @@ objects. It does not delete:
 - **kro and the workloads on a runtime cluster.** Deleting a
   `RuntimeCluster`, or setting its `spec.kro.managed` to false, changes
   nothing on that cluster: kro is not uninstalled, managed or not, because
-  removing its CRDs would delete the tenants' instances.
+  removing its CRDs would delete the tenants' instances. What goes is the
+  access the operator provisioned for a `local: {}` one: its ServiceAccount,
+  token, kubeconfig and `cluster-admin` binding.
 
 ## Known limitations
 

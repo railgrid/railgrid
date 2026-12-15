@@ -235,84 +235,17 @@ spec:
     resources:
       # SearXNG's own server.secret_key ONLY — it signs SearXNG's session
       # cookies and CSRF tokens, is read by nothing outside the pod, and so is
-      # safe to mint in-graph and never publish. Created empty; the pwgen Job
-      # below fills it, once. (This is all the pwgen machinery is still for: the
-      # bearer token it used to generate for the public gate is gone.)
+      # safe to mint in-graph and never publish. Created empty; the platform
+      # generates it from the annotation, once.
       - id: credentials
         template:
           apiVersion: v1
           kind: Secret
           metadata:
+            annotations:
+              generate.infrastructure.railgrid.ai/secret_key: 'random:alnum:48'
             name: ${schema.spec.name}-credentials
             namespace: default
-      - id: pwgenAccount
-        template:
-          apiVersion: v1
-          kind: ServiceAccount
-          metadata:
-            name: ${schema.spec.name}-pwgen
-            namespace: default
-      - id: pwgenRole
-        template:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: Role
-          metadata:
-            name: ${schema.spec.name}-pwgen
-            namespace: default
-          rules:
-            - apiGroups: [""]
-              resources: ["secrets"]
-              verbs: ["get", "patch"]
-      - id: pwgenBinding
-        template:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: RoleBinding
-          metadata:
-            name: ${schema.spec.name}-pwgen
-            namespace: default
-          roleRef:
-            apiGroup: rbac.authorization.k8s.io
-            kind: Role
-            name: ${pwgenRole.metadata.name}
-          subjects:
-            - kind: ServiceAccount
-              name: ${pwgenAccount.metadata.name}
-              namespace: default
-      # Mirrors the redis-cache password generator: mints the value once and
-      # no-ops on re-reconcile, so restarts don't invalidate live SearXNG
-      # sessions. kro never sees the value (the Job runs the shell).
-      - id: pwgen
-        template:
-          apiVersion: batch/v1
-          kind: Job
-          metadata:
-            name: ${schema.spec.name}-pwgen
-            namespace: default
-          spec:
-            backoffLimit: 5
-            ttlSecondsAfterFinished: 600
-            template:
-              spec:
-                serviceAccountName: ${pwgenAccount.metadata.name}
-                restartPolicy: OnFailure
-                containers:
-                  - name: pwgen
-                    image: bitnami/kubectl
-                    command:
-                      - /bin/sh
-                      - -c
-                      - |
-                        set -eu
-                        SECRET="${credentials.metadata.name}"
-                        if [ -z "$(kubectl get secret "$SECRET" -o jsonpath='{.data.secret_key}' 2>/dev/null)" ]; then
-                          KEY="$(LC_ALL=C tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 48)"
-                          kubectl patch secret "$SECRET" --type merge \
-                            -p "{\"stringData\":{\"secret_key\":\"$KEY\"}}"
-                          echo "generated secret_key for $SECRET"
-                        else
-                          echo "secret_key already present for $SECRET"
-                        fi
-
       # SearXNG configuration. Mounted read-only at a path of OUR choosing and
       # selected with SEARXNG_SETTINGS_PATH rather than overwriting
       # /etc/searxng/settings.yml: the image's entrypoint seeds and chowns that
@@ -454,83 +387,10 @@ spec:
           apiVersion: v1
           kind: Secret
           metadata:
+            annotations:
+              generate.infrastructure.railgrid.ai/cookie-secret: 'bytes:base64:32'
             name: ${schema.spec.name}-oauth-cookie
             namespace: default
-      - id: oauthPwgenAccount
-        includeWhen:
-          - '${schema.spec.expose.enabled}'
-        template:
-          apiVersion: v1
-          kind: ServiceAccount
-          metadata:
-            name: ${schema.spec.name}-oauth-pwgen
-            namespace: default
-      - id: oauthPwgenRole
-        includeWhen:
-          - '${schema.spec.expose.enabled}'
-        template:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: Role
-          metadata:
-            name: ${schema.spec.name}-oauth-pwgen
-            namespace: default
-          rules:
-            - apiGroups: [""]
-              resources: ["secrets"]
-              verbs: ["get", "patch"]
-      - id: oauthPwgenBinding
-        includeWhen:
-          - '${schema.spec.expose.enabled}'
-        template:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: RoleBinding
-          metadata:
-            name: ${schema.spec.name}-oauth-pwgen
-            namespace: default
-          roleRef:
-            apiGroup: rbac.authorization.k8s.io
-            kind: Role
-            name: ${oauthPwgenRole.metadata.name}
-          subjects:
-            - kind: ServiceAccount
-              name: ${oauthPwgenAccount.metadata.name}
-              namespace: default
-      # oauth2-proxy's cookie secret, generated in-graph (32 random bytes).
-      # Rotating it would invalidate live sessions, so the Job no-ops when the
-      # key is already set.
-      - id: oauthPwgen
-        includeWhen:
-          - '${schema.spec.expose.enabled}'
-        template:
-          apiVersion: batch/v1
-          kind: Job
-          metadata:
-            name: ${schema.spec.name}-oauth-pwgen
-            namespace: default
-          spec:
-            backoffLimit: 5
-            ttlSecondsAfterFinished: 600
-            template:
-              spec:
-                serviceAccountName: ${oauthPwgenAccount.metadata.name}
-                restartPolicy: OnFailure
-                containers:
-                  - name: pwgen
-                    image: bitnami/kubectl
-                    command:
-                      - /bin/sh
-                      - -c
-                      - |
-                        set -eu
-                        SECRET="${oauthCookieSecret.metadata.name}"
-                        if [ -z "$(kubectl get secret "$SECRET" -o jsonpath='{.data.cookie-secret}' 2>/dev/null)" ]; then
-                          CS="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-                          kubectl patch secret "$SECRET" --type merge \
-                            -p "{\"stringData\":{\"cookie-secret\":\"$CS\"}}"
-                          echo "generated cookie secret for $SECRET"
-                        else
-                          echo "cookie secret already present for $SECRET"
-                        fi
       - id: oauthDeployment
         includeWhen:
           - '${schema.spec.expose.enabled}'

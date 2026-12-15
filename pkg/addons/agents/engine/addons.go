@@ -54,7 +54,7 @@ import (
 // The agents add-on's own agents.ai.railgrid.ai mcp resource is left out:
 // run_agent from inside a turn would be delegation, which agents do not do.
 // Its folded apps.ai.railgrid.ai mcp resource IS included with prefix "apps"
-// so agents can create and build App Studio projects.
+// so agents can create and build Railgrid projects.
 
 const (
 	// mcpResource is the name of an add-on's MCP endpoint resource.

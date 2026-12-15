@@ -15,6 +15,7 @@ import type {
   OAuthDiscoverResult,
   OAuthStatusResult,
   ProbeResult,
+  ProviderAuthMode,
   ProviderType,
   Readiness,
   Skill,
@@ -163,14 +164,17 @@ export function defaultSecretKey(type: string): string {
 function provider(raw: Raw): ModelProvider {
   const spec = raw.spec ?? {}
   const type = spec.type as ProviderType
+  const authMode = spec.authMode === 'host' ? 'host' : spec.authMode === 'secret' ? 'secret' : undefined
+  const host = authMode === 'host'
   return {
     ...meta(raw),
     ...readiness(raw),
     type,
+    authMode,
     baseURL: spec.baseURL,
     endpoint: spec.baseURL || DEFAULT_BASE_URL[type] || '',
-    secretName: spec.secretRef?.name ?? '',
-    secretKey: spec.secretRef?.key || defaultSecretKey(type),
+    secretName: host ? '' : (spec.secretRef?.name ?? ''),
+    secretKey: host ? '' : (spec.secretRef?.key || defaultSecretKey(type)),
     models: raw.status?.models ?? [],
     lastProbeTime: raw.status?.lastProbeTime,
   }
@@ -271,10 +275,11 @@ async function mergeSecret(
 
 export interface ProviderDraft {
   type: ProviderType
+  authMode?: ProviderAuthMode
   baseURL?: string
-  // secretKey is the Secret entry: claude-code's oauthToken or apiKey.
+  // secretKey is the Secret entry: claude-code's oauthToken or apiKey, or antigravity's apiKey or adc.json.
   secretKey?: string
-  credential: string
+  credential?: string
 }
 
 export interface ModelSettings {
@@ -312,24 +317,38 @@ export const api = {
   // createProvider creates the ModelProvider, then the Secret it names, in
   // that order so the Secret can be owned by it.
   async createProvider(name: string, draft: ProviderDraft): Promise<ModelProvider> {
+    if (draft.type === 'antigravity' && draft.authMode === 'host') {
+      const spec: Record<string, unknown> = { type: draft.type, authMode: 'host' }
+      const created = await kube().create<Raw>(PROVIDERS, { apiVersion: API_VERSION, kind: 'ModelProvider', metadata: { name }, spec } as Raw)
+      return provider(created)
+    }
     const secretName = `${name}-key`
     const secretKey = draft.secretKey || defaultSecretKey(draft.type)
     const spec: Record<string, unknown> = { type: draft.type, secretRef: { name: secretName, key: secretKey } }
+    if (draft.authMode) spec.authMode = draft.authMode
     if (draft.baseURL) spec.baseURL = draft.baseURL
     const created = await kube().create<Raw>(PROVIDERS, { apiVersion: API_VERSION, kind: 'ModelProvider', metadata: { name }, spec } as Raw)
-    await writeSecret(secretName, created, 'ModelProvider', { [secretKey]: draft.credential })
+    await writeSecret(secretName, created, 'ModelProvider', { [secretKey]: draft.credential ?? '' })
     return provider(created)
   },
   // updateProvider changes the endpoint and, with a credential, replaces the
   // key in the provider's Secret. The type stays: a different kind of key is
   // a different provider.
-  async updateProvider(current: ModelProvider, change: { baseURL?: string; secretKey?: string; credential?: string }): Promise<void> {
-    const secretKey = change.secretKey || current.secretKey
+  async updateProvider(current: ModelProvider, change: { authMode?: ProviderAuthMode; baseURL?: string; secretKey?: string; credential?: string }): Promise<void> {
+    if (current.type === 'antigravity' && change.authMode === 'host') {
+      await kube().patch<Raw>(PROVIDERS, current.name, { spec: { baseURL: null, authMode: 'host', secretRef: null } })
+      return
+    }
+    const secretName = current.secretName || `${current.name}-key`
+    const secretKey = change.secretKey || current.secretKey || defaultSecretKey(current.type)
     const spec: Record<string, unknown> = { baseURL: change.baseURL || null }
-    if (secretKey !== current.secretKey) spec.secretRef = { name: current.secretName, key: secretKey }
+    if (change.authMode) spec.authMode = change.authMode
+    if (secretKey !== current.secretKey || !current.secretName || change.authMode === 'secret') {
+      spec.secretRef = { name: secretName, key: secretKey }
+    }
     const updated = await kube().patch<Raw>(PROVIDERS, current.name, { spec })
     if (change.credential) {
-      await writeSecret(current.secretName || `${current.name}-key`, updated, 'ModelProvider', { [secretKey]: change.credential })
+      await writeSecret(secretName, updated, 'ModelProvider', { [secretKey]: change.credential })
     }
   },
   async deleteProvider(name: string): Promise<void> {
@@ -339,7 +358,15 @@ export const api = {
   // omitted, else the draft's settings and key. A failure is an answer, not
   // an exception: it is shown as v1 showed a failed probe.
   async testProvider(name: string, draft?: ProviderDraft): Promise<ProbeResult> {
-    const input = draft ? { type: draft.type, baseURL: draft.baseURL || undefined, secretKey: draft.secretKey || undefined, apiKey: draft.credential } : {}
+    const input = draft
+      ? {
+          type: draft.type,
+          authMode: draft.authMode || undefined,
+          baseURL: draft.baseURL || undefined,
+          secretKey: draft.authMode === 'host' ? undefined : (draft.secretKey || undefined),
+          apiKey: draft.authMode === 'host' ? undefined : draft.credential,
+        }
+      : {}
     return fetchVerb(kube().verbPath(PROVIDERS, name, 'test'), input)
   },
 

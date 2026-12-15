@@ -108,8 +108,11 @@ type TurnPlan struct {
 	ToolConnections []string
 	RequireApproval []string
 	Autonomy        string
-	// Memories are the notes recalled into the turn's context.
+	// Memories are the shared workspace notes recalled into the turn's context.
 	Memories []store.Memory
+	// PrivateMemories are the per-user private notes recalled only for the
+	// creator of a private chat session.
+	PrivateMemories []store.Memory
 	// MaxToolTurns and Timeout bound the turn; zero is the engine's default.
 	MaxToolTurns int
 	Timeout      time.Duration
@@ -122,9 +125,9 @@ type TurnPlan struct {
 	Token func(ctx context.Context) (string, time.Time, error)
 }
 
-// DefaultVisibility is how a session of an Agent is seen: by everyone who
-// may get the Agent. An agent is a workspace's, not one person's.
-func (h *Hooks) DefaultVisibility() assistant.Visibility { return assistant.VisibilityShared }
+// DefaultVisibility is how a chat session of an Agent starts when created by
+// a person: private to its creator unless shared explicitly or promoted later.
+func (h *Hooks) DefaultVisibility() assistant.Visibility { return assistant.VisibilityPrivate }
 
 // workspace is the add-on's client in the scope's workspace.
 func (h *Hooks) workspace(ctx context.Context, cluster string) (client.Client, error) {
@@ -197,12 +200,19 @@ func NotReady(agent *agentsv1alpha1.Agent) error {
 	return fmt.Errorf("agent %q is %w: its conditions are not reconciled yet", agent.Name, sharedverbs.ErrNotReady)
 }
 
+func privateMemoryOwner(session assistant.Session, trigger string) string {
+	if !chat(trigger) || session.Visibility != assistant.VisibilityPrivate {
+		return ""
+	}
+	return strings.TrimSpace(session.CreatedBy)
+}
+
 // PrepareTurn builds a turn's plan from the Agent's spec as it is now. A
 // Model or ToolConnection the Agent's ServiceAccount may not `use` refuses
 // the turn: the add-on grants it what the Agent names (controllers/agent
 // Uses), and this asks kcp, live, whether that grant holds; the Agent's
 // conditions only report it.
-func (h *Hooks) PrepareTurn(ctx context.Context, scope assistant.Scope, turn assistant.Turn) (*TurnPlan, error) {
+func (h *Hooks) PrepareTurn(ctx context.Context, scope assistant.Scope, session assistant.Session, turn assistant.Turn) (*TurnPlan, error) {
 	c, err := h.workspace(ctx, scope.Cluster)
 	if err != nil {
 		return nil, err
@@ -259,11 +269,18 @@ func (h *Hooks) PrepareTurn(ctx context.Context, scope assistant.Scope, turn ass
 		if limit <= 0 {
 			limit = defaultMaxNotes
 		}
-		notes, err := h.Store.ListMemories(ctx, scope.Cluster, scope.OwnerUID, limit)
+		notes, err := h.Store.ListMemories(ctx, scope.Cluster, scope.OwnerUID, store.MemoryQuery{Limit: limit})
 		if err != nil {
 			return nil, fmt.Errorf("reading the agent's memory: %w", err)
 		}
 		plan.Memories = notes
+		if owner := privateMemoryOwner(session, turn.Trigger); owner != "" {
+			privNotes, err := h.Store.ListMemories(ctx, scope.Cluster, scope.OwnerUID, store.MemoryQuery{OwnerUser: owner, Limit: limit})
+			if err != nil {
+				return nil, fmt.Errorf("reading the user's private memory: %w", err)
+			}
+			plan.PrivateMemories = privNotes
+		}
 	}
 	return plan, nil
 }

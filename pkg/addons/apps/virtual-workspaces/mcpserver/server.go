@@ -45,7 +45,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
-const serverInstructions = `Use these tools to build and manage Railgrid App Studio projects (apps.ai.railgrid.ai) in the user's workspace.
+const serverInstructions = `Use these tools to build and manage Railgrid projects (apps.ai.railgrid.ai) in the user's workspace.
 Workflow guidelines:
 - Never ask the user for a workspace or cluster ID; tenant identity comes from your bearer token.
 - If you do not already have system:build-app loaded via agent skills, call read_guide("build-app/SKILL.md") (and list_guides) before creating or modifying an app project.
@@ -217,8 +217,8 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_projects",
-		Title:       "List App Studio projects",
-		Description: "List App Studio projects in the workspace, including their template, phase, and preview/production URLs.",
+		Title:       "List projects",
+		Description: "List Railgrid projects in the workspace, including their template, phase, and preview/production URLs.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listProjectsOutput, error) {
 		cfg, err := config()
@@ -242,8 +242,8 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_project",
-		Title:       "Get App Studio project",
-		Description: "Read detailed status, environment URLs, template, and setup state for one App Studio project.",
+		Title:       "Get project",
+		Description: "Read detailed status, environment URLs, template, and setup state for one project.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in projectInput) (*mcp.CallToolResult, map[string]any, error) {
 		project := strings.TrimSpace(in.Project)
@@ -264,7 +264,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_templates",
 		Title:       "List development templates",
-		Description: "List available App Studio development templates in the workspace so you can pick one when creating a project.",
+		Description: "List available project development templates in the workspace so you can pick one when creating a project.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
 		cfg, client, err := callerClient(config)
@@ -284,7 +284,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_files",
 		Title:       "List project files",
-		Description: "List source files in an App Studio project's working copy.",
+		Description: "List source files in a project's working copy.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listFilesInput) (*mcp.CallToolResult, map[string]any, error) {
 		project := strings.TrimSpace(in.Project)
@@ -325,7 +325,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "read_file",
 		Title:       "Read project file",
-		Description: "Read a file from an App Studio project's working copy, returning its content and opaque version.",
+		Description: "Read a file from a project's working copy, returning its content and opaque version.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in readFileInput) (*mcp.CallToolResult, map[string]any, error) {
 		project := strings.TrimSpace(in.Project)
@@ -351,7 +351,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "development_status",
 		Title:       "Get development status",
-		Description: "Read the development sandbox status and components for an App Studio project.",
+		Description: "Read the development sandbox status and components for a project.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in projectInput) (*mcp.CallToolResult, map[string]any, error) {
 		project := strings.TrimSpace(in.Project)
@@ -375,7 +375,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "development_logs",
 		Title:       "Read development logs",
-		Description: "Read recent logs from a component of an App Studio project's development sandbox.",
+		Description: "Read recent logs from a component of a project's development sandbox.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in developmentLogsInput) (*mcp.CallToolResult, developmentLogsOutput, error) {
 		project := strings.TrimSpace(in.Project)
@@ -408,7 +408,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_checkpoints",
 		Title:       "List project checkpoints",
-		Description: "List git commit / lifecycle checkpoints for an App Studio project.",
+		Description: "List git commit / lifecycle checkpoints for a project.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in projectInput) (*mcp.CallToolResult, map[string]any, error) {
 		project := strings.TrimSpace(in.Project)
@@ -431,8 +431,8 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_guides",
-		Title:       "List App Studio guides",
-		Description: "List built-in App Studio guides and skill documents (such as railgrid-auth and grill-me).",
+		Title:       "List project guides",
+		Description: "List built-in project guides and skill documents (such as railgrid-auth and grill-me).",
 		Annotations: readOnly,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listGuidesOutput, error) {
 		guides, err := listBuiltinGuides()
@@ -444,8 +444,8 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "read_guide",
-		Title:       "Read App Studio guide",
-		Description: "Read one of the built-in App Studio guides named by list_guides.",
+		Title:       "Read project guide",
+		Description: "Read one of the built-in project guides named by list_guides.",
 		Annotations: readOnly,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in readGuideInput) (*mcp.CallToolResult, readGuideOutput, error) {
 		cleaned := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(in.Path)), "/")
@@ -461,8 +461,8 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "create_project",
-		Title:       "Create App Studio project",
-		Description: "Create a new App Studio project from list_templates (use templateName='simple-webapp' or 'application' for web apps, or 'addon*' only for Railgrid add-ons) and initialize its working copy.",
+		Title:       "Create project",
+		Description: "Create a new project from list_templates (use templateName='simple-webapp' or 'application' for web apps, or 'addon*' only for Railgrid add-ons) and initialize its working copy.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createProjectInput) (*mcp.CallToolResult, map[string]any, error) {
 		name := strings.TrimSpace(in.Name)
 		displayName := strings.TrimSpace(in.DisplayName)
@@ -522,7 +522,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "write_file",
 		Title:       "Write project file",
-		Description: "Create or overwrite a UTF-8 file in an App Studio project's working copy.",
+		Description: "Create or overwrite a UTF-8 file in a project's working copy.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in writeFileInput) (*mcp.CallToolResult, writeFileOutput, error) {
 		project := strings.TrimSpace(in.Project)
 		filePath := strings.TrimSpace(in.Path)
@@ -566,7 +566,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "edit_file",
 		Title:       "Edit project file",
-		Description: "Replace exact text inside an existing file in an App Studio project's working copy.",
+		Description: "Replace exact text inside an existing file in a project's working copy.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in editFileInput) (*mcp.CallToolResult, editFileOutput, error) {
 		project := strings.TrimSpace(in.Project)
 		filePath := strings.TrimSpace(in.Path)
@@ -623,7 +623,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "delete_file",
 		Title:       "Delete project file",
-		Description: "Delete a file from an App Studio project's working copy.",
+		Description: "Delete a file from a project's working copy.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in deleteFileInput) (*mcp.CallToolResult, map[string]any, error) {
 		project := strings.TrimSpace(in.Project)
 		filePath := strings.TrimSpace(in.Path)
@@ -661,7 +661,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "sync_development",
 		Title:       "Sync development sandbox",
-		Description: "Push working-copy changes of an App Studio project into its running development sandbox.",
+		Description: "Push working-copy changes of a project into its running development sandbox.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in projectInput) (*mcp.CallToolResult, map[string]any, error) {
 		project := strings.TrimSpace(in.Project)
 		if project == "" {
@@ -684,7 +684,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "restart_development",
 		Title:       "Restart development sandbox",
-		Description: "Restart the development sandbox of an App Studio project.",
+		Description: "Restart the development sandbox of a project.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in projectInput) (*mcp.CallToolResult, map[string]any, error) {
 		project := strings.TrimSpace(in.Project)
 		if project == "" {
@@ -704,7 +704,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:  "exec_development",
 		Title: "Run a command in development sandbox",
-		Description: "Run one command (such as make generated, make portal, npm test, or go test) inside an App Studio project's development sandbox against the last synced source, returning state, exitCode, stdout, and stderr. " +
+		Description: "Run one command (such as make generated, make portal, npm test, or go test) inside a project's development sandbox against the last synced source, returning state, exitCode, stdout, and stderr. " +
 			"argv is executed directly with NO shell (pass [\"sh\",\"-c\",\"...\"] for pipes, redirects, globbing, or $VAR expansion). " +
 			"If state is still \"running\", re-call exec_development with the same arguments and idempotencyKey set to the returned requestID to keep waiting.",
 		Annotations: &mcp.ToolAnnotations{IdempotentHint: false, DestructiveHint: &yes, OpenWorldHint: &yes},
@@ -749,7 +749,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "promote_project",
 		Title:       "Promote project to production",
-		Description: "Promote a built App Studio project release to its production environment.",
+		Description: "Promote a built project release to its production environment.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in promoteProjectInput) (*mcp.CallToolResult, map[string]any, error) {
 		project := strings.TrimSpace(in.Project)
 		if project == "" {
@@ -833,7 +833,7 @@ func pickDefaultTemplate(ctx context.Context, cfg *rest.Config, client *http.Cli
 		return "", fmt.Errorf("listing templates: %w", err)
 	}
 	if len(out.Templates) == 0 {
-		return "", errors.New("no App Studio templates are available in this workspace")
+		return "", errors.New("no project templates are available in this workspace")
 	}
 	for _, preferred := range []string{"simple-webapp", "application"} {
 		for _, t := range out.Templates {

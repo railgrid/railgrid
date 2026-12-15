@@ -34,7 +34,7 @@ import (
 )
 
 func spec(t aiv1alpha1.ModelProviderType, baseURL string) aiv1alpha1.ModelProviderSpec {
-	return aiv1alpha1.ModelProviderSpec{Type: t, BaseURL: baseURL, SecretRef: aiv1alpha1.SecretKeyRef{Name: "key"}}
+	return aiv1alpha1.ModelProviderSpec{Type: t, BaseURL: baseURL, SecretRef: &aiv1alpha1.SecretKeyRef{Name: "key"}}
 }
 
 func secret(data map[string]string) *corev1.Secret {
@@ -54,13 +54,18 @@ func TestCredential(t *testing.T) {
 		problem string
 	}{
 		{"api key", spec(aiv1alpha1.ModelProviderOpenAI, ""), map[string]string{"apiKey": " sk-1 "}, "sk-1", ""},
-		{"named key", aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAI, SecretRef: aiv1alpha1.SecretKeyRef{Name: "key", Key: "token"}}, map[string]string{"token": "sk-2"}, "sk-2", ""},
+		{"named key", aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAI, SecretRef: &aiv1alpha1.SecretKeyRef{Name: "key", Key: "token"}}, map[string]string{"token": "sk-2"}, "sk-2", ""},
 		{"no entry", spec(aiv1alpha1.ModelProviderOpenAI, ""), map[string]string{"token": "sk-1"}, "", `no "apiKey" entry`},
 		{"claude-code token", spec(aiv1alpha1.ModelProviderClaudeCode, ""), map[string]string{"oauthToken": "sk-ant-oat"}, "sk-ant-oat", ""},
 		{"claude-code without its token", spec(aiv1alpha1.ModelProviderClaudeCode, ""), map[string]string{"apiKey": "sk-ant"}, "", `no "oauthToken" entry`},
 		{"codex login", spec(aiv1alpha1.ModelProviderCodex, ""), map[string]string{"auth.json": `{"tokens":{}}`}, `{"tokens":{}}`, ""},
 		{"codex half-pasted", spec(aiv1alpha1.ModelProviderCodex, ""), map[string]string{"auth.json": `{"tokens":`}, "", "not a JSON object"},
 		{"codex not an object", spec(aiv1alpha1.ModelProviderCodex, ""), map[string]string{"auth.json": `"x"`}, "", "not a JSON object"},
+		{"antigravity host", aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost}, nil, "", ""},
+		{"antigravity apikey", spec(aiv1alpha1.ModelProviderAntigravity, ""), map[string]string{"apiKey": " AIza-1 "}, "AIza-1", ""},
+		{"antigravity adc", aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, SecretRef: &aiv1alpha1.SecretKeyRef{Name: "key", Key: "adc.json"}}, map[string]string{"adc.json": `{"type":"service_account"}`}, `{"type":"service_account"}`, ""},
+		{"antigravity adc missing type", aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, SecretRef: &aiv1alpha1.SecretKeyRef{Name: "key", Key: "adc.json"}}, map[string]string{"adc.json": `{"project_id":"p"}`}, "", `"type" field`},
+		{"antigravity adc bad json", aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, SecretRef: &aiv1alpha1.SecretKeyRef{Name: "key", Key: "adc.json"}}, map[string]string{"adc.json": `not-json`}, "", "not a JSON object"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := Credential(tc.spec, secret(tc.data))
@@ -224,5 +229,9 @@ func TestModelsHarness(t *testing.T) {
 	got, err = Models(context.Background(), nil, spec(aiv1alpha1.ModelProviderCodex, ""), "{}")
 	if err != nil || got != nil {
 		t.Fatalf("codex Models = %v, %v, want none", got, err)
+	}
+	got, err = Models(context.Background(), nil, aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost}, "")
+	if err != nil || got != nil {
+		t.Fatalf("antigravity Models = %v, %v, want none", got, err)
 	}
 }

@@ -144,17 +144,21 @@ func TestMerge(t *testing.T) {
 	}
 }
 
-// The catalog lists every bound add-on but apps, with an action for every
-// verb of a resource discovery named the kind of; an action's digest is of
-// its contract and changes with it.
+// The catalog lists every bound add-on, omitting the skipped API group
+// (apps.ai.railgrid.ai) while keeping sibling groups from the same export;
+// an action's digest is of its contract and changes with it.
 func TestBuild(t *testing.T) {
 	bound := []Bound{
 		{Name: "infrastructure", Export: "infrastructure.providers.railgrid.ai", Ready: true,
 			Groups:    map[string]string{"infrastructure.railgrid.ai": "v1alpha1"},
 			Resources: map[string][]string{"infrastructure.railgrid.ai": {"instances", "templates", "ui", "mcp"}},
 			Kinds:     map[string]string{"infrastructure.railgrid.ai/instances": "Instance", "infrastructure.railgrid.ai/templates": "Template"}},
-		{Name: "apps", Export: appsv1alpha1.APIExportName, Ready: true, Groups: map[string]string{"apps.ai.railgrid.ai": "v1alpha1"},
-			Kinds: map[string]string{"apps.ai.railgrid.ai/projects": "Project"}},
+		{Name: "agents", Export: "agents.providers.railgrid.ai", Ready: true,
+			Groups: map[string]string{"agents.ai.railgrid.ai": "v1alpha1", appsv1alpha1.GroupName: "v1alpha1"},
+			Kinds:  map[string]string{"agents.ai.railgrid.ai/agents": "Agent", appsv1alpha1.GroupName + "/projects": "Project"}},
+		{Name: "apps-only", Export: "apps.providers.railgrid.ai", Ready: true,
+			Groups: map[string]string{appsv1alpha1.GroupName: "v1alpha1"},
+			Kinds:  map[string]string{appsv1alpha1.GroupName + "/projects": "Project"}},
 		{Name: "code", Export: "code.providers.railgrid.ai", Ready: false, Groups: map[string]string{"code.railgrid.ai": "v1alpha1"}},
 	}
 	verbs := []VerbRule{
@@ -162,13 +166,17 @@ func TestBuild(t *testing.T) {
 		{Group: "infrastructure.railgrid.ai", Resource: "instances", Verb: "env"},
 		{Group: "infrastructure.railgrid.ai", Resource: "instances", Verb: "env"},
 		{Group: "infrastructure.railgrid.ai", Resource: "widgets", Verb: "spin"},
-		{Group: "apps.ai.railgrid.ai", Resource: "projects", Verb: "turn"},
+		{Group: "agents.ai.railgrid.ai", Resource: "agents", Verb: "run"},
+		{Group: appsv1alpha1.GroupName, Resource: "projects", Verb: "turn"},
 	}
-	catalog := Build(bound, verbs, appsv1alpha1.APIExportName)
-	if len(catalog) != 2 || catalog[0].Name != "code" || catalog[1].Name != "infrastructure" {
+	catalog := Build(bound, verbs, appsv1alpha1.GroupName)
+	if len(catalog) != 3 || catalog[0].Name != "agents" || catalog[1].Name != "code" || catalog[2].Name != "infrastructure" {
 		t.Fatalf("catalog = %+v", catalog)
 	}
-	infra := catalog[1]
+	if len(catalog[0].Export.Resources) != 1 || catalog[0].Export.Resources[0].APIVersion != "agents.ai.railgrid.ai/v1alpha1" || catalog[0].Export.Resources[0].Name != "agents" {
+		t.Fatalf("agents catalog entry = %+v", catalog[0])
+	}
+	infra := catalog[2]
 	if !infra.UI || !infra.MCP || !infra.Ready || len(infra.Export.Resources) != 1 {
 		t.Fatalf("infrastructure = %+v", infra)
 	}

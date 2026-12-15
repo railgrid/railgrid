@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/dbprovision"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -285,19 +286,19 @@ func TestForeignJobIsNotTrusted(t *testing.T) {
 // TestExistingDatabaseSecretIsAdopted checks that a database Secret that was
 // there before the add-on becomes the add-on's.
 func TestExistingDatabaseSecretIsAdopted(t *testing.T) {
-	h := newHarness(t, customWithDatabase(), secret("railgrid-addon-my-addon-database", map[string]string{databasePasswordKey: "kept"}))
+	h := newHarness(t, customWithDatabase(), secret("railgrid-addon-my-addon-database", map[string]string{dbprovision.PasswordKey: "kept"}))
 	h.reconcile("my-addon")
 	own := &corev1.Secret{}
 	h.get("railgrid-addon-my-addon-database", own)
 	if !metav1.IsControlledBy(own, h.addon("my-addon")) {
 		t.Fatal("the existing database Secret was not adopted")
 	}
-	if string(own.Data[databasePasswordKey]) != "kept" {
+	if string(own.Data[dbprovision.PasswordKey]) != "kept" {
 		t.Fatal("the password was replaced")
 	}
 
 	// One another controller holds stays its own, and is used.
-	theirs := secret("railgrid-addon-my-addon-database", map[string]string{databasePasswordKey: "theirs"})
+	theirs := secret("railgrid-addon-my-addon-database", map[string]string{dbprovision.PasswordKey: "theirs"})
 	theirs.OwnerReferences = []metav1.OwnerReference{{APIVersion: "external-secrets.io/v1", Kind: "ExternalSecret", Name: "db", UID: "es-uid", Controller: ptr.To(true)}}
 	h = newHarness(t, customWithDatabase(), theirs)
 	h.reconcile("my-addon")

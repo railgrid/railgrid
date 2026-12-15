@@ -1,9 +1,9 @@
 import ts from 'typescript'
-import { computed, nextTick, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import zeroSource from './ThreadsZeroAgentsState.vue?raw'
-import { modelLabel } from '../agent-config'
-import { aiModelSetupAction, hasChatModelProvider, modelsLoadError, noConfirmedChatModels, pickDefaultChatModel } from '../workspaceBootstrap'
+import { welcomeFirstName, welcomeGreeting } from '../../../../../../portal/src/agentkit/welcome'
+import { aiModelSetupAction, hasChatModelProvider, modelsLoadError, noConfirmedChatModels } from '../workspaceBootstrap'
 
 const zeroScript = zeroSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const compiledZero = ts.transpileModule(
@@ -21,6 +21,8 @@ function mountZeroState({
   providersLoaded = true,
   providersError = null as string | null,
   submitting = false,
+  userEmail = 'admin@example.com' as string | null,
+  boundAddons = ['ai', 'agents', 'edges', 'code'] as string[],
 } = {}) {
   const emitted: Array<{ event: string; args: unknown[] }> = []
   const props = reactive({
@@ -30,7 +32,19 @@ function mountZeroState({
       refresh: vi.fn(),
       refreshAll: vi.fn(),
     },
-    api: { ctx: { hrefFor: () => '/org/ws/addons/ai/models' } },
+    api: {
+      ctx: {
+        addon: 'agents',
+        basePath: '/org/ws/addons/agents',
+        user: userEmail ? { id: 'u-1', email: userEmail } : null,
+        hrefFor: (target: { addon?: string; path?: string; console?: string }) => {
+          if (target.console === 'mcp') return '/org/ws/mcp'
+          if (!target.addon) return null
+          if (!boundAddons.includes(target.addon)) return `/org/ws/addons?addon=${encodeURIComponent(target.addon)}`
+          return target.path ? `/org/ws/addons/${target.addon}/${target.path}` : `/org/ws/addons/${target.addon}`
+        },
+      },
+    },
     compact: false,
     submitting,
     error: '',
@@ -38,18 +52,20 @@ function mountZeroState({
   const revision = ref(0)
 
   const state = new Function(
-    'computed', 'nextTick', 'ref',
-    'ArrowRight', 'Bot', 'Cpu', 'Sparkles',
-    'addonTargetHref', 'AIComposer', 'AIPrimaryAction', 'InlineNotification',
-    'modelLabel', 'useStoreRevision', 'aiModelSetupAction', 'hasChatModelProvider', 'modelsLoadError', 'noConfirmedChatModels', 'pickDefaultChatModel',
+    'computed', 'ref',
+    'ArrowRight',
+    'addonTargetHref', 'AIComposer', 'AIConversationComposer', 'AINoModelsSetupCard', 'AIPrimaryAction', 'AIWelcomeCanvas',
+    'welcomeFirstName', 'welcomeGreeting', 'InlineNotification', 'WorkspaceActionsNav',
+    'useAgentsRuntime', 'useStoreRevision', 'aiModelSetupAction', 'hasChatModelProvider', 'modelsLoadError', 'noConfirmedChatModels',
     'defineProps', 'withDefaults', 'defineEmits', 'defineExpose', 'revRef',
     `${compiledZero}
-    return { draft, textareaRef, primaryCtaRef, hasChatProvider, setupAction, aiModelsHref, modelsError, noChatModels, defaultModelName, canSend, submit, applyChip, focusComposer, retryModels }`,
+    return { draft, composerRef, primaryCtaRef, hasChatProvider, setupAction, aiModelsHref, modelsError, noChatModels, isReady, setupMode, greeting, canSend, submit, focusComposer, retryModels }`,
   )(
-    computed, nextTick, ref,
-    {}, {}, {}, {},
-    (_ctx: unknown, target: { addon: string; path: string }) => `/org/ws/addons/${target.addon}/${target.path}`, {}, {}, {},
-    modelLabel, () => revision, aiModelSetupAction, hasChatModelProvider, modelsLoadError, noConfirmedChatModels, pickDefaultChatModel,
+    computed, ref,
+    {},
+    (_ctx: unknown, target: { addon: string; path: string }) => (boundAddons.includes(target.addon) ? `/org/ws/addons/${target.addon}/${target.path}` : `/org/ws/addons?addon=${target.addon}`), {}, {}, {}, {}, {},
+    welcomeFirstName, welcomeGreeting, {}, {},
+    () => null, () => revision, aiModelSetupAction, hasChatModelProvider, modelsLoadError, noConfirmedChatModels,
     () => props,
     () => props,
     () => (event: string, ...args: unknown[]) => emitted.push({ event, args }),
@@ -69,6 +85,7 @@ describe('ThreadsZeroAgentsState', () => {
     })
     expect(view.modelsError.value).toBe('Forbidden')
     expect(view.noChatModels.value).toBe(false)
+    expect(view.setupMode.value).toBe(true)
 
     const provFailed = mountZeroState({
       modelsHasSnapshot: true,
@@ -87,6 +104,7 @@ describe('ThreadsZeroAgentsState', () => {
     const view = mountZeroState({ models: [], providers: [], modelsHasSnapshot: true, modelsLoaded: true })
     expect(view.modelsError.value).toBe('')
     expect(view.noChatModels.value).toBe(true)
+    expect(view.setupMode.value).toBe(true)
     expect(view.hasChatProvider.value).toBe(false)
     expect(view.setupAction.value).toEqual({ path: 'create/provider', label: 'Connect a model provider' })
     expect(view.aiModelsHref.value).toBe('/org/ws/addons/ai/create/provider')
@@ -107,7 +125,7 @@ describe('ThreadsZeroAgentsState', () => {
     expect(ctaFocus).toHaveBeenCalledTimes(1)
   })
 
-  it('applies starter chip, focuses textarea, and emits trimmed prompt on submit', async () => {
+  it('renders home-aligned shared welcome canvas, personalizes greeting, focuses composer, and emits trimmed prompt on submit', () => {
     const view = mountZeroState({
       models: [{
         metadata: { name: 'gpt-5' },
@@ -116,20 +134,48 @@ describe('ThreadsZeroAgentsState', () => {
       }],
     })
     expect(view.noChatModels.value).toBe(false)
-    expect(view.defaultModelName.value).toBe('gpt-5')
+    expect(view.isReady.value).toBe(true)
+    expect(view.setupMode.value).toBe(false)
+    expect(view.greeting.value).toBe("Good to see you, Admin. What's next?")
     expect(view.canSend.value).toBe(false)
 
-    const taFocus = vi.fn()
-    view.textareaRef.value = { focus: taFocus, style: { height: '' }, scrollHeight: 40 }
-    await view.applyChip('  Inspect connected clusters  ')
-    expect(view.canSend.value).toBe(true)
-    expect(taFocus).toHaveBeenCalledTimes(1)
+    const anonView = mountZeroState({
+      models: [{
+        metadata: { name: 'gpt-5' },
+        spec: { providerRef: { name: 'openai' }, model: 'gpt-5', default: true },
+        status: { conditions: [{ type: 'Ready', status: 'True' }] },
+      }],
+      userEmail: null,
+    })
+    expect(anonView.greeting.value).toBe("Good to see you. What's next?")
 
+    const composerFocus = vi.fn()
+    view.composerRef.value = { focus: composerFocus }
+    view.focusComposer()
+    expect(composerFocus).toHaveBeenCalledTimes(1)
+
+    view.submit()
+    expect(view.emitted).toEqual([])
+
+    view.draft.value = '  Inspect connected clusters  '
+    expect(view.canSend.value).toBe(true)
     view.submit()
     expect(view.emitted).toEqual([{ event: 'send', args: ['Inspect connected clusters'] }])
 
     view.props.submitting = true
     view.submit()
     expect(view.emitted).toHaveLength(1)
+
+    expect(zeroSource).toContain('<AIWelcomeCanvas')
+    expect(zeroSource).toContain(":heading-tag=\"compact ? 'h2' : 'h1'\"")
+    expect(zeroSource).toContain('<AINoModelsSetupCard')
+    expect(zeroSource).toContain('<AIConversationComposer')
+    expect(zeroSource).toContain(':commands="[]"')
+    expect(zeroSource).toContain('k-ai-composer--adaptive')
+    expect(zeroSource).toContain('Your first message automatically creates a Workspace Assistant.')
+    expect(zeroSource).toContain('agents-zero-status-link')
+    expect(zeroSource).toContain('<WorkspaceActionsNav')
+    expect(zeroSource).not.toContain('Start your first thread')
+    expect(zeroSource).not.toContain('Workspace Assistant (auto)')
   })
 })

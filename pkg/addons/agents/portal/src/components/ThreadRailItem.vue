@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Archive, ArchiveRestore, Loader2, MoreVertical, Pin } from 'lucide-vue-next'
+import { Archive, ArchiveRestore, Loader2, MoreVertical, Pin, Users } from 'lucide-vue-next'
 import ProviderBrandIcon from './ProviderBrandIcon.vue'
 import type { ProviderBrand } from '../providerBrand'
 import type { AggregateThread } from '../threadFolders'
@@ -230,6 +230,15 @@ function onDragStart(event: DragEvent): void {
             aria-hidden="true"
           />
           <span class="k-ai-conversation-rail__item-title agents-threads-item__title" @dblclick.stop.prevent="startRename">{{ title }}</span>
+          <Users
+            v-if="entry.session.visibility === 'shared'"
+            :size="11"
+            :stroke-width="1.9"
+            class="agents-threads-item__shared"
+            title="Shared with workspace"
+            aria-label="Shared with workspace"
+            data-testid="thread-item-shared-icon"
+          />
           <ProviderBrandIcon
             v-if="showInlineProviderIcon && providerBrand"
             :brand="providerBrand"

@@ -305,6 +305,7 @@ export type Model = KObject<ModelSpec, { conditions?: Condition[] }>
 
 export interface ModelProviderSpec {
   type: string
+  authMode?: 'secret' | 'host' | string
   baseURL?: string
 }
 
@@ -329,12 +330,13 @@ export interface HarnessStatus {
   detected: boolean
   enabled: boolean
   ready: boolean
+  hostAuth?: 'disabled' | 'login_required' | 'ready' | string
   version?: string
   reasons?: string[]
 }
 
 export type LinuxServer = KObject<
-  { displayName?: string; harness?: { mode?: string } },
+  { displayName?: string; harness?: { mode?: string; hostAuthHarnesses?: string[] } },
   { harnesses?: HarnessStatus[]; conditions?: Condition[] }
 >
 
@@ -415,6 +417,7 @@ export interface InboxItem {
   agentName: string
   runID?: string
   sessionID: string
+  visibility?: 'private' | 'shared'
   turnID: string
   kind: 'approval' | 'question' | string
   state: 'pending' | 'resolved' | 'canceled' | string

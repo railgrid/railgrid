@@ -78,14 +78,14 @@ func testModelSessionAdapter(t *testing.T, identities *recordingModelIdentities)
 		ObjectMeta: metav1.ObjectMeta{Name: "openai"},
 		Spec: aiv1alpha1.ModelProviderSpec{
 			Type:      aiv1alpha1.ModelProviderOpenAI,
-			SecretRef: aiv1alpha1.SecretKeyRef{Name: "api-key"},
+			SecretRef: &aiv1alpha1.SecretKeyRef{Name: "api-key"},
 		},
 	}
 	anthropicProvider := &aiv1alpha1.ModelProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "anthropic"},
 		Spec: aiv1alpha1.ModelProviderSpec{
 			Type:      aiv1alpha1.ModelProviderAnthropic,
-			SecretRef: aiv1alpha1.SecretKeyRef{Name: "api-key"},
+			SecretRef: &aiv1alpha1.SecretKeyRef{Name: "api-key"},
 		},
 	}
 	primary := &aiv1alpha1.Model{

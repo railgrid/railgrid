@@ -142,3 +142,26 @@ func TestWithSecurityHeadersAllowsTheAPIOrigin(t *testing.T) {
 		}
 	}
 }
+
+// A private app preview's access gate sends its frame through the hub's
+// authorize route on the API host, so the API's origin can be framed; a
+// configured source still follows it.
+func TestWithSecurityHeadersFramesTheAPIOrigin(t *testing.T) {
+	t.Parallel()
+	for apiURL, want := range map[string]string{
+		"https://api.example.com/":   "frame-src 'self' https://api.example.com https://*.apps.example.com;",
+		"http://127.0.0.1:6443":      "frame-src 'self' http://127.0.0.1:6443 https://*.apps.example.com;",
+		"":                           "frame-src 'self' https://*.apps.example.com;",
+		"api.example.com":            "frame-src 'self' https://*.apps.example.com;",
+		"https://apps.example.com:1": "frame-src 'self' https://apps.example.com:1 https://*.apps.example.com;",
+	} {
+		handler := WithSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}), apiURL, "https://*.apps.example.com")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if csp := rec.Result().Header.Get("Content-Security-Policy"); !strings.Contains(csp, want) {
+			t.Errorf("%q: Content-Security-Policy = %q, want %q in it", apiURL, csp, want)
+		}
+	}
+}

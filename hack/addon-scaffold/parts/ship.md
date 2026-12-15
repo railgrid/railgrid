@@ -1,11 +1,11 @@
-## Shipping it from App Studio
+## Shipping it from Railgrid
 
-Shipping is promoting the project in its Publishing tab, like any App Studio
+Shipping is promoting the project in its Publishing tab, like any Railgrid
 project: there is no other way to production. Commit; the workflow builds
 `ghcr.io/<owner>/<repo>/addon:sha-<commit>`, and once that build succeeded a
 workspace admin deploys the commit. The first promotion asks the hub, as
 that admin, for the **production add-on** (`<project>-prod`, under the
-project's name in the catalog), and App Studio runs the image, pinned by its
+project's name in the catalog), and Railgrid runs the image, pinned by its
 digest, as the Instance `<project>-prod` with the add-on server's
 kubeconfig. The server installs its API (and applies its migrations) and
 publishes the add-on to the organization's workspaces when it starts; a

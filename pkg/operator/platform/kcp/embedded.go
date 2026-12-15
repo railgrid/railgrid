@@ -36,6 +36,15 @@ func (r *reconciler) reconcileEmbedded(ctx context.Context, p *operatorv1alpha1.
 	if err := r.applyAdminSecret(ctx, p, modeEmbedded, nil); err != nil {
 		return platform.Result{}, err
 	}
+	// The hub's pod mounts what has its kcp call metering. It is there
+	// before the hub is, which runs later in the same pass.
+	config, err := r.meteringConfig(ctx, p)
+	if err != nil {
+		return platform.Result{}, err
+	}
+	if _, err := r.applyMeteringShardConfig(ctx, p, config); err != nil {
+		return platform.Result{}, err
+	}
 	// The hub sub-reconciler serves kcp at this address, issues kcp's
 	// certificate for it and has the hub publish the admin kubeconfig with
 	// it as its server: all three call the same function.

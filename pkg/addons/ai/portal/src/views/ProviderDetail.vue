@@ -17,12 +17,12 @@ import { isKubeNotFound } from '@portal/portalkit/kube'
 import { Check, Loader2, Play, Plus, Trash2 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { api, errorMessage } from '../api'
-import { CLAUDE_CODE_KEYS, presetFor } from '../conn-defs'
+import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, presetFor } from '../conn-defs'
 import { endpointInputError, isValidEndpoint } from '../endpoint'
 import { failedProbe, presentModelProbeResult } from '../model-probe-result'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
 import { addonHref } from '../links'
-import { isHarness, PROVIDER_TYPE_LABELS, type ModelProvider, type ProbeResult } from '../types'
+import { isHarness, PROVIDER_TYPE_LABELS, type ModelProvider, type ProbeResult, type ProviderAuthMode } from '../types'
 import { useRead } from '../useRead'
 
 const props = defineProps<{ name: string }>()
@@ -42,17 +42,29 @@ const saveError = ref('')
 const baseURL = ref('')
 const credential = ref('')
 const secretKey = ref('')
+const antigravityMode = ref<string>(ANTIGRAVITY_CREDENTIAL_OPTIONS[0].value)
 const hydratedFor = ref('')
+function savedAntigravityMode(value: ModelProvider): string {
+  return value.authMode === 'host' ? 'host' : (value.secretKey || 'apiKey')
+}
 watch(p, value => {
-  if (!value || hydratedFor.value === value.uid) return
+  if (!value || hydratedFor.value === (value.uid ?? value.name)) return
   hydratedFor.value = value.uid ?? value.name
   baseURL.value = value.baseURL ?? ''
   secretKey.value = value.secretKey
-})
+  if (value.type === 'antigravity') antigravityMode.value = savedAntigravityMode(value)
+}, { immediate: true })
 
 const editableURL = computed(() => !harness.value && (p.value?.type === 'openai-compatible' || !!p.value?.baseURL))
 const endpointError = computed(() => editableURL.value ? endpointInputError(baseURL.value) : '')
-const changed = computed(() => !!p.value && (credential.value.trim() !== '' || (baseURL.value.trim() !== (p.value.baseURL ?? '')) || secretKey.value !== p.value.secretKey))
+const isAntigravityHost = computed(() => p.value?.type === 'antigravity' && antigravityMode.value === 'host')
+const changed = computed(() => {
+  const value = p.value
+  if (!value) return false
+  if (credential.value.trim() !== '') return true
+  if (value.type === 'antigravity') return antigravityMode.value !== savedAntigravityMode(value)
+  return baseURL.value.trim() !== (value.baseURL ?? '') || secretKey.value !== value.secretKey
+})
 
 const modelRows = computed(() => {
   const added = new Map<string, string>()
@@ -62,7 +74,10 @@ const modelRows = computed(() => {
 const statusLabel = computed(() => {
   const value = p.value
   if (!value) return ''
-  if (value.ready === true) return harness.value ? 'Credential checked' : 'Ready'
+  if (value.ready === true) {
+    if (value.authMode === 'host') return 'Host login configured'
+    return harness.value ? 'Credential checked' : 'Ready'
+  }
   if (value.ready === false) return value.reason === 'SecretUnresolved' || value.reason === 'SecretIncomplete' ? 'Needs credential' : harness.value ? 'Needs attention' : 'Not reachable'
   return 'Checking…'
 })
@@ -102,17 +117,63 @@ async function save() {
     saveError.value = 'An OpenAI-compatible provider needs its API endpoint.'
     return
   }
+  const enteredCredential = credential.value.trim()
+  if (value.type === 'antigravity') {
+    const authMode: ProviderAuthMode = antigravityMode.value === 'host' ? 'host' : 'secret'
+    const targetSecretKey = authMode === 'host' ? undefined : antigravityMode.value
+    if (authMode === 'secret' && !enteredCredential && (value.authMode === 'host' || !value.secretName || targetSecretKey !== value.secretKey)) {
+      saveError.value = 'Enter the new credential when switching authentication mode.'
+      return
+    }
+    if (antigravityMode.value === 'adc.json' && enteredCredential) {
+      try {
+        const parsed = JSON.parse(enteredCredential) as Record<string, unknown>
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.type !== 'string' || !parsed.type.trim()) throw new Error()
+      } catch {
+        saveError.value = 'This is not a valid GCP ADC JSON object. Paste the contents of application_default_credentials.json (must include a "type" field).'
+        return
+      }
+    }
+    saving.value = true
+    try {
+      if (enteredCredential) {
+        const result = await api.testProvider(props.name, { type: value.type, authMode, secretKey: targetSecretKey, credential: enteredCredential })
+        if (!result.ok) {
+          tested.value = presentModelProbeResult(result, 'test')
+          saveError.value = 'The new credential did not pass verification; nothing was saved.'
+          return
+        }
+      } else if (authMode === 'host') {
+        const result = await api.testProvider(props.name, { type: value.type, authMode })
+        if (!result.ok) {
+          tested.value = presentModelProbeResult(result, 'test')
+          saveError.value = 'The host login setting did not pass verification; nothing was saved.'
+          return
+        }
+      }
+      await api.updateProvider(value, { authMode, secretKey: targetSecretKey, credential: enteredCredential || undefined })
+      credential.value = ''
+      hydratedFor.value = ''
+      toast('info', 'Provider connection updated.')
+      await provider.reload()
+    } catch (e) {
+      saveError.value = errorMessage(e)
+    } finally {
+      saving.value = false
+    }
+    return
+  }
   saving.value = true
   try {
-    if (credential.value.trim()) {
-      const result = await api.testProvider(props.name, { type: value.type, baseURL: baseURL.value.trim() || undefined, secretKey: value.type === 'claude-code' ? secretKey.value : undefined, credential: credential.value.trim() })
+    if (enteredCredential) {
+      const result = await api.testProvider(props.name, { type: value.type, baseURL: baseURL.value.trim() || undefined, secretKey: value.type === 'claude-code' ? secretKey.value : undefined, credential: enteredCredential })
       if (!result.ok) {
         tested.value = presentModelProbeResult(result, 'test')
         saveError.value = 'The new key did not pass verification; nothing was saved.'
         return
       }
     }
-    await api.updateProvider(value, { baseURL: baseURL.value.trim(), secretKey: secretKey.value, credential: credential.value.trim() || undefined })
+    await api.updateProvider(value, { baseURL: baseURL.value.trim(), secretKey: secretKey.value, credential: enteredCredential || undefined })
     credential.value = ''
     hydratedFor.value = ''
     toast('info', 'Provider connection updated.')
@@ -183,7 +244,8 @@ async function remove(value: ModelProvider) {
               <dl class="ai-facts">
                 <div><dt>Provider</dt><dd>{{ presetFor(p).label }}</dd></div>
                 <div v-if="!editableURL && !harness"><dt>API endpoint</dt><dd><code>{{ p.endpoint }}</code></dd></div>
-                <div><dt>Secret</dt><dd><code>{{ p.secretName }}</code> · entry <code>{{ p.secretKey }}</code></dd></div>
+                <div v-if="p.authMode === 'host'"><dt>Authentication</dt><dd>Host login (edge-managed, no workspace secret)</dd></div>
+                <div v-else><dt>Secret</dt><dd><code>{{ p.secretName }}</code> · entry <code>{{ p.secretKey }}</code></dd></div>
                 <div v-if="p.lastProbeTime"><dt>Last checked</dt><dd><ResourceTimestamp :value="p.lastProbeTime" /></dd></div>
               </dl>
               <label v-if="editableURL" class="k-model-form-field">API endpoint
@@ -194,8 +256,12 @@ async function remove(value: ModelProvider) {
               <label v-if="p.type === 'claude-code'" class="k-model-form-field"><span id="ai-detail-key-label">Credential type</span>
                 <FormSelect id="ai-detail-key" v-model="secretKey" labelledby="ai-detail-key-label" :options="CLAUDE_CODE_KEYS.map(k => ({ value: k.value, label: k.label }))" :disabled="saving" />
               </label>
-              <label class="k-model-form-field">{{ harness ? 'New credential' : 'New API key' }}
-                <textarea v-if="p.type === 'codex'" v-model="credential" class="k-input ai-mono" rows="5" spellcheck="false" placeholder="Leave blank to keep the current login" :disabled="saving" />
+              <label v-else-if="p.type === 'antigravity'" class="k-model-form-field"><span id="ai-detail-key-label">Authentication mode</span>
+                <FormSelect id="ai-detail-key" v-model="antigravityMode" labelledby="ai-detail-key-label" :options="ANTIGRAVITY_CREDENTIAL_OPTIONS.map(k => ({ value: k.value, label: k.label }))" :disabled="saving" @update:model-value="credential = ''" />
+              </label>
+              <p v-if="isAntigravityHost" class="k-model-form-hint">Uses the cached <code>agy acp --login</code> session on each opted-in edge. Run <code>railgrid-agent harness login antigravity</code> on the edge machine.</p>
+              <label v-else class="k-model-form-field">{{ harness ? 'New credential' : 'New API key' }}
+                <textarea v-if="p.type === 'codex' || (p.type === 'antigravity' && antigravityMode === 'adc.json')" v-model="credential" class="k-input ai-mono" rows="5" spellcheck="false" :placeholder="p.type === 'antigravity' ? 'Leave blank to keep the current ADC JSON (or paste application_default_credentials.json)' : 'Leave blank to keep the current login'" :disabled="saving" />
                 <input v-else v-model="credential" class="k-input" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved key" :disabled="saving">
                 <span class="k-model-form-hint">Stored in this workspace and never returned to the browser.</span>
               </label>

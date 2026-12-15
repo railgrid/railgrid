@@ -46,7 +46,7 @@ limitations under the License.
 // applies and cannot watch: the init Job's ServiceAccount, Role and
 // RoleBinding, the volume claim, and an HTTPRoute when Gateway API was
 // installed after the operator started. A failed Job is run again after
-// jobRetryInterval.
+// jobrunner.RetryInterval.
 //
 // It reads the Platform's status (see package platform for what each part
 // means) and never writes to the Platform. Everything it creates is in the
@@ -95,9 +95,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
@@ -190,6 +192,12 @@ func SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&batchv1.Job{}).
+		// The HostedAddon ConfigMap of an add-on the hub hosts.
+		Owns(&corev1.ConfigMap{}).
+		// An add-on the hub hosts is served once the hub's workload runs
+		// it: the hub's rollouts reconcile the add-ons of the namespace.
+		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.addonsInNamespace), builder.WithPredicates(hubWorkload)).
+		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(r.addonsInNamespace), builder.WithPredicates(hubWorkload)).
 		// An add-on waits for the add-ons it requires to be Available: one
 		// of them changing reconciles the ones that require it.
 		Watches(&operatorv1alpha1.PlatformAddon{}, handler.EnqueueRequestsFromMapFunc(r.dependents)).
@@ -210,6 +218,11 @@ func SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return b.Complete(r)
 }
+
+// hubWorkload selects the hub's Deployment or StatefulSet.
+var hubWorkload = predicate.NewPredicateFuncs(func(obj client.Object) bool {
+	return obj.GetLabels()[resources.LabelComponent] == resources.ComponentHub
+})
 
 // addonsInNamespace maps an object to every PlatformAddon in its namespace.
 func (r *Reconciler) addonsInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -316,6 +329,13 @@ type pass struct {
 	// optionalAvailable holds the sorted names of optional add-ons on the
 	// same Platform whose exports are published. Set by the requirements step.
 	optionalAvailable []string
+	// placement is where the add-on is served and is to be. Set before the
+	// init step, whose URL it decides.
+	placement placement
+	// addonEndpointCA is the Secret of the Platform's add-on endpoint CA
+	// when the add-on issues add-on Instances' certificates from it and the
+	// CA exists; empty otherwise. Set by the server step.
+	addonEndpointCA string
 }
 
 // step is how one step of a pass ended. after, when set, asks for another
@@ -379,6 +399,10 @@ func (r *Reconciler) reconcile(ctx context.Context, addon *operatorv1alpha1.Plat
 		return result(requirements, database), nil
 	}
 
+	// Where the add-on is served decides the URL init registers.
+	if err := r.observePlacement(ctx, p); err != nil {
+		return r.failed(ctx, p, err, initialized, available)
+	}
 	init, err := r.reconcileInit(ctx, p)
 	if err != nil {
 		return r.failed(ctx, p, err, initialized, available)
@@ -388,7 +412,11 @@ func (r *Reconciler) reconcile(ctx context.Context, addon *operatorv1alpha1.Plat
 		return result(requirements, init), nil
 	}
 
-	server, err := r.reconcileServer(ctx, p)
+	serve := r.reconcileServer
+	if p.placement.hub {
+		serve = r.reconcileHosted
+	}
+	server, err := serve(ctx, p)
 	if err != nil {
 		return r.failed(ctx, p, err, available)
 	}

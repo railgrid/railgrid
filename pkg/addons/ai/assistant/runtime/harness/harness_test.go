@@ -677,6 +677,10 @@ func TestConfiguration(t *testing.T) {
 	apiKey := claude()
 	apiKey.SecretKey = aiv1alpha1.SecretKeyAPIKey
 	codex := resolve.Settings{Model: "codex", Type: aiv1alpha1.ModelProviderCodex, APIKey: "{}"}
+	agyHost := resolve.Settings{Model: "agy-host", Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost}
+	agyHostWithSecret := resolve.Settings{Model: "agy-host-bad", Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost, APIKey: "oops"}
+	agyAPIKey := resolve.Settings{Model: "agy-key", Type: aiv1alpha1.ModelProviderAntigravity, SecretKey: aiv1alpha1.SecretKeyAPIKey, APIKey: "AIza"}
+	agyADC := resolve.Settings{Model: "agy-adc", Type: aiv1alpha1.ModelProviderAntigravity, SecretKey: aiv1alpha1.SecretKeyADC, APIKey: `{"type":"service_account"}`}
 	chat := resolve.Settings{Model: "gpt", Type: aiv1alpha1.ModelProviderOpenAI, APIKey: "k"}
 	for _, tc := range []struct {
 		name    string
@@ -688,6 +692,10 @@ func TestConfiguration(t *testing.T) {
 	}{
 		{name: "claude api key", model: apiKey, config: config(), kind: runnerharness.CredentialClaudeAPIKey, harness: "claude-code"},
 		{name: "codex", model: codex, config: config(), kind: runnerharness.CredentialCodexAuth, harness: "codex"},
+		{name: "antigravity host", model: agyHost, config: config(), kind: runnerharness.CredentialAntigravityHost, harness: "antigravity"},
+		{name: "antigravity host rejects secret", model: agyHostWithSecret, config: config(), fails: true},
+		{name: "antigravity apikey", model: agyAPIKey, config: config(), kind: runnerharness.CredentialAntigravityAPIKey, harness: "antigravity"},
+		{name: "antigravity adc", model: agyADC, config: config(), kind: runnerharness.CredentialAntigravityADC, harness: "antigravity"},
 		{name: "an API model", model: chat, config: config(), fails: true},
 		{name: "no configuration", model: claude(), config: nil, fails: true},
 		{name: "another harness", model: claude(), config: Config{Edge: client.EdgeRef{Cluster: "c1", Edge: "e", Harness: "codex"}}, fails: true},

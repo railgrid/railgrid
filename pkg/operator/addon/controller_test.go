@@ -48,6 +48,7 @@ import (
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/catalog"
+	"github.com/railgrid/railgrid/pkg/operator/jobrunner"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -1020,7 +1021,7 @@ func TestInitFailureIsReportedAndRetried(t *testing.T) {
 	h.reconcile("edges")
 	job := h.oneJob(componentInit)
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: job.Name + "-x", Labels: map[string]string{jobNameLabel: job.Name}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: job.Name + "-x", Labels: map[string]string{jobrunner.NameLabel: job.Name}},
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
 			Name: "init", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: "this workspace has no Addon \"edges\"\n"}},
 		}}},
@@ -1030,8 +1031,8 @@ func TestInitFailureIsReportedAndRetried(t *testing.T) {
 	}
 	h.finish(job, batchv1.JobFailed)
 
-	if result := h.reconcile("edges"); result.RequeueAfter != jobRetryInterval {
-		t.Fatalf("a failed Job is run again after %s, got %v", jobRetryInterval, result)
+	if result := h.reconcile("edges"); result.RequeueAfter != jobrunner.RetryInterval {
+		t.Fatalf("a failed Job is run again after %s, got %v", jobrunner.RetryInterval, result)
 	}
 	condition := h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonInitFailed)
 	for _, want := range []string{job.Name, "BackoffLimitExceeded", `this workspace has no Addon "edges"`} {
@@ -1044,13 +1045,13 @@ func TestInitFailureIsReportedAndRetried(t *testing.T) {
 	}
 
 	// Later the failed Job is deleted, and the pass after that makes it anew.
-	h.now = h.now.Add(jobRetryInterval + time.Second)
+	h.now = h.now.Add(jobrunner.RetryInterval + time.Second)
 	h.reconcile("edges")
 	if len(h.jobs(componentInit)) != 0 {
 		t.Fatal("the failed Job was not deleted for its retry")
 	}
 	h.reconcile("edges")
-	if again := h.oneJob(componentInit); again.Name != job.Name || finishedCondition(again) != nil {
+	if again := h.oneJob(componentInit); again.Name != job.Name || jobrunner.Finished(again) != nil {
 		t.Fatalf("the retry is Job %s", again.Name)
 	}
 	h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonInitRunning)
@@ -1101,12 +1102,15 @@ func TestInfrastructureNeedsAReadyRuntimeCluster(t *testing.T) {
 		return &operatorv1alpha1.RuntimeCluster{
 			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "runtime", Generation: 4},
 			Spec: operatorv1alpha1.RuntimeClusterSpec{
-				KubeconfigSecretRef: operatorv1alpha1.SecretKeyReference{Name: "runtime-kubeconfig", Key: "value"},
+				KubeconfigSecretRef: &operatorv1alpha1.SecretKeyReference{Name: "runtime-kubeconfig", Key: "value"},
 				Gateway: &operatorv1alpha1.RuntimeClusterGateway{
 					Name: "apps", Namespace: "gateways", AppBaseDomain: "apps.example.com", PublicPort: ptr.To[int32](8443),
 				},
 			},
-			Status: operatorv1alpha1.RuntimeClusterStatus{Conditions: readyCondition(4, status)},
+			Status: operatorv1alpha1.RuntimeClusterStatus{
+				Conditions:          readyCondition(4, status),
+				KubeconfigSecretRef: &operatorv1alpha1.SecretKeyReference{Name: "runtime-kubeconfig", Key: "value"},
+			},
 		}
 	}
 
@@ -1129,6 +1133,16 @@ func TestInfrastructureNeedsAReadyRuntimeCluster(t *testing.T) {
 		h.wantCondition("infrastructure", requirements, metav1.ConditionFalse, ReasonRuntimeClusterNotReady)
 		if len(h.jobs(componentInit)) != 0 {
 			t.Fatal("init ran without a runtime cluster")
+		}
+	})
+	t.Run("ready without a kubeconfig in its status", func(t *testing.T) {
+		c := cluster(metav1.ConditionTrue)
+		c.Status.KubeconfigSecretRef = nil
+		h := newHarness(t, testAddon("infrastructure", withRef), c)
+		h.reconcile("infrastructure")
+		condition := h.wantCondition("infrastructure", requirements, metav1.ConditionFalse, ReasonRuntimeClusterNotReady)
+		if !strings.Contains(condition.Message, "status.kubeconfigSecretRef") {
+			t.Fatalf("unexpected message: %s", condition.Message)
 		}
 	})
 	t.Run("ready", func(t *testing.T) {
@@ -1176,6 +1190,63 @@ func TestInfrastructureNeedsAReadyRuntimeCluster(t *testing.T) {
 		h.get("railgrid-addon-infrastructure", deployment)
 		if deployment.Spec.Template.Annotations[secretsHashAnnotation] == before {
 			t.Fatal("a changed runtime kubeconfig did not change the pod template")
+		}
+	})
+	t.Run("add-on Gateway and endpoint CA", func(t *testing.T) {
+		c := cluster(metav1.ConditionTrue)
+		c.Spec.AddonGateway = &operatorv1alpha1.RuntimeClusterAddonGateway{
+			Name: "addons", Namespace: "envoy", BaseDomain: "addons.example.com", Port: ptr.To[int32](9443),
+		}
+		caName := testPlatform + "-addon-endpoint-ca"
+		h := newHarness(t, testAddon("infrastructure", withRef), c,
+			secret("runtime-kubeconfig", map[string]string{"value": "runtime"}))
+		h.reconcile("infrastructure")
+		h.completeInit("infrastructure")
+		h.reconcile("infrastructure")
+
+		deployment := &appsv1.Deployment{}
+		h.get("railgrid-addon-infrastructure", deployment)
+		env := envOf(deployment.Spec.Template.Spec.Containers[0])
+		for name, want := range map[string]string{
+			"RAILGRID_ADDON_GATEWAY_NAME":      "addons",
+			"RAILGRID_ADDON_GATEWAY_NAMESPACE": "envoy",
+			"RAILGRID_ADDON_BASE_DOMAIN":       "addons.example.com",
+			"RAILGRID_ADDON_PUBLIC_PORT":       "9443",
+		} {
+			if env[name].Value != want {
+				t.Fatalf("%s=%q, want %q", name, env[name].Value, want)
+			}
+		}
+		// No CA yet: nothing is mounted, and the add-on says why each
+		// add-on Instance cannot run.
+		if _, set := env["RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE"]; set {
+			t.Fatal("the endpoint CA is named before the Platform has one")
+		}
+
+		// The Platform's CA arrives: it is mounted, named, and rolls the pods.
+		before := deployment.Spec.Template.Annotations[secretsHashAnnotation]
+		if err := h.client.Create(t.Context(), secret(caName, map[string]string{"tls.crt": "cert", "tls.key": "key", "ca.crt": "cert"})); err != nil {
+			t.Fatal(err)
+		}
+		h.reconcile("infrastructure")
+		h.get("railgrid-addon-infrastructure", deployment)
+		pod := deployment.Spec.Template.Spec
+		env = envOf(pod.Containers[0])
+		if env["RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE"].Value != "/etc/railgrid/addon-endpoint-ca/tls.crt" ||
+			env["RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE"].Value != "/etc/railgrid/addon-endpoint-ca/tls.key" {
+			t.Fatalf("endpoint CA env: %v / %v", env["RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE"], env["RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE"])
+		}
+		var mounted bool
+		for _, volume := range pod.Volumes {
+			if volume.Secret != nil && volume.Secret.SecretName == caName {
+				mounted = len(volume.Secret.Items) == 2
+			}
+		}
+		if !mounted {
+			t.Fatalf("the endpoint CA is not mounted with its key: %+v", pod.Volumes)
+		}
+		if deployment.Spec.Template.Annotations[secretsHashAnnotation] == before {
+			t.Fatal("the endpoint CA's arrival did not change the pod template")
 		}
 	})
 }

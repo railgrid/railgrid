@@ -17,6 +17,7 @@ limitations under the License.
 package hub
 
 import (
+	"github.com/railgrid/railgrid/pkg/addons/sdk/module"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy/quota"
 )
 
@@ -43,6 +44,26 @@ type Options struct {
 	// root:railgrid:system:addons:<name>; every team workspace binds the one
 	// APIExport its init publishes there.
 	CoreAddons []string
+	// AddonModules are the add-ons this binary carries and can host: what
+	// --hosted-addons may name. Set by the binary, not a flag.
+	AddonModules []module.Module
+	// HostedAddons names the add-ons the hub runs itself, each mounted on
+	// the root API server at /services/<name> next to the hub's own virtual
+	// workspaces, instead of on a server of its own. Every one must be in
+	// AddonModules and have a kubeconfig in HostedAddonKubeconfigs; the
+	// add-on's EndpointSlice names <BackendURL>/services/<name>.
+	HostedAddons []string
+	// HostedAddonKubeconfigs is, per hosted add-on, the kubeconfig its init
+	// wrote: the add-on's own identity in its workspace. A hosted add-on
+	// acts as itself, never as the hub.
+	HostedAddonKubeconfigs map[string]string
+	// AddonKCPClientCAFile is the CA of the client certificate kcp presents
+	// when it forwards a request to an add-on (kcp's
+	// --virtual-resource-endpoint-client-cert-file). The root API server asks
+	// for that certificate, and believes who a hosted add-on's request says
+	// it is from only over a connection that presents it. Required with
+	// HostedAddons.
+	AddonKCPClientCAFile string
 	// ExternalKCPKubeconfig is the admin kubeconfig of an external kcp. The
 	// hub needs kcp: either this or EmbeddedKCP must be set.
 	ExternalKCPKubeconfig string

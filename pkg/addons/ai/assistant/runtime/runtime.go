@@ -90,9 +90,10 @@ type Hydrated struct {
 
 // ToolCall is a call a model asked for. Arguments is the model's JSON text.
 type ToolCall struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Arguments        string `json:"arguments"`
+	ThoughtSignature string `json:"thoughtSignature,omitempty"`
 }
 
 // Turn names the turn a runtime works on.
@@ -264,6 +265,12 @@ type Sink interface {
 // type assertion; a Sink without it is not told.
 type EventSink interface {
 	Event(ctx context.Context, typ assistant.EventType, data json.RawMessage) error
+}
+
+// NoticeSink is a Sink that records a turn notice in the transcript. A
+// runtime asks for it with a type assertion; a Sink without it is not told.
+type NoticeSink interface {
+	Notice(ctx context.Context, text string) error
 }
 
 // Runtime executes turns.

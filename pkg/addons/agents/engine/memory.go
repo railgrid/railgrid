@@ -40,12 +40,23 @@ const (
 	maxMemoryList = 50
 )
 
-// memoryTools is a Source of the memory tools of one Agent.
-func memoryTools(s store.Store, cluster, agentUID string) tools.Source {
+// memoryTools is a Source of the memory tools of one Agent. When ownerUser is
+// non-empty (a private chat thread), writes and deletes are strictly scoped to
+// that user's private memory while memory_list can inspect both private and
+// read-only shared notes.
+func memoryTools(s store.Store, cluster, agentUID, ownerUser string) tools.Source {
+	saveDesc := "Save a durable memory note (a short title and a body) you recall in later conversations and runs. Pass the id of a note to replace it."
+	listDesc := "List your memory notes, most recently updated first, with their ids."
+	forgetDesc := "Delete one of your memory notes, by its id."
+	if ownerUser != "" {
+		saveDesc = "Save a private memory note for this user (a short title and a body) recalled only in their private conversations. Pass the id of one of their private notes to replace it."
+		listDesc = "List this user's private memory notes and shared workspace notes (shared notes are read-only from private threads), most recently updated first, with their ids."
+		forgetDesc = "Delete one of this user's private memory notes, by its id (shared workspace notes cannot be deleted from a private thread)."
+	}
 	return tools.Static(
 		tools.Tool{
 			Name:        memorySave,
-			Description: "Save a durable memory note (a short title and a body) you recall in later conversations and runs. Pass the id of a note to replace it.",
+			Description: saveDesc,
 			Schema: json.RawMessage(`{"type":"object","properties":{` +
 				`"title":{"type":"string","description":"short title"},` +
 				`"body":{"type":"string","description":"the note, markdown"},` +
@@ -61,7 +72,15 @@ func memoryTools(s store.Store, cluster, agentUID string) tools.Source {
 				if args.Title == "" || args.Body == "" {
 					return "", errors.New("title and body are required")
 				}
-				saved, err := s.PutMemory(ctx, cluster, agentUID, store.Memory{ID: strings.TrimSpace(args.ID), Title: clip(args.Title, 200), Body: clip(args.Body, maxMemoryBody)})
+				saved, err := s.PutMemory(ctx, cluster, agentUID, store.Memory{
+					OwnerUser: ownerUser,
+					ID:        strings.TrimSpace(args.ID),
+					Title:     clip(args.Title, 200),
+					Body:      clip(args.Body, maxMemoryBody),
+				})
+				if errors.Is(err, store.ErrNotFound) {
+					return "", fmt.Errorf("there is no editable note %s in this scope", args.ID)
+				}
 				if err != nil {
 					return "", err
 				}
@@ -70,11 +89,15 @@ func memoryTools(s store.Store, cluster, agentUID string) tools.Source {
 		},
 		tools.Tool{
 			Name:        memoryList,
-			Description: "List your memory notes, most recently updated first, with their ids.",
+			Description: listDesc,
 			Effect:      assistant.ToolRead,
 			Approval:    tools.ApprovalNever,
 			Exec: func(ctx context.Context, _ json.RawMessage) (string, error) {
-				notes, err := s.ListMemories(ctx, cluster, agentUID, maxMemoryList)
+				notes, err := s.ListMemories(ctx, cluster, agentUID, store.MemoryQuery{
+					OwnerUser:     ownerUser,
+					IncludeShared: ownerUser != "",
+					Limit:         maxMemoryList,
+				})
 				if err != nil {
 					return "", err
 				}
@@ -83,14 +106,22 @@ func memoryTools(s store.Store, cluster, agentUID string) tools.Source {
 				}
 				var b strings.Builder
 				for _, n := range notes {
-					fmt.Fprintf(&b, "## %s (id %s)\n%s\n\n", n.Title, n.ID, clip(n.Body, 1500))
+					scopeLabel := ""
+					if ownerUser != "" {
+						if n.OwnerUser != "" {
+							scopeLabel = " [private]"
+						} else {
+							scopeLabel = " [shared, read-only]"
+						}
+					}
+					fmt.Fprintf(&b, "## %s (id %s%s)\n%s\n\n", n.Title, n.ID, scopeLabel, clip(n.Body, 1500))
 				}
 				return strings.TrimSpace(b.String()), nil
 			},
 		},
 		tools.Tool{
 			Name:        memoryForget,
-			Description: "Delete one of your memory notes, by its id.",
+			Description: forgetDesc,
 			Schema:      json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"the note's id"}},"required":["id"]}`),
 			Effect:      assistant.ToolWrite,
 			Approval:    tools.ApprovalNever,
@@ -99,8 +130,11 @@ func memoryTools(s store.Store, cluster, agentUID string) tools.Source {
 				if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.ID) == "" {
 					return "", errors.New("id is required")
 				}
-				err := s.DeleteMemory(ctx, cluster, agentUID, strings.TrimSpace(args.ID))
+				err := s.DeleteMemory(ctx, cluster, agentUID, ownerUser, strings.TrimSpace(args.ID))
 				if errors.Is(err, store.ErrNotFound) {
+					if ownerUser != "" {
+						return "", fmt.Errorf("there is no private note %s", args.ID)
+					}
 					return "", fmt.Errorf("there is no note %s", args.ID)
 				}
 				if err != nil {

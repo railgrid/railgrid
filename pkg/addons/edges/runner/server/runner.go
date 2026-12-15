@@ -61,12 +61,13 @@ const (
 	serverReadHeaderTimeout = 10 * time.Second
 	serverIdleTimeout       = 2 * time.Minute
 
-	// This is the blocker that runner/v1 wrote when Close cancelled an
-	// adapter. Keep it exact because the v1 -> v2 migration only reopens this
-	// ambiguous receipt when the rest of the durable state proves that no
-	// operator cancellation was requested.
+	// legacyShutdownCancellationBlocker is the blocker that runner/v1 wrote when
+	// Close cancelled an adapter. Keep it exact because the v1 -> v2 migration
+	// only reopens this ambiguous receipt when the rest of the durable state
+	// proves that no operator cancellation was requested.
 	legacyShutdownCancellationBlocker = "harness exited after cancellation"
 	shutdownBlocker                   = "runner shut down while harness was active; reconcile the existing harness session before resuming"
+	hostAuthProbeTimeout              = 10 * time.Second
 )
 
 // Runner is the generic local execution service. It owns protocol state and
@@ -91,14 +92,17 @@ type Runner struct {
 	// permissions holds each live attempt's permission gate, by attempt ID.
 	// Like credentials it is in-process only: it is the waiting state of a
 	// running child, and a restart takes the child with it.
-	permissions  map[string]*permissionGate
-	wg           sync.WaitGroup
-	listener     net.Listener
-	closed       bool
-	closeDone    chan struct{}
-	closeErr     error
-	shutdown     map[string]struct{}
-	capabilities runner.Capabilities
+	permissions        map[string]*permissionGate
+	wg                 sync.WaitGroup
+	listener           net.Listener
+	closed             bool
+	closeDone          chan struct{}
+	closeErr           error
+	shutdown           map[string]struct{}
+	capabilities       runner.Capabilities
+	hostAuthCtx        context.Context
+	hostAuthCancel     context.CancelFunc
+	hostAuthRefreshing bool
 	// lastPurge paces the retention sweep (retention.go).
 	lastPurge time.Time
 }
@@ -206,11 +210,12 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		capabilities.Reasons = []string{reason}
 		harnessReasons = append(harnessReasons, reason)
 	}
-	capabilities.Harnesses = []runner.HarnessCapability{{Name: info.Name, Version: info.Version, Ready: probeErr == nil && info.Ready && len(info.Reasons) == 0, Reasons: harnessReasons}}
+	capabilities.Harnesses = []runner.HarnessCapability{{Name: info.Name, Version: info.Version, Ready: probeErr == nil && info.Ready && len(info.Reasons) == 0, HostAuth: info.HostAuth, Reasons: harnessReasons}}
 	capabilities.Reasons = append(capabilities.Reasons, info.Reasons...)
 	if !info.Ready && probeErr == nil && len(info.Reasons) == 0 {
 		capabilities.Reasons = append(capabilities.Reasons, "harness is not ready")
 	}
+	hostAuthCtx, hostAuthCancel := context.WithCancel(context.Background())
 	r := &Runner{
 		cleanupSlots:    make(chan struct{}, 2),
 		environmentStop: make(chan struct{}),
@@ -226,12 +231,16 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		closeDone:       make(chan struct{}),
 		shutdown:        map[string]struct{}{},
 		capabilities:    capabilities,
+		hostAuthCtx:     hostAuthCtx,
+		hostAuthCancel:  hostAuthCancel,
 	}
 	if err := store.pruneJournals(state); err != nil {
+		hostAuthCancel()
 		_ = lock.Close()
 		return nil, err
 	}
 	if err := r.recoverLocked(); err != nil {
+		hostAuthCancel()
 		_ = store.closeJournals()
 		_ = lock.Close()
 		return nil, err
@@ -241,6 +250,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		log.Printf("retention: dropped %d expired attempt(s) at startup", removed)
 	}
 	if err := r.persistLocked(); err != nil {
+		hostAuthCancel()
 		_ = store.closeJournals()
 		_ = lock.Close()
 		return nil, err
@@ -264,11 +274,52 @@ func NewServer(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	return New(cfg, adapter)
 }
 
-// Capabilities returns a copy of the current discovery document.
+// Capabilities returns a copy of the current discovery document without
+// blocking on host-auth subprocess probes. When host-managed authentication is
+// enabled, callers receive the cached state immediately while at most one
+// coalesced background refresh runs when needed.
 func (r *Runner) Capabilities() runner.Capabilities {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.capabilitiesLocked()
+	c := r.capabilitiesLocked()
+	shouldRefresh := !r.closed && !r.hostAuthRefreshing &&
+		len(r.capabilities.Harnesses) == 1 &&
+		r.capabilities.Harnesses[0].HostAuth != "" &&
+		r.capabilities.Harnesses[0].HostAuth != "disabled"
+	if shouldRefresh {
+		if _, ok := r.adapter.(harness.HostAuthProber); ok {
+			r.hostAuthRefreshing = true
+			r.wg.Add(1)
+		} else {
+			shouldRefresh = false
+		}
+	}
+	r.mu.Unlock()
+	if shouldRefresh {
+		go r.refreshHostAuth()
+	}
+	return c
+}
+
+func (r *Runner) refreshHostAuth() {
+	defer r.wg.Done()
+	prober, ok := r.adapter.(harness.HostAuthProber)
+	if !ok {
+		r.mu.Lock()
+		r.hostAuthRefreshing = false
+		r.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.hostAuthCtx, hostAuthProbeTimeout)
+	state := prober.ProbeHostAuth(ctx)
+	cancel()
+
+	r.mu.Lock()
+	r.hostAuthRefreshing = false
+	if !r.closed && state != "" && len(r.capabilities.Harnesses) == 1 &&
+		r.capabilities.Harnesses[0].HostAuth != "" && r.capabilities.Harnesses[0].HostAuth != "disabled" {
+		r.capabilities.Harnesses[0].HostAuth = state
+	}
+	r.mu.Unlock()
 }
 
 func (r *Runner) capabilitiesLocked() runner.Capabilities {
@@ -345,6 +396,9 @@ func (r *Runner) Close() error {
 		return err
 	}
 	r.closed = true
+	if r.hostAuthCancel != nil {
+		r.hostAuthCancel()
+	}
 	close(r.environmentStop)
 	for attemptID, cancel := range r.running {
 		r.shutdown[attemptID] = struct{}{}
@@ -375,8 +429,12 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 	}
 	if request.ReasoningEffort != "" {
 		name := request.RequiredHarness
-		if advertised := r.Capabilities().Harnesses; name == "" && len(advertised) == 1 {
-			name = advertised[0].Name
+		if name == "" {
+			r.mu.Lock()
+			if len(r.capabilities.Harnesses) == 1 {
+				name = r.capabilities.Harnesses[0].Name
+			}
+			r.mu.Unlock()
 		}
 		if err := harness.ValidateReasoningEffort(name, request.ReasoningEffort); err != nil {
 			return runner.Receipt{}, protocolError(runner.ErrorInvalidRequest, false, err.Error(), nil)
@@ -1868,27 +1926,40 @@ func harnessCredentialOf(value *runner.HarnessCredential) (harness.Credential, e
 	}
 	kind := harness.CredentialKind(strings.TrimSpace(value.Kind))
 	switch kind {
-	case harness.CredentialClaudeOAuth, harness.CredentialClaudeAPIKey, harness.CredentialCodexAuth:
+	case harness.CredentialClaudeOAuth, harness.CredentialClaudeAPIKey, harness.CredentialCodexAuth,
+		harness.CredentialAntigravityAPIKey, harness.CredentialAntigravityADC, harness.CredentialAntigravityHost:
 	default:
 		return harness.Credential{}, fmt.Errorf("harnessCredential kind %q is not supported", value.Kind)
 	}
 	raw := strings.TrimSpace(value.Value)
-	if raw == "" {
-		return harness.Credential{}, errors.New("harnessCredential value is empty")
-	}
-	if len(raw) > maxHarnessCredentialBytes {
-		return harness.Credential{}, errors.New("harnessCredential value is oversized")
-	}
-	// A NUL cannot survive either channel the adapters use (an environment
-	// value or a JSON file), and a value carrying one would be silently
-	// truncated into something that authenticates as nobody. Newlines are
-	// legal inside a Codex session file and refused for the env-injected
-	// kinds, where they would truncate the variable.
-	if strings.ContainsRune(raw, 0) {
-		return harness.Credential{}, errors.New("harnessCredential value contains a NUL")
-	}
-	if kind != harness.CredentialCodexAuth && strings.ContainsAny(raw, "\r\n") {
-		return harness.Credential{}, errors.New("harnessCredential value contains invalid whitespace")
+	if kind == harness.CredentialAntigravityHost {
+		if raw != "" {
+			return harness.Credential{}, errors.New("antigravity-host credential must not carry a secret value")
+		}
+	} else {
+		if raw == "" {
+			return harness.Credential{}, errors.New("harnessCredential value is empty")
+		}
+		if len(raw) > maxHarnessCredentialBytes {
+			return harness.Credential{}, errors.New("harnessCredential value is oversized")
+		}
+		// A NUL cannot survive either channel the adapters use (an environment
+		// value or a JSON file), and a value carrying one would be silently
+		// truncated into something that authenticates as nobody. Newlines are
+		// legal inside JSON session/ADC files and refused for the env-injected
+		// kinds, where they would truncate the variable.
+		if strings.ContainsRune(raw, 0) {
+			return harness.Credential{}, errors.New("harnessCredential value contains a NUL")
+		}
+		if kind != harness.CredentialCodexAuth && kind != harness.CredentialAntigravityADC && strings.ContainsAny(raw, "\r\n") {
+			return harness.Credential{}, errors.New("harnessCredential value contains invalid whitespace")
+		}
+		if kind == harness.CredentialAntigravityADC {
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(raw), &doc); err != nil || doc == nil {
+				return harness.Credential{}, errors.New("antigravity-adc credential must be a JSON object")
+			}
+		}
 	}
 	environment, err := credentialEnvironmentOf(value.Environment)
 	if err != nil {

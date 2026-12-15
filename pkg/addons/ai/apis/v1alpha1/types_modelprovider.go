@@ -27,12 +27,13 @@ import (
 //   - API endpoints: openai-compatible (anything serving OpenAI's API and
 //     GET /models), openai, anthropic and google. A base URL and an API key;
 //     the add-on asks the endpoint which models it serves.
-//   - Coding-harness credentials: claude-code and codex. A subscription login
-//     a coding harness on an edge machine runs as. There is no endpoint to
-//     ask, so the add-on checks only that the Secret holds one in the right
-//     shape.
+//   - Coding-harness credentials: claude-code, codex, and antigravity. A
+//     subscription login, API key, or GCP ADC a coding harness on an edge
+//     machine runs as. There is no endpoint to ask, so the add-on checks only
+//     that the Secret holds one in the right shape (or, for antigravity with
+//     authMode=host, that no Secret is needed).
 //
-// +kubebuilder:validation:Enum=openai-compatible;openai;anthropic;google;claude-code;codex
+// +kubebuilder:validation:Enum=openai-compatible;openai;anthropic;google;claude-code;codex;antigravity
 type ModelProviderType string
 
 const (
@@ -47,22 +48,42 @@ const (
 	// ModelProviderCodex is a Codex login: the Secret entry auth.json, Codex's
 	// login session file.
 	ModelProviderCodex ModelProviderType = "codex"
+	// ModelProviderAntigravity is an Antigravity CLI ACP harness provider:
+	// Secret entry apiKey (default), adc.json (GCP Application Default
+	// Credentials), or authMode=host (edge-managed login on opted-in edges).
+	ModelProviderAntigravity ModelProviderType = "antigravity"
+)
+
+// ModelProviderAuthMode selects how a harness ModelProvider authenticates.
+//
+// +kubebuilder:validation:Enum=secret;host
+type ModelProviderAuthMode string
+
+const (
+	// ModelProviderAuthSecret reads credentials from spec.secretRef (default).
+	ModelProviderAuthSecret ModelProviderAuthMode = "secret"
+	// ModelProviderAuthHost uses an edge-managed Antigravity login on edges
+	// that explicitly opted into hostAuthHarnesses.
+	ModelProviderAuthHost ModelProviderAuthMode = "host"
 )
 
 // Secret entries a ModelProvider reads when spec.secretRef.key is empty.
 const (
-	// SecretKeyAPIKey is an API endpoint's key, and Claude Code's API key.
+	// SecretKeyAPIKey is an API endpoint's key, Claude Code's API key, and
+	// Antigravity's default Gemini API key.
 	SecretKeyAPIKey = "apiKey"
 	// SecretKeyOAuthToken is a Claude Code subscription token.
 	SecretKeyOAuthToken = "oauthToken"
 	// SecretKeyCodexAuth is a Codex login session file.
 	SecretKeyCodexAuth = "auth.json"
+	// SecretKeyADC is a Google Cloud Application Default Credentials JSON file.
+	SecretKeyADC = "adc.json"
 )
 
 // Harness reports whether t is a coding-harness credential rather than an
 // API endpoint.
 func (t ModelProviderType) Harness() bool {
-	return t == ModelProviderClaudeCode || t == ModelProviderCodex
+	return t == ModelProviderClaudeCode || t == ModelProviderCodex || t == ModelProviderAntigravity
 }
 
 // DefaultBaseURL is where a type is served when spec.baseURL is empty, or ""
@@ -104,13 +125,22 @@ type ModelProvider struct {
 // ModelProviderSpec is the endpoint and the credential.
 //
 // +kubebuilder:validation:XValidation:rule="self.type != 'openai-compatible' || (has(self.baseURL) && size(self.baseURL) > 0)",message="spec.baseURL is required for an openai-compatible provider"
-// +kubebuilder:validation:XValidation:rule="!(self.type in ['claude-code', 'codex']) || !has(self.baseURL) || size(self.baseURL) == 0",message="a coding-harness credential has no baseURL"
-// +kubebuilder:validation:XValidation:rule="self.type != 'claude-code' || !has(self.secretRef.key) || self.secretRef.key in ['oauthToken', 'apiKey']",message="a claude-code credential is the Secret entry oauthToken or apiKey"
-// +kubebuilder:validation:XValidation:rule="self.type != 'codex' || !has(self.secretRef.key) || self.secretRef.key == 'auth.json'",message="a codex credential is the Secret entry auth.json"
+// +kubebuilder:validation:XValidation:rule="!(self.type in ['claude-code', 'codex', 'antigravity']) || !has(self.baseURL) || size(self.baseURL) == 0",message="a coding-harness credential has no baseURL"
+// +kubebuilder:validation:XValidation:rule="!has(self.authMode) || self.authMode != 'host' || self.type == 'antigravity'",message="authMode 'host' is only supported for antigravity"
+// +kubebuilder:validation:XValidation:rule="(has(self.authMode) && self.authMode == 'host') ? !has(self.secretRef) : has(self.secretRef)",message="spec.secretRef is required unless authMode is 'host', and forbidden when authMode is 'host'"
+// +kubebuilder:validation:XValidation:rule="self.type != 'claude-code' || !has(self.secretRef) || !has(self.secretRef.key) || self.secretRef.key in ['oauthToken', 'apiKey']",message="a claude-code credential is the Secret entry oauthToken or apiKey"
+// +kubebuilder:validation:XValidation:rule="self.type != 'codex' || !has(self.secretRef) || !has(self.secretRef.key) || self.secretRef.key == 'auth.json'",message="a codex credential is the Secret entry auth.json"
+// +kubebuilder:validation:XValidation:rule="self.type != 'antigravity' || !has(self.secretRef) || !has(self.secretRef.key) || self.secretRef.key in ['apiKey', 'adc.json']",message="an antigravity Secret credential is the Secret entry apiKey or adc.json"
 type ModelProviderSpec struct {
 	// Type says what the provider is and how it is called.
 	// +required
 	Type ModelProviderType `json:"type"`
+
+	// AuthMode selects how a harness ModelProvider authenticates. Empty
+	// ("secret") reads credentials from secretRef; "host" uses an edge-managed
+	// login on edges that opted into hostAuthHarnesses (antigravity only).
+	// +optional
+	AuthMode ModelProviderAuthMode `json:"authMode,omitempty"`
 
 	// BaseURL is the API root, e.g. https://api.openai.com/v1. Empty is the
 	// type's own endpoint; an openai-compatible provider has none and needs
@@ -120,15 +150,25 @@ type ModelProviderSpec struct {
 	// +kubebuilder:validation:Pattern=`^(https?://[^\s]+)?$`
 	BaseURL string `json:"baseURL,omitempty"`
 
-	// SecretRef is the Secret entry holding the credential. The key defaults
-	// to apiKey, oauthToken for claude-code and auth.json for codex.
-	// +required
-	SecretRef SecretKeyRef `json:"secretRef"`
+	// SecretRef is the Secret entry holding the credential. Required unless
+	// authMode is "host", and forbidden when authMode is "host". The key
+	// defaults to apiKey (and antigravity), oauthToken for claude-code, and
+	// auth.json for codex.
+	// +optional
+	SecretRef *SecretKeyRef `json:"secretRef,omitempty"`
 }
 
-// SecretKey is the Secret entry the credential is read from.
+// HostAuth reports whether the provider uses an edge-managed host login.
+func (s ModelProviderSpec) HostAuth() bool {
+	return s.Type == ModelProviderAntigravity && s.AuthMode == ModelProviderAuthHost
+}
+
+// SecretKey is the Secret entry the credential is read from, or "" for host auth.
 func (s ModelProviderSpec) SecretKey() string {
-	if s.SecretRef.Key != "" {
+	if s.HostAuth() {
+		return ""
+	}
+	if s.SecretRef != nil && s.SecretRef.Key != "" {
 		return s.SecretRef.Key
 	}
 	switch s.Type {

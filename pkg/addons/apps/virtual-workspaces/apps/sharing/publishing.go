@@ -18,7 +18,7 @@ package sharing
 
 // Publishing: who may open the production app. The policy is the Project's
 // spec.sharing.publishing.mode; the reconciler lays it onto the production
-// Instance's access input. App Studio's vocabulary is kept: "public" is
+// Instance's access input. "public" is
 // anyone with the link, "restricted" the workspace's members and the people
 // it was shared with (policy shared), and unpublished the members alone
 // (policy private). Both of the last two are private access at the gate;
@@ -74,64 +74,70 @@ type PublishingResponse struct {
 	Policy string `json:"policy,omitempty"`
 }
 
-func getPublishing(w http.ResponseWriter, r *http.Request, call verbs.Call) {
-	p, err := call.Project(r.Context())
-	if err != nil {
-		verbs.WriteError(w, r, call, err)
-		return
+func getPublishing(ownerLabelValue string) verbs.Handler {
+	return func(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+		p, err := call.Project(r.Context())
+		if err != nil {
+			verbs.WriteError(w, r, call, err)
+			return
+		}
+		writePublishing(w, r, call, p, ownerLabelValue)
 	}
-	writePublishing(w, r, call, p)
 }
 
 // setPublishing is POST publishing {mode}: the policy, which the reconciler
 // lays onto the production Instance.
-func setPublishing(w http.ResponseWriter, r *http.Request, call verbs.Call) {
-	var req PublishingRequest
-	if verr := verbs.DecodeInput(w, r, 0, &req); verr != nil {
-		verbs.WriteError(w, r, call, verr)
-		return
+func setPublishing(ownerLabelValue string) verbs.Handler {
+	return func(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+		var req PublishingRequest
+		if verr := verbs.DecodeInput(w, r, 0, &req); verr != nil {
+			verbs.WriteError(w, r, call, verr)
+			return
+		}
+		p, err := call.Project(r.Context())
+		if err != nil {
+			verbs.WriteError(w, r, call, err)
+			return
+		}
+		if production.find(p) == nil {
+			verbs.WriteError(w, r, call, verbs.BadRequest("publishing requires a promoted production instance"))
+			return
+		}
+		mode, err := requestedPublishingMode(req.Mode, p)
+		if err != nil {
+			verbs.WriteError(w, r, call, verbs.BadRequest("%s", err.Error()))
+			return
+		}
+		updated, err := setPublishingMode(r.Context(), call.Workspace.Client, p, mode)
+		if err != nil {
+			verbs.WriteError(w, r, call, err)
+			return
+		}
+		writePublishing(w, r, call, updated, ownerLabelValue)
 	}
-	p, err := call.Project(r.Context())
-	if err != nil {
-		verbs.WriteError(w, r, call, err)
-		return
-	}
-	if production.find(p) == nil {
-		verbs.WriteError(w, r, call, verbs.BadRequest("publishing requires a promoted production instance"))
-		return
-	}
-	mode, err := requestedPublishingMode(req.Mode, p)
-	if err != nil {
-		verbs.WriteError(w, r, call, verbs.BadRequest("%s", err.Error()))
-		return
-	}
-	updated, err := setPublishingMode(r.Context(), call.Workspace.Client, p, mode)
-	if err != nil {
-		verbs.WriteError(w, r, call, err)
-		return
-	}
-	writePublishing(w, r, call, updated)
 }
 
 // unpublish is DELETE publishing: the members alone. Production stays
 // served on its URL; the people it was shared with keep their grants until
 // the console removes them, which it offers to.
-func unpublish(w http.ResponseWriter, r *http.Request, call verbs.Call) {
-	p, err := call.Project(r.Context())
-	if err != nil {
-		verbs.WriteError(w, r, call, err)
-		return
+func unpublish(ownerLabelValue string) verbs.Handler {
+	return func(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+		p, err := call.Project(r.Context())
+		if err != nil {
+			verbs.WriteError(w, r, call, err)
+			return
+		}
+		updated, err := setPublishingMode(r.Context(), call.Workspace.Client, p, appsv1alpha1.ProjectSharingModePrivate)
+		if err != nil {
+			verbs.WriteError(w, r, call, err)
+			return
+		}
+		writePublishing(w, r, call, updated, ownerLabelValue)
 	}
-	updated, err := setPublishingMode(r.Context(), call.Workspace.Client, p, appsv1alpha1.ProjectSharingModePrivate)
-	if err != nil {
-		verbs.WriteError(w, r, call, err)
-		return
-	}
-	writePublishing(w, r, call, updated)
 }
 
-func writePublishing(w http.ResponseWriter, r *http.Request, call verbs.Call, p *appsv1alpha1.Project) {
-	response, err := publishingResponse(r.Context(), call.Workspace.Client, p)
+func writePublishing(w http.ResponseWriter, r *http.Request, call verbs.Call, p *appsv1alpha1.Project, ownerLabelValue string) {
+	response, err := publishingResponse(r.Context(), call.Workspace.Client, p, ownerLabelValue)
 	if err != nil {
 		verbs.WriteError(w, r, call, err)
 		return
@@ -139,7 +145,7 @@ func writePublishing(w http.ResponseWriter, r *http.Request, call verbs.Call, p 
 	verbs.WriteResult(w, r, call, response)
 }
 
-func publishingResponse(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) (PublishingResponse, error) {
+func publishingResponse(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project, ownerLabelValue string) (PublishingResponse, error) {
 	policy := string(p.Spec.Sharing.Publishing.Mode)
 	rt, err := production.runtime(ctx, reader, p)
 	if errors.Is(err, errNoRuntime) {
@@ -148,7 +154,7 @@ func publishingResponse(ctx context.Context, reader client.Reader, p *appsv1alph
 	if err != nil {
 		return PublishingResponse{}, err
 	}
-	items, err := grants(ctx, reader, rt)
+	items, err := grants(ctx, reader, rt, ownerLabelValue)
 	if err != nil {
 		return PublishingResponse{}, err
 	}
@@ -202,7 +208,7 @@ func publicationView(rt runtime) PublicationView {
 	return view
 }
 
-// requestedPublishingMode maps App Studio's vocabulary onto the policy.
+// requestedPublishingMode maps the publishing vocabulary onto the policy.
 // Unpublishing (private) is DELETE's alone.
 func requestedPublishingMode(requested string, p *appsv1alpha1.Project) (appsv1alpha1.ProjectSharingMode, error) {
 	switch strings.ToLower(strings.TrimSpace(requested)) {

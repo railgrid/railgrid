@@ -240,7 +240,9 @@ func (r *Receiver) Command(ctx context.Context, c client.Client, cluster string,
 	return "", false
 }
 
-// pending is the agent's pending requests, newest first.
+// pending is the agent's pending requests in shared sessions, newest first.
+// Requests from private per-user sessions are excluded so channel commands
+// never expose or resolve a user's private thread.
 func (r *Receiver) pending(ctx context.Context, scope assistant.Scope) ([]assistant.Request, error) {
 	if r.Turns == nil {
 		return nil, nil
@@ -249,8 +251,24 @@ func (r *Receiver) pending(ctx context.Context, scope assistant.Scope) ([]assist
 	if err != nil {
 		return nil, err
 	}
-	slices.Reverse(items)
-	return items, nil
+	shared := map[string]bool{}
+	visible := make([]assistant.Request, 0, len(items))
+	for _, it := range items {
+		isShared, checked := shared[it.SessionID]
+		if !checked {
+			sess, err := r.Turns.GetSession(ctx, scope, assistant.Viewer{System: true}, it.SessionID)
+			if err != nil && !errors.Is(err, assistantstore.ErrNotFound) {
+				return nil, err
+			}
+			isShared = err == nil && sess.Visibility == assistant.VisibilityShared
+			shared[it.SessionID] = isShared
+		}
+		if isShared {
+			visible = append(visible, it)
+		}
+	}
+	slices.Reverse(visible)
+	return visible, nil
 }
 
 // resuming says, of a request answered for a run's turn, that the run goes

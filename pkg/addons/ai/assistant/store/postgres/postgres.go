@@ -337,7 +337,18 @@ func (s *Store) ListSessions(ctx context.Context, scope assistant.Scope, viewer 
 	if err := storeutil.Scope(scope); err != nil {
 		return store.SessionPage{}, err
 	}
+	if err := storeutil.ListSessionsOptions(opts); err != nil {
+		return store.SessionPage{}, err
+	}
 	limit := store.ClampLimit(opts.Limit)
+	var settingsFilter any
+	if len(opts.SettingsMatch) > 0 {
+		raw, err := json.Marshal(opts.SettingsMatch)
+		if err != nil {
+			return store.SessionPage{}, fmt.Errorf("encode settings filter: %w", err)
+		}
+		settingsFilter = string(raw)
+	}
 	var afterTime any
 	var afterID string
 	if opts.Continue != "" {
@@ -351,10 +362,12 @@ func (s *Store) ListSessions(ctx context.Context, scope assistant.Scope, viewer 
 		SELECT `+sessionSelectColumns+` FROM assistant_sessions s
 		`+sessionActiveTurnJoin+`
 		WHERE `+sOwnerMatch+` AND `+sVisibleTo+` AND s.archived = $7
-		  AND ($8::timestamptz IS NULL OR (s.updated_at, s.id) < ($8::timestamptz, $9))
+		  AND ($8 = '' OR s.visibility = $8)
+		  AND ($9::jsonb IS NULL OR s.settings @> $9::jsonb)
+		  AND ($10::timestamptz IS NULL OR (s.updated_at, s.id) < ($10::timestamptz, $11))
 		ORDER BY s.updated_at DESC, s.id DESC
-		LIMIT $10`,
-		scopeArgs(scope, viewer.System, viewer.User, opts.Archived, afterTime, afterID, limit+1)...)
+		LIMIT $12`,
+		scopeArgs(scope, viewer.System, viewer.User, opts.Archived, string(opts.Visibility), settingsFilter, afterTime, afterID, limit+1)...)
 	if err != nil {
 		return store.SessionPage{}, fmt.Errorf("list sessions: %w", err)
 	}
@@ -382,6 +395,9 @@ func (s *Store) UpdateSession(ctx context.Context, scope assistant.Scope, id str
 	}
 	if update.Title != nil {
 		add("title", "", *update.Title)
+	}
+	if update.Visibility != nil {
+		add("visibility", "", *update.Visibility)
 	}
 	if update.Model != nil {
 		add("model", "", *update.Model)

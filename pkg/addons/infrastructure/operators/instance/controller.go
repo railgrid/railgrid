@@ -112,6 +112,10 @@ type Config struct {
 	// publishable templates report a Valid=False condition when they ask to
 	// be exposed; internal templates work normally.
 	BaseDomain string
+	// AddonBaseDomain is the zone add-ons run as Instances are served to kcp
+	// under (RAILGRID_ADDON_BASE_DOMAIN): the hosts of Instances whose
+	// Template takes a railgridAddonServingSecret. Empty, BaseDomain.
+	AddonBaseDomain string
 	// Runtime is a dynamic client for the kro runtime cluster, where the
 	// per-template CRs, their namespaces, and the bridged Secrets live.
 	Runtime dynamic.Interface

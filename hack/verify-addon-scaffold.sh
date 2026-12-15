@@ -26,7 +26,7 @@
 #   embeds portal/dist/main.js,
 #   make generate (controller-gen, installed by the scaffold's own Makefile)
 #   changes nothing: the generated code shipped is what the types generate,
-#   AGENTS.md fits the 32 KiB an App Studio assistant reads of it.
+#   AGENTS.md fits the 32 KiB a project assistant reads of it.
 #
 # A flavour with a database runs its database tests when
 # RAILGRID_TEST_POSTGRES_URL names a Postgres (`make run-postgres`); without
@@ -43,7 +43,7 @@ set -o pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 export GOWORK=off
-# App Studio loads at most this much of a project's AGENTS.md.
+# Railgrid loads at most this much of a project's AGENTS.md.
 AGENTS_MAX_BYTES=32768
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/addon-scaffold.XXXXXX")

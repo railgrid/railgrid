@@ -24,7 +24,7 @@ namespace of the object it is for, and owned by it.
 |---|---|
 | `Platform` | One installation of Railgrid: where kcp comes from (`spec.kcp`: `embedded`, `operator` or `external`), how users sign in (`spec.identity`: the managed `dex` or an external `oidc` issuer), where add-ons get databases (`spec.database`: `managed` or `external`), the Gateway it is published through (`spec.gateway`), and the hub. |
 | `PlatformAddon` | One add-on of a Platform, named after the add-on: `edges`, `code`, `infrastructure`, `ai`, `agents`, or any name with `spec.custom`. |
-| `RuntimeCluster` | A Kubernetes cluster, often another one, where the infrastructure add-on runs tenant workloads through kro. |
+| `RuntimeCluster` | A Kubernetes cluster where the infrastructure add-on runs tenant workloads through kro: the hosting cluster itself (`spec.local`) or another one (`spec.kubeconfigSecretRef`). |
 | `PlatformService` | A platform service that is not an add-on, named after the service: a program with an API of its own in kcp that nobody binds from the catalog. |
 
 The images are `<spec.imageRegistry>/railgrid-<component>:<spec.version>`
@@ -96,16 +96,82 @@ port and listeners, whether it has a database or durable files or runs on a
 RuntimeCluster, and every flag and environment variable of its `init` and
 `serve`. `catalog_test.go` checks those names against the add-ons' source.
 
+### Placement: a server of its own, or inside the hub
+
+`spec.placement` is `Dedicated` (the default: the Deployment above) or `Hub`.
+With `Hub`, the add-on runs inside the hub's process, at `/services/<name>` of
+the hub's virtual workspace listener, and has no pod of its own.
+
+- The add-on controller renders what the add-on needs of the hub's pod (its
+  environment, its Secrets as volumes, scratch space for its data
+  directories) into a ConfigMap, `<platform>-addon-<name>-hosted`, labelled
+  `operator.railgrid.ai/hosted-in=<platform>`.
+- The hub sub-reconciler merges those ConfigMaps into the hub's pod and
+  passes `--hosted-addons`, `--hosted-addon-kubeconfig` and
+  `--addon-kcp-client-ca-file`. It records `<name>=<hash>` of each one in the
+  pod template annotation `operator.railgrid.ai/hosted-addons`.
+  - What two add-ons share (the Platform's public CA bundle, the variables
+    every add-on gets alike) goes on the pod once.
+  - An add-on whose variable, volume or mount path the hub or another hosted
+    add-on has set differently is left out. The hub's `HubReady` message says
+    which one and why.
+- A hosted add-on runs at the hub's replica count, with no volume. Its
+  configuration has to allow that count (and at least two when it keeps
+  durable files: they go to the object store). Otherwise `Available` is
+  `ReplicasNotAllowed` and the hub is not asked to host it.
+- Changing the placement brings the new placement up first, then `init`
+  points kcp at it, then the old one goes. Each move rolls the hub, and so
+  does any change to a hosted add-on. With a kcp of its own and two or more
+  hub replicas, nothing goes unserved. With embedded kcp, the hub is kcp, so
+  that rollout restarts the platform (`test/e2e/operator` measures how long
+  the tenant's loads fail during a move):
+  - **Into the hub:** the ConfigMap is written and the hub rolls out with it
+    (`MovingToHub`, the old server still serving). Once a rolled-out hub
+    template names the add-on, `init` registers
+    `<hub backend URL>/services/<name>`. Once that is registered, the
+    Deployment is deleted (`ServedByHub`).
+  - **Out of the hub:** the Deployment comes up while the hub serves
+    (`MovingOutOfHub`). Once it is available, `init` registers the Service's
+    URL, and only then is the ConfigMap deleted, which rolls the hub without
+    the add-on.
+- The add-on's Service stays in either placement and selects the hub's pods
+  while the hub serves, so a public listener (agents' webhooks) keeps its
+  route.
+- Only add-ons of the catalog can be hosted: the hub binary carries their
+  code (`spec.custom` requires `Dedicated`).
+
 ## RuntimeCluster
 
-The cluster is outside the hosting cluster and cannot be watched, so the
-controller (`runtimecluster/`) polls it: every five minutes while all is
-well, sooner while kro rolls out, with a growing delay while something fails.
-`Ready` is True when the conditions below are.
+A RuntimeCluster is one of two kinds, exactly one of:
+
+- **`spec.local`: the hosting cluster.** The operator provisions the
+  add-ons' access and the kubeconfig for it, so `local: {}` is the whole
+  spec. It creates the ServiceAccount `runtimecluster-<name>`, binds it to
+  `cluster-admin` (ClusterRoleBinding
+  `railgrid-runtimecluster-<namespace>-<name>`), keeps a
+  `kubernetes.io/service-account-token` Secret for it
+  (`runtimecluster-<name>-token`, a token that does not expire) and writes
+  the kubeconfig `runtimecluster-<name>-kubeconfig` for the API server's
+  in-cluster address, `https://kubernetes.default.svc`. Binding
+  `cluster-admin` takes the chart's `rbac.localRuntimeCluster`. With
+  `spec.local.serviceAccountName` the account is the administrator's,
+  already granted what the add-ons need, and the operator creates and binds
+  nothing. The account, the Secrets and the binding go with the
+  RuntimeCluster.
+- **`spec.kubeconfigSecretRef`: another cluster**, through the
+  administrator's kubeconfig, which must carry its credentials inline.
+
+`status.kubeconfigSecretRef` names the kubeconfig either way, and it is what
+an add-on mounts; an add-on waits until it is set.
+
+The cluster cannot be watched from the manager's cache, so the controller
+(`runtimecluster/`) polls it: every five minutes while all is well, sooner
+while kro rolls out, with a growing delay while something fails. `Ready` is
+True when the conditions below are.
 
 | Condition | |
 |---|---|
-| `Reachable` | A client built from the kubeconfig in `spec.kubeconfigSecretRef` got the cluster's version. |
+| `Reachable` | A client built from the cluster's kubeconfig got the cluster's version. Before that, with `spec.local`: `ServiceAccountNotFound` (a named account that does not exist), `AccessForbidden` (the operator may not bind `cluster-admin`), `AccessConflict` or `TokenSecretConflict` (an object of that name that is not the RuntimeCluster's), `TokenPending` (the cluster has not filled the token yet). |
 | `KroReady` | With `spec.kro.managed` (the default), the kro release the operator carries (`KroVersion`, v0.9.3) is applied and its controller and CRD are up. Without it, a kro that is already there was found. `status.kroVersion` is what runs. |
 | `GatewayReady` | With `spec.gateway` set, the Gateway it names exists. Nothing of the Gateway API is installed there. |
 

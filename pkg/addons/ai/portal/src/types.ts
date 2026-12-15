@@ -8,10 +8,12 @@ export type RailgridContext = AddonContext
 
 export type { ConditionInfo }
 
-export type ProviderType = 'openai-compatible' | 'openai' | 'anthropic' | 'google' | 'claude-code' | 'codex'
+export type ProviderType = 'openai-compatible' | 'openai' | 'anthropic' | 'google' | 'claude-code' | 'codex' | 'antigravity'
+
+export type ProviderAuthMode = 'secret' | 'host'
 
 export function isHarness(type: string | undefined): boolean {
-  return type === 'claude-code' || type === 'codex'
+  return type === 'claude-code' || type === 'codex' || type === 'antigravity'
 }
 
 export const PROVIDER_TYPE_LABELS: Record<ProviderType, string> = {
@@ -21,6 +23,7 @@ export const PROVIDER_TYPE_LABELS: Record<ProviderType, string> = {
   'openai-compatible': 'OpenAI-compatible',
   'claude-code': 'Claude Code',
   codex: 'Codex',
+  antigravity: 'Antigravity',
 }
 
 // Readiness is what a Ready condition says, flattened. `ready` undefined is
@@ -44,6 +47,7 @@ interface Meta {
 
 export interface ModelProvider extends Meta, Readiness {
   type: ProviderType
+  authMode?: ProviderAuthMode
   baseURL?: string
   // endpoint is where it is called: baseURL, else the type's own.
   endpoint: string

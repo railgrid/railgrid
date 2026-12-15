@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -31,6 +32,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/platform/kcp"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -67,20 +69,30 @@ const (
 	tmpMount  = "/tmp"
 
 	hubTLSVolume = "hub-tls"
-	hubTLSMount  = "/etc/railgrid/hub-tls"
+	hubTLSMount  = resources.HubTLSDir
 
 	kcpTLSVolume = "kcp-tls"
 	kcpTLSMount  = "/etc/railgrid/kcp-tls"
 
 	// addonClientVolume is the client certificate embedded kcp presents to
-	// the add-ons' servers, with the internal CA their certificates are
-	// verified against.
+	// the add-ons' servers.
 	addonClientVolume = "kcp-addon-client"
 	addonClientMount  = "/etc/railgrid/kcp-addon-client"
+
+	// addonTrustVolume is the bundle embedded kcp verifies an add-on's
+	// server certificate against: the internal CA and the add-on endpoint
+	// CA (resources.KCPAddonTrustConfigMapName).
+	addonTrustVolume = "kcp-addon-trust"
+	addonTrustMount  = "/etc/railgrid/kcp-addon-trust"
 
 	kcpKubeconfigVolume = "kcp-kubeconfig"
 	kcpKubeconfigMount  = "/etc/railgrid/kcp"
 	kcpKubeconfigFile   = "kubeconfig"
+
+	// meteringVolume is what embedded kcp reads to call metering: the
+	// ConfigMap and the Secret resources.MeteringShardConfigName, projected
+	// into the one directory admission.yaml expects them in.
+	meteringVolume = "metering"
 
 	identityCAVolume = "identity-ca"
 	identityCAMount  = "/etc/railgrid/identity-ca"
@@ -107,6 +119,7 @@ const (
 	annotationAddonClientHash   = operatorv1alpha1.GroupName + "/kcp-addon-client-hash"
 	annotationKCPKubeconfigHash = operatorv1alpha1.GroupName + "/kcp-kubeconfig-hash"
 	annotationIdentityCAHash    = operatorv1alpha1.GroupName + "/identity-ca-hash"
+	annotationMeteringHash      = operatorv1alpha1.GroupName + "/metering-shard-config-hash"
 )
 
 // hubSpec is spec.hub, empty when unset.
@@ -189,12 +202,22 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 			"--kcp-admin-kubeconfig-server="+p.Status.KCP.InternalURL,
 			"--kcp-admin-kubeconfig-ca-file="+kcpTLSMount+"/"+resources.CACertKey,
 			// What kcp presents to an add-on's server when it forwards a
-			// request, and the CA it verifies the server by: the
-			// internal CA signs both.
+			// request, which the internal CA signs, and the bundle it
+			// verifies the server by: the internal CA and the add-on
+			// endpoint CA.
 			"--kcp-addon-client-cert-file="+addonClientMount+"/"+resources.TLSCertKey,
 			"--kcp-addon-client-key-file="+addonClientMount+"/"+resources.TLSKeyKey,
-			"--kcp-addon-ca-file="+addonClientMount+"/"+resources.CACertKey,
+			"--kcp-addon-ca-file="+addonTrustMount+"/"+resources.CACertKey,
 		)
+		if in.meteringHash != "" {
+			// kcp's global validating webhook calls metering's
+			// enforcement webhook, and its audit backend metering's sink.
+			args = append(args,
+				"--kcp-admission-config-file="+kcp.MeteringShardConfigDir+"/"+resources.MeteringAdmissionConfigKey,
+				"--kcp-audit-policy-file="+kcp.MeteringShardConfigDir+"/"+resources.MeteringAuditPolicyKey,
+				"--kcp-audit-webhook-config-file="+kcp.MeteringShardConfigDir+"/"+resources.MeteringAuditKubeconfigKey,
+			)
+		}
 	} else {
 		args = append(args,
 			"--backend-url="+resources.HubBackendURL(p),
@@ -211,8 +234,14 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 	if hub.FreeOrgsPerUser != nil {
 		args = append(args, "--free-orgs-per-user="+strconv.Itoa(int(*hub.FreeOrgsPerUser)))
 	}
-	if hub.MeteringDefaultPlan != "" {
-		args = append(args, "--metering-default-plan="+hub.MeteringDefaultPlan)
+	// The default plan is metering's unless spec.hub says otherwise; the
+	// hub's own default applies without either.
+	defaultPlan := hub.MeteringDefaultPlan
+	if defaultPlan == "" && p.Spec.Metering != nil {
+		defaultPlan = p.Spec.Metering.DefaultPlan
+	}
+	if defaultPlan != "" {
+		args = append(args, "--metering-default-plan="+defaultPlan)
 	}
 	if len(hub.TrustedProxyCIDRs) > 0 {
 		args = append(args, "--trusted-proxy-cidrs="+strings.Join(hub.TrustedProxyCIDRs, ","))
@@ -224,9 +253,13 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 		args = append(args, "--management-users="+strings.Join(managers, ","))
 	}
 	// One flag per source: a source expression is not the hub's to split.
-	for _, source := range hub.PortalFrameSources {
+	// The applications the add-ons' RuntimeClusters serve first, then what
+	// the administrator adds; the hub drops a repeat.
+	for _, source := range append(slices.Clone(in.appFrameSources), hub.PortalFrameSources...) {
 		args = append(args, "--portal-frame-source="+source)
 	}
+	// The add-ons the hub runs in-process, at /services/<name>.
+	args = append(args, hostedArgs(in.hosted)...)
 	// Last, so that what the administrator writes wins over the above.
 	return append(args, hub.ExtraArgs...)
 }
@@ -416,11 +449,13 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 		annotations[k] = v
 	}
 	for key, hash := range map[string]string{
-		annotationHubCertHash:       in.hubCertHash,
-		annotationKCPCertHash:       in.kcpCertHash,
-		annotationAddonClientHash:   in.addonClientCertHash,
-		annotationKCPKubeconfigHash: in.kcpKubeconfigHash,
-		annotationIdentityCAHash:    in.identityCAHash,
+		annotationHubCertHash:                 in.hubCertHash,
+		annotationKCPCertHash:                 in.kcpCertHash,
+		annotationAddonClientHash:             in.addonClientCertHash,
+		resources.AnnotationKCPAddonTrustHash: in.addonTrustHash,
+		annotationKCPKubeconfigHash:           in.kcpKubeconfigHash,
+		annotationIdentityCAHash:              in.identityCAHash,
+		annotationMeteringHash:                in.meteringHash,
 	} {
 		if hash == "" {
 			delete(annotations, key)
@@ -433,12 +468,24 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 	annotations["prometheus.io/scrape"] = "true"
 	annotations["prometheus.io/port"] = strconv.Itoa(metricsPort)
 	annotations["prometheus.io/path"] = "/metrics"
+	// Which add-ons the pods host, at which hash: a changed add-on rolls the
+	// hub, and the add-on controller reads here when the hub serves it.
+	if len(in.hosted) > 0 {
+		annotations[resources.AnnotationHostedAddons] = hostedHashes(in.hosted)
+	} else {
+		delete(annotations, resources.AnnotationHostedAddons)
+	}
 
 	secretVolume := func(name, secretName string, items ...corev1.KeyToPath) corev1.Volume {
 		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName:  secretName,
 			Items:       items,
 			DefaultMode: ptr.To[int32](secretMode),
+		}}}
+	}
+	configMapVolume := func(name, configMapName string) corev1.Volume {
+		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: configMapName},
 		}}}
 	}
 	readOnly := func(name, path string) corev1.VolumeMount {
@@ -468,9 +515,25 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 		// The data volume is the StatefulSet's claim.
 		volumes = append(volumes,
 			secretVolume(kcpTLSVolume, resources.KCPServingCertSecretName(p)),
-			secretVolume(addonClientVolume, resources.KCPAddonClientCertSecretName(p)))
-		mounts = append(mounts, readOnly(kcpTLSVolume, kcpTLSMount), readOnly(addonClientVolume, addonClientMount))
+			secretVolume(addonClientVolume, resources.KCPAddonClientCertSecretName(p)),
+			configMapVolume(addonTrustVolume, resources.KCPAddonTrustConfigMapName(p)))
+		mounts = append(mounts, readOnly(kcpTLSVolume, kcpTLSMount), readOnly(addonClientVolume, addonClientMount),
+			readOnly(addonTrustVolume, addonTrustMount))
 		ports = append(ports, corev1.ContainerPort{Name: kcpPortName, ContainerPort: kcpPort, Protocol: corev1.ProtocolTCP})
+		if in.meteringHash != "" {
+			name := resources.MeteringShardConfigName(p)
+			volumes = append(volumes, corev1.Volume{Name: meteringVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+				Sources: []corev1.VolumeProjection{
+					{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: name}}},
+					{Secret: &corev1.SecretProjection{
+						LocalObjectReference: corev1.LocalObjectReference{Name: name},
+						Items:                []corev1.KeyToPath{{Key: kcp.MeteringAuditSecretKey, Path: resources.MeteringAuditKubeconfigKey}},
+					}},
+				},
+				DefaultMode: ptr.To[int32](secretMode),
+			}}})
+			mounts = append(mounts, readOnly(meteringVolume, kcp.MeteringShardConfigDir))
+		}
 		// kcp and its etcd run in this container too.
 		requests = corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("250m"),
@@ -495,6 +558,10 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 		// those as well: Go reads every file of the directories SSL_CERT_DIR
 		// lists, after the image's own bundle.
 		env = append(env, corev1.EnvVar{Name: "SSL_CERT_DIR", Value: systemCertDir + ":" + identityCAMount})
+	}
+
+	for _, h := range in.hosted {
+		env, volumes, mounts = mergeHosted(env, volumes, mounts, h)
 	}
 
 	containerResources := hub.Resources

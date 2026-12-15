@@ -5,6 +5,7 @@ import {
   Bot,
   Folder,
   FolderPlus,
+  Lock,
   Maximize,
   MessageSquareShare,
   Minimize,
@@ -15,6 +16,7 @@ import {
   Search,
   SlidersHorizontal,
   Trash2,
+  Users,
   X,
 } from 'lucide-vue-next'
 import { followAddonTarget } from '@portal/addons/addonLinks'
@@ -138,12 +140,13 @@ import {
   copyTextToClipboard,
   formatHoverUpdatedTime,
   formatTranscriptMarkdown,
+  isSessionCreator,
   threadKey,
   type MoveThreadTarget,
 } from '../threadActions'
 import { sessionLabel, type Session, type ToolUI, type TurnStatus } from '../types'
 import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
-import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
+import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { useAgentReadiness } from '../vue/agentReadiness'
 import { useAgentDOMID, useStoreRevision } from '../vue/runtime'
 import Activity from './Activity.vue'
@@ -445,6 +448,7 @@ const sidebarPrefs = ref<ThreadSidebarPrefs>({ ...DEFAULT_THREAD_SIDEBAR_PREFS }
 const manualThreadOrder = ref<ThreadManualOrderMap>({})
 const archivedOnly = ref(false)
 const unreadOnly = ref(false)
+const visibilityFilter = ref<'' | 'private' | 'shared'>('')
 
 watch([() => props.api.cluster, userKey], ([c, u]) => {
   sidebarPrefs.value = readThreadSidebarPrefs(c, u)
@@ -472,10 +476,11 @@ function resetSidebarFilters(): void {
   clearAgentFilter()
   archivedOnly.value = false
   unreadOnly.value = false
+  visibilityFilter.value = ''
 }
 
 const hasActiveSidebarFilters = computed(() =>
-  Boolean(agentFilter.value) || archivedOnly.value || unreadOnly.value,
+  Boolean(agentFilter.value) || archivedOnly.value || unreadOnly.value || Boolean(visibilityFilter.value),
 )
 
 const customFolders = ref<string[]>([])
@@ -558,6 +563,8 @@ function setGroupExpanded(groupKey: string, expanded: boolean): void {
 
 function matchesFilter(entry: AggregateThread): boolean {
   if (agentFilter.value && entry.agentName !== agentFilter.value) return false
+  if (visibilityFilter.value === 'private' && entry.session.visibility === 'shared') return false
+  if (visibilityFilter.value === 'shared' && entry.session.visibility !== 'shared') return false
   const q = searchQuery.value.trim().toLowerCase()
   if (!q) return true
   const title = entryTitle(entry).toLowerCase()
@@ -1085,7 +1092,81 @@ async function moveThread(entry: AggregateThread, target: MoveThreadTarget): Pro
 async function copyThreadLink(entry: AggregateThread): Promise<void> {
   const url = buildThreadHref(props.api.ctx, entry.agentName, entry.session.id)
   const ok = await copyTextToClipboard(url)
-  toast(ok ? 'ok' : 'error', ok ? 'Thread link copied.' : 'Could not copy link to clipboard.')
+  if (!ok) {
+    toast('error', 'Could not copy link to clipboard.')
+    return
+  }
+  toast(
+    'ok',
+    entry.session.visibility === 'shared'
+      ? 'Thread link copied.'
+      : "Link copied — only you can open this private thread until it's shared.",
+  )
+}
+
+function canShareEntry(entry: AggregateThread | null): boolean {
+  if (!entry || entry.session.visibility === 'shared') return false
+  return isSessionCreator(entry.session.createdBy, props.api.ctx.user)
+}
+
+function countAttachedSideQuestions(agentName: string, sessionID: string): number {
+  let count = 0
+  for (const sq of sideQuestionEntries.value) {
+    if (sq.agentName === agentName && sideQuestionParentID(sq.session) === sessionID) count++
+  }
+  for (const sq of archivedSideQuestionEntries.value) {
+    if (sq.agentName === agentName && sideQuestionParentID(sq.session) === sessionID) count++
+  }
+  return count
+}
+
+function promoteAttachedSideQuestionsLocally(agentName: string, parentSessionID: string): void {
+  const promoteIn = (list: AggregateThread[]) => {
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i]
+      if (item.agentName === agentName && sideQuestionParentID(item.session) === parentSessionID && item.session.visibility !== 'shared') {
+        list.splice(i, 1, { ...item, session: { ...item.session, visibility: 'shared' } })
+      }
+    }
+  }
+  promoteIn(sideQuestionEntries.value)
+  promoteIn(archivedSideQuestionEntries.value)
+}
+
+async function shareThread(entry: AggregateThread): Promise<void> {
+  const key = threadKey(entry.agentName, entry.session.id)
+  if (!canShareEntry(entry) || actioningKey.value) return
+  const sqCount = countAttachedSideQuestions(entry.agentName, entry.session.id)
+  const sqNote = sqCount > 0
+    ? ` All ${sqCount === 1 ? 'attached Side Question' : `${sqCount} attached Side Questions`} will also be shared.`
+    : ''
+  const api = props.api
+  const ok = await confirmDialog({
+    title: 'Share thread with workspace?',
+    message: `Everyone in this workspace will be able to read and reply to "${sessionLabel(entry.session)}". Sharing cannot be undone.${sqNote}`,
+    confirmLabel: 'Share with workspace',
+  })
+  if (!ok || unmounted || actioningKey.value || props.api !== api) return
+  clearHoverCard()
+  actioningKey.value = key
+  try {
+    const updated = await api.editSession(entry.agentName, {
+      sessionID: entry.session.id,
+      visibility: 'shared',
+    })
+    if (unmounted || props.api !== api) return
+    replaceEntryRecord(entry.agentName, updated)
+    promoteAttachedSideQuestionsLocally(entry.agentName, entry.session.id)
+    void loadAllThreads()
+    toast('ok', 'Thread shared with workspace.')
+  } catch (error) {
+    if (!unmounted && props.api === api) {
+      toast('error', `Could not share thread: ${(error as Error).message}`)
+      void loadAllThreads()
+    }
+  } finally {
+    if (actioningKey.value === key) actioningKey.value = ''
+  }
 }
 
 async function copyThreadID(entry: AggregateThread): Promise<void> {
@@ -1210,9 +1291,12 @@ async function deleteThread(entry: AggregateThread): Promise<void> {
     return
   }
   clearHoverCard()
+  const isShared = entry.session.visibility === 'shared'
   const ok = await confirmDialog({
     title: 'Delete this thread?',
-    message: 'The transcript is removed for everyone who can see this agent’s chats.',
+    message: isShared
+      ? 'The transcript is removed for everyone in this workspace.'
+      : 'This private thread and its transcript will be permanently deleted.',
     danger: true,
     confirmLabel: 'Delete',
   })
@@ -1660,6 +1744,17 @@ const activeThreadSideQuestions = computed(() => {
     entry => entry.agentName === ag && sideQuestionParentID(entry.session) === sid,
   )
 })
+const activeSideQuestionCount = computed(() =>
+  activeSessionID.value && activeAgent.value
+    ? countAttachedSideQuestions(activeAgent.value, activeSessionID.value)
+    : 0,
+)
+const activeChatVisibility = ref<'private' | 'shared'>('private')
+const activeSessionVisibility = computed<'private' | 'shared'>(() =>
+  selectedEntry.value
+    ? (selectedEntry.value.session.visibility === 'shared' ? 'shared' : 'private')
+    : activeChatVisibility.value,
+)
 const workbenchVisible = computed(() => workspaceOpen.value && agentReadyToMount.value && Boolean(activeAgent.value))
 const runId = ref<string>()
 const workspaceRef = ref<{ open: (trigger?: HTMLElement | null) => void; close: () => void } | null>(null)
@@ -1778,7 +1873,7 @@ function reopenSideQuestion(sessionId: string): void {
 
 function onSideQuestionSessionCreated(
   tabID: string,
-  info: { id: string; title: string; agent: string; project: string; folder: string },
+  info: { id: string; title: string; agent: string; project: string; folder: string; visibility?: 'private' | 'shared' },
 ): void {
   if (!info.id) return
   const tab = workbench.value.tabs.find(t => t.id === tabID && isSideQuestionTab(t))
@@ -1796,7 +1891,8 @@ function onSideQuestionSessionCreated(
     const sqSession: Session = {
       id: info.id,
       createdBy: userKey.value,
-      visibility: 'private',
+      visibility: info.visibility ?? activeSessionVisibility.value,
+      ...(info.title && info.title !== 'New chat' ? { title: info.title } : {}),
       settings: {
         kind: 'side-question',
         parentSessionId,
@@ -2109,7 +2205,7 @@ function onSessionTurnChange(info: { id: string; agent: string; activeTurnID?: s
   }
 }
 
-function onSessionCreated(info: { id: string; title: string; agent: string; project: string; folder: string }): void {
+function onSessionCreated(info: { id: string; title: string; agent: string; project: string; folder: string; visibility?: 'private' | 'shared'; createdBy?: string }): void {
   if (!info.id) return
   const exists = activeEntries.value.some(e => e.session.id === info.id && e.agentName === info.agent)
     || settledEntries.value.some(e => e.session.id === info.id && e.agentName === info.agent)
@@ -2131,8 +2227,8 @@ function onSessionCreated(info: { id: string; title: string; agent: string; proj
     const agentDisplayName = agentObj?.spec.displayName?.trim() || info.agent
     const optimisticSession: Session = {
       id: info.id,
-      createdBy: userKey.value,
-      visibility: 'private',
+      createdBy: info.createdBy || userKey.value,
+      visibility: info.visibility ?? (project ? 'shared' : 'private'),
       ...(Object.keys(initialSettings).length ? { settings: initialSettings } : {}),
       eventSeq: 0,
       itemSeq: 0,
@@ -2145,6 +2241,19 @@ function onSessionCreated(info: { id: string; title: string; agent: string; proj
     ]
   }
   void loadAllThreads()
+}
+
+function onSessionUpdated(info: { agent: string; session: Session }): void {
+  const { agent: agentName, session: updated } = info
+  if (!agentName || !updated.id) return
+  const prevEntry = activeEntries.value.find(e => e.session.id === updated.id && e.agentName === agentName)
+    ?? settledEntries.value.find(e => e.session.id === updated.id && e.agentName === agentName)
+  const promotedToShared = updated.visibility === 'shared' && prevEntry?.session.visibility !== 'shared'
+  replaceEntryRecord(agentName, updated)
+  if (promotedToShared) {
+    promoteAttachedSideQuestionsLocally(agentName, updated.id)
+    void loadAllThreads()
+  }
 }
 
 watch(() => props.threadId, id => {
@@ -2576,6 +2685,8 @@ const hoveredCardData = computed(() => {
     providerBrand: providerByEntryKey.value.get(threadKey(entry.agentName, entry.session.id)) ?? null,
     updatedLabel: formatHoverUpdatedTime(entry.session.updatedAt),
     archived: Boolean(entry.session.archived),
+    visibility: entry.session.visibility === 'shared' ? 'shared' as const : 'private' as const,
+    creatorLabel: entry.session.createdBy ? authorLabel(entry.session.createdBy, props.api.ctx.user) : '',
   }
 })
 
@@ -2645,6 +2756,7 @@ function isGroupExpanded(key: string): boolean {
           :agent-choices="composerAgentChoices"
           :can-switch-agent="!activeSessionID"
           :allow-btw="Boolean(activeSessionID && activeAgent)"
+          :side-question-count="activeSideQuestionCount"
           :can-open-ui-in-workbench="true"
           hide-rail
           @not-ready="rearmReadiness"
@@ -2652,6 +2764,8 @@ function isGroupExpanded(key: string): boolean {
           @session-change="onSessionChange"
           @session-turn-change="onSessionTurnChange"
           @session-created="onSessionCreated"
+          @session-updated="onSessionUpdated"
+          @visibility-state="activeChatVisibility = $event.visibility"
           @session-project="onSessionProject"
           @project-bound="onProjectBound"
           @project-updated="onProjectUpdated"
@@ -2794,6 +2908,22 @@ function isGroupExpanded(key: string): boolean {
                       <X :size="12" :stroke-width="2" aria-hidden="true" />
                     </button>
                   </div>
+                  <div v-if="visibilityFilter" class="agents-threads-active-filter">
+                    <span class="agents-threads-active-filter__label">
+                      <Users v-if="visibilityFilter === 'shared'" :size="11" :stroke-width="1.8" aria-hidden="true" />
+                      <Lock v-else :size="11" :stroke-width="1.8" aria-hidden="true" />
+                      <span>{{ visibilityFilter === 'shared' ? 'Shared only' : 'Private only' }}</span>
+                    </span>
+                    <button
+                      type="button"
+                      class="agents-threads-active-filter__clear"
+                      title="Show private and shared"
+                      aria-label="Clear visibility filter"
+                      @click="visibilityFilter = ''"
+                    >
+                      <X :size="12" :stroke-width="2" aria-hidden="true" />
+                    </button>
+                  </div>
                   <div v-if="agentFilter" class="agents-threads-active-filter">
                     <span class="agents-threads-active-filter__label">
                       <span class="agents-threads-item__dot" :class="agentToneClass(agentFilter)" aria-hidden="true" />
@@ -2826,8 +2956,8 @@ function isGroupExpanded(key: string): boolean {
                     <span>No archived threads{{ agentFilter ? ` for ${activeAgentFilterLabel}` : '' }}.</span>
                     <button type="button" class="k-btn k-btn--text k-btn--sm" @click="archivedOnly = false">Show active threads</button>
                   </template>
-                  <template v-else-if="unreadOnly">
-                    <span>No unread threads{{ agentFilter ? ` for ${activeAgentFilterLabel}` : '' }}.</span>
+                  <template v-else-if="unreadOnly || visibilityFilter">
+                    <span>No {{ visibilityFilter ? `${visibilityFilter} ` : '' }}{{ unreadOnly ? 'unread ' : '' }}threads{{ agentFilter ? ` for ${activeAgentFilterLabel}` : '' }}.</span>
                     <button type="button" class="k-btn k-btn--text k-btn--sm" @click="resetSidebarFilters">Reset filters</button>
                   </template>
                   <template v-else-if="agentFilter">
@@ -2911,6 +3041,8 @@ function isGroupExpanded(key: string): boolean {
                       >
                         <AppWindow v-if="group.kind === 'project'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <span v-else-if="group.kind === 'agent'" class="agents-threads-item__dot" :class="agentToneClass(group.agentName || '')" aria-hidden="true" />
+                        <Users v-else-if="group.kind === 'visibility' && group.visibility === 'shared'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
+                        <Lock v-else-if="group.kind === 'visibility'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <Folder v-else class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <span class="k-ai-conversation-rail__project-name">{{ group.label }}</span>
                       </button>
@@ -3066,7 +3198,7 @@ function isGroupExpanded(key: string): boolean {
           </template>
           <template v-else>
             <p class="agents-threads-empty-workspace__title">Thread not found</p>
-            <p class="agents-threads-empty-workspace__desc">This conversation does not exist or may have been deleted.</p>
+            <p class="agents-threads-empty-workspace__desc">This conversation does not exist, was deleted, or is private to its creator.</p>
             <button type="button" class="k-btn k-btn--primary" @click="emit('navigate', { kind: 'threads' })">
               Start a new thread
             </button>
@@ -3310,6 +3442,7 @@ function isGroupExpanded(key: string): boolean {
                 :readiness="readiness"
                 :can-switch-agent="false"
                 :side-question="tab.sideQuestion"
+                :side-question-visibility="activeSessionVisibility"
                 :draft-scope-suffix="tab.sideQuestion.draftKey"
                 @not-ready="rearmReadiness"
                 @session-created="onSideQuestionSessionCreated(tab.id, $event)"
@@ -3380,11 +3513,13 @@ function isGroupExpanded(key: string): boolean {
       :folders="allFolderNames"
       :current-project="menuEntryProject"
       :current-folder="menuEntryFolder"
+      :can-share="canShareEntry(menuEntry)"
       @close="closeRowMenu"
       @rename="menuEntry && startInlineRename(menuEntry)"
       @toggle-pin="menuEntry && togglePinThread(menuEntry)"
       @toggle-unread="menuEntry && toggleUnreadThread(menuEntry)"
       @move="menuEntry && moveThread(menuEntry, $event)"
+      @share="menuEntry && shareThread(menuEntry)"
       @copy-link="menuEntry && copyThreadLink(menuEntry)"
       @copy-id="menuEntry && copyThreadID(menuEntry)"
       @copy-transcript="menuEntry && copyThreadTranscript(menuEntry)"
@@ -3405,6 +3540,8 @@ function isGroupExpanded(key: string): boolean {
       :provider-brand="hoveredCardData.providerBrand"
       :updated-label="hoveredCardData.updatedLabel"
       :archived="hoveredCardData.archived"
+      :visibility="hoveredCardData.visibility"
+      :creator-label="hoveredCardData.creatorLabel"
     />
 
     <ThreadNewFolderDialog
@@ -3420,6 +3557,7 @@ function isGroupExpanded(key: string): boolean {
       :prefs="sidebarPrefs"
       :archived-only="archivedOnly"
       :unread-only="unreadOnly"
+      :visibility-filter="visibilityFilter"
       :agent-filter="agentFilter"
       :agents="sidebarAgentOptions"
       :total-active-count="sourceEntries.length"
@@ -3431,6 +3569,7 @@ function isGroupExpanded(key: string): boolean {
       @update:sort-by="updateSidebarPrefs({ sortBy: $event })"
       @update:archived-only="archivedOnly = $event"
       @update:unread-only="unreadOnly = $event"
+      @update:visibility-filter="visibilityFilter = $event"
       @update:agent-filter="selectSidebarAgentFilter"
       @update:subtitle="updateSidebarPrefs({ subtitle: $event })"
       @update:show-provider-icon="updateSidebarPrefs({ showProviderIcon: $event })"

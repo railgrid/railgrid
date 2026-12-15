@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -30,6 +31,7 @@ import (
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/operators/instance"
+	"github.com/railgrid/railgrid/pkg/addons/infrastructure/operators/secretgen"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/operators/template"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/backend"
 	krobackend "github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/backend/kro"
@@ -89,6 +91,11 @@ func Start(ctx context.Context, config *rest.Config, ready *vwhealth.Readiness) 
 		gatewayNamespace = krobackend.DefaultGatewayNamespace
 	}
 	netpol, err := networkpolicy.FromEnv(gatewayNamespace)
+	// The Gateway kcp reaches add-ons through dials them too.
+	if addonNamespace := krobackend.AddonGatewayNamespace(); err == nil && addonNamespace != "" &&
+		addonNamespace != netpol.GatewayNamespace && !slices.Contains(netpol.AllowedNamespaces, addonNamespace) {
+		netpol.AllowedNamespaces = append(netpol.AllowedNamespaces, addonNamespace)
+	}
 	if err == nil {
 		err = netpol.Validate()
 	}
@@ -105,6 +112,7 @@ func Start(ctx context.Context, config *rest.Config, ready *vwhealth.Readiness) 
 		ProviderConfig:       config,
 		APIExportName:        infrav1alpha1.APIExportName,
 		BaseDomain:           os.Getenv("RAILGRID_APP_BASE_DOMAIN"),
+		AddonBaseDomain:      strings.TrimSpace(os.Getenv("RAILGRID_ADDON_BASE_DOMAIN")),
 		Runtime:              runtimeClient,
 		RuntimeConfig:        runtimeConfig,
 		CodingSandboxEnabled: CodingSandboxEnabled(),
@@ -157,6 +165,12 @@ func run(ctx context.Context, backends *backend.Registry, cfg instance.Config, r
 		RuntimeCache:         c.RuntimeCache(),
 	}).SetupWithManager(c.LocalManager()); err != nil {
 		return fmt.Errorf("template controller: %w", err)
+	}
+	// Template Secrets with generated keys (database passwords, cookie
+	// secrets, the development control token) are filled in on the runtime
+	// cluster by this controller, not by a Job in each instance's graph.
+	if err := secretgen.SetupWithManager(c.LocalManager(), cfg.RuntimeConfig); err != nil {
+		return fmt.Errorf("generated secrets controller: %w", err)
 	}
 	if err := setupUsage(c.Manager(), cfg.ProviderConfig); err != nil {
 		return fmt.Errorf("usage: %w", err)

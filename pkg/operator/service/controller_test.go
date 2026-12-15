@@ -334,18 +334,3 @@ func TestServiceRefusesAProbeOnNoPort(t *testing.T) {
 		t.Fatalf("RequirementsReady = %+v", c)
 	}
 }
-
-func TestServiceKubeconfigNeedsAnInlineCA(t *testing.T) {
-	config := clientcmdapi.NewConfig()
-	config.Clusters["root"] = &clientcmdapi.Cluster{Server: "https://kcp:6443", CertificateAuthority: "/etc/kcp/ca.crt"}
-	config.AuthInfos["admin"] = &clientcmdapi.AuthInfo{Token: adminToken}
-	config.Contexts["root"] = &clientcmdapi.Context{Cluster: "root", AuthInfo: "admin"}
-	config.CurrentContext = "root"
-	admin, err := clientcmd.Write(*config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := serviceKubeconfig(admin, "switchboard", "t"); err == nil || !strings.Contains(err.Error(), "inline") {
-		t.Fatalf("err = %v, want one asking for an inline CA", err)
-	}
-}

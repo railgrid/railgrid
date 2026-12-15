@@ -63,6 +63,7 @@ type Clusters interface {
 
 // Server serves the verbs.
 type Server struct {
+	prefix   string
 	ui       fs.FS
 	conns    *tunnel.ConnManager
 	agents   http.Handler
@@ -102,6 +103,9 @@ type Options struct {
 	// tool in the MCP endpoint (readtools), read as the add-on after asking
 	// kcp whether the caller may.
 	Kinds []readtools.Kind
+	// PathPrefix is where the add-on is mounted on its server
+	// (virtualworkspace.WorkspacesOptions.PathPrefix).
+	PathPrefix string
 }
 
 // New builds the server of the verbs.
@@ -116,6 +120,7 @@ func New(opts Options) *Server {
 		clusters:                  opts.Clusters,
 		reviewer:                  reviewer,
 		hubExternalURL:            opts.HubExternalURL,
+		prefix:                    opts.PathPrefix,
 		ui:                        opts.UI,
 		allowUnverifiedSSHHostKey: opts.AllowUnverifiedSSHHostKey,
 		kinds:                     opts.Kinds,
@@ -128,11 +133,12 @@ func New(opts Options) *Server {
 // is always ready.
 func (p *Server) VirtualWorkspace(ready func() error) rootapiserver.NamedVirtualWorkspace {
 	return virtualworkspace.Workspaces(Name, p.Handler(), virtualworkspace.WorkspacesOptions{
-		Group:     edgesv1alpha1.GroupName,
-		Resources: Resources(),
-		UI:        p.ui,
-		Reviewer:  p.reviewer,
-		Ready:     ready,
+		Group:      edgesv1alpha1.GroupName,
+		Resources:  Resources(),
+		UI:         p.ui,
+		Reviewer:   p.reviewer,
+		Ready:      ready,
+		PathPrefix: p.prefix,
 	})
 }
 

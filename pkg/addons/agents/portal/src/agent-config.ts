@@ -1,8 +1,8 @@
 // What the agent pages derive from the workspace's objects: which Models are
-// chat models and which are harness credentials (a Model of a claude-code or
-// codex ModelProvider), what an edge's harnesses say, and how an agent's
-// runtime reads in one line. v1 had credentials of two families; in v2 both
-// are ai.railgrid.ai Models, told apart by their provider's type.
+// chat models and which are harness credentials (a Model of a claude-code,
+// codex, or antigravity ModelProvider), what an edge's harnesses say, and how
+// an agent's runtime reads in one line. v1 had credentials of two families; in
+// v2 both are ai.railgrid.ai Models, told apart by their provider's type.
 
 import { isHarnessProviderType } from '@portal/agentkit/modelBrand'
 import type { AppStore } from './store'
@@ -10,6 +10,11 @@ import { condition, type Agent, type Condition, type EdgeServer, type HarnessSta
 
 export const MODEL_PROVIDER_CLAUDE_CODE = 'claude-code'
 export const MODEL_PROVIDER_CODEX = 'codex'
+export const MODEL_PROVIDER_ANTIGRAVITY = 'antigravity'
+
+export function supportsHarnessReasoningEffort(providerType: string | undefined): boolean {
+  return providerType === MODEL_PROVIDER_CODEX || providerType === MODEL_PROVIDER_ANTIGRAVITY
+}
 
 export { isHarnessProviderType }
 
@@ -21,6 +26,11 @@ export const WORKSPACE_MODES: { id: 'persistent' | 'ephemeral'; label: string }[
 export function providerTypeOf(store: AppStore, model: Model | undefined): string {
   if (!model) return ''
   return store.modelProviders.data.find(p => p.metadata.name === model.spec.providerRef?.name)?.spec.type ?? ''
+}
+
+export function providerAuthModeOf(store: AppStore, model: Model | undefined): string {
+  if (!model) return ''
+  return store.modelProviders.data.find(p => p.metadata.name === model.spec.providerRef?.name)?.spec.authMode ?? ''
 }
 
 // Until the providers are read, a Model is taken for a chat model: the
@@ -73,6 +83,7 @@ export function modelLabel(model: Model): string {
 export function harnessLabel(providerType: string | undefined): string {
   if (providerType === MODEL_PROVIDER_CLAUDE_CODE) return 'Claude Code'
   if (providerType === MODEL_PROVIDER_CODEX) return 'Codex'
+  if (providerType === MODEL_PROVIDER_ANTIGRAVITY) return 'Antigravity'
   return ''
 }
 
@@ -81,6 +92,7 @@ export function harnessLabel(providerType: string | undefined): string {
 export function harnessName(providerType: string | undefined): string {
   if (providerType === MODEL_PROVIDER_CLAUDE_CODE) return 'claude'
   if (providerType === MODEL_PROVIDER_CODEX) return 'codex'
+  if (providerType === MODEL_PROVIDER_ANTIGRAVITY) return 'antigravity'
   return ''
 }
 
@@ -97,16 +109,25 @@ export function edgeHarnessSummary(edge: EdgeServer): string {
 
 // harnessProblem says why the chosen harness cannot run on the chosen edge,
 // or '' when it can (or there is nothing to judge yet).
-export function harnessProblem(edge: EdgeServer | undefined, providerType: string): string {
+export function harnessProblem(edge: EdgeServer | undefined, providerType: string, hostAuth = false): string {
   const name = harnessName(providerType)
   if (!edge || !name) return ''
   const status = edgeHarness(edge, name)
   const label = harnessLabel(providerType)
   if (!status) return `${edge.metadata.name} does not report ${label}.`
-  if (status.ready) return ''
-  if (!status.detected) return `${label} is not installed on ${edge.metadata.name}.`
-  if (!status.enabled) return `${label} is not enabled on ${edge.metadata.name} (spec.harness).`
-  return `${label} is not ready on ${edge.metadata.name}${status.reasons?.length ? `: ${status.reasons.join('; ')}` : '.'}`
+  if (!status.ready) {
+    if (!status.detected) return `${label} is not installed on ${edge.metadata.name}.`
+    if (!status.enabled) return `${label} is not enabled on ${edge.metadata.name} (spec.harness).`
+    return `${label} is not ready on ${edge.metadata.name}${status.reasons?.length ? `: ${status.reasons.join('; ')}` : '.'}`
+  }
+  if (hostAuth && providerType === MODEL_PROVIDER_ANTIGRAVITY) {
+    if (status.hostAuth === 'ready') return ''
+    if (status.hostAuth === 'login_required') {
+      return `Antigravity host login is enabled on ${edge.metadata.name} but not signed in; run "railgrid-agent harness login antigravity" on that machine.`
+    }
+    return `Antigravity host login is disabled on ${edge.metadata.name}; enable it under Antigravity host login on the edge page.`
+  }
+  return ''
 }
 
 export function isHarnessAgent(agent: Agent | undefined): boolean {

@@ -21,7 +21,7 @@ import ResourceStatCards, { type ResourceStatCard } from '@portal/portalkit/Reso
 import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { toast } from '@portal/portalkit/toast'
-import { deleteEdge, edgeWatch, getEdge, isStale } from './api'
+import { deleteEdge, edgeWatch, getEdge, isStale, patchEdge } from './api'
 import { MASKED, agentCommand, agentCredential, verbPath } from './config'
 import { href } from './links'
 import Snippet from './Snippet.vue'
@@ -78,6 +78,37 @@ function openTerminal() {
   props.ctx.openTerminal({ path: verbPath(info.value.resource, props.name, 'ssh'), title: props.name })
 }
 
+const antigravityStatus = computed(() => edge.value?.object.status?.harnesses?.find(h => h.name === 'antigravity'))
+const antigravityHostAuthEnabled = computed(() => (edge.value?.object.spec?.harness?.hostAuthHarnesses ?? []).includes('antigravity'))
+const antigravityHostAuthState = computed(() => antigravityStatus.value?.hostAuth || (antigravityHostAuthEnabled.value ? 'login_required' : 'disabled'))
+const showAntigravityHostAuth = computed(() => isServer(props.kind) && !!edge.value && (antigravityHostAuthEnabled.value || !!antigravityStatus.value?.detected || !!antigravityStatus.value?.enabled))
+const hostAuthBusy = ref(false)
+const hostAuthError = ref('')
+async function toggleAntigravityHostAuth() {
+  const current = edge.value
+  if (!current || hostAuthBusy.value) return
+  hostAuthBusy.value = true
+  hostAuthError.value = ''
+  const existing = current.object.spec?.harness?.hostAuthHarnesses ?? []
+  const enabling = !existing.includes('antigravity')
+  const next = enabling ? [...existing, 'antigravity'] : existing.filter(name => name !== 'antigravity')
+  try {
+    await patchEdge(props.ctx, props.kind, props.name, {
+      spec: {
+        harness: {
+          hostAuthHarnesses: next.length ? next : null,
+        },
+      },
+    })
+    toast('info', enabling ? 'Antigravity host login enabled on this edge.' : 'Antigravity host login disabled on this edge.')
+    await read.refresh()
+  } catch (e) {
+    if (!isStale(e)) hostAuthError.value = e instanceof Error ? e.message : 'Could not update Antigravity host login setting.'
+  } finally {
+    hostAuthBusy.value = false
+  }
+}
+
 const kubeconfigBusy = ref(false)
 const kubeconfigError = ref('')
 const kubeconfigFile = computed(() => `${props.name}.kubeconfig`)
@@ -131,7 +162,10 @@ const technical = ref(false)
 function harnesses(statuses: HarnessStatus[] | undefined): string {
   const offered = (statuses ?? []).filter((h) => h.enabled)
   if (!offered.length) return statuses ? 'None offered' : 'Not reported yet'
-  return offered.map((h) => `${h.name}${h.version ? ` ${h.version}` : ''} (${h.ready ? 'ready' : h.detected ? 'not ready' : 'not installed'})`).join(', ')
+  return offered.map((h) => {
+    const base = `${h.name}${h.version ? ` ${h.version}` : ''} (${h.ready ? 'ready' : h.detected ? 'not ready' : 'not installed'})`
+    return h.hostAuth ? `${base} [host auth: ${h.hostAuth}]` : base
+  }).join(', ')
 }
 const configuration = computed(() => {
   const object = edge.value?.object
@@ -319,6 +353,53 @@ const yaml = computed(() => {
                         <TerminalSquare :size="14" aria-hidden="true" /> Open terminal
                       </button>
                     </div>
+                  </div>
+                </details>
+
+                <!-- Antigravity host login: opt-in per edge + CLI sign-in command. -->
+                <details v-if="showAntigravityHostAuth" class="k-resource-technical" :open="antigravityHostAuthEnabled">
+                  <summary class="k-resource-technical__summary">
+                    <span class="k-resource-technical__summary-copy">
+                      <span class="k-resource-technical__summary-label">Antigravity host login</span>
+                      <span class="k-resource-technical__summary-context">
+                        {{ antigravityHostAuthState === 'ready' ? 'Signed in on this host' : antigravityHostAuthState === 'login_required' ? 'Enabled — sign-in required on host' : 'Disabled (opt-in)' }}
+                      </span>
+                    </span>
+                    <ChevronDown class="k-resource-technical__chevron" :size="16" aria-hidden="true" />
+                  </summary>
+                  <div class="k-resource-technical__body edge-disclosure__body">
+                    <div class="edge-connect-actions">
+                      <StatusBadge
+                        :status="antigravityHostAuthState === 'ready' ? 'Ready' : antigravityHostAuthState === 'login_required' ? 'Login required' : 'Disabled'"
+                        :tone="antigravityHostAuthState === 'ready' ? 'success' : antigravityHostAuthState === 'login_required' ? 'warning' : 'muted'"
+                      />
+                      <button
+                        type="button"
+                        class="k-btn k-btn--ghost"
+                        :disabled="deleting || hostAuthBusy"
+                        @click="toggleAntigravityHostAuth"
+                      >
+                        <Loader2 v-if="hostAuthBusy" :size="14" class="k-spin" aria-hidden="true" />
+                        {{ antigravityHostAuthEnabled ? 'Disable host login' : 'Enable host login' }}
+                      </button>
+                      <button v-if="shell" type="button" class="k-btn k-btn--ghost" :disabled="deleting" @click="openTerminal">
+                        <TerminalSquare :size="14" aria-hidden="true" /> Open terminal
+                      </button>
+                    </div>
+                    <InlineNotification v-if="hostAuthError" tone="error" :message="hostAuthError" />
+                    <InlineNotification
+                      tone="warning"
+                      title="Explicit opt-in"
+                      message="When enabled, Antigravity agents using host login consume this host's cached agy acp --login Google account session and its subscription or billing quota."
+                    />
+                    <template v-if="antigravityHostAuthEnabled && antigravityHostAuthState !== 'ready'">
+                      <p class="muted">Sign in once on this host (over SSH or Open terminal above), then the runner reports ready:</p>
+                      <Snippet title="antigravity login" label="Antigravity host login command" text="railgrid-agent harness login antigravity" />
+                    </template>
+                    <template v-else-if="antigravityHostAuthEnabled && antigravityHostAuthState === 'ready'">
+                      <p class="muted">Antigravity host login is signed in on this edge. To revoke the cached session on the host:</p>
+                      <Snippet title="antigravity logout" label="Antigravity host logout command" text="railgrid-agent harness logout antigravity" />
+                    </template>
                   </div>
                 </details>
               </div>

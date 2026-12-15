@@ -37,6 +37,7 @@ import (
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/catalog"
+	"github.com/railgrid/railgrid/pkg/operator/jobrunner"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -72,6 +73,10 @@ const (
 	// is mounted, as externalCAFile, for the add-on that hands it on.
 	externalCADir  = "/etc/railgrid/external-ca"
 	externalCAFile = "ca.crt"
+	// addonEndpointCADir is where the Platform's add-on endpoint CA, with
+	// its key, is mounted for the add-on that issues add-on Instances'
+	// serving certificates from it.
+	addonEndpointCADir = "/etc/railgrid/addon-endpoint-ca"
 	// tlsDir is where the server's serving certificate is mounted, with
 	// the internal CA that signed it, which also signed the client
 	// certificate kcp presents.
@@ -129,56 +134,14 @@ func (r *Reconciler) reconcileServer(ctx context.Context, p *pass) (step, error)
 	if _, err := pki.EnsureServingCert(ctx, platform, certificate); err != nil {
 		return step{}, err
 	}
-	input := catalog.ServeInput{
-		KubeconfigPath:  path.Join(kubeconfigDir, kubeconfigFile),
-		ExternalURL:     platform.Spec.APIURL,
-		ConsoleURL:      platform.Spec.ExternalURL,
-		TLSCertFile:     path.Join(tlsDir, resources.TLSCertKey),
-		TLSKeyFile:      path.Join(tlsDir, resources.TLSKeyKey),
-		KCPClientCAFile: path.Join(tlsDir, resources.CACertKey),
-		Database:        p.database,
-		ExtraEnv:        addon.Spec.Env,
+	input, externalCA, blocked, err := r.serveInput(ctx, p, podFiles)
+	if err != nil || blocked != nil {
+		return ptr.Deref(blocked, step{}), err
 	}
-	if addon.Spec.Config != nil {
-		input.Config = addon.Spec.Config.Raw
-	}
-	if hasData {
-		input.DataDir = dataDir
-	}
-	if p.runtime != nil {
-		input.Runtime = &catalog.RuntimeInput{KubeconfigPath: path.Join(runtimeDir, kubeconfigFile)}
-		if gateway := p.runtime.Spec.Gateway; gateway != nil {
-			input.Runtime.GatewayName = gateway.Name
-			input.Runtime.GatewayNamespace = gateway.Namespace
-			input.Runtime.AppBaseDomain = gateway.AppBaseDomain
-			input.Runtime.AppPublicPort = ptr.Deref(gateway.PublicPort, 0)
-		}
-	}
+	input.TLSCertFile = path.Join(tlsDir, resources.TLSCertKey)
+	input.TLSKeyFile = path.Join(tlsDir, resources.TLSKeyKey)
+	input.KCPClientCAFile = path.Join(tlsDir, resources.CACertKey)
 	route := publicRouteFor(p)
-	if route != nil {
-		input.PublicURL = route.publicURL
-	}
-	// The bundle the Platform's public address is verified with, for the
-	// add-on that hands it to something outside the cluster.
-	externalCA := p.platform.Spec.Gateway.CASecretRef
-	if !entry.UsesExternalCA() {
-		externalCA = nil
-	}
-	if externalCA != nil {
-		secret := &corev1.Secret{}
-		err := r.client.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: externalCA.Name}, secret)
-		if err != nil && !apierrors.IsNotFound(err) {
-			return step{}, err
-		}
-		// A pod that mounts a key that is not there never starts, and one
-		// started without the bundle would hand out credentials nobody can
-		// verify the platform with.
-		if len(secret.Data[externalCA.Key]) == 0 {
-			return p.unsatisfied(condition, ReasonExternalCANotReady, fmt.Sprintf(
-				"Secret %s has no CA bundle under %q (spec.gateway.caSecretRef of Platform %s)", externalCA.Name, externalCA.Key, platform.Name)), nil
-		}
-		input.ExternalCAFile = path.Join(externalCADir, externalCAFile)
-	}
 
 	env, err := entry.ServeEnv(input)
 	if err != nil {
@@ -236,9 +199,129 @@ func (r *Reconciler) reconcileServer(ctx context.Context, p *pass) (step, error)
 	}
 
 	if reason, message, available := deploymentAvailable(deployment); !available {
+		// Moving out of the hub, the hub serves until the server does.
+		if pl := p.placement; addon.Status.URL == pl.hubURL && pl.hubRunsAt != "" {
+			return p.satisfied(condition, ReasonMovingOutOfHub, "The hub serves the add-on while its own server rolls out: "+message), nil
+		}
 		return p.unsatisfied(condition, reason, message), nil
 	}
+	// Once kcp forwards to the server, the hub stops running the add-on.
+	if addon.Status.URL == p.placement.serviceURL {
+		if err := r.deleteHostedAddon(ctx, addon); err != nil {
+			return step{}, err
+		}
+	}
 	return p.satisfied(condition, ReasonAvailable, fmt.Sprintf("%d replica(s) of the server are ready", replicas)+volumeNote), nil
+}
+
+// serverFiles are the directories a server's files are mounted in: those
+// of its own pod (podFiles), or those of the hub's pod when the hub hosts it
+// (hostedFiles).
+type serverFiles struct {
+	kubeconfig, runtime, externalCA, endpointCA, data string
+}
+
+var podFiles = serverFiles{
+	kubeconfig: kubeconfigDir,
+	runtime:    runtimeDir,
+	externalCA: externalCADir,
+	endpointCA: addonEndpointCADir,
+	data:       dataDir,
+}
+
+// hostedFiles are the add-on's directories in the hub's pod. The CA bundle
+// of the Platform's public address is the same for every add-on and is
+// mounted once.
+func hostedFiles(name string) serverFiles {
+	dir := resources.HostedAddonDir(name)
+	return serverFiles{
+		kubeconfig: path.Join(dir, "kubeconfig"),
+		runtime:    path.Join(dir, "runtime"),
+		externalCA: path.Join(resources.HostedSharedDir, "external-ca"),
+		endpointCA: path.Join(dir, "addon-endpoint-ca"),
+		data:       resources.HostedAddonDataDir(name),
+	}
+}
+
+// serveInput is what the add-on's server is configured from, with its files
+// in files, but for how it serves (TLS and kcp's CA), which is the
+// placement's. It also returns the Secret of the CA bundle of the Platform's
+// public address when the add-on hands that on, and, when the add-on cannot
+// run yet, the step that says why.
+func (r *Reconciler) serveInput(ctx context.Context, p *pass, files serverFiles) (catalog.ServeInput, *operatorv1alpha1.SecretKeyReference, *step, error) {
+	const condition = operatorv1alpha1.PlatformAddonConditionAvailable
+	addon, entry, platform := p.addon, p.entry, p.platform
+
+	input := catalog.ServeInput{
+		KubeconfigPath: path.Join(files.kubeconfig, kubeconfigFile),
+		ExternalURL:    platform.Spec.APIURL,
+		ConsoleURL:     platform.Spec.ExternalURL,
+		Database:       p.database,
+		ExtraEnv:       addon.Spec.Env,
+	}
+	if addon.Spec.Config != nil {
+		input.Config = addon.Spec.Config.Raw
+	}
+	if len(entry.DataDirs) > 0 {
+		input.DataDir = files.data
+	}
+	if p.runtime != nil {
+		input.Runtime = &catalog.RuntimeInput{KubeconfigPath: path.Join(files.runtime, kubeconfigFile)}
+		if gateway := p.runtime.Spec.Gateway; gateway != nil {
+			input.Runtime.GatewayName = gateway.Name
+			input.Runtime.GatewayNamespace = gateway.Namespace
+			input.Runtime.AppBaseDomain = gateway.AppBaseDomain
+			input.Runtime.AppPublicPort = ptr.Deref(gateway.PublicPort, 0)
+		}
+		if gateway := p.runtime.Spec.AddonGateway; gateway != nil {
+			input.Runtime.AddonGatewayName = gateway.Name
+			input.Runtime.AddonGatewayNamespace = gateway.Namespace
+			input.Runtime.AddonBaseDomain = gateway.BaseDomain
+			input.Runtime.AddonPort = ptr.Deref(gateway.Port, 0)
+		}
+		// The CA the add-on issues add-on Instances' certificates from,
+		// which the Platform keeps while some add-on domain needs it.
+		p.addonEndpointCA = ""
+		if _, issues := entry.Setting("RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE"); issues {
+			secret := &corev1.Secret{}
+			name := resources.AddonEndpointCASecretName(platform)
+			err := r.client.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: name}, secret)
+			if err != nil && !apierrors.IsNotFound(err) {
+				return input, nil, nil, err
+			}
+			if err == nil && len(secret.Data[resources.TLSCertKey]) > 0 && len(secret.Data[resources.TLSKeyKey]) > 0 {
+				p.addonEndpointCA = name
+				input.Runtime.AddonEndpointCACertFile = path.Join(files.endpointCA, resources.TLSCertKey)
+				input.Runtime.AddonEndpointCAKeyFile = path.Join(files.endpointCA, resources.TLSKeyKey)
+			}
+		}
+	}
+	if route := publicRouteFor(p); route != nil {
+		input.PublicURL = route.publicURL
+	}
+	// The bundle the Platform's public address is verified with, for the
+	// add-on that hands it to something outside the cluster.
+	externalCA := p.platform.Spec.Gateway.CASecretRef
+	if !entry.UsesExternalCA() {
+		externalCA = nil
+	}
+	if externalCA != nil {
+		secret := &corev1.Secret{}
+		err := r.client.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: externalCA.Name}, secret)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return input, nil, nil, err
+		}
+		// A pod that mounts a key that is not there never starts, and one
+		// started without the bundle would hand out credentials nobody can
+		// verify the platform with.
+		if len(secret.Data[externalCA.Key]) == 0 {
+			blocked := p.unsatisfied(condition, ReasonExternalCANotReady, fmt.Sprintf(
+				"Secret %s has no CA bundle under %q (spec.gateway.caSecretRef of Platform %s)", externalCA.Name, externalCA.Key, platform.Name))
+			return input, nil, &blocked, nil
+		}
+		input.ExternalCAFile = path.Join(files.externalCA, externalCAFile)
+	}
+	return input, externalCA, nil, nil
 }
 
 // applyService keeps the Service kcp reaches the server at.
@@ -315,7 +398,8 @@ func (r *Reconciler) ensureDataClaim(ctx context.Context, addon *operatorv1alpha
 
 // secretsHash is a hash of the content of every Secret key the server's pod
 // reads: its kubeconfig, its database URL, its RuntimeCluster's kubeconfig,
-// the CA bundle of the Platform's public address when it mounts one, and
+// the CA bundle of the Platform's public address when it mounts one, the
+// add-on endpoint CA when it mounts that, and
 // what spec.env takes from Secrets. A pod does not see a Secret change
 // (a variable never, a kubeconfig file not until it is read again), so the
 // hash is put on the pod template and a changed Secret rolls the pods.
@@ -329,10 +413,13 @@ func (r *Reconciler) secretsHash(ctx context.Context, p *pass, externalCA *opera
 		refs = append(refs, operatorv1alpha1.SecretKeyReference{Name: p.database.Name, Key: p.database.Key})
 	}
 	if p.runtime != nil {
-		refs = append(refs, p.runtime.Spec.KubeconfigSecretRef)
+		refs = append(refs, *p.runtime.Status.KubeconfigSecretRef)
 	}
 	if externalCA != nil {
 		refs = append(refs, *externalCA)
+	}
+	if p.addonEndpointCA != "" {
+		refs = append(refs, operatorv1alpha1.SecretKeyReference{Name: p.addonEndpointCA, Key: resources.TLSCertKey})
 	}
 	for _, variable := range addon.Spec.Env {
 		if variable.ValueFrom != nil && variable.ValueFrom.SecretKeyRef != nil {
@@ -356,7 +443,7 @@ func (r *Reconciler) secretsHash(ctx context.Context, p *pass, externalCA *opera
 		sum := sha256.Sum256(secret.Data[ref.Key])
 		sums[ref.Name+"/"+ref.Key] = hex.EncodeToString(sum[:])
 	}
-	return hashOf(sums)
+	return jobrunner.HashOf(sums)
 }
 
 // serverPodTemplate is the server's pod. Fields the API server defaults are
@@ -369,55 +456,10 @@ func (r *Reconciler) secretsHash(ctx context.Context, p *pass, externalCA *opera
 // flight does not fill the volume the tenants' files are on. Without one the
 // whole of dataDir is scratch space.
 func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, externalCA *operatorv1alpha1.SecretKeyReference, secretsHash string, have corev1.PodTemplateSpec) corev1.PodTemplateSpec {
-	const (
-		kubeconfigVolume = "kubeconfig"
-		runtimeVolume    = "runtime-kubeconfig"
-		externalCAVolume = "external-ca"
-		dataVolume       = "data"
-		scratchVolume    = "scratch"
-		tlsVolume        = "tls"
-	)
+	const tlsVolume = "tls"
 	addon, entry := p.addon, p.entry
 
-	secretVolume := func(name, secret, key, file string) corev1.Volume {
-		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName:  secret,
-			Items:       []corev1.KeyToPath{{Key: key, Path: file}},
-			DefaultMode: ptr.To[int32](corev1.SecretVolumeSourceDefaultMode),
-		}}}
-	}
-	volumes := []corev1.Volume{secretVolume(kubeconfigVolume, resources.AddonKubeconfigSecretName(addon), resources.KubeconfigKey, kubeconfigFile)}
-	mounts := []corev1.VolumeMount{{Name: kubeconfigVolume, MountPath: kubeconfigDir, ReadOnly: true}}
-	if p.runtime != nil {
-		ref := p.runtime.Spec.KubeconfigSecretRef
-		volumes = append(volumes, secretVolume(runtimeVolume, ref.Name, ref.Key, kubeconfigFile))
-		mounts = append(mounts, corev1.VolumeMount{Name: runtimeVolume, MountPath: runtimeDir, ReadOnly: true})
-	}
-	if externalCA != nil {
-		volumes = append(volumes, secretVolume(externalCAVolume, externalCA.Name, externalCA.Key, externalCAFile))
-		mounts = append(mounts, corev1.VolumeMount{Name: externalCAVolume, MountPath: externalCADir, ReadOnly: true})
-	}
-	if hasData {
-		source := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
-		if persistent {
-			source = corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: resources.AddonDataClaimName(addon)}}
-		}
-		volumes = append(volumes, corev1.Volume{Name: dataVolume, VolumeSource: source})
-		mounts = append(mounts, corev1.VolumeMount{Name: dataVolume, MountPath: dataDir})
-		if persistent {
-			scratch := false
-			for _, dir := range entry.DataDirs {
-				if dir.Durable {
-					continue
-				}
-				scratch = true
-				mounts = append(mounts, corev1.VolumeMount{Name: scratchVolume, MountPath: path.Join(dataDir, dir.Subdir), SubPath: dir.Subdir})
-			}
-			if scratch {
-				volumes = append(volumes, corev1.Volume{Name: scratchVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
-			}
-		}
-	}
+	volumes, mounts := serverVolumes(p, podFiles, func(volume string) string { return volume }, hasData, persistent, externalCA)
 
 	// The serving certificate, its key and the CA, under the Secret's keys.
 	volumes = append(volumes, corev1.Volume{Name: tlsVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
@@ -446,7 +488,7 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 			// to nothing of this cluster. Without a token it also cannot
 			// mistake this cluster for the one it should deploy to.
 			AutomountServiceAccountToken: ptr.To(false),
-			SecurityContext:              restrictedPodSecurityContext(addonUID),
+			SecurityContext:              resources.RestrictedPodSecurityContext(addonUID),
 			Containers: []corev1.Container{{
 				Name:                     serverContainer,
 				Image:                    resources.AddonImage(p.platform, addon),
@@ -458,13 +500,88 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 				VolumeMounts:             mounts,
 				ReadinessProbe:           defaultedProbe(entry.ReadinessProbe(true)),
 				LivenessProbe:            defaultedProbe(entry.LivenessProbe(true)),
-				SecurityContext:          restrictedContainerSecurityContext(),
+				SecurityContext:          resources.RestrictedContainerSecurityContext(),
 				TerminationMessagePath:   corev1.TerminationMessagePathDefault,
 				TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 			}},
 			Volumes: volumes,
 		},
 	}
+}
+
+// The volumes of a server's files, by their names in a pod of the server's
+// own. A hosted add-on's are named by volumeName in the hub's pod; the CA
+// bundle of the Platform's public address keeps one name, for it is one
+// volume there.
+const (
+	kubeconfigVolume = "kubeconfig"
+	runtimeVolume    = "runtime-kubeconfig"
+	externalCAVolume = "external-ca"
+	endpointCAVolume = "addon-endpoint-ca"
+	dataVolume       = "data"
+	scratchVolume    = "scratch"
+)
+
+// serverVolumes are the volumes and mounts of the server's files in files:
+// its kubeconfig, its RuntimeCluster's, the CA bundles it reads and its data
+// directories (see serverPodTemplate).
+func serverVolumes(p *pass, files serverFiles, volumeName func(string) string, hasData, persistent bool, externalCA *operatorv1alpha1.SecretKeyReference) ([]corev1.Volume, []corev1.VolumeMount) {
+	addon, entry := p.addon, p.entry
+	secretVolume := func(name, secret, key, file string) corev1.Volume {
+		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName:  secret,
+			Items:       []corev1.KeyToPath{{Key: key, Path: file}},
+			DefaultMode: ptr.To[int32](corev1.SecretVolumeSourceDefaultMode),
+		}}}
+	}
+	volumes := []corev1.Volume{secretVolume(volumeName(kubeconfigVolume), resources.AddonKubeconfigSecretName(addon), resources.KubeconfigKey, kubeconfigFile)}
+	mounts := []corev1.VolumeMount{{Name: volumeName(kubeconfigVolume), MountPath: files.kubeconfig, ReadOnly: true}}
+	if p.runtime != nil {
+		ref := p.runtime.Status.KubeconfigSecretRef
+		volumes = append(volumes, secretVolume(volumeName(runtimeVolume), ref.Name, ref.Key, kubeconfigFile))
+		mounts = append(mounts, corev1.VolumeMount{Name: volumeName(runtimeVolume), MountPath: files.runtime, ReadOnly: true})
+	}
+	if externalCA != nil {
+		name := externalCAVolume
+		if files != podFiles {
+			name = "addons-shared-" + externalCAVolume
+		}
+		volumes = append(volumes, secretVolume(name, externalCA.Name, externalCA.Key, externalCAFile))
+		mounts = append(mounts, corev1.VolumeMount{Name: name, MountPath: files.externalCA, ReadOnly: true})
+	}
+	if p.addonEndpointCA != "" {
+		volumes = append(volumes, corev1.Volume{Name: volumeName(endpointCAVolume), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: p.addonEndpointCA,
+			Items: []corev1.KeyToPath{
+				{Key: resources.TLSCertKey, Path: resources.TLSCertKey},
+				{Key: resources.TLSKeyKey, Path: resources.TLSKeyKey},
+			},
+			DefaultMode: ptr.To[int32](corev1.SecretVolumeSourceDefaultMode),
+		}}})
+		mounts = append(mounts, corev1.VolumeMount{Name: volumeName(endpointCAVolume), MountPath: files.endpointCA, ReadOnly: true})
+	}
+	if hasData {
+		source := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+		if persistent {
+			source = corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: resources.AddonDataClaimName(addon)}}
+		}
+		volumes = append(volumes, corev1.Volume{Name: volumeName(dataVolume), VolumeSource: source})
+		mounts = append(mounts, corev1.VolumeMount{Name: volumeName(dataVolume), MountPath: files.data})
+		if persistent {
+			scratch := false
+			for _, dir := range entry.DataDirs {
+				if dir.Durable {
+					continue
+				}
+				scratch = true
+				mounts = append(mounts, corev1.VolumeMount{Name: volumeName(scratchVolume), MountPath: path.Join(files.data, dir.Subdir), SubPath: dir.Subdir})
+			}
+			if scratch {
+				volumes = append(volumes, corev1.Volume{Name: volumeName(scratchVolume), VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+			}
+		}
+	}
+	return volumes, mounts
 }
 
 // defaultedProbe is probe with the API server's defaults filled in.
@@ -507,6 +624,12 @@ func deploymentAvailable(deployment *appsv1.Deployment) (reason, message string,
 // that runs keeps running, on what it was last deployed with.
 func (r *Reconciler) observeServer(ctx context.Context, p *pass, why string) {
 	const condition = operatorv1alpha1.PlatformAddonConditionAvailable
+	// An add-on the hub serves has no server of its own: the hub keeps
+	// running it as it was last hosted.
+	if p.platform != nil && p.addon.Status.URL != "" && p.addon.Status.URL == resources.HostedAddonURL(p.platform, p.addon.Name) {
+		p.set(condition, metav1.ConditionTrue, ReasonServedByHub, "The hub runs the add-on as it was last hosted. "+why)
+		return
+	}
 	deployment := &appsv1.Deployment{}
 	err := r.client.Get(ctx, client.ObjectKey{Namespace: p.addon.Namespace, Name: resources.AddonDeploymentName(p.addon)}, deployment)
 	switch {

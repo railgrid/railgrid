@@ -21,6 +21,7 @@ async function loadTS(file) {
 
 const composer = await loadTS('composer.ts')
 const skillIcons = await loadTS('skillIcons.ts')
+const attachmentDrag = await loadTS('attachmentDrag.ts')
 const paletteSource = await readFile(path.join(here, 'AICommandPalette.vue'), 'utf8')
 const composerSource = await readFile(path.join(here, 'AIConversationComposer.vue'), 'utf8')
 const popoverSource = await readFile(path.join(here, '../portalkit/useAnchoredPopover.ts'), 'utf8')
@@ -107,4 +108,39 @@ test('parseAgentKitActionCommand and unified palette support /btw action command
   assert.match(composerSource, /const effectiveCommands = computed\(\(\) => \(props\.activeRun \? actionCommands\.value : props\.commands\)\)/)
   assert.match(composerSource, /:disabled="disabled \|\| activeRun"/)
   assert.match(composerSource, /@invoke-command="handleInvokeCommand"/)
+})
+
+test('attachmentDrag policy preserves drop events for unavailable reasons, suppresses drop highlights, and handles paste fallback', async () => {
+  const cssSource = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
+  const harnessPolicy = {
+    blocked: false,
+    attachmentsAvailable: false,
+    unavailableReason: '  A harness agent cannot receive files or skill packages yet.  ',
+  }
+  // Browser dropEffect must remain 'copy' when unavailable with a reason so Chrome/Firefox fire the drop event.
+  assert.equal(attachmentDrag.fileDragDropEffect(harnessPolicy), 'copy')
+  assert.equal(attachmentDrag.shouldHighlightFileDrop(harnessPolicy), false)
+  assert.equal(
+    attachmentDrag.unavailableAttachmentFeedback(harnessPolicy),
+    'A harness agent cannot receive files or skill packages yet.',
+  )
+  assert.equal(attachmentDrag.unavailableAttachmentFeedback(harnessPolicy, { hasPlainText: true }), '')
+
+  // Without a reason (e.g. home composer) or while blocked, dropEffect stays 'none' and silent.
+  assert.equal(attachmentDrag.fileDragDropEffect({ blocked: false, attachmentsAvailable: false, unavailableReason: '   ' }), 'none')
+  assert.equal(attachmentDrag.fileDragDropEffect({ blocked: true, attachmentsAvailable: false, unavailableReason: 'nope' }), 'none')
+  assert.equal(attachmentDrag.fileDragDropEffect({ blocked: false, attachmentsAvailable: true }), 'copy')
+  assert.equal(attachmentDrag.shouldHighlightFileDrop({ blocked: false, attachmentsAvailable: true }), true)
+  assert.equal(attachmentDrag.shouldHighlightFileDrop({ blocked: true, attachmentsAvailable: true }), false)
+  assert.equal(attachmentDrag.unavailableAttachmentFeedback({ blocked: false, attachmentsAvailable: true, unavailableReason: 'ignored' }), '')
+  assert.equal(attachmentDrag.unavailableAttachmentFeedback({ blocked: true, attachmentsAvailable: false, unavailableReason: 'blocked' }), '')
+
+  assert.match(composerSource, /data-testid="composer-add-files-unavailable"/)
+  assert.match(composerSource, /:style="attachmentMenuStyle"/)
+  assert.doesNotMatch(composerSource, /attachmentMenuPanelStyle/)
+  assert.match(composerSource, /shouldHighlightFileDrop\(attachmentDropPolicy\(\)\)/)
+  assert.match(composerSource, /fileDragDropEffect\(attachmentDropPolicy\(\)\)/)
+  assert.match(composerSource, /unavailableAttachmentFeedback\(/)
+  assert.match(cssSource, /\.k-ai-composer__add-menu--note\s*\{/)
+  assert.match(cssSource, /\.k-ai-composer__add-unavailable-reason\s*\{/)
 })

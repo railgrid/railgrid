@@ -1084,7 +1084,6 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         editSession,
         discardSession,
       }
-
       const setupFn = (ThreadsWorkspace as unknown as {
         setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
       }).setup
@@ -1312,6 +1311,149 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       )
       await setupState.dropThreadOnGroup({ key: 'a:assistant-b', kind: 'agent', label: 'Assistant B', agentName: 'assistant-b', items: [] })
       expect(editSession).not.toHaveBeenCalled()
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+    }
+  })
+
+  it('wires per-user thread visibility defaults, filters, grouping, promotion, and side-question inheritance', async () => {
+    expect(chatSource).toContain("props.initialVisibility ?? (props.pendingProject ? 'shared' : 'private')")
+    expect(chatSource).toContain('visibility: chosenVisibility')
+    expect(chatSource).toContain('<ThreadVisibilityControl')
+    expect(railItemSource).toContain('thread-item-shared-icon')
+    expect(hoverCardSource).toContain('thread-hover-visibility')
+    expect(rowMenuSource).toContain('thread-menu-share')
+    expect(workspaceSource).toContain(':side-question-visibility="activeSessionVisibility"')
+    expect(workspaceSource).toContain('visibility: info.visibility ??')
+    expect(workspaceSource).toContain('This private thread and its transcript will be permanently deleted.')
+    expect(chatSource).toContain('This private chat and its transcript will be permanently deleted.')
+
+    const { isSessionCreator } = await import('../threadActions')
+    expect(isSessionCreator('', { id: 'u-1' })).toBe(false)
+    expect(isSessionCreator('u-1', null)).toBe(false)
+    expect(isSessionCreator('dex:u-1', { id: 'u-1' })).toBe(true)
+    expect(isSessionCreator('dex:u-2', { id: 'u-1', email: 'u1@example.com' })).toBe(false)
+
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'general-assistant', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'General Assistant', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const privThread = {
+        id: 'priv-1', title: 'Private draft', createdBy: 'u-1', visibility: 'private' as const,
+        eventSeq: 2, itemSeq: 4, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const sharedThread = {
+        id: 'shared-1', title: 'Team thread', createdBy: 'u-2', visibility: 'shared' as const,
+        eventSeq: 2, itemSeq: 4, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const sqThread = {
+        id: 'sq-priv-1',
+        title: 'Side Q',
+        createdBy: 'u-1',
+        visibility: 'private' as const,
+        settings: { kind: 'side-question', parentSessionId: 'priv-1', parentItemSeq: 1 },
+        eventSeq: 1,
+        itemSeq: 2,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:30Z',
+      }
+      const editSession = vi.fn(async (_agent: string, req: { sessionID: string; visibility?: 'private' | 'shared' }) => ({
+        ...privThread,
+        id: req.sessionID,
+        visibility: req.visibility ?? 'shared',
+      }))
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-1',
+        ctx: { cluster: 'c-1', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [privThread, sqThread, sharedThread],
+        })),
+        editSession,
+        discardSession: vi.fn(async () => {}),
+      }
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: undefined, threadId: undefined },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        visibilityFilter: { value: '' | 'private' | 'shared' }
+        filteredActive: { value: Array<{ session: { id: string; visibility: 'private' | 'shared' } }> }
+        groupedActive: { value: Array<{ kind: string; visibility?: 'private' | 'shared'; items: Array<{ session: { id: string } }> }> }
+        sideQuestionEntries: { value: Array<{ agentName: string; session: { id: string; visibility?: 'private' | 'shared' } }> }
+        updateSidebarPrefs: (patch: { groupBy: 'project' | 'agent' | 'visibility' | 'none' }) => void
+        canShareEntry: (entry: { agentName: string; agentDisplayName: string; session: typeof privThread | typeof sharedThread }) => boolean
+        shareThread: (entry: { agentName: string; agentDisplayName: string; session: typeof privThread | typeof sharedThread }) => Promise<void>
+        onSessionCreated: (info: { id: string; title: string; agent: string; project: string; folder: string; visibility?: 'private' | 'shared'; createdBy?: string }) => void
+        onSessionUpdated: (info: { agent: string; session: typeof privThread | typeof sharedThread }) => void
+      }
+
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['priv-1', 'shared-1'])
+      setupState.visibilityFilter.value = 'private'
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['priv-1'])
+      setupState.visibilityFilter.value = 'shared'
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['shared-1'])
+      setupState.visibilityFilter.value = ''
+
+      setupState.updateSidebarPrefs({ groupBy: 'visibility' })
+      expect(setupState.groupedActive.value.map(g => [g.kind, g.visibility, g.items.map(i => i.session.id)])).toEqual([
+        ['visibility', 'private', ['priv-1']],
+        ['visibility', 'shared', ['shared-1']],
+      ])
+
+      // Optimistic session creation honors passed visibility rather than hardcoding private.
+      setupState.onSessionCreated({
+        id: 'proj-sess', title: 'Project chat', agent: 'general-assistant', project: 'app-1', folder: '', visibility: 'shared',
+      })
+      const createdOptimistic = setupState.filteredActive.value.find(e => e.session.id === 'proj-sess')
+      expect(createdOptimistic?.session.visibility).toBe('shared')
+
+      expect(setupState.canShareEntry({ agentName: 'general-assistant', agentDisplayName: 'General Assistant', session: privThread })).toBe(true)
+      expect(setupState.canShareEntry({ agentName: 'general-assistant', agentDisplayName: 'General Assistant', session: sharedThread })).toBe(false)
+
+      // onSessionUpdated promotes attached side questions locally even if updated via live SSE.
+      setupState.onSessionUpdated({ agent: 'general-assistant', session: { ...privThread, visibility: 'shared' } })
+      expect(setupState.filteredActive.value.find(e => e.session.id === 'priv-1')?.session.visibility).toBe('shared')
+      expect(setupState.sideQuestionEntries.value.find(e => e.session.id === 'sq-priv-1')?.session.visibility).toBe('shared')
+
+      // Reset priv-1 back to private locally to test shareThread API action.
+      setupState.onSessionUpdated({ agent: 'general-assistant', session: privThread })
+      await setupState.shareThread({ agentName: 'general-assistant', agentDisplayName: 'General Assistant', session: privThread })
+      expect(editSession).toHaveBeenCalledWith('general-assistant', { sessionID: 'priv-1', visibility: 'shared' })
     } finally {
       scope.stop()
       if (!hadWindow) delete (globalThis as { window?: unknown }).window

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, useAttrs, watch } from 'vue'
 import { ArrowLeft } from 'lucide-vue-next'
 import { useProvidedAgentThreadReturn } from './agentThreadReturn'
 
+defineOptions({ inheritAttrs: false })
 
 const props = withDefaults(defineProps<{
   /** The collection URL used when the Vue route handler is unavailable. */
@@ -11,9 +12,12 @@ const props = withDefaults(defineProps<{
   disabled?: boolean
   /** Render the compact icon-only control used in conversation headers. */
   iconOnly?: boolean
+  /** Optional leave guard run before claiming thread return navigation proceeds. */
+  beforeThreadReturn?: () => boolean | Promise<boolean>
 }>(), {
   disabled: false,
   iconOnly: false,
+  beforeThreadReturn: undefined,
 })
 
 const emit = defineEmits<{
@@ -24,6 +28,7 @@ const attrs = useAttrs()
 const providedThreadReturn = useProvidedAgentThreadReturn()
 const threadReturn = computed(() => providedThreadReturn?.value)
 let activeRelease: (() => void) | void
+let threadReturnPending = false
 
 watch(threadReturn, value => {
   activeRelease?.()
@@ -35,11 +40,21 @@ onBeforeUnmount(() => {
   activeRelease = undefined
 })
 
+const threadReturnAttrs = computed(() => {
+  const {
+    'aria-label': _ariaLabel,
+    title: _title,
+    onClick: _onClick,
+    onAuxclick: _onAuxclick,
+    ...rest
+  } = attrs
+  return rest
+})
 const threadReturnAriaLabel = computed(() => (
-  props.iconOnly ? 'Back to agent thread' : (attrs['aria-label'] as string | undefined)
+  props.iconOnly || attrs['aria-label'] ? 'Back to agent thread' : undefined
 ))
 const threadReturnTitle = computed(() => (
-  props.iconOnly ? 'Back to agent thread' : (attrs.title as string | undefined)
+  props.iconOnly || attrs.title ? 'Back to agent thread' : undefined
 ))
 
 function handleClick(event: MouseEvent): void {
@@ -67,7 +82,23 @@ function handleClick(event: MouseEvent): void {
   // route owner handle an active click in the mounted application.
   event.preventDefault()
   if (threadReturn.value) {
-    threadReturn.value.navigate()
+    const active = threadReturn.value
+    const guard = props.beforeThreadReturn
+    if (!guard) {
+      active.navigate()
+      return
+    }
+    if (threadReturnPending) return
+    threadReturnPending = true
+    void (async () => {
+      try {
+        if ((await guard()) && threadReturn.value === active) {
+          active.navigate()
+        }
+      } finally {
+        threadReturnPending = false
+      }
+    })()
     return
   }
   emit('back', event)
@@ -84,6 +115,7 @@ function handleAuxClick(event: MouseEvent): void {
 <template>
   <a
     v-if="threadReturn"
+    v-bind="threadReturnAttrs"
     :class="['k-btn k-btn--ghost k-back-action', { 'k-back-action--icon-only': iconOnly }]"
     :href="threadReturn.href"
     :aria-label="threadReturnAriaLabel"
@@ -98,6 +130,7 @@ function handleAuxClick(event: MouseEvent): void {
   </a>
   <a
     v-else
+    v-bind="attrs"
     :class="['k-btn k-btn--ghost k-back-action', { 'k-back-action--icon-only': iconOnly }]"
     :href="href"
     :aria-disabled="disabled ? 'true' : undefined"

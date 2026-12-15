@@ -55,6 +55,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/operator/platform/hub"
 	"github.com/railgrid/railgrid/pkg/operator/platform/identity"
 	"github.com/railgrid/railgrid/pkg/operator/platform/kcp"
+	"github.com/railgrid/railgrid/pkg/operator/platform/metering"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -134,6 +135,7 @@ func newCluster(t *testing.T, objs ...client.Object) *cluster {
 			KCP:      kcp.New(deps),
 			Database: database.New(deps),
 			Hub:      hub.New(deps),
+			Metering: metering.New(deps),
 		}),
 		addon: addon.NewReconciler(c, c, scheme).WithWorkspaces(workspaces),
 		kcp:   workspaces,

@@ -177,7 +177,7 @@ func adoptRepository(ctx context.Context, c client.Client, ref string) (reposito
 		return repositoryPlan{}, codeRequestError("get Code repository", err)
 	}
 	if claimedBy := strings.TrimSpace(repo.GetLabels()[bindings.ProjectLabel]); claimedBy != "" {
-		return repositoryPlan{}, verbs.BadRequest("Code repository %q already backs App Studio project %q", ref, claimedBy)
+		return repositoryPlan{}, verbs.BadRequest("Code repository %q already backs project %q", ref, claimedBy)
 	}
 	name, _, _ := unstructured.NestedString(repo.Object, "spec", "name")
 	connectionRef, _, _ := unstructured.NestedString(repo.Object, "spec", "connectionRef")

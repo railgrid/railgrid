@@ -17,18 +17,20 @@
 // AIModelReasoningPicker, strictly scoped to the Agent's configured models
 // (engine/plan.go). Skill commands use AgentRichComposer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
-import { ArrowDown, ArrowRight, BookOpen, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, Paperclip, Play, TriangleAlert } from 'lucide-vue-next'
+import { ArrowDown, ArrowRight, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, Play, TriangleAlert } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
 import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
 import AIConversationRail from '@portal/agentkit/AIConversationRail.vue'
 import RenameChatDialog from '@portal/agentkit/AIConversationRenameDialog.vue'
 import AIConversationStatus from '@portal/agentkit/AIConversationStatus.vue'
+import AIWelcomeHero from '@portal/agentkit/AIWelcomeHero.vue'
 import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
 import { parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
+import { welcomeFirstName as extractWelcomeFirstName } from '@portal/agentkit/welcome'
 import type { AgentWorkbenchSideQuestion } from '../agent-workbench'
 import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
 import {
@@ -78,6 +80,9 @@ import AgentApprovalCard from '../components/AgentApprovalCard.vue'
 import AgentBlockedState from '../components/AgentBlockedState.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
+import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
+import WorkspaceActionsNav from '../components/WorkspaceActionsNav.vue'
+import { isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
@@ -94,8 +99,8 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // the composer waits for it. not-ready: a turn was refused as not ready.
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -773,6 +778,9 @@ function createConversation(): void {
   draftReasoningEffortByModel.value = {}
   modelSaveError.value = ''
   lastModelSaveAction.value = null
+  draftVisibilityCustomized.value = false
+  draftVisibility.value = defaultDraftVisibility.value
+  visibilitySaveError.value = ''
   sessionID.value = ''
   openSession('')
   if (props.threadId && !props.sideQuestion) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' })
@@ -1001,10 +1009,15 @@ async function deleteSession(id = sessionID.value): Promise<void> {
     toast('info', 'Stop the running turn before deleting this chat.')
     return
   }
+  const target = sessions.value.find(item => item.id === id)
+    ?? (id === sessionID.value ? effectiveActiveSession.value : undefined)
+  const isShared = target?.visibility === 'shared'
   const authority = captureAuthority()
   const ok = await confirmDialog({
     title: 'Delete this chat?',
-    message: 'The transcript is removed for everyone who can see this agent’s chats.',
+    message: isShared
+      ? 'The transcript is removed for everyone in this workspace.'
+      : 'This private chat and its transcript will be permanently deleted.',
     danger: true,
     confirmLabel: 'Delete',
   })
@@ -1344,6 +1357,115 @@ function navigateForFailure(_target: FailureRecoveryTarget): void {
   emit('navigate', { kind: 'agent', name: props.name, tab: 'config' })
 }
 
+// ---- per-thread visibility ---------------------------------------------------
+
+const defaultDraftVisibility = computed<'private' | 'shared'>(() =>
+  props.initialVisibility ?? (props.pendingProject ? 'shared' : 'private'),
+)
+const draftVisibility = ref<'private' | 'shared'>(defaultDraftVisibility.value)
+const draftVisibilityCustomized = ref(false)
+const visibilitySaving = ref(false)
+const visibilitySaveError = ref('')
+
+watch([defaultDraftVisibility, sessionID], ([nextDefault, id]) => {
+  visibilitySaveError.value = ''
+  if (!id && !draftVisibilityCustomized.value) {
+    draftVisibility.value = nextDefault
+  }
+}, { immediate: true })
+
+function selectDraftVisibility(next: 'private' | 'shared'): void {
+  if (sessionID.value) return
+  draftVisibility.value = next
+  draftVisibilityCustomized.value = true
+  visibilitySaveError.value = ''
+}
+
+const activeSessionKnown = computed(() =>
+  !sessionID.value || Boolean(effectiveActiveSession.value),
+)
+const activeSessionVisibility = computed<'private' | 'shared'>(() => {
+  if (!sessionID.value) return draftVisibility.value
+  return effectiveActiveSession.value?.visibility === 'shared' ? 'shared' : 'private'
+})
+const activeSessionCreatedBy = computed(() => (effectiveActiveSession.value?.createdBy ?? '').trim())
+const activeSessionCreatedByLabel = computed(() => {
+  const creator = activeSessionCreatedBy.value
+  if (!creator) return ''
+  return authorLabel(creator, user.value)
+})
+const canShareActiveSession = computed(() => {
+  if (!sessionID.value || !effectiveActiveSession.value || activeSessionVisibility.value !== 'private') return false
+  return isSessionCreator(activeSessionCreatedBy.value, user.value)
+})
+const activeSessionHasAttachments = computed(() =>
+  messages.value.some(m => (m.attachments?.length ?? 0) > 0),
+)
+
+let lastSyncedSessionSig = ''
+watch([sessionID, () => props.name], () => {
+  lastSyncedSessionSig = ''
+})
+watch(
+  () => {
+    chatVersion.value
+    const s = chat.value?.session
+    if (!s || chat.value?.sessionID !== sessionID.value) return null
+    return s
+  },
+  liveSession => {
+    if (!liveSession || liveSession.id !== sessionID.value) return
+    const sig = `${liveSession.id}|${liveSession.visibility}|${liveSession.title ?? ''}|${liveSession.archived ? 1 : 0}|${liveSession.updatedAt ?? ''}`
+    if (sig === lastSyncedSessionSig) return
+    lastSyncedSessionSig = sig
+    const idx = sessions.value.findIndex(item => item.id === liveSession.id)
+    if (idx >= 0) {
+      sessions.value.splice(idx, 1, { ...sessions.value[idx], ...liveSession })
+    }
+    emit('session-updated', { agent: props.name, session: liveSession })
+  },
+)
+
+const visibilityStatePayload = computed(() => ({
+  visibility: activeSessionVisibility.value,
+  persisted: Boolean(sessionID.value),
+  ready: activeSessionKnown.value,
+  sessionKey: sessionID.value || 'draft',
+  canShare: canShareActiveSession.value,
+  busy: visibilitySaving.value,
+  createdBy: activeSessionCreatedByLabel.value,
+  hasAttachments: activeSessionHasAttachments.value,
+  error: visibilitySaveError.value,
+}))
+watch(visibilityStatePayload, state => {
+  emit('visibility-state', state)
+}, { immediate: true })
+
+async function shareActiveSession(): Promise<void> {
+  const id = sessionID.value
+  const targetAgent = props.name
+  if (!id || !canShareActiveSession.value || visibilitySaving.value) return
+  const authority = captureAuthority()
+  visibilitySaving.value = true
+  visibilitySaveError.value = ''
+  try {
+    const updated = await authority.api.editSession(targetAgent, {
+      sessionID: id,
+      visibility: 'shared',
+    })
+    if (!authorityIsCurrent(authority) || props.name !== targetAgent || sessionID.value !== id) return
+    lastSyncedSessionSig = `${updated.id}|${updated.visibility}|${updated.title ?? ''}|${updated.archived ? 1 : 0}|${updated.updatedAt ?? ''}`
+    applyUpdatedSessionRecord(updated)
+    emit('session-updated', { agent: targetAgent, session: updated })
+    toast('ok', 'Thread shared with workspace.')
+  } catch (error) {
+    if (!authorityIsCurrent(authority) || props.name !== targetAgent || sessionID.value !== id) return
+    visibilitySaveError.value = `Could not share thread: ${(error as Error).message}`
+  } finally {
+    if (sessionID.value === id && props.name === targetAgent) visibilitySaving.value = false
+  }
+}
+
 // ---- composer --------------------------------------------------------------------
 
 const composer = ref<InstanceType<typeof AgentRichComposer> | null>(null)
@@ -1498,6 +1620,17 @@ const skillsAvailable = computed(() =>
 const skillsUnavailableReason = computed(() =>
   (!skillsAvailable.value ? skillInputCapabilities.value?.reason : '') || '',
 )
+const composerAttachmentsUnavailableLabel = computed(() =>
+  !skillsAvailable.value ? 'Files & skills' : 'Files',
+)
+const composerAttachmentsUnavailableReason = computed(() => {
+  const fileReason = attachmentsUnavailable.value.trim()
+  const skillReason = !skillsAvailable.value ? skillsUnavailableReason.value.trim() : ''
+  if (fileReason && skillReason && skillReason !== fileReason) {
+    return `${fileReason} ${skillReason}`
+  }
+  return fileReason || skillReason
+})
 const enabledComposerSkills = computed<AgentKitSkill[]>(() => {
   if (!skillsAvailable.value || skillCatalogAgent.value !== props.name) return []
   return (skillCatalog.value?.skills ?? [])
@@ -1680,14 +1813,19 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       if (Object.keys(draftEfforts).length) initialSettings.reasoningEffortByModel = draftEfforts
       const chosenModel = draftModel.value.trim()
       const initialModel = chosenModel && agentModelNames.value.includes(chosenModel) ? chosenModel : ''
+      const chosenVisibility: 'private' | 'shared' = props.sideQuestion
+        ? (props.sideQuestionVisibility ?? 'private')
+        : draftVisibility.value
       const created = await authority.api.createSession(name, {
         id: scope,
+        visibility: chosenVisibility,
         ...(initialModel ? { model: initialModel } : {}),
         ...(Object.keys(initialSettings).length ? { settings: initialSettings } : {}),
       })
       if (!authorityIsCurrent(authority)) return
       draftModel.value = ''
       draftReasoningEffortByModel.value = {}
+      draftVisibilityCustomized.value = false
       session = created.id
       newlyCreatedSession = true
       const previewTitle = firstLineTitlePreview(content)
@@ -1710,6 +1848,8 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
         agent: name,
         project: props.pendingProject || '',
         folder: props.pendingFolder || '',
+        visibility: created.visibility ?? chosenVisibility,
+        createdBy: created.createdBy,
       })
       // Follow the new session before the turn starts, so nothing is missed.
       sessionID.value = session
@@ -1978,17 +2118,7 @@ watch(sessionID, () => { atBottom.value = true; scrollToBottom() })
 
 // ---- empty state welcome -----------------------------------------------------------------
 
-const welcomeFirstName = computed(() => {
-  const email = user.value?.email?.trim() ?? ''
-  const at = email.indexOf('@')
-  if (at > 0) {
-    const segment = email.slice(0, at).split(/[._+-]/)[0]
-    if (segment && /[a-zA-Z]/.test(segment)) {
-      return segment.charAt(0).toUpperCase() + segment.slice(1)
-    }
-  }
-  return ''
-})
+const welcomeFirstName = computed(() => extractWelcomeFirstName(null, user.value?.email))
 const welcomeProjectLabel = computed(() => {
   const projectName = (props.pendingProject ?? '').trim()
   if (!projectName) return ''
@@ -2023,6 +2153,9 @@ watch([() => props.api, () => props.name], () => {
   modelSwitchSerial += 1
   modelSwitching.value = false
   modelSwitchError.value = ''
+  draftVisibilityCustomized.value = false
+  draftVisibility.value = defaultDraftVisibility.value
+  visibilitySaveError.value = ''
   void props.store.ensure?.(['models', 'modelProviders'])
   void loadSessions()
 }, { immediate: true })
@@ -2151,6 +2284,13 @@ watch([pendingPrimedFocus, agentReady, sessionInputReady], ([wantFocus, ready, i
   pendingPrimedFocus.value = false
   focusComposer(true)
 }, { immediate: true, flush: 'post' })
+watch([sessionID, pendingAutoSend], ([id, armed], [prevID]) => {
+  if (!id && (prevID || armed)) {
+    draftVisibilityCustomized.value = false
+    draftVisibility.value = defaultDraftVisibility.value
+    visibilitySaveError.value = ''
+  }
+})
 
 function applyDraft(text: string): void {
   if (props.compact) emit('update:chatsOpen', false)
@@ -2206,6 +2346,8 @@ defineExpose({
   focusComposer,
   setSessionProject: (projectName: string | null) => setSessionProject(sessionID.value, projectName),
   applyExternalSessionUpdate: (updated: Session) => applyUpdatedSessionRecord(updated),
+  selectDraftVisibility,
+  shareActiveSession,
   latestItemSeq: () => {
     let maxSeq = chat.value?.session?.itemSeq ?? 0
     if (chat.value) {
@@ -2289,7 +2431,21 @@ onBeforeUnmount(() => {
         <TriangleAlert :size="12" :stroke-width="2" aria-hidden="true" />
         <span>{{ blockedHeaderBadge.label }}</span>
       </span>
-      <div v-if="$slots.actions" class="agents-chat-actions agents-detail-actions" role="group" aria-label="Agent workspace actions">
+      <div v-if="!sideQuestion || $slots.actions" class="agents-chat-actions agents-detail-actions" role="group" aria-label="Agent workspace actions">
+        <ThreadVisibilityControl
+          v-if="!sideQuestion && activeSessionKnown"
+          :visibility="activeSessionVisibility"
+          :persisted="Boolean(sessionID)"
+          :session-key="sessionID || 'draft'"
+          :can-share="canShareActiveSession"
+          :busy="visibilitySaving"
+          :created-by="activeSessionCreatedByLabel"
+          :side-question-count="sideQuestionCount"
+          :has-attachments="activeSessionHasAttachments"
+          :error="visibilitySaveError"
+          @select-draft="selectDraftVisibility"
+          @share="shareActiveSession"
+        />
         <slot name="actions" :has-draft="!!draft.trim()" :streaming="composerHasActiveRun" />
       </div>
     </AIConversationHeader>
@@ -2455,28 +2611,16 @@ onBeforeUnmount(() => {
                 <section
                   v-else-if="messagesHasSnapshot && messages.length === 0"
                   class="agents-chat-welcome agents-chat-welcome--hero"
-                  :class="{ 'agents-chat-welcome--compact': compact }"
                   aria-label="Start a conversation"
                 >
-                  <svg class="agents-chat-welcome__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <defs>
-                      <linearGradient :id="domID('agents-welcome-mark')" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
-                        <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
-                        <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
-                      </linearGradient>
-                    </defs>
-                    <path
-                      d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
-                      fill="none"
-                      :stroke="`url(#${domID('agents-welcome-mark')})`"
-                      stroke-width="2.5"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                  <h2 class="agents-chat-welcome__heading">{{ welcomeHeading }}</h2>
-                  <p v-if="welcomeDescription" class="agents-chat-welcome__subtitle">{{ welcomeDescription }}</p>
-                  <slot name="empty-setup" />
+                  <AIWelcomeHero
+                    :heading="welcomeHeading"
+                    heading-tag="h2"
+                    :subtitle="welcomeDescription"
+                    :compact="compact"
+                  >
+                    <slot name="empty-setup" />
+                  </AIWelcomeHero>
                 </section>
                 <AIConversationStatus :label="conversationWorkingLabel" />
               </AITranscript>
@@ -2522,6 +2666,12 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="!sessionInputReady && !loadError" class="k-ai-composer-dock">
               <p class="muted agents-composer-readiness" role="status" aria-live="polite">Loading conversation…</p>
+            </div>
+            <div
+              v-if="!sessionID && !compact && !sideQuestion && !pendingProject && !showBlockedCard && agentReady && messagesHasSnapshot && messages.length === 0"
+              class="k-ai-composer-dock agents-chat-actions-dock"
+            >
+              <WorkspaceActionsNav :ctx="liveCtx" />
             </div>
             <form class="agents-composer k-ai-composer-dock" @submit.prevent="send">
               <div
@@ -2667,6 +2817,8 @@ onBeforeUnmount(() => {
                     :model-value="draft"
                     :content-parts="contentParts"
                     :attachments-available="!attachmentsUnavailable"
+                    :attachments-unavailable-reason="composerAttachmentsUnavailableReason"
+                    :attachments-unavailable-label="composerAttachmentsUnavailableLabel"
                     :skills="enabledComposerSkills"
                     :selected-skills="selectedComposerSkills"
                     :commands="composerCommands"
@@ -2679,6 +2831,7 @@ onBeforeUnmount(() => {
                     @update:model-value="draft = $event"
                     @update:content-parts="contentParts = $event"
                     @update:attachments-pending="attachmentsPending = $event"
+                    @attachment-unavailable="toast('info', $event)"
                     @manage-skills="emit('open-skills')"
                     @open-skill="emit('open-skills', $event)"
                     @invoke-command="handleComposerInvokeCommand"
@@ -2732,10 +2885,6 @@ onBeforeUnmount(() => {
                 </template>
                 <template v-if="showBlockedCard && composerHasContent" #footer>
                   <span class="agents-composer-draft-cue" data-agent-draft-cue>Draft saved — ready once resolved</span>
-                </template>
-                <template v-if="attachmentsUnavailable || (!skillsAvailable && skillsUnavailableReason)" #help>
-                  <span v-if="attachmentsUnavailable" class="agents-composer-note" role="status"><Paperclip :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ attachmentsUnavailable }}</span>
-                  <span v-if="!skillsAvailable && skillsUnavailableReason && skillsUnavailableReason !== attachmentsUnavailable" class="agents-composer-note" role="status"><BookOpen :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ skillsUnavailableReason }}</span>
                 </template>
               </AIComposer>
             </form>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp } from 'lucide-vue-next'
+import { ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp, Lock, Users } from 'lucide-vue-next'
 import type {
   ThreadGroupBy,
   ThreadSidebarPrefs,
@@ -21,6 +21,7 @@ const props = withDefaults(defineProps<{
   prefs: ThreadSidebarPrefs
   archivedOnly: boolean
   unreadOnly: boolean
+  visibilityFilter: '' | 'private' | 'shared'
   agentFilter: string
   agents: readonly SidebarAgentOption[]
   totalActiveCount: number
@@ -38,6 +39,7 @@ const emit = defineEmits<{
   'update:sortBy': [value: ThreadSortBy]
   'update:archivedOnly': [value: boolean]
   'update:unreadOnly': [value: boolean]
+  'update:visibilityFilter': [value: '' | 'private' | 'shared']
   'update:agentFilter': [value: string]
   'update:subtitle': [value: ThreadSubtitleMode]
   'update:showProviderIcon': [value: boolean]
@@ -69,6 +71,7 @@ let viewportQuery: MediaQueryList | null = null
 const groupByLabels: Record<ThreadGroupBy, string> = {
   project: 'Project / Folder',
   agent: 'Agent',
+  visibility: 'Visibility',
   none: 'None',
 }
 
@@ -88,6 +91,8 @@ const subtitleLabels: Record<ThreadSubtitleMode, string> = {
 const activeFilterSummary = computed(() => {
   const parts: string[] = []
   if (props.unreadOnly) parts.push('Unread')
+  if (props.visibilityFilter === 'private') parts.push('Private')
+  else if (props.visibilityFilter === 'shared') parts.push('Shared')
   if (props.agentFilter) {
     const match = props.agents.find(a => a.name === props.agentFilter)
     parts.push(match?.displayName || props.agentFilter)
@@ -182,9 +187,15 @@ function updateSubmenuPosition(): void {
   const SUB_WIDTH = 212
   const GAP = 4
   const MARGIN = 10
-  const ESTIMATED_HEIGHT = kind === 'filters'
-    ? Math.min(340, Math.max(120, (props.agents.length + 3) * 30 + 16))
-    : 132
+  const fallbackHeight = kind === 'filters'
+    ? Math.min(460, Math.max(240, (props.agents.length + 8) * 30 + 24))
+    : kind === 'group'
+      ? 164
+      : 132
+  const measuredHeight = submenuRef.value?.offsetHeight ?? 0
+  const ESTIMATED_HEIGHT = measuredHeight > 0
+    ? Math.min(measuredHeight, window.innerHeight - MARGIN * 2)
+    : fallbackHeight
   const rightSpace = window.innerWidth - panelRect.right - GAP - MARGIN
   const leftSpace = panelRect.left - GAP - MARGIN
   let left: number | null = null
@@ -303,7 +314,10 @@ watch([() => props.open, () => props.anchorEl, advancedOpen], () => {
 })
 
 watch([() => props.open, activeSubmenu, inlineSubmenu, desktopViewport, () => props.agents.length], () => {
-  void nextTick(updateSubmenuPosition)
+  void nextTick(() => {
+    updateSubmenuPosition()
+    if (submenuVisible.value) void nextTick(updateSubmenuPosition)
+  })
 })
 
 onMounted(() => {
@@ -355,7 +369,7 @@ onBeforeUnmount(() => {
 
         <template v-if="inlineSubmenu === 'group'">
           <button
-            v-for="mode in (['project', 'agent', 'none'] as const)"
+            v-for="mode in (['project', 'agent', 'visibility', 'none'] as const)"
             :key="`ig:${mode}`"
             type="button"
             class="agents-thread-menu__item"
@@ -393,6 +407,40 @@ onBeforeUnmount(() => {
           >
             <span class="agents-thread-menu__label">Unread only</span>
             <Check v-if="unreadOnly" :size="12" :stroke-width="2" class="agents-thread-menu__check" aria-hidden="true" />
+          </button>
+          <div class="agents-thread-menu__divider" />
+          <div class="agents-thread-menu__section-title">Visibility</div>
+          <button
+            type="button"
+            class="agents-thread-menu__item"
+            role="menuitemradio"
+            :aria-checked="!visibilityFilter ? 'true' : 'false'"
+            @click="emit('update:visibilityFilter', '')"
+          >
+            <span class="agents-thread-menu__label">All visibility</span>
+            <Check v-if="!visibilityFilter" :size="12" :stroke-width="2" class="agents-thread-menu__check" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="agents-thread-menu__item"
+            role="menuitemradio"
+            :aria-checked="visibilityFilter === 'private' ? 'true' : 'false'"
+            @click="emit('update:visibilityFilter', 'private')"
+          >
+            <Lock :size="12" :stroke-width="1.8" class="agents-thread-menu__icon" aria-hidden="true" />
+            <span class="agents-thread-menu__label">Private only</span>
+            <Check v-if="visibilityFilter === 'private'" :size="12" :stroke-width="2" class="agents-thread-menu__check" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="agents-thread-menu__item"
+            role="menuitemradio"
+            :aria-checked="visibilityFilter === 'shared' ? 'true' : 'false'"
+            @click="emit('update:visibilityFilter', 'shared')"
+          >
+            <Users :size="12" :stroke-width="1.8" class="agents-thread-menu__icon" aria-hidden="true" />
+            <span class="agents-thread-menu__label">Shared only</span>
+            <Check v-if="visibilityFilter === 'shared'" :size="12" :stroke-width="2" class="agents-thread-menu__check" aria-hidden="true" />
           </button>
           <div class="agents-thread-menu__divider" />
           <div class="agents-thread-menu__section-title">Agent</div>
@@ -631,7 +679,7 @@ onBeforeUnmount(() => {
     >
       <template v-if="activeSubmenu === 'group'">
         <button
-          v-for="mode in (['project', 'agent', 'none'] as const)"
+          v-for="mode in (['project', 'agent', 'visibility', 'none'] as const)"
           :key="`sg:${mode}`"
           type="button"
           class="agents-thread-menu__item"
@@ -669,6 +717,43 @@ onBeforeUnmount(() => {
         >
           <span class="agents-thread-menu__label">Unread only</span>
           <Check v-if="unreadOnly" :size="12" :stroke-width="2" class="agents-thread-menu__check" aria-hidden="true" />
+        </button>
+        <div class="agents-thread-menu__divider" />
+        <div class="agents-thread-menu__section-title">Visibility</div>
+        <button
+          type="button"
+          class="agents-thread-menu__item"
+          role="menuitemradio"
+          :aria-checked="!visibilityFilter ? 'true' : 'false'"
+          data-testid="threads-sidebar-filter-vis-all"
+          @click="emit('update:visibilityFilter', '')"
+        >
+          <span class="agents-thread-menu__label">All visibility</span>
+          <Check v-if="!visibilityFilter" :size="12" :stroke-width="2" class="agents-thread-menu__check" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="agents-thread-menu__item"
+          role="menuitemradio"
+          :aria-checked="visibilityFilter === 'private' ? 'true' : 'false'"
+          data-testid="threads-sidebar-filter-vis-private"
+          @click="emit('update:visibilityFilter', 'private')"
+        >
+          <Lock :size="12" :stroke-width="1.8" class="agents-thread-menu__icon" aria-hidden="true" />
+          <span class="agents-thread-menu__label">Private only</span>
+          <Check v-if="visibilityFilter === 'private'" :size="12" :stroke-width="2" class="agents-thread-menu__check" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="agents-thread-menu__item"
+          role="menuitemradio"
+          :aria-checked="visibilityFilter === 'shared' ? 'true' : 'false'"
+          data-testid="threads-sidebar-filter-vis-shared"
+          @click="emit('update:visibilityFilter', 'shared')"
+        >
+          <Users :size="12" :stroke-width="1.8" class="agents-thread-menu__icon" aria-hidden="true" />
+          <span class="agents-thread-menu__label">Shared only</span>
+          <Check v-if="visibilityFilter === 'shared'" :size="12" :stroke-width="2" class="agents-thread-menu__check" aria-hidden="true" />
         </button>
         <div class="agents-thread-menu__divider" />
         <div class="agents-thread-menu__section-title">Agent</div>

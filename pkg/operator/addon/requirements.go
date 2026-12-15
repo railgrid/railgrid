@@ -157,7 +157,7 @@ func (r *Reconciler) reconcileRequirements(ctx context.Context, p *pass) (s step
 		// went with it. When the hub makes it again, init runs again: its
 		// record and its Job go. Nothing less certain than this NotFound
 		// does that.
-		if err := r.deleteSupersededJobs(ctx, addon, componentInit, ""); err != nil {
+		if err := r.jobs().DeleteSuperseded(ctx, addon, jobLabels(addon, componentInit), ""); err != nil {
 			return step{}, false, err
 		}
 		addon.Status.InitHash = ""
@@ -301,6 +301,12 @@ func (r *Reconciler) resolveRuntimeCluster(ctx context.Context, p *pass) (*step,
 	}
 	if message, ready := readyAtGeneration(cluster.Status.Conditions, cluster.Generation); !ready {
 		s := p.unsatisfied(condition, ReasonRuntimeClusterNotReady, fmt.Sprintf("RuntimeCluster %s is not Ready: %s", cluster.Name, message))
+		return &s, nil
+	}
+	// The add-on mounts the kubeconfig the RuntimeCluster reports, which
+	// is the operator's own for a local cluster.
+	if cluster.Status.KubeconfigSecretRef == nil {
+		s := p.unsatisfied(condition, ReasonRuntimeClusterNotReady, fmt.Sprintf("RuntimeCluster %s reports no kubeconfig in status.kubeconfigSecretRef yet", cluster.Name))
 		return &s, nil
 	}
 	p.runtime = cluster

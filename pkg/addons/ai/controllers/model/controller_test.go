@@ -60,7 +60,7 @@ func provider(name string, t aiv1alpha1.ModelProviderType, ready bool, models ..
 	}
 	return &aiv1alpha1.ModelProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Generation: 1},
-		Spec:       aiv1alpha1.ModelProviderSpec{Type: t, SecretRef: aiv1alpha1.SecretKeyRef{Name: name}},
+		Spec:       aiv1alpha1.ModelProviderSpec{Type: t, SecretRef: &aiv1alpha1.SecretKeyRef{Name: name}},
 		Status: aiv1alpha1.ModelProviderStatus{ObservedGeneration: 1, Models: models, Conditions: []metav1.Condition{{
 			Type: aiv1alpha1.ConditionReady, Status: status, Reason: "X", Message: "the key was refused",
 		}}},
@@ -92,14 +92,16 @@ func TestReady(t *testing.T) {
 		provider("openai", aiv1alpha1.ModelProviderOpenAI, true, "gpt-4o", "gpt-5"),
 		provider("broken", aiv1alpha1.ModelProviderOpenAI, false),
 		provider("codex", aiv1alpha1.ModelProviderCodex, true),
+		provider("agy", aiv1alpha1.ModelProviderAntigravity, true),
 		model("ok", "openai", "gpt-5", time.Hour, false),
 		model("unserved", "openai", "gpt-9", time.Hour, false),
 		model("orphan", "nobody", "gpt-5", time.Hour, false),
 		model("down", "broken", "gpt-5", time.Hour, false),
 		model("any", "codex", "gpt-5-codex", time.Hour, false),
+		model("any-agy", "agy", "gemini-4-neon", time.Hour, false),
 	).Build()
 	for name, want := range map[string]string{
-		"ok": "", "any": "",
+		"ok": "", "any": "", "any-agy": "",
 		"unserved": aiv1alpha1.ReasonModelNotServed,
 		"orphan":   aiv1alpha1.ReasonProviderNotFound,
 		"down":     aiv1alpha1.ReasonProviderNotReady,

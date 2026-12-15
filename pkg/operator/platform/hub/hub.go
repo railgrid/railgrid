@@ -24,8 +24,14 @@ limitations under the License.
 // managed Dex's local user, and kcp's address and admin kubeconfig in
 // status.kcp. The
 // workload it writes is a function of the Platform, the Secrets it mounts and
-// the PlatformAddons that name the Platform, and of nothing else: the same
-// inputs give the same pod, and a changed one rolls it.
+// the PlatformAddons that name the Platform, with the Gateways of the
+// RuntimeClusters they run on, and of nothing else: the same inputs give the
+// same pod, and a changed one rolls it.
+//
+// The console frames the applications those Gateways serve (an App Studio
+// preview), so each RuntimeCluster's spec.gateway.appBaseDomain becomes a
+// --portal-frame-source, https://*.<appBaseDomain>[:publicPort], next to
+// spec.hub.portalFrameSources.
 //
 // # With a kcp of its own (spec.kcp.operator, spec.kcp.external)
 //
@@ -120,7 +126,10 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -129,6 +138,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -160,6 +170,11 @@ const (
 	// not written kcp's admin kubeconfig into its Secret.
 	ReasonAdminKubeconfigNotPublished = "AdminKubeconfigNotPublished"
 
+	// ReasonMeteringShardConfigNotFound: the hub runs embedded kcp, the
+	// Platform has metering, and the ConfigMap or the Secret the kcp
+	// sub-reconciler writes for kcp to call metering is not there yet.
+	ReasonMeteringShardConfigNotFound = "MeteringShardConfigNotFound"
+
 	// ReasonGatewayAPINotServed: the operator manages the routes and the
 	// cluster does not serve the Gateway API kinds the console's route needs.
 	ReasonGatewayAPINotServed = "GatewayAPINotServed"
@@ -184,6 +199,19 @@ func New(deps platform.Dependencies) platform.SubReconciler {
 func (r *reconciler) Setup(mgr ctrl.Manager, b *builder.Builder) error {
 	b.Watches(&operatorv1alpha1.PlatformAddon{},
 		handler.EnqueueRequestsFromMapFunc(platformOfAddon),
+		builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+	// An add-on the hub hosts describes what it needs of the hub's pod in a
+	// ConfigMap the add-on controller keeps.
+	b.Watches(&corev1.ConfigMap{},
+		handler.EnqueueRequestsFromMapFunc(platformOfHostedAddon),
+		builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			_, hosted := obj.GetLabels()[resources.LabelHostedIn]
+			return hosted
+		})))
+	// A RuntimeCluster's Gateway is a frame source of the console of every
+	// Platform an add-on runs it for.
+	b.Watches(&operatorv1alpha1.RuntimeCluster{},
+		handler.EnqueueRequestsFromMapFunc(platformsOfRuntimeCluster(mgr.GetClient())),
 		builder.WithPredicates(predicate.GenerationChangedPredicate{}))
 	// The console's route and its policy, when the cluster serves them.
 	mapper := mgr.GetRESTMapper()
@@ -213,6 +241,34 @@ func platformOfAddon(_ context.Context, obj client.Object) []reconcile.Request {
 	}}}
 }
 
+// platformsOfRuntimeCluster maps a RuntimeCluster to the Platforms of the
+// PlatformAddons that run on it.
+func platformsOfRuntimeCluster(c client.Reader) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		var addons operatorv1alpha1.PlatformAddonList
+		if err := c.List(ctx, &addons, client.InNamespace(obj.GetNamespace())); err != nil {
+			ctrl.LoggerFrom(ctx).Error(err, "Listing PlatformAddons failed", "namespace", obj.GetNamespace())
+			return nil
+		}
+		seen := map[string]struct{}{}
+		var requests []reconcile.Request
+		for i := range addons.Items {
+			spec := addons.Items[i].Spec
+			if spec.RuntimeClusterRef == nil || spec.RuntimeClusterRef.Name != obj.GetName() || spec.PlatformRef.Name == "" {
+				continue
+			}
+			if _, ok := seen[spec.PlatformRef.Name]; ok {
+				continue
+			}
+			seen[spec.PlatformRef.Name] = struct{}{}
+			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
+				Namespace: obj.GetNamespace(), Name: spec.PlatformRef.Name,
+			}})
+		}
+		return requests
+	}
+}
+
 // inputs is everything the hub's workload is made from besides the Platform
 // itself.
 type inputs struct {
@@ -225,6 +281,9 @@ type inputs struct {
 	hubCertHash         string
 	kcpCertHash         string
 	addonClientCertHash string
+	// addonTrustHash is the hash of the bundle embedded kcp verifies the
+	// add-ons' servers by; empty unless embedded.
+	addonTrustHash string
 	// kcpKubeconfig is the key kcp's admin kubeconfig is mounted from and
 	// kcpKubeconfigHash the hash of its value. Both are unset when
 	// embedded: there the hub writes that Secret, it does not read it.
@@ -235,8 +294,19 @@ type inputs struct {
 	// against the system roots.
 	identityCA     *operatorv1alpha1.SecretKeyReference
 	identityCAHash string
+	// meteringHash is the hash of what embedded kcp reads to call
+	// metering: the ConfigMap and the Secret
+	// resources.MeteringShardConfigName. Empty, the hub is not embedded or
+	// the Platform has no metering, and kcp calls nothing.
+	meteringHash string
 	// coreAddons are the names of the Platform's add-ons, sorted.
 	coreAddons []string
+	// appFrameSources are the frame-src sources of the applications the
+	// add-ons' RuntimeClusters serve, sorted.
+	appFrameSources []string
+	// hosted are the add-ons the hub runs in-process (placement Hub), sorted
+	// by name: those of them that fit into its pod (acceptHosted).
+	hosted []resources.HostedAddon
 }
 
 // Reconcile brings the hub to what the Platform asks for and names its
@@ -302,8 +372,22 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 	if clientCert.RenewAt.Before(renewAt) {
 		renewAt = clientCert.RenewAt
 	}
+	// And the bundle kcp verifies the add-ons' servers by, with the add-on
+	// endpoint CA in it: kept in every mode, because the infrastructure
+	// add-on issues from that CA whichever kcp it serves. Embedded kcp
+	// mounts the bundle here; kcp-operator's shards mount it too; an
+	// external kcp is given it by the administrator.
+	domains, err := resources.AddonDomains(ctx, r.deps.Client, p)
+	if err != nil {
+		return platform.Result{}, err
+	}
+	trust, err := pki.EnsureAddonEndpointTrust(ctx, p, domains)
+	if err != nil {
+		return platform.Result{}, err
+	}
 	if in.embedded {
 		in.addonClientCertHash = clientCert.Hash
+		in.addonTrustHash = trust.Hash
 		request := resources.ServingCertRequest{
 			SecretName: resources.KCPServingCertSecretName(p),
 			Component:  resources.ComponentKCP,
@@ -323,6 +407,18 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 		in.kcpCertHash = kcpCert.Hash
 		if kcpCert.RenewAt.Before(renewAt) {
 			renewAt = kcpCert.RenewAt
+		}
+		if p.Spec.Metering != nil {
+			hash, err := r.meteringShardConfigHash(ctx, p)
+			if err != nil {
+				return platform.Result{}, err
+			}
+			if hash == "" {
+				name := resources.MeteringShardConfigName(p)
+				return platform.NotReady(ReasonMeteringShardConfigNotFound, fmt.Sprintf(
+					"ConfigMap and Secret %s/%s, with which embedded kcp calls metering, are not there yet: the kcp sub-reconciler writes them", p.Namespace, name)), nil
+			}
+			in.meteringHash = hash
 		}
 	} else {
 		ref := p.Status.KCP.AdminKubeconfigSecretRef
@@ -352,8 +448,22 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 		in.identityCA, in.identityCAHash = ref, hash
 	}
 
-	if in.coreAddons, err = r.coreAddons(ctx, p); err != nil {
+	if in.coreAddons, in.appFrameSources, err = r.addons(ctx, p); err != nil {
 		return platform.Result{}, err
+	}
+
+	// The add-ons the hub hosts, those of them that fit into its pod as it
+	// is without them. One that does not is said in the Ready message: the
+	// hub runs without it, and the add-on waits.
+	requested, hostedNotes, err := r.hostedAddons(ctx, p)
+	if err != nil {
+		return platform.Result{}, err
+	}
+	if len(requested) > 0 {
+		base := podTemplate(p, in, nil, corev1.PodTemplateSpec{})
+		var notes []string
+		in.hosted, notes = acceptHosted(base.Spec.Containers[0], base.Spec.Volumes, requested)
+		hostedNotes = append(hostedNotes, notes...)
 	}
 
 	if in.embedded {
@@ -409,7 +519,7 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 	}
 
 	ready := platform.Ready()
-	ready.Message = message
+	ready.Message = strings.Join(slices.DeleteFunc(append([]string{message}, hostedNotes...), func(s string) bool { return s == "" }), "; ")
 	// A certificate is issued again by the first pass after it is due, and
 	// nothing in the cluster changes at that moment to cause one.
 	return ready.After(max(time.Until(renewAt), time.Minute)), nil
@@ -502,21 +612,103 @@ func (r *reconciler) secretKeyHash(ctx context.Context, p *operatorv1alpha1.Plat
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// coreAddons are the names of the PlatformAddons that name the Platform,
-// sorted.
-func (r *reconciler) coreAddons(ctx context.Context, p *operatorv1alpha1.Platform) ([]string, error) {
+// meteringShardConfigHash is the hash of the ConfigMap and the Secret
+// resources.MeteringShardConfigName, which the kcp sub-reconciler writes;
+// empty while either is missing.
+func (r *reconciler) meteringShardConfigHash(ctx context.Context, p *operatorv1alpha1.Platform) (string, error) {
+	key := types.NamespacedName{Namespace: p.Namespace, Name: resources.MeteringShardConfigName(p)}
+	var configMap corev1.ConfigMap
+	var secret corev1.Secret
+	for _, obj := range []client.Object{&configMap, &secret} {
+		if err := r.deps.Client.Get(ctx, key, obj); err != nil {
+			if apierrors.IsNotFound(err) {
+				return "", nil
+			}
+			return "", fmt.Errorf("reading %T %s: %w", obj, key, err)
+		}
+	}
+	sum := sha256.New()
+	for _, data := range []map[string][]byte{stringData(configMap.Data), secret.Data} {
+		keys := make([]string, 0, len(data))
+		for k := range data {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			_, _ = fmt.Fprintf(sum, "%s\x00%s\x00", k, data[k])
+		}
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// stringData is a ConfigMap's data as a Secret's.
+func stringData(data map[string]string) map[string][]byte {
+	out := make(map[string][]byte, len(data))
+	for k, v := range data {
+		out[k] = []byte(v)
+	}
+	return out
+}
+
+// addons are the names of the PlatformAddons that name the Platform, and the
+// frame sources of the applications served by the RuntimeClusters they run
+// on, both sorted. A RuntimeCluster that is not there, or has no Gateway,
+// serves no applications; the add-on's own conditions say why.
+func (r *reconciler) addons(ctx context.Context, p *operatorv1alpha1.Platform) ([]string, []string, error) {
 	var addons operatorv1alpha1.PlatformAddonList
 	if err := r.deps.Client.List(ctx, &addons, client.InNamespace(p.Namespace)); err != nil {
-		return nil, fmt.Errorf("listing PlatformAddons in namespace %s: %w", p.Namespace, err)
+		return nil, nil, fmt.Errorf("listing PlatformAddons in namespace %s: %w", p.Namespace, err)
 	}
 	var names []string
+	clusters := map[string]struct{}{}
 	for i := range addons.Items {
-		if addons.Items[i].Spec.PlatformRef.Name == p.Name {
-			names = append(names, addons.Items[i].Name)
+		if addons.Items[i].Spec.PlatformRef.Name != p.Name {
+			continue
+		}
+		names = append(names, addons.Items[i].Name)
+		if ref := addons.Items[i].Spec.RuntimeClusterRef; ref != nil && ref.Name != "" {
+			clusters[ref.Name] = struct{}{}
 		}
 	}
 	sort.Strings(names)
-	return names, nil
+
+	sources := map[string]struct{}{}
+	for clusterName := range clusters {
+		var cluster operatorv1alpha1.RuntimeCluster
+		if err := r.deps.Client.Get(ctx, client.ObjectKey{Namespace: p.Namespace, Name: clusterName}, &cluster); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, nil, fmt.Errorf("getting RuntimeCluster %s/%s: %w", p.Namespace, clusterName, err)
+		}
+		if source := appFrameSource(cluster.Spec.Gateway); source != "" {
+			sources[source] = struct{}{}
+		}
+	}
+	frameSources := make([]string, 0, len(sources))
+	for source := range sources {
+		frameSources = append(frameSources, source)
+	}
+	sort.Strings(frameSources)
+	return names, frameSources, nil
+}
+
+// appFrameSource is the frame-src source expression of every application a
+// Gateway serves: the infrastructure add-on publishes each at
+// https://<host>.<appBaseDomain>[:publicPort]. Empty without a Gateway.
+func appFrameSource(gateway *operatorv1alpha1.RuntimeClusterGateway) string {
+	if gateway == nil {
+		return ""
+	}
+	domain := strings.Trim(strings.TrimSpace(gateway.AppBaseDomain), ".")
+	if domain == "" {
+		return ""
+	}
+	source := "https://*." + domain
+	if port := ptr.Deref(gateway.PublicPort, 0); port != 0 && port != 443 {
+		source += ":" + strconv.Itoa(int(port))
+	}
+	return source
 }
 
 // deploymentWaiting says what a Deployment's rollout is waiting for; empty

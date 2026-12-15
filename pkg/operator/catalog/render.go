@@ -98,6 +98,20 @@ type RuntimeInput struct {
 	// AppPublicPort is the port apps are reached on; 0 and 443 are the
 	// default and set nothing.
 	AppPublicPort int32
+	// AddonGatewayName and AddonGatewayNamespace are the Gateway kcp reaches
+	// add-ons run as Instances through (RuntimeCluster.spec.addonGateway).
+	// Empty, the add-ons' TLSRoutes attach to the Gateway above.
+	AddonGatewayName, AddonGatewayNamespace string
+	// AddonBaseDomain is the domain add-ons are served to kcp under; empty
+	// is AppBaseDomain.
+	AddonBaseDomain string
+	// AddonPort is the port of that Gateway's TLS listener; 0 and 443 are
+	// the default and set nothing.
+	AddonPort int32
+	// AddonEndpointCACertFile and AddonEndpointCAKeyFile are the mounted
+	// CA an add-on Instance's serving certificate is issued from, which kcp
+	// trusts. Empty, such an Instance cannot run and says so.
+	AddonEndpointCACertFile, AddonEndpointCAKeyFile string
 }
 
 // InitArgs are the init container's args. The image's entrypoint is the
@@ -247,6 +261,28 @@ func (e Entry) runtimeEnv(in RuntimeInput) ([]corev1.EnvVar, error) {
 	}
 	if in.AppPublicPort != 0 && in.AppPublicPort != 443 {
 		env = append(env, corev1.EnvVar{Name: "RAILGRID_APP_PUBLIC_PORT", Value: strconv.Itoa(int(in.AppPublicPort))})
+	}
+	if (in.AddonGatewayName == "") != (in.AddonGatewayNamespace == "") {
+		return nil, fmt.Errorf("the %s add-on's add-on Gateway needs both a name and a namespace", e.Name)
+	}
+	if in.AddonGatewayName != "" {
+		env = append(env,
+			corev1.EnvVar{Name: "RAILGRID_ADDON_GATEWAY_NAME", Value: in.AddonGatewayName},
+			corev1.EnvVar{Name: "RAILGRID_ADDON_GATEWAY_NAMESPACE", Value: in.AddonGatewayNamespace})
+		if in.AddonPort != 0 && in.AddonPort != 443 {
+			env = append(env, corev1.EnvVar{Name: "RAILGRID_ADDON_PUBLIC_PORT", Value: strconv.Itoa(int(in.AddonPort))})
+		}
+	}
+	if in.AddonBaseDomain != "" {
+		env = append(env, corev1.EnvVar{Name: "RAILGRID_ADDON_BASE_DOMAIN", Value: in.AddonBaseDomain})
+	}
+	if (in.AddonEndpointCACertFile == "") != (in.AddonEndpointCAKeyFile == "") {
+		return nil, fmt.Errorf("the %s add-on's add-on endpoint CA needs both a certificate and a key", e.Name)
+	}
+	if in.AddonEndpointCACertFile != "" {
+		env = append(env,
+			corev1.EnvVar{Name: "RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE", Value: in.AddonEndpointCACertFile},
+			corev1.EnvVar{Name: "RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE", Value: in.AddonEndpointCAKeyFile})
 	}
 	return env, nil
 }

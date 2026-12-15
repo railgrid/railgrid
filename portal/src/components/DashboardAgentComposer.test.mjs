@@ -37,6 +37,18 @@ new Function('module', 'exports', ts.transpileModule(modelBrandSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(modelBrandMod, modelBrandMod.exports)
 const { detectAIModelBrand, isHarnessProviderType } = modelBrandMod.exports
+const workspaceActionsSource = readFileSync(new URL('../agentkit/workspaceActions.ts', import.meta.url), 'utf8')
+const workspaceActionsMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(workspaceActionsSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(workspaceActionsMod, workspaceActionsMod.exports)
+const { selectWorkspaceActions } = workspaceActionsMod.exports
+const welcomeSource = readFileSync(new URL('../agentkit/welcome.ts', import.meta.url), 'utf8')
+const welcomeMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(welcomeSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(welcomeMod, welcomeMod.exports)
+const { welcomeFirstName, welcomeGreeting } = welcomeMod.exports
 
 function mountComposer(options = {}) {
   const {
@@ -118,9 +130,10 @@ function mountComposer(options = {}) {
     return new Response(JSON.stringify(skillCatalog), { status: 200, headers: { 'Content-Type': 'application/json' } })
   })
   const res = new Function(
-    'computed', 'ref', 'useId', 'watch', 'useRouter',
-    'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'Cpu', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal', 'X',
-    'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu', 'DashboardHomeEmptyState',
+    'computed', 'ref', 'watch', 'useRouter',
+    'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal', 'X',
+    'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu', 'selectWorkspaceActions', 'AINoModelsSetupCard', 'AIWelcomeCanvas', 'DashboardHomeEmptyState',
+    'welcomeFirstName', 'welcomeGreeting',
     'detectAIModelBrand', 'isHarnessProviderType',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
@@ -128,9 +141,10 @@ function mountComposer(options = {}) {
     `${composerSFC.compiled}
     return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, modelsSettled, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
   )(
-    computed, ref, () => 'test-id', watch, () => ({ push: async to => { pushed.push(to) } }),
-    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-    {}, {}, {}, {}, {},
+    computed, ref, watch, () => ({ push: async to => { pushed.push(to) } }),
+    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+    {}, {}, {}, {}, selectWorkspaceActions, {}, {}, {},
+    welcomeFirstName, welcomeGreeting,
     detectAIModelBrand, isHarnessProviderType,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
     authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
@@ -228,11 +242,12 @@ test('Option 2 DashboardAgentComposer submits every Home prompt straight into Ag
   assert.doesNotMatch(composerSFC.template, /<select/)
   assert.doesNotMatch(composerSFC.template, /Railgrid Studio · New Thread/)
   assert.match(composerSFC.template, /<DashboardHomeEmptyState/)
+  assert.match(composerSFC.template, /<AIWelcomeCanvas/)
+  assert.match(composerSFC.template, /heading-id="dashboard-agent-heading"/)
   assert.match(composerSFC.template, /<AIComposer/)
   assert.match(composerSFC.template, /<template #editor>/)
   assert.match(composerSFC.template, /<template #primary>/)
   assert.match(composerSFC.template, /<AIConversationComposer/)
-  assert.match(composerSFC.template, /<h1 id="dashboard-agent-heading"/)
   assert.match(composerSFC.template, /id="dashboard-agent-composer"/)
   assert.match(overviewSFC.template, /<AppLayout :full-bleed="Boolean\(workspace && !isAddon\)"/)
   assert.match(overviewSFC.template, /<div v-else-if="workspace" class="workspace-home-surface"[\s\S]*<DashboardAgentComposer \/>/)
@@ -360,10 +375,10 @@ test('Home DashboardAgentComposer supports agent switching and Configure agent n
 })
 
 test('Home DashboardAgentComposer shows smart AI setup card when 0 chat models exist and avoids dead-end composer', async () => {
+  assert.match(composerSFC.template, /<AINoModelsSetupCard/)
   assert.match(composerSFC.template, /data-home-no-models/)
-  assert.match(composerSFC.template, /dashboard-home--setup/)
-  assert.match(composerSFC.template, /dashboard-home__contour/)
-  assert.match(composerSFC.template, /v-if="showNoModelsSetup"[\s\S]*?<template v-else>/)
+  assert.match(composerSFC.template, /:setup-mode="showNoModelsSetup"/)
+  assert.match(composerSFC.template, /v-if="showNoModelsSetup"[\s\S]*?<form v-else/)
 
   // 0 providers -> create/provider
   const zeroProviders = mountComposer({

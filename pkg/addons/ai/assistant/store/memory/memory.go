@@ -129,6 +129,9 @@ func (s *Store) ListSessions(_ context.Context, scope assistant.Scope, viewer as
 	if err := storeutil.Scope(scope); err != nil {
 		return store.SessionPage{}, err
 	}
+	if err := storeutil.ListSessionsOptions(opts); err != nil {
+		return store.SessionPage{}, err
+	}
 	var afterTime time.Time
 	var afterID string
 	if opts.Continue != "" {
@@ -144,6 +147,12 @@ func (s *Store) ListSessions(_ context.Context, scope assistant.Scope, viewer as
 	var matched []assistant.Session
 	for _, session := range s.sessions {
 		if session.Scope != scope || session.Archived != opts.Archived || !viewer.CanSee(*session) {
+			continue
+		}
+		if opts.Visibility != "" && session.Visibility != opts.Visibility {
+			continue
+		}
+		if !storeutil.SettingsMatch(session.Settings, opts.SettingsMatch) {
 			continue
 		}
 		if opts.Continue != "" && !newer(afterTime, afterID, session.UpdatedAt, session.ID) {
@@ -189,6 +198,9 @@ func (s *Store) UpdateSession(_ context.Context, scope assistant.Scope, id strin
 	}
 	if update.Title != nil {
 		session.Title = *update.Title
+	}
+	if update.Visibility != nil {
+		session.Visibility = *update.Visibility
 	}
 	if update.Model != nil {
 		session.Model = *update.Model

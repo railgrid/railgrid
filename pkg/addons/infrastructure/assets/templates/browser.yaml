@@ -241,7 +241,7 @@ spec:
   # caller.
   backendConfig:
     resources:
-      # No Secret, ServiceAccount or generator Job in this graph: Chromium has
+      # No Secret or ServiceAccount in this part of the graph: Chromium has
       # nothing to keep, and with the bearer gate gone there is no credential
       # left to mint or bridge.
       - id: deployment
@@ -396,83 +396,10 @@ spec:
           apiVersion: v1
           kind: Secret
           metadata:
+            annotations:
+              generate.infrastructure.railgrid.ai/cookie-secret: 'bytes:base64:32'
             name: ${schema.spec.name}-oauth-cookie
             namespace: default
-      - id: oauthPwgenAccount
-        includeWhen:
-          - '${schema.spec.expose.enabled}'
-        template:
-          apiVersion: v1
-          kind: ServiceAccount
-          metadata:
-            name: ${schema.spec.name}-oauth-pwgen
-            namespace: default
-      - id: oauthPwgenRole
-        includeWhen:
-          - '${schema.spec.expose.enabled}'
-        template:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: Role
-          metadata:
-            name: ${schema.spec.name}-oauth-pwgen
-            namespace: default
-          rules:
-            - apiGroups: [""]
-              resources: ["secrets"]
-              verbs: ["get", "patch"]
-      - id: oauthPwgenBinding
-        includeWhen:
-          - '${schema.spec.expose.enabled}'
-        template:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: RoleBinding
-          metadata:
-            name: ${schema.spec.name}-oauth-pwgen
-            namespace: default
-          roleRef:
-            apiGroup: rbac.authorization.k8s.io
-            kind: Role
-            name: ${oauthPwgenRole.metadata.name}
-          subjects:
-            - kind: ServiceAccount
-              name: ${oauthPwgenAccount.metadata.name}
-              namespace: default
-      # oauth2-proxy's cookie secret, generated in-graph (32 random bytes).
-      # Rotating it would invalidate live sessions, so the Job no-ops when the
-      # key is already set.
-      - id: oauthPwgen
-        includeWhen:
-          - '${schema.spec.expose.enabled}'
-        template:
-          apiVersion: batch/v1
-          kind: Job
-          metadata:
-            name: ${schema.spec.name}-oauth-pwgen
-            namespace: default
-          spec:
-            backoffLimit: 5
-            ttlSecondsAfterFinished: 600
-            template:
-              spec:
-                serviceAccountName: ${oauthPwgenAccount.metadata.name}
-                restartPolicy: OnFailure
-                containers:
-                  - name: pwgen
-                    image: bitnami/kubectl
-                    command:
-                      - /bin/sh
-                      - -c
-                      - |
-                        set -eu
-                        SECRET="${oauthCookieSecret.metadata.name}"
-                        if [ -z "$(kubectl get secret "$SECRET" -o jsonpath='{.data.cookie-secret}' 2>/dev/null)" ]; then
-                          CS="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-                          kubectl patch secret "$SECRET" --type merge \
-                            -p "{\"stringData\":{\"cookie-secret\":\"$CS\"}}"
-                          echo "generated cookie secret for $SECRET"
-                        else
-                          echo "cookie secret already present for $SECRET"
-                        fi
       - id: oauthDeployment
         includeWhen:
           - '${schema.spec.expose.enabled}'

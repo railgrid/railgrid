@@ -87,6 +87,7 @@ describe('agent-config chat provider & unique model name helpers', () => {
       { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
       { metadata: { name: 'claude-harness' }, spec: { type: 'claude-code' } },
       { metadata: { name: 'codex-harness' }, spec: { type: 'codex' } },
+      { metadata: { name: 'agy-harness' }, spec: { type: 'antigravity' } },
       { metadata: { name: 'openai' }, spec: { type: 'openai' } },
     ])
     expect(chatModelProviders(store).map(p => p.metadata.name)).toEqual(['anthropic', 'openai'])

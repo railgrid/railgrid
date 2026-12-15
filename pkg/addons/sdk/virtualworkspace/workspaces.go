@@ -72,6 +72,12 @@ type WorkspacesOptions struct {
 	Reviewer *Reviewer
 	// Ready reports whether the add-on can serve; nil is always ready.
 	Ready func() error
+	// PathPrefix is where the add-on is mounted on its server, such as
+	// /services/ai: kcp forwards to <EndpointSlice URL>/clusters/<cluster>,
+	// and the EndpointSlice URL carries the prefix. Empty mounts it at the
+	// root, which is how an add-on with a server of its own is reached.
+	// Set, it starts with / and does not end with one.
+	PathPrefix string
 }
 
 // UIResource is the workspace resource an add-on's micro-frontend is
@@ -102,14 +108,14 @@ func Workspaces(name string, h http.Handler, opts WorkspacesOptions) rootapiserv
 	for _, e := range opts.Endpoints {
 		endpoints[e] = true
 	}
-	w := &workspaces{group: opts.Group, resources: resources, endpoints: endpoints, ui: opts.UI, uiHandlers: opts.UIHandlers, reviewer: opts.Reviewer}
+	w := &workspaces{group: opts.Group, resources: resources, endpoints: endpoints, ui: opts.UI, uiHandlers: opts.UIHandlers, reviewer: opts.Reviewer, prefix: opts.PathPrefix}
 	ready := opts.Ready
 	if ready == nil {
 		ready = func() error { return nil }
 	}
 	return rootapiserver.NamedVirtualWorkspace{
 		Name:     name,
-		Patterns: []string{"/clusters/{" + framework.ClusterWildcard + "}"},
+		Patterns: []string{opts.PathPrefix + "/clusters/{" + framework.ClusterWildcard + "}"},
 		VirtualWorkspace: &handler.VirtualWorkspace{
 			RootPathResolver: framework.RootPathResolverFunc(w.resolveRootPath),
 			Authorizer:       w,
@@ -128,6 +134,7 @@ type workspaces struct {
 	ui         fs.FS
 	uiHandlers map[string]http.Handler
 	reviewer   *Reviewer
+	prefix     string
 }
 
 // servesUI reports whether the add-on has a micro-frontend to serve.
@@ -136,6 +143,16 @@ func (w *workspaces) servesUI() bool { return w.ui != nil || len(w.uiHandlers) >
 // reviewerKey marks a request as one for Workspaces, and holds the Reviewer
 // that authenticates it.
 type reviewerKey struct{}
+
+// IsWorkspacesRequest reports whether the request ctx belongs to was
+// resolved to an add-on's Workspaces: one kcp forwards, whose caller is
+// named by the X-Remote-* headers. A server that hosts add-ons next to
+// virtual workspaces of its own authenticates and authorizes these, and only
+// these, the way an add-on's own server does (see WithWorkspaces).
+func IsWorkspacesRequest(ctx context.Context) bool {
+	_, ok := ctx.Value(reviewerKey{}).(*Reviewer)
+	return ok
+}
 
 var clusterIDPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
@@ -149,7 +166,7 @@ func IsClusterID(s string) bool { return clusterIDPattern.MatchString(s) }
 // the chain while letting multiple Workspaces with distinct API groups share
 // one server.
 func (w *workspaces) resolveRootPath(ctx context.Context, match framework.PathMatch) (bool, string, context.Context) {
-	rest, ok := strings.CutPrefix(match.Path, "/clusters/")
+	rest, ok := strings.CutPrefix(match.Path, w.prefix+"/clusters/")
 	if !ok {
 		return false, "", ctx
 	}
@@ -166,7 +183,7 @@ func (w *workspaces) resolveRootPath(ctx context.Context, match framework.PathMa
 	}
 	ctx = genericapirequest.WithCluster(ctx, genericapirequest.Cluster{Name: logicalcluster.Name(cluster)})
 	ctx = context.WithValue(ctx, reviewerKey{}, w.reviewer)
-	return true, "/clusters/" + cluster, ctx
+	return true, w.prefix + "/clusters/" + cluster, ctx
 }
 
 // Authorize decides whether the caller may make the request, by asking kcp

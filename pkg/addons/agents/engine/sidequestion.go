@@ -81,7 +81,7 @@ func (a *Adapter) sideQuestionSystemPrompts(ctx context.Context, tc assistanteng
 	// Never escalate to System: private parent sessions stay visible only to viewers who may see them.
 	viewer := assistant.Viewer{User: actor}
 	parent, err := a.engine.Session(ctx, tc.Session.Scope, viewer, parentID)
-	if err != nil {
+	if err != nil || (tc.Session.Visibility == assistant.VisibilityShared && parent.Visibility == assistant.VisibilityPrivate) {
 		prompts = append(prompts, "Parent conversation context could not be loaded; answer using available information or ask the user to clarify.")
 		return prompts
 	}

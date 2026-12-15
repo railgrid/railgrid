@@ -2,9 +2,10 @@
 FROM --platform=$BUILDPLATFORM node:22-alpine AS portal
 WORKDIR /src
 
-# Install the shared portal/node_modules once. Provider micro-frontends
-# now live in their own out-of-process provider images, so the hub image
-# only builds the main SPA.
+# Install the shared portal/node_modules once. The add-ons' micro-frontends
+# are built in stages of their own below: the hub runs the first-party
+# add-ons in-process when they are placed in it (PlatformAddon
+# spec.placement Hub), and serves their pages from its binary then.
 COPY portal/package.json portal/package-lock.json portal/
 RUN --mount=type=cache,target=/root/.npm cd portal && npm ci
 
@@ -14,6 +15,51 @@ COPY portal/ portal/
 
 # Build the main SPA.
 RUN cd portal && npm run build
+
+# The agents add-on's micro-frontend, as deploy/Dockerfile.agents builds it.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS portal-agents
+WORKDIR /workspace/pkg/addons/agents/portal
+COPY pkg/addons/agents/portal/package.json pkg/addons/agents/portal/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY portal/src/ /workspace/portal/src/
+COPY pkg/addons/agents/portal/ ./
+RUN npm run build
+
+# The ai add-on's micro-frontend, as deploy/Dockerfile.ai builds it.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS portal-ai
+WORKDIR /workspace/pkg/addons/ai/portal
+COPY pkg/addons/ai/portal/package.json pkg/addons/ai/portal/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY portal/src/ /workspace/portal/src/
+COPY pkg/addons/ai/portal/ ./
+RUN npm run build
+
+# The code add-on's micro-frontend, as deploy/Dockerfile.code builds it.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS portal-code
+WORKDIR /workspace/pkg/addons/code/portal
+COPY pkg/addons/code/portal/package.json pkg/addons/code/portal/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY portal/src/ /workspace/portal/src/
+COPY pkg/addons/code/portal/ ./
+RUN npm run build
+
+# The edges add-on's micro-frontend, as deploy/Dockerfile.edges builds it.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS portal-edges
+WORKDIR /workspace/pkg/addons/edges/portal
+COPY pkg/addons/edges/portal/package.json pkg/addons/edges/portal/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY portal/src/ /workspace/portal/src/
+COPY pkg/addons/edges/portal/ ./
+RUN npm run build
+
+# The infrastructure add-on's micro-frontend, as deploy/Dockerfile.infrastructure builds it.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS portal-infrastructure
+WORKDIR /workspace/pkg/addons/infrastructure/portal
+COPY pkg/addons/infrastructure/portal/package.json pkg/addons/infrastructure/portal/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY portal/src/ /workspace/portal/src/
+COPY pkg/addons/infrastructure/portal/ ./
+RUN npm run build
 
 FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 
@@ -30,6 +76,12 @@ RUN --mount=type=cache,target=/go/pkg/mod go-retry go mod download
 
 COPY . .
 COPY --from=portal /src/portal/dist pkg/virtual-workspaces/portal/dist/
+# The pages of the add-ons the hub can host (cmd/railgrid-hub addonModules).
+COPY --from=portal-agents /workspace/pkg/addons/agents/portal/dist/ pkg/addons/agents/portal/dist/
+COPY --from=portal-ai /workspace/pkg/addons/ai/portal/dist/ pkg/addons/ai/portal/dist/
+COPY --from=portal-code /workspace/pkg/addons/code/portal/dist/ pkg/addons/code/portal/dist/
+COPY --from=portal-edges /workspace/pkg/addons/edges/portal/dist/ pkg/addons/edges/portal/dist/
+COPY --from=portal-infrastructure /workspace/pkg/addons/infrastructure/portal/dist/ pkg/addons/infrastructure/portal/dist/
 
 ARG VERSION=dev
 ARG GIT_COMMIT=unknown

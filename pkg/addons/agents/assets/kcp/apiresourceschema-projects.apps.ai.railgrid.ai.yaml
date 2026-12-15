@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261208-185168fd0e1.projects.apps.ai.railgrid.ai
+  name: v261213-253909d66.projects.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -37,7 +37,7 @@ spec:
     name: v1alpha1
     schema:
       description: |-
-        Project is one application in App Studio: the template its development
+        Project is one Railgrid application: the template its development
         sandbox runs, the repository its source is in, the environments it runs
         in, and the identity it acts as.
       properties:

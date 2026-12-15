@@ -82,6 +82,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 )
 
@@ -372,6 +373,9 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 		Input:           input,
 	})
 	if err != nil {
+		if errors.Is(err, assistantengine.ErrInvalid) {
+			return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, err.Error())
+		}
 		if perr := r.pending(ctx, c, run, agentsv1alpha1.ReasonStartFailed, err.Error()); perr != nil {
 			return ctrl.Result{}, perr
 		}

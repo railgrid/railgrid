@@ -114,6 +114,18 @@ func TestProbeRefusesAForeignProtocol(t *testing.T) {
 	}
 }
 
+func TestProbeReadsHostAuthStatus(t *testing.T) {
+	c, _ := probeFixture(t, `{"protocolVersion":"`+runner.ProtocolVersion+
+		`","harnesses":[{"name":"antigravity","version":"1.5.16","ready":true,"hostAuth":"login_required"}]}`)
+	if err := c.probe(context.Background()); err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	observed := c.snapshot()
+	if !observed.Ready || observed.HostAuth != "login_required" {
+		t.Fatalf("observed = %+v, want ready with hostAuth=login_required", observed)
+	}
+}
+
 // TestRenderConfigPinsTheListenerToLoopback: the enrollment is the only place the
 // runner's address is decided, and a runner bound anywhere else would be
 // reachable without the tunnel's authorization.
@@ -152,5 +164,16 @@ func TestChildArgsCarryNoCredential(t *testing.T) {
 		if !strings.Contains(args, want) {
 			t.Errorf("child args lack %q: %s", want, args)
 		}
+	}
+
+	agy := newChild(HarnessAntigravity, 8789, childConfig{EdgeName: "build-01", StateRoot: "/home/railgrid-runner/.railgrid/runner",
+		Account: RunAsAccount{Home: "/home/railgrid-runner", UID: InheritUID, GID: InheritUID}})
+	agy.permissionMode = PermissionAcceptEdits
+	if got := strings.Join(agy.childArgs("/opt/bin/agy"), " "); strings.Contains(got, "--antigravity-host-auth") {
+		t.Errorf("child args enabled host auth by default: %s", got)
+	}
+	agy.hostAuth = true
+	if got := strings.Join(agy.childArgs("/opt/bin/agy"), " "); !strings.Contains(got, "--antigravity-host-auth") || !strings.Contains(got, "--antigravity-binary /opt/bin/agy") {
+		t.Errorf("child args missing host-auth or binary flags: %s", got)
 	}
 }

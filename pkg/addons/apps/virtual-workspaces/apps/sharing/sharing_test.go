@@ -68,7 +68,7 @@ func newEnv(t *testing.T, objects ...client.Object) *env {
 		mapper.Add(gvk, meta.RESTScopeRoot)
 	}
 	c := fake.NewClientBuilder().WithScheme(appsscheme.NewScheme()).WithRESTMapper(mapper).WithObjects(objects...).Build()
-	return &env{t: t, client: c, table: Table()}
+	return &env{t: t, client: c, table: Table(Options{})}
 }
 
 func (e *env) do(method, verb string, input any) *httptest.ResponseRecorder {
@@ -160,7 +160,7 @@ func instance(name, access string, extra map[string]any) *unstructured.Unstructu
 func TestGrantObjects(t *testing.T) {
 	p := project(true)
 	rt := runtime{target: TargetView{APIVersion: "infrastructure.railgrid.ai/v1alpha1", Kind: "Instance", Resource: "instances", Name: "shop-prod", UID: "shop-prod-uid"}}
-	write := Grant(p, rt, "railgrid:bob@example.com")
+	write := Grant(p, rt, "railgrid:bob@example.com", "")
 	role, b := write.ClusterRole, write.ClusterRoleBinding
 	if role.Kind != "ClusterRole" || role.APIVersion != "rbac.authorization.k8s.io/v1" {
 		t.Errorf("role type %s/%s", role.APIVersion, role.Kind)
@@ -183,7 +183,7 @@ func TestGrantObjects(t *testing.T) {
 		b.Subjects[0] != (rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: "User", Name: "railgrid:bob@example.com"}) {
 		t.Errorf("the binding is %+v %+v", b.RoleRef, b.Subjects)
 	}
-	if other := Grant(p, rt, "railgrid:carol@example.com").ClusterRoleBinding.Name; other == b.Name {
+	if other := Grant(p, rt, "railgrid:carol@example.com", "").ClusterRoleBinding.Name; other == b.Name {
 		t.Error("two people's grants share a name")
 	}
 	if !strings.HasPrefix(b.Name, "apps-access-shop-prod-") || len(b.Name) > 253 {
@@ -220,7 +220,40 @@ func TestNormalizeUser(t *testing.T) {
 // grantObject is a grant the console wrote.
 func grantObject(p *appsv1alpha1.Project, instanceName, user string) *rbacv1.ClusterRoleBinding {
 	rt := runtime{target: TargetView{APIVersion: "infrastructure.railgrid.ai/v1alpha1", Kind: "Instance", Resource: "instances", Name: instanceName, UID: instanceName + "-uid"}}
-	return Grant(p, rt, user).ClusterRoleBinding
+	return Grant(p, rt, user, "").ClusterRoleBinding
+}
+
+func TestGrantOwnerOption(t *testing.T) {
+	p := project(true)
+	rt := runtime{target: TargetView{APIVersion: "infrastructure.railgrid.ai/v1alpha1", Kind: "Instance", Resource: "instances", Name: "shop-prod", UID: "shop-prod-uid"}}
+	write := Grant(p, rt, "railgrid:bob@example.com", "agents")
+	if got := write.ClusterRole.Labels[ownerLabel]; got != "agents" {
+		t.Fatalf("ClusterRole owner label = %q, want agents", got)
+	}
+	if got := write.ClusterRoleBinding.Labels[ownerLabel]; got != "agents" {
+		t.Fatalf("ClusterRoleBinding owner label = %q, want agents", got)
+	}
+
+	e := newEnv(t, p, instance("shop-dev", "private", nil), instance("shop-prod", "private", nil), write.ClusterRoleBinding)
+	e.table = Table(Options{Owner: "agents"})
+
+	var list GrantsResponse
+	result(t, e.do(http.MethodGet, "publishing-grants", nil), &list)
+	if len(list.Items) != 1 || list.Items[0].User != "railgrid:bob@example.com" {
+		t.Fatalf("publishing-grants with agents owner = %+v, want bob", list.Items)
+	}
+
+	var plan GrantPlan
+	result(t, e.do(http.MethodPost, "publishing-grants", map[string]string{"user": "dave@example.com"}), &plan)
+	if plan.Write.ClusterRole.Labels[ownerLabel] != "agents" || plan.Write.ClusterRoleBinding.Labels[ownerLabel] != "agents" {
+		t.Fatalf("planned grant owner labels = role:%v binding:%v, want agents", plan.Write.ClusterRole.Labels, plan.Write.ClusterRoleBinding.Labels)
+	}
+
+	var pub PublishingResponse
+	result(t, e.do(http.MethodGet, "publishing", nil), &pub)
+	if !pub.Published || pub.Publication == nil || pub.Publication.Mode != "restricted" || len(pub.Grants) != 1 {
+		t.Fatalf("publishing with agents owner = %+v (publication=%+v)", pub, pub.Publication)
+	}
 }
 
 func TestGrantVerbs(t *testing.T) {

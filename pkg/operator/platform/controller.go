@@ -58,6 +58,9 @@ const (
 type step struct {
 	condition string
 	sub       SubReconciler
+	// advisory says the condition is reported but is no part of Ready:
+	// nothing that waits for the Platform needs what the step installs.
+	advisory bool
 	// complete says what a Ready sub-reconciler left out of the status the
 	// later ones read; empty when nothing.
 	complete func(*operatorv1alpha1.PlatformStatus) string
@@ -73,10 +76,15 @@ type Reconciler struct {
 // sub-reconcilers.
 func NewReconciler(c client.Client, subs SubReconcilers) *Reconciler {
 	return &Reconciler{client: c, steps: []step{
-		{operatorv1alpha1.PlatformConditionIdentityReady, subs.Identity, identityComplete},
-		{operatorv1alpha1.PlatformConditionKCPReady, subs.KCP, kcpComplete},
-		{operatorv1alpha1.PlatformConditionDatabaseReady, subs.Database, databaseComplete},
-		{operatorv1alpha1.PlatformConditionHubReady, subs.Hub, hubComplete},
+		{condition: operatorv1alpha1.PlatformConditionIdentityReady, sub: subs.Identity, complete: identityComplete},
+		{condition: operatorv1alpha1.PlatformConditionKCPReady, sub: subs.KCP, complete: kcpComplete},
+		{condition: operatorv1alpha1.PlatformConditionDatabaseReady, sub: subs.Database, complete: databaseComplete},
+		{condition: operatorv1alpha1.PlatformConditionHubReady, sub: subs.Hub, complete: hubComplete},
+		// Metering fails open: kcp calls its webhook with failurePolicy
+		// Ignore and the hub works without it. A metering that is not
+		// ready must not hold back the add-ons and services that wait
+		// for Ready, nor status.version.
+		{condition: operatorv1alpha1.PlatformConditionMeteringReady, sub: subs.Metering, complete: meteringComplete, advisory: true},
 	}}
 }
 
@@ -96,6 +104,10 @@ func SetupWithManager(mgr ctrl.Manager, subs SubReconcilers) error {
 		// Secrets the administrator wrote (a kubeconfig, a database URL, a
 		// CA), and a change to one of those has to reconcile as well.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.platformsInNamespace)).
+		// A RuntimeCluster's Gateways decide the add-on domains, which the
+		// add-on endpoint CA is constrained to: a change has to re-issue it
+		// before the add-ons issue certificates for the new domain.
+		Watches(&operatorv1alpha1.RuntimeCluster{}, handler.EnqueueRequestsFromMapFunc(r.platformsInNamespace)).
 		// A Platform being deleted waits for the objects that run for it:
 		// one of them going reconciles it.
 		Watches(&operatorv1alpha1.PlatformAddon{}, handler.EnqueueRequestsFromMapFunc(r.platformBeingDeleted)).
@@ -260,7 +272,9 @@ func (r *Reconciler) run(ctx context.Context, platform *operatorv1alpha1.Platfor
 	)
 
 	for _, s := range r.steps {
-		all = append(all, s.condition)
+		if !s.advisory {
+			all = append(all, s.condition)
+		}
 
 		if blockedBy != "" {
 			resources.SetCondition(conditions, generation, s.condition, metav1.ConditionUnknown, ReasonBlocked,
@@ -340,5 +354,11 @@ func hubComplete(status *operatorv1alpha1.PlatformStatus) string {
 	if status.Services == nil || status.Services.Hub == nil {
 		return "status.services.hub"
 	}
+	return ""
+}
+
+// meteringComplete has nothing to check: no sub-reconciler runs after
+// metering's, and status.metering is unset for a Platform without it.
+func meteringComplete(*operatorv1alpha1.PlatformStatus) string {
 	return ""
 }

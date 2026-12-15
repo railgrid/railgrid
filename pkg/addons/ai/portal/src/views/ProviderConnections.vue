@@ -30,7 +30,7 @@ const actionError = ref<string | null>(null)
 // (v1's statusLabel).
 function statusLabel(provider: ModelProvider): string {
   if (isHarness(provider.type)) {
-    if (provider.ready === true) return 'Credential checked'
+    if (provider.ready === true) return provider.authMode === 'host' ? 'Host login configured' : 'Credential checked'
     if (provider.ready === false) return 'Needs attention'
     return 'Checking credential…'
   }
@@ -101,7 +101,7 @@ async function remove(provider: ModelProvider) {
       </div>
     </header>
     <InlineNotification v-if="actionError" tone="error" :message="actionError" dismissible @dismiss="actionError = null" />
-    <FirstRunGuide v-if="showFirstRun && !providers.error.value" title="Add provider access or a harness identity" description="Connect an API provider to add chat models, or add a Claude Code or Codex login for an agent running on an edge machine." :actions-visible="false" :steps="[]" />
+    <FirstRunGuide v-if="showFirstRun && !providers.error.value" title="Add provider access or a harness identity" description="Connect an API provider to add chat models, or add a Claude Code, Codex, or Antigravity identity for an agent running on an edge machine." :actions-visible="false" :steps="[]" />
     <ResourceTable
       v-else
       :columns="[{ key: 'name', label: 'Name', primary: true, sortable: true }, { key: 'type', label: 'Type', sortable: true }, { key: 'endpoint', label: 'Endpoint / machine', sortable: true }, { key: 'modelCount', label: 'Models', sortable: true }, { key: 'status', label: 'Readiness', sortable: true }, { key: 'actions', label: '', ariaLabel: 'Actions', align: 'end' }]"

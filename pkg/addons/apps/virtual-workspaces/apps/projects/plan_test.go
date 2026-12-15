@@ -94,7 +94,7 @@ func planFixture(t *testing.T, script *scriptedModel, reviewer Reviewer, models 
 	ai := []client.Object{
 		&aiv1alpha1.ModelProvider{
 			ObjectMeta: metav1.ObjectMeta{Name: "openai"},
-			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAICompatible, BaseURL: "https://models.example/v1", SecretRef: aiv1alpha1.SecretKeyRef{Name: "openai-key"}},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAICompatible, BaseURL: "https://models.example/v1", SecretRef: &aiv1alpha1.SecretKeyRef{Name: "openai-key"}},
 		},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: aiv1alpha1.SecretNamespace, Name: "openai-key"}, Data: map[string][]byte{"apiKey": []byte("sk-test")}},
 	}

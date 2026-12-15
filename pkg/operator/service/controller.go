@@ -46,9 +46,9 @@ limitations under the License.
 // every team workspace a seed bound it into loses that API with it, so a
 // platform manager deletes the SystemWorkspace when it is to go. With
 // deletionPolicy Delete the operator deletes the SystemWorkspace it created
-// (CreatedForAnnotation; one a manager created is left) and releases the
-// PlatformService once the hub has removed it, or once kcp went with the
-// Platform. The annotation is written when the operator creates the
+// (systemworkspace.CreatedForAnnotation; one a manager created is left)
+// and releases the PlatformService once the hub has removed it, or once kcp
+// went with the Platform. The annotation is written when the operator creates the
 // SystemWorkspace and never added to one that is already there: a
 // SystemWorkspace without it, whoever made it, is left, and the deletion
 // says so in a SystemWorkspaceRetained Event on the PlatformService.
@@ -77,6 +77,7 @@ import (
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
+	"github.com/railgrid/railgrid/pkg/operator/systemworkspace"
 )
 
 // conditionTypes are the conditions Ready aggregates, in the order the
@@ -122,20 +123,20 @@ type Reconciler struct {
 	client client.Client
 	scheme *runtime.Scheme
 	// kcp asks the hub, through kcp, for a service's workspace.
-	kcp Workspaces
+	kcp systemworkspace.Workspaces
 	// recorder records what a deletion left; nil records nothing.
 	recorder events.EventRecorder
 }
 
 // NewReconciler returns the PlatformService controller.
 func NewReconciler(c client.Client, scheme *runtime.Scheme) *Reconciler {
-	return &Reconciler{client: c, scheme: scheme, kcp: kcpWorkspaces{}}
+	return &Reconciler{client: c, scheme: scheme, kcp: systemworkspace.KCP{}}
 }
 
 // WithWorkspaces replaces how the controller reaches kcp, and returns the
 // controller. The operator never calls it: it is for a test that runs the
 // controller without a kcp.
-func (r *Reconciler) WithWorkspaces(kcp Workspaces) *Reconciler {
+func (r *Reconciler) WithWorkspaces(kcp systemworkspace.Workspaces) *Reconciler {
 	r.kcp = kcp
 	return r
 }

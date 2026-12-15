@@ -28,22 +28,6 @@ import (
 //go:embed assets
 var assets embed.FS
 
-// portalDist is the add-on's micro-frontend: the build of portal/, one
-// main.js the console loads and runs as <railgrid-addon-ai>. `make
-// build-ai` builds it first; a binary built without it serves no UI.
-//
-//go:embed all:portal/dist
-var portalDist embed.FS
-
-// portalFiles is the built micro-frontend's files.
-func portalFiles() fs.FS {
-	files, err := fs.Sub(portalDist, "portal/dist")
-	if err != nil {
-		panic(err)
-	}
-	return files
-}
-
 // kcpFiles is the APIExport (apiexport.yaml) and its schemas (schemas/).
 func kcpFiles() fs.FS {
 	files, err := fs.Sub(assets, "assets/kcp")

@@ -133,7 +133,7 @@ func TestAdapterLoadsOperatorEnvironmentFromRunnerState(t *testing.T) {
 	if err := os.WriteFile(file, []byte(`{"environment":{"variables":{"HOME":"must-not-replace-home"}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{HarnessCodex, HarnessClaude} {
+	for _, kind := range []string{HarnessCodex, HarnessClaude, HarnessAntigravity} {
 		opts := Options{Harness: kind}
 		if _, err := opts.adapter(root); err == nil {
 			t.Fatal("default operator config was not validated")
@@ -142,6 +142,27 @@ func TestAdapterLoadsOperatorEnvironmentFromRunnerState(t *testing.T) {
 		if _, err := opts.adapter(root); err == nil {
 			t.Fatal("explicit config path silently ignored")
 		}
+	}
+}
+
+func TestAntigravityAdapterDefaultsAndValidation(t *testing.T) {
+	opts := Options{Harness: HarnessAntigravity}
+	if err := opts.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if opts.AntigravityBinary != DefaultAntigravityBinary {
+		t.Errorf("AntigravityBinary = %q, want %q", opts.AntigravityBinary, DefaultAntigravityBinary)
+	}
+	if opts.AntigravityHostAuth {
+		t.Error("AntigravityHostAuth must default to false")
+	}
+	bad := Options{Harness: HarnessAntigravity, AntigravityPermissionMode: "yolo"}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("expected invalid antigravity permission mode to fail validation")
+	}
+	stateRoot := filepath.Join(string(filepath.Separator), "var", "lib", "railgrid", "runner")
+	if adapter, err := opts.adapter(stateRoot); err != nil || adapter == nil {
+		t.Fatalf("antigravity adapter = (%v, %v)", adapter, err)
 	}
 }
 

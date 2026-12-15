@@ -48,7 +48,20 @@ const (
 	// an APIExport, so the catalog no longer offers it, and the server's
 	// ServiceAccount and token in the workspace are deleted.
 	DeletionPolicyRetain DeletionPolicy = "Retain"
+
+	// PlacementDedicated runs the add-on's server as a Deployment of its
+	// own, behind a Service of its own.
+	PlacementDedicated Placement = "Dedicated"
+	// PlacementHub runs the add-on inside the hub's process, at
+	// /services/<name> of the hub's virtual workspace listener, with no pod
+	// of its own.
+	PlacementHub Placement = "Hub"
 )
+
+// Placement says where an add-on's server runs.
+//
+// +kubebuilder:validation:Enum=Dedicated;Hub
+type Placement string
 
 // DeletionPolicy says what happens to an add-on's kcp workspace when its
 // PlatformAddon is deleted.
@@ -97,6 +110,7 @@ type PlatformAddonList struct {
 // PlatformAddonSpec is the add-on an administrator asks for.
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.custom) || has(self.image)",message="image is required with custom: the operator knows no image for an add-on outside its catalog"
+// +kubebuilder:validation:XValidation:rule="!has(self.custom) || !has(self.placement) || self.placement == 'Dedicated'",message="placement Hub is only for add-ons of the catalog: the hub carries no custom add-on's code"
 type PlatformAddonSpec struct {
 	// PlatformRef names the Platform, in the same namespace, the add-on
 	// runs for.
@@ -112,6 +126,21 @@ type PlatformAddonSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512
 	Image string `json:"image,omitempty"`
+
+	// Placement is where the add-on's server runs: Dedicated, a Deployment
+	// of its own, or Hub, inside the hub's process at /services/<name>. A
+	// hosted add-on runs at the hub's replica count, so it must be
+	// configured to run correctly at that count, and at more than one when
+	// it keeps durable files (it has no volume in the hub). Changing the
+	// placement brings the new placement up first, points kcp at it, and
+	// takes the old one down after. That rolls the hub: with a kcp of its
+	// own and more than one hub replica nothing goes unserved, while with
+	// embedded kcp the rollout restarts kcp, and the platform with it. With
+	// Hub, image, replicas, resources and storage do not apply.
+	//
+	// +optional
+	// +kubebuilder:default=Dedicated
+	Placement Placement `json:"placement,omitempty"`
 
 	// Replicas is how many server pods run.
 	//
@@ -289,7 +318,8 @@ type PlatformAddonStatus struct {
 	KubeconfigSecretRef *SecretKeyReference `json:"kubeconfigSecretRef,omitempty"`
 
 	// URL is the address init registered with kcp for the add-on's server:
-	// its Service, or spec.url.
+	// its Service, spec.url, or the hub's /services/<name> when the hub
+	// hosts it.
 	//
 	// +optional
 	URL string `json:"url,omitempty"`

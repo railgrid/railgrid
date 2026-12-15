@@ -509,7 +509,7 @@ func TestEmbeddedRunsAStatefulSetOfOne(t *testing.T) {
 		"--kcp-admin-kubeconfig-ca-file=/etc/railgrid/kcp-tls/ca.crt",
 		"--kcp-addon-client-cert-file=/etc/railgrid/kcp-addon-client/tls.crt",
 		"--kcp-addon-client-key-file=/etc/railgrid/kcp-addon-client/tls.key",
-		"--kcp-addon-ca-file=/etc/railgrid/kcp-addon-client/ca.crt",
+		"--kcp-addon-ca-file=/etc/railgrid/kcp-addon-trust/ca.crt",
 		"--backend-url=https://127.0.0.1:9443",
 	)
 	assertNoArg(t, args, "--external-kcp-kubeconfig")
@@ -518,6 +518,20 @@ func TestEmbeddedRunsAStatefulSetOfOne(t *testing.T) {
 	}
 	if secretName, _ := secretMount(t, sts.Spec.Template, "/etc/railgrid/kcp-addon-client"); secretName != "railgrid-kcp-addon-client" {
 		t.Errorf("kcp's client certificate for the add-ons is mounted from %s, want railgrid-kcp-addon-client", secretName)
+	}
+	// The bundle kcp verifies the add-ons' servers by, and its hash, which
+	// restarts kcp when it changes.
+	trustMounted := false
+	for _, volume := range sts.Spec.Template.Spec.Volumes {
+		if volume.ConfigMap != nil && volume.ConfigMap.Name == "railgrid-kcp-addon-trust" {
+			trustMounted = true
+		}
+	}
+	if !trustMounted {
+		t.Error("the add-on trust bundle ConfigMap railgrid-kcp-addon-trust is not mounted")
+	}
+	if sts.Spec.Template.Annotations[resources.AnnotationKCPAddonTrustHash] == "" {
+		t.Errorf("the pod template has no %s annotation", resources.AnnotationKCPAddonTrustHash)
 	}
 
 	var service corev1.Service
@@ -1027,6 +1041,70 @@ func TestPortalFrameSourcesAreOneFlagEach(t *testing.T) {
 	)
 }
 
+func runtimeCluster(clusterName string, gateway *operatorv1alpha1.RuntimeClusterGateway) *operatorv1alpha1.RuntimeCluster {
+	return &operatorv1alpha1.RuntimeCluster{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: clusterName},
+		Spec:       operatorv1alpha1.RuntimeClusterSpec{Local: &operatorv1alpha1.RuntimeClusterLocal{}, Gateway: gateway},
+	}
+}
+
+func addonOn(addonName, platformName, clusterName string) *operatorv1alpha1.PlatformAddon {
+	a := addon(addonName, platformName)
+	a.Spec.RuntimeClusterRef = &operatorv1alpha1.LocalObjectReference{Name: clusterName}
+	return a
+}
+
+// The console frames the applications an add-on's RuntimeCluster serves (an
+// App Studio preview): each Gateway's app domain is a frame source, before
+// the administrator's, without anyone listing it.
+func TestRuntimeClusterAppDomainsAreFrameSources(t *testing.T) {
+	p := newPlatform(operatorKCP())
+	p.Spec.Hub = &operatorv1alpha1.PlatformHub{PortalFrameSources: []string{"https://docs.example.com"}}
+	h := newHarness(t, adminSecret("a kubeconfig"),
+		runtimeCluster("local", &operatorv1alpha1.RuntimeClusterGateway{Name: "gw", Namespace: "gw", AppBaseDomain: "apps.example.com."}),
+		runtimeCluster("edge", &operatorv1alpha1.RuntimeClusterGateway{Name: "gw", Namespace: "gw", AppBaseDomain: "edge.example.com", PublicPort: ptr.To[int32](8443)}),
+		runtimeCluster("gatewayless", nil),
+		runtimeCluster("theirs", &operatorv1alpha1.RuntimeClusterGateway{Name: "gw", Namespace: "gw", AppBaseDomain: "other.example.com"}),
+		addonOn("infrastructure", name, "local"),
+		addonOn("agents", name, "local"),
+		addonOn("edges", name, "edge"),
+		addonOn("code", name, "gatewayless"),
+		addonOn("ai", name, "missing"),
+		addonOn("apps", "another-platform", "theirs"),
+	)
+	h.reconcile(p)
+	got := slices.DeleteFunc(hubArgs(t, h.deployment().Spec.Template), func(arg string) bool {
+		return !strings.HasPrefix(arg, "--portal-frame-source=")
+	})
+	want := []string{
+		"--portal-frame-source=https://*.apps.example.com",
+		"--portal-frame-source=https://*.edge.example.com:8443",
+		"--portal-frame-source=https://docs.example.com",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("frame source flags = %q, want %q", got, want)
+	}
+}
+
+func TestARuntimeClusterReconcilesThePlatformsOnIt(t *testing.T) {
+	h := newHarness(t,
+		addonOn("infrastructure", name, "local"),
+		addonOn("agents", name, "local"),
+		addonOn("apps", "another-platform", "local"),
+		addonOn("edges", "third-platform", "elsewhere"),
+	)
+	got := platformsOfRuntimeCluster(h.client)(context.Background(), runtimeCluster("local", nil))
+	want := []types.NamespacedName{{Namespace: namespace, Name: name}, {Namespace: namespace, Name: "another-platform"}}
+	var names []types.NamespacedName
+	for _, request := range got {
+		names = append(names, request.NamespacedName)
+	}
+	slices.SortFunc(names, func(a, b types.NamespacedName) int { return strings.Compare(b.Name, a.Name) })
+	if !slices.Equal(names, want) {
+		t.Errorf("requests = %v, want %v", names, want)
+	}
+}
+
 // TestExternalKCPReachesTheHubAtItsOwnAddress checks spec.kcp.external.hubURL:
 // the hub is started with it as its backend address, the same one the kcp
 // sub-reconciler renders into the mappings, and serves a certificate for it.
@@ -1057,6 +1135,46 @@ func TestExternalKCPReachesTheHubAtItsOwnAddress(t *testing.T) {
 		if err := cert.VerifyHostname(host); err != nil {
 			t.Errorf("the hub's certificate is not for %s: %v", host, err)
 		}
+	}
+}
+
+// An external kcp is given the add-on trust bundle by its administrator, so
+// the bundle and the add-on endpoint CA in it are kept in that mode too: the
+// infrastructure add-on issues from the CA whichever kcp it serves.
+func TestExternalKCPKeepsTheAddonEndpointTrust(t *testing.T) {
+	p := newPlatform(externalKCP())
+	infrastructure := addon("infrastructure", name)
+	infrastructure.Spec.RuntimeClusterRef = &operatorv1alpha1.LocalObjectReference{Name: "dev"}
+	cluster := &operatorv1alpha1.RuntimeCluster{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "dev"},
+		Spec: operatorv1alpha1.RuntimeClusterSpec{
+			AddonGateway: &operatorv1alpha1.RuntimeClusterAddonGateway{Name: "addons", Namespace: "envoy", BaseDomain: "addons.example.com"},
+		},
+	}
+	h := newHarness(t, adminSecret("a kubeconfig"), infrastructure, cluster)
+	h.reconcile(p)
+
+	var ca corev1.Secret
+	h.get(resources.AddonEndpointCASecretName(p), &ca)
+	block, _ := pem.Decode(ca.Data[corev1.TLSCertKey])
+	if block == nil {
+		t.Fatal("no certificate in the add-on endpoint CA Secret")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cert.PermittedDNSDomains) != 1 || cert.PermittedDNSDomains[0] != "addons.example.com" {
+		t.Errorf("the add-on endpoint CA is constrained to %v, want addons.example.com", cert.PermittedDNSDomains)
+	}
+	var trust corev1.ConfigMap
+	h.get(resources.KCPAddonTrustConfigMapName(p), &trust)
+	if n := strings.Count(trust.Data[resources.CACertKey], "BEGIN CERTIFICATE"); n != 2 {
+		t.Errorf("the trust bundle holds %d certificates, want the internal and the add-on endpoint CA", n)
+	}
+	// The hub runs no kcp here, so nothing of it restarts with the bundle.
+	if _, set := h.deployment().Spec.Template.Annotations[resources.AnnotationKCPAddonTrustHash]; set {
+		t.Error("the hub's pods carry the trust hash without embedded kcp")
 	}
 }
 
@@ -1149,5 +1267,112 @@ func TestConsoleRoute(t *testing.T) {
 	p.Spec.Gateway = operatorv1alpha1.PlatformGateway{}
 	if result := h.reconcile(p); result.Ready || result.Reason != ReasonGatewayNotConfigured {
 		t.Errorf("without a Gateway: %+v, want %s", result, ReasonGatewayNotConfigured)
+	}
+}
+
+// meteringShardConfig is what the kcp sub-reconciler writes for embedded kcp
+// to call metering.
+func meteringShardConfig(policy string) []client.Object {
+	return []client.Object{
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "railgrid-metering-shard"},
+			Data:       map[string]string{"admission.yaml": "a", "globalwebhook.yaml": "w", "audit-policy.yaml": policy},
+		},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "railgrid-metering-shard"},
+			Data:       map[string][]byte{"kubeconfig": []byte("k")},
+		},
+	}
+}
+
+var meteringFlags = []string{"--kcp-admission-config-file", "--kcp-audit-policy-file", "--kcp-audit-webhook-config-file"}
+
+func TestEmbeddedKCPCallsMetering(t *testing.T) {
+	p := newPlatform(embedded())
+	p.Spec.Metering = &operatorv1alpha1.PlatformMetering{Image: "metering:v1", DefaultPlan: "free"}
+
+	// Before the kcp sub-reconciler wrote the files there is nothing to
+	// start kcp with.
+	h := newHarness(t, adminSecret(""))
+	if result := h.reconcile(p); result.Ready || result.Reason != ReasonMeteringShardConfigNotFound {
+		t.Fatalf("got Ready=%v reason %q, want %s", result.Ready, result.Reason, ReasonMeteringShardConfigNotFound)
+	}
+
+	h = newHarness(t, append(meteringShardConfig("p"), adminSecret(""))...)
+	h.reconcile(p)
+	template := h.statefulSet().Spec.Template
+	assertArgs(t, hubArgs(t, template),
+		"--kcp-admission-config-file=/etc/railgrid/metering/admission.yaml",
+		"--kcp-audit-policy-file=/etc/railgrid/metering/audit-policy.yaml",
+		"--kcp-audit-webhook-config-file=/etc/railgrid/metering/audit-webhook.kubeconfig",
+		"--metering-default-plan=free",
+	)
+	var volume *corev1.Volume
+	for _, mount := range template.Spec.Containers[0].VolumeMounts {
+		if mount.MountPath != "/etc/railgrid/metering" {
+			continue
+		}
+		if !mount.ReadOnly {
+			t.Error("the metering files are mounted writable")
+		}
+		for i := range template.Spec.Volumes {
+			if template.Spec.Volumes[i].Name == mount.Name {
+				volume = &template.Spec.Volumes[i]
+			}
+		}
+	}
+	if volume == nil || volume.Projected == nil || len(volume.Projected.Sources) != 2 {
+		t.Fatalf("the metering files are not projected into /etc/railgrid/metering: %+v", volume)
+	}
+	configMap, secret := volume.Projected.Sources[0].ConfigMap, volume.Projected.Sources[1].Secret
+	if configMap == nil || configMap.Name != "railgrid-metering-shard" || len(configMap.Items) != 0 {
+		t.Errorf("projected ConfigMap = %+v, want all of railgrid-metering-shard", configMap)
+	}
+	if secret == nil || secret.Name != "railgrid-metering-shard" ||
+		!reflect.DeepEqual(secret.Items, []corev1.KeyToPath{{Key: "kubeconfig", Path: "audit-webhook.kubeconfig"}}) {
+		t.Errorf("projected Secret = %+v, want its kubeconfig as audit-webhook.kubeconfig", secret)
+	}
+	hash := template.Annotations[annotationMeteringHash]
+	if hash == "" {
+		t.Fatal("the pod template has no hash of the metering files")
+	}
+
+	// kcp reads the files once: a change rolls the pod.
+	var cm corev1.ConfigMap
+	h.get("railgrid-metering-shard", &cm)
+	cm.Data["audit-policy.yaml"] = "another policy"
+	if err := h.client.Update(context.Background(), &cm); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile(p)
+	if got := h.statefulSet().Spec.Template.Annotations[annotationMeteringHash]; got == hash || got == "" {
+		t.Error("a changed metering ConfigMap left the hash as it was")
+	}
+
+	// Without spec.metering the flags, the mount and the hash go.
+	p.Spec.Metering = nil
+	h.reconcile(p)
+	template = h.statefulSet().Spec.Template
+	assertNoArg(t, hubArgs(t, template), meteringFlags...)
+	for _, mount := range template.Spec.Containers[0].VolumeMounts {
+		if mount.MountPath == "/etc/railgrid/metering" {
+			t.Error("the metering files are still mounted")
+		}
+	}
+	if _, ok := template.Annotations[annotationMeteringHash]; ok {
+		t.Error("the metering hash is still on the pod template")
+	}
+}
+
+func TestOnlyEmbeddedKCPIsGivenMeteringFlags(t *testing.T) {
+	p := newPlatform(operatorKCP())
+	p.Spec.Metering = &operatorv1alpha1.PlatformMetering{Image: "metering:v1"}
+	h := newHarness(t, adminSecret("a kubeconfig"))
+	h.reconcile(p)
+	template := h.deployment().Spec.Template
+	// kcp-operator's shards are given the files; the hub runs no kcp.
+	assertNoArg(t, hubArgs(t, template), meteringFlags...)
+	if _, ok := template.Annotations[annotationMeteringHash]; ok {
+		t.Error("a hub without kcp carries the metering hash")
 	}
 }
