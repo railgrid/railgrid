@@ -83,12 +83,16 @@ func CitationGuidance(heading string, refs []Reference) string {
 		if o.Namespace != "" {
 			name = o.Namespace + "/" + name
 		}
-		lines = append(lines, "- "+resource+" "+name+": "+CitationLinkPrefix+citation)
+		display := name
+		if label := strings.Join(strings.Fields(ref.Label), " "); label != "" && label != name && label != o.Name {
+			display = label + " (" + name + ")"
+		}
+		lines = append(lines, "- "+resource+" "+display+": "+CitationLinkPrefix+citation)
 	}
 	if len(lines) == 0 {
 		return ""
 	}
-	return heading + " When your reply mentions one of them by name, write that name as a Markdown link to its reference, for example [checkout](" +
+	return heading + " When your reply mentions one of them, write its title or name as a Markdown link to its reference, for example [checkout](" +
 		CitationLinkPrefix + "o_1a2b3c4d5e6f), so the reader can open that exact object. Use only references listed in this conversation; write any other name as plain text. " +
 		"You cannot open pages or navigate for the reader: when they ask to be taken to one of these objects, give them its link and never say you opened it.\n" +
 		strings.Join(lines, "\n")

@@ -17,7 +17,7 @@ const compiledOverlay = ts.transpileModule(overlayScript.replace(/^import .*$/gm
 function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgents = [
   { metadata: { name: 'helper' }, spec: { displayName: 'Helper' } },
   { metadata: { name: 'builder' }, spec: { displayName: 'Builder' } },
-]) {
+], memory = new Map<string, string>(), identity: { user?: { id?: string; email?: string } | null; cluster?: string } = {}) {
   const overlayCtrl = reactive({
     agent: initialAgent,
     project: initialProject || null,
@@ -46,11 +46,12 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
       refreshAll: async () => {},
     },
     api: {
-      cluster: 'c-1',
+      cluster: identity.cluster !== undefined ? identity.cluster : 'c-1',
       sessions: async () => ({ items: [] }),
     },
     ctx: {
       overlay: overlayCtrl,
+      user: identity.user !== undefined ? identity.user : { id: 'u-1', email: 'a@example.com' },
       hrefFor: (t: { addon: string; path?: string }) => `/org-1/ws-1/addons/${t.addon}/${t.path ?? ''}`,
       navigateTo: () => true,
     },
@@ -78,14 +79,24 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     return ctx.addon || ''
   }
 
+  const memoryKey = (cluster: string, user: string, agent: string) => `${cluster}|${user}|${agent}`
+  const readOverlayThreadMock = vi.fn((cluster: string, user: string, agent: string) => memory.get(memoryKey(cluster, user, agent)) ?? '')
+  const writeOverlayThreadMock = vi.fn((cluster: string, user: string, agent: string, id: string) => {
+    if (id) memory.set(memoryKey(cluster, user, agent), id)
+    else memory.delete(memoryKey(cluster, user, agent))
+  })
+  const forgetOverlayThreadMock = vi.fn((cluster: string, user: string, agent: string, id: string) => {
+    if (memory.get(memoryKey(cluster, user, agent)) === id) memory.delete(memoryKey(cluster, user, agent))
+  })
+
   const wrapped = new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'Element',
     'ArrowLeft', 'Check', 'ChevronDown', 'History', 'Maximize2', 'PanelRightClose', 'Pencil', 'SquarePen',
     'addonTargetHref', 'followAddonTarget', 'formatPageContextLabel', 'pageContextEnvelope',
-    'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg',
+    'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg', 'forgetOverlayThread', 'readOverlayThread', 'writeOverlayThread',
     `${compiledOverlay}
     chatRef.value = chatSpiesArg
-    return { agent, activeProject, threadID, fullTarget, chatsOpen, agentMenuOpen, agentMenuRef, agentTriggerRef, menuItems, selectMenu, selectAgentChoice, onAgentTriggerKeydown, onAgentMenuKeydown, livePageContextLabel, contextBadgeLabel, contextBadgeTitle, showContextStrip, onSessionChange, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError }`,
+    return { agent, activeProject, threadID, activeSessionTitle, fullTarget, chatsOpen, agentMenuOpen, agentMenuRef, agentTriggerRef, menuItems, selectMenu, selectAgentChoice, onAgentTriggerKeydown, onAgentMenuKeydown, livePageContextLabel, contextBadgeLabel, contextBadgeTitle, showContextStrip, onSessionChange, onSessionUnavailable, startNewChat, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError, chatVisibilityState }`,
   )(
     computed, nextTick, () => {}, () => {}, ref, watch, FakeElement,
     {}, {}, {}, {}, {}, {}, {}, {},
@@ -98,9 +109,10 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     pathFor,
     () => ({ readiness: computed(() => ({ ready: true, state: 'ready', line: '' })), settled: ref(true), rearm: vi.fn() }),
     bootstrapMock, {}, () => props, chatSpies,
+    forgetOverlayThreadMock, readOverlayThreadMock, writeOverlayThreadMock,
   )
 
-  return { ...wrapped, overlayCtrl, chatSpies, FakeElement, bootstrapMock }
+  return { ...wrapped, overlayCtrl, chatSpies, FakeElement, bootstrapMock, props, memory }
 }
 
 function mountChatDraftLogic() {
@@ -376,9 +388,130 @@ describe('AgentOverlay', () => {
     expect(view.chatSpies.applyDraft).not.toHaveBeenCalled()
     expect(view.chatSpies.sendPrompt).toHaveBeenCalledWith('Explain this workspace')
   })
+
+  it('restores the last active chat for this workspace, person and agent after a reload', async () => {
+    const memory = new Map<string, string>()
+    const first = mountOverlay('helper', '', undefined, memory)
+    expect(first.threadID.value).toBeUndefined()
+    first.onSessionChange({ id: 'thread-running', title: 'Long task' })
+    // A new chat's initial '' report must not erase the remembered chat.
+    first.onSessionChange({ id: '', title: 'New chat' })
+    expect(memory.get('c-1|u-1|helper')).toBe('thread-running')
+
+    // "Reload": a fresh overlay reopens straight into that chat, so AgentChat
+    // follows it (running or finished) instead of opening a blank draft.
+    const reloaded = mountOverlay('helper', '', undefined, memory)
+    expect(reloaded.threadID.value).toBe('thread-running')
+    expect(reloaded.fullTarget.value.path).toBe('threads/helper/thread-running')
+
+    // Another agent keeps its own memory.
+    reloaded.overlayCtrl.agent = 'builder'
+    await nextTick()
+    expect(reloaded.threadID.value).toBeUndefined()
+    reloaded.overlayCtrl.agent = 'helper'
+    await nextTick()
+    expect(reloaded.threadID.value).toBe('thread-running')
+
+    // New chat forgets it, so a reload then opens the new chat.
+    reloaded.startNewChat()
+    expect(reloaded.chatSpies.startNewChat).toHaveBeenCalled()
+    expect(memory.has('c-1|u-1|helper')).toBe(false)
+    expect(mountOverlay('helper', '', undefined, memory).threadID.value).toBeUndefined()
+  })
+
+  it('does not restore inside a project overlay, which finds its project chat instead', () => {
+    const memory = new Map([['c-1|u-1|helper', 'thread-old']])
+    expect(mountOverlay('helper', 'pto-tracker', undefined, memory).threadID.value).toBeUndefined()
+    const view = mountOverlay('helper', '', undefined, memory)
+    expect(view.threadID.value).toBe('thread-old')
+  })
+
+  it('falls back to a new chat when the remembered chat is gone or not visible', () => {
+    const memory = new Map([['c-1|u-1|helper', 'thread-gone']])
+    const view = mountOverlay('helper', '', undefined, memory)
+    expect(view.threadID.value).toBe('thread-gone')
+    view.onSessionUnavailable('thread-gone')
+    expect(view.threadID.value).toBeUndefined()
+    expect(memory.has('c-1|u-1|helper')).toBe(false)
+    expect(overlayTemplate).toContain('@session-unavailable="onSessionUnavailable"')
+  })
+
+  it('restores remembered thread when ctx.user or api.cluster populates after mount without clobbering active chats', async () => {
+    const memory = new Map([['c-1|u-1|helper', 'thread-late']])
+    const view = mountOverlay('helper', '', undefined, memory, { user: null, cluster: '' })
+    expect(view.threadID.value).toBeUndefined()
+
+    view.props.api.cluster = 'c-1'
+    view.props.ctx.user = { id: 'u-1', email: 'a@example.com' }
+    await nextTick()
+    expect(view.threadID.value).toBe('thread-late')
+
+    // Does not overwrite an already-active or busy chat when identity updates later.
+    const active = mountOverlay('helper', '', undefined, memory, { user: null, cluster: 'c-1' })
+    active.onSessionChange({ id: 'thread-current', title: 'Current' })
+    active.chatVisibilityState.value.persisted = true
+    active.props.ctx.user = { id: 'u-1', email: 'a@example.com' }
+    await nextTick()
+    expect(active.threadID.value).toBe('thread-current')
+  })
 })
 
 describe('AgentChat overlay handoff guards', () => {
+  it('mints a fresh draft session id for New chat after switching back to an older chat', async () => {
+    // Repro: chat A sent, New chat + send (chat B), switch to A, New chat.
+    // The draft id used to stay B's already-created id -> create-session 409.
+    const watcherSlice = chatSource.match(/\/\/ A new chat after a sent one gets a fresh session id[^\n]*\n(watch\(sessionID, \(current, previous\) => \{[\s\S]*?\n\}\))/)?.[1] ?? ''
+    expect(watcherSlice).toContain('pendingSessionID.value = newSessionID()')
+    const spentSlice = chatSource.match(/\/\/ The draft's id is spent: the next new chat mints its own\.\n\s*(if \(pendingSessionID\.value === scope[^\n]*)/)?.[1] ?? ''
+    expect(spentSlice).toContain('pendingSessionID.value = newSessionID()')
+    const compiled = ts.transpileModule(`${watcherSlice}\nreturn function spend(scope, created) { ${spentSlice} }`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+    let n = 0
+    const newSessionID = () => `draft-${++n}`
+    const sessionID = ref('')
+    const pendingSessionID = ref(newSessionID())
+    const sessions = ref<Array<{ id: string }>>([])
+    const modelSaveError = ref('')
+    const lastModelSaveAction = ref(null)
+    const spend = new Function('watch', 'sessionID', 'pendingSessionID', 'sessions', 'newSessionID', 'modelSaveError', 'lastModelSaveAction', compiled)(
+      watch, sessionID, pendingSessionID, sessions, newSessionID, modelSaveError, lastModelSaveAction,
+    ) as (scope: string, created: { id: string }) => void
+    const send = async () => {
+      const scope = pendingSessionID.value
+      const created = { id: scope }
+      spend(scope, created)
+      sessions.value = [created, ...sessions.value]
+      sessionID.value = created.id
+      await nextTick()
+      return created.id
+    }
+    const a = await send()
+    sessionID.value = ''
+    await nextTick()
+    const b = await send()
+    expect(b).not.toBe(a)
+    sessionID.value = a // switch to chat A from the list
+    await nextTick()
+    sessionID.value = '' // New chat
+    await nextTick()
+    expect([a, b]).not.toContain(pendingSessionID.value)
+    const c = await send()
+    expect([a, b]).not.toContain(c)
+
+    // Belt and braces: a draft id that names a known session is replaced.
+    pendingSessionID.value = a
+    sessionID.value = b
+    await nextTick()
+    sessionID.value = ''
+    await nextTick()
+    expect(pendingSessionID.value).not.toBe(a)
+  })
+
+  it('reloads the chat list whenever the overlay drawer opens and reports unavailable chats', () => {
+    expect(chatSource).toContain('watch(() => Boolean(props.compact && props.chatsOpen), open => {')
+    expect(chatSource).toContain("if (isNotFound(error) || isForbidden(error)) emit('session-unavailable', id)")
+  })
   it('preserves sendPrompt and applyDraft text when resetting from an active session and does not arm the skip flag when already on a new chat', async () => {
     const chat = mountChatDraftLogic()
 

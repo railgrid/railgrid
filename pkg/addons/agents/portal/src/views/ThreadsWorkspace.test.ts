@@ -990,8 +990,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
   })
 
   it('defers session title persistence to the server while keeping a first-line preview locally', () => {
-    const createCall = chatSource.match(/authority\.api\.createSession\(name,\s*\{[\s\S]*?\}\)/)?.[0] ?? ''
+    const createCall = chatSource.match(/const createInput = \(id: string\) => \(\{[\s\S]*?\}\)\n/)?.[0] ?? ''
     expect(createCall).toBeTruthy()
+    expect(chatSource).toContain('authority.api.createSession(name, createInput(id))')
     expect(createCall).not.toContain('title:')
     expect(chatSource).toContain('firstLineTitlePreview(content)')
     expect(chatSource).toContain('pendingTitles')

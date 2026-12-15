@@ -190,3 +190,18 @@ describe('ChatMessage Q&A transcript bubble and prompt resolution', () => {
     ])
   })
 })
+
+describe('AgentQuestionCard prompt shown once', () => {
+  it('shows the question prompt once visibly, even when docked outside a chat message', () => {
+    const template = questionCardSource.slice(questionCardSource.indexOf('<template>'), questionCardSource.lastIndexOf('</template>'))
+    const style = questionCardSource.slice(questionCardSource.indexOf('<style scoped>'))
+    // The visible copy is the heading; the group's legend is for assistive
+    // tech only and must not rely on the shared .sr-only rule, which only
+    // applies inside .k-ai-message (the docked card is not inside one).
+    expect(template).toContain('{{ activePrompt }}</h3>')
+    const legends = [...template.matchAll(/<legend class="([^"]+)">\{\{ activeQuestion\.prompt \}\}<\/legend>/g)].map(m => m[1])
+    expect(legends).toEqual(['agents-question-card__sr-only'])
+    expect(template).not.toMatch(/<legend class="sr-only"/)
+    expect(style).toMatch(/\.agents-question-card__sr-only \{[^}]*position: absolute;[^}]*clip: rect\(0 0 0 0\);/)
+  })
+})

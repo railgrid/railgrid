@@ -59,6 +59,13 @@ func TestCitationGuidance(t *testing.T) {
 		strings.Contains(got, "checkout-again") {
 		t.Fatalf("guidance =\n%s", got)
 	}
+
+	labelled := instance("doc-c94eb33085aade68", "28044d62-43c4-4000-8000-000000000001")
+	labelled.Label = "Q4\nEngineering   Spec"
+	gotLabelled := CitationGuidance("Workspace objects this call read:", []Reference{labelled})
+	if !strings.Contains(gotLabelled, "- instances.infrastructure.railgrid.ai Q4 Engineering Spec (doc-c94eb33085aade68): #resource=o_28044d6243c4") {
+		t.Fatalf("labelled guidance =\n%s", gotLabelled)
+	}
 }
 
 func TestFromMeta(t *testing.T) {

@@ -64,6 +64,7 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
 import { edgeHarnessModelsForAgent } from '../agent-config'
+import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
@@ -101,7 +102,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -174,6 +175,12 @@ async function loadSessions(): Promise<void> {
 }
 
 function retrySessions(): void { void loadSessions() }
+
+// The overlay's chat list is a drawer: opening it shows the chats as they are
+// now, including ones made elsewhere since the chat was mounted.
+watch(() => Boolean(props.compact && props.chatsOpen), open => {
+  if (open && !sessionsLoading.value) void loadSessions()
+})
 
 const activeSession = computed(() => sessions.value.find(session => session.id === sessionID.value))
 
@@ -472,6 +479,9 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
       selectingSessionID.value = ''
       loadError.value = (error as Error).message
       followStatus.value = 'closed'
+      // Gone, or not visible to this person (another's private chat): a host
+      // that restored it from memory (the overlay) falls back to a new chat.
+      if (isNotFound(error) || isForbidden(error)) emit('session-unavailable', id)
     },
   )
   void loadRunLinks(id)
@@ -1838,12 +1848,22 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       const chosenVisibility: 'private' | 'shared' = props.sideQuestion
         ? (props.sideQuestionVisibility ?? 'private')
         : draftVisibility.value
-      const created = await authority.api.createSession(name, {
-        id: scope,
+      const createInput = (id: string) => ({
+        id,
         visibility: chosenVisibility,
         ...(initialModel ? { model: initialModel } : {}),
         ...(Object.keys(initialSettings).length ? { settings: initialSettings } : {}),
       })
+      const { created } = await createSessionForDraft(id => authority.api.createSession(name, createInput(id)), scope, {
+        mint: () => {
+          const fresh = newSessionID()
+          if (pendingSessionID.value === scope) pendingSessionID.value = fresh
+          return fresh
+        },
+        canRetry: () => !files.length && authorityIsCurrent(authority),
+      })
+      // The draft's id is spent: the next new chat mints its own.
+      if (pendingSessionID.value === scope || pendingSessionID.value === created.id) pendingSessionID.value = newSessionID()
       if (!authorityIsCurrent(authority)) return
       draftModel.value = ''
       draftReasoningEffortByModel.value = {}
@@ -2158,7 +2178,9 @@ const welcomeDescription = computed(() => agent.value?.spec.description?.trim() 
 watch(sessionID, (current, previous) => {
   modelSaveError.value = ''
   lastModelSaveAction.value = null
-  if (!current && previous && pendingSessionID.value === previous) pendingSessionID.value = newSessionID()
+  if (!current && ((previous && pendingSessionID.value === previous) || sessions.value.some(s => s.id === pendingSessionID.value))) {
+    pendingSessionID.value = newSessionID()
+  }
 })
 
 // ---- lifecycle -----------------------------------------------------------------------------
