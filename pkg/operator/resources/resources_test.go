@@ -57,11 +57,18 @@ func TestImage(t *testing.T) {
 	noRegistry := testPlatform()
 	noRegistry.Spec.ImageRegistry = ""
 
+	noVersion := testPlatform()
+	noVersion.Spec.Version = ""
+	defer func(v string) { DefaultVersion = v }(DefaultVersion)
+	DefaultVersion = "v2.1.0"
+
 	for name, tc := range map[string]struct{ got, want string }{
 		"hub from the release":             {Image(platform, ComponentHub), "ghcr.io/railgrid/railgrid-hub:v2.0.0"},
 		"dex from the release":             {Image(platform, ComponentDex), "ghcr.io/railgrid/railgrid-dex:v2.0.0"},
 		"platform override":                {Image(platform, "edges"), "localhost:5001/edges:dev"},
 		"registry default":                 {Image(noRegistry, ComponentHub), "ghcr.io/railgrid/railgrid-hub:v2.0.0"},
+		"operator's release by default":    {Image(noVersion, ComponentHub), "ghcr.io/railgrid/railgrid-hub:v2.1.0"},
+		"add-on follows the default":       {AddonImage(noVersion, testAddon("infrastructure")), "ghcr.io/railgrid/railgrid-infrastructure:v2.1.0"},
 		"add-on from the release":          {AddonImage(platform, testAddon("infrastructure")), "ghcr.io/railgrid/railgrid-infrastructure:v2.0.0"},
 		"add-on follows platform override": {AddonImage(platform, testAddon("edges")), "localhost:5001/edges:dev"},
 		"add-on's own image wins":          {AddonImage(platform, addonWithImage), "example.com/code@sha256:abc"},

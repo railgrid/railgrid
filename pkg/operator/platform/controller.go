@@ -52,6 +52,10 @@ const (
 	// sub-reconciler that reported Ready without the status the ones after
 	// it read. It is a bug in that sub-reconciler.
 	ReasonContractViolation = "ContractViolation"
+
+	// ReasonNoVersion is the reason Ready is False when the Platform has no
+	// spec.version and the operator no --default-version to fall back on.
+	ReasonNoVersion = "NoVersion"
 )
 
 // step is one sub-reconciler with the condition it owns.
@@ -271,6 +275,15 @@ func (r *Reconciler) run(ctx context.Context, platform *operatorv1alpha1.Platfor
 		all          = make([]string, 0, len(r.steps))
 	)
 
+	// Every image is tagged with the release: without one there is nothing
+	// to run, and the operator is not restarted with one by waiting.
+	if resources.Version(platform) == "" {
+		platform.Status.ObservedGeneration = generation
+		resources.SetCondition(conditions, generation, operatorv1alpha1.ConditionReady, metav1.ConditionFalse, ReasonNoVersion,
+			"spec.version is empty and the operator was started without --default-version: set spec.version, or install the operator from its chart, which sets the flag to its release.")
+		return 0, nil
+	}
+
 	for _, s := range r.steps {
 		if !s.advisory {
 			all = append(all, s.condition)
@@ -312,7 +325,7 @@ func (r *Reconciler) run(ctx context.Context, platform *operatorv1alpha1.Platfor
 
 	platform.Status.ObservedGeneration = generation
 	if resources.SetReady(conditions, generation, all...) {
-		platform.Status.Version = platform.Spec.Version
+		platform.Status.Version = resources.Version(platform)
 	}
 	return requeueAfter, runErr
 }

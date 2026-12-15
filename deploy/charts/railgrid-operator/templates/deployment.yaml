@@ -57,6 +57,9 @@ spec:
             {{- if eq $scope "namespace" }}
             - --watch-namespace={{ include "railgrid-operator.watchNamespace" . }}
             {{- end }}
+            # A Platform without spec.version runs this release, so it is
+            # upgraded together with the chart.
+            - --default-version={{ .Chart.AppVersion }}
             - --health-listen-addr=:{{ .Values.health.port }}
             {{- if .Values.metrics.enabled }}
             - --metrics-listen-addr=:{{ .Values.metrics.port }}

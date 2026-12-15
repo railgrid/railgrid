@@ -50,6 +50,7 @@ func main() {
 	cmd.Flags().StringVar(&opts.HealthListenAddr, "health-listen-addr", opts.HealthListenAddr, "Address /healthz and /readyz are served on for the kubelet's probes; empty disables it")
 	cmd.Flags().BoolVar(&opts.LeaderElect, "leader-elect", opts.LeaderElect, "Elect a leader among the operator's replicas, so that only one reconciles. Turn it off only to run a single process outside a cluster")
 	cmd.Flags().StringVar(&opts.LeaderElectionNamespace, "leader-election-namespace", "", "Namespace of the leader election Lease (default: the namespace the operator's pod runs in)")
+	cmd.Flags().StringVar(&opts.DefaultVersion, "default-version", "", "Release a Platform without spec.version runs: the operator's own (the chart passes its appVersion)")
 	cmd.Flags().StringVar(&opts.WatchNamespace, "watch-namespace", "", "Reconcile the Platforms, PlatformAddons and RuntimeClusters of this namespace only (default: every namespace)")
 
 	// Add klog flags (provides -v for log verbosity). --kubeconfig comes

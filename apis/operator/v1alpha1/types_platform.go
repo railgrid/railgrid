@@ -91,12 +91,14 @@ type PlatformList struct {
 type PlatformSpec struct {
 	// Version is the Railgrid release to run. Every image the operator
 	// deploys is tagged with it unless spec.images overrides that image.
+	// Empty, the platform runs the operator's own release (its chart's
+	// appVersion), so it moves whenever the operator is upgraded.
 	//
-	// +kubebuilder:validation:Required
+	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=128
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`
-	Version string `json:"version"`
+	Version string `json:"version,omitempty"`
 
 	// ImageRegistry is where the images are pulled from: a component's
 	// image is <imageRegistry>/railgrid-<component>:<version>.

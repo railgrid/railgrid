@@ -899,6 +899,8 @@ spec:
                 description: |-
                   Version is the Railgrid release to run. Every image the operator
                   deploys is tagged with it unless spec.images overrides that image.
+                  Empty, the platform runs the operator's own release (its chart's
+                  appVersion), so it moves whenever the operator is upgraded.
                 maxLength: 128
                 minLength: 1
                 pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]*$
@@ -908,7 +910,6 @@ spec:
             - externalURL
             - gateway
             - kcp
-            - version
             type: object
             x-kubernetes-validations:
             - message: 'hub.replicas must be 1 with kcp.embedded: the hub runs kcp
