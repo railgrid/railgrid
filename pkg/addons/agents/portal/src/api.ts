@@ -99,6 +99,13 @@ export function isForbidden(e: unknown): boolean {
   return (e instanceof ApiError && e.status === 403) || (e as { status?: number } | null)?.status === 403
 }
 
+// isSessionIDConflict is create-session refusing an id that already names a
+// session: the engine's 409 "conflict" (store.ErrExists), not a turn or
+// readiness conflict, which carry their own codes.
+export function isSessionIDConflict(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 409 && e.code === 'conflict'
+}
+
 async function failure(response: Response): Promise<ApiError> {
   const text = await response.text().catch(() => '')
   let message = ''

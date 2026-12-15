@@ -64,6 +64,7 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
 import { edgeHarnessModelsForAgent } from '../agent-config'
+import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
@@ -1847,12 +1848,22 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       const chosenVisibility: 'private' | 'shared' = props.sideQuestion
         ? (props.sideQuestionVisibility ?? 'private')
         : draftVisibility.value
-      const created = await authority.api.createSession(name, {
-        id: scope,
+      const createInput = (id: string) => ({
+        id,
         visibility: chosenVisibility,
         ...(initialModel ? { model: initialModel } : {}),
         ...(Object.keys(initialSettings).length ? { settings: initialSettings } : {}),
       })
+      const { created } = await createSessionForDraft(id => authority.api.createSession(name, createInput(id)), scope, {
+        mint: () => {
+          const fresh = newSessionID()
+          if (pendingSessionID.value === scope) pendingSessionID.value = fresh
+          return fresh
+        },
+        canRetry: () => !files.length && authorityIsCurrent(authority),
+      })
+      // The draft's id is spent: the next new chat mints its own.
+      if (pendingSessionID.value === scope || pendingSessionID.value === created.id) pendingSessionID.value = newSessionID()
       if (!authorityIsCurrent(authority)) return
       draftModel.value = ''
       draftReasoningEffortByModel.value = {}
@@ -2167,7 +2178,9 @@ const welcomeDescription = computed(() => agent.value?.spec.description?.trim() 
 watch(sessionID, (current, previous) => {
   modelSaveError.value = ''
   lastModelSaveAction.value = null
-  if (!current && previous && pendingSessionID.value === previous) pendingSessionID.value = newSessionID()
+  if (!current && ((previous && pendingSessionID.value === previous) || sessions.value.some(s => s.id === pendingSessionID.value))) {
+    pendingSessionID.value = newSessionID()
+  }
 })
 
 // ---- lifecycle -----------------------------------------------------------------------------

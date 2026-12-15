@@ -438,6 +438,57 @@ describe('AgentOverlay', () => {
 })
 
 describe('AgentChat overlay handoff guards', () => {
+  it('mints a fresh draft session id for New chat after switching back to an older chat', async () => {
+    // Repro: chat A sent, New chat + send (chat B), switch to A, New chat.
+    // The draft id used to stay B's already-created id -> create-session 409.
+    const watcherSlice = chatSource.match(/\/\/ A new chat after a sent one gets a fresh session id[^\n]*\n(watch\(sessionID, \(current, previous\) => \{[\s\S]*?\n\}\))/)?.[1] ?? ''
+    expect(watcherSlice).toContain('pendingSessionID.value = newSessionID()')
+    const spentSlice = chatSource.match(/\/\/ The draft's id is spent: the next new chat mints its own\.\n\s*(if \(pendingSessionID\.value === scope[^\n]*)/)?.[1] ?? ''
+    expect(spentSlice).toContain('pendingSessionID.value = newSessionID()')
+    const compiled = ts.transpileModule(`${watcherSlice}\nreturn function spend(scope, created) { ${spentSlice} }`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+    let n = 0
+    const newSessionID = () => `draft-${++n}`
+    const sessionID = ref('')
+    const pendingSessionID = ref(newSessionID())
+    const sessions = ref<Array<{ id: string }>>([])
+    const modelSaveError = ref('')
+    const lastModelSaveAction = ref(null)
+    const spend = new Function('watch', 'sessionID', 'pendingSessionID', 'sessions', 'newSessionID', 'modelSaveError', 'lastModelSaveAction', compiled)(
+      watch, sessionID, pendingSessionID, sessions, newSessionID, modelSaveError, lastModelSaveAction,
+    ) as (scope: string, created: { id: string }) => void
+    const send = async () => {
+      const scope = pendingSessionID.value
+      const created = { id: scope }
+      spend(scope, created)
+      sessions.value = [created, ...sessions.value]
+      sessionID.value = created.id
+      await nextTick()
+      return created.id
+    }
+    const a = await send()
+    sessionID.value = ''
+    await nextTick()
+    const b = await send()
+    expect(b).not.toBe(a)
+    sessionID.value = a // switch to chat A from the list
+    await nextTick()
+    sessionID.value = '' // New chat
+    await nextTick()
+    expect([a, b]).not.toContain(pendingSessionID.value)
+    const c = await send()
+    expect([a, b]).not.toContain(c)
+
+    // Belt and braces: a draft id that names a known session is replaced.
+    pendingSessionID.value = a
+    sessionID.value = b
+    await nextTick()
+    sessionID.value = ''
+    await nextTick()
+    expect(pendingSessionID.value).not.toBe(a)
+  })
+
   it('reloads the chat list whenever the overlay drawer opens and reports unavailable chats', () => {
     expect(chatSource).toContain('watch(() => Boolean(props.compact && props.chatsOpen), open => {')
     expect(chatSource).toContain("if (isNotFound(error) || isForbidden(error)) emit('session-unavailable', id)")
