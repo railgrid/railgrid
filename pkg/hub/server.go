@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -150,6 +151,11 @@ func (s *Server) Run(ctx context.Context) error {
 	kcpErrCh := make(chan error, 1)
 
 	var kcpConfig *rest.Config
+	// kcpShardsCA is the certificate authority kcp's shards serve with, from
+	// the kubeconfig the hub reaches kcp through. Add-on servers get it in
+	// their kubeconfig: they watch their APIExport at each shard's own
+	// address. Empty when that kubeconfig names none.
+	var kcpShardsCA []byte
 	if s.opts.EmbeddedKCP {
 		kcpRootDir := s.opts.KCPRootDir
 		if kcpRootDir == "" {
@@ -224,10 +230,31 @@ func (s *Server) Run(ctx context.Context) error {
 		if err := s.publishAdminKubeconfig(ctx, embeddedKCP.AdminKubeconfigPath()); err != nil {
 			return err
 		}
+		// The loopback config has no certificate authority, and kcp's own
+		// admin kubeconfig names its serving certificate in place of one:
+		// pinned, it stops verifying once the certificate is re-issued. The
+		// CA that signed it (--kcp-admin-kubeconfig-ca-file, which the
+		// operator gives) is preferred.
+		if s.opts.KCPAdminKubeconfigCAFile != "" {
+			if kcpShardsCA, err = os.ReadFile(s.opts.KCPAdminKubeconfigCAFile); err != nil {
+				return fmt.Errorf("--kcp-admin-kubeconfig-ca-file: %w", err)
+			}
+		} else {
+			adminConfig, err := clientcmd.BuildConfigFromFlags("", embeddedKCP.AdminKubeconfigPath())
+			if err != nil {
+				return fmt.Errorf("loading embedded kcp admin kubeconfig: %w", err)
+			}
+			if kcpShardsCA, err = servingCA(adminConfig); err != nil {
+				return fmt.Errorf("reading embedded kcp's certificate authority: %w", err)
+			}
+		}
 	} else {
 		kcpConfig, err = clientcmd.BuildConfigFromFlags("", s.opts.ExternalKCPKubeconfig)
 		if err != nil {
 			return fmt.Errorf("building kcp rest config: %w", err)
+		}
+		if kcpShardsCA, err = servingCA(kcpConfig); err != nil {
+			return fmt.Errorf("reading kcp's certificate authority: %w", err)
 		}
 		logger.Info("External kcp must forward the hub's virtual workspaces (see `railgrid-hub mappings`) and allow the console's origin (--cors-allowed-origins)",
 			"paths", virtualWorkspacePrefixes, "backend", backendURL, "consoleOrigin", consoleOrigin)
@@ -409,7 +436,7 @@ func (s *Server) Run(ctx context.Context) error {
 			return
 		}
 		if err := organization.SetupWithManager(orgMgr, bootstrapper, organization.Options{
-			Kubeconfig: kubeconfig.Options{ExternalURL: s.opts.APIURL, DevMode: s.opts.DevMode},
+			Kubeconfig: kubeconfig.Options{ExternalURL: s.opts.APIURL, DevMode: s.opts.DevMode, ShardsCAData: kcpShardsCA},
 		}); err != nil {
 			logger.Error(err, "Setting up organization bootstrap controller failed")
 			return
@@ -607,4 +634,17 @@ func serveMetrics(ctx context.Context, addr string) {
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error(err, "Metrics listener failed", "addr", addr)
 	}
+}
+
+// servingCA is the certificate authority config verifies its server
+// against: inline, or read from its file. nil when it names none (the
+// system roots, or verification skipped).
+func servingCA(config *rest.Config) ([]byte, error) {
+	if len(config.CAData) > 0 {
+		return config.CAData, nil
+	}
+	if config.CAFile == "" {
+		return nil, nil
+	}
+	return os.ReadFile(config.CAFile)
 }

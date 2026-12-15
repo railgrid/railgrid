@@ -51,6 +51,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	neturl "net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -131,6 +132,15 @@ type Options struct {
 	RetryBackoff time.Duration
 	// RetryBackoffCap bounds the retry delay. DefaultRetryBackoffCap when zero.
 	RetryBackoffCap time.Duration
+
+	// EndpointCAData is the certificate authority an endpoint URL on another
+	// host than the config's is verified against: the slice names each
+	// shard's own address, while the config may reach kcp through a front
+	// proxy with a certificate of its own (an add-on server outside the
+	// platform, whose kubeconfig verifies kcp's public address against the
+	// system roots). Empty, every endpoint is verified as the config's
+	// server is. An endpoint on the config's own host always is.
+	EndpointCAData []byte
 }
 
 func (o *Options) defaults() {
@@ -419,8 +429,7 @@ func (p *Provider) tryWatchLocked(ctx context.Context, aware multicluster.Aware,
 	if ctx.Err() != nil {
 		return
 	}
-	cfg := rest.CopyConfig(p.config)
-	cfg.Host = url
+	cfg := endpointConfig(p.config, url, p.opts.EndpointCAData)
 
 	we, err := p.watchEndpointFunc(ctx, cfg, aware, func(cause error) { p.endpointStopped(ctx, aware, url, cause) })
 	if err != nil {
@@ -438,6 +447,34 @@ func (p *Provider) tryWatchLocked(ctx context.Context, aware multicluster.Aware,
 	if attempts > 0 {
 		p.opts.Log.Info("endpoint watch established after retries", "url", url, "attempts", attempts+1)
 	}
+}
+
+// endpointConfig is config pointed at the endpoint url. When url is on
+// another host than config's server and caData is set, the endpoint is
+// verified against caData instead of config's certificate authority, with the
+// same credentials.
+func endpointConfig(config *rest.Config, url string, caData []byte) *rest.Config {
+	cfg := rest.CopyConfig(config)
+	cfg.Host = url
+	if len(caData) == 0 || sameHost(config.Host, url) {
+		return cfg
+	}
+	cfg.CAData, cfg.CAFile = caData, ""
+	cfg.Insecure = false
+	// A server name pinned for the config's server is not the shard's.
+	cfg.ServerName = ""
+	return cfg
+}
+
+// sameHost reports whether two server URLs name the same scheme and host.
+// An unparsable URL is on no host.
+func sameHost(a, b string) bool {
+	ua, errA := neturl.Parse(a)
+	ub, errB := neturl.Parse(b)
+	if errA != nil || errB != nil || ua.Host == "" {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
 }
 
 // retry is the timer callback for a pending endpoint.
