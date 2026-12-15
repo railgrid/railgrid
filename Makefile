@@ -770,6 +770,10 @@ INFRASTRUCTURE_ACCESS_HUB_INSECURE ?=
 # cluster (dev-agent-kind-load) before the add-on starts, as
 # DEV_AGENT_LOCAL_IMAGE; the dev loop sets it. Unset, the add-on's default.
 INFRASTRUCTURE_DEV_AGENT_IMAGE ?=
+# The access gate's image (RAILGRID_ACCESS_PROXY_IMAGE), the same way: `local`
+# builds it from this checkout and loads it (access-proxy-kind-load) as
+# ACCESS_PROXY_LOCAL_IMAGE. Only a release build has a default.
+INFRASTRUCTURE_ACCESS_PROXY_IMAGE ?=
 # The add-on sandbox's image (RAILGRID_DEV_IMAGE_ADDON), the same way: `local`
 # builds it from deploy/Dockerfile.addon-dev and loads it into the dev runtime
 # cluster (addon-dev-kind-load) as ADDON_DEV_LOCAL_IMAGE.
@@ -799,7 +803,7 @@ infrastructure-dev-init: build-infrastructure ## Dev loop: install the infrastru
 	$(MAKE) infrastructure-init ADDON_KUBECONFIG=$(KCP_DATA_DIR)/infrastructure-admin.kubeconfig
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind infrastructure
 
-run-infrastructure: build-infrastructure certs addon-endpoint-certs $(if $(filter local,$(INFRASTRUCTURE_DEV_AGENT_IMAGE)),dev-agent-kind-load) $(if $(filter local,$(INFRASTRUCTURE_ADDON_DEV_IMAGE)),addon-dev-kind-load) ## Run the infrastructure add-on server with the kubeconfig infrastructure-init wrote
+run-infrastructure: build-infrastructure certs addon-endpoint-certs $(if $(filter local,$(INFRASTRUCTURE_DEV_AGENT_IMAGE)),dev-agent-kind-load) $(if $(filter local,$(INFRASTRUCTURE_ADDON_DEV_IMAGE)),addon-dev-kind-load) $(if $(filter local,$(INFRASTRUCTURE_ACCESS_PROXY_IMAGE)),access-proxy-kind-load) ## Run the infrastructure add-on server with the kubeconfig infrastructure-init wrote
 	$(call ADDON_SERVING,INFRASTRUCTURE) RAILGRID_PROVIDER_KUBECONFIG=$(INFRASTRUCTURE_KUBECONFIG) $(if $(INFRASTRUCTURE_KRO_KUBECONFIG),KRO_KUBECONFIG=$(INFRASTRUCTURE_KRO_KUBECONFIG)) \
 		$(if $(INFRASTRUCTURE_APP_BASE_DOMAIN),RAILGRID_APP_BASE_DOMAIN=$(INFRASTRUCTURE_APP_BASE_DOMAIN)) \
 		$(if $(INFRASTRUCTURE_GATEWAY_NAME),RAILGRID_GATEWAY_NAME=$(INFRASTRUCTURE_GATEWAY_NAME)) \
@@ -812,6 +816,7 @@ run-infrastructure: build-infrastructure certs addon-endpoint-certs $(if $(filte
 		RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE=certs/addon-endpoint-ca.crt RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE=certs/addon-endpoint-ca.key \
 		$(if $(INFRASTRUCTURE_DEV_AGENT_IMAGE),RAILGRID_DEV_AGENT_IMAGE=$(if $(filter local,$(INFRASTRUCTURE_DEV_AGENT_IMAGE)),$(DEV_AGENT_LOCAL_IMAGE),$(INFRASTRUCTURE_DEV_AGENT_IMAGE))) \
 		$(if $(INFRASTRUCTURE_ADDON_DEV_IMAGE),RAILGRID_DEV_IMAGE_ADDON=$(if $(filter local,$(INFRASTRUCTURE_ADDON_DEV_IMAGE)),$(ADDON_DEV_LOCAL_IMAGE),$(INFRASTRUCTURE_ADDON_DEV_IMAGE))) \
+		$(if $(INFRASTRUCTURE_ACCESS_PROXY_IMAGE),RAILGRID_ACCESS_PROXY_IMAGE=$(if $(filter local,$(INFRASTRUCTURE_ACCESS_PROXY_IMAGE)),$(ACCESS_PROXY_LOCAL_IMAGE),$(INFRASTRUCTURE_ACCESS_PROXY_IMAGE))) \
 		$(BINDIR)/railgrid-infrastructure serve
 
 # The dev agent built from this checkout, for the dev runtime cluster. Its tag
@@ -827,6 +832,17 @@ dev-agent-kind-load: ## Dev loop: build the dev agent image from this checkout a
 		docker build -q -f deploy/Dockerfile.dev-agent -t $$image . >/dev/null; \
 		kind load docker-image $$image --name $(DEV_KRO_KIND_CLUSTER); \
 		echo "dev agent: $$image"
+
+# The access gate built from this checkout, tagged like the dev agent: by the
+# digest of what it is built from, never published.
+ACCESS_PROXY_LOCAL_SOURCES = $(sort $(filter-out %_test.go,$(shell find pkg/addons/infrastructure/access-proxy pkg/addons/infrastructure/utils/huborigin -name '*.go'))) deploy/Dockerfile.access-proxy go.mod go.sum
+ACCESS_PROXY_LOCAL_IMAGE ?= ghcr.io/railgrid/railgrid-access-proxy:dev-$(shell cat $(ACCESS_PROXY_LOCAL_SOURCES) | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
+
+access-proxy-kind-load: ## Dev loop: build the access gate image from this checkout and load it into the dev runtime cluster as ACCESS_PROXY_LOCAL_IMAGE
+	@image=$(ACCESS_PROXY_LOCAL_IMAGE); set -e; \
+		docker build -q -f deploy/Dockerfile.access-proxy -t $$image . >/dev/null; \
+		kind load docker-image $$image --name $(DEV_KRO_KIND_CLUSTER); \
+		echo "access gate: $$image"
 
 # The add-on sandbox's image built from this checkout, tagged by the digest of
 # what it is built from, like the dev agent's: its Dockerfile, the Go base

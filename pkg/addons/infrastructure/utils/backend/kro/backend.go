@@ -194,20 +194,21 @@ func resolvePreviewBridgePortalOrigins(hubPublicURL string) (string, string) {
 // (pkg/addons/infrastructure/access-proxy), tagged with the release's version.
 const AccessProxyImageRepository = "ghcr.io/railgrid/railgrid-access-proxy"
 
-// DefaultAccessProxyImage backs ${railgrid.accessProxyImage} in a build that
-// is not a release, when RAILGRID_ACCESS_PROXY_IMAGE is unset. A release build
-// defaults to AccessProxyImageRepository:<version>, see defaultAccessProxyImage.
-// Production should pin a digest: the gate fronts every published app.
-const DefaultAccessProxyImage = AccessProxyImageRepository + ":latest"
-
 // defaultAccessProxyImage is the gate's image when RAILGRID_ACCESS_PROXY_IMAGE
-// is unset: the one published with this release, or :latest in a build that
-// is not one.
-func defaultAccessProxyImage() string {
+// is unset: the one published with this release. A build that is not a
+// release has none, and a Template that runs the gate fails its setup asking
+// for RAILGRID_ACCESS_PROXY_IMAGE (the dev loop loads one built from the
+// checkout, access-proxy-kind-load).
+func defaultAccessProxyImage() string { return releaseImage(AccessProxyImageRepository) }
+
+// releaseImage is repository tagged with this binary's release version, the
+// only tag a release publishes, or "" in a build that is not a release: no
+// other tag is published, so there is nothing to default to.
+func releaseImage(repository string) string {
 	if IsReleaseVersion(releaseVersion) {
-		return AccessProxyImageRepository + ":" + releaseVersion
+		return repository + ":" + releaseVersion
 	}
-	return DefaultAccessProxyImage
+	return ""
 }
 
 // accessGateTokens resolves the access-gate token family (see rgd.go). The
@@ -284,12 +285,13 @@ func appPublicPortSuffix(raw string) string {
 	return ""
 }
 
-// DefaultNodeDevImage / DefaultGoDevImage / DefaultUniversalDevImage / DefaultDevAgentImage back
-// the dev-overlay images when the env knobs are unset, so a stock deployment
-// (and local dev) can run node, go or universal coding sandboxes out of the box.
-// Production should pin digests via RAILGRID_DEV_IMAGE_NODE,
-// RAILGRID_DEV_IMAGE_UNIVERSAL, and RAILGRID_DEV_AGENT_IMAGE (they run tenant code —
-// see docs/app-studio-template-sandboxes.md §9).
+// DefaultNodeDevImage and DefaultGoDevImage back the node and go dev-overlay
+// images when the env knobs are unset. railgrid's own images (universal, addon,
+// the dev agent) default to the ones published with this release and have no
+// default in a build that is not one. Production should pin digests via
+// RAILGRID_DEV_IMAGE_NODE, RAILGRID_DEV_IMAGE_UNIVERSAL, and
+// RAILGRID_DEV_AGENT_IMAGE (they run tenant code — see
+// docs/app-studio-template-sandboxes.md §9).
 const (
 	// DefaultNodeDevImage is a plain node toolchain image — the dev agent is
 	// injected by init container, so nothing railgrid-specific is baked in
@@ -297,23 +299,18 @@ const (
 	DefaultNodeDevImage = "docker.io/library/node:22-bookworm"
 	// DefaultGoDevImage is the Go toolchain, for add-ons and other Go
 	// services developed in a sandbox, on the same terms as node.
-	DefaultGoDevImage        = "docker.io/library/golang:1.26-bookworm"
-	DefaultUniversalDevImage = "ghcr.io/railgrid/railgrid-universal-dev:latest"
+	DefaultGoDevImage = "docker.io/library/golang:1.26-bookworm"
+	// UniversalDevImageRepository is where a release publishes the universal
+	// coding sandbox image, tagged with the release's version.
+	UniversalDevImageRepository = "ghcr.io/railgrid/railgrid-universal-dev"
 	// AddonDevImageRepository is where a release publishes the add-on
 	// sandbox's toolchain image (deploy/Dockerfile.addon-dev: Go and Node,
 	// for an add-on and its pages), tagged with the release's version.
 	AddonDevImageRepository = "ghcr.io/railgrid/railgrid-addon-dev"
-	// DefaultAddonDevImage is its default for non-release builds; the dev
-	// loop loads one built from the checkout instead (addon-dev-kind-load).
-	DefaultAddonDevImage = AddonDevImageRepository + ":latest"
 	// DevAgentImageRepository is where a release publishes the dev agent
 	// (pkg/addons/infrastructure/dev-agent), tagged with the release's
 	// version (vX.Y.Z).
 	DevAgentImageRepository = "ghcr.io/railgrid/railgrid-dev-agent"
-	// DefaultDevAgentImage is the dev-agent default for non-release builds
-	// (local `go build`, Tilt, kind side-loading). Release builds default to
-	// DevAgentImageRepository:<version> instead — see defaultDevAgentImage.
-	DefaultDevAgentImage = DevAgentImageRepository + ":latest"
 )
 
 // releaseVersion is the version this binary was built as, handed over by
@@ -340,41 +337,38 @@ func IsReleaseVersion(version string) bool {
 }
 
 // defaultDevAgentImage is the dev-agent injector image used when
-// RAILGRID_DEV_AGENT_IMAGE is unset. A release build pins the dev agent shipped
-// in the SAME release (DevAgentImageRepository:<version>): a mutable :latest
-// combined with the injector's IfNotPresent pull policy would keep whatever
-// :latest a node cached first, so upgrades would never reach sandboxes. Non-release builds keep :latest so kind/Tilt flows that
-// side-load a locally built :latest keep working.
-func defaultDevAgentImage() string {
-	if IsReleaseVersion(releaseVersion) {
-		return DevAgentImageRepository + ":" + releaseVersion
-	}
-	return DefaultDevAgentImage
-}
+// RAILGRID_DEV_AGENT_IMAGE is unset: the dev agent shipped in the SAME release
+// (DevAgentImageRepository:<version>). A mutable tag combined with the
+// injector's IfNotPresent pull policy would keep whatever a node cached first,
+// so upgrades would never reach sandboxes. A build that is not a release has
+// no default; the dev loop loads one built from the checkout
+// (dev-agent-kind-load).
+func defaultDevAgentImage() string { return releaseImage(DevAgentImageRepository) }
 
 // defaultAddonDevImage is ${railgrid.devImage.addon} when
 // RAILGRID_DEV_IMAGE_ADDON is unset: the image of the same release, for the
-// reason defaultDevAgentImage gives.
-func defaultAddonDevImage() string {
-	if IsReleaseVersion(releaseVersion) {
-		return AddonDevImageRepository + ":" + releaseVersion
-	}
-	return DefaultAddonDevImage
-}
+// reason defaultDevAgentImage gives (addon-dev-kind-load in the dev loop).
+func defaultAddonDevImage() string { return releaseImage(AddonDevImageRepository) }
 
 // devImageTokens collects the platform-managed dev-mode images: every
 // RAILGRID_DEV_IMAGE_<TOOLCHAIN> env var becomes ${railgrid.devImage.<toolchain>}
 // (underscores → dashes, lowercased), plus the agent injector image. The node
-// toolchain and the agent get in-binary defaults; any other toolchain a
-// template references without configuration fails that template's setup with
-// a pointer to the missing env var (see applyDevOverlay).
+// and go toolchains get in-binary defaults, railgrid's own images the ones of
+// this release; anything a template references without a value fails that
+// template's setup with a pointer to the missing env var (see applyDevOverlay).
 func devImageTokens() map[string]string {
 	out := map[string]string{
-		devImageTokenPrefix + "node}":      DefaultNodeDevImage,
-		devImageTokenPrefix + "go}":        DefaultGoDevImage,
-		devImageTokenPrefix + "universal}": DefaultUniversalDevImage,
+		devImageTokenPrefix + "node}": DefaultNodeDevImage,
+		devImageTokenPrefix + "go}":   DefaultGoDevImage,
+	}
+	for token, image := range map[string]string{
+		devImageTokenPrefix + "universal}": releaseImage(UniversalDevImageRepository),
 		devImageTokenPrefix + "addon}":     defaultAddonDevImage(),
 		devAgentImageToken:                 defaultDevAgentImage(),
+	} {
+		if image != "" {
+			out[token] = image
+		}
 	}
 	const envPrefix = "RAILGRID_DEV_IMAGE_"
 	for _, kv := range os.Environ() {

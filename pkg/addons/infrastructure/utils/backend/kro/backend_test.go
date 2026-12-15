@@ -256,17 +256,24 @@ func testTokens() map[string]string {
 	// admitted.
 	tokens[devImageTokenPrefix+"universal}"] = "ghcr.io/example/universal-dev@sha256:" + strings.Repeat("a", 64)
 	tokens[devAgentImageToken] = "ghcr.io/example/dev-agent@sha256:" + strings.Repeat("b", 64)
+	// A test binary is no release, so railgrid's own images have no default;
+	// the fixtures name them as an operator would.
+	tokens[devImageTokenPrefix+"addon}"] = testAddonDevImage
+	tokens[accessProxyImageToken] = testAccessProxyImage
 	return tokens
 }
+
+const (
+	testAddonDevImage    = AddonDevImageRepository + ":v0.0.0-test"
+	testAccessProxyImage = AccessProxyImageRepository + ":v0.0.0-test"
+)
 
 func TestAccessProxyImageTokenDefaultsAndOverrides(t *testing.T) {
 	for _, image := range []string{"", "ghcr.io/example/access-proxy:v1.2.3", "ghcr.io/example/access-proxy@sha256:" + strings.Repeat("a", 64)} {
 		t.Run(image, func(t *testing.T) {
 			t.Setenv("RAILGRID_ACCESS_PROXY_IMAGE", image)
+			// A build that is not a release has no default.
 			want := image
-			if want == "" {
-				want = DefaultAccessProxyImage
-			}
 			if got := accessGateTokens()[accessProxyImageToken]; got != want {
 				t.Fatalf("access-proxy image = %q, want %q", got, want)
 			}
@@ -274,7 +281,10 @@ func TestAccessProxyImageTokenDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
-func TestDevImageTokensIncludeUniversalDefaultAndDigestOverride(t *testing.T) {
+func TestDevImageTokensUniversalDigestOverrideAndReleaseDefault(t *testing.T) {
+	original := releaseVersion
+	t.Cleanup(func() { releaseVersion = original })
+	SetVersion("")
 	t.Setenv("RAILGRID_DEV_IMAGE_UNIVERSAL", "ghcr.io/example/universal-dev@sha256:"+strings.Repeat("a", 64))
 	tokens := devImageTokens()
 	if got, want := tokens[devImageTokenPrefix+"universal}"], "ghcr.io/example/universal-dev@sha256:"+strings.Repeat("a", 64); got != want {
@@ -283,7 +293,11 @@ func TestDevImageTokensIncludeUniversalDefaultAndDigestOverride(t *testing.T) {
 
 	t.Setenv("RAILGRID_DEV_IMAGE_UNIVERSAL", "")
 	tokens = devImageTokens()
-	if got, want := tokens[devImageTokenPrefix+"universal}"], DefaultUniversalDevImage; got != want {
+	if got, ok := tokens[devImageTokenPrefix+"universal}"]; ok {
+		t.Fatalf("universal dev image of a build that is not a release = %q, want none", got)
+	}
+	SetVersion("v0.1.20")
+	if got, want := devImageTokens()[devImageTokenPrefix+"universal}"], UniversalDevImageRepository+":v0.1.20"; got != want {
 		t.Fatalf("universal dev image default = %q, want %q", got, want)
 	}
 }
@@ -302,14 +316,15 @@ func TestDevAgentImageDefaultFollowsReleaseVersion(t *testing.T) {
 		{" v0.1.20 ", DevAgentImageRepository + ":v0.1.20"},
 		{"v0.0.1-rc1", DevAgentImageRepository + ":v0.0.1-rc1"},
 		{"v1.2.3-rc.1", DevAgentImageRepository + ":v1.2.3-rc.1"},
-		// Local / unreleased builds keep :latest (kind/Tilt side-load it).
-		{"", DefaultDevAgentImage},
-		{"dev", DefaultDevAgentImage},
-		{"0.1.20", DefaultDevAgentImage},
-		{"v0.1.20-4-gabcdef1", DefaultDevAgentImage},
-		{"v0.1.20-dirty", DefaultDevAgentImage},
-		{"v0.1.20-4-gabcdef1-dirty", DefaultDevAgentImage},
-		{"main", DefaultDevAgentImage},
+		// Local / unreleased builds have no default: no tag but a release's
+		// is published (the dev loop side-loads its own).
+		{"", ""},
+		{"dev", ""},
+		{"0.1.20", ""},
+		{"v0.1.20-4-gabcdef1", ""},
+		{"v0.1.20-dirty", ""},
+		{"v0.1.20-4-gabcdef1-dirty", ""},
+		{"main", ""},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			SetVersion(tc.version)
@@ -319,7 +334,10 @@ func TestDevAgentImageDefaultFollowsReleaseVersion(t *testing.T) {
 			if got := New(nil).tokens[devAgentImageToken]; got != tc.want {
 				t.Fatalf("backend dev agent token for version %q = %q, want %q", tc.version, got, tc.want)
 			}
-			wantGate := AccessProxyImageRepository + strings.TrimPrefix(tc.want, DevAgentImageRepository)
+			wantGate := ""
+			if tc.want != "" {
+				wantGate = AccessProxyImageRepository + strings.TrimPrefix(tc.want, DevAgentImageRepository)
+			}
 			if got := accessGateTokens()[accessProxyImageToken]; got != wantGate {
 				t.Fatalf("access gate default for version %q = %q, want %q", tc.version, got, wantGate)
 			}
@@ -345,8 +363,8 @@ func TestAddonDevImageDefaultFollowsReleaseVersion(t *testing.T) {
 	for version, want := range map[string]string{
 		"v0.1.20":            AddonDevImageRepository + ":v0.1.20",
 		"v1.2.3-rc.1":        AddonDevImageRepository + ":v1.2.3-rc.1",
-		"":                   DefaultAddonDevImage,
-		"v0.1.20-4-gabcdef1": DefaultAddonDevImage,
+		"":                   "",
+		"v0.1.20-4-gabcdef1": "",
 	} {
 		SetVersion(version)
 		if got := devImageTokens()[token]; got != want {
@@ -459,5 +477,33 @@ func TestResolvePreviewBridgePortalOrigins(t *testing.T) {
 				t.Errorf("source = %q, want prefix %q", source, tc.source)
 			}
 		})
+	}
+}
+
+// A build that is not a release has no default for railgrid's own images, so
+// a Template naming one without a configured value is refused with the env
+// var to set, instead of rendering a workload that cannot pull its image.
+func TestRequireImageTokensNamesTheMissingEnvVar(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{`{"image":"${railgrid.accessProxyImage}"}`, "RAILGRID_ACCESS_PROXY_IMAGE"},
+		{`{"image":"${railgrid.devAgentImage}"}`, "RAILGRID_DEV_AGENT_IMAGE"},
+		{`{"image":"${railgrid.devImage.addon}"}`, "RAILGRID_DEV_IMAGE_ADDON"},
+	} {
+		err := requireImageTokens([]byte(tc.raw), map[string]string{accessProxyImageToken: ""})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want one naming %s", tc.raw, err, tc.want)
+		}
+	}
+	configured := map[string]string{
+		accessProxyImageToken:          testAccessProxyImage,
+		devAgentImageToken:             "ghcr.io/example/dev-agent:v1",
+		devImageTokenPrefix + "addon}": testAddonDevImage,
+	}
+	raw := `{"a":"${railgrid.accessProxyImage}","b":"${railgrid.devAgentImage}","c":"${railgrid.devImage.addon}"}`
+	if err := requireImageTokens([]byte(raw), configured); err != nil {
+		t.Errorf("configured images: %v", err)
 	}
 }
