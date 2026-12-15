@@ -86,7 +86,7 @@ spec:
                       passes its URL in the variable DatabaseEnv names.
                     type: boolean
                   databaseEnv:
-                    default: DATABASE_URL
+                    default: RAILGRID_ADDON_DATABASE_URL
                     description: |-
                       DatabaseEnv is the environment variable the database URL is passed
                       to the add-on's server in. It is used only with Database.

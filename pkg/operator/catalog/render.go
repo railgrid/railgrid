@@ -155,7 +155,7 @@ func (e Entry) ServeEnv(in ServeInput) ([]corev1.EnvVar, error) {
 		return nil, fmt.Errorf("the %s add-on's server needs the kubeconfig its init wrote", e.Name)
 	}
 	owned := []corev1.EnvVar{
-		{Name: ServeKubeconfigEnv, Value: in.KubeconfigPath},
+		{Name: e.KubeconfigEnv(), Value: in.KubeconfigPath},
 		{Name: PortEnv, Value: strconv.Itoa(int(e.Port))},
 	}
 	if (in.TLSCertFile == "") != (in.TLSKeyFile == "") {
