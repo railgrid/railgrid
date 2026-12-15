@@ -125,7 +125,7 @@ watch(
   ([cluster, user], [prevCluster, prevUser]) => {
     if (cluster === prevCluster && user === prevUser) return
     if (!cluster && !user) return
-    if (threadID.value || chatVisibilityState.value.persisted || chatVisibilityState.value.busy) return
+    if (threadID.value || chatVisibilityState.value.persisted || chatVisibilityState.value.busy || chatVisibilityState.value.hasAttachments) return
     if (activeProject.value || overlay.value?.pendingSend || overlay.value?.pendingDraft) return
     const remembered = rememberedThread(agent.value)
     if (remembered) threadID.value = remembered

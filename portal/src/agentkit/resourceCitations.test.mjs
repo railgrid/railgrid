@@ -213,3 +213,17 @@ test('preserves tool-supplied labels on cited objects and upgrades bare resource
     else globalThis.document = origDoc
   }
 })
+
+test('updates cited object label when a later tool source reflects a rename', () => {
+  const docUID = '28044d62-43c4-4000-8000-000000000001'
+  const baseObj = { group: 'worksuite.railgrid.ai', version: 'v1alpha1', resource: 'documents', name: 'doc-c94eb33085aade68', uid: docUID }
+  const objects = citedObjectsFromItems([
+    { type: 'tool_call', status: 'completed', data: { sources: [{ label: 'Draft', object: baseObj }] } },
+    { type: 'tool_call', status: 'completed', data: { sources: [{ label: 'Q4 Launch Plan', object: baseObj }] } },
+    { type: 'tool_call', status: 'completed', data: { sources: [{ object: baseObj }] } },
+  ])
+  const index = indexCitedObjects(objects)
+  const indexed = index.get('o_28044d6243c4')
+  assert.equal(indexed?.label, 'Q4 Launch Plan')
+  assert.equal(citedObjectDisplayName(indexed), 'Q4 Launch Plan')
+})

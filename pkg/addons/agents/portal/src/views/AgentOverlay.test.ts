@@ -89,7 +89,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     if (memory.get(memoryKey(cluster, user, agent)) === id) memory.delete(memoryKey(cluster, user, agent))
   })
 
-    const wrapped = new Function(
+  const wrapped = new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'Element',
     'ArrowLeft', 'Check', 'ChevronDown', 'History', 'Maximize2', 'PanelRightClose', 'Pencil', 'SquarePen',
     'addonTargetHref', 'followAddonTarget', 'formatPageContextLabel', 'pageContextEnvelope',

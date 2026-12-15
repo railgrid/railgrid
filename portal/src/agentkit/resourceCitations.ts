@@ -83,7 +83,7 @@ export function indexCitedObjects(objects: Iterable<CitedObject>): Map<string, C
     const existing = index.get(ref)
     if (existing === undefined) index.set(ref, object)
     else if (existing && existing.uid !== object.uid) index.set(ref, null)
-    else if (existing && !existing.label && object.label) index.set(ref, { ...existing, label: object.label })
+    else if (existing && object.label && existing.label !== object.label) index.set(ref, { ...existing, label: object.label })
   }
   return index
 }
