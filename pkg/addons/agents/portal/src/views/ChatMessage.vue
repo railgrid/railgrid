@@ -44,6 +44,7 @@ import AIResourceReferences from '@portal/agentkit/AIResourceReferences.vue'
 import { stripResourceCitations, type CitedResource, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
 import { followAddonTarget } from '@portal/addons/addonLinks'
 import { splitPageContext } from '@portal/addons/pageContext'
+import { formatToolLabel } from '../toolLabel'
 
 const props = withDefaults(defineProps<{
   message: ChatMessage
@@ -527,12 +528,6 @@ function actionOutcome(tool: ToolCall): string {
 }
 
 type AgentToolIconKey = 'inspect' | 'edit' | 'run' | 'commit' | 'clarify' | 'other'
-
-function formatToolLabel(name: string): string {
-  const label = name.trim().replace(/[_:./-]+/g, ' ').replace(/\s+/g, ' ')
-  if (!label) return 'Tool'
-  return `${label.charAt(0).toUpperCase()}${label.slice(1)}`
-}
 
 function toolIconKey(name: string): AgentToolIconKey {
   const normalized = name.trim().toLowerCase()
