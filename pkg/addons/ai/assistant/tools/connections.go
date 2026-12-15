@@ -36,24 +36,29 @@ import (
 const GitHubMCPEndpoint = "https://api.githubcopilot.com/mcp"
 
 // ConnectionGitHub is a Source of the tools of a ToolConnection of type
-// github: GitHub's MCP server (spec.url, else GitHubMCPEndpoint), as the
-// account of the token in the connection's Secret. Its tools are named
-// <connection>__<tool>, like an mcp connection's.
+// github: GitHub's MCP server (spec.url, else GitHubMCPEndpoint), using the
+// connection's bearer or OAuth credential and custom headers.
 func ConnectionGitHub(w Workspace, connection string, httpClient *http.Client) Source {
 	return SourceFunc(func(ctx context.Context, turn TurnInfo) (Set, error) {
-		conn, credential, err := w.Connection(ctx, connection, aiv1alpha1.ToolConnectionGitHub)
+		resolved, err := w.ResolveConnection(ctx, connection, aiv1alpha1.ToolConnectionGitHub, turn.Actor)
 		if err != nil {
 			return Set{}, err
 		}
-		endpoint := strings.TrimSpace(conn.Spec.URL)
+		endpoint := strings.TrimSpace(resolved.Conn.Spec.URL)
 		if endpoint == "" {
 			endpoint = GitHubMCPEndpoint
+		}
+		client := httpClient
+		if client == nil {
+			client = guardedStreamClient(true)
 		}
 		return MCP{
 			Prefix:     connection,
 			Endpoint:   endpoint,
-			Token:      func(context.Context) (string, error) { return credential, nil },
-			HTTPClient: httpClient,
+			Token:      func(context.Context) (string, error) { return resolved.Token, nil },
+			Headers:    resolved.Headers,
+			OAuth:      resolved.Conn.Spec.IsOAuth(),
+			HTTPClient: client,
 		}.Open(ctx, turn)
 	})
 }
@@ -75,11 +80,12 @@ const httpResultMax = 64 << 10
 // where cloud metadata lives, is refused. httpClient replaces the guarded
 // client, for tests.
 func ConnectionHTTP(w Workspace, connection string, httpClient *http.Client) Source {
-	return SourceFunc(func(ctx context.Context, _ TurnInfo) (Set, error) {
-		conn, credential, err := w.Connection(ctx, connection, aiv1alpha1.ToolConnectionHTTP)
+	return SourceFunc(func(ctx context.Context, turn TurnInfo) (Set, error) {
+		resolved, err := w.ResolveConnection(ctx, connection, aiv1alpha1.ToolConnectionHTTP, turn.Actor)
 		if err != nil {
 			return Set{}, err
 		}
+		conn := resolved.Conn
 		base, err := url.Parse(strings.TrimSpace(conn.Spec.URL))
 		if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
 			return Set{}, fmt.Errorf("http connection %q has no absolute http(s) URL", connection)
@@ -87,7 +93,7 @@ func ConnectionHTTP(w Workspace, connection string, httpClient *http.Client) Sou
 		if httpClient == nil {
 			httpClient = guardedClient(true)
 		}
-		api := httpAPI{base: base, credential: credential, client: httpClient}
+		api := httpAPI{base: base, credential: resolved.Token, headers: resolved.Headers, client: httpClient}
 		prefix := sanitize(connection)
 		about := conn.Spec.DisplayName
 		if about == "" {
@@ -145,6 +151,7 @@ type httpArgs struct {
 type httpAPI struct {
 	base       *url.URL
 	credential string
+	headers    http.Header
 	client     *http.Client
 }
 
@@ -195,7 +202,19 @@ func (a httpAPI) do(ctx context.Context, args httpArgs) (string, error) {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if a.credential != "" {
+	for k, vals := range a.headers {
+		if aiv1alpha1.IsForbiddenHeader(k) {
+			continue
+		}
+		for i, v := range vals {
+			if i == 0 {
+				req.Header.Set(k, v)
+			} else {
+				req.Header.Add(k, v)
+			}
+		}
+	}
+	if a.credential != "" && req.Header.Get("Authorization") == "" {
 		req.Header.Set("Authorization", "Bearer "+a.credential)
 	}
 	// A redirect could take the bearer off the API's host; it is answered,

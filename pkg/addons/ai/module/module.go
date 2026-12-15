@@ -13,6 +13,8 @@ package module
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"os"
 
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"k8s.io/klog/v2"
@@ -20,6 +22,7 @@ import (
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assets"
 	"github.com/railgrid/railgrid/pkg/addons/ai/controllers"
+	"github.com/railgrid/railgrid/pkg/addons/ai/mcpconnect"
 	"github.com/railgrid/railgrid/pkg/addons/ai/portal"
 	"github.com/railgrid/railgrid/pkg/addons/ai/probe"
 	aischeme "github.com/railgrid/railgrid/pkg/addons/ai/scheme"
@@ -91,8 +94,13 @@ func (AI) Start(ctx context.Context, opts module.Options) (module.Mount, error) 
 				Workspaces: workspaces.NewDynamic(clusters),
 				MCP:        mcpserver.NewHandler(callers, kinds),
 				UI:         portal.Files(),
+				UIHandlers: map[string]http.Handler{
+					mcpconnect.CallbackName:       mcpconnect.CallbackHandler(),
+					mcpconnect.CallbackScriptName: mcpconnect.CallbackScriptHandler(),
+				},
+				ConsoleURL: os.Getenv("RAILGRID_CONSOLE_URL"),
 				Ready:      ready.Check,
-				// The test verb dials what its caller wrote.
+				// The test and oauth verbs dial what their caller wrote.
 				AllowPrivateEndpoints: allowPrivate,
 				PathPrefix:            opts.PathPrefix,
 			}).VirtualWorkspace(),

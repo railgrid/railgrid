@@ -94,12 +94,74 @@ export interface Skill {
 
 export type ToolConnectionType = 'mcp' | 'http' | 'github' | 'websearch'
 
+export type ToolConnectionAuthMode = 'none' | 'bearer' | 'oauth'
+
+export type ToolConnectionOAuthScope = 'workspace' | 'user'
+
+export interface ToolConnectionBearerAuth {
+  secretKey?: string
+}
+
+export interface ToolConnectionOAuthAuth {
+  scope: ToolConnectionOAuthScope
+  authorizationEndpoint: string
+  tokenEndpoint: string
+  resource?: string
+  scopes?: string[]
+  clientID?: string
+  clientSecretKey?: string
+}
+
+export interface ToolConnectionAuthSpec {
+  mode: ToolConnectionAuthMode
+  bearer?: ToolConnectionBearerAuth
+  oauth?: ToolConnectionOAuthAuth
+}
+
+export interface ToolConnectionHeader {
+  name: string
+  value?: string
+  secretKey?: string
+}
+
 export interface ToolConnection extends Meta, Readiness {
   type: ToolConnectionType
   displayName?: string
   url?: string
+  auth: ToolConnectionAuthSpec
+  headers?: ToolConnectionHeader[]
   secretName?: string
   secretKey?: string
+  oauthAuthorized?: boolean
+  authorizedUsers?: number
+  tokenExpiresAt?: string
+}
+
+export interface OAuthDiscoverResult {
+  requiresAuth: boolean
+  supportsOAuth: boolean
+  requiresClientID?: boolean
+  dcrUsed?: boolean
+  authorizationEndpoint?: string
+  tokenEndpoint?: string
+  registrationEndpoint?: string
+  callbackURL?: string
+  resource?: string
+  scopes?: string[]
+  clientID?: string
+  clientSecret?: string
+  message?: string
+}
+
+export interface OAuthStatusResult {
+  discovery?: OAuthDiscoverResult
+  scope?: ToolConnectionOAuthScope | string
+  callbackURL?: string
+  authorized: boolean
+  expiresAt?: string
+  needsReconnect?: boolean
+  error?: string
+  message?: string
 }
 
 // ProbeResult is what the test verb answered, as v1 presented a probe: ok

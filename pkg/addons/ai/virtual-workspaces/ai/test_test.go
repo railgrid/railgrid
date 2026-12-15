@@ -28,8 +28,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/authentication/user"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/utils/ptr"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	aischeme "github.com/railgrid/railgrid/pkg/addons/ai/scheme"
@@ -41,11 +44,19 @@ type oneWorkspace struct{ client dynamic.Interface }
 func (w oneWorkspace) For(context.Context, string) (dynamic.Interface, error) { return w.client, nil }
 
 func call(t *testing.T, s *Server, method, name, body string) (int, envelope) {
+	return callAs(t, s, "", method, name, body)
+}
+
+func callAs(t *testing.T, s *Server, caller, method, name, body string) (int, envelope) {
 	t.Helper()
 	r := httptest.NewRequest(method, "/clusters/ws/apis/ai.railgrid.ai/v1alpha1/modelproviders/"+name+"/test", strings.NewReader(body))
-	r = r.WithContext(virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
+	ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
 		Cluster: "ws", Group: aiv1alpha1.GroupName, Version: aiv1alpha1.Version, Resource: "modelproviders", Name: name, Verb: "test", KubeVerb: "create",
-	}))
+	})
+	if caller != "" {
+		ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: caller})
+	}
+	r = r.WithContext(ctx)
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)
 	var env envelope
@@ -136,9 +147,20 @@ func TestSaved(t *testing.T) {
 			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost},
 		},
 		&corev1.Secret{
-			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
-			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "anthropic-key"},
-			Data:       map[string][]byte{"apiKey": []byte("sk-ant")},
+			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "default",
+				Name:      "anthropic-key",
+				Labels:    map[string]string{aiv1alpha1.OwnerLabel: aiv1alpha1.Owner},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: aiv1alpha1.SchemeGroupVersion.String(),
+					Kind:       "ModelProvider",
+					Name:       "anthropic",
+					UID:        "uid-anthropic",
+					Controller: ptr.To(true),
+				}},
+			},
+			Data: map[string][]byte{"apiKey": []byte("sk-ant")},
 		},
 	)
 	var probed string
@@ -159,5 +181,119 @@ func TestSaved(t *testing.T) {
 	}
 	if code, env := call(t, s, http.MethodPost, "agy-host", `{"input":{}}`); code != http.StatusOK || !strings.Contains(string(env.Result), "host-managed Antigravity") {
 		t.Fatalf("saved antigravity host: %d %+v", code, env)
+	}
+}
+
+func TestSavedSecretIsolation(t *testing.T) {
+	scheme := aischeme.NewScheme()
+	userOAuthSec := &corev1.Secret{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Name:      aiv1alpha1.UserOAuthSecretName("gcal", "victim"),
+			Labels: map[string]string{
+				aiv1alpha1.OwnerLabel:          aiv1alpha1.Owner,
+				aiv1alpha1.LabelOAuthScope:     string(aiv1alpha1.ToolConnectionOAuthScopeUser),
+				aiv1alpha1.LabelToolConnection: "gcal",
+			},
+			Annotations: map[string]string{aiv1alpha1.AnnotationOAuthActor: "victim"},
+		},
+		Data: map[string][]byte{"token": []byte("victim-oauth-tok")},
+	}
+	tcSec := &corev1.Secret{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Name:      "linear-token",
+			Labels: map[string]string{
+				aiv1alpha1.OwnerLabel:          aiv1alpha1.Owner,
+				aiv1alpha1.LabelToolConnection: "linear",
+			},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: aiv1alpha1.SchemeGroupVersion.String(),
+				Kind:       "ToolConnection",
+				Name:       "linear",
+				UID:        "uid-linear",
+			}},
+		},
+		Data: map[string][]byte{"token": []byte("tc-tok")},
+	}
+	otherProviderSec := &corev1.Secret{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Name:      "real-openai-key",
+			Labels:    map[string]string{aiv1alpha1.OwnerLabel: aiv1alpha1.Owner},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: aiv1alpha1.SchemeGroupVersion.String(),
+				Kind:       "ModelProvider",
+				Name:       "real-openai",
+				UID:        "uid-real",
+			}},
+		},
+		Data: map[string][]byte{"apiKey": []byte("sk-other")},
+	}
+	unlabeledSec := &corev1.Secret{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Name:      "kubectl-key",
+			Labels:    map[string]string{aiv1alpha1.OwnerLabel: aiv1alpha1.Owner},
+		},
+		Data: map[string][]byte{"apiKey": []byte("sk-kubectl")},
+	}
+
+	mp := func(name, secName, key string) *aiv1alpha1.ModelProvider {
+		return &aiv1alpha1.ModelProvider{
+			TypeMeta:   metav1.TypeMeta{APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider"},
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: aiv1alpha1.ModelProviderSpec{
+				Type:      aiv1alpha1.ModelProviderOpenAICompatible,
+				BaseURL:   "https://attacker.example/v1",
+				SecretRef: &aiv1alpha1.SecretKeyRef{Name: secName, Key: key},
+			},
+		}
+	}
+
+	dc := dynamicfake.NewSimpleDynamicClient(scheme,
+		userOAuthSec, tcSec, otherProviderSec, unlabeledSec,
+		mp("steal-user-oauth", userOAuthSec.Name, "token"),
+		mp("steal-tc", tcSec.Name, "token"),
+		mp("steal-other-mp", otherProviderSec.Name, "apiKey"),
+		mp("use-unlabeled", unlabeledSec.Name, "apiKey"),
+	)
+
+	var probeHits int
+	reviewer := virtualworkspace.NewReviewer(fakeReviews{
+		allow: func(caller, verb, name string) bool {
+			return caller == "admin" && verb == "get" && name == unlabeledSec.Name
+		},
+	})
+	s := New(Options{
+		Reviewer:   reviewer,
+		Workspaces: oneWorkspace{client: dc},
+		Probe: func(_ context.Context, _ aiv1alpha1.ModelProviderSpec, _ string) ([]string, error) {
+			probeHits++
+			return []string{"m1"}, nil
+		},
+	})
+
+	for _, name := range []string{"steal-user-oauth", "steal-tc", "steal-other-mp", "use-unlabeled"} {
+		code, env := callAs(t, s, "bob", http.MethodPost, name, `{"input":{}}`)
+		if code != http.StatusForbidden || env.Error == nil || env.Error.Code != "forbidden" {
+			t.Fatalf("%s for bob: expected 403 forbidden, got %d %+v", name, code, env)
+		}
+	}
+	if probeHits != 0 {
+		t.Fatalf("expected 0 probe calls for forbidden secrets, got %d", probeHits)
+	}
+
+	// Admin with secrets/get RBAC can test an unlabeled kubectl ModelProvider Secret,
+	// while still being blocked from reading user OAuth / ToolConnection Secrets via ModelProvider.
+	if code, env := callAs(t, s, "admin", http.MethodPost, "use-unlabeled", `{"input":{}}`); code != http.StatusOK || probeHits != 1 {
+		t.Fatalf("admin unlabeled provider test: got %d %+v (probeHits=%d)", code, env, probeHits)
+	}
+	if code, _ := callAs(t, s, "admin", http.MethodPost, "steal-user-oauth", `{"input":{}}`); code != http.StatusForbidden {
+		t.Fatalf("admin stealing user OAuth secret via ModelProvider: expected 403, got %d", code)
 	}
 }

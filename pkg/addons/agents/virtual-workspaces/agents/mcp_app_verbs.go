@@ -55,8 +55,8 @@ import (
 type AppViews interface {
 	// ToolItem is the item at seq of a session viewer can see.
 	ToolItem(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, seq int64) (assistant.Item, error)
-	// ReadApp reads an app's HTML from a ToolConnection now, as the agent.
-	ReadApp(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, connection, resourceURI string) (tools.MCPApp, error)
+	// ReadApp reads an app's HTML from a ToolConnection now, as the agent and viewer.
+	ReadApp(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, actor, connection, resourceURI string) (tools.MCPApp, error)
 }
 
 // mcpAppRequest is the body of agents/{name}/mcp-app.
@@ -144,7 +144,7 @@ func (s *Server) mcpApp(w http.ResponseWriter, r *http.Request, c *call) {
 		writeStatus(w, http.StatusConflict, "ResultChanged", "the call's result no longer matches its receipt; it is not shown")
 		return
 	}
-	app, err := s.opts.AppViews.ReadApp(r.Context(), c.Cluster, &agent, receipt.Connection, receipt.ResourceURI)
+	app, err := s.opts.AppViews.ReadApp(r.Context(), c.Cluster, &agent, who.GetName(), receipt.Connection, receipt.ResourceURI)
 	switch {
 	case errors.Is(err, tools.ErrMCPAppConnection):
 		writeStatus(w, http.StatusConflict, "ConnectionUnavailable", "agent "+agent.Name+" may not use tool connection "+receipt.Connection+" now, or it is gone")

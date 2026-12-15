@@ -84,12 +84,33 @@ type TestRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// OAuthRequest is the payload of the "oauth" verb on toolconnections:
+// OAuth 2.1 discovery, DCR, code exchange, status, and disconnect.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=oauth,scope=Cluster
+type OAuthRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
 			&UIRequest{},
 			&McpRequest{},
 			&TestRequest{},
+			&OAuthRequest{},
 		)
 		return nil
 	})

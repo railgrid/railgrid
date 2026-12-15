@@ -23,6 +23,9 @@ const {
   saveState,
   feedbackStatus,
   toolEnabled,
+  isUserScopedOAuth,
+  toolAuthNote,
+  toolReadyCondition,
   approvalDrafts,
   approvalsDirty,
   setToolLinked,
@@ -69,7 +72,7 @@ const {
 
         <ConfigSaveFeedback :id="domID('agent-tools-save-feedback')" action="tool access" :status="feedbackStatus('tools')" :error="saveState.tools.error" />
         <p :id="domID('agent-background-permission-hint')" class="agents-hint">
-          To grant background access, first allow the tool in chat. Existing background-only access can still be removed. Memory, asking you, skills and the web are always available; other add-ons’ tools come with the workspace-tools role.
+          To grant background access, first allow the tool in chat. Existing background-only access can still be removed. Per-user OAuth connections require an interactive signed-in user and cannot run in background. Memory, asking you, skills and the web are always available; other add-ons’ tools come with the workspace-tools role.
         </p>
 
         <InlineNotification
@@ -105,8 +108,14 @@ const {
               </thead>
               <tbody>
                 <tr v-for="connection in toolConnections" :key="connection.metadata.name">
-                  <th scope="row" class="agents-console-table__primary">{{ connection.spec.displayName || connection.metadata.name }}</th>
-                  <td><span class="k-badge k-badge--muted k-badge--label">{{ connection.spec.type }}</span></td>
+                  <th scope="row" class="agents-console-table__primary">
+                    {{ connection.spec.displayName || connection.metadata.name }}
+                    <span v-if="toolReadyCondition(connection)?.status === 'False'" class="agents-hint agents-warn-inline">
+                      {{ toolReadyCondition(connection)?.message || 'Not ready.' }}
+                      <a class="k-dashboard-action" :href="aiPageHref(api.ctx, `tools/${encodeURIComponent(connection.metadata.name)}`)" @click="followAddonLink(api.ctx, 'ai', `tools/${encodeURIComponent(connection.metadata.name)}`, $event)">Configure in AI</a>
+                    </span>
+                  </th>
+                  <td><span class="k-badge k-badge--muted k-badge--label">{{ toolAuthNote(connection) }}</span></td>
                   <td>
                     <label class="agents-console-check k-checkbox-hit">
                       <input
@@ -127,10 +136,11 @@ const {
                         type="checkbox"
                         :aria-label="`Allow in background: ${connection.spec.displayName || connection.metadata.name}`"
                         :checked="toolEnabled(agent, connection.metadata.name, true)"
-                        :disabled="saveState.tools.status === 'pending' || (!toolEnabled(agent, connection.metadata.name) && !toolEnabled(agent, connection.metadata.name, true))"
+                        :disabled="saveState.tools.status === 'pending' || (!toolEnabled(agent, connection.metadata.name) && !toolEnabled(agent, connection.metadata.name, true)) || (isUserScopedOAuth(connection) && !toolEnabled(agent, connection.metadata.name, true))"
+                        :title="isUserScopedOAuth(connection) ? 'Per-user OAuth connections require an interactive signed-in user and cannot run in background.' : undefined"
                         @change="setToolBackground(agent, connection.metadata.name, ($event.target as HTMLInputElement).checked)"
                       />
-                      <span>{{ toolEnabled(agent, connection.metadata.name, true) ? 'Allowed' : toolEnabled(agent, connection.metadata.name) ? 'Off' : 'Enable chat first' }}</span>
+                      <span>{{ toolEnabled(agent, connection.metadata.name, true) ? 'Allowed' : isUserScopedOAuth(connection) ? 'Interactive only' : toolEnabled(agent, connection.metadata.name) ? 'Off' : 'Enable chat first' }}</span>
                     </label>
                   </td>
                 </tr>

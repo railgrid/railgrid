@@ -69,4 +69,16 @@ const (
 	ReasonModelNotServed = "ModelNotServed"
 	// ReasonInvalidSpec: the spec cannot work as written.
 	ReasonInvalidSpec = "InvalidSpec"
+	// ReasonAuthorizationRequired: an OAuth connection has no token yet and
+	// needs someone to complete sign-in.
+	ReasonAuthorizationRequired = "AuthorizationRequired"
+	// ReasonTokenExpired: an OAuth access token expired and could not be
+	// refreshed yet.
+	ReasonTokenExpired = "TokenExpired"
+	// ReasonRefreshFailed: the OAuth server permanently rejected a refresh
+	// token; someone must sign in again.
+	ReasonRefreshFailed = "RefreshFailed"
+	// ReasonHeaderSecretMissing: a header referencing secretKey has no entry in
+	// spec.secretRef.
+	ReasonHeaderSecretMissing = "HeaderSecretMissing"
 )

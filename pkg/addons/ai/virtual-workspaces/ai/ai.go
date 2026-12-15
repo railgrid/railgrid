@@ -36,6 +36,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/mcpconnect"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -49,14 +50,22 @@ const ResourceMCP = "mcp"
 // ModelProvidersResource is the resource the test verb is on.
 const ModelProvidersResource = "modelproviders"
 
+// ToolConnectionsResource is the resource the oauth verb is on.
+const ToolConnectionsResource = "toolconnections"
+
 // TestVerb tries a provider's credential.
 const TestVerb = "test"
+
+// OAuthVerb discovers, exchanges, checks status of, and disconnects OAuth
+// grants on a ToolConnection.
+const OAuthVerb = "oauth"
 
 // served is every verb the add-on answers, by resource. The APIExport has one
 // "<resource>/<verb>" entry for each (verbs_test.go at the add-on's root keeps
 // them equal).
 var served = map[string][]string{
-	ModelProvidersResource: {TestVerb},
+	ModelProvidersResource:  {TestVerb},
+	ToolConnectionsResource: {OAuthVerb},
 }
 
 // Served is every verb the add-on answers, by resource.
@@ -87,13 +96,21 @@ type Options struct {
 	Workspaces Workspaces
 	// Probe lists a provider's models; nil is probe.Models.
 	Probe Prober
-	// AllowPrivateEndpoints lets the test verb dial loopback and private
-	// addresses (probe.EnvAllowPrivateEndpoints); link-local never.
+	// HTTPClient is used for Remote MCP OAuth discovery and token exchange;
+	// nil builds mcpconnect.NewHTTPClient(AllowPrivateEndpoints).
+	HTTPClient *http.Client
+	// ConsoleURL is the console's public origin used to derive the OAuth
+	// callback URL (/addons/ai/oauth-callback).
+	ConsoleURL string
+	// AllowPrivateEndpoints lets the test and oauth verbs dial loopback and
+	// private addresses (probe.EnvAllowPrivateEndpoints); link-local never.
 	AllowPrivateEndpoints bool
 	// MCP answers the workspace's mcp resource.
 	MCP http.Handler
 	// UI is the micro-frontend, served as the workspace's ui resource.
 	UI fs.FS
+	// UIHandlers serve objects of UIResource that are not files (oauth-callback).
+	UIHandlers map[string]http.Handler
 	// Ready reports whether the add-on can serve.
 	Ready func() error
 	// PathPrefix is where the add-on is mounted on its server
@@ -103,11 +120,18 @@ type Options struct {
 
 // Server answers what kcp forwards to the ai add-on.
 type Server struct {
-	opts Options
+	opts        Options
+	oauthClient *http.Client
 }
 
 // New builds the server.
-func New(opts Options) *Server { return &Server{opts: opts} }
+func New(opts Options) *Server {
+	client := opts.HTTPClient
+	if client == nil {
+		client = mcpconnect.NewHTTPClient(opts.AllowPrivateEndpoints)
+	}
+	return &Server{opts: opts, oauthClient: client}
+}
 
 // VirtualWorkspace is the ai add-on's API, as kcp forwards it.
 func (s *Server) VirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
@@ -115,13 +139,14 @@ func (s *Server) VirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
 		Group:      aiv1alpha1.GroupName,
 		Resources:  []string{ResourceMCP},
 		UI:         s.opts.UI,
+		UIHandlers: s.opts.UIHandlers,
 		Reviewer:   s.opts.Reviewer,
 		Ready:      s.opts.Ready,
 		PathPrefix: s.opts.PathPrefix,
 	})
 }
 
-// ServeHTTP hands the verb to the verb and the mcp resource to the MCP
+// ServeHTTP hands each verb to its handler and the mcp resource to the MCP
 // server. Anything else is a 404, whoever asks.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req, ok := virtualworkspace.RequestFrom(r.Context())
@@ -130,8 +155,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case !req.IsResource() && Serves(req.Resource, req.Verb) && req.Tail == "":
+	case !req.IsResource() && req.Resource == ModelProvidersResource && req.Verb == TestVerb && req.Tail == "":
 		s.serveTest(w, r, req)
+	case !req.IsResource() && req.Resource == ToolConnectionsResource && req.Verb == OAuthVerb && req.Tail == "":
+		s.serveToolConnectionOAuth(w, r, req)
 	case req.IsResource() && req.Resource == ResourceMCP && s.opts.MCP != nil:
 		s.opts.MCP.ServeHTTP(w, r)
 	default:

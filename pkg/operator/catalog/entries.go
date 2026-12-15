@@ -369,10 +369,16 @@ func ai() Entry {
 		Replicas: Replicas{
 			Description: "safe: reconcilers are leader-elected and nothing is kept in a replica.",
 		},
-		Settings: []Setting{{
-			Name: "RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS", Serve: true, Level: Optional, Source: FromConfig, Default: "false",
-			Description: "let model providers at loopback and private addresses be probed and called: a model server inside the platform's network. Link-local is refused either way.",
-		}},
+		Settings: []Setting{
+			{
+				Name: ConsoleURLEnv, Serve: true, Level: Recommended, Source: FromOperator,
+				Description: "the console's public address, from which remote MCP OAuth callbacks return.",
+			},
+			{
+				Name: "RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS", Serve: true, Level: Optional, Source: FromConfig, Default: "false",
+				Description: "let model providers and MCP servers at loopback and private addresses be probed and called: a server inside the platform's network. Link-local is refused either way.",
+			},
+		},
 		Config: []ConfigKey{
 			{Key: "allowPrivateEndpoints", Env: "RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS", Type: Bool},
 		},

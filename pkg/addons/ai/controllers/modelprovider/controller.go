@@ -186,6 +186,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		case err != nil:
 			return ctrl.Result{}, err
 		default:
+			if problem := aiv1alpha1.SecretAllowedForModelProvider(&secret, provider.Name, provider.UID); problem != nil {
+				setReady(status, &provider, aiv1alpha1.ReasonSecretUnresolved, problem.Error())
+				break
+			}
 			credential, problem := probe.Credential(provider.Spec, &secret)
 			if problem != nil {
 				setReady(status, &provider, aiv1alpha1.ReasonSecretIncomplete, problem.Error())

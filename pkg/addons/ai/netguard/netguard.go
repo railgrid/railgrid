@@ -27,19 +27,56 @@ package netguard
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"syscall"
 	"time"
 )
 
-// Check refuses link-local addresses always (cloud metadata lives there),
-// and loopback, private and unspecified ones unless allowPrivate.
+var (
+	metadataPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("169.254.0.0/16"),           // AWS/GCP/Azure link-local IMDS
+		netip.MustParsePrefix("fe80::/10"),                // IPv6 link-local
+		netip.MustParsePrefix("100.100.100.200/32"),       // Alibaba Cloud IMDS
+		netip.MustParsePrefix("fd00:ec2::254/128"),        // AWS IPv6 IMDS
+		netip.MustParsePrefix("64:ff9b::169.254.0.0/112"), // NAT64-mapped link-local IMDS
+	}
+	nonPublicPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),     // "This network" RFC 1122
+		netip.MustParsePrefix("100.64.0.0/10"), // CGNAT / overlay RFC 6598
+		netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
+		netip.MustParsePrefix("198.18.0.0/15"), // Benchmarking RFC 2544
+		netip.MustParsePrefix("224.0.0.0/4"),   // IPv4 multicast
+		netip.MustParsePrefix("240.0.0.0/4"),   // Reserved / broadcast
+		netip.MustParsePrefix("64:ff9b::/96"),  // NAT64 RFC 6052
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("100::/64"), // Discard-only RFC 6666
+	}
+)
+
+func matchPrefix(addr netip.Addr, prefixes []netip.Prefix) bool {
+	for _, p := range prefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// Check refuses link-local and cloud metadata addresses always, and loopback,
+// private, CGNAT, multicast, NAT64, and unspecified addresses unless allowPrivate.
 func Check(ip net.IP, allowPrivate bool) error {
-	switch {
-	case ip == nil:
+	if ip == nil {
 		return fmt.Errorf("unparseable address")
-	case ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast():
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return fmt.Errorf("unparseable address")
+	}
+	addr = addr.Unmap()
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || matchPrefix(addr, metadataPrefixes) {
 		return fmt.Errorf("refusing link-local address %s", ip)
-	case !allowPrivate && (ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified()):
+	}
+	if !allowPrivate && (ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || addr.IsMulticast() || matchPrefix(addr, nonPublicPrefixes)) {
 		return fmt.Errorf("refusing non-public address %s", ip)
 	}
 	return nil

@@ -15,7 +15,7 @@ import type { ConfigSaveStatus } from '../components/ConfigSaveFeedback.vue'
 import { MACOS_SERVER, edgeKey, edgeKeyOf, edgeLabel, edgeRefOf } from '../edges'
 import { mutate } from '../mutate'
 import type { AppStore } from '../store'
-import { condition, type Agent, type AgentChannelBinding, type Autonomy } from '../types'
+import { condition, type Agent, type AgentChannelBinding, type Autonomy, type ToolConnection } from '../types'
 import {
   WORKSPACE_MODES,
   agentModels,
@@ -40,6 +40,23 @@ export const AUTONOMY_MODES: { id: Autonomy; label: string; blurb: string }[] = 
 ]
 
 export type BackendType = 'model' | 'harness'
+
+export function isUserScopedOAuth(connection: ToolConnection): boolean {
+  return connection.spec.auth?.mode === 'oauth' && connection.spec.auth?.oauth?.scope === 'user'
+}
+
+export function toolAuthNote(connection: ToolConnection): string {
+  if (connection.spec.auth?.mode === 'oauth') {
+    return connection.spec.auth.oauth?.scope === 'workspace'
+      ? `${connection.spec.type} · workspace OAuth`
+      : `${connection.spec.type} · per-user OAuth`
+  }
+  return connection.spec.type
+}
+
+export function toolReadyCondition(connection: ToolConnection) {
+  return condition(connection, 'Ready')
+}
 
 // An agent has exactly ONE backend. The two are not variants of each other: a
 // model-backed agent's turns run in the add-on against a chat Model and use
@@ -1176,6 +1193,9 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     savePolicy,
     saveBackend,
     toolEnabled,
+    isUserScopedOAuth,
+    toolAuthNote,
+    toolReadyCondition,
     approvalDrafts,
     setToolLinked,
     setToolBackground,

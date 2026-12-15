@@ -311,7 +311,15 @@ export interface ModelProviderSpec {
 
 export type ModelProvider = KObject<ModelProviderSpec, { conditions?: Condition[]; models?: string[] }>
 
-export type ToolConnection = KObject<{ type: string; displayName?: string; url?: string }, { conditions?: Condition[] }>
+export type ToolConnection = KObject<
+  {
+    type: string
+    displayName?: string
+    url?: string
+    auth?: { mode?: 'none' | 'bearer' | 'oauth'; oauth?: { scope?: 'workspace' | 'user' } }
+  },
+  { conditions?: Condition[]; oauthAuthorized?: boolean; authorizedUsers?: number }
+>
 
 export type Skill = KObject<{ description?: string; document: string; resources?: { name: string; content: string }[] }, unknown>
 

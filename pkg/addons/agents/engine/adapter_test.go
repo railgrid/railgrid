@@ -345,7 +345,9 @@ func newFixture(t *testing.T, a *agentsv1alpha1.Agent) *fixture {
 		&aiv1alpha1.Model{ObjectMeta: metav1.ObjectMeta{Name: "sonnet", Generation: 1},
 			Spec: aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "claude"}, Model: "sonnet"}},
 		&aiv1alpha1.ToolConnection{ObjectMeta: metav1.ObjectMeta{Name: "gh"}, Spec: aiv1alpha1.ToolConnectionSpec{
-			Type: aiv1alpha1.ToolConnectionGitHub, SecretRef: &aiv1alpha1.SecretKeyRef{Name: "gh-token"}}},
+			Type:      aiv1alpha1.ToolConnectionGitHub,
+			Auth:      aiv1alpha1.ToolConnectionAuthSpec{Mode: aiv1alpha1.ToolConnectionAuthBearer},
+			SecretRef: &aiv1alpha1.LocalObjectReference{Name: "gh-token"}}},
 		secret("gh-token", map[string]string{"token": "ghp-test"}),
 	)
 	mgr := fakes.Manager{C: f.client, Runs: f.runEvents}

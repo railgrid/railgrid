@@ -97,7 +97,7 @@ func run(ctx context.Context, config *rest.Config, ready *vwhealth.Readiness, al
 	for name, setup := range map[string]func(mcmanager.Manager) error{
 		"modelprovider":  (&modelprovider.Reconciler{AllowPrivateEndpoints: allowPrivateEndpoints}).SetupWithManager,
 		"model":          (&model.Reconciler{}).SetupWithManager,
-		"toolconnection": (&toolconnection.Reconciler{}).SetupWithManager,
+		"toolconnection": (&toolconnection.Reconciler{AllowPrivateEndpoints: allowPrivateEndpoints}).SetupWithManager,
 	} {
 		if err := setup(mgr); err != nil {
 			return fmt.Errorf("%s controller: %w", name, err)

@@ -2,11 +2,13 @@ import ts from 'typescript'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import configSource from './AgentConfig.vue?raw'
+import toolsConsoleSource from './AgentToolsConsole.vue?raw'
 import configComposableSource from '../vue/useAgentConfig.ts?raw'
+import { isUserScopedOAuth, toolAuthNote } from '../vue/useAgentConfig'
 import { agentModels, agentToolConnections } from '../agent-config'
 import { APP_BUILDER_ROLE, WORKSPACE_TOOLS_ROLE } from '../api'
 import { serviceAccountSubject, subjectLabel, useGrantName } from '../access'
-import { condition } from '../types'
+import { condition, type ToolConnection } from '../types'
 
 const identitySection =
   configSource.match(
@@ -384,5 +386,26 @@ describe('AgentConfig Default model section', () => {
     expect(modelSection).toMatch(
       /<div v-else class="agents-form-actions">\s*<a class="k-btn k-btn--primary"[^>]*>Add a model /,
     )
+  })
+})
+
+describe('AgentConfig Tool connections OAuth permissions', () => {
+  it('labels OAuth scopes and disables background grant for per-user OAuth connections', () => {
+    for (const source of [configSource, toolsConsoleSource]) {
+      expect(source).toContain('isUserScopedOAuth(connection) && !toolEnabled(agent, connection.metadata.name, true)')
+      expect(source).toContain('toolAuthNote(connection)')
+      expect(source).toContain('Configure in AI')
+    }
+
+    const userOAuth: ToolConnection = { metadata: { name: 'gcal' }, spec: { type: 'mcp', auth: { mode: 'oauth', oauth: { scope: 'user' } } } }
+    const wsOAuth: ToolConnection = { metadata: { name: 'linear' }, spec: { type: 'mcp', auth: { mode: 'oauth', oauth: { scope: 'workspace' } } } }
+    const bearer: ToolConnection = { metadata: { name: 'gh' }, spec: { type: 'github', auth: { mode: 'bearer' } } }
+
+    expect(isUserScopedOAuth(userOAuth)).toBe(true)
+    expect(isUserScopedOAuth(wsOAuth)).toBe(false)
+    expect(isUserScopedOAuth(bearer)).toBe(false)
+    expect(toolAuthNote(userOAuth)).toBe('mcp · per-user OAuth')
+    expect(toolAuthNote(wsOAuth)).toBe('mcp · workspace OAuth')
+    expect(toolAuthNote(bearer)).toBe('github')
   })
 })
