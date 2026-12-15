@@ -47,7 +47,7 @@ const imagePrefix = "railgrid-"
 
 // Image is the image of a component of the Platform's release:
 // spec.images[component] when set, otherwise
-// <spec.imageRegistry>/railgrid-<component>:<spec.version>.
+// <spec.imageRegistry>/railgrid-<component>:<Version(platform)>.
 //
 // The two components that are not images of the release never get a name of
 // that form, which no registry has: ComponentPostgres is PostgresImage, and
@@ -67,7 +67,20 @@ func Image(platform *operatorv1alpha1.Platform, component string) string {
 	if registry == "" {
 		registry = DefaultImageRegistry
 	}
-	return registry + "/" + imagePrefix + component + ":" + platform.Spec.Version
+	return registry + "/" + imagePrefix + component + ":" + Version(platform)
+}
+
+// DefaultVersion is the release a Platform without spec.version runs: the
+// operator's own, set once at startup from --default-version.
+var DefaultVersion string
+
+// Version is the release the Platform runs: spec.version, or the operator's
+// own release when that is empty.
+func Version(platform *operatorv1alpha1.Platform) string {
+	if platform.Spec.Version != "" {
+		return platform.Spec.Version
+	}
+	return DefaultVersion
 }
 
 // DefaultImageRegistry is spec.imageRegistry's default. The API server

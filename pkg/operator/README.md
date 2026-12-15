@@ -29,7 +29,9 @@ namespace of the object it is for, and owned by it.
 
 The images are `<spec.imageRegistry>/railgrid-<component>:<spec.version>`
 unless `spec.images` (or an add-on's `spec.image`) says otherwise
-(`resources/images.go`).
+(`resources/images.go`). Without `spec.version` a Platform runs the
+operator's own release, `--default-version`, which the chart sets to its
+`appVersion`; with neither, Ready is False with reason `NoVersion`.
 
 ## Platform
 

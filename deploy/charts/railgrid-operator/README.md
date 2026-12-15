@@ -120,7 +120,14 @@ A Platform runs `<spec.imageRegistry>/railgrid-<component>:<spec.version>`
 for the hub (`railgrid-hub`), the managed Dex (`railgrid-dex`) and each add-on
 (`railgrid-edges`, `railgrid-code`, `railgrid-infrastructure`, `railgrid-ai`,
 `railgrid-agents`). `spec.images` overrides one component
-with a full image name. The managed Postgres runs `postgres:17` unless the
+with a full image name.
+
+`spec.version` is optional. Left out, the Platform runs the operator's own
+release: the chart starts the operator with `--default-version` set to its
+`appVersion`, so upgrading the chart upgrades the platform. An installation
+that follows a semver range of the chart (a Flux `OCIRepository` with
+`ref.semver: ">=0.4.0 <0.5.0"`) therefore moves to each release in that range
+by itself. Set `spec.version` to pin the platform independently of the chart. The managed Postgres runs `postgres:17` unless the
 spec says otherwise.
 
 `railgrid-dex` is not upstream Dex under another name: it is upstream Dex

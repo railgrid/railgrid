@@ -49,6 +49,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/operator/platform/identity"
 	"github.com/railgrid/railgrid/pkg/operator/platform/kcp"
 	"github.com/railgrid/railgrid/pkg/operator/platform/metering"
+	"github.com/railgrid/railgrid/pkg/operator/resources"
 	"github.com/railgrid/railgrid/pkg/operator/runtimecluster"
 	"github.com/railgrid/railgrid/pkg/operator/service"
 )
@@ -77,6 +78,9 @@ type Options struct {
 	// and RuntimeClusters of one namespace, and to that namespace's
 	// objects. Empty, it watches every namespace.
 	WatchNamespace string
+	// DefaultVersion is the release a Platform without spec.version runs:
+	// the operator's own. The chart sets it to its appVersion.
+	DefaultVersion string
 }
 
 // NewOptions returns default Options.
@@ -108,6 +112,7 @@ func NewScheme() *runtime.Scheme {
 // Run starts the operator and blocks until ctx ends.
 func Run(ctx context.Context, opts *Options) error {
 	ctrl.SetLogger(klog.NewKlogr())
+	resources.DefaultVersion = opts.DefaultVersion
 
 	cacheOptions := cache.Options{}
 	if opts.WatchNamespace != "" {
