@@ -25,6 +25,7 @@ const DEFAULT_MAX_PAGES = 10
  * Fetches session pages via `continue` cursor until `targetPrimaryCount` non-side-question
  * sessions have been gathered, there are no more pages, or the safety page cap is reached.
  * Side-question sessions remain included in `items` for launcher history and cascade actions.
+ * `shouldContinue` is consulted before each page after the first.
  */
 export async function listSessionsWithTargetCount(
   api: Pick<ApiClient, 'sessions'>,
@@ -41,7 +42,10 @@ export async function listSessionsWithTargetCount(
   let pages = 0
 
   while (pages < maxPages) {
-    if (opts.shouldContinue && !opts.shouldContinue()) break
+    // shouldContinue gates further pages only: the first page is what the
+    // caller asked for. A caller may start a load during component setup,
+    // before it is mounted, when its own "still current" check is still false.
+    if (pages > 0 && opts.shouldContinue && !opts.shouldContinue()) break
     pages += 1
     const page = await api.sessions(agent, {
       ...(opts.archived ? { archived: true } : {}),

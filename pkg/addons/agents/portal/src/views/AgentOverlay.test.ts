@@ -17,7 +17,7 @@ const compiledOverlay = ts.transpileModule(overlayScript.replace(/^import .*$/gm
 function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgents = [
   { metadata: { name: 'helper' }, spec: { displayName: 'Helper' } },
   { metadata: { name: 'builder' }, spec: { displayName: 'Builder' } },
-]) {
+], memory = new Map<string, string>()) {
   const overlayCtrl = reactive({
     agent: initialAgent,
     project: initialProject || null,
@@ -51,6 +51,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     },
     ctx: {
       overlay: overlayCtrl,
+      user: { id: 'u-1', email: 'a@example.com' },
       hrefFor: (t: { addon: string; path?: string }) => `/org-1/ws-1/addons/${t.addon}/${t.path ?? ''}`,
       navigateTo: () => true,
     },
@@ -78,14 +79,24 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     return ctx.addon || ''
   }
 
+  const memoryKey = (cluster: string, user: string, agent: string) => `${cluster}|${user}|${agent}`
+  const readOverlayThreadMock = vi.fn((cluster: string, user: string, agent: string) => memory.get(memoryKey(cluster, user, agent)) ?? '')
+  const writeOverlayThreadMock = vi.fn((cluster: string, user: string, agent: string, id: string) => {
+    if (id) memory.set(memoryKey(cluster, user, agent), id)
+    else memory.delete(memoryKey(cluster, user, agent))
+  })
+  const forgetOverlayThreadMock = vi.fn((cluster: string, user: string, agent: string, id: string) => {
+    if (memory.get(memoryKey(cluster, user, agent)) === id) memory.delete(memoryKey(cluster, user, agent))
+  })
+
   const wrapped = new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'Element',
     'ArrowLeft', 'Check', 'ChevronDown', 'History', 'Maximize2', 'PanelRightClose', 'Pencil', 'SquarePen',
     'addonTargetHref', 'followAddonTarget', 'formatPageContextLabel', 'pageContextEnvelope',
-    'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg',
+    'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg', 'forgetOverlayThread', 'readOverlayThread', 'writeOverlayThread',
     `${compiledOverlay}
     chatRef.value = chatSpiesArg
-    return { agent, activeProject, threadID, fullTarget, chatsOpen, agentMenuOpen, agentMenuRef, agentTriggerRef, menuItems, selectMenu, selectAgentChoice, onAgentTriggerKeydown, onAgentMenuKeydown, livePageContextLabel, contextBadgeLabel, contextBadgeTitle, showContextStrip, onSessionChange, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError }`,
+    return { agent, activeProject, threadID, activeSessionTitle, fullTarget, chatsOpen, agentMenuOpen, agentMenuRef, agentTriggerRef, menuItems, selectMenu, selectAgentChoice, onAgentTriggerKeydown, onAgentMenuKeydown, livePageContextLabel, contextBadgeLabel, contextBadgeTitle, showContextStrip, onSessionChange, onSessionUnavailable, startNewChat, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError }`,
   )(
     computed, nextTick, () => {}, () => {}, ref, watch, FakeElement,
     {}, {}, {}, {}, {}, {}, {}, {},
@@ -98,9 +109,10 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     pathFor,
     () => ({ readiness: computed(() => ({ ready: true, state: 'ready', line: '' })), settled: ref(true), rearm: vi.fn() }),
     bootstrapMock, {}, () => props, chatSpies,
+    forgetOverlayThreadMock, readOverlayThreadMock, writeOverlayThreadMock,
   )
 
-  return { ...wrapped, overlayCtrl, chatSpies, FakeElement, bootstrapMock }
+  return { ...wrapped, overlayCtrl, chatSpies, FakeElement, bootstrapMock, props, memory }
 }
 
 function mountChatDraftLogic() {
@@ -376,9 +388,60 @@ describe('AgentOverlay', () => {
     expect(view.chatSpies.applyDraft).not.toHaveBeenCalled()
     expect(view.chatSpies.sendPrompt).toHaveBeenCalledWith('Explain this workspace')
   })
+
+  it('restores the last active chat for this workspace, person and agent after a reload', async () => {
+    const memory = new Map<string, string>()
+    const first = mountOverlay('helper', '', undefined, memory)
+    expect(first.threadID.value).toBeUndefined()
+    first.onSessionChange({ id: 'thread-running', title: 'Long task' })
+    // A new chat's initial '' report must not erase the remembered chat.
+    first.onSessionChange({ id: '', title: 'New chat' })
+    expect(memory.get('c-1|u-1|helper')).toBe('thread-running')
+
+    // "Reload": a fresh overlay reopens straight into that chat, so AgentChat
+    // follows it (running or finished) instead of opening a blank draft.
+    const reloaded = mountOverlay('helper', '', undefined, memory)
+    expect(reloaded.threadID.value).toBe('thread-running')
+    expect(reloaded.fullTarget.value.path).toBe('threads/helper/thread-running')
+
+    // Another agent keeps its own memory.
+    reloaded.overlayCtrl.agent = 'builder'
+    await nextTick()
+    expect(reloaded.threadID.value).toBeUndefined()
+    reloaded.overlayCtrl.agent = 'helper'
+    await nextTick()
+    expect(reloaded.threadID.value).toBe('thread-running')
+
+    // New chat forgets it, so a reload then opens the new chat.
+    reloaded.startNewChat()
+    expect(reloaded.chatSpies.startNewChat).toHaveBeenCalled()
+    expect(memory.has('c-1|u-1|helper')).toBe(false)
+    expect(mountOverlay('helper', '', undefined, memory).threadID.value).toBeUndefined()
+  })
+
+  it('does not restore inside a project overlay, which finds its project chat instead', () => {
+    const memory = new Map([['c-1|u-1|helper', 'thread-old']])
+    expect(mountOverlay('helper', 'pto-tracker', undefined, memory).threadID.value).toBeUndefined()
+    const view = mountOverlay('helper', '', undefined, memory)
+    expect(view.threadID.value).toBe('thread-old')
+  })
+
+  it('falls back to a new chat when the remembered chat is gone or not visible', () => {
+    const memory = new Map([['c-1|u-1|helper', 'thread-gone']])
+    const view = mountOverlay('helper', '', undefined, memory)
+    expect(view.threadID.value).toBe('thread-gone')
+    view.onSessionUnavailable('thread-gone')
+    expect(view.threadID.value).toBeUndefined()
+    expect(memory.has('c-1|u-1|helper')).toBe(false)
+    expect(overlayTemplate).toContain('@session-unavailable="onSessionUnavailable"')
+  })
 })
 
 describe('AgentChat overlay handoff guards', () => {
+  it('reloads the chat list whenever the overlay drawer opens and reports unavailable chats', () => {
+    expect(chatSource).toContain('watch(() => Boolean(props.compact && props.chatsOpen), open => {')
+    expect(chatSource).toContain("if (isNotFound(error) || isForbidden(error)) emit('session-unavailable', id)")
+  })
   it('preserves sendPrompt and applyDraft text when resetting from an active session and does not arm the skip flag when already on a new chat', async () => {
     const chat = mountChatDraftLogic()
 
