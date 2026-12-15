@@ -25,6 +25,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -348,7 +349,12 @@ func SecretOwnedByOtherResource(sec *corev1.Secret, tcName string, tcUID types.U
 // SecretAllowedForModelProvider reports whether sec may be used as the
 // credential Secret for the named ModelProvider. It rejects ToolConnection
 // Secrets (including per-user OAuth Secrets) and Secrets owned by another
-// resource.
+// object of the ai add-on: another ModelProvider, a ToolConnection, or
+// anything else of ai.railgrid.ai.
+//
+// An owner outside ai.railgrid.ai is allowed: that is a Secret something
+// else writes for the provider to read, such as the key Switchboard's
+// Request keeps in switchboard-ai for the seeded ModelProvider railgrid.
 func SecretAllowedForModelProvider(sec *corev1.Secret, providerName string, providerUID types.UID) error {
 	if sec == nil {
 		return fmt.Errorf("secret is missing")
@@ -360,10 +366,18 @@ func SecretAllowedForModelProvider(sec *corev1.Secret, providerName string, prov
 		return fmt.Errorf("secret %q belongs to tool connection %q and cannot be used by model provider %q", sec.Name, tcName, providerName)
 	}
 	for _, ref := range sec.OwnerReferences {
-		if ref.Kind != "ModelProvider" || ref.Name != providerName {
-			return fmt.Errorf("secret %q is owned by another resource", sec.Name)
+		gv, err := schema.ParseGroupVersion(ref.APIVersion)
+		if err != nil || gv.Group != GroupName {
+			continue
 		}
-		if providerUID != "" && ref.UID != "" && ref.UID != providerUID {
+		switch {
+		case ref.Kind == "ToolConnection":
+			return fmt.Errorf("secret %q belongs to tool connection %q and cannot be used by model provider %q", sec.Name, ref.Name, providerName)
+		case ref.Kind != "ModelProvider":
+			return fmt.Errorf("secret %q is owned by %s %q and cannot be used by model provider %q", sec.Name, ref.Kind, ref.Name, providerName)
+		case ref.Name != providerName:
+			return fmt.Errorf("secret %q is owned by another model provider", sec.Name)
+		case providerUID != "" && ref.UID != "" && ref.UID != providerUID:
 			return fmt.Errorf("secret %q is owned by another model provider", sec.Name)
 		}
 	}
