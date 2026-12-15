@@ -17,7 +17,7 @@ const compiledOverlay = ts.transpileModule(overlayScript.replace(/^import .*$/gm
 function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgents = [
   { metadata: { name: 'helper' }, spec: { displayName: 'Helper' } },
   { metadata: { name: 'builder' }, spec: { displayName: 'Builder' } },
-], memory = new Map<string, string>()) {
+], memory = new Map<string, string>(), identity: { user?: { id?: string; email?: string } | null; cluster?: string } = {}) {
   const overlayCtrl = reactive({
     agent: initialAgent,
     project: initialProject || null,
@@ -46,12 +46,12 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
       refreshAll: async () => {},
     },
     api: {
-      cluster: 'c-1',
+      cluster: identity.cluster !== undefined ? identity.cluster : 'c-1',
       sessions: async () => ({ items: [] }),
     },
     ctx: {
       overlay: overlayCtrl,
-      user: { id: 'u-1', email: 'a@example.com' },
+      user: identity.user !== undefined ? identity.user : { id: 'u-1', email: 'a@example.com' },
       hrefFor: (t: { addon: string; path?: string }) => `/org-1/ws-1/addons/${t.addon}/${t.path ?? ''}`,
       navigateTo: () => true,
     },
@@ -89,14 +89,14 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     if (memory.get(memoryKey(cluster, user, agent)) === id) memory.delete(memoryKey(cluster, user, agent))
   })
 
-  const wrapped = new Function(
+    const wrapped = new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'Element',
     'ArrowLeft', 'Check', 'ChevronDown', 'History', 'Maximize2', 'PanelRightClose', 'Pencil', 'SquarePen',
     'addonTargetHref', 'followAddonTarget', 'formatPageContextLabel', 'pageContextEnvelope',
     'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg', 'forgetOverlayThread', 'readOverlayThread', 'writeOverlayThread',
     `${compiledOverlay}
     chatRef.value = chatSpiesArg
-    return { agent, activeProject, threadID, activeSessionTitle, fullTarget, chatsOpen, agentMenuOpen, agentMenuRef, agentTriggerRef, menuItems, selectMenu, selectAgentChoice, onAgentTriggerKeydown, onAgentMenuKeydown, livePageContextLabel, contextBadgeLabel, contextBadgeTitle, showContextStrip, onSessionChange, onSessionUnavailable, startNewChat, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError }`,
+    return { agent, activeProject, threadID, activeSessionTitle, fullTarget, chatsOpen, agentMenuOpen, agentMenuRef, agentTriggerRef, menuItems, selectMenu, selectAgentChoice, onAgentTriggerKeydown, onAgentMenuKeydown, livePageContextLabel, contextBadgeLabel, contextBadgeTitle, showContextStrip, onSessionChange, onSessionUnavailable, startNewChat, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError, chatVisibilityState }`,
   )(
     computed, nextTick, () => {}, () => {}, ref, watch, FakeElement,
     {}, {}, {}, {}, {}, {}, {}, {},
@@ -434,6 +434,25 @@ describe('AgentOverlay', () => {
     expect(view.threadID.value).toBeUndefined()
     expect(memory.has('c-1|u-1|helper')).toBe(false)
     expect(overlayTemplate).toContain('@session-unavailable="onSessionUnavailable"')
+  })
+
+  it('restores remembered thread when ctx.user or api.cluster populates after mount without clobbering active chats', async () => {
+    const memory = new Map([['c-1|u-1|helper', 'thread-late']])
+    const view = mountOverlay('helper', '', undefined, memory, { user: null, cluster: '' })
+    expect(view.threadID.value).toBeUndefined()
+
+    view.props.api.cluster = 'c-1'
+    view.props.ctx.user = { id: 'u-1', email: 'a@example.com' }
+    await nextTick()
+    expect(view.threadID.value).toBe('thread-late')
+
+    // Does not overwrite an already-active or busy chat when identity updates later.
+    const active = mountOverlay('helper', '', undefined, memory, { user: null, cluster: 'c-1' })
+    active.onSessionChange({ id: 'thread-current', title: 'Current' })
+    active.chatVisibilityState.value.persisted = true
+    active.props.ctx.user = { id: 'u-1', email: 'a@example.com' }
+    await nextTick()
+    expect(active.threadID.value).toBe('thread-current')
   })
 })
 

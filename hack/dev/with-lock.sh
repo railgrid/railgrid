@@ -63,7 +63,7 @@ take_over_stale_lock() {
   holder=$(cat "$lock" 2>/dev/null || true)
   if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } || [ "$empty_polls" -ge 3 ]; then
     echo "with-lock: taking over $lock from exited process ${holder:-unknown}" >&2
-    rm -rf "$lock"
+    rm -f "$lock"
     rm -f "$takeover"
     return 0
   fi
