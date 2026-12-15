@@ -206,6 +206,27 @@ func (b *Bootstrapper) GetChildWorkspace(ctx context.Context, orgUUID, wsUUID st
 	if orgUUID == "" || wsUUID == "" {
 		return nil, fmt.Errorf("GetChildWorkspace: orgUUID and wsUUID are required")
 	}
+	// An add-on workspace sits under the organization's add-ons parent, which
+	// EnsureChildWorkspace makes with the organization's first add-on. Until
+	// that parent is Ready its path does not resolve, and kcp answers a read
+	// there as "workspace access not permitted" rather than NotFound — which
+	// would keep callers from ever reaching EnsureChildWorkspace.
+	if IsAddonWorkspace(wsUUID) {
+		parentClient, err := dynamic.NewForConfig(configForPath(b.config, orgPath(orgUUID)))
+		if err != nil {
+			return nil, fmt.Errorf("creating org workspace client: %w", err)
+		}
+		parent, err := parentClient.Resource(workspaceGVR).Get(ctx, addonsWorkspaceName, metav1.GetOptions{})
+		if errors.IsNotFound(err) {
+			return nil, errors.NewNotFound(workspaceGVR.GroupResource(), wsUUID)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if phase, _, _ := unstructured.NestedString(parent.Object, "status", "phase"); phase != "Ready" || parent.GetDeletionTimestamp() != nil {
+			return nil, errors.NewNotFound(workspaceGVR.GroupResource(), wsUUID)
+		}
+	}
 	orgClient, err := dynamic.NewForConfig(configForPath(b.config, workspaceParentPath(orgUUID, wsUUID)))
 	if err != nil {
 		return nil, fmt.Errorf("creating org workspace client: %w", err)
