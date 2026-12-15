@@ -46,6 +46,7 @@ infra_hub_public_url = os.getenv('INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL', api_url
 infra_hub_url = os.getenv('INFRASTRUCTURE_ACCESS_HUB_URL', 'https://host.docker.internal:' + kcp_secure_port)
 infra_dev_agent_image = os.getenv('INFRASTRUCTURE_DEV_AGENT_IMAGE', 'local')
 infra_addon_dev_image = os.getenv('INFRASTRUCTURE_ADDON_DEV_IMAGE', 'local')
+infra_access_proxy_image = os.getenv('INFRASTRUCTURE_ACCESS_PROXY_IMAGE', 'local')
 
 infra_args = []
 if not no_kro:
@@ -58,6 +59,7 @@ if not no_kro:
         'INFRASTRUCTURE_ACCESS_HUB_URL=%s' % infra_hub_url,
         'INFRASTRUCTURE_ACCESS_HUB_INSECURE=true',
         'INFRASTRUCTURE_DEV_AGENT_IMAGE=%s' % infra_dev_agent_image,
+        'INFRASTRUCTURE_ACCESS_PROXY_IMAGE=%s' % infra_access_proxy_image,
         'INFRASTRUCTURE_APP_PUBLIC_PORT=%s' % (infra_app_public_port if infra_app_public_port and infra_app_public_port != 'none' else ''),
         'INFRASTRUCTURE_ADDON_DEV_IMAGE=%s' % (infra_addon_dev_image if infra_addon_dev_image and infra_addon_dev_image != 'off' else ''),
     ]

@@ -24,6 +24,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/assets"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/operators"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/portal"
+	krobackend "github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/backend/kro"
 	infrascheme "github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/scheme"
 	infravw "github.com/railgrid/railgrid/pkg/addons/infrastructure/virtual-workspaces/infrastructure"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/virtual-workspaces/mcpserver"
@@ -32,6 +33,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workspaces"
+	"github.com/railgrid/railgrid/pkg/version"
 )
 
 // Name is the add-on's name (assets/addon.yaml).
@@ -51,6 +53,13 @@ func (Infrastructure) Name() string { return Name }
 func (Infrastructure) Start(ctx context.Context, opts module.Options) (module.Mount, error) {
 	log := klog.Background().WithName(Name)
 	config := opts.Config
+
+	// A release build runs the dev agent, the add-on sandbox toolchain and
+	// the access gate published under its own tag. Set here rather than only
+	// in the standalone binary: hosted in the hub, this is the only entry
+	// point, and without it sandboxes fall back to :latest tags a release
+	// never publishes.
+	krobackend.SetVersion(version.Version)
 
 	if err := module.WaitForKCP(ctx, log, config); err != nil {
 		return module.Mount{}, err

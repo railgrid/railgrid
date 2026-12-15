@@ -384,6 +384,9 @@ func backendConfig(tmpl *infrav1alpha1.Template, tokens map[string]string) (reso
 	if tmpl.Spec.BackendConfig == nil || len(tmpl.Spec.BackendConfig.Raw) == 0 {
 		return nil, nil, fmt.Errorf("template %q: spec.backendConfig is required for the kro backend", tmpl.Name)
 	}
+	if err := requireImageTokens(tmpl.Spec.BackendConfig.Raw, tokens); err != nil {
+		return nil, nil, fmt.Errorf("template %q: %w", tmpl.Name, err)
+	}
 	raw := substituteTokens(tmpl.Spec.BackendConfig.Raw, tokens)
 	var bc map[string]any
 	if err := json.Unmarshal(raw, &bc); err != nil {
@@ -398,6 +401,28 @@ func backendConfig(tmpl *infrav1alpha1.Template, tokens map[string]string) (reso
 	}
 	return res, status, nil
 }
+
+// requireImageTokens refuses a backendConfig that names one of railgrid's
+// images without a value for it: a build that is not a release has no default
+// for them, and an empty or unresolved image would only surface later as a
+// workload that cannot start.
+func requireImageTokens(raw []byte, tokens map[string]string) error {
+	if bytes.Contains(raw, []byte(accessProxyImageToken)) && tokens[accessProxyImageToken] == "" {
+		return fmt.Errorf("the access gate image is not configured; set RAILGRID_ACCESS_PROXY_IMAGE")
+	}
+	if bytes.Contains(raw, []byte(devAgentImageToken)) && tokens[devAgentImageToken] == "" {
+		return fmt.Errorf("dev agent image is not configured; set RAILGRID_DEV_AGENT_IMAGE")
+	}
+	for _, m := range devImageTokenRE.FindAll(raw, -1) {
+		if token := string(m); tokens[token] == "" {
+			return fmt.Errorf("dev image token %s is not configured; set %s", token, devImageEnvName(token))
+		}
+	}
+	return nil
+}
+
+// devImageTokenRE matches a ${railgrid.devImage.<toolchain>} token.
+var devImageTokenRE = regexp.MustCompile(regexp.QuoteMeta(devImageTokenPrefix) + `[a-z0-9-]+\}`)
 
 // substituteTokens replaces reserved railgrid ${railgrid.*} placeholders in a raw
 // backendConfig with the configured platform values, before the JSON is parsed

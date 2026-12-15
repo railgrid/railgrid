@@ -156,11 +156,11 @@ as the caller, with the bearer kcp forwarded.
 | `RAILGRID_ACCESS_HUB_PUBLIC_URL` | the hub's public origin (kcp's address), where a private app's gate sends a browser to sign in; unset (and no `RAILGRID_ACCESS_HUB_URL`), no Instance can be private |
 | `RAILGRID_ACCESS_HUB_URL` | the hub's origin as the gate reaches it from the runtime cluster, when that is another; defaults to the public one |
 | `RAILGRID_ACCESS_HUB_INSECURE` | `true`: the gate does not verify the hub's certificate (a self-signed dev hub only) |
-| `RAILGRID_ACCESS_PROXY_IMAGE` | the gate's image, built from `access-proxy/` by `make docker-build-access-proxy`. A release build defaults to `ghcr.io/railgrid/railgrid-access-proxy:<its version>`, as it does for the dev agent; any other build to `:latest`. Pin a digest in production |
+| `RAILGRID_ACCESS_PROXY_IMAGE` | the gate's image, built from `access-proxy/` by `make docker-build-access-proxy`. A release build defaults to `ghcr.io/railgrid/railgrid-access-proxy:<its version>`, as it does for the dev agent; any other build has no default (the dev loop loads one built from the checkout, `make access-proxy-kind-load`). Pin a digest in production |
 | `RAILGRID_TENANT_NETWORK_POLICY_ENABLED` and its companions | ingress isolation of each tenant's runtime namespace |
 | `RAILGRID_CODING_SANDBOX_ENABLED`, `RAILGRID_DEV_IMAGE_UNIVERSAL`, `RAILGRID_DEV_AGENT_IMAGE` | the universal coding sandbox Template (off by default; images pinned by digest) |
-| `RAILGRID_DEV_AGENT_IMAGE` | the dev agent image every development component runs (a release defaults to `ghcr.io/railgrid/railgrid-dev-agent:<its version>`, other builds to `:latest`; pin a digest) |
-| `RAILGRID_DEV_IMAGE_<TOOLCHAIN>` | a development toolchain image (`node` and `go` have defaults; pin digests in production) |
+| `RAILGRID_DEV_AGENT_IMAGE` | the dev agent image every development component runs (a release defaults to `ghcr.io/railgrid/railgrid-dev-agent:<its version>`, other builds have no default; pin a digest) |
+| `RAILGRID_DEV_IMAGE_<TOOLCHAIN>` | a development toolchain image (`node` and `go` have defaults, `universal` and `addon` default to the release's own image; pin digests in production) |
 | `RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE`, `RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE` | the CA an `addon` Instance's serving certificate is issued from; kcp must trust it for add-on endpoints. Unset, such an Instance reports `SecretsBridged=False/AddonEndpointUnavailable` (see "Add-ons on the runtime") |
 
 ### What the runtime credential must be allowed

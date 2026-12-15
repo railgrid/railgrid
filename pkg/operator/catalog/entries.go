@@ -304,8 +304,8 @@ func infrastructure() Entry {
 				Description: "prefix of each tenant's namespace on the runtime cluster. Changing it on an installation with Instances orphans them.",
 			},
 			{
-				Name: "RAILGRID_ACCESS_PROXY_IMAGE", Serve: true, Level: Optional, Source: FromUser, Default: "ghcr.io/railgrid/railgrid-access-proxy:latest",
-				Description: "image of the access gate in front of a published app.",
+				Name: "RAILGRID_ACCESS_PROXY_IMAGE", Serve: true, Level: Optional, Source: FromUser,
+				Description: "image of the access gate in front of a published app. Unset, the one published with the add-on's release.",
 			},
 			{
 				Name: "RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE", Serve: true, Level: Optional, Source: FromOperator,
