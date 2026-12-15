@@ -27,7 +27,7 @@ const routes = await load('../addons/addonResourceRoutes.ts', { './addonScript':
 const citations = await load('resourceCitations.ts', { '../addons/addonLinks': links, '../portalkit/navigation': nav })
 const {
   objectCitationRef, indexCitedObjects, resolveCitedObject, withExpectedUID, withThreadReturn, stripResourceCitations, isResourcePathTemplate,
-  citedObjectsFromItems, citedObjectsFromSources, expandPathTemplate,
+  citedObjectsFromItems, citedObjectsFromSources, citedObjectDisplayName, expandPathTemplate, renderResourceCitations,
 } = citations
 
 const fixture = JSON.parse(await readFile(path.join(here, '../../../pkg/addons/sdk/mcpsources/testdata/resource-citation-refs.json'), 'utf8'))
@@ -133,4 +133,83 @@ test('evidence is the sources of tool items that settled without error', () => {
   ]
   assert.deepEqual(citedObjectsFromItems(items).map(o => o.name), ['checkout'])
   assert.deepEqual(citedObjectsFromSources([{ object: { name: 'x', version: 'v1', resource: 'r' } }, null, 'x', { object: { ...checkout, uid: 7 } }]), [])
+})
+
+test('preserves tool-supplied labels on cited objects and upgrades bare resource ids in links', () => {
+  const docUID = '28044d62-43c4-4000-8000-000000000001'
+  const docSourceUnlabelled = {
+    object: { group: 'worksuite.railgrid.ai', version: 'v1alpha1', resource: 'documents', name: 'doc-c94eb33085aade68', uid: docUID },
+    access: [{ verb: 'get' }],
+  }
+  const docSourceLabelled = {
+    label: '  Q4 Engineering Spec  ',
+    object: { group: 'worksuite.railgrid.ai', version: 'v1alpha1', resource: 'documents', name: 'doc-c94eb33085aade68', uid: docUID },
+    access: [{ verb: 'get' }],
+  }
+  const objects = citedObjectsFromItems([
+    { type: 'tool_call', status: 'completed', data: { sources: [docSourceUnlabelled] } },
+    { type: 'tool_call', status: 'completed', data: { sources: [docSourceLabelled] } },
+  ])
+  const index = indexCitedObjects(objects)
+  const indexed = index.get('o_28044d6243c4')
+  assert.equal(indexed?.label, 'Q4 Engineering Spec')
+  assert.equal(citedObjectDisplayName(indexed), 'Q4 Engineering Spec')
+
+  const docCatalog = [
+    ...catalog,
+    { addon: 'worksuite', displayName: 'Worksuite', group: 'worksuite.railgrid.ai', version: 'v1alpha1', routes: [{ resource: 'documents' }] },
+  ]
+  const links = []
+  const origDoc = globalThis.document
+  globalThis.document = {
+    createElement(tag) {
+      if (tag === 'template') {
+        const anchors = []
+        let htmlValue = ''
+        return {
+          set innerHTML(v) {
+            htmlValue = String(v)
+            anchors.length = 0
+            for (const match of htmlValue.matchAll(/<a href="([^"]+)">([^<]*)<\/a>/g)) {
+              const full = match[0]
+              const href = match[1]
+              const text = match[2]
+              anchors.push({
+                getAttribute: name => (name === 'href' ? href : null),
+                textContent: text,
+                replaceWith(replacement) {
+                  const rendered = typeof replacement === 'string'
+                    ? replacement
+                    : replacement.text ?? `<a class="${replacement.className}" href="${replacement.href}" title="${replacement.title}">${replacement.textContent}</a>`
+                  htmlValue = htmlValue.replace(full, rendered)
+                },
+              })
+            }
+          },
+          get innerHTML() { return htmlValue },
+          content: { querySelectorAll: () => anchors },
+        }
+      }
+      if (tag === 'a') {
+        const el = { className: '', href: '', dataset: {}, title: '', textContent: '' }
+        links.push(el)
+        return el
+      }
+      throw new Error(`unexpected tag ${tag}`)
+    },
+    createTextNode(text) { return { text: String(text) } },
+  }
+  try {
+    const rendered = renderResourceCitations(
+      '<p>See <a href="#resource=o_28044d6243c4">Q4 Engineering Spec</a>, <a href="#resource=o_28044d6243c4">doc-c94eb33085aade68</a>, and <a href="#resource=o_28044d6243c4">wrong-name</a>.</p>',
+      { index, catalog: docCatalog, ctx },
+    )
+    assert.deepEqual(links.map(l => l.textContent), ['Q4 Engineering Spec', 'Q4 Engineering Spec', 'Q4 Engineering Spec'])
+    assert.equal(links[0].title, 'Open document Q4 Engineering Spec in Worksuite')
+    assert.equal(rendered.references.length, 1)
+    assert.equal(citedObjectDisplayName(rendered.references[0].object), 'Q4 Engineering Spec')
+  } finally {
+    if (origDoc === undefined) delete globalThis.document
+    else globalThis.document = origDoc
+  }
 })

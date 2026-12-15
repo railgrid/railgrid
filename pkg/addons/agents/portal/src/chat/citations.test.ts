@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { citedObjectsFromItems, indexCitedObjects, resolveCitedObject, stripResourceCitations } from '@portal/agentkit/resourceCitations'
+import { citedObjectDisplayName, citedObjectsFromItems, indexCitedObjects, resolveCitedObject, stripResourceCitations } from '@portal/agentkit/resourceCitations'
 import type { AddonTarget } from '@portal/addons/addonContext'
 import { splitPageContext } from '@portal/addons/pageContext'
 import { applyEvent, emptyChatState } from './reducer'
@@ -77,8 +77,32 @@ describe('resource citations in a conversation', () => {
   it('strips resource citations for plain-text copy and wires citation resolution into RunDetail, ChatMessage, and AgentChat', () => {
     expect(stripResourceCitations('Check [checkout](#resource=o_b4facd47351a) now.')).toBe('Check checkout now.')
     expect(chatMessageSource).toContain('stripResourceCitations(content)')
+    expect(chatMessageSource).toContain('renderAssistantReply(block.content, props.resourceCitations)')
     expect(runDetailSource).toContain('renderAssistantReply(run.value.output, runCitations.value)')
     expect(runDetailSource).toContain('<AIResourceReferences')
     expect(agentChatSource).toContain('useResourceRouteCatalog(() => liveCtx.value)')
+  })
+
+  it('preserves tool source labels for inline citations and the References footer', () => {
+    const docUID = '28044d62-43c4-4000-8000-000000000001'
+    const objs = citedObjectsFromItems([
+      {
+        type: 'tool_call',
+        status: 'completed',
+        data: {
+          callID: 'c1',
+          name: 'worksuite__documents_read',
+          sources: [{
+            label: 'Q4 Engineering Spec',
+            object: { group: 'worksuite.railgrid.ai', version: 'v1alpha1', resource: 'documents', name: 'doc-c94eb33085aade68', uid: docUID },
+            access: [{ verb: 'get' }],
+          }],
+        },
+      },
+    ])
+    const index = indexCitedObjects(objs)
+    const obj = index.get('o_28044d6243c4')!
+    expect(obj.label).toBe('Q4 Engineering Spec')
+    expect(citedObjectDisplayName(obj)).toBe('Q4 Engineering Spec')
   })
 })

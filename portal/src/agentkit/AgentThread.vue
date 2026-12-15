@@ -114,6 +114,7 @@ function sameCitationIndex(
     } else if (
       prev.uid !== v.uid ||
       prev.name !== v.name ||
+      (prev.label ?? '') !== (v.label ?? '') ||
       prev.resource !== v.resource ||
       prev.version !== v.version ||
       (prev.group ?? '') !== (v.group ?? '') ||

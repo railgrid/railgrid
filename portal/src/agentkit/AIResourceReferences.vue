@@ -10,7 +10,7 @@ import { nextTick, useId, watch } from 'vue'
 import { ArrowUpRight, Link2 } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from '../agentkit/styles'
 import { useAnchoredPopover, usePopupHosting } from '../portalkit/useAnchoredPopover'
-import type { CitedResource } from '../agentkit/resourceCitations'
+import { citedObjectDisplayName, type CitedResource } from '../agentkit/resourceCitations'
 
 defineProps<{
   references: readonly CitedResource[]
@@ -116,10 +116,10 @@ ensureAgentUIStyles()
           <a
             :href="ref.href"
             class="k-ai-resource-chip"
-            :title="`Open ${ref.label} ${ref.object.name} in ${ref.addonDisplayName}`"
+            :title="`Open ${ref.label} ${citedObjectDisplayName(ref.object)} in ${ref.addonDisplayName}`"
             @click="onNavigate(ref, $event)"
           >
-            <span class="k-ai-resource-chip__name">{{ ref.object.name }}</span>
+            <span class="k-ai-resource-chip__name">{{ citedObjectDisplayName(ref.object) }}</span>
             <span class="k-ai-resource-chip__context">{{ ref.label }} · {{ ref.addonDisplayName }}</span>
             <ArrowUpRight class="k-ai-resource-chip__arrow" :size="12" aria-hidden="true" />
           </a>

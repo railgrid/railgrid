@@ -39,7 +39,7 @@ import { runFailurePresentation, sanitizeTechnicalDiagnostic, type FailureRecove
 import { questionPresentation, skippedQuestionResponse } from '../question-presentation'
 import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
-import { attachCodeCopy, renderAssistantReply, sanitizedMarkdown } from '../vue/chat'
+import { attachCodeCopy, renderAssistantReply } from '../vue/chat'
 import AIResourceReferences from '@portal/agentkit/AIResourceReferences.vue'
 import { stripResourceCitations, type CitedResource, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
 import { followAddonTarget } from '@portal/addons/addonLinks'
@@ -383,6 +383,17 @@ const renderedAssistant = computed(() => props.message.role === 'assistant'
   : { html: '', references: [] as CitedResource[] })
 const assistantHTML = computed(() => renderedAssistant.value.html)
 const citedResources = computed(() => renderedAssistant.value.references)
+const commentaryRendered = computed(() => {
+  const byID = new Map<string, string>()
+  const refs: CitedResource[] = []
+  for (const block of traceBlocks.value) {
+    if (block.kind !== 'commentary') continue
+    const rendered = renderAssistantReply(block.content, props.resourceCitations)
+    byID.set(block.id, rendered.html)
+    refs.push(...rendered.references)
+  }
+  return { byID, refs }
+})
 
 // A citation opens the add-on page that shows the object, through the
 // console's router; a modified click is the browser's (a new tab).
@@ -392,7 +403,10 @@ function openCitation(reference: CitedResource, event: MouseEvent): void {
 function onBodyClick(event: MouseEvent): void {
   if (!(event.target instanceof Element)) return
   const link = event.target.closest<HTMLAnchorElement>('a[data-railgrid-citation]')
-  const reference = link && citedResources.value.find(item => item.ref === link.dataset.railgridCitation)
+  const refID = link?.dataset.railgridCitation
+  const reference = refID
+    ? (citedResources.value.find(item => item.ref === refID) ?? commentaryRendered.value.refs.find(item => item.ref === refID))
+    : undefined
   if (reference) openCitation(reference, event)
 }
 
@@ -702,7 +716,8 @@ onBeforeUnmount(() => {
               <div
                 v-if="block.kind === 'commentary'"
                 class="agents-body agents-trace-commentary k-ai-prose"
-                v-html="sanitizedMarkdown(block.content)"
+                @click="onBodyClick"
+                v-html="commentaryRendered.byID.get(block.id) ?? ''"
               ></div>
               <DelegatedCallRow v-else-if="block.kind === 'delegation'" :call="block.delegation" @view-run="emit('view-run', $event)" />
               <details v-else-if="block.kind === 'permission'" class="agents-approval-done">
