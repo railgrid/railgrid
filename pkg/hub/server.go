@@ -230,14 +230,23 @@ func (s *Server) Run(ctx context.Context) error {
 		if err := s.publishAdminKubeconfig(ctx, embeddedKCP.AdminKubeconfigPath()); err != nil {
 			return err
 		}
-		// The loopback config has no certificate authority: the admin
-		// kubeconfig on disk names the one kcp serves with.
-		adminConfig, err := clientcmd.BuildConfigFromFlags("", embeddedKCP.AdminKubeconfigPath())
-		if err != nil {
-			return fmt.Errorf("loading embedded kcp admin kubeconfig: %w", err)
-		}
-		if kcpShardsCA, err = servingCA(adminConfig); err != nil {
-			return fmt.Errorf("reading embedded kcp's certificate authority: %w", err)
+		// The loopback config has no certificate authority, and kcp's own
+		// admin kubeconfig names its serving certificate in place of one:
+		// pinned, it stops verifying once the certificate is re-issued. The
+		// CA that signed it (--kcp-admin-kubeconfig-ca-file, which the
+		// operator gives) is preferred.
+		if s.opts.KCPAdminKubeconfigCAFile != "" {
+			if kcpShardsCA, err = os.ReadFile(s.opts.KCPAdminKubeconfigCAFile); err != nil {
+				return fmt.Errorf("--kcp-admin-kubeconfig-ca-file: %w", err)
+			}
+		} else {
+			adminConfig, err := clientcmd.BuildConfigFromFlags("", embeddedKCP.AdminKubeconfigPath())
+			if err != nil {
+				return fmt.Errorf("loading embedded kcp admin kubeconfig: %w", err)
+			}
+			if kcpShardsCA, err = servingCA(adminConfig); err != nil {
+				return fmt.Errorf("reading embedded kcp's certificate authority: %w", err)
+			}
 		}
 	} else {
 		kcpConfig, err = clientcmd.BuildConfigFromFlags("", s.opts.ExternalKCPKubeconfig)

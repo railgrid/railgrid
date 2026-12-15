@@ -199,3 +199,49 @@ func TestAddonServerKubeconfigWithoutServer(t *testing.T) {
 		t.Fatalf("a team workspace got a server identity: %v", h2.kcp.serverTokens)
 	}
 }
+
+// The server's kubeconfig carries kcp's shards' certificate authority, when
+// the hub has one, in a cluster no context names: the server verifies the
+// shard addresses of its export's endpoint slice against it.
+func TestAddonServerKubeconfigShardsCA(t *testing.T) {
+	ca := "-----BEGIN CERTIFICATE-----\nshards\n-----END CERTIFICATE-----\n"
+	for _, tc := range []struct {
+		name string
+		ca   []byte
+	}{
+		{name: "with the shards' CA", ca: []byte(ca)},
+		{name: "without one"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, newOrg("o1"), newWorkspace("o1", "addon-x", func(ws *tenancyv1alpha1.Workspace) {
+				ws.Spec.Type = tenancyv1alpha1.WorkspaceTypeAddon
+			}))
+			h.r.kubeconfig = kubeconfig.Options{ExternalURL: "https://kcp.example.dev/", ShardsCAData: tc.ca}
+			if _, err := h.reconcileWorkspace("addon-x"); err != nil {
+				t.Fatal(err)
+			}
+			stored := h.kcp.serverConfigs["o1/addon-x"]
+			config, err := clientcmd.Load([]byte(stored))
+			if err != nil {
+				t.Fatalf("the stored kubeconfig: %v\n%s", err, stored)
+			}
+			current := config.Contexts[config.CurrentContext]
+			if got := config.Clusters[current.Cluster]; len(got.CertificateAuthorityData) != 0 {
+				t.Errorf("the current cluster trusts %q, want the system roots", got.CertificateAuthorityData)
+			}
+			shards := config.Clusters[extensionsv1alpha1.ServerKubeconfigShardsCluster]
+			if tc.ca == nil {
+				if shards != nil {
+					t.Fatalf("a shards cluster without a CA: %+v", shards)
+				}
+				return
+			}
+			if shards == nil || string(shards.CertificateAuthorityData) != ca {
+				t.Fatalf("shards cluster: %+v", shards)
+			}
+			if current.Cluster == extensionsv1alpha1.ServerKubeconfigShardsCluster {
+				t.Errorf("the current context uses the shards cluster")
+			}
+		})
+	}
+}
