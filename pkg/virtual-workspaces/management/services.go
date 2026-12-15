@@ -192,6 +192,20 @@ func (h *Handler) proxyService(w http.ResponseWriter, r *http.Request, name, api
 					pr.Out.Header.Del(header)
 				}
 			}
+			// The browser's cross-origin request ends at the hub, which
+			// answers it. Passed on, kcp (which allows the console's origin
+			// too) answers it as well, and a response that carries
+			// Access-Control-Allow-Origin twice is refused by the browser.
+			pr.Out.Header.Del("Origin")
+		},
+		// Whatever CORS headers kcp sends anyway are its own, not the hub's.
+		ModifyResponse: func(resp *http.Response) error {
+			for header := range resp.Header {
+				if strings.HasPrefix(http.CanonicalHeaderKey(header), "Access-Control-") {
+					resp.Header.Del(header)
+				}
+			}
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			klog.FromContext(r.Context()).Error(err, "Reaching the platform service's workspace failed", "service", name)
