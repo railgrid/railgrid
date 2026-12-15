@@ -232,6 +232,13 @@ var exportMethods = map[string]bool{
 	http.MethodGet: true, http.MethodHead: true, http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true,
 }
 
+// exportCreates reports whether r could create an object although its method
+// is allowed: a server-side apply creates what does not exist. (A PUT does
+// not: custom resources are not created on update.)
+func exportCreates(r *http.Request) bool {
+	return r.Method == http.MethodPatch && strings.HasPrefix(r.Header.Get("Content-Type"), "application/apply-patch")
+}
+
 // proxyServiceExport forwards rest, <export>/endpoints/<i>/clusters/<cluster>/<api path>,
 // to that endpoint of the export of the platform service name, as the hub.
 func (h *Handler) proxyServiceExport(w http.ResponseWriter, r *http.Request, name, rest string) {
@@ -253,6 +260,13 @@ func (h *Handler) proxyServiceExport(w http.ResponseWriter, r *http.Request, nam
 	if !exportMethods[r.Method] {
 		w.Header().Set("Allow", "GET, HEAD, PUT, PATCH, DELETE")
 		writeStatus(w, apierrors.NewMethodNotSupported(systemWorkspacesResource, r.Method))
+		return
+	}
+	if exportCreates(r) {
+		writeStatus(w, &apierrors.StatusError{ErrStatus: metav1.Status{
+			Status: metav1.StatusFailure, Code: http.StatusUnsupportedMediaType, Reason: metav1.StatusReasonUnsupportedMediaType,
+			Message: "server-side apply is not accepted here, since it creates objects that do not exist: use a merge, JSON or strategic merge patch, or PUT",
+		}})
 		return
 	}
 	exports, err := h.services.SystemServiceExports(r.Context(), name)

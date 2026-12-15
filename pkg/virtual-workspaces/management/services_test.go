@@ -147,12 +147,13 @@ func TestProxyServiceExport(t *testing.T) {
 	const export = "switchboard.railgrid.ai"
 
 	for _, tc := range []struct {
-		name     string
-		method   string
-		rest     string
-		code     int
-		shard    *exportShard
-		wantPath string
+		name        string
+		method      string
+		contentType string
+		rest        string
+		code        int
+		shard       *exportShard
+		wantPath    string
 	}{
 		{
 			name: "wildcard list on the first shard", method: http.MethodGet,
@@ -172,6 +173,17 @@ func TestProxyServiceExport(t *testing.T) {
 			code: http.StatusOK, shard: a,
 			wantPath: "/services/apiexport/root-cluster/switchboard.railgrid.ai/clusters/2abc9x/apis/switchboard.railgrid.ai/v1alpha1/namespaces/default/requests/free",
 		},
+		{
+			name: "merge patch", method: http.MethodPatch, contentType: "application/merge-patch+json",
+			rest: export + "/endpoints/0/clusters/2abc9x/apis/switchboard.railgrid.ai/v1alpha1/namespaces/default/requests/free",
+			code: http.StatusOK, shard: a,
+			wantPath: "/services/apiexport/root-cluster/switchboard.railgrid.ai/clusters/2abc9x/apis/switchboard.railgrid.ai/v1alpha1/namespaces/default/requests/free",
+		},
+		{
+			name: "server-side apply is refused: it creates", method: http.MethodPatch, contentType: "application/apply-patch+yaml",
+			rest: export + "/endpoints/0/clusters/2abc9x/apis/switchboard.railgrid.ai/v1alpha1/namespaces/default/requests/new",
+			code: http.StatusUnsupportedMediaType,
+		},
 		{name: "create is refused", method: http.MethodPost, rest: export + "/endpoints/0/clusters/2abc9x/apis/switchboard.railgrid.ai/v1alpha1/namespaces/default/requests", code: http.StatusMethodNotAllowed},
 		{name: "unknown export", method: http.MethodGet, rest: "other/endpoints/0/clusters/*/apis", code: http.StatusNotFound},
 		{name: "endpoint out of range", method: http.MethodGet, rest: export + "/endpoints/2/clusters/*/apis", code: http.StatusNotFound},
@@ -187,6 +199,9 @@ func TestProxyServiceExport(t *testing.T) {
 			req.Header.Set("Origin", "https://console.example.com")
 			req.Header.Set("Authorization", "Bearer user-token")
 			req.Header.Set("Impersonate-User", "someone")
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
 			rec := httptest.NewRecorder()
 			rec.Header().Set("Access-Control-Allow-Origin", "https://console.example.com")
 
