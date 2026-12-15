@@ -12,7 +12,9 @@ import {
   computeSelectionMenuPosition,
   extractSelectedQuoteText,
   isMacPlatform,
+  selectionMenuShortcutAction,
   selectionShortcutLabel,
+  shouldRefreshSelectionOnKeyUp,
   type SelectionRect,
 } from './textSelection'
 
@@ -122,11 +124,7 @@ function onPointerUp(event: Event): void {
 }
 
 function onKeyUp(event: KeyboardEvent): void {
-  if (event.key === 'Escape') return
-  const selectionChangedByKey = event.shiftKey
-    || event.key === 'Shift'
-    || ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'a')
-  if (!selectionChangedByKey) return
+  if (!shouldRefreshSelectionOnKeyUp(event)) return
   refreshFromSelection()
 }
 
@@ -186,24 +184,17 @@ function triggerSideQuestion(): void {
 }
 
 function onDocKeydown(event: KeyboardEvent): void {
-  if (!active.value) return
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    event.stopPropagation()
-    clearMenu()
-    return
-  }
-  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
-  const key = event.key.toLowerCase()
-  if (key === 'l' && props.canQuote) {
-    event.preventDefault()
-    event.stopPropagation()
-    triggerQuote()
-  } else if (key === 'e' && props.canSideQuestion) {
-    event.preventDefault()
-    event.stopPropagation()
-    triggerSideQuestion()
-  }
+  const action = selectionMenuShortcutAction(event, {
+    active: Boolean(active.value),
+    canQuote: props.canQuote,
+    canSideQuestion: props.canSideQuestion,
+  })
+  if (!action) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (action === 'dismiss') clearMenu()
+  else if (action === 'quote') triggerQuote()
+  else triggerSideQuestion()
 }
 
 let listeningContainer: HTMLElement | null = null

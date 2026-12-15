@@ -196,14 +196,42 @@ test('computeSelectionMenuPosition centers below, flips above near bottom, and h
   )
 })
 
+test('selectionMenuShortcutAction and shouldRefreshSelectionOnKeyUp enforce active selection and modifier rules', () => {
+  const opts = { active: true, canQuote: true, canSideQuestion: true }
+
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'Escape' }, { ...opts, active: false }), null)
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'l', metaKey: true }, { ...opts, active: false }), null)
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'e', ctrlKey: true }, { ...opts, active: false }), null)
+
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'Escape' }, opts), 'dismiss')
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'l', metaKey: true }, opts), 'quote')
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'L', ctrlKey: true }, opts), 'quote')
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'l', metaKey: true }, { ...opts, canQuote: false }), null)
+
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'e', metaKey: true }, opts), 'side-question')
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'E', ctrlKey: true }, opts), 'side-question')
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'e', ctrlKey: true }, { ...opts, canSideQuestion: false }), null)
+
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'l', metaKey: true, shiftKey: true }, opts), null)
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'e', ctrlKey: true, altKey: true }, opts), null)
+  assert.equal(textSelection.selectionMenuShortcutAction({ key: 'l' }, opts), null)
+
+  assert.equal(textSelection.shouldRefreshSelectionOnKeyUp({ key: 'Escape', shiftKey: true }), false)
+  assert.equal(textSelection.shouldRefreshSelectionOnKeyUp({ key: 'Shift' }), true)
+  assert.equal(textSelection.shouldRefreshSelectionOnKeyUp({ key: 'ArrowRight', shiftKey: true }), true)
+  assert.equal(textSelection.shouldRefreshSelectionOnKeyUp({ key: 'a', metaKey: true }), true)
+  assert.equal(textSelection.shouldRefreshSelectionOnKeyUp({ key: 'A', ctrlKey: true }), true)
+  assert.equal(textSelection.shouldRefreshSelectionOnKeyUp({ key: 'a', ctrlKey: true, altKey: true }), false)
+  assert.equal(textSelection.shouldRefreshSelectionOnKeyUp({ key: 'a' }), false)
+})
+
 test('AITextSelectionMenu and AIConversationComposer wire Quote and Side Question contracts', () => {
   assert.match(selectionMenuSource, /@mousedown\.prevent/)
   assert.match(selectionMenuSource, /data-testid="text-selection-menu"/)
   assert.match(selectionMenuSource, /data-testid="selection-quote-btn"/)
   assert.match(selectionMenuSource, /data-testid="selection-side-question-btn"/)
-  assert.match(selectionMenuSource, /key === 'l' && props\.canQuote/)
-  assert.match(selectionMenuSource, /key === 'e' && props\.canSideQuestion/)
-  assert.match(selectionMenuSource, /if \(event\.key === 'Escape'\) return/)
+  assert.match(selectionMenuSource, /selectionMenuShortcutAction\(/)
+  assert.match(selectionMenuSource, /shouldRefreshSelectionOnKeyUp\(/)
   assert.match(selectionMenuSource, /onMounted\(\(\) =>/)
   assert.match(selectionMenuSource, /cancelAnimationFrame/)
 

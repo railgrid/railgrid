@@ -30,7 +30,7 @@ import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITextSelectionMenu from '@portal/agentkit/AITextSelectionMenu.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
-import { assistantComposerPlainContent, parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
+import { assistantComposerPlainContent, MAX_AGENTKIT_COMPOSER_PARTS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
 import { welcomeFirstName as extractWelcomeFirstName } from '@portal/agentkit/welcome'
 import type { AgentWorkbenchSideQuestion } from '../agent-workbench'
 import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
@@ -1756,9 +1756,14 @@ function focusComposer(atEnd = false): void {
 }
 
 function handleQuoteSelection(quoteText: string): void {
-  const clean = quoteText.trim()
-  if (!clean || !sessionInputReady.value || !agentReady.value || steerUnsupported.value) return
-  if (composer.value?.insertQuote(clean)) return
+  const clean = Array.from(quoteText.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
+  if (!clean || !sessionInputReady.value || !agentReady.value || sending.value || steerUnsupported.value) return
+  if (composer.value) {
+    composer.value.insertQuote(clean)
+    return
+  }
+  const quoteCount = contentParts.value.filter((part) => part.type === 'quote').length
+  if (quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS || contentParts.value.length >= MAX_AGENTKIT_COMPOSER_PARTS) return
   contentParts.value = [...contentParts.value, { type: 'quote', text: clean }, { type: 'text', text: ' ' }]
   draft.value = assistantComposerPlainContent(contentParts.value)
   focusComposer(true)
@@ -2676,7 +2681,7 @@ onBeforeUnmount(() => {
               </AITranscript>
               <AITextSelectionMenu
                 :container="log"
-                :can-quote="sessionInputReady && agentReady && !steerUnsupported"
+                :can-quote="sessionInputReady && agentReady && !sending && !steerUnsupported"
                 :can-side-question="Boolean(allowBtw && !sideQuestion && sessionID)"
                 @quote="handleQuoteSelection"
                 @side-question="handleSideQuestionSelection"

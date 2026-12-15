@@ -32,7 +32,9 @@ const agentClient = await load('agentClient.ts', {
   './thread/sse': sse,
 })
 const activity = await load('thread/activity.ts', { '../agentClient': agentClient })
+const composer = await load('composer.ts')
 const threadView = await load('thread/view.ts', {
+  '../composer': composer,
   '../conversation': { formatAIMessageAuthor: () => '' },
   './reducer': { isTurnActive: () => false },
 })

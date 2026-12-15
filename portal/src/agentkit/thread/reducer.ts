@@ -22,10 +22,7 @@ import type {
   AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, Request, Session, SessionEvent, SessionSnapshot, ToolCall, ToolUI, Turn,
   TurnStatus, Usage,
 } from './types'
-import type { AgentKitComposerPart } from '../composer'
-
-const MAX_QUOTE_CHARS = 4000
-const MAX_QUOTE_CHIPS = 12
+import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
 import type { AITurnProgressStatus } from '../conversation'
 
 export interface ChatState {
@@ -449,8 +446,8 @@ export function contentPartsOf(item: Item): AgentKitComposerPart[] | undefined {
       continue
     }
     if (candidate.type === 'quote' && typeof candidate.text === 'string') {
-      const text = Array.from(candidate.text.trim()).slice(0, MAX_QUOTE_CHARS).join('').trim()
-      if (!text || quoteCount >= MAX_QUOTE_CHIPS) continue
+      const text = Array.from(candidate.text.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
+      if (!text || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) continue
       quoteCount++
       out.push({ type: 'quote', text })
     }

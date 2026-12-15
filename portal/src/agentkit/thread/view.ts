@@ -5,7 +5,7 @@
 // whether a session has finished loading, who a message is from, the reply
 // sent for a question, and where a draft is kept.
 
-import type { AgentKitAttachmentReceipt, AgentKitComposerPart } from '../composer'
+import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitAttachmentReceipt, type AgentKitComposerPart } from '../composer'
 import { formatAIMessageAuthor } from '../conversation'
 import type { ChatMessage, QuestionReply, Session, Turn } from './types'
 import { isTurnActive, type ChatState } from './reducer'
@@ -159,12 +159,10 @@ function validReceipt(value: unknown): value is AgentKitAttachmentReceipt {
 }
 
 const MAX_DRAFT_SKILLS = 8
-const MAX_QUOTE_CHARS = 4000
-const MAX_QUOTE_CHIPS = 12
 
 // normalizeParts keeps what a draft may hold: text, attachment receipts,
 // selected skill chips (capped at MAX_DRAFT_SKILLS), and quote chips (capped
-// at MAX_QUOTE_CHIPS).
+// at MAX_AGENTKIT_QUOTE_CHIPS).
 function normalizeParts(value: unknown): AgentKitComposerPart[] {
   if (!Array.isArray(value)) return []
   const seenSkills = new Set<string>()
@@ -181,8 +179,8 @@ function normalizeParts(value: unknown): AgentKitComposerPart[] {
       return [{ type: 'skill', skillID }]
     }
     if (candidate.type === 'quote' && typeof candidate.text === 'string') {
-      const text = Array.from(candidate.text.trim()).slice(0, MAX_QUOTE_CHARS).join('').trim()
-      if (!text || quoteCount >= MAX_QUOTE_CHIPS) return []
+      const text = Array.from(candidate.text.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
+      if (!text || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) return []
       quoteCount++
       return [{ type: 'quote', text }]
     }
@@ -283,8 +281,8 @@ export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): Agen
       continue
     }
     if (part.type === 'quote' && typeof part.text === 'string') {
-      const text = Array.from(part.text.trim()).slice(0, MAX_QUOTE_CHARS).join('').trim()
-      if (!text || quoteCount >= MAX_QUOTE_CHIPS) continue
+      const text = Array.from(part.text.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
+      if (!text || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) continue
       quoteCount++
       out.push({ type: 'quote', text })
     }

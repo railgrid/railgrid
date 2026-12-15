@@ -154,3 +154,37 @@ export function computeSelectionMenuPosition(
 
   return { left, top: Math.round(top), visible: true }
 }
+
+export interface SelectionKeyboardEventLike {
+  key: string
+  metaKey?: boolean
+  ctrlKey?: boolean
+  altKey?: boolean
+  shiftKey?: boolean
+}
+
+export type SelectionMenuShortcutAction = 'dismiss' | 'quote' | 'side-question'
+
+/** Map keydown events to selection toolbar actions only while a selection menu is active. */
+export function selectionMenuShortcutAction(
+  event: SelectionKeyboardEventLike,
+  options: { active: boolean; canQuote: boolean; canSideQuestion: boolean },
+): SelectionMenuShortcutAction | null {
+  if (!options.active) return null
+  if (event.key === 'Escape') return 'dismiss'
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return null
+  const key = event.key.toLowerCase()
+  if (key === 'l' && options.canQuote) return 'quote'
+  if (key === 'e' && options.canSideQuestion) return 'side-question'
+  return null
+}
+
+/** Determine whether a keyup event may have changed the active text selection. */
+export function shouldRefreshSelectionOnKeyUp(event: SelectionKeyboardEventLike): boolean {
+  if (event.key === 'Escape') return false
+  return Boolean(
+    event.shiftKey
+    || event.key === 'Shift'
+    || ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'a'),
+  )
+}
