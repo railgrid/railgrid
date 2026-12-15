@@ -42,6 +42,9 @@ limitations under the License.
 //   - /services/management/apis/management.railgrid.ai/v1alpha1/workspaceseeds
 //     GET /services/management/services/<name>/kubeconfig                         a service's kubeconfig
 //   - /services/management/services/<name>/proxy/...                          a service's workspace
+//     GET /services/management/services/<name>/exports                           a service's APIExports
+//   - /services/management/services/<name>/exports/<export>/endpoints/<i>/clusters/<cluster|*>/...
+//     its objects in the tenant workspaces, through the export's virtual workspace
 //
 // The resources are one virtual workspace, built like the tenancy and
 // extensions ones; access and services are two more, registered before it,

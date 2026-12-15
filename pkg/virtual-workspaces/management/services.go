@@ -18,10 +18,13 @@ package management
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
@@ -29,6 +32,7 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/klog/v2"
@@ -42,11 +46,21 @@ import (
 //
 //	GET /services/management/services/<name>/kubeconfig   the service's kubeconfig
 //	*   /services/management/services/<name>/proxy/...    the workspace's API, as kcp serves it
+//	GET /services/management/services/<name>/exports      the workspace's APIExports
+//	*   /services/management/services/<name>/exports/<export>/endpoints/<i>/clusters/<cluster|*>/...
+//	                                                      the export's virtual workspace: its
+//	                                                      objects in the workspaces that bind it
 //
 // proxy forwards to kcp with the hub's own credential, which administers the
 // workspace: a manager is given the whole of it, and kcp's audit log shows
 // the hub. Only the workspace of a provisioned SystemWorkspace is reachable,
 // and only API paths in it.
+//
+// exports reaches what the service's own controllers see: the objects of its
+// APIs in every tenant workspace, through the export's virtual workspace on
+// each shard (<i> indexes the endpoints the exports list returns). It is the
+// same credential and the same rules: API paths only, and no create, since
+// what lives in a tenant workspace is made there, by the tenant or a seed.
 
 const (
 	// ServicesName is the name of the virtual workspace that serves
@@ -62,6 +76,9 @@ type Services interface {
 	// SystemWorkspaceKubeconfig reads the kubeconfig the hub minted for the
 	// platform service name.
 	SystemWorkspaceKubeconfig(ctx context.Context, name string) ([]byte, error)
+	// SystemServiceExports lists the APIExports of the workspace of the
+	// platform service name with their virtual workspace URLs.
+	SystemServiceExports(ctx context.Context, name string) ([]kcp.ServiceExport, error)
 	// KCPHost is the address the hub reaches kcp by, and KCPTransport its
 	// round tripper there, carrying the hub's credential.
 	KCPHost() string
@@ -146,6 +163,10 @@ func (h *Handler) serveService(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(config)
 	case rest == "proxy" || strings.HasPrefix(rest, "proxy/"):
 		h.proxyService(w, r, name, "/"+strings.TrimPrefix(strings.TrimPrefix(rest, "proxy"), "/"))
+	case rest == "exports":
+		h.listServiceExports(w, r, name)
+	case strings.HasPrefix(rest, "exports/"):
+		h.proxyServiceExport(w, r, name, strings.TrimPrefix(rest, "exports/"))
 	default:
 		notFound()
 	}
@@ -154,17 +175,7 @@ func (h *Handler) serveService(w http.ResponseWriter, r *http.Request) {
 // proxyService forwards the request to apiPath of the workspace of the
 // platform service name, as the hub.
 func (h *Handler) proxyService(w http.ResponseWriter, r *http.Request, name, apiPath string) {
-	// A path that does not stay where it says (a dot segment, an encoded
-	// slash) is refused rather than cleaned: what is forwarded is what was
-	// checked.
-	allowed := apiPath == path.Clean(apiPath) && !strings.Contains(r.URL.EscapedPath(), "%")
-	if allowed {
-		allowed = false
-		for _, root := range proxiedRoots {
-			allowed = allowed || apiPath == root || strings.HasPrefix(apiPath, root+"/")
-		}
-	}
-	if !allowed {
+	if !apiPathAllowed(r, apiPath) {
 		writeStatus(w, apierrors.NewBadRequest("only the API of the service's workspace is reached here: "+strings.Join(proxiedRoots, ", ")))
 		return
 	}
@@ -173,6 +184,139 @@ func (h *Handler) proxyService(w http.ResponseWriter, r *http.Request, name, api
 		writeStatus(w, apierrors.NewInternalError(err))
 		return
 	}
+	h.forward(w, r, target, "/clusters/"+kcp.SystemServicePath(name)+apiPath, "Reaching the platform service's workspace failed", name)
+}
+
+// serviceExportList is what GET .../services/<name>/exports answers.
+type serviceExportList struct {
+	Items []serviceExportItem `json:"items"`
+}
+
+// serviceExportItem is one APIExport of a service. The endpoints are
+// addressed by their index: their URLs are kcp's shards, which a manager has
+// no use for.
+type serviceExportItem struct {
+	Name      string `json:"name"`
+	Endpoints int    `json:"endpoints"`
+}
+
+func (h *Handler) listServiceExports(w http.ResponseWriter, r *http.Request, name string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeStatus(w, apierrors.NewMethodNotSupported(systemWorkspacesResource, r.Method))
+		return
+	}
+	exports, err := h.services.SystemServiceExports(r.Context(), name)
+	if err != nil {
+		writeStatus(w, apierrors.NewInternalError(err))
+		return
+	}
+	list := serviceExportList{Items: make([]serviceExportItem, 0, len(exports))}
+	for _, e := range exports {
+		list.Items = append(list.Items, serviceExportItem{Name: e.Name, Endpoints: len(e.Endpoints)})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(list)
+}
+
+// apiExportsResource names an export in errors.
+var apiExportsResource = schema.GroupResource{Group: "apis.kcp.io", Resource: "apiexports"}
+
+// exportClusterName is what may follow /clusters/ on an export's virtual
+// workspace: a logical cluster, or * for every one.
+var exportClusterName = regexp.MustCompile(`^(\*|[a-z0-9][a-z0-9-]{0,62})$`)
+
+// exportMethods are what a manager may do with a tenant's objects: read and
+// change them, not create them.
+var exportMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true,
+}
+
+// exportCreates reports whether r could create an object although its method
+// is allowed: a server-side apply creates what does not exist. (A PUT does
+// not: custom resources are not created on update.)
+func exportCreates(r *http.Request) bool {
+	return r.Method == http.MethodPatch && strings.HasPrefix(r.Header.Get("Content-Type"), "application/apply-patch")
+}
+
+// proxyServiceExport forwards rest, <export>/endpoints/<i>/clusters/<cluster>/<api path>,
+// to that endpoint of the export of the platform service name, as the hub.
+func (h *Handler) proxyServiceExport(w http.ResponseWriter, r *http.Request, name, rest string) {
+	parts := strings.SplitN(rest, "/", 6)
+	if len(parts) < 6 || parts[0] == "" || parts[1] != "endpoints" || parts[3] != "clusters" || !exportClusterName.MatchString(parts[4]) {
+		writeStatus(w, apierrors.NewBadRequest("an export is reached at exports/<export>/endpoints/<i>/clusters/<cluster or *>/api or /apis"))
+		return
+	}
+	exportName, cluster, apiPath := parts[0], parts[4], "/"+parts[5]
+	index, err := strconv.Atoi(parts[2])
+	if err != nil || index < 0 {
+		writeStatus(w, apierrors.NewBadRequest("the endpoint is addressed by its index in the exports list"))
+		return
+	}
+	if !apiPathAllowed(r, apiPath) || strings.HasPrefix(apiPath, "/openapi") || strings.HasPrefix(apiPath, "/version") {
+		writeStatus(w, apierrors.NewBadRequest("only /api and /apis of the export's virtual workspace are reached here"))
+		return
+	}
+	if !exportMethods[r.Method] {
+		w.Header().Set("Allow", "GET, HEAD, PUT, PATCH, DELETE")
+		writeStatus(w, apierrors.NewMethodNotSupported(systemWorkspacesResource, r.Method))
+		return
+	}
+	if exportCreates(r) {
+		writeStatus(w, &apierrors.StatusError{ErrStatus: metav1.Status{
+			Status: metav1.StatusFailure, Code: http.StatusUnsupportedMediaType, Reason: metav1.StatusReasonUnsupportedMediaType,
+			Message: "server-side apply is not accepted here, since it creates objects that do not exist: use a merge, JSON or strategic merge patch, or PUT",
+		}})
+		return
+	}
+	exports, err := h.services.SystemServiceExports(r.Context(), name)
+	if err != nil {
+		writeStatus(w, apierrors.NewInternalError(err))
+		return
+	}
+	var endpoints []string
+	found := false
+	for _, e := range exports {
+		if e.Name == exportName {
+			endpoints, found = e.Endpoints, true
+			break
+		}
+	}
+	if !found {
+		writeStatus(w, apierrors.NewNotFound(apiExportsResource, exportName))
+		return
+	}
+	if index >= len(endpoints) {
+		writeStatus(w, apierrors.NewNotFound(apiExportsResource, exportName+" endpoint "+strconv.Itoa(index)))
+		return
+	}
+	target, err := url.Parse(endpoints[index])
+	if err != nil {
+		writeStatus(w, apierrors.NewInternalError(err))
+		return
+	}
+	h.forward(w, r, target, "/clusters/"+cluster+apiPath, "Reaching the platform service's export failed", name)
+}
+
+// apiPathAllowed reports whether apiPath is under one of proxiedRoots and
+// stays where it says: a dot segment or an escaped character is refused
+// rather than cleaned, so what is forwarded is what was checked.
+func apiPathAllowed(r *http.Request, apiPath string) bool {
+	if apiPath != path.Clean(apiPath) || strings.Contains(r.URL.EscapedPath(), "%") {
+		return false
+	}
+	for _, root := range proxiedRoots {
+		if apiPath == root || strings.HasPrefix(apiPath, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// forward sends the request to outPath under target with the hub's
+// credential and nobody's word on who is asking, and answers with kcp's
+// response minus kcp's own CORS headers.
+func (h *Handler) forward(w http.ResponseWriter, r *http.Request, target *url.URL, outPath, failure, service string) {
 	transport, err := h.services.KCPTransport()
 	if err != nil {
 		writeStatus(w, apierrors.NewInternalError(err))
@@ -180,9 +324,11 @@ func (h *Handler) proxyService(w http.ResponseWriter, r *http.Request, name, api
 	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
+		// Watches stream.
+		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host = target.Scheme, target.Host
-			pr.Out.URL.Path = target.Path + "/clusters/" + kcp.SystemServicePath(name) + apiPath
+			pr.Out.URL.Path = strings.TrimSuffix(target.Path, "/") + outPath
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = target.Host
 			// The hub's credential, and nobody's word on who is asking.
@@ -208,7 +354,7 @@ func (h *Handler) proxyService(w http.ResponseWriter, r *http.Request, name, api
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			klog.FromContext(r.Context()).Error(err, "Reaching the platform service's workspace failed", "service", name)
+			klog.FromContext(r.Context()).Error(err, failure, "service", service)
 			writeStatus(w, apierrors.NewServiceUnavailable("the service's workspace could not be reached"))
 		},
 	}

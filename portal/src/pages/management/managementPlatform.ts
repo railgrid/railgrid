@@ -96,6 +96,14 @@ function builtIn(group: string): boolean {
   return group === '' || group === 'k8s.io' || group.endsWith('.k8s.io') || group.endsWith('.kcp.io')
 }
 
+// ownResources drops what is Kubernetes' or kcp's own: what an export's
+// virtual workspace serves besides the service's APIs is what its permission
+// claims reach in the tenants' workspaces (their Secrets, say), which is not
+// the service's to show.
+export function ownResources(resources: ServiceResource[]): ServiceResource[] {
+  return resources.filter(r => !builtIn(r.group))
+}
+
 // sortResources puts the service's own APIs first, then what it is usually
 // configured with (Secrets, ConfigMaps), then the rest.
 export function sortResources(resources: ServiceResource[]): ServiceResource[] {
@@ -168,4 +176,93 @@ export async function statusMessage(resp: Response, fallback: string): Promise<s
     // Not a Status: the fallback says what was being done.
   }
   return `${fallback} (HTTP ${resp.status}).`
+}
+
+// ===== tenant objects, through an export's virtual workspace =====
+
+// TABLE asks the API server for its printer columns: the ones the resource
+// declares, so any service's kinds render without the portal knowing them.
+export const TABLE = 'application/json;as=Table;v=v1;g=meta.k8s.io, application/json'
+
+export interface ServiceExport { name: string; endpoints: number }
+
+export function exportsFrom(list: { items?: Array<{ name?: string; endpoints?: number }> | null } | null): ServiceExport[] {
+  return (list?.items ?? [])
+    .filter(item => item?.name)
+    .map(item => ({ name: item.name as string, endpoints: Math.max(0, Number(item.endpoints) || 0) }))
+}
+
+export interface TableColumn { key: string; label: string; description: string }
+
+// A row of an object in some tenant's workspace, from the endpoint (shard)
+// that served it.
+export interface TenantObjectRow {
+  key: string
+  endpoint: number
+  cluster: string
+  namespace: string
+  name: string
+  cells: Record<string, string>
+}
+
+interface ServerTable {
+  kind?: string
+  columnDefinitions?: Array<{ name?: string; description?: string; priority?: number }> | null
+  rows?: Array<{ cells?: unknown[] | null; object?: { metadata?: { name?: string; namespace?: string; annotations?: Record<string, string> | null } } }> | null
+  items?: Array<{ metadata?: { name?: string; namespace?: string; annotations?: Record<string, string> | null } }> | null
+}
+
+// The columns the portal renders itself, whatever the server prints.
+const OWN_COLUMNS = new Set(['name', 'namespace'])
+
+function columnKey(name: string): string {
+  return `c-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
+}
+
+// tableColumns are the server's printer columns a list shows by default
+// (priority 0), without the name and namespace the page renders itself.
+export function tableColumns(table: ServerTable | null): TableColumn[] {
+  return (table?.columnDefinitions ?? [])
+    .filter(c => c?.name && !(c.priority ?? 0) && !OWN_COLUMNS.has(c.name.toLowerCase()))
+    .map(c => ({ key: columnKey(c.name as string), label: c.name as string, description: c.description ?? '' }))
+}
+
+function cellText(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  return typeof value === 'object' ? JSON.stringify(value) : String(value)
+}
+
+// tableRows reads a server Table (or, from a server that ignored the Accept,
+// a plain list) into rows. Which workspace an object lives in is the
+// kcp.io/cluster annotation every object carries.
+export function tableRows(table: ServerTable | null, endpoint: number): TenantObjectRow[] {
+  const definitions = table?.columnDefinitions ?? []
+  const objects = table?.kind === 'Table'
+    ? (table.rows ?? []).map(row => ({ metadata: row?.object?.metadata, cells: row?.cells ?? [] }))
+    : (table?.items ?? []).map(item => ({ metadata: item?.metadata, cells: [] as unknown[] }))
+  return objects.map(({ metadata, cells }) => {
+    const cluster = metadata?.annotations?.['kcp.io/cluster'] ?? ''
+    const namespace = metadata?.namespace ?? ''
+    const name = metadata?.name ?? ''
+    const byKey: Record<string, string> = {}
+    definitions.forEach((c, i) => { if (c?.name) byKey[columnKey(c.name)] = cellText(cells[i]) })
+    return { key: `${endpoint}/${cluster}/${namespace}/${name}`, endpoint, cluster, namespace, name, cells: byKey }
+  })
+}
+
+// workspaceNames maps logical clusters to "Organization / Workspace" from
+// the organizations and their workspaces as the management API lists them.
+export function workspaceNames(
+  organizations: Array<{ metadata?: { name?: string }; spec?: { displayName?: string } }>,
+  workspacesByOrg: Record<string, Array<{ metadata?: { name?: string }; spec?: { displayName?: string }; status?: { clusterName?: string } }>>,
+): Record<string, string> {
+  const names: Record<string, string> = {}
+  for (const org of organizations) {
+    const orgName = org.spec?.displayName || org.metadata?.name || ''
+    for (const ws of workspacesByOrg[org.metadata?.name ?? ''] ?? []) {
+      const cluster = ws.status?.clusterName
+      if (cluster) names[cluster] = `${orgName} / ${ws.spec?.displayName || ws.metadata?.name || cluster}`
+    }
+  }
+  return names
 }

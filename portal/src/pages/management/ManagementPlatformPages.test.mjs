@@ -35,6 +35,7 @@ const load = async path => (await vite.ssrLoadModule(path)).default
 const ServicesPage = await load('/src/pages/management/ManagementServicesPage.vue')
 const SeedsPage = await load('/src/pages/management/ManagementSeedsPage.vue')
 const MeteringPage = await load('/src/pages/management/ManagementMeteringPage.vue')
+const TenantObjects = await load('/src/pages/management/ManagementServiceTenantObjects.vue')
 const { useManagementResourcesStore } = await vite.ssrLoadModule('/src/stores/managementResources.ts')
 
 const BASE = '/services/management/apis/management.railgrid.ai/v1alpha1'
@@ -130,6 +131,7 @@ test('services: an expanded ready service offers its kubeconfig, its seeds and i
   assert.match(html, new RegExp(`<code class="k-copy-value__text[^"]*">${PATH}</code>`), 'the workspace path is copyable')
   assert.match(html, /href="\/management\/seeds\?q=switchboard"/)
   assert.match(html, /Objects in the workspace/)
+  assert.match(html, /In team workspaces/, 'the tenants\' objects are one tab away')
   assert.doesNotMatch(html, /kubeconfig:|token:/, 'the credential is never rendered')
 
   html = await render(ServicesPage, pinia, { created: state => { state.expanded = 'gadgets' } })
@@ -319,4 +321,37 @@ test('metering: saving sends one merge patch to the organization\'s entitlement 
     body: { spec: { plan: 'team', overrides: [hard('agents', '50'), hard('edges', '40')] } },
   }])
   assert.equal(state.draft, null, 'the dialog closes once the entitlement is written')
+})
+
+test('services: the team workspaces tab lists objects by workspace with the server\'s columns, editable but never created', async () => {
+  const { pinia } = signIn()
+  hub({})
+  const app = createSSRApp(TenantObjects, { service: 'switchboard' })
+  app.use(pinia)
+  app.mixin({
+    created() {
+      if (this.$.parent !== null) return
+      const state = this.$.setupState
+      state.exports = [{ name: 'switchboard.railgrid.ai', endpoints: 1 }]
+      state.exportName = 'switchboard.railgrid.ai'
+      state.exportsLoaded = true
+      state.resources = [{ group: 'switchboard.railgrid.ai', version: 'v1alpha1', resource: 'requests', kind: 'Request', namespaced: true, writable: true }]
+      state.selected = 'switchboard.railgrid.ai/v1alpha1/requests'
+      state.names = { '2abc9x': 'Acme / Prod' }
+      state.printerColumns = [{ key: 'c-phase', label: 'Phase', description: '' }]
+      state.rows = [
+        { key: '0/2abc9x/default/free', endpoint: 0, cluster: '2abc9x', namespace: 'default', name: 'free', cells: { 'c-phase': 'Suspended' } },
+        { key: '0/7def0y/default/free', endpoint: 0, cluster: '7def0y', namespace: 'default', name: 'free', cells: { 'c-phase': 'Active' } },
+      ]
+      state.loaded = true
+    },
+  })
+  const html = await renderToString(app, {})
+  assert.match(html, /Acme \/ Prod/, 'a known workspace is named')
+  assert.match(html, /title="7def0y"[^>]*>7def0y</, 'an unknown one shows its cluster')
+  assert.match(html, /Phase/)
+  assert.match(html, /Suspended/)
+  assert.match(html, /aria-label="Edit free in Acme \/ Prod"/)
+  assert.match(html, /aria-label="Delete free in 7def0y"/)
+  assert.doesNotMatch(html, /New Request|Create/, 'tenant objects are not created here')
 })
