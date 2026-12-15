@@ -309,7 +309,7 @@ type CustomAddon struct {
 	// to the add-on's server in. It is used only with Database.
 	//
 	// +optional
-	// +kubebuilder:default=DATABASE_URL
+	// +kubebuilder:default=RAILGRID_ADDON_DATABASE_URL
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
 	DatabaseEnv string `json:"databaseEnv,omitempty"`

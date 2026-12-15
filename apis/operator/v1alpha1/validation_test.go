@@ -195,8 +195,8 @@ func TestPlatformAddonRules(t *testing.T) {
 	}
 	structuraldefaulting.Default(obj, crd.schema)
 	spec := obj["spec"].(map[string]any)
-	if got := spec["custom"].(map[string]any)["databaseEnv"]; got != "DATABASE_URL" {
-		t.Errorf("custom.databaseEnv defaults to %v, want DATABASE_URL", got)
+	if got := spec["custom"].(map[string]any)["databaseEnv"]; got != "RAILGRID_ADDON_DATABASE_URL" {
+		t.Errorf("custom.databaseEnv defaults to %v, want RAILGRID_ADDON_DATABASE_URL", got)
 	}
 	if got := spec["storage"].(map[string]any)["size"]; got != "10Gi" {
 		t.Errorf("storage.size defaults to %v, want 10Gi", got)

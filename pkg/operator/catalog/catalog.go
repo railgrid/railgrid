@@ -197,6 +197,11 @@ type Entry struct {
 	Settings []Setting
 	// Config maps the keys of PlatformAddon.spec.config to variables.
 	Config []ConfigKey
+	// SDK says the add-on is built on the add-on SDK
+	// (pkg/addons/sdk/addon), which reads its kubeconfig, certificate and
+	// database under fixed names (the SDK* variables) instead of names of
+	// the add-on's own.
+	SDK bool
 }
 
 const (
@@ -249,7 +254,18 @@ const (
 	// an add-on that names no port and no database variable: the API's
 	// defaults of PlatformAddon.spec.custom.
 	DefaultCustomPort        int32 = 8080
-	DefaultCustomDatabaseEnv       = "DATABASE_URL"
+	DefaultCustomDatabaseEnv       = SDKDatabaseEnv
+
+	// SDKKubeconfigEnv, SDKTLSCertEnv, SDKTLSKeyEnv, SDKKCPClientCAEnv and
+	// SDKDatabaseEnv are the variables an add-on built on the SDK reads
+	// (Entry.SDK): pkg/addons/sdk/addon's EnvKubeconfig, EnvTLSCertFile,
+	// EnvTLSKeyFile and EnvKCPClientCAFile, and pkg/addons/sdk/database's
+	// EnvURL.
+	SDKKubeconfigEnv  = "RAILGRID_ADDON_KUBECONFIG"
+	SDKTLSCertEnv     = "RAILGRID_ADDON_TLS_CERT_FILE"
+	SDKTLSKeyEnv      = "RAILGRID_ADDON_TLS_KEY_FILE"
+	SDKKCPClientCAEnv = "RAILGRID_ADDON_KCP_CLIENT_CA_FILE"
+	SDKDatabaseEnv    = "RAILGRID_ADDON_DATABASE_URL"
 
 	// KubeconfigSecretKey is the key `init --write-kubeconfig-secret` writes
 	// the server's kubeconfig under.
@@ -276,13 +292,29 @@ func (e Entry) URLEnv() string {
 	return "RAILGRID_" + e.envPrefix() + "_URL"
 }
 
+// KubeconfigEnv names the file holding the kubeconfig the server runs
+// with: ServeKubeconfigEnv, or SDKKubeconfigEnv for an add-on built on the
+// SDK.
+func (e Entry) KubeconfigEnv() string {
+	if e.SDK {
+		return SDKKubeconfigEnv
+	}
+	return ServeKubeconfigEnv
+}
+
 // TLSCertEnv and TLSKeyEnv name the certificate the serving port serves TLS
 // with. Both set, the port is HTTPS and so is the URL init registers.
 func (e Entry) TLSCertEnv() string {
+	if e.SDK {
+		return SDKTLSCertEnv
+	}
 	return "RAILGRID_" + e.envPrefix() + "_TLS_CERT_FILE"
 }
 
 func (e Entry) TLSKeyEnv() string {
+	if e.SDK {
+		return SDKTLSKeyEnv
+	}
 	return "RAILGRID_" + e.envPrefix() + "_TLS_KEY_FILE"
 }
 
@@ -290,6 +322,9 @@ func (e Entry) TLSKeyEnv() string {
 // forwards a request to the serving port (the hub's
 // --kcp-addon-client-cert-file).
 func (e Entry) KCPClientCAEnv() string {
+	if e.SDK {
+		return SDKKCPClientCAEnv
+	}
 	return "RAILGRID_" + e.envPrefix() + "_KCP_CLIENT_CA_FILE"
 }
 
@@ -362,16 +397,17 @@ type CustomInput struct {
 	Requires []string
 }
 
-// Custom is the entry of an add-on outside the catalog. Such an add-on has
-// the contract of a first-party one (init with --url and
-// --write-kubeconfig-secret, serve on one port with /readyz and /livez) and
+// Custom is the entry of an add-on outside the catalog. Such an add-on is
+// built on the add-on SDK (Entry.SDK) and has the contract of a first-party
+// one (init with --url and --write-kubeconfig-secret, serve on one port
+// with /readyz and /livez) and
 // none of the catalog's knowledge of it, so it gets what every add-on gets:
 // its kubeconfig, its serving port, kcp's public address, the probes and the
 // metrics port, the add-ons it says it requires and, when it has one, its
 // database. It has no config keys, no other listeners and no data
 // directories; everything else it reads is the user's to pass in spec.env.
 func Custom(name string, in CustomInput) Entry {
-	e := Entry{Name: name, Component: name, Port: in.Port, Requires: slices.Clone(in.Requires)}
+	e := Entry{Name: name, Component: name, Port: in.Port, Requires: slices.Clone(in.Requires), SDK: true}
 	if e.Port == 0 {
 		e.Port = DefaultCustomPort
 	}

@@ -37,4 +37,7 @@ EXPOSE 8080 9090
 # Numeric: the platform runs it with runAsNonRoot, which a named user
 # cannot be checked against.
 USER 65532:65532
-ENTRYPOINT ["/addon", "run"]
+# The binary is the entrypoint and `run` only the default command, so the
+# railgrid operator can run `init` and `serve` as the container's args.
+ENTRYPOINT ["/addon"]
+CMD ["run"]

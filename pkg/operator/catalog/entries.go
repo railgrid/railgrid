@@ -25,7 +25,7 @@ func commonSettings(e Entry) []Setting {
 				". The server's kubeconfig init writes names the same address, so it must be one the server's pod reaches.",
 		},
 		{
-			Name: ServeKubeconfigEnv, Init: true, Serve: true, Level: Required, Source: FromOperator,
+			Name: e.KubeconfigEnv(), Init: true, Serve: true, Level: Required, Source: FromOperator,
 			Description: "kubeconfig the server runs with, which init wrote. init reads it too, before " + InitKubeconfigEnv +
 				", so it is left unset there. Unset for serve, the add-on falls back to the pod's own cluster, which is never right.",
 		},

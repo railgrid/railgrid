@@ -193,7 +193,7 @@ func (r *Reconciler) reconcileHosted(ctx context.Context, p *pass) (step, error)
 	// The hub has its own kubeconfig, port and metrics listener; the
 	// add-on's kubeconfig is a flag of the hub's.
 	env = slices.DeleteFunc(env, func(v corev1.EnvVar) bool {
-		return v.Name == catalog.ServeKubeconfigEnv || v.Name == catalog.PortEnv || v.Name == catalog.MetricsEnv
+		return v.Name == entry.KubeconfigEnv() || v.Name == catalog.PortEnv || v.Name == catalog.MetricsEnv
 	})
 	// A hosted add-on runs at the hub's replica count, and its durable
 	// files outlive no hub rollout but on its ReadWriteMany volume: an

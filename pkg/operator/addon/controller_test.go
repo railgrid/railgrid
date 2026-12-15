@@ -1604,8 +1604,11 @@ func TestCustomAddon(t *testing.T) {
 	container := deployment.Spec.Template.Spec.Containers[0]
 	env := envOf(container)
 	if env[catalog.PortEnv].Value != "9000" || env[catalog.ExternalURLEnv].Value != "https://api.example.com" ||
-		env[catalog.ServeKubeconfigEnv].Value == "" {
+		env[catalog.SDKKubeconfigEnv].Value == "" || env[catalog.SDKTLSCertEnv].Value == "" || env[catalog.SDKKCPClientCAEnv].Value == "" {
 		t.Fatalf("common settings: %+v", container.Env)
+	}
+	if _, set := env[catalog.ServeKubeconfigEnv]; set {
+		t.Fatalf("a custom add-on is built on the SDK, which does not read %s: %+v", catalog.ServeKubeconfigEnv, container.Env)
 	}
 	if ref := env["MY_DATABASE"].ValueFrom; ref == nil || ref.SecretKeyRef.Name != "my-db" {
 		t.Fatalf("MY_DATABASE %+v", env["MY_DATABASE"])

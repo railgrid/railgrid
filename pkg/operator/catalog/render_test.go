@@ -14,6 +14,9 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/addon"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/database"
 )
 
 // lines is env as text, one variable a line: NAME=value, or where the value
@@ -624,7 +627,7 @@ func TestCustom(t *testing.T) {
 		t.Fatal(err)
 	}
 	diff(t, env, []string{
-		"RAILGRID_PROVIDER_KUBECONFIG=" + kubeconfig,
+		addon.EnvKubeconfig + "=" + kubeconfig,
 		"PORT=8080",
 		"RAILGRID_HUB_EXTERNAL_URL=" + external,
 		"MINE=x",
@@ -658,7 +661,7 @@ func TestCustom(t *testing.T) {
 		t.Fatal(err)
 	}
 	diff(t, env, []string{
-		"RAILGRID_PROVIDER_KUBECONFIG=" + kubeconfig,
+		addon.EnvKubeconfig + "=" + kubeconfig,
 		"PORT=9000",
 		"MY_DB=<secret mine-database/url>",
 	})
@@ -679,6 +682,48 @@ func TestCustom(t *testing.T) {
 	requires[0] = "code"
 	if entry.Requires[0] != "edges" {
 		t.Error("Custom kept the caller's slice")
+	}
+}
+
+// TestCustomReadsTheSDKVariables holds a custom add-on's environment to the
+// names the add-on SDK reads, and the catalog's own add-ons to theirs.
+func TestCustomReadsTheSDKVariables(t *testing.T) {
+	for got, want := range map[string]string{
+		SDKKubeconfigEnv:  addon.EnvKubeconfig,
+		SDKTLSCertEnv:     addon.EnvTLSCertFile,
+		SDKTLSKeyEnv:      addon.EnvTLSKeyFile,
+		SDKKCPClientCAEnv: addon.EnvKCPClientCAFile,
+		SDKDatabaseEnv:    database.EnvURL,
+		PortEnv:           addon.EnvPort,
+	} {
+		if got != want {
+			t.Errorf("the operator passes %s where the SDK reads %s", got, want)
+		}
+	}
+
+	custom := Custom("my-addon", CustomInput{Database: true})
+	env, err := custom.ServeEnv(ServeInput{
+		KubeconfigPath:  "/etc/railgrid/kubeconfig/kubeconfig",
+		TLSCertFile:     "/etc/railgrid/tls/tls.crt",
+		TLSKeyFile:      "/etc/railgrid/tls/tls.key",
+		KCPClientCAFile: "/etc/railgrid/tls/ca.crt",
+		Database:        databaseSecret("my-addon-database"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff(t, env, []string{
+		addon.EnvKubeconfig + "=/etc/railgrid/kubeconfig/kubeconfig",
+		"PORT=8080",
+		addon.EnvTLSCertFile + "=/etc/railgrid/tls/tls.crt",
+		addon.EnvTLSKeyFile + "=/etc/railgrid/tls/tls.key",
+		addon.EnvKCPClientCAFile + "=/etc/railgrid/tls/ca.crt",
+		database.EnvURL + "=<secret my-addon-database/url>",
+	})
+
+	edges, _ := Get("edges")
+	if edges.SDK || edges.KubeconfigEnv() != ServeKubeconfigEnv || edges.TLSCertEnv() != "RAILGRID_EDGES_TLS_CERT_FILE" {
+		t.Errorf("edges reads %s and %s", edges.KubeconfigEnv(), edges.TLSCertEnv())
 	}
 }
 

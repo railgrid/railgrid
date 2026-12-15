@@ -54,7 +54,9 @@ reconcilers. `$URL` is where kcp reaches the server; serving verbs also needs
 
 `make image` builds the container locally. CI (`.github/workflows/build.yaml`)
 pushes `ghcr.io/<owner>/<repo>/addon` tagged `sha-<commit>` and `latest` on
-`main`, and `<tag>` on `v*` tags. The image runs `addon run`.
+`main`, and `<tag>` on `v*` tags. The image runs `addon run` by default; its
+entrypoint is the binary alone, so the railgrid operator runs `addon init` and
+`addon serve` from the same image.
 
 ## Dependencies
 
