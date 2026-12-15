@@ -65,8 +65,16 @@ func (m *Manager) Check() error { return m.provider.Check() }
 // until ctx ends, and returns it. config is the add-on's own, for its
 // workspace.
 func Start(ctx context.Context, config *rest.Config, exportName string, scheme *runtime.Scheme) (*Manager, error) {
+	return StartWith(ctx, config, exportName, apiexportprovider.Options{Scheme: scheme})
+}
+
+// StartWith is Start with the APIExport provider's options, for an add-on
+// that watches its export's endpoints differently (EndpointCAData). Its
+// Scheme is the manager's too.
+func StartWith(ctx context.Context, config *rest.Config, exportName string, opts apiexportprovider.Options) (*Manager, error) {
 	ctrl.SetLogger(klog.NewKlogr())
-	provider, err := apiexportprovider.New(config, exportName, apiexportprovider.Options{Scheme: scheme})
+	scheme := opts.Scheme
+	provider, err := apiexportprovider.New(config, exportName, opts)
 	if err != nil {
 		return nil, fmt.Errorf("creating the APIExport provider: %w", err)
 	}

@@ -64,6 +64,9 @@ func (r *Reconciler) syncAddonServer(ctx context.Context, ws *tenancyv1alpha1.Wo
 	options := r.kubeconfig
 	// The server signs in as its ServiceAccount whatever people sign in with.
 	options.OIDCIssuerURL, options.OIDCClientID, options.OIDCScopes = "", "", nil
+	// The server watches its export on each shard directly, at the address
+	// the endpoint slice names: it needs the shards' certificate authority.
+	options.ShardsCluster = extensionsv1alpha1.ServerKubeconfigShardsCluster
 	config, err := options.Write(ws.Name, cluster, token)
 	if err != nil {
 		return fmt.Errorf("writing the add-on server's kubeconfig: %w", err)

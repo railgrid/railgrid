@@ -70,3 +70,50 @@ func TestWriteOIDC(t *testing.T) {
 		t.Errorf("exec: %s %s", user.Exec.Command, got)
 	}
 }
+
+func TestWriteShardsCluster(t *testing.T) {
+	ca := []byte("-----BEGIN CERTIFICATE-----\nshards\n-----END CERTIFICATE-----\n")
+	data, err := Options{ExternalURL: "https://kcp.example.com", ShardsCluster: "kcp-shards", ShardsCAData: ca}.Write("addon", "abc123", "s3cret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := clientcmd.Load(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The current context still verifies the public address against the
+	// system roots.
+	if got := config.Clusters["addon"]; len(got.CertificateAuthorityData) != 0 {
+		t.Errorf("current cluster has a certificate authority: %+v", got)
+	}
+	shards := config.Clusters["kcp-shards"]
+	if shards == nil || string(shards.CertificateAuthorityData) != string(ca) {
+		t.Fatalf("shards cluster: %+v", shards)
+	}
+	for name, context := range config.Contexts {
+		if context.Cluster == "kcp-shards" {
+			t.Errorf("context %s uses the shards cluster", name)
+		}
+	}
+	if err := clientcmd.Validate(*config); err != nil {
+		t.Errorf("invalid kubeconfig: %v", err)
+	}
+
+	// Without a certificate authority, or without a name, nothing is added.
+	for _, o := range []Options{
+		{ExternalURL: "https://kcp.example.com", ShardsCluster: "kcp-shards"},
+		{ExternalURL: "https://kcp.example.com", ShardsCAData: ca},
+	} {
+		data, err := o.Write("addon", "abc123", "s3cret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		config, err := clientcmd.Load(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(config.Clusters) != 1 {
+			t.Errorf("%+v: clusters %v", o, config.Clusters)
+		}
+	}
+}

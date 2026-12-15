@@ -502,13 +502,17 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 	// The add-on's reach into the workspaces that bound it, as itself, from
 	// every replica: the verbs act through it, and kcp is asked about
 	// callers through it.
-	clusters, err := workspaces.Start(ctx, config, a.exportName(), scheme)
+	shardsCA, err := endpointCA()
+	if err != nil {
+		return fmt.Errorf("reading kcp's shards' certificate authority: %w", err)
+	}
+	clusters, err := workspaces.StartWith(ctx, config, a.exportName(), apiexportprovider.Options{Scheme: scheme, EndpointCAData: shardsCA})
 	if err != nil {
 		return err
 	}
 	ready.Attach("workspaces", clusters)
 	if len(a.Controllers) > 0 {
-		a.startControllers(ctx, config, scheme, ready)
+		a.startControllers(ctx, config, shardsCA, scheme, ready)
 	}
 
 	certFile, keyFile, clientCA := os.Getenv(EnvTLSCertFile), os.Getenv(EnvTLSKeyFile), os.Getenv(EnvKCPClientCAFile)
@@ -623,11 +627,11 @@ func (a Addon) handler(clients *workspaces.Dynamic, reviewer *virtualworkspace.R
 // startControllers runs the reconcilers under leader election until ctx
 // ends. The manager is rebuilt for each term: a stopped controller-runtime
 // manager cannot be started again.
-func (a Addon) startControllers(ctx context.Context, config *rest.Config, scheme *runtime.Scheme, ready *vwhealth.Readiness) {
+func (a Addon) startControllers(ctx context.Context, config *rest.Config, shardsCA []byte, scheme *runtime.Scheme, ready *vwhealth.Readiness) {
 	ctrl.SetLogger(klog.NewKlogr())
 	log := klog.Background().WithName(a.Name + "-controllers")
 	term := func(ctx context.Context) error {
-		provider, err := apiexportprovider.New(config, a.exportName(), apiexportprovider.Options{Scheme: scheme})
+		provider, err := apiexportprovider.New(config, a.exportName(), apiexportprovider.Options{Scheme: scheme, EndpointCAData: shardsCA})
 		if err != nil {
 			return fmt.Errorf("creating the APIExport provider: %w", err)
 		}
@@ -726,14 +730,54 @@ func waitForKCP(ctx context.Context, config *rest.Config) error {
 
 // loadConfig is the add-on's own kcp credential, for its workspace.
 func loadConfig() (*rest.Config, error) {
+	name, path := kubeconfigPath()
+	if path == "" {
+		return nil, fmt.Errorf("no kubeconfig: set %s to the kubeconfig of the add-on's identity in its workspace", EnvKubeconfig)
+	}
+	config, err := clientcmd.BuildConfigFromFlags("", path)
+	if err != nil {
+		return nil, fmt.Errorf("%s=%s: %w", name, path, err)
+	}
+	return config, nil
+}
+
+// kubeconfigPath is the add-on's kubeconfig file and the variable naming it:
+// EnvKubeconfig, else KUBECONFIG. Empty when neither is set.
+func kubeconfigPath() (name, path string) {
 	for _, name := range []string{EnvKubeconfig, "KUBECONFIG"} {
 		if path := os.Getenv(name); path != "" {
-			config, err := clientcmd.BuildConfigFromFlags("", path)
-			if err != nil {
-				return nil, fmt.Errorf("%s=%s: %w", name, path, err)
-			}
-			return config, nil
+			return name, path
 		}
 	}
-	return nil, fmt.Errorf("no kubeconfig: set %s to the kubeconfig of the add-on's identity in its workspace", EnvKubeconfig)
+	return "", ""
+}
+
+// endpointCA is the certificate authority of kcp's shards, from the
+// cluster extensionsv1alpha1.ServerKubeconfigShardsCluster of the add-on's
+// kubeconfig: what the hub writes for an add-on server. The add-on watches
+// its export at each shard's own address, which the endpoint slice names;
+// its current context may reach kcp at a public address verified otherwise.
+// nil when the kubeconfig has no such cluster.
+func endpointCA() ([]byte, error) {
+	name, path := kubeconfigPath()
+	if path == "" {
+		return nil, nil
+	}
+	raw, err := clientcmd.LoadFromFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s=%s: %w", name, path, err)
+	}
+	if err := clientcmd.ResolveLocalPaths(raw); err != nil {
+		return nil, fmt.Errorf("%s=%s: %w", name, path, err)
+	}
+	shards := raw.Clusters[extensionsv1alpha1.ServerKubeconfigShardsCluster]
+	switch {
+	case shards == nil:
+		return nil, nil
+	case len(shards.CertificateAuthorityData) > 0:
+		return shards.CertificateAuthorityData, nil
+	case shards.CertificateAuthority != "":
+		return os.ReadFile(shards.CertificateAuthority)
+	}
+	return nil, nil
 }

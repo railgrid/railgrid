@@ -383,3 +383,42 @@ func TestOptionsDefaults(t *testing.T) {
 	}
 	var _ metav1.Object = slice() // keep the fixture honest about its shape
 }
+
+func TestEndpointConfigVerifiesShardsAgainstEndpointCA(t *testing.T) {
+	shardsCA := []byte("shards-ca")
+	base := &rest.Config{
+		Host:            "https://api.example.com/clusters/abc",
+		BearerToken:     "token",
+		TLSClientConfig: rest.TLSClientConfig{CAFile: "/public-ca.crt", ServerName: "api.example.com"},
+	}
+	shard := "https://root-kcp.platform.svc:6443/services/apiexport/abc/export"
+
+	cfg := endpointConfig(base, shard, shardsCA)
+	if cfg.Host != shard || cfg.BearerToken != "token" {
+		t.Errorf("host %q token %q", cfg.Host, cfg.BearerToken)
+	}
+	if string(cfg.CAData) != "shards-ca" || cfg.CAFile != "" || cfg.ServerName != "" || cfg.Insecure {
+		t.Errorf("shard TLS: %+v", cfg.TLSClientConfig)
+	}
+	if base.Host != "https://api.example.com/clusters/abc" || base.CAFile != "/public-ca.crt" {
+		t.Errorf("base config changed: %+v", base)
+	}
+
+	// An endpoint on the config's own host keeps its verification.
+	same := endpointConfig(base, "https://api.example.com/services/apiexport/abc/export", shardsCA)
+	if same.CAFile != "/public-ca.crt" || len(same.CAData) != 0 || same.ServerName != "api.example.com" {
+		t.Errorf("same host TLS: %+v", same.TLSClientConfig)
+	}
+
+	// Without an endpoint CA, every endpoint keeps the config's.
+	none := endpointConfig(base, shard, nil)
+	if none.CAFile != "/public-ca.crt" || len(none.CAData) != 0 {
+		t.Errorf("no endpoint CA TLS: %+v", none.TLSClientConfig)
+	}
+
+	// A config that skipped verification verifies the shard once it has a CA.
+	insecure := endpointConfig(&rest.Config{Host: "https://api.example.com", TLSClientConfig: rest.TLSClientConfig{Insecure: true}}, shard, shardsCA)
+	if insecure.Insecure || string(insecure.CAData) != "shards-ca" {
+		t.Errorf("insecure base TLS: %+v", insecure.TLSClientConfig)
+	}
+}

@@ -87,6 +87,15 @@ const (
 	ServerKubeconfigNamespace = "default"
 	// ServerKubeconfigKey is the key of the kubeconfig in its Secrets.
 	ServerKubeconfigKey = "kubeconfig"
+	// ServerKubeconfigShardsCluster names a second cluster of the server's
+	// kubeconfig, besides its current context. Its certificate authority is
+	// the one kcp's shards serve with. The current context reaches kcp at its
+	// public address, verified against the system roots. The APIExport's
+	// endpoint slice names each shard by its own address instead, and the
+	// server watches those directly: one shard's virtual workspace serves
+	// only the workspaces on that shard. Absent, the endpoint URLs are
+	// verified like the current context.
+	ServerKubeconfigShardsCluster = "kcp-shards"
 	// ServerKubeconfigLabel marks a copy of a server's kubeconfig the hub
 	// wrote into a team workspace. AddonLabel names the add-on.
 	ServerKubeconfigLabel = "extensions.railgrid.ai/server-kubeconfig"

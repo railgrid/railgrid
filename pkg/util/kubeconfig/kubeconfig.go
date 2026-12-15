@@ -48,6 +48,13 @@ type Options struct {
 	// CAData is the certificate authority ExternalURL is verified against.
 	// Empty leaves it to the reader's own roots.
 	CAData []byte
+	// ShardsCluster and ShardsCAData add a second cluster, named
+	// ShardsCluster, holding the certificate authority kcp's shards serve
+	// with. A client that dials the shards directly (an add-on server
+	// watching its APIExport's endpoint slice) verifies them against it;
+	// the current context does not use it. Either empty adds nothing.
+	ShardsCluster string
+	ShardsCAData  []byte
 }
 
 // Write renders a kubeconfig for the kcp logical cluster clusterName; empty
@@ -85,5 +92,9 @@ func (o Options) Write(name, clusterName, token string) ([]byte, error) {
 	config.AuthInfos[name] = auth
 	config.Contexts[name] = &clientcmdapi.Context{Cluster: name, AuthInfo: name}
 	config.CurrentContext = name
+	if o.ShardsCluster != "" && o.ShardsCluster != name && len(o.ShardsCAData) > 0 {
+		// No context names it: only its certificate authority is read.
+		config.Clusters[o.ShardsCluster] = &clientcmdapi.Cluster{Server: server, CertificateAuthorityData: o.ShardsCAData}
+	}
 	return clientcmd.Write(*config)
 }
