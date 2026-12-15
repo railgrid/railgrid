@@ -163,3 +163,77 @@ test('a service row reads the SystemWorkspace', () => {
   const failing = api.serviceRow({ metadata: { name: 'x', deletionTimestamp: 'now' }, status: { conditions: [{ type: 'Ready', status: 'False', message: 'a workspace of that name exists' }] } })
   assert.deepEqual([failing.readiness, failing.readinessMessage, failing.deleting], ['Not ready', 'a workspace of that name exists', true])
 })
+
+test('an export is addressed per endpoint and cluster, and the wildcard stays a wildcard', () => {
+  assert.equal(api.serviceExportsURL('switchboard'), '/services/management/services/switchboard/exports')
+  assert.equal(
+    api.serviceExportURL('switchboard', 'switchboard.railgrid.ai', 1, '*', '/apis'),
+    '/services/management/services/switchboard/exports/switchboard.railgrid.ai/endpoints/1/clusters/*/apis',
+  )
+  assert.equal(
+    api.serviceExportURL('switchboard', 'switchboard.railgrid.ai', 0, '2abc9x', '/apis/g/v1/namespaces/default/requests/free'),
+    '/services/management/services/switchboard/exports/switchboard.railgrid.ai/endpoints/0/clusters/2abc9x/apis/g/v1/namespaces/default/requests/free',
+  )
+})
+
+test('exports are read with their endpoint counts', () => {
+  assert.deepEqual(platform.exportsFrom({ items: [{ name: 'a', endpoints: 2 }, { name: '' }, { name: 'b' }] }), [
+    { name: 'a', endpoints: 2 },
+    { name: 'b', endpoints: 0 },
+  ])
+  assert.deepEqual(platform.exportsFrom(null), [])
+})
+
+test('tenant objects show only the service\'s own kinds, not what its claims reach', () => {
+  const resources = [
+    { group: '', version: 'v1', resource: 'secrets' },
+    { group: 'rbac.authorization.k8s.io', version: 'v1', resource: 'roles' },
+    { group: 'apis.kcp.io', version: 'v1alpha2', resource: 'apibindings' },
+    { group: 'switchboard.railgrid.ai', version: 'v1alpha1', resource: 'requests' },
+  ]
+  assert.deepEqual(platform.ownResources(resources).map(r => r.resource), ['requests'])
+})
+
+test('a server Table becomes rows with their workspace and the printer columns', () => {
+  const table = {
+    kind: 'Table',
+    columnDefinitions: [
+      { name: 'Name', priority: 0 },
+      { name: 'Policy', priority: 0, description: 'spec.policy' },
+      { name: 'Phase', priority: 0 },
+      { name: 'Used', priority: 0 },
+      { name: 'Hidden', priority: 1 },
+    ],
+    rows: [
+      { cells: ['free', 'free', 'Suspended', 2000000, 'x'], object: { metadata: { name: 'free', namespace: 'default', annotations: { 'kcp.io/cluster': '2abc9x' } } } },
+      { cells: ['free', 'corp', 'Active', null, 'x'], object: { metadata: { name: 'free', namespace: 'default', annotations: { 'kcp.io/cluster': '7def0y' } } } },
+    ],
+  }
+  assert.deepEqual(platform.tableColumns(table).map(c => c.label), ['Policy', 'Phase', 'Used'])
+  const rows = platform.tableRows(table, 1)
+  assert.equal(rows.length, 2)
+  assert.deepEqual(
+    { key: rows[0].key, endpoint: rows[0].endpoint, cluster: rows[0].cluster, namespace: rows[0].namespace, name: rows[0].name },
+    { key: '1/2abc9x/default/free', endpoint: 1, cluster: '2abc9x', namespace: 'default', name: 'free' },
+  )
+  assert.equal(rows[0].cells['c-phase'], 'Suspended')
+  assert.equal(rows[0].cells['c-used'], '2000000')
+  assert.equal(rows[1].cells['c-used'], '', 'an empty cell is empty, not "null"')
+  assert.notEqual(rows[0].key, rows[1].key, 'the same name in two workspaces is two rows')
+
+  // A server that ignores the Table Accept answers a list.
+  const plain = platform.tableRows({ kind: 'RequestList', items: [{ metadata: { name: 'x', annotations: { 'kcp.io/cluster': 'c1' } } }] }, 0)
+  assert.deepEqual(plain.map(r => [r.cluster, r.name]), [['c1', 'x']])
+  assert.deepEqual(platform.tableColumns({ kind: 'RequestList' }), [])
+})
+
+test('logical clusters are named by their organization and workspace', () => {
+  const names = platform.workspaceNames(
+    [{ metadata: { name: 'org-1' }, spec: { displayName: 'Acme' } }, { metadata: { name: 'org-2' } }],
+    {
+      'org-1': [{ metadata: { name: 'ws-1' }, spec: { displayName: 'Prod' }, status: { clusterName: '2abc9x' } }, { metadata: { name: 'ws-pending' } }],
+      'org-2': [{ metadata: { name: 'ws-2' }, status: { clusterName: '7def0y' } }],
+    },
+  )
+  assert.deepEqual(names, { '2abc9x': 'Acme / Prod', '7def0y': 'org-2 / ws-2' })
+})

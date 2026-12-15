@@ -227,6 +227,19 @@ export function serviceProxyURL(name: string, apiPath: string): string {
   return `${MANAGEMENT_API}/services/${encoded(name)}/proxy${apiPath}`
 }
 
+// serviceExportsURL lists the APIExports of the workspace of the platform
+// service name, each with how many virtual workspace endpoints (shards) it has.
+export function serviceExportsURL(name: string): string {
+  return `${MANAGEMENT_API}/services/${encoded(name)}/exports`
+}
+
+// serviceExportURL addresses apiPath (/api/v1/…, /apis/…) of one endpoint of
+// an export's virtual workspace, in the logical cluster named, or in every
+// one with '*'. The hub forwards reads, updates and deletes, not creates.
+export function serviceExportURL(name: string, exportName: string, endpoint: number, cluster: string, apiPath: string): string {
+  return `${MANAGEMENT_API}/services/${encoded(name)}/exports/${encoded(exportName)}/endpoints/${endpoint}/clusters/${cluster === '*' ? '*' : encoded(cluster)}${apiPath}`
+}
+
 // ===== objects → rows =====
 
 // readiness reads the Ready condition. An organization without one has not

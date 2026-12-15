@@ -20,6 +20,8 @@ import { seedsOfService, serviceKubeconfigURL, systemWorkspacesURL, type Readine
 import { useManagementResourcesStore } from '@/stores/managementResources'
 import ManagementSectionHeader from './ManagementSectionHeader.vue'
 import ManagementServiceObjects from './ManagementServiceObjects.vue'
+import ManagementServiceTenantObjects from './ManagementServiceTenantObjects.vue'
+import Tabs from '@/portalkit/Tabs.vue'
 import { countLabel, matchingCount, queryParam } from './managementList'
 import { nameProblem, serviceManifest, statusMessage } from './managementPlatform'
 
@@ -31,6 +33,16 @@ const route = useRoute()
 const query = ref(queryParam(route.query.q))
 watch(() => route.query.q, value => { query.value = queryParam(value) })
 const expanded = ref<string | null>(null)
+
+// What an expanded service shows of its objects: its own workspace's (what it
+// is configured with) or the team workspaces' (what its APIs hold there).
+type ObjectTab = 'workspace' | 'tenants'
+const objectTab = ref<ObjectTab>('workspace')
+const objectTabs = [
+  { id: 'workspace', label: 'Objects in the workspace' },
+  { id: 'tenants', label: 'In team workspaces' },
+] as const
+watch(expanded, () => { objectTab.value = 'workspace' })
 const detailsPrefix = `management-service-${useId()}`
 
 const name = ref('')
@@ -281,8 +293,17 @@ onMounted(refresh)
                   </template>
                 </div>
                 <div class="min-w-0">
-                  <h3 class="k-eyebrow mb-2">Objects in the workspace</h3>
-                  <ManagementServiceObjects :service="String(row.name)" />
+                  <Tabs
+                    :tabs="objectTabs"
+                    :active="objectTab"
+                    variant="secondary"
+                    :aria-label="`Objects of ${String(row.name)}`"
+                    @select="(id) => { objectTab = id as ObjectTab }"
+                  />
+                  <div class="mt-3">
+                    <ManagementServiceObjects v-if="objectTab === 'workspace'" :service="String(row.name)" />
+                    <ManagementServiceTenantObjects v-else :service="String(row.name)" />
+                  </div>
                 </div>
               </template>
             </div>
