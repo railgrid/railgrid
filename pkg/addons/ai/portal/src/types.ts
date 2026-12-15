@@ -181,3 +181,8 @@ export interface HarnessModelCatalogEntry {
   reasoningEfforts?: string[]
   defaultReasoningEffort?: string
 }
+
+export interface EdgeHarnessCatalog {
+  models: Record<string, HarnessModelCatalogEntry[]>
+  settlingProviders: string[]
+}

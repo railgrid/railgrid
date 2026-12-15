@@ -34,7 +34,10 @@ const provider = computed(() => (providers.value.value ?? []).find(p => p.name =
 const harness = computed(() => isHarness(provider.value?.type))
 const edgeHarnessModels = useRead(
   () => api.listEdgeHarnessModels(),
-  catalog => harness.value && (catalog[provider.value?.type ?? '']?.length ?? 0) === 0,
+  catalog => {
+    const type = provider.value?.type ?? ''
+    return harness.value && (catalog.models[type]?.length ?? 0) === 0 && catalog.settlingProviders.includes(type)
+  },
 )
 const notFound = computed(() => !!read.error.value && /not found/i.test(read.error.value))
 const label = computed(() => m.value?.displayName || props.name)
@@ -56,7 +59,7 @@ watch(m, value => {
 const changed = computed(() => !!m.value && !!draft.value && (modelID.value.trim() !== m.value.model || JSON.stringify(draft.value) !== JSON.stringify(draftOf(m.value))))
 const edgeEntries = computed(() => {
   if (!harness.value || !provider.value) return []
-  return edgeHarnessModels.value.value?.[provider.value.type] ?? []
+  return edgeHarnessModels.value.value?.models[provider.value.type] ?? []
 })
 const edgeEffortOptions = computed(() => edgeEntries.value.find(entry => entry.id === modelID.value.trim())?.reasoningEfforts)
 const options = computed(() => {

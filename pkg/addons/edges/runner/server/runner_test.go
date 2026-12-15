@@ -1107,9 +1107,9 @@ func TestStartWithReasoningEffortDoesNotProbeHostAuth(t *testing.T) {
 
 type modelCatalogRefreshingAdapter struct {
 	fakeAdapter
-	state       atomic.Pointer[string]
-	modelsErr   atomic.Bool
-	modelCalls  atomic.Int32
+	state      atomic.Pointer[string]
+	modelsErr  atomic.Bool
+	modelCalls atomic.Int32
 }
 
 func (a *modelCatalogRefreshingAdapter) Probe(context.Context) (harness.Info, error) {

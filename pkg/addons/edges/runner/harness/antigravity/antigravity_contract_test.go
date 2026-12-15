@@ -52,10 +52,20 @@ func runFakeAgy(args []string) int {
 		return 0
 	}
 	scenario := os.Getenv("FAKE_AGY_SCENARIO")
+	stateDir := os.Getenv("FAKE_AGY_STATE_DIR")
 	if len(args) > 0 && args[0] == "models" {
+		if stateDir != "" {
+			if prev, _ := os.ReadFile(filepath.Join(stateDir, "models-calls")); true {
+				_ = os.WriteFile(filepath.Join(stateDir, "models-calls"), append(prev, 'x'), 0o600)
+			}
+		}
 		if scenario == "probe-login-required" {
 			fmt.Fprintln(os.Stderr, "Error: Please sign in to view available models.")
 			return 1
+		}
+		if scenario == "models-empty" {
+			fmt.Println("Fetching available models...")
+			return 0
 		}
 		fmt.Println("Fetching available models...")
 		fmt.Println("gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)")
@@ -65,7 +75,6 @@ func runFakeAgy(args []string) int {
 		fmt.Println("gemini-pro-orchestrator-neon\tOrchestrator (Neon)")
 		return 0
 	}
-	stateDir := os.Getenv("FAKE_AGY_STATE_DIR")
 	if stateDir != "" {
 		_ = os.WriteFile(filepath.Join(stateDir, "args.json"), mustMarshal(args), 0o600)
 		_ = os.WriteFile(filepath.Join(stateDir, "env.json"), mustMarshal(os.Environ()), 0o600)
@@ -1197,6 +1206,31 @@ func TestIteration1RegressionFixes(t *testing.T) {
 		}
 		if refreshed, err := catProber.ProbeModels(context.Background()); err != nil || len(refreshed) != 2 || refreshed[0].ID != "gemini-4-hydrogen" {
 			t.Fatalf("expired model catalog should re-probe after ProbeHostAuth, got %+v, err=%v", refreshed, err)
+		}
+	})
+
+	t.Run("ProbeModels caches legitimately empty catalog", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "models-empty")
+		home := t.TempDir()
+		adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: true})
+		info, err := adapter.Probe(context.Background())
+		if err != nil {
+			t.Fatalf("Probe: %v", err)
+		}
+		if info.HostAuth != hostAuthReady || len(info.Models) != 0 {
+			t.Fatalf("info = %+v, want ready with 0 models", info)
+		}
+		catProber := adapter.(harness.ModelCatalogProber)
+		models, err := catProber.ProbeModels(context.Background())
+		if err != nil || len(models) != 0 {
+			t.Fatalf("ProbeModels = (%+v, %v), want (empty, nil)", models, err)
+		}
+		calls, err := os.ReadFile(filepath.Join(stateDir, "models-calls"))
+		if err != nil {
+			t.Fatalf("read models-calls: %v", err)
+		}
+		if len(calls) != 1 {
+			t.Fatalf("models probe invoked %d times, want 1 (cached empty catalog)", len(calls))
 		}
 	})
 }

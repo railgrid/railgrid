@@ -27,7 +27,10 @@ const providers = useRead(() => api.listProviders(), undefined, ['modelproviders
 const models = useRead(() => api.listModels(), undefined, ['models'])
 const edgeHarnessModels = useRead(
   () => api.listEdgeHarnessModels(),
-  catalog => harness.value && (catalog[connection.value?.type ?? '']?.length ?? 0) === 0,
+  catalog => {
+    const type = connection.value?.type ?? ''
+    return harness.value && (catalog.models[type]?.length ?? 0) === 0 && catalog.settlingProviders.includes(type)
+  },
 )
 
 const selected = ref(props.provider ?? '')
@@ -80,7 +83,7 @@ watch(selected, (_next, prev) => {
 
 const edgeCatalogEntries = computed(() => {
   if (!harness.value || !connection.value) return []
-  return edgeHarnessModels.value.value?.[connection.value.type] ?? []
+  return edgeHarnessModels.value.value?.models[connection.value.type] ?? []
 })
 const edgeCatalogById = computed(() => new Map(edgeCatalogEntries.value.map(entry => [entry.id, entry])))
 function defaultDisplayNameFor(id: string): string {
@@ -286,7 +289,7 @@ const submitLabel = computed(() => {
 })
 function connectionModelCountLabel(conn: ModelProvider): string {
   if (!isHarness(conn.type)) return `${conn.models.length} models`
-  const discovered = new Set([...conn.models, ...(edgeHarnessModels.value.value?.[conn.type] ?? []).map(m => m.id)])
+  const discovered = new Set([...conn.models, ...(edgeHarnessModels.value.value?.models[conn.type] ?? []).map(m => m.id)])
   return discovered.size > 0 ? `${discovered.size} models` : 'Harness'
 }
 </script>

@@ -36,7 +36,7 @@ const modelBrandMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(modelBrandSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(modelBrandMod, modelBrandMod.exports)
-const { detectAIModelBrand, isHarnessProviderType } = modelBrandMod.exports
+const { detectAIModelBrand, harnessNameForProvider, isHarnessProviderType } = modelBrandMod.exports
 const workspaceActionsSource = readFileSync(new URL('../agentkit/workspaceActions.ts', import.meta.url), 'utf8')
 const workspaceActionsMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(workspaceActionsSource, {
@@ -134,7 +134,7 @@ function mountComposer(options = {}) {
     'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal', 'X',
     'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu', 'selectWorkspaceActions', 'AINoModelsSetupCard', 'AIWelcomeCanvas', 'DashboardHomeEmptyState',
     'welcomeFirstName', 'welcomeGreeting',
-    'detectAIModelBrand', 'isHarnessProviderType',
+    'detectAIModelBrand', 'harnessNameForProvider', 'isHarnessProviderType',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
@@ -145,7 +145,7 @@ function mountComposer(options = {}) {
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
     {}, {}, {}, {}, selectWorkspaceActions, {}, {}, {},
     welcomeFirstName, welcomeGreeting,
-    detectAIModelBrand, isHarnessProviderType,
+    detectAIModelBrand, harnessNameForProvider, isHarnessProviderType,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
     authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
       handoffs.push({

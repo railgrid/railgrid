@@ -33,6 +33,19 @@ type Model struct {
 	DefaultReasoningEffort string   `json:"defaultReasoningEffort,omitempty"`
 }
 
+// CloneModels returns a deep copy of a harness model slice.
+func CloneModels(models []Model) []Model {
+	if len(models) == 0 {
+		return nil
+	}
+	out := make([]Model, len(models))
+	for i, m := range models {
+		out[i] = m
+		out[i].ReasoningEfforts = append([]string(nil), m.ReasoningEfforts...)
+	}
+	return out
+}
+
 // Info describes an adapter's executable and readiness state.
 type Info struct {
 	Name        string   `json:"name"`

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { collectEdgeHarnessModels } from './api'
+import { collectEdgeHarnessCatalog, collectEdgeHarnessModels } from './api'
 import { draftOf, emptyDraft, settingsOf } from './model-settings'
 import { modelName, reasoningEffortOptions, uniqueName } from './reasoning'
 import type { Model } from './types'
@@ -72,5 +72,34 @@ describe('reasoningEffortOptions and collectEdgeHarnessModels', () => {
         defaultReasoningEffort: 'high',
       },
     ])
+  })
+
+  it('tracks settling providers only for enabled initializing or login-required edge harnesses', () => {
+    expect(collectEdgeHarnessCatalog([])).toEqual({ models: {}, settlingProviders: [] })
+
+    const catalog = collectEdgeHarnessCatalog([
+      {
+        status: {
+          harnesses: [
+            { name: 'antigravity', enabled: true, ready: false },
+            { name: 'codex', enabled: true, ready: true, hostAuth: 'login_required' },
+            { name: 'claude', enabled: true, ready: true, models: [] },
+          ],
+        },
+      },
+      {
+        status: {
+          harnesses: [
+            { name: 'claude', enabled: false, ready: false },
+          ],
+        },
+      },
+    ])
+    expect(catalog).toEqual({
+      models: {
+        'claude-code': [],
+      },
+      settlingProviders: ['antigravity', 'codex'],
+    })
   })
 })

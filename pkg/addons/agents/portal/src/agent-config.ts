@@ -4,7 +4,7 @@
 // an agent's runtime reads in one line. v1 had credentials of two families; in
 // v2 both are ai.railgrid.ai Models, told apart by their provider's type.
 
-import { isHarnessProviderType } from '@portal/agentkit/modelBrand'
+import { harnessNameForProvider, isHarnessProviderType } from '@portal/agentkit/modelBrand'
 import type { AppStore } from './store'
 import { condition, type Agent, type Condition, type EdgeServer, type HarnessModel, type HarnessStatus, type Model, type ModelProvider } from './types'
 
@@ -87,10 +87,7 @@ export function harnessLabel(providerType: string | undefined): string {
 // harnessName is the name the edge reports the harness under
 // (status.harnesses[].name of a LinuxServer or a MacOSServer).
 export function harnessName(providerType: string | undefined): string {
-  if (providerType === MODEL_PROVIDER_CLAUDE_CODE) return 'claude'
-  if (providerType === MODEL_PROVIDER_CODEX) return 'codex'
-  if (providerType === MODEL_PROVIDER_ANTIGRAVITY) return 'antigravity'
-  return ''
+  return harnessNameForProvider(providerType)
 }
 
 export function edgeHarness(edge: EdgeServer | undefined, name: string): HarnessStatus | undefined {

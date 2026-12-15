@@ -32,7 +32,10 @@ const provider = useRead(() => api.getProvider(props.name), p => p.ready === und
 const models = useRead(() => api.listModels(), undefined, ['models'])
 const edgeHarnessModels = useRead(
   () => api.listEdgeHarnessModels(),
-  catalog => harness.value && (catalog[p.value?.type ?? '']?.length ?? 0) === 0,
+  catalog => {
+    const type = p.value?.type ?? ''
+    return harness.value && (catalog.models[type]?.length ?? 0) === 0 && catalog.settlingProviders.includes(type)
+  },
 )
 const p = computed(() => provider.value.value)
 const harness = computed(() => isHarness(p.value?.type))
@@ -75,7 +78,7 @@ const discoveredModels = computed(() => {
   if (!value) return [] as string[]
   const base = value.models ?? []
   if (!harness.value) return base
-  const fromEdges = (edgeHarnessModels.value.value?.[value.type] ?? []).map(m => m.id)
+  const fromEdges = (edgeHarnessModels.value.value?.models[value.type] ?? []).map(m => m.id)
   return Array.from(new Set([...base, ...fromEdges]))
 })
 const modelRows = computed(() => {

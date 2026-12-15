@@ -56,12 +56,12 @@ const (
 	// HarnessName is what the runner advertises in its capabilities response.
 	HarnessName = "antigravity"
 
-	defaultBinary      = "agy"
-	maxEventData       = 64 << 10
-	maxWireLine        = 2 << 20
-	maxMessageText     = 8 << 10
-	processStopGrace   = 750 * time.Millisecond
-	processStopTimeout = 2 * time.Second
+	defaultBinary        = "agy"
+	maxEventData         = 64 << 10
+	maxWireLine          = 2 << 20
+	maxMessageText       = 8 << 10
+	processStopGrace     = 750 * time.Millisecond
+	processStopTimeout   = 2 * time.Second
 	interruptTimeout     = 1500 * time.Millisecond
 	hostAuthCacheTTL     = 60 * time.Second
 	modelCatalogCacheTTL = 5 * time.Minute
@@ -208,14 +208,14 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 				if probed, mErr := a.probeModels(ctx, env); mErr == nil {
 					models = probed
 					modelsAt = time.Now()
-					info.Models = cloneHarnessModels(models)
+					info.Models = harness.CloneModels(models)
 				}
 			}
 			a.hostAuthMu.Lock()
 			a.hostAuthCacheState = state
 			a.hostAuthCacheSig = sig
 			a.hostAuthCacheAt = time.Now()
-			a.hostAuthCacheModels = cloneHarnessModels(models)
+			a.hostAuthCacheModels = harness.CloneModels(models)
 			a.hostAuthCacheModelsAt = modelsAt
 			a.hostAuthMu.Unlock()
 		} else {
@@ -302,8 +302,8 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	}
 	sig := hostAuthFileSignature(a.cfg.Home)
 	a.hostAuthMu.Lock()
-	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && len(a.hostAuthCacheModels) > 0 {
-		cached := cloneHarnessModels(a.hostAuthCacheModels)
+	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && !a.hostAuthCacheModelsAt.IsZero() {
+		cached := harness.CloneModels(a.hostAuthCacheModels)
 		a.hostAuthMu.Unlock()
 		return cached, nil
 	}
@@ -319,7 +319,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	}
 	if ctx.Err() == nil {
 		a.hostAuthMu.Lock()
-		a.hostAuthCacheModels = cloneHarnessModels(models)
+		a.hostAuthCacheModels = harness.CloneModels(models)
 		a.hostAuthCacheModelsAt = time.Now()
 		if a.hostAuthCacheSig == "" {
 			a.hostAuthCacheSig = sig
@@ -752,18 +752,6 @@ func parseModelsCatalog(output []byte) []harness.Model {
 			m.DefaultReasoningEffort = defaultEffortForList(m.ReasoningEfforts)
 		}
 		out = append(out, m)
-	}
-	return out
-}
-
-func cloneHarnessModels(models []harness.Model) []harness.Model {
-	if len(models) == 0 {
-		return nil
-	}
-	out := make([]harness.Model, len(models))
-	for i, m := range models {
-		out[i] = m
-		out[i].ReasoningEfforts = append([]string(nil), m.ReasoningEfforts...)
 	}
 	return out
 }

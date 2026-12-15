@@ -56,7 +56,7 @@ import AIWelcomeCanvas from '@/agentkit/AIWelcomeCanvas.vue'
 import { welcomeFirstName, welcomeGreeting } from '@/agentkit/welcome'
 import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
-import { detectAIModelBrand, isHarnessProviderType } from '@/agentkit/modelBrand'
+import { detectAIModelBrand, harnessNameForProvider, isHarnessProviderType } from '@/agentkit/modelBrand'
 import {
   effectiveEffortForModel,
   isUnsupportedReasoningEffort,
@@ -117,12 +117,6 @@ interface WorkspaceEdgeItem {
       }>
     }>
   }
-}
-
-const HARNESS_BY_PROVIDER: Record<string, string> = {
-  antigravity: 'antigravity',
-  'claude-code': 'claude',
-  codex: 'codex',
 }
 
 const enabledSkills = ref<AgentKitSkill[]>([])
@@ -200,7 +194,7 @@ const homeMenuModels = computed<AIModelMenuChoice[]>(() => {
     const provider = providerName ? workspaceModelProviders.value.find(p => p.metadata?.name === providerName) : undefined
     const providerType = provider?.spec?.type
     const modelID = modelCR?.spec?.model || id
-    const edgeHarnessName = providerType ? HARNESS_BY_PROVIDER[providerType] : undefined
+    const edgeHarnessName = harnessNameForProvider(providerType)
     const edgeEntry = harnessBacked && edgeHarnessName
       ? matchedEdge?.status?.harnesses?.find(h => h.name === edgeHarnessName)?.models?.find(m => m.id === modelID)
       : undefined

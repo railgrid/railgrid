@@ -216,7 +216,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		Ready:    probeErr == nil && info.Ready && len(info.Reasons) == 0,
 		HostAuth: info.HostAuth,
 		Reasons:  harnessReasons,
-		Models:   cloneHarnessModels(info.Models),
+		Models:   harness.CloneModels(info.Models),
 	}}
 	capabilities.Reasons = append(capabilities.Reasons, info.Reasons...)
 	if !info.Ready && probeErr == nil && len(info.Reasons) == 0 {
@@ -338,22 +338,10 @@ func (r *Runner) refreshHostAuth() {
 		case state != "ready":
 			r.capabilities.Harnesses[0].Models = nil
 		case hasModels && modelsErr == nil:
-			r.capabilities.Harnesses[0].Models = cloneHarnessModels(models)
+			r.capabilities.Harnesses[0].Models = harness.CloneModels(models)
 		}
 	}
 	r.mu.Unlock()
-}
-
-func cloneHarnessModels(models []harness.Model) []harness.Model {
-	if len(models) == 0 {
-		return nil
-	}
-	out := make([]harness.Model, len(models))
-	for i, m := range models {
-		out[i] = m
-		out[i].ReasoningEfforts = append([]string(nil), m.ReasoningEfforts...)
-	}
-	return out
 }
 
 func (r *Runner) capabilitiesLocked() runner.Capabilities {
@@ -362,7 +350,7 @@ func (r *Runner) capabilitiesLocked() runner.Capabilities {
 	for i, h := range r.capabilities.Harnesses {
 		c.Harnesses[i] = h
 		c.Harnesses[i].Reasons = append([]string(nil), h.Reasons...)
-		c.Harnesses[i].Models = cloneHarnessModels(h.Models)
+		c.Harnesses[i].Models = harness.CloneModels(h.Models)
 	}
 	c.Toolchains = append([]string(nil), c.Toolchains...)
 	c.Environment = append([]string(nil), c.Environment...)

@@ -70,6 +70,15 @@ test('detectAIModelBrand identifies provider brands from providerType, modelID, 
   assert.equal(modelBrand.detectAIModelBrand({ modelID: 'grok-4' }), 'xai')
   assert.equal(modelBrand.detectAIModelBrand({ baseURL: 'https://openrouter.ai/api/v1' }), 'openrouter')
   assert.equal(modelBrand.aiProviderBrandLabel('google'), 'Google Gemini')
+  assert.equal(modelBrand.harnessNameForProvider('claude-code'), 'claude')
+  assert.equal(modelBrand.harnessNameForProvider('codex'), 'codex')
+  assert.equal(modelBrand.harnessNameForProvider('antigravity'), 'antigravity')
+  assert.equal(modelBrand.harnessNameForProvider('openai'), '')
+  assert.equal(modelBrand.providerTypeForHarness('claude'), 'claude-code')
+  assert.equal(modelBrand.providerTypeForHarness('claude-code'), 'claude-code')
+  assert.equal(modelBrand.providerTypeForHarness('codex'), 'codex')
+  assert.equal(modelBrand.providerTypeForHarness('antigravity'), 'antigravity')
+  assert.equal(modelBrand.providerTypeForHarness('unknown'), undefined)
 })
 
 test('AIAgentModelMenu and brand icon provide unified agent, model, and hover thinking-effort UI', async () => {
