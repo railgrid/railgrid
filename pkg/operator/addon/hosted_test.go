@@ -25,6 +25,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
@@ -277,6 +278,31 @@ func TestHostedAddonVolume(t *testing.T) {
 		h.wantCondition("agents", operatorv1alpha1.PlatformAddonConditionAvailable, metav1.ConditionFalse, ReasonInvalidSpec)
 		if _, ok := h.hostedAddon("agents"); ok {
 			t.Fatal("the hub was asked to share one pod's volume")
+		}
+	})
+
+	t.Run("ReadWriteMany asked, a ReadWriteOnce claim there", func(t *testing.T) {
+		// Created by hand before the move, of the wrong mode: every hub
+		// pod would mount a volume only one of them can attach.
+		objects := agents(&operatorv1alpha1.AddonStorage{AccessMode: operatorv1alpha1.StorageReadWriteMany})
+		objects = append(objects, &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "railgrid-addon-agents-shared-data"},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")}},
+			},
+		})
+		h := newHarness(t, objects...)
+		h.hubRuns(nil)
+		h.reconcile("agents")
+		h.completeInit("agents")
+		h.reconcile("agents")
+		condition := h.wantCondition("agents", operatorv1alpha1.PlatformAddonConditionAvailable, metav1.ConditionFalse, ReasonInvalidSpec)
+		if !strings.Contains(condition.Message, "not ReadWriteMany") {
+			t.Fatalf("unexpected message: %s", condition.Message)
+		}
+		if _, ok := h.hostedAddon("agents"); ok {
+			t.Fatal("the hub was asked to mount a claim only one pod can attach")
 		}
 	})
 

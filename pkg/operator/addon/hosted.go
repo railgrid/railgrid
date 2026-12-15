@@ -195,9 +195,11 @@ func (r *Reconciler) reconcileHosted(ctx context.Context, p *pass) (step, error)
 	env = slices.DeleteFunc(env, func(v corev1.EnvVar) bool {
 		return v.Name == catalog.ServeKubeconfigEnv || v.Name == catalog.PortEnv || v.Name == catalog.MetricsEnv
 	})
-	// A hosted add-on runs at the hub's replica count, and its files are
-	// the hub's scratch space: one with durable files has to keep them in
-	// an object store, as more replicas of it would.
+	// A hosted add-on runs at the hub's replica count, and its durable
+	// files outlive no hub rollout but on its ReadWriteMany volume: an
+	// add-on with durable files is held to what more than one replica of it
+	// needs (an object store for what one can hold), whatever the hub's
+	// count.
 	replicas := max(pl.hubReplicas, 1)
 	if entry.DurableDataDirs() {
 		replicas = max(replicas, 2)
@@ -209,7 +211,7 @@ func (r *Reconciler) reconcileHosted(ctx context.Context, p *pass) (step, error)
 	volumeNote := ""
 	if shared {
 		if volumeNote, err = r.ensureDataClaim(ctx, addon); err != nil {
-			return step{}, err
+			return dataClaimStep(p, condition, err)
 		}
 	}
 	volumes, mounts := serverVolumes(p, files, func(volume string) string {

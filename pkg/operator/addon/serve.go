@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -173,7 +174,7 @@ func (r *Reconciler) reconcileServer(ctx context.Context, p *pass) (step, error)
 	volumeNote := ""
 	if persistent {
 		if volumeNote, err = r.ensureDataClaim(ctx, addon); err != nil {
-			return step{}, err
+			return dataClaimStep(p, condition, err)
 		}
 	}
 	secretsHash, err := r.secretsHash(ctx, p, externalCA)
@@ -360,6 +361,27 @@ func checkSharedFiles(entry catalog.Entry, where string) error {
 		where, entry.Name, dir.Description, dir.Env)
 }
 
+// claimNotSharedError is a claim spec.storage asks to be ReadWriteMany that
+// exists with other access modes.
+type claimNotSharedError struct {
+	claim string
+	modes []corev1.PersistentVolumeAccessMode
+}
+
+func (e claimNotSharedError) Error() string {
+	return fmt.Sprintf("PersistentVolumeClaim %s is %v, not ReadWriteMany, and every replica mounts it: a volume claim cannot be changed, so delete it and create it again as ReadWriteMany (copying its files first)", e.claim, e.modes)
+}
+
+// dataClaimStep is what ensureDataClaim's error means for the condition: a
+// claim that is not shared is the spec's problem, anything else is retried.
+func dataClaimStep(p *pass, condition string, err error) (step, error) {
+	var notShared claimNotSharedError
+	if errors.As(err, &notShared) {
+		return p.unsatisfied(condition, ReasonInvalidSpec, notShared.Error()), nil
+	}
+	return step{}, err
+}
+
 // storageSpec is spec.storage with its defaults.
 func storageSpec(addon *operatorv1alpha1.PlatformAddon) operatorv1alpha1.AddonStorage {
 	var spec operatorv1alpha1.AddonStorage
@@ -379,6 +401,11 @@ func storageSpec(addon *operatorv1alpha1.PlatformAddon) operatorv1alpha1.AddonSt
 // than the one there is. The PlatformAddon does not own the claim: deleting
 // the add-on keeps its tenants' files, as it keeps its kcp workspace, and an
 // add-on created again under the same name finds them.
+//
+// A ReadWriteMany spec.storage that finds a claim of another access mode
+// (one created by hand before a move into the hub) returns a
+// claimNotSharedError: every replica would mount a volume only one pod can
+// attach, and the rollout would stall.
 func (r *Reconciler) ensureDataClaim(ctx context.Context, addon *operatorv1alpha1.PlatformAddon) (note string, err error) {
 	spec := storageSpec(addon)
 	key := client.ObjectKey{Namespace: addon.Namespace, Name: resources.AddonDataClaimName(addon)}
@@ -387,6 +414,8 @@ func (r *Reconciler) ensureDataClaim(ctx context.Context, addon *operatorv1alpha
 	if err == nil {
 		have := existing.Spec.Resources.Requests[corev1.ResourceStorage]
 		switch {
+		case addon.Spec.Storage.Shared() && !slices.Contains(existing.Spec.AccessModes, corev1.ReadWriteMany):
+			return "", claimNotSharedError{claim: key.Name, modes: existing.Spec.AccessModes}
 		case have.Cmp(spec.Size) != 0:
 			return fmt.Sprintf(". spec.storage.size is %s and PersistentVolumeClaim %s was created with %s: a volume claim cannot be changed, so it was not applied",
 				spec.Size.String(), key.Name, have.String()), nil
