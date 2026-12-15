@@ -210,7 +210,14 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		capabilities.Reasons = []string{reason}
 		harnessReasons = append(harnessReasons, reason)
 	}
-	capabilities.Harnesses = []runner.HarnessCapability{{Name: info.Name, Version: info.Version, Ready: probeErr == nil && info.Ready && len(info.Reasons) == 0, HostAuth: info.HostAuth, Reasons: harnessReasons}}
+	capabilities.Harnesses = []runner.HarnessCapability{{
+		Name:     info.Name,
+		Version:  info.Version,
+		Ready:    probeErr == nil && info.Ready && len(info.Reasons) == 0,
+		HostAuth: info.HostAuth,
+		Reasons:  harnessReasons,
+		Models:   harness.CloneModels(info.Models),
+	}}
 	capabilities.Reasons = append(capabilities.Reasons, info.Reasons...)
 	if !info.Ready && probeErr == nil && len(info.Reasons) == 0 {
 		capabilities.Reasons = append(capabilities.Reasons, "harness is not ready")
@@ -311,6 +318,15 @@ func (r *Runner) refreshHostAuth() {
 	}
 	ctx, cancel := context.WithTimeout(r.hostAuthCtx, hostAuthProbeTimeout)
 	state := prober.ProbeHostAuth(ctx)
+	var models []harness.Model
+	var modelsErr error
+	hasModels := false
+	if state == "ready" {
+		if cat, ok := r.adapter.(harness.ModelCatalogProber); ok {
+			models, modelsErr = cat.ProbeModels(ctx)
+			hasModels = true
+		}
+	}
 	cancel()
 
 	r.mu.Lock()
@@ -318,13 +334,24 @@ func (r *Runner) refreshHostAuth() {
 	if !r.closed && state != "" && len(r.capabilities.Harnesses) == 1 &&
 		r.capabilities.Harnesses[0].HostAuth != "" && r.capabilities.Harnesses[0].HostAuth != "disabled" {
 		r.capabilities.Harnesses[0].HostAuth = state
+		switch {
+		case state != "ready":
+			r.capabilities.Harnesses[0].Models = nil
+		case hasModels && modelsErr == nil:
+			r.capabilities.Harnesses[0].Models = harness.CloneModels(models)
+		}
 	}
 	r.mu.Unlock()
 }
 
 func (r *Runner) capabilitiesLocked() runner.Capabilities {
 	c := r.capabilities
-	c.Harnesses = append([]runner.HarnessCapability(nil), c.Harnesses...)
+	c.Harnesses = make([]runner.HarnessCapability, len(r.capabilities.Harnesses))
+	for i, h := range r.capabilities.Harnesses {
+		c.Harnesses[i] = h
+		c.Harnesses[i].Reasons = append([]string(nil), h.Reasons...)
+		c.Harnesses[i].Models = harness.CloneModels(h.Models)
+	}
 	c.Toolchains = append([]string(nil), c.Toolchains...)
 	c.Environment = append([]string(nil), c.Environment...)
 	c.Verification = append([]string(nil), c.Verification...)

@@ -8,13 +8,43 @@ export type AIProviderBrand =
   | 'xai'
   | 'openrouter'
 
-export const HARNESS_PROVIDER_TYPES = new Set(['claude-code', 'codex', 'antigravity'])
+export type HarnessProviderType = 'claude-code' | 'codex' | 'antigravity'
+
+const PROVIDER_TO_HARNESS: Record<HarnessProviderType, string> = {
+  'claude-code': 'claude',
+  codex: 'codex',
+  antigravity: 'antigravity',
+}
+
+const HARNESS_TO_PROVIDER: Record<string, HarnessProviderType> = {
+  claude: 'claude-code',
+  'claude-code': 'claude-code',
+  codex: 'codex',
+  antigravity: 'antigravity',
+}
+
+export const HARNESS_PROVIDER_TYPES = new Set<string>(Object.keys(PROVIDER_TO_HARNESS))
 
 /**
  * Returns whether a ModelProvider spec.type represents a CLI harness runtime.
  */
 export function isHarnessProviderType(type?: string): boolean {
   return HARNESS_PROVIDER_TYPES.has((type ?? '').trim())
+}
+
+/**
+ * Maps a ModelProvider spec.type to its Edge harness status/runtime name.
+ */
+export function harnessNameForProvider(type?: string): string {
+  const key = (type ?? '').trim() as HarnessProviderType
+  return PROVIDER_TO_HARNESS[key] ?? ''
+}
+
+/**
+ * Maps an Edge harness status/runtime name to the corresponding ModelProvider spec.type.
+ */
+export function providerTypeForHarness(harness?: string): HarnessProviderType | undefined {
+  return HARNESS_TO_PROVIDER[(harness ?? '').trim().toLowerCase()]
 }
 
 const BRAND_LABELS: Record<AIProviderBrand, string> = {

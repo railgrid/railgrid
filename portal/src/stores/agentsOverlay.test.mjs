@@ -157,10 +157,33 @@ test('agentsOverlay extracts allowed Model runtime names for Home picker scoping
           runtime: { type: 'Harness' },
         },
       },
+      {
+        metadata: { name: 'codex-agent' },
+        spec: {
+          displayName: 'Codex Agent',
+          runtime: {
+            type: 'Harness',
+            harness: {
+              edgeRef: { kind: 'LinuxServer', name: 'dev-server' },
+              modelRef: { name: 'codex-primary' },
+              background: { name: 'codex-fast' },
+              models: [{ name: 'codex-astra' }, { name: 'codex-primary' }],
+            },
+          },
+        },
+      },
     ],
   })))
   await store.loadAgents()
   assert.deepEqual(store.agents.value, [
+    {
+      name: 'codex-agent',
+      displayName: 'Codex Agent',
+      runtimeType: 'Harness',
+      defaultModel: 'codex-primary',
+      models: ['codex-primary', 'codex-fast', 'codex-astra'],
+      harnessEdgeRef: { kind: 'LinuxServer', name: 'dev-server' },
+    },
     {
       name: 'harness-agent',
       displayName: 'Harness Agent',

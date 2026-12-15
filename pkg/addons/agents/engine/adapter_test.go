@@ -891,7 +891,7 @@ func TestAHarnessAgentRunsOnTheHarness(t *testing.T) {
 	f := newFixture(t, agent(func(s *agentsv1alpha1.AgentSpec) {
 		s.Runtime = agentsv1alpha1.AgentRuntime{Type: agentsv1alpha1.RuntimeHarness, Harness: &agentsv1alpha1.AgentHarnessRuntime{
 			EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"}, ModelRef: agentsv1alpha1.LocalObjectReference{Name: "sonnet"},
-			ReasoningEffort: "medium", Workspace: agentsv1alpha1.HarnessWorkspaceEphemeral,
+			Workspace:           agentsv1alpha1.HarnessWorkspaceEphemeral,
 			GitHubConnectionRef: &agentsv1alpha1.LocalObjectReference{Name: "gh"},
 		}}
 	}))

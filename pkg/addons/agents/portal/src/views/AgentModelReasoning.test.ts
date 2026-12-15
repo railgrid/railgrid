@@ -11,6 +11,7 @@ import {
   reasoningEffortLabel,
   reasoningOptionsForModel,
 } from '@portal/agentkit/modelReasoning'
+import { edgeHarnessModelsForAgent } from '../agent-config'
 
 const section = chatSource.match(
   /\/\/ ---- per-thread model and reasoning effort ------------------------------------------[\s\S]*?(?=\n\/\/ ---- readiness:)/,
@@ -24,6 +25,8 @@ function setupModelPicker(options: {
   runtimeType?: 'Model' | 'Harness'
   modelRefName?: string
   fallbacks?: Array<{ name: string }>
+  harnessModels?: Array<{ name: string }>
+  harnessEdgeModels?: Array<{ id: string; displayName?: string; reasoningEfforts?: string[]; defaultReasoningEffort?: string }>
   sessionID?: string
   sessionModel?: string
   sessionSettings?: Record<string, unknown>
@@ -37,12 +40,35 @@ function setupModelPicker(options: {
           { metadata: { name: 'gpt-primary' }, spec: { displayName: 'GPT-5.2', providerRef: { name: 'openai' }, model: 'gpt-5.2', reasoningEffort: 'medium' } },
           { metadata: { name: 'claude-sonnet' }, spec: { displayName: 'Claude Sonnet 4.6', providerRef: { name: 'anthropic' }, model: 'claude-sonnet-4-6' } },
           { metadata: { name: 'other-model' }, spec: { displayName: 'Other Model', providerRef: { name: 'openai' }, model: 'gpt-5' } },
+          { metadata: { name: 'agy-hydrogen' }, spec: { displayName: 'Gemini 4 Hydrogen', providerRef: { name: 'antigravity' }, model: 'gemini-4-hydrogen' } },
+          { metadata: { name: 'agy-neon' }, spec: { displayName: 'Gemini 4 Neon', providerRef: { name: 'antigravity' }, model: 'gemini-4-neon', reasoningEffort: 'xhigh' } },
         ],
       },
       modelProviders: {
         data: [
           { metadata: { name: 'openai' }, spec: { type: 'openai' } },
           { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
+          { metadata: { name: 'antigravity' }, spec: { type: 'antigravity', authMode: 'host' } },
+        ],
+      },
+      edges: {
+        data: [
+          {
+            kind: 'LinuxServer',
+            metadata: { name: 'box' },
+            status: {
+              harnesses: [
+                {
+                  name: 'antigravity',
+                  ready: true,
+                  models: options.harnessEdgeModels ?? [
+                    { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', reasoningEfforts: ['low', 'medium', 'high', 'xhigh'], defaultReasoningEffort: 'high' },
+                    { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', reasoningEfforts: ['low', 'medium', 'high', 'xhigh'], defaultReasoningEffort: 'high' },
+                  ],
+                },
+              ],
+            },
+          },
         ],
       },
     },
@@ -52,7 +78,16 @@ function setupModelPicker(options: {
     metadata: { name: 'helper' },
     spec: {
       runtime: options.runtimeType === 'Harness'
-        ? { type: 'Harness' }
+        ? (options.modelRefName === ''
+            ? { type: 'Harness' }
+            : {
+                type: 'Harness',
+                harness: {
+                  edgeRef: { kind: 'LinuxServer', name: 'box' },
+                  modelRef: { name: options.modelRefName ?? 'agy-hydrogen' },
+                  models: options.harnessModels ?? [{ name: 'agy-neon' }],
+                },
+              })
         : {
             type: 'Model',
             model: {
@@ -84,7 +119,7 @@ function setupModelPicker(options: {
   const state = new Function(
     'computed', 'ref', 'revision', 'props', 'propsProxy', 'slots', 'agent', 'harnessBacked',
     'sessionID', 'sessions', 'activeSession', 'chat', 'chatVersion',
-    'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel', 'detectAIModelBrand',
+    'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel', 'detectAIModelBrand', 'edgeHarnessModelsForAgent',
     'captureAuthority', 'authorityIsCurrent',
     `${compiled.replace(/props\./g, 'propsProxy.')}
     return {
@@ -95,7 +130,7 @@ function setupModelPicker(options: {
   )(
     computed, ref, revision, props, propsProxy, slots, agent, harnessBacked,
     sessionID, sessions, activeSession, chat, chatVersion,
-    effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel, detectAIModelBrand,
+    effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel, detectAIModelBrand, edgeHarnessModelsForAgent,
     () => ({ api: { editSession } }), () => true,
   )
 
@@ -103,7 +138,7 @@ function setupModelPicker(options: {
 }
 
 describe('AgentChat per-thread model and reasoning effort picker', () => {
-  it('wires AIAgentModelMenu into AgentChat composer #actions and hides models for Harness agents', () => {
+  it('wires AIAgentModelMenu into AgentChat composer #actions and exposes edge-catalog models and efforts for Harness agents', () => {
     expect(chatSource).toContain('<AIAgentModelMenu')
     expect(chatSource).toContain('@select-model-effort="selectModelAndEffort"')
     expect(chatSource).toContain('@select-agent="emit(\'select-agent\', $event)"')
@@ -114,10 +149,22 @@ describe('AgentChat per-thread model and reasoning effort picker', () => {
     expect(threadsSource).toContain('@select-agent="selectComposeAgent"')
     expect(threadsSource).not.toContain('agents-composer-agent-picker')
 
+    const emptyHarness = setupModelPicker({ runtimeType: 'Harness', modelRefName: '' })
+    expect(emptyHarness.showModelReasoningPicker.value).toBe(false)
+    expect(emptyHarness.menuModels.value).toEqual([])
+    expect(emptyHarness.harnessDisplayLabel.value).toBe('Harness')
+
     const harness = setupModelPicker({ runtimeType: 'Harness' })
-    expect(harness.showModelReasoningPicker.value).toBe(false)
-    expect(harness.menuModels.value).toEqual([])
-    expect(harness.harnessDisplayLabel.value).toBe('Harness')
+    expect(harness.showModelReasoningPicker.value).toBe(true)
+    expect(harness.menuModels.value.map((m: { id: string; brand: string | null }) => ({ id: m.id, brand: m.brand }))).toEqual([
+      { id: 'agy-hydrogen', brand: 'google' },
+      { id: 'agy-neon', brand: 'google' },
+    ])
+    const hydrogen = harness.menuModels.value.find((m: { id: string }) => m.id === 'agy-hydrogen')
+    expect(hydrogen?.effortOptions.map((o: { value: string }) => o.value)).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(hydrogen?.defaultEffortLabel).toBe('High')
+    const neon = harness.menuModels.value.find((m: { id: string }) => m.id === 'agy-neon')
+    expect(neon?.defaultEffortLabel).toBe('Extra high')
   })
 
   it('scopes menuModels with brand metadata to Agent CR models and selects provider/model-aware effort stops', () => {

@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -48,7 +50,20 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	if a.runtimes[harness.Name] == nil || a.addons == nil || h == nil {
 		return assistantengine.Plan{}, ErrHarnessUnavailable
 	}
-	model, effort := tp.Model, h.ReasoningEffort
+	model, effort := tp.Model, ""
+	if override := strings.TrimSpace(tc.Session.Model); override != "" && override != model && chat(tc.Turn.Trigger) && !tp.Background {
+		if slices.Contains(tp.Agent.Spec.Models(), override) {
+			if err := ws.Use(ctx, tools.Models, override); err != nil {
+				return assistantengine.Plan{}, err
+			}
+			model = override
+		}
+	}
+	if chat(tc.Turn.Trigger) {
+		if sessionEffort := sessionReasoningEffort(tc.Session.Settings, model); sessionEffort != "" {
+			effort = sessionEffort
+		}
+	}
 	var repositoryRun *agentsv1alpha1.Run
 	if name, ok := RunOf(turn); ok {
 		var run agentsv1alpha1.Run

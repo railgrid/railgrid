@@ -63,6 +63,7 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
+import { edgeHarnessModelsForAgent } from '../agent-config'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
@@ -1110,15 +1111,29 @@ const effectiveActiveSession = computed(() => {
   const chatSession = chat.value?.session?.id === sessionID.value ? chat.value.session : undefined
   return chatSession ?? activeSession.value
 })
-const agentDefaultModelName = computed(() => agent.value?.spec.runtime.model?.modelRef.name?.trim() || '')
+const agentDefaultModelName = computed(() => {
+  if (harnessBacked.value) return agent.value?.spec.runtime.harness?.modelRef?.name?.trim() || ''
+  return agent.value?.spec.runtime.model?.modelRef?.name?.trim() || ''
+})
 const agentModelNames = computed<string[]>(() => {
-  const m = agent.value?.spec.runtime.model
-  if (!m || agent.value?.spec.runtime.type === 'Harness') return []
   const names: string[] = []
-  for (const raw of [m.modelRef?.name, m.background?.name, ...(m.fallbacks ?? []).map(f => f.name)]) {
+  const add = (raw?: string) => {
     const clean = (raw ?? '').trim()
     if (clean && !names.includes(clean)) names.push(clean)
   }
+  if (harnessBacked.value) {
+    const h = agent.value?.spec.runtime.harness
+    if (!h) return []
+    add(h.modelRef?.name)
+    add(h.background?.name)
+    for (const m of h.models ?? []) add(m.name)
+    return names
+  }
+  const m = agent.value?.spec.runtime.model
+  if (!m) return []
+  add(m.modelRef?.name)
+  add(m.background?.name)
+  for (const f of m.fallbacks ?? []) add(f.name)
   return names
 })
 const sessionEffortMap = computed(() =>
@@ -1126,6 +1141,7 @@ const sessionEffortMap = computed(() =>
     ? normalizeReasoningEffortMap(effectiveActiveSession.value?.settings?.reasoningEffortByModel)
     : draftReasoningEffortByModel.value,
 )
+const harnessEdgeCatalog = computed(() => (harnessBacked.value ? edgeHarnessModelsForAgent(props.store, agent.value) : []))
 const menuModels = computed<AIModelMenuChoice[]>(() =>
   agentModelNames.value.flatMap(id => {
     const modelCR = modelSlice.value.data.find(m => m.metadata.name === id)
@@ -1133,12 +1149,18 @@ const menuModels = computed<AIModelMenuChoice[]>(() =>
     const providerName = modelCR?.spec.providerRef?.name
     const provider = providerName ? modelProviderSlice.value.data.find(p => p.metadata.name === providerName) : undefined
     const modelID = modelCR?.spec.model || id
-    const effortOptions = reasoningOptionsForModel({ providerType: provider?.spec.type, modelID })
+    const edgeEntry = harnessBacked.value ? harnessEdgeCatalog.value.find(entry => entry.id === modelID) : undefined
+    const effortOptions = edgeEntry
+      ? (edgeEntry.reasoningEfforts ?? []).map(value => ({ value, label: reasoningEffortLabel(value) }))
+      : provider?.spec.type === 'claude-code'
+        ? []
+        : reasoningOptionsForModel({ providerType: provider?.spec.type, modelID })
     const effort = effectiveEffortForModel(sessionEffortMap.value, id)
     const baseline = modelCR?.spec.reasoningEffort?.trim()
+      || (harnessBacked.value ? edgeEntry?.defaultReasoningEffort || '' : '')
     return [{
       id,
-      name: modelCR?.spec.displayName?.trim() || id,
+      name: modelCR?.spec.displayName?.trim() || edgeEntry?.displayName?.trim() || id,
       model: modelID,
       brand: detectAIModelBrand({ providerType: provider?.spec.type, modelID, modelName: id }),
       default: id === agentDefaultModelName.value,
@@ -1149,7 +1171,7 @@ const menuModels = computed<AIModelMenuChoice[]>(() =>
     }]
   }),
 )
-const showModelReasoningPicker = computed(() => !harnessBacked.value && menuModels.value.length > 0)
+const showModelReasoningPicker = computed(() => menuModels.value.length > 0)
 const showUnifiedModelMenu = computed(() => showModelReasoningPicker.value || Boolean(props.agentChoices?.length))
 const hasComposerActions = computed(() => Boolean(slots['composer-actions']) || showUnifiedModelMenu.value)
 const selectedModelID = computed(() => {

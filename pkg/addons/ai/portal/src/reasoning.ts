@@ -12,9 +12,10 @@ export function reasoningEffortLabel(effort: string | undefined): string {
   return effort[0].toUpperCase() + effort.slice(1)
 }
 
-export function reasoningEffortOptions(current: string | undefined): Array<{ value: string; label: string }> {
-  const options = [{ value: '', label: 'Automatic (provider default)' }, ...REASONING_EFFORTS.map(effort => ({ value: effort, label: reasoningEffortLabel(effort) }))]
-  if (current && !(REASONING_EFFORTS as readonly string[]).includes(current)) options.push({ value: current, label: `${current} (saved value)` })
+export function reasoningEffortOptions(current: string | undefined, supported?: readonly string[]): Array<{ value: string; label: string }> {
+  const levels = supported && supported.length ? supported : REASONING_EFFORTS
+  const options = [{ value: '', label: 'Automatic (provider default)' }, ...levels.map(effort => ({ value: effort, label: reasoningEffortLabel(effort) }))]
+  if (current && !levels.includes(current)) options.push({ value: current, label: `${current} (saved value)` })
   return options
 }
 

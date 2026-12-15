@@ -174,3 +174,15 @@ export interface ProbeResult {
   error?: string
   technicalDiagnostic?: string
 }
+
+export interface HarnessModelCatalogEntry {
+  id: string
+  displayName?: string
+  reasoningEfforts?: string[]
+  defaultReasoningEffort?: string
+}
+
+export interface EdgeHarnessCatalog {
+  models: Record<string, HarnessModelCatalogEntry[]>
+  settlingProviders: string[]
+}

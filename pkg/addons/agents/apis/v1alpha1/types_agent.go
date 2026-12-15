@@ -375,24 +375,30 @@ type AgentModelRuntime struct {
 // AgentHarnessRuntime points an agent at a coding harness on an edge.
 //
 // Which harness answers follows from modelRef's provider: a claude-code
-// credential drives Claude Code, a codex one Codex.
+// credential drives Claude Code, a codex one Codex, and an antigravity one
+// Antigravity.
 type AgentHarnessRuntime struct {
 	// EdgeRef names the machine whose runner executes the agent's turns.
 	// +kubebuilder:validation:Required
 	EdgeRef HarnessEdgeRef `json:"edgeRef"`
 
-	// ModelRef names an ai.railgrid.ai Model whose provider is claude-code or
-	// codex: the credential every turn runs with, and the model passed to the
-	// harness.
+	// ModelRef names an ai.railgrid.ai Model whose provider is claude-code,
+	// codex, or antigravity: the default Model interactive turns run on.
 	// +kubebuilder:validation:Required
 	ModelRef LocalObjectReference `json:"modelRef"`
 
-	// ReasoningEffort selects Codex reasoning effort. Empty is the harness's
-	// default.
+	// Background is the Model unattended turns (schedules, triggers) run on.
+	// Must be served by the same harness provider type as ModelRef.
 	// +optional
-	// +kubebuilder:validation:MaxLength=32
-	// +kubebuilder:validation:Pattern=`^$|^[a-z][a-z0-9_-]*$`
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+	Background *LocalObjectReference `json:"background,omitempty"`
+
+	// Models are additional Models (same harness provider type as ModelRef)
+	// that interactive chats may switch to.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	Models []LocalObjectReference `json:"models,omitempty"`
 
 	// Workspace decides whether consecutive turns share the runner's working
 	// directory: persistent (the default) keeps one per agent, ephemeral
@@ -562,6 +568,9 @@ func (s *AgentSpec) HarnessBacked() bool { return s.Runtime.Type == RuntimeHarne
 func (s *AgentSpec) ModelFor(background bool) string {
 	switch {
 	case s.Runtime.Harness != nil:
+		if background && s.Runtime.Harness.Background != nil {
+			return s.Runtime.Harness.Background.Name
+		}
 		return s.Runtime.Harness.ModelRef.Name
 	case s.Runtime.Model == nil:
 		return ""
@@ -597,6 +606,12 @@ func (s *AgentSpec) Models() []string {
 	}
 	if h := s.Runtime.Harness; h != nil {
 		add(h.ModelRef.Name)
+		if h.Background != nil {
+			add(h.Background.Name)
+		}
+		for _, m := range h.Models {
+			add(m.Name)
+		}
 	}
 	return out
 }

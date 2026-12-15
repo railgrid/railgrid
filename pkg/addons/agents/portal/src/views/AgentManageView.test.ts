@@ -438,4 +438,108 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
 
     scope.stop()
   })
+
+  it('deduplicates same-provider harness models, clears cross-provider background/models, and caps additional models at 16', async () => {
+    const patchAgent = vi.fn(async () => makeAgent())
+    const extraCodexModels = Array.from({ length: 18 }, (_, i) => ({
+      apiVersion: 'ai.railgrid.ai/v1alpha1',
+      kind: 'Model',
+      metadata: { name: `codex-m${i}` },
+      spec: { displayName: `Codex M${i}`, providerRef: { name: 'codex' }, model: `gpt-6-${i}` },
+    }))
+    const harnessAgent = {
+      ...makeAgent(),
+      metadata: { name: 'codex-smoke', resourceVersion: '1', generation: 1 },
+      spec: {
+        displayName: 'Codex Smoke',
+        runtime: {
+          type: 'Harness',
+          harness: {
+            edgeRef: { kind: 'LinuxServer', name: 'dev-server' },
+            modelRef: { name: 'codex-m0' },
+            background: { name: 'codex-m1' },
+            models: [{ name: 'codex-m2' }],
+            workspace: 'persistent',
+          },
+        },
+      },
+    }
+    const store = reactive({
+      agents: makeSlice([harnessAgent]),
+      models: makeSlice([
+        ...extraCodexModels,
+        { apiVersion: 'ai.railgrid.ai/v1alpha1', kind: 'Model', metadata: { name: 'agy-hydrogen' }, spec: { displayName: 'Hydrogen', providerRef: { name: 'antigravity' }, model: 'gemini-4-hydrogen' } },
+      ]),
+      modelProviders: makeSlice([
+        { apiVersion: 'ai.railgrid.ai/v1alpha1', kind: 'ModelProvider', metadata: { name: 'codex' }, spec: { type: 'codex' } },
+        { apiVersion: 'ai.railgrid.ai/v1alpha1', kind: 'ModelProvider', metadata: { name: 'antigravity' }, spec: { type: 'antigravity', authMode: 'host' } },
+      ]),
+      toolConnections: makeSlice([]),
+      channels: makeSlice([]),
+      edges: makeSlice([]),
+      agent: (name: string) => store.agents.data.find(a => a.metadata.name === name),
+      refresh: vi.fn(async () => {}),
+      invalidate: vi.fn(),
+    }) as unknown as AppStore
+
+    const api = {
+      ctx: { cluster: 'c-1', basePath: '/org/ws/addons/agents' },
+      patchAgent,
+      agentAccess: vi.fn(async () => ({ uses: [], edge: false, workspaceAccess: true })),
+    } as unknown as ApiClient
+
+    const scope = effectScope()
+    const cfg = scope.run(() => useAgentConfig({
+      store: () => store,
+      api: () => api,
+      name: () => 'codex-smoke',
+      domID: id => id,
+      authorityGuard: {
+        captureAuthority: () => ({ store, api, epoch: 1, routeKey: 'agents/codex-smoke/config' }),
+        authorityIsCurrent: () => true,
+      },
+    }))!
+
+    expect(cfg.harnessCredential.value).toBe('codex-m0')
+    expect(cfg.harnessBackgroundModel.value).toBe('codex-m1')
+    expect(cfg.harnessAdditionalModels.value).toEqual(['codex-m2'])
+
+    // Switching primary model to a model already in additional models (same provider) must remove it from additional models.
+    cfg.harnessCredential.value = 'codex-m2'
+    await nextTick()
+    expect(cfg.harnessAdditionalModels.value).toEqual([])
+    expect(cfg.harnessBackgroundModel.value).toBe('codex-m1')
+
+    // Adding more than 16 models is capped at 16.
+    for (let i = 0; i < 18; i++) cfg.addHarnessModel(`codex-m${i}`)
+    expect(cfg.harnessAdditionalModels.value).toHaveLength(16)
+    expect(cfg.availableHarnessModels.value).toEqual([])
+
+    // Switching provider clears cross-provider background and additional models.
+    cfg.harnessCredential.value = 'agy-hydrogen'
+    await nextTick()
+    expect(cfg.harnessBackgroundModel.value).toBe('')
+    expect(cfg.harnessAdditionalModels.value).toEqual([])
+
+    // Unavailable stored background or additional models block saving until cleared/removed.
+    cfg.harnessBackgroundModel.value = 'deleted-model'
+    await nextTick()
+    cfg.saveBackend()
+    expect(cfg.harnessError.value).toContain('background model')
+    expect(patchAgent).not.toHaveBeenCalled()
+
+    cfg.harnessBackgroundModel.value = ''
+    cfg.harnessAdditionalModels.value = ['deleted-extra']
+    await nextTick()
+    cfg.saveBackend()
+    expect(cfg.harnessError.value).toContain('unavailable additional models')
+    expect(patchAgent).not.toHaveBeenCalled()
+
+    cfg.harnessAdditionalModels.value = []
+    await nextTick()
+    cfg.saveBackend()
+    await vi.waitFor(() => expect(patchAgent).toHaveBeenCalledTimes(1))
+
+    scope.stop()
+  })
 })

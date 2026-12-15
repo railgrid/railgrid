@@ -43,9 +43,12 @@ func TestProbeUsesVersionAndHandshakeWithoutModelCall(t *testing.T) {
 		t.Fatalf("unexpected probe info: %+v", info)
 	}
 	methods := readMethods(t, filepath.Join(filepath.Dir(binary), "methods"))
-	want := []string{"initialize", "initialized"}
+	want := []string{"initialize", "initialized", "model/list"}
 	if strings.Join(methods, ",") != strings.Join(want, ",") {
 		t.Fatalf("probe methods = %v, want %v", methods, want)
+	}
+	if len(info.Models) != 1 || info.Models[0].ID != "gpt-6-luna" || strings.Join(info.Models[0].ReasoningEfforts, ",") != "max,low" {
+		t.Fatalf("probe models = %+v, want gpt-6-luna with efforts [max low]", info.Models)
 	}
 	for _, method := range methods {
 		if method == "thread/start" || method == "thread/resume" || method == "turn/start" {

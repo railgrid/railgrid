@@ -233,10 +233,11 @@ Agent as it is then:
   runs longer fails; time spent waiting on a person does not count).
 
 A `Harness` Agent's turn runs on the assistant's harness runtime
-(`pkg/addons/ai/assistant/runtime/harness`): Claude Code or Codex on the
-LinuxServer or MacOSServer `runtime.harness.edgeRef` names, logged in with
-`runtime.harness.modelRef` (a Model of a `claude-code` or `codex`
-provider), with `reasoningEffort` (a Run's `harnessSettings` override it),
+(`pkg/addons/ai/assistant/runtime/harness`): Claude Code, Codex, or Antigravity on the
+LinuxServer or MacOSServer `runtime.harness.edgeRef` names, running with
+`runtime.harness.modelRef` (a Model of a `claude-code`, `codex`, or `antigravity`
+provider; optional `background` for unattended turns and `models` for chat switching;
+a Run's `harnessSettings` may override model or reasoning effort for a single run),
 `workspace`, and the `githubConnectionRef`'s token as `GH_TOKEN` and
 `GITHUB_TOKEN`. The turn reaches the edge as the Agent, with a token of its
 ServiceAccount, which the add-on grants `get` on the edge and `get`,

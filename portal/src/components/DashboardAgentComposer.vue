@@ -56,7 +56,7 @@ import AIWelcomeCanvas from '@/agentkit/AIWelcomeCanvas.vue'
 import { welcomeFirstName, welcomeGreeting } from '@/agentkit/welcome'
 import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
-import { detectAIModelBrand, isHarnessProviderType } from '@/agentkit/modelBrand'
+import { detectAIModelBrand, harnessNameForProvider, isHarnessProviderType } from '@/agentkit/modelBrand'
 import {
   effectiveEffortForModel,
   isUnsupportedReasoningEffort,
@@ -102,10 +102,28 @@ interface WorkspaceModelProviderItem {
   spec?: { type?: string }
 }
 
+interface WorkspaceEdgeItem {
+  kind?: string
+  metadata?: { name?: string }
+  status?: {
+    harnesses?: Array<{
+      name?: string
+      ready?: boolean
+      models?: Array<{
+        id: string
+        displayName?: string
+        reasoningEfforts?: string[]
+        defaultReasoningEffort?: string
+      }>
+    }>
+  }
+}
+
 const enabledSkills = ref<AgentKitSkill[]>([])
 const skillsSupported = ref(true)
 const workspaceModels = ref<WorkspaceModelItem[]>([])
 const workspaceModelProviders = ref<WorkspaceModelProviderItem[]>([])
+const workspaceEdges = ref<WorkspaceEdgeItem[]>([])
 const modelsSettled = ref(false)
 const draftModel = ref('')
 const draftReasoningEffortByModel = ref<Record<string, string>>({})
@@ -161,23 +179,38 @@ const homeAgentChoices = computed<AIAgentMenuChoice[]>(() =>
   }),
 )
 const homeMenuModels = computed<AIModelMenuChoice[]>(() => {
-  if (!activeAgentChoice.value || activeAgentChoice.value.runtimeType === 'Harness') return []
+  if (!activeAgentChoice.value) return []
   const allowed = activeAgentChoice.value.models ?? []
   const defaultName = activeAgentChoice.value.defaultModel || allowed[0] || ''
+  const harnessBacked = activeAgentChoice.value.runtimeType === 'Harness'
+  const edgeRef = activeAgentChoice.value.harnessEdgeRef
+  const matchedEdge = harnessBacked && edgeRef?.name
+    ? workspaceEdges.value.find(e => e.metadata?.name === edgeRef.name && (!e.kind || e.kind === (edgeRef.kind || 'LinuxServer')))
+    : undefined
   return allowed.flatMap(id => {
     const modelCR = workspaceModels.value.find(m => m.metadata?.name === id)
     if (id === 'default' && !modelCR) return []
     const providerName = modelCR?.spec?.providerRef?.name
     const provider = providerName ? workspaceModelProviders.value.find(p => p.metadata?.name === providerName) : undefined
+    const providerType = provider?.spec?.type
     const modelID = modelCR?.spec?.model || id
-    const effortOptions = reasoningOptionsForModel({ providerType: provider?.spec?.type, modelID })
+    const edgeHarnessName = harnessNameForProvider(providerType)
+    const edgeEntry = harnessBacked && edgeHarnessName
+      ? matchedEdge?.status?.harnesses?.find(h => h.name === edgeHarnessName)?.models?.find(m => m.id === modelID)
+      : undefined
+    const effortOptions = edgeEntry
+      ? (edgeEntry.reasoningEfforts ?? []).map(value => ({ value, label: reasoningEffortLabel(value) }))
+      : providerType === 'claude-code'
+        ? []
+        : reasoningOptionsForModel({ providerType, modelID })
     const effort = effectiveEffortForModel(draftReasoningEffortByModel.value, id)
     const baseline = modelCR?.spec?.reasoningEffort?.trim()
+      || (harnessBacked ? edgeEntry?.defaultReasoningEffort || '' : '')
     return [{
       id,
-      name: modelCR?.spec?.displayName?.trim() || id,
+      name: modelCR?.spec?.displayName?.trim() || edgeEntry?.displayName?.trim() || id,
       model: modelID,
-      brand: detectAIModelBrand({ providerType: provider?.spec?.type, modelID, modelName: id }),
+      brand: detectAIModelBrand({ providerType, modelID, modelName: id }),
       default: id === defaultName,
       defaultEffortLabel: baseline ? reasoningEffortLabel(baseline) : '',
       effort,
@@ -356,32 +389,52 @@ async function loadWorkspaceModels(clusterName: string): Promise<void> {
   modelsSettled.value = false
   workspaceModels.value = []
   workspaceModelProviders.value = []
+  workspaceEdges.value = []
   if (!clusterName || !overlay.available) {
     return
   }
+  const readEdgeKind = async (resource: 'linuxservers' | 'macosservers', kind: string): Promise<WorkspaceEdgeItem[]> => {
+    try {
+      const res = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/edges.railgrid.ai/v1alpha1/${resource}`)
+      if (!res.ok) return []
+      const data = (await res.json()) as { items?: WorkspaceEdgeItem[] }
+      return Array.isArray(data.items) ? data.items.map(item => ({ ...item, kind: item.kind || kind })) : []
+    } catch {
+      return []
+    }
+  }
   try {
-    const [modelsRes, providersRes] = await Promise.allSettled([
-      authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/models`),
-      authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/modelproviders`),
+    const [[mRes, pRes], edgeLists] = await Promise.all([
+      Promise.allSettled([
+        authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/models`),
+        authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/modelproviders`),
+      ]),
+      Promise.all([
+        readEdgeKind('linuxservers', 'LinuxServer'),
+        readEdgeKind('macosservers', 'MacOSServer'),
+      ]),
     ])
     if (serial !== modelCatalogSerial || overlay.cluster !== clusterName || !overlay.available) return
-    if (modelsRes.status !== 'fulfilled' || !modelsRes.value.ok || providersRes.status !== 'fulfilled' || !providersRes.value.ok) {
+    if (mRes.status !== 'fulfilled' || !mRes.value.ok || pRes.status !== 'fulfilled' || !pRes.value.ok) {
       workspaceModels.value = []
       workspaceModelProviders.value = []
+      workspaceEdges.value = []
       return
     }
     const [modelsData, providersData] = await Promise.all([
-      modelsRes.value.json() as Promise<{ items?: WorkspaceModelItem[] }>,
-      providersRes.value.json() as Promise<{ items?: WorkspaceModelProviderItem[] }>,
+      mRes.value.json() as Promise<{ items?: WorkspaceModelItem[] }>,
+      pRes.value.json() as Promise<{ items?: WorkspaceModelProviderItem[] }>,
     ])
     if (serial !== modelCatalogSerial || overlay.cluster !== clusterName || !overlay.available) return
     workspaceModelProviders.value = Array.isArray(providersData.items) ? providersData.items : []
     workspaceModels.value = Array.isArray(modelsData.items) ? modelsData.items : []
+    workspaceEdges.value = [...edgeLists[0], ...edgeLists[1]]
     modelsSettled.value = true
   } catch {
     if (serial !== modelCatalogSerial || overlay.cluster !== clusterName || !overlay.available) return
     workspaceModels.value = []
     workspaceModelProviders.value = []
+    workspaceEdges.value = []
   }
 }
 
@@ -615,7 +668,7 @@ async function send() {
                   :can-switch-agent="homeAgentChoices.length > 1"
                   :models="homeMenuModels"
                   :selected-model-i-d="selectedModelID"
-                  :harness-label="activeAgentChoice?.runtimeType === 'Harness' ? 'Harness' : ''"
+                  :harness-label="activeAgentChoice?.runtimeType === 'Harness' && homeMenuModels.length === 0 ? 'Harness' : ''"
                   :configure-label="agent ? 'Configure agent' : ''"
                   :disabled="sending"
                   @select-agent="selectHomeAgent"

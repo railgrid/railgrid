@@ -69,7 +69,8 @@ export interface AgentSpec {
     harness?: {
       edgeRef: { kind: string; name: string }
       modelRef: LocalRef
-      reasoningEffort?: string
+      background?: LocalRef
+      models?: LocalRef[]
       workspace?: string
       githubConnectionRef?: LocalRef
     }
@@ -325,6 +326,13 @@ export type Skill = KObject<{ description?: string; document: string; resources?
 
 // ---- edges.railgrid.ai (read only here) -------------------------------------
 
+export interface HarnessModel {
+  id: string
+  displayName?: string
+  reasoningEfforts?: string[]
+  defaultReasoningEffort?: string
+}
+
 export interface HarnessStatus {
   name: string
   detected: boolean
@@ -333,6 +341,7 @@ export interface HarnessStatus {
   hostAuth?: 'disabled' | 'login_required' | 'ready' | string
   version?: string
   reasons?: string[]
+  models?: HarnessModel[]
 }
 
 export type LinuxServer = KObject<

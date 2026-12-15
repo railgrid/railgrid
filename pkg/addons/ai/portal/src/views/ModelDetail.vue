@@ -20,6 +20,7 @@ import ModelSettingsFields from '../components/ModelSettingsFields.vue'
 import { addonHref } from '../links'
 import { draftOf, settingsOf, type DraftErrors, type ModelSettingsDraft } from '../model-settings'
 import { reasoningEffortLabel } from '../reasoning'
+import { isHarness } from '../types'
 import { useRead } from '../useRead'
 
 const props = defineProps<{ name: string }>()
@@ -30,6 +31,14 @@ const models = useRead(() => api.listModels(), undefined, ['models'])
 const providers = useRead(() => api.listProviders(), undefined, ['modelproviders'])
 const m = computed(() => read.value.value)
 const provider = computed(() => (providers.value.value ?? []).find(p => p.name === m.value?.provider))
+const harness = computed(() => isHarness(provider.value?.type))
+const edgeHarnessModels = useRead(
+  () => api.listEdgeHarnessModels(),
+  catalog => {
+    const type = provider.value?.type ?? ''
+    return harness.value && (catalog.models[type]?.length ?? 0) === 0 && catalog.settlingProviders.includes(type)
+  },
+)
 const notFound = computed(() => !!read.error.value && /not found/i.test(read.error.value))
 const label = computed(() => m.value?.displayName || props.name)
 
@@ -48,7 +57,16 @@ watch(m, value => {
   modelID.value = value.model
 })
 const changed = computed(() => !!m.value && !!draft.value && (modelID.value.trim() !== m.value.model || JSON.stringify(draft.value) !== JSON.stringify(draftOf(m.value))))
-const options = computed(() => (provider.value?.models ?? []).map(id => ({ id, name: id, compatibility: 'available' as const })))
+const edgeEntries = computed(() => {
+  if (!harness.value || !provider.value) return []
+  return edgeHarnessModels.value.value?.models[provider.value.type] ?? []
+})
+const edgeEffortOptions = computed(() => edgeEntries.value.find(entry => entry.id === modelID.value.trim())?.reasoningEfforts)
+const options = computed(() => {
+  const base = provider.value?.models ?? []
+  const ids = harness.value ? Array.from(new Set([...base, ...edgeEntries.value.map(entry => entry.id)])) : base
+  return ids.map(id => ({ id, name: id, compatibility: 'available' as const }))
+})
 
 const statusLabel = computed(() => {
   const value = m.value
@@ -154,7 +172,7 @@ function follow(event: MouseEvent, subPath: string) {
                 <ModelIDSelector required :model-value="modelID" :models="options" :disabled="saving" @update:model-value="modelID = $event" />
                 <span class="k-model-form-hint">Choose an available model or enter its exact ID.</span>
               </label>
-              <ModelSettingsFields v-model="draft" :provider-type="provider?.type" :disabled="saving" :errors="errors" />
+              <ModelSettingsFields v-model="draft" :provider-type="provider?.type" :effort-options="edgeEffortOptions" :disabled="saving" :errors="errors" />
               <div class="ai-form-actions">
                 <button type="submit" class="k-btn k-btn--primary" :disabled="saving || !changed"><Loader2 v-if="saving" :size="14" class="k-spin" aria-hidden="true" /><Check v-else :size="14" aria-hidden="true" /> {{ saving ? 'Saving changes…' : 'Save changes' }}</button>
               </div>

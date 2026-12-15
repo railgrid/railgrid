@@ -25,6 +25,27 @@ import (
 	"strings"
 )
 
+// Model describes one model family supported by a harness adapter.
+type Model struct {
+	ID                     string   `json:"id"`
+	DisplayName            string   `json:"displayName,omitempty"`
+	ReasoningEfforts       []string `json:"reasoningEfforts,omitempty"`
+	DefaultReasoningEffort string   `json:"defaultReasoningEffort,omitempty"`
+}
+
+// CloneModels returns a deep copy of a harness model slice.
+func CloneModels(models []Model) []Model {
+	if len(models) == 0 {
+		return nil
+	}
+	out := make([]Model, len(models))
+	for i, m := range models {
+		out[i] = m
+		out[i].ReasoningEfforts = append([]string(nil), m.ReasoningEfforts...)
+	}
+	return out
+}
+
 // Info describes an adapter's executable and readiness state.
 type Info struct {
 	Name        string   `json:"name"`
@@ -33,6 +54,7 @@ type Info struct {
 	Ready       bool     `json:"ready"`
 	HostAuth    string   `json:"hostAuth,omitempty"`
 	Reasons     []string `json:"reasons,omitempty"`
+	Models      []Model  `json:"models,omitempty"`
 }
 
 // CredentialKind names which harness identity a launch carries, and therefore
@@ -255,4 +277,11 @@ type Adapter interface {
 // without restarting the runner.
 type HostAuthProber interface {
 	ProbeHostAuth(context.Context) string
+}
+
+// ModelCatalogProber is optionally implemented by adapters that can refresh
+// their discovered model catalog without restarting the runner (e.g. after
+// host-managed sign-in completes).
+type ModelCatalogProber interface {
+	ProbeModels(context.Context) ([]Model, error)
 }

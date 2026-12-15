@@ -26,6 +26,7 @@ export interface AgentChoice {
   runtimeType?: 'Model' | 'Harness'
   defaultModel?: string
   models?: string[]
+  harnessEdgeRef?: { kind: string; name: string }
 }
 
 export interface OverlayDraft {
@@ -196,6 +197,12 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
                 background?: { name?: string }
                 fallbacks?: Array<{ name?: string }>
               }
+              harness?: {
+                edgeRef?: { kind?: string; name?: string }
+                modelRef?: { name?: string }
+                background?: { name?: string }
+                models?: Array<{ name?: string }>
+              }
             }
           }
         }[]
@@ -209,24 +216,37 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
             : runtime?.type === 'Model'
               ? 'Model'
               : undefined
-          const defaultModel = runtimeType === 'Model' ? runtime?.model?.modelRef?.name?.trim() || '' : ''
+          const defaultModel = runtimeType === 'Harness'
+            ? runtime?.harness?.modelRef?.name?.trim() || ''
+            : runtimeType === 'Model'
+              ? runtime?.model?.modelRef?.name?.trim() || ''
+              : ''
           const models: string[] = []
-          if (runtimeType === 'Model' && runtime?.model) {
-            for (const candidate of [
-              runtime.model.modelRef?.name,
-              runtime.model.background?.name,
-              ...(runtime.model.fallbacks ?? []).map(f => f?.name),
-            ]) {
-              const clean = typeof candidate === 'string' ? candidate.trim() : ''
-              if (clean && !models.includes(clean)) models.push(clean)
-            }
+          const addModel = (candidate?: string) => {
+            const clean = typeof candidate === 'string' ? candidate.trim() : ''
+            if (clean && !models.includes(clean)) models.push(clean)
           }
+          if (runtimeType === 'Harness' && runtime?.harness) {
+            addModel(runtime.harness.modelRef?.name)
+            addModel(runtime.harness.background?.name)
+            for (const m of runtime.harness.models ?? []) addModel(m?.name)
+          } else if (runtimeType === 'Model' && runtime?.model) {
+            addModel(runtime.model.modelRef?.name)
+            addModel(runtime.model.background?.name)
+            for (const f of runtime.model.fallbacks ?? []) addModel(f?.name)
+          }
+          const edgeKind = runtime?.harness?.edgeRef?.kind?.trim()
+          const edgeName = runtime?.harness?.edgeRef?.name?.trim()
+          const harnessEdgeRef = runtimeType === 'Harness' && edgeName
+            ? { kind: edgeKind || 'LinuxServer', name: edgeName }
+            : undefined
           return {
             name: item.metadata?.name ?? '',
             displayName: item.spec?.displayName?.trim() || item.metadata?.name || '',
             ...(runtimeType ? { runtimeType } : {}),
             ...(defaultModel ? { defaultModel } : {}),
             ...(models.length ? { models } : {}),
+            ...(harnessEdgeRef ? { harnessEdgeRef } : {}),
           }
         })
         .filter(item => !!item.name)

@@ -244,6 +244,15 @@ func ParseSetting(raw string) (Setting, error) {
 	return Setting{Mode: ModeExplicit, Enabled: enabled}, nil
 }
 
+// HarnessModel describes one model family supported by a harness on this machine.
+// The JSON tags match v1alpha1.HarnessModel.
+type HarnessModel struct {
+	ID                     string   `json:"id"`
+	DisplayName            string   `json:"displayName,omitempty"`
+	ReasoningEfforts       []string `json:"reasoningEfforts,omitempty"`
+	DefaultReasoningEffort string   `json:"defaultReasoningEffort,omitempty"`
+}
+
 // HarnessStatus is one harness as this machine sees it. The JSON tags match
 // v1alpha1.HarnessStatus, which is what the agent reports on the edge's
 // status.harnesses.
@@ -251,11 +260,12 @@ func ParseSetting(raw string) (Setting, error) {
 // Detected and Enabled are separate facts on purpose: detected says the
 // executable is installed, enabled says spec.harness asks for it.
 type HarnessStatus struct {
-	Name     string   `json:"name"`
-	Detected bool     `json:"detected"`
-	Enabled  bool     `json:"enabled"`
-	Ready    bool     `json:"ready"`
-	HostAuth string   `json:"hostAuth,omitempty"`
-	Version  string   `json:"version,omitempty"`
-	Reasons  []string `json:"reasons,omitempty"`
+	Name     string         `json:"name"`
+	Detected bool           `json:"detected"`
+	Enabled  bool           `json:"enabled"`
+	Ready    bool           `json:"ready"`
+	HostAuth string         `json:"hostAuth,omitempty"`
+	Version  string         `json:"version,omitempty"`
+	Reasons  []string       `json:"reasons,omitempty"`
+	Models   []HarnessModel `json:"models,omitempty"`
 }

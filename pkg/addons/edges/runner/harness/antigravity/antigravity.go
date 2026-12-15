@@ -56,14 +56,15 @@ const (
 	// HarnessName is what the runner advertises in its capabilities response.
 	HarnessName = "antigravity"
 
-	defaultBinary      = "agy"
-	maxEventData       = 64 << 10
-	maxWireLine        = 2 << 20
-	maxMessageText     = 8 << 10
-	processStopGrace   = 750 * time.Millisecond
-	processStopTimeout = 2 * time.Second
-	interruptTimeout   = 1500 * time.Millisecond
-	hostAuthCacheTTL   = 60 * time.Second
+	defaultBinary        = "agy"
+	maxEventData         = 64 << 10
+	maxWireLine          = 2 << 20
+	maxMessageText       = 8 << 10
+	processStopGrace     = 750 * time.Millisecond
+	processStopTimeout   = 2 * time.Second
+	interruptTimeout     = 1500 * time.Millisecond
+	hostAuthCacheTTL     = 60 * time.Second
+	modelCatalogCacheTTL = 5 * time.Minute
 )
 
 // PermissionMode names an Antigravity permission ceiling supported by the runner.
@@ -122,13 +123,19 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
-	hostAuthMu         sync.Mutex
-	hostAuthCacheState string
-	hostAuthCacheSig   string
-	hostAuthCacheAt    time.Time
+	hostAuthMu            sync.Mutex
+	hostAuthCacheState    string
+	hostAuthCacheSig      string
+	hostAuthCacheAt       time.Time
+	hostAuthCacheModels   []harness.Model
+	hostAuthCacheModelsAt time.Time
 }
 
-var _ harness.Adapter = (*Adapter)(nil)
+var (
+	_ harness.Adapter            = (*Adapter)(nil)
+	_ harness.HostAuthProber     = (*Adapter)(nil)
+	_ harness.ModelCatalogProber = (*Adapter)(nil)
+)
 
 // New constructs an Antigravity harness adapter without starting a process.
 func New(cfg Config) harness.Adapter {
@@ -195,10 +202,21 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		sig := hostAuthFileSignature(a.cfg.Home)
 		if state, definitive := a.probeHostAuth(ctx, procHandle.conn, env); definitive {
 			info.HostAuth = state
+			var models []harness.Model
+			var modelsAt time.Time
+			if state == hostAuthReady {
+				if probed, mErr := a.probeModels(ctx, env); mErr == nil {
+					models = probed
+					modelsAt = time.Now()
+					info.Models = harness.CloneModels(models)
+				}
+			}
 			a.hostAuthMu.Lock()
 			a.hostAuthCacheState = state
 			a.hostAuthCacheSig = sig
 			a.hostAuthCacheAt = time.Now()
+			a.hostAuthCacheModels = harness.CloneModels(models)
+			a.hostAuthCacheModelsAt = modelsAt
 			a.hostAuthMu.Unlock()
 		} else {
 			info.HostAuth = hostAuthLoginRequired
@@ -230,18 +248,20 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 		return hostAuthDisabled
 	}
 	a.hostAuthMu.Lock()
-	defer a.hostAuthMu.Unlock()
-
 	sig := hostAuthFileSignature(a.cfg.Home)
 	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
-		return a.hostAuthCacheState
+		cached := a.hostAuthCacheState
+		a.hostAuthMu.Unlock()
+		return cached
 	}
+	a.hostAuthMu.Unlock()
 
 	state, definitive := "", false
+	var env []string
 	if err := ensureHomeDir(a.cfg.Home); err == nil {
 		probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
 		if err := ensureHomeDir(probeHome); err == nil {
-			env := a.cfg.Environment.Apply(safeEnv(a.cfg.Home))
+			env = a.cfg.Environment.Apply(safeEnv(a.cfg.Home))
 			if procHandle, err := a.startServer(ctx, probeHome, []string{"acp", "--disable-telemetry", "--log-file", os.DevNull}, env); err == nil {
 				func() {
 					defer func() { _ = procHandle.stop() }()
@@ -254,15 +274,69 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	}
 
 	if definitive && ctx.Err() == nil {
+		a.hostAuthMu.Lock()
+		prevSig := a.hostAuthCacheSig
 		a.hostAuthCacheState = state
 		a.hostAuthCacheSig = sig
 		a.hostAuthCacheAt = time.Now()
+		if state != hostAuthReady || sig != prevSig {
+			a.hostAuthCacheModels = nil
+			a.hostAuthCacheModelsAt = time.Time{}
+		}
+		a.hostAuthMu.Unlock()
 		return state
 	}
-	if a.hostAuthCacheState != "" {
-		return a.hostAuthCacheState
+	a.hostAuthMu.Lock()
+	cached := a.hostAuthCacheState
+	a.hostAuthMu.Unlock()
+	if cached != "" {
+		return cached
 	}
 	return hostAuthLoginRequired
+}
+
+// ProbeModels returns the normalized model families available under host auth.
+func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
+	if !a.cfg.AllowHostAuth {
+		return nil, nil
+	}
+	sig := hostAuthFileSignature(a.cfg.Home)
+	a.hostAuthMu.Lock()
+	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && !a.hostAuthCacheModelsAt.IsZero() {
+		cached := harness.CloneModels(a.hostAuthCacheModels)
+		a.hostAuthMu.Unlock()
+		return cached, nil
+	}
+	a.hostAuthMu.Unlock()
+
+	if err := ensureHomeDir(a.cfg.Home); err != nil {
+		return nil, err
+	}
+	env := a.cfg.Environment.Apply(safeEnv(a.cfg.Home))
+	models, err := a.probeModels(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	if ctx.Err() == nil {
+		a.hostAuthMu.Lock()
+		a.hostAuthCacheModels = harness.CloneModels(models)
+		a.hostAuthCacheModelsAt = time.Now()
+		if a.hostAuthCacheSig == "" {
+			a.hostAuthCacheSig = sig
+		}
+		a.hostAuthMu.Unlock()
+	}
+	return models, nil
+}
+
+func (a *Adapter) probeModels(ctx context.Context, env []string) ([]harness.Model, error) {
+	cmd := exec.CommandContext(ctx, a.cfg.Binary, "models", "--log-file", os.DevNull) //nolint:gosec // operator-configured binary
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("running Antigravity models probe: %w: %s", err, trimOutput(out))
+	}
+	return parseModelsCatalog(out), nil
 }
 
 // probeHostAuth checks whether cached host credentials exist and are usable
@@ -280,7 +354,7 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *rpcConn, env []string
 	// query `agy models` (non-billable) in the same host home.
 	var rpcErr *rpcError
 	if errors.As(err, &rpcErr) && rpcErr.Code == -32601 {
-		cmd := exec.CommandContext(ctx, a.cfg.Binary, "models") //nolint:gosec // operator-configured binary
+		cmd := exec.CommandContext(ctx, a.cfg.Binary, "models", "--log-file", os.DevNull) //nolint:gosec // operator-configured binary
 		cmd.Env = env
 		if out, mErr := cmd.CombinedOutput(); mErr == nil {
 			return hostAuthReady, true
@@ -470,14 +544,18 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}
 	}
 
-	if model := a.model(launch); model != "" {
-		if res, stop, err := setConfigOption("model", model); stop {
+	wireModel, wireThinking, err := resolveSessionModelAndEffort(sessionResp.Result, a.model(launch), launch.ReasoningEffort)
+	if err != nil {
+		return state.errorResult(err), err
+	}
+	if wireModel != "" {
+		if res, stop, err := setConfigOption("model", wireModel); stop {
 			return res, err
 		}
 	}
 
-	if level := mapThinkingLevel(launch.ReasoningEffort); level != "" {
-		if res, stop, err := setConfigOption("thinking_level", level); stop {
+	if wireThinking != "" {
+		if res, stop, err := setConfigOption("thinking_level", wireThinking); stop {
 			return res, err
 		}
 	}
@@ -534,6 +612,8 @@ func (a *Adapter) model(launch harness.Launch) string {
 
 func mapThinkingLevel(effort string) string {
 	switch strings.TrimSpace(effort) {
+	case "minimal":
+		return "Minimal"
 	case "low":
 		return "Low"
 	case "medium":
@@ -547,6 +627,211 @@ func mapThinkingLevel(effort string) string {
 	default:
 		return ""
 	}
+}
+
+var effortOrder = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+
+var effortSuffixes = []struct {
+	suffix string
+	effort string
+}{
+	{suffix: "-minimal", effort: "minimal"},
+	{suffix: "-xhigh", effort: "xhigh"},
+	{suffix: "-medium", effort: "medium"},
+	{suffix: "-high", effort: "high"},
+	{suffix: "-low", effort: "low"},
+	{suffix: "-max", effort: "max"},
+}
+
+func splitModelEffortSuffix(id string) (base, effort string, ok bool) {
+	for _, s := range effortSuffixes {
+		if strings.HasSuffix(id, s.suffix) && len(id) > len(s.suffix) {
+			return strings.TrimSuffix(id, s.suffix), s.effort, true
+		}
+	}
+	return id, "", false
+}
+
+func stripEffortDisplaySuffix(displayName, effort string) string {
+	displayName = strings.TrimSpace(displayName)
+	if displayName == "" || effort == "" {
+		return displayName
+	}
+	lower := strings.ToLower(displayName)
+	tags := []string{strings.ToLower(effort)}
+	if mapped := strings.ToLower(mapThinkingLevel(effort)); mapped != "" && mapped != tags[0] {
+		tags = append(tags, mapped)
+	}
+	for _, level := range tags {
+		for _, tag := range []string{" (" + level + ")", " [" + level + "]"} {
+			if strings.HasSuffix(lower, tag) && len(displayName) > len(tag) {
+				return strings.TrimSpace(displayName[:len(displayName)-len(tag)])
+			}
+		}
+	}
+	return displayName
+}
+
+func sortEfforts(efforts []string) []string {
+	if len(efforts) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, want := range effortOrder {
+		if slices.Contains(efforts, want) && !seen[want] {
+			seen[want] = true
+			out = append(out, want)
+		}
+	}
+	for _, e := range efforts {
+		if !seen[e] {
+			seen[e] = true
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func defaultEffortForList(efforts []string) string {
+	switch {
+	case len(efforts) == 0:
+		return ""
+	case slices.Contains(efforts, "high"):
+		return "high"
+	case slices.Contains(efforts, "medium"):
+		return "medium"
+	default:
+		return efforts[0]
+	}
+}
+
+func parseModelsCatalog(output []byte) []harness.Model {
+	type group struct {
+		model   harness.Model
+		efforts []string
+	}
+	var groups []*group
+	byID := map[string]*group{}
+	for _, rawLine := range strings.Split(string(output), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		rawID, rawDisplay, hasTab := strings.Cut(line, "\t")
+		if !hasTab {
+			continue
+		}
+		rawID = strings.TrimSpace(rawID)
+		rawDisplay = strings.TrimSpace(rawDisplay)
+		if rawID == "" {
+			continue
+		}
+		baseID, effort, hasEffort := splitModelEffortSuffix(rawID)
+		display := stripEffortDisplaySuffix(rawDisplay, effort)
+		g, exists := byID[baseID]
+		if !exists {
+			g = &group{model: harness.Model{ID: baseID, DisplayName: display}}
+			byID[baseID] = g
+			groups = append(groups, g)
+		} else if g.model.DisplayName == "" && display != "" {
+			g.model.DisplayName = display
+		}
+		if hasEffort {
+			g.efforts = append(g.efforts, effort)
+		}
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	out := make([]harness.Model, 0, len(groups))
+	for _, g := range groups {
+		m := g.model
+		if len(g.efforts) > 0 {
+			m.ReasoningEfforts = sortEfforts(g.efforts)
+			m.DefaultReasoningEffort = defaultEffortForList(m.ReasoningEfforts)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requestedEffort string) (wireModel, wireThinkingLevel string, err error) {
+	model := strings.TrimSpace(requestedModel)
+	effort := strings.TrimSpace(requestedEffort)
+	if model == "" {
+		return "", mapThinkingLevel(effort), nil
+	}
+	if len(raw) == 0 {
+		return model, mapThinkingLevel(effort), nil
+	}
+	var resp struct {
+		ConfigOptions []struct {
+			ID      string `json:"id"`
+			Options []struct {
+				Value string `json:"value"`
+			} `json:"options"`
+		} `json:"configOptions"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return model, mapThinkingLevel(effort), nil
+	}
+	var modelOptions []string
+	hasThinkingOption := false
+	for _, opt := range resp.ConfigOptions {
+		switch opt.ID {
+		case "model":
+			for _, o := range opt.Options {
+				if v := strings.TrimSpace(o.Value); v != "" {
+					modelOptions = append(modelOptions, v)
+				}
+			}
+		case "thinking_level":
+			hasThinkingOption = true
+		}
+	}
+	if len(modelOptions) == 0 {
+		return model, mapThinkingLevel(effort), nil
+	}
+	base, _, _ := splitModelEffortSuffix(model)
+	if effort != "" {
+		if cand := model + "-" + effort; slices.Contains(modelOptions, cand) {
+			return cand, "", nil
+		}
+		if base != model {
+			if cand := base + "-" + effort; slices.Contains(modelOptions, cand) {
+				return cand, "", nil
+			}
+		}
+		if slices.Contains(modelOptions, model) {
+			if hasThinkingOption {
+				return model, mapThinkingLevel(effort), nil
+			}
+			return model, "", nil
+		}
+		var supported []string
+		for _, opt := range modelOptions {
+			if optBase, optEffort, ok := splitModelEffortSuffix(opt); ok && optBase == base {
+				supported = append(supported, optEffort)
+			}
+		}
+		if len(supported) > 0 {
+			return "", "", fmt.Errorf("antigravity model %q does not support reasoning effort %q (supported: %s)", base, effort, strings.Join(sortEfforts(supported), ", "))
+		}
+		if hasThinkingOption {
+			return model, mapThinkingLevel(effort), nil
+		}
+		return model, "", nil
+	}
+	if slices.Contains(modelOptions, model) {
+		return model, "", nil
+	}
+	for _, fallbackEffort := range []string{"high", "medium", "low", "xhigh", "max", "minimal"} {
+		if cand := model + "-" + fallbackEffort; slices.Contains(modelOptions, cand) {
+			return cand, "", nil
+		}
+	}
+	return model, "", nil
 }
 
 func initializeParams() map[string]any {
@@ -615,6 +900,9 @@ func inspectHomeEntries(dir, rel string) error {
 			display = filepath.Join(rel, display)
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
+			if isAllowedAgyLogSymlink(dir, rel, entry.Name()) {
+				continue
+			}
 			return fmt.Errorf("antigravity runner home contains symlink %q; use a dedicated worker home", display)
 		}
 		if _, unsafe := unsafeHomeEntries[strings.ToLower(entry.Name())]; unsafe {
@@ -635,6 +923,18 @@ func validateLaunch(launch harness.Launch) error {
 		return errors.New("antigravity launch instructions are required")
 	}
 	return nil
+}
+
+func isAllowedAgyLogSymlink(dir, rel, name string) bool {
+	if rel != filepath.Join(".gemini", "antigravity-cli") || name != "cli.log" {
+		return false
+	}
+	target, err := os.Readlink(filepath.Join(dir, name))
+	if err != nil || filepath.IsAbs(target) {
+		return false
+	}
+	clean := filepath.Clean(target)
+	return strings.HasPrefix(clean, "log"+string(filepath.Separator))
 }
 
 func (a *Adapter) validateWorkdir(workdir string) error {

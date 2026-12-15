@@ -25,6 +25,13 @@ const emit = defineEmits<{ cancel: []; saved: [names: string[]]; navigate: [subP
 
 const providers = useRead(() => api.listProviders(), undefined, ['modelproviders'])
 const models = useRead(() => api.listModels(), undefined, ['models'])
+const edgeHarnessModels = useRead(
+  () => api.listEdgeHarnessModels(),
+  catalog => {
+    const type = connection.value?.type ?? ''
+    return harness.value && (catalog.models[type]?.length ?? 0) === 0 && catalog.settlingProviders.includes(type)
+  },
+)
 
 const selected = ref(props.provider ?? '')
 const selectedModels = ref<string[]>(props.model ? [props.model] : [])
@@ -70,14 +77,24 @@ watch(selected, (_next, prev) => {
   if (prev) {
     selectedModels.value = []
     settings.value = emptyDraft('')
+    defaultTouched.value = false
   }
 })
+
+const edgeCatalogEntries = computed(() => {
+  if (!harness.value || !connection.value) return []
+  return edgeHarnessModels.value.value?.models[connection.value.type] ?? []
+})
+const edgeCatalogById = computed(() => new Map(edgeCatalogEntries.value.map(entry => [entry.id, entry])))
+function defaultDisplayNameFor(id: string): string {
+  return edgeCatalogById.value.get(id)?.displayName || id
+}
 
 watch(selectedModels, ids => {
   if (!ids.includes(defaultModelID.value)) defaultModelID.value = ids[0] ?? ''
   if (ids.length === 1) {
     const single = ids[0]
-    if (!displayTouched.value) settings.value = { ...settings.value, displayName: single }
+    if (!displayTouched.value) settings.value = { ...settings.value, displayName: defaultDisplayNameFor(single) }
     if (!nameTouched.value) name.value = uniqueName(modelName(single), (models.value.value ?? []).map(m => m.name))
   } else {
     settings.value = { ...settings.value, displayName: '' }
@@ -94,17 +111,28 @@ watch(() => models.value.value, () => {
 })
 
 watch(() => settings.value.displayName, (value, previous) => {
-  if (previous !== undefined && selectedModels.value.length === 1 && value !== selectedModels.value[0]) {
+  if (previous !== undefined && selectedModels.value.length === 1 && value !== defaultDisplayNameFor(selectedModels.value[0])) {
     displayTouched.value = true
   }
 })
 
 const noDefaultYet = computed(() => models.loaded.value && !(models.value.value ?? []).some(m => m.markedDefault))
-watch(noDefaultYet, value => {
-  if (value && !defaultTouched.value) makeDefault.value = true
+watch([noDefaultYet, harness, () => providers.loaded.value], ([noDefault, isHarnessProvider, providersLoaded]) => {
+  if (defaultTouched.value) return
+  makeDefault.value = Boolean(noDefault && providersLoaded && !isHarnessProvider)
 }, { immediate: true })
 
-const catalog = computed(() => refreshed.value ?? connection.value?.models ?? [])
+const selectedEffortOptions = computed(() =>
+  harness.value && selectedModels.value.length === 1
+    ? edgeCatalogById.value.get(selectedModels.value[0])?.reasoningEfforts
+    : undefined,
+)
+
+const catalog = computed(() => {
+  const base = refreshed.value ?? connection.value?.models ?? []
+  if (!harness.value) return base
+  return Array.from(new Set([...base, ...edgeCatalogEntries.value.map(entry => entry.id)]))
+})
 const alreadyAddedIds = computed(() => (models.value.value ?? []).filter(m => m.provider === selected.value).map(m => m.model))
 
 function statusDotClass(p: ModelProvider): string {
@@ -210,6 +238,7 @@ async function save() {
     for (const plan of plans) {
       const created = await api.createModel(plan.name, connection.value.name, plan.id, {
         ...values,
+        displayName: single ? values.displayName : (edgeCatalogById.value.get(plan.id)?.displayName || undefined),
         default: plan.isDefault,
       })
       createdModelNames.value.push(created.name)
@@ -258,6 +287,11 @@ const submitLabel = computed(() => {
   const count = selectedModels.value.length
   return count ? `Add ${count} model${count === 1 ? '' : 's'}` : 'Add model'
 })
+function connectionModelCountLabel(conn: ModelProvider): string {
+  if (!isHarness(conn.type)) return `${conn.models.length} models`
+  const discovered = new Set([...conn.models, ...(edgeHarnessModels.value.value?.models[conn.type] ?? []).map(m => m.id)])
+  return discovered.size > 0 ? `${discovered.size} models` : 'Harness'
+}
 </script>
 
 <template>
@@ -293,7 +327,7 @@ const submitLabel = computed(() => {
                 <AIProviderBrandIcon v-if="brandForPreset(presetFor(conn).id)" :brand="brandForPreset(presetFor(conn).id)" :size="14" />
                 <Server v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
                 <span class="ai-mono">{{ conn.name }}</span>
-                <span class="ai-muted">{{ isHarness(conn.type) ? 'Harness' : `${conn.models.length} models` }}</span>
+                <span class="ai-muted">{{ connectionModelCountLabel(conn) }}</span>
               </button>
             </div>
             <p v-else-if="providers.loaded.value" class="k-model-form-hint">No saved provider connections yet. Connect a provider to add your first model.</p>
@@ -324,7 +358,7 @@ const submitLabel = computed(() => {
               :show-refresh="!harness"
               :refreshing="refreshing"
               :disabled="busy"
-              :empty-text="harness ? (connection.type === 'codex' ? 'Codex cannot list models; enter the exact ID above.' : connection.type === 'antigravity' ? 'Antigravity cannot list models; enter the Gemini model ID above (e.g. gemini-4-carbon-low).' : 'Type a Claude alias or exact model ID above.') : undefined"
+              :empty-text="harness ? (connection.type === 'codex' ? 'Codex cannot list models; enter the exact ID above.' : connection.type === 'antigravity' ? 'No connected Antigravity runner reported models yet; enter a base Gemini model ID above (e.g. gemini-4-hydrogen).' : 'Type a Claude alias or exact model ID above.') : undefined"
               @refresh="refreshModels"
             />
             <template v-if="refreshFailure">
@@ -381,7 +415,7 @@ const submitLabel = computed(() => {
                 <input id="model-name" v-model="name" class="k-input ai-mono" maxlength="253" autocomplete="off" :disabled="busy" :aria-invalid="fieldErrorTarget === 'name'" @input="nameTouched = true">
                 <span class="k-model-form-hint">How agents, apps, and grants name this model.</span>
               </label>
-              <ModelSettingsFields v-model="settings" :provider-type="connection?.type" :disabled="busy" :errors="settingsErrors" :hide-display-name="selectedModels.length > 1" />
+              <ModelSettingsFields v-model="settings" :provider-type="connection?.type" :effort-options="selectedEffortOptions" :disabled="busy" :errors="settingsErrors" :hide-display-name="selectedModels.length > 1" />
             </div>
           </template>
 

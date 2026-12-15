@@ -70,6 +70,15 @@ test('detectAIModelBrand identifies provider brands from providerType, modelID, 
   assert.equal(modelBrand.detectAIModelBrand({ modelID: 'grok-4' }), 'xai')
   assert.equal(modelBrand.detectAIModelBrand({ baseURL: 'https://openrouter.ai/api/v1' }), 'openrouter')
   assert.equal(modelBrand.aiProviderBrandLabel('google'), 'Google Gemini')
+  assert.equal(modelBrand.harnessNameForProvider('claude-code'), 'claude')
+  assert.equal(modelBrand.harnessNameForProvider('codex'), 'codex')
+  assert.equal(modelBrand.harnessNameForProvider('antigravity'), 'antigravity')
+  assert.equal(modelBrand.harnessNameForProvider('openai'), '')
+  assert.equal(modelBrand.providerTypeForHarness('claude'), 'claude-code')
+  assert.equal(modelBrand.providerTypeForHarness('claude-code'), 'claude-code')
+  assert.equal(modelBrand.providerTypeForHarness('codex'), 'codex')
+  assert.equal(modelBrand.providerTypeForHarness('antigravity'), 'antigravity')
+  assert.equal(modelBrand.providerTypeForHarness('unknown'), undefined)
 })
 
 test('AIAgentModelMenu and brand icon provide unified agent, model, and hover thinking-effort UI', async () => {
@@ -85,6 +94,7 @@ test('AIAgentModelMenu and brand icon provide unified agent, model, and hover th
   assert.match(menuSource, /ChevronRight/)
   assert.match(menuSource, /select-model-effort/)
   assert.match(menuSource, /select-agent/)
+  assert.doesNotMatch(menuSource, /if \(agent\.runtimeType === 'Harness'\) close\(\)/)
   assert.match(menuSource, /useAnchoredPopover/)
   assert.match(iconSource, /linearGradient/)
   assert.match(cssSource, /\.k-ai-model-menu__panel/)

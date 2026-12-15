@@ -136,7 +136,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 			writeStatus(w, http.StatusBadRequest, "BadRequest", "model, reasoningEffort and repository are for a Harness agent")
 			return
 		}
-		harness = &agentsv1alpha1.RunHarnessSettings{ReasoningEffort: h.ReasoningEffort}
+		harness = &agentsv1alpha1.RunHarnessSettings{}
 		if in.Model != nil {
 			harness.Model = *in.Model
 		}

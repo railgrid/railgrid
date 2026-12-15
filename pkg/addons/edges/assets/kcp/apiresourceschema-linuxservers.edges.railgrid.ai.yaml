@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261212-c63f720e1.linuxservers.edges.railgrid.ai
+  name: v261213-41b430acb.linuxservers.edges.railgrid.ai
 spec:
   group: edges.railgrid.ai
   names:
@@ -292,6 +292,44 @@ spec:
                     - login_required
                     - ready
                     type: string
+                  models:
+                    description: Models lists the model families advertised by the
+                      harness runner.
+                    items:
+                      description: HarnessModel describes one model family supported
+                        by a harness on an edge.
+                      properties:
+                        defaultReasoningEffort:
+                          description: DefaultReasoningEffort is what the harness
+                            uses when no effort is sent.
+                          maxLength: 32
+                          type: string
+                        displayName:
+                          description: DisplayName is a human-readable label for the
+                            model.
+                          maxLength: 128
+                          type: string
+                        id:
+                          description: |-
+                            ID is the canonical base model id used in Model.spec.model (e.g.
+                            "gemini-4-hydrogen", "gpt-5.4", "opus").
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        reasoningEfforts:
+                          description: |-
+                            ReasoningEfforts lists the thinking/effort levels this model accepts
+                            (e.g. ["low", "medium", "high", "xhigh"]).
+                          items:
+                            maxLength: 32
+                            type: string
+                          maxItems: 16
+                          type: array
+                      required:
+                      - id
+                      type: object
+                    maxItems: 64
+                    type: array
                   name:
                     description: 'Name is the harness: "claude", "codex", or "antigravity".'
                     type: string

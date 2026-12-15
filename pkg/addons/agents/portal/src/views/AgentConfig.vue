@@ -22,7 +22,6 @@ import ConfigSaveFeedback from '../components/ConfigSaveFeedback.vue'
 import SecretHandoff from '../components/SecretHandoff.vue'
 import type { Route } from '../routes'
 import type { AppStore } from '../store'
-import { supportsHarnessReasoningEffort } from '../agent-config'
 import { AUTONOMY_MODES, BACKEND_MODES, useAgentConfig } from '../vue/useAgentConfig'
 import AgentsWorkbenchSection from './AgentsWorkbenchSection.vue'
 import AgentDelegationConfig from '../components/AgentDelegationConfig.vue'
@@ -50,7 +49,14 @@ const {
   backendType,
   harnessEdge,
   harnessCredential,
-  harnessReasoningEffort,
+  harnessAdditionalModels,
+  availableHarnessModels,
+  harnessAdditionalModelOptions,
+  missingHarnessAdditionalModels,
+  addHarnessModel,
+  removeHarnessModel,
+  harnessBackgroundModel,
+  harnessBackgroundOptions,
   harnessWorkspace,
   harnessGitHubConnection,
   harnessError,
@@ -88,7 +94,6 @@ const {
   edgeOptions,
   harnessCredentialOptions,
   workspaceOptions,
-  selectedHarnessProvider,
   selectedHarness,
   harnessWarning,
   githubConnectionOptions,
@@ -361,22 +366,40 @@ const {
                 <span :id="domID('agent-harness-credential-hint')" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness} — decided by this credential’s provider.` : 'A claude-code Model means Claude Code; codex means Codex; antigravity means Antigravity.' }}</span>
               </div>
             </div>
+            <div v-if="harnessCredential" class="agents-form-field">
+              <label :id="domID('agent-harness-background-label')" :for="domID('agent-harness-background-input')">Background model</label>
+              <FormSelect :id="domID('agent-harness-background-input')" v-model="harnessBackgroundModel" :options="harnessBackgroundOptions" :labelledby="domID('agent-harness-background-label')" :describedby="domID('agent-harness-background-hint')" />
+              <span :id="domID('agent-harness-background-hint')" class="agents-hint">Optional — model of the same harness provider used for unattended schedules and triggers.</span>
+            </div>
+            <div v-if="harnessCredential" class="agents-form-field">
+              <span :id="domID('agent-harness-models-label')">Additional models</span>
+              <p class="agents-hint">Additional models of the same harness provider that users can switch to inside a chat thread.</p>
+              <div v-if="harnessAdditionalModels.length" class="agents-chiprow">
+                <span v-for="(modelName, index) in harnessAdditionalModels" :key="`${modelName}-${index}`" class="agents-chip">
+                  {{ modelName }}{{ missingHarnessAdditionalModels.includes(modelName) ? ' — unavailable' : '' }}
+                  <button class="k-icon-action agents-chip-x" :aria-label="`Remove model ${modelName}`" type="button" @click="removeHarnessModel(index)"><X :stroke-width="1.75" aria-hidden="true" /></button>
+                </span>
+              </div>
+              <FormSelect
+                v-if="availableHarnessModels.length"
+                class="agents-addselect"
+                :model-value="''"
+                :options="harnessAdditionalModelOptions"
+                :labelledby="domID('agent-harness-models-label')"
+                @update:model-value="addHarnessModel"
+              />
+            </div>
             <div class="agents-grid2">
-              <label v-if="supportsHarnessReasoningEffort(selectedHarnessProvider)">
-                <span :id="domID('agent-harness-effort-label')">Reasoning effort</span>
-                <input :id="domID('agent-harness-effort')" pattern="[a-z][a-z0-9_-]*" v-model="harnessReasoningEffort" class="k-input" placeholder="Harness default" maxlength="32" :aria-labelledby="domID('agent-harness-effort-label')" :aria-describedby="domID('agent-harness-effort-hint')" />
-                <span :id="domID('agent-harness-effort-hint')" class="agents-hint">Codex and Antigravity. Enter an effort supported by the selected model, such as max. Leave blank for the harness default.</span>
-              </label>
               <label>
                 <span :id="domID('agent-harness-workspace-label')">Working directory</span>
                 <FormSelect v-model="harnessWorkspace" :options="workspaceOptions" :labelledby="domID('agent-harness-workspace-label')" />
               </label>
+              <label>
+                <span :id="domID('agent-harness-github-label')">GitHub connection</span>
+                <FormSelect v-model="harnessGitHubConnection" :options="githubConnectionOptions" :labelledby="domID('agent-harness-github-label')" :describedby="domID('agent-harness-github-hint')" />
+                <span :id="domID('agent-harness-github-hint')" class="agents-hint">Optional — its token reaches the harness as GH_TOKEN and GITHUB_TOKEN for each turn, so `gh` can read and review pull requests as that connection.</span>
+              </label>
             </div>
-            <label>
-              <span :id="domID('agent-harness-github-label')">GitHub connection</span>
-              <FormSelect v-model="harnessGitHubConnection" :options="githubConnectionOptions" :labelledby="domID('agent-harness-github-label')" :describedby="domID('agent-harness-github-hint')" />
-              <span :id="domID('agent-harness-github-hint')" class="agents-hint">Optional — its token reaches the harness as GH_TOKEN and GITHUB_TOKEN for each turn, so `gh` can read and review pull requests as that connection.</span>
-            </label>
           </template>
         </template>
 

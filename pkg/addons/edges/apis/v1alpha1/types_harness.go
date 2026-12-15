@@ -162,6 +162,29 @@ const (
 	HostAuthReady = "ready"
 )
 
+// HarnessModel describes one model family supported by a harness on an edge.
+type HarnessModel struct {
+	// ID is the canonical base model id used in Model.spec.model (e.g.
+	// "gemini-4-hydrogen", "gpt-5.4", "opus").
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	ID string `json:"id"`
+	// DisplayName is a human-readable label for the model.
+	// +kubebuilder:validation:MaxLength=128
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+	// ReasoningEfforts lists the thinking/effort levels this model accepts
+	// (e.g. ["low", "medium", "high", "xhigh"]).
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=32
+	// +optional
+	ReasoningEfforts []string `json:"reasoningEfforts,omitempty"`
+	// DefaultReasoningEffort is what the harness uses when no effort is sent.
+	// +kubebuilder:validation:MaxLength=32
+	// +optional
+	DefaultReasoningEffort string `json:"defaultReasoningEffort,omitempty"`
+}
+
 // HarnessStatus is one coding harness as the agent on the machine sees it.
 //
 // Detected and Enabled are separate facts on purpose: Detected says the
@@ -193,6 +216,10 @@ type HarnessStatus struct {
 	// +kubebuilder:validation:MaxItems=16
 	// +optional
 	Reasons []string `json:"reasons,omitempty"`
+	// Models lists the model families advertised by the harness runner.
+	// +kubebuilder:validation:MaxItems=64
+	// +optional
+	Models []HarnessModel `json:"models,omitempty"`
 }
 
 // LinuxServerConditionHarnessReady is True when at least one harness the

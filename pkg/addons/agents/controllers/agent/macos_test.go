@@ -110,3 +110,56 @@ func TestAHarnessAgentOnAMacWaitsForItsHarness(t *testing.T) {
 		}
 	}
 }
+
+func TestHarnessAgentAdditionalModelsSameAndMixedProviders(t *testing.T) {
+	agyProvider := &aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "antigravity"}, Spec: aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost}}
+	claudeProvider := &aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "claude"}, Spec: aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderClaudeCode}}
+	edge := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "box"},
+		"status":   map[string]any{"harnesses": []any{map[string]any{"name": "antigravity", "ready": true, "hostAuth": "ready"}}},
+	}}
+	edge.SetGroupVersionKind(LinuxServerGVK)
+
+	t.Run("accepts additional models of same harness provider", func(t *testing.T) {
+		ag := &agentsv1alpha1.Agent{
+			ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid", Generation: 1},
+			Spec: agentsv1alpha1.AgentSpec{DisplayName: "Coder", Runtime: agentsv1alpha1.AgentRuntime{
+				Type: agentsv1alpha1.RuntimeHarness,
+				Harness: &agentsv1alpha1.AgentHarnessRuntime{
+					EdgeRef:    agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+					ModelRef:   agentsv1alpha1.LocalObjectReference{Name: "agy-hydrogen"},
+					Background: &agentsv1alpha1.LocalObjectReference{Name: "agy-flash"},
+					Models:     []agentsv1alpha1.LocalObjectReference{{Name: "agy-neon"}},
+				},
+			}},
+		}
+		c := fakes.Client(ag, readyModel("agy-hydrogen", "antigravity"), readyModel("agy-flash", "antigravity"), readyModel("agy-neon", "antigravity"), agyProvider.DeepCopy(), edge.DeepCopy())
+		got, _ := reconcileAgent(t, c)
+		if cond := condition(got, agentsv1alpha1.ConditionModelUsable); cond.Status != metav1.ConditionTrue {
+			t.Errorf("ModelUsable = %+v, want True", cond)
+		}
+		if cond := condition(got, agentsv1alpha1.ConditionBackendReady); cond.Status != metav1.ConditionTrue {
+			t.Errorf("BackendReady = %+v, want True", cond)
+		}
+	})
+
+	t.Run("rejects additional model from a different harness provider", func(t *testing.T) {
+		ag := &agentsv1alpha1.Agent{
+			ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid", Generation: 1},
+			Spec: agentsv1alpha1.AgentSpec{DisplayName: "Coder", Runtime: agentsv1alpha1.AgentRuntime{
+				Type: agentsv1alpha1.RuntimeHarness,
+				Harness: &agentsv1alpha1.AgentHarnessRuntime{
+					EdgeRef:  agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+					ModelRef: agentsv1alpha1.LocalObjectReference{Name: "agy-hydrogen"},
+					Models:   []agentsv1alpha1.LocalObjectReference{{Name: "sonnet"}},
+				},
+			}},
+		}
+		c := fakes.Client(ag, readyModel("agy-hydrogen", "antigravity"), readyModel("sonnet", "claude"), agyProvider.DeepCopy(), claudeProvider.DeepCopy(), edge.DeepCopy())
+		got, _ := reconcileAgent(t, c)
+		cond := condition(got, agentsv1alpha1.ConditionModelUsable)
+		if cond.Status != metav1.ConditionFalse || cond.Reason != agentsv1alpha1.ReasonInvalidSpec {
+			t.Errorf("ModelUsable = %+v, want False / InvalidSpec", cond)
+		}
+	})
+}

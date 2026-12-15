@@ -3,11 +3,14 @@
 // which acts as the signed-in user. The one verb, modelproviders/<name>/test,
 // is a POST on the same path grammar.
 
+import { providerTypeForHarness } from '@portal/agentkit/modelBrand'
 import { createKubeClient, isKubeError, isKubeNotFound, type KubeClient, type KubeObject, type KubeResourceRef, type ProviderFetch } from '@portal/portalkit/kube'
 import type { WatchTarget } from '@portal/portalkit/watch'
 import { grantsFor, useGrantName, useRole, withSubject, withoutSubject, USE_GRANT_LABEL, type ClusterRole, type ClusterRoleBinding, type Grant, type Subject, type UseResource } from './access'
 import type {
   ConditionInfo,
+  EdgeHarnessCatalog,
+  HarnessModelCatalogEntry,
   Model,
   ModelPrice,
   ModelProvider,
@@ -61,6 +64,8 @@ const SECRETS: KubeResourceRef = { group: '', version: 'v1', resource: 'secrets'
 const SERVICE_ACCOUNTS: KubeResourceRef = { group: '', version: 'v1', resource: 'serviceaccounts', namespaced: true }
 const CLUSTER_ROLES: KubeResourceRef = { group: 'rbac.authorization.k8s.io', version: 'v1', resource: 'clusterroles' }
 const CLUSTER_ROLE_BINDINGS: KubeResourceRef = { group: 'rbac.authorization.k8s.io', version: 'v1', resource: 'clusterrolebindings' }
+const LINUX_SERVERS: KubeResourceRef = { group: 'edges.railgrid.ai', version: 'v1alpha1', resource: 'linuxservers' }
+const MACOS_SERVERS: KubeResourceRef = { group: 'edges.railgrid.ai', version: 'v1alpha1', resource: 'macosservers' }
 
 let client: KubeClient | null = null
 // verbFetch is the console's fetch, kept for the verb, whose body is the
@@ -307,7 +312,78 @@ function modelSpec(settings: ModelSettings): Record<string, unknown> {
   return spec
 }
 
+const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+
+function mergeEfforts(existing: string[] | undefined, incoming: string[] | undefined): string[] | undefined {
+  const combined = [...(existing ?? []), ...(incoming ?? [])].map(e => e.trim()).filter(Boolean)
+  if (!combined.length) return undefined
+  const seen = new Set(combined)
+  const sorted: string[] = []
+  for (const level of EFFORT_ORDER) {
+    if (seen.has(level)) {
+      sorted.push(level)
+      seen.delete(level)
+    }
+  }
+  for (const extra of seen) sorted.push(extra)
+  return sorted
+}
+
+export function collectEdgeHarnessCatalog(edges: ReadonlyArray<{ status?: Record<string, any> }>): EdgeHarnessCatalog {
+  const byProvider: Record<string, Map<string, HarnessModelCatalogEntry>> = {}
+  const settlingProviders = new Set<string>()
+  for (const edge of edges) {
+    const harnesses = Array.isArray(edge.status?.harnesses) ? edge.status.harnesses : []
+    for (const h of harnesses as Array<{ name?: string; enabled?: boolean; ready?: boolean; hostAuth?: string; models?: HarnessModelCatalogEntry[] }>) {
+      if (!h?.name) continue
+      const providerType = providerTypeForHarness(h.name)
+      if (!providerType) continue
+      if (h.enabled && (h.hostAuth === 'login_required' || !h.ready)) {
+        settlingProviders.add(providerType)
+      }
+      if (!h.ready || !Array.isArray(h.models)) continue
+      const map = byProvider[providerType] ?? (byProvider[providerType] = new Map())
+      for (const m of h.models) {
+        const id = (m?.id ?? '').trim()
+        if (!id) continue
+        const prev = map.get(id)
+        const displayName = m.displayName?.trim() || prev?.displayName
+        const defaultReasoningEffort = m.defaultReasoningEffort?.trim() || prev?.defaultReasoningEffort
+        const reasoningEfforts = mergeEfforts(prev?.reasoningEfforts, Array.isArray(m.reasoningEfforts) ? m.reasoningEfforts : undefined)
+        map.set(id, {
+          id,
+          ...(displayName ? { displayName } : {}),
+          ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
+          ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+        })
+      }
+    }
+  }
+  const models: Record<string, HarnessModelCatalogEntry[]> = {}
+  for (const [providerType, map] of Object.entries(byProvider)) {
+    models[providerType] = Array.from(map.values())
+  }
+  return {
+    models,
+    settlingProviders: Array.from(settlingProviders),
+  }
+}
+
+export function collectEdgeHarnessModels(edges: ReadonlyArray<{ status?: Record<string, any> }>): Record<string, HarnessModelCatalogEntry[]> {
+  return collectEdgeHarnessCatalog(edges).models
+}
+
 export const api = {
+  // ---- edge harness catalog -----------------------------------------------
+  async listEdgeHarnessModels(): Promise<EdgeHarnessCatalog> {
+    const [linux, mac] = await Promise.all([
+      kube().listAll<Raw>(LINUX_SERVERS).catch(() => [] as Raw[]),
+      kube().listAll<Raw>(MACOS_SERVERS).catch(() => [] as Raw[]),
+    ])
+    return collectEdgeHarnessCatalog([...linux, ...mac])
+  },
+
+  // ---- providers ------------------------------------------------------------
   async listProviders(): Promise<ModelProvider[]> {
     return (await kube().listAll<Raw>(PROVIDERS)).map(provider)
   },

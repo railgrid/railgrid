@@ -4,17 +4,14 @@
 // an agent's runtime reads in one line. v1 had credentials of two families; in
 // v2 both are ai.railgrid.ai Models, told apart by their provider's type.
 
-import { isHarnessProviderType } from '@portal/agentkit/modelBrand'
+import { harnessNameForProvider, isHarnessProviderType } from '@portal/agentkit/modelBrand'
 import type { AppStore } from './store'
-import { condition, type Agent, type Condition, type EdgeServer, type HarnessStatus, type Model, type ModelProvider } from './types'
+import { condition, type Agent, type Condition, type EdgeServer, type HarnessModel, type HarnessStatus, type Model, type ModelProvider } from './types'
 
 export const MODEL_PROVIDER_CLAUDE_CODE = 'claude-code'
 export const MODEL_PROVIDER_CODEX = 'codex'
 export const MODEL_PROVIDER_ANTIGRAVITY = 'antigravity'
-
-export function supportsHarnessReasoningEffort(providerType: string | undefined): boolean {
-  return providerType === MODEL_PROVIDER_CODEX || providerType === MODEL_PROVIDER_ANTIGRAVITY
-}
+export const MAX_HARNESS_MODELS = 16
 
 export { isHarnessProviderType }
 
@@ -90,14 +87,23 @@ export function harnessLabel(providerType: string | undefined): string {
 // harnessName is the name the edge reports the harness under
 // (status.harnesses[].name of a LinuxServer or a MacOSServer).
 export function harnessName(providerType: string | undefined): string {
-  if (providerType === MODEL_PROVIDER_CLAUDE_CODE) return 'claude'
-  if (providerType === MODEL_PROVIDER_CODEX) return 'codex'
-  if (providerType === MODEL_PROVIDER_ANTIGRAVITY) return 'antigravity'
-  return ''
+  return harnessNameForProvider(providerType)
 }
 
 export function edgeHarness(edge: EdgeServer | undefined, name: string): HarnessStatus | undefined {
   return edge?.status?.harnesses?.find(h => h.name === name)
+}
+
+export function edgeHarnessModelsForAgent(store: AppStore, agent: Agent | undefined): HarnessModel[] {
+  const h = agent?.spec.runtime?.harness
+  if (!agent || !isHarnessAgent(agent) || !h?.edgeRef?.name) return []
+  const kind = h.edgeRef.kind || 'LinuxServer'
+  const edge = store.edges.data.find(e => e.metadata.name === h.edgeRef.name && (e.kind || 'LinuxServer') === kind)
+  if (!edge) return []
+  const primaryModel = store.models.data.find(m => m.metadata.name === h.modelRef?.name)
+  const wantHarness = harnessName(providerTypeOf(store, primaryModel))
+  if (!wantHarness) return []
+  return edgeHarness(edge, wantHarness)?.models ?? []
 }
 
 // edgeHarnessSummary is what an edge offers, for its option label.
@@ -149,6 +155,8 @@ export function agentModels(agent: Agent): string[] {
     for (const f of m.fallbacks ?? []) add(f.name)
   }
   add(agent.spec.runtime?.harness?.modelRef?.name)
+  add(agent.spec.runtime?.harness?.background?.name)
+  for (const m of agent.spec.runtime?.harness?.models ?? []) add(m.name)
   return out
 }
 

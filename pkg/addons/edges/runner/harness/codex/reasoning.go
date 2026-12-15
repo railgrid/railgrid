@@ -21,7 +21,72 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
+
+func probeCodexModels(ctx context.Context, conn *rpcConn, handler func(wireMessage) error) []harness.Model {
+	params := map[string]any{"limit": 100}
+	seenCursors := map[string]bool{}
+	seenIDs := map[string]bool{}
+	var models []harness.Model
+	for range 5 {
+		response, err := conn.call(ctx, "model/list", params, handler)
+		if err != nil {
+			break
+		}
+		var page struct {
+			Data []struct {
+				ID          string `json:"id"`
+				Model       string `json:"model"`
+				DisplayName string `json:"displayName"`
+				Hidden      bool   `json:"hidden"`
+				Default     string `json:"defaultReasoningEffort"`
+				Supported   []struct {
+					Effort string `json:"reasoningEffort"`
+				} `json:"supportedReasoningEfforts"`
+			} `json:"data"`
+			NextCursor *string `json:"nextCursor"`
+		}
+		if json.Unmarshal(response.Result, &page) != nil {
+			break
+		}
+		for _, entry := range page.Data {
+			if entry.Hidden {
+				continue
+			}
+			id := strings.TrimSpace(entry.Model)
+			if id == "" {
+				id = strings.TrimSpace(entry.ID)
+			}
+			if id == "" || seenIDs[id] {
+				continue
+			}
+			seenIDs[id] = true
+			var efforts []string
+			for _, option := range entry.Supported {
+				if e := strings.TrimSpace(option.Effort); e != "" {
+					efforts = append(efforts, e)
+				}
+			}
+			models = append(models, harness.Model{
+				ID:                     id,
+				DisplayName:            strings.TrimSpace(entry.DisplayName),
+				ReasoningEfforts:       efforts,
+				DefaultReasoningEffort: strings.TrimSpace(entry.Default),
+			})
+			if len(models) >= 64 {
+				return models
+			}
+		}
+		if page.NextCursor == nil || *page.NextCursor == "" || seenCursors[*page.NextCursor] {
+			break
+		}
+		seenCursors[*page.NextCursor] = true
+		params["cursor"] = *page.NextCursor
+	}
+	return models
+}
 
 // Ask the installed server rather than maintaining a stale model/effort table.
 func validateModelEffort(ctx context.Context, conn *rpcConn, state *runState, model, effort string) error {

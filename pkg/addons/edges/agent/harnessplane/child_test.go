@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 )
@@ -175,5 +176,67 @@ func TestChildArgsCarryNoCredential(t *testing.T) {
 	agy.hostAuth = true
 	if got := strings.Join(agy.childArgs("/opt/bin/agy"), " "); !strings.Contains(got, "--antigravity-host-auth") || !strings.Contains(got, "--antigravity-binary /opt/bin/agy") {
 		t.Errorf("child args missing host-auth or binary flags: %s", got)
+	}
+}
+
+func TestTruncateModelsPreservesValidUTF8(t *testing.T) {
+	prefix := strings.Repeat("a", maxHarnessDisplayName-1)
+	name := prefix + "é" // 2-byte UTF-8 rune crossing byte limit 128
+	got := truncateModels([]HarnessModel{{
+		ID:          "gemini-4-hydrogen",
+		DisplayName: name,
+	}})
+	if len(got) != 1 {
+		t.Fatalf("len(truncateModels) = %d, want 1", len(got))
+	}
+	if !utf8.ValidString(got[0].DisplayName) {
+		t.Fatalf("truncated DisplayName is invalid UTF-8: %q", got[0].DisplayName)
+	}
+	if len(got[0].DisplayName) != maxHarnessDisplayName-1 {
+		t.Fatalf("len(DisplayName) = %d, want %d", len(got[0].DisplayName), maxHarnessDisplayName-1)
+	}
+}
+
+func TestTruncateModelsEnforcesAdmissionCaps(t *testing.T) {
+	if got := truncateModels([]HarnessModel{{ID: ""}, {ID: "   "}}); got != nil {
+		t.Fatalf("empty-only models = %+v, want nil", got)
+	}
+
+	manyEfforts := make([]string, maxHarnessEfforts+4)
+	for i := range manyEfforts {
+		manyEfforts[i] = "effort-" + strconv.Itoa(i)
+	}
+	longEffort := strings.Repeat("e", maxHarnessEffortBytes+10)
+	manyEfforts[0] = longEffort
+
+	input := make([]HarnessModel, 0, maxHarnessModels+5)
+	input = append(input, HarnessModel{
+		ID:                     strings.Repeat("m", maxHarnessModelID+20),
+		DisplayName:            strings.Repeat("d", maxHarnessDisplayName+10),
+		ReasoningEfforts:       manyEfforts,
+		DefaultReasoningEffort: longEffort,
+	})
+	for i := 1; i < maxHarnessModels+5; i++ {
+		input = append(input, HarnessModel{ID: "model-" + strconv.Itoa(i)})
+	}
+
+	got := truncateModels(input)
+	if len(got) != maxHarnessModels {
+		t.Fatalf("len(truncateModels) = %d, want %d", len(got), maxHarnessModels)
+	}
+	if len(got[0].ID) != maxHarnessModelID {
+		t.Fatalf("len(got[0].ID) = %d, want %d", len(got[0].ID), maxHarnessModelID)
+	}
+	if len(got[0].DisplayName) != maxHarnessDisplayName {
+		t.Fatalf("len(got[0].DisplayName) = %d, want %d", len(got[0].DisplayName), maxHarnessDisplayName)
+	}
+	if len(got[0].ReasoningEfforts) != maxHarnessEfforts {
+		t.Fatalf("len(got[0].ReasoningEfforts) = %d, want %d", len(got[0].ReasoningEfforts), maxHarnessEfforts)
+	}
+	if len(got[0].ReasoningEfforts[0]) != maxHarnessEffortBytes {
+		t.Fatalf("len(got[0].ReasoningEfforts[0]) = %d, want %d", len(got[0].ReasoningEfforts[0]), maxHarnessEffortBytes)
+	}
+	if len(got[0].DefaultReasoningEffort) != maxHarnessEffortBytes {
+		t.Fatalf("len(got[0].DefaultReasoningEffort) = %d, want %d", len(got[0].DefaultReasoningEffort), maxHarnessEffortBytes)
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,6 +53,28 @@ func runFakeAgy(args []string) int {
 	}
 	scenario := os.Getenv("FAKE_AGY_SCENARIO")
 	stateDir := os.Getenv("FAKE_AGY_STATE_DIR")
+	if len(args) > 0 && args[0] == "models" {
+		if stateDir != "" {
+			if prev, _ := os.ReadFile(filepath.Join(stateDir, "models-calls")); true {
+				_ = os.WriteFile(filepath.Join(stateDir, "models-calls"), append(prev, 'x'), 0o600)
+			}
+		}
+		if scenario == "probe-login-required" {
+			fmt.Fprintln(os.Stderr, "Error: Please sign in to view available models.")
+			return 1
+		}
+		if scenario == "models-empty" {
+			fmt.Println("Fetching available models...")
+			return 0
+		}
+		fmt.Println("Fetching available models...")
+		fmt.Println("gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)")
+		fmt.Println("gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)")
+		fmt.Println("gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)")
+		fmt.Println("gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)")
+		fmt.Println("gemini-pro-orchestrator-neon\tOrchestrator (Neon)")
+		return 0
+	}
 	if stateDir != "" {
 		_ = os.WriteFile(filepath.Join(stateDir, "args.json"), mustMarshal(args), 0o600)
 		_ = os.WriteFile(filepath.Join(stateDir, "env.json"), mustMarshal(os.Environ()), 0o600)
@@ -1063,6 +1086,151 @@ func TestIteration1RegressionFixes(t *testing.T) {
 		a := &Adapter{}
 		if err := a.writeRunnerSettings(home, "gemini"); err == nil || !strings.Contains(err.Error(), "symlink") {
 			t.Fatalf("expected symlink error for .gemini, got %v", err)
+		}
+	})
+
+	t.Run("ensureHomeDir allows relative cli.log symlink under .gemini/antigravity-cli", func(t *testing.T) {
+		home := t.TempDir()
+		cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(filepath.Join(cliDir, "log"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("log", "cli-20261213_194435.log"), filepath.Join(cliDir, "cli.log")); err != nil {
+			t.Fatal(err)
+		}
+		if err := ensureHomeDir(home); err != nil {
+			t.Fatalf("ensureHomeDir rejected valid cli.log symlink: %v", err)
+		}
+	})
+
+	t.Run("ensureHomeDir rejects escaping cli.log symlink", func(t *testing.T) {
+		home := t.TempDir()
+		cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(cliDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..", "secret.log"), filepath.Join(cliDir, "cli.log")); err != nil {
+			t.Fatal(err)
+		}
+		if err := ensureHomeDir(home); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("ensureHomeDir escaping symlink = %v, want symlink error", err)
+		}
+	})
+
+	t.Run("parseModelsCatalog normalizes effort-suffixed models", func(t *testing.T) {
+		raw := []byte("Fetching available models...\n" +
+			"gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n" +
+			"gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (Extra)\n" +
+			"gemini-4-hydrogen-minimal\tGemini 4 Hydrogen (Minimal)\n" +
+			"gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n" +
+			"gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n" +
+			"gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n")
+		got := parseModelsCatalog(raw)
+		if len(got) != 2 {
+			t.Fatalf("len(parseModelsCatalog) = %d, want 2: %+v", len(got), got)
+		}
+		if got[0].ID != "gemini-4-hydrogen" || got[0].DisplayName != "Gemini 4 Hydrogen" || got[0].DefaultReasoningEffort != "high" {
+			t.Fatalf("got[0] = %+v, want gemini-4-hydrogen / Gemini 4 Hydrogen / high", got[0])
+		}
+		if want := []string{"minimal", "low", "medium", "high", "xhigh"}; !slices.Equal(got[0].ReasoningEfforts, want) {
+			t.Fatalf("got[0].ReasoningEfforts = %v, want %v", got[0].ReasoningEfforts, want)
+		}
+		if got[1].ID != "gemini-pro-orchestrator-neon" || got[1].DisplayName != "Orchestrator (Neon)" || len(got[1].ReasoningEfforts) != 0 {
+			t.Fatalf("got[1] = %+v, want orchestrator with no efforts", got[1])
+		}
+	})
+
+	t.Run("resolveSessionModelAndEffort maps base and effort against configOptions", func(t *testing.T) {
+		suffixedResp := json.RawMessage(`{"configOptions":[{"id":"model","options":[{"value":"gemini-4-hydrogen-low"},{"value":"gemini-4-hydrogen-medium"},{"value":"gemini-4-hydrogen-high"},{"value":"gemini-4-hydrogen-xhigh"}]}]}`)
+		if m, tLevel, err := resolveSessionModelAndEffort(suffixedResp, "gemini-4-hydrogen", "low"); err != nil || m != "gemini-4-hydrogen-low" || tLevel != "" {
+			t.Fatalf("bare + low = (%q, %q, %v), want (gemini-4-hydrogen-low, \"\", nil)", m, tLevel, err)
+		}
+		if m, tLevel, err := resolveSessionModelAndEffort(suffixedResp, "gemini-4-hydrogen", ""); err != nil || m != "gemini-4-hydrogen-high" || tLevel != "" {
+			t.Fatalf("bare + empty = (%q, %q, %v), want (gemini-4-hydrogen-high, \"\", nil)", m, tLevel, err)
+		}
+		if m, tLevel, err := resolveSessionModelAndEffort(suffixedResp, "gemini-4-hydrogen-high", "xhigh"); err != nil || m != "gemini-4-hydrogen-xhigh" || tLevel != "" {
+			t.Fatalf("legacy suffixed + override = (%q, %q, %v), want (gemini-4-hydrogen-xhigh, \"\", nil)", m, tLevel, err)
+		}
+
+		subsetResp := json.RawMessage(`{"configOptions":[{"id":"model","options":[{"value":"gemini-4-hydrogen-low"},{"value":"gemini-4-hydrogen-high"}]}]}`)
+		if _, _, err := resolveSessionModelAndEffort(subsetResp, "gemini-4-hydrogen", "medium"); err == nil || !strings.Contains(err.Error(), "low, high") {
+			t.Fatalf("unsupported effort on suffixed-only options = %v, want error listing supported levels", err)
+		}
+
+		splitResp := json.RawMessage(`{"configOptions":[{"id":"model","options":[{"value":"gemini-4-hydrogen"}]},{"id":"thinking_level","options":[{"value":"Low"},{"value":"High"}]}]}`)
+		if m, tLevel, err := resolveSessionModelAndEffort(splitResp, "gemini-4-hydrogen", "low"); err != nil || m != "gemini-4-hydrogen" || tLevel != "Low" {
+			t.Fatalf("split configOptions = (%q, %q, %v), want (gemini-4-hydrogen, Low, nil)", m, tLevel, err)
+		}
+
+		noThinkingResp := json.RawMessage(`{"configOptions":[{"id":"model","options":[{"value":"gemini-pro-orchestrator-neon"}]}]}`)
+		if m, tLevel, err := resolveSessionModelAndEffort(noThinkingResp, "gemini-pro-orchestrator-neon", "high"); err != nil || m != "gemini-pro-orchestrator-neon" || tLevel != "" {
+			t.Fatalf("bare without thinking_level option = (%q, %q, %v), want (gemini-pro-orchestrator-neon, \"\", nil)", m, tLevel, err)
+		}
+
+		if m, tLevel, err := resolveSessionModelAndEffort(nil, "gemini-4-hydrogen", "high"); err != nil || m != "gemini-4-hydrogen" || tLevel != "High" {
+			t.Fatalf("empty configOptions fallback = (%q, %q, %v), want (gemini-4-hydrogen, High, nil)", m, tLevel, err)
+		}
+	})
+
+	t.Run("Probe and ProbeModels populate normalized model catalog when hostAuth ready", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "default")
+		home := t.TempDir()
+		adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: true})
+		info, err := adapter.Probe(context.Background())
+		if err != nil {
+			t.Fatalf("Probe: %v", err)
+		}
+		if info.HostAuth != hostAuthReady {
+			t.Fatalf("info.HostAuth = %q, want %q", info.HostAuth, hostAuthReady)
+		}
+		if len(info.Models) != 2 || info.Models[0].ID != "gemini-4-hydrogen" {
+			t.Fatalf("info.Models = %+v, want 2 normalized models", info.Models)
+		}
+		catProber, ok := adapter.(harness.ModelCatalogProber)
+		if !ok {
+			t.Fatal("adapter does not implement ModelCatalogProber")
+		}
+		if models, err := catProber.ProbeModels(context.Background()); err != nil || len(models) != 2 || models[0].ID != "gemini-4-hydrogen" {
+			t.Fatalf("ProbeModels = %+v, err=%v, want 2 normalized models", models, err)
+		}
+
+		// Aging the model catalog cache past modelCatalogCacheTTL must re-probe
+		// even if hostAuthCacheAt was freshly updated by ProbeHostAuth.
+		rawAdapter := adapter.(*Adapter)
+		rawAdapter.hostAuthMu.Lock()
+		rawAdapter.hostAuthCacheModels[0].ID = "stale-marker"
+		rawAdapter.hostAuthCacheModelsAt = time.Now().Add(-modelCatalogCacheTTL - time.Second)
+		rawAdapter.hostAuthMu.Unlock()
+		if gotState := rawAdapter.ProbeHostAuth(context.Background()); gotState != hostAuthReady {
+			t.Fatalf("ProbeHostAuth = %q, want %q", gotState, hostAuthReady)
+		}
+		if refreshed, err := catProber.ProbeModels(context.Background()); err != nil || len(refreshed) != 2 || refreshed[0].ID != "gemini-4-hydrogen" {
+			t.Fatalf("expired model catalog should re-probe after ProbeHostAuth, got %+v, err=%v", refreshed, err)
+		}
+	})
+
+	t.Run("ProbeModels caches legitimately empty catalog", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "models-empty")
+		home := t.TempDir()
+		adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: true})
+		info, err := adapter.Probe(context.Background())
+		if err != nil {
+			t.Fatalf("Probe: %v", err)
+		}
+		if info.HostAuth != hostAuthReady || len(info.Models) != 0 {
+			t.Fatalf("info = %+v, want ready with 0 models", info)
+		}
+		catProber := adapter.(harness.ModelCatalogProber)
+		models, err := catProber.ProbeModels(context.Background())
+		if err != nil || len(models) != 0 {
+			t.Fatalf("ProbeModels = (%+v, %v), want (empty, nil)", models, err)
+		}
+		calls, err := os.ReadFile(filepath.Join(stateDir, "models-calls"))
+		if err != nil {
+			t.Fatalf("read models-calls: %v", err)
+		}
+		if len(calls) != 1 {
+			t.Fatalf("models probe invoked %d times, want 1 (cached empty catalog)", len(calls))
 		}
 	})
 }
