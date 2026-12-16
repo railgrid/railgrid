@@ -69,7 +69,13 @@ export interface EdgeObject {
     sshHostKeyPolicy?: string
     sshHostKey?: string
     sshCredentialsRef?: { name?: string }
-    harness?: { mode?: string; enabled?: string[]; hostAuthHarnesses?: string[] }
+    harness?: {
+      mode?: string
+      enabled?: string[]
+      hostAuthHarnesses?: string[]
+      permissionMode?: HarnessPermissionMode | string
+      allowedTools?: string[]
+    }
   }
   status?: {
     phase?: string
@@ -85,6 +91,8 @@ export interface EdgeObject {
     conditions?: Condition[]
   }
 }
+
+export type HarnessPermissionMode = 'acceptEdits' | 'bypassPermissions'
 
 // HarnessStatus is one coding harness as a Linux host's or a Mac's agent
 // reports it.

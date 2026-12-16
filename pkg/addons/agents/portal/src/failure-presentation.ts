@@ -137,6 +137,13 @@ export function runFailurePresentation(phase: RunFailurePhase, diagnostic: strin
     }
   }
 
+  if (/runner execution capacity is full|attempt is still executing \(busy\)/i.test(diagnostic)) {
+    return {
+      title: 'Harness is busy',
+      summary: 'Another turn or pending approval is currently using this harness. Finish, approve, or stop it in its thread, then try again.',
+    }
+  }
+
   const unsupportedReasoning = /reasoning[ _-]?(?:effort|setting|parameter|level)/i.test(diagnostic)
     && /unsupported|not supported|does not support|invalid/i.test(diagnostic)
   if (unsupportedReasoning) {

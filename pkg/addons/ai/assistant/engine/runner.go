@@ -47,6 +47,7 @@ var (
 // state.
 type checkpoint struct {
 	Scope          assistant.Scope `json:"scope"`
+	Runtime        string          `json:"runtime,omitempty"`
 	SteeredThrough int64           `json:"steeredThrough,omitempty"`
 	RequestID      string          `json:"requestID,omitempty"`
 	State          json.RawMessage `json:"state,omitempty"`
@@ -129,7 +130,7 @@ func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *
 			t.StartedAt = time.Now()
 		}
 	}); err != nil {
-		runner.cancel(nil)
+		runner.close()
 		release()
 		return assistant.Turn{}, false, nil
 	}
@@ -143,7 +144,7 @@ func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *
 				_ = runner.event(ctx, "", assistant.EventTurnFailed, map[string]any{"turn": view(runner.current())})
 			}
 			_, _ = e.cfg.Store.ReleaseLease(ctx, running.Cluster, running.ID, e.cfg.Worker)
-			runner.cancel(nil)
+			runner.close()
 			release()
 			return assistant.Turn{}, false, err
 		}
@@ -157,13 +158,27 @@ func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *
 	go func() {
 		defer release()
 		runner.drive(decision)
+		e.mu.Lock()
+		next := runner.handedOff()
+		if current, ok := e.running[key]; ok && current == r {
+			delete(e.running, key)
+		}
+		e.mu.Unlock()
 		// An answer that arrived while the turn was parking resumes it now
 		// that this runner has let go.
-		if next := runner.handedOff(); next != nil {
-			e.mu.Lock()
-			delete(e.running, key)
-			e.mu.Unlock()
+		if next != nil {
 			e.launch(context.WithoutCancel(ctx), runner.current(), next)
+			return
+		}
+		// A cancel that arrived while the turn was parking interrupts the
+		// waiting turn now that e.running[key] has been cleared (linearized
+		// with Interrupt's RequestCancel -> runnerOf check).
+		if e.base.Err() == nil && runner.current().Status == assistant.TurnWaiting {
+			cur := runner.current()
+			latest, err := e.cfg.Store.GetTurn(context.WithoutCancel(ctx), cur.Cluster, cur.ID)
+			if err == nil && latest.Status == assistant.TurnWaiting && latest.CancelRequested {
+				_, _ = e.interrupt(context.WithoutCancel(ctx), runner.session.Scope, runner.session.ID, cur.ID)
+			}
 		}
 	}()
 	return running, true, nil
@@ -224,6 +239,8 @@ type runner struct {
 	rtTurn          runtime.Turn
 	ctx             context.Context
 	cancel          context.CancelCauseFunc
+	prepCtx         context.Context
+	prepCancel      context.CancelFunc
 	// resuming is set when the turn had run before this runner took it.
 	resuming bool
 
@@ -258,16 +275,23 @@ var (
 
 func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runner {
 	ctx, cancel := context.WithCancelCause(e.base)
+	prepCtx, prepCancel := context.WithCancel(e.base)
 	receipts := tools.NewReceipts()
 	ctx = tools.WithReceipts(ctx, receipts)
 	ck, _ := readCheckpoint(turn.Checkpoint)
 	ck.Scope = session.Scope
 	return &runner{
-		e: e, cluster: turn.Cluster, turnID: turn.ID, session: session, turn: turn, ck: ck, ctx: ctx, cancel: cancel,
+		e: e, cluster: turn.Cluster, turnID: turn.ID, session: session, turn: turn, ck: ck,
+		ctx: ctx, cancel: cancel, prepCtx: prepCtx, prepCancel: prepCancel,
 		receipts: receipts, prior: map[string]tools.Receipt{},
 		resuming: !turn.StartedAt.IsZero(),
 		rtTurn:   runtime.Turn{Scope: session.Scope, SessionID: session.ID, TurnID: turn.ID, Actor: turn.Actor},
 	}
+}
+
+func (r *runner) close() {
+	r.prepCancel()
+	r.cancel(nil)
 }
 
 func (r *runner) runtimeOf() runtime.Runtime {
@@ -284,18 +308,26 @@ func (r *runner) current() assistant.Turn {
 
 // drive runs the turn to its end, or to a park.
 func (r *runner) drive(decision *runtime.Decision) {
-	defer r.cancel(nil)
+	defer r.close()
 	go r.keepLease()
 	ctx := r.ctx
 	fail := func(err error) { r.finish(ctx, runtime.Outcome{Status: runtime.StatusFailed}, err) }
 	r.status(ctx, nil)
 
-	opening, err := r.findInput(ctx)
+	r.mu.Lock()
+	state := r.ck.State
+	r.mu.Unlock()
+	prepCtx := ctx
+	if len(state) > 0 || r.resuming || r.current().CancelRequested {
+		prepCtx = r.prepCtx
+	}
+
+	opening, err := r.findInput(prepCtx)
 	if err != nil {
 		fail(err)
 		return
 	}
-	plan, err := r.e.cfg.Hooks.PrepareTurn(ctx, TurnContext{Session: r.session, Turn: view(r.current()), Input: opening, Resuming: r.resuming})
+	plan, err := r.e.cfg.Hooks.PrepareTurn(prepCtx, TurnContext{Session: r.session, Turn: view(r.current()), Input: opening, Resuming: r.resuming})
 	if err != nil {
 		fail(fmt.Errorf("preparing the turn: %w", err))
 		return
@@ -304,6 +336,13 @@ func (r *runner) drive(decision *runtime.Decision) {
 		var stop context.CancelFunc
 		ctx, stop = context.WithTimeoutCause(ctx, plan.Timeout, errTimedOut)
 		defer stop()
+		if prepCtx == r.prepCtx {
+			var prepStop context.CancelFunc
+			prepCtx, prepStop = context.WithTimeoutCause(prepCtx, plan.Timeout, errTimedOut)
+			defer prepStop()
+		} else {
+			prepCtx = ctx
+		}
 	}
 	name := plan.Runtime
 	if name == "" {
@@ -319,9 +358,11 @@ func (r *runner) drive(decision *runtime.Decision) {
 	}
 	r.mu.Lock()
 	r.rt = rt
+	r.ck.Runtime = name
+	state = r.ck.State
 	r.mu.Unlock()
 
-	in, closeSources, err := r.input(ctx, plan)
+	in, closeSources, err := r.input(prepCtx, plan)
 	defer closeSources()
 	if err != nil {
 		fail(err)
@@ -330,9 +371,6 @@ func (r *runner) drive(decision *runtime.Decision) {
 
 	started := time.Now()
 	var out runtime.Outcome
-	r.mu.Lock()
-	state := r.ck.State
-	r.mu.Unlock()
 	if len(state) == 0 {
 		// A fresh turn, or one that died before its first checkpoint: the
 		// transcript is its conversation, and the ledger keeps any call it
@@ -420,31 +458,33 @@ func (r *runner) input(ctx context.Context, plan Plan) (runtime.Input, func(), e
 		SessionState: r.session.RuntimeState, Config: plan.RuntimeConfig, Hydrate: plan.Hydrate,
 	}
 	info := tools.TurnInfo{Scope: r.session.Scope, SessionID: r.session.ID, TurnID: r.turnID, Actor: r.rtTurn.Actor}
-	var all []tools.Tool
-	for _, src := range plan.Sources {
-		set, err := src.Open(ctx, info)
-		if err != nil {
-			if nerr := r.notice(ctx, fmt.Sprintf("Some tools are unavailable for this turn: %v", err)); nerr != nil {
+	if !r.current().CancelRequested {
+		var all []tools.Tool
+		for _, src := range plan.Sources {
+			set, err := src.Open(ctx, info)
+			if err != nil {
+				if nerr := r.notice(ctx, fmt.Sprintf("Some tools are unavailable for this turn: %v", err)); nerr != nil {
+					return in, closeAll, nerr
+				}
+				continue
+			}
+			if set.Close != nil {
+				closers = append(closers, set.Close)
+			}
+			all = append(all, set.Tools...)
+			in.System = append(in.System, set.Instructions...)
+		}
+		assembled, skipped := tools.AssembleUsable(all, tools.Assembly{
+			Approver: plan.Approver, Middleware: plan.Middleware,
+			Ledger: &tools.Ledger{Store: r.e.cfg.Store, Cluster: r.cluster, TurnID: r.turnID},
+		})
+		if len(skipped) > 0 {
+			if nerr := r.notice(ctx, tools.FormatSkippedToolsNotice(skipped)); nerr != nil {
 				return in, closeAll, nerr
 			}
-			continue
 		}
-		if set.Close != nil {
-			closers = append(closers, set.Close)
-		}
-		all = append(all, set.Tools...)
-		in.System = append(in.System, set.Instructions...)
+		in.Tools = assembled
 	}
-	assembled, skipped := tools.AssembleUsable(all, tools.Assembly{
-		Approver: plan.Approver, Middleware: plan.Middleware,
-		Ledger: &tools.Ledger{Store: r.e.cfg.Store, Cluster: r.cluster, TurnID: r.turnID},
-	})
-	if len(skipped) > 0 {
-		if nerr := r.notice(ctx, tools.FormatSkippedToolsNotice(skipped)); nerr != nil {
-			return in, closeAll, nerr
-		}
-	}
-	in.Tools = assembled
 	if plan.Model != "" {
 		if plan.Resolve == nil {
 			return in, closeAll, errors.New("the plan names a model and no Resolve")
@@ -474,13 +514,18 @@ func (r *runner) keepLease() {
 		turn, err := r.e.cfg.Store.RenewLease(r.ctx, r.cluster, r.turnID, r.e.cfg.Worker, r.e.cfg.LeaseTTL)
 		switch {
 		case errors.Is(err, store.ErrLeaseLost) || errors.Is(err, store.ErrNotFound):
-			r.cancel(errLeaseLost)
+			r.loseLease()
 			return
 		case err == nil && turn.CancelRequested:
 			r.interrupt()
 			return
 		}
 	}
+}
+
+func (r *runner) loseLease() {
+	r.prepCancel()
+	r.cancel(errLeaseLost)
 }
 
 // interrupt stops the turn: the runtime first, so it knows the turn was
@@ -504,7 +549,7 @@ func (r *runner) updateLocked(ctx context.Context, mutate func(*assistant.Turn))
 	mutate(&next)
 	saved, err := r.e.cfg.Store.UpdateTurn(ctx, next)
 	if errors.Is(err, store.ErrConflict) {
-		r.cancel(errLeaseLost)
+		r.loseLease()
 		return errLeaseLost
 	}
 	if err != nil {
@@ -780,6 +825,9 @@ func (r *runner) DrainSteering(ctx context.Context) ([]runtime.Message, error) {
 
 func (r *runner) Aborted(ctx context.Context) error {
 	if err := context.Cause(r.ctx); err != nil {
+		if errors.Is(err, errInterrupted) {
+			r.interrupt()
+		}
 		return err
 	}
 	turn, err := r.e.cfg.Store.GetTurn(ctx, r.cluster, r.turnID)
@@ -924,17 +972,21 @@ func (r *runner) park(ctx context.Context, out runtime.Outcome) error {
 // cancelRequests cancels what the turn still waits on: it ended without
 // the answer.
 func (r *runner) cancelRequests(ctx context.Context) {
-	pending, err := r.e.cfg.Store.ListRequests(ctx, r.session.Scope, store.RequestFilter{SessionID: r.session.ID, State: assistant.RequestPending})
+	r.e.cancelTurnRequests(ctx, r.session, r.turnID)
+}
+
+func (e *Engine) cancelTurnRequests(ctx context.Context, session assistant.Session, turnID string) {
+	pending, err := e.cfg.Store.ListRequests(ctx, session.Scope, store.RequestFilter{SessionID: session.ID, State: assistant.RequestPending})
 	if err != nil {
 		return
 	}
 	for _, request := range pending {
-		if request.TurnID != r.turnID {
+		if request.TurnID != turnID {
 			continue
 		}
-		canceled, err := r.e.cfg.Store.ResolveRequest(ctx, r.session.Scope, request.ID, store.Resolution{State: assistant.RequestCanceled, ResolvedBy: "system"})
+		canceled, err := e.cfg.Store.ResolveRequest(ctx, session.Scope, request.ID, store.Resolution{State: assistant.RequestCanceled, ResolvedBy: "system"})
 		if err == nil {
-			_ = r.e.settleRequest(ctx, canceled)
+			_ = e.settleRequest(ctx, canceled)
 		}
 	}
 }

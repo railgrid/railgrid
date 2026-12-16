@@ -76,13 +76,17 @@ func TestAnUnsetOrUnknownCeilingIsTheSafeDefault(t *testing.T) {
 	}
 }
 
-// TestTheCeilingIsNotACodexFlag: Codex has its own sandboxing and takes neither
-// flag, so passing a Claude flag to it would fail the launch.
-func TestTheCeilingIsNotACodexFlag(t *testing.T) {
+// TestTheCeilingReachesCodex verifies Codex receives --codex-permission-mode
+// without receiving any Claude-specific flags.
+func TestTheCeilingReachesCodex(t *testing.T) {
 	c := &child{harness: HarnessCodex}
 	c.permissionMode = PermissionBypass
 	c.allowedTools = []string{"Bash(git *)"}
-	for _, arg := range c.childArgs("/usr/local/bin/codex") {
+	args := c.childArgs("/usr/local/bin/codex")
+	if mode := flagValue(args, "--codex-permission-mode"); mode != PermissionBypass {
+		t.Errorf("--codex-permission-mode = %q, want %q", mode, PermissionBypass)
+	}
+	for _, arg := range args {
 		if strings.HasPrefix(arg, "--claude-") {
 			t.Errorf("a Claude flag reached the Codex child: %q", arg)
 		}

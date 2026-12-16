@@ -25,7 +25,7 @@ import { deleteEdge, edgeWatch, getEdge, isStale, patchEdge } from './api'
 import { MASKED, agentCommand, agentCredential, verbPath } from './config'
 import { href } from './links'
 import Snippet from './Snippet.vue'
-import { EDGE_DELETE_MESSAGE, KINDS, KIND_ICONS, edgeStatus, isServer, offersSSH, statusTone, type EdgeKind, type EdgesContext, type HarnessStatus } from './types'
+import { EDGE_DELETE_MESSAGE, KINDS, KIND_ICONS, edgeStatus, isServer, offersSSH, statusTone, type EdgeKind, type EdgesContext, type HarnessPermissionMode, type HarnessStatus } from './types'
 import { usePolled } from './useEdges'
 import { toYaml } from './yaml'
 
@@ -76,6 +76,50 @@ const actions = computed<ActionMenuItem[]>(() => [{
 const shell = computed(() => !!edge.value?.connected && offersSSH(edge.value))
 function openTerminal() {
   props.ctx.openTerminal({ path: verbPath(info.value.resource, props.name, 'ssh'), title: props.name })
+}
+
+const permissionMode = computed<HarnessPermissionMode>(() =>
+  edge.value?.object.spec?.harness?.permissionMode === 'bypassPermissions' ? 'bypassPermissions' : 'acceptEdits',
+)
+const showHarnessPermissions = computed(() =>
+  isServer(props.kind) && !!edge.value && edge.value.object.spec?.harness?.mode !== 'none',
+)
+const permissionBusy = ref(false)
+const permissionError = ref('')
+async function setPermissionMode(next: HarnessPermissionMode) {
+  const current = edge.value
+  if (!current || deleting.value || permissionBusy.value || permissionMode.value === next) return
+  if (next === 'bypassPermissions') {
+    const confirmed = await confirmDialog({
+      title: 'Auto-approve all tool calls on this edge?',
+      message: 'Coding harnesses on this machine will run shell commands and other tools without asking for approval. Only enable this on machines you treat as a sandbox. Running harness runners will restart to apply the change.',
+      danger: true,
+      confirmLabel: 'Enable auto-approve',
+    })
+    if (!confirmed || deleting.value || permissionBusy.value || edge.value?.uid !== current.uid) return
+  }
+  permissionBusy.value = true
+  permissionError.value = ''
+  try {
+    await patchEdge(props.ctx, props.kind, props.name, {
+      spec: {
+        harness: {
+          permissionMode: next,
+        },
+      },
+    })
+    toast(
+      'info',
+      next === 'bypassPermissions'
+        ? 'Harness auto-approve enabled on this edge. Runners will restart.'
+        : 'Harness approvals restored to default (acceptEdits) on this edge.',
+    )
+    await read.refresh()
+  } catch (e) {
+    if (!isStale(e)) permissionError.value = e instanceof Error ? e.message : 'Could not update harness permission mode.'
+  } finally {
+    permissionBusy.value = false
+  }
 }
 
 const antigravityStatus = computed(() => edge.value?.object.status?.harnesses?.find(h => h.name === 'antigravity'))
@@ -178,6 +222,10 @@ const configuration = computed(() => {
       { label: 'SSH credentials', value: object.spec?.sshCredentialsRef?.name || (object.status?.sshCredentials ? 'Agent-managed' : 'Not reported yet'), mono: false },
       { label: 'Host key', value: object.spec?.sshHostKey ? 'Pinned in the spec' : object.status?.sshHostKey ? 'Reported by the agent' : `Unknown (policy: ${object.spec?.sshHostKeyPolicy || 'strict'})`, mono: false },
       { label: 'Harness mode', value: object.spec?.harness?.mode || 'auto', mono: false },
+      { label: 'Harness permission mode', value: object.spec?.harness?.permissionMode || 'acceptEdits', mono: true },
+      ...(object.spec?.harness?.allowedTools?.length
+        ? [{ label: 'Allowed tools', value: object.spec.harness.allowedTools.join(', '), mono: true }]
+        : []),
       { label: 'Coding harnesses', value: harnesses(object.status?.harnesses), mono: false },
     ]
   }
@@ -353,6 +401,47 @@ const yaml = computed(() => {
                         <TerminalSquare :size="14" aria-hidden="true" /> Open terminal
                       </button>
                     </div>
+                  </div>
+                </details>
+
+                <!-- Harness permissions: machine-wide ceiling (acceptEdits vs bypassPermissions). -->
+                <details v-if="showHarnessPermissions" class="k-resource-technical" :open="permissionMode === 'bypassPermissions'">
+                  <summary class="k-resource-technical__summary">
+                    <span class="k-resource-technical__summary-copy">
+                      <span class="k-resource-technical__summary-label">Harness permissions</span>
+                      <span class="k-resource-technical__summary-context">
+                        {{ permissionMode === 'bypassPermissions' ? 'Auto-approve all tools (bypassPermissions)' : 'Ask before commands (acceptEdits)' }}
+                      </span>
+                    </span>
+                    <ChevronDown class="k-resource-technical__chevron" :size="16" aria-hidden="true" />
+                  </summary>
+                  <div class="k-resource-technical__body edge-disclosure__body">
+                    <div class="edge-connect-actions">
+                      <StatusBadge
+                        :status="permissionMode === 'bypassPermissions' ? 'Bypass permissions' : 'Ask before commands'"
+                        :tone="permissionMode === 'bypassPermissions' ? 'warning' : 'success'"
+                      />
+                      <button
+                        type="button"
+                        class="k-btn k-btn--ghost"
+                        :disabled="deleting || permissionBusy"
+                        @click="setPermissionMode(permissionMode === 'bypassPermissions' ? 'acceptEdits' : 'bypassPermissions')"
+                      >
+                        <Loader2 v-if="permissionBusy" :size="14" class="k-spin" aria-hidden="true" />
+                        {{ permissionMode === 'bypassPermissions' ? 'Require approval (default)' : 'Auto-approve all tools' }}
+                      </button>
+                    </div>
+                    <InlineNotification v-if="permissionError" tone="error" :message="permissionError" />
+                    <InlineNotification
+                      v-if="permissionMode === 'bypassPermissions'"
+                      tone="warning"
+                      title="Auto-approve enabled"
+                      message="Harnesses on this edge execute commands and tools without prompting. Only the runner account and working directory isolate turns."
+                    />
+                    <p class="muted">
+                      Controls the maximum tool permissions for coding harnesses on this edge (Claude Code, Codex, and
+                      Antigravity). Changing it restarts active harness runners automatically.
+                    </p>
                   </div>
                 </details>
 

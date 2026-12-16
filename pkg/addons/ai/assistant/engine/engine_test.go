@@ -968,6 +968,28 @@ func TestInvalidAndDuplicateToolsIsolatedWithNotice(t *testing.T) {
 	}
 }
 
+func TestInterruptParkedModelTurn(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("d1", "deploy", `{"env":"prod"}`), say("deployed"))
+	s := h.session(h.a, alice)
+	turn := h.wait(h.start(h.a, s, "deploy it", ""), assistant.TurnWaiting)
+	waitFor(t, func() bool {
+		got, err := h.store.GetTurn(h.ctx(), h.scope.Cluster, turn.ID)
+		return err == nil && got.LeaseOwner == ""
+	})
+	got, err := h.b.Interrupt(h.ctx(), h.scope, alice, s.ID, turn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != assistant.TurnInterrupted {
+		t.Fatalf("expected synchronous TurnInterrupted for model runtime, got %s", got.Status)
+	}
+	pending, err := h.b.Requests(h.ctx(), h.scope, alice, s.ID, assistant.RequestPending)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("expected pending requests canceled, got %+v: %v", pending, err)
+	}
+}
+
 // answer is a completed turn's answer text; Postgres stores the result as
 // jsonb, which does not keep the bytes.
 func answer(turn assistant.Turn) string {

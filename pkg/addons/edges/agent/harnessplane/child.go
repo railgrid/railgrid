@@ -304,6 +304,7 @@ func (c *child) childArgs(binary string) []string {
 		if binary != "" {
 			args = append(args, "--codex-binary", binary)
 		}
+		args = append(args, "--codex-permission-mode", c.permissionMode)
 	case HarnessAntigravity:
 		args = append(args, "--antigravity-home", c.harnessHome())
 		if binary != "" {

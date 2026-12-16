@@ -189,7 +189,10 @@ type Runtime struct {
 	running map[string]*entry
 }
 
-var _ runtime.Runtime = (*Runtime)(nil)
+var (
+	_ runtime.Runtime        = (*Runtime)(nil)
+	_ runtime.RemoteCanceler = (*Runtime)(nil)
+)
 
 // New is a Runtime.
 func New(opts Options) *Runtime {
@@ -214,6 +217,11 @@ func (e *entry) stopped() bool {
 	defer e.mu.Unlock()
 	return e.stop
 }
+
+// NeedsRemoteCancel reports that harness turns keep an attempt alive on an
+// edge machine while parked or after a worker dies, so interrupting an
+// unleased turn must still run through the runtime to cancel it on the edge.
+func (*Runtime) NeedsRemoteCancel() bool { return true }
 
 // Stop stops a turn running here: the follow ends at once, and the turn,
 // before it returns, cancels the attempt on the edge and waits up to
@@ -371,9 +379,6 @@ func newID() string { return rand.Text() }
 // because its worker died before it checkpointed, looks for the attempt it
 // may already have dispatched before it dispatches one.
 func (t *run) start(ctx context.Context, in runtime.Input) (runtime.Outcome, error) {
-	if err := t.sink.Aborted(ctx); err != nil {
-		return runtime.Outcome{Status: runtime.StatusCanceled}, err
-	}
 	attemptID := identifier(t.turn.TurnID, "")
 	repo := t.cfg.Repository
 	dispatched := false
@@ -393,17 +398,25 @@ func (t *run) start(ctx context.Context, in runtime.Input) (runtime.Outcome, err
 		}
 		if t.session.TurnID == t.turn.TurnID && t.session.AttemptID == attemptID && t.session.Epoch > 0 {
 			dispatched = true
-		} else {
-			t.session.Epoch++
-			t.session.TurnID, t.session.AttemptID = t.turn.TurnID, attemptID
-			// Claimed before the dispatch: a second worker reading the same
-			// session takes the same epoch, and the runner refuses one of
-			// them.
-			if err := t.saveSession(ctx); err != nil {
-				return runtime.Outcome{Status: runtime.StatusFailed}, fmt.Errorf("claiming the turn's epoch: %w", err)
-			}
+			t.pos = dispatch.Position{TaskID: taskID, AttemptID: attemptID, Epoch: t.session.Epoch, SessionID: t.session.SessionID}
 		}
-		t.pos = dispatch.Position{TaskID: taskID, AttemptID: attemptID, Epoch: t.session.Epoch, SessionID: t.session.SessionID}
+	}
+	if err := t.sink.Aborted(ctx); err != nil {
+		if dispatched {
+			return t.abort(ctx, err)
+		}
+		return runtime.Outcome{Status: t.statusFor(ctx)}, err
+	}
+	if repo == nil && !dispatched {
+		t.session.Epoch++
+		t.session.TurnID, t.session.AttemptID = t.turn.TurnID, attemptID
+		// Claimed before the dispatch: a second worker reading the same
+		// session takes the same epoch, and the runner refuses one of
+		// them.
+		if err := t.saveSession(ctx); err != nil {
+			return runtime.Outcome{Status: runtime.StatusFailed}, fmt.Errorf("claiming the turn's epoch: %w", err)
+		}
+		t.pos = dispatch.Position{TaskID: t.session.TaskID, AttemptID: attemptID, Epoch: t.session.Epoch, SessionID: t.session.SessionID}
 	}
 
 	if dispatched {
@@ -540,7 +553,7 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 		return runtime.Outcome{Status: runtime.StatusFailed}, fmt.Errorf("%w: epoch %d, this turn's %d", ErrSuperseded, t.session.Epoch, t.pos.Epoch)
 	}
 	if err := t.sink.Aborted(ctx); err != nil {
-		return runtime.Outcome{Status: runtime.StatusCanceled}, err
+		return t.abort(ctx, err)
 	}
 	d := res.Decision
 	if d == nil || st.Park == nil || d.CallID != st.Park.CallID {
@@ -661,6 +674,21 @@ func (t *run) finish(ctx context.Context, out dispatch.Outcome, err error, obs *
 		}
 	}
 	return completed, nil
+}
+
+// abort ends a turn before following it. When the turn was stopped (by a
+// person or its deadline) and an attempt is known, it cancels that attempt on
+// the edge; a worker shutting down or losing its lease (or a transient sink
+// error on an unstopped turn) leaves the attempt running for its next owner.
+func (t *run) abort(ctx context.Context, err error) (runtime.Outcome, error) {
+	stopped := t.entry.stopped() || errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if stopped && t.pos.AttemptID != "" {
+		if cerr := t.cancel(); cerr != nil {
+			return runtime.Outcome{Status: runtime.StatusCanceled}, fmt.Errorf("%w; stopping it on the edge: %w", err, cerr)
+		}
+		return runtime.Outcome{Status: runtime.StatusCanceled}, err
+	}
+	return runtime.Outcome{Status: t.statusFor(ctx)}, err
 }
 
 // cancel stops the attempt on the edge and waits to see it stopped.

@@ -650,7 +650,28 @@ func (e *Engine) interrupt(ctx context.Context, scope assistant.Scope, sessionID
 		r.interrupt()
 		return turn, nil
 	}
-	// Nobody here runs it. Take it if nobody else does, and finish it.
+	session, err := e.cfg.Store.GetSession(ctx, scope, assistant.Viewer{System: true}, sessionID)
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	if e.needsRemoteCancel(session, turn) {
+		running, launched, err := e.launchWith(ctx, turn, nil, func(ctx context.Context, running assistant.Turn) error {
+			e.cancelTurnRequests(ctx, session, running.ID)
+			return e.event(ctx, running.Cluster, running.SessionID, running.ID, "", assistant.EventTurnRunning, map[string]any{"turn": view(running)})
+		})
+		if err != nil {
+			return assistant.Turn{}, err
+		}
+		if launched {
+			return view(running), nil
+		}
+		if r := e.runnerOf(scope.Cluster, turnID); r != nil {
+			r.interrupt()
+		}
+		return e.cfg.Store.GetTurn(ctx, scope.Cluster, turnID)
+	}
+	// Nobody here runs it, and this runtime keeps nothing running remotely.
+	// Take it if nobody else does, and finish it.
 	leased, err := e.cfg.Store.AcquireLease(ctx, scope.Cluster, turnID, e.cfg.Worker, e.cfg.LeaseTTL)
 	if errors.Is(err, store.ErrLeaseHeld) || errors.Is(err, store.ErrTurnNotActive) {
 		return e.cfg.Store.GetTurn(ctx, scope.Cluster, turnID)
@@ -658,15 +679,38 @@ func (e *Engine) interrupt(ctx context.Context, scope assistant.Scope, sessionID
 	if err != nil {
 		return assistant.Turn{}, err
 	}
-	session, err := e.cfg.Store.GetSession(ctx, scope, assistant.Viewer{System: true}, sessionID)
-	if err != nil {
-		return assistant.Turn{}, err
-	}
 	r := e.newRunner(session, leased)
-	defer r.cancel(nil)
+	defer r.close()
 	r.cancelRequests(ctx)
 	r.finish(ctx, runtime.Outcome{Status: runtime.StatusCanceled}, errInterrupted)
 	return r.turn, nil
+}
+
+func (e *Engine) needsRemoteCancel(session assistant.Session, turn assistant.Turn) bool {
+	if turn.Status == assistant.TurnQueued && turn.StartedAt.IsZero() {
+		return false
+	}
+	ck, err := readCheckpoint(turn.Checkpoint)
+	if err != nil {
+		return false
+	}
+	name := ck.Runtime
+	if name == "" {
+		name = session.Runtime
+	}
+	if name != "" {
+		rc, ok := e.cfg.Runtimes[name].(runtime.RemoteCanceler)
+		return ok && rc.NeedsRemoteCancel()
+	}
+	if len(ck.State) == 0 && len(session.RuntimeState) == 0 && turn.StartedAt.IsZero() {
+		return false
+	}
+	for _, rt := range e.cfg.Runtimes {
+		if rc, ok := rt.(runtime.RemoteCanceler); ok && rc.NeedsRemoteCancel() {
+			return true
+		}
+	}
+	return false
 }
 
 // Response answers a request.
@@ -794,7 +838,7 @@ func (e *Engine) Wait(ctx context.Context, cluster, turnID string) (assistant.Tu
 		if turn, err = e.cfg.Store.GetTurn(ctx, cluster, turnID); err != nil {
 			return assistant.Turn{}, err
 		}
-		if !turn.Status.Active() || (turn.Status == assistant.TurnWaiting && e.unanswered(ctx, turn)) {
+		if !turn.Status.Active() || (turn.Status == assistant.TurnWaiting && !turn.CancelRequested && e.unanswered(ctx, turn)) {
 			return view(turn), nil
 		}
 		select {
@@ -831,7 +875,7 @@ func (e *Engine) Recover(ctx context.Context, limit int) (int, error) {
 			continue
 		}
 		var decision *runtime.Decision
-		if turn.Status == assistant.TurnWaiting {
+		if turn.Status == assistant.TurnWaiting && !turn.CancelRequested {
 			ck, err := readCheckpoint(turn.Checkpoint)
 			if err != nil || ck.RequestID == "" {
 				continue

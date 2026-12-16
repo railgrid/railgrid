@@ -808,3 +808,45 @@ func TestReasoningEffortOnNewAndResumedTurns(t *testing.T) {
 		})
 	}
 }
+
+func TestPermissionModeApprovalPolicy(t *testing.T) {
+	launch := harness.Launch{Workdir: "/tmp/wt", SessionID: "sess-1", Instructions: "hello"}
+	for _, tc := range []struct {
+		name string
+		mode PermissionMode
+		want string
+	}{
+		{name: "default", mode: "", want: "on-request"},
+		{name: "acceptEdits", mode: PermissionAcceptEdits, want: "on-request"},
+		{name: "bypassPermissions", mode: PermissionBypass, want: "never"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &Adapter{cfg: Config{PermissionMode: tc.mode}}
+			for fn, params := range map[string]map[string]any{
+				"threadStart":  a.threadStartParams(launch),
+				"threadResume": a.threadResumeParams(launch),
+				"turnStart":    a.turnStartParams(launch, "sess-1"),
+			} {
+				if got := params["approvalPolicy"]; got != tc.want {
+					t.Fatalf("%s approvalPolicy = %v, want %q", fn, got, tc.want)
+				}
+			}
+		})
+	}
+
+	home := t.TempDir()
+	bin := fakeCodexBinary(t, "ready")
+	bad := New(Config{Binary: bin, Home: home, PermissionMode: "yolo"})
+	info, err := bad.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("Probe = %v", err)
+	}
+	if info.Ready || len(info.Reasons) == 0 || !strings.Contains(strings.Join(info.Reasons, "; "), "permission mode") {
+		t.Fatalf("expected invalid permission mode in Probe reasons, got %+v", info)
+	}
+	if _, err := bad.Run(context.Background(), harness.Launch{
+		AttemptID: "a-bad-mode", Workdir: t.TempDir(), Instructions: "hi", Credential: testCredential(),
+	}, nil); err == nil || !strings.Contains(err.Error(), "permission mode") {
+		t.Fatalf("expected Run to reject invalid permission mode, got %v", err)
+	}
+}

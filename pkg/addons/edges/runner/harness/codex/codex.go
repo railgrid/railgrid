@@ -87,6 +87,20 @@ var unsafeHomeEntries = map[string]struct{}{ //nolint:gochecknoglobals // immuta
 
 var versionPattern = regexp.MustCompile(`(?:codex-cli\s+)?v?([0-9]+\.[0-9]+\.[0-9]+)`) //nolint:gochecknoglobals
 
+// PermissionMode names a Codex permission ceiling supported by the runner.
+type PermissionMode string
+
+const (
+	// PermissionAcceptEdits runs with Codex's on-request approval policy,
+	// forwarding approval prompts when Launch.Permissions is set or denying
+	// them when unattended.
+	PermissionAcceptEdits PermissionMode = "acceptEdits"
+	// PermissionBypass runs with Codex's "never" approval policy so tool
+	// calls run without prompting. Suitable only when the edge owner opted
+	// into bypassPermissions.
+	PermissionBypass PermissionMode = "bypassPermissions"
+)
+
 // Config selects the Codex executable and its isolated worker home.
 type Config struct {
 	Environment harness.EnvironmentConfig
@@ -98,6 +112,7 @@ type Config struct {
 	WorktreeRoot    string
 	Model           string
 	ExpectedVersion string
+	PermissionMode  PermissionMode
 	networkAccess   bool
 	sandboxMode     string
 	// RegistryURLs are HTTPS endpoints checked before network-enabled launches.
@@ -161,6 +176,9 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	info.Version = version
 	if a.cfg.ExpectedVersion != "" && version != a.cfg.ExpectedVersion {
 		info.Reasons = append(info.Reasons, fmt.Sprintf("expected Codex %s, found %s", a.cfg.ExpectedVersion, version))
+	}
+	if _, err := a.permissionMode(); err != nil {
+		info.Reasons = append(info.Reasons, err.Error())
 	}
 
 	proc, err := a.startServer(ctx, "", nil, nil, nil, nil)
@@ -244,6 +262,9 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 	if err := validateLaunch(launch); err != nil {
+		return result, err
+	}
+	if _, err := a.permissionMode(); err != nil {
 		return result, err
 	}
 	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
@@ -500,9 +521,27 @@ func normalizeContextError(ctx context.Context, err error) error {
 	return err
 }
 
+func (a *Adapter) permissionMode() (PermissionMode, error) {
+	switch a.cfg.PermissionMode {
+	case "", PermissionAcceptEdits:
+		return PermissionAcceptEdits, nil
+	case PermissionBypass:
+		return PermissionBypass, nil
+	default:
+		return "", fmt.Errorf("unsupported Codex permission mode %q (use %s or %s)", a.cfg.PermissionMode, PermissionAcceptEdits, PermissionBypass)
+	}
+}
+
+func (a *Adapter) approvalPolicy() string {
+	if mode, _ := a.permissionMode(); mode == PermissionBypass {
+		return "never"
+	}
+	return "on-request"
+}
+
 func (a *Adapter) threadStartParams(launch harness.Launch) map[string]any {
 	params := map[string]any{
-		"approvalPolicy": "on-request",
+		"approvalPolicy": a.approvalPolicy(),
 		"cwd":            launch.Workdir,
 		"sandbox":        a.sandboxMode(),
 	}
@@ -514,7 +553,7 @@ func (a *Adapter) threadStartParams(launch harness.Launch) map[string]any {
 
 func (a *Adapter) threadResumeParams(launch harness.Launch) map[string]any {
 	params := map[string]any{
-		"approvalPolicy": "on-request",
+		"approvalPolicy": a.approvalPolicy(),
 		"cwd":            launch.Workdir,
 		"sandbox":        a.sandboxMode(),
 		"threadId":       launch.SessionID,
@@ -527,7 +566,7 @@ func (a *Adapter) threadResumeParams(launch harness.Launch) map[string]any {
 
 func (a *Adapter) turnStartParams(launch harness.Launch, sessionID string) map[string]any {
 	params := map[string]any{
-		"approvalPolicy": "on-request",
+		"approvalPolicy": a.approvalPolicy(),
 		"cwd":            launch.Workdir,
 		"input": []map[string]string{{
 			"type": "text",

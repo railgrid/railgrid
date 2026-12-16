@@ -248,8 +248,7 @@ apply: its permission prompts park the turn as approvals, answered with
 edge's `status.harnesses` does not report that harness ready. A run can
 also work on a code Repository instead of the agent's workspace: see
 [Repository runs](#repository-runs). Known
-gaps of the runtime: interrupting a parked harness turn does not reach the
-edge, and `steer` messages are dropped on harness turns.
+gaps of the runtime: `steer` messages are dropped on harness turns.
 
 An Agent with `spec.workspaceAccess` on (the default) is bound to the
 workspace's `railgrid:workspace-access` role and has all of this. One with it

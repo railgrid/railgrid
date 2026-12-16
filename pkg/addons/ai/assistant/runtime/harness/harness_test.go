@@ -169,6 +169,7 @@ type sink struct {
 	checkpoints []json.RawMessage
 	sessions    []json.RawMessage
 	abort       error
+	onAbort     func()
 }
 
 func (s *sink) Delta(text string) { s.mu.Lock(); s.deltas = append(s.deltas, text); s.mu.Unlock() }
@@ -205,7 +206,12 @@ func (s *sink) SessionState(_ context.Context, state json.RawMessage) error {
 	return nil
 }
 func (s *sink) DrainSteering(context.Context) ([]runtime.Message, error) { return nil, nil }
-func (s *sink) Aborted(context.Context) error                            { return s.abort }
+func (s *sink) Aborted(context.Context) error {
+	if s.abort != nil && s.onAbort != nil {
+		s.onAbort()
+	}
+	return s.abort
+}
 
 func (s *sink) lastSession() json.RawMessage {
 	s.mu.Lock()
@@ -729,5 +735,104 @@ func TestIdentifier(t *testing.T) {
 	other.Scope.OwnerUID = "uid-2"
 	if taskID(other) == taskID(turnOf("t1")) {
 		t.Fatal("a recreated owner shares the task")
+	}
+}
+
+func TestResumeAbortedCancelsOnRunner(t *testing.T) {
+	parked := runner.Receipt{
+		AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+		Permission: &runner.PermissionRequest{ID: "permission-9", Tool: "Bash", Input: `{"command":"pwd"}`},
+	}
+	f := &fakeRunner{receipt: parked, events: []runner.Event{
+		event(1, runner.EventNeedsInput, "permission", ""),
+	}}
+	rt := newRuntime(f)
+	s := &sink{}
+	out, err := rt.Start(context.Background(), turnOf("t1"), input("run pwd", nil), s)
+	if err != nil || out.Status != runtime.StatusParked {
+		t.Fatalf("park outcome %+v: %v", out, err)
+	}
+
+	r := &fakeRunner{receipt: parked}
+	cancelRT := newRuntime(r)
+	abortErr := errors.New("interrupted")
+	out, err = cancelRT.Resume(context.Background(), turnOf("t1"), resumption(out.Parked.State, nil, s.lastSession()), &sink{
+		abort:   abortErr,
+		onAbort: func() { _ = cancelRT.Stop(context.Background(), turnOf("t1")) },
+	})
+	if out.Status != runtime.StatusCanceled || !errors.Is(err, abortErr) {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if len(r.resumes) != 0 || len(r.cancels) != 1 || r.cancels[0].AttemptID != "t1" || r.cancels[0].AttemptEpoch != 1 {
+		t.Fatalf("resumes %d cancels %+v", len(r.resumes), r.cancels)
+	}
+}
+
+func TestResumeStoreErrorLeavesAttemptRunning(t *testing.T) {
+	parked := runner.Receipt{
+		AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+		Permission: &runner.PermissionRequest{ID: "permission-9", Tool: "Bash", Input: `{"command":"pwd"}`},
+	}
+	f := &fakeRunner{receipt: parked, events: []runner.Event{
+		event(1, runner.EventNeedsInput, "permission", ""),
+	}}
+	s := &sink{}
+	out, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("run pwd", nil), s)
+	if err != nil || out.Status != runtime.StatusParked {
+		t.Fatalf("park outcome %+v: %v", out, err)
+	}
+
+	r := &fakeRunner{receipt: parked}
+	storeErr := errors.New("temporary store outage")
+	out, err = newRuntime(r).Resume(context.Background(), turnOf("t1"), resumption(out.Parked.State, nil, s.lastSession()), &sink{abort: storeErr})
+	if out.Status != runtime.StatusFailed || !errors.Is(err, storeErr) {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if len(r.cancels) != 0 || len(r.resumes) != 0 {
+		t.Fatalf("expected transient store error to leave attempt untouched: cancels %+v resumes %d", r.cancels, len(r.resumes))
+	}
+}
+
+func TestResumeShutdownLeavesAttemptRunning(t *testing.T) {
+	parked := runner.Receipt{
+		AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+		Permission: &runner.PermissionRequest{ID: "permission-9", Tool: "Bash", Input: `{"command":"pwd"}`},
+	}
+	f := &fakeRunner{receipt: parked, events: []runner.Event{
+		event(1, runner.EventNeedsInput, "permission", ""),
+	}}
+	s := &sink{}
+	out, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("run pwd", nil), s)
+	if err != nil || out.Status != runtime.StatusParked {
+		t.Fatalf("park outcome %+v: %v", out, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := &fakeRunner{receipt: parked}
+	out, err = newRuntime(r).Resume(ctx, turnOf("t1"), resumption(out.Parked.State, nil, s.lastSession()), &sink{abort: context.Canceled})
+	if out.Status != runtime.StatusCanceled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if len(r.cancels) != 0 || len(r.resumes) != 0 {
+		t.Fatalf("expected shutdown to leave attempt untouched: cancels %+v resumes %d", r.cancels, len(r.resumes))
+	}
+}
+
+func TestStartAbortedAfterDispatchCancelsOnRunner(t *testing.T) {
+	claimed, _ := json.Marshal(map[string]any{"harness": session{TaskID: taskID(turnOf("t1")), Epoch: 3, TurnID: "t1", AttemptID: "t1"}})
+	f := &fakeRunner{receipt: runner.Receipt{TaskID: taskID(turnOf("t1")), AttemptID: "t1", AttemptEpoch: 3, Phase: runner.PhaseRunning}}
+	rt := newRuntime(f)
+	abortErr := errors.New("interrupted")
+	s := &sink{
+		abort:   abortErr,
+		onAbort: func() { _ = rt.Stop(context.Background(), turnOf("t1")) },
+	}
+	out, err := rt.Start(context.Background(), turnOf("t1"), input("hi", claimed), s)
+	if out.Status != runtime.StatusCanceled || !errors.Is(err, abortErr) {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if len(f.starts) != 0 || len(f.cancels) != 1 || f.cancels[0].AttemptID != "t1" || f.cancels[0].AttemptEpoch != 3 {
+		t.Fatalf("starts %d cancels %+v", len(f.starts), f.cancels)
 	}
 }

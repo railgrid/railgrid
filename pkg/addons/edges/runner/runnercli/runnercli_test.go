@@ -177,3 +177,20 @@ func TestSystemdProcessScopeIsCodexOnly(t *testing.T) {
 		t.Fatalf("Claude adapter with systemd-user process scope: %v", err)
 	}
 }
+
+func TestCodexPermissionModeValidation(t *testing.T) {
+	for _, valid := range []string{"", "acceptEdits", "bypassPermissions"} {
+		opts := Options{Harness: HarnessCodex, CodexPermissionMode: valid}
+		if err := opts.Validate(); err != nil {
+			t.Fatalf("Validate(%q) = %v", valid, err)
+		}
+		stateRoot := filepath.Join(string(filepath.Separator), "var", "lib", "railgrid", "runner")
+		if adapter, err := opts.adapter(stateRoot); err != nil || adapter == nil {
+			t.Fatalf("adapter(%q) = (%v, %v)", valid, adapter, err)
+		}
+	}
+	bad := Options{Harness: HarnessCodex, CodexPermissionMode: "yolo"}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("expected invalid codex permission mode to fail validation")
+	}
+}
