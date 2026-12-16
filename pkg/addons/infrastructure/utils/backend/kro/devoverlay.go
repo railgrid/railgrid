@@ -13,6 +13,7 @@ package kro
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -762,6 +763,9 @@ type devToolchain struct {
 	seedCache bool
 	// env is set in the app and the executor, over any inherited value.
 	env []map[string]any
+	// appEnv is set in the app only, over any inherited value: what the
+	// toolchain's program, not its builds, reads in a sandbox.
+	appEnv []map[string]any
 	// resources replace the app's and the executor's in development mode:
 	// there they compile, which the production workload never does.
 	resources map[string]any
@@ -801,6 +805,10 @@ var devToolchains = map[string]devToolchain{
 func addonToolchain() devToolchain {
 	tc := goToolchain(map[string]any{"name": "NPM_CONFIG_CACHE", "value": "/railgrid/cache/npm"})
 	tc.seedCache = true
+	// The sandbox's database is the developer's to throw away: the add-on
+	// SDK rebuilds it when the migrations being written diverge from what
+	// it applied, where production refuses to start (sdk/database).
+	tc.appEnv = []map[string]any{{"name": "RAILGRID_ADDON_DATABASE_DISPOSABLE", "value": "true"}}
 	return tc
 }
 
@@ -892,14 +900,18 @@ func (tc devToolchain) apply(app, executor map[string]any) ([]any, error) {
 		}
 		volumes = append(volumes, map[string]any{"name": devToolchainCacheVolume, "emptyDir": map[string]any{"sizeLimit": tc.cacheSizeLimit}})
 	}
-	for _, c := range containers {
+	for i, c := range containers {
+		vars := tc.env
+		if i == 0 { // the app
+			vars = append(slices.Clone(tc.env), tc.appEnv...)
+		}
 		set := map[string]bool{}
-		for _, e := range tc.env {
+		for _, e := range vars {
 			name, _ := e["name"].(string)
 			set[name] = true
 		}
 		existing, _ := c["env"].([]any)
-		env := make([]any, 0, len(existing)+len(tc.env))
+		env := make([]any, 0, len(existing)+len(vars))
 		for _, raw := range existing {
 			if entry, _ := raw.(map[string]any); entry != nil {
 				if name, _ := entry["name"].(string); set[name] {
@@ -908,7 +920,7 @@ func (tc devToolchain) apply(app, executor map[string]any) ([]any, error) {
 			}
 			env = append(env, raw)
 		}
-		for _, e := range tc.env {
+		for _, e := range vars {
 			env = append(env, map[string]any{"name": e["name"], "value": e["value"]})
 		}
 		c["env"] = env

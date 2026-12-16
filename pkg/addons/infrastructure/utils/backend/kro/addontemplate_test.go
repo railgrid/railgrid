@@ -264,6 +264,11 @@ func TestAddonTemplateDevelopmentSandbox(t *testing.T) {
 				t.Errorf("%s: %s = %q, want it on the shared cache", cm["name"], name, env[name])
 			}
 		}
+		// The add-on's sandbox database is disposable; the executor has no
+		// database to dispose of.
+		if want := map[any]string{"addon": "true", "railgrid-exec-runner": ""}[cm["name"]]; env["RAILGRID_ADDON_DATABASE_DISPOSABLE"] != want {
+			t.Errorf("%s: RAILGRID_ADDON_DATABASE_DISPOSABLE = %q, want %q", cm["name"], env["RAILGRID_ADDON_DATABASE_DISPOSABLE"], want)
+		}
 		mounted := false
 		for _, m := range cm["volumeMounts"].([]any) {
 			if m.(map[string]any)["name"] == devToolchainCacheVolume {

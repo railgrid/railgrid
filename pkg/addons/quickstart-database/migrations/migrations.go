@@ -16,8 +16,10 @@ limitations under the License.
 
 // Package migrations is the add-on's database schema: the .sql files here,
 // built into the binary and applied in the order of their numbers when it
-// starts (sdk/database). Add a file with the next number to change the
-// schema; never edit one that was applied.
+// starts (sdk/database). Until the add-on is first promoted, edit them
+// freely: the development database is rebuilt when they diverge from what it
+// applied. Once one reached production, never edit it: add a file with the
+// next number to change the schema.
 package migrations
 
 import (

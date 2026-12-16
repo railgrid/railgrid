@@ -73,6 +73,14 @@ import (
 // platform sets it in a development sandbox and in production.
 const EnvURL = "RAILGRID_ADDON_DATABASE_URL"
 
+// EnvDisposable names the marker, "true", that the database holds nothing
+// worth keeping: the platform sets it in a development sandbox, never in
+// production. There a schema whose applied migrations no longer match the
+// add-on's (one edited, renamed or removed since it was applied) is dropped
+// and migrated again from the first, rather than refused: a sandbox's data is
+// the developer's test data, and its migrations are still being written.
+const EnvDisposable = "RAILGRID_ADDON_DATABASE_DISPOSABLE"
+
 // WorkspaceColumn is the column of every table that says which workspace a
 // row belongs to: the workspace's kcp logical cluster.
 const WorkspaceColumn = "workspace"
@@ -96,6 +104,10 @@ type Options struct {
 	URL string
 	// MaxConns bounds the pool; 10 when unset.
 	MaxConns int
+	// Disposable rebuilds a schema whose migrations diverged instead of
+	// refusing it (EnvDisposable). Unset, EnvDisposable is read when the
+	// add-on starts.
+	Disposable bool
 }
 
 // DB is an add-on's database. New makes one that is not connected yet: the
@@ -224,6 +236,10 @@ func (d *DB) url() (string, error) {
 	return "", fmt.Errorf("%s is not set: this add-on keeps its data in Postgres and needs its database's URL (postgres://user:password@host:5432/database)", EnvURL)
 }
 
+func (d *DB) disposable() bool {
+	return d.opts.Disposable || strings.TrimSpace(os.Getenv(EnvDisposable)) == "true"
+}
+
 func (d *DB) set(conn *sql.DB, reason error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -258,7 +274,7 @@ func (d *DB) connect(ctx context.Context, url string) (*sql.DB, error) {
 	conn.SetMaxOpenConns(maxConns)
 	conn.SetMaxIdleConns(maxConns)
 	conn.SetConnMaxLifetime(30 * time.Minute)
-	if err := migrate(ctx, conn, d.migrations); err != nil {
+	if err := migrate(ctx, conn, d.migrations, d.disposable()); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
