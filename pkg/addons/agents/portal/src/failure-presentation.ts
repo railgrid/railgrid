@@ -147,7 +147,9 @@ export function runFailurePresentation(phase: RunFailurePhase, diagnostic: strin
   // A model provider refuses with HTTP 402 (or says so in words) when the
   // account behind the model connection is out of credits or over its spend
   // limit. Retrying does not help until someone adds credits or switches model.
-  const outOfCredits = /\bHTTP 402\b|\b402\b.{0,40}(?:payment|credit)|(?:insufficient|exceed(?:s|ed)?|out of|no)\b.{0,40}\b(?:credits?|quota|balance)\b|payment required/i.test(diagnostic)
+  // A rate limit or a quota setting is not this: those keep the generic
+  // failure, which quotes the error.
+  const outOfCredits = /\bHTTP 402\b|\b402\b.{0,40}(?:payment|credit)|(?:insufficient|out of|no)\s+(?:[\w-]+\s+){0,3}(?:credits?|balance)\b|\bcredit balance\b.{0,20}\btoo low\b|insufficient_quota|payment required/i.test(diagnostic)
   if (outOfCredits) {
     return {
       title: 'The model is out of credits',

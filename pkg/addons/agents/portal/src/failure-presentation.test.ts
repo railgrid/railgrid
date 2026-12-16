@@ -22,6 +22,30 @@ describe('runFailurePresentation', () => {
     expect(p.recovery?.target).toBe('model-connections')
   })
 
+  it('names other providers\' billing refusals as out of credits', () => {
+    for (const diagnostic of [
+      'HTTP 402 Payment Required',
+      'openai: 429 insufficient_quota: You exceeded your current quota',
+      'insufficient credits for this request',
+      'the account is out of credits',
+      'anthropic: 400 Your credit balance is too low to access the Anthropic API',
+    ]) {
+      expect(runFailurePresentation('failed', diagnostic).title, diagnostic).toBe('The model is out of credits')
+    }
+  })
+
+  it('does not call a rate limit or a quota setting out of credits', () => {
+    for (const diagnostic of [
+      '429 RESOURCE_EXHAUSTED: You have exceeded the requests-per-minute quota for model gemini',
+      'Error 429: rate limit exceeded; quota resets in 60s',
+      'HTTP 403: no quota project set for this request',
+    ]) {
+      const p = runFailurePresentation('failed', diagnostic)
+      expect(p.title, diagnostic).not.toBe('The model is out of credits')
+      expect(p.summary, diagnostic).toContain(diagnostic.slice(0, 20))
+    }
+  })
+
   it('falls back to the generic summary without a diagnostic', () => {
     expect(runFailurePresentation('failed', '').summary).toBe('Review the run details for more information.')
   })
