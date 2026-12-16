@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -554,6 +555,137 @@ func TestThreadRoutingFixes(t *testing.T) {
 		}
 		if len(msgTexts) != 2 || !strings.Contains(msgTexts[1], "w49 ") {
 			t.Fatalf("flushed commentary messages = %+v, want final flushed delta with w49", msgTexts)
+		}
+	})
+
+	t.Run("translates v2 subAgentActivity + collabAgentToolCall and hydrates child turns via thread/read", func(t *testing.T) {
+		var events []harness.Event
+		rpcOutR, rpcOutW := io.Pipe()
+		rpcInR, rpcInW := io.Pipe()
+		defer rpcOutR.Close()
+		defer rpcInW.Close()
+
+		conn := newRPCConn(rpcOutW, rpcInR)
+		// Respond to outbound thread/read RPC with rich child turns/items.
+		go func() {
+			dec := json.NewDecoder(rpcOutR)
+			for {
+				var req struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+					Params struct {
+						ThreadID     string `json:"threadId"`
+						IncludeTurns bool   `json:"includeTurns"`
+					} `json:"params"`
+				}
+				if err := dec.Decode(&req); err != nil {
+					return
+				}
+				if req.Method == "thread/read" && req.Params.ThreadID == "child-v2" && req.Params.IncludeTurns {
+					resp, _ := json.Marshal(map[string]any{
+						"id": req.ID,
+						"result": map[string]any{
+							"thread": map[string]any{
+								"id":            "child-v2",
+								"agentNickname": "Maxwell",
+								"agentRole":     "explorer",
+								"model":         "gpt-6-luna",
+								"turns": []map[string]any{
+									{
+										"id": "ct-1",
+										"items": []map[string]any{
+											{
+												"type": "userMessage",
+												"id":   "u-1",
+												"content": []map[string]any{
+													{"type": "text", "text": "<environment_context><cwd>/tmp</cwd></environment_context>"},
+													{"type": "text", "text": "Message Type: NEW_TASK\nPayload:\nRun pwd cleanly"},
+												},
+											},
+											{
+												"type":             "commandExecution",
+												"id":               "cmd-1",
+												"command":          "/usr/bin/zsh -lc pwd",
+												"status":           "completed",
+												"exitCode":         0,
+												"durationMs":       15,
+												"aggregatedOutput": "/workspace/sub\n",
+											},
+											{
+												"type":  "agentMessage",
+												"id":    "am-1",
+												"phase": "final_answer",
+												"text":  "The current directory is /workspace/sub.",
+											},
+										},
+									},
+								},
+							},
+						},
+					})
+					_, _ = rpcInW.Write(append(resp, '\n'))
+				}
+			}
+		}()
+
+		s := runState{
+			sessionID: "root",
+			turnID:    "root-turn",
+			ctx:       context.Background(),
+			conn:      conn,
+			emit:      func(e harness.Event) error { events = append(events, e); return nil },
+		}
+
+		// Parent receives subAgentActivity (started item/started + duplicate item/completed), collabAgentToolCall, then subAgentActivity (completed).
+		msgs := []wireMessage{
+			threadMessage("item/started", `{"threadId":"root","item":{"type":"subAgentActivity","id":"act-1","kind":"started","agentThreadId":"child-v2","agentPath":"/root/cwd_check","model":"gpt-6-luna","startedAtMs":1000}}`),
+			threadMessage("item/completed", `{"threadId":"root","item":{"type":"subAgentActivity","id":"act-1","kind":"started","agentThreadId":"child-v2","agentPath":"/root/cwd_check","model":"gpt-6-luna","startedAtMs":1000}}`),
+			threadMessage("item/completed", `{"threadId":"root","item":{"type":"collabAgentToolCall","id":"col-1","tool":"wait","status":"completed","senderThreadId":"root","receiverThreadIds":["child-v2"],"prompt":"Run pwd cleanly","agentsStates":{"child-v2":{"status":"completed"}}}}`),
+			threadMessage("item/started", `{"threadId":"root","item":{"type":"subAgentActivity","id":"act-2","kind":"completed","agentThreadId":"child-v2","agentPath":"/root/cwd_check","startedAtMs":1000,"completedAtMs":2250}}`),
+			threadMessage("item/completed", `{"threadId":"root","item":{"type":"subAgentActivity","id":"act-2","kind":"completed","agentThreadId":"child-v2","agentPath":"/root/cwd_check","startedAtMs":1000,"completedAtMs":2250}}`),
+		}
+		for _, m := range msgs {
+			if err := s.handle(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var subs []harness.SubagentEvent
+		for _, e := range events {
+			if e.Type != "subagent_progress" {
+				t.Fatalf("unexpected non-subagent event leaked to parent: %+v", e)
+			}
+			var sub harness.SubagentEvent
+			if err := json.Unmarshal(e.Data, &sub); err != nil {
+				t.Fatal(err)
+			}
+			subs = append(subs, sub)
+		}
+		var sawStarted, sawTool, sawMsg, sawCompleted bool
+		for _, ev := range subs {
+			switch ev.Action {
+			case harness.SubagentActionStarted:
+				if sawStarted {
+					t.Fatalf("duplicate started emitted: %+v", subs)
+				}
+				sawStarted = ev.Role == "cwd_check" && ev.Model == "gpt-6-luna"
+			case harness.SubagentActionTool:
+				if ev.Tool != nil && ev.Tool.Args == "/usr/bin/zsh -lc pwd" && strings.Contains(ev.Tool.Result, "/workspace/sub") {
+					sawTool = true
+				}
+			case harness.SubagentActionMessage:
+				if ev.Phase == "final" && ev.Text == "The current directory is /workspace/sub." {
+					sawMsg = true
+				}
+			case harness.SubagentActionCompleted:
+				if sawCompleted {
+					t.Fatalf("duplicate completed emitted: %+v", subs)
+				}
+				sawCompleted = ev.DurationMS == 1250 && ev.Text == "The current directory is /workspace/sub."
+			}
+		}
+		if !sawStarted || !sawTool || !sawMsg || !sawCompleted {
+			t.Fatalf("missing hydrated codex subagent lifecycle events: started=%v tool=%v msg=%v completed=%v; all=%+v", sawStarted, sawTool, sawMsg, sawCompleted, subs)
 		}
 	})
 }

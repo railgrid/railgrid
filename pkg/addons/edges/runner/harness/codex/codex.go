@@ -1113,6 +1113,9 @@ func (s *runState) handle(msg wireMessage) error {
 		if err := s.observeSessionID(threadIDFromParams(msg.Params)); err != nil {
 			return err
 		}
+		if handled, err := s.handleRootSubagentItem(msg); handled || err != nil {
+			return err
+		}
 		// The runner normalizes event types to progress. Keep the lifecycle
 		// boundary beside the original payload so consumers can distinguish a
 		// started item from its completed canonical text.

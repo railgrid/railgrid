@@ -13,6 +13,7 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { isSessionProjectUnlinked, syncSessionProjectFromServer } from '../projectAffinity'
 import { resetNotificationAudioContextForTest } from '../threadNotifications'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
+import { projectSubagentTranscriptMessages } from '../chat/subagentTranscript'
 import ThreadsWorkspace from './ThreadsWorkspace.vue'
 import workspaceSource from './ThreadsWorkspace.vue?raw'
 import railItemSource from '../components/ThreadRailItem.vue?raw'
@@ -1024,7 +1025,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
     ).outputText
     const subagentViewState = new Function(
-      'computed', 'ref', 'watch', 'nextTick', 'defineProps', 'defineEmits', 'withDefaults',
+      'computed', 'ref', 'watch', 'nextTick', 'defineProps', 'defineEmits', 'withDefaults', 'projectSubagentTranscriptMessages',
       `${compiledSubagentView}
       return { transcriptMessages }`,
     )(
@@ -1067,6 +1068,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         }],
         allSubagents: [],
       }),
+      projectSubagentTranscriptMessages,
     ) as { transcriptMessages: { value: Array<{ role: string; progress?: { trace: Array<{ kind: string; content?: string; subagent?: { id: string } }> } }> } }
     const assistantMsg = subagentViewState.transcriptMessages.value.find(m => m.role === 'assistant')
     expect(assistantMsg).toBeDefined()
