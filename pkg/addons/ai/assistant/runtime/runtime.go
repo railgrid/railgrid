@@ -284,3 +284,12 @@ type Runtime interface {
 	// running elsewhere goes and stops it.
 	Stop(ctx context.Context, turn Turn) error
 }
+
+// RemoteCanceler is a Runtime whose turns may keep work running outside this
+// process while parked or after a worker dies (a coding harness on an edge
+// machine, say). When such a turn is interrupted with no local runner holding
+// it, the engine resumes it so the runtime can cancel the remote work before
+// the turn finishes.
+type RemoteCanceler interface {
+	NeedsRemoteCancel() bool
+}

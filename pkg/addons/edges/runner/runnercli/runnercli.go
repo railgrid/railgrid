@@ -86,9 +86,10 @@ type Options struct {
 	// Empty means no version pin.
 	VersionPin string
 
-	CodexHome         string
-	CodexBinary       string
-	CodexRegistryURLs []string
+	CodexHome           string
+	CodexBinary         string
+	CodexPermissionMode string
+	CodexRegistryURLs   []string
 
 	ClaudeHome   string
 	ClaudeBinary string
@@ -143,6 +144,12 @@ func (o *Options) Validate() error {
 	case HarnessCodex:
 		if o.CodexBinary == "" {
 			o.CodexBinary = DefaultCodexBinary
+		}
+		switch mode := codex.PermissionMode(strings.TrimSpace(o.CodexPermissionMode)); mode {
+		case "", codex.PermissionAcceptEdits, codex.PermissionBypass:
+			o.CodexPermissionMode = string(mode)
+		default:
+			return fmt.Errorf("--codex-permission-mode must be %s or %s", codex.PermissionAcceptEdits, codex.PermissionBypass)
 		}
 	case HarnessClaude:
 		if o.ClaudeBinary == "" {
@@ -272,6 +279,7 @@ func (o Options) adapter(stateRoot string) (harness.Adapter, error) {
 			Home:            home,
 			WorktreeRoot:    worktreeRoot,
 			ExpectedVersion: o.VersionPin,
+			PermissionMode:  codex.PermissionMode(o.CodexPermissionMode),
 		}), nil
 	case HarnessAntigravity:
 		home := o.AntigravityHome
@@ -311,6 +319,7 @@ func Command(args []string) error {
 	fs.StringVar(&opts.VersionPin, "version-pin", "", "expected harness version; empty accepts any version")
 	fs.StringVar(&opts.CodexHome, "codex-home", "", "runner-owned CODEX_HOME directory")
 	fs.StringVar(&opts.CodexBinary, "codex-binary", DefaultCodexBinary, "Codex executable")
+	fs.StringVar(&opts.CodexPermissionMode, "codex-permission-mode", "", "acceptEdits (default) or bypassPermissions")
 	fs.Func("codex-registry-url", "opt-in HTTPS registry preflight on the host (repeatable; disabled by default; requires network access)", func(v string) error {
 		opts.CodexRegistryURLs = append(opts.CodexRegistryURLs, v)
 		return nil
