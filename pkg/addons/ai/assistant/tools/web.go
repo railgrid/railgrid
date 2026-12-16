@@ -61,6 +61,17 @@ type Web struct {
 	Search string
 	// FetchClient and SearchClient replace the guarded clients, for tests.
 	FetchClient, SearchClient *http.Client
+	// Shared is the workspace's own SearXNG, searched when Search names no
+	// connection: the platform's search, which every turn has without a
+	// grant. nil is none.
+	Shared *SharedSearch
+}
+
+// SharedSearch is a SearXNG endpoint and the client that reaches it, with
+// its own credential: the platform's, not a connection's.
+type SharedSearch struct {
+	Endpoint string
+	Client   *http.Client
 }
 
 func (w Web) Open(ctx context.Context, _ TurnInfo) (Set, error) {
@@ -89,6 +100,9 @@ func (w Web) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 		},
 	}}}
 	if w.Search == "" {
+		if w.Shared != nil && w.Shared.Client != nil && w.Shared.Endpoint != "" {
+			set.Tools = append(set.Tools, searchTool(w.Shared.Client, w.Shared.Endpoint, ""))
+		}
 		return set, nil
 	}
 	resolved, err := w.Workspace.ResolveConnection(ctx, w.Search, aiv1alpha1.ToolConnectionWebSearch, "")
@@ -104,7 +118,14 @@ func (w Web) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 	if endpoint == "" && credential == "" {
 		return Set{}, fmt.Errorf("websearch connection %q has neither a URL nor a key", w.Search)
 	}
-	set.Tools = append(set.Tools, Tool{
+	set.Tools = append(set.Tools, searchTool(searchClient, endpoint, credential))
+	return set, nil
+}
+
+// searchTool is web_search against endpoint (SearXNG) or, without one, the
+// Brave API with credential.
+func searchTool(searchClient *http.Client, endpoint, credential string) Tool {
+	return Tool{
 		Name:        "web_search",
 		Description: "Search the web and return the top results: title, URL and snippet. Read a result in full with web_fetch.",
 		Schema:      json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"search query"}},"required":["query"]}`),
@@ -119,8 +140,7 @@ func (w Web) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 			}
 			return search(ctx, searchClient, endpoint, credential, args.Query)
 		},
-	})
-	return set, nil
+	}
 }
 
 // guardedClient dials public addresses only, or private ones too; never

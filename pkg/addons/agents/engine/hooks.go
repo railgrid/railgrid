@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
@@ -119,6 +120,11 @@ type TurnPlan struct {
 	// Workspace reads the Agent's workspace as the add-on: the Models, their
 	// providers and keys, the Skills and the ToolConnections.
 	Workspace client.Reader
+	// Config reaches the Agent's workspace as the add-on, not as the Agent:
+	// the workspace's shared search and browser (studioTools) are the
+	// platform's to every agent, reached through the add-on's own claim on
+	// infrastructure instances/proxy, with nothing granted to the agent.
+	Config *rest.Config
 	// Token is a token of the Agent's ServiceAccount, what the turn calls kcp
 	// and other add-ons' mcp resources with: it may do what the workspace's
 	// users granted the agent, and nothing else.
@@ -213,10 +219,11 @@ func privateMemoryOwner(session assistant.Session, trigger string) string {
 // Uses), and this asks kcp, live, whether that grant holds; the Agent's
 // conditions only report it.
 func (h *Hooks) PrepareTurn(ctx context.Context, scope assistant.Scope, session assistant.Session, turn assistant.Turn) (*TurnPlan, error) {
-	c, err := h.workspace(ctx, scope.Cluster)
+	cl, err := h.Clusters.GetCluster(ctx, multicluster.ClusterName(scope.Cluster))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("workspace %s: %w", scope.Cluster, err)
 	}
+	c := cl.GetClient()
 	agent, err := h.agent(ctx, c, scope)
 	if err != nil {
 		return nil, err
@@ -236,6 +243,7 @@ func (h *Hooks) PrepareTurn(ctx context.Context, scope assistant.Scope, session 
 		MaxToolTurns:    int(spec.Limits.MaxToolTurns),
 		Timeout:         time.Duration(spec.Limits.TimeoutSeconds) * time.Second,
 		Workspace:       c,
+		Config:          cl.GetConfig(),
 		Token: func(ctx context.Context) (string, time.Time, error) {
 			return h.Identities.Mint(ctx, scope.Cluster, agent)
 		},

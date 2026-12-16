@@ -172,7 +172,14 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			connections = append(connections, src)
 		}
 	}
+	// The workspace's search and browser come with every turn; a
+	// websearch connection the Agent names searches instead.
+	shared, browser := studioTools(ctx, tp.Workspace, tp.Config)
+	web.Shared = shared
 	add(web)
+	if browser != nil {
+		add(browser)
+	}
 	for _, src := range connections {
 		add(src)
 	}

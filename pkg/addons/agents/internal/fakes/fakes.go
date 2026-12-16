@@ -23,6 +23,7 @@ import (
 	"sync"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -73,6 +74,11 @@ type clusterOf struct {
 
 func (c clusterOf) GetClient() client.Client    { return c.c }
 func (c clusterOf) GetAPIReader() client.Reader { return c.c }
+
+// GetConfig addresses nothing: the fake workspace has no Studio services.
+func (c clusterOf) GetConfig() *rest.Config {
+	return &rest.Config{Host: "https://fake.invalid/clusters/fake"}
+}
 
 // GetCache is the watch on Runs, as far as a wait uses it: its informer's
 // handlers, fired by RunEvents.
