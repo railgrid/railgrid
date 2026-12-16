@@ -58,6 +58,7 @@ import ResourceBackLink from '@/portalkit/ResourceBackLink.vue'
 import { toast } from '@/portalkit/toast'
 import { useAddonsStore } from '@/stores/addons'
 import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
+import { missingAddonNotice, PROJECTS_PATH } from '@/addons/missingAddon'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
@@ -86,6 +87,7 @@ const subPath = computed(() => {
 const workspace = computed(() => tenant.activeWorkspace)
 const cluster = computed(() => workspace.value?.clusterName ?? '')
 const addon = computed(() => addons.withPages.find(row => row.name === name.value) ?? null)
+const missingNotice = computed(() => missingAddonNotice(name.value, addons.addons))
 // organization is set for an organization's own add-on: its pages load only
 // as the hub allows them, for this person.
 const organization = computed(() => (isOrganizationAddon(name.value) ? tenant.orgUUID ?? '' : ''))
@@ -585,11 +587,12 @@ onBeforeUnmount(() => {
         @action="tenant.orgUUID && workspace && addons.load(tenant.orgUUID, workspace.uuid)"
       />
       <div v-else-if="!addon" class="rounded-lg border border-dashed border-border-default px-4 py-10 text-center">
-        <h1 class="text-[13px] font-semibold text-text-primary">This add-on is not in this workspace</h1>
-        <p class="mx-auto mt-1 max-w-sm text-[12px] text-text-secondary">
-          A workspace admin can bind it from the workspace's add-ons.
+        <h1 class="text-[13px] font-semibold text-text-primary">{{ missingNotice.title }}</h1>
+        <p class="mx-auto mt-1 max-w-md text-[12px] text-text-secondary">
+          {{ missingNotice.state === 'unbound' ? 'A workspace admin can bind it from the workspace\'s add-ons.' : missingNotice.message }}
         </p>
-        <router-link :to="scopePath('/addons')" class="k-btn k-btn--ghost mt-4 text-[12px]">Go to add-ons</router-link>
+        <router-link v-if="missingNotice.projectsLink" :to="scopePath(PROJECTS_PATH)" class="k-btn k-btn--ghost mt-4 text-[12px]">Open projects</router-link>
+        <router-link v-else :to="scopePath('/addons')" class="k-btn k-btn--ghost mt-4 text-[12px]">Go to add-ons</router-link>
       </div>
       <template v-else>
         <nav

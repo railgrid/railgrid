@@ -24,6 +24,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AddonCatalog from '@/components/AddonCatalog.vue'
 import AppLayout from '@/components/AppLayout.vue'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
+import { missingAddonNotice, PROJECTS_PATH } from '@/addons/missingAddon'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import { useAddonsStore } from '@/stores/addons'
 import { useTenantStore } from '@/stores/tenant'
@@ -104,6 +105,8 @@ const showMissingNotice = computed(() =>
   ),
 )
 
+const missingNotice = computed(() => (missingAddon.value ? missingAddonNotice(missingAddon.value, addons.addons) : null))
+
 function dismissMissingAddon() {
   const query = { ...route.query }
   delete query.addon
@@ -115,11 +118,13 @@ function dismissMissingAddon() {
   <AppLayout>
     <div class="mx-auto w-full max-w-5xl space-y-5">
       <InlineNotification
-        v-if="showMissingNotice"
-        tone="info"
-        :title="`The ${missingAddon} add-on is not bound in this workspace`"
-        message="The page you followed belongs to it. Bind it below to open its pages, or ask a workspace admin to."
+        v-if="showMissingNotice && missingNotice"
+        :tone="missingNotice.state === 'unpublished' ? 'warning' : 'info'"
+        :title="missingNotice.title"
+        :message="missingNotice.message"
+        :action-label="missingNotice.projectsLink ? 'Open projects' : undefined"
         dismissible
+        @action="router.push(scopePath(PROJECTS_PATH))"
         @dismiss="dismissMissingAddon"
       />
       <div
