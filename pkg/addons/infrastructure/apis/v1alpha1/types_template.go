@@ -321,6 +321,15 @@ const (
 	// is Ready, then switches it to runtime. Templates use it only to select
 	// an explicit setup egress policy; tenants cannot choose the phase.
 	RailgridNetworkPhaseField = "railgridNetworkPhase"
+	// RailgridDevAgentImageField is a platform-reserved development value:
+	// the dev agent image a development sandbox runs, pinned by the Instance
+	// controller when the sandbox is first made, so a platform upgrade does
+	// not restart every sandbox (RailgridDevImageField likewise for each
+	// toolchain image). Tenants cannot set it.
+	RailgridDevAgentImageField = "railgridDevAgentImage"
+	// RailgridDevImageFieldPrefix begins the reserved field of each
+	// development toolchain image: railgridDevImage<Toolchain>.
+	RailgridDevImageFieldPrefix = "railgridDevImage"
 	// RailgridNetworkPhaseStatusField is the controller-owned status mirror of
 	// RailgridNetworkPhaseField. Tenant spec values are never authoritative for
 	// execution readiness.

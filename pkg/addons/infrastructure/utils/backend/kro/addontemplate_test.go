@@ -103,7 +103,7 @@ func TestAddonTemplateWiresTheKCPEndpoint(t *testing.T) {
 				t.Errorf("%s: volume %s is Secret %q, want %q", id, name, volumes[name], secret)
 			}
 		}
-		if id == "addonDevDeployment" && addon["image"] != testAddonDevImage {
+		if id == "addonDevDeployment" && pinnedImage(t, rgd, addon["image"]) != testAddonDevImage {
 			t.Errorf("development runs %v, want the add-on toolchain (Go and Node) %s", addon["image"], testAddonDevImage)
 		}
 	}
@@ -365,7 +365,7 @@ func TestAddonTemplateSeedsTheToolchainCache(t *testing.T) {
 	if seed == nil {
 		t.Fatal("the add-on sandbox has no cache seed")
 	}
-	if seed["image"] != testAddonDevImage {
+	if pinnedImage(t, rgd, seed["image"]) != testAddonDevImage {
 		t.Errorf("the seed runs %v, want the dev image that holds the caches (%s)", seed["image"], testAddonDevImage)
 	}
 	var target string
