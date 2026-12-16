@@ -198,6 +198,34 @@ describe('sendableContent', () => {
       labelOf,
     )).toBe('Use skill: grill-me')
   })
+
+  it('serializes inline and multiline quote parts naturally and persists quotes in drafts', () => {
+    const labelOf = (id: string) => (id.includes(':') ? id.slice(id.indexOf(':') + 1) : id)
+    const inlineQuote = [
+      { type: 'text' as const, text: 'Could you explain ' },
+      { type: 'quote' as const, text: 'Gemini 4 Carbon' },
+      { type: 'text' as const, text: '?' },
+    ]
+    expect(inlineMessageParts(inlineQuote)).toEqual(inlineQuote)
+    expect(sendableInlineContent(inlineQuote, 'Could you explain ?', [], labelOf)).toBe('Could you explain "Gemini 4 Carbon"?')
+
+    const multiQuote = [
+      { type: 'text' as const, text: 'Compare these lines:' },
+      { type: 'quote' as const, text: 'line one\nline two' },
+      { type: 'text' as const, text: 'with the default.' },
+    ]
+    expect(sendableInlineContent(multiQuote, 'Compare these lines:with the default.', [], labelOf)).toBe(
+      'Compare these lines:\n\n> line one\n> line two\n\nwith the default.',
+    )
+
+    expect(sendableInlineContent([{ type: 'quote', text: 'standalone quote' }], '', [], labelOf)).toBe('> standalone quote')
+
+    const map = new Map<string, string>()
+    const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => { map.set(k, v) }, removeItem: (k: string) => { map.delete(k) } }
+    const key = draftKey('ws-1', 'u-1', 'bot-1', '')
+    writeChatDraft(key, { content: '', contentParts: [{ type: 'quote', text: '  quoted excerpt  ' }] }, storage)
+    expect(readChatDraft(key, storage).contentParts).toEqual([{ type: 'quote', text: 'quoted excerpt' }])
+  })
 })
 
 describe('optimistic messages', () => {

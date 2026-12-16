@@ -8,9 +8,12 @@ import {
   assistantComposerPlainContent,
   assistantSlashToken,
   agentKitResourceSelectionKey,
+  formatAgentKitQuoteLabel,
   parseAgentKitActionCommand,
   MAX_AGENTKIT_COMPOSER_PARTS,
   MAX_AGENTKIT_COMPOSER_CHIPS,
+  MAX_AGENTKIT_QUOTE_CHARS,
+  MAX_AGENTKIT_QUOTE_CHIPS,
   type AgentKitAttachmentReceipt,
   type AgentKitComposerPart,
   type AgentKitComposerState,
@@ -325,12 +328,32 @@ function chipLabel(part: AgentKitComposerPart): string {
       || part.skillID
   }
   if (part.type === 'resource') return localResources.value[part.resourceIndex]?.resourceRef.name || `resource ${part.resourceIndex + 1}`
+  if (part.type === 'quote') return formatAgentKitQuoteLabel(part.text, 72)
   return ''
 }
 
-function chipKind(part: AgentKitComposerPart): 'skill' | 'resource' {
+function chipKind(part: AgentKitComposerPart): 'skill' | 'resource' | 'quote' {
   if (part.type === 'resource') return 'resource'
+  if (part.type === 'quote') return 'quote'
   return 'skill'
+}
+
+const QUOTE_SVG_NS = 'http://www.w3.org/2000/svg'
+
+function createQuoteIconSVG(): SVGSVGElement {
+  const svg = document.createElementNS(QUOTE_SVG_NS, 'svg')
+  svg.setAttribute('viewBox', '0 0 16 16')
+  svg.setAttribute('width', '12')
+  svg.setAttribute('height', '12')
+  svg.setAttribute('fill', 'currentColor')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS(QUOTE_SVG_NS, 'path')
+  path.setAttribute(
+    'd',
+    'M6.6 3.5C4.5 4.4 3.2 6.2 3.2 8.7c0 2 1.2 3.3 2.8 3.3 1.4 0 2.4-1 2.4-2.3 0-1.3-.9-2.2-2.2-2.2-.3 0-.6.1-.9.2.2-1.3 1-2.4 2.1-3l-.8-1.2zm6.4 0c-2.1.9-3.4 2.7-3.4 5.2 0 2 1.2 3.3 2.8 3.3 1.4 0 2.4-1 2.4-2.3 0-1.3-.9-2.2-2.2-2.2-.3 0-.6.1-.9.2.2-1.3 1-2.4 2.1-3L13 3.5z',
+  )
+  svg.append(path)
+  return svg
 }
 
 function normalizedParts(): AgentKitComposerPart[] {
@@ -344,11 +367,14 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
   chip.dataset.assistantChip = chipKind(part)
   if (part.type === 'skill') chip.dataset.skillID = part.skillID
   if (part.type === 'resource') chip.dataset.resourceIndex = String(part.resourceIndex)
+  if (part.type === 'quote') chip.dataset.quoteText = part.text
   chip.contentEditable = 'false'
   chip.setAttribute('role', 'button')
   chip.setAttribute('tabindex', '0')
   if (part.type === 'skill') {
     chip.setAttribute('aria-label', `Remove skill ${chipLabel(part)}`)
+  } else if (part.type === 'quote') {
+    chip.setAttribute('aria-label', `Remove quote: ${formatAgentKitQuoteLabel(part.text, 60)}`)
   } else {
     chip.title = `Remove ${chipKind(part)} ${chipLabel(part)}`
     chip.setAttribute('aria-label', chip.title)
@@ -367,6 +393,10 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
     chip.className = 'assistant-composer-chip assistant-composer-chip--skill'
     if (visual.colorful) icon.classList.add('assistant-composer-chip-icon--colorful')
     icon.append(createSkillIconSVG(visual, 14))
+    label.className = 'assistant-composer-chip-label'
+  } else if (part.type === 'quote') {
+    chip.className = 'assistant-composer-chip assistant-composer-chip--quote'
+    icon.append(createQuoteIconSVG())
     label.className = 'assistant-composer-chip-label'
   } else {
     chip.className = 'assistant-composer-chip k-agentkit-touch-target inline-flex max-w-full cursor-default select-none items-center gap-1 rounded-sm border border-accent/30 bg-accent/10 px-1.5 py-0.5 align-baseline text-[11px] leading-4 text-accent'
@@ -476,6 +506,9 @@ function partsFromDOM(): AgentKitComposerPart[] {
       if (kind === 'resource' && segment.node.dataset.resourceIndex) {
         const resourceIndex = Number(segment.node.dataset.resourceIndex)
         if (Number.isSafeInteger(resourceIndex) && resourceIndex >= 0) append({ type: 'resource', resourceIndex })
+      }
+      if (kind === 'quote' && segment.node.dataset.quoteText) {
+        append({ type: 'quote', text: segment.node.dataset.quoteText })
       }
     }
   }
@@ -1197,6 +1230,7 @@ function handleKeydown(event: KeyboardEvent) {
         || localResources.value.length > 0
         || visibleAttachmentChips.value.length > 0
         || localAnnotations.value.length > 0
+        || localParts.value.some((part) => part.type === 'quote')
       const actionCmd = !hasEmbeddedItems ? parseAgentKitActionCommand(visibleTextFromDOM(), props.commands) : null
       if (actionCmd) {
         skillHover.close()
@@ -1320,66 +1354,128 @@ function handleClick(event: MouseEvent) {
   removeChip(target, true)
 }
 
-const skillHover = useHoverDetailCard<string>({
+function insertQuote(rawText: string): boolean {
+  const text = Array.from(rawText.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
+  if (!text || props.disabled || props.submitting) return false
+  const currentParts = partsFromDOM()
+  const quoteCount = currentParts.filter((part) => part.type === 'quote').length
+  if (quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS || currentParts.length >= MAX_AGENTKIT_COMPOSER_PARTS) return false
+
+  closePalette(false)
+  closeAttachmentMenu()
+  const preservedRange = savedSelection.value?.cloneRange() ?? null
+  editorRef.value?.focus()
+  if (preservedRange) savedSelection.value = preservedRange
+  restoreSelection()
+
+  const offsets = selectionOffsets() ?? [visibleTextFromDOM().length, visibleTextFromDOM().length]
+  const [start, end] = offsets
+  const visible = visibleTextFromDOM()
+  const beforeChar = start > 0 ? visible[start - 1] : ''
+  const afterChar = visible[end] ?? ''
+  const needsLeadingSpace = Boolean(beforeChar && !/\s/.test(beforeChar))
+  const needsTrailingSpace = !afterChar || !/\s/.test(afterChar)
+
+  const range = rangeForOffsets(start, end)
+  if (!range) return false
+  range.deleteContents()
+
+  const chip = createChip({ type: 'quote', text })
+  const chipLen = segmentText(chip).length
+  const fragment = document.createDocumentFragment()
+  if (needsLeadingSpace) fragment.append(document.createTextNode(' '))
+  fragment.append(chip)
+  if (needsTrailingSpace) fragment.append(document.createTextNode(' '))
+  range.insertNode(fragment)
+
+  const newOffset = start + (needsLeadingSpace ? 1 : 0) + chipLen + (needsTrailingSpace ? 1 : 0)
+  setCaretOffset(newOffset, true)
+  saveSelection()
+  emitState()
+  return true
+}
+
+type HoveredChipPayload =
+  | { kind: 'skill'; skillID: string }
+  | { kind: 'quote'; text: string }
+
+const skillHover = useHoverDetailCard<HoveredChipPayload>({
   isEnabled: () => !commandPaletteOpen.value && !props.disabled,
 })
 
-function findComposerSkillChip(target: EventTarget | null): HTMLElement | null {
-  const chip = target instanceof Element ? target.closest<HTMLElement>('[data-assistant-chip="skill"]') : null
-  return chip && editorRef.value?.contains(chip) ? chip : null
+function findComposerHoverChip(target: EventTarget | null): { chip: HTMLElement; payload: HoveredChipPayload } | null {
+  const chip = target instanceof Element
+    ? target.closest<HTMLElement>('[data-assistant-chip="skill"], [data-assistant-chip="quote"]')
+    : null
+  if (!chip || !editorRef.value?.contains(chip)) return null
+  if (chip.dataset.assistantChip === 'skill' && chip.dataset.skillID) {
+    return { chip, payload: { kind: 'skill', skillID: chip.dataset.skillID } }
+  }
+  if (chip.dataset.assistantChip === 'quote' && chip.dataset.quoteText) {
+    return { chip, payload: { kind: 'quote', text: chip.dataset.quoteText } }
+  }
+  return null
 }
 
 function handleEditorMouseOver(event: MouseEvent) {
-  const chip = findComposerSkillChip(event.target)
-  const skillID = chip?.dataset.skillID
-  if (!chip || !skillID) return
-  if (event.relatedTarget instanceof Node && chip.contains(event.relatedTarget)) return
-  skillHover.scheduleOpen(skillID, chip)
+  const found = findComposerHoverChip(event.target)
+  if (!found) return
+  if (event.relatedTarget instanceof Node && found.chip.contains(event.relatedTarget)) return
+  skillHover.scheduleOpen(found.payload, found.chip)
 }
 
 function handleEditorMouseOut(event: MouseEvent) {
-  const chip = findComposerSkillChip(event.target)
-  if (!chip) return
-  if (event.relatedTarget instanceof Node && chip.contains(event.relatedTarget)) return
+  const found = findComposerHoverChip(event.target)
+  if (!found) return
+  if (event.relatedTarget instanceof Node && found.chip.contains(event.relatedTarget)) return
   skillHover.scheduleClose()
 }
 
 function handleEditorFocusIn(event: FocusEvent) {
-  const chip = findComposerSkillChip(event.target)
-  const skillID = chip?.dataset.skillID
-  if (!chip || !skillID) return
-  skillHover.openNow(skillID, chip)
+  const found = findComposerHoverChip(event.target)
+  if (!found) return
+  skillHover.openNow(found.payload, found.chip)
 }
 
 function handleEditorFocusOut(event: FocusEvent) {
-  const chip = findComposerSkillChip(event.target)
-  if (!chip) return
-  if (event.relatedTarget instanceof Node && chip.contains(event.relatedTarget)) return
+  const found = findComposerHoverChip(event.target)
+  if (!found) return
+  if (event.relatedTarget instanceof Node && found.chip.contains(event.relatedTarget)) return
   skillHover.scheduleClose()
 }
 
 function triggerOpenHoveredSkill() {
-  const skillID = skillHover.state.value?.payload
+  const payload = skillHover.state.value?.payload
   skillHover.close()
-  if (skillID) emit('openSkill', skillID)
+  if (payload?.kind === 'skill') emit('openSkill', payload.skillID)
 }
 
-const hoveredSkillCard = computed(() => {
+const hoveredChipCard = computed(() => {
   const current = skillHover.state.value
   if (!current || commandPaletteOpen.value) return null
-  const catalogMatch = props.skills.find((skill) => skill.id === current.payload)
-  const localMatch = localSkills.value.find((skill) => skill.id === current.payload)
+  if (current.payload.kind === 'quote') {
+    return {
+      rect: current.rect,
+      title: 'Quoted text',
+      subtitle: 'Click chip to remove',
+      description: current.payload.text,
+      actionLabel: undefined as string | undefined,
+    }
+  }
+  const skillID = current.payload.skillID
+  const catalogMatch = props.skills.find((skill) => skill.id === skillID)
+  const localMatch = localSkills.value.find((skill) => skill.id === skillID)
   const found = catalogMatch ? { ...localMatch, ...catalogMatch } : localMatch
   const meta: { id: string; name: string; description?: string; scope?: string; icon?: string } = found ?? {
-    id: current.payload,
-    name: current.payload.includes(':') ? current.payload.slice(current.payload.indexOf(':') + 1) : current.payload,
+    id: skillID,
+    name: skillID.includes(':') ? skillID.slice(skillID.indexOf(':') + 1) : skillID,
   }
   return {
-    skillID: current.payload,
     rect: current.rect,
-    title: meta.name || current.payload,
+    title: meta.name || skillID,
     subtitle: resolveSkillVisual(meta).sourceLabel,
     description: meta.description?.trim() || 'No description provided for this skill.',
+    actionLabel: props.canOpenSkill ? 'Open skill details' : undefined,
   }
 })
 
@@ -1469,6 +1565,7 @@ defineExpose({
   },
   openPalette,
   closePalette,
+  insertQuote,
   recoverUnavailableAttachments,
   commitAttachments,
   adoptAttachmentDraftScope,
@@ -1709,12 +1806,12 @@ defineExpose({
       </div>
     </div>
     <AIHoverDetailCard
-      :open="Boolean(hoveredSkillCard)"
-      :anchor-rect="hoveredSkillCard?.rect ?? null"
-      :title="hoveredSkillCard?.title ?? ''"
-      :subtitle="hoveredSkillCard?.subtitle"
-      :description="hoveredSkillCard?.description"
-      :action-label="canOpenSkill ? 'Open skill details' : undefined"
+      :open="Boolean(hoveredChipCard)"
+      :anchor-rect="hoveredChipCard?.rect ?? null"
+      :title="hoveredChipCard?.title ?? ''"
+      :subtitle="hoveredChipCard?.subtitle"
+      :description="hoveredChipCard?.description"
+      :action-label="hoveredChipCard?.actionLabel"
       test-id="composer-skill-hover-card"
       @mouseenter="skillHover.cancelClose"
       @mouseleave="skillHover.scheduleClose"

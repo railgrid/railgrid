@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
   Wrench,
 } from 'lucide-vue-next'
+import type { AgentKitComposerPart } from '@portal/agentkit/composer'
 
 // Dynamically enriched workbench beside a conversation: pure chat starts
 // with Agent tabs only; threads bound to a Project dynamically enrich the
@@ -47,6 +48,7 @@ export interface AgentWorkbenchSideQuestion {
   sessionId?: string
   draftKey: string
   initialPrompt?: string
+  initialDraftParts?: AgentKitComposerPart[]
   initialModel?: string
   initialReasoningEffortByModel?: Record<string, string>
 }
@@ -258,6 +260,7 @@ export function openSideQuestionTab(
     title?: string
     draftKey?: string
     initialPrompt?: string
+    initialDraftParts?: AgentKitComposerPart[]
     initialModel?: string
     initialReasoningEffortByModel?: Record<string, string>
   },
@@ -284,6 +287,7 @@ export function openSideQuestionTab(
       ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
       draftKey: key,
       ...(opts.initialPrompt ? { initialPrompt: opts.initialPrompt } : {}),
+      ...(opts.initialDraftParts?.length ? { initialDraftParts: [...opts.initialDraftParts] } : {}),
       ...(opts.initialModel ? { initialModel: opts.initialModel } : {}),
       ...(opts.initialReasoningEffortByModel && Object.keys(opts.initialReasoningEffortByModel).length
         ? { initialReasoningEffortByModel: { ...opts.initialReasoningEffortByModel } }

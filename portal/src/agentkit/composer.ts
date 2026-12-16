@@ -48,6 +48,7 @@ export type AgentKitComposerPart =
   | { type: 'text'; text: string }
   | { type: 'skill'; skillID: string }
   | { type: 'resource'; resourceIndex: number }
+  | { type: 'quote'; text: string }
   | AgentKitAnnotationPart
   | { type: 'attachment'; attachment: AgentKitAttachmentReceipt }
 
@@ -239,6 +240,18 @@ export function parseAgentKitActionCommand(
 
 export const MAX_AGENTKIT_COMPOSER_PARTS = 64
 export const MAX_AGENTKIT_COMPOSER_CHIPS = 8
+export const MAX_AGENTKIT_QUOTE_CHARS = 4000
+export const MAX_AGENTKIT_QUOTE_CHIPS = 12
+
+/** Collapse whitespace runs and bound a quote chip label cleanly by code points. */
+export function formatAgentKitQuoteLabel(text: string, maxChars = 72): string {
+  const collapsed = text.replace(/\s+/g, ' ').trim()
+  if (!collapsed) return ''
+  const limit = Math.max(1, maxChars)
+  const chars = Array.from(collapsed)
+  if (chars.length <= limit) return collapsed
+  return `${chars.slice(0, Math.max(1, limit - 1)).join('').trimEnd()}…`
+}
 
 export function assistantComposerPlainContent(parts: readonly AgentKitComposerPart[]): string {
   return parts.filter((part) => part.type === 'text').map((part) => part.text).join('')

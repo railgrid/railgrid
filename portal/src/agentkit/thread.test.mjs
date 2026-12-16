@@ -32,7 +32,9 @@ const agentClient = await load('agentClient.ts', {
   './thread/sse': sse,
 })
 const activity = await load('thread/activity.ts', { '../agentClient': agentClient })
+const composer = await load('composer.ts')
 const threadView = await load('thread/view.ts', {
+  '../composer': composer,
   '../conversation': { formatAIMessageAuthor: () => '' },
   './reducer': { isTurnActive: () => false },
 })
@@ -256,8 +258,8 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 83\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*83;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 84\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*84;/)
   assert.match(threadCss, /\.k-ai-thread-workspace--full-bleed\b/)
   assert.match(threadCss, /\.k-ai-picker-popover\b/)
   assert.match(threadCss, /\.k-ai-dialog\b/)

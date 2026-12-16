@@ -5,7 +5,7 @@
 // whether a session has finished loading, who a message is from, the reply
 // sent for a question, and where a draft is kept.
 
-import type { AgentKitAttachmentReceipt, AgentKitComposerPart } from '../composer'
+import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitAttachmentReceipt, type AgentKitComposerPart } from '../composer'
 import { formatAIMessageAuthor } from '../conversation'
 import type { ChatMessage, QuestionReply, Session, Turn } from './types'
 import { isTurnActive, type ChatState } from './reducer'
@@ -160,11 +160,13 @@ function validReceipt(value: unknown): value is AgentKitAttachmentReceipt {
 
 const MAX_DRAFT_SKILLS = 8
 
-// normalizeParts keeps what a draft may hold: text, attachment receipts, and
-// selected skill chips (capped at MAX_DRAFT_SKILLS).
+// normalizeParts keeps what a draft may hold: text, attachment receipts,
+// selected skill chips (capped at MAX_DRAFT_SKILLS), and quote chips (capped
+// at MAX_AGENTKIT_QUOTE_CHIPS).
 function normalizeParts(value: unknown): AgentKitComposerPart[] {
   if (!Array.isArray(value)) return []
   const seenSkills = new Set<string>()
+  let quoteCount = 0
   return value.slice(0, MAX_DRAFT_PARTS).flatMap((part): AgentKitComposerPart[] => {
     if (!part || typeof part !== 'object') return []
     const candidate = part as Record<string, unknown>
@@ -175,6 +177,12 @@ function normalizeParts(value: unknown): AgentKitComposerPart[] {
       if (!skillID || seenSkills.has(skillID) || seenSkills.size >= MAX_DRAFT_SKILLS) return []
       seenSkills.add(skillID)
       return [{ type: 'skill', skillID }]
+    }
+    if (candidate.type === 'quote' && typeof candidate.text === 'string') {
+      const text = Array.from(candidate.text.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
+      if (!text || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) return []
+      quoteCount++
+      return [{ type: 'quote', text }]
     }
     return []
   })
@@ -199,7 +207,7 @@ export function writeChatDraft(key: string, draft: ChatDraft, storage: Pick<Stor
   if (!key || !storage) return
   try {
     const parts = normalizeParts(draft.contentParts)
-    if (!draft.content.trim() && !parts.some(part => part.type === 'attachment' || part.type === 'skill')) {
+    if (!draft.content.trim() && !parts.some(part => part.type === 'attachment' || part.type === 'skill' || part.type === 'quote')) {
       storage.removeItem(key)
       return
     }
@@ -241,11 +249,21 @@ export function sendableContent(text: string, receipts: readonly AgentKitAttachm
   return trimmed
 }
 
-// inlineMessageParts extracts validated inline text and skill parts when a
-// message carries at least one inline skill token, trimming outer whitespace.
+function formatQuotedText(text: string, inline: boolean): string {
+  const clean = text.trim()
+  if (!clean) return ''
+  if (!clean.includes('\n') && inline) {
+    return `"${clean}"`
+  }
+  return clean.split('\n').map(line => `> ${line}`).join('\n')
+}
+
+// inlineMessageParts extracts validated inline text, skill, and quote parts when a
+// message carries at least one inline skill or quote token, trimming outer whitespace.
 export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): AgentKitComposerPart[] | undefined {
   if (!Array.isArray(parts) || !parts.length) return undefined
   const seenSkills = new Set<string>()
+  let quoteCount = 0
   const out: AgentKitComposerPart[] = []
   for (const part of parts.slice(0, MAX_DRAFT_PARTS)) {
     if (!part || typeof part !== 'object') continue
@@ -260,9 +278,16 @@ export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): Agen
       if (!skillID || seenSkills.has(skillID) || seenSkills.size >= MAX_DRAFT_SKILLS) continue
       seenSkills.add(skillID)
       out.push({ type: 'skill', skillID })
+      continue
+    }
+    if (part.type === 'quote' && typeof part.text === 'string') {
+      const text = Array.from(part.text.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
+      if (!text || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) continue
+      quoteCount++
+      out.push({ type: 'quote', text })
     }
   }
-  if (!out.some(part => part.type === 'skill')) return undefined
+  if (!out.some(part => part.type === 'skill' || part.type === 'quote')) return undefined
   if (out[0]?.type === 'text') {
     const trimmedStart = out[0].text.replace(/^\s+/, '')
     if (trimmedStart) out[0] = { type: 'text', text: trimmedStart }
@@ -274,12 +299,12 @@ export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): Agen
     if (trimmedEnd) out[lastIndex] = { type: 'text', text: trimmedEnd }
     else out.pop()
   }
-  return out.some(part => part.type === 'skill') ? out : undefined
+  return out.some(part => part.type === 'skill' || part.type === 'quote') ? out : undefined
 }
 
-// sendableInlineContent builds natural LLM-readable text when inline skill
-// tokens sit inside a sentence (e.g. "how does grill-me work?"), falling back
-// to sendableContent when no prose or no inline skills are present.
+// sendableInlineContent builds natural LLM-readable text when inline skill or
+// quote tokens sit inside a sentence (e.g. "how does grill-me work?"), falling
+// back to sendableContent when no prose or inline tokens are present.
 export function sendableInlineContent(
   parts: readonly AgentKitComposerPart[],
   text: string,
@@ -290,9 +315,16 @@ export function sendableInlineContent(
   if (!inline) return sendableContent(text, receipts, [])
   const hasProse = inline.some(part => part.type === 'text' && part.text.trim().length > 0)
   const skillLabels = inline.flatMap(part => (part.type === 'skill' ? [resolveSkillLabel(part.skillID)] : []))
-  if (!hasProse) return sendableContent('', receipts, skillLabels)
+  const quoteParts = inline.filter((part): part is Extract<AgentKitComposerPart, { type: 'quote' }> => part.type === 'quote')
+  if (!hasProse) {
+    if (!quoteParts.length) return sendableContent('', receipts, skillLabels)
+    const renderedQuotes = quoteParts.map(q => formatQuotedText(q.text, false)).filter(Boolean).join('\n\n')
+    const extra = sendableContent('', receipts, skillLabels)
+    return extra ? `${renderedQuotes}\n\n${extra}` : renderedQuotes
+  }
   let out = ''
-  for (const part of inline) {
+  for (let i = 0; i < inline.length; i++) {
+    const part = inline[i]
     if (part.type === 'text') {
       const chunk = part.text
       if (out && !/\s$/.test(out) && chunk && !/^[\s.,!?;:)\]}]/.test(chunk)) out += ' '
@@ -302,6 +334,32 @@ export function sendableInlineContent(
       if (!label) continue
       if (out && !/\s$/.test(out)) out += ' '
       out += label
+    } else if (part.type === 'quote') {
+      const clean = part.text.trim()
+      if (!clean) continue
+      if (clean.includes('\n')) {
+        const block = formatQuotedText(clean, false)
+        const trimmedOut = out.replace(/[ \t]+$/, '')
+        if (trimmedOut) {
+          out = trimmedOut.endsWith('\n\n')
+            ? `${trimmedOut}${block}`
+            : trimmedOut.endsWith('\n')
+              ? `${trimmedOut}\n${block}`
+              : `${trimmedOut}\n\n${block}`
+        } else {
+          out = block
+        }
+        const hasRemainingContent = inline.slice(i + 1).some(rest =>
+          (rest.type === 'text' && Boolean(rest.text.trim()))
+          || rest.type === 'skill'
+          || rest.type === 'quote',
+        )
+        if (hasRemainingContent) out += '\n\n'
+      } else {
+        const quoted = formatQuotedText(clean, true)
+        if (out && !/\s$/.test(out)) out += ' '
+        out += quoted
+      }
     }
   }
   return out.trim()
