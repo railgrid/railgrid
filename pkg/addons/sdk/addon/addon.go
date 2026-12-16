@@ -397,6 +397,13 @@ func (a Addon) Init(ctx context.Context, config *rest.Config, url string) error 
 		return err
 	}
 	opts.Files = files
+	// Like serve, wait for kcp before the first request. An init Job's pod
+	// can be refused for its first moments (a NetworkPolicy that admits
+	// pods by IP learns a new one a second late), and every retry of the
+	// Job is a new pod that is refused the same way.
+	if err := waitForKCP(ctx, config); err != nil {
+		return err
+	}
 	if err := install.Bootstrap(ctx, opts); err != nil {
 		return fmt.Errorf("add-on workspace bootstrap: %w", err)
 	}
