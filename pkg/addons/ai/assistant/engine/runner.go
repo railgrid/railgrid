@@ -252,6 +252,12 @@ type runner struct {
 	message   *stream
 	reasoning *stream
 	sinkErr   error
+	// workSince is when the runtime's work not yet in turn.WorkedMS began;
+	// zero while the runtime is not running, so neither waiting on a request
+	// nor the gap before another Engine recovers the turn counts as work.
+	// Each write of the turn saves the work done so far, so an Engine that
+	// stops mid-turn does not lose it.
+	workSince time.Time
 	// next is a decision that arrived while this runner was parking.
 	next *runtime.Decision
 	// receipts are what the turn's calls recorded (tools.Record), taken
@@ -402,7 +408,7 @@ func (r *runner) drive(decision *runtime.Decision) {
 		return
 	}
 
-	started := time.Now()
+	r.startWork()
 	var out runtime.Outcome
 	if len(state) == 0 {
 		// A fresh turn, or one that died before its first checkpoint: the
@@ -420,13 +426,13 @@ func (r *runner) drive(decision *runtime.Decision) {
 			r.mu.Unlock()
 		}
 		out, err = rt.Start(ctx, r.rtTurn, in, r)
-		r.addWorked(time.Since(started))
+		r.stopWork()
 		out, err = timedOut(ctx, plan.Timeout, out, err)
 		r.finish(ctx, out, err)
 		return
 	}
 	out, err = rt.Resume(ctx, r.rtTurn, runtime.Resumption{State: state, Decision: decision, Input: in}, r)
-	r.addWorked(time.Since(started))
+	r.stopWork()
 	out, err = timedOut(ctx, plan.Timeout, out, err)
 	r.finish(ctx, out, err)
 }
@@ -471,10 +477,22 @@ func (r *runner) findInput(ctx context.Context) (assistant.Item, error) {
 	}
 }
 
-func (r *runner) addWorked(d time.Duration) {
+// startWork starts counting the runtime's work.
+func (r *runner) startWork() {
 	r.mu.Lock()
-	r.turn.WorkedMS += d.Milliseconds()
+	r.workSince = time.Now()
 	r.mu.Unlock()
+}
+
+// stopWork adds the work not yet saved to the turn, which the turn's next
+// write saves, and stops counting.
+func (r *runner) stopWork() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.workSince.IsZero() {
+		r.turn.WorkedMS += time.Since(r.workSince).Milliseconds()
+		r.workSince = time.Time{}
+	}
 }
 
 // input opens the plan's tool sources and resolves its models. A source
@@ -579,6 +597,13 @@ func (r *runner) update(ctx context.Context, mutate func(*assistant.Turn)) error
 
 func (r *runner) updateLocked(ctx context.Context, mutate func(*assistant.Turn)) error {
 	next := r.turn
+	// The work since the last write goes with this one; whole milliseconds
+	// only, the rest stays counting.
+	var worked time.Duration
+	if !r.workSince.IsZero() {
+		worked = time.Since(r.workSince).Truncate(time.Millisecond)
+		next.WorkedMS += worked.Milliseconds()
+	}
 	mutate(&next)
 	saved, err := r.e.cfg.Store.UpdateTurn(ctx, next)
 	if errors.Is(err, store.ErrConflict) {
@@ -589,6 +614,9 @@ func (r *runner) updateLocked(ctx context.Context, mutate func(*assistant.Turn))
 		return err
 	}
 	r.turn = saved
+	if !r.workSince.IsZero() {
+		r.workSince = r.workSince.Add(worked)
+	}
 	return nil
 }
 

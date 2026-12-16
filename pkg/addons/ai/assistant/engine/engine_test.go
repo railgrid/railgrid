@@ -448,6 +448,67 @@ func TestRecoverAfterWorkerDies(t *testing.T) {
 	}
 }
 
+// slowly takes d before it answers, as a slow model does.
+func slowly(d time.Duration, then step) step {
+	return func(ctx context.Context, req llm.Request, on func(llm.Delta)) (llm.Response, error) {
+		select {
+		case <-time.After(d):
+			return then(ctx, req, on)
+		case <-ctx.Done():
+			return llm.Response{}, ctx.Err()
+		}
+	}
+}
+
+// TestWorkedTimeSurvivesARestart: an Engine that closes mid-turn has saved
+// the work done so far, and the Engine that recovers the turn adds its own,
+// not the gap between them.
+func TestWorkedTimeSurvivesARestart(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	const slow, gap = 300 * time.Millisecond, 400 * time.Millisecond
+	h.script.add(slowly(slow, call("l", "look", `{}`)), block(make(chan struct{}), say("never")), say("recovered"))
+	s := h.session(h.a, alice)
+	turn := h.start(h.a, s, "go", "")
+	waitFor(t, func() bool { return len(h.script.requests()) == 2 })
+	saved, err := h.store.GetTurn(h.ctx(), h.scope.Cluster, turn.ID)
+	if err != nil || saved.WorkedMS < slow.Milliseconds() {
+		t.Fatalf("mid-turn the turn has saved %dms of work: %v", saved.WorkedMS, err)
+	}
+	h.a.Close()
+	time.Sleep(gap)
+	if n, err := h.b.Recover(h.ctx(), 10); err != nil || n != 1 {
+		t.Fatalf("recovered %d turns: %v", n, err)
+	}
+	done, err := h.b.Wait(h.ctx(), h.scope.Cluster, turn.ID)
+	if err != nil || done.Status != assistant.TurnCompleted || answer(done) != "recovered" {
+		t.Fatalf("turn %+v: %v", done, err)
+	}
+	if done.WorkedMS < saved.WorkedMS || done.WorkedMS >= (slow+gap).Milliseconds() {
+		t.Fatalf("the recovered turn worked %dms, want at least the %dms saved before the restart and without the %s gap", done.WorkedMS, saved.WorkedMS, gap)
+	}
+}
+
+// TestWaitingIsNotWork: the time a turn waits on an approval is not work.
+func TestWaitingIsNotWork(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	const slow, wait = 100 * time.Millisecond, 400 * time.Millisecond
+	h.script.add(slowly(slow, call("d1", "deploy", `{}`)), say("deployed"))
+	s := h.session(h.a, alice)
+	turn := h.wait(h.start(h.a, s, "deploy it", ""), assistant.TurnWaiting)
+	time.Sleep(wait)
+	pending, err := h.a.Requests(h.ctx(), h.scope, alice, s.ID, assistant.RequestPending)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending %+v: %v", pending, err)
+	}
+	if _, err := h.a.Respond(h.ctx(), h.scope, alice, s.ID, pending[0].ID, Response{Approved: true}); err != nil {
+		t.Fatal(err)
+	}
+	done := h.wait(turn, assistant.TurnCompleted)
+	if done.WorkedMS < slow.Milliseconds() || done.WorkedMS >= (slow+wait).Milliseconds() {
+		t.Fatalf("the turn worked %dms, want at least %s and without the %s wait", done.WorkedMS, slow, wait)
+	}
+}
+
 func TestSteerReachesTheRunningTurn(t *testing.T) {
 	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
 	h.script.add(call("s", "slow", `{}`), func(_ context.Context, req llm.Request, _ func(llm.Delta)) (llm.Response, error) {
