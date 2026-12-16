@@ -99,7 +99,7 @@ describe('Console AgentManageView and Console subviews', () => {
     expect(agentConfigConsoleSource).toContain("serviceAccount.namespace || 'default'")
     expect(agentConfigConsoleSource).toContain('class="k-table agents-console-table"')
     expect(agentConfigConsoleSource).toContain('APP_BUILDER_ROLE')
-    expect(agentConfigConsoleSource).toContain('WORKSPACE_TOOLS_ROLE')
+    expect(agentConfigConsoleSource).toContain('WORKSPACE_PERMISSION_LEVELS')
     expect(agentConfigConsoleSource).toContain('managedByLabel')
 
     expect(agentSkillsConsoleSource).toContain('requestedSkill')

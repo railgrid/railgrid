@@ -66,6 +66,15 @@ const WorkspaceAccessRoleName = "railgrid:workspace-access"
 // WorkspaceAccess binds WorkspaceAccessRoleName to the owner's identity.
 var WorkspaceAccess = Grant{Role: WorkspaceAccessRoleName}
 
+// WorkspaceToolsRoleName is the ClusterRole the hub keeps in every team
+// workspace with every verb of every add-on bound there, plus what finding
+// them takes: what a workspace Token holds, and what an Agent with write
+// workspace access is bound to. A superset of WorkspaceAccessRoleName.
+const WorkspaceToolsRoleName = "railgrid:workspace-tools"
+
+// WorkspaceTools binds WorkspaceToolsRoleName to the owner's identity.
+var WorkspaceTools = Grant{Role: WorkspaceToolsRoleName}
+
 // RoleBindingName is the ClusterRoleBinding that binds role to the
 // ServiceAccount name: the name, a dash, and the role with every character
 // a name may not have replaced by a dash.

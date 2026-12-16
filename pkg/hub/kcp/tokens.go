@@ -47,7 +47,8 @@ import (
 // token Secret of the same name, bound to the workspace's tools role. Beside
 // the tools role the hub keeps the access role
 // (workloadidentity.WorkspaceAccessRoleName): the same, read-only, which an
-// add-on binds its objects' identities to (an Agent with workspaceAccess).
+// add-on binds its objects' identities to (an Agent with
+// workspacePermissions Read; Write binds the tools role itself).
 // Creating one writes the ServiceAccount and its mark; the rest is derived
 // from it by ReconcileWorkspaceTokens, which runs on every change to a Token
 // ServiceAccount:
@@ -70,8 +71,9 @@ const (
 	// workspace holds, and the ClusterRoleBinding that grants it to them: the
 	// APIs of the add-ons bound in it, which is what the tools act on, and
 	// what a client needs to find them. The hub keeps it in step with the
-	// workspace's bindings, like the tenant-admin role.
-	WorkspaceToolsRoleName = "railgrid:workspace-tools"
+	// workspace's bindings, like the tenant-admin role. An Agent with
+	// workspacePermissions Write is bound to it too.
+	WorkspaceToolsRoleName = workloadidentity.WorkspaceToolsRoleName
 
 	// AppBuilderRoleName is the ClusterRole a workspace admin may bind to an
 	// Agent's ServiceAccount so it can create and iterate on development

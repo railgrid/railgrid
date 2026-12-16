@@ -20,7 +20,6 @@ import {
   agentAppBuilderGrantName,
   agentServiceAccountName,
   agentWorkspaceRoleGrantName,
-  agentWorkspaceToolsGrantName,
   type WorkspaceRoleName,
 } from '@portal/portalkit/agentIdentity'
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
@@ -169,16 +168,16 @@ export interface AccessGrant {
   edge?: string
 }
 
-// The hub-kept role the agents add-on binds an agent to while
-// spec.workspaceAccess is on (README, Identity): reading the workspace and
-// calling the other add-ons' tools. Shown, never written here.
+// The hub-kept roles the agents add-on binds an agent to off
+// spec.workspacePermissions (README, Identity): Read is reading the workspace
+// and calling the other add-ons' tools, Write (WORKSPACE_TOOLS_ROLE) every
+// verb of them. Shown, never written here.
 export const WORKSPACE_ACCESS_ROLE = 'railgrid:workspace-access'
 export {
   APP_BUILDER_ROLE,
   WORKSPACE_TOOLS_ROLE,
   agentAppBuilderGrantName,
   agentServiceAccountName,
-  agentWorkspaceToolsGrantName,
   type WorkspaceRoleName,
 }
 
@@ -200,13 +199,13 @@ export interface AgentAccess {
   edge: boolean
   // edgeManagedBy is the add-on whose own role grants the agent its machine.
   edgeManagedBy: string
-  // workspaceAccess is whether the add-on has bound the agent to the
-  // workspace-access role (spec.workspaceAccess, reconciled).
+  // workspaceAccess and workspaceTools are whether the agent is bound to the
+  // workspace-access (Read) and workspace-tools (Write) roles
+  // (spec.workspacePermissions, reconciled by the add-on).
   workspaceAccess: boolean
+  workspaceTools: boolean
   appBuilder: boolean
   appBuilderBindings: string[]
-  workspaceTools: boolean
-  workspaceToolsBindings: string[]
 }
 
 export class ApiClient {
@@ -520,7 +519,8 @@ export class ApiClient {
   // ServiceAccount added to or removed from the binding, as the signed-in
   // user, so kcp's escalation check applies. The machine a harness agent runs
   // on is the agent's own binding, owned by the Agent so it goes with it.
-  // The workspace-access role is the add-on's to bind, off spec.workspaceAccess.
+  // The workspace-access and workspace-tools roles are the add-on's to bind,
+  // off spec.workspacePermissions.
 
   // agentAccess is what the agent's ServiceAccount holds now, read from the
   // workspace's ClusterRoles and ClusterRoleBindings.
@@ -561,17 +561,23 @@ export class ApiClient {
       if (!preferredName) return names
       return names.sort((a, b) => (a === preferredName ? -1 : b === preferredName ? 1 : 0))
     }
+    // The workspace roles spec.workspacePermissions asks for are the add-on's
+    // own bindings (labelled with its owner label); a binding a person made
+    // is theirs, and does not say whether the spec is in force.
+    const addonBound = (roleName: string): boolean => bindings.some(binding =>
+      Boolean(binding.metadata.labels?.[OWNER_LABEL]) &&
+      binding.roleRef.kind === 'ClusterRole' &&
+      binding.roleRef.name === roleName &&
+      Boolean(subject) && (binding.subjects ?? []).some(item => sameSubject(item, subject!)))
     const appBuilderBindings = findRoleBindings(APP_BUILDER_ROLE, agentAppBuilderGrantName(agent.metadata.name))
-    const workspaceToolsBindings = findRoleBindings(WORKSPACE_TOOLS_ROLE, agentWorkspaceToolsGrantName(agent.metadata.name))
     return {
       uses,
       edge: bound(agentEdgeGrantName(agent.metadata.name)),
       edgeManagedBy,
-      workspaceAccess: findRoleBindings(WORKSPACE_ACCESS_ROLE, '').length > 0,
+      workspaceAccess: addonBound(WORKSPACE_ACCESS_ROLE),
+      workspaceTools: addonBound(WORKSPACE_TOOLS_ROLE),
       appBuilder: appBuilderBindings.length > 0,
       appBuilderBindings,
-      workspaceTools: workspaceToolsBindings.length > 0,
-      workspaceToolsBindings,
     }
   }
 

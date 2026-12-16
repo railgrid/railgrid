@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261214-55d4e70ef.agents.agents.ai.railgrid.ai
+  name: v261216-b3cdb2695.agents.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -510,16 +510,27 @@ spec:
                       type: array
                   type: object
               type: object
-            workspaceAccess:
-              default: true
+            workspacePermissions:
+              default: Write
               description: |-
-                WorkspaceAccess lets the agent see the workspace it is in and use the
-                tools of the add-ons bound there: its ServiceAccount is bound to the
-                workspace's railgrid:workspace-access role, which the hub keeps in
-                step with the bound add-ons (get, list and watch on every kind of
-                each, and the call of each one's mcp endpoint). Defaults to true. Off,
-                the agent reaches only what people grant its ServiceAccount.
-              type: boolean
+                WorkspacePermissions is how far the agent reaches into the workspace it is
+                in and the add-ons bound there, through a role the hub keeps in step
+                with the bound add-ons and binds to its ServiceAccount:
+
+                  - Write (the default): railgrid:workspace-tools, every verb of every
+                    bound add-on, so the agent can create and change what it is asked
+                    to (a deck, a document, a service). Whether a call waits for a
+                    person is spec.autonomy's, not this.
+                  - Read: railgrid:workspace-access, get, list and watch on every kind
+                    of each bound add-on, the call of each one's mcp endpoint and the
+                    verbs it marks read-only; a tool that writes is refused.
+                  - None: neither; the agent reaches only what people grant its
+                    ServiceAccount.
+              enum:
+              - None
+              - Read
+              - Write
+              type: string
           required:
           - displayName
           - runtime

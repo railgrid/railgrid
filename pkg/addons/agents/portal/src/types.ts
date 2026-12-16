@@ -59,6 +59,8 @@ export interface AgentChannelBinding {
   primary?: boolean
 }
 
+export type WorkspacePermissions = 'None' | 'Read' | 'Write'
+
 export interface AgentSpec {
   displayName: string
   description?: string
@@ -77,9 +79,10 @@ export interface AgentSpec {
   }
   skills?: LocalRef[]
   tools?: { interactive?: ToolGrant; background?: ToolGrant }
-  // Whether the add-on binds the agent to the workspace's access role: reading
-  // the workspace and calling the bound add-ons' tools. On unless false.
-  workspaceAccess?: boolean
+  // Which hub-kept workspace role the add-on binds the agent to: Write
+  // (railgrid:workspace-tools, the default), Read (railgrid:workspace-access)
+  // or None.
+  workspacePermissions?: WorkspacePermissions
   memory?: { enabled?: boolean; maxNotes?: number }
   limits?: { maxToolTurns?: number; timeoutSeconds?: number; maxSpawnsPerRun?: number; maxConcurrentSpawns?: number }
   channels?: AgentChannelBinding[]

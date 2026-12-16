@@ -143,7 +143,7 @@ const summaryCards = computed<ResourceStatCard[]>(() => {
   const runtime = runtimeSummary(props.store, a)
   const runtimeValue = runtime.label || a.spec.runtime?.model?.modelRef?.name || 'Not configured'
   const sa = a.status?.serviceAccount
-  const workspaceAccessOn = a.spec.workspaceAccess !== false
+  const workspacePermissions = a.spec.workspacePermissions || 'Write'
   const channelCount = a.spec.channels?.length ?? 0
   const autoTotal = scheduleCount.value + triggerCount.value
   return [
@@ -159,7 +159,7 @@ const summaryCards = computed<ResourceStatCard[]>(() => {
     {
       id: 'access',
       label: 'Identity & access',
-      value: workspaceAccessOn ? 'Workspace access on' : 'Scoped grants only',
+      value: workspacePermissions === 'None' ? 'Scoped grants only' : `Workspace ${workspacePermissions.toLowerCase()} access`,
       detail: sa?.name ? `${sa.namespace || 'default'}/${sa.name}` : 'Provisioning ServiceAccount…',
       icon: ShieldCheck,
       tone: sa?.name ? 'success' : 'default',

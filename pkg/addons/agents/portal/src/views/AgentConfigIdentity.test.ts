@@ -6,7 +6,7 @@ import toolsConsoleSource from './AgentToolsConsole.vue?raw'
 import configComposableSource from '../vue/useAgentConfig.ts?raw'
 import { isUserScopedOAuth, toolAuthNote } from '../vue/useAgentConfig'
 import { agentModels, agentToolConnections } from '../agent-config'
-import { APP_BUILDER_ROLE, WORKSPACE_TOOLS_ROLE } from '../api'
+import { APP_BUILDER_ROLE } from '../api'
 import { serviceAccountSubject, subjectLabel, useGrantName } from '../access'
 import { condition, type ToolConnection } from '../types'
 
@@ -28,7 +28,7 @@ const compiledIdentity = ts.transpileModule(identityScript, {
 }).outputText
 
 function mountIdentityLogic(options?: {
-  workspaceAccessSpec?: boolean
+  workspacePermissionsSpec?: 'None' | 'Read' | 'Write'
   confirmResult?: boolean
   onConfirm?: () => void
   authorityCurrent?: () => boolean
@@ -42,7 +42,7 @@ function mountIdentityLogic(options?: {
   const agent = ref<any>({
     metadata: { name: 'assistant', uid: 'uid-1' },
     spec: {
-      workspaceAccess: options?.workspaceAccessSpec,
+      workspacePermissions: options?.workspacePermissionsSpec,
       runtime: {
         type: 'Harness',
         harness: { edgeRef: { name: 'mac-studio' } },
@@ -55,7 +55,7 @@ function mountIdentityLogic(options?: {
       conditions: [],
     },
   })
-  const workspaceAccess = computed(() => agent.value?.spec.workspaceAccess !== false)
+  const workspacePermissions = computed(() => agent.value?.spec.workspacePermissions || 'Write')
   const confirmDialog = vi.fn(async () => {
     options?.onConfirm?.()
     return options?.confirmResult ?? true
@@ -69,11 +69,10 @@ function mountIdentityLogic(options?: {
     uses: [],
     edge: false,
     edgeManagedBy: 'agents',
-    workspaceAccess: true,
+    workspaceAccess: false,
+    workspaceTools: true,
     appBuilder: false,
     appBuilderBindings: [],
-    workspaceTools: false,
-    workspaceToolsBindings: [],
   }))
   const save = options?.save ?? vi.fn(async (_section, _patch, _label, onSuccess) => {
     onSuccess?.()
@@ -94,9 +93,8 @@ function mountIdentityLogic(options?: {
     'ref',
     'watch',
     'agent',
-    'workspaceAccess',
+    'workspacePermissions',
     'APP_BUILDER_ROLE',
-    'WORKSPACE_TOOLS_ROLE',
     'confirmDialog',
     'toast',
     'errorMessage',
@@ -121,12 +119,10 @@ function mountIdentityLogic(options?: {
       managedByLabel,
       workspaceAccessBadge,
       appBuilderBadge,
-      workspaceToolsBadge,
       revokeUse,
       revokeOwn,
-      setWorkspaceAccess,
+      setWorkspacePermissions,
       setAppBuilder,
-      setWorkspaceTools,
     }`,
   )(
     computed,
@@ -134,9 +130,8 @@ function mountIdentityLogic(options?: {
     ref,
     watch,
     agent,
-    workspaceAccess,
+    workspacePermissions,
     APP_BUILDER_ROLE,
-    WORKSPACE_TOOLS_ROLE,
     confirmDialog,
     toast,
     (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -188,16 +183,18 @@ describe('AgentConfig Identity section', () => {
   })
 
   it('formats managed-by labels and reflects workspaceAccessBadge states', async () => {
-    const logic = mountIdentityLogic({ workspaceAccessSpec: true })
+    const logic = mountIdentityLogic()
     await nextTick()
 
     expect(logic.managedByLabel('agents')).toBe('Agents add-on')
     expect(logic.managedByLabel('agents add-on')).toBe('Agents add-on')
     expect(logic.managedByLabel('  ')).toBe('Add-on managed')
 
+    // Unset is Write: the tools role bound is Bound.
     expect(logic.workspaceAccessBadge.value).toEqual({ status: 'Bound', tone: 'success' })
 
-    logic.access.value = { uses: [], edge: false, workspaceAccess: false }
+    // Write with only the read role still bound is on its way.
+    logic.access.value = { uses: [], edge: false, workspaceAccess: true, workspaceTools: false }
     expect(logic.workspaceAccessBadge.value).toEqual({ status: 'Binding', tone: 'warning' })
 
     logic.access.value = null
@@ -208,34 +205,47 @@ describe('AgentConfig Identity section', () => {
     logic.accessError.value = 'network error'
     expect(logic.workspaceAccessBadge.value).toEqual({ status: 'Unknown', tone: 'muted' })
 
+    // Read wants the access role and not the tools role.
     logic.accessError.value = ''
-    logic.access.value = { uses: [], edge: false, workspaceAccess: true }
-    logic.agent.value = {
-      ...logic.agent.value,
-      spec: { ...logic.agent.value.spec, workspaceAccess: false },
-    }
+    logic.agent.value = { ...logic.agent.value, spec: { ...logic.agent.value.spec, workspacePermissions: 'Read' } }
+    logic.access.value = { uses: [], edge: false, workspaceAccess: true, workspaceTools: true }
+    expect(logic.workspaceAccessBadge.value).toEqual({ status: 'Binding', tone: 'warning' })
+    logic.access.value = { uses: [], edge: false, workspaceAccess: true, workspaceTools: false }
+    expect(logic.workspaceAccessBadge.value).toEqual({ status: 'Bound', tone: 'success' })
+
+    logic.agent.value = { ...logic.agent.value, spec: { ...logic.agent.value.spec, workspacePermissions: 'None' } }
     expect(logic.workspaceAccessBadge.value).toEqual({ status: 'Removing', tone: 'warning' })
 
-    logic.access.value = { uses: [], edge: false, workspaceAccess: false }
+    logic.access.value = { uses: [], edge: false, workspaceAccess: false, workspaceTools: false }
     expect(logic.workspaceAccessBadge.value).toEqual({ status: 'Off', tone: 'muted' })
   })
 
-  it('reloads access when workspaceAccess changes externally', async () => {
+  it('reloads access when workspacePermissions changes externally', async () => {
     const agentAccess = vi.fn(async () => ({
       uses: [],
       edge: false,
-      workspaceAccess: true,
+      workspaceAccess: false,
+      workspaceTools: true,
     }))
-    const logic = mountIdentityLogic({ workspaceAccessSpec: true, agentAccess })
+    const logic = mountIdentityLogic({ agentAccess })
     await nextTick()
     expect(agentAccess).toHaveBeenCalledTimes(1)
 
     logic.agent.value = {
       ...logic.agent.value,
-      spec: { ...logic.agent.value.spec, workspaceAccess: false },
+      spec: { ...logic.agent.value.spec, workspacePermissions: 'Read' },
     }
     await nextTick()
     expect(agentAccess).toHaveBeenCalledTimes(2)
+  })
+
+  it('writes spec.workspacePermissions and skips a no-op', async () => {
+    const logic = mountIdentityLogic()
+    await nextTick()
+    await logic.setWorkspacePermissions('Write')
+    expect(logic.save).not.toHaveBeenCalled()
+    await logic.setWorkspacePermissions('Read')
+    expect(logic.save).toHaveBeenCalledWith('identity', { workspacePermissions: 'Read' }, 'workspace access', expect.any(Function))
   })
 
   it('confirms revokeUse with broad warning when broad and aborts when cancelled', async () => {
@@ -306,64 +316,44 @@ describe('AgentConfig Identity section', () => {
     expect(staleRevoke.revokeEdgeApi).not.toHaveBeenCalled()
   })
 
-  it('grants and revokes app-builder and workspace-tools roles with appropriate confirmation', async () => {
+  it('grants and revokes the app-builder role', async () => {
     const logic = mountIdentityLogic({ confirmResult: true })
     await nextTick()
     expect(logic.appBuilderBadge.value).toEqual({ status: 'Off', tone: 'muted' })
-    expect(logic.workspaceToolsBadge.value).toEqual({ status: 'Off', tone: 'muted' })
 
     // Enabling app-builder grants immediately without confirmation.
     await logic.setAppBuilder(true)
     expect(logic.confirmDialog).not.toHaveBeenCalled()
     expect(logic.grantWorkspaceRoleApi).toHaveBeenCalledWith(logic.agent.value, APP_BUILDER_ROLE)
 
-    // Enabling workspace-tools confirms first.
-    await logic.setWorkspaceTools(true)
-    expect(logic.confirmDialog).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'Grant full workspace tools?',
-    }))
-    expect(logic.grantWorkspaceRoleApi).toHaveBeenCalledWith(logic.agent.value, WORKSPACE_TOOLS_ROLE)
-
     // Revoking app-builder confirms first and passes all detected binding names.
     logic.access.value = {
       uses: [],
       edge: false,
-      workspaceAccess: true,
+      workspaceAccess: false,
+      workspaceTools: true,
       appBuilder: true,
       appBuilderBindings: ['agent-assistant-app-builder', 'team-app-builders'],
-      workspaceTools: true,
-      workspaceToolsBindings: ['custom-tools-binding'],
     }
     expect(logic.appBuilderBadge.value).toEqual({ status: 'Bound', tone: 'success' })
-    expect(logic.workspaceToolsBadge.value).toEqual({ status: 'Bound', tone: 'success' })
 
     await logic.setAppBuilder(false)
+    expect(logic.confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ title: 'Revoke app building access?' }))
     expect(logic.revokeWorkspaceRoleApi).toHaveBeenCalledWith(
       logic.agent.value,
       APP_BUILDER_ROLE,
       ['agent-assistant-app-builder', 'team-app-builders'],
     )
-
-    logic.access.value = {
-      uses: [],
-      edge: false,
-      workspaceAccess: true,
-      appBuilder: false,
-      appBuilderBindings: [],
-      workspaceTools: true,
-      workspaceToolsBindings: ['custom-tools-binding'],
-    }
-    await logic.setWorkspaceTools(false)
-    expect(logic.revokeWorkspaceRoleApi).toHaveBeenCalledWith(logic.agent.value, WORKSPACE_TOOLS_ROLE, ['custom-tools-binding'])
   })
 
   it('reverts checkbox checked state when confirmation is canceled or update fails', async () => {
     const cancelled = mountIdentityLogic({ confirmResult: false })
     await nextTick()
-    const toolsInput = { checked: true } as unknown as HTMLInputElement
-    await cancelled.setWorkspaceTools(true, toolsInput)
-    expect(toolsInput.checked).toBe(false)
-    expect(cancelled.grantWorkspaceRoleApi).not.toHaveBeenCalled()
+    cancelled.access.value = { uses: [], edge: false, workspaceAccess: false, workspaceTools: true, appBuilder: true, appBuilderBindings: ['agent-assistant-app-builder'] }
+    const revokeInput = { checked: false } as unknown as HTMLInputElement
+    await cancelled.setAppBuilder(false, revokeInput)
+    expect(revokeInput.checked).toBe(true)
+    expect(cancelled.revokeWorkspaceRoleApi).not.toHaveBeenCalled()
 
     const failing = mountIdentityLogic({
       confirmResult: true,

@@ -1,6 +1,9 @@
 export const APP_BUILDER_ROLE = 'railgrid:app-builder'
 export const WORKSPACE_TOOLS_ROLE = 'railgrid:workspace-tools'
-export type WorkspaceRoleName = typeof APP_BUILDER_ROLE | typeof WORKSPACE_TOOLS_ROLE
+// The one workspace role a person grants an agent by hand; the agents add-on
+// binds railgrid:workspace-tools or railgrid:workspace-access itself, off
+// spec.workspacePermissions.
+export type WorkspaceRoleName = typeof APP_BUILDER_ROLE
 export const DEFAULT_WORKSPACE_AGENT = 'workspace-assistant'
 export const DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS = 150
 
@@ -88,10 +91,6 @@ export function agentAppBuilderGrantName(agentName: string): string {
   return agentRoleGrantName(agentName, '-app-builder')
 }
 
-export function agentWorkspaceToolsGrantName(agentName: string): string {
-  return agentRoleGrantName(agentName, '-workspace-tools')
-}
-
-export function agentWorkspaceRoleGrantName(agentName: string, role: WorkspaceRoleName): string {
-  return role === APP_BUILDER_ROLE ? agentAppBuilderGrantName(agentName) : agentWorkspaceToolsGrantName(agentName)
+export function agentWorkspaceRoleGrantName(agentName: string, _role: WorkspaceRoleName): string {
+  return agentAppBuilderGrantName(agentName)
 }

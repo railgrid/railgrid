@@ -120,7 +120,7 @@ func (d *addonEndpoints) workspace(cluster, bearer string) *rest.Config {
 // sources is one Source per bound add-on endpoint of the cluster, found as
 // the Agent. What cannot be found is a Source that says why, so the turn runs
 // on without those tools and the transcript tells. granted says the Agent's
-// identity is meant to reach every add-on's endpoint (spec.workspaceAccess):
+// identity is meant to reach every add-on's endpoint (spec.workspacePermissions not None):
 // then one that refuses it is reported too, where otherwise an add-on the
 // Agent was not granted is left out in silence, as a person's choice.
 func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bool, token func(context.Context) (string, error)) []tools.Source {

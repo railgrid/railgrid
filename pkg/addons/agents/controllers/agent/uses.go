@@ -28,13 +28,13 @@ import (
 
 // Uses is what an Agent's ServiceAccount is granted (workloadidentity
 // Options.Uses): `use` on every Model and ToolConnection the Agent names,
-// `FindAddons`, the workspace's `railgrid:workspace-access` role while
-// spec.workspaceAccess is on (read access across bound add-ons and `create` on
+// `FindAddons`, the workspace role spec.workspacePermissions asks for
+// (`railgrid:workspace-tools` for Write, the default: every verb of the bound
+// add-ons; `railgrid:workspace-access` for Read: reading them and calling
 // their `mcp` endpoints), its harness edge, delegates, and opt-in
-// self-configuration. It reads the Agent alone. Writes beyond what the Agent
-// names (such as mutating apps.ai.railgrid.ai's `projects/*` and `studios/*`,
-// or any add-on access when spec.workspaceAccess is false) stay a person's
-// grant written with the user's own credentials (per pkg/addons/sdk/workloadidentity).
+// self-configuration. It reads the Agent alone. Anything else (any add-on
+// access when spec.workspacePermissions is None) stays a person's grant written
+// with the user's own credentials (per pkg/addons/sdk/workloadidentity).
 func Uses(_ context.Context, _ client.Reader, owner workloadidentity.Owner) ([]workloadidentity.Grant, error) {
 	agent, ok := owner.(*agentsv1alpha1.Agent)
 	if !ok {
@@ -46,9 +46,12 @@ func Uses(_ context.Context, _ client.Reader, owner workloadidentity.Owner) ([]w
 		// A turn offers the tools of the add-ons bound in the workspace.
 		workloadidentity.FindAddons,
 	}
-	if agent.Spec.WorkspaceAccessEnabled() {
-		// Reading the workspace and calling those tools: the hub-kept role,
-		// bound, so a newly bound add-on is reached with nothing done here.
+	// The workspace and its add-ons' tools: a hub-kept role, bound, so a
+	// newly bound add-on is reached with nothing done here.
+	switch agent.Spec.EffectiveWorkspaceAccess() {
+	case agentsv1alpha1.WorkspaceAccessWrite:
+		grants = append(grants, workloadidentity.WorkspaceTools)
+	case agentsv1alpha1.WorkspaceAccessRead:
 		grants = append(grants, workloadidentity.WorkspaceAccess)
 	}
 	if h := agent.Spec.Runtime.Harness; h != nil {
