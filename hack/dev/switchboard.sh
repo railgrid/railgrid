@@ -146,7 +146,7 @@ spec:
     maxTokens: 2000000
     requestsPerMinute: 30
     maxConcurrent: 4
-    maxOutputTokens: 4096
+    maxOutputTokens: 65536
     maxRequestsPerCluster: 1
   approval: Auto
 EOF
