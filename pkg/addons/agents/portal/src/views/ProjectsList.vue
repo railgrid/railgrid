@@ -34,6 +34,7 @@ import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
 import { useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ProjectAddonDialog from './projects/ProjectAddonDialog.vue'
+import { addonPreviewStatus } from './projects/addonPreview'
 
 const props = defineProps<{ store: AppStore; api: ApiClient }>()
 const emit = defineEmits<{ navigate: [route: Route] }>()
@@ -225,6 +226,19 @@ function projectTimestamp(project: ProjectSummary): string {
   return formatRelativeTime(project.updatedAt || project.createdAt)
 }
 
+// cardStatus is what a project's badge says. An add-on project's own phase
+// is Ready as soon as its sandbox is, which says nothing about whether its
+// add-on is served: its development add-on's status does.
+function cardStatus(project: ProjectSummary): { label: string; tone: 'success' | 'warning' | 'danger' | 'muted' | null } {
+  if (isProjectDeleting(project)) return { label: 'Deleting…', tone: 'warning' }
+  const addon = developmentAddons.value[thumbKey(project)]
+  if (addon) {
+    const status = addonPreviewStatus(addon)
+    return { label: status.label, tone: status.tone }
+  }
+  return { label: project.phase || 'Pending', tone: null }
+}
+
 const projectTableRows = computed<Array<Record<string, unknown>>>(() => filteredProjectEntries.value.map(({ project, descriptor }) => ({
   name: project.name,
   uid: project.uid ?? '',
@@ -233,7 +247,8 @@ const projectTableRows = computed<Array<Record<string, unknown>>>(() => filtered
   description: project.description || project.name,
   badgeLabel: descriptor.badgeLabel,
   badgeTint: descriptor.tint,
-  phase: isProjectDeleting(project) ? 'Deleting…' : project.phase || 'Pending',
+  phase: cardStatus(project).label,
+  phaseTone: cardStatus(project).tone,
   updated: projectTimestamp(project),
   deleting: isProjectDeleting(project),
   actions: '',
@@ -768,8 +783,8 @@ onBeforeUnmount(() => {
                     <div class="agents-project-thumb-card__desc">{{ project.description || project.name }}</div>
                     <div class="agents-project-thumb-card__footer">
                       <StatusBadge
-                        :status="isProjectDeleting(project) ? 'Deleting…' : project.phase || 'Pending'"
-                        :tone="isProjectDeleting(project) ? 'warning' : null"
+                        :status="cardStatus(project).label"
+                        :tone="cardStatus(project).tone"
                       />
                       <span class="agents-project-thumb-card__time">{{ projectTimestamp(project) }}</span>
                     </div>
@@ -839,8 +854,8 @@ onBeforeUnmount(() => {
               </div>
               <span class="agents-project-table-desc">{{ String(row.description || row.name) }}</span>
             </template>
-            <template #phase="{ value }">
-              <StatusBadge :status="String(value)" :tone="String(value) === 'Deleting…' ? 'warning' : null" />
+            <template #phase="{ value, row }">
+              <StatusBadge :status="String(value)" :tone="(row.phaseTone as 'success' | 'warning' | 'danger' | 'muted' | null) ?? null" />
             </template>
             <template #updated="{ value }">
               <span class="agents-project-thumb-card__time">{{ String(value) }}</span>

@@ -149,6 +149,11 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bo
 			// should be: its mcp is otherwise a person's grant.
 			ForbiddenIsNone:     !granted,
 			AllowedSourceGroups: []string{b.group},
+			// App Studio asks for a new add-on project's development
+			// add-on for the person whose chat turn created it, once it
+			// has checked the turn is this Agent's and live
+			// (apps/projects OnBehalf): it needs to know the turn.
+			NameTurn: b.group == appsv1alpha1.GroupName,
 		})
 	}
 	return out

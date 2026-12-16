@@ -337,6 +337,42 @@ func TestStatus(t *testing.T) {
 	}
 }
 
+// development-status says whether each component's process runs, with its
+// last log lines, and reports an unreachable sandbox instead of failing.
+func TestStatusReportsProcesses(t *testing.T) {
+	e := newEnv(t, Options{}, project(t), template(), instance(map[string]any{"phase": "Ready"}, nil))
+	var log strings.Builder
+	for i := range 30 {
+		fmt.Fprintf(&log, "line %d\n", i)
+	}
+	log.WriteString("go: go.mod file not found\nprocess exited: exit status 1\n")
+	e.runtime.answer = func(c call) (int, string) {
+		switch {
+		case c.Component == "web":
+			return http.StatusBadGateway, "no endpoints"
+		case c.Verb == verbProcess:
+			return http.StatusOK, `{"attemptID":2,"configured":true,"running":false,"port":"8080"}`
+		case c.Verb == verbLog:
+			return http.StatusOK, log.String()
+		}
+		return http.StatusOK, `{}`
+	}
+	var got struct {
+		Processes map[string]componentProcess `json:"developmentProcesses"`
+	}
+	result(t, e.do(http.MethodGet, "development-status", "", nil), &got)
+	api := got.Processes["api"]
+	if !api.Configured || api.Running || api.Attempt != 2 || api.Error != "" {
+		t.Errorf("api process %+v", api)
+	}
+	if lines := strings.Split(api.LogTail, "\n"); len(lines) != processLogTailLines || lines[len(lines)-1] != "process exited: exit status 1" {
+		t.Errorf("api log tail %q", api.LogTail)
+	}
+	if web := got.Processes["web"]; web.Error == "" || web.Running {
+		t.Errorf("web process %+v, want an error", web)
+	}
+}
+
 func TestAuthorizePreview(t *testing.T) {
 	probed := errors.New("no certificate yet")
 	var probeErr error

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addonPreviewStatus, canRequestDevelopmentAddon, developmentAddonTarget, isAddonBound, shouldPollDevelopmentAddon } from './addonPreview'
+import { addonPreviewStatus, canRequestDevelopmentAddon, developmentAddonTarget, isAddonBound, pickServerProcess, shouldPollDevelopmentAddon } from './addonPreview'
 
 describe('addonPreview helpers', () => {
   it('detects bound add-ons and builds add-on navigation targets', () => {
@@ -31,5 +31,29 @@ describe('addonPreview helpers', () => {
     const pending = { request: 'rr-dev', displayName: 'Slow App (dev)', phase: 'Pending', problem: '' }
     expect(shouldPollDevelopmentAddon(pending)).toBe(true)
     expect(addonPreviewStatus(pending)).toMatchObject({ label: 'Pending', tone: 'warning' })
+  })
+
+  it('says where the server stands while the add-on waits for it', () => {
+    const waiting = { request: 'rr-dev', displayName: 'RR (dev)', addon: 'addon-1', phase: 'Ready', binding: 'WaitingForPublication', message: 'The add-on addon-1 is ready; its server\'s kubeconfig is in the Secret x.' }
+    // The request's own Ready message never reads as the add-on being ready.
+    expect(addonPreviewStatus(waiting).detail).not.toContain('is ready')
+    expect(addonPreviewStatus(waiting, { configured: true, running: false, portReachable: false }).label).toBe('Server stopped')
+    expect(addonPreviewStatus(waiting, { configured: true, running: true, portReachable: false }).label).toBe('Server starting')
+    expect(addonPreviewStatus(waiting, { configured: true, running: true, portReachable: true }).label).toBe('Publishing')
+    expect(addonPreviewStatus(waiting, { configured: false, running: false, portReachable: false, error: 'unreachable' }).label).toBe('Sandbox starting')
+  })
+
+  it('does not repeat the problem in the detail, which the card shows once', () => {
+    const failed = { request: 'rr-dev', displayName: 'RR (dev)', phase: 'Failed', problem: 'refused because of RBAC' }
+    expect(addonPreviewStatus(failed).detail).not.toContain('RBAC')
+  })
+
+  it('picks the add-on component as the server', () => {
+    const addon = { configured: true, running: true, portReachable: true }
+    const other = { configured: true, running: false, portReachable: false }
+    expect(pickServerProcess({ web: other, addon })).toBe(addon)
+    expect(pickServerProcess({ web: other })).toBe(other)
+    expect(pickServerProcess({})).toBeNull()
+    expect(pickServerProcess(null)).toBeNull()
   })
 })

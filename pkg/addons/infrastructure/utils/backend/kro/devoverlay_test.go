@@ -606,7 +606,7 @@ func TestDevOverlayThreeContainerDeploymentShape(t *testing.T) {
 	app := namedContainer(t, containers, "backend")
 	executor := namedContainer(t, containers, "railgrid-exec-runner")
 
-	if image, _ := coordinator["image"].(string); image != tokens[devAgentImageToken] {
+	if image := pinnedImage(t, rgd, coordinator["image"]); image != tokens[devAgentImageToken] {
 		t.Errorf("coordinator image = %q, want agent image %q", image, tokens[devAgentImageToken])
 	}
 	assertCommand(t, coordinator, "/railgrid-dev-agent")
@@ -619,7 +619,7 @@ func TestDevOverlayThreeContainerDeploymentShape(t *testing.T) {
 		t.Error("public control/exec ports leaked onto a non-coordinator container")
 	}
 
-	if image, _ := app["image"].(string); image != "docker.io/library/python:3.12" {
+	if image := pinnedImage(t, rgd, app["image"]); image != "docker.io/library/python:3.12" {
 		t.Errorf("app image = %q, want resolved dev image", image)
 	}
 	assertCommand(t, app, devAgentBinDir+"/railgrid-dev-agent", "--runtime-supervisor")
@@ -660,7 +660,7 @@ func TestDevOverlayThreeContainerDeploymentShape(t *testing.T) {
 		t.Error("app lacks Node strict TLS trust env NODE_EXTRA_CA_CERTS")
 	}
 
-	if image, _ := executor["image"].(string); image != "docker.io/library/python:3.12" {
+	if image := pinnedImage(t, rgd, executor["image"]); image != "docker.io/library/python:3.12" {
 		t.Errorf("executor image = %q, want resolved dev image", image)
 	}
 	assertCommand(t, executor, devAgentBinDir+"/railgrid-dev-agent", "--executor")

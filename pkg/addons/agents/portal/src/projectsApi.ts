@@ -410,6 +410,22 @@ export async function requestDevelopmentAddon(ctx: RailgridContext, name: string
   })
 }
 
+// DevelopmentProcess is one sandbox component's process, from
+// development-status: whether the code in a Ready sandbox actually runs.
+export interface DevelopmentProcess {
+  configured: boolean
+  running: boolean
+  portReachable: boolean
+  attempt?: number
+  logTail?: string
+  error?: string
+}
+
+export async function getDevelopmentProcesses(ctx: RailgridContext, name: string): Promise<Record<string, DevelopmentProcess>> {
+  const body = await callVerb<{ developmentProcesses?: Record<string, DevelopmentProcess> }>(ctx, 'projects', name, 'development-status')
+  return body?.developmentProcesses ?? {}
+}
+
 export async function getPreviewAccess(ctx: RailgridContext, name: string): Promise<ProjectPreviewAccess> {
   return callVerb<ProjectPreviewAccess>(ctx, 'projects', name, 'preview')
 }

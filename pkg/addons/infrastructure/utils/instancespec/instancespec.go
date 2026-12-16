@@ -64,6 +64,13 @@ func EffectiveSchema(tmpl *infrav1alpha1.Template) (*apiextensionsv1.JSONSchemaP
 	if err := injectRailgridNetworkPhase(&spec, tmpl.Spec.Development != nil); err != nil {
 		return nil, err
 	}
+	// A development sandbox's images are the platform's, pinned by the
+	// Instance controller; they are never an Instance's values.
+	for name := range spec.Properties {
+		if infrav1alpha1.IsReservedDevImageField(name) {
+			return nil, fmt.Errorf("spec.schema declares reserved property %q; the platform pins a sandbox's images", name)
+		}
+	}
 	return &spec, nil
 }
 

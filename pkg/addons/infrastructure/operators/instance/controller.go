@@ -490,6 +490,7 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if tmpl.Spec.Development != nil {
 		stampedValues[infrav1alpha1.RailgridNetworkPhaseField] = desiredNetworkPhase(currentRuntime)
 	}
+	pinDevelopmentImages(stampedValues, tmpl, currentRuntime)
 	runtimeObj, err := c.syncRuntime(ctx, tenantClient, tenant, tmpl, inst, stampedValues)
 	var conflict *runtimeObjectConflict
 	if errors.As(err, &conflict) {

@@ -194,13 +194,68 @@ func runHealthcheck(address string) error {
 func runRuntimeSupervisor(ctx context.Context, cfg *agentConfig) error {
 	logs := newRingLog(500)
 	supervisor := newSupervisor(ctx, cfg, logs)
-	if cfg.StartCommand != "" {
-		if err := supervisor.start(ctx); err != nil {
-			log.Printf("initial process start failed: %v", err)
-		}
-	}
+	startInitialProcess(ctx, cfg, supervisor, logs)
 	srv := &http.Server{Addr: defaultRuntimeAddr, Handler: newRuntimeSupervisorServer(supervisor, logs, nil), ReadHeaderTimeout: 10 * time.Second}
 	return serveUntilDone(ctx, srv, func() { _ = supervisor.stop() })
+}
+
+// waitingForFirstSyncLine is what the process's logs say while a fresh
+// workspace waits for its source.
+const waitingForFirstSyncLine = "[railgrid] waiting for the first workspace sync before starting"
+
+// startInitialProcess starts the configured process when the runtime
+// supervisor comes up, unless the workspace waits for its first sync. A
+// waiting process stays configured and not running, so the first sync
+// (Restart "auto") starts it.
+func startInitialProcess(ctx context.Context, cfg *agentConfig, supervisor *supervisor, logs *ringLog) {
+	if strings.TrimSpace(cfg.StartCommand) == "" {
+		return
+	}
+	start, err := shouldStartBeforeFirstSync(cfg.WorkDir)
+	if err != nil {
+		log.Printf("inspecting the workspace before the first start: %v; starting anyway", err)
+		start = true
+	}
+	if !start {
+		log.Print(waitingForFirstSyncLine)
+		logs.append(waitingForFirstSyncLine)
+		return
+	}
+	if err := supervisor.start(ctx); err != nil {
+		log.Printf("initial process start failed: %v", err)
+	}
+}
+
+// shouldStartBeforeFirstSync reports whether the process starts before the
+// platform has synced the workspace. A fresh sandbox's workspace is empty
+// until then and its start command can only fail; a workspace that was
+// synced, or that has source of its own (baked into the image), starts at
+// once. Dotfiles and lost+found do not count as source.
+func shouldStartBeforeFirstSync(workdir string) (bool, error) {
+	root, err := openWorkspaceRoot(workdir)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = root.Close() }()
+	if _, found, err := readWorkspaceManifest(root); found || err != nil {
+		// An unreadable manifest is still the trace of a sync.
+		return true, nil
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = dir.Close() }()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return false, err
+	}
+	for _, name := range names {
+		if !strings.HasPrefix(name, ".") && name != "lost+found" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func runStatelessExecutor(ctx context.Context, cfg *agentConfig) error {

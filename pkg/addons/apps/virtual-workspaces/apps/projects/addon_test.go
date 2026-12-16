@@ -476,3 +476,93 @@ func TestProjectViewCachesTemplateAddonLookup(t *testing.T) {
 		t.Fatalf("addon-backend Template read %d times, want 1", counted.counts["addon-backend"])
 	}
 }
+
+// An agent creating an add-on project asks for its development add-on only
+// on behalf of the person whose chat turn it acts in, as that person; with no
+// such person it asks for none, and the project says so without kcp's text.
+func TestAgentCreatedAddonProjectAsksOnBehalfOfTheTurnsPerson(t *testing.T) {
+	const agentSA = "system:serviceaccount:default:agent-workspace-assistant-123"
+	cases := map[string]struct {
+		turn      string
+		onBehalf  func(context.Context, string, user.Info, string) (user.Info, error)
+		wantAsker string
+	}{
+		"a live chat turn of the agent's": {
+			turn: "turn-1",
+			onBehalf: func(_ context.Context, cluster string, caller user.Info, turn string) (user.Info, error) {
+				if cluster != testCluster || caller.GetName() != agentSA || turn != "turn-1" {
+					t.Errorf("OnBehalf(%s, %s, %s)", cluster, caller.GetName(), turn)
+				}
+				return &user.DefaultInfo{Name: "railgrid:admin@example.com"}, nil
+			},
+			wantAsker: "railgrid:admin@example.com",
+		},
+		"no turn named": {
+			onBehalf: func(context.Context, string, user.Info, string) (user.Info, error) {
+				t.Error("OnBehalf asked without a turn")
+				return nil, nil
+			},
+		},
+		"a turn that is not the agent's, or has ended": {
+			turn: "turn-2",
+			onBehalf: func(context.Context, string, user.Info, string) (user.Info, error) {
+				return nil, errors.New("turn turn-2 has ended")
+			},
+		},
+		"a turn that names another agent": {
+			turn: "turn-3",
+			onBehalf: func(context.Context, string, user.Info, string) (user.Info, error) {
+				return &user.DefaultInfo{Name: "system:serviceaccount:default:agent-other"}, nil
+			},
+		},
+		"no OnBehalf": {turn: "turn-4"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, addonPreviewTemplate("addon", false))
+			f.caller = &user.DefaultInfo{Name: agentSA}
+			f.server.opts.OnBehalf = tc.onBehalf
+			var asker string
+			f.server.opts.DevelopmentAddon = func(_ context.Context, _ string, caller user.Info, p *appsv1alpha1.Project) (*extensionsv1alpha1.AddonRequest, error) {
+				asker = caller.GetName()
+				ar := &extensionsv1alpha1.AddonRequest{}
+				ar.Name = addonrequests.DevelopmentName(p.Name)
+				ar.Status.Addon = "addon-" + p.Name
+				return ar, nil
+			}
+			query := ""
+			if tc.turn != "" {
+				query = "turn=" + tc.turn
+			}
+			var view projectView
+			result(t, f.call(http.MethodPost, "studios", "studio", "create-project", query, input(map[string]any{"displayName": "Notes", "templateName": "addon", "repositoryMode": "none"}), nil), &view)
+			p := f.project(view.Name)
+			problem := p.GetAnnotations()[addonrequests.DevelopmentAnnotation]
+			if asker != tc.wantAsker {
+				t.Fatalf("development add-on asked for by %q, want %q", asker, tc.wantAsker)
+			}
+			if tc.wantAsker != "" {
+				if problem != "" {
+					t.Errorf("problem %q", problem)
+				}
+				return
+			}
+			if !strings.Contains(problem, addonrequests.ErrNeedsPerson.Error()) || strings.Contains(problem, "turn-") || strings.Contains(problem, "serviceaccount") {
+				t.Errorf("problem %q, want the needs-a-person text and nothing of the turn or identities", problem)
+			}
+		})
+	}
+}
+
+// A person refused by kcp is told who may ask, not kcp's RBAC text.
+func TestRefusedDevelopmentAddonKeepsKCPTextOutOfTheProject(t *testing.T) {
+	f := newFixture(t, addonPreviewTemplate("addon", false))
+	f.server.opts.DevelopmentAddon = func(context.Context, string, user.Info, *appsv1alpha1.Project) (*extensionsv1alpha1.AddonRequest, error) {
+		return nil, errors.Join(addonrequests.ErrRefused, errors.New(`kcp: User "railgrid:bob" cannot get resource "addonrequests" ... RBAC: grant-content: access denied`))
+	}
+	p := createProject(t, f, map[string]any{"displayName": "Notes", "templateName": "addon", "repositoryMode": "none"})
+	problem := p.GetAnnotations()[addonrequests.DevelopmentAnnotation]
+	if !strings.Contains(problem, addonrequests.ErrRefused.Error()) || strings.Contains(problem, "RBAC") || strings.Contains(problem, "railgrid:bob") {
+		t.Errorf("problem %q", problem)
+	}
+}

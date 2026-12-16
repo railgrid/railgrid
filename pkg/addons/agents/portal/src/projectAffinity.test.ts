@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  latestThreadForProject,
   extractProjectFromPageContext,
   extractProjectFromToolItem,
   getSessionProjectCache,
@@ -115,5 +116,19 @@ describe('projectAffinity', () => {
 
     syncSessionProjectFromServer('c1', 'assistant', { id: 's-srv', settings: { projectUnlinked: true } })
     expect(getSessionProjectCache('c1', 'assistant', 's-srv')).toBeNull()
+  })
+})
+
+describe('latestThreadForProject', () => {
+  it('picks the newest non-side-question thread of the project', () => {
+    const entries = [
+      { agentName: 'a', session: { id: 'old', updatedAt: '2026-12-16T10:00:00Z', settings: { project: 'p' } } },
+      { agentName: 'a', session: { id: 'side', updatedAt: '2026-12-16T12:00:00Z', settings: { project: 'p', kind: 'side-question' } } },
+      { agentName: 'b', session: { id: 'new', updatedAt: '2026-12-16T11:00:00Z', settings: { project: 'p' } } },
+      { agentName: 'a', session: { id: 'other', updatedAt: '2026-12-16T13:00:00Z', settings: { project: 'q' } } },
+    ]
+    const projectOf = (e: { session: { settings?: Record<string, unknown> } }) => (e.session.settings?.project as string) ?? null
+    expect(latestThreadForProject('p', entries, projectOf)?.session.id).toBe('new')
+    expect(latestThreadForProject('none', entries, projectOf)).toBeNull()
   })
 })

@@ -461,6 +461,87 @@ func TestAutoSyncDoesNotRestartWhenUnconfiguredAndNeverSkipsStatus(t *testing.T)
 	}
 }
 
+func TestShouldStartBeforeFirstSync(t *testing.T) {
+	empty := t.TempDir()
+	for _, name := range []string{".git", "lost+found"} {
+		if err := os.Mkdir(filepath.Join(empty, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(empty, ".env"), []byte("A=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if start, err := shouldStartBeforeFirstSync(empty); err != nil || start {
+		t.Fatalf("empty unsynced workspace: start=%t err=%v, want to wait", start, err)
+	}
+
+	synced := t.TempDir()
+	runtime := &syncLifecycleRuntime{workDir: synced, status: processStatusResponse{Configured: false}}
+	if recorder, _ := doSync(t, syncCoordinator(synced, runtime, "process", nil), authoritativeSyncRequest(t, 1, "source\n")); recorder.Code != http.StatusOK {
+		t.Fatalf("sync status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if err := os.Remove(filepath.Join(synced, "app.js")); err != nil {
+		t.Fatal(err)
+	}
+	if start, err := shouldStartBeforeFirstSync(synced); err != nil || !start {
+		t.Fatalf("synced workspace: start=%t err=%v, want to start", start, err)
+	}
+
+	baked := t.TempDir()
+	if err := os.WriteFile(filepath.Join(baked, "go.mod"), []byte("module baked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if start, err := shouldStartBeforeFirstSync(baked); err != nil || !start {
+		t.Fatalf("unsynced workspace with source: start=%t err=%v, want to start", start, err)
+	}
+
+	missing := filepath.Join(t.TempDir(), "workspace")
+	if start, err := shouldStartBeforeFirstSync(missing); err != nil || start {
+		t.Fatalf("missing workspace: start=%t err=%v, want to wait", start, err)
+	}
+}
+
+func TestFreshSandboxWaitsForFirstSyncThenAutoSyncStartsIt(t *testing.T) {
+	workdir := t.TempDir()
+	logs := newRingLog(10)
+	cfg := &agentConfig{WorkDir: workdir, StartCommand: "test -f app.js && exec sleep 30"}
+	supervisor := newSupervisor(t.Context(), cfg, logs)
+	t.Cleanup(func() { _ = supervisor.stop() })
+	startInitialProcess(t.Context(), cfg, supervisor, logs)
+
+	runtimeServer := httptest.NewServer(newRuntimeSupervisorServer(supervisor, logs, nil))
+	defer runtimeServer.Close()
+	runtime := &httpRuntimeClient{baseURL: runtimeServer.URL, client: runtimeServer.Client()}
+	status, err := runtime.Status(t.Context())
+	if err != nil || !status.Configured || status.Running || status.AttemptID != 0 {
+		t.Fatalf("waiting status=%+v err=%v, want configured and not started", status, err)
+	}
+	if got, err := runtime.Logs(t.Context()); err != nil || !strings.Contains(got, waitingForFirstSyncLine) {
+		t.Fatalf("waiting logs=%q err=%v", got, err)
+	}
+
+	coordinator := newCoordinatorServer(&agentConfig{WorkDir: workdir, ControlToken: "test-token", ReloadStrategy: "process"}, runtime, &sync.Mutex{})
+	request := authoritativeSyncRequest(t, 1, "source\n")
+	request.Restart = "auto"
+	if recorder, response := doSync(t, coordinator, request); recorder.Code != http.StatusOK || !response.Restarted {
+		t.Fatalf("first auto sync status=%d response=%+v body=%s", recorder.Code, response, recorder.Body.String())
+	}
+	waitForRunning := time.Now().Add(5 * time.Second)
+	for {
+		status, err = runtime.Status(t.Context())
+		if err == nil && status.Running {
+			break
+		}
+		if time.Now().After(waitForRunning) {
+			t.Fatalf("after the first sync status=%+v err=%v logs=%q", status, err, logs.lines())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if status.AttemptID != 1 {
+		t.Fatalf("first attempt id = %d, want 1", status.AttemptID)
+	}
+}
+
 func TestPendingRestartIsDeferredByAutoUnconfiguredAndNeverPolicies(t *testing.T) {
 	workDir := t.TempDir()
 	request := authoritativeSyncRequest(t, 1, "package.json source\n")

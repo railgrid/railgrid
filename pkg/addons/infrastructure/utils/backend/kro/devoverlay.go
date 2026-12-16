@@ -155,6 +155,24 @@ func applyDevOverlay(tmpl *infrav1alpha1.Template, simpleSpec map[string]any, re
 	if agentImage == "" {
 		return nil, nil, fmt.Errorf("template %q: dev agent image is not configured; set RAILGRID_DEV_AGENT_IMAGE", tmpl.Name)
 	}
+	// The sandbox's images are reserved fields defaulting to this
+	// release's, pinned per sandbox by the Instance controller (devpins.go):
+	// an upgrade changes the defaults, not a running sandbox's pod.
+	for field := range simpleSpec {
+		if IsReservedDevImageField(field) {
+			return nil, nil, fmt.Errorf("template %q: schema declares reserved field %q", tmpl.Name, field)
+		}
+	}
+	images := map[string]string{infrav1alpha1.RailgridDevAgentImageField: agentImage}
+	for _, comp := range dev.Components {
+		if image := tokens[comp.DevImage]; image != "" {
+			images[devImageField(comp.DevImage)] = image
+		}
+	}
+	for _, field := range sortedKeys(images) {
+		simpleSpec[field] = fmt.Sprintf("string | default=%q", images[field])
+	}
+	agentImageRef := "${schema.spec." + infrav1alpha1.RailgridDevAgentImageField + "}"
 	previewBridgePortalOrigins := tokens[previewBridgePortalOriginsConfigKey]
 	runtimeClassName := strings.TrimSpace(tokens[sandboxRuntimeClassNameConfigKey])
 	providerActions := true
@@ -189,11 +207,11 @@ func applyDevOverlay(tmpl *infrav1alpha1.Template, simpleSpec map[string]any, re
 			return nil, nil, fmt.Errorf("template %q component %q: %w", tmpl.Name, name, err)
 		}
 
-		devImage := tokens[comp.DevImage]
-		if devImage == "" {
+		if tokens[comp.DevImage] == "" {
 			return nil, nil, fmt.Errorf("template %q component %q: dev image token %s is not configured; set %s",
 				tmpl.Name, name, comp.DevImage, devImageEnvName(comp.DevImage))
 		}
+		devImage := "${schema.spec." + devImageField(comp.DevImage) + "}"
 
 		// Gate the production workload out of development mode.
 		if err := appendIncludeWhen(workload, prodModeCondition); err != nil {
@@ -207,7 +225,7 @@ func applyDevOverlay(tmpl *infrav1alpha1.Template, simpleSpec map[string]any, re
 			workloadID,
 			workload,
 			devImage,
-			agentImage,
+			agentImageRef,
 			previewBridgePortalOrigins,
 			runtimeClassName,
 			providerActions,

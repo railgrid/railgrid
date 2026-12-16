@@ -28,6 +28,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/rest"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
@@ -77,6 +78,10 @@ type Module struct {
 	MCP                http.Handler
 	ActionsExternalURL string
 	ActionsCABundle    string
+	// OnBehalf is the person an agent acts for in one of its live chat
+	// turns (agents mcpserver PersonOfTurn), for App Studio to ask for a
+	// development add-on as; nil asks for none on an agent's behalf.
+	OnBehalf func(ctx context.Context, cluster string, caller user.Info, turn string) (user.Info, error)
 }
 
 // Open initializes the folded Project runtime components alongside agents.
@@ -164,6 +169,7 @@ func (m *Module) VirtualWorkspace(reviewer *virtualworkspace.Reviewer, ready fun
 		Thumbnails:       m.Thumbnails,
 		Reviewer:         reviewer,
 		DevelopmentAddon: m.AddonFlow.DevelopmentAddon,
+		OnBehalf:         m.OnBehalf,
 	}
 	skillOpts := skills.Options{
 		Files:    m.Files,

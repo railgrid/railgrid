@@ -205,6 +205,10 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 		cluster = req.Cluster
 	}
 	caller, _ := virtualworkspace.CallerFrom(r.Context())
+	// turn is the chat turn an agent's session names (?turn=), passed on to
+	// create-project, which checks it before it asks for anything on that
+	// turn's person's behalf (projects OnBehalf).
+	turn := strings.TrimSpace(r.URL.Query().Get("turn"))
 	config := func() (*rest.Config, error) {
 		if callers == nil {
 			return nil, errors.New("the add-on cannot act as the caller")
@@ -503,8 +507,12 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 		if p := strings.TrimSpace(in.Prompt); p != "" {
 			payload["prompt"] = p
 		}
+		var query url.Values
+		if turn != "" {
+			query = url.Values{"turn": {turn}}
+		}
 		var view map[string]any
-		if err := callVerbJSON(ctx, cfg, client, http.MethodPost, "studios", appsv1alpha1.StudioName, "create-project", nil, nil, payload, &view); err != nil {
+		if err := callVerbJSON(ctx, cfg, client, http.MethodPost, "studios", appsv1alpha1.StudioName, "create-project", query, nil, payload, &view); err != nil {
 			return nil, nil, err
 		}
 		if _, ok := view["name"]; !ok {

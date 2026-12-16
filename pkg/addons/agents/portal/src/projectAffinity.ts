@@ -111,6 +111,21 @@ export function latestSessionForProject(
   return null
 }
 
+// latestThreadForProject is the most recently updated thread of a project
+// among entries (side questions excluded), or null when it has none.
+export function latestThreadForProject<T extends { agentName: string; session: Pick<Session, 'id' | 'updatedAt' | 'settings'> }>(
+  projectName: string,
+  entries: readonly T[],
+  projectOf: (entry: T) => string | null,
+): T | null {
+  const ordered = [...entries].sort((a, b) => (b.session.updatedAt || '').localeCompare(a.session.updatedAt || ''))
+  for (const entry of ordered) {
+    if (entry.session.settings?.kind === 'side-question') continue
+    if (projectOf(entry) === projectName) return entry
+  }
+  return null
+}
+
 const projectPromptHandoffs = new Map<string, { prompt: string; expiresAt: number }>()
 
 export function offerProjectPromptHandoff(cluster: string, projectName: string, prompt: string): void {

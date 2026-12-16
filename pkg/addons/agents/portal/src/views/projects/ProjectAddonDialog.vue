@@ -5,8 +5,8 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import type { ApiClient } from '../../api'
-import { getProjectView, requestDevelopmentAddon, type ProjectDevelopmentAddon } from '../../projectsApi'
-import { addonPreviewStatus, shouldPollDevelopmentAddon } from './addonPreview'
+import { getDevelopmentProcesses, getProjectView, requestDevelopmentAddon, type DevelopmentProcess, type ProjectDevelopmentAddon } from '../../projectsApi'
+import { addonPreviewStatus, pickServerProcess, shouldPollDevelopmentAddon } from './addonPreview'
 import ProjectAddonCard from './ProjectAddonCard.vue'
 
 const props = defineProps<{
@@ -24,9 +24,13 @@ const emit = defineEmits<{
   updated: [addon: ProjectDevelopmentAddon]
 }>()
 
+// The dialog keeps checking while it is open and the add-on is on its way:
+// a cold sandbox takes minutes, not the minute a capped backoff covered, and
+// a dialog that silently stops looks stuck. It gives up only after
+// POLL_GIVE_UP_MS, and says so.
 const POLL_INITIAL_MS = 2_000
-const POLL_MAX_MS = 15_000
-const MAX_POLL_ATTEMPTS = 6
+const POLL_MAX_MS = 5_000
+const POLL_GIVE_UP_MS = 15 * 60_000
 
 const loading = ref(false)
 const requesting = ref(false)
@@ -39,13 +43,39 @@ const closeButtonRef = ref<HTMLButtonElement | null>(null)
 let serial = 0
 let requestSeq = 0
 let pollDelay = POLL_INITIAL_MS
-let pollAttempts = 0
+let pollStarted = 0
+const pollGaveUp = ref(false)
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 let previouslyFocused: HTMLElement | null = null
 let unmounted = false
 
+// server is the sandbox process that serves the add-on, read while the
+// add-on waits for it: whether it runs, and its last log lines.
+const server = ref<DevelopmentProcess | null>(null)
+let serverSerial = 0
+
 const title = computed(() => addon.value?.displayName || props.projectDisplayName || props.projectName)
-const status = computed(() => (addon.value ? addonPreviewStatus(addon.value) : null))
+const status = computed(() => (addon.value ? addonPreviewStatus(addon.value, server.value) : null))
+
+function resetPoll(): void {
+  pollDelay = POLL_INITIAL_MS
+  pollStarted = 0
+  pollGaveUp.value = false
+}
+
+// refreshServer reads the sandbox's process. A failed read leaves the last
+// answer: it is a hint, and the add-on's own status still drives the dialog.
+async function refreshServer(name: string): Promise<void> {
+  const seq = ++serverSerial
+  const cluster = props.api.cluster
+  try {
+    const processes = await getDevelopmentProcesses(props.api.ctx, name)
+    if (seq !== serverSerial || unmounted || !props.open || props.projectName !== name || props.api.cluster !== cluster) return
+    server.value = pickServerProcess(processes)
+  } catch {
+    // Keep the last answer.
+  }
+}
 
 function clearPoll(): void {
   if (pollTimer !== undefined) {
@@ -56,8 +86,11 @@ function clearPoll(): void {
 
 function schedulePoll(): void {
   if (unmounted || !props.open) return
-  if (pollAttempts >= MAX_POLL_ATTEMPTS) return
-  pollAttempts += 1
+  if (!pollStarted) pollStarted = Date.now()
+  if (Date.now() - pollStarted >= POLL_GIVE_UP_MS) {
+    pollGaveUp.value = true
+    return
+  }
   clearPoll()
   pollTimer = setTimeout(() => { void refresh() }, pollDelay)
   pollDelay = Math.min(pollDelay * 2, POLL_MAX_MS)
@@ -67,8 +100,7 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
   if (!props.open || !props.projectName) return
   clearPoll()
   if (options.resetBackoff) {
-    pollDelay = POLL_INITIAL_MS
-    pollAttempts = 0
+    resetPoll()
     error.value = ''
   }
   const currentSerial = ++serial
@@ -84,10 +116,11 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
       addon.value = view.developmentAddon
       emit('updated', view.developmentAddon)
       if (shouldPollDevelopmentAddon(view.developmentAddon)) {
+        void refreshServer(name)
         schedulePoll()
       } else {
-        pollDelay = POLL_INITIAL_MS
-        pollAttempts = 0
+        server.value = null
+        resetPoll()
       }
     } else if (!addon.value) {
       error.value = 'This project does not have a development add-on configured.'
@@ -134,8 +167,8 @@ watch(
     serial += 1
     requestSeq += 1
     clearPoll()
-    pollDelay = POLL_INITIAL_MS
-    pollAttempts = 0
+    resetPoll()
+    server.value = null
     loading.value = false
     error.value = ''
     requestError.value = ''
@@ -214,9 +247,16 @@ onBeforeUnmount(() => {
             action-label="Retry"
             @action="refresh({ resetBackoff: true })"
           />
+          <InlineNotification
+            v-if="pollGaveUp"
+            tone="info"
+            title="Stopped checking"
+            message="This add-on has not been bound after 15 minutes. Check again once its server runs."
+          />
           <ProjectAddonCard
             :ctx="api.ctx"
             :addon="addon"
+            :server="server"
             :template-name="resolvedTemplate"
             :loading="loading"
             :requesting="requesting"

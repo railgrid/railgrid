@@ -96,6 +96,7 @@ import {
   syncSessionProjectFromServer,
   takeNewProjectDraftHandoff,
   takePendingProjectHandoff,
+  latestThreadForProject,
 } from '../projectAffinity'
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
 import { isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
@@ -1552,9 +1553,17 @@ watch(
   { immediate: true },
 )
 
+// resumeProject is a project handed over by "Open in Thread": its latest
+// thread opens once the thread list is in, and only a project with none
+// starts a new chat in it.
+const resumeProject = ref('')
+
 watch(() => props.api.cluster, cluster => {
   const handedProject = takePendingProjectHandoff(cluster)
-  if (handedProject && !props.threadId) pendingProject.value = handedProject
+  if (handedProject && !props.threadId) {
+    pendingProject.value = handedProject
+    resumeProject.value = handedProject
+  }
 }, { immediate: true })
 
 watch(
@@ -1635,6 +1644,22 @@ function selectComposeAgent(next: string): void {
 }
 
 // ---- responsive rail + collapsible right-hand workbench (closed by default) -
+
+// A project handed over by "Open in Thread" opens its latest thread once the
+// thread list is in; one with no thread keeps the new chat in the project.
+watch([resumeProject, activeEntries, loadingThreads], ([project, entries, loading]) => {
+  if (!project || loading) return
+  if (props.threadId || pendingProject.value !== project) {
+    resumeProject.value = ''
+    return
+  }
+  if (!entries.length) return
+  resumeProject.value = ''
+  const latest = latestThreadForProject(project, entries, entry => resolveSessionProject(props.api.cluster, entry.agentName, entry.session))
+  if (!latest) return
+  pendingProject.value = ''
+  emit('navigate', { kind: 'threads', agent: latest.agentName, threadID: latest.session.id }, 'replace')
+})
 
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
 const narrowViewport = computed(() => viewportWidth.value < 1280)

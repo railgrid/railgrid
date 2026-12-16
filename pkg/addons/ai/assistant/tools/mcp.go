@@ -98,6 +98,27 @@ type MCP struct {
 	// a client that offers roots for them on its first tool call, which
 	// stalls without the standalone SSE stream this client does not open.
 	NoRoots bool
+	// NameTurn adds the turn's id to the endpoint (?turn=<id>), for a
+	// Railgrid add-on that checks what the turn is before it acts in it.
+	// Only set it for a workspace add-on endpoint: a turn id is no secret,
+	// but an external server has no use for it.
+	NameTurn bool
+}
+
+// endpointFor is the endpoint for turn: Endpoint, with ?turn=<id> when
+// NameTurn says so.
+func (m MCP) endpointFor(turn TurnInfo) string {
+	if !m.NameTurn || turn.TurnID == "" {
+		return m.Endpoint
+	}
+	u, err := url.Parse(m.Endpoint)
+	if err != nil {
+		return m.Endpoint
+	}
+	q := u.Query()
+	q.Set("turn", turn.TurnID)
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // WorkspaceMCPEndpoint is the URL of an add-on's workspace mcp resource,
@@ -134,7 +155,8 @@ func ConnectionMCP(w Workspace, connection string, httpClient *http.Client) Sour
 
 // Open connects, lists the server's tools, and keeps the session for the
 // turn; Close ends it. The server's instructions become the set's.
-func (m MCP) Open(ctx context.Context, _ TurnInfo) (Set, error) {
+func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
+	m.Endpoint = m.endpointFor(turn)
 	httpClient := &http.Client{}
 	if m.HTTPClient != nil {
 		copied := *m.HTTPClient

@@ -144,6 +144,20 @@ export function runFailurePresentation(phase: RunFailurePhase, diagnostic: strin
     }
   }
 
+  // A model provider refuses with HTTP 402 (or says so in words) when the
+  // account behind the model connection is out of credits or over its spend
+  // limit. Retrying does not help until someone adds credits or switches model.
+  // A rate limit or a quota setting is not this: those keep the generic
+  // failure, which quotes the error.
+  const outOfCredits = /\bHTTP 402\b|\b402\b.{0,40}(?:payment|credit)|(?:insufficient|out of|no)\s+(?:[\w-]+\s+){0,3}(?:credits?|balance)\b|\bcredit balance\b.{0,20}\btoo low\b|insufficient_quota|payment required/i.test(diagnostic)
+  if (outOfCredits) {
+    return {
+      title: 'The model is out of credits',
+      summary: 'The model provider refused this run because the account behind the model connection has no credits left for it. Add credits to that account or choose another model, then retry from where it failed.',
+      recovery: { label: 'Review model connections', target: 'model-connections' },
+    }
+  }
+
   const unsupportedReasoning = /reasoning[ _-]?(?:effort|setting|parameter|level)/i.test(diagnostic)
     && /unsupported|not supported|does not support|invalid/i.test(diagnostic)
   if (unsupportedReasoning) {
@@ -175,9 +189,12 @@ export function runFailurePresentation(phase: RunFailurePhase, diagnostic: strin
     }
   }
 
+  // Say what failed: a reader should not have to find the error in the
+  // run's details to learn the cause.
+  const reason = technicalDiagnosticExcerpt(diagnostic.split('\n')[0]?.trim() ?? '', 240).text
   return {
     title: 'Run failed',
-    summary: 'Review the run details for more information.',
+    summary: reason ? `The run stopped with: ${reason}` : 'Review the run details for more information.',
   }
 }
 
