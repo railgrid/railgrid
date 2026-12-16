@@ -40,6 +40,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
@@ -65,6 +67,15 @@ type createProjectRequest struct {
 	// creating one: the project claims it (and never deletes it), and its
 	// working copy is loaded from the default branch.
 	ExistingRepositoryRef string `json:"existingRepositoryRef,omitempty"`
+	// turn is the chat turn an agent caller creates the project in, from the
+	// request's ?turn=; never read from the body. It names a person only
+	// once OnBehalf has checked it.
+	turn string
+}
+
+// turnOf is the ?turn= an agent's MCP session forwards to create-project.
+func turnOf(r *http.Request) string {
+	return strings.TrimSpace(r.URL.Query().Get("turn"))
 }
 
 // statusFunc reports a creation step; an error stops the creation (the
@@ -136,6 +147,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request, call verb
 		verbs.WriteError(w, r, call, err)
 		return
 	}
+	req.turn = turnOf(r)
 	created, err := s.create(r.Context(), call, req, nil)
 	if err != nil {
 		verbs.WriteError(w, r, call, err)
@@ -186,6 +198,7 @@ func (s *Server) createProjectStream(w http.ResponseWriter, r *http.Request, cal
 		send("status", map[string]string{"message": message})
 		return r.Context().Err()
 	}
+	req.turn = turnOf(r)
 	created, err := s.create(r.Context(), call, req, status)
 	if err != nil {
 		send("error", map[string]string{"message": err.Error()})
@@ -380,7 +393,7 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	// A Template that runs an add-on (the addon flavours, known by their
 	// schema) makes the project an add-on: it gets its development add-on.
 	if selected != nil && selected.Addon && s.opts.DevelopmentAddon != nil {
-		if err := s.requestDevelopmentAddon(ctx, call, p, status); err != nil {
+		if err := s.requestDevelopmentAddon(ctx, call, p, req.turn, status); err != nil {
 			return nil, err
 		}
 	}
@@ -398,13 +411,31 @@ const developmentAddonWait = 20 * time.Second
 // When it cannot be had (only a workspace admin may ask), the project is
 // kept and says why (addonrequests.DevelopmentAnnotation); the sandbox then
 // generates, builds and tests, and the assistant can ask later.
-func (s *Server) requestDevelopmentAddon(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, status statusFunc) error {
+//
+// An agent creating the project asks for nothing itself: only a person may.
+// When OnBehalf finds the agent acting in a person's live chat turn (turn,
+// from the agent's session), the add-on is asked for as that person, for
+// this project only, and kcp decides whether they may.
+func (s *Server) requestDevelopmentAddon(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, turn string, status statusFunc) error {
 	if err := status.emit("Requesting the project's development add-on"); err != nil {
 		return err
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, developmentAddonWait+5*time.Second)
-	ar, failed := s.opts.DevelopmentAddon(waitCtx, call.Cluster, call.Caller, p)
-	cancel()
+	requester := call.Caller
+	var ar *extensionsv1alpha1.AddonRequest
+	var failed error
+	if isServiceAccount(requester) {
+		person, err := s.personOf(ctx, call, turn)
+		if err != nil {
+			klog.FromContext(ctx).Info("Not asking for a development add-on on an agent's behalf", "project", p.Name, "agent", requester.GetName(), "turn", turn, "reason", err.Error())
+			failed = err
+		}
+		requester = person
+	}
+	if failed == nil {
+		waitCtx, cancel := context.WithTimeout(ctx, developmentAddonWait+5*time.Second)
+		ar, failed = s.opts.DevelopmentAddon(waitCtx, call.Cluster, requester, p)
+		cancel()
+	}
 	if err := recordDevelopmentAddon(ctx, call.Workspace.Client, p, ar, failed); err != nil {
 		return err
 	}
@@ -412,6 +443,32 @@ func (s *Server) requestDevelopmentAddon(ctx context.Context, call verbs.Call, p
 		return status.emit("The project has no development add-on yet: " + problem)
 	}
 	return status.emit("The development add-on " + addonrequests.DevelopmentName(p.Name) + " is asked for; the sandbox serves it once the hub has made it")
+}
+
+// isServiceAccount says whether u is a ServiceAccount, the identity an
+// agent (and any other workload) calls with.
+func isServiceAccount(u user.Info) bool {
+	return u != nil && strings.HasPrefix(u.GetName(), "system:serviceaccount:")
+}
+
+// personOf is the person an agent caller acts for in turn, as OnBehalf
+// checks it. Any failure is addonrequests.ErrNeedsPerson: its detail goes
+// to the log, never to the project.
+func (s *Server) personOf(ctx context.Context, call verbs.Call, turn string) (user.Info, error) {
+	if s.opts.OnBehalf == nil {
+		return nil, fmt.Errorf("%w (no person can be found for an agent here)", addonrequests.ErrNeedsPerson)
+	}
+	if turn == "" {
+		return nil, fmt.Errorf("%w (the request names no chat turn)", addonrequests.ErrNeedsPerson)
+	}
+	person, err := s.opts.OnBehalf(ctx, call.Cluster, call.Caller, turn)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%v)", addonrequests.ErrNeedsPerson, err)
+	}
+	if person == nil || person.GetName() == "" || isServiceAccount(person) {
+		return nil, fmt.Errorf("%w (the turn names no person)", addonrequests.ErrNeedsPerson)
+	}
+	return person, nil
 }
 
 func recordDevelopmentAddon(ctx context.Context, c client.Client, p *appsv1alpha1.Project, ar *extensionsv1alpha1.AddonRequest, failed error) error {

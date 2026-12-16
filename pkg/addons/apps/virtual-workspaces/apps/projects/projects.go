@@ -78,6 +78,12 @@ type Options struct {
 	// the hub has named the add-on (utils/addonrequests EnsureDevelopment).
 	// Nil asks for none: the sandbox then serves nothing.
 	DevelopmentAddon func(ctx context.Context, cluster string, caller user.Info, p *appsv1alpha1.Project) (*extensionsv1alpha1.AddonRequest, error)
+	// OnBehalf is the person an agent caller (a ServiceAccount) acts for in
+	// turn: one of the agent's own chat turns, still running, started by a
+	// person. A project an agent creates there gets its development add-on
+	// asked for as that person, who must be a workspace admin; for nothing
+	// else. Nil, or an error, asks for none on an agent's behalf.
+	OnBehalf func(ctx context.Context, cluster string, caller user.Info, turn string) (user.Info, error)
 }
 
 const (

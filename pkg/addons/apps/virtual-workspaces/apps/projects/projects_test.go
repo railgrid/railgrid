@@ -72,6 +72,8 @@ type fixture struct {
 	checkout  codecommit.Checkout
 	// server is the verbs' server, its follow timeout shortened.
 	server *Server
+	// caller is who calls; nil is "alice".
+	caller user.Info
 }
 
 func (f *fixture) For(_ context.Context, cluster string) (verbs.Workspace, error) {
@@ -146,7 +148,11 @@ func (f *fixture) call(method, resource, name, verb, query, body string, header 
 		r.Header[key] = values
 	}
 	ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{Cluster: testCluster, Group: appsv1alpha1.GroupName, Version: appsv1alpha1.Version, Resource: resource, Name: name, Verb: verb})
-	r = r.WithContext(genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: "alice"}))
+	var caller user.Info = &user.DefaultInfo{Name: "alice"}
+	if f.caller != nil {
+		caller = f.caller
+	}
+	r = r.WithContext(genericapirequest.WithUser(ctx, caller))
 	w := httptest.NewRecorder()
 	f.table.Serve(w, r, f)
 	return w

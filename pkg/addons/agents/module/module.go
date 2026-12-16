@@ -197,6 +197,9 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 	// (mcpserver/selfconfig.go), with its own token.
 	selfReview, _ := hooks.Identities.(engine.AccessReviewer)
 	selfConfigMCP := mcpserver.SelfConfigOptions{Clusters: clusters, Review: selfReview, Turns: turns}
+	// A project an agent creates in a person's chat gets its development
+	// add-on asked for as that person, the same checks of the turn applied.
+	projMod.OnBehalf = selfConfigMCP.PersonOfTurn
 
 	// The MCP App HTML the operator reviewed, by exact digest: the add-on's
 	// own configuration, never a tenant's object. Empty shows no app.

@@ -286,6 +286,11 @@ func Stage(ar *extensionsv1alpha1.AddonRequest) string {
 // the workspace.
 var ErrRefused = errors.New("only an admin of this workspace may ask for an add-on")
 
+// ErrNeedsPerson is an agent asking for an add-on with no person to ask
+// for: an agent never asks for one by itself, only on behalf of a person
+// in whose live chat turn it acts (apps/projects OnBehalf).
+var ErrNeedsPerson = errors.New("an assistant can ask for it only on behalf of the person in its chat, and none was found")
+
 // New is the AddonRequest a person asks for: its author annotation is the
 // person (kcp's admission refuses any other), labelled for the project and
 // stage, and owned by the project when it is its development add-on, so that
@@ -493,8 +498,17 @@ func Record(p *appsv1alpha1.Project, ar *extensionsv1alpha1.AddonRequest, failed
 	problem := ""
 	switch {
 	case failed != nil:
-		problem = "the development add-on was not asked for: " + failed.Error() + "."
-		if errors.Is(failed, ErrRefused) {
+		// A refusal says who may ask, never kcp's RBAC text (identities,
+		// role names): that is for the log the caller keeps.
+		reason := failed.Error()
+		switch {
+		case errors.Is(failed, ErrNeedsPerson):
+			reason = ErrNeedsPerson.Error()
+		case errors.Is(failed, ErrRefused):
+			reason = ErrRefused.Error()
+		}
+		problem = "the development add-on was not asked for: " + reason + "."
+		if errors.Is(failed, ErrRefused) || errors.Is(failed, ErrNeedsPerson) {
 			problem += " The sandbox generates, builds and tests without it; a workspace admin can request or retry it from the project card."
 		}
 	case ar == nil:
