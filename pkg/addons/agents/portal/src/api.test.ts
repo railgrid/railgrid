@@ -169,6 +169,19 @@ describe('identity', () => {
     expect((writes[2].body as { subjects: unknown[] }).subjects).toEqual([existing.subjects[0], sa])
   })
 
+  it('counts only the add-on\'s own workspace role bindings', async () => {
+    const owned = { metadata: { name: 'sa-railgrid-workspace-access', labels: { 'railgrid.ai/owner': 'agents' } }, roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: 'railgrid:workspace-access' }, subjects: [sa] }
+    const byHand = { metadata: { name: 'helper-workspace-tools' }, roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: 'railgrid:workspace-tools' }, subjects: [sa] }
+    const { api } = client(call => {
+      if (call.url.includes('/clusterroles?') || call.url.endsWith('/clusterroles')) return json({ items: [], metadata: {} })
+      if (call.url.includes('/clusterrolebindings?') || call.url.endsWith('/clusterrolebindings')) return json({ items: [owned, byHand], metadata: {} })
+      return json({})
+    })
+    const access = await api.agentAccess(agent)
+    expect(access.workspaceAccess).toBe(true)
+    expect(access.workspaceTools).toBe(false)
+  })
+
   it('reads what the agent holds and revokes it from the shared binding', async () => {
     const roles = { items: [{ metadata: { name: 'ai-use-model-gpt' }, rules: [{ apiGroups: ['ai.railgrid.ai'], resources: ['models'], resourceNames: ['gpt'], verbs: ['use'] }] }], metadata: {} }
     const binding = { metadata: { name: 'ai-use-model-gpt', resourceVersion: '3' }, roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: 'ai-use-model-gpt' }, subjects: [sa] }

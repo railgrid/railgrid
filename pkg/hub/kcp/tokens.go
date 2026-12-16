@@ -71,8 +71,9 @@ const (
 	// workspace holds, and the ClusterRoleBinding that grants it to them: the
 	// APIs of the add-ons bound in it, which is what the tools act on, and
 	// what a client needs to find them. The hub keeps it in step with the
-	// workspace's bindings, like the tenant-admin role.
-	WorkspaceToolsRoleName = "railgrid:workspace-tools"
+	// workspace's bindings, like the tenant-admin role. An Agent with
+	// workspacePermissions Write is bound to it too.
+	WorkspaceToolsRoleName = workloadidentity.WorkspaceToolsRoleName
 
 	// AppBuilderRoleName is the ClusterRole a workspace admin may bind to an
 	// Agent's ServiceAccount so it can create and iterate on development

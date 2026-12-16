@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261216-b3cdb2694.agents.agents.ai.railgrid.ai
+  name: v261216-b3cdb2695.agents.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -519,8 +519,8 @@ spec:
 
                   - Write (the default): railgrid:workspace-tools, every verb of every
                     bound add-on, so the agent can create and change what it is asked
-                    to (a deck, a document, a service). A tool that writes still waits
-                    for approval under autonomy ask.
+                    to (a deck, a document, a service). Whether a call waits for a
+                    person is spec.autonomy's, not this.
                   - Read: railgrid:workspace-access, get, list and watch on every kind
                     of each bound add-on, the call of each one's mcp endpoint and the
                     verbs it marks read-only; a tool that writes is refused.

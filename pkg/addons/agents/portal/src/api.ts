@@ -561,13 +561,21 @@ export class ApiClient {
       if (!preferredName) return names
       return names.sort((a, b) => (a === preferredName ? -1 : b === preferredName ? 1 : 0))
     }
+    // The workspace roles spec.workspacePermissions asks for are the add-on's
+    // own bindings (labelled with its owner label); a binding a person made
+    // is theirs, and does not say whether the spec is in force.
+    const addonBound = (roleName: string): boolean => bindings.some(binding =>
+      Boolean(binding.metadata.labels?.[OWNER_LABEL]) &&
+      binding.roleRef.kind === 'ClusterRole' &&
+      binding.roleRef.name === roleName &&
+      Boolean(subject) && (binding.subjects ?? []).some(item => sameSubject(item, subject!)))
     const appBuilderBindings = findRoleBindings(APP_BUILDER_ROLE, agentAppBuilderGrantName(agent.metadata.name))
     return {
       uses,
       edge: bound(agentEdgeGrantName(agent.metadata.name)),
       edgeManagedBy,
-      workspaceAccess: findRoleBindings(WORKSPACE_ACCESS_ROLE, '').length > 0,
-      workspaceTools: findRoleBindings(WORKSPACE_TOOLS_ROLE, '').length > 0,
+      workspaceAccess: addonBound(WORKSPACE_ACCESS_ROLE),
+      workspaceTools: addonBound(WORKSPACE_TOOLS_ROLE),
       appBuilder: appBuilderBindings.length > 0,
       appBuilderBindings,
     }
