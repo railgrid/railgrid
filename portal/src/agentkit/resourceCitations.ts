@@ -38,6 +38,8 @@ export interface CitedObject {
   namespace?: string
   name: string
   uid: string
+  /** Human-readable title supplied by the tool source (`sources[i].label`). */
+  label?: string
 }
 
 /** A cited object the viewer's console can open. */
@@ -63,6 +65,11 @@ export function objectCitationRef(uid: string): string {
   return hex.length >= 12 ? `o_${hex.slice(0, 12)}` : ''
 }
 
+/** Human-readable name for a cited object: its tool-supplied label, or its resource name. */
+export function citedObjectDisplayName(object: Pick<CitedObject, 'name' | 'label'>): string {
+  return object.label?.trim() || object.name
+}
+
 /**
  * Index evidence by reference. Two different objects behind one reference
  * (a 48-bit prefix collision) make it ambiguous, and it renders as text.
@@ -76,6 +83,7 @@ export function indexCitedObjects(objects: Iterable<CitedObject>): Map<string, C
     const existing = index.get(ref)
     if (existing === undefined) index.set(ref, object)
     else if (existing && existing.uid !== object.uid) index.set(ref, null)
+    else if (existing && object.label && existing.label !== object.label) index.set(ref, { ...existing, label: object.label })
   }
   return index
 }
@@ -220,13 +228,23 @@ export function renderResourceCitations(sanitizedHTML: string, options: RenderRe
 
 function citationLink(cited: CitedResource, text: string): HTMLAnchorElement {
   const link = document.createElement('a')
+  const displayName = citedObjectDisplayName(cited.object)
+  const label = cited.object.label?.trim()
   link.className = 'k-ai-resource-link'
   link.href = cited.href
   link.dataset.railgridCitation = cited.ref
-  link.title = `Open ${cited.label} ${cited.object.name} in ${cited.addonDisplayName}`
+  link.title = `Open ${cited.label} ${displayName} in ${cited.addonDisplayName}`
   // The model chooses the wording, but the link must not claim a different
-  // object than the evidence: keep its text only when it names the object.
-  link.textContent = text.includes(cited.object.name) ? text : cited.object.name
+  // object than the evidence: keep its text only when it names the object
+  // (by label or resource name), upgrading a bare resource name to its label.
+  const trimmed = text.trim()
+  if (label && trimmed === cited.object.name) {
+    link.textContent = label
+  } else if (trimmed.includes(cited.object.name) || (label && trimmed.includes(label))) {
+    link.textContent = text
+  } else {
+    link.textContent = displayName
+  }
   return link
 }
 
@@ -235,10 +253,12 @@ export function citedObjectsFromSources(sources: unknown): CitedObject[] {
   const out: CitedObject[] = []
   if (!Array.isArray(sources)) return out
   for (const source of sources) {
-    const o = source && typeof source === 'object' ? (source as { object?: Partial<CitedObject> }).object : undefined
+    const s = source && typeof source === 'object' ? source as { label?: unknown; object?: Partial<CitedObject> } : undefined
+    const o = s?.object
     if (!o || typeof o !== 'object') continue
     if (typeof o.uid !== 'string' || typeof o.version !== 'string' || typeof o.resource !== 'string' || typeof o.name !== 'string') continue
     if (!o.uid || !o.version || !o.resource || !o.name) continue
+    const label = typeof s?.label === 'string' ? s.label.trim() : ''
     out.push({
       ...(typeof o.group === 'string' && o.group ? { group: o.group } : {}),
       version: o.version,
@@ -246,6 +266,7 @@ export function citedObjectsFromSources(sources: unknown): CitedObject[] {
       ...(typeof o.namespace === 'string' && o.namespace ? { namespace: o.namespace } : {}),
       name: o.name,
       uid: o.uid,
+      ...(label ? { label } : {}),
     })
   }
   return out

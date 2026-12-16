@@ -157,7 +157,11 @@ function send(): void {
         <div class="agents-question-card__questions">
           <fieldset :key="activeQuestion.id" class="agents-question-card__group"
             :disabled="disabled || busy">
-            <legend class="sr-only">{{ activeQuestion.prompt }}</legend>
+            <!-- The prompt is the card's heading; the legend names the group for
+                 assistive tech only. Its own visually-hidden class: the card is
+                 also docked outside .k-ai-message, where the shared .sr-only
+                 rule does not reach and the prompt would show twice. -->
+            <legend class="agents-question-card__sr-only">{{ activeQuestion.prompt }}</legend>
             <fieldset v-if="activeQuestion.options?.length" class="agents-question-card__choices" :disabled="disabled || busy">
               <label v-for="(option, index) in activeQuestion.options" :key="option.label" class="agents-question-card__choice"
                 :class="{ 'is-selected': !customDrafts[activeQuestion.id] && replies[activeQuestion.id] === option.label }">
@@ -225,6 +229,18 @@ function send(): void {
 .agents-question-card__navigation { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .agents-question-card__arrow { display: grid; place-items: center; min-width: 32px; min-height: 32px; padding: 0; }
 .agents-question-card__error { margin: 0; color: var(--color-text-primary); font-size: 13px; }
+.agents-question-card__sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 .agents-question-card__skipped { align-self: center; color: var(--color-text-secondary); font-size: 13px; }
 .agents-question-card__questions { display: grid; gap: 8px; min-width: 0; }
 .agents-question-dock .agents-question-card__questions { max-block-size: 42dvh; overflow: auto; padding: 3px; }

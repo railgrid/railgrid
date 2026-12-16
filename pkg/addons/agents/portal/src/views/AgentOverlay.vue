@@ -17,6 +17,7 @@ import type { ApiClient } from '../api'
 import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
 import ThreadsZeroAgentsState from '../components/ThreadsZeroAgentsState.vue'
 import { latestSessionForProject } from '../projectAffinity'
+import { forgetOverlayThread, readOverlayThread, writeOverlayThread } from '../overlayThreadMemory'
 import { listSessionsWithTargetCount } from '../sessionPagination'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
@@ -48,7 +49,18 @@ const agentDisplayName = computed(() => {
   return found?.spec.displayName || found?.metadata.name || agent.value
 })
 const { readiness, rearm: rearmReadiness } = useAgentReadiness(() => props.store, () => props.api, () => agent.value)
-const threadID = ref<string>()
+// The chat last open here for this workspace, person and agent
+// (overlayThreadMemory.ts): reopening continues it. A project overlay finds
+// its project's chat instead, and a draft or home send starts a new one.
+const memoryUserKey = computed(() => props.ctx?.user?.id || props.ctx?.user?.email || '')
+function rememberedThread(name: string): string | undefined {
+  if (!name || activeProject.value || overlay.value?.pendingSend || overlay.value?.pendingDraft) return undefined
+  return readOverlayThread(props.api?.cluster ?? '', memoryUserKey.value, name) || undefined
+}
+function rememberThread(name: string, id: string): void {
+  writeOverlayThread(props.api?.cluster ?? '', memoryUserKey.value, name, id)
+}
+const threadID = ref<string | undefined>(rememberedThread(agent.value))
 const activeSessionTitle = ref('')
 const chatsOpen = ref(false)
 const agentMenuOpen = ref(false)
@@ -84,7 +96,7 @@ let bootstrapSeq = 0
 let unmounted = false
 let projectLookupSeq = 0
 watch(agent, nextAgent => {
-  threadID.value = undefined
+  threadID.value = rememberedThread(nextAgent)
   activeSessionTitle.value = ''
   chatsOpen.value = false
   agentMenuOpen.value = false
@@ -103,11 +115,22 @@ watch(agent, nextAgent => {
   }
 })
 watch(activeProject, () => {
-  threadID.value = undefined
+  threadID.value = rememberedThread(agent.value)
   activeSessionTitle.value = ''
   chatsOpen.value = false
   agentMenuOpen.value = false
 })
+watch(
+  [() => props.api?.cluster ?? '', memoryUserKey],
+  ([cluster, user], [prevCluster, prevUser]) => {
+    if (cluster === prevCluster && user === prevUser) return
+    if (!cluster && !user) return
+    if (threadID.value || chatVisibilityState.value.persisted || chatVisibilityState.value.busy || chatVisibilityState.value.hasAttachments) return
+    if (activeProject.value || overlay.value?.pendingSend || overlay.value?.pendingDraft) return
+    const remembered = rememberedThread(agent.value)
+    if (remembered) threadID.value = remembered
+  },
+)
 watch(chatsOpen, () => {
   agentMenuOpen.value = false
 })
@@ -430,12 +453,23 @@ function startNewChat(): void {
   agentMenuOpen.value = false
   threadID.value = undefined
   activeSessionTitle.value = ''
+  if (agent.value) rememberThread(agent.value, '')
   chatRef.value?.startNewChat()
 }
 
 function onSessionChange(info: { id: string; title: string }): void {
   activeSessionTitle.value = info.id ? info.title : ''
   threadID.value = info.id || undefined
+  if (info.id && agent.value) rememberThread(agent.value, info.id)
+}
+
+// The chat could not be opened: deleted, or not visible to this person. A
+// remembered chat is forgotten and the overlay starts a new one.
+function onSessionUnavailable(id: string): void {
+  if (agent.value) forgetOverlayThread(props.api?.cluster ?? '', memoryUserKey.value, agent.value, id)
+  if (threadID.value !== id) return
+  threadID.value = undefined
+  activeSessionTitle.value = ''
 }
 
 // Consume live drafts (askAssistant) and home-composer sends without remounting.
@@ -669,6 +703,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       :page-context="pageContext"
       @not-ready="rearmReadiness"
       @session-change="onSessionChange"
+      @session-unavailable="onSessionUnavailable"
       @visibility-state="chatVisibilityState = $event"
       @project-updated="onProjectUpdated"
       @navigate="onNavigate"

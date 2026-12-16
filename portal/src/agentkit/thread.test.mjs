@@ -230,6 +230,9 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
   const markdownSrc = await readFile(path.join(here, 'AgentMarkdown.vue'), 'utf8')
   assert.doesNotMatch(markdownSrc, /citationIndex\.size > 0/, 'AgentMarkdown must always run renderAssistantReply to downgrade unverified #resource= links')
 
+  const refsSrc = await readFile(path.join(here, 'AIResourceReferences.vue'), 'utf8')
+  assert.match(refsSrc, /citedObjectDisplayName\(ref\.object\)/, 'AIResourceReferences must display tool-supplied labels before falling back to raw resource names')
+
   const threadSrc = await readFile(path.join(here, 'AgentThread.vue'), 'utf8')
   assert.match(threadSrc, /activeSetter !== nextSetter/, 'AgentThread createContextToggle must compare setter identity across shallow context clones')
   assert.match(threadSrc, /props\.thread\.state\.value\.version/, 'AgentThread auto-scroll should track state.version')

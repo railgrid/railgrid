@@ -117,4 +117,19 @@ describe('sessionPagination', () => {
     expect(cancellable).toHaveBeenCalledTimes(1)
     expect(cancelled.items.map(s => s.id)).toEqual(['sq-x'])
   })
+
+  it('always fetches the first page even when shouldContinue is false at call time', async () => {
+    // AgentChat starts its first load during setup, before it is mounted, when
+    // its authority guard still reports "not current". The first page must
+    // still be requested, or the chat list stays empty until a turn ends.
+    const sessions = vi.fn(async () => ({ items: [makeSession('t-1')], continue: 'next' }))
+    const res = await listSessionsWithTargetCount({ sessions }, 'helper', {
+      targetPrimaryCount: 10,
+      pageSize: 1,
+      shouldContinue: () => false,
+    })
+    expect(sessions).toHaveBeenCalledTimes(1)
+    expect(res.items.map(s => s.id)).toEqual(['t-1'])
+    expect(res.hasMore).toBe(true)
+  })
 })
