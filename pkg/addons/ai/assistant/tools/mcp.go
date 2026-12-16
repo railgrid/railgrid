@@ -94,6 +94,10 @@ type MCP struct {
 	// add-on endpoints should populate this; external ToolConnection MCP
 	// servers leave it empty so they cannot inject workspace resource citations.
 	AllowedSourceGroups []string
+	// NoRoots leaves out the client's roots capability. Playwright MCP asks
+	// a client that offers roots for them on its first tool call, which
+	// stalls without the standalone SSE stream this client does not open.
+	NoRoots bool
 }
 
 // WorkspaceMCPEndpoint is the URL of an add-on's workspace mcp resource,
@@ -169,7 +173,11 @@ func (m MCP) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 		watched.Transport = refused
 		httpClient = &watched
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "railgrid-assistant", Version: "v1"}, nil)
+	var clientOptions *mcp.ClientOptions
+	if m.NoRoots {
+		clientOptions = &mcp.ClientOptions{Capabilities: &mcp.ClientCapabilities{}}
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "railgrid-assistant", Version: "v1"}, clientOptions)
 	// The session outlives openCtx: the SDK detaches its connection from the
 	// context it connects with.
 	openCtx, cancel := context.WithTimeout(ctx, mcpOpenTimeout)
