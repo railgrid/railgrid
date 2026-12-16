@@ -12,7 +12,21 @@ describe('runFailurePresentation', () => {
   it('does not misclassify unrelated tool busy errors as harness capacity', () => {
     expect(runFailurePresentation('failed', 'tool failed: database is locked (busy)')).toEqual({
       title: 'Run failed',
-      summary: 'Review the run details for more information.',
+      summary: 'The run stopped with: tool failed: database is locked (busy)',
     })
+  })
+
+  it('names an out-of-credits model refusal and points at model connections', () => {
+    const p = runFailurePresentation('failed', 'railgrid: model API HTTP 402 402: This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.')
+    expect(p.title).toBe('The model is out of credits')
+    expect(p.recovery?.target).toBe('model-connections')
+  })
+
+  it('falls back to the generic summary without a diagnostic', () => {
+    expect(runFailurePresentation('failed', '').summary).toBe('Review the run details for more information.')
+  })
+
+  it('redacts secrets in the fallback summary', () => {
+    expect(runFailurePresentation('failed', 'upstream said Authorization: Bearer abcdefghijklmnop').summary).not.toContain('abcdefghijklmnop')
   })
 })
