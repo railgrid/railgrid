@@ -158,8 +158,9 @@ type Store interface {
 	// Events: the journal clients replay.
 
 	// AppendEvent allocates the next event sequence and wakes the session's
-	// watchers. An item.completed event prunes the item's item.delta events
-	// in the same write.
+	// watchers. An item.updated event supersedes any prior item.updated event
+	// for the same item, and an item.completed event prunes the item's
+	// item.delta and item.updated events in the same write.
 	AppendEvent(ctx context.Context, event assistant.Event) (assistant.Event, error)
 	// ListEvents returns up to limit events after the sequence.
 	ListEvents(ctx context.Context, cluster, sessionID string, after int64, limit int) ([]assistant.Event, error)

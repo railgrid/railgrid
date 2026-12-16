@@ -58,14 +58,15 @@ const sections = computed(() => {
     items.push(item)
     groups.set(heading, items)
   }
-  const suggested = [...groups].map(([heading, items], index) => ({
-    existing: false, items, heading, id: `${suggestedHeadingID}-${index}`,
-  }))
+  const suggested = [...groups].map(([heading, items], index) => {
+    const badge = items.find(item => item.groupBadge !== undefined)?.groupBadge
+    return { existing: false, items, heading, badge, id: `${suggestedHeadingID}-${index}` }
+  })
   if (!suggested.length && !props.existingTabs.length) {
-    suggested.push({ existing: false, items: [], heading: props.suggestedHeading, id: suggestedHeadingID })
+    suggested.push({ existing: false, items: [], heading: props.suggestedHeading, badge: undefined, id: suggestedHeadingID })
   }
   return [
-    ...(props.existingTabs.length ? [{ existing: true, items: props.existingTabs, heading: props.existingHeading, id: existingHeadingID }] : []),
+    ...(props.existingTabs.length ? [{ existing: true, items: props.existingTabs, heading: props.existingHeading, badge: undefined, id: existingHeadingID }] : []),
     ...suggested,
   ]
 })
@@ -106,13 +107,17 @@ function updateQuery(event: Event): void {
     </div>
 
     <section v-for="section in sections" :key="section.id" class="k-ai-launcher__section" :aria-labelledby="section.id">
-      <h3 :id="section.id">{{ section.heading }}</h3>
+      <h3 :id="section.id" class="k-ai-launcher__heading">
+        <span>{{ section.heading }}</span>
+        <span v-if="section.badge !== undefined" class="k-ai-launcher__badge">{{ section.badge }}</span>
+      </h3>
       <button
         v-for="item in section.items"
         :key="item.id"
         type="button"
         class="k-ai-launcher__card"
-        :class="{ 'k-ai-launcher__card--existing': section.existing }"
+        :class="{ 'k-ai-launcher__card--existing': section.existing, 'k-ai-launcher__card--indented': (item.indent ?? 0) > 0 }"
+        :style="item.indent ? { '--k-launcher-indent': String(item.indent) } : undefined"
         :aria-label="`Open ${item.title}`"
         :data-k-workbench-launcher-existing="section.existing ? item.id : undefined"
         :data-k-workbench-launcher-option="section.existing ? undefined : item.id"
@@ -120,7 +125,7 @@ function updateQuery(event: Event): void {
       >
         <span class="k-ai-launcher__icon">
           <img v-if="item.iconURL" :src="item.iconURL" alt="" />
-          <component :is="item.icon || PanelRight" v-else :stroke-width="1.75" aria-hidden="true" />
+          <component :is="item.icon || PanelRight" v-else :class="item.iconClass" :stroke-width="1.75" aria-hidden="true" />
         </span>
         <span class="k-ai-launcher__copy">
           <strong>{{ item.title }}</strong>

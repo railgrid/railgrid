@@ -532,8 +532,9 @@ export { pendingIsQuestion } from '@portal/agentkit/thread/types'
 export type {
   AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall,
   EventType, Item, ItemStatus, ItemType, PendingApproval, QuestionAnswers,
-  QuestionReply, Request, Session, SessionEvent, SessionSnapshot, ToolApp,
-  ToolCall, ToolUI, ToolUIPlacement, Turn, TurnStatus, TurnUsage, Usage,
+  QuestionReply, Request, Session, SessionEvent, SessionSnapshot, SubagentCall,
+  SubagentStatus, SubagentStep, SubagentTurn, ToolApp, ToolCall, ToolUI, ToolUIPlacement, Turn,
+  TurnStatus, TurnUsage, Usage,
 } from '@portal/agentkit/thread/types'
 
 // ---- formatting (the v1 helpers) ---------------------------------------------

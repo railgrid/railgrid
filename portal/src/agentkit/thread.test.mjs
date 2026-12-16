@@ -258,8 +258,10 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 84\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*84;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 85\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*85;/)
+  assert.match(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow:\s*visible;/)
+  assert.doesNotMatch(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow-x:\s*auto/)
   assert.match(threadCss, /\.k-ai-thread-workspace--full-bleed\b/)
   assert.match(threadCss, /\.k-ai-picker-popover\b/)
   assert.match(threadCss, /\.k-ai-dialog\b/)
@@ -273,4 +275,227 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
   assert.equal(threadView.sessionDisplayTitle({ title: '  Daily brief  ' }), 'Daily brief')
   assert.equal(threadView.sessionDisplayTitle({ title: '   ' }), 'New chat')
   assert.equal(threadView.sessionDisplayTitle(undefined, 'Fallback'), 'Fallback')
+})
+
+test('reducer folds item.updated, extracts top-level and grandchild subagents, and markdown resolves conversation:// links safely', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s1')
+  reducer.applyEvent(state, {
+    sessionID: 's1', seq: 1, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.started', createdAt: '2026-12-16T00:00:01Z',
+    data: {
+      item: {
+        cluster: 'c1', sessionID: 's1', seq: 1, id: 'sa-t1-sub1', turnID: 't1', type: 'subagent', status: 'in_progress',
+        createdAt: '2026-12-16T00:00:01Z', updatedAt: '2026-12-16T00:00:01Z',
+        data: { id: 'sub1', role: 'Researcher', agentType: 'research', status: 'running', prompt: 'Check README' },
+      },
+    },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's1', seq: 2, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.updated', createdAt: '2026-12-16T00:00:02Z',
+    data: {
+      item: {
+        cluster: 'c1', sessionID: 's1', seq: 1, id: 'sa-t1-sub1', turnID: 't1', type: 'subagent', status: 'in_progress',
+        createdAt: '2026-12-16T00:00:01Z', updatedAt: '2026-12-16T00:00:02Z',
+        data: {
+          id: 'sub1', conversationID: 'conv-1', role: 'Researcher', agentType: 'research', status: 'running',
+          steps: [{ id: 'tc-1', kind: 'tool', name: 'read_file', status: 'in_progress' }],
+        },
+      },
+    },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's1', seq: 3, turnID: 't1', itemID: 'sa-t1-sub2', type: 'item.completed', createdAt: '2026-12-16T00:00:03Z',
+    data: {
+      item: {
+        cluster: 'c1', sessionID: 's1', seq: 2, id: 'sa-t1-sub2', turnID: 't1', type: 'subagent', status: 'completed',
+        content: 'Nested ok', createdAt: '2026-12-16T00:00:03Z', updatedAt: '2026-12-16T00:00:03Z',
+        data: { id: 'sub2', parentSubagentID: 'sub1', role: 'Grandchild', status: 'completed', final: 'Nested ok' },
+      },
+    },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's1', seq: 4, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.completed', createdAt: '2026-12-16T00:00:04Z',
+    data: {
+      item: {
+        cluster: 'c1', sessionID: 's1', seq: 1, id: 'sa-t1-sub1', turnID: 't1', type: 'subagent', status: 'completed',
+        content: 'Done!', createdAt: '2026-12-16T00:00:01Z', updatedAt: '2026-12-16T00:00:04Z',
+        data: {
+          id: 'sub1', conversationID: 'conv-1', role: 'Researcher', agentType: 'research', status: 'completed',
+          steps: [{ id: 'tc-1', kind: 'tool', name: 'read_file', status: 'completed', result: 'hi', durationMs: 42 }],
+          final: 'Done!', durationMs: 3000,
+        },
+      },
+    },
+  })
+
+  const subs = reducer.subagentsOf(state)
+  assert.equal(subs.length, 2)
+  assert.equal(subs[0].status, 'completed')
+  assert.equal(subs[0].conversationID, 'conv-1')
+  assert.equal(subs[0].durationMS, 3000)
+  assert.equal(subs[0].steps[0].durationMS, 42)
+  assert.equal(subs[1].parentSubagentID, 'sub1')
+
+  // Grandchild sub2 is omitted from the root turn trace (shown inside sub1 & launcher).
+  const messages = reducer.project(state)
+  const assistant = messages.find(m => m.role === 'assistant')
+  assert.ok(assistant)
+  assert.equal(assistant.progress.trace.length, 1)
+  assert.equal(assistant.progress.trace[0].kind, 'subagent')
+  assert.equal(assistant.progress.trace[0].subagent.id, 'sub1')
+
+  const markdownSrc = await readFile(path.join(here, 'markdown.ts'), 'utf8')
+  assert.match(markdownSrc, /removeAttribute\('data-railgrid-subagent'\)/)
+  assert.match(markdownSrc, /classList\.remove\('k-ai-subagent-link'\)/)
+  assert.match(markdownSrc, /rewriteConversationLinks/)
+  assert.match(markdownSrc, /wrapScrollableTables/)
+
+  const cssSrc = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
+  const cardIdx = cssSrc.indexOf('.k-ai-launcher__card {')
+  const indentedIdx = cssSrc.indexOf('.k-ai-launcher__card--indented {')
+  assert.ok(cardIdx >= 0 && indentedIdx > cardIdx, '.k-ai-launcher__card--indented must follow .k-ai-launcher__card')
+  assert.match(cssSrc, /\.k-ai-prose \.k-ai-table-scroll\s*\{/)
+  assert.match(cssSrc, /\.k-ai-prose img\s*\{\s*max-width:\s*100%;/)
+})
+
+test('reducer normalizes multi-turn alias IDs, clears stale error/inferred, and nests cross-turn grandchildren', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-multi')
+  // Turn 1 fails with an error and inferred: true, under ID toolu_1 and conversationID conv-1.
+  reducer.applyEvent(state, {
+    sessionID: 's-multi', seq: 1, turnID: 't1', itemID: 'sa-t1-toolu1', type: 'item.completed', createdAt: '2026-12-16T00:00:01Z',
+    data: {
+      item: {
+        cluster: 'c1', sessionID: 's-multi', seq: 1, id: 'sa-t1-toolu1', turnID: 't1', type: 'subagent', status: 'failed',
+        content: 'timeout', createdAt: '2026-12-16T00:00:01Z', updatedAt: '2026-12-16T00:00:02Z',
+        data: { id: 'toolu_1', conversationID: 'conv-1', role: 'Researcher', status: 'failed', error: 'timeout', inferred: true },
+      },
+    },
+  })
+  // Turn 2 resumes via SendMessage using new alias ID toolu_2 and conversationID conv-1, succeeding cleanly.
+  reducer.applyEvent(state, {
+    sessionID: 's-multi', seq: 2, turnID: 't2', itemID: 'sa-t2-toolu2', type: 'item.completed', createdAt: '2026-12-16T00:00:03Z',
+    data: {
+      item: {
+        cluster: 'c1', sessionID: 's-multi', seq: 2, id: 'sa-t2-toolu2', turnID: 't2', type: 'subagent', status: 'completed',
+        content: 'Recovered', createdAt: '2026-12-16T00:00:03Z', updatedAt: '2026-12-16T00:00:04Z',
+        data: { id: 'toolu_2', conversationID: 'conv-1', role: 'Subagent', status: 'completed', final: 'Recovered' },
+      },
+    },
+  })
+  // Grandchild spawned inside Turn 2 references alias ID toolu_2 as parentSubagentID.
+  reducer.applyEvent(state, {
+    sessionID: 's-multi', seq: 3, turnID: 't2', itemID: 'sa-t2-grand', type: 'item.completed', createdAt: '2026-12-16T00:00:04Z',
+    data: {
+      item: {
+        cluster: 'c1', sessionID: 's-multi', seq: 3, id: 'sa-t2-grand', turnID: 't2', type: 'subagent', status: 'completed',
+        content: 'Sub ok', createdAt: '2026-12-16T00:00:04Z', updatedAt: '2026-12-16T00:00:05Z',
+        data: { id: 'grand-1', parentSubagentID: 'toolu_2', role: 'Child Worker', status: 'completed', final: 'Sub ok' },
+      },
+    },
+  })
+
+  const subs = reducer.subagentsOf(state)
+  assert.equal(subs.length, 2)
+  assert.equal(subs[0].id, 'toolu_1')
+  assert.equal(subs[0].status, 'completed')
+  assert.equal(subs[0].error, undefined, 'stale error from Turn 1 must be cleared on Turn 2')
+  assert.equal(subs[0].inferred, undefined, 'stale inferred flag from Turn 1 must be cleared on Turn 2')
+  assert.equal(subs[1].parentSubagentID, 'toolu_1', 'grandchild parentSubagentID must normalize to canonical toolu_1')
+
+  const messages = reducer.project(state)
+  const turn2Assistant = messages.filter(m => m.role === 'assistant')[1]
+  assert.ok(turn2Assistant)
+  assert.equal(turn2Assistant.progress.trace.length, 1, 'grandchild must not leak into Turn 2 root trace')
+  assert.equal(turn2Assistant.progress.trace[0].subagent.id, 'toolu_1', 'Turn 2 row must click-target canonical toolu_1')
+})
+
+test('reducer unwraps Claude hand-back trailers and merges multi-turn subagents cleanly', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const cleaned = reducer.cleanSubagentFinal(
+    `<tools-used-before-summary>Bash</tools-used-before-summary>\n  \n[Subagent hand-back] The text below is the final report of a subagent this session delegated to. The report follows:\n  I'm a subagent, and \`date -u\` printed: Wed Dec 16 02:13:14 UTC 2026.\nagentId: a9a2e3eb862e76305 (use SendMessage with to: 'a9a2e3eb862e76305')\n<usage>subagent_tokens: 10907\ntool_uses: 1\nduration_ms: 2183</usage>`,
+  )
+  assert.equal(cleaned.text, "I'm a subagent, and `date -u` printed: Wed Dec 16 02:13:14 UTC 2026.")
+  assert.equal(cleaned.conversationID, 'a9a2e3eb862e76305')
+  assert.equal(cleaned.durationMS, 2183)
+
+  const state = reducer.emptyChatState('s2')
+  reducer.applyEvent(state, {
+    sessionID: 's2', seq: 1, turnID: 't1', itemID: 'sa-t1-toolu1', type: 'item.completed', createdAt: '2026-12-16T02:13:13Z',
+    data: {
+      item: {
+        cluster: 'c1', sessionID: 's2', seq: 1, id: 'sa-t1-toolu1', turnID: 't1', type: 'subagent', status: 'completed',
+        createdAt: '2026-12-16T02:13:13Z', updatedAt: '2026-12-16T02:13:15Z',
+        data: {
+          id: 'toolu1', role: 'Prove subagent spawning', agentType: 'general-purpose', status: 'completed',
+          prompt: 'Run date', durationMs: 2194,
+          steps: [{ id: 'b1', kind: 'tool', name: 'Bash', status: 'completed', result: 'Wed' }],
+          final: `<tools-used-before-summary>Bash</tools-used-before-summary>\n[Subagent hand-back] The report follows:\n  I ran date.\nagentId: a9a2e3eb862e76305\n<usage>duration_ms: 2183</usage>`,
+        },
+      },
+    },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's2', seq: 2, turnID: 't2', itemID: 'sa-t2-toolu1', type: 'item.completed', createdAt: '2026-12-16T02:13:43Z',
+    data: {
+      item: {
+        cluster: 'c1', sessionID: 's2', seq: 2, id: 'sa-t2-toolu1', turnID: 't2', type: 'subagent', status: 'completed',
+        createdAt: '2026-12-16T02:13:43Z', updatedAt: '2026-12-16T02:13:57Z',
+        data: {
+          id: 'toolu1', role: 'Subagent', status: 'completed', inferred: true, durationMs: 13500,
+          steps: [{ id: 'b2', kind: 'tool', name: 'Bash', status: 'completed', result: 'README.md' }],
+          final: 'Railgrid is an open-source control plane.',
+        },
+      },
+    },
+  })
+
+  const subs = reducer.subagentsOf(state)
+  assert.equal(subs.length, 1)
+  assert.equal(subs[0].role, 'Prove subagent spawning')
+  assert.equal(subs[0].agentType, 'general-purpose')
+  assert.equal(subs[0].conversationID, 'a9a2e3eb862e76305')
+  assert.equal(subs[0].steps.length, 2)
+  assert.equal(subs[0].turns.length, 2)
+  assert.equal(subs[0].turns[0].final, 'I ran date.')
+  assert.equal(subs[0].turns[1].final, 'Railgrid is an open-source control plane.')
+  assert.equal(subs[0].durationMS, 15694)
+
+  const messages = reducer.project(state)
+  const turn2Assistant = messages.filter(m => m.role === 'assistant')[1]
+  assert.ok(turn2Assistant)
+  assert.equal(turn2Assistant.progress.trace[0].kind, 'subagent')
+  assert.equal(turn2Assistant.progress.trace[0].subagent.role, 'Prove subagent spawning')
+  assert.equal(turn2Assistant.progress.trace[0].subagent.agentType, 'general-purpose')
+})
+
+test('projectTurn preserves full alias set across Turn 3+ without leaking grandchildren or splitting rows', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s3')
+  // Turn 1 starts toolu_1 with conv-1.
+  reducer.applyEvent(state, {
+    sessionID: 's3', seq: 1, turnID: 't1', itemID: 'sa-t1-toolu1', type: 'item.completed', createdAt: '2026-12-16T00:00:01Z',
+    data: { item: { cluster: 'c1', sessionID: 's3', seq: 1, id: 'sa-t1-toolu1', turnID: 't1', type: 'subagent', status: 'completed', data: { id: 'toolu_1', conversationID: 'conv-1', role: 'Planner', status: 'completed' } } },
+  })
+  // Turn 2 resumes via alias toolu_2 (same conv-1).
+  reducer.applyEvent(state, {
+    sessionID: 's3', seq: 2, turnID: 't2', itemID: 'sa-t2-toolu2', type: 'item.completed', createdAt: '2026-12-16T00:00:02Z',
+    data: { item: { cluster: 'c1', sessionID: 's3', seq: 2, id: 'sa-t2-toolu2', turnID: 't2', type: 'subagent', status: 'completed', data: { id: 'toolu_2', conversationID: 'conv-1', role: 'Subagent', status: 'completed' } } },
+  })
+  // Turn 3 has an in_progress item using alias toolu_2 without conversationID yet, plus a grandchild pointing to parent toolu_2.
+  reducer.applyEvent(state, {
+    sessionID: 's3', seq: 3, turnID: 't3', itemID: 'sa-t3-toolu2', type: 'item.started', createdAt: '2026-12-16T00:00:03Z',
+    data: { item: { cluster: 'c1', sessionID: 's3', seq: 3, id: 'sa-t3-toolu2', turnID: 't3', type: 'subagent', status: 'in_progress', data: { id: 'toolu_2', role: 'Subagent', status: 'running' } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's3', seq: 4, turnID: 't3', itemID: 'sa-t3-grand', type: 'item.completed', createdAt: '2026-12-16T00:00:04Z',
+    data: { item: { cluster: 'c1', sessionID: 's3', seq: 4, id: 'sa-t3-grand', turnID: 't3', type: 'subagent', status: 'completed', data: { id: 'grand-3', parentSubagentID: 'toolu_2', role: 'Nested', status: 'completed' } } },
+  })
+
+  const messages = reducer.project(state)
+  const turn3Assistant = messages.filter(m => m.role === 'assistant')[2]
+  assert.ok(turn3Assistant)
+  assert.equal(turn3Assistant.progress.trace.length, 1, 'grandchild referencing Turn 2 alias must not leak into Turn 3 root trace')
+  assert.equal(turn3Assistant.progress.trace[0].subagent.id, 'toolu_1', 'Turn 3 alias row must normalize to canonical toolu_1')
+  assert.equal(turn3Assistant.progress.trace[0].subagent.role, 'Planner')
 })

@@ -26,11 +26,14 @@ import {
   createDefaultAgentWorkbenchState,
   enrichWorkbenchForProject,
   isProjectWorkbenchTab,
+  isSubagentTab,
   openAgentWorkbenchLauncher,
   openAgentWorkbenchTab,
+  openSubagentTab,
   reorderAgentWorkbenchTab,
   selectAgentWorkbenchLauncherTab,
   stripProjectWorkbenchTabs,
+  stripSubagentTabs,
   type AgentWorkbenchBuiltInTab,
   type AgentWorkbenchState,
   type AgentWorkbenchTabDropPlacement,
@@ -38,7 +41,7 @@ import {
   type ProjectBuiltInTab,
 } from '../agent-workbench'
 import type { AppStore } from '../store'
-import { isReady } from '../types'
+import { isReady, type SubagentCall } from '../types'
 import { sameDeleteTarget } from '../vue/tableDeletion'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import { useAgentReadiness } from '../vue/agentReadiness'
@@ -46,6 +49,7 @@ import Activity from './Activity.vue'
 import AgentChat from './AgentChat.vue'
 import AgentConfig from './AgentConfig.vue'
 import AgentSkillsWorkbench from './AgentSkillsWorkbench.vue'
+import SubagentWorkbenchView from '../components/SubagentWorkbenchView.vue'
 import AgentWorkbench from './AgentWorkbench.vue'
 import AgentWorkbenchHeader from './AgentWorkbenchHeader.vue'
 import AgentWorkbenchLauncher from './AgentWorkbenchLauncher.vue'
@@ -84,6 +88,7 @@ const revision = useStoreRevision(() => props.store)
 const chatView = ref<{ startNewChat: () => void; setSessionProject: (projectName: string | null) => Promise<void> } | null>(null)
 const projectsList = computed(() => { revision.value; return props.store.projects.data })
 const activeSessionID = ref(props.threadId || '')
+const activeThreadSubagents = ref<SubagentCall[]>([])
 const pendingProject = ref(props.newInProject || props.initialProject || '')
 const sessionProjectName = ref('')
 const projectRefreshTick = ref(0)
@@ -172,6 +177,7 @@ const configMounted = ref(initialTab === 'config' || initialTab === 'automation'
 const runsMounted = ref(initialTab === 'runs')
 const skillsMounted = ref(false)
 const workbenchTab = computed(() => workbench.value.activeTabID)
+const openSubagentTabs = computed(() => workbench.value.tabs.filter(isSubagentTab))
 
 async function resolveProjectEntryThread(): Promise<void> {
   if (props.newInProject) {
@@ -241,7 +247,14 @@ watch(activeProjectName, (next, prev) => {
 })
 
 function onSessionChange(info: { id: string; title: string }): void {
+  const prevSessionID = activeSessionID.value
   activeSessionID.value = info.id
+  if (info.id !== prevSessionID) {
+    workbench.value = stripSubagentTabs(workbench.value, info.id || undefined)
+    if (prevSessionID || !info.id) {
+      activeThreadSubagents.value = []
+    }
+  }
   if (resolvingProjectEntry.value) return
   if (info.id && pendingProject.value) {
     const boundHere = getSessionProjectCache(props.api.cluster, props.name, info.id) || sessionProjectName.value
@@ -251,6 +264,46 @@ function onSessionChange(info: { id: string; title: string }): void {
       pendingProject.value = ''
     }
   }
+}
+
+function onSubagentsChange(items: SubagentCall[]): void {
+  activeThreadSubagents.value = items
+  if (!items.length) return
+  const byID = new Map(items.map(item => [item.id, item]))
+  let changed = false
+  const nextTabs = workbench.value.tabs.map(tab => {
+    if (tab.kind !== 'subagent' || !tab.subagent) return tab
+    const fresh = byID.get(tab.subagent.subagentId)
+    if (!fresh || fresh.role === tab.title) return tab
+    changed = true
+    return { ...tab, title: fresh.role, subagent: { ...tab.subagent, title: fresh.role } }
+  })
+  if (changed) workbench.value = { ...workbench.value, tabs: nextTabs }
+}
+
+function openSubagentByID(subagentID: string): void {
+  const parentSessionId = activeSessionID.value
+  if (!parentSessionId) return
+  const match = activeThreadSubagents.value.find(item => item.id === subagentID || item.conversationID === subagentID)
+  if (!match) return
+  workbenchExplicitlyOpened.value = true
+  workbench.value = openSubagentTab(workbench.value, {
+    parentSessionId,
+    subagentId: match.id,
+    title: match.role,
+  })
+  workspace.value?.open()
+  workspaceOpen.value = true
+}
+
+function resolveSubagentForTab(tab: { subagent?: { subagentId: string } }): SubagentCall | null {
+  const id = tab.subagent?.subagentId
+  if (!id) return null
+  return activeThreadSubagents.value.find(item => item.id === id) ?? null
+}
+
+function childSubagentsOf(parentSubagentID: string): SubagentCall[] {
+  return activeThreadSubagents.value.filter(item => item.parentSubagentID === parentSubagentID)
 }
 
 function onSessionProject(projectName: string): void {
@@ -535,6 +588,8 @@ async function remove(): Promise<void> {
                 @create-in-project="startThreadInProject"
                 @navigate="handleChildNavigate"
                 @open-skills="openSkillsTab"
+                @open-subagent="openSubagentByID"
+                @subagents-change="onSubagentsChange"
               >
                 <template #leading>
                   <ResourceBackLink
@@ -624,7 +679,7 @@ async function remove(): Promise<void> {
               />
             </template>
             <template #workbench>
-              <AgentWorkbench :active="workbenchTab" :has-project="!!activeProjectName">
+              <AgentWorkbench :active="workbenchTab" :has-project="!!activeProjectName" :subagent-tabs="openSubagentTabs">
                 <template v-if="activeProjectName" #preview>
                   <ProjectPreviewPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'preview'" :refresh-tick="projectRefreshTick" @open-tab="selectWorkbenchTab($event as WorkbenchTab)" />
                 </template>
@@ -686,13 +741,34 @@ async function remove(): Promise<void> {
                 <template #skills>
                   <AgentSkillsWorkbench v-if="skillsMounted" :store="store" :api="api" :name="name" :active="workspaceOpen && workbenchTab === 'skills'" :requested-skill="requestedSkill" @requested-skill-handled="nonce => { if (requestedSkill?.nonce === nonce) requestedSkill = null }" />
                 </template>
+                <template #subagent="{ tab }">
+                  <SubagentWorkbenchView
+                    v-if="resolveSubagentForTab(tab)"
+                    :subagent="resolveSubagentForTab(tab)!"
+                    :child-subagents="childSubagentsOf(resolveSubagentForTab(tab)!.id)"
+                    :all-subagents="activeThreadSubagents"
+                    @open-subagent="openSubagentByID"
+                  />
+                  <div v-else class="agents-genui-empty">Loading subagent…</div>
+                </template>
                 <template #launcher>
                   <AgentWorkbenchLauncher
                     :tabs="workbench.tabs"
                     :active="workbenchTab === 'launcher'"
                     :project-name="activeProjectName || undefined"
                     :agent-name="title"
+                    :subagents="activeThreadSubagents.map(sub => ({
+                      id: sub.id,
+                      parentSubagentID: sub.parentSubagentID,
+                      role: sub.role,
+                      agentType: sub.agentType,
+                      status: sub.status,
+                      stepCount: sub.steps.length,
+                      durationMS: sub.durationMS,
+                    }))"
                     @select="selectWorkbenchLauncherTab"
+                    @select-existing-tab="selectWorkbenchTab"
+                    @open-subagent="openSubagentByID"
                   />
                 </template>
               </AgentWorkbench>

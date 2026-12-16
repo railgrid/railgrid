@@ -20,8 +20,12 @@ function ensureSanitizerHook(): void {
   if (registeredPurifiers.has(DOMPurify as object)) return
   registeredPurifiers.add(DOMPurify as object)
   DOMPurify.addHook('afterSanitizeAttributes', node => {
-    // Only rendering may mark a link as a resolved citation, never the model.
-    if (node instanceof Element) stripForgedResourceCitationAttributes(node)
+    // Only rendering may mark a link as a resolved citation or subagent link, never the model.
+    if (node instanceof Element) {
+      stripForgedResourceCitationAttributes(node)
+      node.removeAttribute('data-railgrid-subagent')
+      node.classList.remove('k-ai-subagent-link')
+    }
     if (node instanceof HTMLAnchorElement && node.hasAttribute('href')) {
       node.setAttribute('target', '_blank')
       node.setAttribute('rel', 'noopener noreferrer')
@@ -32,9 +36,7 @@ function ensureSanitizerHook(): void {
 ensureSanitizerHook()
 
 export function sanitizedMarkdown(source: string): string {
-  ensureSanitizerHook()
-  const raw = markdown.parse(source || '', { async: false })
-  return DOMPurify.sanitize(raw, { USE_PROFILES: { html: true } })
+  return renderSanitizedHTML(source)
 }
 
 // Copy controls are intentionally attached after sanitization rather than
@@ -93,10 +95,88 @@ export function renderAssistantMarkdown(source: string): string {
   return sanitizedMarkdown(source)
 }
 
+const SUBAGENT_LINK_PREFIX = '#subagent='
+const CONVERSATION_LINK_PREFIX = 'conversation://'
+
+function rewriteConversationLinks(source: string, subagentTargets?: ReadonlyMap<string, string>): string {
+  if (!source) return ''
+  const tokens = markdown.lexer(source)
+  if (source.includes(CONVERSATION_LINK_PREFIX)) {
+    markdown.walkTokens(tokens, token => {
+      if (token.type !== 'link' || typeof token.href !== 'string' || !token.href.startsWith(CONVERSATION_LINK_PREFIX)) return
+      const rawRef = token.href.slice(CONVERSATION_LINK_PREFIX.length)
+      let target = subagentTargets?.get(rawRef)
+      if (!target && rawRef) {
+        try {
+          target = subagentTargets?.get(decodeURIComponent(rawRef))
+        } catch {
+          target = undefined
+        }
+      }
+      token.href = target ? `${SUBAGENT_LINK_PREFIX}${encodeURIComponent(target)}` : SUBAGENT_LINK_PREFIX
+    })
+  }
+  return markdown.parser(tokens)
+}
+
+function decorateSubagentLinks(html: string, subagentTargets?: ReadonlyMap<string, string>): string {
+  if (!html || !html.includes(SUBAGENT_LINK_PREFIX) || typeof DOMParser !== 'function') return html
+  const allowedTargets = new Set(subagentTargets ? subagentTargets.values() : [])
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
+  let changed = false
+  for (const anchor of Array.from(doc.body.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
+    const href = anchor.getAttribute('href') || ''
+    if (!href.startsWith(SUBAGENT_LINK_PREFIX)) continue
+    let decoded = ''
+    try {
+      decoded = decodeURIComponent(href.slice(SUBAGENT_LINK_PREFIX.length))
+    } catch {
+      decoded = ''
+    }
+    if (!decoded || !allowedTargets.has(decoded)) {
+      anchor.replaceWith(doc.createTextNode(anchor.textContent ?? ''))
+      changed = true
+      continue
+    }
+    anchor.setAttribute('data-railgrid-subagent', decoded)
+    anchor.classList.add('k-ai-subagent-link')
+    anchor.removeAttribute('target')
+    anchor.removeAttribute('rel')
+    changed = true
+  }
+  return changed ? doc.body.innerHTML : html
+}
+
+function wrapScrollableTables(html: string): string {
+  if (!html || !html.includes('<table') || typeof DOMParser !== 'function') return html
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
+  let changed = false
+  for (const table of Array.from(doc.body.querySelectorAll('table'))) {
+    if (table.parentElement?.classList.contains('k-ai-table-scroll')) continue
+    const wrapper = doc.createElement('div')
+    wrapper.className = 'k-ai-table-scroll'
+    table.replaceWith(wrapper)
+    wrapper.appendChild(table)
+    changed = true
+  }
+  return changed ? doc.body.innerHTML : html
+}
+
+function renderSanitizedHTML(source: string, subagentTargets?: ReadonlyMap<string, string>): string {
+  ensureSanitizerHook()
+  const rawHTML = rewriteConversationLinks(source || '', subagentTargets)
+  const sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
+  return wrapScrollableTables(decorateSubagentLinks(sanitized, subagentTargets))
+}
+
 // renderAssistantReply renders an assistant reply and resolves its resource
 // citations against the conversation's evidence: a reference that does not
 // resolve is left as its text. Without options there are no citations.
-export function renderAssistantReply(source: string, resources?: RenderResourceCitationsOptions): RenderedResourceCitations {
-  const html = sanitizedMarkdown(source)
+export function renderAssistantReply(
+  source: string,
+  resources?: RenderResourceCitationsOptions,
+  subagentTargets?: ReadonlyMap<string, string>,
+): RenderedResourceCitations {
+  const html = renderSanitizedHTML(source, subagentTargets)
   return resources ? renderResourceCitations(html, resources) : { html, references: [] }
 }

@@ -116,4 +116,30 @@ describe('run checks', () => {
     expect(runOutcome(run({ phase: 'PendingApproval' }))?.tone).toBe('info')
     expect(runOutcome(run({ phase: 'Running' }))).toBeUndefined()
   })
+
+  it('projects subagent items into RunTraceView steps', () => {
+    const trace: RunTrace = {
+      runId: 'r', sessionID: 's', turnID: 't',
+      turn: { id: 't', sessionID: 's', actor: 'alice', status: 'completed', createdAt: '2026-12-05T10:00:00Z' },
+      items: [
+        {
+          sessionID: 's', seq: 1, id: 'sa-t-sub1', turnID: 't', type: 'subagent', status: 'completed',
+          content: 'Checked files.', createdAt: '2026-12-05T10:00:01Z', updatedAt: '2026-12-05T10:00:02Z',
+          data: { id: 'sub1', role: 'Explorer', prompt: 'Inspect repo', status: 'completed', final: 'Checked files.', durationMs: 250 },
+        },
+      ],
+      events: [],
+    }
+    const view = traceView(traceState(trace), 't')
+    expect(view.steps).toEqual([{
+      id: 'sa-t-sub1',
+      tool: 'Subagent: Explorer',
+      args: 'Inspect repo',
+      result: 'Checked files.',
+      outcome: 'ok',
+      error: undefined,
+      durationMS: 250,
+      at: '2026-12-05T10:00:01Z',
+    }])
+  })
 })

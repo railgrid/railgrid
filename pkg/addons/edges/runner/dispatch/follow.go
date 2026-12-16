@@ -587,11 +587,13 @@ func outcomeFor(receipt runner.Receipt, pos Position, s *stream) (Outcome, error
 		return out, nil
 	case runner.PhaseCancelled, runner.PhaseFailed:
 		s.endOpenTools()
+		s.endOpenSubagents(receipt.Phase)
 		out.Summary = s.summary()
 		out.Snapshot = s.snapshot(out.Position)
 		return out, Ended(receipt)
 	case runner.PhaseCompleted:
 		s.endOpenTools()
+		s.endOpenSubagents(receipt.Phase)
 		out.Summary = s.summary()
 		s.reportAssistant(out.Summary.Final)
 		out.Snapshot = s.snapshot(pos)

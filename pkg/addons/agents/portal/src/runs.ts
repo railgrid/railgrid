@@ -267,6 +267,18 @@ export function traceView(state: ChatState, turnID?: string): RunTraceView {
         })
       } else if (block.kind === 'permission') {
         steps.push({ id: block.id, tool: block.tool || 'approval', args: block.args || undefined, outcome: block.decision })
+      } else if (block.kind === 'subagent') {
+        const sub = block.subagent
+        steps.push({
+          id: block.id,
+          tool: `Subagent: ${sub.role}`,
+          args: sub.prompt || undefined,
+          result: sub.final || sub.error || undefined,
+          outcome: sub.status === 'running' ? 'pending' : sub.status === 'failed' || sub.status === 'cancelled' ? 'error' : 'ok',
+          error: sub.status === 'failed' ? (sub.error || 'Subagent failed') : undefined,
+          durationMS: sub.durationMS,
+          at: block.createdAt,
+        })
       }
     }
   }

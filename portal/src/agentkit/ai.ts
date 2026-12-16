@@ -71,8 +71,11 @@ export interface AIWorkbenchLauncherItemView {
   readonly subtitle?: string
   readonly iconURL?: string
   readonly icon?: Component
+  readonly iconClass?: string
   /** Optional task group. Omit to retain the single suggested section. */
   readonly group?: string
+  readonly groupBadge?: string | number
+  readonly indent?: number
 }
 
 /** Group metadata for project-grouped threads in the conversation rail. */

@@ -240,11 +240,12 @@ const (
 	ItemInput        ItemType = "input"
 	ItemCompaction   ItemType = "compaction"
 	ItemNotice       ItemType = "notice"
+	ItemSubagent     ItemType = "subagent"
 )
 
 var itemTypes = []ItemType{
 	ItemUserMessage, ItemAgentMessage, ItemReasoning, ItemToolCall,
-	ItemApproval, ItemInput, ItemCompaction, ItemNotice,
+	ItemApproval, ItemInput, ItemCompaction, ItemNotice, ItemSubagent,
 }
 
 // Valid reports a known item type.
@@ -309,6 +310,7 @@ const (
 	EventTurnInterrupted   EventType = "turn.interrupted"
 	EventItemStarted       EventType = "item.started"
 	EventItemDelta         EventType = "item.delta"
+	EventItemUpdated       EventType = "item.updated"
 	EventItemCompleted     EventType = "item.completed"
 	EventApprovalRequested EventType = "approval.requested"
 	EventApprovalResolved  EventType = "approval.resolved"
@@ -321,7 +323,7 @@ var eventTypes = []EventType{
 	EventSessionCreated, EventSessionUpdated,
 	EventTurnStarted, EventTurnRunning, EventTurnSteered, EventTurnContinued, EventTurnWaiting,
 	EventTurnCompleted, EventTurnFailed, EventTurnInterrupted,
-	EventItemStarted, EventItemDelta, EventItemCompleted,
+	EventItemStarted, EventItemDelta, EventItemUpdated, EventItemCompleted,
 	EventApprovalRequested, EventApprovalResolved,
 	EventInputRequested, EventInputResolved,
 	EventUsage,

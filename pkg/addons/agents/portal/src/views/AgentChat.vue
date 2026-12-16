@@ -71,7 +71,7 @@ import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type A
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
 import {
   activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, latestTurn, oldestItemSeq,
-  pendingRequests, project, uiArtifactsOf, type ChatState,
+  pendingRequests, project, subagentsOf, uiArtifactsOf, type ChatState,
 } from '../chat/reducer'
 import {
   authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
@@ -89,7 +89,7 @@ import { isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
-import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type InputCapabilities, type QuestionReply, type Session, type ToolUI, type TurnStatus } from '../types'
+import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type InputCapabilities, type QuestionReply, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
 import { useAgentDOMID, useAgentsRuntime, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
@@ -103,7 +103,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -240,6 +240,7 @@ const seenPendingRequestIDs = new Set<string>()
 const locallyStartedTurnIDs = new Set<string>()
 const persistedProjectBySession = new Map<string, string>()
 let lastEmittedUISig = ''
+let lastEmittedSubagentsSig = ''
 let lastEmittedTurnSig = ''
 
 function emitUIArtifacts(items: ToolUI[]): void {
@@ -248,6 +249,40 @@ function emitUIArtifacts(items: ToolUI[]): void {
   lastEmittedUISig = sig
   emit('ui-artifacts-change', items)
 }
+
+function emitSubagents(items: SubagentCall[]): void {
+  const sig = items.map(item => {
+    const stepsSig = item.steps.map(step =>
+      `${step.id}:${step.kind}:${step.name ?? ''}:${step.status ?? ''}:${step.failed ? '1' : '0'}:${step.args?.length ?? 0}:${step.result?.length ?? 0}:${step.text?.length ?? 0}`,
+    ).join(',')
+    return [
+      item.id,
+      item.status,
+      item.role,
+      item.agentType ?? '',
+      item.model ?? '',
+      item.conversationID ?? '',
+      item.parentSubagentID ?? '',
+      item.prompt ?? '',
+      item.error ?? '',
+      item.inferred ? '1' : '0',
+      item.durationMS ?? '',
+      item.updatedAt ?? '',
+      item.final ?? '',
+      item.turns?.length ?? 0,
+      stepsSig,
+    ].join(':')
+  }).join('|')
+  if (sig === lastEmittedSubagentsSig) return
+  lastEmittedSubagentsSig = sig
+  emit('subagents-change', items)
+}
+
+const currentSubagents = computed(() => {
+  chatVersion.value
+  const state = chat.value
+  return state && state.sessionID === sessionID.value ? subagentsOf(state) : []
+})
 
 function clearTransientState(): void {
   optimistic.value = []
@@ -259,6 +294,7 @@ function clearTransientState(): void {
   seenPendingRequestIDs.clear()
   locallyStartedTurnIDs.clear()
   lastEmittedUISig = ''
+  lastEmittedSubagentsSig = ''
   lastEmittedTurnSig = ''
   hasEarlierMessages.value = false
   loadingEarlier.value = false
@@ -356,8 +392,10 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     followStatus.value = 'closed'
     emit('session-project', '')
     lastEmittedUISig = ''
+    lastEmittedSubagentsSig = ''
     lastEmittedTurnSig = ''
     emit('ui-artifacts-change', [])
+    emit('subagents-change', [])
     return
   }
   const existingSession = sessions.value.find(item => item.id === id)
@@ -431,6 +469,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
         }
       }
       emitUIArtifacts(uiArtifactsOf(state))
+      emitSubagents(subagentsOf(state))
       const oldest = oldestItemSeq(state)
       hasEarlierMessages.value = snapshot.items.length >= SNAPSHOT_LIMIT && oldest > 1
       if (snapshot.session?.id) {
@@ -637,6 +676,7 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
   let liveMutated = false
   const currentUI = uiArtifactsOf(state)
   emitUIArtifacts(currentUI)
+  emitSubagents(subagentsOf(state))
   const uiByItemID = new Map(currentUI.map(ui => [ui.itemID, ui]))
   for (const item of state.items.values()) {
     if (item.type !== 'tool_call' || item.status !== 'completed') continue
@@ -748,7 +788,13 @@ watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id 
 let firstSelection = true
 watch(() => props.threadId, id => {
   const next = id || ''
-  if (next === sessionID.value && (chat.value || !next)) return
+  if (next === sessionID.value && (chat.value || !next)) {
+    if (next && chat.value?.sessionID === next) {
+      lastEmittedSubagentsSig = ''
+      emitSubagents(currentSubagents.value)
+    }
+    return
+  }
   sessionID.value = next
   openSession(next)
 }, { immediate: true })
@@ -2636,11 +2682,13 @@ onBeforeUnmount(() => {
                     :app-theme="api.ctx.theme"
                     :can-open-ui-in-workbench="canOpenUiInWorkbench"
                     :can-open-skill="true"
+                    :subagents="currentSubagents"
                     @approval="resolveApproval($event.inboxID, $event.decision, $event.response)"
                     @view-run="emit('navigate', { kind: 'agent', name, tab: 'runs', runID: $event })"
                     @recovery="navigateForFailure"
                     @open-ui="emit('open-ui', $event)"
                     @open-skill="emit('open-skills', $event)"
+                    @open-subagent="emit('open-subagent', $event)"
                   />
                 </template>
                 <LoadingSkeleton v-if="sessionID && !messagesHasSnapshot && !loadError && messages.length === 0" label="Loading conversation…" />

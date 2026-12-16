@@ -66,7 +66,9 @@ type Config struct {
 	// dead worker's turns are recovered this long after it died.
 	LeaseTTL time.Duration
 	// CoalesceInterval and CoalesceBytes bound how streamed text is batched
-	// into item.delta events: whichever comes first. Default 250ms and 2KiB.
+	// into item.delta events: whichever comes first. CoalesceInterval also
+	// bounds how running subagent snapshot updates are coalesced into
+	// item.updated events. Default 250ms and 2KiB.
 	CoalesceInterval time.Duration
 	CoalesceBytes    int
 }

@@ -262,4 +262,298 @@ func TestChildApprovalRequiresAnActiveTurn(t *testing.T) {
 	if asker.calls != 1 || !strings.Contains(output.String(), `"decline"`) {
 		t.Fatalf("completed child turn approved: %s", output.String())
 	}
+	// turn/completed without turn.id must also clear active child.turnID.
+	if err := s.handle(threadMessage("turn/started", `{"threadId":"child","turn":{"id":"turn-no-id"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.handle(threadMessage("turn/completed", `{"threadId":"child","turn":{"status":"completed"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	approval2 := threadMessage("item/commandExecution/requestApproval", `{"threadId":"child","turnId":"turn-no-id","itemId":"command"}`)
+	approval2.ID = json.RawMessage(`2`)
+	if err := s.handle(approval2); err != nil {
+		t.Fatal(err)
+	}
+	if asker.calls != 1 || !strings.Contains(output.String(), `"decline"`) {
+		t.Fatalf("turn completed without turn.id left child.turnID active: %s", output.String())
+	}
+}
+
+func TestThreadRoutingEmitsNormalizedSubagentEvents(t *testing.T) {
+	var events []harness.Event
+	s := runState{
+		sessionID: "root",
+		turnID:    "root-turn",
+		emit:      func(e harness.Event) error { events = append(events, e); return nil },
+	}
+	msgs := []wireMessage{
+		threadMessage("thread/started", `{"thread":{"id":"child","parentThreadId":"root","source":{"subAgent":{"thread_spawn":{"parent_thread_id":"root","agent_nickname":"Explorer","agent_role":"explorer"}}}}}`),
+		threadMessage("turn/started", `{"threadId":"child","turn":{"id":"c-turn","input":[{"type":"text","text":"Find callers"}]}}`),
+		threadMessage("item/started", `{"threadId":"child","turnId":"c-turn","item":{"id":"cmd-1","type":"commandExecution","command":"rg foo","status":"inProgress"}}`),
+		threadMessage("item/completed", `{"threadId":"child","turnId":"c-turn","item":{"id":"cmd-1","type":"commandExecution","command":"rg foo","status":"completed","aggregatedOutput":"bar.go:1","exitCode":0,"durationMs":42}}`),
+		threadMessage("item/completed", `{"threadId":"child","turnId":"c-turn","item":{"id":"msg-1","type":"agentMessage","phase":"final_answer","text":"Found in bar.go"}}`),
+		threadMessage("thread/started", `{"thread":{"id":"grand","parentThreadId":"child","name":"Verifier"}}`),
+		threadMessage("turn/completed", `{"threadId":"child","turn":{"id":"c-turn","status":"completed","durationMs":120}}`),
+	}
+	for _, msg := range msgs {
+		if err := s.handle(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var parsed []harness.SubagentEvent
+	for _, e := range events {
+		if e.Type != "subagent_progress" {
+			continue
+		}
+		var sub harness.SubagentEvent
+		if err := json.Unmarshal(e.Data, &sub); err != nil {
+			t.Fatalf("unmarshal SubagentEvent: %v", err)
+		}
+		parsed = append(parsed, sub)
+	}
+	if len(parsed) != len(msgs) {
+		t.Fatalf("parsed=%d want %d", len(parsed), len(msgs))
+	}
+	if parsed[0].Action != harness.SubagentActionStarted || parsed[0].Role != "Explorer" || parsed[0].AgentType != "explorer" {
+		t.Fatalf("started = %+v", parsed[0])
+	}
+	if parsed[1].Prompt != "Find callers" {
+		t.Fatalf("turn/started prompt = %+v", parsed[1])
+	}
+	if parsed[3].Action != harness.SubagentActionTool || parsed[3].Tool == nil || parsed[3].Tool.Result != "bar.go:1" || parsed[3].Tool.DurationMS != 42 {
+		t.Fatalf("tool completed = %+v", parsed[3])
+	}
+	if parsed[4].Action != harness.SubagentActionMessage || parsed[4].Phase != "final" || parsed[4].Text != "Found in bar.go" {
+		t.Fatalf("message = %+v", parsed[4])
+	}
+	if parsed[5].SubagentID != "grand" || parsed[5].ParentSubagentID != "child" || parsed[5].Role != "Verifier" {
+		t.Fatalf("grandchild = %+v", parsed[5])
+	}
+	if parsed[6].Action != harness.SubagentActionCompleted || parsed[6].Text != "Found in bar.go" || parsed[6].DurationMS != 120 {
+		t.Fatalf("completed = %+v", parsed[6])
+	}
+}
+
+func TestThreadRoutingFixes(t *testing.T) {
+	t.Run("auth words in outputDelta do not fail and noop deltas are suppressed", func(t *testing.T) {
+		var events []harness.Event
+		s := runState{
+			sessionID: "root",
+			turnID:    "root-turn",
+			emit:      func(e harness.Event) error { events = append(events, e); return nil },
+		}
+		msgs := []wireMessage{
+			threadMessage("thread/started", `{"thread":{"id":"child","parentThreadId":"root","name":"Worker"}}`),
+			threadMessage("turn/started", `{"threadId":"child","turn":{"id":"t1","input":[]}}`),
+			threadMessage("item/commandExecution/outputDelta", `{"threadId":"child","delta":"author login auth credential check"}`),
+			threadMessage("error", `{"threadId":"child","willRetry":true,"message":"transient auth retry"}`),
+			threadMessage("item/completed", `{"threadId":"child","item":{"id":"mcp-1","type":"mcpToolCall","name":"lookup","status":"completed","result":{"content":[{"type":"text","text":"ok"}]}}}`),
+			threadMessage("turn/completed", `{"threadId":"child","turn":{"id":"t1","status":"completed"}}`),
+		}
+		for _, msg := range msgs {
+			if err := s.handle(msg); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var actions []string
+		var sawMCP bool
+		for _, e := range events {
+			if e.Type != "subagent_progress" {
+				continue
+			}
+			var sub harness.SubagentEvent
+			if err := json.Unmarshal(e.Data, &sub); err != nil {
+				t.Fatal(err)
+			}
+			actions = append(actions, sub.Action)
+			if sub.Action == harness.SubagentActionFailed {
+				t.Fatalf("unexpected failed event: %+v", sub)
+			}
+			if sub.Action == harness.SubagentActionTool && sub.Tool != nil && sub.Tool.ID == "mcp-1" && strings.Contains(sub.Tool.Result, "ok") {
+				sawMCP = true
+			}
+		}
+		if !sawMCP {
+			t.Fatal("expected mcpToolCall with object result to decode cleanly")
+		}
+		if strings.Join(actions, ",") != "started,tool,completed" {
+			t.Fatalf("actions = %v, want started,tool,completed", actions)
+		}
+	})
+
+	t.Run("multi-turn child resets message state and itemId change resets buffer", func(t *testing.T) {
+		var events []harness.Event
+		s := runState{
+			sessionID: "root",
+			turnID:    "root-turn",
+			emit:      func(e harness.Event) error { events = append(events, e); return nil },
+		}
+		msgs := []wireMessage{
+			threadMessage("thread/started", `{"thread":{"id":"child","parentThreadId":"root","name":"Worker"}}`),
+			threadMessage("turn/started", `{"threadId":"child","turn":{"id":"t1","input":[{"type":"text","text":"Turn 1"}]}}`),
+			threadMessage("item/agentMessage/delta", `{"threadId":"child","itemId":"m1","delta":"Part 1"}`),
+			threadMessage("item/agentMessage/delta", `{"threadId":"child","itemId":"m2","delta":"Part 2"}`),
+			threadMessage("turn/completed", `{"threadId":"child","turn":{"id":"t1","status":"completed"}}`),
+			threadMessage("turn/started", `{"threadId":"child","turn":{"id":"t2","input":[{"type":"text","text":"Turn 2"}]}}`),
+			threadMessage("turn/completed", `{"threadId":"child","turn":{"id":"t2","status":"completed"}}`),
+		}
+		for _, msg := range msgs {
+			if err := s.handle(msg); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var parsed []harness.SubagentEvent
+		for _, e := range events {
+			var sub harness.SubagentEvent
+			if err := json.Unmarshal(e.Data, &sub); err != nil {
+				t.Fatal(err)
+			}
+			parsed = append(parsed, sub)
+		}
+		if parsed[3].MessageID != "m2" || parsed[3].Text != "Part 2" {
+			t.Fatalf("itemId switch did not reset buffer: %+v", parsed[3])
+		}
+		if parsed[4].Action != harness.SubagentActionCompleted || parsed[4].Text != "Part 2" {
+			t.Fatalf("turn 1 completion = %+v", parsed[4])
+		}
+		if parsed[5].Action != harness.SubagentActionStarted || parsed[5].Prompt != "Turn 2" {
+			t.Fatalf("turn 2 reopen = %+v", parsed[5])
+		}
+		if parsed[6].Action != harness.SubagentActionCompleted || parsed[6].Text != "" {
+			t.Fatalf("turn 2 should not inherit stale turn 1 lastMsg: %+v", parsed[6])
+		}
+	})
+
+	t.Run("oversized SubagentEvent preserves envelope below maxEventData", func(t *testing.T) {
+		var events []harness.Event
+		s := runState{
+			sessionID: "root",
+			turnID:    "root-turn",
+			emit:      func(e harness.Event) error { events = append(events, e); return nil },
+		}
+		huge := strings.Repeat(`"`, maxEventData) // expands 2x under JSON escaping
+		if err := s.emitSubagent(harness.SubagentEvent{
+			Action:     harness.SubagentActionStarted,
+			SubagentID: "sub-huge",
+			Role:       strings.Repeat("R", 1000),
+			Prompt:     huge,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 1 || len(events[0].Data) > maxEventData {
+			t.Fatalf("event len = %d (> %d)", len(events[0].Data), maxEventData)
+		}
+		var decoded harness.SubagentEvent
+		if err := json.Unmarshal(events[0].Data, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Type != harness.SubagentEventType || decoded.Action != harness.SubagentActionStarted || decoded.SubagentID != "sub-huge" {
+			t.Fatalf("envelope corrupted: %+v", decoded)
+		}
+	})
+
+	t.Run("ignores stale turn/completed, prefers newer msgBuf over lastMsg, and fits 4 escaping fields", func(t *testing.T) {
+		var events []harness.Event
+		s := runState{
+			sessionID: "root",
+			turnID:    "root-turn",
+			emit:      func(e harness.Event) error { events = append(events, e); return nil },
+		}
+		msgs := []wireMessage{
+			threadMessage("thread/started", `{"thread":{"id":"child","parentThreadId":"root","name":"Worker"}}`),
+			threadMessage("turn/started", `{"threadId":"child","turn":{"id":"t2","input":[]}}`),
+			// Stale turn/completed for an older turnId must not settle active t2.
+			threadMessage("turn/completed", `{"threadId":"child","turn":{"id":"t1","status":"completed"}}`),
+			// Earlier completed message sets lastMsg, then newer delta streams into msgBuf before t2 completes.
+			threadMessage("item/completed", `{"threadId":"child","item":{"id":"m1","type":"agentMessage","phase":"commentary","text":"Older message"}}`),
+			threadMessage("item/agentMessage/delta", `{"threadId":"child","itemId":"m2","delta":"Newer streamed answer"}`),
+			threadMessage("turn/completed", `{"threadId":"child","turn":{"id":"t2","status":"completed"}}`),
+		}
+		for _, msg := range msgs {
+			if err := s.handle(msg); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var completed []harness.SubagentEvent
+		for _, e := range events {
+			var sub harness.SubagentEvent
+			if err := json.Unmarshal(e.Data, &sub); err != nil {
+				t.Fatal(err)
+			}
+			if sub.Action == harness.SubagentActionCompleted {
+				completed = append(completed, sub)
+			}
+		}
+		if len(completed) != 1 || completed[0].Text != "Newer streamed answer" {
+			t.Fatalf("completed = %+v", completed)
+		}
+
+		// 4 fields each filled with 300 KiB of '<' (6x JSON expansion) must still fit <= maxEventData.
+		hugeLT := strings.Repeat("<", 300<<10)
+		data, err := harness.MarshalSubagentEvent(harness.SubagentEvent{
+			Action:     harness.SubagentActionTool,
+			SubagentID: "sub-4x",
+			Prompt:     hugeLT,
+			Text:       hugeLT,
+			Tool: &harness.SubagentToolEvent{
+				ID:     "t1",
+				Name:   "bash",
+				Args:   hugeLT,
+				Result: hugeLT,
+			},
+		}, maxEventData)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(data) > maxEventData {
+			t.Fatalf("MarshalSubagentEvent len = %d > %d", len(data), maxEventData)
+		}
+	})
+
+	t.Run("throttles rapid message deltas and flushes full text on tool boundary", func(t *testing.T) {
+		var events []harness.Event
+		s := runState{
+			sessionID: "root",
+			turnID:    "root-turn",
+			emit:      func(e harness.Event) error { events = append(events, e); return nil },
+		}
+		if err := s.handle(threadMessage("thread/started", `{"thread":{"id":"child","parentThreadId":"root","name":"Worker"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 50 {
+			params, _ := json.Marshal(map[string]any{
+				"threadId": "child",
+				"itemId":   "m-burst",
+				"delta":    fmt.Sprintf("w%d ", i),
+			})
+			if err := s.handle(wireMessage{Method: "item/agentMessage/delta", Params: params}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var deltaMsgsBeforeTool int
+		for _, e := range events {
+			var ev harness.SubagentEvent
+			if json.Unmarshal(e.Data, &ev) == nil && ev.Action == harness.SubagentActionMessage {
+				deltaMsgsBeforeTool++
+			}
+		}
+		if deltaMsgsBeforeTool != 1 {
+			t.Fatalf("message events during tight delta burst = %d, want 1 (leading edge)", deltaMsgsBeforeTool)
+		}
+		// Tool boundary must flush accumulated text from all 50 deltas before emitting the tool step.
+		if err := s.handle(threadMessage("item/started", `{"threadId":"child","item":{"id":"tc-1","type":"command_execution","command":"pwd"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		var msgTexts []string
+		for _, e := range events {
+			var ev harness.SubagentEvent
+			if json.Unmarshal(e.Data, &ev) == nil && ev.Action == harness.SubagentActionMessage {
+				msgTexts = append(msgTexts, ev.Text)
+			}
+		}
+		if len(msgTexts) != 2 || !strings.Contains(msgTexts[1], "w49 ") {
+			t.Fatalf("flushed commentary messages = %+v, want final flushed delta with w49", msgTexts)
+		}
+	})
 }

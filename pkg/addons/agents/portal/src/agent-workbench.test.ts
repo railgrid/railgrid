@@ -7,9 +7,11 @@ import {
   formatSideQuestionHeading,
   openAgentWorkbenchTab,
   openSideQuestionTab,
+  openSubagentTab,
   openUIMockTab,
   stripProjectWorkbenchTabs,
   stripSideQuestionTabs,
+  stripSubagentTabs,
   stripUIMockTabs,
   updateSideQuestionTabTitle,
 } from './agent-workbench'
@@ -170,6 +172,24 @@ describe('agent workbench ui-mock tabs', () => {
     expect(enriched.tabs.some(t => t.id === 'ui-mock:checkout')).toBe(true)
 
     const stripped = stripUIMockTabs(state, 'main-2')
+    expect(stripped.tabs.map(t => t.id)).toEqual(['launcher'])
+  })
+
+  it('opens, updates, enriches, and strips closeable Subagent workbench tabs', () => {
+    let state = createDefaultAgentWorkbenchState()
+    state = openSubagentTab(state, { parentSessionId: 'main-1', subagentId: 'sub-1', title: 'Verification Researcher' })
+    expect(state.activeTabID).toBe('subagent:sub-1')
+    expect(state.tabs.map(t => t.id)).toEqual(['subagent:sub-1'])
+    expect(state.tabs[0]?.closeable).toBe(true)
+
+    state = openSubagentTab(state, { parentSessionId: 'main-1', subagentId: 'sub-1', title: 'Updated Role' })
+    expect(state.tabs).toHaveLength(1)
+    expect(state.tabs[0]?.title).toBe('Updated Role')
+
+    const enriched = enrichWorkbenchForProject(state, 'preview')
+    expect(enriched.tabs.some(t => t.id === 'subagent:sub-1')).toBe(true)
+
+    const stripped = stripSubagentTabs(state, 'main-2')
     expect(stripped.tabs.map(t => t.id)).toEqual(['launcher'])
   })
 })

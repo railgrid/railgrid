@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1006,5 +1007,407 @@ func waitFor(t *testing.T, cond func() bool) {
 			t.Fatal("condition not met")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestSubagentSinkPersistsItemUpdatedAndPrunesOnCompleted(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+	st := h.store
+	scope := h.scope
+	sess, err := st.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, ID: "t-sub", SessionID: sess.ID, Actor: "alice",
+		Status: assistant.TurnRunning, Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := h.a.newRunner(sess, turn)
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-1", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-1", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "running",
+		Steps: []runtime.SubagentStep{{ID: "tc-1", Kind: "tool", Name: "read_file", Status: "in_progress"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	liveEvents, err := st.ListEvents(ctx, scope.Cluster, sess.ID, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(liveEvents) != 2 || liveEvents[0].Type != assistant.EventItemStarted || liveEvents[1].Type != assistant.EventItemUpdated {
+		t.Fatalf("live events = %+v", liveEvents)
+	}
+
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-1", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "completed",
+		Steps: []runtime.SubagentStep{{ID: "tc-1", Kind: "tool", Name: "read_file", Status: "completed", Result: "ok"}},
+		Final: "Found it.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate terminal callback is a no-op and does not re-emit EventItemCompleted.
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-1", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "completed",
+		Steps: []runtime.SubagentStep{{ID: "tc-1", Kind: "tool", Name: "read_file", Status: "completed", Result: "ok"}},
+		Final: "Found it.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Type != assistant.ItemSubagent || items[0].Status != assistant.ItemCompleted || items[0].Content != "Found it." {
+		t.Fatalf("items = %+v", items)
+	}
+	events, err := st.ListEvents(ctx, scope.Cluster, sess.ID, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// EventItemUpdated is pruned once EventItemCompleted settles the item.
+	if len(events) != 2 || events[0].Type != assistant.EventItemStarted || events[1].Type != assistant.EventItemCompleted {
+		t.Fatalf("events = %+v", events)
+	}
+}
+
+func TestSubagentSinkResumePreventsStaleDuplicatesAndRegression(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+	st := h.store
+	scope := h.scope
+	sess, err := st.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, ID: "t-resume", SessionID: sess.ID, Actor: "alice",
+		Status: assistant.TurnRunning, StartedAt: time.Now(), Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1 := h.a.newRunner(sess, turn)
+	if err := r1.Subagent(ctx, runtime.Subagent{
+		ID: "sub-settled", Role: "Worker", Status: "completed", Final: "Already done.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r1.Subagent(ctx, runtime.Subagent{
+		ID: "sub-running", Role: "Runner", Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	beforeEvents, err := st.ListEvents(ctx, scope.Cluster, sess.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(beforeEvents) != 2 {
+		t.Fatalf("beforeEvents = %+v", beforeEvents)
+	}
+
+	// Simulate failover/resume onto a fresh runner for the same turn.
+	r2 := h.a.newRunner(sess, turn)
+	// Crash-recovery replay of an earlier in_progress state must not regress sub-settled or emit stale events.
+	if err := r2.Subagent(ctx, runtime.Subagent{
+		ID: "sub-settled", Role: "Worker", Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r2.Subagent(ctx, runtime.Subagent{
+		ID: "sub-settled", Role: "Worker", Status: "completed", Final: "Already done.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Replay of identical running state must not emit stale item.started.
+	if err := r2.Subagent(ctx, runtime.Subagent{
+		ID: "sub-running", Role: "Runner", Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Advancing the running subagent must emit item.updated (not item.started).
+	if err := r2.Subagent(ctx, runtime.Subagent{
+		ID: "sub-running", Role: "Runner", Status: "running",
+		Steps: []runtime.SubagentStep{{ID: "s1", Kind: "tool", Name: "bash", Status: "in_progress"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	afterEvents, err := st.ListEvents(ctx, scope.Cluster, sess.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterEvents) != 3 || afterEvents[2].Type != assistant.EventItemUpdated || afterEvents[2].ItemID != "sa-t-resume-sub-running" {
+		t.Fatalf("afterEvents = %+v", afterEvents)
+	}
+	items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.ID == "sa-t-resume-sub-settled" && (it.Status != assistant.ItemCompleted || it.Content != "Already done.") {
+			t.Fatalf("sub-settled regressed: %+v", it)
+		}
+	}
+}
+
+func TestRunnerFinishSettlesOrphanedSubagents(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+	st := h.store
+	scope := h.scope
+	sess, err := st.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, ID: "t-abort", SessionID: sess.ID, Actor: "alice",
+		Status: assistant.TurnRunning, Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := h.a.newRunner(sess, turn)
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-open", Role: "Researcher", Status: "running",
+		Steps: []runtime.SubagentStep{{ID: "tc-1", Kind: "tool", Name: "read_file", Status: "in_progress"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate abnormal turn interruption with a canceled context (finish must still settle open subagents).
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	r.finish(canceledCtx, runtime.Outcome{Status: runtime.StatusCanceled}, context.Canceled)
+
+	items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Status != assistant.ItemFailed {
+		t.Fatalf("expected settled failed item, got %+v", items)
+	}
+	var sub runtime.Subagent
+	if err := json.Unmarshal(items[0].Data, &sub); err != nil {
+		t.Fatal(err)
+	}
+	if sub.Status != "cancelled" || len(sub.Steps) != 1 || sub.Steps[0].Status != "cancelled" {
+		t.Fatalf("settled subagent = %+v", sub)
+	}
+}
+
+func TestSubagentSinkPostgresNoDuplicateEventsOnFreshItem(t *testing.T) {
+	st := pgtest.New(t, postgres.Options{})
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := context.Background()
+	scope := assistant.Scope{Cluster: "c-pg-sub", OwnerKind: "User", Owner: "alice", OwnerUID: "u1"}
+	sess, err := st.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, ID: "t-pg", SessionID: sess.ID, Actor: "alice",
+		Status: assistant.TurnRunning, Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{cfg: Config{Store: st}}
+	r := &runner{
+		e: e, cluster: turn.Cluster, turnID: turn.ID, session: sess, turn: turn,
+		subagents: map[string]*subagentRecord{},
+		ctx:       ctx,
+	}
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-1", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-2", Role: "Immediate", Status: "completed", Final: "Done immediately.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := st.ListEvents(ctx, scope.Cluster, sess.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0].Type != assistant.EventItemStarted || events[1].Type != assistant.EventItemCompleted {
+		t.Fatalf("postgres canonical jsonb should not duplicate fresh subagent events: %+v", events)
+	}
+}
+
+type failStartedEventStore struct {
+	store.Store
+	failNext atomic.Bool
+}
+
+func (f *failStartedEventStore) AppendEvent(ctx context.Context, event assistant.Event) (assistant.Event, error) {
+	if event.Type == assistant.EventItemStarted && f.failNext.CompareAndSwap(true, false) {
+		return assistant.Event{}, errors.New("transient append event error")
+	}
+	return f.Store.AppendEvent(ctx, event)
+}
+
+func TestSubagentSinkRecordsSavedItemWhenEventAppendFails(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	wrapped := &failStartedEventStore{Store: mem}
+	wrapped.failNext.Store(true)
+	a := &Engine{cfg: Config{Store: wrapped}, base: ctx}
+	scope := assistant.Scope{Cluster: "c-evt-fail", OwnerKind: "User", Owner: "alice", OwnerUID: "u1"}
+	sess, err := wrapped.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := wrapped.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, ID: "t-evt-fail", SessionID: sess.ID, Actor: "alice",
+		Status: assistant.TurnRunning, Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := a.newRunner(sess, turn)
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-1", Role: "Researcher", Status: "running",
+	}); err == nil {
+		t.Fatal("expected AppendEvent error on first call")
+	}
+	// Finish after interruption must still settle the persisted ItemSubagent even though AppendEvent failed.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	r.finish(canceledCtx, runtime.Outcome{Status: runtime.StatusCanceled}, context.Canceled)
+
+	items, err := mem.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Status != assistant.ItemFailed {
+		t.Fatalf("expected persisted subagent settled after event failure + finish, got %+v", items)
+	}
+}
+
+type countingUpdateStore struct {
+	store.Store
+	updateItemCalls atomic.Int64
+}
+
+func (c *countingUpdateStore) UpdateItem(ctx context.Context, item assistant.Item) (assistant.Item, error) {
+	c.updateItemCalls.Add(1)
+	return c.Store.UpdateItem(ctx, item)
+}
+
+func TestSubagentSinkCoalescesRapidRunningUpdates(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+	counted := &countingUpdateStore{Store: h.store}
+	h.a.cfg.Store = counted
+	h.a.cfg.CoalesceInterval = 60 * time.Millisecond
+	scope := h.scope
+	sess, err := counted.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := counted.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, ID: "t-coalesce", SessionID: sess.ID, Actor: "alice",
+		Status: assistant.TurnRunning, Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := h.a.newRunner(sess, turn)
+	defer r.close()
+
+	// Initial spawn -> EventItemStarted (0 UpdateItem calls).
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-burst", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Burst 100 rapid running updates within the coalesce window.
+	for i := 1; i <= 100; i++ {
+		if err := r.Subagent(ctx, runtime.Subagent{
+			ID: "sub-burst", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "running",
+			Steps: []runtime.SubagentStep{{ID: "m1", Kind: "message", Text: fmt.Sprintf("chunk-%03d", i)}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := counted.updateItemCalls.Load(); got > 2 {
+		t.Fatalf("burst triggered %d UpdateItem calls before coalesce timer, want <= 2", got)
+	}
+
+	// Wait for the trailing coalesce timer to flush update #100.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		items, err := counted.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) == 1 && strings.Contains(string(items[0].Data), "chunk-100") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	items, err := counted.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || !strings.Contains(string(items[0].Data), "chunk-100") {
+		t.Fatalf("coalesced trailing update did not flush latest chunk-100: %+v", items)
+	}
+	events, err := counted.ListEvents(ctx, scope.Cluster, sess.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updatedCount int
+	for _, ev := range events {
+		if ev.Type == assistant.EventItemUpdated {
+			updatedCount++
+		}
+	}
+	if updatedCount != 1 {
+		t.Fatalf("updated events = %d (%+v), want 1 superseded snapshot", updatedCount, events)
+	}
+
+	// Burst another 50 updates (pending inside coalesce window) and finish turn without settling explicitly;
+	// r.finish must flush pending state before settleOpenSubagents.
+	for i := 101; i <= 150; i++ {
+		if err := r.Subagent(ctx, runtime.Subagent{
+			ID: "sub-burst", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "running",
+			Steps: []runtime.SubagentStep{
+				{ID: "m1", Kind: "message", Text: fmt.Sprintf("chunk-%03d", i)},
+				{ID: "tc-final", Kind: "tool", Name: "grep", Status: "completed"},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.finish(ctx, runtime.Outcome{Status: runtime.StatusCompleted, Final: "done"}, nil)
+
+	settled, err := counted.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(settled) != 1 || settled[0].Status != assistant.ItemCompleted || !strings.Contains(string(settled[0].Data), "chunk-150") {
+		t.Fatalf("finish did not preserve flushed latest state: %+v", settled)
+	}
+	finalEvents, err := counted.ListEvents(ctx, scope.Cluster, sess.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range finalEvents {
+		if ev.ItemID == "sa-t-coalesce-sub-burst" && ev.Type == assistant.EventItemUpdated {
+			t.Fatalf("completed subagent retained stale item.updated event: %+v", finalEvents)
+		}
 	}
 }
