@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io/fs"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -111,7 +112,12 @@ func readMigrations(files fs.FS) ([]migration, error) {
 // again: changing it fails here, by name. A migration the database has and
 // the binary has not is a database ahead of the binary (an older image,
 // rolled back): that is said, and the binary serves on.
-func migrate(ctx context.Context, conn *sql.DB, migrations []migration) error {
+//
+// A disposable database (a development sandbox's, EnvDisposable) is not held
+// to its history: when an applied migration was edited, or the binary no
+// longer has one, the schema is dropped and every migration applied again,
+// in the same transaction, and the log says which migration made it so.
+func migrate(ctx context.Context, conn *sql.DB, migrations []migration, disposable bool) error {
 	log := klog.FromContext(ctx).WithName("database")
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -121,41 +127,27 @@ func migrate(ctx context.Context, conn *sql.DB, migrations []migration) error {
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('`+migrationsTable+`.' || current_schema()))`); err != nil {
 		return fmt.Errorf("waiting for the migrations lock: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+migrationsTable+` (
-		version bigint PRIMARY KEY,
-		name text NOT NULL,
-		checksum text NOT NULL,
-		applied_at timestamptz NOT NULL DEFAULT now()
-	)`); err != nil {
-		return fmt.Errorf("creating %s: %w", migrationsTable, err)
-	}
-	applied := map[int64]migration{}
-	rows, err := tx.QueryContext(ctx, `SELECT version, name, checksum FROM `+migrationsTable)
+	applied, err := appliedMigrations(ctx, tx)
 	if err != nil {
 		return err
 	}
-	for rows.Next() {
-		var m migration
-		if err := rows.Scan(&m.version, &m.name, &m.checksum); err != nil {
-			_ = rows.Close()
+	if diverged := divergence(migrations, applied, disposable); diverged != nil {
+		if !disposable {
+			return diverged
+		}
+		log.Info("The development database's migrations diverged from the add-on's: dropping its schema and migrating it again from the first; its rows are gone", "reason", diverged.Error())
+		if err := reset(ctx, tx); err != nil {
 			return err
 		}
-		applied[m.version] = m
-	}
-	if err := rows.Close(); err != nil {
-		return err
+		applied = map[int64]migration{}
 	}
 
 	var pending []migration
 	known := map[int64]bool{}
 	for _, m := range migrations {
 		known[m.version] = true
-		was, ok := applied[m.version]
-		switch {
-		case !ok:
+		if _, ok := applied[m.version]; !ok {
 			pending = append(pending, m)
-		case was.checksum != m.checksum:
-			return fmt.Errorf("migration %s was changed after it was applied: an applied migration is never edited; undo the change and add a new migration that makes it", m.name)
 		}
 	}
 	for version, m := range applied {
@@ -185,6 +177,81 @@ func migrate(ctx context.Context, conn *sql.DB, migrations []migration) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// appliedMigrations creates the migrations table when the schema has none,
+// and returns what it records.
+func appliedMigrations(ctx context.Context, tx *sql.Tx) (map[int64]migration, error) {
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+migrationsTable+` (
+		version bigint PRIMARY KEY,
+		name text NOT NULL,
+		checksum text NOT NULL,
+		applied_at timestamptz NOT NULL DEFAULT now()
+	)`); err != nil {
+		return nil, fmt.Errorf("creating %s: %w", migrationsTable, err)
+	}
+	applied := map[int64]migration{}
+	rows, err := tx.QueryContext(ctx, `SELECT version, name, checksum FROM `+migrationsTable)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var m migration
+		if err := rows.Scan(&m.version, &m.name, &m.checksum); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		applied[m.version] = m
+	}
+	return applied, rows.Close()
+}
+
+// divergence is why applied is not a history of migrations, or nil: an
+// applied migration was edited since. To a disposable database an applied
+// migration the binary no longer has (renamed, renumbered or deleted) is one
+// too; an ordinary database takes that for a newer binary's (migrate).
+func divergence(migrations []migration, applied map[int64]migration, disposable bool) error {
+	known := map[int64]bool{}
+	for _, m := range migrations {
+		known[m.version] = true
+		if was, ok := applied[m.version]; ok && was.checksum != m.checksum {
+			return fmt.Errorf("migration %s was changed after it was applied: an applied migration is never edited; undo the change and add a new migration that makes it", m.name)
+		}
+	}
+	if !disposable {
+		return nil
+	}
+	var removed []int64
+	for version := range applied {
+		if !known[version] {
+			removed = append(removed, version)
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	slices.Sort(removed)
+	return fmt.Errorf("migration %s was applied and the add-on no longer has it", applied[removed[0]].name)
+}
+
+// reset drops the current schema with everything in it and creates it again,
+// owned by the add-on's role, with an empty migrations table. The add-on's
+// role may: it owns its database, and so the schema public, which belongs to
+// the database's owner.
+func reset(ctx context.Context, tx *sql.Tx) error {
+	var schema string
+	if err := tx.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
+		return fmt.Errorf("finding the schema to drop: %w", err)
+	}
+	name := pq.QuoteIdentifier(schema)
+	if _, err := tx.ExecContext(ctx, `DROP SCHEMA `+name+` CASCADE`); err != nil {
+		return fmt.Errorf("dropping the development database's schema %s: %w", schema, err)
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE SCHEMA `+name); err != nil {
+		return fmt.Errorf("creating the development database's schema %s again: %w", schema, err)
+	}
+	_, err := appliedMigrations(ctx, tx)
+	return err
 }
 
 // scopedTables are the tables of the current schema with a workspace column.

@@ -20,11 +20,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/lib/pq"
 
 	"github.com/railgrid/railgrid/pkg/addons/sdk/database"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/database/databasetest"
@@ -163,6 +166,128 @@ func TestAnEditedMigrationIsRefused(t *testing.T) {
 	if err := rawDB(t, url).QueryRow(`SELECT to_regclass('half')::text`).Scan(&half); err != nil || half.Valid {
 		t.Fatalf("the failed migration's table: %v %v", half, err)
 	}
+}
+
+// A development sandbox's database is disposable: migrations that diverged
+// from what was applied (an edited one, one renamed or deleted) rebuild the
+// schema from the first instead of refusing it. An ordinary database still
+// refuses an edit and serves on without a migration it has and the binary
+// has not.
+func TestADisposableDatabaseIsRebuilt(t *testing.T) {
+	// The template's migration, applied when the sandbox first started.
+	template := fstest.MapFS{"0001_create_shifts.sql": {Data: []byte(`CREATE TABLE shifts (workspace text NOT NULL, who text NOT NULL);
+		CREATE TYPE shift_kind AS ENUM ('day', 'night');`)}}
+	for name, url := range map[string]func(t *testing.T) string{
+		"as the schema's owner": func(t *testing.T) string { return databasetest.URL(t) },
+		// The add-on's own role, which owns its database (in the test, may
+		// create a schema in it) and is no superuser.
+		"as the add-on's role": func(t *testing.T) string {
+			url := databasetest.URLAs(t, "addon")
+			grantCreate(t, url)
+			return url
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			url := url(t)
+			ctx := t.Context()
+			db, err := database.Open(ctx, database.Options{URL: url, Migrations: template})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Workspace("team-a").Exec(ctx, `INSERT INTO shifts (workspace, who) VALUES ($1, 'ann')`); err != nil {
+				t.Fatal(err)
+			}
+			_ = db.Close()
+
+			// The author rewrote 0001: an ordinary database refuses it...
+			articles := fstest.MapFS{"0001_create_articles.sql": {Data: []byte(`CREATE TABLE articles (workspace text NOT NULL, title text NOT NULL);
+				CREATE TYPE shift_kind AS ENUM ('other');`)}}
+			if _, err := database.Open(ctx, database.Options{URL: url, Migrations: articles}); err == nil || !strings.Contains(err.Error(), "was changed after it was applied") {
+				t.Fatalf("an ordinary database with an edited migration: %v", err)
+			}
+			// ...a disposable one starts over: the template's table and type
+			// are gone, the new migration applied, and the table scoped.
+			db, err = database.Open(ctx, database.Options{URL: url, Migrations: articles, Disposable: true})
+			if err != nil {
+				t.Fatalf("a disposable database with an edited migration: %v", err)
+			}
+			if _, err := db.Workspace("team-a").Exec(ctx, `INSERT INTO articles (workspace, title) VALUES ($1, 'news')`); err != nil {
+				t.Fatal(err)
+			}
+			_ = db.Close()
+			raw := rawDB(t, url)
+			var shifts sql.NullString
+			if err := raw.QueryRow(`SELECT to_regclass('shifts')::text`).Scan(&shifts); err != nil || shifts.Valid {
+				t.Fatalf("the template's table after the rebuild: %v %v", shifts, err)
+			}
+			var recorded []string
+			rows, err := raw.Query(`SELECT name FROM railgrid_migrations ORDER BY version`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var n string
+				if err := rows.Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				recorded = append(recorded, n)
+			}
+			_ = rows.Close()
+			if strings.Join(recorded, ",") != "0001_create_articles" {
+				t.Fatalf("recorded migrations after the rebuild: %v", recorded)
+			}
+
+			// A migration deleted: an ordinary database serves on (a newer
+			// binary's), a disposable one is rebuilt without it.
+			withSources := fstest.MapFS{
+				"0001_create_articles.sql": articles["0001_create_articles.sql"],
+				"0002_create_sources.sql":  {Data: []byte(`CREATE TABLE sources (workspace text NOT NULL, url text NOT NULL);`)},
+			}
+			for _, step := range []struct {
+				files      fstest.MapFS
+				disposable bool
+				sources    bool
+			}{
+				{withSources, true, true},
+				{articles, false, true},
+				{articles, true, false},
+			} {
+				db, err := database.Open(ctx, database.Options{URL: url, Migrations: step.files, Disposable: step.disposable})
+				if err != nil {
+					t.Fatalf("%d migrations, disposable %v: %v", len(step.files), step.disposable, err)
+				}
+				_ = db.Close()
+				var sources sql.NullString
+				if err := raw.QueryRow(`SELECT to_regclass('sources')::text`).Scan(&sources); err != nil || sources.Valid != step.sources {
+					t.Fatalf("%d migrations, disposable %v: sources exists %v, want %v (%v)", len(step.files), step.disposable, sources.Valid, step.sources, err)
+				}
+			}
+		})
+	}
+}
+
+// grantCreate lets the role of url create schemas in its database, as the
+// add-on's role, which owns its database, may.
+func grantCreate(t *testing.T, url string) {
+	t.Helper()
+	admin := rawDB(t, os.Getenv(databasetest.EnvURL))
+	var role string
+	if err := rawDB(t, url).QueryRow(`SELECT current_user`).Scan(&role); err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := admin.QueryRow(`SELECT current_database()`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(`GRANT CREATE ON DATABASE ` + pq.QuoteIdentifier(name) + ` TO ` + pq.QuoteIdentifier(role)); err != nil {
+		t.Fatal(err)
+	}
+	// Before the role is dropped: cleanups run last first.
+	t.Cleanup(func() {
+		if _, err := admin.Exec(`REVOKE CREATE ON DATABASE ` + pq.QuoteIdentifier(name) + ` FROM ` + pq.QuoteIdentifier(role)); err != nil {
+			t.Errorf("revoking CREATE from %s: %v", role, err)
+		}
+	})
 }
 
 // A statement through a workspace sees that workspace's rows, and one that

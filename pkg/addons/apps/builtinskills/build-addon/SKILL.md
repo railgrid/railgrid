@@ -125,9 +125,14 @@ Keep it minimal: one kind is usually enough to start. Then build it all
    `db.Workspace(call.Cluster)` (or `req.ClusterName`) with `$1` the
    workspace. Rows are keyed by their object's uid and deleted by its
    reconciler before its finalizer goes.
-8. **Never edit an applied migration.** A schema change is a new file in
-   `migrations/` with the next number; the add-on refuses to start when an
-   applied one changed.
+8. **Never edit a migration production applied.** Until the first
+   promotion, write the schema freely: replace the scaffold's `0001` with
+   your own, edit or renumber files. The development database is
+   disposable: when the migrations diverge from what it applied, the add-on
+   drops its schema and applies them again from the first (its rows are
+   lost, and its log says so). Once a migration reached production, a schema
+   change is a new file in `migrations/` with the next number: production
+   refuses to start when an applied one changed.
 
 ## 2a. Building on another add-on
 

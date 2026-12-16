@@ -474,7 +474,10 @@ with no superuser, `BYPASSRLS`, `CREATEDB` or `CREATEROLE` that owns the
 database `addon`: an owner may create its tables, indexes and policies in
 the `public` schema (which Postgres 15 and later give to the database's
 owner) and enable, force and lift row-level security on them, all the
-SDK's migrations do (`pkg/addons/sdk/database`). Postgres applies no
+SDK's migrations do (`pkg/addons/sdk/database`), and, in development mode
+only (`RAILGRID_ADDON_DATABASE_DISPOSABLE=true` on the add-on container),
+drop `public` and create it again when the migrations diverged from what it
+applied. Postgres applies no
 row-level security to a superuser, so this is what makes the SDK's
 per-workspace policies hold. A script in the ConfigMap `<name>-db-init`
 creates the role and the database, idempotently, when the image initializes

@@ -113,7 +113,13 @@ spec:
       Template — Go and Node against the project workspace, `go run . run`
       restarted on every synced Go or CRD change, pages rebuilt from portal/
       without a restart — with a development database of its own, separate
-      from production's and wired the same way. Commands run through exec do
+      from production's and wired the same way, except that it is
+      disposable (RAILGRID_ADDON_DATABASE_DISPOSABLE=true): when the
+      migrations diverge from what it applied (one edited, renamed or
+      deleted), the server drops its schema and applies them again from the
+      first, and its rows are lost. Production refuses an edited applied
+      migration instead: once promoted, change the schema with a new
+      migration. Commands run through exec do
       NOT see RAILGRID_ADDON_DATABASE_URL (the executor never inherits the
       server's environment); the add-on's own server does. App Studio gives
       an add-on project its own development add-on (an AddonRequest
