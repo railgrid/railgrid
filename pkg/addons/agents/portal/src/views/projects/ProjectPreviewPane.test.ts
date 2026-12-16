@@ -1,7 +1,7 @@
 import ts from 'typescript'
 import { computed, reactive, ref, watch } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { addonPreviewStatus, developmentAddonTarget, isAddonBound, shouldPollDevelopmentAddon } from './addonPreview'
+import { addonPreviewStatus, developmentAddonTarget, isAddonBound, pickServerProcess, shouldPollDevelopmentAddon } from './addonPreview'
 import addonCardSource from './ProjectAddonCard.vue?raw'
 import previewSource from './ProjectPreviewPane.vue?raw'
 
@@ -17,6 +17,7 @@ function mountPreviewState(deps: {
   getProjectView: ReturnType<typeof vi.fn>
   authorizeDevelopmentPreview: ReturnType<typeof vi.fn>
   requestDevelopmentAddon?: ReturnType<typeof vi.fn>
+  getDevelopmentProcesses?: ReturnType<typeof vi.fn>
   addonTargetHref?: (ctx: unknown, target: { addon?: string; console?: string }) => string | undefined
 }) {
   let unmountCb: (() => void) | undefined
@@ -24,19 +25,19 @@ function mountPreviewState(deps: {
     'computed', 'onBeforeUnmount', 'ref', 'watch',
     'ExternalLink', 'Loader2', 'Monitor', 'RefreshCw', 'Smartphone',
     'addonTargetHref', 'followAddonTarget', 'InlineNotification',
-    'authorizeDevelopmentPreview', 'getProjectView', 'requestDevelopmentAddon',
-    'developmentAddonTarget', 'isAddonBound', 'shouldPollDevelopmentAddon',
+    'authorizeDevelopmentPreview', 'getDevelopmentProcesses', 'getProjectView', 'requestDevelopmentAddon',
+    'developmentAddonTarget', 'isAddonBound', 'pickServerProcess', 'shouldPollDevelopmentAddon',
     'ProjectAddonCard',
     'defineProps', 'defineEmits',
     `${compiledPreview}
-    return { previewURL, readinessMessage, setupBlocker, error, loading, requestError, developmentAddon, isAddonProject, addonBound, addonHref, handleRequestAddon }`,
+    return { previewURL, readinessMessage, setupBlocker, error, loading, requestError, developmentAddon, isAddonProject, addonBound, addonHref, handleRequestAddon, server }`,
   )(
     computed, (cb: () => void) => { unmountCb = cb }, ref, watch,
     {}, {}, {}, {}, {},
     deps.addonTargetHref ?? ((_ctx: unknown, target: { addon?: string; console?: string }) => (target.addon ? `/ws/addons/${target.addon}` : '/ws')),
     vi.fn(), {},
-    deps.authorizeDevelopmentPreview, deps.getProjectView, deps.requestDevelopmentAddon ?? vi.fn(),
-    developmentAddonTarget, isAddonBound, shouldPollDevelopmentAddon,
+    deps.authorizeDevelopmentPreview, deps.getDevelopmentProcesses ?? vi.fn(async () => ({})), deps.getProjectView, deps.requestDevelopmentAddon ?? vi.fn(),
+    developmentAddonTarget, isAddonBound, pickServerProcess, shouldPollDevelopmentAddon,
     {},
     () => deps.props, () => vi.fn(),
   )

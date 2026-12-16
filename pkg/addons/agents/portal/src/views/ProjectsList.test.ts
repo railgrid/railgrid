@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import projectsListSource from './ProjectsList.vue?raw'
 import { offerNewProjectDraftHandoff, takeNewProjectDraftHandoff } from '../projectAffinity'
 import { classifyProjectThumbnail, tintTokenStyles } from '../projectThumbnailArchetype'
+import { addonPreviewStatus } from './projects/addonPreview'
 
 const projectsListScript = projectsListSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const projectsListTemplate = projectsListSource.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
@@ -69,10 +70,10 @@ function setupProjectsList(opts?: {
     'offerNewProjectDraftHandoff', 'offerPendingProjectHandoff',
     'pathFor', 'useAuthorityGuard', 'useStoreRevision',
     'classifyProjectThumbnail', 'tintTokenStyles', 'ProjectCardThumbnail',
-    'ProjectAddonDialog',
+    'ProjectAddonDialog', 'addonPreviewStatus',
     'defineProps', 'defineEmits',
     `${compiledProjectsList}
-    return { isFirstRun, PROJECT_STARTERS, startCreateProject, openProject, addonDialogProject, developmentAddons, openingProjectKey, projectLayout }`,
+    return { isFirstRun, PROJECT_STARTERS, startCreateProject, openProject, addonDialogProject, developmentAddons, openingProjectKey, projectLayout, cardStatus }`,
   )(
     windowStub,
     computed, (cb: () => void) => { unmountCb = cb }, ref, watch,
@@ -83,7 +84,7 @@ function setupProjectsList(opts?: {
     offerNewProjectDraftHandoff, vi.fn(),
     (route: { name?: string }) => `projects/${route.name ?? ''}`, useAuthorityGuard, useStoreRevision,
     classifyProjectThumbnail, tintTokenStyles, {},
-    {},
+    {}, addonPreviewStatus,
     () => ({ store, api }), () => emit,
   )
 
@@ -344,6 +345,20 @@ describe('ProjectsList archetype thumbnails and template loading', () => {
     expect(listDevelopmentTemplates).toHaveBeenCalledTimes(1)
     expect(getProjectView).toHaveBeenCalledTimes(1)
     expect(getProjectThumbnailMock).not.toHaveBeenCalled()
+    unmount()
+  })
+})
+
+describe('ProjectsList card status', () => {
+  it('shows an add-on project\'s add-on state instead of its sandbox phase', () => {
+    const project = { name: 'probe-notes', uid: 'u1', displayName: 'Probe Notes', phase: 'Ready', createdAt: '2026-12-16T00:00:00Z' }
+    const plain = { name: 'ops', uid: 'u2', displayName: 'Ops', phase: 'Ready', createdAt: '2026-12-16T00:00:00Z' }
+    const { state, unmount } = setupProjectsList({ projects: [project, plain] })
+    state.developmentAddons.value = {
+      'probe-notes:u1': { request: 'probe-notes-dev', displayName: 'Probe Notes (dev)', addon: 'a', phase: 'Ready', binding: 'WaitingForPublication' },
+    }
+    expect(state.cardStatus(project)).toEqual({ label: 'Waiting for server', tone: 'warning' })
+    expect(state.cardStatus(plain)).toEqual({ label: 'Ready', tone: null })
     unmount()
   })
 })

@@ -358,17 +358,83 @@ func (s *server) status(w http.ResponseWriter, r *http.Request, call verbs.Call)
 		return
 	}
 	status, _ := instance.Object["status"].(map[string]any)
-	out := make(map[string]any, len(status)+1)
+	out := make(map[string]any, len(status)+2)
 	for key, value := range status {
 		out[key] = value
 	}
-	out[developmentComponentsKey] = target.sortedComponents()
+	components := target.sortedComponents()
+	out[developmentComponentsKey] = components
+	rt := sandbox{config: call.Workspace.Config}
+	processes := make(map[string]componentProcess, len(components))
+	for _, component := range components {
+		processes[component] = readComponentProcess(ctx, rt, ref{Name: target.ResourceName, Component: component})
+	}
+	out[developmentProcessesKey] = processes
 	verbs.WriteResult(w, r, call, out)
 }
 
-// developmentComponentsKey is the member of development-status that names
-// the development components.
-const developmentComponentsKey = "developmentComponents"
+const (
+	// developmentComponentsKey is the member of development-status that
+	// names the development components.
+	developmentComponentsKey = "developmentComponents"
+	// developmentProcessesKey is the member of development-status that says,
+	// per component, whether its process runs and what it last logged: an
+	// Instance can be Ready while the code in it does not start.
+	developmentProcessesKey = "developmentProcesses"
+	// processLogTailLines bounds the log lines development-status carries.
+	processLogTailLines = 20
+)
+
+// componentProcess is one component's process as the sandbox reports it.
+// Error is set, and the rest unknown, when the sandbox could not be asked.
+type componentProcess struct {
+	Configured    bool   `json:"configured"`
+	Running       bool   `json:"running"`
+	PortReachable bool   `json:"portReachable"`
+	Attempt       uint64 `json:"attempt,omitempty"`
+	LogTail       string `json:"logTail,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+// readComponentProcess asks the sandbox for one component's process status
+// and its last log lines. It never fails the caller: a sandbox that is still
+// starting is reported as such.
+func readComponentProcess(ctx context.Context, rt sandbox, target ref) componentProcess {
+	var out componentProcess
+	body, code, err := rt.get(ctx, target, verbProcess, 64<<10)
+	switch {
+	case err != nil:
+		out.Error = "the sandbox is not reachable yet"
+		return out
+	case code < 200 || code >= 300:
+		out.Error = fmt.Sprintf("the sandbox answered HTTP %d", code)
+		return out
+	}
+	var process struct {
+		AttemptID     uint64 `json:"attemptID"`
+		Configured    bool   `json:"configured"`
+		Running       bool   `json:"running"`
+		PortReachable bool   `json:"portReachable"`
+	}
+	if json.Unmarshal(body, &process) != nil {
+		out.Error = "the sandbox's process status is unreadable"
+		return out
+	}
+	out.Configured, out.Running, out.PortReachable, out.Attempt = process.Configured, process.Running, process.PortReachable, process.AttemptID
+	if logs, code, err := rt.get(ctx, target, verbLog, 256<<10); err == nil && code >= 200 && code < 300 {
+		out.LogTail = lastLines(string(logs), processLogTailLines)
+	}
+	return out
+}
+
+// lastLines is the last n lines of s, trailing newlines dropped.
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
 
 func (s *server) authorizePreview(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	ctx := r.Context()

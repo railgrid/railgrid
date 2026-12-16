@@ -4,13 +4,14 @@ import { Blocks } from 'lucide-vue-next'
 import { addonTargetHref, followAddonTarget, isPlainClick } from '@portal/addons/addonLinks'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
-import type { ProjectDevelopmentAddon } from '../../projectsApi'
+import type { DevelopmentProcess, ProjectDevelopmentAddon } from '../../projectsApi'
 import type { RailgridContext } from '../../types'
 import { addonPreviewStatus, canRequestDevelopmentAddon, developmentAddonTarget, isAddonBound } from './addonPreview'
 
 const props = defineProps<{
   ctx: RailgridContext
   addon: ProjectDevelopmentAddon
+  server?: DevelopmentProcess | null
   templateName?: string
   loading?: boolean
   requesting?: boolean
@@ -36,7 +37,11 @@ const requestLabel = computed(() => {
 })
 const target = computed(() => developmentAddonTarget(props.addon))
 const href = computed(() => addonTargetHref(props.ctx, target.value))
-const status = computed(() => addonPreviewStatus(props.addon))
+const status = computed(() => addonPreviewStatus(props.addon, props.server))
+// serverLog is shown when the server is not running: its last lines say why.
+const serverLog = computed(() =>
+  !bound.value && props.server?.configured && !props.server.running ? (props.server.logTail || '').trim() : '',
+)
 
 function openAddon(event: MouseEvent): void {
   const plain = isPlainClick(event)
@@ -78,6 +83,11 @@ function openAddon(event: MouseEvent): void {
       :message="addon.problem || addon.message || 'The development add-on request failed.'"
     />
 
+    <div v-if="serverLog" class="agents-addon-preview__log">
+      <p class="agents-addon-preview__log-title">Server log (last lines)</p>
+      <pre aria-label="Last lines of the add-on server's log">{{ serverLog }}</pre>
+    </div>
+
     <div class="agents-addon-preview__actions">
       <button
         v-if="canRequest"
@@ -112,14 +122,6 @@ function openAddon(event: MouseEvent): void {
       >
         {{ loading ? 'Checking…' : 'Check again' }}
       </button>
-      <a
-        v-if="!bound && addon.addon && href"
-        :href="href"
-        class="k-btn k-btn--ghost"
-        @click="openAddon"
-      >
-        Open Add-ons
-      </a>
     </div>
 
     <dl class="agents-addon-preview__meta">

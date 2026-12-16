@@ -4,8 +4,8 @@ import { ExternalLink, Loader2, Monitor, RefreshCw, Smartphone } from 'lucide-vu
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import type { ApiClient } from '../../api'
-import { authorizeDevelopmentPreview, getProjectView, requestDevelopmentAddon, type ProjectView } from '../../projectsApi'
-import { developmentAddonTarget, isAddonBound, shouldPollDevelopmentAddon } from './addonPreview'
+import { authorizeDevelopmentPreview, getDevelopmentProcesses, getProjectView, requestDevelopmentAddon, type DevelopmentProcess, type ProjectView } from '../../projectsApi'
+import { developmentAddonTarget, isAddonBound, pickServerProcess, shouldPollDevelopmentAddon } from './addonPreview'
 import ProjectAddonCard from './ProjectAddonCard.vue'
 
 const props = defineProps<{
@@ -68,6 +68,44 @@ function clearAuthRetry(): void {
   }
 }
 
+// An add-on project waits for its server for minutes, not the minute the
+// preview's capped retries cover: keep checking while the pane is active,
+// at most every ADDON_POLL_MAX_MS, for up to ADDON_POLL_GIVE_UP_MS.
+const ADDON_POLL_MAX_MS = 5_000
+const ADDON_POLL_GIVE_UP_MS = 15 * 60_000
+let addonPollStarted = 0
+const server = ref<DevelopmentProcess | null>(null)
+let serverSerial = 0
+
+function scheduleAddonPoll(name: string): void {
+  if (unmounted || !props.active) return
+  if (!addonPollStarted) addonPollStarted = Date.now()
+  void refreshServer(name)
+  if (Date.now() - addonPollStarted >= ADDON_POLL_GIVE_UP_MS) return
+  clearAuthRetry()
+  authRetryTimer = setTimeout(() => { void refresh() }, authRetryDelay)
+  authRetryDelay = Math.min(authRetryDelay * 2, ADDON_POLL_MAX_MS)
+}
+
+function addonSettled(): void {
+  authRetryDelay = AUTH_RETRY_MS
+  authRetryAttempts = 0
+  addonPollStarted = 0
+  server.value = null
+}
+
+async function refreshServer(name: string): Promise<void> {
+  const seq = ++serverSerial
+  const cluster = props.api.cluster
+  try {
+    const processes = await getDevelopmentProcesses(props.api.ctx, name)
+    if (seq !== serverSerial || unmounted || props.projectName !== name || props.api.cluster !== cluster) return
+    server.value = pickServerProcess(processes)
+  } catch {
+    // Keep the last answer: it is a hint.
+  }
+}
+
 function scheduleAuthRetry(): void {
   if (unmounted || !props.active) return
   if (authRetryAttempts >= MAX_AUTH_RETRY_ATTEMPTS) return
@@ -103,10 +141,9 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
         previewURL.value = ''
         readinessMessage.value = ''
         if (shouldPollDevelopmentAddon(view.developmentAddon)) {
-          scheduleAuthRetry()
+          scheduleAddonPoll(name)
         } else {
-          authRetryDelay = AUTH_RETRY_MS
-          authRetryAttempts = 0
+          addonSettled()
         }
         return
       }
@@ -124,10 +161,9 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
         previewURL.value = ''
         readinessMessage.value = ''
         if (shouldPollDevelopmentAddon(viewRes.value.developmentAddon)) {
-          scheduleAuthRetry()
+          scheduleAddonPoll(name)
         } else {
-          authRetryDelay = AUTH_RETRY_MS
-          authRetryAttempts = 0
+          addonSettled()
         }
         return
       }
@@ -323,6 +359,7 @@ onBeforeUnmount(() => {
         <ProjectAddonCard
           :ctx="api.ctx"
           :addon="developmentAddon"
+          :server="server"
           :template-name="projectView?.template"
           :loading="loading"
           :requesting="requesting"
