@@ -257,17 +257,28 @@ type runner struct {
 	// receipts are what the turn's calls recorded (tools.Record), taken
 	// when a call settles; prior is the receipt a resumed call's item
 	// already holds, for a call the ledger replays without running it.
-	receipts        *tools.Receipts
-	prior           map[string]tools.Receipt
-	subagentMu      sync.Mutex
-	subagents       map[string]subagentRecord
-	subagentsSeeded bool
+	receipts         *tools.Receipts
+	prior            map[string]tools.Receipt
+	subagentMu       sync.Mutex
+	subagents        map[string]*subagentRecord
+	subagentsSeeded  bool
+	subagentsStopped bool
 }
 
 type subagentRecord struct {
-	status     assistant.ItemStatus
-	digest     [32]byte
-	fromResume bool
+	status      assistant.ItemStatus
+	digest      [32]byte
+	fromResume  bool
+	lastPersist time.Time
+	pending     *pendingSubagentUpdate
+	timer       *time.Timer
+	timerGen    uint64
+}
+
+type pendingSubagentUpdate struct {
+	content string
+	data    json.RawMessage
+	digest  [32]byte
 }
 
 // stream is an item whose text is arriving.
@@ -294,13 +305,14 @@ func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runn
 	return &runner{
 		e: e, cluster: turn.Cluster, turnID: turn.ID, session: session, turn: turn, ck: ck,
 		ctx: ctx, cancel: cancel, prepCtx: prepCtx, prepCancel: prepCancel,
-		receipts: receipts, prior: map[string]tools.Receipt{}, subagents: map[string]subagentRecord{},
+		receipts: receipts, prior: map[string]tools.Receipt{}, subagents: map[string]*subagentRecord{},
 		resuming: !turn.StartedAt.IsZero(),
 		rtTurn:   runtime.Turn{Scope: session.Scope, SessionID: session.ID, TurnID: turn.ID, Actor: turn.Actor},
 	}
 }
 
 func (r *runner) close() {
+	r.stopSubagentTimers()
 	r.prepCancel()
 	r.cancel(nil)
 }
@@ -856,7 +868,7 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 			if len(saved.Data) > 0 {
 				_ = json.Unmarshal(saved.Data, &savedSub)
 			}
-			r.subagents[itemID] = subagentRecord{
+			r.subagents[itemID] = &subagentRecord{
 				status: saved.Status,
 				digest: subagentDigest(saved.Status, saved.Content, savedSub),
 			}
@@ -872,25 +884,34 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 	if rec.fromResume && rec.status != assistant.ItemInProgress && status == assistant.ItemInProgress {
 		return nil
 	}
-	if rec.status == status && rec.digest == sig {
+	if status == assistant.ItemInProgress && rec.status == assistant.ItemInProgress {
+		if (rec.pending != nil && rec.pending.digest == sig) || (rec.pending == nil && rec.digest == sig) {
+			return nil
+		}
+	} else if rec.status == status && rec.digest == sig && rec.pending == nil {
 		return nil
 	}
 
 	if status == assistant.ItemInProgress {
-		saved, err := r.e.cfg.Store.UpdateItem(ctx, assistant.Item{
-			Cluster:   r.cluster,
-			SessionID: r.session.ID,
-			ID:        itemID,
-			Status:    status,
-			Content:   content,
-			Data:      data,
-		})
-		if err != nil {
-			return err
+		if rec.status != assistant.ItemInProgress {
+			r.cancelSubagentTimerLocked(rec)
+			return r.persistRunningSubagentLocked(ctx, itemID, rec, content, data, sig)
 		}
-		r.subagents[itemID] = subagentRecord{status: status, digest: sig}
-		return r.event(ctx, saved.ID, assistant.EventItemUpdated, map[string]any{"item": saved})
+		interval := r.e.cfg.CoalesceInterval
+		if r.subagentsStopped || interval <= 0 || rec.lastPersist.IsZero() || time.Since(rec.lastPersist) >= interval {
+			r.cancelSubagentTimerLocked(rec)
+			return r.persistRunningSubagentLocked(ctx, itemID, rec, content, data, sig)
+		}
+		rec.pending = &pendingSubagentUpdate{content: content, data: data, digest: sig}
+		if rec.timer == nil {
+			rec.timerGen++
+			gen := rec.timerGen
+			delay := max(time.Millisecond, interval-time.Since(rec.lastPersist))
+			rec.timer = time.AfterFunc(delay, func() { r.flushSubagent(itemID, gen) })
+		}
+		return nil
 	}
+	r.cancelSubagentTimerLocked(rec)
 	if err := r.settle(ctx, assistant.Item{
 		ID:      itemID,
 		Status:  status,
@@ -899,8 +920,85 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 	}); err != nil {
 		return err
 	}
-	r.subagents[itemID] = subagentRecord{status: status, digest: sig}
+	rec.status = status
+	rec.digest = sig
+	rec.fromResume = false
+	rec.lastPersist = time.Now()
 	return nil
+}
+
+func (r *runner) cancelSubagentTimerLocked(rec *subagentRecord) {
+	if rec.timer != nil {
+		rec.timer.Stop()
+		rec.timer = nil
+	}
+	rec.timerGen++
+	rec.pending = nil
+}
+
+func (r *runner) persistRunningSubagentLocked(ctx context.Context, itemID string, rec *subagentRecord, content string, data json.RawMessage, sig [32]byte) error {
+	saved, err := r.e.cfg.Store.UpdateItem(ctx, assistant.Item{
+		Cluster:   r.cluster,
+		SessionID: r.session.ID,
+		ID:        itemID,
+		Status:    assistant.ItemInProgress,
+		Content:   content,
+		Data:      data,
+	})
+	if err != nil {
+		return err
+	}
+	rec.status = assistant.ItemInProgress
+	rec.digest = sig
+	rec.fromResume = false
+	rec.lastPersist = time.Now()
+	return r.event(ctx, saved.ID, assistant.EventItemUpdated, map[string]any{"item": saved})
+}
+
+func (r *runner) flushSubagent(itemID string, gen uint64) {
+	r.subagentMu.Lock()
+	defer r.subagentMu.Unlock()
+	if r.subagentsStopped || r.ctx.Err() != nil {
+		return
+	}
+	rec := r.subagents[itemID]
+	if rec == nil || rec.timerGen != gen || rec.pending == nil || rec.status != assistant.ItemInProgress {
+		return
+	}
+	p := rec.pending
+	rec.pending = nil
+	rec.timer = nil
+	if rec.digest == p.digest {
+		return
+	}
+	_ = r.persistRunningSubagentLocked(context.WithoutCancel(r.ctx), itemID, rec, p.content, p.data, p.digest)
+}
+
+func (r *runner) flushAllSubagents(ctx context.Context) {
+	r.subagentMu.Lock()
+	defer r.subagentMu.Unlock()
+	r.subagentsStopped = true
+	for itemID, rec := range r.subagents {
+		p := rec.pending
+		if rec.timer != nil {
+			rec.timer.Stop()
+			rec.timer = nil
+		}
+		rec.timerGen++
+		rec.pending = nil
+		if p != nil && rec.status == assistant.ItemInProgress && rec.digest != p.digest {
+			_ = r.persistRunningSubagentLocked(ctx, itemID, rec, p.content, p.data, p.digest)
+		}
+	}
+}
+
+func (r *runner) stopSubagentTimers() {
+	r.subagentMu.Lock()
+	defer r.subagentMu.Unlock()
+	r.subagentsStopped = true
+	for _, rec := range r.subagents {
+		r.cancelSubagentTimerLocked(rec)
+	}
 }
 
 func (r *runner) seedSubagentsLocked(ctx context.Context) error {
@@ -918,7 +1016,7 @@ func (r *runner) seedSubagentsLocked(ctx context.Context) error {
 			if len(it.Data) > 0 {
 				_ = json.Unmarshal(it.Data, &prev)
 			}
-			r.subagents[it.ID] = subagentRecord{
+			r.subagents[it.ID] = &subagentRecord{
 				status:     it.Status,
 				digest:     subagentDigest(it.Status, it.Content, prev),
 				fromResume: true,
@@ -1010,10 +1108,16 @@ func (r *runner) settleOpenSubagents(ctx context.Context, turnStatus assistant.T
 				Data:    mustJSON(sub),
 			}); err == nil {
 				r.subagentMu.Lock()
-				r.subagents[it.ID] = subagentRecord{
-					status: itemStatus,
-					digest: subagentDigest(itemStatus, content, sub),
+				rec := r.subagents[it.ID]
+				if rec == nil {
+					rec = &subagentRecord{}
+					r.subagents[it.ID] = rec
 				}
+				r.cancelSubagentTimerLocked(rec)
+				rec.status = itemStatus
+				rec.digest = subagentDigest(itemStatus, content, sub)
+				rec.fromResume = false
+				rec.lastPersist = time.Now()
 				r.subagentMu.Unlock()
 			}
 		}
@@ -1095,6 +1199,7 @@ func (r *runner) Event(ctx context.Context, typ assistant.EventType, data json.R
 func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) {
 	cause := context.Cause(r.ctx)
 	if errors.Is(cause, errShutdown) || errors.Is(cause, errLeaseLost) || errors.Is(runErr, errLeaseLost) {
+		r.stopSubagentTimers()
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
@@ -1105,6 +1210,7 @@ func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) 
 		}
 	}
 	r.mu.Unlock()
+	r.flushAllSubagents(ctx)
 
 	if out.Status == runtime.StatusParked && out.Parked != nil && runErr == nil {
 		err := r.park(ctx, out)

@@ -717,7 +717,12 @@ func (s *Store) AppendEvent(_ context.Context, event assistant.Event) (assistant
 	event.CreatedAt = now
 	event.Data = storeutil.Clone(event.Data)
 	events := s.events[k]
-	if event.Type == assistant.EventItemCompleted {
+	switch event.Type {
+	case assistant.EventItemUpdated:
+		events = slices.DeleteFunc(events, func(e *assistant.Event) bool {
+			return e.ItemID == event.ItemID && e.Type == assistant.EventItemUpdated
+		})
+	case assistant.EventItemCompleted:
 		events = slices.DeleteFunc(events, func(e *assistant.Event) bool {
 			return e.ItemID == event.ItemID && (e.Type == assistant.EventItemDelta || e.Type == assistant.EventItemUpdated)
 		})

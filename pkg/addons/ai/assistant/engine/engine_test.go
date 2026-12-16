@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1222,7 +1223,7 @@ func TestSubagentSinkPostgresNoDuplicateEventsOnFreshItem(t *testing.T) {
 	e := &Engine{cfg: Config{Store: st}}
 	r := &runner{
 		e: e, cluster: turn.Cluster, turnID: turn.ID, session: sess, turn: turn,
-		subagents: map[string]subagentRecord{},
+		subagents: map[string]*subagentRecord{},
 		ctx:       ctx,
 	}
 	if err := r.Subagent(ctx, runtime.Subagent{
@@ -1291,5 +1292,122 @@ func TestSubagentSinkRecordsSavedItemWhenEventAppendFails(t *testing.T) {
 	}
 	if len(items) != 1 || items[0].Status != assistant.ItemFailed {
 		t.Fatalf("expected persisted subagent settled after event failure + finish, got %+v", items)
+	}
+}
+
+type countingUpdateStore struct {
+	store.Store
+	updateItemCalls atomic.Int64
+}
+
+func (c *countingUpdateStore) UpdateItem(ctx context.Context, item assistant.Item) (assistant.Item, error) {
+	c.updateItemCalls.Add(1)
+	return c.Store.UpdateItem(ctx, item)
+}
+
+func TestSubagentSinkCoalescesRapidRunningUpdates(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+	counted := &countingUpdateStore{Store: h.store}
+	h.a.cfg.Store = counted
+	h.a.cfg.CoalesceInterval = 60 * time.Millisecond
+	scope := h.scope
+	sess, err := counted.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := counted.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, ID: "t-coalesce", SessionID: sess.ID, Actor: "alice",
+		Status: assistant.TurnRunning, Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := h.a.newRunner(sess, turn)
+	defer r.close()
+
+	// Initial spawn -> EventItemStarted (0 UpdateItem calls).
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-burst", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Burst 100 rapid running updates within the coalesce window.
+	for i := 1; i <= 100; i++ {
+		if err := r.Subagent(ctx, runtime.Subagent{
+			ID: "sub-burst", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "running",
+			Steps: []runtime.SubagentStep{{ID: "m1", Kind: "message", Text: fmt.Sprintf("chunk-%03d", i)}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := counted.updateItemCalls.Load(); got > 2 {
+		t.Fatalf("burst triggered %d UpdateItem calls before coalesce timer, want <= 2", got)
+	}
+
+	// Wait for the trailing coalesce timer to flush update #100.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		items, err := counted.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) == 1 && strings.Contains(string(items[0].Data), "chunk-100") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	items, err := counted.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || !strings.Contains(string(items[0].Data), "chunk-100") {
+		t.Fatalf("coalesced trailing update did not flush latest chunk-100: %+v", items)
+	}
+	events, err := counted.ListEvents(ctx, scope.Cluster, sess.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updatedCount int
+	for _, ev := range events {
+		if ev.Type == assistant.EventItemUpdated {
+			updatedCount++
+		}
+	}
+	if updatedCount != 1 {
+		t.Fatalf("updated events = %d (%+v), want 1 superseded snapshot", updatedCount, events)
+	}
+
+	// Burst another 50 updates (pending inside coalesce window) and finish turn without settling explicitly;
+	// r.finish must flush pending state before settleOpenSubagents.
+	for i := 101; i <= 150; i++ {
+		if err := r.Subagent(ctx, runtime.Subagent{
+			ID: "sub-burst", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "running",
+			Steps: []runtime.SubagentStep{
+				{ID: "m1", Kind: "message", Text: fmt.Sprintf("chunk-%03d", i)},
+				{ID: "tc-final", Kind: "tool", Name: "grep", Status: "completed"},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.finish(ctx, runtime.Outcome{Status: runtime.StatusCompleted, Final: "done"}, nil)
+
+	settled, err := counted.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(settled) != 1 || settled[0].Status != assistant.ItemCompleted || !strings.Contains(string(settled[0].Data), "chunk-150") {
+		t.Fatalf("finish did not preserve flushed latest state: %+v", settled)
+	}
+	finalEvents, err := counted.ListEvents(ctx, scope.Cluster, sess.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range finalEvents {
+		if ev.ItemID == "sa-t-coalesce-sub-burst" && ev.Type == assistant.EventItemUpdated {
+			t.Fatalf("completed subagent retained stale item.updated event: %+v", finalEvents)
+		}
 	}
 }

@@ -1766,6 +1766,61 @@ func TestSubagentVisibilityAndCommentarySplitting(t *testing.T) {
 			t.Fatal("sub.closed + mixed text/conversationId did not propagate failure closure to existing")
 		}
 	})
+
+	t.Run("throttles rapid subagent message chunks and flushes before tool_call", func(t *testing.T) {
+		var events []harness.Event
+		s := &runState{
+			sessionID: "root-sess",
+			attemptID: "att-burst",
+			emit:      func(e harness.Event) error { events = append(events, e); return nil },
+		}
+		mustHandle := func(params map[string]any) {
+			raw, _ := json.Marshal(params)
+			if err := s.handle(wireMessage{Method: "session/update", Params: raw}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range 50 {
+			mustHandle(map[string]any{
+				"sessionId": "conv-burst",
+				"update": map[string]any{
+					"sessionUpdate":   "agent_message_chunk",
+					"parentSessionId": "root-sess",
+					"content":         map[string]any{"type": "text", "text": fmt.Sprintf("c%d ", i)},
+				},
+			})
+		}
+		var burstMsgs int
+		for _, e := range events {
+			var ev harness.SubagentEvent
+			if e.Type == "subagent_progress" && json.Unmarshal(e.Data, &ev) == nil && ev.Action == harness.SubagentActionMessage {
+				burstMsgs++
+			}
+		}
+		if burstMsgs != 1 {
+			t.Fatalf("subagent message events during tight chunk burst = %d, want 1", burstMsgs)
+		}
+		mustHandle(map[string]any{
+			"sessionId": "conv-burst",
+			"update": map[string]any{
+				"sessionUpdate":   "tool_call",
+				"parentSessionId": "root-sess",
+				"toolCallId":      "c-tc-burst",
+				"title":           "read_file",
+				"status":          "in_progress",
+			},
+		})
+		var msgs []string
+		for _, e := range events {
+			var ev harness.SubagentEvent
+			if e.Type == "subagent_progress" && json.Unmarshal(e.Data, &ev) == nil && ev.Action == harness.SubagentActionMessage {
+				msgs = append(msgs, ev.Text)
+			}
+		}
+		if len(msgs) != 2 || !strings.Contains(msgs[1], "c49 ") {
+			t.Fatalf("flushed commentary messages = %+v, want full accumulated text through c49", msgs)
+		}
+	})
 }
 
 type permissionFunc func(context.Context, harness.PermissionRequest) (harness.PermissionVerdict, error)

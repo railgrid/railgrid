@@ -510,4 +510,50 @@ func TestThreadRoutingFixes(t *testing.T) {
 			t.Fatalf("MarshalSubagentEvent len = %d > %d", len(data), maxEventData)
 		}
 	})
+
+	t.Run("throttles rapid message deltas and flushes full text on tool boundary", func(t *testing.T) {
+		var events []harness.Event
+		s := runState{
+			sessionID: "root",
+			turnID:    "root-turn",
+			emit:      func(e harness.Event) error { events = append(events, e); return nil },
+		}
+		if err := s.handle(threadMessage("thread/started", `{"thread":{"id":"child","parentThreadId":"root","name":"Worker"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 50 {
+			params, _ := json.Marshal(map[string]any{
+				"threadId": "child",
+				"itemId":   "m-burst",
+				"delta":    fmt.Sprintf("w%d ", i),
+			})
+			if err := s.handle(wireMessage{Method: "item/agentMessage/delta", Params: params}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var deltaMsgsBeforeTool int
+		for _, e := range events {
+			var ev harness.SubagentEvent
+			if json.Unmarshal(e.Data, &ev) == nil && ev.Action == harness.SubagentActionMessage {
+				deltaMsgsBeforeTool++
+			}
+		}
+		if deltaMsgsBeforeTool != 1 {
+			t.Fatalf("message events during tight delta burst = %d, want 1 (leading edge)", deltaMsgsBeforeTool)
+		}
+		// Tool boundary must flush accumulated text from all 50 deltas before emitting the tool step.
+		if err := s.handle(threadMessage("item/started", `{"threadId":"child","item":{"id":"tc-1","type":"command_execution","command":"pwd"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		var msgTexts []string
+		for _, e := range events {
+			var ev harness.SubagentEvent
+			if json.Unmarshal(e.Data, &ev) == nil && ev.Action == harness.SubagentActionMessage {
+				msgTexts = append(msgTexts, ev.Text)
+			}
+		}
+		if len(msgTexts) != 2 || !strings.Contains(msgTexts[1], "w49 ") {
+			t.Fatalf("flushed commentary messages = %+v, want final flushed delta with w49", msgTexts)
+		}
+	})
 }

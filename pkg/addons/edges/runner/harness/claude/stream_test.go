@@ -120,7 +120,7 @@ func TestSubagentLifecycleChildToolsAndRedaction(t *testing.T) {
 	if subs[1].Action != harness.SubagentActionMessage || subs[1].Text != "Reading README" {
 		t.Fatalf("child msg = %+v", subs[1])
 	}
-	if subs[2].Action != harness.SubagentActionTool || subs[2].Tool == nil || subs[2].Tool.Name != "Read" || subs[2].Tool.Status != "in_progress" {
+	if subs[2].Action != harness.SubagentActionTool || subs[2].Tool == nil || subs[2].Tool.Name != "Read" || subs[2].Tool.Status != "in_progress" || !strings.Contains(subs[2].Tool.Args, "[redacted]") {
 		t.Fatalf("child tool start = %+v", subs[2])
 	}
 	if subs[3].Action != harness.SubagentActionTool || subs[3].Tool == nil || subs[3].Tool.Status != "completed" || !strings.Contains(subs[3].Tool.Result, "[redacted]") {

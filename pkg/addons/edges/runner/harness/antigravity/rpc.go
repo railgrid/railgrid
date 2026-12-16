@@ -252,6 +252,8 @@ type antigravitySubagent struct {
 	closedText       string
 	toolNames        map[string]string
 	pendingText      strings.Builder
+	pendingDirty     bool
+	lastDeltaEmit    time.Time
 	activeMsgID      string
 	msgSeq           int
 }
@@ -492,6 +494,8 @@ func (s *runState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 
 const maxTrackedSubagents = 256
 
+var antigravitySubagentDeltaInterval = 250 * time.Millisecond
+
 func (s *runState) ensureSubagent(id string) *antigravitySubagent {
 	if s.subagents == nil {
 		s.subagents = map[string]*antigravitySubagent{}
@@ -524,10 +528,34 @@ func (s *runState) emitSubagentEvent(ev harness.SubagentEvent) error {
 	})
 }
 
+func (s *runState) flushSubagentMessage(sub *antigravitySubagent) error {
+	if sub == nil || !sub.pendingDirty || sub.activeMsgID == "" || sub.pendingText.Len() == 0 {
+		if sub != nil {
+			sub.pendingDirty = false
+		}
+		return nil
+	}
+	text := boundedText(sub.pendingText.String())
+	sub.pendingDirty = false
+	sub.lastDeltaEmit = time.Now()
+	return s.emitSubagentEvent(harness.SubagentEvent{
+		Action:     harness.SubagentActionMessage,
+		SubagentID: sub.id,
+		MessageID:  sub.activeMsgID,
+		Phase:      "commentary",
+		Text:       text,
+	})
+}
+
 func (s *runState) closeSubagentWithLinked(sub *antigravitySubagent, action, text string, inferred bool) error {
 	if sub == nil || sub.closed {
 		return nil
 	}
+	if err := s.flushSubagentMessage(sub); err != nil {
+		return err
+	}
+	sub.pendingDirty = false
+	sub.lastDeltaEmit = time.Time{}
 	sub.closed = true
 	sub.closedAction = action
 	sub.closedText = text
@@ -895,13 +923,19 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 		if sub.pendingText.Len() < maxMessageText {
 			sub.pendingText.WriteString(text)
 		}
-		return s.emitSubagentEvent(harness.SubagentEvent{
-			Action:     harness.SubagentActionMessage,
-			SubagentID: sub.id,
-			MessageID:  sub.activeMsgID,
-			Phase:      "commentary",
-			Text:       boundedText(sub.pendingText.String()),
-		})
+		if antigravitySubagentDeltaInterval <= 0 || sub.lastDeltaEmit.IsZero() || time.Since(sub.lastDeltaEmit) >= antigravitySubagentDeltaInterval {
+			sub.lastDeltaEmit = time.Now()
+			sub.pendingDirty = false
+			return s.emitSubagentEvent(harness.SubagentEvent{
+				Action:     harness.SubagentActionMessage,
+				SubagentID: sub.id,
+				MessageID:  sub.activeMsgID,
+				Phase:      "commentary",
+				Text:       boundedText(sub.pendingText.String()),
+			})
+		}
+		sub.pendingDirty = true
+		return nil
 	case "tool_call", "tool_call_update":
 		var tc struct {
 			ToolCallID string          `json:"toolCallId"`
@@ -916,8 +950,13 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 			return nil
 		}
 		if kind == "tool_call" {
+			if err := s.flushSubagentMessage(sub); err != nil {
+				return err
+			}
 			sub.pendingText.Reset()
 			sub.activeMsgID = ""
+			sub.pendingDirty = false
+			sub.lastDeltaEmit = time.Time{}
 		}
 		if sub.toolNames == nil {
 			sub.toolNames = map[string]string{}

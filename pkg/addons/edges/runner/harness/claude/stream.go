@@ -191,9 +191,9 @@ func (s *runState) handle(record streamRecord, raw []byte) error {
 	}
 }
 
-// handleAssistant emits the model's prose and a NAME-ONLY summary of each tool
-// use. Tool inputs are deliberately not forwarded: they routinely contain file
-// contents and command lines, and an event stream is replayed to callers.
+// handleAssistant emits the root turn's prose and a NAME-ONLY summary of each
+// top-level tool use (`railgrid.tool_use`). Top-level tool inputs keep that
+// compact name-only wire contract; see handleSubagentAssistant for subagent steps.
 func (s *runState) handleAssistant(record streamRecord) error {
 	var message assistantMessage
 	if len(record.Message) == 0 || json.Unmarshal(record.Message, &message) != nil {
@@ -461,6 +461,13 @@ func (s *runState) popPendingSend(callID string) *pendingSendMessage {
 	return &picked
 }
 
+// handleSubagentAssistant emits subagent activity attributed via
+// parent_tool_use_id. Unlike root `railgrid.tool_use` events, `railgrid.subagent`
+// events deliberately include bounded, credential-redacted task prompts, tool
+// inputs (`Args`), and tool outputs (`Result` in `handleUser`) so the session's
+// Subagent Workbench matches Codex, Antigravity, and the model runtime within
+// the session's visibility/RBAC boundary. Every string passes through `redact`
+// and `boundedText` and is marshaled under `maxEventData`.
 func (s *runState) handleSubagentAssistant(record streamRecord) error {
 	parentID := s.resolveTrackedSubagentID(record.ParentToolUseID)
 	if parentID == "" {
@@ -638,6 +645,8 @@ func (s *runState) handleUser(record streamRecord) error {
 			}
 			continue
 		}
+		// Forward bounded, credential-redacted subagent tool results to match
+		// handleSubagentAssistant and the other subagent-capable harnesses.
 		resultText := boundedText(redact(rawResult, s.credential))
 		if parentID != "" {
 			if sub := s.subagents[parentID]; sub != nil {

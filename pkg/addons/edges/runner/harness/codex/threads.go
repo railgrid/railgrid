@@ -35,6 +35,8 @@ const (
 	maxSubagentFieldBytes = 8 << 10
 )
 
+var codexSubagentDeltaInterval = 250 * time.Millisecond
+
 type childThread struct {
 	parentID       string
 	turnID         string
@@ -47,6 +49,8 @@ type childThread struct {
 	msgBuf         strings.Builder
 	msgSeq         int
 	activeMsgID    string
+	msgDirty       bool
+	lastDeltaEmit  time.Time
 	lastMsg        string
 }
 
@@ -78,6 +82,8 @@ func (s *runState) routeThreadEvent(msg wireMessage) (bool, error) {
 		child.startedAt = time.Now()
 		child.msgBuf.Reset()
 		child.activeMsgID = ""
+		child.msgDirty = false
+		child.lastDeltaEmit = time.Time{}
 		child.lastMsg = ""
 		if child.settled {
 			child.settled = false
@@ -122,11 +128,37 @@ func (s *runState) routeThreadEvent(msg wireMessage) (bool, error) {
 			return true, err
 		}
 	}
-	ev := s.buildChildSubagentEvent(id, parentSubID, child, msg, reopened)
+	ev, err := s.buildChildSubagentEvent(id, parentSubID, child, msg, reopened)
+	if err != nil {
+		return true, err
+	}
 	if ev.Action == "" {
 		return true, nil
 	}
 	return true, s.emitSubagent(ev)
+}
+
+func (s *runState) flushChildMessage(id, parentSubID string, child *childThread) error {
+	if child == nil || !child.msgDirty || child.activeMsgID == "" || child.msgBuf.Len() == 0 {
+		if child != nil {
+			child.msgDirty = false
+		}
+		return nil
+	}
+	text := boundedSubagentText(child.msgBuf.String())
+	child.msgDirty = false
+	child.lastDeltaEmit = time.Now()
+	return s.emitSubagent(harness.SubagentEvent{
+		Type:             harness.SubagentEventType,
+		Action:           harness.SubagentActionMessage,
+		SubagentID:       id,
+		ParentSubagentID: parentSubID,
+		ThreadID:         id,
+		Method:           "item/agentMessage/delta",
+		MessageID:        child.activeMsgID,
+		Phase:            "commentary",
+		Text:             text,
+	})
 }
 
 func (s *runState) emitSubagent(ev harness.SubagentEvent) error {
@@ -140,7 +172,7 @@ func (s *runState) emitSubagent(ev harness.SubagentEvent) error {
 	})
 }
 
-func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childThread, msg wireMessage, reopened bool) harness.SubagentEvent {
+func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childThread, msg wireMessage, reopened bool) (harness.SubagentEvent, error) {
 	ev := harness.SubagentEvent{
 		Type:             harness.SubagentEventType,
 		SubagentID:       id,
@@ -196,8 +228,13 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 		if json.Unmarshal(msg.Params, &p) == nil && p.Delta != "" {
 			child.lastMsg = ""
 			if p.ItemID != "" && child.activeMsgID != "" && child.activeMsgID != p.ItemID {
+				if err := s.flushChildMessage(id, parentSubID, child); err != nil {
+					return ev, err
+				}
 				child.msgBuf.Reset()
 				child.activeMsgID = p.ItemID
+				child.msgDirty = false
+				child.lastDeltaEmit = time.Time{}
 			}
 			if child.msgBuf.Len() < maxSubagentFieldBytes {
 				child.msgBuf.WriteString(p.Delta)
@@ -210,10 +247,16 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 					child.activeMsgID = fmt.Sprintf("%s-msg-%d", id, child.msgSeq)
 				}
 			}
-			ev.Action = harness.SubagentActionMessage
-			ev.MessageID = child.activeMsgID
-			ev.Phase = "commentary"
-			ev.Text = boundedSubagentText(child.msgBuf.String())
+			if codexSubagentDeltaInterval <= 0 || child.lastDeltaEmit.IsZero() || time.Since(child.lastDeltaEmit) >= codexSubagentDeltaInterval {
+				child.lastDeltaEmit = time.Now()
+				child.msgDirty = false
+				ev.Action = harness.SubagentActionMessage
+				ev.MessageID = child.activeMsgID
+				ev.Phase = "commentary"
+				ev.Text = boundedSubagentText(child.msgBuf.String())
+			} else {
+				child.msgDirty = true
+			}
 		}
 	case "item/started", "item/completed":
 		var p struct {
@@ -247,6 +290,8 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 					}
 					child.msgBuf.Reset()
 					child.activeMsgID = ""
+					child.msgDirty = false
+					child.lastDeltaEmit = time.Time{}
 					phase := "commentary"
 					switch strings.ToLower(strings.TrimSpace(item.Phase)) {
 					case "final", "final_answer", "finalanswer":
@@ -259,8 +304,13 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 				}
 			case isCodexChildToolType(item.Type):
 				if msg.Method == "item/started" {
+					if err := s.flushChildMessage(id, parentSubID, child); err != nil {
+						return ev, err
+					}
 					child.msgBuf.Reset()
 					child.activeMsgID = ""
+					child.msgDirty = false
+					child.lastDeltaEmit = time.Time{}
 				}
 				toolName := firstNonEmpty(item.Name, item.Tool, item.Type)
 				toolID := firstNonEmpty(item.ID, toolName)
@@ -311,9 +361,14 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 			} `json:"turn"`
 		}
 		_ = json.Unmarshal(msg.Params, &p)
+		if err := s.flushChildMessage(id, parentSubID, child); err != nil {
+			return ev, err
+		}
 		final := firstNonEmpty(strings.TrimSpace(child.msgBuf.String()), strings.TrimSpace(child.lastMsg))
 		child.msgBuf.Reset()
 		child.activeMsgID = ""
+		child.msgDirty = false
+		child.lastDeltaEmit = time.Time{}
 		child.settled = true
 		var dur int64
 		if p.Turn.DurationMS != nil && *p.Turn.DurationMS > 0 {
@@ -336,14 +391,16 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 	default:
 		if msg.Method == "error" || isAuthNotification(msg.Method) {
 			if msg.Method == "error" && isCodexRetryableError(msg.Params) {
-				return ev
+				return ev, nil
 			}
 			child.settled = true
+			child.msgDirty = false
+			child.lastDeltaEmit = time.Time{}
 			ev.Action = harness.SubagentActionFailed
 			ev.Text = extractSafeCodexError(msg.Params, "Subagent error")
 		}
 	}
-	return ev
+	return ev, nil
 }
 
 func isCodexRetryableError(raw json.RawMessage) bool {
