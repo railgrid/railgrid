@@ -422,7 +422,7 @@ const commentaryRendered = computed(() => {
   const refs: CitedResource[] = []
   for (const block of traceBlocks.value) {
     if (block.kind !== 'commentary') continue
-    const rendered = renderAssistantReply(block.content, props.resourceCitations)
+    const rendered = renderAssistantReply(block.content, props.resourceCitations, subagentTargets.value)
     byID.set(block.id, rendered.html)
     refs.push(...rendered.references)
   }
@@ -530,7 +530,10 @@ type TracePresentation =
   | { kind: 'tools'; id: string; tools: ToolCall[] }
   | Extract<ChatTraceBlock, { kind: 'permission' }>
   | Extract<ChatTraceBlock, { kind: 'delegation' }>
-  | Extract<ChatTraceBlock, { kind: 'subagent' }>
+
+const subagentBlocks = computed(() =>
+  progressTrace.value.filter((block): block is Extract<ChatTraceBlock, { kind: 'subagent' }> => block.kind === 'subagent'),
+)
 
 const traceBlocks = computed<TracePresentation[]>(() => {
   const result: TracePresentation[] = []
@@ -547,10 +550,7 @@ const traceBlocks = computed<TracePresentation[]>(() => {
       result.push(block)
       continue
     }
-    if (block.kind === 'subagent') {
-      result.push(block)
-      continue
-    }
+    if (block.kind === 'subagent') continue
     const previous = result[result.length - 1]
     if (previous?.kind === 'tools') {
       previous.tools.push(block.tool)
@@ -765,7 +765,6 @@ onBeforeUnmount(() => {
                 v-html="commentaryRendered.byID.get(block.id) ?? ''"
               ></div>
               <DelegatedCallRow v-else-if="block.kind === 'delegation'" :call="block.delegation" @view-run="emit('view-run', $event)" />
-              <SubagentCallRow v-else-if="block.kind === 'subagent'" :subagent="block.subagent" @open-subagent="emit('open-subagent', $event)" />
               <details v-else-if="block.kind === 'permission'" class="agents-approval-done">
                 <summary>{{ block.decision === 'approved' ? 'Permission approved' : 'Permission denied' }}</summary>
                 <ApprovalDisclosure :tool="block.tool" :args="block.args" details-only />
@@ -801,6 +800,15 @@ onBeforeUnmount(() => {
           </template>
         </AITurnProgress>
       </template>
+
+      <div v-if="message.role === 'assistant' && subagentBlocks.length" class="agents-subagent-list">
+        <SubagentCallRow
+          v-for="block in subagentBlocks"
+          :key="block.id"
+          :subagent="block.subagent"
+          @open-subagent="emit('open-subagent', $event)"
+        />
+      </div>
 
       <div
         v-if="message.role === 'assistant' && assistantHTML"

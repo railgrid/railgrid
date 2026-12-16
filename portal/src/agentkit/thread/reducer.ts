@@ -483,18 +483,29 @@ export function subagentOf(item: Item): SubagentCall | null {
 
 export function subagentsOf(state: ChatState): SubagentCall[] {
   const out: SubagentCall[] = []
+  const aliasToCanonical = new Map<string, string>()
   const items = Array.from(state.items.values()).sort((a, b) => a.seq - b.seq)
   for (const item of items) {
     const sub = subagentOf(item)
     if (!sub) continue
+    const canonicalByAlias = aliasToCanonical.get(sub.id)
+      ?? (sub.conversationID ? aliasToCanonical.get(sub.conversationID) : undefined)
     const existingIndex = out.findIndex(entry =>
-      entry.id === sub.id || Boolean(sub.conversationID && entry.conversationID === sub.conversationID),
+      entry.id === sub.id
+      || entry.id === canonicalByAlias
+      || entry.id === sub.conversationID
+      || (entry.conversationID !== undefined && (entry.conversationID === sub.conversationID || entry.conversationID === sub.id)),
     )
     if (existingIndex < 0) {
       out.push(sub)
+      aliasToCanonical.set(sub.id, sub.id)
+      if (sub.conversationID) aliasToCanonical.set(sub.conversationID, sub.id)
       continue
     }
     const existing = out[existingIndex]
+    aliasToCanonical.set(sub.id, existing.id)
+    if (sub.conversationID) aliasToCanonical.set(sub.conversationID, existing.id)
+    if (existing.conversationID) aliasToCanonical.set(existing.conversationID, existing.id)
     const mergedTurns: SubagentTurn[] = [...(existing.turns ?? []), ...(sub.turns ?? [])]
     const totalDurationMS = mergedTurns.reduce((sum, turn) => sum + (turn.durationMS ?? 0), 0)
     const role = !isGenericSubagentRole(existing.role)
@@ -502,16 +513,26 @@ export function subagentsOf(state: ChatState): SubagentCall[] {
       : (!isGenericSubagentRole(sub.role) ? sub.role : existing.role)
     const final = sub.final !== undefined ? sub.final : existing.final
     const error = sub.status === 'failed' ? sub.error : undefined
+    const parentSubagentID = existing.parentSubagentID || sub.parentSubagentID
+    const callID = existing.callID || sub.callID
+    const conversationID = existing.conversationID || sub.conversationID
+    const agentType = existing.agentType || sub.agentType
+    const model = existing.model || sub.model
+    const prompt = existing.prompt || sub.prompt
+    const createdAt = existing.createdAt || sub.createdAt
+    const updatedAt = sub.updatedAt || existing.updatedAt
     out[existingIndex] = {
-      ...existing,
+      id: existing.id,
+      seq: existing.seq,
+      itemID: existing.itemID,
       ...(sub.turnID || existing.turnID ? { turnID: sub.turnID || existing.turnID } : {}),
-      ...(existing.parentSubagentID || sub.parentSubagentID ? { parentSubagentID: existing.parentSubagentID || sub.parentSubagentID } : {}),
-      ...(existing.callID || sub.callID ? { callID: existing.callID || sub.callID } : {}),
-      ...(existing.conversationID || sub.conversationID ? { conversationID: existing.conversationID || sub.conversationID } : {}),
+      ...(parentSubagentID ? { parentSubagentID } : {}),
+      ...(callID ? { callID } : {}),
+      ...(conversationID ? { conversationID } : {}),
       role,
-      ...(existing.agentType || sub.agentType ? { agentType: existing.agentType || sub.agentType } : {}),
-      ...(existing.model || sub.model ? { model: existing.model || sub.model } : {}),
-      ...(existing.prompt || sub.prompt ? { prompt: existing.prompt || sub.prompt } : {}),
+      ...(agentType ? { agentType } : {}),
+      ...(model ? { model } : {}),
+      ...(prompt ? { prompt } : {}),
       status: sub.status,
       steps: [...existing.steps, ...sub.steps],
       turns: mergedTurns,
@@ -519,8 +540,16 @@ export function subagentsOf(state: ChatState): SubagentCall[] {
       ...(error !== undefined ? { error } : {}),
       ...(sub.inferred ? { inferred: true } : {}),
       ...(totalDurationMS > 0 ? { durationMS: totalDurationMS } : {}),
-      ...(existing.createdAt || sub.createdAt ? { createdAt: existing.createdAt || sub.createdAt } : {}),
-      ...(sub.updatedAt || existing.updatedAt ? { updatedAt: sub.updatedAt || existing.updatedAt } : {}),
+      ...(createdAt ? { createdAt } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
+    }
+  }
+  for (let i = 0; i < out.length; i++) {
+    const parent = out[i].parentSubagentID
+    if (!parent) continue
+    const canonicalParent = aliasToCanonical.get(parent)
+    if (canonicalParent && canonicalParent !== parent) {
+      out[i] = { ...out[i], parentSubagentID: canonicalParent }
     }
   }
   return out
@@ -721,7 +750,7 @@ export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessag
   for (const item of loose) {
     if (item.type === 'user_message' && (item.content || attachmentsOf(item) || skillsOf(item))) out.push(userMessage(item, {}))
   }
-  const knownSubagents: Array<{ id: string; conversationID?: string; role: string; agentType?: string; model?: string }> = []
+  const knownSubagents: Array<{ id: string; conversationID?: string; role: string; agentType?: string; model?: string; aliases: Set<string> }> = []
   for (const { key: turnID } of order) {
     out.push(...projectTurn(state, turnID, byTurn.get(turnID) ?? [], opts, knownSubagents))
   }
@@ -733,7 +762,7 @@ function projectTurn(
   turnID: string,
   items: Item[],
   opts: ProjectOptions,
-  knownSubagents: Array<{ id: string; conversationID?: string; role: string; agentType?: string; model?: string }> = [],
+  knownSubagents: Array<{ id: string; conversationID?: string; role: string; agentType?: string; model?: string; aliases: Set<string> }> = [],
 ): ChatMessage[] {
   const turn = state.turns.get(turnID)
   const runID = opts.runIDs?.get(turnID)
@@ -742,11 +771,19 @@ function projectTurn(
   let segment = newSegment(`turn:${turnID}`)
   let sawInput = false
 
-  const turnSubagentIDs = new Set<string>()
+  const knownSubagentIDs = new Set<string>()
+  for (const k of knownSubagents) {
+    for (const alias of k.aliases) knownSubagentIDs.add(alias)
+    knownSubagentIDs.add(k.id)
+    if (k.conversationID) knownSubagentIDs.add(k.conversationID)
+  }
   for (const item of items) {
     if (item.type === 'subagent') {
       const sub = subagentOf(item)
-      if (sub) turnSubagentIDs.add(sub.id)
+      if (sub) {
+        knownSubagentIDs.add(sub.id)
+        if (sub.conversationID) knownSubagentIDs.add(sub.conversationID)
+      }
     }
   }
   for (const item of items) {
@@ -782,11 +819,18 @@ function projectTurn(
         let subagent = subagentOf(item)
         if (subagent) {
           const prior = knownSubagents.find(k =>
-            k.id === subagent!.id || Boolean(subagent!.conversationID && k.conversationID === subagent!.conversationID),
+            k.aliases.has(subagent!.id)
+            || k.id === subagent!.id
+            || (subagent!.conversationID !== undefined && (k.aliases.has(subagent!.conversationID) || k.conversationID === subagent!.conversationID)),
           )
           if (prior) {
+            prior.aliases.add(subagent.id)
+            if (subagent.conversationID) prior.aliases.add(subagent.conversationID)
+            knownSubagentIDs.add(subagent.id)
+            if (subagent.conversationID) knownSubagentIDs.add(subagent.conversationID)
             subagent = {
               ...subagent,
+              id: prior.id,
               ...(isGenericSubagentRole(subagent.role) && !isGenericSubagentRole(prior.role) ? { role: prior.role } : {}),
               ...(!subagent.agentType && prior.agentType ? { agentType: prior.agentType } : {}),
               ...(!subagent.model && prior.model ? { model: prior.model } : {}),
@@ -797,15 +841,20 @@ function projectTurn(
             if (!prior.model && subagent.model) prior.model = subagent.model
             if (!prior.conversationID && subagent.conversationID) prior.conversationID = subagent.conversationID
           } else {
+            const aliases = new Set<string>([subagent.id])
+            if (subagent.conversationID) aliases.add(subagent.conversationID)
             knownSubagents.push({
               id: subagent.id,
               ...(subagent.conversationID ? { conversationID: subagent.conversationID } : {}),
               role: subagent.role,
               ...(subagent.agentType ? { agentType: subagent.agentType } : {}),
               ...(subagent.model ? { model: subagent.model } : {}),
+              aliases,
             })
+            knownSubagentIDs.add(subagent.id)
+            if (subagent.conversationID) knownSubagentIDs.add(subagent.conversationID)
           }
-          if (!subagent.parentSubagentID || !turnSubagentIDs.has(subagent.parentSubagentID)) {
+          if (!subagent.parentSubagentID || !knownSubagentIDs.has(subagent.parentSubagentID)) {
             segment.trace.push({ id: item.id, kind: 'subagent', subagent, createdAt: item.createdAt })
           }
         }

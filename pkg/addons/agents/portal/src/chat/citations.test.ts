@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+vi.mock('dompurify', () => ({ default: { addHook: () => {}, sanitize: (html: string) => html } }))
 import { citedObjectDisplayName, citedObjectsFromItems, indexCitedObjects, resolveCitedObject, stripResourceCitations } from '@portal/agentkit/resourceCitations'
+import { renderAssistantReply, sanitizedMarkdown } from '@portal/agentkit/markdown'
 import type { AddonTarget } from '@portal/addons/addonContext'
 import { splitPageContext } from '@portal/addons/pageContext'
 import { applyEvent, emptyChatState } from './reducer'
@@ -77,7 +79,7 @@ describe('resource citations in a conversation', () => {
   it('strips resource citations for plain-text copy and wires citation resolution into RunDetail, ChatMessage, and AgentChat', () => {
     expect(stripResourceCitations('Check [checkout](#resource=o_b4facd47351a) now.')).toBe('Check checkout now.')
     expect(chatMessageSource).toContain('stripResourceCitations(content)')
-    expect(chatMessageSource).toContain('renderAssistantReply(block.content, props.resourceCitations)')
+    expect(chatMessageSource).toContain('renderAssistantReply(block.content, props.resourceCitations, subagentTargets.value)')
     expect(runDetailSource).toContain('renderAssistantReply(run.value.output, runCitations.value)')
     expect(runDetailSource).toContain('<AIResourceReferences')
     expect(agentChatSource).toContain('useResourceRouteCatalog(() => liveCtx.value)')
@@ -104,5 +106,21 @@ describe('resource citations in a conversation', () => {
     const obj = index.get('o_28044d6243c4')!
     expect(obj.label).toBe('Q4 Engineering Spec')
     expect(citedObjectDisplayName(obj)).toBe('Q4 Engineering Spec')
+  })
+
+  it('keeps conversation:// links untouched inside code spans/blocks while rewriting real markdown links', () => {
+    const html = sanitizedMarkdown('Inline `[a](conversation://sub1)` and block:\n\n```\n[b](conversation://sub2)\n```\n')
+    expect(html).toContain('conversation://sub1')
+    expect(html).toContain('conversation://sub2')
+
+    const targets = new Map([['sub1', 'canon-1']])
+    const reply = renderAssistantReply(
+      'Inline `[code](conversation://sub1)` vs real [worker](conversation://sub1 "Open")',
+      undefined,
+      targets,
+    )
+    expect(reply.html).toContain('<code>[code](conversation://sub1)</code>')
+    expect(reply.html).toContain('href="#subagent=canon-1"')
+    expect(reply.html).toContain('title="Open"')
   })
 })

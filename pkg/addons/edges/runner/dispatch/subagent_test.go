@@ -18,6 +18,8 @@ package dispatch
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
@@ -134,5 +136,120 @@ func TestObserveLegacyCodexSubagentFallback(t *testing.T) {
 	last := obs.updates[1]
 	if last.ID != "child-1" || last.Role != "Helper" || last.Status != SubagentCompleted || last.DurationMS != 50 {
 		t.Fatalf("legacy codex subagent = %+v", last)
+	}
+}
+
+func TestObserveSubagentHardening(t *testing.T) {
+	obs := &recordingSubagentObserver{}
+	s := newStream(obs, 0)
+
+	// Start with named role and start tool, then complete without closing tool step.
+	s.observe(mustSubagentEvent(1, harness.SubagentEvent{
+		Action:     harness.SubagentActionStarted,
+		SubagentID: "sub-1",
+		Role:       "Architect",
+	}))
+	// Default "Subagent" must not clobber real role.
+	s.observe(mustSubagentEvent(2, harness.SubagentEvent{
+		Action:     harness.SubagentActionUpdated,
+		SubagentID: "sub-1",
+		Role:       "Subagent",
+	}))
+	s.observe(mustSubagentEvent(3, harness.SubagentEvent{
+		Action:     harness.SubagentActionTool,
+		SubagentID: "sub-1",
+		Tool:       &harness.SubagentToolEvent{ID: "tc-1", Name: "bash", Status: "pending"},
+	}))
+	if s.subagents["sub-1"].Steps[0].Status != "in_progress" {
+		t.Fatalf("pending tool step was not normalized to in_progress: %+v", s.subagents["sub-1"].Steps[0])
+	}
+	s.observe(mustSubagentEvent(4, harness.SubagentEvent{
+		Action:     harness.SubagentActionCompleted,
+		SubagentID: "sub-1",
+		Text:       "Turn 1 ok",
+	}))
+	// Identical duplicate completion must be suppressed.
+	countAfterComplete := len(obs.updates)
+	s.observe(mustSubagentEvent(5, harness.SubagentEvent{
+		Action:     harness.SubagentActionCompleted,
+		SubagentID: "sub-1",
+		Text:       "Turn 1 ok",
+	}))
+	if len(obs.updates) != countAfterComplete {
+		t.Fatalf("duplicate completion triggered %d extra observer calls", len(obs.updates)-countAfterComplete)
+	}
+	st := s.subagents["sub-1"]
+	if st.Role != "Architect" || st.Steps[0].Status != "completed" {
+		t.Fatalf("role/step = %+v", st)
+	}
+
+	// Default "tool" name on completion update must not clobber "bash", and Started reopens.
+	s.observe(mustSubagentEvent(6, harness.SubagentEvent{
+		Action:     harness.SubagentActionStarted,
+		SubagentID: "sub-1",
+		Prompt:     "Turn 2",
+	}))
+	if st.Status != SubagentRunning || st.Prompt != "Turn 2" {
+		t.Fatalf("reopen failed = %+v", st)
+	}
+	s.observe(mustSubagentEvent(7, harness.SubagentEvent{
+		Action:     harness.SubagentActionTool,
+		SubagentID: "sub-1",
+		Tool:       &harness.SubagentToolEvent{ID: "tc-1", Name: "tool", Status: "completed"},
+	}))
+	if st.Steps[0].Name != "bash" {
+		t.Fatalf("default tool clobbered step name: %+v", st.Steps[0])
+	}
+	s.observe(mustSubagentEvent(8, harness.SubagentEvent{
+		Action:     harness.SubagentActionFailed,
+		SubagentID: "sub-1",
+		Text:       "Boom",
+	}))
+	if st.Status != SubagentFailed || st.Error != "Boom" {
+		t.Fatalf("turn 2 failed transition dropped: %+v", st)
+	}
+
+	// Legacy Codex fallback requires absent "type" and non-empty "params".
+	beforeLegacy := len(obs.updates)
+	s.observe(runner.Event{Cursor: 9, Type: runner.EventProgress, Data: json.RawMessage(`{"type":"other","method":"thread/started","threadId":"x","params":{}}`)})
+	s.observe(runner.Event{Cursor: 10, Type: runner.EventProgress, Data: json.RawMessage(`{"method":"turn/completed","threadId":"x"}`)})
+	if len(obs.updates) != beforeLegacy {
+		t.Fatalf("strict legacy fallback unexpectedly matched")
+	}
+
+	// Snapshot bounds huge subagent payloads <= 256 KiB.
+	for i := range 80 {
+		s.subagents[fmt.Sprintf("bulk-%d", i)] = &SubagentState{
+			ID:     fmt.Sprintf("bulk-%d", i),
+			Role:   "Worker",
+			Status: SubagentCompleted,
+			Final:  strings.Repeat("x", 4000),
+			Steps:  []SubagentStep{{ID: "s1", Kind: "tool", Name: "bash", Result: strings.Repeat("y", 4000)}},
+		}
+	}
+	snap := s.snapshot(Position{Cursor: 10})
+	if len(snap.State) > maxSubagentSnapshotBytes+4096 {
+		t.Fatalf("snapshot state exceeded budget: %d bytes", len(snap.State))
+	}
+
+	// Pass 4/5: 256 subagents with 8 KiB Role/AgentType/Model still stay <= 256 KiB total.
+	s2 := newStream(&recordingSubagentObserver{}, 0)
+	bigMeta := strings.Repeat("M", maxSubagentFieldBytes)
+	for i := range maxTrackedSubagents {
+		s2.subagents[fmt.Sprintf("heavy-%d", i)] = &SubagentState{
+			ID:        fmt.Sprintf("heavy-%d", i),
+			Role:      bigMeta,
+			AgentType: bigMeta,
+			Model:     bigMeta,
+			Status:    SubagentCompleted,
+		}
+	}
+	bounded := boundedSubagentsSnapshot(s2.subagents)
+	raw, err := json.Marshal(bounded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > maxSubagentSnapshotBytes {
+		t.Fatalf("boundedSubagentsSnapshot exceeded budget with 256 heavy metadata items: %d > %d", len(raw), maxSubagentSnapshotBytes)
 	}
 }

@@ -16,6 +16,11 @@ limitations under the License.
 
 package harness
 
+import (
+	"encoding/json"
+	"unicode/utf8"
+)
+
 // SubagentEventType identifies a normalized harness subagent progress or
 // lifecycle payload emitted inside Event.Data (with Event.Type == "subagent_progress").
 const SubagentEventType = "railgrid.subagent"
@@ -65,4 +70,82 @@ type SubagentToolEvent struct {
 	Failed     bool   `json:"failed,omitempty"`
 	ExitCode   *int64 `json:"exitCode,omitempty"`
 	DurationMS int64  `json:"durationMs,omitempty"`
+}
+
+const maxSubagentMetaBytes = 512
+
+// MarshalSubagentEvent serializes a normalized subagent event, bounding
+// metadata fields and progressively shrinking variable-length text/tool
+// payloads if needed so the serialized JSON never exceeds maxBytes and is
+// never replaced by a generic {"truncated":true} placeholder.
+func MarshalSubagentEvent(ev SubagentEvent, maxBytes int) ([]byte, error) {
+	ev.Type = SubagentEventType
+	ev.SubagentID = trimSubagentField(ev.SubagentID, maxSubagentMetaBytes)
+	ev.ParentSubagentID = trimSubagentField(ev.ParentSubagentID, maxSubagentMetaBytes)
+	ev.CallID = trimSubagentField(ev.CallID, maxSubagentMetaBytes)
+	ev.ConversationID = trimSubagentField(ev.ConversationID, maxSubagentMetaBytes)
+	ev.Role = trimSubagentField(ev.Role, maxSubagentMetaBytes)
+	ev.AgentType = trimSubagentField(ev.AgentType, maxSubagentMetaBytes)
+	ev.Model = trimSubagentField(ev.Model, maxSubagentMetaBytes)
+	ev.Phase = trimSubagentField(ev.Phase, maxSubagentMetaBytes)
+	ev.MessageID = trimSubagentField(ev.MessageID, maxSubagentMetaBytes)
+	ev.ThreadID = trimSubagentField(ev.ThreadID, maxSubagentMetaBytes)
+	ev.Method = trimSubagentField(ev.Method, maxSubagentMetaBytes)
+	var toolCopy SubagentToolEvent
+	if ev.Tool != nil {
+		toolCopy = *ev.Tool
+		toolCopy.ID = trimSubagentField(toolCopy.ID, maxSubagentMetaBytes)
+		toolCopy.Name = trimSubagentField(toolCopy.Name, maxSubagentMetaBytes)
+		toolCopy.Status = trimSubagentField(toolCopy.Status, maxSubagentMetaBytes)
+		ev.Tool = &toolCopy
+	}
+	data, err := json.Marshal(ev)
+	if err != nil || maxBytes <= 0 || len(data) <= maxBytes {
+		return data, err
+	}
+	fields := []*string{&ev.Text, &ev.Prompt}
+	if ev.Tool != nil {
+		fields = append(fields, &ev.Tool.Result, &ev.Tool.Args)
+	}
+	for {
+		var longest *string
+		for _, f := range fields {
+			if longest == nil || len(*f) > len(*longest) {
+				longest = f
+			}
+		}
+		if longest == nil || len(*longest) == 0 {
+			break
+		}
+		cut := len(*longest) / 2
+		if cut < 32 {
+			*longest = ""
+		} else {
+			*longest = trimSubagentField(*longest, cut-16)
+		}
+		data, err = json.Marshal(ev)
+		if err != nil || len(data) <= maxBytes {
+			return data, err
+		}
+	}
+	return data, nil
+}
+
+func trimSubagentField(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	const suffix = "…[truncated]"
+	if maxBytes <= len(suffix) {
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut]
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + suffix
 }

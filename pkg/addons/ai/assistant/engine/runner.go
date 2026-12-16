@@ -19,6 +19,7 @@ package engine
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -256,9 +257,17 @@ type runner struct {
 	// receipts are what the turn's calls recorded (tools.Record), taken
 	// when a call settles; prior is the receipt a resumed call's item
 	// already holds, for a call the ledger replays without running it.
-	receipts  *tools.Receipts
-	prior     map[string]tools.Receipt
-	subagents map[string]bool
+	receipts        *tools.Receipts
+	prior           map[string]tools.Receipt
+	subagentMu      sync.Mutex
+	subagents       map[string]subagentRecord
+	subagentsSeeded bool
+}
+
+type subagentRecord struct {
+	status     assistant.ItemStatus
+	digest     [32]byte
+	fromResume bool
 }
 
 // stream is an item whose text is arriving.
@@ -285,7 +294,7 @@ func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runn
 	return &runner{
 		e: e, cluster: turn.Cluster, turnID: turn.ID, session: session, turn: turn, ck: ck,
 		ctx: ctx, cancel: cancel, prepCtx: prepCtx, prepCancel: prepCancel,
-		receipts: receipts, prior: map[string]tools.Receipt{}, subagents: map[string]bool{},
+		receipts: receipts, prior: map[string]tools.Receipt{}, subagents: map[string]subagentRecord{},
 		resuming: !turn.StartedAt.IsZero(),
 		rtTurn:   runtime.Turn{Scope: session.Scope, SessionID: session.ID, TurnID: turn.ID, Actor: turn.Actor},
 	}
@@ -821,11 +830,19 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 		}
 	}
 	data := mustJSON(sub)
+	sig := subagentDigest(status, content, sub)
 
-	r.mu.Lock()
-	known := r.subagents[itemID]
-	r.mu.Unlock()
+	r.subagentMu.Lock()
+	defer r.subagentMu.Unlock()
 
+	if r.resuming && !r.subagentsSeeded {
+		if err := r.seedSubagentsLocked(ctx); err != nil {
+			return err
+		}
+		r.subagentsSeeded = true
+	}
+
+	rec, known := r.subagents[itemID]
 	if !known {
 		saved, err := r.item(ctx, assistant.Item{
 			ID:      itemID,
@@ -834,18 +851,29 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 			Content: content,
 			Data:    data,
 		})
+		if saved.ID != "" {
+			var savedSub runtime.Subagent
+			if len(saved.Data) > 0 {
+				_ = json.Unmarshal(saved.Data, &savedSub)
+			}
+			r.subagents[itemID] = subagentRecord{
+				status: saved.Status,
+				digest: subagentDigest(saved.Status, saved.Content, savedSub),
+			}
+		}
 		if err != nil {
 			return err
 		}
-		r.mu.Lock()
-		r.subagents[itemID] = true
-		r.mu.Unlock()
-		// On a rejoin, AppendItem returns the previously stored item without
-		// rewriting it. If the subagent moved forward or settled since then,
-		// apply the update now.
-		if saved.Status == status && string(saved.Data) == string(data) && saved.Content == content {
-			return nil
-		}
+		return nil
+	}
+
+	// Never allow crash-recovery replay of an earlier checkpoint to regress a
+	// subagent that was already settled before failover.
+	if rec.fromResume && rec.status != assistant.ItemInProgress && status == assistant.ItemInProgress {
+		return nil
+	}
+	if rec.status == status && rec.digest == sig {
+		return nil
 	}
 
 	if status == assistant.ItemInProgress {
@@ -860,14 +888,140 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 		if err != nil {
 			return err
 		}
+		r.subagents[itemID] = subagentRecord{status: status, digest: sig}
 		return r.event(ctx, saved.ID, assistant.EventItemUpdated, map[string]any{"item": saved})
 	}
-	return r.settle(ctx, assistant.Item{
+	if err := r.settle(ctx, assistant.Item{
 		ID:      itemID,
 		Status:  status,
 		Content: content,
 		Data:    data,
-	})
+	}); err != nil {
+		return err
+	}
+	r.subagents[itemID] = subagentRecord{status: status, digest: sig}
+	return nil
+}
+
+func (r *runner) seedSubagentsLocked(ctx context.Context) error {
+	var after int64
+	for {
+		page, err := r.e.cfg.Store.ListItems(ctx, r.cluster, r.session.ID, store.ListOptions{After: after, Limit: store.MaxLimit})
+		if err != nil {
+			return err
+		}
+		for _, it := range page {
+			if it.TurnID != r.turnID || it.Type != assistant.ItemSubagent {
+				continue
+			}
+			var prev runtime.Subagent
+			if len(it.Data) > 0 {
+				_ = json.Unmarshal(it.Data, &prev)
+			}
+			r.subagents[it.ID] = subagentRecord{
+				status:     it.Status,
+				digest:     subagentDigest(it.Status, it.Content, prev),
+				fromResume: true,
+			}
+		}
+		if len(page) < store.MaxLimit {
+			return nil
+		}
+		after = page[len(page)-1].Seq
+	}
+}
+
+func subagentDigest(status assistant.ItemStatus, content string, sub runtime.Subagent) [32]byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte(status))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(content))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(mustJSON(sub))
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum
+}
+
+func (r *runner) settleOpenSubagents(ctx context.Context, turnStatus assistant.TurnStatus) {
+	r.subagentMu.Lock()
+	hasOpenLocal := false
+	for _, rec := range r.subagents {
+		if rec.status == assistant.ItemInProgress {
+			hasOpenLocal = true
+			break
+		}
+	}
+	resuming := r.resuming
+	r.subagentMu.Unlock()
+	if !resuming && !hasOpenLocal {
+		return
+	}
+
+	itemStatus := assistant.ItemCompleted
+	subStatus := "completed"
+	defaultMsg := ""
+	switch turnStatus {
+	case assistant.TurnInterrupted:
+		itemStatus = assistant.ItemFailed
+		subStatus = "cancelled"
+	case assistant.TurnFailed:
+		itemStatus = assistant.ItemFailed
+		subStatus = "failed"
+		defaultMsg = "The turn failed before this subagent finished"
+	}
+
+	var after int64
+	for {
+		page, err := r.e.cfg.Store.ListItems(ctx, r.cluster, r.session.ID, store.ListOptions{After: after, Limit: store.MaxLimit})
+		if err != nil {
+			return
+		}
+		for _, it := range page {
+			if it.TurnID != r.turnID || it.Type != assistant.ItemSubagent || it.Status != assistant.ItemInProgress {
+				continue
+			}
+			var sub runtime.Subagent
+			if len(it.Data) > 0 {
+				_ = json.Unmarshal(it.Data, &sub)
+			}
+			sub.Status = subStatus
+			if subStatus == "completed" {
+				sub.Inferred = true
+			} else if subStatus == "failed" && sub.Error == "" {
+				sub.Error = defaultMsg
+			}
+			for i := range sub.Steps {
+				if sub.Steps[i].Kind == "tool" && (sub.Steps[i].Status == "" || sub.Steps[i].Status == "in_progress") {
+					sub.Steps[i].Status = subStatus
+					if subStatus == "failed" {
+						sub.Steps[i].Failed = true
+					}
+				}
+			}
+			content := sub.Final
+			if subStatus != "completed" {
+				content = sub.Error
+			}
+			if err := r.settle(ctx, assistant.Item{
+				ID:      it.ID,
+				Status:  itemStatus,
+				Content: content,
+				Data:    mustJSON(sub),
+			}); err == nil {
+				r.subagentMu.Lock()
+				r.subagents[it.ID] = subagentRecord{
+					status: itemStatus,
+					digest: subagentDigest(itemStatus, content, sub),
+				}
+				r.subagentMu.Unlock()
+			}
+		}
+		if len(page) < store.MaxLimit {
+			return
+		}
+		after = page[len(page)-1].Seq
+	}
 }
 
 func (r *runner) Checkpoint(ctx context.Context, state json.RawMessage) error {
@@ -968,6 +1122,7 @@ func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) 
 		status, typ = assistant.TurnInterrupted, assistant.EventTurnInterrupted
 	}
 	r.cancelRequests(ctx)
+	r.settleOpenSubagents(ctx, status)
 	err := r.update(ctx, func(t *assistant.Turn) {
 		t.Status, t.FinishedAt = status, time.Now()
 		if out.Usage != (assistant.Usage{}) {

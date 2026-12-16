@@ -19,6 +19,9 @@ import railItemSource from '../components/ThreadRailItem.vue?raw'
 import rowMenuSource from '../components/ThreadRowMenu.vue?raw'
 import hoverCardSource from '../components/ThreadHoverCard.vue?raw'
 import chatSource from './AgentChat.vue?raw'
+import chatMessageSource from './ChatMessage.vue?raw'
+import agentDetailSource from './AgentDetail.vue?raw'
+import subagentRowSource from '../components/SubagentCallRow.vue?raw'
 import subagentViewSource from '../components/SubagentWorkbenchView.vue?raw'
 
 const filterSlice = workspaceSource.match(
@@ -1008,6 +1011,82 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(subagentViewSource).toContain('ChatMessageView')
     expect(subagentViewSource).toContain('transcriptMessages')
     expect(subagentViewSource).not.toContain('AIConversationComposer')
+
+    expect(subagentRowSource).toContain('Started')
+    expect(subagentRowSource).toContain('agents-subagent-row__dots')
+    expect(subagentRowSource).toContain('CheckCircle2')
+    expect(chatMessageSource).toContain('subagentBlocks')
+
+    // SubagentWorkbenchView places cross-turn children on the last turn and deduplicates trailing commentary matching final reply.
+    const viewScript = subagentViewSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiledSubagentView = ts.transpileModule(
+      viewScript.replace(/^import\s+(?:type\s+)?(?:\{[\s\S]*?\}|[^\n]+)\s+from\s+['"][^'"]+['"]\s*;?\s*$/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+    const subagentViewState = new Function(
+      'computed', 'ref', 'watch', 'nextTick', 'defineProps', 'defineEmits', 'withDefaults',
+      `${compiledSubagentView}
+      return { transcriptMessages }`,
+    )(
+      computed, ref, watch, nextTick,
+      () => {},
+      () => () => {},
+      () => ({
+        subagent: {
+          id: 'sub-1',
+          itemID: 'sa-t1-sub1',
+          seq: 1,
+          role: 'Parent',
+          status: 'completed',
+          prompt: 'Do work',
+          final: 'Final report.',
+          turns: [{
+            itemID: 'sa-t1-sub1',
+            seq: 1,
+            turnID: 't1',
+            status: 'completed',
+            prompt: 'Do work',
+            final: 'Final report.',
+            steps: [
+              { id: 'm1', kind: 'message', phase: 'commentary', text: 'Checking files...' },
+              { id: 'tc1', kind: 'tool', name: 'read_file', status: 'completed', result: 'ok' },
+              { id: 'm2', kind: 'message', phase: 'commentary', text: 'Final report.' },
+            ],
+          }],
+          steps: [],
+        },
+        childSubagents: [{
+          id: 'child-1',
+          itemID: 'sa-t3-child1',
+          seq: 2,
+          parentSubagentID: 'sub-1',
+          turnID: 't3', // Child resumed later in t3 while parent ran in t1
+          role: 'Helper',
+          status: 'completed',
+          steps: [],
+        }],
+        allSubagents: [],
+      }),
+    ) as { transcriptMessages: { value: Array<{ role: string; progress?: { trace: Array<{ kind: string; content?: string; subagent?: { id: string } }> } }> } }
+    const assistantMsg = subagentViewState.transcriptMessages.value.find(m => m.role === 'assistant')
+    expect(assistantMsg).toBeDefined()
+    const trace = assistantMsg!.progress!.trace
+    expect(trace.filter(b => b.kind === 'commentary').map(b => b.content)).toEqual(['Checking files...'])
+    expect(trace.filter(b => b.kind === 'subagent').map(b => b.subagent?.id)).toEqual(['child-1'])
+
+    // AgentChat emitSubagents tracks step-level changes and resets on openSession('').
+    expect(chatSource).toContain("step.status ?? ''")
+    expect(chatSource).toContain("emit('subagents-change', [])")
+    expect(workspaceSource).toContain("if (prevSessionID || !nextSessionID || nextAgent !== prevAgent)")
+
+    // AgentDetail wires subagent workbench clicks, tabs, launcher, and SubagentWorkbenchView.
+    expect(agentDetailSource).toContain('isSubagentTab')
+    expect(agentDetailSource).toContain(':subagent-tabs="openSubagentTabs"')
+    expect(agentDetailSource).toContain('@open-subagent="openSubagentByID"')
+    expect(agentDetailSource).toContain('@subagents-change="onSubagentsChange"')
+    expect(agentDetailSource).toContain('<SubagentWorkbenchView')
+    expect(agentDetailSource).toContain(':subagents="activeThreadSubagents.map(')
+    expect(chatMessageSource).toContain('agents-subagent-list')
   })
 
   it('defers session title persistence to the server while keeping a first-line preview locally', () => {

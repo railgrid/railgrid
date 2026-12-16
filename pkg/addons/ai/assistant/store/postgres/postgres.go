@@ -1009,7 +1009,7 @@ func (s *Store) AppendEvent(ctx context.Context, event assistant.Event) (assista
 		if event.Type == assistant.EventItemCompleted {
 			if _, err := tx.ExecContext(ctx, `
 				DELETE FROM assistant_events
-				WHERE cluster = $1 AND session_id = $2 AND item_id = $3 AND type = 'item.delta'`,
+				WHERE cluster = $1 AND session_id = $2 AND item_id = $3 AND type IN ('item.delta', 'item.updated')`,
 				event.Cluster, event.SessionID, event.ItemID); err != nil {
 				return err
 			}

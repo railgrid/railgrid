@@ -33,14 +33,17 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
-const maxTrackedSubagents = 256
+const (
+	maxTrackedSubagents = 256
+	maxPendingSends     = 64
+)
 
 var (
-	reToolsUsedTag  = regexp.MustCompile(`(?s)<tools-used-before-summary>.*?</tools-used-before-summary>`)
-	reUsageTag      = regexp.MustCompile(`(?s)<usage>(.*?)</usage>`)
-	reAgentIDLine   = regexp.MustCompile(`(?m)^\s*agentId:\s*([A-Za-z0-9._-]+)(?:\s+\([^\n]*\))?\s*$`)
-	reDurationMS    = regexp.MustCompile(`(?m)^\s*duration_ms:\s*(\d+)\s*$`)
-	reAgentSummary  = regexp.MustCompile(`^Agent\s+"([^"]+)"`)
+	reToolsUsedTag = regexp.MustCompile(`(?s)<tools-used-before-summary>.*?</tools-used-before-summary>`)
+	reUsageTag     = regexp.MustCompile(`(?s)<usage>(.*?)</usage>`)
+	reAgentIDLine  = regexp.MustCompile(`(?m)^\s*agentId:\s*([A-Za-z0-9._-]+)(?:\s+\([^\n]*\))?\s*$`)
+	reDurationMS   = regexp.MustCompile(`(?m)^\s*duration_ms:\s*(\d+)\s*$`)
+	reAgentSummary = regexp.MustCompile(`^Agent\s+"([^"]+)"`)
 )
 
 // streamRecord is the subset of one `--output-format stream-json` line this
@@ -85,12 +88,14 @@ type claudeSubagent struct {
 	role             string
 	agentType        string
 	model            string
+	runInBackground  bool
 	startedAt        time.Time
 	closed           bool
 	toolNames        map[string]string
 }
 
 type pendingSendMessage struct {
+	callID  string
 	to      string
 	summary string
 	message string
@@ -98,11 +103,14 @@ type pendingSendMessage struct {
 
 // runState accumulates what the stream said and turns it into one Result.
 type runState struct {
-	emit         harness.Emit
-	sessionID    string
-	credential   credential
-	subagents    map[string]*claudeSubagent
-	pendingSends []pendingSendMessage
+	emit             harness.Emit
+	sessionID        string
+	credential       credential
+	subagents        map[string]*claudeSubagent
+	subagentOrder    []string
+	subagentByConv   map[string]string
+	sendTargetByCall map[string]string
+	pendingSends     []pendingSendMessage
 
 	// result is set by the terminal `result` record. Its absence after a clean
 	// stream is itself a failure: a turn that produced no result is not a turn
@@ -235,7 +243,9 @@ func (s *runState) handleAssistant(record streamRecord) error {
 				continue
 			}
 			if strings.EqualFold(name, "SendMessage") {
-				s.recordSendMessage(content.Input)
+				if err := s.recordSendMessage(content.ID, content.Input); err != nil {
+					return err
+				}
 			}
 			name = boundedText(redact(name, s.credential))
 			data, err := json.Marshal(map[string]string{"type": "railgrid.tool_use", "name": name})
@@ -261,16 +271,61 @@ func isClaudeSubagentTool(name string) bool {
 }
 
 func (s *runState) emitSubagent(ev harness.SubagentEvent) error {
-	ev.Type = harness.SubagentEventType
-	data, err := json.Marshal(ev)
+	data, err := harness.MarshalSubagentEvent(ev, maxEventData)
 	if err != nil {
 		return err
 	}
 	return s.emitEvent(harness.Event{
 		Type:      "subagent_progress",
 		SessionID: s.sessionID,
-		Data:      s.boundedData(data),
+		Data:      data,
 	})
+}
+
+func (s *runState) indexSubagentConversation(sub *claudeSubagent) {
+	if sub == nil || sub.conversationID == "" {
+		return
+	}
+	if s.subagentByConv == nil {
+		s.subagentByConv = map[string]string{}
+	}
+	if _, exists := s.subagentByConv[sub.conversationID]; exists || len(s.subagentByConv) < maxTrackedSubagents {
+		s.subagentByConv[sub.conversationID] = sub.id
+	}
+}
+
+func (s *runState) findSubagentByTarget(target string) *claudeSubagent {
+	target = strings.TrimSpace(target)
+	if target == "" || s.subagents == nil {
+		return nil
+	}
+	if sub := s.subagents[target]; sub != nil {
+		return sub
+	}
+	if s.subagentByConv != nil {
+		if id := s.subagentByConv[target]; id != "" && s.subagents[id] != nil {
+			return s.subagents[id]
+		}
+	}
+	for _, id := range s.subagentOrder {
+		if sub := s.subagents[id]; sub != nil && sub.conversationID == target {
+			return sub
+		}
+	}
+	return nil
+}
+
+func (s *runState) resolveTrackedSubagentID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	if s.sendTargetByCall != nil {
+		if targetID := s.sendTargetByCall[id]; targetID != "" {
+			return targetID
+		}
+	}
+	return id
 }
 
 func (s *runState) startSubagent(id, parentSubagentID string, rawInput json.RawMessage, overrides ...func(*claudeSubagent, *string)) error {
@@ -288,11 +343,12 @@ func (s *runState) startSubagent(id, parentSubagentID string, rawInput json.RawM
 		return nil
 	}
 	var in struct {
-		Description  string `json:"description"`
-		Name         string `json:"name"`
-		SubagentType string `json:"subagent_type"`
-		Prompt       string `json:"prompt"`
-		Model        string `json:"model"`
+		Description     string `json:"description"`
+		Name            string `json:"name"`
+		SubagentType    string `json:"subagent_type"`
+		Prompt          string `json:"prompt"`
+		Model           string `json:"model"`
+		RunInBackground bool   `json:"run_in_background"`
 	}
 	if len(rawInput) > 0 && string(rawInput) != "null" {
 		_ = json.Unmarshal(rawInput, &in)
@@ -307,6 +363,7 @@ func (s *runState) startSubagent(id, parentSubagentID string, rawInput json.RawM
 		role:             role,
 		agentType:        agentType,
 		model:            model,
+		runInBackground:  in.RunInBackground,
 		startedAt:        time.Now(),
 		toolNames:        map[string]string{},
 	}
@@ -316,6 +373,8 @@ func (s *runState) startSubagent(id, parentSubagentID string, rawInput json.RawM
 		}
 	}
 	s.subagents[id] = sub
+	s.subagentOrder = append(s.subagentOrder, id)
+	s.indexSubagentConversation(sub)
 	return s.emitSubagent(harness.SubagentEvent{
 		Action:           harness.SubagentActionStarted,
 		SubagentID:       sub.id,
@@ -329,9 +388,9 @@ func (s *runState) startSubagent(id, parentSubagentID string, rawInput json.RawM
 	})
 }
 
-func (s *runState) recordSendMessage(rawInput json.RawMessage) {
+func (s *runState) recordSendMessage(callID string, rawInput json.RawMessage) error {
 	if len(rawInput) == 0 || string(rawInput) == "null" {
-		return
+		return nil
 	}
 	var in struct {
 		To      string `json:"to"`
@@ -341,33 +400,74 @@ func (s *runState) recordSendMessage(rawInput json.RawMessage) {
 		Prompt  string `json:"prompt"`
 	}
 	if json.Unmarshal(rawInput, &in) != nil {
-		return
+		return nil
 	}
 	to := boundedText(redact(strings.TrimSpace(in.To), s.credential))
 	summary := boundedText(redact(strings.TrimSpace(in.Summary), s.credential))
 	msg := boundedText(redact(firstNonEmpty(strings.TrimSpace(in.Message), strings.TrimSpace(in.Content), strings.TrimSpace(in.Prompt)), s.credential))
 	if to == "" && msg == "" && summary == "" {
-		return
+		return nil
+	}
+	callID = strings.TrimSpace(callID)
+	if existing := s.findSubagentByTarget(to); existing != nil {
+		existing.closed = false
+		existing.startedAt = time.Now()
+		if callID != "" {
+			if s.sendTargetByCall == nil {
+				s.sendTargetByCall = map[string]string{}
+			}
+			if _, ok := s.sendTargetByCall[callID]; ok || len(s.sendTargetByCall) < maxTrackedSubagents {
+				s.sendTargetByCall[callID] = existing.id
+			}
+		}
+		return s.emitSubagent(harness.SubagentEvent{
+			Action:           harness.SubagentActionStarted,
+			SubagentID:       existing.id,
+			ParentSubagentID: existing.parentSubagentID,
+			CallID:           existing.id,
+			ConversationID:   existing.conversationID,
+			Role:             existing.role,
+			AgentType:        existing.agentType,
+			Model:            existing.model,
+			Prompt:           firstNonEmpty(msg, summary),
+		})
+	}
+	if len(s.pendingSends) >= maxPendingSends {
+		s.pendingSends = append([]pendingSendMessage(nil), s.pendingSends[1:]...)
 	}
 	s.pendingSends = append(s.pendingSends, pendingSendMessage{
+		callID:  callID,
 		to:      to,
 		summary: summary,
 		message: msg,
 	})
+	return nil
+}
+
+func (s *runState) popPendingSend(callID string) *pendingSendMessage {
+	if len(s.pendingSends) == 0 {
+		return nil
+	}
+	if callID != "" {
+		for i, item := range s.pendingSends {
+			if item.callID == callID {
+				s.pendingSends = append(s.pendingSends[:i], s.pendingSends[i+1:]...)
+				return &item
+			}
+		}
+	}
+	picked := s.pendingSends[0]
+	s.pendingSends = s.pendingSends[1:]
+	return &picked
 }
 
 func (s *runState) handleSubagentAssistant(record streamRecord) error {
-	parentID := strings.TrimSpace(record.ParentToolUseID)
+	parentID := s.resolveTrackedSubagentID(record.ParentToolUseID)
 	if parentID == "" {
 		return nil
 	}
 	if s.subagents == nil || s.subagents[parentID] == nil {
-		var send *pendingSendMessage
-		if len(s.pendingSends) > 0 {
-			picked := s.pendingSends[0]
-			s.pendingSends = s.pendingSends[1:]
-			send = &picked
-		}
+		send := s.popPendingSend(parentID)
 		if err := s.startSubagent(parentID, "", nil, func(sub *claudeSubagent, prompt *string) {
 			if send == nil {
 				return
@@ -479,8 +579,16 @@ func (s *runState) handleUser(record streamRecord) error {
 	if json.Unmarshal(trimmedContent, &blocks) != nil {
 		return nil
 	}
-	parentID := strings.TrimSpace(record.ParentToolUseID)
+	parentID := s.resolveTrackedSubagentID(record.ParentToolUseID)
 	for _, content := range blocks {
+		if content.Type == "text" {
+			if strings.Contains(content.Text, "<task-notification>") {
+				if err := s.handleTaskNotification(content.Text); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if content.Type != "tool_result" {
 			continue
 		}
@@ -489,29 +597,44 @@ func (s *runState) handleUser(record streamRecord) error {
 			continue
 		}
 		rawResult := extractToolResultText(content.Content)
-		if sub := s.subagents[toolUseID]; sub != nil && !sub.closed {
-			sub.closed = true
-			cleanText, convID, parsedDur := parseClaudeSubagentResult(rawResult)
-			cleanText = boundedText(redact(cleanText, s.credential))
-			if convID != "" {
-				sub.conversationID = boundedText(redact(convID, s.credential))
-			}
-			durMS := parsedDur
-			if durMS <= 0 {
-				durMS = max(0, time.Since(sub.startedAt).Milliseconds())
-			}
-			action := harness.SubagentActionCompleted
-			if content.IsError {
-				action = harness.SubagentActionFailed
-			}
-			if err := s.emitSubagent(harness.SubagentEvent{
-				Action:         action,
-				SubagentID:     sub.id,
-				ConversationID: sub.conversationID,
-				Text:           cleanText,
-				DurationMS:     durMS,
-			}); err != nil {
-				return err
+		if sub := s.subagents[toolUseID]; sub != nil {
+			if !sub.closed {
+				cleanText, convID, parsedDur := parseClaudeSubagentResult(rawResult)
+				cleanText = boundedText(redact(cleanText, s.credential))
+				if convID != "" {
+					sub.conversationID = boundedText(redact(convID, s.credential))
+					s.indexSubagentConversation(sub)
+				}
+				if !content.IsError && (sub.runInBackground || isClaudeAsyncAgentLaunch(rawResult)) {
+					if sub.conversationID != "" {
+						if err := s.emitSubagent(harness.SubagentEvent{
+							Action:         harness.SubagentActionUpdated,
+							SubagentID:     sub.id,
+							ConversationID: sub.conversationID,
+						}); err != nil {
+							return err
+						}
+					}
+					continue
+				}
+				sub.closed = true
+				durMS := parsedDur
+				if durMS <= 0 {
+					durMS = max(0, time.Since(sub.startedAt).Milliseconds())
+				}
+				action := harness.SubagentActionCompleted
+				if content.IsError {
+					action = harness.SubagentActionFailed
+				}
+				if err := s.emitSubagent(harness.SubagentEvent{
+					Action:         action,
+					SubagentID:     sub.id,
+					ConversationID: sub.conversationID,
+					Text:           cleanText,
+					DurationMS:     durMS,
+				}); err != nil {
+					return err
+				}
 			}
 			continue
 		}
@@ -541,24 +664,43 @@ func (s *runState) handleUser(record streamRecord) error {
 	return nil
 }
 
+func isClaudeAsyncAgentLaunch(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "async agent launched") ||
+		strings.Contains(lower, "running in the background")
+}
+
 func (s *runState) handleTaskNotification(raw string) error {
+	toolUseID := s.resolveTrackedSubagentID(extractXMLTag(raw, "tool-use-id"))
 	taskID := strings.TrimSpace(extractXMLTag(raw, "task-id"))
 	status := strings.ToLower(strings.TrimSpace(extractXMLTag(raw, "status")))
 	summary := strings.TrimSpace(extractXMLTag(raw, "summary"))
 	result := boundedText(redact(strings.TrimSpace(extractXMLTag(raw, "result")), s.credential))
 
 	var target *claudeSubagent
-	if taskID != "" {
-		for _, sub := range s.subagents {
-			if sub != nil && !sub.closed && sub.conversationID == taskID {
-				target = sub
-				break
+	if toolUseID != "" && s.subagents != nil {
+		if sub := s.subagents[toolUseID]; sub != nil {
+			if sub.closed {
+				return nil
 			}
+			target = sub
 		}
 	}
-	if target == nil {
+	if target == nil && taskID != "" {
+		if sub := s.findSubagentByTarget(taskID); sub != nil {
+			if sub.closed {
+				return nil
+			}
+			target = sub
+		}
+	}
+	if target == nil && toolUseID == "" {
 		var openIDs []string
-		for id, sub := range s.subagents {
+		for _, id := range s.subagentOrder {
+			sub := s.subagents[id]
 			if sub != nil && !sub.closed && sub.conversationID == "" {
 				openIDs = append(openIDs, id)
 			}
@@ -572,6 +714,7 @@ func (s *runState) handleTaskNotification(raw string) error {
 	}
 	if taskID != "" && target.conversationID == "" {
 		target.conversationID = boundedText(redact(taskID, s.credential))
+		s.indexSubagentConversation(target)
 	}
 	var updatedRole string
 	if m := reAgentSummary.FindStringSubmatch(summary); len(m) == 2 {
@@ -716,8 +859,10 @@ func (s *runState) handleResult(record streamRecord, raw []byte) error {
 	}
 
 	s.result = &result
-	if err := s.settleOpenSubagents(result.Phase == "failed"); err != nil {
-		return err
+	if result.Phase != "needs_input" {
+		if err := s.settleOpenSubagents(result.Phase == "failed"); err != nil {
+			return err
+		}
 	}
 	return s.emitEvent(harness.Event{
 		Type:      "result",

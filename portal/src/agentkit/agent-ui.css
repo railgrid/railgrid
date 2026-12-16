@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 84;
+  --railgrid-agent-ui-version: 85;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 820px;
   --k-ai-pane-enter-duration: 280ms;
@@ -287,7 +287,8 @@ button.k-workbench-tab {
  */
 .k-ai-prose {
   max-width: none;
-  overflow-x: auto;
+  overflow: visible;
+  overflow-wrap: break-word;
 }
 .k-ai-prose > :first-child { margin-top: 0; }
 .k-ai-prose > :last-child { margin-bottom: 0; }
@@ -364,9 +365,22 @@ button.k-workbench-tab {
   font-weight: 600;
 }
 .k-ai-prose table {
+  display: table;
   width: 100%;
   margin: 8px 0;
   border-collapse: collapse;
+}
+.k-ai-prose .k-ai-table-scroll {
+  max-width: 100%;
+  margin: 8px 0;
+  overflow-x: auto;
+}
+.k-ai-prose .k-ai-table-scroll > table {
+  margin: 0;
+}
+.k-ai-prose img {
+  max-width: 100%;
+  height: auto;
 }
 .k-ai-prose td,
 .k-ai-prose th {
@@ -1923,10 +1937,6 @@ button.k-workbench-tab {
   font-weight: 600;
   line-height: 1;
 }
-.k-ai-launcher__card--indented {
-  padding-inline-start: calc(10px + var(--k-launcher-indent, 1) * 18px);
-}
-
 .k-ai-launcher__card {
   display: flex;
   width: 100%;
@@ -1942,6 +1952,9 @@ button.k-workbench-tab {
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+.k-ai-launcher__card--indented {
+  padding-inline-start: calc(10px + var(--k-launcher-indent, 1) * 18px);
 }
 
 .k-ai-launcher__card--existing { background: var(--color-surface-hover); }

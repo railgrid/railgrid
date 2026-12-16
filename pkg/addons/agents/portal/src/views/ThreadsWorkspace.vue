@@ -1780,7 +1780,9 @@ watch([activeSessionID, activeAgent], ([nextSessionID, nextAgent], [prevSessionI
     workbench.value = stripUIMockTabs(workbench.value, nextSessionID || undefined)
     workbench.value = stripSubagentTabs(workbench.value, nextSessionID || undefined)
     activeThreadUIMocks.value = []
-    activeThreadSubagents.value = []
+    if (prevSessionID || !nextSessionID || nextAgent !== prevAgent) {
+      activeThreadSubagents.value = []
+    }
   }
 })
 

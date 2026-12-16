@@ -719,7 +719,7 @@ func (s *Store) AppendEvent(_ context.Context, event assistant.Event) (assistant
 	events := s.events[k]
 	if event.Type == assistant.EventItemCompleted {
 		events = slices.DeleteFunc(events, func(e *assistant.Event) bool {
-			return e.Type == assistant.EventItemDelta && e.ItemID == event.ItemID
+			return e.ItemID == event.ItemID && (e.Type == assistant.EventItemDelta || e.Type == assistant.EventItemUpdated)
 		})
 	}
 	saved := event

@@ -1052,22 +1052,24 @@ func testEventsDeltaPruning(t *testing.T, s store.Store) {
 	}
 	add(assistant.EventItemStarted, "a") // 1
 	add(assistant.EventItemDelta, "a")   // 2
-	add(assistant.EventItemStarted, "b") // 3
-	add(assistant.EventItemDelta, "b")   // 4
-	add(assistant.EventItemDelta, "a")   // 5
+	add(assistant.EventItemUpdated, "a") // 3
+	add(assistant.EventItemStarted, "b") // 4
+	add(assistant.EventItemDelta, "b")   // 5
+	add(assistant.EventItemUpdated, "b") // 6
+	add(assistant.EventItemDelta, "a")   // 7
 	add(assistant.EventItemCompleted, "a")
 	var got []string
 	for _, e := range must(s.ListEvents(ctx(t), c, sess.ID, 0, 0)) {
 		got = append(got, fmt.Sprintf("%d:%s:%s", e.Seq, e.Type, e.ItemID))
 	}
-	want := "[1:item.started:a 3:item.started:b 4:item.delta:b 6:item.completed:a]"
+	want := "[1:item.started:a 4:item.started:b 5:item.delta:b 6:item.updated:b 8:item.completed:a]"
 	if fmt.Sprint(got) != want {
 		t.Fatalf("after pruning %v, want %s", got, want)
 	}
 	// Sequences keep increasing past the gaps.
 	add(assistant.EventItemCompleted, "b")
-	events := must(s.ListEvents(ctx(t), c, sess.ID, 4, 0))
-	if len(events) != 2 || events[1].Seq != 7 {
+	events := must(s.ListEvents(ctx(t), c, sess.ID, 6, 0))
+	if len(events) != 2 || events[1].Seq != 9 {
 		t.Fatalf("after second completion %+v", events)
 	}
 }

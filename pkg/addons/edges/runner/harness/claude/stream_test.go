@@ -216,4 +216,99 @@ func TestSubagentHandBackUnwrapAndSendMessageContinuation(t *testing.T) {
 			t.Fatalf("completed = %+v", subs[3])
 		}
 	})
+
+	t.Run("background agent async launch, array task-notification, closed grandchild safety, and needs_input", func(t *testing.T) {
+		var events []harness.Event
+		s := runState{emit: func(e harness.Event) error { events = append(events, e); return nil }}
+		notif := "<task-notification>\n<task-id>bg-agent-1</task-id>\n<tool-use-id>bg-call-1</tool-use-id>\n<status>completed</status>\n<result>Async report ready.</result>\n</task-notification>"
+		stream := fmt.Sprintf(`
+{"type":"system","subtype":"init","session_id":"root"}
+{"type":"assistant","session_id":"root","parent_tool_use_id":null,"message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"bg-call-1","name":"Agent","input":{"description":"Async BG","prompt":"Run async","run_in_background":true}},{"type":"tool_use","id":"sync-1","name":"Agent","input":{"description":"Sync Agent","prompt":"Run sync"}}]}}
+{"type":"user","session_id":"root","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"sync-1","content":"Sync done.\nagentId: sync-conv-1"}]}}
+{"type":"user","session_id":"root","parent_tool_use_id":"parent-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"sync-1","content":"duplicate stale result"}]}}
+{"type":"user","session_id":"root","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"bg-call-1","content":"Async agent launched.\nagentId: bg-agent-1"}]}}
+{"type":"user","session_id":"root","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"text","text":%q}]}}
+{"type":"assistant","session_id":"root","parent_tool_use_id":null,"message":{"id":"m2","role":"assistant","content":[{"type":"tool_use","id":"send-same-turn","name":"SendMessage","input":{"to":"sync-conv-1","message":"Continue working"}}]}}
+{"type":"result","subtype":"error_max_turns","session_id":"root","result":"Turn limit hit"}
+`, notif)
+		if err := s.consume(strings.NewReader(stream)); err != nil {
+			t.Fatal(err)
+		}
+		var subs []harness.SubagentEvent
+		for _, e := range events {
+			if e.Type != "subagent_progress" {
+				continue
+			}
+			var ev harness.SubagentEvent
+			if err := json.Unmarshal(e.Data, &ev); err != nil {
+				t.Fatal(err)
+			}
+			subs = append(subs, ev)
+		}
+		var sawBGCompleted, sawReopened bool
+		for _, ev := range subs {
+			if ev.Action == harness.SubagentActionTool && ev.Tool != nil && ev.Tool.ID == "sync-1" {
+				t.Fatalf("closed subagent result leaked bogus child tool step: %+v", ev)
+			}
+			if ev.SubagentID == "bg-call-1" && ev.Action == harness.SubagentActionCompleted && ev.Text == "Async report ready." {
+				sawBGCompleted = true
+			}
+			if ev.SubagentID == "sync-1" && ev.Action == harness.SubagentActionStarted && ev.Prompt == "Continue working" {
+				sawReopened = true
+			}
+			if ev.SubagentID == "sync-1" && ev.Action == harness.SubagentActionCompleted && ev.Inferred {
+				t.Fatalf("needs_input (error_max_turns) must not mark reopened subagent inferred completed: %+v", ev)
+			}
+		}
+		if !sawBGCompleted || !sawReopened {
+			t.Fatalf("missing expected events: bgCompleted=%v reopened=%v (subs=%+v)", sawBGCompleted, sawReopened, subs)
+		}
+	})
+
+	t.Run("late task-notification for closed subagent does not hijack unrelated open subagent", func(t *testing.T) {
+		var events []harness.Event
+		s := runState{emit: func(e harness.Event) error { events = append(events, e); return nil }}
+		lateNotif := "<task-notification>\n<task-id>closed-conv-1</task-id>\n<tool-use-id>closed-1</tool-use-id>\n<status>failed</status>\n<result>Late duplicate</result>\n</task-notification>"
+		stream := fmt.Sprintf(`
+{"type":"system","subtype":"init","session_id":"root"}
+{"type":"assistant","session_id":"root","parent_tool_use_id":null,"message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"closed-1","name":"Agent","input":{"description":"First"}},{"type":"tool_use","id":"open-2","name":"Agent","input":{"description":"Unrelated Open"}}]}}
+{"type":"user","session_id":"root","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"closed-1","content":"Done.\nagentId: closed-conv-1"}]}}
+{"type":"user","session_id":"root","parent_tool_use_id":null,"message":{"role":"user","content":%q}}
+{"type":"result","subtype":"error_max_turns","session_id":"root","result":"Wait"}
+`, lateNotif)
+		if err := s.consume(strings.NewReader(stream)); err != nil {
+			t.Fatal(err)
+		}
+		if s.subagents["open-2"] == nil || s.subagents["open-2"].closed {
+			t.Fatalf("unrelated open-2 was wrongly closed by late notification: %+v", s.subagents["open-2"])
+		}
+		for _, e := range events {
+			if e.Type == "subagent_progress" && strings.Contains(string(e.Data), `"subagentID":"open-2"`) && strings.Contains(string(e.Data), `"failed"`) {
+				t.Fatalf("unrelated open-2 received hijacked failure event: %s", e.Data)
+			}
+		}
+	})
+
+	t.Run("unmatched task-notification with explicit tool-use-id does not hijack open subagent", func(t *testing.T) {
+		var events []harness.Event
+		s := runState{emit: func(e harness.Event) error { events = append(events, e); return nil }}
+		bashNotif := "<task-notification>\n<task-id>bash-bg-1</task-id>\n<tool-use-id>bash-tool-99</tool-use-id>\n<status>completed</status>\n<result>sleep done</result>\n</task-notification>"
+		stream := fmt.Sprintf(`
+{"type":"system","subtype":"init","session_id":"root"}
+{"type":"assistant","session_id":"root","parent_tool_use_id":null,"message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"open-sub-1","name":"Agent","input":{"description":"Real Agent","run_in_background":true}},{"type":"tool_use","id":"bash-tool-99","name":"Bash","input":{"command":"sleep 1","run_in_background":true}}]}}
+{"type":"user","session_id":"root","parent_tool_use_id":null,"message":{"role":"user","content":%q}}
+{"type":"result","subtype":"error_max_turns","session_id":"root","result":"Wait"}
+`, bashNotif)
+		if err := s.consume(strings.NewReader(stream)); err != nil {
+			t.Fatal(err)
+		}
+		if s.subagents["open-sub-1"] == nil || s.subagents["open-sub-1"].closed || s.subagents["open-sub-1"].conversationID != "" {
+			t.Fatalf("open-sub-1 was hijacked by bash task-notification: %+v", s.subagents["open-sub-1"])
+		}
+		for _, e := range events {
+			if e.Type == "subagent_progress" && strings.Contains(string(e.Data), `"action":"completed"`) {
+				t.Fatalf("unexpected completed event: %s", e.Data)
+			}
+		}
+	})
 }

@@ -241,12 +241,15 @@ type antigravitySubagent struct {
 	parentSubagentID string
 	callID           string
 	conversationID   string
+	aliasID          string
 	role             string
 	agentType        string
 	model            string
 	prompt           string
 	startedAt        time.Time
 	closed           bool
+	closedAction     string
+	closedText       string
 	toolNames        map[string]string
 	pendingText      strings.Builder
 	activeMsgID      string
@@ -262,15 +265,16 @@ type runState struct {
 	conn        *rpcConn
 	hostAuth    bool
 
-	text           strings.Builder
-	pendingText    strings.Builder
-	msgSeq         int
-	activeMsgID    string
-	usage          usageCounts
-	toolNames      map[string]string
-	subagents      map[string]*antigravitySubagent
-	subagentOrder  []string
-	subagentByConv map[string]string
+	text                 strings.Builder
+	pendingText          strings.Builder
+	msgSeq               int
+	activeMsgID          string
+	usage                usageCounts
+	toolNames            map[string]string
+	manageSubagentInputs map[string]json.RawMessage
+	subagents            map[string]*antigravitySubagent
+	subagentOrder        []string
+	subagentByConv       map[string]string
 }
 
 type usageCounts struct {
@@ -306,9 +310,15 @@ func (s *runState) handleSessionUpdate(raw json.RawMessage) error {
 		return nil
 	}
 	if params.SessionID != "" && s.sessionID != "" && params.SessionID != s.sessionID {
-		sub, ok := s.resolveChildSession(params.SessionID, params.Update)
-		if !ok {
+		sub, knownChild, err := s.resolveChildSession(params.SessionID, params.Update)
+		if err != nil {
+			return err
+		}
+		if !knownChild {
 			return fmt.Errorf("antigravity ACP update referenced foreign session %q", params.SessionID)
+		}
+		if sub == nil {
+			return nil
 		}
 		return s.handleChildSessionUpdate(sub, params.Update)
 	}
@@ -438,8 +448,8 @@ func (s *runState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 	if s.toolNames == nil {
 		s.toolNames = map[string]string{}
 	}
-	name := firstNonEmpty(tc.Title, tc.Kind, s.toolNames[id], "tool")
-	if kind == "tool_call" && (tc.Title != "" || tc.Kind != "") {
+	name := firstNonEmpty(tc.Title, s.toolNames[id], tc.Kind, "tool")
+	if tc.Title != "" || (kind == "tool_call" && tc.Kind != "" && s.toolNames[id] == "") {
 		s.toolNames[id] = name
 	}
 	status := strings.ToLower(strings.TrimSpace(tc.Status))
@@ -447,11 +457,11 @@ func (s *runState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		status = "in_progress"
 	}
 	output := extractToolOutput(tc.RawOutput, tc.Content)
-	if isInvokeSubagentTool(name) || isInvokeSubagentTool(tc.Kind) {
-		return s.handleInvokeSubagent(id, status, tc.RawInput, output, tc.Meta)
+	if isInvokeSubagentTool(name) || isInvokeSubagentTool(tc.Kind) || (s.subagents != nil && s.subagents[id] != nil) {
+		return s.handleInvokeSubagent(id, status, tc.RawInput, tc.RawOutput, tc.Content, output, tc.Meta)
 	}
-	if isManageSubagentsTool(name) || isManageSubagentsTool(tc.Kind) {
-		if err := s.handleManageSubagents(status, tc.RawInput); err != nil {
+	if isManageSubagentsTool(name) || isManageSubagentsTool(tc.Kind) || (s.manageSubagentInputs != nil && s.manageSubagentInputs[id] != nil) {
+		if err := s.handleManageSubagents(id, status, tc.RawInput); err != nil {
 			return err
 		}
 	}
@@ -502,8 +512,7 @@ func (s *runState) ensureSubagent(id string) *antigravitySubagent {
 }
 
 func (s *runState) emitSubagentEvent(ev harness.SubagentEvent) error {
-	ev.Type = harness.SubagentEventType
-	data, err := json.Marshal(ev)
+	data, err := harness.MarshalSubagentEvent(ev, maxEventData)
 	if err != nil {
 		return err
 	}
@@ -511,32 +520,70 @@ func (s *runState) emitSubagentEvent(ev harness.SubagentEvent) error {
 		Type:      "subagent_progress",
 		SessionID: s.sessionID,
 		TurnID:    s.attemptID,
-		Data:      boundedData(data),
+		Data:      data,
 	})
 }
 
-func (s *runState) handleInvokeSubagent(id, status string, rawInput json.RawMessage, output string, meta map[string]any) error {
+func (s *runState) closeSubagentWithLinked(sub *antigravitySubagent, action, text string, inferred bool) error {
+	if sub == nil || sub.closed {
+		return nil
+	}
+	sub.closed = true
+	sub.closedAction = action
+	sub.closedText = text
+	dur := max(0, time.Since(sub.startedAt).Milliseconds())
+	if err := s.emitSubagentEvent(harness.SubagentEvent{
+		Action:         action,
+		SubagentID:     sub.id,
+		ConversationID: sub.conversationID,
+		Text:           boundedText(text),
+		Inferred:       inferred,
+		DurationMS:     dur,
+	}); err != nil {
+		return err
+	}
+	if sub.aliasID != "" && s.subagents != nil {
+		if alias := s.subagents[sub.aliasID]; alias != nil && !alias.closed {
+			alias.closed = true
+			alias.closedAction = action
+			alias.closedText = text
+			if err := s.emitSubagentEvent(harness.SubagentEvent{
+				Action:         action,
+				SubagentID:     alias.id,
+				ConversationID: sub.conversationID,
+				Text:           boundedText(text),
+				Inferred:       inferred,
+				DurationMS:     dur,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type invokeSubagentInput struct {
+	TypeName         string `json:"TypeName"`
+	TypeNameLower    string `json:"typeName"`
+	Role             string `json:"Role"`
+	RoleLower        string `json:"role"`
+	Prompt           string `json:"Prompt"`
+	PromptLower      string `json:"prompt"`
+	Model            string `json:"Model"`
+	ModelLower       string `json:"model"`
+	ParentSubagentID string `json:"parentSubagentID"`
+}
+
+func (s *runState) handleInvokeSubagent(id, status string, rawInput, rawOutput, rawContent json.RawMessage, output string, meta map[string]any) error {
 	isNew := s.subagents[id] == nil
 	sub := s.ensureSubagent(id)
 	if sub == nil {
 		return nil
 	}
 	sub.callID = id
+	var in invokeSubagentInput
+	hasInput := len(bytes.TrimSpace(rawInput)) > 0 && !bytes.Equal(bytes.TrimSpace(rawInput), []byte("null")) && json.Unmarshal(rawInput, &in) == nil
 	if isNew {
-		var in struct {
-			TypeName         string `json:"TypeName"`
-			TypeNameLower    string `json:"typeName"`
-			Role             string `json:"Role"`
-			RoleLower        string `json:"role"`
-			Prompt           string `json:"Prompt"`
-			PromptLower      string `json:"prompt"`
-			Model            string `json:"Model"`
-			ModelLower       string `json:"model"`
-			ParentSubagentID string `json:"parentSubagentID"`
-		}
-		if len(rawInput) > 0 && string(rawInput) != "null" {
-			_ = json.Unmarshal(rawInput, &in)
-		}
 		sub.agentType = firstNonEmpty(in.TypeName, in.TypeNameLower)
 		sub.role = firstNonEmpty(in.Role, in.RoleLower, sub.agentType, "Subagent")
 		sub.prompt = boundedText(firstNonEmpty(in.Prompt, in.PromptLower))
@@ -554,36 +601,171 @@ func (s *runState) handleInvokeSubagent(id, status string, rawInput json.RawMess
 		}); err != nil {
 			return err
 		}
+	} else if hasInput {
+		metaChanged := false
+		if v := firstNonEmpty(in.TypeName, in.TypeNameLower); v != "" && sub.agentType == "" {
+			sub.agentType = v
+			metaChanged = true
+		}
+		if v := firstNonEmpty(in.Role, in.RoleLower, sub.agentType); v != "" && (sub.role == "" || sub.role == "Subagent") {
+			sub.role = v
+			metaChanged = true
+		}
+		if v := boundedText(firstNonEmpty(in.Prompt, in.PromptLower)); v != "" && sub.prompt == "" {
+			sub.prompt = v
+			metaChanged = true
+		}
+		if v := firstNonEmpty(in.Model, in.ModelLower); v != "" && sub.model == "" {
+			sub.model = v
+			metaChanged = true
+		}
+		if v := strings.TrimSpace(in.ParentSubagentID); v != "" && sub.parentSubagentID == "" {
+			sub.parentSubagentID = v
+			metaChanged = true
+		}
+		if metaChanged {
+			if err := s.emitSubagentEvent(harness.SubagentEvent{
+				Action:           harness.SubagentActionUpdated,
+				SubagentID:       sub.id,
+				ParentSubagentID: sub.parentSubagentID,
+				CallID:           sub.callID,
+				Role:             sub.role,
+				AgentType:        sub.agentType,
+				Model:            sub.model,
+				Prompt:           sub.prompt,
+			}); err != nil {
+				return err
+			}
+		}
 	}
-	if convID := extractConversationID(output, meta); convID != "" && convID != sub.conversationID {
-		sub.conversationID = convID
+	if convID := extractConversationID(output, meta, rawOutput, rawContent); convID != "" && convID != sub.conversationID {
 		if s.subagentByConv == nil {
 			s.subagentByConv = map[string]string{}
 		}
-		s.subagentByConv[convID] = sub.id
-		if err := s.emitSubagentEvent(harness.SubagentEvent{
-			Action:         harness.SubagentActionUpdated,
-			SubagentID:     sub.id,
-			ConversationID: convID,
-		}); err != nil {
-			return err
+		if existingID := s.subagentByConv[convID]; existingID != "" && existingID != sub.id {
+			if existing := s.subagents[existingID]; existing != nil {
+				// Child session started before invoke_subagent reported conversationId:
+				// keep routing child updates to existing so steps/completion are not split,
+				// enrich existing with invoke metadata, and link sub as an alias.
+				sub.conversationID = convID
+				if sub.role != "" && (existing.role == "" || existing.role == "Subagent") {
+					existing.role = sub.role
+				}
+				if sub.agentType != "" && existing.agentType == "" {
+					existing.agentType = sub.agentType
+				}
+				if sub.model != "" && existing.model == "" {
+					existing.model = sub.model
+				}
+				if sub.prompt != "" && existing.prompt == "" {
+					existing.prompt = sub.prompt
+				}
+				if sub.parentSubagentID != "" && existing.parentSubagentID == "" {
+					existing.parentSubagentID = sub.parentSubagentID
+				}
+				if sub.callID != "" && existing.callID == "" {
+					existing.callID = sub.callID
+				}
+				existing.aliasID = sub.id
+				sub.aliasID = existing.id
+				if err := s.emitSubagentEvent(harness.SubagentEvent{
+					Action:           harness.SubagentActionUpdated,
+					SubagentID:       existing.id,
+					ParentSubagentID: existing.parentSubagentID,
+					CallID:           existing.callID,
+					ConversationID:   convID,
+					Role:             existing.role,
+					AgentType:        existing.agentType,
+					Model:            existing.model,
+					Prompt:           existing.prompt,
+				}); err != nil {
+					return err
+				}
+				if err := s.emitSubagentEvent(harness.SubagentEvent{
+					Action:         harness.SubagentActionUpdated,
+					SubagentID:     sub.id,
+					ConversationID: convID,
+				}); err != nil {
+					return err
+				}
+				if existing.closed && !sub.closed {
+					action := firstNonEmpty(existing.closedAction, harness.SubagentActionCompleted)
+					sub.closed = true
+					sub.closedAction = action
+					sub.closedText = existing.closedText
+					if err := s.emitSubagentEvent(harness.SubagentEvent{
+						Action:         action,
+						SubagentID:     sub.id,
+						ConversationID: convID,
+						Text:           boundedText(existing.closedText),
+						DurationMS:     max(0, time.Since(existing.startedAt).Milliseconds()),
+					}); err != nil {
+						return err
+					}
+				} else if sub.closed && !existing.closed {
+					action := firstNonEmpty(sub.closedAction, harness.SubagentActionCompleted)
+					existing.closed = true
+					existing.closedAction = action
+					existing.closedText = sub.closedText
+					if err := s.emitSubagentEvent(harness.SubagentEvent{
+						Action:         action,
+						SubagentID:     existing.id,
+						ConversationID: convID,
+						Text:           boundedText(sub.closedText),
+						DurationMS:     max(0, time.Since(existing.startedAt).Milliseconds()),
+					}); err != nil {
+						return err
+					}
+				}
+			} else {
+				sub.conversationID = convID
+				s.subagentByConv[convID] = sub.id
+				if err := s.emitSubagentEvent(harness.SubagentEvent{
+					Action:         harness.SubagentActionUpdated,
+					SubagentID:     sub.id,
+					ConversationID: convID,
+				}); err != nil {
+					return err
+				}
+			}
+		} else {
+			sub.conversationID = convID
+			s.subagentByConv[convID] = sub.id
+			if err := s.emitSubagentEvent(harness.SubagentEvent{
+				Action:         harness.SubagentActionUpdated,
+				SubagentID:     sub.id,
+				ConversationID: convID,
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	if !sub.closed && (status == "failed" || status == "error" || status == "aborted") {
-		sub.closed = true
-		return s.emitSubagentEvent(harness.SubagentEvent{
-			Action:     harness.SubagentActionFailed,
-			SubagentID: sub.id,
-			Text:       output,
-			DurationMS: max(0, time.Since(sub.startedAt).Milliseconds()),
-		})
+		return s.closeSubagentWithLinked(sub, harness.SubagentActionFailed, output, false)
 	}
 	return nil
 }
 
-func (s *runState) handleManageSubagents(status string, rawInput json.RawMessage) error {
-	if status != "completed" && status != "succeeded" && status != "done" {
+func (s *runState) handleManageSubagents(id, status string, rawInput json.RawMessage) error {
+	trimmedInput := bytes.TrimSpace(rawInput)
+	hasRawInput := len(trimmedInput) > 0 && !bytes.Equal(trimmedInput, []byte("null"))
+	if status != "completed" && status != "succeeded" && status != "success" && status != "done" {
+		if hasRawInput && id != "" {
+			if s.manageSubagentInputs == nil {
+				s.manageSubagentInputs = map[string]json.RawMessage{}
+			}
+			if _, exists := s.manageSubagentInputs[id]; exists || len(s.manageSubagentInputs) < maxTrackedSubagents {
+				s.manageSubagentInputs[id] = append(json.RawMessage(nil), trimmedInput...)
+			}
+		}
 		return nil
+	}
+	effectiveInput := trimmedInput
+	if !hasRawInput && s.manageSubagentInputs != nil {
+		effectiveInput = s.manageSubagentInputs[id]
+	}
+	if s.manageSubagentInputs != nil && id != "" {
+		delete(s.manageSubagentInputs, id)
 	}
 	var in struct {
 		Action          string   `json:"Action"`
@@ -591,23 +773,15 @@ func (s *runState) handleManageSubagents(status string, rawInput json.RawMessage
 		ConversationIDs []string `json:"ConversationIds"`
 		ConversationLo  []string `json:"conversationIds"`
 	}
-	if len(rawInput) == 0 || json.Unmarshal(rawInput, &in) != nil {
+	if len(effectiveInput) == 0 || json.Unmarshal(effectiveInput, &in) != nil {
 		return nil
 	}
 	action := strings.ToLower(firstNonEmpty(in.Action, in.ActionLower))
 	switch action {
 	case "kill_all":
-		for _, id := range s.subagentOrder {
-			sub := s.subagents[id]
-			if sub == nil || sub.closed {
-				continue
-			}
-			sub.closed = true
-			if err := s.emitSubagentEvent(harness.SubagentEvent{
-				Action:     harness.SubagentActionCancelled,
-				SubagentID: sub.id,
-				DurationMS: max(0, time.Since(sub.startedAt).Milliseconds()),
-			}); err != nil {
+		for _, subID := range s.subagentOrder {
+			sub := s.subagents[subID]
+			if err := s.closeSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false); err != nil {
 				return err
 			}
 		}
@@ -622,15 +796,7 @@ func (s *runState) handleManageSubagents(status string, rawInput json.RawMessage
 				subID = strings.TrimSpace(convID)
 			}
 			sub := s.subagents[subID]
-			if sub == nil || sub.closed {
-				continue
-			}
-			sub.closed = true
-			if err := s.emitSubagentEvent(harness.SubagentEvent{
-				Action:     harness.SubagentActionCancelled,
-				SubagentID: sub.id,
-				DurationMS: max(0, time.Since(sub.startedAt).Milliseconds()),
-			}); err != nil {
+			if err := s.closeSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false); err != nil {
 				return err
 			}
 		}
@@ -638,14 +804,14 @@ func (s *runState) handleManageSubagents(status string, rawInput json.RawMessage
 	return nil
 }
 
-func (s *runState) resolveChildSession(sessionID string, update json.RawMessage) (*antigravitySubagent, bool) {
+func (s *runState) resolveChildSession(sessionID string, update json.RawMessage) (*antigravitySubagent, bool, error) {
 	if subID := s.subagentByConv[sessionID]; subID != "" {
 		if sub := s.subagents[subID]; sub != nil {
-			return sub, true
+			return sub, true, nil
 		}
 	}
 	if sub := s.subagents[sessionID]; sub != nil {
-		return sub, true
+		return sub, true, nil
 	}
 	var meta struct {
 		ParentSessionID string `json:"parentSessionId"`
@@ -662,7 +828,7 @@ func (s *runState) resolveChildSession(sessionID string, update json.RawMessage)
 	}
 	parent := firstNonEmpty(meta.ParentSessionID, meta.Meta.ParentSessionID)
 	if parent == "" {
-		return nil, false
+		return nil, false, nil
 	}
 	var parentSubID string
 	if parent != s.sessionID {
@@ -671,13 +837,15 @@ func (s *runState) resolveChildSession(sessionID string, update json.RawMessage)
 			mapped = parent
 		}
 		if s.subagents[mapped] == nil {
-			return nil, false
+			return nil, false, nil
 		}
 		parentSubID = mapped
 	}
 	sub := s.ensureSubagent(sessionID)
 	if sub == nil {
-		return nil, false
+		// Parent lineage is verified; drop updates above maxTrackedSubagents rather
+		// than misclassifying the child as a foreign session.
+		return nil, true, nil
 	}
 	sub.conversationID = sessionID
 	sub.parentSubagentID = parentSubID
@@ -687,18 +855,23 @@ func (s *runState) resolveChildSession(sessionID string, update json.RawMessage)
 		s.subagentByConv = map[string]string{}
 	}
 	s.subagentByConv[sessionID] = sub.id
-	_ = s.emitSubagentEvent(harness.SubagentEvent{
+	if err := s.emitSubagentEvent(harness.SubagentEvent{
 		Action:           harness.SubagentActionStarted,
 		SubagentID:       sub.id,
 		ParentSubagentID: sub.parentSubagentID,
 		ConversationID:   sessionID,
 		Role:             sub.role,
 		AgentType:        sub.agentType,
-	})
-	return sub, true
+	}); err != nil {
+		return nil, true, err
+	}
+	return sub, true, nil
 }
 
 func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.RawMessage) error {
+	if sub == nil || sub.closed {
+		return nil
+	}
 	var base struct {
 		SessionUpdate string `json:"sessionUpdate"`
 		Type          string `json:"type"`
@@ -719,7 +892,9 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 			sub.msgSeq++
 			sub.activeMsgID = fmt.Sprintf("%s-msg-%d", sub.id, sub.msgSeq)
 		}
-		sub.pendingText.WriteString(text)
+		if sub.pendingText.Len() < maxMessageText {
+			sub.pendingText.WriteString(text)
+		}
 		return s.emitSubagentEvent(harness.SubagentEvent{
 			Action:     harness.SubagentActionMessage,
 			SubagentID: sub.id,
@@ -748,12 +923,13 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 			sub.toolNames = map[string]string{}
 		}
 		toolID := strings.TrimSpace(tc.ToolCallID)
-		name := firstNonEmpty(tc.Title, tc.Kind, sub.toolNames[toolID], "tool")
-		if kind == "tool_call" && (tc.Title != "" || tc.Kind != "") {
+		name := firstNonEmpty(tc.Title, sub.toolNames[toolID], tc.Kind, "tool")
+		if tc.Title != "" || (kind == "tool_call" && tc.Kind != "" && sub.toolNames[toolID] == "") {
 			sub.toolNames[toolID] = name
 		}
 		status := strings.ToLower(strings.TrimSpace(tc.Status))
-		if status == "" {
+		switch status {
+		case "", "pending", "inprogress", "running", "started":
 			status = "in_progress"
 		}
 		failed := status == "failed" || status == "error" || status == "aborted"
@@ -775,41 +951,15 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 			},
 		})
 	case "session_completed", "turn_completed", "completed":
-		if sub.closed {
-			return nil
-		}
-		sub.closed = true
 		final := strings.TrimSpace(sub.pendingText.String())
 		if t := strings.TrimSpace(extractUpdateText(raw)); t != "" {
 			final = t
 		}
-		return s.emitSubagentEvent(harness.SubagentEvent{
-			Action:     harness.SubagentActionCompleted,
-			SubagentID: sub.id,
-			Text:       boundedText(final),
-			DurationMS: max(0, time.Since(sub.startedAt).Milliseconds()),
-		})
+		return s.closeSubagentWithLinked(sub, harness.SubagentActionCompleted, final, false)
 	case "session_failed", "turn_failed", "failed":
-		if sub.closed {
-			return nil
-		}
-		sub.closed = true
-		return s.emitSubagentEvent(harness.SubagentEvent{
-			Action:     harness.SubagentActionFailed,
-			SubagentID: sub.id,
-			Text:       boundedText(firstNonEmpty(base.Error, extractUpdateText(raw), "Subagent failed")),
-			DurationMS: max(0, time.Since(sub.startedAt).Milliseconds()),
-		})
+		return s.closeSubagentWithLinked(sub, harness.SubagentActionFailed, firstNonEmpty(base.Error, extractUpdateText(raw), "Subagent failed"), false)
 	case "session_cancelled", "turn_cancelled", "cancelled":
-		if sub.closed {
-			return nil
-		}
-		sub.closed = true
-		return s.emitSubagentEvent(harness.SubagentEvent{
-			Action:     harness.SubagentActionCancelled,
-			SubagentID: sub.id,
-			DurationMS: max(0, time.Since(sub.startedAt).Milliseconds()),
-		})
+		return s.closeSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false)
 	}
 	return nil
 }
@@ -868,8 +1018,10 @@ func (s *runState) completePrompt(raw json.RawMessage) (harness.Result, error) {
 		}
 	}
 
-	if err := s.settleOpenSubagents(phase, blocker); err != nil {
-		return s.errorResult(err), err
+	if phase != "needs_input" {
+		if err := s.settleOpenSubagents(phase, blocker); err != nil {
+			return s.errorResult(err), err
+		}
 	}
 
 	resultPayload := map[string]any{
@@ -1010,38 +1162,25 @@ func isAuthOutput(out []byte) bool {
 }
 
 func (s *runState) settleOpenSubagents(phase, blocker string) error {
+	if phase == "needs_input" {
+		return nil
+	}
 	for _, id := range s.subagentOrder {
 		sub := s.subagents[id]
 		if sub == nil || sub.closed {
 			continue
 		}
-		sub.closed = true
-		dur := max(0, time.Since(sub.startedAt).Milliseconds())
 		switch phase {
 		case "cancelled":
-			if err := s.emitSubagentEvent(harness.SubagentEvent{
-				Action:     harness.SubagentActionCancelled,
-				SubagentID: sub.id,
-				DurationMS: dur,
-			}); err != nil {
+			if err := s.closeSubagentWithLinked(sub, harness.SubagentActionCancelled, "", true); err != nil {
 				return err
 			}
 		case "failed":
-			if err := s.emitSubagentEvent(harness.SubagentEvent{
-				Action:     harness.SubagentActionFailed,
-				SubagentID: sub.id,
-				Text:       boundedText(firstNonEmpty(blocker, "Parent turn failed")),
-				DurationMS: dur,
-			}); err != nil {
+			if err := s.closeSubagentWithLinked(sub, harness.SubagentActionFailed, firstNonEmpty(blocker, "Parent turn failed"), true); err != nil {
 				return err
 			}
 		default:
-			if err := s.emitSubagentEvent(harness.SubagentEvent{
-				Action:     harness.SubagentActionCompleted,
-				SubagentID: sub.id,
-				Inferred:   true,
-				DurationMS: dur,
-			}); err != nil {
+			if err := s.closeSubagentWithLinked(sub, harness.SubagentActionCompleted, "", true); err != nil {
 				return err
 			}
 		}
@@ -1067,56 +1206,103 @@ func isManageSubagentsTool(name string) bool {
 }
 
 func extractToolOutput(rawOutput, content json.RawMessage) string {
-	if len(bytes.TrimSpace(rawOutput)) > 0 && string(bytes.TrimSpace(rawOutput)) != "null" {
-		return boundedText(strings.TrimSpace(string(rawOutput)))
+	if text := extractJSONTextValue(rawOutput); text != "" {
+		return boundedText(text)
 	}
-	trimmed := bytes.TrimSpace(content)
-	if len(trimmed) == 0 || string(trimmed) == "null" {
+	if text := extractJSONTextValue(content); text != "" {
+		return boundedText(text)
+	}
+	return ""
+}
+
+func extractJSONTextValue(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return ""
 	}
 	var asString string
 	if json.Unmarshal(trimmed, &asString) == nil {
-		return boundedText(strings.TrimSpace(asString))
+		return strings.TrimSpace(asString)
 	}
 	var asBlocks []json.RawMessage
 	if json.Unmarshal(trimmed, &asBlocks) == nil {
 		var parts []string
 		for _, blk := range asBlocks {
-			if text := extractContentBlockText(blk); text != "" {
+			if text := extractContentBlockText(blk, 0); text != "" {
 				parts = append(parts, text)
 			}
 		}
-		return boundedText(strings.Join(parts, "\n"))
+		return strings.Join(parts, "\n")
 	}
-	if text := extractContentBlockText(trimmed); text != "" {
-		return boundedText(text)
+	if text, isBlock := extractContentBlockObject(trimmed, 0); isBlock {
+		return text
 	}
-	return boundedText(string(trimmed))
+	var emptyObj map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &emptyObj) == nil && len(emptyObj) == 0 {
+		return ""
+	}
+	return string(trimmed)
 }
 
-func extractContentBlockText(raw json.RawMessage) string {
+func extractContentBlockText(raw json.RawMessage, depth int) string {
+	if depth > 4 {
+		return ""
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var asString string
+	if json.Unmarshal(trimmed, &asString) == nil {
+		return strings.TrimSpace(asString)
+	}
+	var asBlocks []json.RawMessage
+	if json.Unmarshal(trimmed, &asBlocks) == nil {
+		var parts []string
+		for _, blk := range asBlocks {
+			if text := extractContentBlockText(blk, depth+1); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	text, _ := extractContentBlockObject(trimmed, depth)
+	return text
+}
+
+func extractContentBlockObject(raw json.RawMessage, depth int) (string, bool) {
+	if depth > 4 {
+		return "", false
+	}
 	var blk struct {
 		Type    string          `json:"type"`
 		Text    string          `json:"text"`
 		Content json.RawMessage `json:"content"`
 	}
 	if json.Unmarshal(raw, &blk) != nil {
-		return ""
+		return "", false
 	}
 	if strings.TrimSpace(blk.Text) != "" {
-		return strings.TrimSpace(blk.Text)
+		return strings.TrimSpace(blk.Text), true
 	}
-	if len(bytes.TrimSpace(blk.Content)) > 0 {
-		var s string
-		if json.Unmarshal(blk.Content, &s) == nil {
-			return strings.TrimSpace(s)
+	if len(bytes.TrimSpace(blk.Content)) > 0 && !bytes.Equal(bytes.TrimSpace(blk.Content), []byte("null")) {
+		return extractContentBlockText(blk.Content, depth+1), true
+	}
+	if strings.TrimSpace(blk.Type) != "" {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) == nil {
+			for k := range fields {
+				if k != "type" && k != "text" && k != "content" {
+					return "", false
+				}
+			}
+			return "", true
 		}
-		return extractContentBlockText(blk.Content)
 	}
-	return ""
+	return "", false
 }
 
-func extractConversationID(output string, meta map[string]any) string {
+func extractConversationID(output string, meta map[string]any, rawPayloads ...json.RawMessage) string {
 	if meta != nil {
 		if id, _ := meta["conversationId"].(string); strings.TrimSpace(id) != "" {
 			return strings.TrimSpace(id)
@@ -1125,6 +1311,51 @@ func extractConversationID(output string, meta map[string]any) string {
 			return strings.TrimSpace(id)
 		}
 	}
+	if id := extractConversationIDFromText(output); id != "" {
+		return id
+	}
+	for _, raw := range rawPayloads {
+		if id := extractConversationIDFromRaw(raw, 0); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func extractConversationIDFromRaw(raw json.RawMessage, depth int) string {
+	if depth > 4 {
+		return ""
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var asString string
+	if json.Unmarshal(trimmed, &asString) == nil {
+		return extractConversationIDFromText(asString)
+	}
+	var asArray []json.RawMessage
+	if json.Unmarshal(trimmed, &asArray) == nil {
+		for _, elem := range asArray {
+			if id := extractConversationIDFromRaw(elem, depth+1); id != "" {
+				return id
+			}
+		}
+		return ""
+	}
+	var obj map[string]any
+	if json.Unmarshal(trimmed, &obj) == nil && obj != nil {
+		if id, _ := obj["conversationId"].(string); strings.TrimSpace(id) != "" {
+			return strings.TrimSpace(id)
+		}
+		if id, _ := obj["conversation_id"].(string); strings.TrimSpace(id) != "" {
+			return strings.TrimSpace(id)
+		}
+	}
+	return extractConversationIDFromText(string(trimmed))
+}
+
+func extractConversationIDFromText(output string) string {
 	if output == "" {
 		return ""
 	}

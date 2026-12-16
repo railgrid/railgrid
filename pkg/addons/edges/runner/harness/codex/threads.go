@@ -43,6 +43,7 @@ type childThread struct {
 	prompt         string
 	startedAt      time.Time
 	startedEmitted bool
+	settled        bool
 	msgBuf         strings.Builder
 	msgSeq         int
 	activeMsgID    string
@@ -70,17 +71,25 @@ func (s *runState) routeThreadEvent(msg wireMessage) (bool, error) {
 		return true, nil
 	}
 	child := s.children[id]
+	var reopened bool
 	switch msg.Method {
 	case "turn/started":
 		child.turnID = turnID(msg.Params)
-		if child.startedAt.IsZero() {
-			child.startedAt = time.Now()
+		child.startedAt = time.Now()
+		child.msgBuf.Reset()
+		child.activeMsgID = ""
+		child.lastMsg = ""
+		if child.settled {
+			child.settled = false
+			reopened = true
 		}
 	case "turn/completed":
 		// Child completion, failure and auth errors are progress, not root outcomes.
-		if turnID(msg.Params) == child.turnID {
-			child.turnID = ""
+		completedTurnID := turnID(msg.Params)
+		if child.turnID != "" && completedTurnID != "" && completedTurnID != child.turnID {
+			return true, nil
 		}
+		child.turnID = ""
 	}
 	if isApprovalRequest(msg.Method) && hasID(msg.ID) {
 		if child.turnID == "" {
@@ -113,26 +122,27 @@ func (s *runState) routeThreadEvent(msg wireMessage) (bool, error) {
 			return true, err
 		}
 	}
-	ev := s.buildChildSubagentEvent(id, parentSubID, child, msg)
+	ev := s.buildChildSubagentEvent(id, parentSubID, child, msg, reopened)
+	if ev.Action == "" {
+		return true, nil
+	}
 	return true, s.emitSubagent(ev)
 }
 
 func (s *runState) emitSubagent(ev harness.SubagentEvent) error {
-	ev.Type = harness.SubagentEventType
-	payload, err := json.Marshal(ev)
+	payload, err := harness.MarshalSubagentEvent(ev, maxEventData)
 	if err != nil {
 		return err
 	}
 	return s.emitEvent(harness.Event{
 		Type: "subagent_progress", SessionID: s.sessionID, TurnID: s.turnID,
-		Data: boundedData(payload),
+		Data: payload,
 	})
 }
 
-func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childThread, msg wireMessage) harness.SubagentEvent {
+func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childThread, msg wireMessage, reopened bool) harness.SubagentEvent {
 	ev := harness.SubagentEvent{
 		Type:             harness.SubagentEventType,
-		Action:           harness.SubagentActionUpdated,
 		SubagentID:       id,
 		ParentSubagentID: parentSubID,
 		ThreadID:         id,
@@ -153,6 +163,7 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 				} `json:"input"`
 			} `json:"turn"`
 		}
+		var promptText string
 		if json.Unmarshal(msg.Params, &p) == nil && len(p.Turn.Input) > 0 {
 			var parts []string
 			for _, in := range p.Turn.Input {
@@ -160,10 +171,22 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 					parts = append(parts, strings.TrimSpace(in.Text))
 				}
 			}
-			if len(parts) > 0 && child.prompt == "" {
-				child.prompt = boundedSubagentText(strings.Join(parts, "\n"))
-				ev.Prompt = child.prompt
+			if len(parts) > 0 {
+				promptText = boundedSubagentText(strings.Join(parts, "\n"))
 			}
+		}
+		if reopened {
+			ev.Action = harness.SubagentActionStarted
+			ev.Role = child.role
+			ev.AgentType = child.agentType
+			if promptText != "" {
+				child.prompt = promptText
+				ev.Prompt = promptText
+			}
+		} else if promptText != "" && child.prompt == "" {
+			child.prompt = promptText
+			ev.Prompt = child.prompt
+			ev.Action = harness.SubagentActionUpdated
 		}
 	case "item/agentMessage/delta":
 		var p struct {
@@ -171,6 +194,11 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 			ItemID string `json:"itemId"`
 		}
 		if json.Unmarshal(msg.Params, &p) == nil && p.Delta != "" {
+			child.lastMsg = ""
+			if p.ItemID != "" && child.activeMsgID != "" && child.activeMsgID != p.ItemID {
+				child.msgBuf.Reset()
+				child.activeMsgID = p.ItemID
+			}
 			if child.msgBuf.Len() < maxSubagentFieldBytes {
 				child.msgBuf.WriteString(p.Delta)
 			}
@@ -190,20 +218,20 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 	case "item/started", "item/completed":
 		var p struct {
 			Item *struct {
-				ID               string `json:"id"`
-				Type             string `json:"type"`
-				Text             string `json:"text"`
-				Phase            string `json:"phase"`
-				Status           string `json:"status"`
-				Name             string `json:"name"`
-				Tool             string `json:"tool"`
-				Command          string `json:"command"`
-				Output           string `json:"output"`
-				Result           string `json:"result"`
-				AggregatedOutput string `json:"aggregatedOutput"`
-				ExitCode         *int64 `json:"exitCode"`
-				CLIExitCode      *int64 `json:"exit_code"`
-				DurationMS       *int64 `json:"durationMs"`
+				ID               string          `json:"id"`
+				Type             string          `json:"type"`
+				Text             string          `json:"text"`
+				Phase            string          `json:"phase"`
+				Status           string          `json:"status"`
+				Name             string          `json:"name"`
+				Tool             string          `json:"tool"`
+				Command          json.RawMessage `json:"command"`
+				Output           json.RawMessage `json:"output"`
+				Result           json.RawMessage `json:"result"`
+				AggregatedOutput json.RawMessage `json:"aggregatedOutput"`
+				ExitCode         *int64          `json:"exitCode"`
+				CLIExitCode      *int64          `json:"exit_code"`
+				DurationMS       *int64          `json:"durationMs"`
 			} `json:"item"`
 		}
 		if json.Unmarshal(msg.Params, &p) == nil && p.Item != nil {
@@ -255,13 +283,19 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 				if item.DurationMS != nil && *item.DurationMS > 0 {
 					dur = *item.DurationMS
 				}
+				args := boundedSubagentText(strings.TrimSpace(decodeCodexJSONText(item.Command)))
+				result := boundedSubagentText(firstNonEmpty(
+					decodeCodexJSONText(item.AggregatedOutput),
+					decodeCodexJSONText(item.Output),
+					decodeCodexJSONText(item.Result),
+				))
 				ev.Action = harness.SubagentActionTool
 				ev.Tool = &harness.SubagentToolEvent{
 					ID:         toolID,
 					Name:       toolName,
-					Args:       boundedSubagentText(strings.TrimSpace(item.Command)),
+					Args:       args,
 					Status:     status,
-					Result:     boundedSubagentText(firstNonEmpty(item.AggregatedOutput, item.Output, item.Result)),
+					Result:     result,
 					Failed:     failed,
 					ExitCode:   exitCode,
 					DurationMS: dur,
@@ -277,9 +311,10 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 			} `json:"turn"`
 		}
 		_ = json.Unmarshal(msg.Params, &p)
-		final := firstNonEmpty(strings.TrimSpace(child.lastMsg), strings.TrimSpace(child.msgBuf.String()))
+		final := firstNonEmpty(strings.TrimSpace(child.msgBuf.String()), strings.TrimSpace(child.lastMsg))
 		child.msgBuf.Reset()
 		child.activeMsgID = ""
+		child.settled = true
 		var dur int64
 		if p.Turn.DurationMS != nil && *p.Turn.DurationMS > 0 {
 			dur = *p.Turn.DurationMS
@@ -299,12 +334,44 @@ func (s *runState) buildChildSubagentEvent(id, parentSubID string, child *childT
 			ev.Text = boundedSubagentText(final)
 		}
 	default:
-		if msg.Method == "error" || isAuthNotification(msg.Method) || authData(msg.Params) {
+		if msg.Method == "error" || isAuthNotification(msg.Method) {
+			if msg.Method == "error" && isCodexRetryableError(msg.Params) {
+				return ev
+			}
+			child.settled = true
 			ev.Action = harness.SubagentActionFailed
 			ev.Text = extractSafeCodexError(msg.Params, "Subagent error")
 		}
 	}
 	return ev
+}
+
+func isCodexRetryableError(raw json.RawMessage) bool {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false
+	}
+	var obj struct {
+		WillRetry bool `json:"willRetry"`
+		Error     *struct {
+			WillRetry bool `json:"willRetry"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &obj) != nil {
+		return false
+	}
+	return obj.WillRetry || (obj.Error != nil && obj.Error.WillRetry)
+}
+
+func decodeCodexJSONText(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var asString string
+	if json.Unmarshal(trimmed, &asString) == nil {
+		return strings.TrimSpace(asString)
+	}
+	return string(trimmed)
 }
 
 func isCodexChildToolType(typ string) bool {

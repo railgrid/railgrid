@@ -86,11 +86,22 @@ const turns = computed<readonly SubagentTurn[]>(() => {
 
 const transcriptMessages = computed<ChatMessage[]>(() => {
   const list = turns.value
-  const turnIDSet = new Set(list.map(t => t.turnID).filter((id): id is string => Boolean(id)))
+  const turnIDToIndex = new Map<string, number>()
+  list.forEach((turn, idx) => {
+    if (turn.turnID) turnIDToIndex.set(turn.turnID, idx)
+  })
+  const childrenByTurn = list.map(() => [] as SubagentCall[])
+  if (list.length > 0) {
+    for (const child of props.childSubagents) {
+      const targetIdx = child.turnID && turnIDToIndex.has(child.turnID)
+        ? turnIDToIndex.get(child.turnID)!
+        : list.length - 1
+      childrenByTurn[targetIdx].push(child)
+    }
+  }
   const out: ChatMessage[] = []
 
   list.forEach((turn, idx) => {
-    const isLastTurn = idx === list.length - 1
     if (turn.prompt?.trim()) {
       out.push({
         id: `${turn.itemID}-prompt`,
@@ -106,19 +117,26 @@ const transcriptMessages = computed<ChatMessage[]>(() => {
     const tools: ToolCall[] = []
     const turnRunning = turn.status === 'running'
     const finalTrimmed = turn.final?.trim() ?? ''
+    let lastToolIdx = -1
+    for (let i = turn.steps.length - 1; i >= 0; i--) {
+      if (turn.steps[i].kind === 'tool') {
+        lastToolIdx = i
+        break
+      }
+    }
 
-    for (const step of turn.steps) {
+    turn.steps.forEach((step, stepIdx) => {
       if (step.kind === 'message') {
         const text = (step.text ?? '').trim()
-        if (!text) continue
-        if (step.phase === 'final' && finalTrimmed && text === finalTrimmed) continue
+        if (!text) return
+        if (finalTrimmed && stepIdx > lastToolIdx && text === finalTrimmed) return
         trace.push({
           id: step.id,
           kind: 'commentary',
           content: step.text ?? text,
           createdAt: turn.updatedAt || turn.createdAt,
         })
-        continue
+        return
       }
       const tool = stepToToolCall(step, turnRunning)
       tools.push(tool)
@@ -128,20 +146,15 @@ const transcriptMessages = computed<ChatMessage[]>(() => {
         tool,
         createdAt: turn.updatedAt || turn.createdAt,
       })
-    }
+    })
 
-    for (const child of props.childSubagents) {
-      const belongsHere = child.turnID && turn.turnID
-        ? child.turnID === turn.turnID
-        : isLastTurn && (!child.turnID || !turnIDSet.has(child.turnID))
-      if (belongsHere) {
-        trace.push({
-          id: child.itemID || child.id,
-          kind: 'subagent',
-          subagent: child,
-          createdAt: child.createdAt,
-        })
-      }
+    for (const child of childrenByTurn[idx] ?? []) {
+      trace.push({
+        id: child.itemID || child.id,
+        kind: 'subagent',
+        subagent: child,
+        createdAt: child.createdAt,
+      })
     }
 
     out.push({

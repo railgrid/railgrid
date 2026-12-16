@@ -165,7 +165,7 @@ func (s *stream) snapshot(pos Position) Snapshot {
 	state := streamSnapshot{
 		Messages: s.messages, LastTextID: s.lastTextID, LastTextClassified: s.lastTextClassified,
 		Version: streamSnapshotVersion, Text: s.text.String(), Final: s.final, Tools: tools,
-		Subagents:      cloneSubagentsMap(s.subagents),
+		Subagents:      boundedSubagentsSnapshot(s.subagents),
 		ToolDurationNS: int64(s.toolDuration), TurnDurationNS: int64(s.turnDuration),
 		CodexTurnID: s.codexTurnID, TurnStarted: s.turnStarted,
 		CodexTotalTokens: s.codexTotalTokens, CodexTotalSeen: s.codexTotalSeen,

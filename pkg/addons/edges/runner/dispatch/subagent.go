@@ -17,7 +17,10 @@ limitations under the License.
 package dispatch
 
 import (
+	"bytes"
 	"encoding/json"
+	"reflect"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -26,9 +29,10 @@ import (
 )
 
 const (
-	maxTrackedSubagents   = 256
-	maxSubagentSteps      = 200
-	maxSubagentFieldBytes = 8 << 10
+	maxTrackedSubagents      = 256
+	maxSubagentSteps         = 200
+	maxSubagentFieldBytes    = 8 << 10
+	maxSubagentSnapshotBytes = 256 << 10
 )
 
 func parseSubagentEvent(data json.RawMessage) (harness.SubagentEvent, bool) {
@@ -42,11 +46,16 @@ func parseSubagentEvent(data json.RawMessage) (harness.SubagentEvent, bool) {
 	// Tolerant fallback for older Codex runners that emitted raw
 	// {"method","threadId","turnId","params"} subagent_progress payloads.
 	var legacy struct {
+		Type     string          `json:"type"`
 		Method   string          `json:"method"`
 		ThreadID string          `json:"threadId"`
 		Params   json.RawMessage `json:"params"`
 	}
-	if json.Unmarshal(data, &legacy) != nil || strings.TrimSpace(legacy.ThreadID) == "" || legacy.Method == "" {
+	if json.Unmarshal(data, &legacy) != nil || strings.TrimSpace(legacy.Type) != "" || strings.TrimSpace(legacy.ThreadID) == "" || strings.TrimSpace(legacy.Method) == "" {
+		return harness.SubagentEvent{}, false
+	}
+	paramsTrimmed := bytes.TrimSpace(legacy.Params)
+	if len(paramsTrimmed) == 0 || bytes.Equal(paramsTrimmed, []byte("null")) {
 		return harness.SubagentEvent{}, false
 	}
 	return legacyCodexSubagentEvent(legacy.Method, legacy.ThreadID, legacy.Params), true
@@ -106,6 +115,9 @@ func (s *stream) observeSubagent(ev harness.SubagentEvent) {
 		s.subagents = map[string]*SubagentState{}
 	}
 	st := s.subagents[id]
+	var before SubagentState
+	hasBefore := false
+	isNew := st == nil
 	if st == nil {
 		if len(s.subagents) >= maxTrackedSubagents {
 			return
@@ -116,6 +128,15 @@ func (s *stream) observeSubagent(ev harness.SubagentEvent) {
 			Status: SubagentRunning,
 		}
 		s.subagents[id] = st
+	} else {
+		before = cloneSubagentState(*st)
+		hasBefore = true
+		if ev.Action == harness.SubagentActionStarted && st.Status != SubagentRunning {
+			st.Status = SubagentRunning
+			st.Inferred = false
+			st.Error = ""
+			st.Final = ""
+		}
 	}
 	if v := strings.TrimSpace(ev.ParentSubagentID); v != "" && st.ParentSubagentID == "" {
 		st.ParentSubagentID = v
@@ -127,7 +148,9 @@ func (s *stream) observeSubagent(ev harness.SubagentEvent) {
 		st.ConversationID = v
 	}
 	if v := strings.TrimSpace(ev.Role); v != "" {
-		st.Role = boundSubagentText(v)
+		if st.Role == "" || st.Role == "Subagent" || v != "Subagent" {
+			st.Role = boundSubagentText(v)
+		}
 	}
 	if v := strings.TrimSpace(ev.AgentType); v != "" {
 		st.AgentType = boundSubagentText(v)
@@ -135,7 +158,7 @@ func (s *stream) observeSubagent(ev harness.SubagentEvent) {
 	if v := strings.TrimSpace(ev.Model); v != "" {
 		st.Model = boundSubagentText(v)
 	}
-	if v := strings.TrimSpace(ev.Prompt); v != "" && st.Prompt == "" {
+	if v := strings.TrimSpace(ev.Prompt); v != "" && (st.Prompt == "" || (!isNew && ev.Action == harness.SubagentActionStarted)) {
 		st.Prompt = boundSubagentText(v)
 	}
 	if ev.DurationMS > 0 {
@@ -153,6 +176,7 @@ func (s *stream) observeSubagent(ev harness.SubagentEvent) {
 		}
 	case harness.SubagentActionCompleted:
 		if st.Status == SubagentRunning {
+			settleOpenSubagentToolSteps(st, "completed", false)
 			st.Status = SubagentCompleted
 			st.Inferred = ev.Inferred
 			final := strings.TrimSpace(ev.Text)
@@ -163,17 +187,44 @@ func (s *stream) observeSubagent(ev harness.SubagentEvent) {
 		}
 	case harness.SubagentActionFailed:
 		if st.Status == SubagentRunning {
+			settleOpenSubagentToolSteps(st, "failed", true)
 			st.Status = SubagentFailed
+			st.Inferred = ev.Inferred
 			st.Error = boundSubagentText(firstNonEmpty(ev.Text, "Subagent failed"))
 		}
 	case harness.SubagentActionCancelled:
 		if st.Status == SubagentRunning {
+			settleOpenSubagentToolSteps(st, "cancelled", false)
 			st.Status = SubagentCancelled
+			st.Inferred = ev.Inferred
 		}
 	}
 
+	if hasBefore && reflect.DeepEqual(before, *st) {
+		return
+	}
 	if observer, ok := s.obs.(SubagentObserver); ok {
 		observer.Subagent(cloneSubagentState(*st))
+	}
+}
+
+func isOpenSubagentToolStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "in_progress", "inprogress", "pending", "running", "started":
+		return true
+	default:
+		return false
+	}
+}
+
+func settleOpenSubagentToolSteps(st *SubagentState, status string, failed bool) {
+	for i := range st.Steps {
+		if st.Steps[i].Kind == "tool" && isOpenSubagentToolStatus(st.Steps[i].Status) {
+			st.Steps[i].Status = status
+			if failed {
+				st.Steps[i].Failed = true
+			}
+		}
 	}
 }
 
@@ -182,29 +233,27 @@ func (s *stream) endOpenSubagents(phase runner.Phase) {
 		return
 	}
 	observer, hasObs := s.obs.(SubagentObserver)
-	for _, st := range s.subagents {
-		if st == nil || st.Status != SubagentRunning {
-			continue
+	ids := make([]string, 0, len(s.subagents))
+	for id, st := range s.subagents {
+		if st != nil && st.Status == SubagentRunning {
+			ids = append(ids, id)
 		}
-		for i := range st.Steps {
-			if st.Steps[i].Kind == "tool" && (st.Steps[i].Status == "" || st.Steps[i].Status == "in_progress") {
-				if phase == runner.PhaseCompleted {
-					st.Steps[i].Status = "completed"
-				} else {
-					st.Steps[i].Status = "failed"
-					st.Steps[i].Failed = true
-				}
-			}
-		}
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		st := s.subagents[id]
 		switch phase {
 		case runner.PhaseCancelled:
+			settleOpenSubagentToolSteps(st, "cancelled", false)
 			st.Status = SubagentCancelled
 		case runner.PhaseFailed:
+			settleOpenSubagentToolSteps(st, "failed", true)
 			st.Status = SubagentFailed
 			if st.Error == "" {
 				st.Error = "The parent attempt failed before this subagent finished"
 			}
 		default:
+			settleOpenSubagentToolSteps(st, "completed", false)
 			st.Status = SubagentCompleted
 			st.Inferred = true
 			if st.Final == "" {
@@ -226,13 +275,13 @@ func upsertSubagentToolStep(st *SubagentState, tool harness.SubagentToolEvent) {
 		id = "tool"
 	}
 	status := strings.ToLower(strings.TrimSpace(tool.Status))
-	if status == "" {
+	if isOpenSubagentToolStatus(status) {
 		status = "in_progress"
 	}
 	for i := range st.Steps {
 		if st.Steps[i].Kind == "tool" && st.Steps[i].ID == id {
-			if tool.Name != "" {
-				st.Steps[i].Name = boundSubagentText(tool.Name)
+			if name := strings.TrimSpace(tool.Name); name != "" && (st.Steps[i].Name == "" || st.Steps[i].Name == "tool" || name != "tool") {
+				st.Steps[i].Name = boundSubagentText(name)
 			}
 			if tool.Args != "" {
 				st.Steps[i].Args = boundSubagentText(tool.Args)
@@ -338,6 +387,91 @@ func cloneSubagentsMap(src map[string]*SubagentState) map[string]*SubagentState 
 		out[id] = &cp
 	}
 	return out
+}
+
+func boundedSubagentsSnapshot(src map[string]*SubagentState) map[string]*SubagentState {
+	out := cloneSubagentsMap(src)
+	if len(out) == 0 {
+		return nil
+	}
+	if raw, err := json.Marshal(out); err == nil && len(raw) <= maxSubagentSnapshotBytes {
+		return out
+	}
+	// Pass 1: drop bulky step payloads while keeping step structure and lifecycle state.
+	for _, st := range out {
+		for i := range st.Steps {
+			st.Steps[i].Args = ""
+			st.Steps[i].Result = ""
+			st.Steps[i].Text = ""
+		}
+	}
+	if raw, err := json.Marshal(out); err == nil && len(raw) <= maxSubagentSnapshotBytes {
+		return out
+	}
+	// Pass 2: trim subagent prose and drop steps on settled subagents first.
+	for _, st := range out {
+		st.Prompt = ""
+		if len(st.Final) > 512 {
+			cut := 512
+			for cut > 0 && !utf8.RuneStart(st.Final[cut]) {
+				cut--
+			}
+			st.Final = st.Final[:cut]
+		}
+		if st.Status != SubagentRunning {
+			st.Steps = nil
+		}
+	}
+	if raw, err := json.Marshal(out); err == nil && len(raw) <= maxSubagentSnapshotBytes {
+		return out
+	}
+	for _, st := range out {
+		st.Steps = nil
+		st.Final = ""
+		st.Error = ""
+	}
+	if raw, err := json.Marshal(out); err == nil && len(raw) <= maxSubagentSnapshotBytes {
+		return out
+	}
+	// Pass 4: trim metadata fields tightly if 256 entries still exceed the budget.
+	for _, st := range out {
+		st.Role = trimUTF8Bytes(st.Role, 128)
+		st.AgentType = trimUTF8Bytes(st.AgentType, 128)
+		st.Model = trimUTF8Bytes(st.Model, 128)
+	}
+	if raw, err := json.Marshal(out); err == nil && len(raw) <= maxSubagentSnapshotBytes {
+		return out
+	}
+	// Pass 5: evict settled entries first, then remaining entries in sorted order.
+	ids := make([]string, 0, len(out))
+	for id := range out {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, settledOnly := range []bool{true, false} {
+		for _, id := range ids {
+			st := out[id]
+			if st == nil || (settledOnly && st.Status == SubagentRunning) {
+				continue
+			}
+			delete(out, id)
+			if raw, err := json.Marshal(out); err == nil && len(raw) <= maxSubagentSnapshotBytes {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+func trimUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 func boundSubagentText(text string) string {

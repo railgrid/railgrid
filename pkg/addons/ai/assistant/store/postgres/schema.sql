@@ -113,9 +113,11 @@ CREATE TABLE IF NOT EXISTS assistant_events (
     FOREIGN KEY (cluster, session_id) REFERENCES assistant_sessions (cluster, id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS assistant_events_deltas
+CREATE INDEX IF NOT EXISTS assistant_events_transient
     ON assistant_events (cluster, session_id, item_id)
-    WHERE type = 'item.delta';
+    WHERE type IN ('item.delta', 'item.updated');
+
+DROP INDEX IF EXISTS assistant_events_deltas;
 
 CREATE TABLE IF NOT EXISTS assistant_tool_calls (
     cluster     text        NOT NULL,

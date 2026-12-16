@@ -251,7 +251,28 @@ function emitUIArtifacts(items: ToolUI[]): void {
 }
 
 function emitSubagents(items: SubagentCall[]): void {
-  const sig = items.map(item => `${item.id}:${item.status}:${item.role}:${item.steps.length}:${item.updatedAt ?? ''}:${item.final ?? ''}`).join('|')
+  const sig = items.map(item => {
+    const stepsSig = item.steps.map(step =>
+      `${step.id}:${step.kind}:${step.name ?? ''}:${step.status ?? ''}:${step.failed ? '1' : '0'}:${step.args?.length ?? 0}:${step.result?.length ?? 0}:${step.text?.length ?? 0}`,
+    ).join(',')
+    return [
+      item.id,
+      item.status,
+      item.role,
+      item.agentType ?? '',
+      item.model ?? '',
+      item.conversationID ?? '',
+      item.parentSubagentID ?? '',
+      item.prompt ?? '',
+      item.error ?? '',
+      item.inferred ? '1' : '0',
+      item.durationMS ?? '',
+      item.updatedAt ?? '',
+      item.final ?? '',
+      item.turns?.length ?? 0,
+      stepsSig,
+    ].join(':')
+  }).join('|')
   if (sig === lastEmittedSubagentsSig) return
   lastEmittedSubagentsSig = sig
   emit('subagents-change', items)
@@ -371,8 +392,10 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     followStatus.value = 'closed'
     emit('session-project', '')
     lastEmittedUISig = ''
+    lastEmittedSubagentsSig = ''
     lastEmittedTurnSig = ''
     emit('ui-artifacts-change', [])
+    emit('subagents-change', [])
     return
   }
   const existingSession = sessions.value.find(item => item.id === id)
@@ -765,7 +788,13 @@ watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id 
 let firstSelection = true
 watch(() => props.threadId, id => {
   const next = id || ''
-  if (next === sessionID.value && (chat.value || !next)) return
+  if (next === sessionID.value && (chat.value || !next)) {
+    if (next && chat.value?.sessionID === next) {
+      lastEmittedSubagentsSig = ''
+      emitSubagents(currentSubagents.value)
+    }
+    return
+  }
   sessionID.value = next
   openSession(next)
 }, { immediate: true })
