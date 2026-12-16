@@ -3,10 +3,8 @@ import {
   APP_BUILDER_ROLE,
   ApiClient,
   ApiError,
-  WORKSPACE_TOOLS_ROLE,
   agentAppBuilderGrantName,
   agentServiceAccountName,
-  agentWorkspaceToolsGrantName,
   aiPageHref,
 } from './api'
 import { parseSSEFrame, readSSE } from './chat/sse'
@@ -303,12 +301,8 @@ describe('workspace role grants', () => {
 
     const longName = `${'a'.repeat(250)}-.`
     const appBinding = agentAppBuilderGrantName(longName)
-    const toolsBinding = agentWorkspaceToolsGrantName(longName)
     expect(appBinding.length).toBeLessThanOrEqual(253)
-    expect(toolsBinding.length).toBeLessThanOrEqual(253)
     expect(appBinding.endsWith('-app-builder')).toBe(true)
-    expect(toolsBinding.endsWith('-workspace-tools')).toBe(true)
-    expect(appBinding).not.toBe(toolsBinding)
 
     // Pure-JS SHA-256 fallback matches WebCrypto output when crypto.subtle is unavailable.
     const originalCrypto = globalThis.crypto
@@ -385,7 +379,7 @@ describe('workspace role grants', () => {
     ])
   })
 
-  it('grants and revokes railgrid:app-builder and railgrid:workspace-tools ClusterRoleBindings', async () => {
+  it('grants and revokes railgrid:app-builder ClusterRoleBindings', async () => {
     const { api, calls } = client(call => {
       if (call.method === 'GET' && call.url.endsWith('/clusterrolebindings/agent-helper-app-builder')) {
         return json({
@@ -396,12 +390,12 @@ describe('workspace role grants', () => {
           subjects: [{ kind: 'ServiceAccount', namespace: 'default', name: 'agent-helper-f4a29bc681' }],
         })
       }
-      if (call.method === 'GET' && call.url.endsWith('/clusterrolebindings/shared-tools')) {
+      if (call.method === 'GET' && call.url.endsWith('/clusterrolebindings/shared-builders')) {
         return json({
           apiVersion: 'rbac.authorization.k8s.io/v1',
           kind: 'ClusterRoleBinding',
-          metadata: { name: 'shared-tools', resourceVersion: '10' },
-          roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: WORKSPACE_TOOLS_ROLE },
+          metadata: { name: 'shared-builders', resourceVersion: '10' },
+          roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: APP_BUILDER_ROLE },
           subjects: [
             { kind: 'ServiceAccount', namespace: 'default', name: 'agent-helper-f4a29bc681' },
             { kind: 'ServiceAccount', namespace: 'default', name: 'other-sa' },
@@ -430,9 +424,9 @@ describe('workspace role grants', () => {
     expect(calls[2].url).toContain('/clusterrolebindings/agent-helper-app-builder')
 
     // Revoking a shared binding updates subjects to preserve other subjects.
-    await api.revokeWorkspaceRole(agent, WORKSPACE_TOOLS_ROLE, 'shared-tools')
+    await api.revokeWorkspaceRole(agent, APP_BUILDER_ROLE, 'shared-builders')
     expect(calls[4].method).toBe('PUT')
-    expect(calls[4].url).toContain('/clusterrolebindings/shared-tools')
+    expect(calls[4].url).toContain('/clusterrolebindings/shared-builders')
     expect((calls[4].body as { subjects: unknown[] }).subjects).toEqual([
       { kind: 'ServiceAccount', namespace: 'default', name: 'other-sa' },
     ])

@@ -7,13 +7,13 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { Check, Circle, ExternalLink, Plus, RotateCcw, Send, Star, Trash2, X } from 'lucide-vue-next'
-import { APP_BUILDER_ROLE, WORKSPACE_TOOLS_ROLE, aiPageHref, edgesPageHref, followAddonLink, type ApiClient } from '../api'
+import { APP_BUILDER_ROLE, aiPageHref, edgesPageHref, followAddonLink, type ApiClient } from '../api'
 import AgentDelegationConfig from '../components/AgentDelegationConfig.vue'
 import ConfigSaveFeedback from '../components/ConfigSaveFeedback.vue'
 import SecretHandoff from '../components/SecretHandoff.vue'
 import type { Route } from '../routes'
 import type { AppStore } from '../store'
-import { AUTONOMY_MODES, BACKEND_MODES, useAgentConfig } from '../vue/useAgentConfig'
+import { AUTONOMY_MODES, BACKEND_MODES, WORKSPACE_PERMISSION_LEVELS, useAgentConfig } from '../vue/useAgentConfig'
 
 const props = defineProps<{
   store: AppStore
@@ -52,7 +52,7 @@ const {
   channels,
   channelError,
   slackRequestURL,
-  workspaceAccess,
+  workspacePermissions,
   formHydrated,
   saveState,
   agent,
@@ -114,15 +114,13 @@ const {
   roleFeedback,
   workspaceAccessBadge,
   appBuilderBadge,
-  workspaceToolsBadge,
   setAppBuilder,
-  setWorkspaceTools,
   useLabel,
   managedByLabel,
   grantVia,
   revokeUse,
   revokeOwn,
-  setWorkspaceAccess,
+  setWorkspacePermissions,
   conditionList,
 } = useAgentConfig({
   store: () => props.store,
@@ -483,20 +481,21 @@ const {
           <p v-else-if="access" class="agents-hint">No named models, tool connections, or machines configured yet.</p>
           <p v-if="missingUses.length" class="agents-hint" role="status" aria-live="polite">Not granted yet: {{ missingUses.map(use => use.name).join(', ') }}.</p>
         </div>
-        <div class="agents-access-setting">
-          <label class="agents-check k-checkbox-hit">
-            <input class="k-checkbox" type="checkbox" :checked="workspaceAccess" :disabled="saveState.identity.status === 'pending'" :aria-describedby="domID('agent-workspace-access-hint')" @change="setWorkspaceAccess(($event.target as HTMLInputElement).checked)" />
-            <span class="agents-check-copy">
-              <span class="agents-access-setting__head">
-                <span class="agents-access-setting__title">Workspace access</span>
-                <StatusBadge :status="workspaceAccessBadge.status" :tone="workspaceAccessBadge.tone" />
-              </span>
-              <span class="agents-hint">Read bound add-on objects and call their tools in this workspace (<code>railgrid:workspace-access</code>).</span>
-            </span>
-          </label>
-          <p :id="domID('agent-workspace-access-hint')" class="agents-hint agents-access-setting__hint">On by default; saves automatically. Write tools are still checked by their add-on. Off, the agent only uses grants added above.</p>
+        <fieldset class="agents-cap-fs agents-access-setting" :aria-describedby="domID('agent-workspace-access-hint')">
+          <legend class="agents-access-setting__head">
+            <span class="agents-access-setting__title">Workspace access</span>
+            <StatusBadge :status="workspaceAccessBadge.status" :tone="workspaceAccessBadge.tone" />
+          </legend>
+          <div class="agents-radiocards">
+            <label v-for="level in WORKSPACE_PERMISSION_LEVELS" :key="level.id" class="agents-radiocard k-checkbox-hit" :class="{ sel: level.id === workspacePermissions }">
+              <input class="k-checkbox" type="radio" :name="domID('agent-workspace-permissions')" :value="level.id" :checked="level.id === workspacePermissions" :disabled="saveState.identity.status === 'pending'" @change="setWorkspacePermissions(level.id)" />
+              <span class="agents-radiocard-t">{{ level.label }}</span>
+              <span class="agents-radiocard-b">{{ level.blurb }} <code v-if="level.role">{{ level.role }}</code></span>
+            </label>
+          </div>
+          <p :id="domID('agent-workspace-access-hint')" class="agents-hint agents-access-setting__hint">Write by default; saves automatically. Whether a write waits for you is the agent’s autonomy: Suggest holds every call.</p>
           <ConfigSaveFeedback :id="domID('agent-identity-save-feedback')" action="workspace access" :status="saveState.identity.status" :error="saveState.identity.error" />
-        </div>
+        </fieldset>
         <div class="agents-access-setting">
           <label class="agents-check k-checkbox-hit">
             <input class="k-checkbox" type="checkbox" :checked="Boolean(access?.appBuilder)" :disabled="Boolean(roleUpdating) || !access" :aria-describedby="domID('agent-app-builder-hint')" @change="setAppBuilder(($event.target as HTMLInputElement).checked, $event.target as HTMLInputElement)" />
@@ -510,20 +509,6 @@ const {
           </label>
           <p :id="domID('agent-app-builder-hint')" class="agents-hint agents-access-setting__hint">Bound using your workspace permissions; excludes production promotion and project deletion.</p>
           <ConfigSaveFeedback :id="domID('agent-app-builder-feedback')" action="app building" :status="roleFeedback[APP_BUILDER_ROLE].status" :error="roleFeedback[APP_BUILDER_ROLE].error" />
-        </div>
-        <div class="agents-access-setting">
-          <label class="agents-check k-checkbox-hit">
-            <input class="k-checkbox" type="checkbox" :checked="Boolean(access?.workspaceTools)" :disabled="Boolean(roleUpdating) || !access" :aria-describedby="domID('agent-workspace-tools-hint')" @change="setWorkspaceTools(($event.target as HTMLInputElement).checked, $event.target as HTMLInputElement)" />
-            <span class="agents-check-copy">
-              <span class="agents-access-setting__head">
-                <span class="agents-access-setting__title">Workspace tools (full write)</span>
-                <StatusBadge :status="workspaceToolsBadge.status" :tone="workspaceToolsBadge.tone" />
-              </span>
-              <span class="agents-hint">Create, update, and delete objects across all bound add-ons (<code>railgrid:workspace-tools</code>).</span>
-            </span>
-          </label>
-          <p :id="domID('agent-workspace-tools-hint')" class="agents-hint agents-access-setting__hint">Off by default; grant only to trusted interactive agents.</p>
-          <ConfigSaveFeedback :id="domID('agent-workspace-tools-feedback')" action="workspace tools" :status="roleFeedback[WORKSPACE_TOOLS_ROLE].status" :error="roleFeedback[WORKSPACE_TOOLS_ROLE].error" />
         </div>
       </template>
     </ResourceSectionCard>

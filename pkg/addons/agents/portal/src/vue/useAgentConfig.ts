@@ -4,7 +4,6 @@ import { toast } from '@portal/portalkit/toast'
 import type { FormSelectOption } from '@portal/portalkit/FormSelect.vue'
 import {
   APP_BUILDER_ROLE,
-  WORKSPACE_TOOLS_ROLE,
   errorMessage,
   type AgentAccess,
   type ApiClient,
@@ -15,7 +14,7 @@ import type { ConfigSaveStatus } from '../components/ConfigSaveFeedback.vue'
 import { MACOS_SERVER, edgeKey, edgeKeyOf, edgeLabel, edgeRefOf } from '../edges'
 import { mutate } from '../mutate'
 import type { AppStore } from '../store'
-import { condition, type Agent, type AgentChannelBinding, type Autonomy, type ToolConnection } from '../types'
+import { condition, type Agent, type AgentChannelBinding, type Autonomy, type ToolConnection, type WorkspacePermissions } from '../types'
 import {
   MAX_HARNESS_MODELS,
   WORKSPACE_MODES,
@@ -37,6 +36,13 @@ export const AUTONOMY_MODES: { id: Autonomy; label: string; blurb: string }[] = 
   { id: 'suggest', label: 'Suggest', blurb: 'Every tool call waits for approval; memory, asking you and reading skills never wait.' },
   { id: 'ask', label: 'Ask', blurb: 'Only tools matched by a grant’s approval patterns wait for you.' },
   { id: 'auto', label: 'Auto', blurb: 'Tools run without asking. Use only with tools you trust unattended.' },
+]
+
+// spec.workspacePermissions: the hub-kept role the add-on binds the agent to.
+export const WORKSPACE_PERMISSION_LEVELS: { id: WorkspacePermissions; label: string; blurb: string; role?: string }[] = [
+  { id: 'Write', label: 'Write', blurb: 'Read, create, update and delete across every add-on bound here.', role: 'railgrid:workspace-tools' },
+  { id: 'Read', label: 'Read', blurb: 'See every add-on object and use read-only tools; writes are refused.', role: 'railgrid:workspace-access' },
+  { id: 'None', label: 'None', blurb: 'Only the models, connections and roles granted above.' },
 ]
 
 export type BackendType = 'model' | 'harness'
@@ -107,8 +113,9 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const channels = ref<ChannelRow[]>([])
   const channelError = ref('')
   const slackRequestURL = ref('')
-  // spec.workspaceAccess as the server has it: the toggle writes it at once.
-  const workspaceAccess = computed(() => agent.value?.spec.workspaceAccess !== false)
+  // spec.workspacePermissions as the server has it, Write when unset: the
+  // control writes it at once.
+  const workspacePermissions = computed<WorkspacePermissions>(() => agent.value?.spec.workspacePermissions || 'Write')
   const formHydrated = ref(false)
   const executionSettingsOpen = ref(false)
   let rowKey = 0
@@ -931,21 +938,24 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   watch(() => {
     const target = agent.value
     if (!target) return ''
-    return JSON.stringify([target.metadata.uid, target.status?.serviceAccount?.name, workspaceAccess.value, ...grantModels.value, '|', ...grantTools.value, grantEdge.value])
+    return JSON.stringify([target.metadata.uid, target.status?.serviceAccount?.name, workspacePermissions.value, ...grantModels.value, '|', ...grantTools.value, grantEdge.value])
   }, () => { void loadAccess() }, { immediate: true })
   const missingUses = computed(() => (access.value?.uses ?? []).filter(use => !use.grants.length))
   const roleUpdating = ref<WorkspaceRoleName | null>(null)
   const roleFeedback = reactive<Record<string, { status: ConfigSaveStatus; error: string }>>({
     [APP_BUILDER_ROLE]: { status: 'idle', error: '' },
-    [WORKSPACE_TOOLS_ROLE]: { status: 'idle', error: '' },
   })
+  // Whether the role the level asks for is bound, and the other one gone.
   const workspaceAccessBadge = computed<{ status: string; tone: 'success' | 'warning' | 'muted' }>(() => {
-    if (!workspaceAccess.value) {
-      return access.value?.workspaceAccess
-        ? { status: 'Removing', tone: 'warning' }
-        : { status: 'Off', tone: 'muted' }
+    const level = workspacePermissions.value
+    if (access.value) {
+      const read = access.value.workspaceAccess
+      const write = access.value.workspaceTools
+      if (level === 'None') return read || write ? { status: 'Removing', tone: 'warning' } : { status: 'Off', tone: 'muted' }
+      const wanted = level === 'Write' ? write : read
+      const stale = level === 'Write' ? read : write
+      if (wanted && !stale) return { status: 'Bound', tone: 'success' }
     }
-    if (access.value?.workspaceAccess) return { status: 'Bound', tone: 'success' }
     if (!access.value && accessLoading.value) return { status: 'Checking', tone: 'muted' }
     if (accessError.value && !access.value) return { status: 'Unknown', tone: 'muted' }
     return { status: 'Binding', tone: 'warning' }
@@ -958,12 +968,10 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     return { status: 'Off', tone: 'muted' }
   }
   const appBuilderBadge = computed(() => roleGrantBadge(access.value?.appBuilder, APP_BUILDER_ROLE))
-  const workspaceToolsBadge = computed(() => roleGrantBadge(access.value?.workspaceTools, WORKSPACE_TOOLS_ROLE))
   async function setWorkspaceRole(role: WorkspaceRoleName, enabled: boolean, input?: HTMLInputElement | null): Promise<void> {
     const target = agent.value
     const currentAccess = access.value
-    const isAppBuilder = role === APP_BUILDER_ROLE
-    const currentlyHeld = isAppBuilder ? Boolean(currentAccess?.appBuilder) : Boolean(currentAccess?.workspaceTools)
+    const currentlyHeld = Boolean(currentAccess?.appBuilder)
     const revert = () => { if (input) input.checked = currentlyHeld }
     if (!target || !currentAccess || roleUpdating.value || currentlyHeld === enabled) {
       revert()
@@ -971,24 +979,13 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     }
 
     const authority = captureAuthority()
-    const label = isAppBuilder ? 'app building' : 'workspace tools'
+    const label = 'app building'
     if (!enabled) {
       if (!(await confirmDialog({
         title: `Revoke ${label} access?`,
-        message: isAppBuilder
-          ? `${target.metadata.name} will no longer be able to create or edit development apps in this workspace.`
-          : `${target.metadata.name} will no longer hold ${role} write access across bound add-ons.`,
+        message: `${target.metadata.name} will no longer be able to create or edit development apps in this workspace.`,
         confirmLabel: 'Revoke',
         danger: true,
-      }))) {
-        revert()
-        return
-      }
-    } else if (!isAppBuilder) {
-      if (!(await confirmDialog({
-        title: 'Grant full workspace tools?',
-        message: `This binds ${role} to ${target.metadata.name}, allowing it to create, update, and delete objects across every add-on bound in this workspace.`,
-        confirmLabel: 'Grant access',
       }))) {
         revert()
         return
@@ -1005,8 +1002,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       if (enabled) {
         await authority.api.grantWorkspaceRole(target, role)
       } else {
-        const bindingNames = isAppBuilder ? currentAccess.appBuilderBindings : currentAccess.workspaceToolsBindings
-        await authority.api.revokeWorkspaceRole(target, role, bindingNames)
+        await authority.api.revokeWorkspaceRole(target, role, currentAccess.appBuilderBindings)
       }
       if (!authorityIsCurrent(authority)) return
       roleFeedback[role] = { status: 'saved', error: '' }
@@ -1024,7 +1020,6 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     }
   }
   const setAppBuilder = (enabled: boolean, input?: HTMLInputElement | null) => setWorkspaceRole(APP_BUILDER_ROLE, enabled, input)
-  const setWorkspaceTools = (enabled: boolean, input?: HTMLInputElement | null) => setWorkspaceRole(WORKSPACE_TOOLS_ROLE, enabled, input)
   function useLabel(resource: UseResource): string { return resource === 'models' ? 'Model' : 'Tool connection' }
   function managedByLabel(addon: string): string {
     const trimmed = addon.trim()
@@ -1101,12 +1096,12 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   }
 
   // The add-on grants the agent's ServiceAccount the use of the Models and
-  // ToolConnections it names, its machine, and the workspace-access role
-  // while spec.workspaceAccess is on, itself (PermissionsReady says when). The
-  // toggle writes the spec; the binding follows.
-  async function setWorkspaceAccess(enabled: boolean): Promise<void> {
-    if (!agent.value || workspaceAccess.value === enabled) return
-    await save('identity', { workspaceAccess: enabled }, 'workspace access', () => { void loadAccess() })
+  // ToolConnections it names, its machine, and the workspace role
+  // spec.workspacePermissions asks for, itself (PermissionsReady says when).
+  // The control writes the spec; the binding follows.
+  async function setWorkspacePermissions(level: WorkspacePermissions): Promise<void> {
+    if (!agent.value || workspacePermissions.value === level) return
+    await save('identity', { workspacePermissions: level }, 'workspace access', () => { void loadAccess() })
   }
 
   const conditionList = computed(() => orderedConditions(agent.value?.status?.conditions))
@@ -1135,7 +1130,6 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     revoking.value = ''
     roleUpdating.value = null
     roleFeedback[APP_BUILDER_ROLE] = { status: 'idle', error: '' }
-    roleFeedback[WORKSPACE_TOOLS_ROLE] = { status: 'idle', error: '' }
     const current = agent.value
     if (current) {
       hydrate(current, { persona: true, model: true, policy: true, backend: true, channels: true })
@@ -1205,7 +1199,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     channels,
     channelError,
     slackRequestURL,
-    workspaceAccess,
+    workspacePermissions,
     formHydrated,
     executionSettingsOpen,
     saveState,
@@ -1292,20 +1286,17 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     loadAccess,
     missingUses,
     APP_BUILDER_ROLE,
-    WORKSPACE_TOOLS_ROLE,
     roleUpdating,
     roleFeedback,
     workspaceAccessBadge,
     appBuilderBadge,
-    workspaceToolsBadge,
     setAppBuilder,
-    setWorkspaceTools,
     useLabel,
     managedByLabel,
     grantVia,
     revokeUse,
     revokeOwn,
-    setWorkspaceAccess,
+    setWorkspacePermissions,
     conditionList,
   }
 }

@@ -47,7 +47,8 @@ import (
 // token Secret of the same name, bound to the workspace's tools role. Beside
 // the tools role the hub keeps the access role
 // (workloadidentity.WorkspaceAccessRoleName): the same, read-only, which an
-// add-on binds its objects' identities to (an Agent with workspaceAccess).
+// add-on binds its objects' identities to (an Agent with
+// workspacePermissions Read; Write binds the tools role itself).
 // Creating one writes the ServiceAccount and its mark; the rest is derived
 // from it by ReconcileWorkspaceTokens, which runs on every change to a Token
 // ServiceAccount:

@@ -86,19 +86,25 @@ nothing else:
   add-ons bound in the workspace: the one rule without names
   (`workloadidentity.FindAddons`).
 
-**Workspace access.** While `spec.workspaceAccess` is on (the default), the
-add-on also binds the ServiceAccount to the workspace's
-`railgrid:workspace-access` ClusterRole, with a ClusterRoleBinding of its own
-(`<ServiceAccount>-railgrid-workspace-access`, owned by the Agent). The hub
-keeps that role in step with the add-ons bound in the workspace: `get`,
-`list` and `watch` on every kind of each, `create` on each one's `mcp`
-resource, and what finding them takes. That is what lets a turn see every
-object of the workspace, with its status, and use every bound add-on's
-tools, a newly bound add-on included with nothing done; it writes nothing,
-and a tool that writes is checked again by its add-on, as the agent. Set
-`workspaceAccess: false` and the binding is emptied (the add-on deletes
-nothing): the agent then reaches only what people grant its ServiceAccount,
-and an add-on it was not granted is simply not offered.
+**Workspace access.** `spec.workspacePermissions` binds the ServiceAccount to
+one of two ClusterRoles the hub keeps in every team workspace in step with the
+add-ons bound there, with a ClusterRoleBinding of its own
+(`<ServiceAccount>-<role>`, owned by the Agent):
+
+- `Write` (the default): `railgrid:workspace-tools`, every verb of every bound
+  add-on, so a turn can create and change what it is asked to (a deck, a
+  document, a service). Whether a call waits for a person is `spec.autonomy`:
+  `suggest` holds every call, `ask` only those a grant's `requireApproval`
+  names.
+- `Read`: `railgrid:workspace-access`, `get`, `list` and `watch` on every kind
+  of each bound add-on, `create` on each one's `mcp` resource, the verbs it
+  marks read-only, and what finding them takes. A tool that writes is checked
+  again by its add-on, as the agent, and refused.
+- `None`: neither. The agent then reaches only what people grant its
+  ServiceAccount, and an add-on it was not granted is simply not offered.
+
+Either role reaches a newly bound add-on with nothing done. Changing the level
+empties the binding no longer asked for (the add-on deletes nothing).
 
 The role follows the spec: a Model swapped leaves the role and its successor
 enters, and a role or binding edited or deleted by hand is put back. A Model
@@ -250,9 +256,9 @@ also work on a code Repository instead of the agent's workspace: see
 [Repository runs](#repository-runs). Known
 gaps of the runtime: `steer` messages are dropped on harness turns.
 
-An Agent with `spec.workspaceAccess` on (the default) is bound to the
-workspace's `railgrid:workspace-access` role and has all of this. One with it
-off reaches only what people grant its ServiceAccount: what finding the
+An Agent with `spec.workspacePermissions` `Write` (the default) or `Read` is
+bound to a hub-kept workspace role and has all of this. One with `None`
+reaches only what people grant its ServiceAccount: what finding the
 add-ons takes, and the `mcp` resources of the add-ons it should use (or the
 workspace's `railgrid:workspace-tools` role, which the hub keeps in step with
 the bound add-ons and which every Token holds):

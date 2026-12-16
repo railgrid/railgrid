@@ -117,15 +117,22 @@ type AgentSpec struct {
 	// +optional
 	Tools AgentTools `json:"tools,omitempty"`
 
-	// WorkspaceAccess lets the agent see the workspace it is in and use the
-	// tools of the add-ons bound there: its ServiceAccount is bound to the
-	// workspace's railgrid:workspace-access role, which the hub keeps in
-	// step with the bound add-ons (get, list and watch on every kind of
-	// each, and the call of each one's mcp endpoint). Defaults to true. Off,
-	// the agent reaches only what people grant its ServiceAccount.
+	// WorkspacePermissions is how far the agent reaches into the workspace it is
+	// in and the add-ons bound there, through a role the hub keeps in step
+	// with the bound add-ons and binds to its ServiceAccount:
+	//
+	//   - Write (the default): railgrid:workspace-tools, every verb of every
+	//     bound add-on, so the agent can create and change what it is asked
+	//     to (a deck, a document, a service). Whether a call waits for a
+	//     person is spec.autonomy's, not this.
+	//   - Read: railgrid:workspace-access, get, list and watch on every kind
+	//     of each bound add-on, the call of each one's mcp endpoint and the
+	//     verbs it marks read-only; a tool that writes is refused.
+	//   - None: neither; the agent reaches only what people grant its
+	//     ServiceAccount.
 	// +optional
-	// +kubebuilder:default=true
-	WorkspaceAccess *bool `json:"workspaceAccess,omitempty"`
+	// +kubebuilder:default=Write
+	WorkspacePermissions WorkspaceAccessLevel `json:"workspacePermissions,omitempty"`
 
 	// Memory configures long-term memory.
 	// +optional
@@ -647,10 +654,26 @@ func (s *AgentSpec) MemoryEnabled() bool {
 	return s.Memory.Enabled == nil || *s.Memory.Enabled
 }
 
-// WorkspaceAccessEnabled reports whether the agent is bound to the
-// workspace's access role (spec.workspaceAccess, on by default).
-func (s *AgentSpec) WorkspaceAccessEnabled() bool {
-	return s.WorkspaceAccess == nil || *s.WorkspaceAccess
+// WorkspaceAccessLevel is how far an Agent reaches into its workspace
+// (spec.workspacePermissions).
+// +kubebuilder:validation:Enum=None;Read;Write
+type WorkspaceAccessLevel string
+
+const (
+	// WorkspaceAccessNone binds no workspace role.
+	WorkspaceAccessNone WorkspaceAccessLevel = "None"
+	// WorkspaceAccessRead binds railgrid:workspace-access.
+	WorkspaceAccessRead WorkspaceAccessLevel = "Read"
+	// WorkspaceAccessWrite binds railgrid:workspace-tools.
+	WorkspaceAccessWrite WorkspaceAccessLevel = "Write"
+)
+
+// EffectiveWorkspaceAccess is spec.workspacePermissions, Write when unset.
+func (s *AgentSpec) EffectiveWorkspaceAccess() WorkspaceAccessLevel {
+	if s.WorkspacePermissions == "" {
+		return WorkspaceAccessWrite
+	}
+	return s.WorkspacePermissions
 }
 
 // PrimaryChannel is the agent's default channel: the one marked primary,
