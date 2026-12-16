@@ -18,6 +18,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -268,5 +269,86 @@ func TestUnderTheEngineRecoverCancelsParkedTurn(t *testing.T) {
 	f.mu.Unlock()
 	if cancels != 1 {
 		t.Fatalf("cancels %d", cancels)
+	}
+}
+
+func TestUnderTheEngineInterruptParkedFinishesCanceledWhenPrepareFails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hooks func(f *fakeRunner) engine.Hooks
+	}{
+		{
+			name: "prepare_turn_error",
+			hooks: func(*fakeRunner) engine.Hooks {
+				return engine.Hooks{PrepareTurn: func(context.Context, engine.TurnContext) (engine.Plan, error) {
+					return engine.Plan{}, errors.New("agent deleted")
+				}}
+			},
+		},
+		{
+			name: "resolve_error",
+			hooks: func(*fakeRunner) engine.Hooks {
+				return engine.Hooks{PrepareTurn: func(context.Context, engine.TurnContext) (engine.Plan, error) {
+					return engine.Plan{
+						Runtime: Name, Model: "claude", System: []string{"you are scout"},
+						Resolve: func(context.Context, string) (resolve.Settings, error) {
+							return resolve.Settings{}, errors.New("credential revoked")
+						},
+						RuntimeConfig: config(),
+					}, nil
+				}}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeRunner{
+				receipt: runner.Receipt{AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+					Permission: &runner.PermissionRequest{ID: "permission-1", Tool: "Bash", Input: `{"command":"pwd"}`}},
+				events: []runner.Event{
+					event(1, runner.EventNeedsInput, "permission", ""),
+				},
+			}
+			s := memory.New()
+			e1 := newEngineWithStore(t, s, f, "w1")
+			ctx := context.Background()
+			alice := assistant.Viewer{User: "alice"}
+			sess, err := e1.CreateSession(ctx, scope, alice, engine.SessionSpec{Runtime: Name})
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn, err := e1.StartTurn(ctx, scope, alice, sess.ID, engine.TurnRequest{Content: "run pwd"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := wait(t, e1, turn); got.Status != assistant.TurnWaiting {
+				t.Fatalf("turn is %s: %s", got.Status, got.Error)
+			}
+			e1.Close()
+
+			e2, err := engine.New(engine.Config{
+				Store: s, Worker: "w2", LeaseTTL: 300 * time.Millisecond, CoalesceInterval: 10 * time.Millisecond,
+				Runtimes: map[string]runtime.Runtime{Name: newRuntime(f)},
+				Hooks:    tc.hooks(f),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(e2.Close)
+
+			if _, err := e2.Interrupt(ctx, scope, alice, sess.ID, turn.ID); err != nil {
+				t.Fatal(err)
+			}
+			got := wait(t, e2, turn)
+			if got.Status != assistant.TurnInterrupted {
+				t.Fatalf("turn is %s: %s", got.Status, got.Error)
+			}
+			if len(got.Error) != 0 {
+				t.Fatalf("expected empty Error on interrupted turn, got %s", got.Error)
+			}
+			requests, err := e2.Requests(ctx, scope, alice, sess.ID, assistant.RequestPending)
+			if err != nil || len(requests) != 0 {
+				t.Fatalf("expected pending request canceled on interrupt, got %+v: %v", requests, err)
+			}
+		})
 	}
 }

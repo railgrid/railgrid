@@ -311,7 +311,17 @@ func (r *runner) drive(decision *runtime.Decision) {
 	defer r.close()
 	go r.keepLease()
 	ctx := r.ctx
-	fail := func(err error) { r.finish(ctx, runtime.Outcome{Status: runtime.StatusFailed}, err) }
+	fail := func(err error) {
+		if r.current().CancelRequested {
+			r.finish(ctx, runtime.Outcome{Status: runtime.StatusCanceled}, errInterrupted)
+			return
+		}
+		if latest, gerr := r.e.cfg.Store.GetTurn(context.WithoutCancel(ctx), r.cluster, r.turnID); gerr == nil && latest.CancelRequested {
+			r.finish(ctx, runtime.Outcome{Status: runtime.StatusCanceled}, errInterrupted)
+			return
+		}
+		r.finish(ctx, runtime.Outcome{Status: runtime.StatusFailed}, err)
+	}
 	r.status(ctx, nil)
 
 	r.mu.Lock()
