@@ -66,15 +66,18 @@ import {
   formatSideQuestionHeading,
   isProjectWorkbenchTab,
   isSideQuestionTab,
+  isSubagentTab,
   isUIMockTab,
   openAgentWorkbenchLauncher,
   openAgentWorkbenchTab,
   openSideQuestionTab,
+  openSubagentTab,
   openUIMockTab,
   reorderAgentWorkbenchTab,
   selectAgentWorkbenchLauncherTab,
   stripProjectWorkbenchTabs,
   stripSideQuestionTabs,
+  stripSubagentTabs,
   stripUIMockTabs,
   updateSideQuestionTabTitle,
   type AgentWorkbenchBuiltInTab,
@@ -144,7 +147,7 @@ import {
   threadKey,
   type MoveThreadTarget,
 } from '../threadActions'
-import { sessionLabel, type Session, type ToolUI, type TurnStatus } from '../types'
+import { sessionLabel, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
 import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { useAgentReadiness } from '../vue/agentReadiness'
@@ -154,6 +157,7 @@ import AgentChat from './AgentChat.vue'
 import AgentConfig from './AgentConfig.vue'
 import AgentSkillsWorkbench from './AgentSkillsWorkbench.vue'
 import GenerativeUIView from '../components/GenerativeUIView.vue'
+import SubagentWorkbenchView from '../components/SubagentWorkbenchView.vue'
 import AgentWorkbench from './AgentWorkbench.vue'
 import AgentWorkbenchHeader from './AgentWorkbenchHeader.vue'
 import AgentWorkbenchLauncher from './AgentWorkbenchLauncher.vue'
@@ -1735,7 +1739,9 @@ let skillRequestNonce = 0
 const workbenchTab = computed(() => workbench.value.activeTabID)
 const openSideQuestionTabs = computed(() => workbench.value.tabs.filter(isSideQuestionTab))
 const openUIMockTabs = computed(() => workbench.value.tabs.filter(isUIMockTab))
+const openSubagentTabs = computed(() => workbench.value.tabs.filter(isSubagentTab))
 const activeThreadUIMocks = ref<ToolUI[]>([])
+const activeThreadSubagents = ref<SubagentCall[]>([])
 const activeThreadSideQuestions = computed(() => {
   const sid = activeSessionID.value
   const ag = activeAgent.value
@@ -1772,7 +1778,9 @@ watch([activeSessionID, activeAgent], ([nextSessionID, nextAgent], [prevSessionI
   if (nextSessionID !== prevSessionID || nextAgent !== prevAgent) {
     workbench.value = stripSideQuestionTabs(workbench.value, nextSessionID || undefined)
     workbench.value = stripUIMockTabs(workbench.value, nextSessionID || undefined)
+    workbench.value = stripSubagentTabs(workbench.value, nextSessionID || undefined)
     activeThreadUIMocks.value = []
+    activeThreadSubagents.value = []
   }
 })
 
@@ -1819,6 +1827,44 @@ function resolveUIMockForTab(tab: { uiMock?: { uiId: string } }): ToolUI | null 
   const id = tab.uiMock?.uiId
   if (!id) return null
   return activeThreadUIMocks.value.find(item => item.id === id) ?? null
+}
+
+function onSubagentsChange(items: SubagentCall[]): void {
+  activeThreadSubagents.value = items
+  if (!items.length) return
+  const byID = new Map(items.map(item => [item.id, item]))
+  let changed = false
+  const nextTabs = workbench.value.tabs.map(tab => {
+    if (tab.kind !== 'subagent' || !tab.subagent) return tab
+    const fresh = byID.get(tab.subagent.subagentId)
+    if (!fresh || fresh.role === tab.title) return tab
+    changed = true
+    return { ...tab, title: fresh.role, subagent: { ...tab.subagent, title: fresh.role } }
+  })
+  if (changed) workbench.value = { ...workbench.value, tabs: nextTabs }
+}
+
+function openSubagentByID(subagentID: string): void {
+  const parentSessionId = activeSessionID.value
+  if (!parentSessionId) return
+  const match = activeThreadSubagents.value.find(item => item.id === subagentID || item.conversationID === subagentID)
+  if (!match) return
+  workbench.value = openSubagentTab(workbench.value, {
+    parentSessionId,
+    subagentId: match.id,
+    title: match.role,
+  })
+  workspaceOpen.value = true
+}
+
+function resolveSubagentForTab(tab: { subagent?: { subagentId: string } }): SubagentCall | null {
+  const id = tab.subagent?.subagentId
+  if (!id) return null
+  return activeThreadSubagents.value.find(item => item.id === id) ?? null
+}
+
+function childSubagentsOf(parentSubagentID: string): SubagentCall[] {
+  return activeThreadSubagents.value.filter(item => item.parentSubagentID === parentSubagentID)
 }
 
 function buildMockAsApp(ui: ToolUI): void {
@@ -2803,6 +2849,8 @@ function isGroupExpanded(key: string): boolean {
           @side-question-quote="openSideQuestionWithQuote"
           @open-ui="openUIMock"
           @ui-artifacts-change="onUIArtifactsChange"
+          @open-subagent="openSubagentByID"
+          @subagents-change="onSubagentsChange"
           @turn-notification="handleThreadNotification"
           @turn-status="onAgentTurnStatus"
         >
@@ -3348,6 +3396,7 @@ function isGroupExpanded(key: string): boolean {
           :has-project="!!activeProjectName"
           :side-question-tabs="openSideQuestionTabs"
           :ui-mock-tabs="openUIMockTabs"
+          :subagent-tabs="openSubagentTabs"
         >
           <template v-if="activeProjectName" #preview>
             <ProjectPreviewPane
@@ -3494,6 +3543,16 @@ function isGroupExpanded(key: string): boolean {
             />
             <div v-else class="agents-genui-empty">Loading interactive mock…</div>
           </template>
+          <template #subagent="{ tab }">
+            <SubagentWorkbenchView
+              v-if="resolveSubagentForTab(tab)"
+              :subagent="resolveSubagentForTab(tab)!"
+              :child-subagents="childSubagentsOf(resolveSubagentForTab(tab)!.id)"
+              :all-subagents="activeThreadSubagents"
+              @open-subagent="openSubagentByID"
+            />
+            <div v-else class="agents-genui-empty">Loading subagent…</div>
+          </template>
           <template #launcher>
             <AgentWorkbenchLauncher
               :tabs="workbench.tabs"
@@ -3511,11 +3570,21 @@ function isGroupExpanded(key: string): boolean {
                 title: mock.title,
                 summary: mock.summary,
               }))"
+              :subagents="activeThreadSubagents.map(sub => ({
+                id: sub.id,
+                parentSubagentID: sub.parentSubagentID,
+                role: sub.role,
+                agentType: sub.agentType,
+                status: sub.status,
+                stepCount: sub.steps.length,
+                durationMS: sub.durationMS,
+              }))"
               @select="selectWorkbenchLauncherTab"
               @select-existing-tab="selectWorkbenchTab"
               @new-side-question="openNewSideQuestion()"
               @open-side-question="reopenSideQuestion"
               @open-ui-mock="openUIMockByID"
+              @open-subagent="openSubagentByID"
             />
           </template>
         </AgentWorkbench>

@@ -263,3 +263,58 @@ func TestChildApprovalRequiresAnActiveTurn(t *testing.T) {
 		t.Fatalf("completed child turn approved: %s", output.String())
 	}
 }
+
+func TestThreadRoutingEmitsNormalizedSubagentEvents(t *testing.T) {
+	var events []harness.Event
+	s := runState{
+		sessionID: "root",
+		turnID:    "root-turn",
+		emit:      func(e harness.Event) error { events = append(events, e); return nil },
+	}
+	msgs := []wireMessage{
+		threadMessage("thread/started", `{"thread":{"id":"child","parentThreadId":"root","source":{"subAgent":{"thread_spawn":{"parent_thread_id":"root","agent_nickname":"Explorer","agent_role":"explorer"}}}}}`),
+		threadMessage("turn/started", `{"threadId":"child","turn":{"id":"c-turn","input":[{"type":"text","text":"Find callers"}]}}`),
+		threadMessage("item/started", `{"threadId":"child","turnId":"c-turn","item":{"id":"cmd-1","type":"commandExecution","command":"rg foo","status":"inProgress"}}`),
+		threadMessage("item/completed", `{"threadId":"child","turnId":"c-turn","item":{"id":"cmd-1","type":"commandExecution","command":"rg foo","status":"completed","aggregatedOutput":"bar.go:1","exitCode":0,"durationMs":42}}`),
+		threadMessage("item/completed", `{"threadId":"child","turnId":"c-turn","item":{"id":"msg-1","type":"agentMessage","phase":"final_answer","text":"Found in bar.go"}}`),
+		threadMessage("thread/started", `{"thread":{"id":"grand","parentThreadId":"child","name":"Verifier"}}`),
+		threadMessage("turn/completed", `{"threadId":"child","turn":{"id":"c-turn","status":"completed","durationMs":120}}`),
+	}
+	for _, msg := range msgs {
+		if err := s.handle(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var parsed []harness.SubagentEvent
+	for _, e := range events {
+		if e.Type != "subagent_progress" {
+			continue
+		}
+		var sub harness.SubagentEvent
+		if err := json.Unmarshal(e.Data, &sub); err != nil {
+			t.Fatalf("unmarshal SubagentEvent: %v", err)
+		}
+		parsed = append(parsed, sub)
+	}
+	if len(parsed) != len(msgs) {
+		t.Fatalf("parsed=%d want %d", len(parsed), len(msgs))
+	}
+	if parsed[0].Action != harness.SubagentActionStarted || parsed[0].Role != "Explorer" || parsed[0].AgentType != "explorer" {
+		t.Fatalf("started = %+v", parsed[0])
+	}
+	if parsed[1].Prompt != "Find callers" {
+		t.Fatalf("turn/started prompt = %+v", parsed[1])
+	}
+	if parsed[3].Action != harness.SubagentActionTool || parsed[3].Tool == nil || parsed[3].Tool.Result != "bar.go:1" || parsed[3].Tool.DurationMS != 42 {
+		t.Fatalf("tool completed = %+v", parsed[3])
+	}
+	if parsed[4].Action != harness.SubagentActionMessage || parsed[4].Phase != "final" || parsed[4].Text != "Found in bar.go" {
+		t.Fatalf("message = %+v", parsed[4])
+	}
+	if parsed[5].SubagentID != "grand" || parsed[5].ParentSubagentID != "child" || parsed[5].Role != "Verifier" {
+		t.Fatalf("grandchild = %+v", parsed[5])
+	}
+	if parsed[6].Action != harness.SubagentActionCompleted || parsed[6].Text != "Found in bar.go" || parsed[6].DurationMS != 120 {
+		t.Fatalf("completed = %+v", parsed[6])
+	}
+}

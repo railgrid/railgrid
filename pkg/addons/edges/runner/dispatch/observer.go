@@ -86,6 +86,54 @@ type AssistantObserver interface {
 	Assistant(AssistantResult)
 }
 
+// SubagentStatus names where a harness-spawned subagent stands.
+type SubagentStatus string
+
+const (
+	SubagentRunning   SubagentStatus = "running"
+	SubagentCompleted SubagentStatus = "completed"
+	SubagentFailed    SubagentStatus = "failed"
+	SubagentCancelled SubagentStatus = "cancelled"
+)
+
+// SubagentStep is one recorded message or tool call inside a subagent.
+type SubagentStep struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind"` // "message" | "tool"
+	Phase      string `json:"phase,omitempty"`
+	Text       string `json:"text,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Args       string `json:"args,omitempty"`
+	Status     string `json:"status,omitempty"`
+	Result     string `json:"result,omitempty"`
+	Failed     bool   `json:"failed,omitempty"`
+	ExitCode   *int64 `json:"exitCode,omitempty"`
+	DurationMS int64  `json:"durationMs,omitempty"`
+}
+
+// SubagentState is the normalized live & replayable view of one harness subagent.
+type SubagentState struct {
+	ID               string         `json:"id"`
+	ParentSubagentID string         `json:"parentSubagentID,omitempty"`
+	CallID           string         `json:"callID,omitempty"`
+	ConversationID   string         `json:"conversationID,omitempty"`
+	Role             string         `json:"role"`
+	AgentType        string         `json:"agentType,omitempty"`
+	Model            string         `json:"model,omitempty"`
+	Prompt           string         `json:"prompt,omitempty"`
+	Status           SubagentStatus `json:"status"`
+	Steps            []SubagentStep `json:"steps,omitempty"`
+	Final            string         `json:"final,omitempty"`
+	Error            string         `json:"error,omitempty"`
+	DurationMS       int64          `json:"durationMs,omitempty"`
+	Inferred         bool           `json:"inferred,omitempty"`
+}
+
+// SubagentObserver is an optional Observer extension receiving subagent updates.
+type SubagentObserver interface {
+	Subagent(SubagentState)
+}
+
 // Noop satisfies Observer and does nothing. Embed it to implement a subset.
 type Noop struct{}
 
@@ -95,5 +143,6 @@ func (Noop) ToolEnd(ToolResult)               {}
 func (Noop) Checkpoint(Snapshot)              {}
 func (Noop) Aborted(context.Context) error    { return nil }
 func (Noop) Assistant(AssistantResult)        {}
+func (Noop) Subagent(SubagentState)           {}
 
 var _ Observer = Noop{}

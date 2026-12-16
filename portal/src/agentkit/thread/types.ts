@@ -9,7 +9,7 @@ import type { AITurnProgressStatus } from '../conversation'
 // ---- assistant engine (pkg/addons/ai/assistant/types.go) ----------------------
 
 export type TurnStatus = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'interrupted'
-export type ItemType = 'user_message' | 'agent_message' | 'reasoning' | 'tool_call' | 'approval' | 'input' | 'compaction' | 'notice'
+export type ItemType = 'user_message' | 'agent_message' | 'reasoning' | 'tool_call' | 'approval' | 'input' | 'compaction' | 'notice' | 'subagent'
 export type ItemStatus = 'in_progress' | 'completed' | 'failed'
 
 export interface Usage {
@@ -85,7 +85,7 @@ export interface Item {
 export type EventType =
   | 'session.created' | 'session.updated'
   | 'turn.started' | 'turn.running' | 'turn.steered' | 'turn.continued' | 'turn.waiting' | 'turn.completed' | 'turn.failed' | 'turn.interrupted'
-  | 'item.started' | 'item.delta' | 'item.completed'
+  | 'item.started' | 'item.delta' | 'item.updated' | 'item.completed'
   | 'approval.requested' | 'approval.resolved' | 'input.requested' | 'input.resolved'
   | 'usage'
   | string
@@ -159,11 +159,66 @@ export interface ToolUI {
   html: string
 }
 
+export type SubagentStatus = 'running' | 'completed' | 'failed' | 'cancelled'
+
+export interface SubagentStep {
+  readonly id: string
+  readonly kind: 'tool' | 'message'
+  readonly phase?: string
+  readonly text?: string
+  readonly name?: string
+  readonly args?: string
+  readonly status?: string
+  readonly result?: string
+  readonly failed?: boolean
+  readonly exitCode?: number
+  readonly durationMS?: number
+}
+
+export interface SubagentTurn {
+  readonly itemID: string
+  readonly seq: number
+  readonly turnID?: string
+  readonly prompt?: string
+  readonly status: SubagentStatus
+  readonly steps: readonly SubagentStep[]
+  readonly final?: string
+  readonly error?: string
+  readonly inferred?: boolean
+  readonly durationMS?: number
+  readonly createdAt?: string
+  readonly updatedAt?: string
+}
+
+export interface SubagentCall {
+  readonly itemID: string
+  readonly seq: number
+  readonly turnID?: string
+  readonly id: string
+  readonly parentSubagentID?: string
+  readonly callID?: string
+  readonly conversationID?: string
+  readonly role: string
+  readonly agentType?: string
+  readonly model?: string
+  readonly prompt?: string
+  readonly status: SubagentStatus
+  readonly steps: readonly SubagentStep[]
+  readonly turns?: readonly SubagentTurn[]
+  readonly final?: string
+  readonly error?: string
+  readonly inferred?: boolean
+  readonly durationMS?: number
+  readonly createdAt?: string
+  readonly updatedAt?: string
+}
+
 export type ChatTraceBlock =
   | { readonly id: string; readonly kind: 'commentary'; readonly content: string; readonly createdAt?: string }
   | { readonly id: string; readonly kind: 'tool'; readonly tool: ToolCall; readonly createdAt?: string }
   | { readonly id: string; readonly kind: 'permission'; readonly decision: 'approved' | 'denied'; readonly tool: string; readonly args: string }
   | { readonly id: string; readonly kind: 'delegation'; readonly delegation: DelegatedCall; readonly tool: ToolCall; readonly createdAt?: string }
+  | { readonly id: string; readonly kind: 'subagent'; readonly subagent: SubagentCall; readonly createdAt?: string }
 
 // DelegatedCall is a delegate, spawn or join call as the chat shows it: who
 // was handed what, and the Runs it started or collected, by name.

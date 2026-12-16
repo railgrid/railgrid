@@ -315,6 +315,50 @@ func (o *observer) Message(m dispatch.Message) {
 
 func (o *observer) Assistant(a dispatch.AssistantResult) { o.duration = a.Duration }
 
+func (o *observer) Subagent(st dispatch.SubagentState) {
+	sink, ok := o.t.sink.(runtime.SubagentSink)
+	if !ok {
+		return
+	}
+	steps := make([]runtime.SubagentStep, 0, len(st.Steps))
+	for _, s := range st.Steps {
+		var exitCode *int64
+		if s.ExitCode != nil {
+			v := *s.ExitCode
+			exitCode = &v
+		}
+		steps = append(steps, runtime.SubagentStep{
+			ID:         s.ID,
+			Kind:       s.Kind,
+			Phase:      s.Phase,
+			Text:       s.Text,
+			Name:       s.Name,
+			Args:       s.Args,
+			Status:     s.Status,
+			Result:     s.Result,
+			Failed:     s.Failed,
+			ExitCode:   exitCode,
+			DurationMS: s.DurationMS,
+		})
+	}
+	o.note(sink.Subagent(o.ctx, runtime.Subagent{
+		ID:               st.ID,
+		ParentSubagentID: st.ParentSubagentID,
+		CallID:           st.CallID,
+		ConversationID:   st.ConversationID,
+		Role:             st.Role,
+		AgentType:        st.AgentType,
+		Model:            st.Model,
+		Prompt:           st.Prompt,
+		Status:           string(st.Status),
+		Steps:            steps,
+		Final:            st.Final,
+		Error:            st.Error,
+		DurationMS:       st.DurationMS,
+		Inferred:         st.Inferred,
+	}))
+}
+
 func (o *observer) Checkpoint(snapshot dispatch.Snapshot) {
 	o.note(o.t.checkpoint(o.ctx, snapshot, nil))
 }

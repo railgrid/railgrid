@@ -49,7 +49,8 @@ type stream struct {
 	// tools tracks tool-call ids already announced, so a payload seen twice
 	// (started then completed) produces one ToolStart and one ToolEnd rather
 	// than two of either.
-	tools map[string]toolInFlight
+	tools     map[string]toolInFlight
+	subagents map[string]*SubagentState
 	// Codex reports a whole-turn duration and completed command items report
 	// their own durations. The assistant segment gets only the remainder so
 	// adding its time and the current Codex turn's tool times does not count the
@@ -89,29 +90,30 @@ type toolSnapshot struct {
 }
 
 type streamSnapshot struct {
-	Messages                 map[string]bool         `json:"messages,omitempty"`
-	LastTextID               string                  `json:"lastTextID,omitempty"`
-	LastTextClassified       bool                    `json:"lastTextClassified,omitempty"`
-	Version                  int                     `json:"version"`
-	Text                     string                  `json:"text,omitempty"`
-	Final                    string                  `json:"final,omitempty"`
-	Tools                    map[string]toolSnapshot `json:"tools,omitempty"`
-	ToolDurationNS           int64                   `json:"toolDurationNS,omitempty"`
-	TurnDurationNS           int64                   `json:"turnDurationNS,omitempty"`
-	CodexTurnID              string                  `json:"codexTurnID,omitempty"`
-	TurnStarted              bool                    `json:"turnStarted,omitempty"`
-	CodexTotalTokens         int64                   `json:"codexTotalTokens,omitempty"`
-	CodexTotalSeen           bool                    `json:"codexTotalSeen,omitempty"`
-	CodexLast                string                  `json:"codexLast,omitempty"`
-	Clarification            *runner.Clarification   `json:"clarification,omitempty"`
-	ClarificationFromReceipt bool                    `json:"clarificationFromReceipt,omitempty"`
+	Messages                 map[string]bool           `json:"messages,omitempty"`
+	LastTextID               string                    `json:"lastTextID,omitempty"`
+	LastTextClassified       bool                      `json:"lastTextClassified,omitempty"`
+	Version                  int                       `json:"version"`
+	Text                     string                    `json:"text,omitempty"`
+	Final                    string                    `json:"final,omitempty"`
+	Tools                    map[string]toolSnapshot   `json:"tools,omitempty"`
+	Subagents                map[string]*SubagentState `json:"subagents,omitempty"`
+	ToolDurationNS           int64                     `json:"toolDurationNS,omitempty"`
+	TurnDurationNS           int64                     `json:"turnDurationNS,omitempty"`
+	CodexTurnID              string                    `json:"codexTurnID,omitempty"`
+	TurnStarted              bool                      `json:"turnStarted,omitempty"`
+	CodexTotalTokens         int64                     `json:"codexTotalTokens,omitempty"`
+	CodexTotalSeen           bool                      `json:"codexTotalSeen,omitempty"`
+	CodexLast                string                    `json:"codexLast,omitempty"`
+	Clarification            *runner.Clarification     `json:"clarification,omitempty"`
+	ClarificationFromReceipt bool                      `json:"clarificationFromReceipt,omitempty"`
 }
 
 func newStream(obs Observer, cursor uint64) *stream {
 	if obs == nil {
 		obs = Noop{}
 	}
-	return &stream{obs: obs, tools: map[string]toolInFlight{}, messages: map[string]bool{}, cursor: cursor}
+	return &stream{obs: obs, tools: map[string]toolInFlight{}, subagents: map[string]*SubagentState{}, messages: map[string]bool{}, cursor: cursor}
 }
 
 func restoreStream(obs Observer, snap Snapshot) (*stream, error) {
@@ -139,6 +141,9 @@ func restoreStream(obs Observer, snap Snapshot) (*stream, error) {
 	for id, tool := range restored.Tools {
 		s.tools[id] = toolInFlight{name: tool.Name, args: tool.Args, ended: tool.Ended}
 	}
+	if len(restored.Subagents) > 0 {
+		s.subagents = cloneSubagentsMap(restored.Subagents)
+	}
 	s.toolDuration = time.Duration(restored.ToolDurationNS)
 	s.turnDuration = time.Duration(restored.TurnDurationNS)
 	s.codexTurnID = restored.CodexTurnID
@@ -160,6 +165,7 @@ func (s *stream) snapshot(pos Position) Snapshot {
 	state := streamSnapshot{
 		Messages: s.messages, LastTextID: s.lastTextID, LastTextClassified: s.lastTextClassified,
 		Version: streamSnapshotVersion, Text: s.text.String(), Final: s.final, Tools: tools,
+		Subagents:      cloneSubagentsMap(s.subagents),
 		ToolDurationNS: int64(s.toolDuration), TurnDurationNS: int64(s.turnDuration),
 		CodexTurnID: s.codexTurnID, TurnStarted: s.turnStarted,
 		CodexTotalTokens: s.codexTotalTokens, CodexTotalSeen: s.codexTotalSeen,
@@ -282,6 +288,10 @@ func (s *stream) progress(event runner.Event) {
 	// The runner records tool approval decisions as ordinary progress messages.
 	// They describe control flow, not assistant-authored transcript content.
 	if permissionLifecycleMessage(event.Message) {
+		return
+	}
+	if ev, ok := parseSubagentEvent(event.Data); ok {
+		s.observeSubagent(ev)
 		return
 	}
 	// Classify completed assistant messages without replaying Codex deltas.

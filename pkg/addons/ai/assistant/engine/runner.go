@@ -256,8 +256,9 @@ type runner struct {
 	// receipts are what the turn's calls recorded (tools.Record), taken
 	// when a call settles; prior is the receipt a resumed call's item
 	// already holds, for a call the ledger replays without running it.
-	receipts *tools.Receipts
-	prior    map[string]tools.Receipt
+	receipts  *tools.Receipts
+	prior     map[string]tools.Receipt
+	subagents map[string]bool
 }
 
 // stream is an item whose text is arriving.
@@ -269,8 +270,9 @@ type stream struct {
 }
 
 var (
-	_ runtime.Sink       = (*runner)(nil)
-	_ runtime.NoticeSink = (*runner)(nil)
+	_ runtime.Sink         = (*runner)(nil)
+	_ runtime.NoticeSink   = (*runner)(nil)
+	_ runtime.SubagentSink = (*runner)(nil)
 )
 
 func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runner {
@@ -283,7 +285,7 @@ func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runn
 	return &runner{
 		e: e, cluster: turn.Cluster, turnID: turn.ID, session: session, turn: turn, ck: ck,
 		ctx: ctx, cancel: cancel, prepCtx: prepCtx, prepCancel: prepCancel,
-		receipts: receipts, prior: map[string]tools.Receipt{},
+		receipts: receipts, prior: map[string]tools.Receipt{}, subagents: map[string]bool{},
 		resuming: !turn.StartedAt.IsZero(),
 		rtTurn:   runtime.Turn{Scope: session.Scope, SessionID: session.ID, TurnID: turn.ID, Actor: turn.Actor},
 	}
@@ -795,6 +797,76 @@ func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
 	return r.settle(ctx, assistant.Item{
 		ID: toolItemID(r.turnID, res.Call.ID), Status: status, Content: content,
 		Data: mustJSON(toolData{CallID: res.Call.ID, Name: res.Call.Name, Arguments: args, Error: res.Error, Receipt: receipt}),
+	})
+}
+
+func subagentItemID(turnID, subagentID string) string {
+	return "sa-" + turnID + "-" + subagentID
+}
+
+func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
+	if strings.TrimSpace(sub.ID) == "" {
+		return nil
+	}
+	itemID := subagentItemID(r.turnID, sub.ID)
+	status := assistant.ItemInProgress
+	content := sub.Final
+	switch sub.Status {
+	case "completed":
+		status = assistant.ItemCompleted
+	case "failed", "cancelled":
+		status = assistant.ItemFailed
+		if content == "" {
+			content = sub.Error
+		}
+	}
+	data := mustJSON(sub)
+
+	r.mu.Lock()
+	known := r.subagents[itemID]
+	r.mu.Unlock()
+
+	if !known {
+		saved, err := r.item(ctx, assistant.Item{
+			ID:      itemID,
+			Type:    assistant.ItemSubagent,
+			Status:  status,
+			Content: content,
+			Data:    data,
+		})
+		if err != nil {
+			return err
+		}
+		r.mu.Lock()
+		r.subagents[itemID] = true
+		r.mu.Unlock()
+		// On a rejoin, AppendItem returns the previously stored item without
+		// rewriting it. If the subagent moved forward or settled since then,
+		// apply the update now.
+		if saved.Status == status && string(saved.Data) == string(data) && saved.Content == content {
+			return nil
+		}
+	}
+
+	if status == assistant.ItemInProgress {
+		saved, err := r.e.cfg.Store.UpdateItem(ctx, assistant.Item{
+			Cluster:   r.cluster,
+			SessionID: r.session.ID,
+			ID:        itemID,
+			Status:    status,
+			Content:   content,
+			Data:      data,
+		})
+		if err != nil {
+			return err
+		}
+		return r.event(ctx, saved.ID, assistant.EventItemUpdated, map[string]any{"item": saved})
+	}
+	return r.settle(ctx, assistant.Item{
+		ID:      itemID,
+		Status:  status,
+		Content: content,
+		Data:    data,
 	})
 }
 

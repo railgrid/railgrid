@@ -19,7 +19,7 @@
 // any point and the result tested.
 
 import type {
-  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, Request, Session, SessionEvent, SessionSnapshot, ToolCall, ToolUI, Turn,
+  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolUI, Turn,
   TurnStatus, Usage,
 } from './types'
 import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
@@ -52,8 +52,19 @@ function upsertItem(state: ChatState, item: Item): void {
   // A settled item never goes back to in progress: a replayed item.started
   // after its item.completed changes nothing.
   if (prev && prev.status !== 'in_progress' && item.status === 'in_progress') return
-  // The store's UpdateItem may leave out what it did not change.
-  const next: Item = prev ? { ...prev, ...dropUndefined(item) } : item
+  // The store's UpdateItem may leave out what it did not change, while
+  // subagent items carry their complete snapshot in data and content.
+  let next: Item
+  if (prev) {
+    const merged: Item = { ...prev, ...dropUndefined(item) }
+    if (item.type === 'subagent') {
+      if (item.data !== undefined) merged.data = item.data
+      if (item.content !== undefined) merged.content = item.content
+    }
+    next = merged
+  } else {
+    next = item
+  }
   if (!next.seq && prev?.seq) next.seq = prev.seq
   state.items.set(item.id, next)
   const request = requestOfItem(next)
@@ -178,6 +189,7 @@ export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
       break
     case 'turn.steered':
     case 'item.started':
+    case 'item.updated':
     case 'item.completed':
       if (data.item) upsertItem(state, data.item as Item)
       break
@@ -322,6 +334,196 @@ function appOf(item: Item, data: Record<string, unknown>, failed: boolean): { ap
   const { connection, resourceUri, resultSha256 } = app
   if (typeof connection !== 'string' || typeof resourceUri !== 'string' || typeof resultSha256 !== 'string' || !connection || !resourceUri) return {}
   return { app: { itemID: item.id, seq: item.seq, connection, resourceUri, resultSha256 } }
+}
+
+export function cleanSubagentFinal(raw: string): { text: string; conversationID?: string; durationMS?: number } {
+  let s = raw.replace(/\r\n/g, '\n')
+  const agentMatch = s.match(/^\s*agentId:\s*([A-Za-z0-9._-]+)(?:\s+\([^\n]*\))?\s*$/m)
+  const conversationID = agentMatch?.[1]?.trim() || undefined
+  const usageMatch = s.match(/<usage>([\s\S]*?)<\/usage>/)
+  let durationMS: number | undefined
+  if (usageMatch?.[1]) {
+    const durMatch = usageMatch[1].match(/^\s*duration_ms:\s*(\d+)\s*$/m)
+    if (durMatch?.[1]) {
+      const parsed = Number.parseInt(durMatch[1], 10)
+      if (Number.isFinite(parsed) && parsed > 0) durationMS = parsed
+    }
+  }
+  s = s.replace(/<tools-used-before-summary>[\s\S]*?<\/tools-used-before-summary>/g, '')
+  s = s.replace(/<usage>[\s\S]*?<\/usage>/g, '')
+  s = s.replace(/^\s*agentId:\s*[A-Za-z0-9._-]+(?:\s+\([^\n]*\))?\s*$/gm, '')
+  if (s.includes('[Subagent hand-back]')) {
+    const marker = 'The report follows:'
+    const idx = s.indexOf(marker)
+    if (idx >= 0) {
+      let body = s.slice(idx + marker.length)
+      if (body.startsWith('\n')) body = body.slice(1)
+      s = body.split('\n').map(line => line.replace(/^ {2}/, '')).join('\n')
+    }
+  }
+  const text = s.trim()
+  return {
+    text,
+    ...(conversationID ? { conversationID } : {}),
+    ...(durationMS !== undefined ? { durationMS } : {}),
+  }
+}
+
+function lastMessageStepText(steps: readonly SubagentStep[]): string | undefined {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i].kind === 'message' && steps[i].text?.trim()) return steps[i].text!.trim()
+  }
+  return undefined
+}
+
+function isGenericSubagentRole(role: string | undefined): boolean {
+  const clean = (role ?? '').trim().toLowerCase()
+  return !clean || clean === 'subagent'
+}
+
+export function subagentOf(item: Item): SubagentCall | null {
+  if (item.type !== 'subagent') return null
+  const data = record(item.data)
+  const id = typeof data.id === 'string' && data.id.trim() ? data.id.trim() : item.id
+  const rawStatus = typeof data.status === 'string' ? data.status.trim().toLowerCase() : ''
+  let status: SubagentStatus = 'running'
+  if (rawStatus === 'completed' || rawStatus === 'failed' || rawStatus === 'cancelled') {
+    status = rawStatus
+  } else if (item.status === 'completed') {
+    status = 'completed'
+  } else if (item.status === 'failed') {
+    status = 'failed'
+  }
+  const rawSteps = Array.isArray(data.steps) ? data.steps : []
+  const steps: SubagentStep[] = []
+  for (const entry of rawSteps) {
+    const step = record(entry)
+    const stepID = typeof step.id === 'string' ? step.id : ''
+    const kind = step.kind === 'message' ? 'message' : step.kind === 'tool' ? 'tool' : ''
+    if (!stepID || !kind) continue
+    const text = typeof step.text === 'string'
+      ? step.text
+      : (typeof step.content === 'string' ? step.content : undefined)
+    const durationMS = typeof step.durationMs === 'number'
+      ? step.durationMs
+      : (typeof step.durationMS === 'number' ? step.durationMS : undefined)
+    const exitCode = typeof step.exitCode === 'number' ? step.exitCode : undefined
+    steps.push({
+      id: stepID,
+      kind,
+      ...(typeof step.phase === 'string' && step.phase ? { phase: step.phase } : {}),
+      ...(text !== undefined ? { text } : {}),
+      ...(typeof step.name === 'string' && step.name ? { name: step.name } : {}),
+      ...(typeof step.args === 'string' && step.args ? { args: step.args } : {}),
+      ...(typeof step.status === 'string' && step.status ? { status: step.status } : {}),
+      ...(typeof step.result === 'string' && step.result ? { result: step.result } : {}),
+      ...(step.failed === true ? { failed: true } : {}),
+      ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(durationMS !== undefined && durationMS > 0 ? { durationMS } : {}),
+    })
+  }
+  const rawFinal = typeof data.final === 'string' && data.final
+    ? data.final
+    : (status === 'completed' && typeof item.content === 'string' && item.content ? item.content : undefined)
+  const cleanedFinal = rawFinal ? cleanSubagentFinal(rawFinal) : undefined
+  const final = cleanedFinal ? (cleanedFinal.text || lastMessageStepText(steps)) : undefined
+  const error = typeof data.error === 'string' && data.error
+    ? data.error
+    : (status === 'failed' && typeof item.content === 'string' && item.content ? item.content : undefined)
+  const explicitDurationMS = typeof data.durationMs === 'number'
+    ? data.durationMs
+    : (typeof data.durationMS === 'number' ? data.durationMS : undefined)
+  const durationMS = (explicitDurationMS !== undefined && explicitDurationMS > 0)
+    ? explicitDurationMS
+    : cleanedFinal?.durationMS
+  const explicitConvID = typeof data.conversationID === 'string' && data.conversationID ? data.conversationID : undefined
+  const conversationID = explicitConvID || cleanedFinal?.conversationID
+  const prompt = typeof data.prompt === 'string' && data.prompt ? data.prompt : undefined
+  const inferred = data.inferred === true
+  const role = typeof data.role === 'string' && data.role.trim()
+    ? data.role.trim()
+    : (typeof data.agentType === 'string' && data.agentType.trim() ? data.agentType.trim() : 'Subagent')
+  const turnEntry: SubagentTurn = {
+    itemID: item.id,
+    seq: item.seq,
+    ...(item.turnID ? { turnID: item.turnID } : {}),
+    ...(prompt ? { prompt } : {}),
+    status,
+    steps,
+    ...(final !== undefined ? { final } : {}),
+    ...(error !== undefined ? { error } : {}),
+    ...(inferred ? { inferred: true } : {}),
+    ...(durationMS !== undefined && durationMS > 0 ? { durationMS } : {}),
+    ...(item.createdAt ? { createdAt: item.createdAt } : {}),
+    ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}),
+  }
+  return {
+    itemID: item.id,
+    seq: item.seq,
+    ...(item.turnID ? { turnID: item.turnID } : {}),
+    id,
+    ...(typeof data.parentSubagentID === 'string' && data.parentSubagentID ? { parentSubagentID: data.parentSubagentID } : {}),
+    ...(typeof data.callID === 'string' && data.callID ? { callID: data.callID } : {}),
+    ...(conversationID ? { conversationID } : {}),
+    role,
+    ...(typeof data.agentType === 'string' && data.agentType ? { agentType: data.agentType } : {}),
+    ...(typeof data.model === 'string' && data.model ? { model: data.model } : {}),
+    ...(prompt ? { prompt } : {}),
+    status,
+    steps,
+    turns: [turnEntry],
+    ...(final !== undefined ? { final } : {}),
+    ...(error !== undefined ? { error } : {}),
+    ...(inferred ? { inferred: true } : {}),
+    ...(durationMS !== undefined && durationMS > 0 ? { durationMS } : {}),
+    ...(item.createdAt ? { createdAt: item.createdAt } : {}),
+    ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}),
+  }
+}
+
+export function subagentsOf(state: ChatState): SubagentCall[] {
+  const out: SubagentCall[] = []
+  const items = Array.from(state.items.values()).sort((a, b) => a.seq - b.seq)
+  for (const item of items) {
+    const sub = subagentOf(item)
+    if (!sub) continue
+    const existingIndex = out.findIndex(entry =>
+      entry.id === sub.id || Boolean(sub.conversationID && entry.conversationID === sub.conversationID),
+    )
+    if (existingIndex < 0) {
+      out.push(sub)
+      continue
+    }
+    const existing = out[existingIndex]
+    const mergedTurns: SubagentTurn[] = [...(existing.turns ?? []), ...(sub.turns ?? [])]
+    const totalDurationMS = mergedTurns.reduce((sum, turn) => sum + (turn.durationMS ?? 0), 0)
+    const role = !isGenericSubagentRole(existing.role)
+      ? existing.role
+      : (!isGenericSubagentRole(sub.role) ? sub.role : existing.role)
+    const final = sub.final !== undefined ? sub.final : existing.final
+    const error = sub.status === 'failed' ? sub.error : undefined
+    out[existingIndex] = {
+      ...existing,
+      ...(sub.turnID || existing.turnID ? { turnID: sub.turnID || existing.turnID } : {}),
+      ...(existing.parentSubagentID || sub.parentSubagentID ? { parentSubagentID: existing.parentSubagentID || sub.parentSubagentID } : {}),
+      ...(existing.callID || sub.callID ? { callID: existing.callID || sub.callID } : {}),
+      ...(existing.conversationID || sub.conversationID ? { conversationID: existing.conversationID || sub.conversationID } : {}),
+      role,
+      ...(existing.agentType || sub.agentType ? { agentType: existing.agentType || sub.agentType } : {}),
+      ...(existing.model || sub.model ? { model: existing.model || sub.model } : {}),
+      ...(existing.prompt || sub.prompt ? { prompt: existing.prompt || sub.prompt } : {}),
+      status: sub.status,
+      steps: [...existing.steps, ...sub.steps],
+      turns: mergedTurns,
+      ...(final !== undefined ? { final } : {}),
+      ...(error !== undefined ? { error } : {}),
+      ...(sub.inferred ? { inferred: true } : {}),
+      ...(totalDurationMS > 0 ? { durationMS: totalDurationMS } : {}),
+      ...(existing.createdAt || sub.createdAt ? { createdAt: existing.createdAt || sub.createdAt } : {}),
+      ...(sub.updatedAt || existing.updatedAt ? { updatedAt: sub.updatedAt || existing.updatedAt } : {}),
+    }
+  }
+  return out
 }
 
 const delegationTools = new Set(['delegate', 'spawn', 'join'])
@@ -519,13 +721,20 @@ export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessag
   for (const item of loose) {
     if (item.type === 'user_message' && (item.content || attachmentsOf(item) || skillsOf(item))) out.push(userMessage(item, {}))
   }
+  const knownSubagents: Array<{ id: string; conversationID?: string; role: string; agentType?: string; model?: string }> = []
   for (const { key: turnID } of order) {
-    out.push(...projectTurn(state, turnID, byTurn.get(turnID) ?? [], opts))
+    out.push(...projectTurn(state, turnID, byTurn.get(turnID) ?? [], opts, knownSubagents))
   }
   return out
 }
 
-function projectTurn(state: ChatState, turnID: string, items: Item[], opts: ProjectOptions): ChatMessage[] {
+function projectTurn(
+  state: ChatState,
+  turnID: string,
+  items: Item[],
+  opts: ProjectOptions,
+  knownSubagents: Array<{ id: string; conversationID?: string; role: string; agentType?: string; model?: string }> = [],
+): ChatMessage[] {
   const turn = state.turns.get(turnID)
   const runID = opts.runIDs?.get(turnID)
   const out: ChatMessage[] = []
@@ -533,6 +742,13 @@ function projectTurn(state: ChatState, turnID: string, items: Item[], opts: Proj
   let segment = newSegment(`turn:${turnID}`)
   let sawInput = false
 
+  const turnSubagentIDs = new Set<string>()
+  for (const item of items) {
+    if (item.type === 'subagent') {
+      const sub = subagentOf(item)
+      if (sub) turnSubagentIDs.add(sub.id)
+    }
+  }
   for (const item of items) {
     switch (item.type) {
       case 'user_message':
@@ -560,6 +776,41 @@ function projectTurn(state: ChatState, turnID: string, items: Item[], opts: Proj
       case 'notice':
         if (item.content) segment.trace.push({ id: item.id, kind: 'commentary', content: item.content, createdAt: item.createdAt })
         break
+      case 'subagent': {
+        segment.createdAt ??= item.createdAt
+        settleMessages(segment)
+        let subagent = subagentOf(item)
+        if (subagent) {
+          const prior = knownSubagents.find(k =>
+            k.id === subagent!.id || Boolean(subagent!.conversationID && k.conversationID === subagent!.conversationID),
+          )
+          if (prior) {
+            subagent = {
+              ...subagent,
+              ...(isGenericSubagentRole(subagent.role) && !isGenericSubagentRole(prior.role) ? { role: prior.role } : {}),
+              ...(!subagent.agentType && prior.agentType ? { agentType: prior.agentType } : {}),
+              ...(!subagent.model && prior.model ? { model: prior.model } : {}),
+              ...(!subagent.conversationID && prior.conversationID ? { conversationID: prior.conversationID } : {}),
+            }
+            if (isGenericSubagentRole(prior.role) && !isGenericSubagentRole(subagent.role)) prior.role = subagent.role
+            if (!prior.agentType && subagent.agentType) prior.agentType = subagent.agentType
+            if (!prior.model && subagent.model) prior.model = subagent.model
+            if (!prior.conversationID && subagent.conversationID) prior.conversationID = subagent.conversationID
+          } else {
+            knownSubagents.push({
+              id: subagent.id,
+              ...(subagent.conversationID ? { conversationID: subagent.conversationID } : {}),
+              role: subagent.role,
+              ...(subagent.agentType ? { agentType: subagent.agentType } : {}),
+              ...(subagent.model ? { model: subagent.model } : {}),
+            })
+          }
+          if (!subagent.parentSubagentID || !turnSubagentIDs.has(subagent.parentSubagentID)) {
+            segment.trace.push({ id: item.id, kind: 'subagent', subagent, createdAt: item.createdAt })
+          }
+        }
+        break
+      }
       case 'approval': {
         const request = currentRequest(state, item)
         if (!request) break

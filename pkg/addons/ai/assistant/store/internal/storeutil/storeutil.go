@@ -234,7 +234,7 @@ func Event(e assistant.Event) error {
 	if !e.Type.Valid() {
 		return invalid("unknown event type %q", e.Type)
 	}
-	if e.Type == assistant.EventItemCompleted || e.Type == assistant.EventItemDelta || e.Type == assistant.EventItemStarted {
+	if e.Type == assistant.EventItemCompleted || e.Type == assistant.EventItemDelta || e.Type == assistant.EventItemUpdated || e.Type == assistant.EventItemStarted {
 		if e.ItemID == "" {
 			return invalid("%s needs an item id", e.Type)
 		}

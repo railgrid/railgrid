@@ -20,8 +20,11 @@ function ensureSanitizerHook(): void {
   if (registeredPurifiers.has(DOMPurify as object)) return
   registeredPurifiers.add(DOMPurify as object)
   DOMPurify.addHook('afterSanitizeAttributes', node => {
-    // Only rendering may mark a link as a resolved citation, never the model.
-    if (node instanceof Element) stripForgedResourceCitationAttributes(node)
+    // Only rendering may mark a link as a resolved citation or subagent link, never the model.
+    if (node instanceof Element) {
+      stripForgedResourceCitationAttributes(node)
+      node.removeAttribute('data-railgrid-subagent')
+    }
     if (node instanceof HTMLAnchorElement && node.hasAttribute('href')) {
       node.setAttribute('target', '_blank')
       node.setAttribute('rel', 'noopener noreferrer')
@@ -93,10 +96,49 @@ export function renderAssistantMarkdown(source: string): string {
   return sanitizedMarkdown(source)
 }
 
+const SUBAGENT_LINK_PREFIX = '#subagent='
+const CONVERSATION_LINK_PATTERN = /\]\(conversation:\/\/([^)\s]+)\)/g
+
+function rewriteConversationLinks(source: string, subagentTargets?: ReadonlyMap<string, string>): string {
+  if (!source || !subagentTargets?.size) return source
+  return source.replace(CONVERSATION_LINK_PATTERN, (match, rawRef: string) => {
+    const target = subagentTargets.get(rawRef)
+    return target ? `](${SUBAGENT_LINK_PREFIX}${encodeURIComponent(target)})` : match
+  })
+}
+
+function decorateSubagentLinks(html: string, subagentTargets?: ReadonlyMap<string, string>): string {
+  if (!html || !subagentTargets?.size || typeof DOMParser !== 'function') return html
+  const allowedTargets = new Set(subagentTargets.values())
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
+  let changed = false
+  for (const anchor of doc.body.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+    const href = anchor.getAttribute('href') || ''
+    if (!href.startsWith(SUBAGENT_LINK_PREFIX)) continue
+    const decoded = decodeURIComponent(href.slice(SUBAGENT_LINK_PREFIX.length))
+    if (!allowedTargets.has(decoded)) {
+      anchor.removeAttribute('href')
+      changed = true
+      continue
+    }
+    anchor.setAttribute('data-railgrid-subagent', decoded)
+    anchor.classList.add('k-ai-subagent-link')
+    anchor.removeAttribute('target')
+    anchor.removeAttribute('rel')
+    changed = true
+  }
+  return changed ? doc.body.innerHTML : html
+}
+
 // renderAssistantReply renders an assistant reply and resolves its resource
 // citations against the conversation's evidence: a reference that does not
 // resolve is left as its text. Without options there are no citations.
-export function renderAssistantReply(source: string, resources?: RenderResourceCitationsOptions): RenderedResourceCitations {
-  const html = sanitizedMarkdown(source)
+export function renderAssistantReply(
+  source: string,
+  resources?: RenderResourceCitationsOptions,
+  subagentTargets?: ReadonlyMap<string, string>,
+): RenderedResourceCitations {
+  const rewritten = rewriteConversationLinks(source, subagentTargets)
+  const html = decorateSubagentLinks(sanitizedMarkdown(rewritten), subagentTargets)
   return resources ? renderResourceCitations(html, resources) : { html, references: [] }
 }

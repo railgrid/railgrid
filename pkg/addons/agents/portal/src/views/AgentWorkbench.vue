@@ -9,6 +9,7 @@ const props = defineProps<{
   hasProject?: boolean
   sideQuestionTabs?: readonly AgentWorkbenchTabDescriptor[]
   uiMockTabs?: readonly AgentWorkbenchTabDescriptor[]
+  subagentTabs?: readonly AgentWorkbenchTabDescriptor[]
 }>()
 
 function isActive(tab: AgentWorkbenchTabID): boolean {
@@ -167,6 +168,19 @@ function isActive(tab: AgentWorkbenchTabID): boolean {
       v-show="isActive(tab.id)"
     >
       <slot name="ui-mock" :tab="tab" :active="isActive(tab.id)" />
+    </section>
+    <section
+      v-for="tab in subagentTabs ?? []"
+      :key="tab.id"
+      :id="domID(`agents-workbench-panel-${tab.id}`)"
+      class="agents-workbench-panel agents-workbench-panel--subagent"
+      role="tabpanel"
+      :aria-labelledby="domID(`agents-workbench-tab-${tab.id}`)"
+      :class="{ 'is-active': isActive(tab.id) }"
+      :aria-hidden="!isActive(tab.id) ? 'true' : undefined"
+      v-show="isActive(tab.id)"
+    >
+      <slot name="subagent" :tab="tab" :active="isActive(tab.id)" />
     </section>
     <section
       :id="domID('agents-workbench-panel-launcher')"

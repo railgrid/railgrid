@@ -32,6 +32,7 @@ import {
   latestTurn as findLatestTurn,
   pendingRequests as findPendingRequests,
   project,
+  subagentsOf,
   uiArtifactsOf,
   type ChatState,
 } from './reducer'
@@ -41,6 +42,7 @@ import type {
   Request,
   Session,
   SessionSnapshot,
+  SubagentCall,
   ToolUI,
   Turn,
 } from './types'
@@ -105,6 +107,7 @@ export interface AgentThreadController {
   readonly citedObjects: ComputedRef<CitedObject[]>
   readonly citationIndex: ComputedRef<Map<string, CitedObject | null>>
   readonly uiArtifacts: ComputedRef<ToolUI[]>
+  readonly subagents: ComputedRef<SubagentCall[]>
   readonly status: Ref<FollowStatus>
   readonly workingLabel: ComputedRef<string>
   readonly loading: Ref<boolean>
@@ -762,6 +765,11 @@ export function useAgentThread(
     return uiArtifactsOf(state.value)
   })
 
+  const subagents = computed(() => {
+    void state.value.version
+    return subagentsOf(state.value)
+  })
+
   const waitingOn = computed<'approval' | 'question' | undefined>(() => {
     const req = pendingRequest.value
     if (!req) return undefined
@@ -956,6 +964,7 @@ export function useAgentThread(
     citedObjects,
     citationIndex,
     uiArtifacts,
+    subagents,
     status,
     workingLabel,
     loading,

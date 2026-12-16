@@ -19,6 +19,7 @@ import railItemSource from '../components/ThreadRailItem.vue?raw'
 import rowMenuSource from '../components/ThreadRowMenu.vue?raw'
 import hoverCardSource from '../components/ThreadHoverCard.vue?raw'
 import chatSource from './AgentChat.vue?raw'
+import subagentViewSource from '../components/SubagentWorkbenchView.vue?raw'
 
 const filterSlice = workspaceSource.match(
   /const agentFilter =[\s\S]*?(?=\nfunction clearAgentFilter)/,
@@ -987,6 +988,26 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(chatSource).toContain('uiArtifactsOf')
     expect(chatSource).toContain('canOpenUiInWorkbench?: boolean')
     expect(chatSource).toContain('setDraft')
+  })
+
+  it('wires harness Subagent workbench tabs, launcher tree, and inline row click without auto-opening', () => {
+    expect(workspaceSource).toContain('@open-subagent="openSubagentByID"')
+    expect(workspaceSource).toContain('@subagents-change="onSubagentsChange"')
+    expect(workspaceSource).toContain('<SubagentWorkbenchView')
+    expect(workspaceSource).toContain(':all-subagents="activeThreadSubagents"')
+    expect(workspaceSource).toContain(':subagent-tabs="openSubagentTabs"')
+    expect(workspaceSource).toContain('stripSubagentTabs')
+    expect(chatSource).toContain('subagentsOf')
+    expect(chatSource).toContain('@open-subagent')
+    // Subagent spawn updates must not auto-open the workbench pane.
+    const onSubagentsFn = workspaceSource.match(/function onSubagentsChange\([\s\S]*?\n\}\n/)?.[0] ?? ''
+    expect(onSubagentsFn).toBeTruthy()
+    expect(onSubagentsFn).not.toContain('workspaceOpen.value = true')
+
+    expect(subagentViewSource).toContain('AITranscript')
+    expect(subagentViewSource).toContain('ChatMessageView')
+    expect(subagentViewSource).toContain('transcriptMessages')
+    expect(subagentViewSource).not.toContain('AIConversationComposer')
   })
 
   it('defers session title persistence to the server while keeping a first-line preview locally', () => {

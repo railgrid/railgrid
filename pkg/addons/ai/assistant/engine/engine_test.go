@@ -1008,3 +1008,55 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+func TestSubagentSinkPersistsItemUpdatedAndCompleted(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+	st := h.store
+	scope := h.scope
+	sess, err := st.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, ID: "t-sub", SessionID: sess.ID, Actor: "alice",
+		Status: assistant.TurnRunning, Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := h.a.newRunner(sess, turn)
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-1", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-1", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "running",
+		Steps: []runtime.SubagentStep{{ID: "tc-1", Kind: "tool", Name: "read_file", Status: "in_progress"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Subagent(ctx, runtime.Subagent{
+		ID: "sub-1", Role: "Researcher", AgentType: "research", Prompt: "Check", Status: "completed",
+		Steps: []runtime.SubagentStep{{ID: "tc-1", Kind: "tool", Name: "read_file", Status: "completed", Result: "ok"}},
+		Final: "Found it.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Type != assistant.ItemSubagent || items[0].Status != assistant.ItemCompleted || items[0].Content != "Found it." {
+		t.Fatalf("items = %+v", items)
+	}
+	events, err := st.ListEvents(ctx, scope.Cluster, sess.ID, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 3 || events[0].Type != assistant.EventItemStarted || events[1].Type != assistant.EventItemUpdated || events[2].Type != assistant.EventItemCompleted {
+		t.Fatalf("events = %+v", events)
+	}
+}

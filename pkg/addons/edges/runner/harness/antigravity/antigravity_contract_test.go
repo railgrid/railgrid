@@ -1235,6 +1235,188 @@ func TestIteration1RegressionFixes(t *testing.T) {
 	})
 }
 
+func TestSubagentVisibilityAndCommentarySplitting(t *testing.T) {
+	t.Run("extracts ACP content output and promotes invoke_subagent", func(t *testing.T) {
+		var events []harness.Event
+		s := &runState{
+			sessionID: "root-sess",
+			attemptID: "att-1",
+			emit:      func(e harness.Event) error { events = append(events, e); return nil },
+		}
+		mustHandle := func(method string, params map[string]any) {
+			t.Helper()
+			raw, _ := json.Marshal(params)
+			if err := s.handle(wireMessage{Method: method, Params: raw}); err != nil {
+				t.Fatalf("%s: %v", method, err)
+			}
+		}
+
+		// Pre-tool commentary chunk.
+		mustHandle("session/update", map[string]any{
+			"sessionId": "root-sess",
+			"update": map[string]any{
+				"sessionUpdate": "agent_message_chunk",
+				"content":       map[string]any{"type": "text", "text": "Spawning subagent now."},
+			},
+		})
+		// Spawn invoke_subagent (flushes commentary, emits subagent started).
+		mustHandle("session/update", map[string]any{
+			"sessionId": "root-sess",
+			"update": map[string]any{
+				"sessionUpdate": "tool_call",
+				"toolCallId":    "call-sub-1",
+				"title":         "Run invoke_subagent",
+				"status":        "in_progress",
+				"rawInput": map[string]any{
+					"TypeName": "research",
+					"Role":     "Verification Researcher",
+					"Prompt":   "Read README.md",
+				},
+			},
+		})
+		// Tool completion with ACP content block containing conversationId.
+		mustHandle("session/update", map[string]any{
+			"sessionId": "root-sess",
+			"update": map[string]any{
+				"sessionUpdate": "tool_call_update",
+				"toolCallId":    "call-sub-1",
+				"status":        "completed",
+				"content": []map[string]any{{
+					"type": "content",
+					"content": map[string]any{
+						"type": "text",
+						"text": "Created the following subagent:\n{\"conversationId\":\"conv-child-1\"}",
+					},
+				}},
+			},
+		})
+		// Child ACP update routed via conversationId.
+		mustHandle("session/update", map[string]any{
+			"sessionId": "conv-child-1",
+			"update": map[string]any{
+				"sessionUpdate": "tool_call",
+				"toolCallId":    "child-tc-1",
+				"title":         "read_file",
+				"status":        "in_progress",
+				"rawInput":      map[string]any{"Path": "README.md"},
+			},
+		})
+		// Normal tool call using ACP content block output.
+		mustHandle("session/update", map[string]any{
+			"sessionId": "root-sess",
+			"update": map[string]any{
+				"sessionUpdate": "tool_call",
+				"toolCallId":    "call-read-1",
+				"title":         "read_file",
+				"status":        "completed",
+				"content": []map[string]any{{
+					"type": "text",
+					"text": "line1\nline2",
+				}},
+			},
+		})
+		// Final post-tool reply.
+		mustHandle("session/update", map[string]any{
+			"sessionId": "root-sess",
+			"update": map[string]any{
+				"sessionUpdate": "agent_message_chunk",
+				"content":       map[string]any{"type": "text", "text": "Here is the final answer."},
+			},
+		})
+		res, err := s.completePrompt(json.RawMessage(`{"stopReason":"end_turn"}`))
+		if err != nil || res.Phase != "completed" {
+			t.Fatalf("completePrompt = %+v, %v", res, err)
+		}
+
+		var sawCommentary, sawToolOutput, sawResult bool
+		var subActions []string
+		for _, e := range events {
+			if e.Type == "tool_use" && strings.Contains(string(e.Data), "invoke_subagent") {
+				t.Fatalf("invoke_subagent should not emit raw tool_use: %+v", e)
+			}
+			if e.Type == "tool_use" && strings.Contains(string(e.Data), "line1\\nline2") {
+				sawToolOutput = true
+			}
+			if e.Type == "message" && strings.Contains(string(e.Data), `"phase":"commentary"`) {
+				if strings.Contains(string(e.Data), "Spawning subagent now.") {
+					sawCommentary = true
+				}
+			}
+			if e.Type == "subagent_progress" {
+				var sub harness.SubagentEvent
+				if err := json.Unmarshal(e.Data, &sub); err == nil {
+					subActions = append(subActions, sub.Action)
+				}
+			}
+			if e.Type == "result" {
+				sawResult = true
+				if e.Message != "Here is the final answer." {
+					t.Fatalf("final result = %q, want post-tool reply only", e.Message)
+				}
+			}
+		}
+		if !sawCommentary || !sawToolOutput || !sawResult {
+			t.Fatalf("missing expected events: commentary=%v toolOutput=%v result=%v", sawCommentary, sawToolOutput, sawResult)
+		}
+		if strings.Join(subActions, ",") != "started,updated,tool,completed" {
+			t.Fatalf("subagent actions = %v, want started,updated,tool,completed", subActions)
+		}
+	})
+
+	t.Run("manage_subagents kill cancels open subagent and foreign sessions are rejected", func(t *testing.T) {
+		var events []harness.Event
+		s := &runState{
+			sessionID: "root-sess",
+			attemptID: "att-2",
+			emit:      func(e harness.Event) error { events = append(events, e); return nil },
+		}
+		mustHandle := func(params map[string]any) error {
+			raw, _ := json.Marshal(params)
+			return s.handle(wireMessage{Method: "session/update", Params: raw})
+		}
+		if err := mustHandle(map[string]any{
+			"sessionId": "root-sess",
+			"update": map[string]any{
+				"sessionUpdate": "tool_call",
+				"toolCallId":    "call-sub-1",
+				"title":         "Run invoke_subagent",
+				"status":        "completed",
+				"rawInput":      map[string]any{"TypeName": "research", "Role": "Worker"},
+				"content":       `{"conversationId":"conv-kill-1"}`,
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := mustHandle(map[string]any{
+			"sessionId": "root-sess",
+			"update": map[string]any{
+				"sessionUpdate": "tool_call_update",
+				"toolCallId":    "call-mgr-1",
+				"title":         "Run manage_subagents",
+				"status":        "completed",
+				"rawInput":      map[string]any{"Action": "kill", "ConversationIds": []string{"conv-kill-1"}},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := mustHandle(map[string]any{
+			"sessionId": "unknown-foreign-sess",
+			"update":    map[string]any{"sessionUpdate": "agent_message_chunk"},
+		}); err == nil || !strings.Contains(err.Error(), "foreign session") {
+			t.Fatalf("expected foreign session error, got %v", err)
+		}
+		var sawCancelled bool
+		for _, e := range events {
+			if e.Type == "subagent_progress" && strings.Contains(string(e.Data), `"action":"cancelled"`) {
+				sawCancelled = true
+			}
+		}
+		if !sawCancelled {
+			t.Fatal("expected cancelled subagent event on manage_subagents kill")
+		}
+	})
+}
+
 type permissionFunc func(context.Context, harness.PermissionRequest) (harness.PermissionVerdict, error)
 
 func (f permissionFunc) AskPermission(ctx context.Context, req harness.PermissionRequest) (harness.PermissionVerdict, error) {

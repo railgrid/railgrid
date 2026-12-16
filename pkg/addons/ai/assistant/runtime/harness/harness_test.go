@@ -168,6 +168,7 @@ type sink struct {
 	ended       []runtime.ToolResult
 	checkpoints []json.RawMessage
 	sessions    []json.RawMessage
+	subagents   []runtime.Subagent
 	abort       error
 	onAbort     func()
 }
@@ -211,6 +212,12 @@ func (s *sink) Aborted(context.Context) error {
 		s.onAbort()
 	}
 	return s.abort
+}
+func (s *sink) Subagent(_ context.Context, sub runtime.Subagent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.subagents = append(s.subagents, sub)
+	return nil
 }
 
 func (s *sink) lastSession() json.RawMessage {
@@ -834,5 +841,29 @@ func TestStartAbortedAfterDispatchCancelsOnRunner(t *testing.T) {
 	}
 	if len(f.starts) != 0 || len(f.cancels) != 1 || f.cancels[0].AttemptID != "t1" || f.cancels[0].AttemptEpoch != 3 {
 		t.Fatalf("starts %d cancels %+v", len(f.starts), f.cancels)
+	}
+}
+
+func TestSubagentEventsReachSink(t *testing.T) {
+	f := &fakeRunner{
+		receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+		events: []runner.Event{
+			event(1, runner.EventProgress, "", `{"type":"railgrid.subagent","action":"started","subagentID":"sub-1","role":"Explorer","agentType":"research","prompt":"Check files"}`),
+			event(2, runner.EventProgress, "", `{"type":"railgrid.subagent","action":"tool","subagentID":"sub-1","tool":{"id":"tc-1","name":"read_file","status":"completed","result":"ok"}}`),
+			event(3, runner.EventProgress, "", `{"type":"railgrid.subagent","action":"completed","subagentID":"sub-1","text":"All good","durationMs":150}`),
+			event(4, runner.EventCompleted, "", ""),
+		},
+	}
+	s := &sink{}
+	out, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("explore", nil), s)
+	if err != nil || out.Status != runtime.StatusCompleted {
+		t.Fatalf("Start = %+v, %v", out, err)
+	}
+	if len(s.subagents) != 3 {
+		t.Fatalf("subagents = %d, want 3", len(s.subagents))
+	}
+	last := s.subagents[2]
+	if last.ID != "sub-1" || last.Status != "completed" || last.Final != "All good" || len(last.Steps) != 1 || last.Steps[0].Result != "ok" {
+		t.Fatalf("final subagent = %+v", last)
 	}
 }

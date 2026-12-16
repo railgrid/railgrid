@@ -24,8 +24,9 @@ import AITurnProgress from '@portal/agentkit/AITurnProgress.vue'
 import DelegatedCallRow from '../components/DelegatedCallRow.vue'
 import GenerativeUIView from '../components/GenerativeUIView.vue'
 import McpAppView from '../components/McpAppView.vue'
+import SubagentCallRow from '../components/SubagentCallRow.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
-import type { ToolApp, ToolUI } from '../types'
+import type { SubagentCall, ToolApp, ToolUI } from '../types'
 import type { AIActivityRow } from '@portal/agentkit/activity'
 import { aiTurnProgressLabel, formatAIWorkedDuration, type AITurnProgressStatus } from '@portal/agentkit/conversation'
 import { isValidTimestamp } from '@portal/agentkit/timestamp'
@@ -74,13 +75,16 @@ const props = withDefaults(defineProps<{
   canOpenUiInWorkbench?: boolean
   /** Enables opening a hovered inline skill in the Skills workbench. */
   canOpenSkill?: boolean
-}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, canOpenUiInWorkbench: false, canOpenSkill: false })
+  /** Known subagents in the active session for conversation:// link resolution. */
+  subagents?: readonly SubagentCall[]
+}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, canOpenUiInWorkbench: false, canOpenSkill: false, subagents: () => [] })
 const emit = defineEmits<{
   approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply }]
   'view-run': [runID: string]
   recovery: [target: FailureRecoveryTarget]
   'open-ui': [ui: ToolUI]
   'open-skill': [skillID: string]
+  'open-subagent': [subagentID: string]
 }>()
 
 const messageAuthor = computed(() => props.authorLabel || 'You')
@@ -398,8 +402,18 @@ watch(() => props.message.id, () => {
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
 const progressExpanded = computed(() => progressChoice.value ?? (progressIsActive(progressStatus.value) || stoppedTurn.value))
+const subagentTargets = computed(() => {
+  const map = new Map<string, string>()
+  for (const sub of props.subagents) {
+    if (!sub?.id) continue
+    map.set(sub.id, sub.id)
+    if (sub.conversationID) map.set(sub.conversationID, sub.id)
+  }
+  return map
+})
+
 const renderedAssistant = computed(() => props.message.role === 'assistant'
-  ? renderAssistantReply(props.message.content, props.resourceCitations)
+  ? renderAssistantReply(props.message.content, props.resourceCitations, subagentTargets.value)
   : { html: '', references: [] as CitedResource[] })
 const assistantHTML = computed(() => renderedAssistant.value.html)
 const citedResources = computed(() => renderedAssistant.value.references)
@@ -422,6 +436,12 @@ function openCitation(reference: CitedResource, event: MouseEvent): void {
 }
 function onBodyClick(event: MouseEvent): void {
   if (!(event.target instanceof Element)) return
+  const subLink = event.target.closest<HTMLAnchorElement>('a[data-railgrid-subagent]')
+  if (subLink?.dataset.railgridSubagent) {
+    event.preventDefault()
+    emit('open-subagent', subLink.dataset.railgridSubagent)
+    return
+  }
   const link = event.target.closest<HTMLAnchorElement>('a[data-railgrid-citation]')
   const refID = link?.dataset.railgridCitation
   const reference = refID
@@ -510,6 +530,7 @@ type TracePresentation =
   | { kind: 'tools'; id: string; tools: ToolCall[] }
   | Extract<ChatTraceBlock, { kind: 'permission' }>
   | Extract<ChatTraceBlock, { kind: 'delegation' }>
+  | Extract<ChatTraceBlock, { kind: 'subagent' }>
 
 const traceBlocks = computed<TracePresentation[]>(() => {
   const result: TracePresentation[] = []
@@ -523,6 +544,10 @@ const traceBlocks = computed<TracePresentation[]>(() => {
       continue
     }
     if (block.kind === 'delegation') {
+      result.push(block)
+      continue
+    }
+    if (block.kind === 'subagent') {
       result.push(block)
       continue
     }
@@ -740,6 +765,7 @@ onBeforeUnmount(() => {
                 v-html="commentaryRendered.byID.get(block.id) ?? ''"
               ></div>
               <DelegatedCallRow v-else-if="block.kind === 'delegation'" :call="block.delegation" @view-run="emit('view-run', $event)" />
+              <SubagentCallRow v-else-if="block.kind === 'subagent'" :subagent="block.subagent" @open-subagent="emit('open-subagent', $event)" />
               <details v-else-if="block.kind === 'permission'" class="agents-approval-done">
                 <summary>{{ block.decision === 'approved' ? 'Permission approved' : 'Permission denied' }}</summary>
                 <ApprovalDisclosure :tool="block.tool" :args="block.args" details-only />
