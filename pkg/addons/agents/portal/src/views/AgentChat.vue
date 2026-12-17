@@ -115,7 +115,9 @@ const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
 
 const agent = computed(() => { revision.value; return props.store.agent(props.name) })
-const user = computed(() => props.api.ctx.user)
+const agentsRuntime = useAgentsRuntime()
+const liveCtx = computed(() => agentsRuntime?.ctx.value ?? props.api.ctx)
+const user = computed(() => liveCtx.value?.user ?? null)
 
 // ---- sessions -----------------------------------------------------------------
 
@@ -601,8 +603,6 @@ const messages = computed<ChatMessage[]>(() => {
 // Resource citations resolve against the objects this conversation's tool
 // calls read (their items' sources) and the add-ons' resource routes, which
 // the console hands over: rendering reads nothing.
-const agentsRuntime = useAgentsRuntime()
-const liveCtx = computed(() => agentsRuntime?.ctx.value ?? props.api.ctx)
 const threadReturnPath = computed<string | undefined>(() => {
   if (liveCtx.value?.overlay || !sessionID.value) return undefined
   const activeRoute = agentsRuntime?.route.value
@@ -2316,7 +2316,7 @@ watch(sessionID, () => { atBottom.value = true; scrollToBottom() })
 
 // ---- empty state welcome -----------------------------------------------------------------
 
-const welcomeFirstName = computed(() => extractWelcomeFirstName(null, user.value?.email))
+const welcomeFirstName = computed(() => extractWelcomeFirstName(user.value?.displayName, user.value?.email))
 const welcomeProjectLabel = computed(() => {
   const projectName = (props.pendingProject ?? '').trim()
   if (!projectName) return ''

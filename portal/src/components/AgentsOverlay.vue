@@ -35,6 +35,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Hexagon, Loader2 } from 'lucide-vue-next'
 import AIPaneDivider from '@/agentkit/AIPaneDivider.vue'
 import type { AddonContext, AddonTarget } from '@/addons/addonContext'
+import { useAddonContextUser } from '@/addons/useAddonContextUser'
 import { createAddonFetch } from '@/addons/addonFetch'
 import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
@@ -69,6 +70,8 @@ const overlay = useAgentsOverlayStore()
 const terminal = useTerminalSessionsStore()
 const insets = useLayoutInsets()
 const { scopePath } = useScopedNavigation()
+
+const contextUser = useAddonContextUser(auth)
 
 function routeSubPath(): string[] {
   const rest = route.params.subPath
@@ -302,7 +305,7 @@ function context(current: number): AddonContext {
   }
   return {
     addon: AGENTS_ADDON,
-    user: auth.user ? { id: auth.user.userId, email: auth.user.email } : null,
+    user: contextUser.value,
     cluster: cluster.value,
     orgUUID: tenant.orgUUID ?? '',
     workspaceUUID: tenant.activeWorkspace?.uuid ?? '',
@@ -405,7 +408,19 @@ watch(
 // already-mounted custom element without tearing it down. Never push while collapsed
 // (`!panelVisible.value`), because `watch(panelVisible)` pushes fresh context on reopen.
 watch(
-  [() => overlay.agent, activeProjectName, () => theme.resolved, () => overlay.pendingDraft, () => overlay.pendingSend, () => addons.withPages, () => route.path, () => route.fullPath],
+  [
+    () => overlay.agent,
+    activeProjectName,
+    () => theme.resolved,
+    () => overlay.pendingDraft,
+    () => overlay.pendingSend,
+    () => addons.withPages,
+    () => route.path,
+    () => route.fullPath,
+    () => contextUser.value?.id,
+    () => contextUser.value?.email,
+    () => contextUser.value?.displayName,
+  ],
   ([, , , draft, send]) => {
     if (draft || send) cancelClosingAnimation()
     if (!panelVisible.value || !element?.railgridContext) return

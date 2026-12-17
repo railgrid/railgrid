@@ -2,9 +2,15 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 
 const source = readFileSync(new URL('./AddonPage.vue', import.meta.url), 'utf8')
+const contextUserSource = readFileSync(new URL('../addons/useAddonContextUser.ts', import.meta.url), 'utf8')
+const contextUserMod = { exports: {} }
+new Function('module', 'exports', 'require', ts.transpileModule(contextUserSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(contextUserMod, contextUserMod.exports, id => (id === 'vue' ? { computed, watch } : undefined))
+const { useAddonContextUser } = contextUserMod.exports
 const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const templateStart = source.indexOf('<template>')
 const templateEnd = source.lastIndexOf('</template>')
@@ -32,7 +38,7 @@ function setup(overrides = {}) {
     orgUUID: 'org-1',
     activeWorkspace: { uuid: 'ws-1', clusterName: 'c-1' },
   }
-  const auth = {
+  const auth = overrides.auth ?? {
     user: { userId: 'u-1', email: 'admin@example.com' },
     getValidToken: async () => 'token',
   }
@@ -70,7 +76,7 @@ function setup(overrides = {}) {
     'useAddonsStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
     'useAgentThreadReturn', 'useExpectedObjectCheck',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
-    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog',
+    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
     'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff', 'takeChatHandoffPayload',
     'setActiveAddonViewState', 'clearActiveAddonViewState',
     'POLL_INTERVAL_MS',
@@ -88,7 +94,7 @@ function setup(overrides = {}) {
     () => addons.value, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     overrides.useAgentThreadReturn ?? (() => ref(null)), () => ref(null),
     () => false, () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), () => null, loadAddonScript,
-    () => async () => new Response(), () => null, () => [],
+    () => async () => new Response(), () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
     overrides.setActiveAddonViewState ?? (() => {}), overrides.clearActiveAddonViewState ?? (() => {}),
     5000,
@@ -98,7 +104,7 @@ function setup(overrides = {}) {
     {}, {}, {},
     'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj, () => 1, () => {}, onAppendChild,
   )
-  return { ...state, route, overlayStore, dispose: () => { active = false; state.detach() } }
+  return { ...state, route, overlayStore, mountNode, dispose: () => { active = false; state.detach() } }
 }
 
 test('AddonPage wires fullBleed into AppLayout and flex height chain', () => {
@@ -421,7 +427,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     'useAddonsStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
     'useAgentThreadReturn', 'useExpectedObjectCheck',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
-    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog',
+    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
     'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff', 'takeChatHandoffPayload',
     'setActiveAddonViewState', 'clearActiveAddonViewState',
     'POLL_INTERVAL_MS',
@@ -439,7 +445,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     () => addonsRef.value, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => ref(null), () => ref(null),
     () => false, () => ({ tag: `railgrid-addon-${routeRef.value.params.addon}` }), () => null, async () => {},
-    () => async () => new Response(), () => null, () => [],
+    () => async () => new Response(), () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
     () => {}, () => {}, 5000, () => null, () => ({}), () => 'keep', () => '',
     async () => new Response(), () => null, () => '', async () => '', () => '',
@@ -458,4 +464,72 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
   await new Promise(resolve => setTimeout(resolve, 0))
 
   assert.equal(copilotEl.ctxLog.some(entry => entry.subPath === 'instances'), false)
+})
+
+test('AddonPage passes displayName in AddonContext.user and updates mounted elements when auth.self loads', async () => {
+  let fetchSelfCalls = 0
+  const auth = reactive({
+    isAuthenticated: true,
+    token: 'tok-1',
+    user: { userId: 'u-1', email: '  cdwilhite0601@example.com  ' },
+    self: null,
+    fetchSelf: async () => { fetchSelfCalls += 1 },
+    getValidToken: async () => 'token',
+  })
+  const page = setup({
+    addon: 'agents',
+    subPath: ['threads'],
+    watch,
+    auth,
+    customElements: { get: () => function Dummy() {} },
+  })
+  await new Promise(resolve => setTimeout(resolve, 0))
+
+  assert.equal(fetchSelfCalls, 1)
+  assert.deepEqual(page.context(page.getEpoch()).user, {
+    id: 'u-1',
+    email: 'cdwilhite0601@example.com',
+  })
+  assert.equal('displayName' in page.context(page.getEpoch()).user, false)
+  const initialCtx = page.mountNode.railgridContext
+  assert.deepEqual(initialCtx.user, {
+    id: 'u-1',
+    email: 'cdwilhite0601@example.com',
+  })
+
+  // Resolving auth.self with blank displayName and matching email should not reassign railgridContext.
+  auth.self = {
+    user: 'u-1',
+    email: 'cdwilhite0601@example.com',
+    displayName: '   ',
+    rbacIdentity: 'oidc:cdwilhite0601@example.com',
+  }
+  await nextTick()
+  assert.equal(page.mountNode.railgridContext, initialCtx)
+
+  auth.self = {
+    user: 'u-1',
+    email: 'cdwilhite0601@example.com',
+    displayName: '  Craig Wilhite  ',
+    rbacIdentity: 'oidc:cdwilhite0601@example.com',
+  }
+  await nextTick()
+
+  assert.notEqual(page.mountNode.railgridContext, initialCtx)
+  assert.deepEqual(page.context(page.getEpoch()).user, {
+    id: 'u-1',
+    email: 'cdwilhite0601@example.com',
+    displayName: 'Craig Wilhite',
+  })
+  assert.deepEqual(page.mountNode.railgridContext.user, {
+    id: 'u-1',
+    email: 'cdwilhite0601@example.com',
+    displayName: 'Craig Wilhite',
+  })
+
+  // Rotating session token in-place (while isAuthenticated stays true) re-invokes fetchSelf.
+  auth.token = 'tok-2'
+  await nextTick()
+  assert.equal(fetchSelfCalls, 2)
+  page.dispose()
 })

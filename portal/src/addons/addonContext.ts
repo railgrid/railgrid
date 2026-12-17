@@ -29,7 +29,7 @@ export interface AgentThreadReturn {
 export interface AddonContext {
   // addon is the add-on's name, as the workspace bound it.
   addon: string
-  user: { id: string; email: string } | null
+  user: { id: string; email: string; displayName?: string } | null
   // cluster is the kcp logical cluster of the workspace: the add-on's kinds
   // are at /clusters/<cluster>/apis/…
   cluster: string

@@ -33,6 +33,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { useRoute, useRouter } from 'vue-router'
 import { Loader2 } from 'lucide-vue-next'
 import type { AddonContext, AddonTarget, AssistantOverlayMode } from '@/addons/addonContext'
+import { useAddonContextUser } from '@/addons/useAddonContextUser'
 import { createAddonFetch } from '@/addons/addonFetch'
 import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKubeconfig'
@@ -96,6 +97,7 @@ const catalogReady = computed(() =>
   addons.loaded && !!tenant.orgUUID && !!workspace.value && addons.scope === `${tenant.orgUUID}:${workspace.value.uuid}`)
 watch(subPath, () => { navSeq++ })
 const userKey = computed(() => auth.user?.userId || auth.user?.email || '')
+const contextUser = useAddonContextUser(auth)
 
 const mount = ref<HTMLElement | null>(null)
 const loading = ref(false)
@@ -296,7 +298,7 @@ function context(current: number): AddonContext {
   mountedScope = { cluster: clusterName, addon: addonName }
   return {
     addon: addonName,
-    user: auth.user ? { id: auth.user.userId, email: auth.user.email } : null,
+    user: contextUser.value,
     cluster: clusterName,
     orgUUID: org,
     workspaceUUID,
@@ -516,10 +518,20 @@ watch(subPath, (next, prev) => {
     if (mountedScope) clearActiveAddonViewState(mountedScope)
   }
 })
-watch([subPath, () => theme.resolved, assistantAvailable, () => addons.withPages, agentThreadReturn], () => {
+watch([
+  subPath,
+  () => theme.resolved,
+  assistantAvailable,
+  () => addons.withPages,
+  agentThreadReturn,
+  () => contextUser.value?.id,
+  () => contextUser.value?.email,
+  () => contextUser.value?.displayName,
+], () => {
   if (element?.railgridContext && attachedForCurrentAddon.value && element.railgridContext.addon === name.value) {
     element.railgridContext = {
       ...element.railgridContext,
+      user: contextUser.value,
       subPath: subPath.value,
       theme: theme.resolved,
       assistantAvailable: assistantAvailable.value,
