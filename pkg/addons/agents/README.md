@@ -269,7 +269,7 @@ the runtime: `steer` messages are dropped on harness turns.
 
 A harness reaches the platform it runs for over MCP. A turn of an Agent
 whose `workspacePermissions` is not `None` is given an MCP server named
-`workspace`: the add-on's own `mcp` resource, through kcp at
+`platform`: the add-on's own `mcp` resource, through kcp at
 `RAILGRID_HUB_EXTERNAL_URL`, asking for the workspace's tools and naming the
 turn (`.../mcp?tools=workspace&turn=<id>`), with the Agent's own token. The
 add-on checks that the caller is an Agent's identity and the turn that

@@ -48,8 +48,10 @@ import (
 
 const (
 	// HarnessWorkspaceMCPName is how a harness addresses its workspace's
-	// tools. The runner refuses "railgrid", its own.
-	HarnessWorkspaceMCPName = "workspace"
+	// tools. Not "workspace": Claude Code keeps that name for itself and
+	// leaves such a server out of a launch without an error. The runner
+	// refuses "railgrid", its own.
+	HarnessWorkspaceMCPName = "platform"
 	// HarnessToolsParam is the query parameter that says which tools of the
 	// add-on's mcp resource a harness asks for, and HarnessToolsWorkspace the
 	// value that asks for its workspace's.

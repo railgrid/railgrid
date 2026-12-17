@@ -75,6 +75,10 @@ type Options struct {
 	// StateRoot is where each runner keeps its state, one directory per
 	// harness, writable by Account. Empty means <Account.Home>/.railgrid/runner.
 	StateRoot string
+	// HubCA is the CA (PEM) the agent verifies kcp with, handed on to each
+	// harness, which connects to kcp itself for its MCP servers. Empty means
+	// the system pool is enough.
+	HubCA []byte
 	// CachePath is where the last OBSERVED setting is remembered, under the
 	// agent's own home. See CachePath.
 	CachePath string
@@ -182,6 +186,7 @@ func NewManager(hub dynamic.Interface, opts Options) (*Manager, error) {
 			StateRoot:      opts.StateRoot,
 			Executable:     opts.Executable,
 			Account:        opts.Account,
+			HubCA:          opts.HubCA,
 			ProbeDeadline:  opts.ProbeDeadline,
 			ProbeTimeout:   opts.ProbeTimeout,
 			InitialBackoff: opts.InitialBackoff,

@@ -238,7 +238,7 @@ func TestRemoteMCPServerPreApprovesOnlyItsAllowedTools(t *testing.T) {
 	_, err := adapter.Run(context.Background(), launch(func(l *harness.Launch) { l.Workdir = t.TempDir() }, func(l *harness.Launch) {
 		l.Credential.MCPServers = []harness.MCPServer{
 			{Name: "agent-config", URL: testMCPURL, Token: testMCPToken},
-			{Name: "workspace", URL: testMCPURL, Token: testMCPToken, AllowedTools: []string{"skills_search", "skills_read"}},
+			{Name: "platform", URL: testMCPURL, Token: testMCPToken, AllowedTools: []string{"skills_search", "skills_read"}},
 		}
 	}), nil)
 	if err != nil {
@@ -251,11 +251,41 @@ func TestRemoteMCPServerPreApprovesOnlyItsAllowedTools(t *testing.T) {
 			allowed = append(allowed, argv[i+1])
 		}
 	}
-	want := "mcp__agent-config mcp__workspace__skills_search mcp__workspace__skills_read"
+	want := "mcp__agent-config mcp__platform__skills_search mcp__platform__skills_read"
 	if got := strings.Join(allowed, " "); got != want {
 		t.Fatalf("pre-approved MCP tools = %q, want %q", got, want)
 	}
 	if servers := readMCPConfigCopy(t, dir); len(servers) != 2 {
 		t.Fatalf("--mcp-config servers = %+v, want both", servers)
+	}
+}
+
+// TestAServerUnderClaudeCodesOwnNameIsLeftOut: Claude Code would not load a
+// server named "workspace" and would say so only in its debug log, so the
+// adapter leaves it out itself, and the launch runs with the others: an agents
+// add-on older than the runner still sends one.
+func TestAServerUnderClaudeCodesOwnNameIsLeftOut(t *testing.T) {
+	binary, dir := fakeClaude(t, "mcp-config-copy")
+	adapter := testAdapter(t, binary)
+	_, err := adapter.Run(context.Background(), launch(func(l *harness.Launch) { l.Workdir = t.TempDir() }, func(l *harness.Launch) {
+		l.Credential.MCPServers = []harness.MCPServer{
+			{Name: "agent-config", URL: testMCPURL, Token: testMCPToken},
+			{Name: "workspace", URL: testMCPURL, Token: testMCPToken, AllowedTools: []string{"skills_search"}},
+		}
+	}), nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, arg := range readLines(t, filepath.Join(dir, "argv")) {
+		if strings.HasPrefix(arg, "mcp__workspace") {
+			t.Fatalf("a tool of the server left out is pre-approved: %s", arg)
+		}
+	}
+	servers := readMCPConfigCopy(t, dir)
+	if len(servers) != 1 {
+		t.Fatalf("--mcp-config servers = %+v, want agent-config only", servers)
+	}
+	if _, ok := servers["workspace"]; ok {
+		t.Fatalf("--mcp-config names the server Claude Code would not load: %+v", servers)
 	}
 }
