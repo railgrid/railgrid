@@ -85,7 +85,6 @@ function tileStyle(index: number) {
     <div
       class="addons-hero-stage relative min-h-[210px] overflow-hidden border-b border-border-subtle sm:min-h-[236px] md:border-b-0 md:border-r"
     >
-      <div class="contour-grid pointer-events-none absolute inset-0" aria-hidden="true" />
       <div class="relative h-full min-h-[210px] w-full sm:min-h-[236px]">
         <button
           v-for="(item, index) in featured"
@@ -167,10 +166,10 @@ function tileStyle(index: number) {
 <style scoped>
 .addons-hero-stage {
   background: radial-gradient(
-    circle at 38% 35%,
-    color-mix(in srgb, var(--color-accent) 28%, transparent) 0%,
-    var(--addon-hero-glow-indigo) 44%,
-    var(--color-surface-raised) 100%
+    circle at 38% 45%,
+    var(--addon-hero-wash-start) 0%,
+    var(--addon-hero-wash-mid) 68%,
+    var(--addon-hero-wash-end) 100%
   );
 }
 

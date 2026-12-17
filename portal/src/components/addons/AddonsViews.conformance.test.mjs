@@ -25,7 +25,8 @@ const logo = await readFile(new URL('../AddonLogo.vue', import.meta.url), 'utf8'
 test('v2 add-on views use canonical PortalKit and AddonLogo primitives with Violet Circuit tokens', () => {
   assert.match(hero, /import AddonLogo from '@\/components\/AddonLogo\.vue'/)
   assert.match(hero, /import StatusBadge from '@\/portalkit\/StatusBadge\.vue'/)
-  assert.match(hero, /contour-grid/)
+  assert.doesNotMatch(hero, /contour-grid/)
+  assert.match(hero, /var\(--addon-hero-wash-start\)/)
   assert.match(hero, /<AddonLogo[\s\S]*size="hero"[\s\S]*frameless[\s\S]*:tint="addonTint\(item\)"/)
 
   assert.match(detail, /import AddonLogo from '@\/components\/AddonLogo\.vue'/)

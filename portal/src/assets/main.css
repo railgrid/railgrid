@@ -86,6 +86,9 @@
   --addon-tint-rose: #f472b6;
   --addon-tint-rose-bg: rgba(244, 114, 182, 0.15);
   --addon-hero-glow-indigo: rgba(56, 78, 198, 0.22);
+  --addon-hero-wash-start: rgba(139, 107, 255, 0.22);
+  --addon-hero-wash-mid: rgba(139, 107, 255, 0.05);
+  --addon-hero-wash-end: transparent;
   --addon-hero-tile-bg: rgba(17, 19, 32, 0.9);
 }
 
@@ -131,6 +134,9 @@ html.light {
   --addon-tint-rose: #db2777;
   --addon-tint-rose-bg: rgba(219, 39, 119, 0.11);
   --addon-hero-glow-indigo: rgba(129, 140, 248, 0.16);
+  --addon-hero-wash-start: rgba(107, 72, 232, 0.14);
+  --addon-hero-wash-mid: rgba(107, 72, 232, 0.04);
+  --addon-hero-wash-end: #f8f7fc;
   --addon-hero-tile-bg: rgba(255, 255, 255, 0.94);
 }
 
