@@ -173,6 +173,7 @@ async function downloadKubeconfig() {
 // The agent credential is read only when the person opens the command, and
 // forgotten when they close it.
 const credential = ref('')
+const release = ref('')
 const credentialError = ref('')
 async function toggleAgentCommand(event: Event) {
   const open = (event.target as HTMLDetailsElement).open
@@ -181,7 +182,10 @@ async function toggleAgentCommand(event: Event) {
   if (!open) return
   try {
     const issued = await agentCredential(props.ctx, info.value.resource, props.name)
-    if (issued) credential.value = issued
+    if (issued) {
+      credential.value = issued.credential
+      release.value = issued.release
+    }
     else credentialError.value = 'This edge has no agent credential yet. Close and open this again in a moment.'
   } catch (e) {
     if (!isStale(e)) credentialError.value = e instanceof Error ? e.message : 'Could not read the agent credential.'
@@ -190,8 +194,8 @@ async function toggleAgentCommand(event: Event) {
 onUnmounted(() => { credential.value = '' })
 const joinShown = computed(() => agentCommand(MASKED))
 const joinCopied = computed(() => agentCommand(credential.value))
-const helmShown = computed(() => helmCommand(MASKED))
-const helmCopied = computed(() => helmCommand(credential.value))
+const helmShown = computed(() => helmCommand(MASKED, release.value))
+const helmCopied = computed(() => helmCommand(credential.value, release.value))
 
 // ─── What the page shows ─────────────────────────────────────────────
 const stats = computed<ResourceStatCard[]>(() => [
@@ -355,7 +359,7 @@ const yaml = computed(() => {
                     <template v-else-if="kind === 'kubernetes'">
                       <Snippet title="Helm: in the cluster" label="Helm install command" :text="helmShown" :copy-text="helmCopied" />
                       <p class="muted">The agent acts in the cluster as cluster-admin; set <code>rbac.clusterRole</code> to bind less.</p>
-                      <Snippet title="railgrid-agent: outside the cluster" label="agent command" :text="`${joinShown} --kubeconfig <path>`" :copy-text="`${joinCopied} --kubeconfig <path>`" />
+                      <Snippet title="railgrid-agent: outside the cluster" label="agent command" :text="`${joinShown} [--kubeconfig <path>]`" :copy-text="joinCopied" />
                       <p class="muted">The credential is shown masked and is in what you copy. It is this edge's own and stops working when the edge is deleted.</p>
                     </template>
                     <template v-else>

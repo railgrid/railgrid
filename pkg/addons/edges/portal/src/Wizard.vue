@@ -26,6 +26,7 @@ const saving = ref(false)
 const error = ref('')
 
 const credential = ref('')
+const release = ref('')
 const tokenError = ref('')
 const agentVersion = ref('')
 const elapsed = ref(0)
@@ -70,8 +71,8 @@ watch(step, async current => {
 
 const shown = computed(() => agentCommand(MASKED))
 const copied = computed(() => agentCommand(credential.value))
-const helmShown = computed(() => helmCommand(MASKED))
-const helmCopied = computed(() => helmCommand(credential.value))
+const helmShown = computed(() => helmCommand(MASKED, release.value))
+const helmCopied = computed(() => helmCommand(credential.value, release.value))
 
 async function create() {
   if (!canContinue.value) return
@@ -109,7 +110,8 @@ function watchEdge() {
       const issued = await agentCredential(props.ctx, KINDS[edgeKind].resource, edgeName)
       if (!active || step.value !== 2) return
       if (issued) {
-        credential.value = issued
+        credential.value = issued.credential
+        release.value = issued.release
         tokenError.value = ''
         clearInterval(poll)
         poll = undefined
@@ -245,7 +247,7 @@ function duration(seconds: number) {
         <template v-if="credential && kind === 'kubernetes'">
           <Snippet title="Helm: in the cluster" label="Helm install command" :text="helmShown" :copy-text="helmCopied" />
           <p class="muted">The agent acts in the cluster as cluster-admin; set <code>rbac.clusterRole</code> to bind less.</p>
-          <Snippet title="railgrid-agent: outside the cluster" label="agent command" :text="`${shown} --kubeconfig <path>`" :copy-text="`${copied} --kubeconfig <path>`" />
+          <Snippet title="railgrid-agent: outside the cluster" label="agent command" :text="`${shown} [--kubeconfig <path>]`" :copy-text="copied" />
         </template>
         <Snippet
           v-else-if="credential"

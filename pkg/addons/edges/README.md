@@ -167,13 +167,16 @@ railgrid-agent --credential <the edge's agent credential>
 
   ```sh
   helm upgrade --install railgrid-edge-agent oci://ghcr.io/railgrid/charts/railgrid-edge-agent \
+    --version <the platform's release, without the v> \
     --namespace railgrid-edge-agent --create-namespace \
     --set-string credential=<the edge's agent credential>
   ```
 
   The chart keeps the credential in a Secret (or reads `existingSecret`) and
   binds the agent's ServiceAccount to `rbac.clusterRole`, `cluster-admin`
-  unless set. `make lint-edge-agent-chart` lints it; `make
+  unless set. The `agent-credential` verb also answers with the add-on's
+  release (`release`, empty for a build that is none), which the page pins
+  `--version` to. `make lint-edge-agent-chart` lints it; `make
   docker-build-edge-agent` builds the image.
 - **A Linux server** carries bytes to the machine's sshd (`--ssh-port`) and
   tells the workspace how to log in: `--ssh-user` with `--ssh-password` or

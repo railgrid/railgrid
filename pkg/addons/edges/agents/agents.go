@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/function61/holepunch-server/pkg/wsconnadapter"
@@ -54,6 +55,7 @@ import (
 	edgesvw "github.com/railgrid/railgrid/pkg/addons/edges/virtual-workspaces/edges"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/revdial"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+	"github.com/railgrid/railgrid/pkg/version"
 )
 
 // Clusters is the add-on's reach into the workspaces it is bound in: the
@@ -175,7 +177,24 @@ func (p *Server) serveCredential(w http.ResponseWriter, r *http.Request, kind ed
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(agentapi.CredentialResponse{Credential: encoded})
+	_ = json.NewEncoder(w).Encode(agentapi.CredentialResponse{Credential: encoded, Release: release(version.Version)})
+}
+
+// releaseVersion is a release tag: vX.Y.Z with an optional pre-release
+// (v0.4.0-rc.1). gitDescribe is what `git describe` appends to a tag on a
+// commit after it, which is no release.
+var (
+	releaseVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$`)
+	gitDescribe    = regexp.MustCompile(`-[0-9]+-g[0-9a-f]+(-dirty)?$|-dirty$`)
+)
+
+// release is v when this build is a release, whose edge agent chart and image
+// are published under it, and empty otherwise.
+func release(v string) string {
+	if !releaseVersion.MatchString(v) || gitDescribe.MatchString(v) {
+		return ""
+	}
+	return v
 }
 
 // serveTunnel upgrades the agent's connection, wraps it in a revdial.Dialer

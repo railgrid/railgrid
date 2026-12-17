@@ -159,3 +159,22 @@ func TestGrantedVerbsAreServed(t *testing.T) {
 		t.Fatalf("agents are granted %v, the server answers %v", granted, want)
 	}
 }
+
+// Only a release names a chart version that exists: a dev build and a commit
+// past a tag get the latest chart instead.
+func TestRelease(t *testing.T) {
+	for v, want := range map[string]string{
+		"v0.4.6":                  "v0.4.6",
+		"v0.4.0-rc.1":             "v0.4.0-rc.1",
+		"dev":                     "",
+		"":                        "",
+		"v0.4.6-3-g1a2b3c4":       "",
+		"v0.4.6-3-g1a2b3c4-dirty": "",
+		"v0.4.6-dirty":            "",
+		"1a2b3c4":                 "",
+	} {
+		if got := release(v); got != want {
+			t.Errorf("release(%q) = %q, want %q", v, got, want)
+		}
+	}
+}
