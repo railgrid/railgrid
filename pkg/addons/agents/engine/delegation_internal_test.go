@@ -183,34 +183,33 @@ func TestAHarnessTurnGetsTheSelfConfigServer(t *testing.T) {
 }
 
 // A harness turn of an agent that reaches into its workspace gets the
-// workspace's MCP endpoint (the add-ons' tools, skills_search and
-// skills_read), through kcp's public address, with the agent's token.
+// add-on's mcp resource asking for the workspace's tools, through kcp's
+// public address, naming the turn, with the agent's token. The add-on gates
+// its calls, so the server names no pre-approved tools and every harness may
+// be given it.
 func TestAHarnessTurnGetsTheWorkspaceServer(t *testing.T) {
-	a := &Adapter{hubURL: "https://kcp.example"}
+	a := &Adapter{hubURL: "https://kcp.example", addons: &addonEndpoints{}}
 	agent := readyAgent("h")
 	tp := &TurnPlan{Agent: agent}
-	got := a.harnessWorkspaceMCP(tp, "c1", "tok")
+	turn := assistant.Turn{ID: "t 1"}
+	got := a.harnessWorkspaceMCP(tp, "c1", turn, "tok")
 	if len(got) != 1 || got[0].Name != HarnessWorkspaceMCPName || got[0].Token != "tok" ||
-		got[0].URL != "https://kcp.example/services/mcp/clusters/c1/mcp" {
+		got[0].URL != "https://kcp.example/clusters/c1/apis/agents.ai.railgrid.ai/v1alpha1/mcp?tools=workspace&turn=t+1" {
 		t.Errorf("servers = %+v", got)
 	}
-	// Only the two skill tools run unasked: the add-ons' tools on the same
-	// endpoint are the harness's to ask for.
-	if tools := got[0].AllowedTools; len(tools) != 2 || tools[0] != "skills_search" || tools[1] != "skills_read" {
-		t.Errorf("pre-approved tools = %v, want the two skill tools", tools)
-	}
-	// The agent's own configuration endpoint gates itself and stays as it was.
-	agent.Spec.SelfConfiguration = &agentsv1alpha1.AgentSelfConfiguration{Enabled: true}
-	if self := a.harnessSelfMCP(tp, "c1", assistant.Turn{ID: "t1"}, "tok"); len(self) != 1 || len(self[0].AllowedTools) != 0 {
-		t.Errorf("self-configuration server = %+v", self)
+	if len(got[0].AllowedTools) != 0 {
+		t.Errorf("pre-approved tools = %v, want none named: the add-on gates the calls", got[0].AllowedTools)
 	}
 	agent.Spec.WorkspacePermissions = agentsv1alpha1.WorkspaceAccessNone
-	if got := a.harnessWorkspaceMCP(tp, "c1", "tok"); len(got) != 0 {
+	if got := a.harnessWorkspaceMCP(tp, "c1", turn, "tok"); len(got) != 0 {
 		t.Errorf("without workspace access: %v", got)
 	}
 	agent.Spec.WorkspacePermissions = ""
-	if got := (&Adapter{}).harnessWorkspaceMCP(tp, "c1", "tok"); len(got) != 0 {
+	if got := (&Adapter{addons: &addonEndpoints{}}).harnessWorkspaceMCP(tp, "c1", turn, "tok"); len(got) != 0 {
 		t.Errorf("without kcp's public address: %v", got)
+	}
+	if got := (&Adapter{hubURL: "https://kcp.example"}).harnessWorkspaceMCP(tp, "c1", turn, "tok"); len(got) != 0 {
+		t.Errorf("without a way to the add-ons: %v", got)
 	}
 }
 
