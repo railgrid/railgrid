@@ -6,6 +6,7 @@ import { useClipboardFeedback } from './useClipboardFeedback'
 
 const props = defineProps<{
   value: string
+  displayValue?: string
   label: string
   tooltip?: string
   selectAll?: boolean
@@ -19,12 +20,17 @@ const { copy, copiedField, pendingField, errors } = useClipboardFeedback(
   () => [props.value, props.label, props.scope],
 )
 const copyError = computed(() => errors.value.code)
+const shownDisplay = computed(() => props.displayValue?.trim() || '')
 </script>
 
 <template>
   <span class="k-copy-value">
     <span class="k-copy-value__line">
-      <code class="k-copy-value__text" :class="{ 'k-copy-value__text--select-all': selectAll }">{{ value }}</code>
+      <code
+        class="k-copy-value__text"
+        :class="{ 'k-copy-value__text--select-all': selectAll }"
+        :title="!copyError && shownDisplay && shownDisplay !== value ? value : undefined"
+      >{{ copyError || !shownDisplay ? value : shownDisplay }}</code>
       <button
         ref="button"
         type="button"

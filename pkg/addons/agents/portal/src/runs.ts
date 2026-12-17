@@ -4,6 +4,8 @@
 // requests as the add-on's inbox verb lists them.
 
 import { applyEvent, applyItems, applyTurn, emptyChatState, pendingRequests, project, type ChatState } from './chat/reducer'
+import { redactTechnicalSecrets, sanitizeTechnicalDiagnostic } from './failure-presentation'
+import { runPreview } from './run-preview'
 import type { AgentQuestion, InboxItem, QuestionReply, Run, RunPhase, RunTrace, ToolCall } from './types'
 
 export type RunClass = 'interactive' | 'background'
@@ -290,4 +292,46 @@ export function traceView(state: ChatState, turnID?: string): RunTraceView {
       : { inboxID: request.id, kind: 'approval', tool: requestTool(request.payload), args: requestArgs(request.payload) }
   }
   return { sessionID: state.sessionID, input, output, steps, pending, error }
+}
+
+/** Shorten a Git object ID for display while preserving the full value for copy/hover. */
+export function shortSha(sha: string | undefined, length = 8): string {
+  const trimmed = (sha ?? '').trim()
+  if (!trimmed || length <= 0) return ''
+  return trimmed.length > length ? trimmed.slice(0, length) : trimmed
+}
+
+/** Derive a scannable run heading from its request text, falling back to the agent name. */
+export function runDisplayTitle(
+  run: { input?: string; inputPreview?: string; agent?: string } | null | undefined,
+  maxChars = 96,
+): string {
+  const raw = run?.input?.trim() ? run.input : run?.inputPreview
+  const summary = raw ? runPreview(redactTechnicalSecrets(raw), maxChars) : ''
+  if (summary) return summary
+  return run?.agent?.trim() || 'Run'
+}
+
+/** Suppress repository publish messages that only repeat the commit, branch, or no-change state already shown. */
+export function distinctPublishMessage(
+  message: string | undefined,
+  result?: { commit?: string; branch?: string; noChanges?: boolean; pullRequest?: { number: number } },
+): string | undefined {
+  const trimmed = (message ?? '').trim()
+  if (!trimmed) return undefined
+  const lower = trimmed.toLowerCase()
+  if (result?.noChanges && lower === 'the attempt changed nothing') return undefined
+  const commit = (result?.commit ?? '').trim()
+  if (commit) {
+    const lowerCommit = commit.toLowerCase()
+    if (lower === lowerCommit) return undefined
+    const branch = (result?.branch ?? '').trim().toLowerCase()
+    if (branch) {
+      if (lower === `${lowerCommit} on ${branch}`) return undefined
+      if (result?.pullRequest && lower === `${lowerCommit} on ${branch}, pull request #${result.pullRequest.number}`) {
+        return undefined
+      }
+    }
+  }
+  return sanitizeTechnicalDiagnostic(trimmed) || undefined
 }

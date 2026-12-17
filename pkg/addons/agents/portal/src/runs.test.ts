@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Request, Run, RunTrace } from './types'
-import { replyAnswer, requestArgs, requestQuestions, requestTool, runChecks, runOutcome, runSummary, traceState, traceView } from './runs'
+import { distinctPublishMessage, replyAnswer, requestArgs, requestQuestions, requestTool, runChecks, runDisplayTitle, runOutcome, runSummary, shortSha, traceState, traceView } from './runs'
 
 const at = '2026-12-05T10:00:00Z'
 
@@ -141,5 +141,51 @@ describe('run checks', () => {
       durationMS: 250,
       at: '2026-12-05T10:00:01Z',
     }])
+  })
+})
+
+describe('run display helpers', () => {
+  it('shortSha trims and truncates SHAs to the requested length', () => {
+    expect(shortSha('2d4cf6b9832af9420b271af02e13e951c17cba85')).toBe('2d4cf6b9')
+    expect(shortSha('  2d4cf6b9832af9420b27  ', 12)).toBe('2d4cf6b9832a')
+    expect(shortSha('abc123')).toBe('abc123')
+    expect(shortSha('abcdef', 0)).toBe('')
+    expect(shortSha('abcdef', -1)).toBe('')
+    expect(shortSha('   ')).toBe('')
+    expect(shortSha(undefined)).toBe('')
+  })
+
+  it('runDisplayTitle summarizes the request on word boundaries, redacts secrets, and falls back to agent or Run', () => {
+    expect(runDisplayTitle({ input: '  Add   a new   README\nfor the app  ', agent: 'codex-smoke' })).toBe('Add a new README for the app')
+    expect(runDisplayTitle({ input: '   \n\t ', inputPreview: 'Fallback preview title', agent: 'codex-smoke' })).toBe('Fallback preview title')
+    expect(runDisplayTitle({ input: 'Debug Authorization: Bearer secret-token-value-1234 and sk-proj-abcdefghijklmnop1234', agent: 'codex-smoke' }))
+      .toBe('Debug Authorization: [redacted] and [redacted key]')
+    expect(runDisplayTitle({ input: 'Clone https://alice:s3cr3t@example.com/org/repo.git', agent: 'codex-smoke' }))
+      .toBe('Clone https://[redacted]@example.com/org/repo.git')
+    const long = 'Implement the requested change in this repository checkout. Work item: Add a new readme Specification: Overhaul the readme of the app'
+    const title = runDisplayTitle({ inputPreview: long, agent: 'codex-smoke' }, 72)
+    expect(title.length).toBeLessThanOrEqual(73)
+    expect(title.endsWith('…')).toBe(true)
+    expect(title).not.toMatch(/\s…$/)
+    expect(runDisplayTitle({ agent: 'codex-smoke' })).toBe('codex-smoke')
+    expect(runDisplayTitle({ input: '   ', agent: '  ' })).toBe('Run')
+    expect(runDisplayTitle(null)).toBe('Run')
+  })
+
+  it('distinctPublishMessage drops redundant echoes (commit/branch, PR, noChanges) and sanitizes diagnostics', () => {
+    const commit = '2d4cf6b9832af9420b271af02e13e951c17cba85'
+    const branch = 'agents/codex-smoke-124012c243a3'
+    expect(distinctPublishMessage(`${commit} on ${branch}`, { commit, branch })).toBeUndefined()
+    expect(distinctPublishMessage(`${commit} on ${branch}, pull request #42`, { commit, branch, pullRequest: { number: 42 } })).toBeUndefined()
+    expect(distinctPublishMessage(`${commit} on ${branch}, pull request #42`, { commit, branch, pullRequest: { number: 99 } }))
+      .toBe(`${commit} on ${branch}, pull request #42`)
+    expect(distinctPublishMessage(` ${commit} `, { commit, branch })).toBeUndefined()
+    expect(distinctPublishMessage('the attempt changed nothing', { noChanges: true })).toBeUndefined()
+    expect(distinctPublishMessage('the attempt changed nothing', { noChanges: false })).toBe('the attempt changed nothing')
+    expect(distinctPublishMessage('Push rejected: non-fast-forward on branch', { commit, branch })).toBe('Push rejected: non-fast-forward on branch')
+    expect(distinctPublishMessage('push failed: https://user:secret@github.com/org/repo.git', { commit, branch }))
+      .toBe('push failed: https://[redacted]@github.com/org/repo.git')
+    expect(distinctPublishMessage('Worktree failed verification', undefined)).toBe('Worktree failed verification')
+    expect(distinctPublishMessage('   ', { commit, branch })).toBeUndefined()
   })
 })
