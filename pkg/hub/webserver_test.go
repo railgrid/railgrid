@@ -28,7 +28,7 @@ import (
 func TestWebHandler(t *testing.T) {
 	t.Parallel()
 	console := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("console")) })
-	handler := webHandler("https://api.example.com/", console)
+	handler := webHandler("https://api.example.com/", "v1.2.3", console)
 
 	for path, want := range map[string]string{
 		"/":                                   "console",
@@ -38,7 +38,7 @@ func TestWebHandler(t *testing.T) {
 		"/mcp-app-sandbox.html":               "console",
 		"/app-access":                         "console",
 		"/servicesx":                          "console",
-		"/config.json":                        `{"apiUrl":"https://api.example.com"}`,
+		"/config.json":                        `{"apiUrl":"https://api.example.com","release":"v1.2.3"}`,
 		"/healthz":                            "ok",
 		"/readyz":                             "ok",
 		"/livez":                              "ok",
@@ -75,12 +75,25 @@ func TestWebHandler(t *testing.T) {
 // answers health and its configuration; the console's paths are not found.
 func TestWebHandlerWithoutConsole(t *testing.T) {
 	t.Parallel()
-	handler := webHandler("https://api.example.com", nil)
+	handler := webHandler("https://api.example.com", "dev", nil)
 	for path, want := range map[string]int{"/": http.StatusNotFound, "/config.json": http.StatusOK, "/readyz": http.StatusOK} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://console.example"+path, nil))
 		if rec.Code != want {
 			t.Errorf("%s: %d, want %d", path, rec.Code, want)
+		}
+	}
+}
+
+// TestWebHandlerConfigWithoutRelease: a build that is no release names none,
+// so the console loads the add-ons' scripts from their plain addresses.
+func TestWebHandlerConfigWithoutRelease(t *testing.T) {
+	t.Parallel()
+	for _, release := range []string{"", "dev"} {
+		rec := httptest.NewRecorder()
+		webHandler("https://api.example.com", release, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://console.example/config.json", nil))
+		if want := `{"apiUrl":"https://api.example.com"}`; rec.Body.String() != want {
+			t.Errorf("release %q: %q, want %q", release, rec.Body.String(), want)
 		}
 	}
 }
