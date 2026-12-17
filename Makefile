@@ -713,7 +713,7 @@ edges-dev-init: build-edges ## Dev loop: install the edges core add-on as kcp's 
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind edges
 
 run-edges: build-edges certs ## Run the edges add-on server with the kubeconfig edges-init wrote
-	$(call ADDON_SERVING,EDGES) RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(API_URL) $(BINDIR)/railgrid-edges serve
+	$(call ADDON_SERVING,EDGES) RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(API_URL) RAILGRID_HUB_CA_FILE=$(CURDIR)/certs/apiserver.crt $(BINDIR)/railgrid-edges serve
 
 # --- The code add-on ---
 #

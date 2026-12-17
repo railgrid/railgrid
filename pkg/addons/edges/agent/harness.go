@@ -215,6 +215,7 @@ func (a *agent) startHarness(ctx context.Context) *harnessplane.Manager {
 		Executable: executable,
 		Account:    account,
 		StateRoot:  stateRoot,
+		HubCA:      a.credential.CACertData,
 		CachePath:  harnessplane.CachePath(stateDir, edge),
 		Seed:       setting,
 	})
@@ -233,14 +234,18 @@ func (a *agent) startHarness(ctx context.Context) *harnessplane.Manager {
 }
 
 // restConfig is the edge's workspace in kcp, as the edge's identity.
+//
+// --insecure-skip-tls-verify wins over the credential's CA, as it does for
+// the tunnel: client-go refuses a config that names both.
 func (a *agent) restConfig() *rest.Config {
+	tlsConfig := rest.TLSClientConfig{CAData: a.credential.CACertData}
+	if a.opts.InsecureSkipTLSVerify {
+		tlsConfig = rest.TLSClientConfig{Insecure: true}
+	}
 	return &rest.Config{
-		Host:        a.credential.HubURL + "/clusters/" + a.credential.ClusterID,
-		BearerToken: a.credential.Token,
-		TLSClientConfig: rest.TLSClientConfig{
-			Insecure: a.opts.InsecureSkipTLSVerify,
-			CAData:   a.credential.CACertData,
-		},
+		Host:            a.credential.HubURL + "/clusters/" + a.credential.ClusterID,
+		BearerToken:     a.credential.Token,
+		TLSClientConfig: tlsConfig,
 	}
 }
 
