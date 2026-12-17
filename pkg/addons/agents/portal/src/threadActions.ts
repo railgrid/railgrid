@@ -106,21 +106,24 @@ export function buildMoveSessionSettings(
   const next: Record<string, unknown> = { ...(session.settings ?? {}) }
   if (target.kind === 'project') {
     next.project = target.name
+    next.projects = [target.name]
     delete next.projectUnlinked
     delete next.folder
     return next
   }
   if (target.kind === 'folder') {
     next.folder = target.name
-    if (resolvedProject || next.project) {
+    if (resolvedProject || next.project || (Array.isArray(next.projects) && next.projects.length)) {
       delete next.project
+      delete next.projects
       next.projectUnlinked = true
     }
     return next
   }
   delete next.folder
-  if (resolvedProject || next.project) {
+  if (resolvedProject || next.project || (Array.isArray(next.projects) && next.projects.length)) {
     delete next.project
+    delete next.projects
     next.projectUnlinked = true
   }
   return next

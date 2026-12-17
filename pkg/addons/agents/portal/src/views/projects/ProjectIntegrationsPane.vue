@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { RefreshCw, Users, Wrench } from 'lucide-vue-next'
+import { Loader2, RefreshCw, Users, Wrench } from 'lucide-vue-next'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import type { ApiClient } from '../../api'
-import { getProjectView, type ProjectView } from '../../projectsApi'
+import {
+  getProjectView,
+  type ProjectView,
+} from '../../projectsApi'
+import { useProjectAuthentication } from './useProjectAuthentication'
 import type { AppStore } from '../../store'
 import { useStoreRevision } from '../../vue/runtime'
 import AgentsWorkbenchSection from '../AgentsWorkbenchSection.vue'
@@ -22,9 +26,26 @@ const projectView = ref<ProjectView | null>(null)
 
 let loadSerial = 0
 
-const ssoEnabled = computed(() => projectView.value?.sharing?.railgridAuth !== false)
+const {
+  authentication,
+  authBadge,
+  authSubtitle,
+  canToggleAuth,
+  loadAuthentication,
+  resetAuthentication,
+  toggleAuthentication,
+  togglingAuth,
+} = useProjectAuthentication({
+  getCtx: () => props.api.ctx,
+  getProjectName: () => props.projectName,
+  loading,
+})
+
 const visibilityLabel = computed(() => {
-  const vis = projectView.value?.sharing?.visibility || projectView.value?.sharing?.accessMode
+  const vis =
+    projectView.value?.sharing?.preview?.mode ||
+    projectView.value?.sharing?.visibility ||
+    projectView.value?.sharing?.accessMode
   if (vis === 'public') return 'Public'
   if (vis === 'restricted') return 'Restricted'
   return 'Workspace'
@@ -44,12 +65,16 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const view = await getProjectView(props.api.ctx, targetProject)
+    const [viewRes] = await Promise.allSettled([
+      getProjectView(props.api.ctx, targetProject),
+      loadAuthentication(targetProject),
+    ])
     if (serial !== loadSerial || props.projectName !== targetProject) return
-    projectView.value = view
-  } catch (err) {
-    if (serial !== loadSerial || props.projectName !== targetProject) return
-    error.value = err instanceof Error ? err.message : 'Could not load project integration status.'
+    if (viewRes.status === 'fulfilled') {
+      projectView.value = viewRes.value
+    } else {
+      error.value = viewRes.reason instanceof Error ? viewRes.reason.message : 'Could not load project integration status.'
+    }
   } finally {
     if (serial === loadSerial && props.projectName === targetProject) {
       loading.value = false
@@ -59,6 +84,7 @@ async function load(): Promise<void> {
 
 watch(() => props.projectName, () => {
   loadSerial++
+  resetAuthentication()
   loading.value = false
   error.value = ''
   projectView.value = null
@@ -111,9 +137,22 @@ watch([() => props.projectName, () => props.active], ([name, active]) => {
         <div class="agents-project-kv__row">
           <div>
             <strong>Railgrid SSO Identity</strong>
-            <p class="muted agents-kv-sub">Forwards authenticated workspace identity headers to {{ projectName }} routes.</p>
+            <p class="muted agents-kv-sub">{{ authSubtitle }}</p>
           </div>
-          <StatusBadge :status="ssoEnabled ? 'ACTIVE' : 'DISABLED'" :tone="ssoEnabled ? 'success' : 'muted'" />
+          <div class="agents-project-kv__controls">
+            <StatusBadge :status="authBadge.label" :tone="authBadge.tone" />
+            <button
+              v-if="authentication"
+              type="button"
+              class="k-btn k-btn--sm"
+              :class="authentication.enabled ? 'k-btn--ghost' : 'k-btn--primary'"
+              :disabled="!canToggleAuth"
+              @click="toggleAuthentication"
+            >
+              <Loader2 v-if="togglingAuth" class="k-spin" :size="13" aria-hidden="true" />
+              <span>{{ togglingAuth ? 'Saving…' : authentication.enabled ? 'Disable' : 'Enable' }}</span>
+            </button>
+          </div>
         </div>
         <div class="agents-project-kv__row">
           <div>

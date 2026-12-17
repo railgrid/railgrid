@@ -91,8 +91,12 @@ import {
   clearSessionProjectCache,
   hasNewProjectDraftHandoff,
   isSessionProjectUnlinked,
+  normalizeProjectList,
   resolveSessionProject,
+  resolveSessionProjects,
   setSessionProjectCache,
+  setSessionProjectsCache,
+  settleSessionUnlinkCache,
   syncSessionProjectFromServer,
   takeNewProjectDraftHandoff,
   takePendingProjectHandoff,
@@ -636,10 +640,26 @@ const groupedActive = computed(() => {
   folderRevision.value
   return groupAggregateThreadsByMode(unpinnedActive.value, props.api.cluster, allFolderNames.value, sidebarPrefs.value.groupBy, {
     includeEmptyFolders: !archivedOnly.value && !unreadOnly.value && !searchQuery.value.trim() && !agentFilter.value,
+    workspaceProjects: projectsList.value.map(p => p.name),
     sortBy: sidebarPrefs.value.sortBy,
     manualOrder: manualThreadOrder.value,
   })
 })
+
+function projectDisplayTitle(projectName: string): string {
+  const clean = projectName.trim()
+  if (!clean) return ''
+  const obj = projectsList.value.find(p => p.name === clean)
+  return obj?.displayName?.trim() || clean
+}
+
+function isEntryActiveInGroup(entry: AggregateThread, group: ThreadFolderGroup): boolean {
+  if (activeSessionID.value !== entry.session.id || activeAgent.value !== entry.agentName) return false
+  if (group.kind !== 'project') return true
+  const projects = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
+  if (projects.length <= 1) return true
+  return activeProjectName.value === group.label
+}
 
 function entrySubtitleLabel(entry: AggregateThread): string {
   const proj = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
@@ -806,8 +826,12 @@ async function dropThreadOnGroup(
   }
 
   const actualGroupKey = entryProjectOrFolderGroupKey(entry)
+  const entryProjects = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
+  const alreadyInTargetGroup = group.kind === 'project'
+    ? entryProjects.includes(group.label)
+    : actualGroupKey === group.key
   let moveTarget: MoveThreadTarget | null = null
-  if ((group.kind === 'folder' || group.kind === 'project' || group.kind === 'none') && actualGroupKey !== group.key) {
+  if ((group.kind === 'folder' || group.kind === 'project' || group.kind === 'none') && !alreadyInTargetGroup) {
     if (group.kind === 'folder') moveTarget = { kind: 'folder', name: group.label }
     else if (group.kind === 'project') moveTarget = { kind: 'project', name: group.label }
     else if (group.kind === 'none') moveTarget = { kind: 'none' }
@@ -1046,29 +1070,37 @@ async function moveThread(entry: AggregateThread, target: MoveThreadTarget): Pro
   const key = threadKey(entry.agentName, entry.session.id)
   if (actioningKey.value) return false
   const cluster = props.api.cluster
-  const resolvedProject = resolveSessionProject(cluster, entry.agentName, entry.session)
+  const resolvedProjects = resolveSessionProjects(cluster, entry.agentName, entry.session)
+  const resolvedProject = resolvedProjects[0] ?? null
   const resolvedFolder = resolveSessionFolder(cluster, entry.agentName, entry.session)
   const wasProjectUnlinked = isSessionProjectUnlinked(cluster, entry.agentName, entry.session)
   const nextSettings = buildMoveSessionSettings(entry.session, resolvedProject, target)
   const wasActive = activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName
+  const prevAnchoredProject = anchoredProjectName.value
   const prevSessionProject = sessionProjectName.value
+  const prevSessionProjects = [...sessionProjects.value]
   if (target.kind === 'project') {
-    setSessionProjectCache(cluster, entry.agentName, entry.session.id, target.name)
+    setSessionProjectsCache(cluster, entry.agentName, entry.session.id, [target.name])
     setSessionFolderCache(cluster, entry.agentName, entry.session.id, null)
   } else if (target.kind === 'folder') {
-    if (resolvedProject) setSessionProjectCache(cluster, entry.agentName, entry.session.id, null)
+    if (resolvedProject) setSessionProjectsCache(cluster, entry.agentName, entry.session.id, null)
     setSessionFolderCache(cluster, entry.agentName, entry.session.id, target.name)
   } else {
-    if (resolvedProject) setSessionProjectCache(cluster, entry.agentName, entry.session.id, null)
+    if (resolvedProject) setSessionProjectsCache(cluster, entry.agentName, entry.session.id, null)
     setSessionFolderCache(cluster, entry.agentName, entry.session.id, null)
   }
   if (wasActive) {
+    anchoredProjectName.value = target.kind === 'project' ? target.name : ''
     sessionProjectName.value = target.kind === 'project' ? target.name : ''
+    sessionProjects.value = target.kind === 'project' ? [target.name] : []
   }
   actioningKey.value = key
   try {
     const updated = await props.api.editSession(entry.agentName, { sessionID: entry.session.id, settings: nextSettings })
     if (unmounted || props.api.cluster !== cluster) return false
+    if (target.kind !== 'project') {
+      settleSessionUnlinkCache(cluster, entry.agentName, entry.session.id)
+    }
     replaceEntryRecord(entry.agentName, updated)
     toast(
       'ok',
@@ -1080,12 +1112,14 @@ async function moveThread(entry: AggregateThread, target: MoveThreadTarget): Pro
     )
     return true
   } catch (error) {
-    if (resolvedProject) setSessionProjectCache(cluster, entry.agentName, entry.session.id, resolvedProject)
-    else if (wasProjectUnlinked) setSessionProjectCache(cluster, entry.agentName, entry.session.id, null)
+    if (resolvedProjects.length) setSessionProjectsCache(cluster, entry.agentName, entry.session.id, resolvedProjects)
+    else if (wasProjectUnlinked) setSessionProjectsCache(cluster, entry.agentName, entry.session.id, null)
     else clearSessionProjectCache(cluster, entry.agentName, entry.session.id)
     setSessionFolderCache(cluster, entry.agentName, entry.session.id, resolvedFolder || null)
     if (wasActive && props.api.cluster === cluster && activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+      anchoredProjectName.value = prevAnchoredProject
       sessionProjectName.value = prevSessionProject
+      sessionProjects.value = prevSessionProjects
     }
     if (!unmounted) toast('error', `Could not move thread: ${(error as Error).message}`)
     return false
@@ -1434,10 +1468,13 @@ const activeAgentDisplayName = computed(() => {
 const activeSessionID = computed(() => props.threadId || '')
 const pendingFolder = ref('')
 const pendingProject = ref('')
+const anchoredProjectName = ref('')
 const sessionProjectName = ref('')
+const sessionProjects = ref<string[]>([])
 const projectRefreshTick = ref(0)
 const shareDialogOpen = ref(false)
 const activeProjectName = computed(() => {
+  if (anchoredProjectName.value) return anchoredProjectName.value
   if (sessionProjectName.value) return sessionProjectName.value
   if (!activeSessionID.value && pendingProject.value) return pendingProject.value
   if (selectedEntry.value) {
@@ -1448,6 +1485,25 @@ const activeProjectName = computed(() => {
 const activeProject = computed(() =>
   activeProjectName.value ? projectsList.value.find(p => p.name === activeProjectName.value) : undefined,
 )
+const activeLinkedProjects = computed(() => {
+  const fromEntry = selectedEntry.value
+    ? resolveSessionProjects(props.api.cluster, selectedEntry.value.agentName, selectedEntry.value.session)
+    : []
+  return normalizeProjectList([
+    ...sessionProjects.value,
+    ...fromEntry,
+  ])
+})
+const activeThreadProjects = computed(() => {
+  const names = normalizeProjectList([
+    ...activeLinkedProjects.value,
+    ...(activeProjectName.value ? [activeProjectName.value] : []),
+  ])
+  return names.map(name => ({
+    name,
+    project: projectsList.value.find(p => p.name === name),
+  }))
+})
 
 async function assignSessionFolder(agentName: string, session: Session, folderName: string): Promise<void> {
   const clean = folderName.trim()
@@ -1495,13 +1551,18 @@ watch(
   { immediate: true },
 )
 
-function selectThread(entry: AggregateThread): void {
+let preserveAnchoredOnNextNav = false
+function selectThread(entry: AggregateThread, projectContext = ''): void {
   const alreadyActive = activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName
+  const anchor = projectContext.trim()
   pendingFolder.value = ''
   pendingProject.value = ''
-  sessionProjectName.value = resolveSessionProject(props.api.cluster, entry.agentName, entry.session) || ''
+  anchoredProjectName.value = anchor
+  sessionProjects.value = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
+  sessionProjectName.value = sessionProjects.value[0] || ''
   if (mobileViewport.value || (narrowViewport.value && !alreadyActive)) railOpen.value = false
   if (!alreadyActive) {
+    if (anchor) preserveAnchoredOnNextNav = true
     emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
   }
 }
@@ -1511,7 +1572,9 @@ let preservePendingOnNextNav = false
 function startNewThread(presetFolder = ''): void {
   pendingProject.value = ''
   pendingFolder.value = presetFolder
+  anchoredProjectName.value = ''
   sessionProjectName.value = ''
+  sessionProjects.value = []
   if (agentFilter.value) composeAgent.value = agentFilter.value
   if (narrowViewport.value) railOpen.value = false
   if (props.threadId) {
@@ -1528,23 +1591,33 @@ watch(
     const [prevAgent, prevThreadID] = prev ?? [undefined, undefined]
     const preservePending = preservePendingOnNextNav
     preservePendingOnNextNav = false
+    const preserveAnchored = preserveAnchoredOnNextNav
+    preserveAnchoredOnNextNav = false
     const routeChanged = Boolean(prev) && (nextAgent !== prevAgent || nextThreadID !== prevThreadID)
     if (!preservePending && routeChanged) {
       pendingProject.value = ''
       pendingFolder.value = ''
     }
     if (routeChanged && nextThreadID !== prevThreadID) {
-      sessionProjectName.value = nextThreadID && selectedEntry.value
-        ? (resolveSessionProject(props.api.cluster, selectedEntry.value.agentName, selectedEntry.value.session) || '')
-        : ''
+      if (!preserveAnchored) anchoredProjectName.value = ''
+      sessionProjects.value = nextThreadID && selectedEntry.value
+        ? resolveSessionProjects(props.api.cluster, selectedEntry.value.agentName, selectedEntry.value.session)
+        : []
+      sessionProjectName.value = sessionProjects.value[0] || ''
     } else if (!nextThreadID && routeChanged) {
+      if (!preserveAnchored) anchoredProjectName.value = ''
       sessionProjectName.value = ''
+      sessionProjects.value = []
     }
     if (nextAgent && !nextThreadID) {
       agentFilter.value = nextAgent
       composeAgent.value = nextAgent
       userPickedComposeAgent.value = true
-      if (!preservePending) sessionProjectName.value = ''
+      if (!preservePending) {
+        if (!preserveAnchored) anchoredProjectName.value = ''
+        sessionProjectName.value = ''
+        sessionProjects.value = []
+      }
       try { localStorage.setItem(lastUsedAgentKey.value, nextAgent) } catch { /* ignore */ }
     } else if (!nextAgent && !nextThreadID && (prevAgent || prevThreadID)) {
       agentFilter.value = ''
@@ -1589,7 +1662,9 @@ function startNewAgentThread(agentName: string): void {
   if (!agentName) return
   pendingProject.value = ''
   pendingFolder.value = ''
+  anchoredProjectName.value = ''
   sessionProjectName.value = ''
+  sessionProjects.value = []
   composeAgent.value = agentName
   userPickedComposeAgent.value = true
   try { localStorage.setItem(lastUsedAgentKey.value, agentName) } catch { /* ignore */ }
@@ -1604,11 +1679,14 @@ function startNewAgentThread(agentName: string): void {
 function startNewProjectThread(projectName: string): void {
   pendingProject.value = projectName
   pendingFolder.value = ''
+  anchoredProjectName.value = projectName
   sessionProjectName.value = ''
+  sessionProjects.value = []
   if (agentFilter.value) composeAgent.value = agentFilter.value
   if (narrowViewport.value) railOpen.value = false
   if (props.threadId) {
     preservePendingOnNextNav = true
+    preserveAnchoredOnNextNav = true
     emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
   } else {
     chatRef.value?.startNewChat()
@@ -2374,9 +2452,19 @@ function onSessionProject(projectName: string): void {
   sessionProjectName.value = projectName
 }
 
+function onSessionProjects(projects: string[]): void {
+  const next = normalizeProjectList(projects)
+  sessionProjects.value = next
+  sessionProjectName.value = next[0] || ''
+}
+
 function onProjectBound(projectName: string): void {
   pendingProject.value = ''
+  anchoredProjectName.value = projectName
   sessionProjectName.value = projectName
+  if (projectName && !sessionProjects.value.includes(projectName)) {
+    sessionProjects.value = normalizeProjectList([projectName, ...sessionProjects.value])
+  }
   if (projectName && !props.store.project(projectName)) void props.store.refresh('projects')
   if (activeSessionID.value && !activeEntries.value.some(e => e.session.id === activeSessionID.value)) {
     void loadAllThreads()
@@ -2387,6 +2475,15 @@ function onProjectUpdated(_projectName: string): void {
   projectRefreshTick.value++
 }
 
+function selectWorkbenchProject(projectName: string): void {
+  const clean = projectName.trim()
+  if (!clean) return
+  anchoredProjectName.value = clean
+  if (!props.store.project(clean)) {
+    void props.store.refresh('projects')
+  }
+}
+
 function openSkillsTab(skillID?: string): void {
   requestedSkill.value = skillID ? { id: skillID, nonce: ++skillRequestNonce } : null
   workbench.value = openAgentWorkbenchTab(workbench.value, 'skills')
@@ -2394,12 +2491,29 @@ function openSkillsTab(skillID?: string): void {
   ensureWorkbenchSurfaceMounted('skills')
 }
 
-function stripProjectFromEntries(targetID: string, agentName: string): void {
+function openProjectInWorkbench(projectName: string): void {
+  const clean = projectName.trim()
+  if (!clean) return
+  selectWorkbenchProject(clean)
+  workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForProject(workbench.value, 'preview'), 'preview')
+  workspaceOpen.value = true
+  ensureWorkbenchSurfaceMounted('preview')
+}
+
+function stripProjectFromEntries(targetID: string, agentName: string, projects: readonly string[] = []): void {
   const patch = (list: AggregateThread[]) => {
     const idx = list.findIndex(e => e.session.id === targetID && e.agentName === agentName)
     if (idx < 0) return
-    const nextSettings: Record<string, unknown> = { ...(list[idx].session.settings ?? {}), projectUnlinked: true }
-    delete nextSettings.project
+    const nextSettings: Record<string, unknown> = { ...(list[idx].session.settings ?? {}) }
+    if (projects.length) {
+      nextSettings.project = projects[0]
+      nextSettings.projects = [...projects]
+      delete nextSettings.projectUnlinked
+    } else {
+      nextSettings.projectUnlinked = true
+      delete nextSettings.project
+      delete nextSettings.projects
+    }
     list.splice(idx, 1, {
       ...list[idx],
       session: { ...list[idx].session, settings: nextSettings },
@@ -2412,11 +2526,32 @@ function stripProjectFromEntries(targetID: string, agentName: string): void {
 async function unlinkActiveProject(): Promise<void> {
   const targetID = activeSessionID.value
   const agentName = activeAgent.value
+  const currentActive = activeProjectName.value
+  const linked = activeLinkedProjects.value
+  if (currentActive && !linked.includes(currentActive)) {
+    anchoredProjectName.value = ''
+    return
+  }
+  if (linked.length > 1 && currentActive) {
+    const remaining = linked.filter(name => name !== currentActive)
+    anchoredProjectName.value = remaining[0] ?? ''
+    sessionProjectName.value = remaining[0] ?? ''
+    sessionProjects.value = remaining
+    if (targetID) {
+      loadSerial += 1
+      stripProjectFromEntries(targetID, agentName, remaining)
+      await chatRef.value?.setSessionProjects(remaining)
+      void loadAllThreads()
+    }
+    return
+  }
   pendingProject.value = ''
+  anchoredProjectName.value = ''
   sessionProjectName.value = ''
+  sessionProjects.value = []
   if (targetID) {
     loadSerial += 1
-    stripProjectFromEntries(targetID, agentName)
+    stripProjectFromEntries(targetID, agentName, [])
     await chatRef.value?.setSessionProject(null)
     void loadAllThreads()
   }
@@ -2853,12 +2988,14 @@ function isGroupExpanded(key: string): boolean {
           :pending-project="pendingProject || undefined"
           :pending-folder="pendingFolder || undefined"
           :projects="projectsList"
+          :active-project="activeProjectName || undefined"
           :readiness="readiness"
           :agent-choices="composerAgentChoices"
           :can-switch-agent="!activeSessionID"
           :allow-btw="Boolean(activeSessionID && activeAgent)"
           :side-question-count="activeSideQuestionCount"
           :can-open-ui-in-workbench="true"
+          :can-open-project-in-workbench="true"
           hide-rail
           @not-ready="rearmReadiness"
           @select-agent="selectComposeAgent"
@@ -2868,6 +3005,7 @@ function isGroupExpanded(key: string): boolean {
           @session-updated="onSessionUpdated"
           @visibility-state="activeChatVisibility = $event.visibility"
           @session-project="onSessionProject"
+          @session-projects="onSessionProjects"
           @project-bound="onProjectBound"
           @project-updated="onProjectUpdated"
           @navigate="handleChatNavigate"
@@ -2875,6 +3013,7 @@ function isGroupExpanded(key: string): boolean {
           @invoke-btw="openNewSideQuestion"
           @side-question-quote="openSideQuestionWithQuote"
           @open-ui="openUIMock"
+          @open-project="openProjectInWorkbench"
           @ui-artifacts-change="onUIArtifactsChange"
           @open-subagent="openSubagentByID"
           @subagents-change="onSubagentsChange"
@@ -3148,25 +3287,35 @@ function isGroupExpanded(key: string): boolean {
                         <Users v-else-if="group.kind === 'visibility' && group.visibility === 'shared'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <Lock v-else-if="group.kind === 'visibility'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <Folder v-else class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
-                        <span class="k-ai-conversation-rail__project-name">{{ group.label }}</span>
+                        <span class="k-ai-conversation-rail__project-name">{{ group.kind === 'project' ? projectDisplayTitle(group.label) : group.label }}</span>
+                      </button>
+                      <button
+                        v-if="group.kind === 'project'"
+                        type="button"
+                        class="k-ai-conversation-rail__project-add"
+                        :title="`Open ${projectDisplayTitle(group.label)} workbench`"
+                        :aria-label="`Open ${projectDisplayTitle(group.label)} workbench`"
+                        @click.stop="openProjectInWorkbench(group.label)"
+                      >
+                        <AppWindow :size="13" :stroke-width="1.75" aria-hidden="true" />
                       </button>
                       <button
                         v-if="group.kind === 'project' || group.kind === 'folder' || group.kind === 'agent'"
                         type="button"
                         class="k-ai-conversation-rail__project-add"
-                        :title="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.label}`"
-                        :aria-label="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.label}`"
+                        :title="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.kind === 'project' ? projectDisplayTitle(group.label) : group.label}`"
+                        :aria-label="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.kind === 'project' ? projectDisplayTitle(group.label) : group.label}`"
                         @click="group.kind === 'project' ? startNewProjectThread(group.label) : group.kind === 'agent' ? startNewAgentThread(group.agentName || '') : startNewThread(group.label)"
                       >
                         <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
                       </button>
                     </div>
-                    <p v-if="(group.kind === 'flat' || !collapsedGroups[group.key]) && !group.items.length" class="agents-threads-group-empty">Empty folder</p>
+                    <p v-if="(group.kind === 'flat' || !collapsedGroups[group.key]) && !group.items.length" class="agents-threads-group-empty">{{ group.kind === 'project' ? 'No threads yet' : 'Empty folder' }}</p>
                     <ul v-else-if="group.kind === 'flat' || !collapsedGroups[group.key]" class="is-grouped" :aria-label="group.label">
                       <li v-for="entry in visibleGroupItems(group)" :key="`${entry.agentName}:${entry.session.id}`">
                         <ThreadRailItem
                           :entry="entry"
-                          :active="activeSessionID === entry.session.id && activeAgent === entry.agentName"
+                          :active="isEntryActiveInGroup(entry, group)"
                           :running="isEntryRunning(entry)"
                           :pinned="false"
                           :unread="unreadKeySet.has(threadKey(entry.agentName, entry.session.id))"
@@ -3184,7 +3333,7 @@ function isGroupExpanded(key: string): boolean {
                           draggable
                           :dragging="draggedThreadKey === threadKey(entry.agentName, entry.session.id)"
                           :drop-placement="dropRowGroupKey === group.key && dropRowKey === threadKey(entry.agentName, entry.session.id) ? dropRowPlacement : null"
-                          @select="selectThread(entry)"
+                          @select="selectThread(entry, group.kind === 'project' ? group.label : '')"
                           @quick-archive="toggleArchiveThread(entry)"
                           @open-menu="openRowMenu(entry, $event)"
                           @open-context-menu="openRowContextMenu(entry, $event)"
@@ -3256,7 +3405,10 @@ function isGroupExpanded(key: string): boolean {
               v-if="activeProjectName"
               :project-name="activeProjectName"
               :project="activeProject"
+              :projects="activeThreadProjects"
+              :can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName))"
               @open-project="emit('navigate', { kind: 'project', name: activeProjectName })"
+              @select-project="selectWorkbenchProject"
               @share="shareDialogOpen = true"
               @unlink="unlinkActiveProject"
             />
@@ -3549,11 +3701,13 @@ function isGroupExpanded(key: string): boolean {
                 :side-question="tab.sideQuestion"
                 :side-question-visibility="activeSessionVisibility"
                 :draft-scope-suffix="tab.sideQuestion.draftKey"
+                :can-open-project-in-workbench="true"
                 @not-ready="rearmReadiness"
                 @session-created="onSideQuestionSessionCreated(tab.id, $event)"
                 @session-change="onSideQuestionSessionChange(tab.id, $event)"
                 @navigate="handleChatNavigate"
                 @open-skills="openSkillsTab"
+                @open-project="openProjectInWorkbench"
                 @turn-notification="handleThreadNotification"
                 @turn-status="onAgentTurnStatus"
               />

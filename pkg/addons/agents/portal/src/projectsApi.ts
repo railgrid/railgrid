@@ -124,7 +124,13 @@ export interface ProjectView extends ProjectSummary {
     commits?: ProjectCommit[]
     commitsError?: string
   }
-  sharing?: { visibility?: string; accessMode?: string; publicURL?: string; railgridAuth?: boolean }
+  sharing?: {
+    preview?: { mode?: string }
+    publishing?: { mode?: string }
+    visibility?: string
+    accessMode?: string
+    publicURL?: string
+  }
   thumbnail?: ProjectThumbnail
 }
 
@@ -170,10 +176,78 @@ export interface ProjectPromotion {
     status?: string
     outputs?: { url?: string }
   }
-  railgridAuth?: boolean
   customDomain?: string
   edgeAvailable?: boolean
   commitSHA?: string
+}
+
+export interface ProjectAuthenticationEnvironment {
+  environment: string
+  instance: string
+  runtimeExists: boolean
+  configured: boolean
+  runtimeReady: boolean
+  reason?: string
+  message?: string
+}
+
+export interface ProjectAuthentication {
+  enabled: boolean
+  supported: boolean
+  supportReason: string
+  supportMessage?: string
+  environments?: ProjectAuthenticationEnvironment[]
+  applicationVerified?: boolean
+  message?: string
+  appId?: string
+}
+
+export interface ProjectAuthenticationView {
+  badge: { label: string; tone: 'success' | 'warning' | 'muted' }
+  subtitle: string
+  canToggle: boolean
+}
+
+export function describeProjectAuthentication(
+  auth: ProjectAuthentication | null,
+  opts: { loading: boolean; error: string; toggling: boolean },
+): ProjectAuthenticationView {
+  let badge: { label: string; tone: 'success' | 'warning' | 'muted' }
+  const envs = auth?.environments ?? []
+  if (!auth) {
+    badge = { label: opts.loading ? 'LOADING' : 'UNKNOWN', tone: 'muted' }
+  } else if (auth.enabled) {
+    if (envs.some(env => env.runtimeExists && Boolean(env.message))) {
+      badge = { label: 'ATTENTION', tone: 'warning' }
+    } else if (envs.some(env => env.runtimeExists && !env.runtimeReady)) {
+      badge = { label: 'CONFIGURING', tone: 'warning' }
+    } else {
+      badge = { label: 'ENABLED', tone: 'success' }
+    }
+  } else if (!auth.supported) {
+    badge = { label: 'UNAVAILABLE', tone: 'muted' }
+  } else {
+    badge = { label: 'OFF', tone: 'muted' }
+  }
+
+  let subtitle = 'Sign users in through Railgrid and forward verified identity headers to app routes.'
+  if (opts.error) {
+    subtitle = opts.error
+  } else if (!auth) {
+    subtitle = 'Checking Railgrid Auth status…'
+  } else if (!auth.enabled && !auth.supported) {
+    subtitle = auth.supportMessage || 'This project template does not support Railgrid Auth.'
+  } else if (auth.enabled) {
+    const blocked = envs.find(env => env.runtimeExists && Boolean(env.message))
+    if (blocked?.message) {
+      subtitle = blocked.message
+    } else if (envs.some(env => env.runtimeExists && !env.runtimeReady)) {
+      subtitle = 'Railgrid Auth is enabled; updating runtime configuration…'
+    }
+  }
+
+  const canToggle = Boolean(auth && !opts.toggling && (auth.enabled || auth.supported))
+  return { badge, subtitle, canToggle }
 }
 
 export interface ProjectPromoteResult {
@@ -476,5 +550,20 @@ export async function promoteProject(ctx: RailgridContext, name: string, commitS
   return callVerb<ProjectPromoteResult>(ctx, 'projects', name, 'promote', {
     method: 'POST',
     input,
+  })
+}
+
+export async function getProjectAuthentication(ctx: RailgridContext, name: string): Promise<ProjectAuthentication> {
+  return callVerb<ProjectAuthentication>(ctx, 'projects', name, 'authentication')
+}
+
+export async function setProjectAuthentication(
+  ctx: RailgridContext,
+  name: string,
+  enabled: boolean,
+): Promise<ProjectAuthentication> {
+  return callVerb<ProjectAuthentication>(ctx, 'projects', name, 'authentication', {
+    method: 'POST',
+    input: { enabled },
   })
 }

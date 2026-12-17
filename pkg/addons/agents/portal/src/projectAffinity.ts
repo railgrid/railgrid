@@ -12,38 +12,118 @@ export const affinityRevision = ref(0)
 
 // In-memory cache keyed by `${cluster}\0${agentName}\0${sessionID}` holds optimistic
 // updates and hydrated affinities until the sessions list reflects edit-session.
-const sessionProjectCache = new Map<string, string>()
+// An empty array [] is an explicit unlink tombstone.
+const sessionProjectsCache = new Map<string, string[]>()
+// Tracks unlinks whose edit-session write has not yet been confirmed by the server
+// so stale listSessions poll responses cannot restore the just-unlinked project.
+const pendingLocalUnlinks = new Set<string>()
 
 function cacheKey(cluster: string, agentName: string, sessionID: string): string {
   return `${cluster}\0${agentName}\0${sessionID}`
 }
 
-export function setSessionProjectCache(cluster: string, agentName: string, sessionID: string, projectName: string | null): void {
+export function normalizeProjectList(projects: readonly unknown[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of projects) {
+    if (typeof raw !== 'string') continue
+    const clean = raw.trim()
+    if (!clean || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+  }
+  return out
+}
+
+export function sameProjectList(a: readonly string[] | undefined, b: readonly string[]): boolean {
+  if (!a || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function writeSessionProjectsCache(key: string, next: string[]): void {
+  const prev = sessionProjectsCache.get(key)
+  if (sameProjectList(prev, next)) return
+  sessionProjectsCache.set(key, next)
+  affinityRevision.value++
+}
+
+export function setSessionProjectsCache(
+  cluster: string,
+  agentName: string,
+  sessionID: string,
+  projects: readonly string[] | null,
+): void {
   if (!cluster || !agentName || !sessionID) return
   const key = cacheKey(cluster, agentName, sessionID)
+  const next = projects ? normalizeProjectList(projects) : []
+  if (next.length === 0) pendingLocalUnlinks.add(key)
+  else pendingLocalUnlinks.delete(key)
+  writeSessionProjectsCache(key, next)
+}
+
+export function settleSessionUnlinkCache(cluster: string, agentName: string, sessionID: string): void {
+  if (!cluster || !agentName || !sessionID) return
+  pendingLocalUnlinks.delete(cacheKey(cluster, agentName, sessionID))
+}
+
+export function addSessionProjectCache(
+  cluster: string,
+  agentName: string,
+  sessionID: string,
+  projectName: string,
+  baseProjects: readonly string[] = [],
+): string[] {
+  const clean = projectName.trim()
+  if (!cluster || !agentName || !sessionID || !clean) {
+    return normalizeProjectList(baseProjects)
+  }
+  const current = sessionProjectsCache.get(cacheKey(cluster, agentName, sessionID)) ?? baseProjects
+  const next = normalizeProjectList([clean, ...current])
+  setSessionProjectsCache(cluster, agentName, sessionID, next)
+  return next
+}
+
+export function setSessionProjectCache(cluster: string, agentName: string, sessionID: string, projectName: string | null): void {
+  if (!cluster || !agentName || !sessionID) return
   const clean = projectName?.trim() || ''
-  if (sessionProjectCache.get(key) === clean) return
-  sessionProjectCache.set(key, clean)
-  affinityRevision.value++
+  if (!clean) {
+    setSessionProjectsCache(cluster, agentName, sessionID, null)
+    return
+  }
+  const existing = sessionProjectsCache.get(cacheKey(cluster, agentName, sessionID)) ?? []
+  setSessionProjectsCache(cluster, agentName, sessionID, [clean, ...existing])
 }
 
 export function clearSessionProjectCache(cluster: string, agentName: string, sessionID: string): void {
   if (!cluster || !agentName || !sessionID) return
   const key = cacheKey(cluster, agentName, sessionID)
-  if (!sessionProjectCache.delete(key)) return
+  pendingLocalUnlinks.delete(key)
+  if (!sessionProjectsCache.delete(key)) return
   affinityRevision.value++
 }
 
-export function getSessionProjectCache(cluster: string, agentName: string, sessionID: string): string | null {
+export function getSessionProjectsCache(cluster: string, agentName: string, sessionID: string): string[] {
   affinityRevision.value
-  if (!cluster || !agentName || !sessionID) return null
-  return sessionProjectCache.get(cacheKey(cluster, agentName, sessionID)) || null
+  if (!cluster || !agentName || !sessionID) return []
+  return [...(sessionProjectsCache.get(cacheKey(cluster, agentName, sessionID)) ?? [])]
+}
+
+export function getSessionProjectCache(cluster: string, agentName: string, sessionID: string): string | null {
+  return getSessionProjectsCache(cluster, agentName, sessionID)[0] ?? null
+}
+
+export function projectsFromSession(session?: Pick<Session, 'settings'> | null): string[] {
+  if (session?.settings?.projectUnlinked === true) return []
+  const primary = typeof session?.settings?.project === 'string' ? [session.settings.project] : []
+  const list = Array.isArray(session?.settings?.projects) ? session.settings.projects : []
+  return normalizeProjectList([...primary, ...list])
 }
 
 export function projectFromSession(session?: Pick<Session, 'settings'> | null): string | null {
-  if (session?.settings?.projectUnlinked === true) return null
-  const raw = session?.settings?.project
-  return typeof raw === 'string' && raw.trim() ? raw.trim() : null
+  return projectsFromSession(session)[0] ?? null
 }
 
 export function isSessionProjectUnlinked(
@@ -54,7 +134,8 @@ export function isSessionProjectUnlinked(
   affinityRevision.value
   if (session?.settings?.projectUnlinked === true) return true
   if (!cluster || !agentName || !session?.id) return false
-  return sessionProjectCache.get(cacheKey(cluster, agentName, session.id)) === ''
+  const cached = sessionProjectsCache.get(cacheKey(cluster, agentName, session.id))
+  return cached !== undefined && cached.length === 0
 }
 
 export function syncSessionProjectFromServer(
@@ -63,14 +144,28 @@ export function syncSessionProjectFromServer(
   session?: Pick<Session, 'id' | 'settings'> | null,
 ): void {
   if (!cluster || !agentName || !session?.id) return
+  const key = cacheKey(cluster, agentName, session.id)
   if (session.settings?.projectUnlinked === true) {
-    setSessionProjectCache(cluster, agentName, session.id, null)
+    pendingLocalUnlinks.delete(key)
+    writeSessionProjectsCache(key, [])
     return
   }
-  const proj = projectFromSession(session)
-  if (proj && sessionProjectCache.get(cacheKey(cluster, agentName, session.id)) !== '') {
-    setSessionProjectCache(cluster, agentName, session.id, proj)
+  const serverProjects = projectsFromSession(session)
+  if (serverProjects.length > 0 && !pendingLocalUnlinks.has(key)) {
+    writeSessionProjectsCache(key, serverProjects)
   }
+}
+
+export function resolveSessionProjects(
+  cluster: string,
+  agentName: string,
+  session: Pick<Session, 'id' | 'settings'> | null | undefined,
+): string[] {
+  affinityRevision.value
+  if (!session?.id) return []
+  const cached = sessionProjectsCache.get(cacheKey(cluster, agentName, session.id))
+  if (cached !== undefined) return [...cached]
+  return projectsFromSession(session)
 }
 
 export function resolveSessionProject(
@@ -78,20 +173,16 @@ export function resolveSessionProject(
   agentName: string,
   session: Pick<Session, 'id' | 'settings'> | null | undefined,
 ): string | null {
-  affinityRevision.value
-  if (!session?.id) return null
-  const cached = sessionProjectCache.get(cacheKey(cluster, agentName, session.id))
-  if (cached !== undefined) return cached || null
-  return projectFromSession(session)
+  return resolveSessionProjects(cluster, agentName, session)[0] ?? null
 }
 
 export function listAffinityEntries(cluster: string, agentName: string): Record<string, string> {
   affinityRevision.value
   const out: Record<string, string> = {}
   const prefix = `${cluster}\0${agentName}\0`
-  for (const [key, value] of sessionProjectCache.entries()) {
-    if (key.startsWith(prefix) && value) {
-      out[key.slice(prefix.length)] = value
+  for (const [key, value] of sessionProjectsCache.entries()) {
+    if (key.startsWith(prefix) && value.length > 0) {
+      out[key.slice(prefix.length)] = value[0]
     }
   }
   return out
@@ -106,7 +197,7 @@ export function latestSessionForProject(
   const ordered = [...sessions].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
   for (const session of ordered) {
     if (session.settings?.kind === 'side-question') continue
-    if (resolveSessionProject(cluster, agentName, session) === projectName) return session.id
+    if (resolveSessionProjects(cluster, agentName, session).includes(projectName)) return session.id
   }
   return null
 }
@@ -203,6 +294,7 @@ const APPS_MUTATING_TOOLS = new Set([
   'sync_development',
   'restart_development',
   'promote_project',
+  'exec_development',
 ])
 
 const APPS_READ_PROJECT_TOOLS = new Set([

@@ -29,10 +29,21 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 )
 
-// onTurnEnd names an untitled interactive session once its first turn finishes.
-// Only completed turns ask a model for a title; failed or interrupted turns
-// fall back directly to the opening line without invoking a model.
-func (a *Adapter) onTurnEnd(_ context.Context, session assistant.Session, turn assistant.Turn) {
+// onTurnEnd reconciles session project affinity and serves as a fallback to
+// title any interactive session still untitled when a turn ends. Model-backed
+// runtimes already schedule background model titling when a turn begins in
+// prepare() so titles appear while the turn is running (even if that turn
+// later fails); harness-backed runtimes fall back to the opening line there.
+// Any turn still untitled by onTurnEnd uses the model only when completed,
+// falling back to the opening line if failed or interrupted.
+func (a *Adapter) onTurnEnd(ctx context.Context, session assistant.Session, turn assistant.Turn) {
+	a.syncSessionProjects(ctx, session, turn)
+	a.scheduleTitle(session, turn, turn.Status == assistant.TurnCompleted)
+}
+
+// scheduleTitle starts at most one background title job for an untitled
+// interactive session.
+func (a *Adapter) scheduleTitle(session assistant.Session, turn assistant.Turn, allowModel bool) {
 	if Background(turn.Trigger) || strings.TrimSpace(session.Title) != "" {
 		return
 	}
@@ -50,7 +61,6 @@ func (a *Adapter) onTurnEnd(_ context.Context, session assistant.Session, turn a
 	a.titleWG.Add(1)
 	a.titleMu.Unlock()
 
-	allowModel := turn.Status == assistant.TurnCompleted
 	go func() {
 		defer func() {
 			a.titleMu.Lock()

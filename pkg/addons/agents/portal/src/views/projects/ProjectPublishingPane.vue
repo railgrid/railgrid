@@ -14,6 +14,7 @@ import {
   type ProjectPromotion,
   type ProjectRelease,
 } from '../../projectsApi'
+import { useProjectAuthentication } from './useProjectAuthentication'
 import AgentsWorkbenchSection from '../AgentsWorkbenchSection.vue'
 
 const props = defineProps<{ api: ApiClient; projectName: string; active?: boolean }>()
@@ -32,6 +33,21 @@ let copyTimer: ReturnType<typeof setTimeout> | undefined
 const productionURL = computed(() => promotion.value?.production?.url || promotion.value?.production?.outputs?.url || '')
 const latestRelease = computed(() => releases.value.find(r => r.live) || releases.value[0] || null)
 const hasEdgeCapability = computed(() => promotion.value?.edgeAvailable === true || Boolean(promotion.value?.customDomain))
+
+const {
+  authentication,
+  authBadge,
+  authSubtitle,
+  canToggleAuth,
+  loadAuthentication,
+  resetAuthentication,
+  toggleAuthentication,
+  togglingAuth,
+} = useProjectAuthentication({
+  getCtx: () => props.api.ctx,
+  getProjectName: () => props.projectName,
+  loading,
+})
 
 function releaseTone(rel: ProjectRelease): 'success' | 'warning' | 'muted' {
   if (rel.live || rel.status?.toLowerCase() === 'ready' || rel.status?.toLowerCase() === 'live') return 'success'
@@ -67,6 +83,7 @@ async function load(): Promise<void> {
     const [promoRes, relRes] = await Promise.allSettled([
       getPromotion(props.api.ctx, targetProject),
       listReleases(props.api.ctx, targetProject),
+      loadAuthentication(targetProject),
     ])
     if (serial !== loadSerial || props.projectName !== targetProject) return
     if (promoRes.status === 'fulfilled') promotion.value = promoRes.value
@@ -100,6 +117,7 @@ async function deployProduction(): Promise<void> {
 
 watch(() => props.projectName, () => {
   loadSerial++
+  resetAuthentication()
   loading.value = false
   error.value = ''
   promotion.value = null
@@ -197,10 +215,11 @@ onBeforeUnmount(() => {
           </li>
         </ul>
       </AgentsWorkbenchSection>
+    </template>
 
       <AgentsWorkbenchSection
         title="Access &amp; custom domains"
-        description="Authentication enforcement and edge hostname routing for production traffic."
+        :description="`Authentication enforcement and edge hostname routing for ${projectName}.`"
       >
         <template #actions>
           <button type="button" class="k-btn k-btn--ghost" @click="emit('open-share')">Manage access</button>
@@ -210,12 +229,22 @@ onBeforeUnmount(() => {
           <div class="agents-project-kv__row">
             <div>
               <strong>Railgrid Auth (SSO)</strong>
-              <p class="muted agents-kv-sub">Require workspace sign-in before serving routes.</p>
+              <p class="muted agents-kv-sub">{{ authSubtitle }}</p>
             </div>
-            <StatusBadge
-              :status="promotion?.railgridAuth === false ? 'OFF' : 'ENABLED'"
-              :tone="promotion?.railgridAuth === false ? 'muted' : 'success'"
-            />
+            <div class="agents-project-kv__controls">
+              <StatusBadge :status="authBadge.label" :tone="authBadge.tone" />
+              <button
+                v-if="authentication"
+                type="button"
+                class="k-btn k-btn--sm"
+                :class="authentication.enabled ? 'k-btn--ghost' : 'k-btn--primary'"
+                :disabled="!canToggleAuth"
+                @click="toggleAuthentication"
+              >
+                <Loader2 v-if="togglingAuth" class="k-spin" :size="13" aria-hidden="true" />
+                <span>{{ togglingAuth ? 'Saving…' : authentication.enabled ? 'Disable' : 'Enable' }}</span>
+              </button>
+            </div>
           </div>
 
           <div v-if="hasEdgeCapability" class="agents-project-kv__row">
@@ -234,6 +263,5 @@ onBeforeUnmount(() => {
           message="Internal production deploys work without Edges. Enable the Edges capability to bind custom hostnames and public TLS."
         />
       </AgentsWorkbenchSection>
-    </template>
   </AIWorkbenchPane>
 </template>

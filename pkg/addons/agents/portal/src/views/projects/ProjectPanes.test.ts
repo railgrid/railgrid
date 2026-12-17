@@ -1,6 +1,7 @@
 import ts from 'typescript'
 import { computed, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
+import { useProjectAuthentication, type UseProjectAuthenticationOptions } from './useProjectAuthentication'
 import historySource from './ProjectHistoryPane.vue?raw'
 import integrationsSource from './ProjectIntegrationsPane.vue?raw'
 import publishingSource from './ProjectPublishingPane.vue?raw'
@@ -142,5 +143,253 @@ describe('Project workbench panes redesign', () => {
     expect(settingsSource).toContain('getProjectView')
     expect(publishingSource).toContain('agents-release-list')
     expect(integrationsSource).toContain('getProjectView')
+    expect(publishingSource).not.toContain('promotion?.railgridAuth')
+    expect(integrationsSource).not.toContain('sharing?.railgridAuth')
+    expect(publishingSource.indexOf('title="Access &amp; custom domains"')).toBeGreaterThan(
+      publishingSource.indexOf('</template>\n\n      <AgentsWorkbenchSection\n        title="Access &amp; custom domains"'),
+    )
+  })
+
+  it('ProjectPublishingPane reads real auth state and toggles via setProjectAuthentication', async () => {
+    const publishingScript = publishingSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiledPublishing = ts.transpileModule(
+      publishingScript.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    const props = reactive({
+      api: { ctx: { cluster: 'c1' } },
+      projectName: 'chicago-weather-hub',
+      active: true,
+    })
+
+    const getPromotion = vi.fn(async () => ({
+      template: 'application',
+      promotable: false,
+    }))
+    const listReleases = vi.fn(async () => [])
+    const getProjectAuthentication = vi.fn(async () => ({
+      enabled: false,
+      supported: true,
+      supportReason: 'supported',
+      environments: [{ environment: 'development', instance: 'chicago-weather-hub-dev', runtimeExists: true, configured: true, runtimeReady: true }],
+    }))
+    const setProjectAuthentication = vi.fn(async (_ctx: unknown, _name: string, enabled: boolean) => ({
+      enabled,
+      supported: true,
+      supportReason: 'supported',
+      environments: [{ environment: 'development', instance: 'chicago-weather-hub-dev', runtimeExists: true, configured: false, runtimeReady: false }],
+    }))
+    const toast = vi.fn()
+
+    const withAuthMocks = (opts: UseProjectAuthenticationOptions) =>
+      useProjectAuthentication({
+        ...opts,
+        getAuth: getProjectAuthentication as never,
+        setAuth: setProjectAuthentication as never,
+        notify: toast,
+      })
+
+    const state = new Function(
+      'computed', 'onBeforeUnmount', 'ref', 'watch',
+      'Check', 'Copy', 'ExternalLink', 'Loader2', 'RefreshCw', 'Rocket', 'Users',
+      'AITimestamp', 'AIWorkbenchPane', 'InlineNotification', 'StatusBadge',
+      'toast', 'getPromotion', 'listReleases', 'promoteProject',
+      'useProjectAuthentication', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
+      `${compiledPublishing}
+      return { authentication, authBadge, authSubtitle, canToggleAuth, error, load, toggleAuthentication }`,
+    )(
+      computed, () => {}, ref, watch,
+      {}, {}, {}, {}, {}, {}, {},
+      {}, {}, {}, {},
+      toast, getPromotion, listReleases, vi.fn(),
+      withAuthMocks, {}, () => props, () => vi.fn(),
+    )
+
+    await new Promise(r => setTimeout(r, 0))
+    expect(getProjectAuthentication).toHaveBeenCalledWith(props.api.ctx, 'chicago-weather-hub')
+    expect(state.authBadge.value).toEqual({ label: 'OFF', tone: 'muted' })
+    expect(state.canToggleAuth.value).toBe(true)
+
+    await state.toggleAuthentication()
+    expect(setProjectAuthentication).toHaveBeenCalledWith(props.api.ctx, 'chicago-weather-hub', true)
+    expect(state.authBadge.value).toEqual({ label: 'CONFIGURING', tone: 'warning' })
+    expect(toast).toHaveBeenCalledWith('ok', 'Railgrid Auth enabled. Runtime is updating.')
+
+    state.authentication.value = {
+      enabled: false,
+      supported: false,
+      supportReason: 'not_declared',
+      supportMessage: 'This template does not declare Railgrid Auth support.',
+      environments: [],
+    }
+    expect(state.authBadge.value).toEqual({ label: 'UNAVAILABLE', tone: 'muted' })
+    expect(state.canToggleAuth.value).toBe(false)
+    expect(state.authSubtitle.value).toBe('This template does not declare Railgrid Auth support.')
+
+    state.authentication.value = {
+      enabled: true,
+      supported: false,
+      supportReason: 'not_declared',
+      environments: [],
+    }
+    expect(state.canToggleAuth.value).toBe(true)
+
+    // Omitted environments array from the backend does not throw and keeps auth toggleable.
+    state.authentication.value = {
+      enabled: true,
+      supported: true,
+      supportReason: 'supported',
+    }
+    expect(state.authBadge.value).toEqual({ label: 'ENABLED', tone: 'success' })
+    expect(state.canToggleAuth.value).toBe(true)
+
+    // Promotion error leaves Railgrid Auth state loaded and toggleable.
+    getPromotion.mockRejectedValueOnce(new Error('Infrastructure required'))
+    await state.load()
+    expect(state.error.value).toBe('Infrastructure required')
+    expect(state.authentication.value?.enabled).toBe(false)
+    expect(state.canToggleAuth.value).toBe(true)
+
+    // In-flight load() resolving after toggleAuthentication() must not overwrite the toggled state.
+    let resolveStaleAuth!: (value: Awaited<ReturnType<typeof getProjectAuthentication>>) => void
+    getProjectAuthentication.mockImplementationOnce(
+      () => new Promise(resolve => { resolveStaleAuth = resolve }),
+    )
+    const pendingLoad = state.load()
+    await state.toggleAuthentication()
+    expect(state.authentication.value?.enabled).toBe(true)
+    resolveStaleAuth({
+      enabled: false,
+      supported: true,
+      supportReason: 'supported',
+      environments: [],
+    })
+    await pendingLoad
+    expect(state.authentication.value?.enabled).toBe(true)
+
+    // Reload started DURING an in-flight toggle must not discard the toggle POST result
+    // or overwrite it afterwards regardless of GET vs POST completion order.
+    let resolveSlowToggle!: (value: Awaited<ReturnType<typeof setProjectAuthentication>>) => void
+    setProjectAuthentication.mockImplementationOnce(
+      () => new Promise(resolve => { resolveSlowToggle = resolve }),
+    )
+    let resolveMidToggleGet!: (value: Awaited<ReturnType<typeof getProjectAuthentication>>) => void
+    getProjectAuthentication.mockImplementationOnce(
+      () => new Promise(resolve => { resolveMidToggleGet = resolve }),
+    )
+    const pendingToggle = state.toggleAuthentication()
+    const pendingMidLoad = state.load()
+    resolveMidToggleGet({
+      enabled: true,
+      supported: true,
+      supportReason: 'supported',
+      environments: [],
+    })
+    await Promise.resolve()
+    resolveSlowToggle({
+      enabled: false,
+      supported: true,
+      supportReason: 'supported',
+      environments: [],
+    })
+    await pendingToggle
+    await pendingMidLoad
+    expect(state.authentication.value?.enabled).toBe(false)
+
+    let resolveSecondToggle!: (value: Awaited<ReturnType<typeof setProjectAuthentication>>) => void
+    setProjectAuthentication.mockImplementationOnce(
+      () => new Promise(resolve => { resolveSecondToggle = resolve }),
+    )
+    let resolveLateMidGet!: (value: Awaited<ReturnType<typeof getProjectAuthentication>>) => void
+    getProjectAuthentication.mockImplementationOnce(
+      () => new Promise(resolve => { resolveLateMidGet = resolve }),
+    )
+    const pendingSecondToggle = state.toggleAuthentication()
+    const pendingLateMidLoad = state.load()
+    resolveSecondToggle({
+      enabled: true,
+      supported: true,
+      supportReason: 'supported',
+      environments: [],
+    })
+    await pendingSecondToggle
+    expect(state.authentication.value?.enabled).toBe(true)
+    resolveLateMidGet({
+      enabled: false,
+      supported: true,
+      supportReason: 'supported',
+      environments: [],
+    })
+    await pendingLateMidLoad
+    expect(state.authentication.value?.enabled).toBe(true)
+  })
+
+  it('ProjectIntegrationsPane reads real auth state and sharing.preview.mode', async () => {
+    const integrationsScript = integrationsSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiledIntegrations = ts.transpileModule(
+      integrationsScript.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    const props = reactive({
+      store: { toolConnections: { data: [] } },
+      api: { ctx: { cluster: 'c1' } },
+      projectName: 'chicago-weather-hub',
+      active: true,
+    })
+
+    const getProjectView = vi.fn(async () => ({
+      name: 'chicago-weather-hub',
+      displayName: 'Chicago Weather Hub',
+      createdAt: '',
+      sharing: { preview: { mode: 'public' } },
+    }))
+    const getProjectAuthentication = vi.fn(async () => ({
+      enabled: false,
+      supported: true,
+      supportReason: 'supported',
+      environments: [],
+    }))
+    const setProjectAuthentication = vi.fn(async () => ({
+      enabled: true,
+      supported: true,
+      supportReason: 'supported',
+      environments: [{ environment: 'development', instance: 'chicago-weather-hub-dev', runtimeExists: true, configured: true, runtimeReady: true }],
+    }))
+    const toast = vi.fn()
+
+    const withAuthMocks = (opts: UseProjectAuthenticationOptions) =>
+      useProjectAuthentication({
+        ...opts,
+        getAuth: getProjectAuthentication as never,
+        setAuth: setProjectAuthentication as never,
+        notify: toast,
+      })
+
+    const state = new Function(
+      'computed', 'ref', 'watch',
+      'Loader2', 'RefreshCw', 'Users', 'Wrench',
+      'AIWorkbenchPane', 'InlineNotification', 'StatusBadge',
+      'getProjectView', 'useProjectAuthentication',
+      'useStoreRevision', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
+      `${compiledIntegrations}
+      return { authentication, authBadge, canToggleAuth, visibilityLabel, toggleAuthentication }`,
+    )(
+      computed, ref, watch,
+      {}, {}, {}, {},
+      {}, {}, {},
+      getProjectView, withAuthMocks,
+      () => ref(0), {}, () => props, () => vi.fn(),
+    )
+
+    await new Promise(r => setTimeout(r, 0))
+    expect(getProjectAuthentication).toHaveBeenCalledWith(props.api.ctx, 'chicago-weather-hub')
+    expect(state.authBadge.value).toEqual({ label: 'OFF', tone: 'muted' })
+    expect(state.visibilityLabel.value).toBe('Public')
+
+    await state.toggleAuthentication()
+    expect(setProjectAuthentication).toHaveBeenCalledWith(props.api.ctx, 'chicago-weather-hub', true)
+    expect(state.authBadge.value).toEqual({ label: 'ENABLED', tone: 'success' })
   })
 })
