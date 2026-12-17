@@ -53,8 +53,12 @@ tolerations: []
 affinity: {}
 priorityClassName: ""
 
+# The user is the image's (distroless's nonroot), by number: the kubelet
+# refuses a runAsNonRoot pod whose image names its user instead.
 podSecurityContext:
   runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
   seccompProfile:
     type: RuntimeDefault
 securityContext:
