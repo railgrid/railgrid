@@ -136,7 +136,7 @@ func TestCredentialMCPServersAdvertised(t *testing.T) {
 func TestCredentialMCPServerAllowedToolsReachTheLaunch(t *testing.T) {
 	credential, err := harnessCredentialOf(&runner.HarnessCredential{Kind: string(harness.CredentialClaudeOAuth), Value: "tok", MCPServers: []runner.MCPServer{
 		{Name: "agent", URL: "https://hub.example/mcp", Token: "tok"},
-		{Name: "platform", URL: "https://hub.example/mcp", Token: "tok", AllowedTools: []string{"skills_search", "skills_read"}},
+		{Name: "workspace", URL: "https://hub.example/mcp", Token: "tok", AllowedTools: []string{"skills_search", "skills_read"}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +159,7 @@ func TestCredentialMCPServersValidation(t *testing.T) {
 		return []runner.MCPServer{server}
 	}
 	withTools := func(tools ...string) []runner.MCPServer {
-		server := valid("platform")
+		server := valid("workspace")
 		server.AllowedTools = tools
 		return []runner.MCPServer{server}
 	}

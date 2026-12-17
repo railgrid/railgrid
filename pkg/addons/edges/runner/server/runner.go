@@ -2077,11 +2077,6 @@ var mcpServerNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 // the one config document a launch writes, and with it the permission gate.
 const reservedMCPServerName = "railgrid"
 
-// harnessReservedMCPServerName is a name Claude Code (2.1.348) keeps for
-// itself: it leaves such an --mcp-config entry out with a warning only its
-// debug log shows, so the launch would run without the server and say nothing.
-const harnessReservedMCPServerName = "workspace"
-
 // credentialMCPServersOf validates the remote MCP servers an identity brings.
 //
 // The URL is held to https because the bearer travels on every request; plain
@@ -2105,9 +2100,6 @@ func credentialMCPServersOf(servers []runner.MCPServer) ([]harness.MCPServer, er
 		}
 		if name == reservedMCPServerName {
 			return nil, fmt.Errorf("harnessCredential mcpServers name %q is reserved for the runner", name)
-		}
-		if name == harnessReservedMCPServerName {
-			return nil, fmt.Errorf("harnessCredential mcpServers name %q is reserved by Claude Code, which would drop the server without an error", name)
 		}
 		if _, dup := seen[name]; dup {
 			return nil, fmt.Errorf("harnessCredential mcpServers names %q twice", name)

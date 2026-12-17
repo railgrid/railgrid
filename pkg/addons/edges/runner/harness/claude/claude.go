@@ -322,7 +322,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}
 		defer func() { _ = permissions.Close() }()
 	}
-	mcpConfig, err := writeMCPConfig(a.cfg.Home, permissions, launch.Credential.MCPServers)
+	mcpConfig, err := writeMCPConfig(a.cfg.Home, permissions, attachable(launch.Credential.MCPServers))
 	if err != nil {
 		return result, credential.redactError(err)
 	}
@@ -473,6 +473,9 @@ func (a *Adapter) args(launch harness.Launch, permissions *permissionServer, mcp
 	// describes nothing.
 	if mcpConfig != "" {
 		for _, server := range launch.Credential.MCPServers {
+			if server.Name == droppedMCPServerName {
+				continue
+			}
 			for _, pattern := range remoteToolPatterns(server) {
 				args = append(args, "--allowedTools", pattern)
 			}

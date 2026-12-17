@@ -20,10 +20,34 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
+
+// droppedMCPServerName is a name Claude Code (2.1.348) keeps for itself: it
+// leaves such an --mcp-config entry out with a warning only its debug log
+// shows. An agents add-on older than the rename to "platform" still sends a
+// server under it.
+const droppedMCPServerName = "workspace"
+
+// attachable is the remote servers Claude Code will load. One under the name
+// it keeps for itself is left out here, where the runner's log says so, and
+// the launch runs without it as it would have anyway: the add-on and the
+// runner are upgraded apart, so refusing the launch would fail every turn of
+// an older add-on.
+func attachable(servers []harness.MCPServer) []harness.MCPServer {
+	out := make([]harness.MCPServer, 0, len(servers))
+	for _, server := range servers {
+		if server.Name == droppedMCPServerName {
+			log.Printf("claude: remote MCP server %q is left out of the launch: Claude Code reserves the name and would not load it", server.Name)
+			continue
+		}
+		out = append(out, server)
+	}
+	return out
+}
 
 // writeMCPConfig writes the ONE --mcp-config document a launch is given: the
 // permission prompt server when there is one, and every remote server the

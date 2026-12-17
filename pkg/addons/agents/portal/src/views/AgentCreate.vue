@@ -866,6 +866,7 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
                 <span v-if="errors.channel" id="agent-create-channel-error" class="agents-fielderr" role="alert">{{ errors.channel }}</span>
                 <span id="agent-create-channel-hint" class="agents-hint">{{ channelSlot?.description || 'Optional — where this agent messages you.' }}</span>
               </label>
+              <p class="agents-hint" data-app-builder-notice>The agent is granted <code>railgrid:app-builder</code>, so it can create and edit development projects (excludes production promotion and deletion). You can take it away in the agent's access settings.</p>
             </section>
 
             <section v-if="!selectedTemplate" class="agents-create-section" aria-labelledby="agent-create-connections-heading">
