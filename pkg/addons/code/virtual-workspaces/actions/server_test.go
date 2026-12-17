@@ -10,10 +10,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -28,6 +30,7 @@ import (
 
 	api "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/code/backend"
+	"github.com/railgrid/railgrid/pkg/addons/code/utils/snapshotstore"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -298,5 +301,96 @@ func TestConnectionActionMintsAPullCredential(t *testing.T) {
 	// rather than implying a least-privilege token it did not issue.
 	if envelope.Result.Scoped {
 		t.Fatal("a PAT-backed credential was reported as scoped")
+	}
+}
+
+type pushErrorPublisher struct {
+	*backendFixture
+	pushErr error
+}
+
+func (p *pushErrorPublisher) VerifySnapshot(context.Context, *api.Connection, backend.Credential, *api.Repository, backend.Snapshot) error {
+	return nil
+}
+
+func (p *pushErrorPublisher) PublishSnapshot(context.Context, *api.Connection, backend.Credential, *api.Repository, backend.Snapshot, string, string) error {
+	return p.pushErr
+}
+
+func TestPublishSnapshotSurfacesPushForbiddenAndPushRejected(t *testing.T) {
+	store, err := snapshotstore.NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := &kuser.DefaultInfo{Name: testUser}
+	cases := []struct {
+		name       string
+		pushErr    error
+		wantStatus int
+		wantCode   string
+		wantSubstr string
+	}{
+		{
+			name:       "forbidden",
+			pushErr:    fmt.Errorf("%w: connection credential cannot push to example/product", backend.ErrPushForbidden),
+			wantStatus: http.StatusForbidden,
+			wantCode:   "push_forbidden",
+			wantSubstr: "cannot push to example/product",
+		},
+		{
+			name:       "rejected",
+			pushErr:    fmt.Errorf("%w: GH013 ruleset violation", backend.ErrPushRejected),
+			wantStatus: http.StatusUnprocessableEntity,
+			wantCode:   "push_rejected",
+			wantSubstr: "GH013 ruleset violation",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			registry := backend.NewRegistry()
+			if err := registry.Register(&pushErrorPublisher{backendFixture: &backendFixture{t: t}, pushErr: tc.pushErr}); err != nil {
+				t.Fatal(err)
+			}
+			server := New(newWorkspaces(actionObject(t, testRepository()), actionObject(t, testConnection()), testSecret()), registry)
+			server.Snapshots = store
+			staged, err := server.stage(context.Background(), caller, testCluster, Input{
+				RepositoryUID: "repo-uid",
+				ConnectionUID: "conn-uid",
+				Snapshot:      &backend.Snapshot{BaseCommit: "base", Commit: "commit", Tree: "tree", Bundle: []byte("bundle")},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref := staged.(map[string]any)["bundleRef"].(string)
+			payload := fmt.Sprintf(`{"input":{"repository":"example/product","repositoryUID":"repo-uid","connectionUID":"conn-uid","branch":"agents/run-1","bundleRef":%q}}`, ref)
+			rec := httptest.NewRecorder()
+			req := actionRequest(http.MethodPost, kubePath(testCluster, "repositories", "product", "publish-snapshot"), strings.NewReader(payload), testUser)
+			server.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d body=%s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			var env Envelope
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+				t.Fatal(err)
+			}
+			if env.Error == nil || env.Error.Code != tc.wantCode || env.Error.Retryable || !strings.Contains(env.Error.Message, tc.wantSubstr) {
+				t.Fatalf("unexpected error envelope: %+v", env.Error)
+			}
+		})
+	}
+}
+
+func TestRedactErrorForLogScrubsTokenVariants(t *testing.T) {
+	token := "ghp_a+b/c=123"
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	rawErr := errors.New("failed https://x-access-token:" + token + "@github.com escaped=" + url.QueryEscape(token) + " auth=" + basic)
+	scrubbed := redactErrorForLog(rawErr, token).Error()
+	for _, secret := range []string{token, url.QueryEscape(token), basic} {
+		if strings.Contains(scrubbed, secret) {
+			t.Fatalf("scrubbed log error leaked secret %q: %q", secret, scrubbed)
+		}
+	}
+	if strings.Count(scrubbed, "[REDACTED]") != 3 {
+		t.Fatalf("expected 3 redactions, got: %q", scrubbed)
 	}
 }

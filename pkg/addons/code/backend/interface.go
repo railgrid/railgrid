@@ -50,6 +50,14 @@ var ErrInvalidRepositoryName = errors.New("invalid repository name")
 // ErrRepositoryIdentityConflict means an existing remote cannot be proven to belong to this resource.
 var ErrRepositoryIdentityConflict = errors.New("repository identity conflict")
 
+// ErrPushForbidden means the remote rejected a push because the connection
+// credential lacks write permission (e.g. HTTP 403 / missing Contents: write).
+var ErrPushForbidden = errors.New("repository push forbidden")
+
+// ErrPushRejected means the remote deterministically rejected a push
+// (e.g. branch protection, repository ruleset, or pre-receive hook).
+var ErrPushRejected = errors.New("repository push rejected")
+
 // RepositoryResult is what EnsureRepository reports back; the reconciler
 // mirrors it onto Repository.status.
 type RepositoryResult struct {

@@ -325,7 +325,7 @@ func Permanent(err error) bool {
 		return false
 	}
 	switch e.Code {
-	case "invalid_action_input", "invalid_snapshot", "snapshot_unavailable", "identity_conflict", "unsupported_provider", "unsupported_action":
+	case "invalid_action_input", "invalid_snapshot", "snapshot_unavailable", "identity_conflict", "unsupported_provider", "unsupported_action", "push_forbidden", "push_rejected":
 		return true
 	}
 	return false

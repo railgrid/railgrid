@@ -42,6 +42,7 @@ type fakeForge struct {
 	branch      string
 	published   []backend.Snapshot
 	expected    []string
+	publishErr  error
 	pr          *backend.PullRequest
 	created     int
 	reviews     []backend.Review
@@ -55,6 +56,9 @@ func (f *fakeForge) BranchHead(context.Context, *codev1alpha1.Connection, backen
 }
 
 func (f *fakeForge) PublishSnapshot(_ context.Context, _ *codev1alpha1.Connection, _ backend.Credential, _ *codev1alpha1.Repository, in backend.Snapshot, _, expected string) error {
+	if f.publishErr != nil {
+		return f.publishErr
+	}
 	if expected != f.branch {
 		return errors.New("lease failed")
 	}
@@ -442,5 +446,30 @@ func TestForgeObservationPreservesExactActionClaim(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), claimedAt) || !strings.Contains(string(raw), headA) {
 		t.Fatalf("observation rewrote claim or lost new head: %s", raw)
+	}
+}
+
+func TestReconcileFailsPublicationImmediatelyOnPushForbidden(t *testing.T) {
+	r, c, host, req, pr := publicationFixture(t)
+	host.publishErr = errors.Join(backend.ErrPushForbidden, errors.New("connection credential cannot push to acme/product"))
+	pr.Spec.DesiredHead = nil
+	ref := stage(t, r.Snapshots, "tenant", backend.Snapshot{BaseCommit: headB, Commit: headA, Tree: tree, Bundle: []byte("candidate")})
+	pr.Spec.Publication = &codev1alpha1.PullRequestPublication{Sequence: 1, OperationID: "publish-forbidden", ExpectedAbsent: true, Candidate: codev1alpha1.PullRequestHead{Commit: headA, BaseCommit: headB, Tree: tree, BundleRef: ref}}
+	pr.Status.Head = ""
+	pr.Generation++
+	if err := c.Update(t.Context(), pr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("permanent push forbidden returned retry error: %v", err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(pr), pr); err != nil {
+		t.Fatal(err)
+	}
+	if pr.Status.Phase != codev1alpha1.PullRequestPhaseFailed || pr.Status.Publication == nil || pr.Status.Publication.Phase != "Failed" || !strings.Contains(pr.Status.Publication.Message, "cannot push to acme/product") {
+		t.Fatalf("publication outcome = phase=%s pub=%+v", pr.Status.Phase, pr.Status.Publication)
 	}
 }
