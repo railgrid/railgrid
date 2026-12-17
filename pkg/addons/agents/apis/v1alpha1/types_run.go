@@ -144,6 +144,11 @@ type RunSpec struct {
 	// +kubebuilder:validation:MaxLength=253
 	SessionID string `json:"sessionID,omitempty"`
 
+	// Session configures a newly created assistant session (title, folder or
+	// project placement). Ignored once a session already exists.
+	// +optional
+	Session *RunSessionSettings `json:"session,omitempty"`
+
 	// Delivery is where the run's answer goes. It is part of the request: the
 	// process that ends the turn has to know where to send it.
 	// +optional
@@ -187,6 +192,28 @@ type RunHarnessSettings struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=32
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+}
+
+// RunSessionSettings configures the assistant session created for a new run.
+// Folder and Project are mutually exclusive.
+//
+// +kubebuilder:validation:XValidation:rule="!(has(self.folder) && size(self.folder) > 0 && has(self.project) && size(self.project) > 0)",message="session folder and project are mutually exclusive"
+type RunSessionSettings struct {
+	// Title names the new session. Empty falls back to the run's input preview.
+	// +optional
+	// +kubebuilder:validation:MaxLength=200
+	Title string `json:"title,omitempty"`
+
+	// Folder places the new session in a Threads sidebar custom folder (session.settings.folder).
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	Folder string `json:"folder,omitempty"`
+
+	// Project associates the new session with an Apps Project (session.settings.project / projects).
+	// Soft metadata link: does not fail if the project does not exist.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Project string `json:"project,omitempty"`
 }
 
 // RunRepository is what a repository run runs against: a code.railgrid.ai

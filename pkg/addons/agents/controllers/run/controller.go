@@ -53,11 +53,13 @@ package run
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -363,10 +365,12 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	if d := run.Spec.Delivery; d != nil && d.SourceName != "" {
 		actor = d.Kind + "/" + d.SourceName
 	}
+	sessionTitle, sessionSettings := runSession(run)
 	turn, err := r.Engine.Start(ctx, engine.StartRequest{
 		Scope:           assistant.Scope{Cluster: cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)},
 		SessionID:       session,
-		Title:           run.Spec.InputPreview,
+		Title:           sessionTitle,
+		Settings:        sessionSettings,
 		Actor:           actor,
 		Trigger:         run.Spec.Trigger,
 		ClientRequestID: engine.RunAttemptRequestID(run.Name, n),
@@ -728,5 +732,39 @@ func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
 	return s[:n]
+}
+
+func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage) {
+	sessionTitle := firstLineClip(run.Spec.InputPreview, 120)
+	var settingsMap map[string]any
+	if s := run.Spec.Session; s != nil {
+		if explicit := firstLineClip(s.Title, 200); explicit != "" {
+			sessionTitle = explicit
+		}
+		if folder := strings.TrimSpace(s.Folder); folder != "" {
+			settingsMap = map[string]any{"folder": folder}
+		} else if project := strings.TrimSpace(s.Project); project != "" {
+			settingsMap = map[string]any{"project": project, "projects": []string{project}}
+		}
+	}
+	if len(settingsMap) == 0 {
+		return sessionTitle, nil
+	}
+	raw, err := json.Marshal(settingsMap)
+	if err != nil {
+		return sessionTitle, nil
+	}
+	return sessionTitle, raw
+}
+
+func firstLineClip(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	return clip(s, n)
 }

@@ -145,6 +145,9 @@ function mountAutomation(options: {
       loading: false,
       error: null as string | null,
     },
+    projects: {
+      data: [],
+    },
     agent: () => ({ spec: { channels: [{ name: 'primary', primary: true }] }, status: { conditions: [{ type: 'Ready', status: 'True' }] } }),
     refresh: vi.fn(async () => {}),
   })

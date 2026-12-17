@@ -16,6 +16,7 @@ import type { AppStore } from '../store'
 import {
   fmtTime,
   type Condition,
+  type RunSessionSettings,
   type Schedule,
   type Trigger,
   type Webhook,
@@ -77,6 +78,10 @@ interface Draft {
   ghRepos: string
   task: string
   channelRef: string
+  sessionMode: 'none' | 'folder' | 'project'
+  sessionFolder: string
+  sessionProject: string
+  sessionTitle: string
   suspend: boolean
 }
 
@@ -118,6 +123,10 @@ const EMPTY: Draft = {
   ghRepos: '',
   task: '',
   channelRef: '',
+  sessionMode: 'none',
+  sessionFolder: '',
+  sessionProject: '',
+  sessionTitle: '',
   suspend: false,
 }
 
@@ -314,6 +323,24 @@ const channelOptions = computed(() => [
   { value: '', label: '— primary channel —' },
   ...channels.value.map(channel => ({ value: channel.name, label: `${channel.name}${channel.primary ? ' (primary)' : ''}` })),
 ])
+
+const sessionModeOptions = [
+  { value: 'none', label: 'None (No project)' },
+  { value: 'folder', label: 'Folder' },
+  { value: 'project', label: 'Apps Project' },
+]
+
+const projectOptions = computed(() => {
+  void revision.value
+  const list = (props.store.projects?.data ?? []).map(project => ({
+    value: project.name,
+    label: project.displayName && project.displayName !== project.name ? `${project.displayName} (${project.name})` : project.name,
+  }))
+  if (draft.sessionProject && !list.some(option => option.value === draft.sessionProject)) {
+    list.unshift({ value: draft.sessionProject, label: `${draft.sessionProject} · not found` })
+  }
+  return list
+})
 
 // spec.filter is edited as one key=value per line: the map is small, the keys
 // are a fixed vocabulary (see KNOWN_FILTER_KEYS) and a table editor
@@ -562,6 +589,8 @@ function hydrateFilter(github: boolean, filter: Record<string, string> | undefin
 
 function hydrateEdit(row: Automation): void {
   const spec = automationSpec(row)
+  const session = spec.session
+  const sessionMode: Draft['sessionMode'] = session?.project ? 'project' : session?.folder ? 'folder' : 'none'
   editing.value = row.metadata.name
   const hydratedZone = props.kind === 'schedule'
     ? (spec.timeZone || (spec.type === 'wakeup' && spec.runAt && !spec.runAt.trim().endsWith('Z') ? detectLocalTimeZone() : 'UTC'))
@@ -582,6 +611,10 @@ function hydrateEdit(row: Automation): void {
     ...hydrateFilter(props.store.webhooks.data.find(webhook => webhook.metadata.name === spec.webhookRef)?.spec.source === 'github', spec.filter),
     task: (spec.type === 'heartbeat' ? spec.checklist : spec.task) || '',
     channelRef: spec.channelRef || '',
+    sessionMode,
+    sessionFolder: session?.folder || '',
+    sessionProject: session?.project || '',
+    sessionTitle: session?.title || '',
     suspend: !!spec.suspend,
   })
 }
@@ -640,10 +673,23 @@ function focusInvalidField(): void {
   })
 }
 
+function draftSession(): RunSessionSettings | undefined {
+  const title = draft.sessionTitle.trim()
+  const folder = draft.sessionMode === 'folder' ? draft.sessionFolder.trim() : ''
+  const project = draft.sessionMode === 'project' ? draft.sessionProject.trim() : ''
+  if (!title && !folder && !project) return undefined
+  return {
+    ...(title ? { title } : {}),
+    ...(folder ? { folder } : {}),
+    ...(project ? { project } : {}),
+  }
+}
+
 // specOf is the spec the form describes. A save replaces the spec whole, at
 // the resourceVersion it was read at, so fields the form does not show are
 // carried over from the object.
 function specOf(kind: AutomationKind, agent: string, base?: Automation): Schedule['spec'] | Trigger['spec'] {
+  const session = draftSession()
   if (kind === 'schedule') {
     const trimmedZone = draft.timeZone.trim()
     const spec: Schedule['spec'] = {
@@ -653,6 +699,7 @@ function specOf(kind: AutomationKind, agent: string, base?: Automation): Schedul
       timeZone: draft.type !== 'wakeup' && trimmedZone && trimmedZone !== 'UTC' ? trimmedZone : undefined,
       suspend: draft.suspend || undefined,
       channelRef: draft.channelRef || undefined,
+      session,
     }
     delete spec.runAt
     delete spec.schedule
@@ -674,6 +721,7 @@ function specOf(kind: AutomationKind, agent: string, base?: Automation): Schedul
     task: draft.task || undefined,
     suspend: draft.suspend || undefined,
     channelRef: draft.channelRef || undefined,
+    session,
     filter: Object.keys(filter).length ? filter : undefined,
   }
 }
@@ -1073,12 +1121,18 @@ const cap = (value: string): string => value.charAt(0).toUpperCase() + value.sli
         v-model:time-zone="draft.timeZone"
         v-model:task="draft.task"
         v-model:channel-ref="draft.channelRef"
+        v-model:session-mode="draft.sessionMode"
+        v-model:session-folder="draft.sessionFolder"
+        v-model:session-project="draft.sessionProject"
+        v-model:session-title="draft.sessionTitle"
         v-model:suspend="draft.suspend"
         :editing="false"
         :disabled="formBusy"
         autofocus-name
         :hydration-key="scheduleHydrationKey"
         :channel-options="channelOptions"
+        :session-mode-options="sessionModeOptions"
+        :project-options="projectOptions"
         :name-error="nameError"
         :time-zone-error="timeZoneError"
         :run-at-error="runAtError"
@@ -1171,11 +1225,17 @@ const cap = (value: string): string => value.charAt(0).toUpperCase() + value.sli
           v-model:time-zone="draft.timeZone"
           v-model:task="draft.task"
           v-model:channel-ref="draft.channelRef"
+          v-model:session-mode="draft.sessionMode"
+          v-model:session-folder="draft.sessionFolder"
+          v-model:session-project="draft.sessionProject"
+          v-model:session-title="draft.sessionTitle"
           v-model:suspend="draft.suspend"
           :editing="!!editing"
           :disabled="formBusy"
           :hydration-key="scheduleHydrationKey"
           :channel-options="channelOptions"
+          :session-mode-options="sessionModeOptions"
+          :project-options="projectOptions"
           :name-error="nameError"
           :time-zone-error="timeZoneError"
           :run-at-error="runAtError"
@@ -1283,6 +1343,12 @@ const cap = (value: string): string => value.charAt(0).toUpperCase() + value.sli
         </details>
         <label>Task on fire<textarea v-model="draft.task" class="k-input" name="task" rows="3" :placeholder="meta.taskPlaceholder" :disabled="formBusy"></textarea></label>
         <label><span :id="`automation-${kind}-channel-label`">Channel</span><FormSelect v-model="draft.channelRef" :options="channelOptions" :disabled="formBusy" :labelledby="`automation-${kind}-channel-label`" :describedby="`automation-${kind}-channel-hint`" /><span :id="`automation-${kind}-channel-hint`" class="agents-hint">Where output is delivered</span></label>
+        <div class="agents-grid2">
+          <label><span :id="`automation-${kind}-thread-mode-label`">Thread placement</span><FormSelect v-model="draft.sessionMode" :options="sessionModeOptions" :disabled="formBusy" :labelledby="`automation-${kind}-thread-mode-label`" :describedby="`automation-${kind}-thread-mode-hint`" /><span :id="`automation-${kind}-thread-mode-hint`" class="agents-hint">Where runs appear in Threads</span></label>
+          <label v-if="draft.sessionMode === 'folder'">Folder name<input v-model="draft.sessionFolder" class="k-input" name="sessionFolder" aria-label="Folder name" maxlength="128" placeholder="Ops / Daily digest" :disabled="formBusy" :aria-describedby="`automation-${kind}-thread-folder-hint`" /><span :id="`automation-${kind}-thread-folder-hint`" class="agents-hint">Grouped in a Threads sidebar folder</span></label>
+          <label v-else-if="draft.sessionMode === 'project'"><span :id="`automation-${kind}-thread-project-label`">Apps Project</span><FormSelect v-if="projectOptions.length" v-model="draft.sessionProject" :options="projectOptions" placeholder="Choose a project" :disabled="formBusy" :labelledby="`automation-${kind}-thread-project-label`" :describedby="`automation-${kind}-thread-project-hint`" /><input v-else v-model="draft.sessionProject" class="k-input" name="sessionProject" aria-label="Apps Project" maxlength="253" placeholder="my-app-project" :disabled="formBusy" :aria-describedby="`automation-${kind}-thread-project-hint`" /><span :id="`automation-${kind}-thread-project-hint`" class="agents-hint">Linked under this project in Threads</span></label>
+        </div>
+        <label>Thread title<input v-model="draft.sessionTitle" class="k-input" name="sessionTitle" aria-label="Thread title" maxlength="200" placeholder="Optional — defaults to run input" :disabled="formBusy" :aria-describedby="`automation-${kind}-thread-title-hint`" /><span :id="`automation-${kind}-thread-title-hint`" class="agents-hint">Optional title applied when a new thread is created</span></label>
         <label class="agents-check k-checkbox-hit"><input class="k-checkbox" v-model="draft.suspend" type="checkbox" name="suspend" :disabled="formBusy" /> Paused</label>
       </div>
       <div class="k-create-actions" :class="{ 'agents-automation-dialog__actions': showCreateModal }">

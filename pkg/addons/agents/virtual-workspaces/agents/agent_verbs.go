@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
@@ -45,6 +46,8 @@ type runRequest struct {
 	Task string `json:"task"`
 	// SessionID continues a session; empty starts one.
 	SessionID string `json:"sessionId,omitempty"`
+	// Session configures a newly created session (title, folder or project).
+	Session *agentsv1alpha1.RunSessionSettings `json:"session,omitempty"`
 	// IdempotencyKey makes a retry return the run the first call started.
 	IdempotencyKey string `json:"idempotencyKey,omitempty"`
 	// ExpectedAgentUID fences a recreation of the agent between reading it
@@ -97,6 +100,29 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	in.SessionID = strings.TrimSpace(in.SessionID)
+	session := runs.NormalizeSession(in.Session)
+	if session != nil {
+		if session.Folder != "" && session.Project != "" {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", "session folder and project are mutually exclusive")
+			return
+		}
+		if in.SessionID != "" {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", "session settings only apply when starting a new session: leave sessionId empty")
+			return
+		}
+		if utf8.RuneCountInString(session.Title) > 200 {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", "session.title must be at most 200 characters")
+			return
+		}
+		if utf8.RuneCountInString(session.Folder) > 128 {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", "session.folder must be at most 128 characters")
+			return
+		}
+		if utf8.RuneCountInString(session.Project) > 253 {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", "session.project must be at most 253 characters")
+			return
+		}
+	}
 	var opts store.RunOptions
 	if cb := in.Callback; cb != nil {
 		u, err := url.Parse(strings.TrimSpace(cb.URL))
@@ -178,6 +204,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		Input:           structured.Task(in.Task, opts.ResultSchema),
 		Options:         opts,
 		SessionID:       in.SessionID,
+		Session:         session,
 		IdempotencyKey:  in.IdempotencyKey,
 		HarnessSettings: harness,
 		Repository:      in.Repository,

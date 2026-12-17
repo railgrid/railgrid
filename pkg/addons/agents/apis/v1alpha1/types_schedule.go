@@ -92,6 +92,11 @@ type ScheduleSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	ChannelRef string `json:"channelRef,omitempty"`
 
+	// Session configures the assistant session created when this schedule
+	// first starts a conversation (title, folder or project placement).
+	// +optional
+	Session *RunSessionSettings `json:"session,omitempty"`
+
 	// Checklist is the standing markdown a heartbeat reviews on each pulse.
 	// +optional
 	// +kubebuilder:validation:MaxLength=32768

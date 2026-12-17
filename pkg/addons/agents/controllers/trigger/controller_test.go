@@ -111,3 +111,28 @@ func TestSettledWakesTheWebhooksTriggers(t *testing.T) {
 		t.Errorf("a pending delivery woke %v", got)
 	}
 }
+
+func TestTriggerRejectsConflictingSessionSettings(t *testing.T) {
+	c := fakes.Client(
+		&agentsv1alpha1.Webhook{ObjectMeta: metav1.ObjectMeta{Name: "github", UID: "wh-uid"}},
+		&agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper"}},
+		&agentsv1alpha1.Trigger{
+			ObjectMeta: metav1.ObjectMeta{Name: "bad-session", Generation: 1},
+			Spec: agentsv1alpha1.TriggerSpec{
+				AgentRef:   "helper",
+				WebhookRef: "github",
+				Task:       "review PR",
+				Session:    &agentsv1alpha1.RunSessionSettings{Folder: "Reviews", Project: "app-1"},
+			},
+		},
+	)
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Store: memory.New()}
+	if _, err := r.Reconcile(context.Background(), request("bad-session")); err != nil {
+		t.Fatal(err)
+	}
+	var got agentsv1alpha1.Trigger
+	_ = c.Get(context.Background(), types.NamespacedName{Name: "bad-session"}, &got)
+	if len(got.Status.Conditions) == 0 || got.Status.Conditions[0].Reason != agentsv1alpha1.ReasonInvalidSpec {
+		t.Errorf("conditions = %+v, want InvalidSpec", got.Status.Conditions)
+	}
+}

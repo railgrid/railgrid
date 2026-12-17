@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35.schedules.agents.ai.railgrid.ai
+  name: v261217-e8ec355b5.schedules.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -81,6 +81,32 @@ spec:
               description: Schedule is a 5-field cron expression, for cron and heartbeat.
               maxLength: 253
               type: string
+            session:
+              description: |-
+                Session configures the assistant session created when this schedule
+                first starts a conversation (title, folder or project placement).
+              properties:
+                folder:
+                  description: Folder places the new session in a Threads sidebar
+                    custom folder (session.settings.folder).
+                  maxLength: 128
+                  type: string
+                project:
+                  description: |-
+                    Project associates the new session with an Apps Project (session.settings.project / projects).
+                    Soft metadata link: does not fail if the project does not exist.
+                  maxLength: 253
+                  type: string
+                title:
+                  description: Title names the new session. Empty falls back to the
+                    run's input preview.
+                  maxLength: 200
+                  type: string
+              type: object
+              x-kubernetes-validations:
+              - message: session folder and project are mutually exclusive
+                rule: '!(has(self.folder) && size(self.folder) > 0 && has(self.project)
+                  && size(self.project) > 0)'
             suspend:
               description: Suspend halts firing without deleting the schedule.
               type: boolean

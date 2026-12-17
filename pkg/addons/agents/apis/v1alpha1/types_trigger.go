@@ -91,6 +91,11 @@ type TriggerSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	ChannelRef string `json:"channelRef,omitempty"`
 
+	// Session configures the assistant session created for each trigger run
+	// (title, folder or project placement).
+	// +optional
+	Session *RunSessionSettings `json:"session,omitempty"`
+
 	// Suspend halts firing without deleting the trigger.
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`

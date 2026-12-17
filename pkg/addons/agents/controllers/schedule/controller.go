@@ -261,6 +261,7 @@ func (r *Reconciler) createRun(ctx context.Context, c client.Client, cluster str
 		Input:   task,
 		// A schedule continues one session of its own, across fires.
 		SessionID: SessionID(sched),
+		Session:   sched.Spec.Session,
 		Delivery: &agentsv1alpha1.RunDelivery{
 			Kind: agentsv1alpha1.DeliverySchedule, SourceName: sched.Name, NotifyChannel: sched.Spec.ChannelRef,
 		},
@@ -342,6 +343,9 @@ func (r *Reconciler) validate(ctx context.Context, c client.Client, sched *agent
 		}
 	} else if strings.TrimSpace(sched.Spec.Task) == "" {
 		return nil, shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.task is required for "+sched.Spec.Type+" schedules"), nil
+	}
+	if s := sched.Spec.Session; s != nil && strings.TrimSpace(s.Folder) != "" && strings.TrimSpace(s.Project) != "" {
+		return nil, shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.session.folder and spec.session.project are mutually exclusive"), nil
 	}
 	agentRef := strings.TrimSpace(sched.Spec.AgentRef)
 	var agent agentsv1alpha1.Agent

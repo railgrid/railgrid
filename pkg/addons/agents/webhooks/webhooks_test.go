@@ -224,3 +224,35 @@ func TestAwaitReturnsTheSettledDelivery(t *testing.T) {
 		t.Errorf("Await = %+v, %v, %v; want it settled", d, ok, err)
 	}
 }
+
+func TestTriggerForwardsSessionSettingsToRun(t *testing.T) {
+	ctx := context.Background()
+	c, wh := fixture()
+	trig := &agentsv1alpha1.Trigger{}
+	if err := c.Get(ctx, client.ObjectKey{Name: "reviews"}, trig); err != nil {
+		t.Fatal(err)
+	}
+	trig.Spec.Session = &agentsv1alpha1.RunSessionSettings{Title: "PR Review", Folder: "GitHub Reviews"}
+	if err := c.Update(ctx, trig); err != nil {
+		t.Fatal(err)
+	}
+	s := memory.New()
+	r := &Router{Client: c, Store: s, Cluster: fakes.Cluster, Now: func() time.Time { return at }}
+	settled, err := r.Settle(ctx, wh, record(t, s, wh, delivery("pull_request", "d-session")))
+	if err != nil || settled.Outcome != agentsv1alpha1.TriggerDeliveryFired {
+		t.Fatalf("Settle = %+v, %v", settled, err)
+	}
+	var runName string
+	for _, route := range settled.Routes {
+		if route.Trigger == "reviews" {
+			runName = route.RunName
+		}
+	}
+	run := &agentsv1alpha1.Run{}
+	if err := c.Get(ctx, client.ObjectKey{Name: runName}, run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Spec.Session == nil || run.Spec.Session.Title != "PR Review" || run.Spec.Session.Folder != "GitHub Reviews" {
+		t.Errorf("trigger run.Spec.Session = %+v", run.Spec.Session)
+	}
+}

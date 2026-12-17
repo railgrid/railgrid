@@ -1257,6 +1257,68 @@ func TestPerUserMemoryStrictBoundary(t *testing.T) {
 	}
 }
 
+func TestStartAppliesSessionTitleAndSettingsOnce(t *testing.T) {
+	f := newFixture(t, agent(nil))
+	ctx := context.Background()
+	scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: "helper", OwnerUID: "agent-uid"}
+
+	longTitle := "Implement: " + strings.Repeat("x", 160) // > 120 chars, <= 200 chars
+	f.model.script(text("first ok"))
+	turn1, err := f.adapter.Start(ctx, engine.StartRequest{
+		Scope:           scope,
+		SessionID:       "sched-session-1",
+		Title:           longTitle,
+		Settings:        json.RawMessage(`{"folder":"Factory / Web"}`),
+		Actor:           "schedule/daily",
+		Trigger:         agentsv1alpha1.RunTriggerSchedule,
+		ClientRequestID: "run/sched-1",
+		Input:           "first run",
+	})
+	if err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	f.waitTurn(turn1.ID, assistant.TurnCompleted)
+
+	sess, err := f.turns.GetSession(ctx, scope, assistant.Viewer{System: true}, "sched-session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Title != longTitle {
+		t.Errorf("session title = %q (len=%d), want %q", sess.Title, len(sess.Title), longTitle)
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(sess.Settings, &settings); err != nil || settings["folder"] != "Factory / Web" {
+		t.Errorf("session settings = %s, err=%v", sess.Settings, err)
+	}
+
+	// Continuing an existing deterministic session does not overwrite its title or settings.
+	f.model.script(text("second ok"))
+	turn2, err := f.adapter.Start(ctx, engine.StartRequest{
+		Scope:           scope,
+		SessionID:       "sched-session-1",
+		Title:           "Overwrite attempt",
+		Settings:        json.RawMessage(`{"folder":"Other"}`),
+		Actor:           "schedule/daily",
+		Trigger:         agentsv1alpha1.RunTriggerSchedule,
+		ClientRequestID: "run/sched-2",
+		Input:           "second run",
+	})
+	if err != nil {
+		t.Fatalf("second Start: %v", err)
+	}
+	f.waitTurn(turn2.ID, assistant.TurnCompleted)
+
+	after, err := f.turns.GetSession(ctx, scope, assistant.Viewer{System: true}, "sched-session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var afterSettings map[string]any
+	_ = json.Unmarshal(after.Settings, &afterSettings)
+	if after.Title != longTitle || afterSettings["folder"] != "Factory / Web" {
+		t.Errorf("continued session mutated: title=%q settings=%s", after.Title, after.Settings)
+	}
+}
+
 func createRun(t *testing.T, f *fixture, name, trigger, input string, delivery *agentsv1alpha1.RunDelivery, mutate ...func(*agentsv1alpha1.Run)) *agentsv1alpha1.Run {
 	t.Helper()
 	var a agentsv1alpha1.Agent

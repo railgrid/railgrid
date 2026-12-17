@@ -208,7 +208,7 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 		}
 	case id == "" || errors.Is(err, assistantstore.ErrNotFound):
 		session, err := a.engine.CreateSession(ctx, req.Scope, viewer, assistantengine.SessionSpec{
-			ID: id, Title: title(req.Title), Visibility: assistant.VisibilityShared, CreatedBy: actor,
+			ID: id, Title: title(req.Title), Visibility: assistant.VisibilityShared, Settings: req.Settings, CreatedBy: actor,
 		})
 		if errors.Is(err, assistantstore.ErrExists) {
 			existing, gerr := a.engine.Session(ctx, req.Scope, viewer, id)
@@ -367,11 +367,11 @@ func (a *Adapter) Purge(ctx context.Context, cluster string, agent *agentsv1alph
 	return nil
 }
 
-// title is a session title from a run's input: its first line, short.
+// title returns the single-line session title clipped to 200 bytes.
 func title(s string) string {
 	s = strings.TrimSpace(s)
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}
-	return clip(s, 120)
+	return clip(s, 200)
 }
