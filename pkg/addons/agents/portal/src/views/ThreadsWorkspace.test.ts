@@ -2741,7 +2741,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
 
   it('self-heals multi-project snapshots and preserves sibling session settings on deep links', async () => {
     const setProjectsSlice = chatSource.match(
-      /function sameProjectArray[\s\S]*?(?=\nasync function setSessionProject\()/,
+      /async function setSessionProjects\([\s\S]*?(?=\nasync function setSessionProject\()/,
     )?.[0] ?? ''
     const healSlice = chatSource.match(
       /const serverProjects = projectsFromSession\(snapshot\.session\)[\s\S]*?persistedProjectsBySession\.set\(id, boundProjects\)\n        \}/,
@@ -2749,6 +2749,19 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(setProjectsSlice).toBeTruthy()
     expect(healSlice).toBeTruthy()
 
+    const normalize = (list: string[]) => {
+      const seen = new Set<string>()
+      const out: string[] = []
+      for (const item of list) {
+        const clean = item.trim()
+        if (!clean || seen.has(clean)) continue
+        seen.add(clean)
+        out.push(clean)
+      }
+      return out
+    }
+    const sameProjectList = (a: readonly string[] | undefined, b: readonly string[]) =>
+      Boolean(a && a.length === b.length && a.every((v, i) => v === b[i]))
     const compiled = ts.transpileModule(`${setProjectsSlice}\nasync function runHeal() {\n${healSlice}\n}\n`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText
@@ -2770,17 +2783,6 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const chat = ref<typeof state | null>(null)
     const snapshot = { session: snapshotSession, items: [] as unknown[] }
 
-    const normalize = (list: string[]) => {
-      const seen = new Set<string>()
-      const out: string[] = []
-      for (const item of list) {
-        const clean = item.trim()
-        if (!clean || seen.has(clean)) continue
-        seen.add(clean)
-        out.push(clean)
-      }
-      return out
-    }
     const projectsFromSession = (s?: { settings?: Record<string, unknown> }) => {
       if (!s?.settings) return []
       const arr = Array.isArray(s.settings.projects)
@@ -2793,7 +2795,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const runner = new Function(
       'api', 'props', 'name', 'id', 'snapshot', 'snapshotProjects', 'state', 'chat', 'sessions', 'sessionID',
       'persistedProjectsBySession', 'projectsFromSession', 'isSessionProjectUnlinked', 'resolveSessionProjects',
-      'normalizeProjectList', 'extractProjectFromPageContext', 'setSessionProjectsCache', 'emitSessionProjects',
+      'normalizeProjectList', 'sameProjectList', 'extractProjectFromPageContext', 'setSessionProjectsCache', 'emitSessionProjects',
       `${compiled}
       return { runHeal, setSessionProjects }`,
     )(
@@ -2812,6 +2814,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       () => false,
       (_c: string, _n: string, s?: { settings?: Record<string, unknown> }) => projectsFromSession(s),
       normalize,
+      sameProjectList,
       () => '',
       setSessionProjectsCache,
       emitSessionProjects,
@@ -2839,7 +2842,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
 
   it('keeps user workbench anchor on read-only live signals and avoids stripping secondary projects on intra-group drop', () => {
     const signalSlice = chatSource.match(
-      /if \(liveSignals\.length\) \{[\s\S]*?\n  \}/,
+      /const unlinked = isSessionProjectUnlinked\(props\.api\.cluster[\s\S]*?(?=\n\n  const resolvedTitle)/,
     )?.[0] ?? ''
     expect(signalSlice).toBeTruthy()
     const normalize = (list: string[]) => {
@@ -2853,11 +2856,11 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       }
       return out
     }
-    const sameProjectArray = (a: readonly string[] | undefined, b: readonly string[]) =>
+    const sameProjectList = (a: readonly string[] | undefined, b: readonly string[]) =>
       Boolean(a && a.length === b.length && a.every((v, i) => v === b[i]))
 
     const compiledSignals = ts.transpileModule(
-      `function runSignals(liveSignals, fromSessionProjects) {\n${signalSlice}\n}`,
+      `function runSignals(liveSignals, fromSessionProjects, effectiveSession) {\n${signalSlice}\n}`,
       { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
     ).outputText
 
@@ -2865,14 +2868,16 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const toast = vi.fn()
     const setSessionProjects = vi.fn()
     const refresh = vi.fn(async () => {})
+    const isSessionProjectUnlinked = (_c: string, _n: string, s?: { unlinked?: boolean }) => Boolean(s?.unlinked)
     const runner = new Function(
-      'id', 'props', 'normalizeProjectList', 'sameProjectArray', 'setSessionProjects', 'emit', 'toast',
+      'id', 'props', 'normalizeProjectList', 'sameProjectList', 'isSessionProjectUnlinked', 'setSessionProjects', 'emit', 'toast',
       `${compiledSignals}\nreturn { runSignals }`,
     )(
       'chat-1',
-      { store: { refresh } },
+      { name: 'workspace-assistant', api: { cluster: 'c1' }, store: { refresh } },
       normalize,
-      sameProjectArray,
+      sameProjectList,
+      isSessionProjectUnlinked,
       setSessionProjects,
       emit,
       toast,
@@ -2882,9 +2887,29 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     runner.runSignals(
       [{ project: 'bob-loblaw', mutated: false, created: false }],
       ['chicago-weather-hub', 'chicago-weather'],
+      { unlinked: false },
     )
     expect(setSessionProjects).toHaveBeenCalledWith('chat-1', ['chicago-weather-hub', 'chicago-weather', 'bob-loblaw'])
     expect(emit.mock.calls.some(call => call[0] === 'project-bound')).toBe(false)
+
+    // Unlinked session ignores read-only signals (matching server-side syncSessionProjects) and re-links on mutation.
+    setSessionProjects.mockClear()
+    emit.mockClear()
+    runner.runSignals(
+      [{ project: 'bob-loblaw', mutated: false, created: false }],
+      [],
+      { unlinked: true },
+    )
+    expect(setSessionProjects).not.toHaveBeenCalled()
+    expect(emit).not.toHaveBeenCalled()
+
+    runner.runSignals(
+      [{ project: 'bob-loblaw', mutated: true, created: false }],
+      [],
+      { unlinked: true },
+    )
+    expect(setSessionProjects).toHaveBeenCalledWith('chat-1', ['bob-loblaw'])
+    expect(emit).toHaveBeenCalledWith('project-bound', 'bob-loblaw')
 
     // Created + mutated signals in one tick emit project-bound and toast with createdProject.
     emit.mockClear()
@@ -2895,6 +2920,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         { project: 'chicago-weather', mutated: true, created: false },
       ],
       ['chicago-weather'],
+      { unlinked: false },
     )
     expect(toast).toHaveBeenCalledWith('ok', 'Created project "project-new" and enriched workbench.')
     expect(emit).toHaveBeenCalledWith('project-updated', 'chicago-weather')

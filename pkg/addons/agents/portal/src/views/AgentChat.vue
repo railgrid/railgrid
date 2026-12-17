@@ -51,6 +51,7 @@ import {
   projectsFromSession,
   resolveSessionProject,
   resolveSessionProjects,
+  sameProjectList,
   setSessionProjectCache,
   setSessionProjectsCache,
   settleSessionUnlinkCache,
@@ -647,19 +648,11 @@ watch(() => { chatVersion.value; return chat.value?.session }, session => {
   }
 })
 
-function sameProjectArray(a: readonly string[] | undefined, b: readonly string[]): boolean {
-  if (!a || a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
-}
-
 async function setSessionProjects(targetSessionID: string, projects: readonly string[] | null, fallbackSession?: Session): Promise<void> {
   const nextList = projects ? normalizeProjectList(projects) : []
   const cleanPrimary = nextList[0] || ''
   if (!targetSessionID) return
-  if (sameProjectArray(persistedProjectsBySession.get(targetSessionID), nextList)) {
+  if (sameProjectList(persistedProjectsBySession.get(targetSessionID), nextList)) {
     if (targetSessionID === sessionID.value) emitSessionProjects(targetSessionID, nextList)
     return
   }
@@ -670,7 +663,7 @@ async function setSessionProjects(targetSessionID: string, projects: readonly st
     ?? (chat.value?.session?.id === targetSessionID ? chat.value.session : undefined)
     ?? fallbackSession
   const serverProjects = existing ? projectsFromSession(existing) : []
-  const matchesServer = existing && sameProjectArray(serverProjects, nextList) && (
+  const matchesServer = existing && sameProjectList(serverProjects, nextList) && (
     nextList.length > 0 ? Array.isArray(existing.settings?.projects) : existing.settings?.projectUnlinked === true
   )
   if (matchesServer) {
@@ -755,7 +748,9 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
     if (sig) liveSignals.push(sig)
   }
 
-  if (liveSignals.length) {
+  const unlinked = isSessionProjectUnlinked(props.api.cluster, props.name, effectiveSession)
+  const hasMutation = liveSignals.some(sig => sig.created || sig.mutated)
+  if (liveSignals.length && (!unlinked || hasMutation)) {
     const hadPriorProjects = fromSessionProjects.length > 0
     let currentProjects = [...fromSessionProjects]
     let changed = false
@@ -768,7 +763,7 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
       const nextList = (sig.created || sig.mutated || currentProjects.length === 0)
         ? normalizeProjectList([sig.project, ...currentProjects])
         : normalizeProjectList([...currentProjects, sig.project])
-      if (!sameProjectArray(currentProjects, nextList)) {
+      if (!sameProjectList(currentProjects, nextList)) {
         currentProjects = nextList
         changed = true
       }

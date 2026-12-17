@@ -4,16 +4,12 @@ import { Loader2, RefreshCw, Users, Wrench } from 'lucide-vue-next'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
-import { toast } from '@portal/portalkit/toast'
 import type { ApiClient } from '../../api'
 import {
-  describeProjectAuthentication,
-  getProjectAuthentication,
   getProjectView,
-  setProjectAuthentication,
-  type ProjectAuthentication,
   type ProjectView,
 } from '../../projectsApi'
+import { useProjectAuthentication } from './useProjectAuthentication'
 import type { AppStore } from '../../store'
 import { useStoreRevision } from '../../vue/runtime'
 import AgentsWorkbenchSection from '../AgentsWorkbenchSection.vue'
@@ -25,25 +21,25 @@ const revision = useStoreRevision(() => props.store)
 const toolConnections = computed(() => { revision.value; return props.store.toolConnections.data })
 
 const loading = ref(false)
-const togglingAuth = ref(false)
 const error = ref('')
-const authError = ref('')
 const projectView = ref<ProjectView | null>(null)
-const authentication = ref<ProjectAuthentication | null>(null)
 
 let loadSerial = 0
-let authSerial = 0
 
-const authView = computed(() =>
-  describeProjectAuthentication(authentication.value, {
-    loading: loading.value,
-    error: authError.value,
-    toggling: togglingAuth.value,
-  }),
-)
-const authBadge = computed(() => authView.value.badge)
-const authSubtitle = computed(() => authView.value.subtitle)
-const canToggleAuth = computed(() => authView.value.canToggle)
+const {
+  authentication,
+  authBadge,
+  authSubtitle,
+  canToggleAuth,
+  loadAuthentication,
+  resetAuthentication,
+  toggleAuthentication,
+  togglingAuth,
+} = useProjectAuthentication({
+  getCtx: () => props.api.ctx,
+  getProjectName: () => props.projectName,
+  loading,
+})
 
 const visibilityLabel = computed(() => {
   const vis =
@@ -66,26 +62,18 @@ async function load(): Promise<void> {
   if (!props.projectName) return
   const targetProject = props.projectName
   const serial = ++loadSerial
-  const currentAuthSerial = ++authSerial
   loading.value = true
   error.value = ''
-  authError.value = ''
   try {
-    const [viewRes, authRes] = await Promise.allSettled([
+    const [viewRes] = await Promise.allSettled([
       getProjectView(props.api.ctx, targetProject),
-      getProjectAuthentication(props.api.ctx, targetProject),
+      loadAuthentication(targetProject),
     ])
     if (serial !== loadSerial || props.projectName !== targetProject) return
     if (viewRes.status === 'fulfilled') {
       projectView.value = viewRes.value
     } else {
       error.value = viewRes.reason instanceof Error ? viewRes.reason.message : 'Could not load project integration status.'
-    }
-    if (authRes.status === 'fulfilled') {
-      if (currentAuthSerial === authSerial) authentication.value = authRes.value
-    } else if (currentAuthSerial === authSerial) {
-      authentication.value = null
-      authError.value = authRes.reason instanceof Error ? authRes.reason.message : 'Could not load Railgrid Auth status.'
     }
   } finally {
     if (serial === loadSerial && props.projectName === targetProject) {
@@ -94,38 +82,12 @@ async function load(): Promise<void> {
   }
 }
 
-async function toggleAuthentication(): Promise<void> {
-  const targetProject = props.projectName
-  if (!targetProject || !authentication.value || togglingAuth.value) return
-  const nextEnabled = !authentication.value.enabled
-  if (nextEnabled && !authentication.value.supported) return
-  const currentAuthSerial = ++authSerial
-  togglingAuth.value = true
-  try {
-    const res = await setProjectAuthentication(props.api.ctx, targetProject, nextEnabled)
-    if (currentAuthSerial === authSerial && props.projectName === targetProject) {
-      authentication.value = res
-      authError.value = ''
-    }
-    toast('ok', res.enabled ? 'Railgrid Auth enabled. Runtime is updating.' : 'Railgrid Auth disabled.')
-  } catch (err) {
-    toast('error', err instanceof Error ? err.message : 'Could not update Railgrid Auth.')
-  } finally {
-    if (props.projectName === targetProject) {
-      togglingAuth.value = false
-    }
-  }
-}
-
 watch(() => props.projectName, () => {
   loadSerial++
-  authSerial++
+  resetAuthentication()
   loading.value = false
-  togglingAuth.value = false
   error.value = ''
-  authError.value = ''
   projectView.value = null
-  authentication.value = null
 })
 
 watch([() => props.projectName, () => props.active], ([name, active]) => {

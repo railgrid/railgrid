@@ -35,7 +35,7 @@ export function normalizeProjectList(projects: readonly unknown[]): string[] {
   return out
 }
 
-function sameProjectList(a: readonly string[] | undefined, b: readonly string[]): boolean {
+export function sameProjectList(a: readonly string[] | undefined, b: readonly string[]): boolean {
   if (!a || a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) {
     if (a[i] !== b[i]) return false

@@ -1,7 +1,7 @@
 import ts from 'typescript'
 import { computed, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
-import { describeProjectAuthentication } from '../../projectsApi'
+import { useProjectAuthentication, type UseProjectAuthenticationOptions } from './useProjectAuthentication'
 import historySource from './ProjectHistoryPane.vue?raw'
 import integrationsSource from './ProjectIntegrationsPane.vue?raw'
 import publishingSource from './ProjectPublishingPane.vue?raw'
@@ -182,20 +182,28 @@ describe('Project workbench panes redesign', () => {
     }))
     const toast = vi.fn()
 
+    const withAuthMocks = (opts: UseProjectAuthenticationOptions) =>
+      useProjectAuthentication({
+        ...opts,
+        getAuth: getProjectAuthentication as never,
+        setAuth: setProjectAuthentication as never,
+        notify: toast,
+      })
+
     const state = new Function(
       'computed', 'onBeforeUnmount', 'ref', 'watch',
       'Check', 'Copy', 'ExternalLink', 'Loader2', 'RefreshCw', 'Rocket', 'Users',
       'AITimestamp', 'AIWorkbenchPane', 'InlineNotification', 'StatusBadge',
-      'toast', 'describeProjectAuthentication', 'getProjectAuthentication', 'getPromotion', 'listReleases', 'promoteProject', 'setProjectAuthentication',
-      'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
+      'toast', 'getPromotion', 'listReleases', 'promoteProject',
+      'useProjectAuthentication', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
       `${compiledPublishing}
       return { authentication, authBadge, authSubtitle, canToggleAuth, error, load, toggleAuthentication }`,
     )(
       computed, () => {}, ref, watch,
       {}, {}, {}, {}, {}, {}, {},
       {}, {}, {}, {},
-      toast, describeProjectAuthentication, getProjectAuthentication, getPromotion, listReleases, vi.fn(), setProjectAuthentication,
-      {}, () => props, () => vi.fn(),
+      toast, getPromotion, listReleases, vi.fn(),
+      withAuthMocks, {}, () => props, () => vi.fn(),
     )
 
     await new Promise(r => setTimeout(r, 0))
@@ -259,6 +267,62 @@ describe('Project workbench panes redesign', () => {
     })
     await pendingLoad
     expect(state.authentication.value?.enabled).toBe(true)
+
+    // Reload started DURING an in-flight toggle must not discard the toggle POST result
+    // or overwrite it afterwards regardless of GET vs POST completion order.
+    let resolveSlowToggle!: (value: Awaited<ReturnType<typeof setProjectAuthentication>>) => void
+    setProjectAuthentication.mockImplementationOnce(
+      () => new Promise(resolve => { resolveSlowToggle = resolve }),
+    )
+    let resolveMidToggleGet!: (value: Awaited<ReturnType<typeof getProjectAuthentication>>) => void
+    getProjectAuthentication.mockImplementationOnce(
+      () => new Promise(resolve => { resolveMidToggleGet = resolve }),
+    )
+    const pendingToggle = state.toggleAuthentication()
+    const pendingMidLoad = state.load()
+    resolveMidToggleGet({
+      enabled: true,
+      supported: true,
+      supportReason: 'supported',
+      environments: [],
+    })
+    await Promise.resolve()
+    resolveSlowToggle({
+      enabled: false,
+      supported: true,
+      supportReason: 'supported',
+      environments: [],
+    })
+    await pendingToggle
+    await pendingMidLoad
+    expect(state.authentication.value?.enabled).toBe(false)
+
+    let resolveSecondToggle!: (value: Awaited<ReturnType<typeof setProjectAuthentication>>) => void
+    setProjectAuthentication.mockImplementationOnce(
+      () => new Promise(resolve => { resolveSecondToggle = resolve }),
+    )
+    let resolveLateMidGet!: (value: Awaited<ReturnType<typeof getProjectAuthentication>>) => void
+    getProjectAuthentication.mockImplementationOnce(
+      () => new Promise(resolve => { resolveLateMidGet = resolve }),
+    )
+    const pendingSecondToggle = state.toggleAuthentication()
+    const pendingLateMidLoad = state.load()
+    resolveSecondToggle({
+      enabled: true,
+      supported: true,
+      supportReason: 'supported',
+      environments: [],
+    })
+    await pendingSecondToggle
+    expect(state.authentication.value?.enabled).toBe(true)
+    resolveLateMidGet({
+      enabled: false,
+      supported: true,
+      supportReason: 'supported',
+      environments: [],
+    })
+    await pendingLateMidLoad
+    expect(state.authentication.value?.enabled).toBe(true)
   })
 
   it('ProjectIntegrationsPane reads real auth state and sharing.preview.mode', async () => {
@@ -295,19 +359,27 @@ describe('Project workbench panes redesign', () => {
     }))
     const toast = vi.fn()
 
+    const withAuthMocks = (opts: UseProjectAuthenticationOptions) =>
+      useProjectAuthentication({
+        ...opts,
+        getAuth: getProjectAuthentication as never,
+        setAuth: setProjectAuthentication as never,
+        notify: toast,
+      })
+
     const state = new Function(
       'computed', 'ref', 'watch',
       'Loader2', 'RefreshCw', 'Users', 'Wrench',
-      'AIWorkbenchPane', 'InlineNotification', 'StatusBadge', 'toast',
-      'describeProjectAuthentication', 'getProjectAuthentication', 'getProjectView', 'setProjectAuthentication',
+      'AIWorkbenchPane', 'InlineNotification', 'StatusBadge',
+      'getProjectView', 'useProjectAuthentication',
       'useStoreRevision', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
       `${compiledIntegrations}
       return { authentication, authBadge, canToggleAuth, visibilityLabel, toggleAuthentication }`,
     )(
       computed, ref, watch,
       {}, {}, {}, {},
-      {}, {}, {}, toast,
-      describeProjectAuthentication, getProjectAuthentication, getProjectView, setProjectAuthentication,
+      {}, {}, {},
+      getProjectView, withAuthMocks,
       () => ref(0), {}, () => props, () => vi.fn(),
     )
 
