@@ -3,13 +3,18 @@
 // An add-on's bundle runs as trusted code in this document (see
 // pages/AddonPage.vue), so this is not a sandbox. What it does is keep the
 // user's token out of the bundle's hands: the bundle calls ctx.fetch, and the
-// host adds Authorization itself, for the two places a bundle has business
+// host adds Authorization itself, for the places a bundle has business
 // with. A request anywhere else fails here, loudly, before it is sent.
 //
 //   /clusters/<cluster>/                 the workspace the page is open in, in
 //                                        kcp: the add-on's kinds there, and the
 //                                        verbs it serves on them. On the API
 //                                        origin (lib/apiOrigin.ts).
+//   /services/mcp/clusters/<cluster>/skills
+//                                        that workspace's skill catalog, as
+//                                        the hub's MCP service answers it in
+//                                        JSON: one path, read as the user.
+//                                        On the API origin.
 //   /addons/<add-on>/                    the bundle's own files: a core
 //                                        add-on's. On the console's origin,
 //                                        where the hub serves them.
@@ -89,6 +94,12 @@ function workspacePrefix(cluster: string): string {
   return `/clusters/${encodeURIComponent(cluster)}/`
 }
 
+// skillCatalogPath is the workspace's skill catalog on the hub's MCP service
+// (lib/mcpApi.ts MCP_API, repeated so this module stands alone).
+export function skillCatalogPath(cluster: string): string {
+  return `/services/mcp/clusters/${encodeURIComponent(cluster)}/skills`
+}
+
 function filesPrefix(addon: string, organization: string): string {
   return organization
     ? `${ORGANIZATION_ADDONS_UI}/${encodeURIComponent(organization)}/${encodeURIComponent(addon)}/`
@@ -113,15 +124,16 @@ function plainPathname(url: URL): string | null {
   return pathname
 }
 
-// isAddonFetchAllowed says whether url is one of the two places: the
-// workspace on the API origin, or the bundle's files on the console's. origins
+// isAddonFetchAllowed says whether url is one of the places: the workspace
+// or its skill catalog on the API origin, or the bundle's files on the
+// console's. origins
 // may be one origin, which is then both (the standalone dev server).
 export function isAddonFetchAllowed(url: URL, origins: string | AddonFetchOrigins, addon: string, cluster: string, organization = ''): boolean {
   if (!addon || !cluster) return false
   const { api, console } = typeof origins === 'string' ? { api: origins, console: origins } : origins
   const pathname = plainPathname(url)
   if (pathname === null) return false
-  if (url.origin === api && pathname.startsWith(workspacePrefix(cluster))) return true
+  if (url.origin === api && (pathname.startsWith(workspacePrefix(cluster)) || pathname === skillCatalogPath(cluster))) return true
   return url.origin === console && pathname.startsWith(filesPrefix(addon, organization))
 }
 

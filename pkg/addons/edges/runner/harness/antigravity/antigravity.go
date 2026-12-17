@@ -458,7 +458,10 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return state.errorResult(detailed), detailed
 	}
 
-	mcpServers, err := acpMCPServers(launch.Credential.MCPServers)
+	// Nothing here tells an MCP tool call's permission prompt from any other
+	// and pre-approves by tool name, so a server that pre-approves only some
+	// of its tools is not attached.
+	mcpServers, err := acpMCPServers(harness.SelfGated(launch.Credential.MCPServers))
 	if err != nil {
 		return result, err
 	}

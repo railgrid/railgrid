@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,8 @@ import (
 	"k8s.io/klog/v2"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/builtinskills"
+	"github.com/railgrid/railgrid/pkg/addons/ai/sharedskills"
 	sdkinstall "github.com/railgrid/railgrid/pkg/addons/sdk/install"
 )
 
@@ -47,6 +50,13 @@ const (
 	// authors. The server gets the same: it publishes the API and reaches the
 	// workspaces that bound it, which is what an author may do.
 	authorRole = "railgrid:tenant-admin"
+	// serverRole is what the server needs beyond that, in the add-on
+	// workspace. The platform's skills are SharedSkills of the add-on's own
+	// kind there, which init seeds; the hub does not know the add-on's group.
+	// And the server reviews the callers of that workspace itself
+	// (virtualworkspace.OwnWorkspaceReviews), since its own binding of the
+	// export never becomes Ready.
+	serverRole = "ai:server"
 )
 
 var addonGVR = schema.GroupVersionResource{Group: "extensions.railgrid.ai", Version: "v1alpha1", Resource: "addons"}
@@ -58,14 +68,19 @@ type initOptions struct {
 	// after creating the identity behind it: a file, a Secret of the cluster
 	// init runs in as a pod, or both.
 	kubeconfig sdkinstall.KubeconfigTargets
+	// seedSkills writes the skills the add-on ships as SharedSkills.
+	seedSkills bool
 }
 
 func parseInitOptions(args []string) (initOptions, error) {
-	opts := initOptions{url: strings.TrimSpace(os.Getenv("RAILGRID_AI_URL"))}
+	skipSeed, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("AI_SKIP_SEED_SKILLS")))
+	opts := initOptions{url: strings.TrimSpace(os.Getenv("RAILGRID_AI_URL")), seedSkills: !skipSeed}
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.StringVar(&opts.url, "url", opts.url,
 		"address kcp reaches this add-on's server at, e.g. http://localhost:8085 (env RAILGRID_AI_URL)")
 	opts.kubeconfig.AddFlags(fs)
+	fs.BoolVar(&opts.seedSkills, "seed-skills", opts.seedSkills,
+		"write the skills the add-on ships as the platform's SharedSkills (false when AI_SKIP_SEED_SKILLS is true)")
 	if err := fs.Parse(args); err != nil {
 		return opts, err
 	}
@@ -81,10 +96,17 @@ func parseInitOptions(args []string) (initOptions, error) {
 // runInit installs the add-on into the add-on workspace its kubeconfig
 // addresses, and publishes it:
 //
-//   - the APIResourceSchemas and the APIExport this binary ships, and the
-//     endpoint slice the controllers watch the export through;
+//   - the SharedSkill and EndpointSlice kinds, which are the add-on's own
+//     and not exported as stored kinds;
+//   - the platform's skills' projection: a ClusterCachedResource of the
+//     SharedSkills and its endpoint slice, which the export's sharedskills
+//     resource names, so every workspace that binds the add-on reads them
+//     read-only;
 //   - the add-on's own EndpointSlice, which is where kcp forwards the
 //     export's verbs;
+//   - the APIResourceSchemas and the APIExport this binary ships, and the
+//     endpoint slice the controllers watch the export through;
+//   - the skills the add-on ships, as SharedSkills, unless told not to;
 //   - the workspace's Addon, brought to assets/addon.yaml: how the add-on is
 //     presented and the export it names, which is what puts it into the
 //     catalog of every organization's workspaces;
@@ -100,7 +122,7 @@ func runInit(ctx context.Context, opts initOptions) error {
 	if err != nil {
 		return fmt.Errorf("init needs a kubeconfig for the add-on workspace (set RAILGRID_PROVIDER_KUBECONFIG or KUBECONFIG): %w", err)
 	}
-	crd, err := endpointSliceCRD()
+	crds, err := privateCRDs()
 	if err != nil {
 		return err
 	}
@@ -108,14 +130,32 @@ func runInit(ctx context.Context, opts initOptions) error {
 		Config:      config,
 		ExportName:  aiv1alpha1.APIExportName,
 		Files:       kcpFiles(),
-		PrivateCRDs: []*unstructured.Unstructured{crd},
+		PrivateCRDs: crds,
 		BeforeExport: func(ctx context.Context, client dynamic.Interface) error {
+			if err := sharedskills.Publish(ctx, client); err != nil {
+				return err
+			}
 			return publishEndpoint(ctx, client, opts.url)
 		},
 	}); err != nil {
 		return fmt.Errorf("add-on workspace bootstrap: %w", err)
 	}
 	log.Info("API published", "export", aiv1alpha1.APIExportName, "url", opts.url)
+
+	client, err := dynamic.NewForConfig(config)
+	if err != nil {
+		return err
+	}
+	if err := sharedskills.WaitForIdentity(ctx, client); err != nil {
+		return err
+	}
+	if opts.seedSkills {
+		count, err := sharedskills.Seed(ctx, client, builtinskills.FS)
+		if err != nil {
+			return fmt.Errorf("seeding SharedSkills: %w", err)
+		}
+		log.Info("SharedSkills seeded", "count", count)
+	}
 
 	if err := publishAddon(ctx, config, opts.url); err != nil {
 		return fmt.Errorf("publishing the Addon: %w", err)
@@ -194,7 +234,8 @@ func publishAddon(ctx context.Context, config *rest.Config, url string) error {
 
 // serveKubeconfig creates the identity the server runs as and returns a
 // kubeconfig for it: a ServiceAccount of the add-on workspace holding the
-// authors' role there, addressed at the same workspace as config.
+// authors' role and the server role there, addressed at the same workspace
+// as config.
 func serveKubeconfig(ctx context.Context, config *rest.Config) (*clientcmdapi.Config, error) {
 	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
@@ -221,6 +262,17 @@ func serveKubeconfig(ctx context.Context, config *rest.Config) (*clientcmdapi.Co
 	if err := ignoreExists(err); err != nil {
 		return nil, fmt.Errorf("ClusterRoleBinding: %w", err)
 	}
+	if err := ensureServerRole(ctx, client); err != nil {
+		return nil, err
+	}
+	_, err = client.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: serverRole},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: serverRole},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: serveIdentity, Namespace: namespace}},
+	}, metav1.CreateOptions{})
+	if err := ignoreExists(err); err != nil {
+		return nil, fmt.Errorf("ClusterRoleBinding %s: %w", serverRole, err)
+	}
 	_, err = client.CoreV1().Secrets(namespace).Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        serveIdentity + "-token",
@@ -245,4 +297,38 @@ func serveKubeconfig(ctx context.Context, config *rest.Config) (*clientcmdapi.Co
 	}
 
 	return sdkinstall.ServiceAccountKubeconfig(config, serveIdentity, token)
+}
+
+// ensureServerRole brings the server role to what the server needs in the
+// add-on workspace beyond the authors' role.
+func ensureServerRole(ctx context.Context, client kubernetes.Interface) error {
+	desired := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: serverRole},
+		Rules: []rbacv1.PolicyRule{
+			{
+				APIGroups: []string{aiv1alpha1.GroupName},
+				Resources: []string{"sharedskills"},
+				Verbs:     []string{"get", "list", "watch", "create", "update", "patch", "delete"},
+			},
+			{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"}, Verbs: []string{"create"}},
+			{APIGroups: []string{"authorization.k8s.io"}, Resources: []string{"subjectaccessreviews"}, Verbs: []string{"create"}},
+		},
+	}
+	roles := client.RbacV1().ClusterRoles()
+	current, err := roles.Get(ctx, serverRole, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		if _, err := roles.Create(ctx, desired, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("ClusterRole %s: %w", serverRole, err)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("ClusterRole %s: %w", serverRole, err)
+	}
+	if reflect.DeepEqual(current.Rules, desired.Rules) {
+		return nil
+	}
+	current.Rules = desired.Rules
+	_, err = roles.Update(ctx, current, metav1.UpdateOptions{})
+	return err
 }

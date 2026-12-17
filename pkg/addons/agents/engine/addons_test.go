@@ -63,8 +63,8 @@ func TestAddonEndpointsExcludesAgentsMCPIncludesFoldedAppsMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []boundAddon{
-		{prefix: "apps", group: appsv1alpha1.GroupName},
-		{prefix: "code", group: "code.railgrid.ai"},
+		{prefix: "apps", group: appsv1alpha1.GroupName, binding: "agents"},
+		{prefix: "code", group: "code.railgrid.ai", binding: "code"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v, want %+v", got, want)

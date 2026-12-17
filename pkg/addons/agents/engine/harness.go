@@ -110,6 +110,8 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	}
 	// Self-configuration reaches a harness over MCP (harness_selfconfig.go).
 	config.MCPServers = append(config.MCPServers, a.harnessSelfMCP(tp, cluster, turn, token)...)
+	// The workspace's add-on tools and its skills reach a harness over MCP too.
+	config.MCPServers = append(config.MCPServers, a.harnessWorkspaceMCP(tp, cluster, token)...)
 	if repositoryRun != nil {
 		// A repository attempt: a fresh clone of the approved commit, with a
 		// clone token minted as the Agent for this dispatch alone.

@@ -195,6 +195,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, clarificationCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, permissionPromptCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, RemoteMCPCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, RemoteMCPToolsCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, CompletionArtifactsCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, "cancel-unseen-v1")
 	verificationCapabilities = appendUnique(verificationCapabilities, "warm-environments-v1")
@@ -2118,10 +2119,26 @@ func credentialMCPServersOf(servers []runner.MCPServer) ([]harness.MCPServer, er
 				return nil, fmt.Errorf("harnessCredential mcpServers %s token contains invalid whitespace", name)
 			}
 		}
-		out = append(out, harness.MCPServer{Name: name, URL: server.URL, Token: server.Token})
+		if len(server.AllowedTools) > maxMCPServerAllowedTools {
+			return nil, fmt.Errorf("harnessCredential mcpServers %s allows %d tools, more than %d", name, len(server.AllowedTools), maxMCPServerAllowedTools)
+		}
+		for _, tool := range server.AllowedTools {
+			if !mcpToolNamePattern.MatchString(tool) {
+				return nil, fmt.Errorf("harnessCredential mcpServers %s allowedTools names %q, which is not a tool name", name, tool)
+			}
+		}
+		out = append(out, harness.MCPServer{Name: name, URL: server.URL, Token: server.Token, AllowedTools: append([]string(nil), server.AllowedTools...)})
 	}
 	return out, nil
 }
+
+// maxMCPServerAllowedTools bounds the tools one server pre-approves.
+const maxMCPServerAllowedTools = 16
+
+// mcpToolNamePattern is the shape of a pre-approved tool name. It becomes
+// part of a permission pattern (mcp__<server>__<tool>), so it stays to the
+// characters a tool name has and a pattern does not read as syntax.
+var mcpToolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 func validateMCPServerURL(raw string) error {
 	parsed, err := url.Parse(raw)

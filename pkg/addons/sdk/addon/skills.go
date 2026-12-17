@@ -34,7 +34,9 @@ import (
 )
 
 // SkillURIScheme is the URI scheme for add-on-bundled skill resources:
-// railgrid+skill://<addon>/<package>/<path>
+// railgrid+skill://<addon>/<package>/<path>. They are how the hub and the
+// agents add-on fetch the skills into a workspace's catalog, not something
+// a model reads: agents find skills with skills_search and skills_read.
 const SkillURIScheme = "railgrid+skill"
 
 const (

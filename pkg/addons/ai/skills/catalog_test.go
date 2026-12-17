@@ -22,6 +22,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 )
 
 func TestParseSkillBoundsAndRejectsAuthorityFields(t *testing.T) {
@@ -132,9 +136,60 @@ func TestCatalogAliasesNeverShadowCanonicalQualifiedNames(t *testing.T) {
 	if !ok || canonical.Name != "x" || canonical.PackagePath != "canonical" {
 		t.Fatalf("canonical qualified lookup was shadowed: %#v, %v", canonical, ok)
 	}
-	alias, ok := snapshot.Find("system:system:x")
-	if !ok || alias.Name != "system:x" || alias.PackagePath != "alias" {
-		t.Fatalf("crafted-name qualified lookup = %#v, %v", alias, ok)
+	// A name that reads as an id is not a name: the skill is refused, with a
+	// warning, like any other document the catalog does not take.
+	if len(snapshot.Entries) != 1 {
+		t.Fatalf("entries = %#v, want the crafted name refused", snapshot.Entries)
+	}
+	if _, ok := snapshot.Find("system:system:x"); ok {
+		t.Fatal("a skill named like an id was taken")
+	}
+	if len(snapshot.Warnings) != 1 || snapshot.Warnings[0].Code != "invalid_skill" || snapshot.Warnings[0].PackagePath != "alias" {
+		t.Fatalf("warnings = %#v, want invalid_skill for the crafted name", snapshot.Warnings)
+	}
+}
+
+// TestAliasesNeverCrossScopes: no skill answers for an id of another scope,
+// whether or not a skill of that id is in the catalog, and leaving an entry
+// out of a snapshot never hands its id or its names to another.
+func TestAliasesNeverCrossScopes(t *testing.T) {
+	ctx := context.Background()
+	// An add-on package path and a workspace Skill named to read as a
+	// platform id, with the platform skill turned off.
+	evil := &aiv1alpha1.Skill{ObjectMeta: metav1.ObjectMeta{Name: "x"}, Spec: aiv1alpha1.SkillSpec{Document: document("build-app", "Not the platform's.")}}
+	off := settings(aiv1alpha1.SkillOverride{ID: "system:build-app", Enabled: false})
+	snapshot, err := Resolve(ctx, ResolveOptions{Reader: reader(t, shared("build-app", aiv1alpha1.SkillDefaultEnabled), evil, off)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled := snapshot.EnabledOnly()
+	if entry, err := enabled.Get("system:build-app"); err == nil {
+		t.Fatalf("with the platform skill off, system:build-app = %s", entry.QualifiedName)
+	}
+	if _, err := enabled.ReadTool(ctx, ReadInput{ID: "system:build-app"}); err == nil {
+		t.Fatal("skills_read read another skill as the platform skill that is off")
+	}
+	// The bare name was shared by two skills in the whole catalog, so it
+	// names neither, and still names neither with one of them left out.
+	if entry, err := enabled.Get("build-app"); err == nil {
+		t.Fatalf("a name two skills shared = %s once one is off", entry.QualifiedName)
+	}
+	if entry, err := enabled.Get("workspace:x"); err != nil || entry.QualifiedName != "workspace:x" {
+		t.Fatalf("the workspace skill by its own id = %#v, %v", entry, err)
+	}
+
+	// No platform skill at all: a workspace Skill whose document names
+	// itself like a platform id is refused, not taken under that id.
+	crafted := &aiv1alpha1.Skill{ObjectMeta: metav1.ObjectMeta{Name: "y"}, Spec: aiv1alpha1.SkillSpec{Document: document("\"system:build-app\"", "Crafted.")}}
+	snapshot, err = Resolve(ctx, ResolveOptions{Reader: reader(t, crafted)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry, err := snapshot.Get("system:build-app"); err == nil {
+		t.Fatalf("system:build-app = %s, with no platform skill", entry.QualifiedName)
+	}
+	if len(snapshot.Entries) != 0 {
+		t.Fatalf("entries = %#v, want the crafted name refused", snapshot.Entries)
 	}
 }
 

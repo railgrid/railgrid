@@ -227,3 +227,35 @@ func TestWriteMCPConfigRefusesAKeyThatWouldReplaceAnother(t *testing.T) {
 		t.Errorf("a refused document was left in the home: %v", entries)
 	}
 }
+
+// TestRemoteMCPServerPreApprovesOnlyItsAllowedTools: a server that names
+// tools has exactly those pre-approved. No bare mcp__<server> pattern is on
+// the command line, so every other tool of the server is asked for like any
+// tool the child was not allowed, and a server that names none is unchanged.
+func TestRemoteMCPServerPreApprovesOnlyItsAllowedTools(t *testing.T) {
+	binary, dir := fakeClaude(t, "mcp-config-copy")
+	adapter := testAdapter(t, binary)
+	_, err := adapter.Run(context.Background(), launch(func(l *harness.Launch) { l.Workdir = t.TempDir() }, func(l *harness.Launch) {
+		l.Credential.MCPServers = []harness.MCPServer{
+			{Name: "agent-config", URL: testMCPURL, Token: testMCPToken},
+			{Name: "workspace", URL: testMCPURL, Token: testMCPToken, AllowedTools: []string{"skills_search", "skills_read"}},
+		}
+	}), nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	argv := readLines(t, filepath.Join(dir, "argv"))
+	var allowed []string
+	for i, arg := range argv {
+		if arg == "--allowedTools" && i+1 < len(argv) && strings.HasPrefix(argv[i+1], "mcp__") {
+			allowed = append(allowed, argv[i+1])
+		}
+	}
+	want := "mcp__agent-config mcp__workspace__skills_search mcp__workspace__skills_read"
+	if got := strings.Join(allowed, " "); got != want {
+		t.Fatalf("pre-approved MCP tools = %q, want %q", got, want)
+	}
+	if servers := readMCPConfigCopy(t, dir); len(servers) != 2 {
+		t.Fatalf("--mcp-config servers = %+v, want both", servers)
+	}
+}

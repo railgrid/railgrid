@@ -7,13 +7,17 @@ may be granted. A core add-on (`--core-addons=ai`): one installation, in
 `root:railgrid:system:addons:ai`, bound by every workspace that wants it.
 
 API group `ai.railgrid.ai/v1alpha1`, exported as `ai.providers.railgrid.ai`.
-Every kind is cluster-scoped in the workspace that binds it.
+Every kind is cluster-scoped. All but `SharedSkill` are objects of the
+workspace that binds the add-on; SharedSkills live in the add-on's own
+workspace and every bound workspace reads them.
 
 | Kind | What it is | Reconciled |
 |------|------------|------------|
 | `ModelProvider` | An endpoint and the Secret holding its key: `openai-compatible`, `openai`, `anthropic`, `google`; or a coding-harness subscription login: `claude-code`, `codex` | probed: `status.models`, `lastProbeTime`, `Ready` |
 | `Model` | One model of a provider: what an agent or an app selects, and the unit of permission | `Ready` against its provider; `Default` |
-| `Skill` | A SKILL.md and the files it refers to | no |
+| `Skill` | A SKILL.md and the files it refers to: one of the workspace's own skills | no |
+| `SharedSkill` | A skill of the platform, with whether it is on by default. Read-only in a workspace | no |
+| `SkillSettings` | Which skills the workspace turned on or off. One per workspace, named `default` | no |
 | `ToolConnection` | An MCP server, HTTP API, GitHub or web search, and its credential | `Ready` (spec and Secret; the source is not called) |
 
 ```yaml
@@ -74,6 +78,94 @@ A Model is Ready when its provider is there and Ready and lists the model id.
 Of the Models marked `default`, the oldest (then first by name) is honoured;
 each one's `Default` condition says whether it is, and if not which one is.
 
+## Skills
+
+A workspace's skills come from three sources, and one catalog
+(`pkg/addons/ai/skills`, `Resolve`) lists them all:
+
+| Source | Id | Kept as | Default |
+|--------|----|---------|---------|
+| Platform | `system:<SharedSkill name>` | `SharedSkill` objects in the add-on's own workspace | the SharedSkill's `spec.default` (`Enabled` unless it says `Disabled`) |
+| Add-on | `addon:<binding>/<package>` | files a bound add-on bundles (`sdk/addon`, `Addon.Skills`), which whoever resolves the catalog fetches | on |
+| User | `workspace:<Skill name>` | `Skill` objects of the workspace | on |
+
+An id never comes from what a document calls itself: a platform or user
+skill is named by its object, and an add-on's by the add-on's binding in the
+workspace and the skill's directory in it. So an override keeps naming its
+skill when a document is renamed, or when another add-on ships a skill of
+the same name. A skill is also found by `<scope>:<name in its document>` and
+by that name alone, while one skill answers to it.
+
+Every skill is a SKILL.md: YAML frontmatter with `name`, `description` and
+optionally `tags`, then the instructions. A name has no `:` in it, which is
+what separates a scope from a name in an id. A skill is guidance, never
+authority: frontmatter that would grant some (`context`, `agent`, `model`) is
+refused.
+
+**Tags** say what a skill is about, so that whatever needs one (a page, an
+agent) asks by subject and not by name. `tags` is a sequence of strings;
+each is lowercased and has to match `^[a-z0-9][a-z0-9-]{0,31}$`, at most 16
+are kept, and one that is not a tag is dropped with a warning and never
+fails the skill. The vocabulary is a recommendation, not a rule: `writing`,
+`design`, `ui`, `slides`, `documents`, `sheets`, `data`, `code`, `apps`,
+`addons`, `auth`, `planning`.
+
+**SkillSettings** is how a workspace turns a skill of any source on or off:
+
+```yaml
+apiVersion: ai.railgrid.ai/v1alpha1
+kind: SkillSettings
+metadata: {name: default}        # the only name there is
+spec:
+  overrides:
+  - {id: "system:grill-me", enabled: false}
+  - {id: "addon:worksuite/worksuite-slides", enabled: false}
+```
+
+An override wins over the skill's default; removing it returns the skill to
+its default. Without the object nothing is overridden, so a skill a release
+or an add-on adds is there without anyone acting. The catalog keeps the
+skills that are off (the skills page shows them); what an assistant searches
+and reads is the ones that are on.
+
+**Finding a skill** is two tools, the same wherever an assistant runs:
+`skills_search` (`query`, `tags`, `source`, `limit`: the matching skills'
+ids, descriptions, tags and file names, never their bodies) and `skills_read`
+(`id`, and `path` for one of its files). The workspace's MCP endpoint
+(`/services/mcp/clusters/<cluster>/mcp`) serves them to any client, as the
+caller, and the agents add-on gives them to every turn. No catalog is listed
+to a model up front, so the number of skills costs no context; a turn's
+prompt carries only what its Agent pinned, what the person selected, and a
+shortlist for the tags of the page in view (see the agents add-on's README).
+The console reads the whole catalog, the skills that are off included, as
+JSON beside the endpoint: `GET /services/mcp/clusters/<cluster>/skills`
+(`?q=`, `?tags=a,b`), and `?id=<id>` for one skill with its instructions.
+
+**The platform's skills** reach a workspace the way the infrastructure
+add-on's Templates do. `SharedSkill` is a CRD of the add-on's own workspace.
+`init` creates a `ClusterCachedResource` of the SharedSkills and its
+`ClusterCachedResourceEndpointSlice`, both named `sharedskills`, and the
+export's `sharedskills` resource names that slice as its virtual storage, so
+a workspace that binds the add-on lists them, read-only. `init` then seeds
+the skills the binary ships (`builtinskills/`: `build-app`, `build-addon`,
+`generative-ui`, `grill-me`, `railgrid-auth`), each as a SharedSkill named by
+its directory and labelled `ai.railgrid.ai/seeded: "true"`. A later `init`
+brings a seeded one's document and files to the ones shipped and keeps its
+`spec.default`, which is an operator's to change, and deletes a seeded one
+the binary no longer ships; a SharedSkill without the label is an operator's
+own and is never touched. `--seed-skills=false`
+(`AI_SKIP_SEED_SKILLS=true`) skips seeding. One SharedSkill may be 1 MiB,
+document and files together; a larger one is left out of the catalog with a
+warning.
+
+The add-on's workspace binds its own export too, so the console can read the
+`ui` resource there. That binding stays not Ready: the SharedSkill CRD holds
+`sharedskills` in that workspace, and kcp reports `NamingConflicts` for that
+one resource while binding the rest. The server's workspace manager only
+engages Ready bindings, so it reviews callers of its own workspace directly
+(`sdk/virtualworkspace`, `OwnWorkspaceReviews`), with the two review grants
+`init` gives it there (the `ai:server` role, which also lets it seed).
+
 ## Using a Model from another add-on
 
 `github.com/railgrid/railgrid/pkg/addons/ai/resolve`:
@@ -97,7 +189,7 @@ core/v1 in its scheme, and reach the labelled Secret.
 | Path below `/clusters/{id}/apis/ai.railgrid.ai/v1alpha1/` | |
 |------|---|
 | `modelproviders/{name}/test` | POST `{"input": {}}` tests the saved provider; `{"input": {"type", "baseURL", "secretKey", "apiKey"}}` tests a draft (`{name}` need not exist). Answers the models listed. Writes nothing. |
-| `mcp` | `list_models`, `list_skills`, `get_skill`, `list_tool_connections`, as the caller |
+| `mcp` | `list_models`, `list_skills` and `get_skill` (the platform's and the workspace's skills, with their tags and whether each is on), `list_tool_connections`, as the caller |
 | `ui/main.js` | the pages, ported from v1's agents portal: models (cards or table, add from a provider's models or by id, settings, default, who may use it), provider connections and harness identities (connect with discovery through the test verb, rotate the key, models served, health), the skills library (create, edit, import, export) and tool connections (per-type forms, who may use it) |
 
 ## Running it
@@ -119,6 +211,8 @@ admin. A Secret that exists keeps its labels, annotations, owner references
 and other keys. Both flags may be given. The kubeconfig carries the server
 address of the kubeconfig `init` ran with, so that address must be one the
 server's pod reaches too.
+
+`init` takes `--seed-skills` (`AI_SKIP_SEED_SKILLS`), see "Skills".
 
 `serve` takes `RAILGRID_PROVIDER_KUBECONFIG`, `PORT`,
 `RAILGRID_AI_TLS_CERT_FILE`/`_KEY_FILE`, `RAILGRID_METRICS_LISTEN` and

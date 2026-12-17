@@ -182,6 +182,38 @@ func TestAHarnessTurnGetsTheSelfConfigServer(t *testing.T) {
 	}
 }
 
+// A harness turn of an agent that reaches into its workspace gets the
+// workspace's MCP endpoint (the add-ons' tools, skills_search and
+// skills_read), through kcp's public address, with the agent's token.
+func TestAHarnessTurnGetsTheWorkspaceServer(t *testing.T) {
+	a := &Adapter{hubURL: "https://kcp.example"}
+	agent := readyAgent("h")
+	tp := &TurnPlan{Agent: agent}
+	got := a.harnessWorkspaceMCP(tp, "c1", "tok")
+	if len(got) != 1 || got[0].Name != HarnessWorkspaceMCPName || got[0].Token != "tok" ||
+		got[0].URL != "https://kcp.example/services/mcp/clusters/c1/mcp" {
+		t.Errorf("servers = %+v", got)
+	}
+	// Only the two skill tools run unasked: the add-ons' tools on the same
+	// endpoint are the harness's to ask for.
+	if tools := got[0].AllowedTools; len(tools) != 2 || tools[0] != "skills_search" || tools[1] != "skills_read" {
+		t.Errorf("pre-approved tools = %v, want the two skill tools", tools)
+	}
+	// The agent's own configuration endpoint gates itself and stays as it was.
+	agent.Spec.SelfConfiguration = &agentsv1alpha1.AgentSelfConfiguration{Enabled: true}
+	if self := a.harnessSelfMCP(tp, "c1", assistant.Turn{ID: "t1"}, "tok"); len(self) != 1 || len(self[0].AllowedTools) != 0 {
+		t.Errorf("self-configuration server = %+v", self)
+	}
+	agent.Spec.WorkspacePermissions = agentsv1alpha1.WorkspaceAccessNone
+	if got := a.harnessWorkspaceMCP(tp, "c1", "tok"); len(got) != 0 {
+		t.Errorf("without workspace access: %v", got)
+	}
+	agent.Spec.WorkspacePermissions = ""
+	if got := (&Adapter{}).harnessWorkspaceMCP(tp, "c1", "tok"); len(got) != 0 {
+		t.Errorf("without kcp's public address: %v", got)
+	}
+}
+
 // A Run just created that the cache has not seen yet is still coming, not
 // deleted; an empty argument is no argument.
 func TestAWaitOutlastsTheCache(t *testing.T) {

@@ -2,6 +2,7 @@
 // SKILL.md checks a Skill is written with, the same the assistant reads it with.
 
 import { isMap, isScalar, isSeq, parseDocument, type Node, type Scalar } from 'yaml'
+import { normalizeTags } from './skill-catalog'
 
 const MAX_DOCUMENT_BYTES = 32 * 1024
 const MAX_DESCRIPTION_BYTES = 1024
@@ -14,6 +15,9 @@ export interface ParsedSkillDocument {
   name: string
   description: string
   body: string
+  // tags are the frontmatter's tags as the catalog keeps them: normalised,
+  // the ones that are not a tag dropped.
+  tags: string[]
 }
 
 function bytes(value: string): number {
@@ -103,11 +107,42 @@ export function parseSkillDocument(document: string): ParsedSkillDocument {
   if (bytes(name) > MAX_NAME_BYTES) throw new Error(`Skill name must be ${MAX_NAME_BYTES} bytes or shorter.`)
   if (bytes(description) > MAX_DESCRIPTION_BYTES) throw new Error(`Skill description must be ${MAX_DESCRIPTION_BYTES} bytes or shorter.`)
   if (/[\p{Cc}]/u.test(rawDescription)) throw new Error('Skill description must be a single line without control characters.')
-  return { name, description, body }
+  return { name, description, body, tags: frontmatterTags(fields.get('tags') ?? null) }
 }
 
-export function createSkillDocument(name: string, description: string, body: string): string {
-  return `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n${body}`
+// frontmatterTags reads the tags key: a sequence of strings. Anything else
+// is no tags, as the catalog has it; it never fails the skill.
+function frontmatterTags(node: Node | null): string[] {
+  if (!isSeq(node)) return []
+  return normalizeTags(node.items.map(item => (isScalar(item) ? scalarString(item) : '')))
+}
+
+/**
+ * The document with its frontmatter's tags set to tags (normalised), or the
+ * key removed when there are none. The rest of the frontmatter and the body
+ * are kept. It throws what parseSkillDocument throws for a document whose
+ * frontmatter cannot be read.
+ */
+export function setSkillDocumentTags(document: string, tags: readonly string[]): string {
+  const { frontmatter, body } = splitFrontmatter(document)
+  const parsed = parseDocument(frontmatter, { version: '1.2', uniqueKeys: true, merge: true })
+  if (parsed.errors.length) throw new Error(`SKILL.md frontmatter contains invalid YAML: ${parsed.errors[0].message}`)
+  if (!isMap(parsed.contents)) throw new Error('SKILL.md YAML frontmatter must be a mapping.')
+  const clean = normalizeTags([...tags])
+  if (clean.length) {
+    const sequence = parsed.createNode(clean)
+    if (isSeq(sequence)) sequence.flow = true
+    parsed.set('tags', sequence)
+  } else {
+    parsed.delete('tags')
+  }
+  const next = parsed.toString({ lineWidth: 0, flowCollectionPadding: false })
+  return `---\n${next.endsWith('\n') ? next : `${next}\n`}---\n${body}`
+}
+
+export function createSkillDocument(name: string, description: string, body: string, tags: readonly string[] = []): string {
+  const clean = normalizeTags([...tags])
+  return `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n${clean.length ? `tags: [${clean.join(', ')}]\n` : ''}---\n${body}`
 }
 
 export interface SkillResourceDocument { name: string; content: string }

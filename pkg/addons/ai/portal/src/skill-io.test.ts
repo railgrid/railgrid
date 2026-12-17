@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createSkillDocument, parseSkillDocument, validateSkillResources } from './skill-document'
+import { createSkillDocument, parseSkillDocument, setSkillDocumentTags, validateSkillResources } from './skill-document'
 import { importSkillFile, skillExport } from './skill-io'
 
 const document = createSkillDocument('Rollout review', 'Review a rollout before it ships.', 'Check the canary.\n')
@@ -26,5 +26,49 @@ describe('skill document checks', () => {
     expect(parseSkillDocument(document)).toMatchObject({ name: 'Rollout review', description: 'Review a rollout before it ships.' })
     expect(() => validateSkillResources(document, [{ name: '../escape', content: 'x' }])).toThrow(/clean relative paths/)
     expect(validateSkillResources(document, [{ name: '', content: '' }, { name: ' a.md ', content: 'x' }])).toEqual([{ name: 'a.md', content: 'x' }])
+  })
+})
+
+describe('skill tags', () => {
+  const tagged = '---\nname: "Rollout review"\ndescription: "Review a rollout before it ships."\ntags: [Writing, design, "not a tag", design]\n---\nCheck the canary.\n'
+
+  it('reads the frontmatter tags, normalised, and none when there are none', () => {
+    expect(parseSkillDocument(tagged).tags).toEqual(['writing', 'design'])
+    expect(parseSkillDocument(document).tags).toEqual([])
+    expect(parseSkillDocument('---\nname: a\ndescription: b\ntags: writing\n---\n').tags).toEqual([])
+    expect(parseSkillDocument('---\nname: a\ndescription: b\ntags:\n  - slides\n  - {x: 1}\n---\n').tags).toEqual(['slides'])
+  })
+
+  it('writes tags into the frontmatter and keeps the rest of the document', () => {
+    const next = setSkillDocumentTags(document, ['Slides', 'design', 'slides', 'no good'])
+    expect(parseSkillDocument(next)).toEqual({ name: 'Rollout review', description: 'Review a rollout before it ships.', body: 'Check the canary.\n', tags: ['slides', 'design'] })
+    expect(next).toContain('tags: [slides, design]')
+    expect(setSkillDocumentTags(next, ['writing'])).toContain('tags: [writing]')
+  })
+
+  it('removes the key when the last tag goes', () => {
+    const cleared = setSkillDocumentTags(tagged, [])
+    expect(cleared).not.toContain('tags')
+    expect(parseSkillDocument(cleared)).toMatchObject({ name: 'Rollout review', tags: [] })
+    expect(setSkillDocumentTags(document, [])).toBe(document)
+  })
+
+  it('keeps frontmatter it does not know, and refuses a document it cannot read', () => {
+    const extra = '---\nname: a\ndescription: b\nlicense: MIT\n---\nBody\n---\nnot frontmatter\n'
+    const next = setSkillDocumentTags(extra, ['code'])
+    expect(next).toContain('license: MIT')
+    expect(parseSkillDocument(next).body).toBe('Body\n---\nnot frontmatter\n')
+    expect(() => setSkillDocumentTags('no frontmatter', ['code'])).toThrow(/frontmatter/)
+  })
+
+  it('creates a document with tags', () => {
+    expect(parseSkillDocument(createSkillDocument('n', 'd', 'b', ['UI', 'apps'])).tags).toEqual(['ui', 'apps'])
+  })
+
+  it('keeps tags through export and import', () => {
+    const exported = skillExport({ name: 'rollout-review', document: tagged, resources: [] })
+    const imported = importSkillFile('rollout-review.skill.json', JSON.stringify(exported))
+    expect(imported.document).toBe(tagged)
+    expect(parseSkillDocument(importSkillFile('SKILL.md', tagged).document).tags).toEqual(['writing', 'design'])
   })
 })

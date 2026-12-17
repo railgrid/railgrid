@@ -24,13 +24,14 @@ import (
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/attachments"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
 )
 
 // exempt are the tools no posture gates: they talk to the person or to the
 // agent's own memory and skills, and gating them (autonomy suggest gates
 // everything else) would leave the agent unable even to ask.
 var exempt = map[string]bool{
-	tools.AskUserName: true, loadSkillToolName: true, readSkillResourceName: true,
+	tools.AskUserName: true, skills.SearchToolName: true, skills.ReadToolName: true,
 	memorySave: true, memoryList: true, memoryForget: true,
 	attachments.ReadToolName: true,
 	// join only waits for tasks already handed over, and the reads of the

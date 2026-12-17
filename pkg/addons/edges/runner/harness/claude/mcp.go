@@ -94,12 +94,24 @@ func writeMCPConfig(home string, permissions *permissionServer, remote []harness
 	return path, nil
 }
 
-// remoteToolPattern is the --allowedTools entry that pre-approves every tool a
-// remote server offers. Claude Code reads a bare mcp__<server> as "any tool on
-// that server". The servers are pre-approved because the one they exist for,
-// the agent's own config endpoint, enforces its own approval gate server-side;
-// a host prompt for each call would ask twice, and with nobody to ask
-// (--permission-prompts none) would deny every call instead.
-func remoteToolPattern(server harness.MCPServer) string {
-	return "mcp__" + server.Name
+// remoteToolPatterns is the --allowedTools entries for one remote server.
+//
+// A server that names no tools gates its own calls (the agent's own config
+// endpoint enforces its approval gate server-side), so every tool of it is
+// pre-approved: Claude Code reads a bare mcp__<server> as "any tool on that
+// server", and a host prompt for each call would ask twice, or with nobody
+// to ask (--permission-prompts none) deny every call.
+//
+// A server that names tools pre-approves exactly those. Every other tool of
+// it is asked for like any tool the child was not allowed: through the
+// permission server when there is somebody to ask, denied when there is not.
+func remoteToolPatterns(server harness.MCPServer) []string {
+	if len(server.AllowedTools) == 0 {
+		return []string{"mcp__" + server.Name}
+	}
+	out := make([]string, 0, len(server.AllowedTools))
+	for _, tool := range server.AllowedTools {
+		out = append(out, "mcp__"+server.Name+"__"+tool)
+	}
+	return out
 }

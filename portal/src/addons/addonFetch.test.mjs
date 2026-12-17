@@ -16,7 +16,7 @@ const require = name => {
   throw new Error(`unexpected import ${name}`)
 }
 new Function('module', 'exports', 'require', outputText)(mod, mod.exports, require)
-const { createAddonFetch, isAddonFetchAllowed, AddonFetchDeniedError, addonFetchPrefixes } = mod.exports
+const { createAddonFetch, isAddonFetchAllowed, AddonFetchDeniedError, addonFetchPrefixes, skillCatalogPath } = mod.exports
 
 const origin = 'https://portal.example'
 const allowed = (url, addon = 'edges', cluster = 'c1') => isAddonFetchAllowed(new URL(url, origin), origin, addon, cluster)
@@ -35,6 +35,25 @@ test('the workspace is on the API origin and the files on the console\'s, not th
   assert.equal(allowedOn(`${origin}/clusters/c1/apis/edges.railgrid.ai/v1alpha1/linuxservers`), false)
   assert.equal(allowedOn(`${apiOrigin}/addons/edges/assets/a.png`), false)
   assert.deepEqual(addonFetchPrefixes('edges', 'c1'), ['/clusters/c1/', '/addons/edges/'])
+})
+
+test('an add-on reads its workspace\'s skill catalog on the API origin, and nothing else of the MCP service', () => {
+  assert.equal(skillCatalogPath('c1'), '/services/mcp/clusters/c1/skills')
+  assert.equal(allowed('/services/mcp/clusters/c1/skills'), true)
+  assert.equal(allowed('/services/mcp/clusters/c1/skills?id=system%3Abuild-app'), true)
+  const origins = { api: apiOrigin, console: origin }
+  assert.equal(isAddonFetchAllowed(new URL(`${apiOrigin}/services/mcp/clusters/c1/skills`), origins, 'ai', 'c1'), true)
+  assert.equal(isAddonFetchAllowed(new URL(`${origin}/services/mcp/clusters/c1/skills`), origins, 'ai', 'c1'), false)
+  for (const url of [
+    '/services/mcp/clusters/c2/skills',
+    '/services/mcp/clusters/c1/mcp',
+    '/services/mcp/clusters/c1/skills/x',
+    '/services/mcp/clusters/c1/skills/',
+    '/services/mcp/clusters/c1/../c2/skills',
+    '/services/mcp/clusters/c1%2Fx/skills',
+  ]) {
+    assert.equal(allowed(url), false, url)
+  }
 })
 
 test('and nothing else', () => {

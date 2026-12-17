@@ -42,6 +42,10 @@ export interface PageViewState {
   inNotes?: boolean
   rows?: string[]
   cols?: string[]
+  // skillTags are the skill tags this page wants a shortlist for (for a deck
+  // editor: slides, design, writing). They travel as the turn's data.skillTags,
+  // not in the envelope: they route skills, they are not something to read.
+  skillTags?: string[]
 }
 
 export interface PageContext {
@@ -110,7 +114,34 @@ export function pageResource(addon: string | null, view: string | null, catalog:
 const VIEW_STATE_KEYS = new Set([
   'mode', 'dirty', 'edits', 'location', 'selected', 'selection',
   'selectedCount', 'words', 'wordsAt', 'typedFirst', 'inNotes', 'rows', 'cols',
+  'skillTags',
 ])
+
+// A skill tag, as the catalog normalises it (pkg/addons/ai/skills).
+const SKILL_TAG_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
+export const MAX_PAGE_SKILL_TAGS = 8
+
+/**
+ * The skill tags in value: lowercased, the ones that are not a tag dropped,
+ * deduplicated, at most max. Anything but a list is no tags.
+ */
+export function normalizeSkillTags(value: unknown, max = MAX_PAGE_SKILL_TAGS): string[] {
+  if (!Array.isArray(value)) return []
+  const out: string[] = []
+  for (const raw of value) {
+    if (typeof raw !== 'string') continue
+    const tag = raw.trim().toLowerCase()
+    if (!SKILL_TAG_PATTERN.test(tag) || out.includes(tag)) continue
+    out.push(tag)
+    if (out.length >= max) break
+  }
+  return out
+}
+
+/** The skill tags the page in context wants, for the turn's data.skillTags. */
+export function pageSkillTags(context: PageContext | null | undefined): string[] {
+  return normalizeSkillTags(context?.viewState?.skillTags)
+}
 
 const FORBIDDEN_LOCATION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
@@ -234,6 +265,11 @@ export function sanitizePageViewState(value: unknown): PageViewState | undefined
     if (!cols) return undefined
     if (cols.length > 0) out.cols = cols
   }
+  if ('skillTags' in value) {
+    if (!Array.isArray(value.skillTags)) return undefined
+    const skillTags = normalizeSkillTags(value.skillTags)
+    if (skillTags.length > 0) out.skillTags = skillTags
+  }
   return Object.keys(out).length > 0 ? out : undefined
 }
 
@@ -243,7 +279,9 @@ export function pageContextEnvelope(context: PageContext | null | undefined): st
   const body: PageContext = { workspace: context.workspace, addon: context.addon, path: context.path, view: context.view }
   if (context.resource) body.resource = context.resource
   const viewState = context.viewState ? sanitizePageViewState(context.viewState) : undefined
-  if (viewState) body.viewState = viewState
+  // The skill tags go in the turn's data, not here (pageSkillTags).
+  if (viewState) delete viewState.skillTags
+  if (viewState && Object.keys(viewState).length > 0) body.viewState = viewState
   const json = JSON.stringify(body)
   if (utf8Length(json) <= MAX_ENVELOPE_BYTES) return PAGE_CONTEXT_MARKER + json
   if (body.viewState) {

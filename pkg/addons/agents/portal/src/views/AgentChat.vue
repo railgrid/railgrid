@@ -107,7 +107,9 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // the composer waits for it. not-ready: a turn was refused as not ready.
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>()
+// pageSkillTags are the skill tags that page wants, sent as the turn's
+// data.skillTags.
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>()
 const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
@@ -1800,6 +1802,8 @@ const enabledComposerSkills = computed<AgentKitSkill[]>(() => {
       description: skill.description || '',
       scope: skill.scope === 'system' || skill.scope === 'addon' ? skill.scope : 'workspace',
       enabled: true,
+      ...(skill.tags?.length ? { tags: skill.tags } : {}),
+      ...(skill.pinned ? { pinned: true } : {}),
     }))
 })
 const composerCommands = computed<AgentKitSlashCommand[]>(() => {
@@ -1959,6 +1963,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
   // The page context goes with the message, read now; the chat shows it as
   // a chip, not as text.
   const outgoing = content + (props.pageContext?.() ?? '')
+  const skillTags = props.pageSkillTags?.() ?? []
   const pending: OptimisticMessage = {
     id: `u-${requestID}`,
     content: outgoing,
@@ -2080,7 +2085,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       clientRequestID: requestID,
       ...(ids.length ? { attachments: ids } : {}),
       ...(skills.length ? { skills } : {}),
-      ...(inlineParts?.length ? { data: { contentParts: inlineParts } } : {}),
+      ...(inlineParts?.length || skillTags.length ? { data: { ...(inlineParts?.length ? { contentParts: inlineParts } : {}), ...(skillTags.length ? { skillTags } : {}) } } : {}),
     })
     if (props.name === name && sessionID.value === session) {
       locallyStartedTurnIDs.add(started.id)

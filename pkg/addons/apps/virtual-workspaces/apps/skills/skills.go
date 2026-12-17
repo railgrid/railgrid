@@ -20,11 +20,13 @@ limitations under the License.
 //	projects/{project}  skills, skill-detail, skills-create, skills-import,
 //	                    skills-activation, skill-export/{name}, skill/{name}
 //
-// The catalog is two sources (pkg/addons/ai/skills). The skills the add-on
-// bundles (builtinskills) are files in the binary: read-only, on for a
-// project until it turns one off. The workspace's skills are ai.railgrid.ai
-// Skill objects, shared by every project and agent there: off for a project
-// until it turns one on, for the content it turned on. Creating or importing
+// The catalog is the workspace's (pkg/addons/ai/skills, Resolve) under the
+// project's activations. The platform's skills are ai.railgrid.ai
+// SharedSkills: read-only, on for a project until it turns one off. The
+// workspace's skills are ai.railgrid.ai Skill objects, shared by every
+// project and agent there: off for a project until it turns one on, for the
+// content it turned on. A skill the workspace's SkillSettings turned off is
+// not offered to a project. Creating or importing
 // a skill through a project writes a Skill, as the add-on once the caller is
 // allowed to, and turns it on for that project.
 //
@@ -34,20 +36,15 @@ package skills
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	aiskills "github.com/railgrid/railgrid/pkg/addons/ai/skills"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/apps/builtinskills"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -146,24 +143,6 @@ func withLedger(ctx context.Context, c client.Client) context.Context {
 	return workspace.ContextWithLedger(ctx, projectledger.FromControllerClient(c))
 }
 
-// listSkills is the workspace's Skills, read as the add-on.
-func listSkills(ctx context.Context, c client.Reader) ([]aiv1alpha1.Skill, error) {
-	list := &unstructured.UnstructuredList{}
-	list.SetGroupVersionKind(aiv1alpha1.SchemeGroupVersion.WithKind("SkillList"))
-	if err := c.List(ctx, list); err != nil {
-		return nil, fmt.Errorf("list the workspace's skills: %w", err)
-	}
-	out := make([]aiv1alpha1.Skill, 0, len(list.Items))
-	for _, item := range list.Items {
-		var skill aiv1alpha1.Skill
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(item.Object, &skill); err != nil {
-			return nil, fmt.Errorf("read skill %s: %w", item.GetName(), err)
-		}
-		out = append(out, skill)
-	}
-	return out, nil
-}
-
 // catalog is p's catalog, as its activations have it.
 func (s *Server) catalog(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (aiskills.Snapshot, error) {
 	return Catalog(ctx, s.opts.Files, call.Workspace.Client, call.Cluster, p)
@@ -171,8 +150,11 @@ func (s *Server) catalog(ctx context.Context, call verbs.Call, p *appsv1alpha1.P
 
 // Catalog is p's catalog in the workspace c reaches as the add-on, as its
 // activations in files have it: what the skills verbs list, and what a turn
-// of the project's assistant may use. Nil files has the default
-// activations: every bundled skill on, every workspace skill off.
+// of the project's assistant may use. It is the workspace's catalog
+// (aiskills.Resolve) under the project's activations: a platform skill is on
+// until the project turns it off, a workspace skill off until it turns it
+// on, and one the workspace disabled is not offered. Nil files has the
+// default activations.
 func Catalog(ctx context.Context, files *workspace.FileStore, c client.Client, cluster string, p *appsv1alpha1.Project) (aiskills.Snapshot, error) {
 	activations := newMetadata()
 	disable := false
@@ -181,22 +163,17 @@ func Catalog(ctx context.Context, files *workspace.FileStore, c client.Client, c
 		activations, _, err = readMetadata(withLedger(ctx, c), files, workspace.Scope{Cluster: cluster, ProjectName: p.Name, ProjectUID: string(p.UID)})
 		disable = err != nil
 	}
-	bundled, err := aiskills.NewBundledSource(builtinskills.FS)
-	if err != nil {
-		return aiskills.Snapshot{}, fmt.Errorf("the bundled skills: %w", err)
-	}
-	if bundled, err = aiskills.NewActivationSource(bundled, activations.System, disable); err != nil {
-		return aiskills.Snapshot{}, err
-	}
-	objects, err := listSkills(ctx, c)
-	if err != nil {
-		return aiskills.Snapshot{}, err
-	}
-	shared, err := aiskills.NewOptInSource(aiskills.NewSkillSource(objects), activations.Packages, disable)
-	if err != nil {
-		return aiskills.Snapshot{}, err
-	}
-	return aiskills.Build(ctx, aiskills.CatalogOptions{Sources: []aiskills.Source{bundled, shared}})
+	return aiskills.Resolve(ctx, aiskills.ResolveOptions{
+		Reader: c,
+		Layer: func(platform, shared aiskills.Source) (aiskills.Source, aiskills.Source, error) {
+			platform, err := aiskills.NewActivationSource(platform, activations.System, disable)
+			if err != nil {
+				return nil, nil, err
+			}
+			shared, err = aiskills.NewOptInSource(shared, activations.Packages, disable)
+			return platform, shared, err
+		},
+	})
 }
 
 // list is GET projects/{project}/skills: the catalog, without the

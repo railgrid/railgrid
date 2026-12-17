@@ -35,6 +35,8 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	policy "github.com/railgrid/railgrid/pkg/addons/ai/assistant/attachments"
+	"github.com/railgrid/railgrid/pkg/addons/ai/builtinskills"
+	"github.com/railgrid/railgrid/pkg/addons/ai/sharedskills"
 	"github.com/railgrid/railgrid/pkg/addons/code/utils/objectstore"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
@@ -149,7 +151,17 @@ func TestAttachmentsWithoutStorage(t *testing.T) {
 func TestSkillCatalog(t *testing.T) {
 	helper := agent()
 	helper.Spec.Skills = []agentsv1alpha1.LocalObjectReference{{Name: "deploy"}}
-	f := newFixture(helper,
+	// The platform's skills, as `ai init` seeds them and a bound workspace
+	// reads them.
+	shared, err := sharedskills.Load(builtinskills.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := []client.Object{helper}
+	for i := range shared {
+		objects = append(objects, &shared[i])
+	}
+	f := newFixture(append(objects,
 		&aiv1alpha1.Skill{ObjectMeta: metav1.ObjectMeta{Name: "deploy"}, Spec: aiv1alpha1.SkillSpec{
 			Document:  "---\nname: deploy\ndescription: Ship it safely.\n---\nAlways run the checks.",
 			Resources: []aiv1alpha1.SkillResource{{Name: "checks.md", Content: "make verify"}},
@@ -157,7 +169,7 @@ func TestSkillCatalog(t *testing.T) {
 		&aiv1alpha1.Skill{ObjectMeta: metav1.ObjectMeta{Name: "review"}, Spec: aiv1alpha1.SkillSpec{
 			Document: "---\nname: review\ndescription: Read the diff.\n---\nRead every line.",
 		}},
-	)
+	)...)
 	w := f.as(t, "alice", http.MethodGet, "agents", "helper", "skill-catalog", "", "", nil, "")
 	var catalog skillCatalogResponse
 	_ = json.Unmarshal(w.Body.Bytes(), &catalog)
@@ -165,18 +177,21 @@ func TestSkillCatalog(t *testing.T) {
 		t.Fatalf("catalog: %d %s", w.Code, w.Body)
 	}
 	enabled := map[string]bool{}
+	pinned := map[string]bool{}
 	ids := map[string]string{}
 	for _, s := range catalog.Skills {
 		enabled[s.ID] = s.Enabled
+		pinned[s.ID] = s.Pinned
 		ids[s.ID] = s.ID
 	}
-	for _, wantEnabled := range []string{"system:build-app", "system:build-addon", "system:generative-ui", "system:grill-me", "system:railgrid-auth", "workspace:deploy"} {
+	// Every skill of the workspace is on; the one the agent names is pinned.
+	for _, wantEnabled := range []string{"system:build-app", "system:build-addon", "system:generative-ui", "system:grill-me", "system:railgrid-auth", "workspace:deploy", "workspace:review"} {
 		if !enabled[wantEnabled] {
 			t.Errorf("expected %s enabled in catalog; enabled=%v", wantEnabled, enabled)
 		}
 	}
-	if enabled["workspace:review"] {
-		t.Errorf("expected workspace:review disabled in catalog; enabled=%v", enabled)
+	if !pinned["workspace:deploy"] || pinned["workspace:review"] || pinned["system:build-app"] {
+		t.Errorf("expected only workspace:deploy pinned; pinned=%v", pinned)
 	}
 	id := ids["workspace:deploy"]
 

@@ -150,3 +150,29 @@ func TestMCPOverridesRefuseAKeyThatChangesTheirShape(t *testing.T) {
 		t.Fatalf("a quote in the url was not escaped: %v %v", args, err)
 	}
 }
+
+// TestRunDoesNotAttachAServerThatPreApprovesOnlySomeTools: Codex does not
+// ask before an MCP tool call, so a server whose other tools must be asked
+// for is left out altogether, its bearer with it; a server that gates itself
+// is attached as before.
+func TestRunDoesNotAttachAServerThatPreApprovesOnlySomeTools(t *testing.T) {
+	envFile := filepath.Join(t.TempDir(), "env.json")
+	binary := fakeCodexBinaryWithEnvFile(t, "success", envFile)
+	adapter := New(Config{Binary: binary, Home: t.TempDir(), ExpectedVersion: "0.155.1"})
+	credential := mcpCredential()
+	credential.MCPServers = append(credential.MCPServers, harness.MCPServer{
+		Name: "workspace", URL: "https://hub.example/services/mcp/clusters/c1/mcp", Token: "workspace-bearer-value", AllowedTools: []string{"skills_search"},
+	})
+	result, err := adapter.Run(context.Background(), harness.Launch{AttemptID: "attempt-1", Workdir: t.TempDir(), Instructions: "approved", Credential: credential}, nil)
+	if err != nil || result.Phase != "completed" {
+		t.Fatalf("run=%+v err=%v", result, err)
+	}
+	argv := strings.Join(readArgv(t, binary), "\n")
+	if !strings.Contains(argv, "mcp_servers.agent-config.url") || strings.Contains(argv, "mcp_servers.workspace") {
+		t.Fatalf("argv = %s, want agent-config and no workspace server", argv)
+	}
+	env := readJSONFile(t, envFile)
+	if _, brought := env["RAILGRID_MCP_TOKEN_WORKSPACE"]; brought || env["RAILGRID_MCP_TOKEN_AGENT_CONFIG"] != testMCPToken {
+		t.Fatalf("app-server environment = %v, want only the self-gating server's bearer", env)
+	}
+}

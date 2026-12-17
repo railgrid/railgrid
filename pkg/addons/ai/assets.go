@@ -56,15 +56,25 @@ func addon() (*extensionsv1alpha1.Addon, error) {
 	return out, nil
 }
 
-// endpointSliceCRD is the kind the add-on says where its server is in.
-func endpointSliceCRD() (*unstructured.Unstructured, error) {
-	raw, err := assets.ReadFile("assets/crds/endpointslices.ai.railgrid.ai.yaml")
+// privateCRDs are the kinds of the add-on's own workspace, which the export
+// does not serve as stored kinds: SharedSkill, the platform's skills, and
+// EndpointSlice, which says where the server is.
+func privateCRDs() ([]*unstructured.Unstructured, error) {
+	entries, err := fs.ReadDir(assets, "assets/crds")
 	if err != nil {
 		return nil, err
 	}
-	crd := &unstructured.Unstructured{}
-	if err := yaml.Unmarshal(raw, &crd.Object); err != nil {
-		return nil, err
+	var crds []*unstructured.Unstructured
+	for _, entry := range entries {
+		raw, err := assets.ReadFile("assets/crds/" + entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		crd := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal(raw, &crd.Object); err != nil {
+			return nil, fmt.Errorf("assets/crds/%s: %w", entry.Name(), err)
+		}
+		crds = append(crds, crd)
 	}
-	return crd, nil
+	return crds, nil
 }

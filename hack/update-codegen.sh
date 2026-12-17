@@ -188,6 +188,13 @@ for ADDON in edges code infrastructure ai agents; do
         cp "${CRDS}/infrastructure.railgrid.ai_templates.yaml" \
             "${DIR}/assets/crds/templates.infrastructure.railgrid.ai.yaml"
     fi
+    # SharedSkills are the platform's skills, published the same way: a kind
+    # of the ai add-on's own workspace, served to bound workspaces from kcp's
+    # cache.
+    if [[ "${ADDON}" == "ai" ]]; then
+        cp "${CRDS}/ai.railgrid.ai_sharedskills.yaml" \
+            "${DIR}/assets/crds/sharedskills.ai.railgrid.ai.yaml"
+    fi
     if [[ "${ADDON}" == "agents" ]]; then
         APPS_CRDS="$(mktemp -d)"
         (

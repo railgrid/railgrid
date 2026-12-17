@@ -37,6 +37,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	aiskills "github.com/railgrid/railgrid/pkg/addons/ai/skills"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
@@ -44,7 +45,6 @@ import (
 
 var (
 	modelsGVR          = aiv1alpha1.SchemeGroupVersion.WithResource("models")
-	skillsGVR          = aiv1alpha1.SchemeGroupVersion.WithResource("skills")
 	toolConnectionsGVR = aiv1alpha1.SchemeGroupVersion.WithResource("toolconnections")
 )
 
@@ -82,7 +82,7 @@ func NewHandler(callers Callers, kinds []readtools.Kind) http.Handler {
 		srv := mcp.NewServer(&mcp.Implementation{Name: "railgrid-ai", Title: "railgrid ai add-on", Version: "0.1.0"}, &mcp.ServerOptions{
 			Instructions: "The models, skills and tool connections of your railgrid workspace. " +
 				"list_models shows which models can be used and which is the default; " +
-				"list_skills and get_skill read the workspace's reusable instructions; " +
+				"list_skills and get_skill read the skills of the platform and of the workspace, reusable instructions; " +
 				"list_tool_connections shows the external tool sources an assistant may be granted. " +
 				"Model providers and their keys are set up in the portal.",
 		})
@@ -124,22 +124,30 @@ type listModelsOutput struct {
 }
 
 type skillSummary struct {
-	Name      string   `json:"name"`
-	Resources []string `json:"resources,omitempty"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Source      string   `json:"source"`
+	Tags        []string `json:"tags,omitempty"`
+	Enabled     bool     `json:"enabled"`
+	Resources   []string `json:"resources,omitempty"`
 }
 
 type listSkillsOutput struct {
-	Skills []skillSummary `json:"skills"`
+	Skills   []skillSummary `json:"skills"`
+	Warnings []string       `json:"warnings,omitempty"`
 }
 
 type getSkillInput struct {
-	Name string `json:"name" jsonschema:"the Skill's name, from list_skills"`
+	Name string `json:"name" jsonschema:"the skill's id or name, from list_skills"`
 }
 
 type getSkillOutput struct {
-	Name      string                     `json:"name"`
-	Document  string                     `json:"document"`
-	Resources []aiv1alpha1.SkillResource `json:"resources,omitempty"`
+	skillSummary
+	// Content is the skill's instructions, the body of its SKILL.md.
+	Content string `json:"content"`
+	// Files are the files the instructions refer to.
+	Files []aiv1alpha1.SkillResource `json:"files,omitempty"`
 }
 
 type toolConnectionSummary struct {
@@ -200,47 +208,67 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 		return &mcp.CallToolResult{Meta: sources(modelsGVR, items)}, out, nil
 	})
 
+	// The workspace's catalog, as the caller reads it: the platform's skills
+	// and the workspace's own, on or off as its SkillSettings say. The skills
+	// bound add-ons bundle are not this add-on's to read; the workspace's MCP
+	// endpoint has them.
+	catalog := func(ctx context.Context) (aiskills.Snapshot, error) {
+		dyn, err := client()
+		if err != nil {
+			return aiskills.Snapshot{}, err
+		}
+		return aiskills.Resolve(ctx, aiskills.ResolveOptions{Reader: aiskills.DynamicReader(dyn)})
+	}
+	summaryOf := func(entry aiskills.Entry) skillSummary {
+		return skillSummary{
+			ID: entry.QualifiedName, Name: entry.Name, Description: entry.Description, Source: entry.Source(),
+			Tags: entry.Tags, Enabled: entry.Enabled, Resources: entry.ResourcePaths(),
+		}
+	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "list_skills", Title: "List skills", Annotations: readOnly,
-		Description: "List the skills of your workspace: reusable instructions, each a SKILL.md and its files. Read one with get_skill.",
+		Description: "List the skills of your workspace: the platform's and the workspace's own reusable instructions, each a SKILL.md and its files, with its tags and whether the workspace has it on. Read one with get_skill.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listSkillsOutput, error) {
-		items, err := list(ctx, client, skillsGVR)
+		snapshot, err := catalog(ctx)
 		if err != nil {
 			return nil, listSkillsOutput{}, err
 		}
 		out := listSkillsOutput{Skills: []skillSummary{}}
-		for _, u := range items {
-			var s aiv1alpha1.Skill
-			if runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &s) != nil {
-				continue
-			}
-			summary := skillSummary{Name: s.Name}
-			for _, res := range s.Spec.Resources {
-				summary.Resources = append(summary.Resources, res.Name)
-			}
-			out.Skills = append(out.Skills, summary)
+		for _, entry := range snapshot.Entries {
+			out.Skills = append(out.Skills, summaryOf(entry))
 		}
-		return &mcp.CallToolResult{Meta: sources(skillsGVR, items)}, out, nil
+		for _, warning := range snapshot.Warnings {
+			out.Warnings = append(out.Warnings, string(warning.Scope)+": "+warning.Message)
+		}
+		return nil, out, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "get_skill", Title: "Read a skill", Annotations: readOnly,
-		Description: "Read one skill of your workspace: its SKILL.md and the files it refers to.",
+		Description: "Read one skill of your workspace, by its id or name: its instructions and the files they refer to. A skill the workspace has turned off is not read.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in getSkillInput) (*mcp.CallToolResult, getSkillOutput, error) {
-		dyn, err := client()
+		snapshot, err := catalog(ctx)
 		if err != nil {
 			return nil, getSkillOutput{}, err
 		}
-		u, err := dyn.Resource(skillsGVR).Get(ctx, in.Name, metav1.GetOptions{})
+		entry, err := snapshot.Get(in.Name)
 		if err != nil {
 			return nil, getSkillOutput{}, fmt.Errorf("reading skill %q: %w", in.Name, err)
 		}
-		var s aiv1alpha1.Skill
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &s); err != nil {
-			return nil, getSkillOutput{}, err
+		if !entry.Enabled {
+			// Turned off in the workspace's SkillSettings: listed, so a
+			// caller can see that it is off, and not read.
+			return nil, getSkillOutput{}, fmt.Errorf("skill %q is turned off in this workspace", in.Name)
 		}
-		return &mcp.CallToolResult{Meta: sources(skillsGVR, []unstructured.Unstructured{*u})},
-			getSkillOutput{Name: s.Name, Document: s.Spec.Document, Resources: s.Spec.Resources}, nil
+		out := getSkillOutput{skillSummary: summaryOf(entry), Content: entry.Content}
+		for _, resource := range entry.Resources {
+			read, err := snapshot.ReadResource(ctx, entry.QualifiedName, resource.Path, aiskills.ResourceReadOptions{})
+			if err != nil {
+				continue
+			}
+			out.Files = append(out.Files, aiv1alpha1.SkillResource{Name: resource.Path, Content: string(read.Content)})
+		}
+		return nil, out, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

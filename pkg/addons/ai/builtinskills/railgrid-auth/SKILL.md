@@ -1,6 +1,7 @@
 ---
 name: railgrid-auth
 description: Add sign-in, show my orders, and protect personal data with Railgrid Auth.
+tags: [auth, apps, code]
 ---
 
 Use Railgrid Auth for first-party sign-in to this Railgrid project. It gives

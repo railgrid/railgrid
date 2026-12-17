@@ -9,6 +9,7 @@
 package main
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/builtinskills"
+	"github.com/railgrid/railgrid/pkg/addons/ai/sharedskills"
 	aivw "github.com/railgrid/railgrid/pkg/addons/ai/virtual-workspaces/ai"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
@@ -40,6 +43,11 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 		resource := entry.(map[string]any)
 		name, _ := resource["name"].(string)
 		if _, virtual, _ := unstructured.NestedMap(resource, "storage", "virtual"); !virtual {
+			continue
+		}
+		// The platform's skills are not forwarded: kcp's cache serves them
+		// (TestExportServesSharedSkillsFromTheCache).
+		if name == sharedskills.Name {
 			continue
 		}
 		if strings.Contains(name, "/") {
@@ -73,6 +81,56 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 	}
 }
 
+// The platform's skills are SharedSkills of the add-on's own workspace: the
+// export serves them from kcp's cache, through the endpoint slice init
+// creates, and init installs their CRD there. And every skill the add-on
+// ships seeds.
+func TestExportServesSharedSkillsFromTheCache(t *testing.T) {
+	export, err := apiExport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources, _, _ := unstructured.NestedSlice(export.Object, "spec", "resources")
+	found := false
+	for _, entry := range resources {
+		resource := entry.(map[string]any)
+		if resource["name"] != sharedskills.Name {
+			continue
+		}
+		found = true
+		reference, _, _ := unstructured.NestedMap(resource, "storage", "virtual", "reference")
+		want := map[string]any{"apiGroup": "cache.kcp.io", "kind": "ClusterCachedResourceEndpointSlice", "name": sharedskills.Name}
+		if !reflect.DeepEqual(reference, want) {
+			t.Errorf("sharedskills is served through %v, want %v", reference, want)
+		}
+	}
+	if !found {
+		t.Error("the APIExport does not serve sharedskills")
+	}
+
+	crds, err := privateCRDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, crd := range crds {
+		kind, _, _ := unstructured.NestedString(crd.Object, "spec", "names", "kind")
+		kinds = append(kinds, kind)
+	}
+	slices.Sort(kinds)
+	if want := []string{"EndpointSlice", "SharedSkill"}; !slices.Equal(kinds, want) {
+		t.Errorf("init installs the kinds %v, want %v", kinds, want)
+	}
+
+	seeds, err := sharedskills.Load(builtinskills.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seeds) == 0 {
+		t.Error("the add-on ships no skills")
+	}
+}
+
 // Every stored kind is an entry with CRD storage: a kind the scheme knows and
 // the export does not is one tenants cannot create.
 func TestExportNamesEveryStoredKind(t *testing.T) {
@@ -89,7 +147,7 @@ func TestExportNamesEveryStoredKind(t *testing.T) {
 		}
 	}
 	slices.Sort(stored)
-	if want := []string{"modelproviders", "models", "skills", "toolconnections"}; !slices.Equal(stored, want) {
+	if want := []string{"modelproviders", "models", "skills", "skillsettings", "toolconnections"}; !slices.Equal(stored, want) {
 		t.Errorf("the APIExport stores %v, want %v", stored, want)
 	}
 }

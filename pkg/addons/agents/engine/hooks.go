@@ -101,8 +101,10 @@ type TurnPlan struct {
 	// pkg/addons/ai/resolve through Workspace.
 	Model     string
 	Fallbacks []string
-	// Skills are the Skills the turn may load.
+	// Skills are the Agent's pinned Skills: every turn carries them in full.
 	Skills []string
+	// SkillTags are the tags the Agent always wants a skill shortlist for.
+	SkillTags []string
 	// ToolConnections are the ToolConnections whose tools are offered, and
 	// RequireApproval the tools a person approves first. Autonomy is the
 	// Agent's posture.
@@ -253,6 +255,7 @@ func (h *Hooks) PrepareTurn(ctx context.Context, scope assistant.Scope, session 
 			plan.Fallbacks = append(plan.Fallbacks, f.Name)
 		}
 	}
+	plan.SkillTags = append(plan.SkillTags, spec.SkillTags...)
 	for _, s := range spec.Skills {
 		plan.Skills = append(plan.Skills, s.Name)
 	}

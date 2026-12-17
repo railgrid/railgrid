@@ -473,7 +473,9 @@ func (a *Adapter) args(launch harness.Launch, permissions *permissionServer, mcp
 	// describes nothing.
 	if mcpConfig != "" {
 		for _, server := range launch.Credential.MCPServers {
-			args = append(args, "--allowedTools", remoteToolPattern(server))
+			for _, pattern := range remoteToolPatterns(server) {
+				args = append(args, "--allowedTools", pattern)
+			}
 		}
 	}
 	return args

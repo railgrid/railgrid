@@ -95,7 +95,23 @@ railgrid-addon-ai .ai-skill-catalog__icon, railgrid-addon-ai .ai-skill-catalog__
 railgrid-addon-ai .ai-skill-catalog__text { display: grid; gap: 2px; min-width: 0; flex: 1; }
 railgrid-addon-ai .ai-skill-catalog__name { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
 railgrid-addon-ai .ai-skill-catalog__description { font-size: 12px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
-railgrid-addon-ai .ai-skill-catalog__package { font-size: 11px; color: var(--color-text-muted); }
+railgrid-addon-ai .ai-skill-catalog__filters { display: flex; flex-wrap: wrap; gap: 6px; }
+railgrid-addon-ai .ai-skill-catalog__pill { padding: 4px 10px; }
+railgrid-addon-ai .ai-skill-catalog__row { display: flex; align-items: center; gap: 12px; min-width: 0; padding-right: 8px; }
+railgrid-addon-ai .ai-skill-catalog__row .ai-skill-catalog__item { flex: 1; }
+railgrid-addon-ai .ai-skill-catalog__row.is-off .ai-skill-catalog__name, railgrid-addon-ai .ai-skill-catalog__row.is-off .ai-skill-catalog__description { color: var(--color-text-muted); }
+railgrid-addon-ai .ai-skill-catalog__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
+railgrid-addon-ai .ai-skill-tag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border: 1px solid var(--color-border-subtle); border-radius: 4px; font-size: 11px; color: var(--color-text-secondary); }
+railgrid-addon-ai .ai-skill-tag--removable button { display: grid; place-items: center; padding: 0; border: 0; background: none; color: var(--color-text-muted); cursor: pointer; }
+railgrid-addon-ai .ai-skill-tag--removable button:hover:not(:disabled) { color: var(--color-text-primary); }
+railgrid-addon-ai .ai-skill-tags-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+railgrid-addon-ai .ai-skill-tags-editor .k-input { flex: 1 1 160px; min-width: 0; }
+railgrid-addon-ai .ai-skill-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+railgrid-addon-ai .ai-skill-switch { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-top: 1px solid var(--color-border-subtle); border-bottom: 1px solid var(--color-border-subtle); }
+railgrid-addon-ai .ai-skill-switch .k-toggle { margin-top: 2px; }
+railgrid-addon-ai .ai-skill-switch__text { display: grid; gap: 2px; min-width: 0; font-size: 13px; font-weight: 500; }
+railgrid-addon-ai .ai-skill-file-list { margin: 0 0 8px; padding: 0; list-style: none; font-size: 12px; }
+railgrid-addon-ai .ai-skill-file-list li { padding: 6px 0; border-bottom: 1px solid var(--color-border-subtle); overflow-wrap: anywhere; }
 railgrid-addon-ai .ai-subheading { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 railgrid-addon-ai .ai-pre { max-height: 50vh; margin: 0; overflow: auto; padding: 12px; border-radius: 6px; background: var(--color-surface-overlay, var(--color-surface-hover)); color: var(--color-text-secondary); font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
 railgrid-addon-ai .ai-skill-resource { padding: 8px 0; border-bottom: 1px solid var(--color-border-subtle); }

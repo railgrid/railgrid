@@ -17,6 +17,10 @@ describe('parseRoute', () => {
     expect(parseRoute('/skills/')).toEqual({ section: 'skills', view: 'list' })
     expect(parseRoute('skills/review')).toEqual({ section: 'skills', view: 'list', name: 'review' })
     expect(parseRoute('skills/review/edit')).toEqual({ section: 'skills', view: 'edit', name: 'review' })
+    expect(parseRoute('skills/system%3Abuild-app')).toEqual({ section: 'skills', view: 'list', name: 'system:build-app' })
+    expect(parseRoute('skills/addon%3Aworksuite%2Fworksuite-slides')).toEqual({ section: 'skills', view: 'list', name: 'addon:worksuite/worksuite-slides' })
+    expect(parseRoute('skills/addon:worksuite/worksuite-slides')).toEqual({ section: 'skills', view: 'list', name: 'addon:worksuite/worksuite-slides' })
+    expect(parseRoute('skills/addon:worksuite/edit')).toEqual({ section: 'skills', view: 'list', name: 'addon:worksuite/edit' })
     expect(parseRoute('create/skill')).toEqual({ section: 'skills', view: 'create' })
     expect(parseRoute('tools')).toEqual({ section: 'tools', view: 'list' })
     expect(parseRoute('tools/gh')).toEqual({ section: 'tools', view: 'detail', name: 'gh' })
@@ -38,6 +42,7 @@ describe('parseRoute', () => {
       { section: 'providers', view: 'create', family: 'harness' },
       { section: 'providers', view: 'detail', name: 'p' },
       { section: 'skills', view: 'list', name: 's' },
+      { section: 'skills', view: 'list', name: 'addon:worksuite/worksuite-slides' },
       { section: 'skills', view: 'edit', name: 's' },
       { section: 'skills', view: 'create' },
       { section: 'tools', view: 'create', type: 'github' },

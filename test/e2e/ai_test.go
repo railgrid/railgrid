@@ -63,6 +63,9 @@ const (
 var (
 	modelProvidersGVR = schema.GroupVersionResource{Group: "ai.railgrid.ai", Version: "v1alpha1", Resource: "modelproviders"}
 	modelsGVR         = schema.GroupVersionResource{Group: "ai.railgrid.ai", Version: "v1alpha1", Resource: "models"}
+	skillsGVR         = schema.GroupVersionResource{Group: "ai.railgrid.ai", Version: "v1alpha1", Resource: "skills"}
+	sharedSkillsGVR   = schema.GroupVersionResource{Group: "ai.railgrid.ai", Version: "v1alpha1", Resource: "sharedskills"}
+	skillSettingsGVR  = schema.GroupVersionResource{Group: "ai.railgrid.ai", Version: "v1alpha1", Resource: "skillsettings"}
 )
 
 // fakeOpenAI is the slice of an OpenAI-compatible server the add-on calls:
@@ -336,6 +339,149 @@ func TestAIAddon(t *testing.T) {
 		t.Fatalf("list_models = %s, want gpt-5 as the default", text)
 	}
 
+	// The platform's skills: SharedSkills init seeded into the add-on's own
+	// workspace, which the workspace that bound the add-on lists through
+	// kcp's cache, and cannot write.
+	sharedSkills := alice.cluster(t, teamCluster).Resource(sharedSkillsGVR)
+	wait(t, "the workspace to list the platform's skills from kcp's cache", func(ctx context.Context) (bool, error) {
+		list, err := sharedSkills.List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return false, err
+		}
+		var names []string
+		for _, item := range list.Items {
+			names = append(names, item.GetName())
+		}
+		return slices.Contains(names, "build-app") && slices.Contains(names, "grill-me"), fmt.Errorf("the workspace lists the SharedSkills %v", names)
+	})
+	if _, err := sharedSkills.Create(ctx, object("ai.railgrid.ai/v1alpha1", "SharedSkill", "mine", map[string]any{
+		"document": "---\nname: mine\ndescription: Not the platform's.\n---\nbody",
+	}), metav1.CreateOptions{}); err == nil {
+		t.Fatal("a workspace wrote one of the platform's skills")
+	}
+
+	// The workspace's catalog, as the add-on's MCP tools resolve it for the
+	// caller: the platform's skills and the workspace's own, each on until
+	// the workspace's SkillSettings turn it off.
+	if _, err := alice.cluster(t, teamCluster).Resource(skillsGVR).Create(ctx, object("ai.railgrid.ai/v1alpha1", "Skill", "house-style", map[string]any{
+		"document": "---\nname: house-style\ndescription: How we write.\ntags: [writing]\n---\nShort sentences.",
+	}), metav1.CreateOptions{}); err != nil {
+		t.Fatalf("creating a Skill: %v", err)
+	}
+	enabledSkills := func() (map[string]bool, string) {
+		t.Helper()
+		listed, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_skills", Arguments: map[string]any{}})
+		if err != nil || listed.IsError {
+			t.Fatalf("list_skills: %v %+v", err, listed)
+		}
+		var out struct {
+			Skills []struct {
+				ID      string   `json:"id"`
+				Source  string   `json:"source"`
+				Tags    []string `json:"tags"`
+				Enabled bool     `json:"enabled"`
+			} `json:"skills"`
+		}
+		text := mcpText(listed)
+		if err := json.Unmarshal([]byte(text), &out); err != nil {
+			t.Fatalf("list_skills = %s: %v", text, err)
+		}
+		enabled := map[string]bool{}
+		for _, skill := range out.Skills {
+			enabled[skill.ID] = skill.Enabled
+			if skill.ID == "workspace:house-style" && (skill.Source != "user" || !slices.Equal(skill.Tags, []string{"writing"})) {
+				t.Fatalf("the workspace's skill is listed as %+v", skill)
+			}
+		}
+		return enabled, text
+	}
+	wait(t, "the catalog to list the platform's and the workspace's skills, on", func(context.Context) (bool, error) {
+		enabled, text := enabledSkills()
+		return enabled["system:build-app"] && enabled["system:grill-me"] && enabled["workspace:house-style"], fmt.Errorf("list_skills = %s", text)
+	})
+	if _, err := alice.cluster(t, teamCluster).Resource(skillSettingsGVR).Create(ctx, object("ai.railgrid.ai/v1alpha1", "SkillSettings", "other", nil), metav1.CreateOptions{}); err == nil {
+		t.Fatal("a workspace has a second SkillSettings")
+	}
+	if _, err := alice.cluster(t, teamCluster).Resource(skillSettingsGVR).Create(ctx, object("ai.railgrid.ai/v1alpha1", "SkillSettings", "default", map[string]any{
+		"overrides": []any{
+			map[string]any{"id": "system:grill-me", "enabled": false},
+			map[string]any{"id": "workspace:house-style", "enabled": false},
+		},
+	}), metav1.CreateOptions{}); err != nil {
+		t.Fatalf("creating the workspace's SkillSettings: %v", err)
+	}
+	wait(t, "the workspace's SkillSettings to turn the two skills off", func(context.Context) (bool, error) {
+		enabled, text := enabledSkills()
+		_, platform := enabled["system:grill-me"]
+		_, own := enabled["workspace:house-style"]
+		return platform && own && !enabled["system:grill-me"] && !enabled["workspace:house-style"] && enabled["system:build-app"], fmt.Errorf("list_skills = %s", text)
+	})
+	read, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_skill", Arguments: map[string]any{"name": "system:build-app"}})
+	if err != nil || read.IsError || !strings.Contains(mcpText(read), "templates.md") {
+		t.Fatalf("get_skill system:build-app: %v %s, want its instructions and files", err, mcpText(read))
+	}
+	// A skill the workspace turned off is listed as off, and not read.
+	if off, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_skill", Arguments: map[string]any{"name": "system:grill-me"}}); err != nil || !off.IsError {
+		t.Fatalf("get_skill of a skill that is turned off: %v %s, want it refused", err, mcpText(off))
+	}
+
+	// The same catalog through the hub's endpoint for the workspace, where
+	// any agent finds skills with two tools, and where the console reads it
+	// whole, the skills that are off included.
+	workspaceMCP, err := mcpConnect(ctx, alice, "/services/mcp/clusters/"+teamCluster+"/mcp")
+	if err != nil {
+		t.Fatalf("connecting to the hub's MCP endpoint: %v", err)
+	}
+	defer workspaceMCP.Close() //nolint:errcheck
+	if tools := mcpTools(t, workspaceMCP); !slices.Contains(tools, "skills_search") || !slices.Contains(tools, "skills_read") {
+		t.Fatalf("the hub's MCP endpoint serves %v, want skills_search and skills_read", tools)
+	}
+	found, err := workspaceMCP.CallTool(ctx, &mcp.CallToolParams{Name: "skills_search", Arguments: map[string]any{"limit": 25}})
+	if err != nil || found.IsError || !strings.Contains(mcpText(found), `"system:build-app"`) ||
+		strings.Contains(mcpText(found), `"system:grill-me"`) || strings.Contains(mcpText(found), `"workspace:house-style"`) {
+		t.Fatalf("skills_search through the hub: %v %s, want the skills that are on and not the two turned off", err, mcpText(found))
+	}
+	read, err = workspaceMCP.CallTool(ctx, &mcp.CallToolParams{Name: "skills_read", Arguments: map[string]any{"id": "system:build-app"}})
+	if err != nil || read.IsError || !strings.Contains(mcpText(read), "templates.md") {
+		t.Fatalf("skills_read system:build-app through the hub: %v %s, want its instructions and files", err, mcpText(read))
+	}
+	if off, err := workspaceMCP.CallTool(ctx, &mcp.CallToolParams{Name: "skills_read", Arguments: map[string]any{"id": "system:grill-me"}}); err != nil || !off.IsError {
+		t.Fatalf("skills_read of a skill the workspace turned off: %v %s", err, mcpText(off))
+	}
+	catalogRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, hub.url+"/services/mcp/clusters/"+teamCluster+"/skills", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogResponse, err := (&http.Client{Transport: &bearerTransport{token: alice.token}}).Do(catalogRequest)
+	if err != nil {
+		t.Fatalf("reading the skill catalog: %v", err)
+	}
+	var catalog struct {
+		Skills []struct {
+			ID      string `json:"id"`
+			Source  string `json:"source"`
+			Enabled bool   `json:"enabled"`
+		} `json:"skills"`
+	}
+	err = json.NewDecoder(catalogResponse.Body).Decode(&catalog)
+	_ = catalogResponse.Body.Close()
+	if err != nil || catalogResponse.StatusCode != http.StatusOK {
+		t.Fatalf("the skill catalog: %s %v", catalogResponse.Status, err)
+	}
+	inCatalog := map[string]bool{}
+	for _, skill := range catalog.Skills {
+		inCatalog[skill.ID+"/"+skill.Source] = skill.Enabled
+	}
+	if on, ok := inCatalog["system:build-app/platform"]; !ok || !on {
+		t.Fatalf("the skill catalog = %v, want system:build-app on", inCatalog)
+	}
+	if on, ok := inCatalog["system:grill-me/platform"]; !ok || on {
+		t.Fatalf("the skill catalog = %v, want system:grill-me listed and off", inCatalog)
+	}
+	if on, ok := inCatalog["workspace:house-style/user"]; !ok || on {
+		t.Fatalf("the skill catalog = %v, want workspace:house-style listed and off", inCatalog)
+	}
+
 	// Another organization binds the same export and sees nothing of the
 	// first: not its providers, not their verb.
 	bob := as(t, "e2e-bob")
@@ -350,5 +496,13 @@ func TestAIAddon(t *testing.T) {
 	}
 	if list, err := bob.cluster(t, bobCluster).Resource(modelProvidersGVR).List(ctx, metav1.ListOptions{}); err != nil || len(list.Items) != 0 {
 		t.Fatalf("bob's own workspace lists %v, %v; want no providers", list, err)
+	}
+	// The platform's skills are every workspace's; one workspace's settings
+	// are its own.
+	if list, err := bob.cluster(t, bobCluster).Resource(sharedSkillsGVR).List(ctx, metav1.ListOptions{}); err != nil || len(list.Items) == 0 {
+		t.Fatalf("bob's workspace lists the SharedSkills %v, %v; want the platform's", list, err)
+	}
+	if list, err := bob.cluster(t, bobCluster).Resource(skillSettingsGVR).List(ctx, metav1.ListOptions{}); err != nil || len(list.Items) != 0 {
+		t.Fatalf("bob's workspace lists the SkillSettings %v, %v; want none", list, err)
 	}
 }

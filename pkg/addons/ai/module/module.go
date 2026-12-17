@@ -64,6 +64,14 @@ func (AI) Start(ctx context.Context, opts module.Options) (module.Mount, error) 
 	if err != nil {
 		return module.Mount{}, err
 	}
+	// Callers of the add-on's own workspace are reviewed there directly,
+	// everyone else's through the workspaces that bound the export: the own
+	// binding never becomes Ready, because the SharedSkill CRD holds the name
+	// sharedskills there.
+	reviews, err := virtualworkspace.OwnWorkspaceReviews(ctx, config, clusters)
+	if err != nil {
+		return module.Mount{}, err
+	}
 	callers, err := mcpserver.CallersFor(config)
 	if err != nil {
 		return module.Mount{}, err
@@ -90,7 +98,7 @@ func (AI) Start(ctx context.Context, opts module.Options) (module.Mount, error) 
 	return module.Mount{
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
 			aivw.New(aivw.Options{
-				Reviewer:   virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters)),
+				Reviewer:   virtualworkspace.NewReviewer(reviews),
 				Workspaces: workspaces.NewDynamic(clusters),
 				MCP:        mcpserver.NewHandler(callers, kinds),
 				UI:         portal.Files(),

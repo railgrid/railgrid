@@ -111,6 +111,9 @@ type Handler struct {
 	// versions remembers the served version of an API group in a workspace,
 	// which changes only when an add-on is upgraded.
 	versions *utilcache.LRUExpireCache
+	// skills remembers the skill files a caller read from a workspace's
+	// add-ons (see addonSkillSources).
+	skills *skillCache
 	// maxBodyBytes overrides maxFederatedHTTPBodyBytes in tests when positive.
 	maxBodyBytes int64
 	logger       klog.Logger
@@ -144,6 +147,7 @@ func New(opts Options) (*Handler, error) {
 		kcp: base, transport: transport, ttl: ttl,
 		discovered:   utilcache.NewLRUExpireCache(4096),
 		versions:     utilcache.NewLRUExpireCache(4096),
+		skills:       newSkillCache(maxSkillCacheBytes),
 		maxBodyBytes: maxFederatedHTTPBodyBytes,
 		logger:       klog.Background().WithName("mcp"),
 	}, nil
@@ -152,15 +156,23 @@ func New(opts Options) (*Handler, error) {
 // parse reads the cluster out of /services/mcp/clusters/<cluster>/mcp. The
 // path is taken as sent: anything else is not an endpoint.
 func parse(path string) (cluster string, ok bool) {
+	cluster, tail, ok := parsePath(path)
+	return cluster, ok && tail == Endpoint
+}
+
+// parsePath reads the cluster and the last segment out of
+// /services/mcp/clusters/<cluster>/<tail>: the MCP endpoint (mcp) or the
+// skill catalog beside it (skills).
+func parsePath(path string) (cluster, tail string, ok bool) {
 	rest, found := strings.CutPrefix(path, PathPrefix+"/clusters/")
 	if !found {
-		return "", false
+		return "", "", false
 	}
-	cluster, tail, found := strings.Cut(rest, "/")
-	if !found || tail != Endpoint || !isClusterID(cluster) {
-		return "", false
+	cluster, tail, found = strings.Cut(rest, "/")
+	if !found || (tail != Endpoint && tail != SkillsEndpoint) || !isClusterID(cluster) {
+		return "", "", false
 	}
-	return cluster, true
+	return cluster, tail, true
 }
 
 // isClusterID reports whether s can be a kcp logical cluster name. A
@@ -217,11 +229,16 @@ func bearerToken(r *http.Request) string {
 	return strings.TrimSpace(token)
 }
 
-// ServeHTTP serves one MCP request on one workspace's endpoint.
+// ServeHTTP serves one MCP request on one workspace's endpoint, or the
+// workspace's skill catalog beside it.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	cluster, ok := parse(r.URL.Path)
+	cluster, tail, ok := parsePath(r.URL.Path)
 	if !ok {
 		http.NotFound(w, r)
+		return
+	}
+	if tail == SkillsEndpoint {
+		h.serveSkills(w, r, cluster)
 		return
 	}
 	token := requestBearer(r)

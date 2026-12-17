@@ -21,6 +21,7 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 )
 
@@ -46,4 +47,34 @@ func (a *Adapter) harnessSelfMCP(tp *TurnPlan, cluster string, turn assistant.Tu
 		return nil
 	}
 	return []runner.MCPServer{{Name: HarnessSelfMCPName, URL: HarnessSelfMCPURL(a.hubURL, cluster, turn.ID), Token: token}}
+}
+
+// HarnessWorkspaceMCPName is how a harness addresses the workspace's MCP
+// endpoint. The runner refuses "railgrid", its own.
+const HarnessWorkspaceMCPName = "workspace"
+
+// HarnessWorkspaceMCPURL is the workspace's MCP endpoint through kcp at hub
+// (the hub's /services/mcp virtual workspace).
+func HarnessWorkspaceMCPURL(hub, cluster string) string {
+	return hub + "/services/mcp/clusters/" + url.PathEscape(cluster) + "/mcp"
+}
+
+// harnessWorkspaceMCP is the workspace's MCP endpoint, given to a harness
+// turn of an Agent that reaches into its workspace, with a token of the
+// Agent's own ServiceAccount. It is how a harness finds the workspace's
+// skills: skills_search and skills_read are the only tools of it the harness
+// may call without asking. The bound add-ons' tools are on the endpoint too,
+// as kcp lets that ServiceAccount call them, and each call of one goes
+// through the harness's permission prompts like any other tool; a harness
+// that cannot ask per tool is not given the endpoint (runner.MCPServer).
+// None for an Agent with no workspace access, or without kcp's public
+// address to give a machine elsewhere.
+func (a *Adapter) harnessWorkspaceMCP(tp *TurnPlan, cluster, token string) []runner.MCPServer {
+	if a.hubURL == "" || token == "" || tp.Agent.Spec.EffectiveWorkspaceAccess() == agentsv1alpha1.WorkspaceAccessNone {
+		return nil
+	}
+	return []runner.MCPServer{{
+		Name: HarnessWorkspaceMCPName, URL: HarnessWorkspaceMCPURL(a.hubURL, cluster), Token: token,
+		AllowedTools: []string{skills.SearchToolName, skills.ReadToolName},
+	}}
 }

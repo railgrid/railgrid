@@ -8,7 +8,10 @@
 //   'providers'                       provider connections and harness identities
 //   'providers/<name>'                one provider: settings, key, discovered models, health
 //   'create/provider[/harness]'       connect a provider, or add a harness identity
-//   'skills[/<name>]'                 the skills library, one selected
+//   'skills[/<name>]'                 the skills library, one selected: a
+//                                     workspace skill by its name, a
+//                                     platform or add-on skill by its
+//                                     qualified id (which may hold a slash)
 //   'skills/<name>/edit', 'create/skill'
 //   'tools'                           tool connections
 //   'tools/<name>'                    one connection: settings and who may use it
@@ -59,8 +62,10 @@ export function parseRoute(subPath: string | null | undefined): Route {
     case 'providers':
       return second ? { section: 'providers', view: 'detail', name: second } : { section: 'providers', view: 'list' }
     case 'skills':
-      if (second && third === 'edit') return { section: 'skills', view: 'edit', name: second }
-      return second ? { section: 'skills', view: 'list', name: second } : { section: 'skills', view: 'list' }
+      // Only the workspace's own skills are edited, and their names hold
+      // neither a colon nor a slash.
+      if (second && third === 'edit' && parts.length === 3 && !second.includes(':')) return { section: 'skills', view: 'edit', name: second }
+      return second ? { section: 'skills', view: 'list', name: parts.slice(1).join('/') } : { section: 'skills', view: 'list' }
     case 'tools':
       return second ? { section: 'tools', view: 'detail', name: second } : { section: 'tools', view: 'list' }
   }

@@ -105,7 +105,7 @@ func TestEvaluationDisabledEntriesRemainVisibleButNeverEnabled(t *testing.T) {
 func TestEvaluationCanonicalIDsWinOverConvenienceAliases(t *testing.T) {
 	source := newMemorySource(ScopeSystem,
 		Package{Path: "canonical", SkillContent: []byte("---\nname: demo\ndescription: canonical\n---\ncanonical body")},
-		Package{Path: "crafted", SkillContent: []byte("---\nname: system:demo\ndescription: crafted alias\n---\ncrafted body")},
+		Package{Path: "crafted", SkillContent: []byte("---\nname: \"system:demo\"\ndescription: crafted alias\n---\ncrafted body")},
 		Package{Path: "duplicate-a", SkillContent: []byte("---\nname: duplicate\ndescription: a\n---\na")},
 		Package{Path: "duplicate-b", SkillContent: []byte("---\nname: duplicate\ndescription: b\n---\nb")},
 	)
@@ -117,9 +117,14 @@ func TestEvaluationCanonicalIDsWinOverConvenienceAliases(t *testing.T) {
 	if !ok || canonical.Name != "demo" || canonical.PackagePath != "canonical" {
 		t.Fatalf("canonical ID was shadowed by crafted name: %#v, found=%v", canonical, ok)
 	}
-	crafted, ok := snapshot.Find("system:system:demo")
-	if !ok || crafted.Name != "system:demo" || crafted.PackagePath != "crafted" {
-		t.Fatalf("crafted name did not receive its own canonical ID: %#v, found=%v", crafted, ok)
+	// A name that reads as an id is refused, so it has no id of its own.
+	if crafted, ok := snapshot.Find("system:system:demo"); ok {
+		t.Fatalf("a skill named like an id was taken: %#v", crafted)
+	}
+	for _, entry := range snapshot.Entries {
+		if entry.PackagePath == "crafted" {
+			t.Fatalf("a skill named like an id is in the catalog: %#v", entry)
+		}
 	}
 	if _, ok := snapshot.Find("duplicate"); ok {
 		t.Fatal("ambiguous unqualified duplicate alias unexpectedly resolved")

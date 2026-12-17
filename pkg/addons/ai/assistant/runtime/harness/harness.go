@@ -53,6 +53,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -275,6 +276,9 @@ type run struct {
 	others map[string]json.RawMessage
 	// pos is the attempt as far as it is known, for a cancel.
 	pos dispatch.Position
+	// toolScopedMCP is whether the runner honours MCPServer.AllowedTools,
+	// once asked.
+	toolScopedMCP *bool
 }
 
 func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Input, sink runtime.Sink) (*run, context.Context, func(), error) {
@@ -432,7 +436,7 @@ func (t *run) start(ctx context.Context, in runtime.Input) (runtime.Outcome, err
 		}
 	}
 
-	req, err := t.startRequest(in)
+	req, err := t.startRequest(ctx, in)
 	if err != nil {
 		return runtime.Outcome{Status: runtime.StatusFailed}, err
 	}
@@ -458,8 +462,8 @@ func (t *run) follow(ctx context.Context, receipt runner.Receipt, rejoined bool)
 	return t.finish(ctx, out, err, obs)
 }
 
-func (t *run) startRequest(in runtime.Input) (runner.StartRequest, error) {
-	credential := t.credential()
+func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartRequest, error) {
+	credential := t.credential(ctx)
 	req := runner.StartRequest{
 		RequestID:         newID(),
 		TaskID:            t.pos.TaskID,
@@ -574,7 +578,7 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 	if receipt.Permission != nil {
 		answer = dispatch.Answer{Allow: d.Approved, Resolution: strings.TrimSpace(d.Note)}
 	}
-	credential := t.credential()
+	credential := t.credential(ctx)
 	// The runner holds the approved input it was started with; a resume
 	// sends none, which keeps it.
 	req := dispatch.ResumeRequest(newID(), receipt, t.pos, answer, nil, &credential)
@@ -720,12 +724,49 @@ func (t *run) failed(ctx context.Context, err error) (runtime.Outcome, error) {
 
 // credential is the harness login and what it brings, built per dispatch and
 // never kept.
-func (t *run) credential() runner.HarnessCredential {
+func (t *run) credential(ctx context.Context) runner.HarnessCredential {
 	return runner.HarnessCredential{
 		Kind: string(t.kind), Value: t.model.APIKey,
 		Environment: append([]runner.EnvironmentVariable(nil), t.cfg.Environment...),
-		MCPServers:  append([]runner.MCPServer(nil), t.cfg.MCPServers...),
+		MCPServers:  t.mcpServers(ctx),
 	}
+}
+
+// RemoteMCPToolsCapability is what a runner that pre-approves only the
+// tools an MCP server names (MCPServer.AllowedTools) advertises among its
+// verification capabilities.
+const RemoteMCPToolsCapability = "remote-mcp-tools-v1"
+
+// mcpServers is the MCP servers a dispatch carries. A server that
+// pre-approves only some of its tools goes to a runner that says it honours
+// that, and to no other: an older runner refuses the field, and would
+// pre-approve every tool of the server if it did not. The turn runs without
+// the server rather than fail.
+func (t *run) mcpServers(ctx context.Context) []runner.MCPServer {
+	scoped := false
+	for _, server := range t.cfg.MCPServers {
+		scoped = scoped || len(server.AllowedTools) > 0
+	}
+	if !scoped {
+		return append([]runner.MCPServer(nil), t.cfg.MCPServers...)
+	}
+	if t.toolScopedMCP == nil {
+		honoured := false
+		if caps, ok := t.runner.(Capabilities); ok {
+			if got, err := caps.Capabilities(ctx); err == nil {
+				honoured = slices.Contains(got.Verification, RemoteMCPToolsCapability)
+			}
+		}
+		t.toolScopedMCP = &honoured
+	}
+	out := make([]runner.MCPServer, 0, len(t.cfg.MCPServers))
+	for _, server := range t.cfg.MCPServers {
+		if len(server.AllowedTools) > 0 && !*t.toolScopedMCP {
+			continue
+		}
+		out = append(out, server)
+	}
+	return out
 }
 
 // approvedInput is the envelope the runner requires on every start: the

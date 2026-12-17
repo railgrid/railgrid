@@ -25,7 +25,7 @@ import (
 
 // The railgrid-auth skill pins the Auth SDK release that lives in this add-on.
 func TestRailgridAuthSkillPinsThePackageVersion(t *testing.T) {
-	raw, err := os.ReadFile("../sdk/auth-node/package.json")
+	raw, err := os.ReadFile("../../apps/sdk/auth-node/package.json")
 	if err != nil {
 		t.Fatal(err)
 	}

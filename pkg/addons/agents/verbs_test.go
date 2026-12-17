@@ -167,7 +167,7 @@ func TestClaims(t *testing.T) {
 	if got := verbs("/secrets"); !slices.Equal(got, []string{"create", "delete", "get", "list", "update", "watch"}) || !hasOwnerValues("/secrets", []string{agentsv1alpha1.Owner, appsv1alpha1.Owner, agentsv1alpha1.SecretOwner}) {
 		t.Errorf("secrets claim: %v", got)
 	}
-	for _, key := range []string{"ai.railgrid.ai/models", "ai.railgrid.ai/modelproviders", "ai.railgrid.ai/toolconnections", "edges.railgrid.ai/linuxservers", "edges.railgrid.ai/macosservers", "extensions.railgrid.ai/addonrequests", "infrastructure.railgrid.ai/templates", "code.railgrid.ai/repositorycommits", "code.railgrid.ai/packages", "code.railgrid.ai/connections"} {
+	for _, key := range []string{"ai.railgrid.ai/models", "ai.railgrid.ai/modelproviders", "ai.railgrid.ai/toolconnections", "ai.railgrid.ai/sharedskills", "ai.railgrid.ai/skillsettings", "edges.railgrid.ai/linuxservers", "edges.railgrid.ai/macosservers", "extensions.railgrid.ai/addonrequests", "infrastructure.railgrid.ai/templates", "code.railgrid.ai/repositorycommits", "code.railgrid.ai/packages", "code.railgrid.ai/connections"} {
 		if got := verbs(key); !slices.Equal(got, []string{"get", "list", "watch"}) {
 			t.Errorf("%s claim: %v, want read", key, got)
 		}

@@ -246,6 +246,11 @@ func (in *AgentSpec) DeepCopyInto(out *AgentSpec) {
 		*out = make([]LocalObjectReference, len(*in))
 		copy(*out, *in)
 	}
+	if in.SkillTags != nil {
+		in, out := &in.SkillTags, &out.SkillTags
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	in.Tools.DeepCopyInto(&out.Tools)
 	in.Memory.DeepCopyInto(&out.Memory)
 	out.Limits = in.Limits

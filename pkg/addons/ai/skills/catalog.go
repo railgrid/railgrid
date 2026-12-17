@@ -69,7 +69,7 @@ func (c *Catalog) Load(ctx context.Context) (Snapshot, error) {
 			}
 		}
 	}
-	assignQualifiedNames(candidates)
+	assignQualifiedNames(candidates, c.objectIDs)
 	snapshot := Snapshot{Warnings: cloneWarnings(warnings), resources: make(map[string]map[string]snapshotResource), byName: make(map[string]int), maxResourceRead: c.limits.MaxResourceRead}
 	for _, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
@@ -178,10 +178,14 @@ func (c *Catalog) loadCandidate(ctx context.Context, source Source, packageEntry
 		resourceBytes += len(read.Content)
 	}
 	sort.Slice(resourceMetadata, func(i, j int) bool { return resourceMetadata[i].Path < resourceMetadata[j].Path })
+	if parsed.DroppedTags > 0 {
+		warnings = appendBoundedWarning(warnings, Warning{Scope: source.Scope(), PackagePath: packagePath, Code: "invalid_tag", Message: "a tag of the skill is not a tag and was dropped"}, c.limits.MaxWarnings)
+	}
 	entry := Entry{
 		Name:          parsed.Name,
 		PackageName:   parsed.Name,
 		Description:   parsed.Description,
+		Tags:          parsed.Tags,
 		Scope:         source.Scope(),
 		PackagePath:   packagePath,
 		Enabled:       true,
@@ -200,6 +204,7 @@ func (c *Catalog) loadCandidate(ctx context.Context, source Source, packageEntry
 			entry.Enabled = true
 		}
 	}
+	entry.DefaultEnabled = entry.Enabled
 	if version := strings.TrimSpace(packageEntry.Version); version != "" {
 		entry.Version = version
 	}
@@ -210,7 +215,7 @@ func (c *Catalog) loadCandidate(ctx context.Context, source Source, packageEntry
 	return loadedCandidate{entry: entry, resources: resources}, warnings, true
 }
 
-func assignQualifiedNames(candidates []loadedCandidate) {
+func assignQualifiedNames(candidates []loadedCandidate, objectIDs bool) {
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if scopeRank(candidates[i].entry.Scope) != scopeRank(candidates[j].entry.Scope) {
 			return scopeRank(candidates[i].entry.Scope) < scopeRank(candidates[j].entry.Scope)
@@ -225,6 +230,10 @@ func assignQualifiedNames(candidates []loadedCandidate) {
 	})
 	byName := make(map[string][]int)
 	for index := range candidates {
+		if entry := &candidates[index].entry; objectIDs && (entry.Scope == ScopeSystem || entry.Scope == ScopeWorkspace || entry.Scope == ScopeAddon) {
+			entry.QualifiedName = string(entry.Scope) + ":" + entry.PackagePath
+			continue
+		}
 		byName[candidates[index].entry.Name] = append(byName[candidates[index].entry.Name], index)
 	}
 	for name, indices := range byName {
@@ -308,6 +317,12 @@ func buildSnapshotAliases(snapshot *Snapshot) {
 	addAlias := func(alias string, index int) {
 		if owner, ok := canonical[alias]; ok && owner != index {
 			// Canonical qualified IDs always win over convenience aliases.
+			return
+		}
+		if prefix, _, scoped := strings.Cut(alias, ":"); scoped && prefix != string(snapshot.Entries[index].Scope) {
+			// An alias that reads as another scope's id is never one: a
+			// workspace or add-on skill cannot answer for "system:x",
+			// whether or not a system skill of that id is there now.
 			return
 		}
 		if _, seen := ambiguous[alias]; seen {
@@ -512,6 +527,7 @@ func digestEntry(entry Entry) string {
 	var builder strings.Builder
 	writeDigestField(&builder, entry.Name)
 	writeDigestField(&builder, entry.Description)
+	writeDigestField(&builder, strings.Join(entry.Tags, ","))
 	writeDigestField(&builder, string(entry.Scope))
 	writeDigestField(&builder, entry.PackagePath)
 	writeDigestField(&builder, strconv.FormatBool(entry.Enabled))
@@ -556,6 +572,7 @@ func computeSnapshotDigests(snapshot *Snapshot) {
 		writeDigestField(&content, entry.ContentDigest)
 		writeDigestField(&catalog, entry.QualifiedName)
 		writeDigestField(&catalog, entry.Description)
+		writeDigestField(&catalog, strings.Join(entry.Tags, ","))
 		writeDigestField(&catalog, string(entry.Scope))
 		writeDigestField(&catalog, entry.PackagePath)
 		writeDigestField(&catalog, strconv.FormatBool(entry.Enabled))

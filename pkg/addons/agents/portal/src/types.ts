@@ -403,6 +403,8 @@ export interface AgentSkill {
   digest?: string
   contentDigest?: string
   resources?: AgentSkillResource[]
+  tags?: string[]
+  pinned?: boolean
 }
 
 export interface AgentSkillCatalog {

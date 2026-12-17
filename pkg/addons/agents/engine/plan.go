@@ -36,7 +36,7 @@ import (
 	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
-	"github.com/railgrid/railgrid/pkg/addons/apps/builtinskills"
+	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
 )
 
 // ErrHarnessUnavailable is a turn of a Harness agent on an add-on that runs
@@ -147,21 +147,23 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			return t, err
 		}
 	}
+	// What the person picked for this turn, and what the page they are on
+	// says the turn is about.
 	var turnData struct {
-		Skills []string `json:"skills"`
+		Skills    []string `json:"skills"`
+		SkillTags []string `json:"skillTags"`
 	}
 	if len(tc.Input.Data) > 0 {
 		_ = json.Unmarshal(tc.Input.Data, &turnData)
 	}
 	add(agentSkillsSource{
-		reader:         tp.Workspace,
-		workspaceNames: tp.Skills,
-		systemFS:       builtinskills.FS,
-		addons:         a.addons,
-		cluster:        scope.Cluster,
-		token:          token,
-		progressive:    true,
-		selected:       turnData.Skills,
+		reader:   tp.Workspace,
+		addons:   a.addons,
+		cluster:  scope.Cluster,
+		token:    token,
+		pinned:   tp.Skills,
+		selected: turnData.Skills,
+		tags:     append(turnSkillTags(turnData.SkillTags), tp.SkillTags...),
 	})
 	web := tools.Web{Workspace: ws, FetchClient: a.fetchClient}
 	var connections []tools.Source
@@ -327,4 +329,20 @@ func systemPrompt(tp *TurnPlan, trigger string) []string {
 		parts = append(parts, b.String())
 	}
 	return parts
+}
+
+// maxTurnSkillTags bounds the tags a turn's data brings (the page in view):
+// what a page publishes, and few enough that they never crowd the Agent's
+// own spec.skillTags out of the tags a turn is shortlisted for.
+const maxTurnSkillTags = 8
+
+// turnSkillTags is the tags of a turn's data that are tags, at most
+// maxTurnSkillTags. They are the caller's, so they are held to what a page
+// may publish whoever sent them.
+func turnSkillTags(raw []string) []string {
+	tags, _ := skills.NormalizeTags(raw)
+	if len(tags) > maxTurnSkillTags {
+		tags = tags[:maxTurnSkillTags]
+	}
+	return append([]string(nil), tags...)
 }
