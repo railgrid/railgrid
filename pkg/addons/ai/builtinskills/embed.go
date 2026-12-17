@@ -14,16 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package builtinskills is the skills the apps add-on bundles: every
-// project's catalog has them, read-only, on until the project turns one off.
-// They are files in the binary, not Skill objects. Each directory is one
-// skill, its SKILL.md and the files it refers to; nothing here holds a
-// credential, an endpoint or a host path.
+// Package builtinskills is the skills the platform ships: `ai init` seeds
+// each one as a SharedSkill of the ai add-on's workspace, which every
+// workspace that binds the add-on reads through kcp's cache, and the apps MCP
+// guides (list_guides, read_guide) read them from here. No catalog reads this
+// filesystem as a skill source. Each directory is one skill, its SKILL.md and
+// the files it refers to; nothing here holds a credential, an endpoint or a
+// host path.
 package builtinskills
 
 import "embed"
 
 // FS is the bundled skill directories.
 //
-//go:embed build-addon build-app generative-ui grill-me railgrid-auth
+//go:embed build-addon build-app generative-ui grill-me humanize railgrid-auth slide-design
 var FS embed.FS

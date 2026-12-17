@@ -24,30 +24,80 @@ import (
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 )
 
+// MaxSharedSkillBytes is how large one SharedSkill may be, its document and
+// files together: what kcp's cache carries of it to every workspace. A
+// larger one is left out of the catalog, with a warning.
+const MaxSharedSkillBytes = 1 << 20
+
 // NewSkillSource is a source of Skill objects, the workspace's skills: each
 // is one package, whose path is the object's name and whose resources are
 // the Skill's. The source copies what it is given; reading the objects, as
 // whom, is the caller's.
 func NewSkillSource(skills []aiv1alpha1.Skill) Source {
-	source := &skillSource{byName: make(map[string]aiv1alpha1.SkillSpec, len(skills)), limits: DefaultLimits()}
+	source := &skillSource{scope: ScopeWorkspace, byName: make(map[string]objectSkill, len(skills)), limits: DefaultLimits()}
 	for _, skill := range skills {
-		if _, dup := source.byName[skill.Name]; dup {
-			continue
-		}
-		source.names = append(source.names, skill.Name)
-		source.byName[skill.Name] = *skill.Spec.DeepCopy()
+		source.add(skill.Name, objectSkill{spec: *skill.Spec.DeepCopy()})
 	}
 	sort.Strings(source.names)
 	return source
 }
 
-type skillSource struct {
-	names  []string
-	byName map[string]aiv1alpha1.SkillSpec
-	limits Limits
+// NewSharedSkillSource is a source of SharedSkill objects, the platform's
+// skills as a workspace reads them: each is one system package, whose path is
+// the object's name, on or off as its spec.default says. One larger than
+// MaxSharedSkillBytes is left out, with a warning.
+func NewSharedSkillSource(shared []aiv1alpha1.SharedSkill) Source {
+	return newSharedSkillSource(shared, true)
 }
 
-func (s *skillSource) Scope() Scope { return ScopeWorkspace }
+// newSharedSkillSource leaves every package's Enabled to the catalog (on)
+// when withDefault is false: an owner layering its own activations decides.
+func newSharedSkillSource(shared []aiv1alpha1.SharedSkill, withDefault bool) Source {
+	source := &skillSource{scope: ScopeSystem, byName: make(map[string]objectSkill, len(shared)), limits: DefaultLimits()}
+	for _, skill := range shared {
+		size := len(skill.Spec.Document)
+		for _, resource := range skill.Spec.Resources {
+			size += len(resource.Name) + len(resource.Content)
+		}
+		if size > MaxSharedSkillBytes {
+			source.warnings = append(source.warnings, Warning{Scope: ScopeSystem, PackagePath: skill.Name, Code: "shared_skill_too_large", Message: "platform skill exceeds its size bound and is left out"})
+			continue
+		}
+		object := objectSkill{spec: aiv1alpha1.SkillSpec{Document: skill.Spec.Document, Resources: append([]aiv1alpha1.SkillResource(nil), skill.Spec.Resources...)}}
+		if withDefault {
+			enabled := skill.Spec.Default != aiv1alpha1.SkillDefaultDisabled
+			object.enabled = &enabled
+		}
+		source.add(skill.Name, object)
+	}
+	sort.Strings(source.names)
+	return source
+}
+
+// objectSkill is one skill kept as an object: its document and files, and
+// whether it is on where the object says so (nil leaves it to the catalog).
+type objectSkill struct {
+	spec    aiv1alpha1.SkillSpec
+	enabled *bool
+}
+
+type skillSource struct {
+	scope    Scope
+	names    []string
+	byName   map[string]objectSkill
+	warnings []Warning
+	limits   Limits
+}
+
+func (s *skillSource) add(name string, skill objectSkill) {
+	if _, dup := s.byName[name]; dup {
+		return
+	}
+	s.names = append(s.names, name)
+	s.byName[name] = skill
+}
+
+func (s *skillSource) Scope() Scope { return s.scope }
 
 func (s *skillSource) List(ctx context.Context, maxPackages int) (PackageList, error) {
 	if err := ctx.Err(); err != nil {
@@ -57,18 +107,22 @@ func (s *skillSource) List(ctx context.Context, maxPackages int) (PackageList, e
 	if limit <= 0 || limit > s.limits.MaxPackages {
 		limit = s.limits.MaxPackages
 	}
-	var list PackageList
+	list := PackageList{Warnings: append([]Warning(nil), s.warnings...)}
 	for _, name := range s.names {
 		if len(list.Packages) >= limit {
 			list.Truncated = true
 			break
 		}
 		if _, err := cleanPublicPackagePath(name); err != nil {
-			list.Warnings = appendBoundedWarning(list.Warnings, Warning{Scope: ScopeWorkspace, Code: "invalid_package_path", Message: "skill name is not a package identity"}, s.limits.MaxWarnings)
+			list.Warnings = appendBoundedWarning(list.Warnings, Warning{Scope: s.scope, Code: "invalid_package_path", Message: "skill name is not a package identity"}, s.limits.MaxWarnings)
 			continue
 		}
-		spec := s.byName[name]
+		skill := s.byName[name]
+		spec := skill.spec
 		pkg := Package{Path: name, SkillContent: []byte(spec.Document)}
+		if skill.enabled != nil {
+			pkg.Enabled, pkg.EnabledSet = *skill.enabled, true
+		}
 		for _, resource := range spec.Resources {
 			pkg.Resources = append(pkg.Resources, ResourceRef{Path: resource.Name, Size: int64(len(resource.Content))})
 		}
@@ -93,10 +147,11 @@ func (s *skillSource) ReadResource(ctx context.Context, packagePath, resourcePat
 	if err != nil {
 		return ResourceReadResult{}, err
 	}
-	spec, ok := s.byName[packagePath]
+	skill, ok := s.byName[packagePath]
 	if !ok {
 		return ResourceReadResult{}, ErrResourceNotFound
 	}
+	spec := skill.spec
 	for _, resource := range spec.Resources {
 		if resource.Name != resourcePath {
 			continue

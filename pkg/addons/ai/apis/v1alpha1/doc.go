@@ -24,8 +24,12 @@ limitations under the License.
 //	ModelProvider    where models are served, and the Secret holding the key
 //	Model            one model of a provider: what an agent or an app selects
 //	Skill            reusable instructions, a SKILL.md and its files
+//	SharedSkill      a skill of the platform, read-only in every workspace
+//	SkillSettings    which skills the workspace turned on or off
 //	ToolConnection   an external tool source an assistant may be granted
 //
-// Every kind is the workspace's own: tenants create them through the binding
-// and the add-on's reconcilers say, in status, whether each one works.
+// Every kind but SharedSkill is the workspace's own: tenants create them
+// through the binding and the add-on's reconcilers say, in status, whether
+// each one works. SharedSkills live in the add-on's own workspace and reach
+// the others through kcp's cache.
 package v1alpha1

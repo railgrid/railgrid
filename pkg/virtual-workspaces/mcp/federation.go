@@ -304,21 +304,6 @@ func (c *caller) call(ctx context.Context, endpoint, tool string, arguments json
 	return res, nil
 }
 
-// readResource reads one resource from an add-on, as the caller.
-func (c *caller) readResource(ctx context.Context, endpoint, uri string) (*mcpsdk.ReadResourceResult, error) {
-	ctx, hit := withBodyLimitTracker(ctx)
-	session, err := c.session(ctx, endpoint)
-	if err != nil {
-		return nil, fmt.Errorf("connecting to the add-on: %w", c.callerLimitErr(hit, err))
-	}
-	defer session.Close() //nolint:errcheck
-	res, err := session.ReadResource(ctx, &mcpsdk.ReadResourceParams{URI: uri})
-	if err != nil {
-		return nil, c.callerLimitErr(hit, err)
-	}
-	return res, nil
-}
-
 const (
 	skillURIPrefix                 = "railgrid+skill://"
 	maxFederatedAddonSkills        = 256
@@ -373,11 +358,6 @@ func parseFederatedSkillURI(rawURI string) (string, bool) {
 	return rel, true
 }
 
-type federatedResource struct {
-	resource    *mcpsdk.Resource
-	upstreamURI string
-}
-
 // addon is one add-on as the endpoint federates it.
 type addon struct {
 	Name   string `json:"name"`
@@ -390,7 +370,9 @@ type addon struct {
 	ToolCount    int    `json:"tools"`
 	instructions string
 	tools        []*mcpsdk.Tool
-	resources    []federatedResource
+	// skillFiles are the skill files the add-on bundles (its
+	// railgrid+skill:// resources), which the workspace's catalog reads.
+	skillFiles []skillFile
 }
 
 // federation is a caller's view of a workspace's add-ons: what each serves.
@@ -440,7 +422,7 @@ func (h *Handler) federation(ctx context.Context, c *caller) (*federation, error
 				h.logger.V(2).Info("an add-on's MCP endpoint is unavailable", "cluster", c.cluster, "addon", a.Name, "err", err.Error())
 				a.Error = err.Error()
 				a.tools = nil
-				a.resources = nil
+				a.skillFiles = nil
 				a.instructions = ""
 			}
 		}()
@@ -485,11 +467,11 @@ func (h *Handler) discover(ctx context.Context, c *caller, a *addon) error {
 	}
 	if hasResourcesCap {
 		inspected := 0
-		seenURIs := map[string]bool{}
+		seen := map[string]bool{}
 		for res, err := range session.Resources(ctx, nil) {
 			if err != nil {
 				h.logger.V(2).Info("add-on skill resources unavailable", "cluster", c.cluster, "addon", a.Name, "err", err.Error())
-				a.resources = nil
+				a.skillFiles = nil
 				break
 			}
 			inspected++
@@ -500,24 +482,16 @@ func (h *Handler) discover(ctx context.Context, c *caller, a *addon) error {
 				continue
 			}
 			rel, ok := parseFederatedSkillURI(res.URI)
-			if !ok {
+			if !ok || seen[rel] {
 				continue
 			}
-			publicURI := skillURIPrefix + a.Name + "/" + rel
-			if seenURIs[publicURI] {
-				continue
-			}
-			seenURIs[publicURI] = true
-			if len(a.resources) >= maxFederatedAddonSkills {
+			seen[rel] = true
+			if len(a.skillFiles) >= maxFederatedAddonSkills {
 				break
 			}
-			resCopy := *res
-			resCopy.URI = publicURI
-			a.resources = append(a.resources, federatedResource{
-				resource:    &resCopy,
-				upstreamURI: res.URI,
-			})
+			a.skillFiles = append(a.skillFiles, skillFile{rel: rel, uri: res.URI})
 		}
+		sort.Slice(a.skillFiles, func(i, j int) bool { return a.skillFiles[i].rel < a.skillFiles[j].rel })
 	}
 	a.ToolCount = len(a.tools)
 	return nil
@@ -540,24 +514,8 @@ func (fed *federation) server(c *caller) *mcpsdk.Server {
 				return c.call(ctx, endpoint, name, req.Params.Arguments)
 			})
 		}
-		for _, entry := range a.resources {
-			endpoint, upstreamURI, publicURI := a.Endpoint, entry.upstreamURI, entry.resource.URI
-			srv.AddResource(entry.resource, func(ctx context.Context, _ *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-				out, err := c.readResource(ctx, endpoint, upstreamURI)
-				if err != nil {
-					return nil, err
-				}
-				if out != nil {
-					for _, item := range out.Contents {
-						if item != nil {
-							item.URI = publicURI
-						}
-					}
-				}
-				return out, nil
-			})
-		}
 	}
+	fed.addSkillTools(srv, c)
 	srv.AddResource(&mcpsdk.Resource{
 		URI: workspaceResourceURI, Name: "workspace", Title: "This workspace", MIMEType: "application/json",
 		Description: "The workspace this endpoint serves: its kcp cluster, the add-ons bound in it, and which of them contribute tools.",
@@ -570,7 +528,8 @@ func (fed *federation) server(c *caller) *mcpsdk.Server {
 func (fed *federation) instructions() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "This is railgrid workspace %s. Its tools come from the add-ons bound in the workspace; each tool's name is the add-on's name, two underscores, then the tool's own name. "+
-		"The resource railgrid://workspace lists the add-ons.", fed.cluster)
+		"The resource railgrid://workspace lists the add-ons. "+
+		"Before creating or redesigning content, call skills_search (optionally with tags) to find the workspace's skills that apply, and skills_read to load one.", fed.cluster)
 	for _, a := range fed.addons {
 		if a.instructions == "" {
 			continue

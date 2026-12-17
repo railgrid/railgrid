@@ -5,7 +5,7 @@
 import { computed, ref } from 'vue'
 import { Check, ChevronRight, Loader2, Plug, Search, X } from 'lucide-vue-next'
 import type { AgentKitSkill } from './composer'
-import { filterAssistantSkills } from './composerSkillsSearch'
+import { assistantSkillTags, filterAssistantSkills, toggleSkillTagQuery } from './composerSkillsSearch'
 
 const props = withDefaults(defineProps<{
   skills: AgentKitSkill[]
@@ -41,6 +41,8 @@ const searchInput = ref<HTMLInputElement | null>(null)
 function clearSearch() { emit('update:query', ''); searchInput.value?.focus() }
 
 const filteredSkills = computed(() => filterAssistantSkills(props.skills, props.query))
+const tags = computed(() => assistantSkillTags(props.skills))
+const activeTags = computed(() => new Set(props.query.toLowerCase().split(/\s+/).filter((term) => term.length > 1 && term.startsWith('#')).map((term) => term.slice(1))))
 const displayQuery = computed(() => {
   const characters = Array.from(props.query.trim())
   return characters.length > 80 ? `${characters.slice(0, 80).join('')}…` : characters.join('')
@@ -80,6 +82,18 @@ const emptyMessage = computed(() => {
       </button>
     </label>
 
+    <div v-if="tags.length" class="flex flex-wrap gap-1.5" role="group" aria-label="Filter skills by tag">
+      <button
+        v-for="tag in tags"
+        :key="tag"
+        type="button"
+        class="rounded-full border px-2 py-0.5 text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+        :class="activeTags.has(tag) ? 'border-accent bg-accent-subtle text-text-primary' : 'border-border-subtle text-text-secondary hover:bg-surface-hover'"
+        :aria-pressed="activeTags.has(tag)"
+        @click="emit('update:query', toggleSkillTagQuery(query, tag))"
+      >{{ tag }}</button>
+    </div>
+
     <span class="sr-only" role="status" aria-live="polite">{{ loading && skills.length ? 'Refreshing skills…' : '' }}</span>
     <div class="k-ai-skill-catalog__region" :aria-busy="loading ? 'true' : undefined">
       <div class="flex items-center justify-between border-b border-border-subtle pb-2">
@@ -102,7 +116,7 @@ const emptyMessage = computed(() => {
             :class="variant === 'workbench' ? 'px-1' : 'rounded-md px-2.5'"
             :disabled="busy"
             :aria-current="skill.id === selectedID ? 'true' : undefined"
-            :aria-label="`${skill.name}${showStatus ? (skill.enabled === false ? ', Disabled' : ', Enabled') : ''}. Select to view details.`"
+            :aria-label="`${skill.name}${skill.pinned ? ', Pinned' : ''}${showStatus ? (skill.enabled === false ? ', Disabled' : ', Enabled') : ''}. Select to view details.`"
             :aria-haspopup="detailPresentation === 'dialog' ? 'dialog' : undefined"
             @click="emit('select', skill)"
           >
@@ -115,6 +129,8 @@ const emptyMessage = computed(() => {
               <span class="mt-1 flex min-w-0 items-center gap-1.5 text-text-muted" :class="variant === 'workbench' ? 'flex-wrap text-[11px]' : 'text-[10px]'">
                 <span>{{ skill.scope }}</span><span aria-hidden="true">·</span>
                 <code class="truncate font-mono" :title="skill.packageName || skill.id">{{ skill.packageName || skill.id }}</code>
+                <template v-if="skill.pinned"><span aria-hidden="true">·</span><span>Pinned</span></template>
+                <template v-if="skill.tags?.length"><span aria-hidden="true">·</span><span class="truncate">{{ skill.tags.join(', ') }}</span></template>
               </span>
             </span>
             <template v-if="variant === 'workbench'">

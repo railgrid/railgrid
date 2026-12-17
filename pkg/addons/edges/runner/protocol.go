@@ -253,6 +253,14 @@ type MCPServer struct {
 	// Token is the bearer sent as Authorization on every request. Never
 	// logged and never placed on a command line.
 	Token string `json:"token"`
+	// AllowedTools says which of the server's tools the harness may call
+	// without asking. Empty is a server that gates its own calls (the agent's
+	// configuration endpoint): every tool of it is pre-approved. Set, only
+	// the tools named are; any other tool of the server goes through the
+	// harness's permission prompts, and a harness that cannot ask per tool is
+	// not given the server at all. Only a runner advertising the
+	// remote-mcp-tools-v1 capability accepts the field.
+	AllowedTools []string `json:"allowedTools,omitempty"`
 }
 
 // StartRequest is the approved execution envelope accepted by Start.

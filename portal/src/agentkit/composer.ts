@@ -22,6 +22,10 @@ export interface AgentKitSkill {
   digest?: string
   contentDigest?: string
   status?: string
+  // tags are the skill's own (its SKILL.md frontmatter), normalised.
+  tags?: string[]
+  // pinned: the agent names it in spec.skills, so every turn already has it.
+  pinned?: boolean
 }
 
 export interface AgentKitResourceRef {

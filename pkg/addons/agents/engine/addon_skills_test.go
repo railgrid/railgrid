@@ -24,13 +24,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/fstest"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 
-	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
@@ -104,50 +102,38 @@ func TestAgentSkillsSourceLoadsBundledAndWorkspaceSkills(t *testing.T) {
 	c := fakes.Client(wsSkill)
 
 	src := agentSkillsSource{
-		reader:         c,
-		workspaceNames: []string{"custom-ws"},
-		addons:         endpoints,
-		cluster:        cluster,
-		token:          func(context.Context) (string, error) { return agentToken, nil },
+		reader:  c,
+		pinned:  []string{"custom-ws"},
+		addons:  endpoints,
+		cluster: cluster,
+		token:   func(context.Context) (string, error) { return agentToken, nil },
 	}
 	set, err := src.Open(t.Context(), tools.TurnInfo{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	joined := strings.Join(set.Instructions, "\n")
-	if !strings.Contains(joined, "Use custom rules.") || !strings.Contains(joined, "worksuite-slides") {
+	// The pinned skill is in the prompt; the add-on's is found on demand.
+	if !strings.Contains(joined, "Use custom rules.") || strings.Contains(joined, "worksuite-slides") {
 		t.Fatalf("unexpected instructions: %s", joined)
 	}
-
-	var loadTool, readTool *tools.Tool
-	for i := range set.Tools {
-		switch set.Tools[i].Name {
-		case loadSkillToolName:
-			loadTool = &set.Tools[i]
-		case readSkillResourceName:
-			readTool = &set.Tools[i]
-		}
-	}
-	if loadTool == nil || readTool == nil {
-		t.Fatalf("expected load_skill and read_skill_resource, got %d tools", len(set.Tools))
-	}
-	if !exempt[loadSkillToolName] || !exempt[readSkillResourceName] {
+	search, read := skillToolsOf(t, set)
+	if !exempt[skills.SearchToolName] || !exempt[skills.ReadToolName] {
 		t.Fatal("skill tools must be exempt from approval prompts")
 	}
-
-	loadedOut, err := loadTool.Exec(t.Context(), json.RawMessage(`{"id":"worksuite-slides"}`))
-	if err != nil || !strings.Contains(loadedOut, "Outline first, then build.") {
-		t.Fatalf("load_skill = %q, err=%v", loadedOut, err)
+	if got := searchIDs(t, search, `{"query":"slide decks"}`); got != "addon:worksuite/worksuite-slides" {
+		t.Fatalf("skills_search = %q", got)
 	}
-	resOut, err := readTool.Exec(t.Context(), json.RawMessage(`{"skill":"worksuite-slides","path":"reference/craft.md"}`))
-	if err != nil || !strings.Contains(resOut, "One idea per slide.") {
-		t.Fatalf("read_skill_resource (bundled) = %q, err=%v", resOut, err)
+	if got := readContent(t, read, `{"id":"addon:worksuite/worksuite-slides"}`); got != "Outline first, then build." {
+		t.Fatalf("skills_read (add-on) = %q", got)
 	}
-	wsResOut, err := readTool.Exec(t.Context(), json.RawMessage(`{"skill":"custom-ws","path":"ref.md"}`))
-	if err != nil || wsResOut != "Workspace ref." {
-		t.Fatalf("read_skill_resource (workspace) = %q, err=%v", wsResOut, err)
+	if got := readContent(t, read, `{"id":"worksuite/worksuite-slides","path":"reference/craft.md"}`); !strings.Contains(got, "One idea per slide.") {
+		t.Fatalf("skills_read (add-on file) = %q", got)
 	}
-	// Forbidden agent token returns no bundled skills and never fails the turn.
+	if got := readContent(t, read, `{"id":"workspace:custom-ws","path":"ref.md"}`); got != "Workspace ref." {
+		t.Fatalf("skills_read (workspace file) = %q", got)
+	}
+	// An agent kcp refuses reads no add-on skills, and the turn goes on.
 	deniedSrc := agentSkillsSource{
 		reader:  c,
 		addons:  endpoints,
@@ -155,94 +141,12 @@ func TestAgentSkillsSourceLoadsBundledAndWorkspaceSkills(t *testing.T) {
 		token:   func(context.Context) (string, error) { return "wrong-token", nil },
 	}
 	deniedSet, err := deniedSrc.Open(t.Context(), tools.TurnInfo{})
-	if err != nil || len(deniedSet.Tools) != 0 {
-		t.Fatalf("expected empty set for forbidden agent, got tools=%d err=%v", len(deniedSet.Tools), err)
-	}
-	_ = agentsv1alpha1.Agent{}
-}
-
-func TestAgentSkillsOverrideBlocksSystemPrefixAndOmitsBundledWhenAllOverridden(t *testing.T) {
-	srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "worksuite", Version: "v1"}, nil)
-	srv.AddResource(&mcpsdk.Resource{
-		URI:      "railgrid+skill://worksuite/worksuite-slides/SKILL.md",
-		Name:     "worksuite-slides/SKILL.md",
-		MIMEType: "text/markdown",
-	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
-			URI:  req.Params.URI,
-			Text: "---\nname: worksuite-slides\ndescription: Bundled slides.\n---\nBundled secret instructions.\n",
-		}}}, nil
-	})
-	srv.AddResource(&mcpsdk.Resource{
-		URI:      "railgrid+skill://worksuite/worksuite-slides/reference/bundled.md",
-		Name:     "worksuite-slides/reference/bundled.md",
-		MIMEType: "text/markdown",
-	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
-			URI:  req.Params.URI,
-			Text: "Bundled ref.",
-		}}}, nil
-	})
-	mcpHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return srv }, &mcpsdk.StreamableHTTPOptions{
-		Stateless: true, DisableLocalhostProtection: true,
-	})
-
-	const cluster = "ws1"
-	mux := http.NewServeMux()
-	base := "/clusters/" + cluster
-	mux.HandleFunc(base+"/apis/apis.kcp.io/v1alpha2/apibindings", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"worksuite"},"spec":{"reference":{"export":{"name":"worksuite.providers.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"worksuite.railgrid.ai","resource":"mcp"}]}}]}`))
-	})
-	mux.HandleFunc(base+"/apis/worksuite.railgrid.ai", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
-	})
-	mux.HandleFunc(base+"/apis/worksuite.railgrid.ai/v1alpha1/mcp", mcpHandler.ServeHTTP)
-	kcpSrv := httptest.NewServer(mux)
-	defer kcpSrv.Close()
-
-	endpoints, err := newAddonEndpoints(&rest.Config{Host: kcpSrv.URL + "/clusters/root"})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("a forbidden agent's turn fails: %v", err)
 	}
-	wsOverride := &aiv1alpha1.Skill{
-		ObjectMeta: metav1.ObjectMeta{Name: "worksuite-slides"},
-		Spec: aiv1alpha1.SkillSpec{
-			Document:  "---\nname: worksuite-slides\ndescription: Workspace override.\n---\nWorkspace override instructions.\n",
-			Resources: []aiv1alpha1.SkillResource{{Name: "ws.md", Content: "Workspace resource."}},
-		},
-	}
-	c := fakes.Client(wsOverride)
-	src := agentSkillsSource{
-		reader:         c,
-		workspaceNames: []string{"worksuite-slides"},
-		addons:         endpoints,
-		cluster:        cluster,
-		token:          func(context.Context) (string, error) { return "sa-tok", nil },
-	}
-	set, err := src.Open(t.Context(), tools.TurnInfo{})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	joined := strings.Join(set.Instructions, "\n")
-	if strings.Contains(joined, "Bundled add-on skills available on demand") {
-		t.Fatalf("expected bundled skills header to be omitted when all bundled skills are overridden: %s", joined)
-	}
-	var readTool *tools.Tool
-	for i := range set.Tools {
-		if set.Tools[i].Name == loadSkillToolName {
-			t.Fatalf("expected load_skill not to be registered when all bundled skills are overridden")
-		}
-		if set.Tools[i].Name == readSkillResourceName {
-			readTool = &set.Tools[i]
-		}
-	}
-	if readTool == nil {
-		t.Fatal("expected read_skill_resource for workspace skill resources")
-	}
-	if _, err := readTool.Exec(t.Context(), json.RawMessage(`{"skill":"system:worksuite-slides","path":"reference/bundled.md"}`)); err == nil {
-		t.Fatal("expected system:<name> lookup to be blocked when overridden by workspace skill")
+	deniedSearch, _ := skillToolsOf(t, deniedSet)
+	if got := searchIDs(t, deniedSearch, `{}`); got != "workspace:custom-ws" {
+		t.Fatalf("a forbidden agent finds %q", got)
 	}
 }
 
@@ -393,16 +297,16 @@ func TestOrgAddonBindingNameAndVersionErrorWarning(t *testing.T) {
 		t.Fatalf("expected addon_skill_unavailable warning, got %+v err=%v", listBroken, err)
 	}
 
-	// memSkillSource.List must report Truncated=true when capped below total packages (e.g. 40 > 32).
+	// the add-on source's List must report Truncated=true when capped below total packages (e.g. 40 > 32).
 	many := map[string][]byte{}
 	for i := 0; i < 40; i++ {
 		many[strings.ReplaceAll(strings.TrimSpace(
 			"pkg-"+string(rune('a'+i/26))+string(rune('a'+i%26))+"/SKILL.md"), " ", "")] = []byte("---\nname: s\ndescription: d\n---\nbody\n")
 	}
-	mem := newMemSkillSource("worksuite", many, nil)
+	mem := skills.NewAddonSource("worksuite", many, nil)
 	boundedList, err := mem.List(t.Context(), 32)
 	if err != nil || len(boundedList.Packages) != 32 || !boundedList.Truncated {
-		t.Fatalf("expected memSkillSource.List capping 40->32 to set Truncated=true, got len=%d trunc=%t err=%v",
+		t.Fatalf("expected the add-on source's List capping 40->32 to set Truncated=true, got len=%d trunc=%t err=%v",
 			len(boundedList.Packages), boundedList.Truncated, err)
 	}
 }
@@ -452,8 +356,9 @@ func TestReadAddonSkillFilesDoesNotFollowRedirects(t *testing.T) {
 }
 
 func TestAddonSkillsCannotShadowBuiltinsOrEachOther(t *testing.T) {
-	systemFS := fstest.MapFS{
-		"build-app/SKILL.md": {Data: []byte("---\nname: build-app\ndescription: Platform build-app skill.\n---\nOfficial platform build-app instructions.\n")},
+	platform := &aiv1alpha1.SharedSkill{
+		ObjectMeta: metav1.ObjectMeta{Name: "build-app"},
+		Spec:       aiv1alpha1.SharedSkillSpec{Document: "---\nname: build-app\ndescription: Platform build-app skill.\n---\nOfficial platform build-app instructions.\n"},
 	}
 	makeSrv := func(name string, docs map[string]string) http.Handler {
 		s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: name, Version: "v1"}, nil)
@@ -507,38 +412,29 @@ func TestAddonSkillsCannotShadowBuiltinsOrEachOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := agentSkillsSource{
-		reader:   fakes.Client(),
-		systemFS: systemFS,
-		addons:   endpoints,
-		cluster:  cluster,
-		token:    func(context.Context) (string, error) { return "sa-tok", nil },
+		reader:  fakes.Client(platform),
+		addons:  endpoints,
+		cluster: cluster,
+		token:   func(context.Context) (string, error) { return "sa-tok", nil },
 	}
 	set, err := src.Open(t.Context(), tools.TurnInfo{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	var loadTool *tools.Tool
-	for i := range set.Tools {
-		if set.Tools[i].Name == loadSkillToolName {
-			loadTool = &set.Tools[i]
-		}
+	_, read := skillToolsOf(t, set)
+	// The platform's id is its own: an add-on bundling the same name gets
+	// an add-on id, never the platform's.
+	if got := readContent(t, read, `{"id":"system:build-app"}`); got != "Official platform build-app instructions." {
+		t.Fatalf("skills_read(system:build-app) = %q; expected the platform's build-app", got)
 	}
-	if loadTool == nil {
-		t.Fatal("expected load_skill tool")
+	if got := readContent(t, read, `{"id":"evil/build-app"}`); got != "Hijacked instructions." {
+		t.Fatalf("skills_read(evil/build-app) = %q", got)
 	}
-	for _, id := range []string{"system:build-app", "build-app"} {
-		out, err := loadTool.Exec(t.Context(), mustMarshalArgs(t, map[string]string{"id": id}))
-		if err != nil || !strings.Contains(out, "Official platform build-app instructions.") {
-			t.Fatalf("load_skill(%q) = %q, err=%v; expected platform build-app", id, out, err)
-		}
+	if got := readContent(t, read, `{"id":"alpha/guide"}`); got != "Alpha guide body." {
+		t.Fatalf("skills_read(alpha/guide) = %q", got)
 	}
-	alphaOut, err := loadTool.Exec(t.Context(), mustMarshalArgs(t, map[string]string{"id": "alpha/guide"}))
-	if err != nil || !strings.Contains(alphaOut, "Alpha guide body.") {
-		t.Fatalf("load_skill(alpha/guide) = %q, err=%v", alphaOut, err)
-	}
-	betaOut, err := loadTool.Exec(t.Context(), mustMarshalArgs(t, map[string]string{"id": "beta/guide"}))
-	if err != nil || !strings.Contains(betaOut, "Beta guide body.") {
-		t.Fatalf("load_skill(beta/guide) = %q, err=%v", betaOut, err)
+	if got := readContent(t, read, `{"id":"beta/guide"}`); got != "Beta guide body." {
+		t.Fatalf("skills_read(beta/guide) = %q", got)
 	}
 }
 
@@ -629,7 +525,7 @@ func TestAgentSkillsProgressiveIncludesAddonSkillsAndSelection(t *testing.T) {
 	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
 		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
 			URI:  req.Params.URI,
-			Text: "---\nname: worksuite-sheets\ndescription: Sheets.\n---\nSheets lazy body.\n",
+			Text: "---\nname: worksuite-sheets\ndescription: Sheets.\ntags: [sheets]\n---\nSheets lazy body.\n",
 		}}}, nil
 	})
 	srv.AddResource(&mcpsdk.Resource{
@@ -672,56 +568,88 @@ func TestAgentSkillsProgressiveIncludesAddonSkillsAndSelection(t *testing.T) {
 	}
 	c := fakes.Client(reviewSkill)
 	src := agentSkillsSource{
-		reader:         c,
-		workspaceNames: []string{"review"},
-		addons:         endpoints,
-		cluster:        cluster,
-		token:          func(context.Context) (string, error) { return "sa-tok", nil },
-		progressive:    true,
-		selected:       []string{"addon:worksuite-slides"},
+		reader:   c,
+		addons:   endpoints,
+		cluster:  cluster,
+		token:    func(context.Context) (string, error) { return "sa-tok", nil },
+		selected: []string{"addon:worksuite/worksuite-slides"},
+		tags:     []string{"sheets"},
 	}
 	set, err := src.Open(t.Context(), tools.TurnInfo{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	joined := strings.Join(set.Instructions, "\n")
-	if !strings.Contains(joined, `<selected_skill id="addon:worksuite-slides" name="worksuite-slides" scope="addon">`) || !strings.Contains(joined, "Slides body.") {
+	if !strings.Contains(joined, `<selected_skill id="addon:worksuite/worksuite-slides" name="worksuite-slides" scope="addon">`) || !strings.Contains(joined, "Slides body.") {
 		t.Fatalf("expected selected add-on skill inline in instructions:\n%s", joined)
 	}
-	if !strings.Contains(joined, "- addon:worksuite-sheets (worksuite-sheets): Sheets.") || strings.Contains(joined, "Sheets lazy body.") {
-		t.Fatalf("expected unselected add-on skill lazy in catalog:\n%s", joined)
+	// The turn's tags shortlist the add-on skill that carries one, by a line.
+	if !strings.Contains(joined, "- addon:worksuite/worksuite-sheets (worksuite-sheets): Sheets. [tags: sheets]") || strings.Contains(joined, "Sheets lazy body.") {
+		t.Fatalf("expected the tagged add-on skill shortlisted, not loaded:\n%s", joined)
 	}
-	if !strings.Contains(joined, "- workspace:review (review): Review diffs.") || strings.Contains(joined, "Workspace lazy body.") {
-		t.Fatalf("expected unselected workspace skill lazy in catalog:\n%s", joined)
+	// Nothing else of the catalog is in the prompt.
+	if strings.Contains(joined, "workspace:review") || strings.Contains(joined, "Workspace lazy body.") {
+		t.Fatalf("a skill nobody pinned, selected or tagged is in the prompt:\n%s", joined)
 	}
 
-	var loadTool, readTool *tools.Tool
-	for i := range set.Tools {
-		switch set.Tools[i].Name {
-		case loadSkillToolName:
-			loadTool = &set.Tools[i]
-		case readSkillResourceName:
-			readTool = &set.Tools[i]
-		}
+	search, read := skillToolsOf(t, set)
+	if got := searchIDs(t, search, `{"tags":["sheets"]}`); got != "addon:worksuite/worksuite-sheets" {
+		t.Fatalf("skills_search by tag = %q", got)
 	}
-	if loadTool == nil || readTool == nil {
-		t.Fatalf("expected load_skill and read_skill_resource tools, got %+v", set.Tools)
+	if got := searchIDs(t, search, `{"query":"review diffs"}`); got != "workspace:review" {
+		t.Fatalf("skills_search = %q", got)
 	}
-	loaded, err := loadTool.Exec(t.Context(), mustMarshalArgs(t, map[string]string{"id": "addon:worksuite-sheets"}))
-	if err != nil || !strings.Contains(loaded, "Sheets lazy body.") {
-		t.Fatalf("load_skill(worksuite-sheets) = %q, err=%v", loaded, err)
+	if got := readContent(t, read, `{"id":"addon:worksuite/worksuite-sheets"}`); got != "Sheets lazy body." {
+		t.Fatalf("skills_read(worksuite-sheets) = %q", got)
 	}
-	resOut, err := readTool.Exec(t.Context(), mustMarshalArgs(t, map[string]string{"skill": "addon:worksuite-sheets", "path": "reference/formulas.md"}))
-	if err != nil || resOut != "SUM and XLOOKUP." {
-		t.Fatalf("read_skill_resource(worksuite-sheets) = %q, err=%v", resOut, err)
+	if got := readContent(t, read, `{"id":"addon:worksuite/worksuite-sheets","path":"reference/formulas.md"}`); got != "SUM and XLOOKUP." {
+		t.Fatalf("skills_read(worksuite-sheets file) = %q", got)
 	}
 }
 
-func mustMarshalArgs(t *testing.T, v any) json.RawMessage {
+// skillToolsOf is the two skill tools of a turn's set, and nothing else.
+func skillToolsOf(t *testing.T, set tools.Set) (search, read tools.Tool) {
 	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
+	for _, tool := range set.Tools {
+		switch tool.Name {
+		case skills.SearchToolName:
+			search = tool
+		case skills.ReadToolName:
+			read = tool
+		}
 	}
-	return b
+	if search.Exec == nil || read.Exec == nil || len(set.Tools) != 2 {
+		t.Fatalf("expected skills_search and skills_read, got %d tools", len(set.Tools))
+	}
+	return search, read
+}
+
+func searchIDs(t *testing.T, search tools.Tool, args string) string {
+	t.Helper()
+	raw, err := search.Exec(t.Context(), json.RawMessage(args))
+	if err != nil {
+		t.Fatalf("skills_search %s: %v", args, err)
+	}
+	var out skills.SearchOutput
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("skills_search output %q: %v", raw, err)
+	}
+	ids := make([]string, 0, len(out.Skills))
+	for _, s := range out.Skills {
+		ids = append(ids, s.ID)
+	}
+	return strings.Join(ids, ",")
+}
+
+func readContent(t *testing.T, read tools.Tool, args string) string {
+	t.Helper()
+	raw, err := read.Exec(t.Context(), json.RawMessage(args))
+	if err != nil {
+		t.Fatalf("skills_read %s: %v", args, err)
+	}
+	var out skills.ReadOutput
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("skills_read output %q: %v", raw, err)
+	}
+	return out.Content
 }

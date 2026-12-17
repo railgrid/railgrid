@@ -208,8 +208,8 @@ func TestSkillCatalogBundledSkillsDoNotStarveWorkspaceSkills(t *testing.T) {
 	}
 	c := fakes.Client(ag, wsSkill)
 	many := fstest.MapFS{}
-	for i := 0; i < 64; i++ {
-		pkg := fmt.Sprintf("bundled-%02d", i)
+	for i := 0; i < 200; i++ {
+		pkg := fmt.Sprintf("bundled-%03d", i)
 		many[pkg+"/SKILL.md"] = &fstest.MapFile{
 			Data: []byte(fmt.Sprintf("---\nname: %s\ndescription: Bundled skill %d.\n---\nBody.\n", pkg, i)),
 		}
@@ -247,7 +247,7 @@ func TestSkillCatalogBundledSkillsDoNotStarveWorkspaceSkills(t *testing.T) {
 		}
 	}
 	if !foundWS {
-		t.Fatalf("expected workspace skill team-critical to survive 64 bundled addon skills, got %d skills", len(out.Skills))
+		t.Fatalf("expected workspace skill team-critical to survive 200 bundled addon skills, got %d skills", len(out.Skills))
 	}
 	if len(out.Warnings) == 0 {
 		t.Fatalf("expected package_limit warning when bundled addon skills were truncated")

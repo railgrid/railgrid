@@ -220,19 +220,64 @@ type Resource struct {
 // source root. QualifiedName is stable and is the lookup key when names
 // collide across system/project scopes (or within one scope).
 type Entry struct {
-	Name          string     `json:"name"`
-	QualifiedName string     `json:"qualifiedName"`
-	Description   string     `json:"description"`
-	Scope         Scope      `json:"scope"`
-	PackagePath   string     `json:"packagePath"`
-	PackageName   string     `json:"packageName,omitempty"`
-	Enabled       bool       `json:"enabled"`
+	Name          string `json:"name"`
+	QualifiedName string `json:"qualifiedName"`
+	Description   string `json:"description"`
+	// Tags say what the skill is about, from its frontmatter.
+	Tags []string `json:"tags,omitempty"`
+	// Attribution is who the skill is by and on what terms, from its
+	// frontmatter: a credit to show, not instructions.
+	Attribution *Attribution `json:"attribution,omitempty"`
+	Scope       Scope        `json:"scope"`
+	PackagePath string       `json:"packagePath"`
+	PackageName string       `json:"packageName,omitempty"`
+	Enabled     bool         `json:"enabled"`
+	// DefaultEnabled is Enabled before an owner's overrides (Resolve's
+	// SkillSettings): what removing the override returns the skill to.
+	DefaultEnabled bool `json:"defaultEnabled"`
+	// Overrides are the ids of the owner's overrides that name the skill,
+	// as written: its qualified id, or an alias of it. Removing them returns
+	// the skill to DefaultEnabled.
+	Overrides     []string   `json:"overrides,omitempty"`
 	Editable      bool       `json:"editable"`
 	Version       string     `json:"version,omitempty"`
 	Content       string     `json:"content"`
 	ContentDigest string     `json:"contentSha256"`
 	Digest        string     `json:"sha256"`
 	Resources     []Resource `json:"resources,omitempty"`
+}
+
+// The sources a workspace's people know a skill by.
+const (
+	SourcePlatform = "platform"
+	SourceAddon    = "addon"
+	SourceUser     = "user"
+	SourceProject  = "project"
+)
+
+// Source is where the skill comes from, as the console and the tools name
+// it: the platform's, a bound add-on's, the workspace's own ("user"), or a
+// project's.
+func (e Entry) Source() string {
+	switch e.Scope {
+	case ScopeAddon:
+		return SourceAddon
+	case ScopeWorkspace:
+		return SourceUser
+	case ScopeProject:
+		return SourceProject
+	default:
+		return SourcePlatform
+	}
+}
+
+// ResourcePaths is the paths of the skill's files.
+func (e Entry) ResourcePaths() []string {
+	paths := make([]string, 0, len(e.Resources))
+	for _, resource := range e.Resources {
+		paths = append(paths, resource.Path)
+	}
+	return paths
 }
 
 // Snapshot is an immutable catalog result. Catalog.Load returns a deep copy;
@@ -266,8 +311,9 @@ type Source interface {
 
 // Catalog combines one or more bounded sources into deterministic snapshots.
 type Catalog struct {
-	sources []Source
-	limits  Limits
+	sources   []Source
+	limits    Limits
+	objectIDs bool
 }
 
 // CatalogOptions configures a catalog. Sources are sorted by Scope and then by
@@ -276,6 +322,12 @@ type Catalog struct {
 type CatalogOptions struct {
 	Sources []Source
 	Limits  Limits
+	// ObjectIDs identifies the entries of the system and workspace scopes by
+	// package path, the name of the object each is kept in
+	// ("workspace:<Skill name>", "system:<SharedSkill name>"), not by the
+	// name in the document: an id an owner's settings can keep naming
+	// whatever the document says. Resolve sets it.
+	ObjectIDs bool
 }
 
 var (
@@ -301,7 +353,7 @@ func NewCatalog(opts CatalogOptions) (*Catalog, error) {
 	sort.SliceStable(sources, func(i, j int) bool {
 		return scopeRank(sources[i].Scope()) < scopeRank(sources[j].Scope())
 	})
-	return &Catalog{sources: sources, limits: limits}, nil
+	return &Catalog{sources: sources, limits: limits, objectIDs: opts.ObjectIDs}, nil
 }
 
 func scopeRank(scope Scope) int {
@@ -330,6 +382,9 @@ func cloneEntries(in []Entry) []Entry {
 	for i := range in {
 		out[i] = in[i]
 		out[i].Resources = cloneResources(in[i].Resources)
+		out[i].Tags = append([]string(nil), in[i].Tags...)
+		out[i].Attribution = in[i].Attribution.clone()
+		out[i].Overrides = append([]string(nil), in[i].Overrides...)
 	}
 	return out
 }
@@ -362,15 +417,24 @@ func (s Snapshot) clone() Snapshot {
 // active for model turns. Management callers should retain the full snapshot
 // so disabled entries remain visible and editable through the project API.
 func (s Snapshot) EnabledOnly() Snapshot {
+	return s.filter(func(entry Entry) bool { return entry.Enabled })
+}
+
+// filter is a snapshot of the entries keep keeps, called once per entry in
+// order, with digests of its own.
+func (s Snapshot) filter(keep func(Entry) bool) Snapshot {
 	out := Snapshot{Warnings: cloneWarnings(s.Warnings), maxResourceRead: s.maxResourceRead, resources: make(map[string]map[string]snapshotResource), byName: make(map[string]int)}
+	kept := make(map[string]int)
 	for _, entry := range s.Entries {
-		if !entry.Enabled {
+		if !keep(entry) {
 			continue
 		}
 		index := len(out.Entries)
 		entry.Resources = cloneResources(entry.Resources)
+		entry.Tags = append([]string(nil), entry.Tags...)
+		entry.Attribution = entry.Attribution.clone()
 		out.Entries = append(out.Entries, entry)
-		out.byName[entry.QualifiedName] = index
+		kept[entry.QualifiedName] = index
 		if resources, ok := s.resources[entry.QualifiedName]; ok {
 			copied := make(map[string]snapshotResource, len(resources))
 			for resourcePath, resource := range resources {
@@ -379,7 +443,17 @@ func (s Snapshot) EnabledOnly() Snapshot {
 			out.resources[entry.QualifiedName] = copied
 		}
 	}
-	buildSnapshotAliases(&out)
+	// The aliases are the ones the whole catalog has, for the entries kept:
+	// leaving an entry out never hands its id, or a name it shared, to
+	// another entry.
+	for alias, index := range s.byName {
+		if index < 0 || index >= len(s.Entries) {
+			continue
+		}
+		if at, ok := kept[s.Entries[index].QualifiedName]; ok {
+			out.byName[alias] = at
+		}
+	}
 	computeSnapshotDigests(&out)
 	return out
 }

@@ -19,7 +19,7 @@ package agents
 // The skills an Agent's chat offers, from the workspace's ai.railgrid.ai
 // Skills:
 //
-//	GET agents/{name}/skill-catalog                                  every Skill, enabled where the agent names it
+//	GET agents/{name}/skill-catalog                                  every skill of the workspace's catalog, pinned where the agent names it
 //	GET agents/{name}/skill-detail?skillID=[&resource=&offset=&limit=]  one, whole, or a range of one of its resources
 //
 // Seeing the Agent is not seeing the workspace's skill library: the caller
@@ -31,11 +31,11 @@ import (
 	"strconv"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
-	"github.com/railgrid/railgrid/pkg/addons/apps/builtinskills"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -48,13 +48,17 @@ type skillResourceView struct {
 
 // skillView is a catalog entry as the console reads it.
 type skillView struct {
-	ID            string              `json:"id"`
-	Name          string              `json:"name"`
-	Description   string              `json:"description"`
-	Scope         skills.Scope        `json:"scope"`
-	PackagePath   string              `json:"packagePath"`
-	PackageName   string              `json:"packageName"`
-	Enabled       bool                `json:"enabled"`
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Tags        []string     `json:"tags"`
+	Scope       skills.Scope `json:"scope"`
+	PackagePath string       `json:"packagePath"`
+	PackageName string       `json:"packageName"`
+	Enabled     bool         `json:"enabled"`
+	// Pinned says the Agent names the skill in spec.skills: its instructions
+	// are part of every turn.
+	Pinned        bool                `json:"pinned"`
 	Editable      bool                `json:"editable"`
 	Version       string              `json:"version"`
 	Digest        string              `json:"digest"`
@@ -62,9 +66,10 @@ type skillView struct {
 	Resources     []skillResourceView `json:"resources,omitempty"`
 }
 
-func viewOfSkill(entry skills.Entry) skillView {
+func viewOfSkill(entry skills.Entry, agent *agentsv1alpha1.Agent) skillView {
 	v := skillView{
 		ID: entry.QualifiedName, Name: entry.Name, Description: entry.Description, Scope: entry.Scope,
+		Tags: append([]string{}, entry.Tags...), Pinned: pinned(entry, agent),
 		PackagePath: entry.PackagePath, PackageName: entry.PackagePath, Enabled: entry.Enabled, Editable: entry.Editable,
 		Version: entry.Version, Digest: entry.Digest, ContentDigest: entry.ContentDigest,
 	}
@@ -72,6 +77,19 @@ func viewOfSkill(entry skills.Entry) skillView {
 		v.Resources = append(v.Resources, skillResourceView{Path: r.Path, Size: r.Size, Digest: r.Digest})
 	}
 	return v
+}
+
+// pinned says agent names entry, a Skill of the workspace, in spec.skills.
+func pinned(entry skills.Entry, agent *agentsv1alpha1.Agent) bool {
+	if agent == nil || entry.Scope != skills.ScopeWorkspace {
+		return false
+	}
+	for _, ref := range agent.Spec.Skills {
+		if ref.Name == entry.PackagePath {
+			return true
+		}
+	}
+	return false
 }
 
 type skillCatalogResponse struct {
@@ -95,7 +113,7 @@ func (s *Server) skillCatalog(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 	out := skillCatalogResponse{Skills: make([]skillView, 0, len(snapshot.Entries)), CatalogDigest: snapshot.CatalogDigest, InputCapabilities: capabilitiesOf(&agent)}
 	for _, entry := range snapshot.Entries {
-		out.Skills = append(out.Skills, viewOfSkill(entry))
+		out.Skills = append(out.Skills, viewOfSkill(entry, &agent))
 	}
 	for _, warning := range snapshot.Warnings {
 		out.Warnings = append(out.Warnings, warning.Message)
@@ -151,7 +169,7 @@ func (s *Server) skillDetail(w http.ResponseWriter, r *http.Request, c *call) {
 		}{read.Path, string(read.Content), read.Size, read.NextOffset, read.Truncated})
 		return
 	}
-	view := viewOfSkill(entry)
+	view := viewOfSkill(entry, &agent)
 	for i, resource := range view.Resources {
 		read, err := snapshot.ReadResource(r.Context(), entry.QualifiedName, resource.Path, skills.ResourceReadOptions{})
 		if err != nil {
@@ -166,10 +184,10 @@ func (s *Server) skillDetail(w http.ResponseWriter, r *http.Request, c *call) {
 	}{view, entry.Content})
 }
 
-// skillSnapshot is the catalog of built-in platform skills, the workspace's
-// Skills (read as the add-on), and any bundled add-on skills reachable by the
-// agent, with bundled system skills enabled by default and workspace skills
-// enabled where the agent names them.
+// skillSnapshot is the workspace's catalog (skills.Resolve), read as the
+// add-on: the platform's skills, the workspace's Skills and the bundled
+// skills of the bound add-ons the agent and the caller reach, each on or off
+// as the workspace's SkillSettings have it.
 func (s *Server) skillSnapshot(w http.ResponseWriter, r *http.Request, c *call, agent *agentsv1alpha1.Agent) (skills.Snapshot, bool) {
 	var addonSources []skills.Source
 	if s.opts.AddonSkills != nil {
@@ -201,30 +219,15 @@ func (s *Server) skillSnapshot(w http.ResponseWriter, r *http.Request, c *call, 
 	return snapshot, true
 }
 
-func agentSkillSnapshotWithAddon(ctx context.Context, c *call, agent *agentsv1alpha1.Agent, addonSources ...skills.Source) (skills.Snapshot, error) {
-	systemSource, err := skills.NewBundledSource(builtinskills.FS)
-	if err != nil {
-		return skills.Snapshot{}, err
-	}
-	var list aiv1alpha1.SkillList
-	if err := c.client.List(ctx, &list); err != nil {
-		return skills.Snapshot{}, err
-	}
-	activations := map[string]skills.Activation{}
-	for _, ref := range agent.Spec.Skills {
-		activations[ref.Name] = skills.Activation{Enabled: true}
-	}
-	source, err := skills.NewOptInSource(skills.NewSkillSource(list.Items), activations, false)
-	if err != nil {
-		return skills.Snapshot{}, err
-	}
-	sources := []skills.Source{systemSource, source}
-	for _, addonSource := range skills.BoundSystemSources(ctx, addonSources, skills.DefaultMaxBundledPackages, skills.DefaultMaxBundledAggregateBytes) {
-		if addonSource != nil {
-			sources = append(sources, addonSource)
+func agentSkillSnapshotWithAddon(ctx context.Context, c *call, _ *agentsv1alpha1.Agent, addonSources ...skills.Source) (skills.Snapshot, error) {
+	var reader client.Reader = c.client
+	if c.directSharedSkills {
+		var err error
+		if reader, err = skills.WithDirectSharedSkills(c.client, c.config); err != nil {
+			return skills.Snapshot{}, err
 		}
 	}
-	return skills.Build(ctx, skills.CatalogOptions{Sources: sources})
+	return skills.Resolve(ctx, skills.ResolveOptions{Reader: reader, AddonSources: addonSources})
 }
 
 // mayReadSkills asks kcp whether the caller may verb Skills (one, by name),

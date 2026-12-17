@@ -25,11 +25,11 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 )
 
-func TestApproverExemptsLoadSkill(t *testing.T) {
+func TestApproverExemptsSkillTools(t *testing.T) {
 	ctx := context.Background()
 	for _, autonomy := range []string{agentsv1alpha1.AutonomyAsk, agentsv1alpha1.AutonomySuggest, agentsv1alpha1.AutonomyAuto} {
 		approver := Approver(autonomy, []string{"*"})
-		for _, toolName := range []string{"load_skill", "read_skill_resource"} {
+		for _, toolName := range []string{"skills_search", "skills_read"} {
 			verdict, _ := approver.Approve(ctx, tools.Call{Name: toolName}, tools.Tool{Name: toolName, Effect: assistant.ToolRead})
 			if verdict != tools.Allow {
 				t.Errorf("autonomy=%q tool=%q: got verdict %v, want Allow", autonomy, toolName, verdict)

@@ -148,11 +148,12 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 	// The turn engine, built on every replica: any of them runs the turns
 	// whose lease it holds, and recovers the ones whose worker died.
 	hooks := &engine.Hooks{
-		Clusters:    clusters,
-		Identities:  workloadidentity.NewIdentities(clusters, controllers.IdentityPrefix),
-		Store:       own,
-		Turns:       turns,
-		Attachments: files,
+		Clusters:           clusters,
+		DirectSharedSkills: true,
+		Identities:         workloadidentity.NewIdentities(clusters, controllers.IdentityPrefix),
+		Store:              own,
+		Turns:              turns,
+		Attachments:        files,
 	}
 	// Repository runs: the clone source of each dispatch, and the result
 	// published through the code add-on, as the Agent; their artifacts are
@@ -213,18 +214,19 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 	return module.Mount{
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
 			agentsvw.New(agentsvw.Options{
-				Reviewer:      reviewer,
-				Clusters:      clusters,
-				Store:         own,
-				Turns:         turns,
-				Engine:        eng,
-				PublicURL:     publicURL,
-				Key:           key,
-				Attachments:   files,
-				OAuth:         signIn,
-				Repositories:  repos,
-				AppViews:      eng,
-				MCPAppDigests: appDigests,
+				Reviewer:           reviewer,
+				Clusters:           clusters,
+				DirectSharedSkills: true,
+				Store:              own,
+				Turns:              turns,
+				Engine:             eng,
+				PublicURL:          publicURL,
+				Key:                key,
+				Attachments:        files,
+				OAuth:              signIn,
+				Repositories:       repos,
+				AppViews:           eng,
+				MCPAppDigests:      appDigests,
 				AddonSkills: func(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, allowGroup func(context.Context, string) (bool, error)) ([]skills.Source, error) {
 					return eng.AddonSkillsForAgent(ctx, cluster, agent, allowGroup)
 				},

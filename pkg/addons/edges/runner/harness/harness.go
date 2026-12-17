@@ -118,6 +118,25 @@ type MCPServer struct {
 	Name  string
 	URL   string
 	Token string
+	// AllowedTools are the only tools of the server a harness may call
+	// without asking. Empty is a server that gates its own calls: every tool
+	// of it is pre-approved. An adapter that cannot ask per tool does not
+	// attach a server that names some (SelfGated).
+	AllowedTools []string
+}
+
+// SelfGated is the servers of a launch that gate their own calls, the ones
+// an adapter with no per-tool permission prompt for MCP tools may attach: a
+// server that pre-approves only some of its tools is left out, because there
+// every other tool would run unasked.
+func SelfGated(servers []MCPServer) []MCPServer {
+	out := make([]MCPServer, 0, len(servers))
+	for _, server := range servers {
+		if len(server.AllowedTools) == 0 {
+			out = append(out, server)
+		}
+	}
+	return out
 }
 
 // InputFile is a verified runner-staged file made available to one harness

@@ -116,6 +116,20 @@ spec:
     - create
     - update
     - delete
+  # The platform's skills and the workspace's settings for them: what a
+  # workspace's skill catalog is resolved from, beside its own Skills.
+  - group: ai.railgrid.ai
+    resource: sharedskills
+    verbs:
+    - get
+    - list
+    - watch
+  - group: ai.railgrid.ai
+    resource: skillsettings
+    verbs:
+    - get
+    - list
+    - watch
   - group: ai.railgrid.ai
     resource: toolconnections
     verbs:
@@ -261,7 +275,7 @@ spec:
   resources:
   - group: agents.ai.railgrid.ai
     name: agents
-    schema: v261216-b3cdb2695.agents.agents.ai.railgrid.ai
+    schema: v261217-94d32a61f.agents.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai

@@ -151,7 +151,14 @@ type Addon struct {
 	MCPInstructions string
 	// Skills holds bundled skill packages (<pkg>/SKILL.md and optional
 	// supporting files such as <pkg>/reference/*.md), served read-only as
-	// railgrid+skill:// MCP resources on the add-on's MCP endpoint.
+	// railgrid+skill:// MCP resources on the add-on's MCP endpoint. A
+	// SKILL.md starts with YAML frontmatter: name, description (one line,
+	// what an agent decides by) and tags (what the skill is about, such as
+	// slides, design, writing). The hub and the agents add-on read the
+	// resources into the catalog of every workspace that binds the add-on,
+	// where agents find them with skills_search and skills_read; no client
+	// is handed the resources themselves. A directory whose name starts
+	// with "_" or "." is not a package.
 	Skills fs.FS
 	// Controllers register the add-on's reconcilers on a manager that
 	// engages every workspace that bound it. They run on one replica at a

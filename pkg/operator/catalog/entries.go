@@ -378,9 +378,14 @@ func ai() Entry {
 				Name: "RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS", Serve: true, Level: Optional, Source: FromConfig, Default: "false",
 				Description: "let model providers and MCP servers at loopback and private addresses be probed and called: a server inside the platform's network. Link-local is refused either way.",
 			},
+			{
+				Name: "AI_SKIP_SEED_SKILLS", Init: true, Level: Optional, Source: FromConfig, Default: "false",
+				Description: "true keeps init from writing the skills the add-on ships as the platform's SharedSkills (the flag form is --seed-skills=false).",
+			},
 		},
 		Config: []ConfigKey{
 			{Key: "allowPrivateEndpoints", Env: "RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS", Type: Bool},
+			{Key: "seedSkills", Env: "AI_SKIP_SEED_SKILLS", Type: Bool, Negate: true},
 		},
 	}
 }

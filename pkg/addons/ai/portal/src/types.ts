@@ -84,6 +84,7 @@ export interface SkillResource {
   content: string
 }
 
+// Skill is one of the workspace's own skills: a Skill object.
 export interface Skill {
   name: string
   uid?: string

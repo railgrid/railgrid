@@ -538,6 +538,7 @@ onBeforeUnmount(() => {
             <span class="shrink-0 font-medium text-text-primary">{{ skill.name }}</span>
             <span class="min-w-0 flex-1 truncate text-[12.5px] text-text-muted">{{ skill.description || skill.scope }}</span>
             <span v-if="selectedSkillIDs.includes(skill.id)" class="shrink-0 text-[11px] font-medium text-accent">Added</span>
+            <span v-else-if="skill.pinned" class="shrink-0 text-[11px] text-text-muted">Pinned</span>
             <span v-else-if="skillBadge(skill)" class="shrink-0 text-[11px] text-text-muted">{{ skillBadge(skill) }}</span>
           </button>
           <p v-if="!filteredActionCommands.length && !skills.length" :class="emptyClass" aria-hidden="true">No matching results</p>
@@ -590,7 +591,7 @@ onBeforeUnmount(() => {
         <span class="k-ai-command-palette-preview__name">{{ previewSkill.name }}</span>
       </div>
       <div class="k-ai-command-palette-preview__meta">
-        {{ resolveSkillVisual(previewSkill).sourceLabel }}<template v-if="selectedSkillIDs.includes(previewSkill.id)"> · Added</template>
+        {{ resolveSkillVisual(previewSkill).sourceLabel }}<template v-if="previewSkill.pinned"> · Pinned</template><template v-if="selectedSkillIDs.includes(previewSkill.id)"> · Added</template><template v-if="previewSkill.tags?.length"> · {{ previewSkill.tags.join(', ') }}</template>
       </div>
       <p class="k-ai-command-palette-preview__desc">{{ previewSkill.description || 'No description provided.' }}</p>
     </aside>

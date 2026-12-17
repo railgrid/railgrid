@@ -1,6 +1,7 @@
 ---
 name: grill-me
 description: Interview the user through the design tree one decision at a time using ask_user until reaching shared understanding.
+tags: [planning]
 ---
 
 <GRILL_ME>

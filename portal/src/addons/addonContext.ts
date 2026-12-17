@@ -111,6 +111,10 @@ export interface AddonContext {
   // overlay can attach it as untrusted reference data when a user sends a
   // message over this page. Optional: an older host has none.
   publishViewState?: (state: PageViewState | null) => void
+  // viewStateSkillTags says the view state this host takes may carry
+  // skillTags. A host before it has none, and drops a whole view state that
+  // carries them, so a page publishes skillTags only when this is true.
+  viewStateSkillTags?: boolean
   // overlay is set when the element is mounted as the console's Agents
   // overlay over another page rather than as the add-on's own page
   // (overlayContext.ts). Optional, and only the agents add-on's.

@@ -49,7 +49,7 @@ func (allowAllIdentities) CanUse(context.Context, string, client.Object, schema.
 	return true, nil
 }
 
-func TestAdapterPreparePassesSelectedSkillsAndProgressiveMode(t *testing.T) {
+func TestAdapterPreparePinsSelectsAndShortlistsSkills(t *testing.T) {
 	ctx := context.Background()
 	agentObj := &agentsv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"},
@@ -62,10 +62,8 @@ func TestAdapterPreparePassesSelectedSkillsAndProgressiveMode(t *testing.T) {
 					ModelRef: agentsv1alpha1.LocalObjectReference{Name: "gpt"},
 				},
 			},
-			Skills: []agentsv1alpha1.LocalObjectReference{
-				{Name: "deploy"},
-				{Name: "review"},
-			},
+			Skills:    []agentsv1alpha1.LocalObjectReference{{Name: "deploy"}},
+			SkillTags: []string{"code"},
 		},
 	}
 	deploySkill := &aiv1alpha1.Skill{
@@ -77,11 +75,29 @@ func TestAdapterPreparePassesSelectedSkillsAndProgressiveMode(t *testing.T) {
 	reviewSkill := &aiv1alpha1.Skill{
 		ObjectMeta: metav1.ObjectMeta{Name: "review"},
 		Spec: aiv1alpha1.SkillSpec{
-			Document: "---\nname: review\ndescription: Review diffs.\n---\nLazy review body.\n",
+			Document: "---\nname: review\ndescription: Review diffs.\ntags: [code]\n---\nLazy review body.\n",
+		},
+	}
+	slidesSkill := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "decks"},
+		Spec: aiv1alpha1.SkillSpec{
+			Document: "---\nname: decks\ndescription: Design decks.\ntags: [slides]\n---\nLazy decks body.\n",
+		},
+	}
+	selectedSkill := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "tone"},
+		Spec: aiv1alpha1.SkillSpec{
+			Document: "---\nname: tone\ndescription: House tone.\n---\nSelected tone body.\n",
+		},
+	}
+	otherSkill := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "other"},
+		Spec: aiv1alpha1.SkillSpec{
+			Document: "---\nname: other\ndescription: Unrelated.\ntags: [data]\n---\nOther body.\n",
 		},
 	}
 
-	c := fakes.Client(agentObj, deploySkill, reviewSkill)
+	c := fakes.Client(agentObj, deploySkill, reviewSkill, slidesSkill, selectedSkill, otherSkill)
 	mgr := fakes.Manager{C: c}
 	hooks := &Hooks{Clusters: mgr, Identities: allowAllIdentities{}, Store: storememory.New()}
 	adapter, err := New(Options{
@@ -93,7 +109,7 @@ func TestAdapterPreparePassesSelectedSkillsAndProgressiveMode(t *testing.T) {
 		t.Fatalf("New adapter: %v", err)
 	}
 
-	rawData, err := json.Marshal(map[string]any{"skills": []string{"workspace:deploy"}})
+	rawData, err := json.Marshal(map[string]any{"skills": []string{"workspace:tone"}, "skillTags": []string{"slides"}})
 	if err != nil {
 		t.Fatalf("marshal data: %v", err)
 	}
@@ -133,13 +149,21 @@ func TestAdapterPreparePassesSelectedSkillsAndProgressiveMode(t *testing.T) {
 	}
 	allInstr := strings.Join(joined, "\n")
 
-	if !strings.Contains(allInstr, `<selected_skill id="workspace:deploy"`) || !strings.Contains(allInstr, "Pinned deploy body.") {
-		t.Fatalf("expected pinned workspace:deploy inline in instructions:\n%s", allInstr)
+	// The Agent's spec.skills are pinned, what the person picked is loaded,
+	// and the page's tags with the Agent's own shortlist the rest.
+	for _, want := range []string{
+		`<pinned_skill id="workspace:deploy"`, "Pinned deploy body.",
+		`<selected_skill id="workspace:tone"`, "Selected tone body.",
+		"- workspace:review (review): Review diffs. [tags: code]",
+		"- workspace:decks (decks): Design decks. [tags: slides]",
+	} {
+		if !strings.Contains(allInstr, want) {
+			t.Errorf("instructions lack %q:\n%s", want, allInstr)
+		}
 	}
-	if !strings.Contains(allInstr, "- workspace:review (review): Review diffs.") {
-		t.Fatalf("expected unselected workspace:review metadata in catalog:\n%s", allInstr)
-	}
-	if strings.Contains(allInstr, "Lazy review body.") {
-		t.Fatalf("unselected workspace:review body must stay lazy:\n%s", allInstr)
+	for _, not := range []string{"Lazy review body.", "Lazy decks body.", "workspace:other", "Other body."} {
+		if strings.Contains(allInstr, not) {
+			t.Errorf("instructions carry %q:\n%s", not, allInstr)
+		}
 	}
 }

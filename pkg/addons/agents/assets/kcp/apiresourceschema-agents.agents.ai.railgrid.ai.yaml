@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261216-b3cdb2695.agents.agents.ai.railgrid.ai
+  name: v261217-94d32a61f.agents.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -409,10 +409,22 @@ spec:
                   - name
                   x-kubernetes-list-type: map
               type: object
+            skillTags:
+              description: |-
+                SkillTags are the tags the agent always wants skills for: each turn is
+                given a short list of the skills that are on and carry one of them.
+              items:
+                pattern: ^[a-z0-9][a-z0-9-]{0,31}$
+                type: string
+              maxItems: 16
+              type: array
+              x-kubernetes-list-type: set
             skills:
               description: |-
-                Skills are the ai.railgrid.ai Skills the agent may load. An empty list
-                gives it none.
+                Skills are the ai.railgrid.ai Skills pinned to the agent: their
+                instructions are part of every turn. Every other skill that is on in
+                the workspace (the platform's, the bound add-ons', the workspace's own)
+                is found and read on demand, pinned or not.
               items:
                 description: LocalObjectReference names an object in the same workspace.
                 properties:

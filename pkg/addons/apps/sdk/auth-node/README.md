@@ -113,5 +113,5 @@ The release workflow runs only for `auth-node/v<version>` tags matching
 `package.json`. It tests the SDK, installs the packed artifact in a clean
 consumer, publishes publicly with provenance using GitHub OIDC, then verifies
 the registry install. It stores no npm publishing token. Bump the pin in
-`pkg/addons/apps/builtinskills/railgrid-auth/` (SKILL.md and express.md) in
+`pkg/addons/ai/builtinskills/railgrid-auth/` (SKILL.md and express.md) in
 the same change as a new version.

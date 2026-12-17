@@ -68,6 +68,11 @@ type Identities interface {
 type Hooks struct {
 	// Clusters reaches the workspaces that bound the add-on, as the add-on.
 	Clusters virtualworkspace.Clusters
+	// DirectSharedSkills reads the platform's skills straight from the
+	// workspace instead of through the add-on's cache, which cannot hold
+	// them: kcp serves them one workspace at a time, and that cache lists
+	// across all of them. Set wherever the add-on runs against kcp.
+	DirectSharedSkills bool
 	// Identities are the Agents' ServiceAccounts.
 	Identities Identities
 	// Store is the add-on's own: memory notes, and what a run was asked
@@ -101,8 +106,10 @@ type TurnPlan struct {
 	// pkg/addons/ai/resolve through Workspace.
 	Model     string
 	Fallbacks []string
-	// Skills are the Skills the turn may load.
+	// Skills are the Agent's pinned Skills: every turn carries them in full.
 	Skills []string
+	// SkillTags are the tags the Agent always wants a skill shortlist for.
+	SkillTags []string
 	// ToolConnections are the ToolConnections whose tools are offered, and
 	// RequireApproval the tools a person approves first. Autonomy is the
 	// Agent's posture.
@@ -253,6 +260,7 @@ func (h *Hooks) PrepareTurn(ctx context.Context, scope assistant.Scope, session 
 			plan.Fallbacks = append(plan.Fallbacks, f.Name)
 		}
 	}
+	plan.SkillTags = append(plan.SkillTags, spec.SkillTags...)
 	for _, s := range spec.Skills {
 		plan.Skills = append(plan.Skills, s.Name)
 	}

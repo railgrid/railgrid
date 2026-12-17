@@ -103,13 +103,23 @@ type AgentSpec struct {
 	// +kubebuilder:validation:Required
 	Runtime AgentRuntime `json:"runtime"`
 
-	// Skills are the ai.railgrid.ai Skills the agent may load. An empty list
-	// gives it none.
+	// Skills are the ai.railgrid.ai Skills pinned to the agent: their
+	// instructions are part of every turn. Every other skill that is on in
+	// the workspace (the platform's, the bound add-ons', the workspace's own)
+	// is found and read on demand, pinned or not.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=64
 	Skills []LocalObjectReference `json:"skills,omitempty"`
+
+	// SkillTags are the tags the agent always wants skills for: each turn is
+	// given a short list of the skills that are on and carry one of them.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9][a-z0-9-]{0,31}$`
+	SkillTags []string `json:"skillTags,omitempty"`
 
 	// Tools grants tool connections, per kind of turn, so unattended turns can
 	// be held to less than a person watching gets. What the platform's own

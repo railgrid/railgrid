@@ -171,3 +171,29 @@ test('a handoff is taken once, by its own key, within its time', () => {
     reasoningEffortByModel: { 'claude-sonnet': 'max' },
   })
 })
+
+test('a page asks for skills by tag, in the turn\'s data and not in the envelope', () => {
+  assert.deepEqual(page.normalizeSkillTags(['Slides', ' design ', 'slides', 'not a tag', 7, '-x', 'a'.repeat(33)]), ['slides', 'design'])
+  assert.deepEqual(page.normalizeSkillTags(Array.from({ length: 12 }, (_, i) => `t${i}`)).length, 8)
+  assert.deepEqual(page.normalizeSkillTags('slides'), [])
+
+  assert.deepEqual(page.sanitizePageViewState({ mode: 'slides', skillTags: ['Slides', 'design', 'bad tag'] }), { mode: 'slides', skillTags: ['slides', 'design'] })
+  assert.deepEqual(page.sanitizePageViewState({ skillTags: ['writing'] }), { skillTags: ['writing'] })
+  assert.deepEqual(page.sanitizePageViewState({ mode: 'slides', skillTags: [] }), { mode: 'slides' })
+  assert.equal(page.sanitizePageViewState({ mode: 'slides', skillTags: 'slides' }), undefined)
+
+  const context = { workspace: 'Team', addon: 'worksuite', path: '/addons/worksuite/slides/decks/d1', view: 'slides/decks/d1', viewState: { mode: 'slides', skillTags: ['slides', 'design', 'writing'] } }
+  assert.deepEqual(page.pageSkillTags(context), ['slides', 'design', 'writing'])
+  assert.deepEqual(page.pageSkillTags({ ...context, viewState: undefined }), [])
+  assert.deepEqual(page.pageSkillTags(null), [])
+
+  const envelope = page.pageContextEnvelope(context)
+  assert.equal(envelope.includes('skillTags'), false)
+  assert.deepEqual(page.splitPageContext('x' + envelope).context.viewState, { mode: 'slides' })
+  // A page that publishes nothing but its tags adds no viewState to the envelope.
+  assert.equal(page.pageContextEnvelope({ ...context, viewState: { skillTags: ['slides'] } }).includes('viewState'), false)
+
+  registry.setActiveAddonViewState({ cluster: 'c1', addon: 'worksuite', view: 'slides/decks/d1' }, { mode: 'slides', skillTags: ['Slides', 'design'] })
+  assert.deepEqual(registry.getActiveAddonViewState({ cluster: 'c1', addon: 'worksuite', view: 'slides/decks/d1' }), { mode: 'slides', skillTags: ['slides', 'design'] })
+  registry.clearActiveAddonViewState()
+})

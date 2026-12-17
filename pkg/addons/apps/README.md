@@ -38,7 +38,6 @@ through their APIs:
 | `virtual-workspaces/apps/addonflow/` | add-on project development requests (`request-development-addon`) |
 | `virtual-workspaces/mcpserver/` | the `apps.ai.railgrid.ai` workspace `mcp` resource served under `agents` |
 | `utils/integrations/` | what integrations mean: approvals, the role rules they make, the action catalog, reaching kcp as the project |
-| `builtinskills/` | the skills the module bundles (`build-app`, `build-addon`, `railgrid-auth`, `generative-ui`, `grill-me`), embedded by `agents` |
 | `workspace/` | the projects' working copies: files on this replica's volume (`AGENTS_WORKSPACE_ROOT`), their ledger on each Project's `status.workspace` (`utils/projectledger`) |
 | `scaffold/` | a Template's starter code, fetched and laid into a new working copy |
 | `store/` | what is kept outside kcp (project thumbnails), on Postgres (`AGENTS_DATABASE_URL`) or in memory, one conformance suite for both |
@@ -97,11 +96,15 @@ asks for the whole working copy to be a new Repository's first commit
 
 ## Skills
 
-A project's catalog is the skills the module bundles (`builtinskills/`,
-read-only, on until the project turns one off) and the workspace's
-`ai.railgrid.ai` Skills (shared with every project and agent there, off for a
-project until it turns one on, for the content it turned on). The catalog
-itself is `pkg/addons/ai/skills`. Creating or importing a skill writes a Skill,
+A project's catalog is the workspace's (`pkg/addons/ai/skills`, `Resolve`)
+under the project's own activations: the platform's skills
+(`ai.railgrid.ai` SharedSkills, read-only, on until the project turns one
+off) and the workspace's `ai.railgrid.ai` Skills (shared with every project
+and agent there, off for a project until it turns one on, for the content it
+turned on). A skill the workspace's SkillSettings turned off is not offered
+to a project. The skills the platform ships are files of the ai add-on
+(`pkg/addons/ai/builtinskills`), which `ai init` seeds as SharedSkills and
+the `mcp` resource's `list_guides` and `read_guide` read. Creating or importing a skill writes a Skill,
 as the add-on, after asking kcp whether the caller may write it, and turns it
 on for the project. Which skills a project uses is a file of its working copy,
 `.agents/skills/.railgrid-catalog.json`: it is source, committed with the

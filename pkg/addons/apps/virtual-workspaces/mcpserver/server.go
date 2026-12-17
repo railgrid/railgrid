@@ -39,8 +39,8 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
+	"github.com/railgrid/railgrid/pkg/addons/ai/builtinskills"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/apps/builtinskills"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )

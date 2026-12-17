@@ -4,8 +4,10 @@
 // is a POST on the same path grammar.
 
 import { providerTypeForHarness } from '@portal/agentkit/modelBrand'
-import { createKubeClient, isKubeError, isKubeNotFound, type KubeClient, type KubeObject, type KubeResourceRef, type ProviderFetch } from '@portal/portalkit/kube'
+import { createKubeClient, isKubeAlreadyExists, isKubeConflict, isKubeError, isKubeForbidden, isKubeNotFound, isKubeResourceUnavailable, type KubeClient, type KubeObject, type KubeResourceRef, type ProviderFetch } from '@portal/portalkit/kube'
 import type { WatchTarget } from '@portal/portalkit/watch'
+import { skillCatalogPath } from '@portal/addons/addonFetch'
+import { nextOverrides, readOverrides, skillCatalog, skillDetail, type SkillCatalog, type SkillDetail, type SkillOverride, type SkillView, withOverrides } from './skill-catalog'
 import { grantsFor, useGrantName, useRole, withSubject, withoutSubject, USE_GRANT_LABEL, type ClusterRole, type ClusterRoleBinding, type Grant, type Subject, type UseResource } from './access'
 import type {
   ConditionInfo,
@@ -59,6 +61,10 @@ const ref = (resource: string): KubeResourceRef => ({ group: GROUP, version: VER
 const PROVIDERS = ref('modelproviders')
 const MODELS = ref('models')
 const SKILLS = ref('skills')
+const SKILL_SETTINGS = ref('skillsettings')
+// SKILL_SETTINGS_NAME names the workspace's one SkillSettings.
+const SKILL_SETTINGS_NAME = 'default'
+const ACCESS_REVIEWS: KubeResourceRef = { group: 'authorization.k8s.io', version: 'v1', resource: 'selfsubjectaccessreviews' }
 const TOOL_CONNECTIONS = ref('toolconnections')
 const SECRETS: KubeResourceRef = { group: '', version: 'v1', resource: 'secrets', namespaced: true }
 const SERVICE_ACCOUNTS: KubeResourceRef = { group: '', version: 'v1', resource: 'serviceaccounts', namespaced: true }
@@ -84,7 +90,7 @@ export function currentCluster(): string | null {
 }
 
 // WatchedKind is a collection a page can follow by watch (useRead).
-export type WatchedKind = 'modelproviders' | 'models' | 'skills' | 'toolconnections' | 'clusterroles' | 'clusterrolebindings' | 'workloadidentities'
+export type WatchedKind = 'modelproviders' | 'models' | 'skills' | 'skillsettings' | 'toolconnections' | 'clusterroles' | 'clusterrolebindings' | 'workloadidentities'
 
 // watchSource is what useRead watches for kinds: the console's fetch and the
 // workspace's collections, the same ones the reads list.
@@ -96,6 +102,7 @@ export function watchSource(kinds: WatchedKind[]): { fetch: ProviderFetch; targe
       case 'modelproviders': return { cluster, ref: PROVIDERS }
       case 'models': return { cluster, ref: MODELS }
       case 'skills': return { cluster, ref: SKILLS }
+      case 'skillsettings': return { cluster, ref: SKILL_SETTINGS }
       case 'toolconnections': return { cluster, ref: TOOL_CONNECTIONS }
       case 'clusterroles': return { cluster, ref: CLUSTER_ROLES }
       case 'clusterrolebindings': return { cluster, ref: CLUSTER_ROLE_BINDINGS }
@@ -480,6 +487,58 @@ export const api = {
   },
 
   // ---- skills -------------------------------------------------------------
+  // skillCatalog is every skill the workspace has, of the three sources, the
+  // disabled ones too: the hub's MCP service answers it, as the caller.
+  async skillCatalog(): Promise<SkillCatalog> {
+    return skillCatalog(await getJSON(skillCatalogURL()))
+  },
+  // skillDetail is one skill of the catalog with its instructions and its
+  // files' names and sizes.
+  async skillDetail(id: string): Promise<SkillDetail> {
+    const detail = skillDetail(await getJSON(`${skillCatalogURL()}?id=${encodeURIComponent(id)}`))
+    if (!detail) throw new Error(`the catalog answered without skill ${id}`)
+    return detail
+  },
+  // canSetSkillEnabled asks kcp whether the caller may write the workspace's
+  // SkillSettings. A review that cannot be made says yes: the write itself is
+  // refused then, and says so.
+  async canSetSkillEnabled(): Promise<boolean> {
+    try {
+      const review = await kube().create<Raw>(ACCESS_REVIEWS, {
+        apiVersion: 'authorization.k8s.io/v1',
+        kind: 'SelfSubjectAccessReview',
+        spec: { resourceAttributes: { group: GROUP, resource: 'skillsettings', verb: 'update', name: SKILL_SETTINGS_NAME } },
+      } as unknown as Raw)
+      return review.status?.allowed !== false
+    } catch {
+      return true
+    }
+  },
+  // setSkillEnabled writes the skill's override to SkillSettings/default,
+  // which is created when the workspace has none, and drops it when enabled
+  // is the skill's default again. It is tried once more when another write
+  // got there first.
+  async setSkillEnabled(skill: Pick<SkillView, 'id' | 'defaultEnabled' | 'overrides'>, enabled: boolean): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      let current: Raw | null = null
+      try {
+        current = await kube().get<Raw>(SKILL_SETTINGS, SKILL_SETTINGS_NAME)
+      } catch (e) {
+        if (!isKubeNotFound(e) || isKubeResourceUnavailable(e)) throw e
+      }
+      const overrides: SkillOverride[] = nextOverrides(readOverrides(current?.spec?.overrides), skill, enabled)
+      try {
+        if (current) {
+          await kube().update(SKILL_SETTINGS, { ...withOverrides(current, overrides), apiVersion: API_VERSION, kind: 'SkillSettings' } as Raw)
+        } else if (overrides.length) {
+          await kube().create(SKILL_SETTINGS, { apiVersion: API_VERSION, kind: 'SkillSettings', metadata: { name: SKILL_SETTINGS_NAME }, spec: { overrides } } as Raw)
+        }
+        return
+      } catch (e) {
+        if (attempt >= 2 || !(isKubeConflict(e) || isKubeAlreadyExists(e))) throw e
+      }
+    }
+  },
   async listSkills(): Promise<Skill[]> {
     return (await kube().listAll<Raw>(SKILLS)).map(skill)
   },
@@ -656,6 +715,37 @@ export const api = {
     }
     await kube().update(CLUSTER_ROLE_BINDINGS, { ...current, apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding', subjects } as unknown as KubeObject)
   },
+}
+
+// skillCatalogURL is the workspace's skill catalog on the hub's MCP service
+// (@portal/addons/addonFetch skillCatalogPath): beside its MCP endpoint, and
+// like it on the API origin, where the console's fetch sends it as the user.
+function skillCatalogURL(): string {
+  return skillCatalogPath(kube().cluster)
+}
+
+// getJSON reads a JSON answer through the console's fetch. A refusal's
+// message is the Status it came with, or its text.
+async function getJSON(path: string): Promise<unknown> {
+  if (!verbFetch) throw new Error('the console has not said which workspace this is yet')
+  const res = await verbFetch(path, { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } })
+  const text = await res.text()
+  let body: unknown = null
+  try {
+    body = text ? JSON.parse(text) : null
+  } catch {
+    if (res.ok) throw new Error('the skill catalog answered with something that is not JSON')
+  }
+  if (!res.ok) {
+    const message = body && typeof body === 'object' ? ((body as { message?: string; error?: { message?: string } }).message || (body as { error?: { message?: string } }).error?.message) : ''
+    throw new Error(message || text.slice(0, 300) || `the skill catalog answered ${res.status}`)
+  }
+  return body
+}
+
+// isForbidden says a failure is kcp refusing the caller.
+export function isForbidden(e: unknown): boolean {
+  return isKubeForbidden(e)
 }
 
 type VerbOutcome<T> =

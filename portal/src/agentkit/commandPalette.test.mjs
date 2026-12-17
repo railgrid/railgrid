@@ -20,6 +20,7 @@ async function loadTS(file) {
 }
 
 const composer = await loadTS('composer.ts')
+const skillsSearch = await loadTS('composerSkillsSearch.ts')
 const skillIcons = await loadTS('skillIcons.ts')
 const attachmentDrag = await loadTS('attachmentDrag.ts')
 const paletteSource = await readFile(path.join(here, 'AICommandPalette.vue'), 'utf8')
@@ -143,4 +144,32 @@ test('attachmentDrag policy preserves drop events for unavailable reasons, suppr
   assert.match(composerSource, /unavailableAttachmentFeedback\(/)
   assert.match(cssSource, /\.k-ai-composer__add-menu--note\s*\{/)
   assert.match(cssSource, /\.k-ai-composer__add-unavailable-reason\s*\{/)
+})
+
+test('skills are searched by their tags, and #tag is a tag filter', () => {
+  const skills = [
+    { id: 'system:humanizer', name: 'humanizer', description: 'Rewrite prose', scope: 'system', tags: ['writing'] },
+    { id: 'addon:worksuite/worksuite-slides', name: 'worksuite-slides', description: 'Design decks', scope: 'addon', tags: ['slides', 'design'], pinned: true },
+    { id: 'workspace:design-notes', name: 'design-notes', description: 'House style', scope: 'workspace' },
+  ]
+  const ids = query => skillsSearch.filterAssistantSkills(skills, query).map(skill => skill.id)
+  assert.deepEqual(ids(''), skills.map(skill => skill.id))
+  assert.deepEqual(ids('writing'), ['system:humanizer'])
+  assert.deepEqual(ids('design'), ['addon:worksuite/worksuite-slides', 'workspace:design-notes'])
+  assert.deepEqual(ids('#design'), ['addon:worksuite/worksuite-slides'])
+  assert.deepEqual(ids('#Design decks'), ['addon:worksuite/worksuite-slides'])
+  assert.deepEqual(ids('#des'), [])
+  assert.deepEqual(skillsSearch.assistantSkillTags(skills), ['design', 'slides', 'writing'])
+  assert.equal(skillsSearch.toggleSkillTagQuery('decks', 'design'), 'decks #design')
+  assert.equal(skillsSearch.toggleSkillTagQuery('decks #design', 'Design'), 'decks')
+  assert.equal(skillsSearch.toggleSkillTagQuery('', 'slides'), '#slides')
+})
+
+test('the palette and the catalog list mark a pinned skill and show its tags', async () => {
+  assert.match(paletteSource, /v-else-if="skill\.pinned"[^>]*>Pinned</)
+  assert.match(paletteSource, /previewSkill\.tags\?\.length/)
+  const listSource = await readFile(path.join(here, 'AISkillCatalogList.vue'), 'utf8')
+  assert.match(listSource, /skill\.pinned/)
+  assert.match(listSource, /aria-label="Filter skills by tag"/)
+  assert.match(listSource, /toggleSkillTagQuery\(query, tag\)/)
 })

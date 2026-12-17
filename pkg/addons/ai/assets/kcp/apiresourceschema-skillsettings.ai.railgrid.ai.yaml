@@ -1,0 +1,82 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261217-94d32a61f.skillsettings.ai.railgrid.ai
+spec:
+  group: ai.railgrid.ai
+  names:
+    categories:
+    - railgrid
+    kind: SkillSettings
+    listKind: SkillSettingsList
+    plural: skillsettings
+    singular: skillsettings
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      description: |-
+        SkillSettings is which skills a workspace has turned on or off, against
+        each one's default: a platform skill follows its SharedSkill's
+        spec.default, an add-on's and the workspace's own are on. There is one per
+        workspace, named "default"; without it nothing is overridden.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: SkillSettingsSpec is the workspace's overrides.
+          properties:
+            overrides:
+              description: |-
+                Overrides turn single skills on or off, by qualified id. One wins over
+                the skill's default; removing it returns the skill to its default.
+              items:
+                description: SkillOverride turns one skill on or off.
+                properties:
+                  enabled:
+                    description: Enabled says whether the skill is on.
+                    type: boolean
+                  id:
+                    description: |-
+                      ID is the skill's qualified id, as the catalog lists it:
+                      "system:<name>" for a platform skill, "workspace:<name>" for one of the
+                      workspace's own, and an add-on's as its add-on qualifies it.
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                required:
+                - enabled
+                - id
+                type: object
+              maxItems: 512
+              type: array
+              x-kubernetes-list-map-keys:
+              - id
+              x-kubernetes-list-type: map
+          type: object
+      type: object
+      x-kubernetes-validations:
+      - message: a workspace has one SkillSettings, named default
+        rule: self.metadata.name == 'default'
+    served: true
+    storage: true
+    subresources: {}

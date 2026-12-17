@@ -1,6 +1,7 @@
 ---
 name: generative-ui
 description: Render rich interactive HTML/CSS/JS widgets, diagrams, data visualizations, and high-fidelity UI prototype mocks inline in chat or full-height in the Workbench side pane. Use when a visual, interactive control, or clickable prototype mock communicates better than prose alone.
+tags: [ui, design]
 ---
 
 # Generative UI & Interactive Prototype Mocks

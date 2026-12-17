@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -39,6 +40,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/builtinskills"
+	"github.com/railgrid/railgrid/pkg/addons/ai/sharedskills"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
@@ -86,8 +89,24 @@ func (f *fixture) For(_ context.Context, cluster string) (verbs.Workspace, error
 func newFixture(t *testing.T, objects ...client.Object) *fixture {
 	t.Helper()
 	mapper := meta.NewDefaultRESTMapper(nil)
-	for _, gvk := range []schema.GroupVersionKind{skillGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project")} {
+	for _, gvk := range []schema.GroupVersionKind{
+		skillGVK, aiv1alpha1.SchemeGroupVersion.WithKind("SharedSkill"), aiv1alpha1.SchemeGroupVersion.WithKind("SkillSettings"),
+		appsv1alpha1.SchemeGroupVersion.WithKind("Project"),
+	} {
 		mapper.Add(gvk, meta.RESTScopeRoot)
+	}
+	// The platform's skills, as `ai init` seeds them and a bound workspace
+	// reads them.
+	shared, err := sharedskills.Load(builtinskills.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range shared {
+		object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&shared[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		objects = append(objects, &unstructured.Unstructured{Object: object})
 	}
 	project := &appsv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "shop", UID: "uid-shop"}, Spec: appsv1alpha1.ProjectSpec{DisplayName: "Shop"}}
 	f := &fixture{
@@ -184,16 +203,11 @@ func (f *fixture) skill(name string) *aiv1alpha1.Skill {
 		}
 		f.t.Fatal(err)
 	}
-	skills, err := listSkills(context.Background(), f.client)
-	if err != nil {
+	skill := &aiv1alpha1.Skill{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, skill); err != nil {
 		f.t.Fatal(err)
 	}
-	for i := range skills {
-		if skills[i].Name == name {
-			return &skills[i]
-		}
-	}
-	return nil
+	return skill
 }
 
 func (f *fixture) uncommitted() []string {
@@ -208,7 +222,7 @@ func (f *fixture) uncommitted() []string {
 	return p.Status.Workspace.UncommittedPaths
 }
 
-// The catalog is the bundled skills, on, and the workspace's Skills, off
+// The catalog is the platform's skills, on, and the workspace's Skills, off
 // until the project turns one on.
 func TestCatalog(t *testing.T) {
 	f := newFixture(t, existing(t, "deploy", "---\nname: deploy\ndescription: Ship it\n---\nsteps"))
@@ -294,8 +308,8 @@ func TestExportAndImport(t *testing.T) {
 	}
 	var detail detailView
 	result(t, f.call(http.MethodPost, "skills-import", "", "", map[string]any{"packageName": "copy", "format": export.Format, "files": files}), &detail)
-	// Two workspace skills are named notes now: the copy's ID says which.
-	if !strings.HasPrefix(detail.ID, "workspace:notes@") || detail.PackagePath != "copy" || detail.Name != "notes" || detail.Instructions != "Write notes." || len(detail.Resources) != 1 || !detail.Enabled {
+	// Two workspace skills are named notes now: each one's ID is its Skill's.
+	if detail.ID != "workspace:copy" || detail.PackagePath != "copy" || detail.Name != "notes" || detail.Instructions != "Write notes." || len(detail.Resources) != 1 || !detail.Enabled {
 		t.Errorf("imported %+v", detail)
 	}
 	failure(t, f.call(http.MethodPost, "skills-import", "", "", map[string]any{"packageName": "x", "files": []map[string]any{{"path": "a.md", "content": "a"}}}), http.StatusBadRequest)

@@ -54,6 +54,11 @@ const (
 	// coordinator must see it before sending the field: decoding refuses
 	// unknown fields, so an older runner rejects the request outright.
 	RemoteMCPCapability = "remote-mcp-v1"
+	// RemoteMCPToolsCapability advertises that this runner accepts
+	// MCPServer.AllowedTools and pre-approves only those tools of the server.
+	// A coordinator must see it before sending the field, for the same
+	// reason as RemoteMCPCapability.
+	RemoteMCPToolsCapability = "remote-mcp-tools-v1"
 	// CompletionArtifactsCapability advertises fixed-path artifact collection.
 	// Callers must observe it before sending ArtifactSpec.CollectOnCompletion,
 	// which older strict runner/v1 decoders do not recognize.

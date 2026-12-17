@@ -10,7 +10,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, Check, ChevronDown, History, Maximize2, PanelRightClose, Pencil, SquarePen } from 'lucide-vue-next'
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import type { AddonTarget } from '@portal/addons/addonContext'
-import { formatPageContextLabel, pageContextEnvelope } from '@portal/addons/pageContext'
+import { formatPageContextLabel, pageContextEnvelope, pageSkillTags } from '@portal/addons/pageContext'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import type { ApiClient } from '../api'
@@ -352,6 +352,16 @@ function pageContext(): string {
     return pageContextEnvelope(overlay.value?.pageContext())
   } catch {
     return ''
+  }
+}
+
+// pageTags are the skill tags the page in view wants, sent as the turn's
+// data.skillTags beside the envelope.
+function pageTags(): string[] {
+  try {
+    return pageSkillTags(overlay.value?.pageContext())
+  } catch {
+    return []
   }
 }
 
@@ -701,6 +711,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       compact
       initial-visibility="private"
       :page-context="pageContext"
+      :page-skill-tags="pageTags"
       @not-ready="rearmReadiness"
       @session-change="onSessionChange"
       @session-unavailable="onSessionUnavailable"

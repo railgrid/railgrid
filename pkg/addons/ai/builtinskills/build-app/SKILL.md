@@ -1,6 +1,7 @@
 ---
 name: build-app
 description: Create, build, edit, sync, verify, and publish web apps in Railgrid using apps__* tools. Load this skill before calling apps__create_project or modifying a project.
+tags: [apps, code, ui]
 ---
 
 Use this guide whenever building, modifying, debugging, or publishing a web application in Railgrid (`apps__*` MCP tools). Note: if the user explicitly asks to build a Railgrid **add-on** (custom KRM kinds, reconcilers, and console pages in Go + Vue), load `system:build-addon` instead.
@@ -19,7 +20,7 @@ Always call `apps__list_templates` before `apps__create_project`, and always pas
 - **`application`**: Default choice for full-stack web apps needing persistence, shared state, or accounts: `web/` (Vite frontend) + `api/` (Node/Express server on `/api/*` with `/api/health`) + managed PostgreSQL (`DATABASE_URL`, same-origin `/api/*` proxied to `api`, static assets in `web/public/`). Do not provision a separate Postgres instance when `application` already supplies `DATABASE_URL`.
 - **`addon` / `addon-database` / `addon-backend`**: **Only** for Railgrid platform add-ons. Never pick an `addon*` template for a general web app.
 
-Load supporting resource `templates.md` with `read_skill_resource` (or `apps__read_guide` with `build-app/templates.md`) for directory layout, `AGENTS.md`, port/bind rules, and PostgreSQL retry-loop requirements.
+Load supporting resource `templates.md` with `skills_read` (`path`; or `apps__read_guide` with `build-app/templates.md`) for directory layout, `AGENTS.md`, port/bind rules, and PostgreSQL retry-loop requirements.
 
 ## 3. Create and implement inside project files
 
@@ -37,4 +38,4 @@ Load supporting resource `templates.md` with `read_skill_resource` (or `apps__re
 2. Keep workspace edits, sync status, runtime status, and actual app behavior as separate facts:
    - Never claim the live preview works unless `apps__development_status` / logs / preview checks confirm it is running and serving without error.
    - Follow repair-or-stop discipline: if `apps__sync_development` or `apps__development_logs` fails with an environment blocker (e.g., `503: the add-on runs without a runtime cluster`), do not loop on the same failing call — report the exact blocker clearly once.
-3. Load `sandbox-and-publishing.md` with `read_skill_resource` (or `apps__read_guide` `build-app/sandbox-and-publishing.md`) for verification, common failure modes, and promoting to production (`apps__promote_project`).
+3. Load `sandbox-and-publishing.md` with `skills_read` (`path`; or `apps__read_guide` `build-app/sandbox-and-publishing.md`) for verification, common failure modes, and promoting to production (`apps__promote_project`).

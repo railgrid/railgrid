@@ -123,3 +123,47 @@ func TestInputFilesAreStagedBeforeTheStart(t *testing.T) {
 		t.Fatalf("staged bytes that are not the manifest's: %v", err)
 	}
 }
+
+// A server that pre-approves only some of its tools goes to a runner that
+// says it honours that, and to no other: a runner from before the field
+// would refuse the request, or pre-approve every tool of the server.
+func TestToolScopedMCPServersNeedARunnerThatScopesThem(t *testing.T) {
+	servers := []runner.MCPServer{
+		{Name: "agent", URL: "https://hub.example/agent", Token: "tok"},
+		{Name: "workspace", URL: "https://hub.example/workspace", Token: "tok", AllowedTools: []string{"skills_search", "skills_read"}},
+	}
+	names := func(req runner.StartRequest) string {
+		var out []string
+		for _, server := range req.HarnessCredential.MCPServers {
+			out = append(out, server.Name)
+		}
+		return strings.Join(out, ",")
+	}
+	completed := func() *fakeRunner {
+		return &fakeRunner{receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+			events: []runner.Event{event(1, runner.EventCompleted, "", "")}}
+	}
+	in := input("fix it", nil)
+	cfg := config()
+	cfg.MCPServers = servers
+	in.Config = cfg
+
+	// A runner that does not say: the self-gating server alone.
+	old := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}}
+	if _, err := fullRuntime(old).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil || len(old.starts) != 1 || names(old.starts[0]) != "agent" {
+		t.Fatalf("an old runner: %v, servers %+v", err, old.starts)
+	}
+	// A connection that cannot ask is treated the same.
+	plain := completed()
+	if _, err := newRuntime(plain).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil || len(plain.starts) != 1 || names(plain.starts[0]) != "agent" {
+		t.Fatalf("a runner that cannot be asked: %v, servers %+v", err, plain.starts)
+	}
+	// A runner that honours it: both, with the tools named.
+	current := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}, caps: runner.Capabilities{Verification: []string{RemoteMCPToolsCapability}}}
+	if _, err := fullRuntime(current).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil || len(current.starts) != 1 || names(current.starts[0]) != "agent,workspace" {
+		t.Fatalf("a current runner: %v, servers %+v", err, current.starts)
+	}
+	if tools := current.starts[0].HarnessCredential.MCPServers[1].AllowedTools; strings.Join(tools, ",") != "skills_search,skills_read" {
+		t.Fatalf("the workspace server's pre-approved tools = %v", tools)
+	}
+}

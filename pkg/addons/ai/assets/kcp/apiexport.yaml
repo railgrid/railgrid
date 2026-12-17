@@ -3,7 +3,9 @@
 #   spec.permissionClaims   what the add-on needs in a workspace that binds it,
 #                           beyond its own kinds. Binding the add-on accepts
 #                           them.
-#   spec.resources          the stored kinds; one "<resource>/<verb>" entry per
+#   spec.resources          the stored kinds; sharedskills, the platform's
+#                           skills, read from the add-on's own workspace
+#                           through kcp's cache; one "<resource>/<verb>" entry per
 #                           verb (a custom subresource kcp forwards to the
 #                           add-on's server, at the address in its
 #                           EndpointSlice); "mcp", the workspace's MCP
@@ -58,6 +60,24 @@ spec:
   - group: ai.railgrid.ai
     name: skills
     schema: v261205-7f985ee35.skills.ai.railgrid.ai
+    storage:
+      crd: {}
+  # The platform's skills: SharedSkills of the add-on's own workspace, read
+  # from there through kcp's cache (a ClusterCachedResource init creates,
+  # named by its endpoint slice). Read-only in every workspace that binds.
+  - group: ai.railgrid.ai
+    name: sharedskills
+    schema: v261217-94d32a61f.sharedskills.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: cache.kcp.io
+          kind: ClusterCachedResourceEndpointSlice
+          name: sharedskills
+  # Which skills the workspace turned on or off: one object, named default.
+  - group: ai.railgrid.ai
+    name: skillsettings
+    schema: v261217-94d32a61f.skillsettings.ai.railgrid.ai
     storage:
       crd: {}
   - group: ai.railgrid.ai

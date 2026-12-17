@@ -254,7 +254,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		emit = redactingEmit(emit, secrets)
 		defer func() { result, err = redactResult(result, err, secrets) }()
 	}
-	mcpArgs, mcpEnv, err := mcpOverrides(launch.Credential.MCPServers)
+	// Codex asks before a command or a file change, never before an MCP tool
+	// call, so a server that pre-approves only some of its tools is not
+	// attached: every other tool of it would run unasked.
+	mcpServers := harness.SelfGated(launch.Credential.MCPServers)
+	mcpArgs, mcpEnv, err := mcpOverrides(mcpServers)
 	if err != nil {
 		return result, err
 	}

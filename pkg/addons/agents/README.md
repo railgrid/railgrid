@@ -212,7 +212,19 @@ Agent as it is then:
     and read-only shared notes, whereas shared sessions and unattended runs
     read and write workspace-wide shared notes only;
   - `ask_user` in a chat (not a channel or an unattended run);
-  - the `skills`' documents, and `read_skill_resource`;
+  - `skills_search` and `skills_read`, over the workspace's skill catalog
+    (the platform's SharedSkills, the workspace's Skills and the skills the
+    bound add-ons bundle, as the workspace's SkillSettings has them on; see
+    the ai add-on's README). The prompt carries no listing of it: only the
+    Agent's `skills` (pinned) and the skills picked in the composer, in
+    full, and a shortlist of at most five one-liners for the tags of the
+    page the person is on (the turn's `data.skillTags`, the first eight)
+    and the Agent's `skillTags`, the skills carrying most of those tags
+    first. A skill never fails a turn: a pinned one that is gone, turned
+    off or unreadable is a line in the prompt saying so, a selection past
+    eight is cut to eight, and when the catalog cannot be resolved the
+    pinned Skills that can be read are still loaded and the prompt says the
+    catalog is away;
   - `web_fetch` (public addresses only), and `web_search` through the first
     `websearch` ToolConnection the grant names;
   - each granted `mcp` ToolConnection's tools, `<connection>__<tool>`; a
@@ -232,7 +244,7 @@ Agent as it is then:
 - **Approval**, the Agent's `autonomy`: `suggest` makes every call wait for a
   person, `ask` the ones the grant's `requireApproval` names (a tool name, a
   `prefix*`, `*`, or `<connection or add-on>:<tool>` / `:*`), `auto` none.
-  The memory tools, `ask_user` and `read_skill_resource` never wait. An
+  The memory tools, `ask_user`, `skills_search` and `skills_read` never wait. An
   unattended run waits too: its Run is `PendingApproval`, its channel is
   told, the `inbox` verb lists the request and `respond` answers it.
 - **Limits**: `limits.maxToolTurns` and `limits.timeoutSeconds` (a turn that
@@ -255,6 +267,19 @@ edge's `status.harnesses` does not report that harness ready. A run can
 also work on a code Repository instead of the agent's workspace: see
 [Repository runs](#repository-runs). Known
 gaps of the runtime: `steer` messages are dropped on harness turns.
+
+A harness finds the workspace's skills the way any MCP client does: a turn
+of an Agent whose `workspacePermissions` is not `None` is given the
+workspace's MCP endpoint (`/services/mcp/clusters/<cluster>/mcp`, through
+kcp at `RAILGRID_HUB_EXTERNAL_URL`) as an MCP server named `workspace`, with
+the Agent's own token. Only `skills_search` and `skills_read` are
+pre-approved on it. The bound add-ons' tools are on the same endpoint, as
+kcp lets the Agent's ServiceAccount call them, and each call of one goes
+through the harness's permission prompt like any other tool it was not
+allowed. Claude Code asks per tool. Codex and Antigravity have no prompt
+this runner can hold an MCP tool call on, so they are not given the server,
+and neither is a runner that does not advertise `remote-mcp-tools-v1`: on
+those a harness turn has no skill tools yet.
 
 An Agent with `spec.workspacePermissions` `Write` (the default) or `Read` is
 bound to a hub-kept workspace role and has all of this. One with `None`

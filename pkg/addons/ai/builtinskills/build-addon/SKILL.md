@@ -1,6 +1,7 @@
 ---
 name: build-addon
 description: Build a Railgrid add-on (its own kinds, verbs, MCP tools and pages, optionally a database and backend endpoints) on the add-on SDK, try it live in this workspace through its development add-on, then ship it as the organization's add-on.
+tags: [addons, code]
 ---
 
 An add-on is an API of the organization: kinds that workspaces bind, verbs on
@@ -160,6 +161,31 @@ refuses a claim on a group nothing required serves, and says what to add.
   kind of yours with `RequeueAfter` (a minute), keep the latest sample in its
   `status`, store the history in the database flavour's table, and record a
   502 (no agent connected) in a condition.
+
+## 2b. Skills your add-on ships
+
+When using the add-on well takes know-how (how to lay out a deck, which
+verb comes first), ship it as a skill, not as tool descriptions:
+
+- A directory per skill with a `SKILL.md`: YAML frontmatter with `name`,
+  `description` (one line, what an agent decides by) and `tags` (a list:
+  what the skill is about, such as `slides`, `design`, `writing`, `data`),
+  then the instructions. Longer material goes in files beside it
+  (`reference/*.md`) that the `SKILL.md` points to. A skill adapted from
+  someone else's work says so in the frontmatter, not in the instructions:
+  `license` and, under `metadata`, `author`, `source` and `changes`. The
+  console shows that as the skill's credit.
+- Embed the directory (`//go:embed skills`) and pass it as `Skills` in
+  `main.go`. Every workspace that binds the add-on then has the skills in
+  its catalog, where any agent finds them with `skills_search` and reads
+  them with `skills_read`.
+- A page says what it is about so the right skills are offered without a
+  search: put `skillTags` (up to 8 tags) in the view state it publishes,
+  `ctx.publishViewState?.({ mode: 'editor', skillTags: ['slides', 'design'] })`.
+  Add `skillTags` only when `ctx.viewStateSkillTags` is true: a console
+  before it drops a whole view state that carries them.
+  Tag by subject, never by tool name: a skill tagged `writing` serves every
+  page that writes.
 
 ## 3. Try it live: the development add-on
 

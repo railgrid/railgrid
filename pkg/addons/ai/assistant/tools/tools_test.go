@@ -330,21 +330,28 @@ func TestSkills(t *testing.T) {
 		Resources: []aiv1alpha1.SkillResource{{Name: "checks.md", Content: "make verify"}},
 	}}
 	reader := workspace(t, nil, skill).Reader
-	set, err := Skills{Reader: reader, Names: []string{"deploy"}}.Open(ctx, TurnInfo{})
+	set, err := Skills{Reader: reader, Pinned: []string{"deploy"}}.Open(ctx, TurnInfo{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(set.Instructions) != 1 || !strings.Contains(set.Instructions[0], "Always run the checks.") || !strings.Contains(set.Instructions[0], "checks.md") {
 		t.Fatalf("instructions %q", set.Instructions)
 	}
-	got, err := set.Tools[0].Exec(ctx, json.RawMessage(`{"skill":"deploy","path":"checks.md"}`))
-	if err != nil || got != "make verify" {
-		t.Fatalf("resource %q: %v", got, err)
+	_, read := skillTools(t, set)
+	if got := readSkill(t, read, `{"id":"workspace:deploy","path":"checks.md"}`); got.Content != "make verify" {
+		t.Fatalf("resource %+v", got)
 	}
-	if _, err := set.Tools[0].Exec(ctx, json.RawMessage(`{"skill":"other","path":"checks.md"}`)); err == nil {
-		t.Fatal("read a resource of a skill not loaded")
+	if _, err := read.Exec(ctx, json.RawMessage(`{"id":"other","path":"checks.md"}`)); err == nil {
+		t.Fatal("read a resource of a skill that is not there")
 	}
-	if _, err := (Skills{Reader: reader, Names: []string{"missing"}}).Open(ctx, TurnInfo{}); err == nil {
-		t.Fatal("loaded a missing skill")
+	// A pinned skill that is gone is a line saying so, beside the ones that
+	// are there, and the tools stay.
+	set, err = Skills{Reader: reader, Pinned: []string{"missing", "deploy"}}.Open(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatalf("a missing pinned skill failed the turn's skills: %v", err)
 	}
+	if instr := set.Instructions[0]; !strings.Contains(instr, `Pinned skill "missing" is no longer in this workspace`) || !strings.Contains(instr, "Always run the checks.") {
+		t.Fatalf("instructions %q", instr)
+	}
+	skillTools(t, set)
 }

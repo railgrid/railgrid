@@ -163,6 +163,10 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bo
 type boundAddon struct {
 	prefix string
 	group  string
+	// binding is the APIBinding's name: what the add-on's skills are named
+	// after ("addon:<binding>/<package>"), as the hub's workspace MCP names
+	// them, so a skill has one id wherever the catalog is resolved.
+	binding string
 }
 
 // bindings lists the workspace's bound add-ons that serve an mcp resource,
@@ -217,7 +221,7 @@ func (d *addonEndpoints) bindings(ctx context.Context, cluster, bearer string) (
 			if isSelf && r.Group == appsv1alpha1.GroupName {
 				prefix = appsv1alpha1.Owner
 			}
-			out = append(out, boundAddon{prefix: prefix, group: r.Group})
+			out = append(out, boundAddon{prefix: prefix, group: r.Group, binding: item.Metadata.Name})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

@@ -20,6 +20,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -61,7 +62,7 @@ func TestCredentialMCPServersReachTheLaunchAndNothingDurable(t *testing.T) {
 	}
 	waitForPhase(t, testRunner, receipt.AttemptID, runner.PhaseNeedsInput)
 	got := <-seen
-	if len(got) != 1 || got[0] != (harness.MCPServer{Name: "agent-config", URL: serverURL, Token: firstToken}) {
+	if len(got) != 1 || !reflect.DeepEqual(got[0], harness.MCPServer{Name: "agent-config", URL: serverURL, Token: firstToken}) {
 		t.Fatalf("launch servers = %+v, want the brought server", got)
 	}
 
@@ -120,12 +121,32 @@ func TestCredentialMCPServersAdvertised(t *testing.T) {
 	source, commit := testGitSource(t)
 	testRunner := newTestRunner(t, &fakeAdapter{}, source, commit)
 	capabilities := testRunner.Capabilities()
-	for _, capability := range capabilities.Verification {
-		if capability == RemoteMCPCapability {
-			return
+	for _, want := range []string{RemoteMCPCapability, RemoteMCPToolsCapability} {
+		found := false
+		for _, capability := range capabilities.Verification {
+			found = found || capability == want
+		}
+		if !found {
+			t.Fatalf("verification capabilities = %v, want %s", capabilities.Verification, want)
 		}
 	}
-	t.Fatalf("verification capabilities = %v, want %s", capabilities.Verification, RemoteMCPCapability)
+}
+
+// The tools a server pre-approves reach the launch as they were sent.
+func TestCredentialMCPServerAllowedToolsReachTheLaunch(t *testing.T) {
+	credential, err := harnessCredentialOf(&runner.HarnessCredential{Kind: string(harness.CredentialClaudeOAuth), Value: "tok", MCPServers: []runner.MCPServer{
+		{Name: "agent", URL: "https://hub.example/mcp", Token: "tok"},
+		{Name: "workspace", URL: "https://hub.example/mcp", Token: "tok", AllowedTools: []string{"skills_search", "skills_read"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := credential.MCPServers; len(got) != 2 || len(got[0].AllowedTools) != 0 || !reflect.DeepEqual(got[1].AllowedTools, []string{"skills_search", "skills_read"}) {
+		t.Fatalf("servers = %+v", got)
+	}
+	if got := harness.SelfGated(credential.MCPServers); len(got) != 1 || got[0].Name != "agent" {
+		t.Fatalf("the servers that gate themselves = %+v, want only agent", got)
+	}
 }
 
 func TestCredentialMCPServersValidation(t *testing.T) {
@@ -135,6 +156,11 @@ func TestCredentialMCPServersValidation(t *testing.T) {
 	withURL := func(raw string) []runner.MCPServer {
 		server := valid("agent")
 		server.URL = raw
+		return []runner.MCPServer{server}
+	}
+	withTools := func(tools ...string) []runner.MCPServer {
+		server := valid("workspace")
+		server.AllowedTools = tools
 		return []runner.MCPServer{server}
 	}
 	withToken := func(token string) []runner.MCPServer {
@@ -175,6 +201,12 @@ func TestCredentialMCPServersValidation(t *testing.T) {
 		{"newline in token", withToken("a\nb"), "invalid whitespace"},
 		{"nul in token", withToken("a\x00b"), "invalid whitespace"},
 		{"oversized token", withToken(strings.Repeat("x", maxMCPServerTokenBytes+1)), "oversized"},
+		{"allowed tools", withTools("skills_search", "skills_read"), ""},
+		{"too many allowed tools", withTools(strings.Fields(strings.Repeat("tool ", maxMCPServerAllowedTools+1))...), "more than"},
+		{"empty allowed tool", withTools(""), "not a tool name"},
+		// A pattern is not a tool: a wildcard would pre-approve what was not named.
+		{"wildcard allowed tool", withTools("*"), "not a tool name"},
+		{"pattern allowed tool", withTools("skills_search(x)"), "not a tool name"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			credential, err := harnessCredentialOf(&runner.HarnessCredential{Kind: string(harness.CredentialClaudeOAuth), Value: "tok", MCPServers: test.servers})
