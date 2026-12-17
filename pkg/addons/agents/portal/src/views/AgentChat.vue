@@ -2377,11 +2377,25 @@ function syncHeroHazeCenter(): void {
   const xSource = markRect ?? heroRect
   const xPct = Math.max(20, Math.min(80, (((xSource.left + xSource.right) / 2 - colRect.left) / colRect.width) * 100))
   const yPct = Math.max(12, Math.min(80, (((top + bottom) / 2 - colRect.top) / colRect.height) * 100))
+  const nextX = `${xPct.toFixed(2)}%`
+  const nextY = `${yPct.toFixed(2)}%`
+  const nextCoreY = `${Math.max(10, yPct - 2).toFixed(2)}%`
+  const nextSecondaryY = `${Math.min(88, yPct + 7).toFixed(2)}%`
+  const prev = heroHazeStyle.value
+  if (
+    prev
+    && prev['--agents-haze-x'] === nextX
+    && prev['--agents-haze-y'] === nextY
+    && prev['--agents-haze-core-y'] === nextCoreY
+    && prev['--agents-haze-secondary-y'] === nextSecondaryY
+  ) {
+    return
+  }
   heroHazeStyle.value = {
-    '--agents-haze-x': `${xPct.toFixed(2)}%`,
-    '--agents-haze-y': `${yPct.toFixed(2)}%`,
-    '--agents-haze-core-y': `${Math.max(10, yPct - 2).toFixed(2)}%`,
-    '--agents-haze-secondary-y': `${Math.min(88, yPct + 7).toFixed(2)}%`,
+    '--agents-haze-x': nextX,
+    '--agents-haze-y': nextY,
+    '--agents-haze-core-y': nextCoreY,
+    '--agents-haze-secondary-y': nextSecondaryY,
   }
 }
 

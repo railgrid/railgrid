@@ -155,12 +155,16 @@ describe('AgentChat hero welcome haze', () => {
     state.syncHeroHazeCenter()
     // Mark center X = (474 + 526)/2 = 500 -> (500 - 100) / 800 = 50.00%
     // Icon top..heading bottom midpoint = (200 + 300)/2 = 250 -> (250 - 100) / 600 = 25.00%
-    expect(state.heroHazeStyle.value).toEqual({
+    const firstStyle = state.heroHazeStyle.value
+    expect(firstStyle).toEqual({
       '--agents-haze-x': '50.00%',
       '--agents-haze-y': '25.00%',
       '--agents-haze-core-y': '23.00%',
       '--agents-haze-secondary-y': '32.00%',
     })
+
+    state.syncHeroHazeCenter()
+    expect(state.heroHazeStyle.value).toBe(firstStyle)
 
     showHeroWelcomeHaze.value = false
     state.syncHeroHazeCenter()
