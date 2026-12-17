@@ -93,14 +93,23 @@ function onSessionExpired() {
   void router.replace({ name: 'login', query: { returnTo: destination } })
 }
 
+function syncDocumentVisibility() {
+  if (typeof document === 'undefined') return
+  document.documentElement.classList.toggle('is-tab-hidden', Boolean(document.hidden))
+}
+
 onMounted(async () => {
+  syncDocumentVisibility()
+  document.addEventListener('visibilitychange', syncDocumentVisibility)
   window.addEventListener(SESSION_EXPIRED_EVENT, onSessionExpired)
   await auth.detectAuthMode()
 })
 
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', syncDocumentVisibility)
   window.removeEventListener(SESSION_EXPIRED_EVENT, onSessionExpired)
   if (typeof document !== 'undefined') {
+    document.documentElement.classList.remove('is-tab-hidden')
     document.documentElement.style.removeProperty('--k-toast-bottom-offset')
   }
 })

@@ -296,7 +296,7 @@ test('DashboardHomeEmptyState skips optional requirements (infrastructure, code)
 })
 
 test('DashboardHomeEmptyState renders centered layout without fake CLI install commands', () => {
-  assert.match(emptyStateSource, /class="home-empty"/)
+  assert.match(emptyStateSource, /class="home-empty ambient-haze"/)
   assert.match(emptyStateSource, /Enable Agents for workspace home/)
   assert.match(emptyStateSource, /Connect via MCP/)
   assert.doesNotMatch(emptyStateSource, /railgrid addon install/)

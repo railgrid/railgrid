@@ -90,6 +90,7 @@ defineExpose({ focusComposer })
 
 <template>
   <AIWelcomeCanvas
+    :class="{ 'agents-zero-welcome-haze': !compact }"
     :heading="greeting"
     :heading-tag="compact ? 'h2' : 'h1'"
     :setup-mode="setupMode"
