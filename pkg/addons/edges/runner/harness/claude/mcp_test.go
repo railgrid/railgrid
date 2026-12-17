@@ -238,7 +238,7 @@ func TestRemoteMCPServerPreApprovesOnlyItsAllowedTools(t *testing.T) {
 	_, err := adapter.Run(context.Background(), launch(func(l *harness.Launch) { l.Workdir = t.TempDir() }, func(l *harness.Launch) {
 		l.Credential.MCPServers = []harness.MCPServer{
 			{Name: "agent-config", URL: testMCPURL, Token: testMCPToken},
-			{Name: "workspace", URL: testMCPURL, Token: testMCPToken, AllowedTools: []string{"skills_search", "skills_read"}},
+			{Name: "platform", URL: testMCPURL, Token: testMCPToken, AllowedTools: []string{"skills_search", "skills_read"}},
 		}
 	}), nil)
 	if err != nil {
@@ -251,7 +251,7 @@ func TestRemoteMCPServerPreApprovesOnlyItsAllowedTools(t *testing.T) {
 			allowed = append(allowed, argv[i+1])
 		}
 	}
-	want := "mcp__agent-config mcp__workspace__skills_search mcp__workspace__skills_read"
+	want := "mcp__agent-config mcp__platform__skills_search mcp__platform__skills_read"
 	if got := strings.Join(allowed, " "); got != want {
 		t.Fatalf("pre-approved MCP tools = %q, want %q", got, want)
 	}
