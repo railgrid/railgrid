@@ -102,16 +102,32 @@ type opened struct {
 	retired bool
 }
 
-// gateways keeps what each turn reaches, per replica.
+// gateways keeps what each turn reaches, per replica. Nothing is kept past
+// its ttl: each opening sets a timer that sweeps when it is old, so what a
+// turn reached is closed when the turn's harness has gone quiet, with no
+// further request needed to notice.
 type gateways struct {
 	mu      sync.Mutex
 	entries map[string]*opened
 	ttl     time.Duration
 	now     func() time.Time
+	// after runs f once d has passed.
+	after func(d time.Duration, f func())
 }
 
 func newGateways() *gateways {
-	return &gateways{entries: map[string]*opened{}, ttl: gatewayTTL, now: time.Now}
+	return &gateways{
+		entries: map[string]*opened{}, ttl: gatewayTTL, now: time.Now,
+		after: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+	}
+}
+
+// sweep closes what is old and nobody is served from.
+func (g *gateways) sweep() {
+	g.mu.Lock()
+	closing := g.sweepLocked()
+	g.mu.Unlock()
+	closeAll(context.Background(), closing)
 }
 
 // expired reports an entry that is opened and older than the ttl.
@@ -160,6 +176,9 @@ func (g *gateways) acquire(ctx context.Context, key string, open func(context.Co
 		}
 		g.mu.Unlock()
 		close(e.ready)
+		if err == nil {
+			g.after(g.ttl, g.sweep)
+		}
 	}
 	select {
 	case <-e.ready:

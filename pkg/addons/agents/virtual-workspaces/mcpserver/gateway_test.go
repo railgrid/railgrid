@@ -297,6 +297,13 @@ func TestGatewaysOpenOnceAndCloseWhenOld(t *testing.T) {
 	now := time.Unix(1000, 0)
 	g := newGateways()
 	g.now = func() time.Time { return now }
+	var timers []func()
+	g.after = func(d time.Duration, f func()) {
+		if d != gatewayTTL {
+			t.Errorf("a sweep was set for %s, want the ttl", d)
+		}
+		timers = append(timers, f)
+	}
 	var opens, closes int
 	open := func(context.Context) (tools.Set, tools.Approver, error) {
 		opens++
@@ -338,6 +345,32 @@ func TestGatewaysOpenOnceAndCloseWhenOld(t *testing.T) {
 	}
 	if closes != 2 || len(g.entries) != 1 {
 		t.Errorf("closes = %d, entries = %d", closes, len(g.entries))
+	}
+
+	// What a quiet turn reached is closed by its own timer, with no other
+	// request to notice it is old.
+	if len(timers) != 3 {
+		t.Fatalf("%d sweeps were set for 3 openings", len(timers))
+	}
+	now = now.Add(gatewayTTL)
+	timers[2]()
+	if closes != 3 || len(g.entries) != 0 {
+		t.Errorf("after a quiet turn's timer: closes = %d, entries = %d", closes, len(g.entries))
+	}
+	// A timer that fires while a request is still served leaves it to the
+	// request's end.
+	_, releaseBusy, err := g.acquire(ctx, "t4", open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(gatewayTTL)
+	timers[3]()
+	if closes != 3 {
+		t.Fatalf("closed under a request still served: %d", closes)
+	}
+	releaseBusy()
+	if closes != 4 {
+		t.Errorf("closes = %d once the busy request was served", closes)
 	}
 
 	// A failure is told to its request and not kept.
