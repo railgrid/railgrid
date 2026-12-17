@@ -26,6 +26,7 @@ const props = withDefaults(defineProps<{
   labelledby?: string
   name?: string
   id?: string
+  size?: 'md' | 'sm'
 }>(), {
   placeholder: 'Select an option',
   disabled: false,
@@ -36,6 +37,7 @@ const props = withDefaults(defineProps<{
   labelledby: undefined,
   name: undefined,
   id: undefined,
+  size: 'md',
 })
 
 const emit = defineEmits<{
@@ -58,6 +60,7 @@ const { host: popupHost, modalPopover, reset: resetPopupHost, promote: promotePo
 const nativeLabelID = ref('')
 const panel = ref<HTMLElement | null>(null)
 const open = ref(false)
+const isInEditorDock = ref(false)
 const activeIndex = ref(-1)
 const panelStyle = ref<Record<string, string>>({})
 
@@ -142,6 +145,7 @@ async function openSelect(): Promise<void> {
   const label = !props.labelledby ? trigger.value?.labels?.[0] : undefined
   if (label && !label.id) label.id = `${triggerID.value}-native-label`
   nativeLabelID.value = label?.id || ''
+  isInEditorDock.value = !!trigger.value?.closest('.k-editor-dock')
   setInitialActive()
   resetPopupHost()
   open.value = true
@@ -230,10 +234,12 @@ function onKeydown(event: KeyboardEvent): void {
     moveActive(-1)
   } else if (event.key === 'Home') {
     event.preventDefault()
+    event.stopPropagation()
     activeIndex.value = firstSelectableIndex()
     scrollActiveOption()
   } else if (event.key === 'End') {
     event.preventDefault()
+    event.stopPropagation()
     activeIndex.value = lastSelectableIndex()
     scrollActiveOption()
   } else if (event.key === 'Enter' || event.key === ' ') {
@@ -285,7 +291,7 @@ watch(() => props.disabled, disabled => {
 
 onMounted(() => {
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-    document.addEventListener('pointerdown', onDocumentPointerDown)
+    document.addEventListener('pointerdown', onDocumentPointerDown, true)
     document.addEventListener('focusin', onDocumentFocusIn)
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -298,7 +304,7 @@ onDeactivated(() => closeSelect())
 
 onBeforeUnmount(() => {
   if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-    document.removeEventListener('pointerdown', onDocumentPointerDown)
+    document.removeEventListener('pointerdown', onDocumentPointerDown, true)
     document.removeEventListener('focusin', onDocumentFocusIn)
   }
   if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
@@ -312,7 +318,7 @@ onBeforeUnmount(() => {
   <div
     ref="root"
     class="k-form-select"
-    :class="{ 'is-open': open, 'is-disabled': disabled, 'is-invalid': invalid }"
+    :class="{ 'is-open': open, 'is-disabled': disabled, 'is-invalid': invalid, 'k-form-select--sm': size === 'sm' }"
     data-form-select
   >
     <button
@@ -335,7 +341,7 @@ onBeforeUnmount(() => {
       @keydown="onKeydown"
     >
       <span :id="valueID" class="k-form-select__value" :class="{ 'is-placeholder': !modelValue }">{{ selectedLabel }}</span>
-      <ChevronDown class="k-form-select__chevron" :size="15" :stroke-width="1.75" aria-hidden="true" />
+      <ChevronDown class="k-form-select__chevron" :size="size === 'sm' ? 13 : 15" :stroke-width="1.75" aria-hidden="true" />
     </button>
     <p v-if="invalid && errorMessage" :id="errorID" class="k-form-select__error">
       <span>{{ errorMessage }}</span>
@@ -356,6 +362,7 @@ onBeforeUnmount(() => {
       <div
         ref="panel"
         class="k-menu k-form-select__panel k-form-select__portal"
+        :class="{ 'k-portal--over-dock': isInEditorDock }"
         :style="[modalPopover ? { inset: 'auto', margin: '0' } : {}, panelStyle]"
         :popover="modalPopover ? 'manual' : undefined"
         role="listbox"

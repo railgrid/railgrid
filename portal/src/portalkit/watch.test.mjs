@@ -273,3 +273,27 @@ test('watchChanges calls back once per burst of changes, not for the first list'
   assert.equal(calls, 1)
   stop()
 })
+
+test('non-event JSON lines (including null) count as quick closes and back off', async () => {
+  const server = fakeServer()
+  const delays = []
+  const hub = createWatchHub(server.fetch, {
+    ...options,
+    backoffInitialMs: 50,
+    backoffMaxMs: 200,
+    setTimer(cb, ms) {
+      delays.push(ms)
+      return setTimeout(cb, 1)
+    },
+  })
+  const stop = hub.subscribe(target, {})
+  ;(await server.next()).resolve(json(200, { items: [], metadata: { resourceVersion: '1' } }))
+  const firstWatch = stream(await server.next())
+  firstWatch.send({ result: {} })
+  firstWatch.send(null)
+  firstWatch.close()
+  await server.next()
+  assert.equal(delays.length, 1, 'quick non-event watch close must schedule a backoff timer')
+  assert.ok(delays[0] >= 50, 'delay must use backoffInitialMs')
+  stop()
+})
