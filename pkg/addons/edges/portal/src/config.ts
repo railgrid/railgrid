@@ -24,6 +24,28 @@ export async function agentCredential(ctx: EdgesContext, resource: string, name:
   return body.credential ? { credential: body.credential, release: body.release || '' } : null
 }
 
+// AGENT_DOWNLOADS is where releases attach the agent binaries, one per
+// `uname -s`-`uname -m` (railgrid-agent-Linux-x86_64, -Darwin-arm64, ...).
+export const AGENT_DOWNLOADS = 'https://github.com/railgrid/railgrid/releases'
+
+// downloadCommand fetches the agent binary of the add-on's release (with
+// none, the latest) for the machine it runs on into /usr/local/bin.
+export function downloadCommand(release: string): string {
+  const base = release ? `${AGENT_DOWNLOADS}/download/${release}` : `${AGENT_DOWNLOADS}/latest/download`
+  return [
+    'sudo mkdir -p /usr/local/bin && \\',
+    `sudo curl -fsSLo /usr/local/bin/railgrid-agent ${base}/railgrid-agent-$(uname -s)-$(uname -m) && \\`,
+    'sudo chmod +x /usr/local/bin/railgrid-agent',
+  ].join('\n')
+}
+
+// installCommand keeps a server's or a Mac's agent running as a service: a
+// systemd system unit on Linux (hence sudo), the user's own launchd job on a
+// Mac (never sudo: the agent's harnesses run as the user it runs as).
+export function installCommand(credential: string, mac: boolean): string {
+  return `${mac ? '' : 'sudo '}railgrid-agent install --credential ${credential}`
+}
+
 // AGENT_CHART is the edge agent's Helm chart (deploy/charts/railgrid-edge-agent),
 // published with every release under the release's version.
 export const AGENT_CHART = 'oci://ghcr.io/railgrid/charts/railgrid-edge-agent'

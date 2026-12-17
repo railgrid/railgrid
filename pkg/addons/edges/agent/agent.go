@@ -62,6 +62,16 @@ type Options struct {
 	// where kcp is. The console hands it out for the command that starts the
 	// agent.
 	Credential string
+	// CredentialFile, when Credential is empty, is a file that holds it: what
+	// an installed agent runs with (railgrid-agent install), so the credential
+	// is in neither a unit file nor the process's arguments.
+	CredentialFile string
+	// Labels are the operator's own labels for the edge, put into its
+	// status.labels next to what the agent reports about the machine.
+	Labels map[string]string
+	// DebugAddr, when set, is where the agent serves pprof and /healthz.
+	// Bind it to loopback: goroutine dumps are not for the network.
+	DebugAddr string
 	// StateDir is where a server's agent keeps the SSH key it generates, the
 	// last spec.harness it saw, and the state of harness runners it runs as
 	// itself. Default: ~/.railgrid.
@@ -95,8 +105,18 @@ type Options struct {
 
 // complete reads the credential and fills in the defaults.
 func (o *Options) complete() (agentapi.Credential, error) {
+	if strings.TrimSpace(o.Credential) == "" && o.CredentialFile != "" {
+		raw, err := os.ReadFile(o.CredentialFile)
+		if err != nil {
+			return agentapi.Credential{}, fmt.Errorf("reading --credential-file: %w", err)
+		}
+		o.Credential = strings.TrimSpace(string(raw))
+	}
 	if strings.TrimSpace(o.Credential) == "" {
 		return agentapi.Credential{}, fmt.Errorf("--credential is required: take it from the edge's page in the console")
+	}
+	if err := ValidateLabels(o.Labels); err != nil {
+		return agentapi.Credential{}, err
 	}
 	credential, err := agentapi.DecodeCredential(o.Credential)
 	if err != nil {
@@ -153,6 +173,11 @@ func Run(ctx context.Context, opts Options) error {
 		a.handler = serverHandler(opts.SSHPort, source)
 	}
 	log.Info("Starting", "kcp", credential.HubURL, "cluster", credential.ClusterID, "version", opts.Version)
+	if opts.DebugAddr != "" {
+		if err := serveDebug(ctx, opts.DebugAddr, log); err != nil {
+			return err
+		}
+	}
 	a.run(ctx)
 	if a.harnessStopped != nil {
 		// The runners drain before the agent goes: an attempt in flight is

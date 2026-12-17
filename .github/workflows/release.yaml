@@ -1,8 +1,8 @@
 name: Release
 
 # Publishes a platform release: every image a Platform runs, the edge agent's
-# image and the Helm charts of the operator and the edge agent, all under the
-# one version of the tag.
+# image and binaries and the Helm charts of the operator and the edge agent,
+# all under the one version of the tag.
 #
 # Triggered by a `v<X.Y.Z>` tag, cut with `go run ./cmd/release platform`.
 # publish-addon-scaffold.yaml runs on the same tag; the two Node SDKs have
@@ -223,6 +223,54 @@ jobs:
           set -euo pipefail
           docker buildx imagetools create -t "${IMAGE}:${VERSION}" $(printf "${IMAGE}@sha256:%s " *)
           docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+
+  # The edge agent for Linux servers and Macs, attached to the tag's GitHub
+  # release (created here when the tag has none). Named by `uname -s` and
+  # `uname -m`, so the console's one download command fits every machine:
+  #   .../releases/download/<tag>/railgrid-agent-$(uname -s)-$(uname -m)
+  agent-binaries:
+    name: Binaries railgrid-agent
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          GIT_COMMIT: ${{ needs.meta.outputs.commit }}
+          BUILD_DATE: ${{ needs.meta.outputs.date }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          pkg=github.com/railgrid/railgrid/pkg/version
+          for target in linux/amd64/Linux-x86_64 linux/arm64/Linux-aarch64 darwin/amd64/Darwin-x86_64 darwin/arm64/Darwin-arm64; do
+            IFS=/ read -r goos goarch name <<<"${target}"
+            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build -trimpath \
+              -ldflags "-s -w -X ${pkg}.Version=${VERSION} -X ${pkg}.GitCommit=${GIT_COMMIT} -X ${pkg}.BuildDate=${BUILD_DATE}" \
+              -o "dist/railgrid-agent-${name}" ./pkg/addons/edges/cmd/agent/
+          done
+          (cd dist && sha256sum railgrid-agent-* > railgrid-agent-checksums.txt)
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            prerelease=()
+            [[ "${TAG}" == *-* ]] && prerelease=(--prerelease)
+            gh release create "${TAG}" --verify-tag --title "${TAG}" --generate-notes "${prerelease[@]}"
+          fi
+          gh release upload "${TAG}" dist/* --clobber
 
   chart:
     name: Chart ${{ matrix.chart }}

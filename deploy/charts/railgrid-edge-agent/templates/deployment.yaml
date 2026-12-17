@@ -41,9 +41,14 @@ spec:
         - name: agent
           image: {{ include "railgrid-edge-agent.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- with .Values.extraArgs }}
+          {{- if or .Values.labels .Values.extraArgs }}
           args:
+            {{- range $key, $value := .Values.labels }}
+            - {{ printf "--label=%s=%s" $key $value | quote }}
+            {{- end }}
+            {{- with .Values.extraArgs }}
             {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
           env:
             - name: RAILGRID_AGENT_CREDENTIAL
