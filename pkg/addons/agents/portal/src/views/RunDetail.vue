@@ -37,10 +37,10 @@ import AgentQuestionCard from '../components/AgentQuestionCard.vue'
 import { skippedQuestionResponse } from '../question-presentation'
 import RunFailureNotice from '../components/RunFailureNotice.vue'
 import type { FailureRecoveryTarget, RunFailurePhase } from '../failure-presentation'
-import { inboxResolutionFailureMessage, sanitizeTechnicalDiagnostic, technicalDiagnosticExcerpt } from '../failure-presentation'
+import { inboxResolutionFailureMessage, redactTechnicalSecrets, sanitizeTechnicalDiagnostic } from '../failure-presentation'
 import { attachCodeCopy, renderAssistantReply, sanitizedMarkdown } from '../vue/chat'
 import type { ChatState } from '../chat/reducer'
-import { LIVE_PHASES, phaseMeta, replyAnswer, runChecks, runSummary, traceState, traceView, type RunStep, type RunSummary, type RunTraceView } from '../runs'
+import { LIVE_PHASES, phaseMeta, replyAnswer, runChecks, runDisplayTitle, runSummary, shortSha, traceState, traceView, type RunStep, type RunSummary, type RunTraceView } from '../runs'
 
 const props = withDefaults(defineProps<{
   store: AppStore
@@ -82,9 +82,19 @@ const stepsExpanded = ref(true)
 const stepsTouched = ref(false)
 const touchedRows = new Set<string>()
 const requestOpen = ref(false)
-const REQUEST_PREVIEW_LIMIT = 160
-const requestPreview = computed(() => technicalDiagnosticExcerpt(run.value?.input, REQUEST_PREVIEW_LIMIT).text)
+const redactedRequest = computed(() => redactTechnicalSecrets(run.value?.input ?? ''))
+const requestPreviewText = computed(() => redactedRequest.value.replace(/\s+/g, ' ').trim())
+const runTitle = computed(() => runDisplayTitle(run.value))
+const wallDuration = computed(() => {
+  const current = run.value
+  const ms = current?.durationMS
+  if (!current || ms == null || !Number.isFinite(ms) || ms < 0) return undefined
+  if (ms === 0 && LIVE_PHASES.has(current.phase)) return undefined
+  return fmtDuration(ms)
+})
+const workedDuration = computed(() => (run.value ? turnProgressDuration(run.value) : undefined))
 const inspectorOpen = ref(true)
+const technicalIdsOpen = ref(false)
 const resolvingInboxID = ref('')
 const resolvingDecision = ref<'approve' | 'deny' | 'answer' | ''>('')
 const pending = computed(() => run.value?.phase === 'PendingApproval' ? run.value.trace.pending : undefined)
@@ -535,6 +545,7 @@ watch(runScope, () => {
   touchedRows.clear()
   requestOpen.value = false
   inspectorOpen.value = true
+  technicalIdsOpen.value = false
   void load()
 }, { flush: 'post' })
 onUpdated(() => { void nextTick(() => { if (root.value) attachCodeCopy(root.value) }) })
@@ -564,21 +575,38 @@ onBeforeUnmount(() => {
       <template #header>
         <div class="k-resource-page__heading">
           <template v-if="isEmbedded">
-            <h2 class="k-resource-page__title">Run</h2>
+            <h2 class="k-resource-page__title" tabindex="-1">{{ run && !runAgentMismatch ? runTitle : 'Run' }}</h2>
             <div class="k-resource-page__meta agents-run-heading-meta">
-              <code class="agents-run-heading-id mono">{{ runId }}</code>
-              <span class="k-resource-page__separator" aria-hidden="true">·</span>
-              <span>Agent <code>{{ run?.agent || embeddedAgent }}</code></span>
               <template v-if="run && !runAgentMismatch">
-                <span class="k-resource-page__separator" aria-hidden="true">·</span>
                 <span class="k-resource-page__status">
                   <StatusBadge class="agents-phase" :class="`agents-phase-${phaseMeta(run.phase).cls}`" :status="pendingQuestion ? 'Needs input' : phaseMeta(run.phase).label" :tone="phaseMeta(run.phase).tone" />
                 </span>
+                <template v-if="run.startedAt || run.createdAt">
+                  <span class="k-resource-page__separator" aria-hidden="true">·</span>
+                  <ResourceTimestamp :value="run.startedAt || run.createdAt" label="Run started" />
+                </template>
+                <template v-if="wallDuration">
+                  <span class="k-resource-page__separator" aria-hidden="true">·</span>
+                  <span>{{ wallDuration }}</span>
+                </template>
+                <template v-else-if="LIVE_PHASES.has(run.phase)">
+                  <span class="k-resource-page__separator" aria-hidden="true">·</span>
+                  <span class="agents-elapsed"><LoaderCircle class="k-spin" :size="12" :stroke-width="1.75" aria-hidden="true" />{{ elapsed(run) }}</span>
+                </template>
+                <template v-if="run.usdMicros > 0">
+                  <span class="k-resource-page__separator" aria-hidden="true">·</span>
+                  <span>{{ fmtUSD(run.usdMicros) }}</span>
+                </template>
+              </template>
+              <template v-else>
+                <code class="agents-run-heading-id mono">{{ runId }}</code>
+                <span class="k-resource-page__separator" aria-hidden="true">·</span>
+                <span>Agent <code>{{ run?.agent || embeddedAgent }}</code></span>
               </template>
             </div>
           </template>
           <template v-else>
-            <h1 class="k-resource-page__title">{{ run?.agent || 'Run' }}</h1>
+            <h1 class="k-resource-page__title" tabindex="-1">{{ runTitle }}</h1>
             <div class="k-resource-page__meta">
               <span class="k-resource-page__kind">Run</span>
               <template v-if="run">
@@ -586,16 +614,36 @@ onBeforeUnmount(() => {
                 <span class="k-resource-page__status">
                   <StatusBadge class="agents-phase" :class="`agents-phase-${phaseMeta(run.phase).cls}`" :status="pendingQuestion ? 'Needs input' : phaseMeta(run.phase).label" :tone="phaseMeta(run.phase).tone" />
                 </span>
+                <template v-if="run.agent">
+                  <span class="k-resource-page__separator" aria-hidden="true">·</span>
+                  <button class="k-dashboard-action agents-run-header-agent" type="button" @click="emit('navigate', { kind: 'agent', name: run.agent, tab: 'chat' })">{{ run.agent }}</button>
+                </template>
+                <template v-if="run.startedAt || run.createdAt">
+                  <span class="k-resource-page__separator" aria-hidden="true">·</span>
+                  <ResourceTimestamp :value="run.startedAt || run.createdAt" label="Run started" />
+                </template>
+                <template v-if="wallDuration">
+                  <span class="k-resource-page__separator" aria-hidden="true">·</span>
+                  <span>{{ wallDuration }}</span>
+                </template>
+                <template v-else-if="LIVE_PHASES.has(run.phase)">
+                  <span class="k-resource-page__separator" aria-hidden="true">·</span>
+                  <span class="agents-elapsed"><LoaderCircle class="k-spin" :size="12" :stroke-width="1.75" aria-hidden="true" />{{ elapsed(run) }}</span>
+                </template>
+                <template v-if="run.usdMicros > 0">
+                  <span class="k-resource-page__separator" aria-hidden="true">·</span>
+                  <span>{{ fmtUSD(run.usdMicros) }}</span>
+                </template>
               </template>
             </div>
-            <p class="k-resource-page__subtitle"><template v-if="run">{{ run.class }} · <ResourceTimestamp :value="run.startedAt || run.createdAt" label="Run started" /></template><template v-else>{{ runId }}</template></p>
+            <p v-if="!run" class="k-resource-page__subtitle">{{ runId }}</p>
           </template>
         </div>
         <div v-if="run && (!isEmbedded || !runAgentMismatch)" class="k-resource-page__header-side">
           <div class="k-resource-page__actions agents-detail-actions" role="group" aria-label="Run actions">
             <button v-if="run.trace.sessionID || run.sessionID" class="k-btn k-btn--ghost secondary" type="button" @click="openSession(run)"><MessageSquare :stroke-width="1.75" aria-hidden="true" /> Open conversation</button>
             <button v-if="LIVE_PHASES.has(run.phase)" class="k-btn k-btn--ghost secondary" type="button" :disabled="cancellingRuns.has(runId)" :aria-busy="cancellingRuns.has(runId) || undefined" @click="cancel"><X :stroke-width="1.75" aria-hidden="true" /> {{ cancellingRuns.has(runId) ? 'Cancelling…' : 'Cancel run' }}</button>
-            <button class="k-btn k-btn--ghost secondary" type="button" aria-label="Refresh run" :aria-disabled="loading && refreshMode === 'foreground' || undefined" :aria-busy="loading && refreshMode === 'foreground' || undefined" @click="refreshFromHeader"><RefreshCw :class="{ 'k-spin': loading && refreshMode === 'foreground' }" :stroke-width="1.75" aria-hidden="true" /> {{ loading && refreshMode === 'foreground' ? 'Refreshing…' : 'Refresh' }}</button>
+            <button class="k-btn k-btn--text" type="button" aria-label="Refresh run" :aria-disabled="loading && refreshMode === 'foreground' || undefined" :aria-busy="loading && refreshMode === 'foreground' || undefined" @click="refreshFromHeader"><RefreshCw :class="{ 'k-spin': loading && refreshMode === 'foreground' }" :stroke-width="1.75" aria-hidden="true" /> {{ loading && refreshMode === 'foreground' ? 'Refreshing…' : 'Refresh' }}</button>
           </div>
         </div>
       </template>
@@ -607,8 +655,8 @@ onBeforeUnmount(() => {
             <a class="k-dashboard-action" :href="globalRunHref" @click.prevent="emit('navigate', { kind: 'run', id: run.id })">Open this run in Activity</a>
           </div>
         </div>
-        <div v-else class="agents-run-layout">
-          <main class="agents-run-main">
+        <div v-else class="agents-run-layout" :class="{ 'is-inspector-collapsed': !inspectorOpen }">
+          <div class="agents-run-main">
             <section
               v-if="runFailurePhase || pending"
               class="agents-run-state-message"
@@ -646,18 +694,18 @@ onBeforeUnmount(() => {
               <RefreshCw :size="14" :stroke-width="1.75" aria-hidden="true" />
               <span>The last attempt failed before anything ran; the run tries again. {{ retryScheduled.message }}</span>
             </p>
-            <details v-if="run.input" class="agents-run-request k-resource-technical" :open="requestOpen" @toggle="requestOpen = ($event.target as HTMLDetailsElement).open">
+            <details v-if="run.input?.trim()" class="agents-run-request k-resource-technical" :open="requestOpen" @toggle="requestOpen = ($event.target as HTMLDetailsElement).open">
               <summary class="k-resource-technical__summary">
                 <span class="k-resource-technical__summary-label agents-run-request-label">
                   <span>Original request</span>
-                  <span v-if="!requestOpen" class="agents-run-request-preview">{{ requestPreview }}</span>
+                  <span v-if="!requestOpen" class="agents-run-request-preview">{{ requestPreviewText }}</span>
                 </span>
                 <ChevronDown class="k-resource-technical__chevron" :size="14" :stroke-width="1.75" aria-hidden="true" />
               </summary>
-              <div class="k-resource-technical__body"><pre class="k-resource-technical__pre">{{ run.input }}</pre></div>
+              <div class="k-resource-technical__body"><div class="agents-run-request-body" role="region" tabindex="0" aria-label="Original request">{{ redactedRequest }}</div></div>
             </details>
             <button v-if="runFailurePhase && steps.some(step => step.outcome === 'error')" class="k-dashboard-action agents-run-failure-link" type="button" @click="inspectFailedSteps">Review step diagnostics</button>
-            <section v-if="!runFailurePhase" class="agents-run-output-message agents-run-section" aria-labelledby="agents-run-output-heading">
+            <section v-if="!runFailurePhase" class="agents-run-output-message agents-run-section agents-run-card" aria-labelledby="agents-run-output-heading">
               <h2 id="agents-run-output-heading">{{ run.phase === 'Succeeded' ? 'Result' : 'Output' }}</h2>
               <template v-if="run.output || run.message">
                 <div class="agents-body k-ai-prose" @click="onOutputClick" v-html="renderedOutput.html"></div>
@@ -723,7 +771,7 @@ onBeforeUnmount(() => {
               <p v-else class="agents-hint"><Wrench :stroke-width="1.75" aria-hidden="true" /> This run made no tool calls.</p>
             </section>
 
-            <section v-if="runFailurePhase" class="agents-run-output-message agents-run-section" aria-labelledby="agents-run-output-heading">
+            <section v-if="runFailurePhase" class="agents-run-output-message agents-run-section agents-run-card" aria-labelledby="agents-run-output-heading">
               <h2 id="agents-run-output-heading">Partial output</h2>
               <template v-if="run.output">
                 <div class="agents-body k-ai-prose" @click="onOutputClick" v-html="renderedOutput.html"></div>
@@ -731,9 +779,9 @@ onBeforeUnmount(() => {
               </template>
               <p v-else class="agents-hint">No partial output was recorded.</p>
             </section>
-          </main>
+          </div>
 
-          <aside class="agents-run-inspector" :class="{ 'is-collapsed': !inspectorOpen }" aria-label="Run evidence">
+          <aside class="agents-run-inspector" :class="{ 'is-collapsed': !inspectorOpen }" aria-label="Run details">
             <button
               class="agents-run-inspector-toggle"
               type="button"
@@ -744,32 +792,85 @@ onBeforeUnmount(() => {
               <span>Run details</span><span class="muted">{{ inspectorOpen ? 'Hide' : 'Show' }}</span>
             </button>
             <div v-show="inspectorOpen" id="agents-run-inspector-panel" class="agents-run-inspector-panel">
-              <section class="agents-run-inspector-section" aria-labelledby="agents-run-details-heading">
-                <h2 id="agents-run-details-heading" class="sr-only">Run details</h2>
+              <section class="agents-run-inspector-section" aria-labelledby="agents-run-timing-heading">
+                <h2 id="agents-run-timing-heading" class="agents-run-inspector-heading">Timing &amp; usage</h2>
                 <div class="agents-runmeta">
                   <div class="agents-runmeta-cell">
-                    <span class="agents-runmeta-k">run ID</span>
-                    <CopyValue class="agents-run-id" :value="run.id" :scope="runScope" label="Copy run ID" />
+                    <span class="agents-runmeta-k">Duration</span>
+                    <span class="agents-runmeta-v">
+                      <template v-if="wallDuration">
+                        {{ wallDuration }}
+                        <span
+                          v-if="workedDuration && workedDuration !== wallDuration"
+                          class="muted agents-runmeta-sub"
+                          title="Time spent in model inference and tool execution"
+                        >({{ workedDuration }} active)</span>
+                      </template>
+                      <template v-else-if="LIVE_PHASES.has(run.phase)">
+                        <span class="agents-elapsed"><LoaderCircle class="k-spin" :size="13" :stroke-width="1.75" aria-hidden="true" />{{ elapsed(run) }}</span>
+                        <span
+                          v-if="workedDuration"
+                          class="muted agents-runmeta-sub"
+                          title="Time spent in model inference and tool execution"
+                        >({{ workedDuration }} active)</span>
+                      </template>
+                      <span v-else-if="workedDuration" title="Time spent in model inference and tool execution">{{ workedDuration }} active</span>
+                      <template v-else>—</template>
+                    </span>
                   </div>
-                  <div class="agents-runmeta-cell"><span class="agents-runmeta-k">agent</span><span class="agents-runmeta-v"><button class="k-dashboard-action" type="button" @click="emit('navigate', { kind: 'agent', name: run.agent, tab: 'chat' })">{{ run.agent }}</button></span></div>
-                  <div class="agents-runmeta-cell"><span class="agents-runmeta-k">trigger</span><span class="agents-runmeta-v"><span class="mono">{{ run.trigger }}</span> <span class="muted">({{ run.class }})</span></span></div>
-                  <div v-if="run.trace.sessionID || run.sessionID" class="agents-runmeta-cell"><span class="agents-runmeta-k">session</span><span class="agents-runmeta-v mono">{{ run.trace.sessionID || run.sessionID }}</span></div>
-                  <div v-if="run.object.spec.delivery?.kind" class="agents-runmeta-cell"><span class="agents-runmeta-k">delivery</span><span class="agents-runmeta-v"><span class="mono">{{ run.object.spec.delivery.kind }}<template v-if="run.object.spec.delivery.sourceName"> · {{ run.object.spec.delivery.sourceName }}</template></span> <span v-if="run.delivered" class="muted">(delivered)</span></span></div>
-                  <div v-if="run.harnessSettings" class="agents-runmeta-cell"><span class="agents-runmeta-k">model</span><span class="agents-runmeta-v mono">{{ run.harnessSettings.model || 'Harness default' }}</span></div>
-                  <div v-if="run.harnessSettings" class="agents-runmeta-cell"><span class="agents-runmeta-k">reasoning effort</span><span class="agents-runmeta-v mono">{{ run.harnessSettings.reasoningEffort || 'Harness default' }}</span></div>
-                  <div v-if="ranOnHarness" class="agents-runmeta-cell"><span class="agents-runmeta-k">ran on</span><span class="agents-runmeta-v mono">harness</span></div>
-                  <div v-if="run.object.spec.repository" class="agents-runmeta-cell"><span class="agents-runmeta-k">repository</span><span class="agents-runmeta-v mono">{{ run.object.spec.repository.repositoryRef }} @ {{ run.object.spec.repository.baseCommit.slice(0, 12) }}</span></div>
-                  <div v-if="run.object.status?.result?.commit" class="agents-runmeta-cell"><span class="agents-runmeta-k">commit</span><span class="agents-runmeta-v mono">{{ run.object.status.result.commit.slice(0, 12) }}</span></div>
-                  <div class="agents-runmeta-cell"><span class="agents-runmeta-k">started</span><span class="agents-runmeta-v"><ResourceTimestamp :value="run.startedAt || run.createdAt" label="Run started" /></span></div>
-                  <div v-if="run.finishedAt" class="agents-runmeta-cell"><span class="agents-runmeta-k">finished</span><span class="agents-runmeta-v"><ResourceTimestamp :value="run.finishedAt" label="Run finished" /></span></div>
-                  <div class="agents-runmeta-cell"><span class="agents-runmeta-k">duration</span><span class="agents-runmeta-v"><template v-if="run.durationMS">{{ fmtDuration(run.durationMS) }}</template><span v-else-if="LIVE_PHASES.has(run.phase)" class="agents-elapsed"><LoaderCircle class="k-spin" :size="13" :stroke-width="1.75" aria-hidden="true" />{{ elapsed(run) }}</span><template v-else>—</template></span></div>
-                  <div v-if="turnProgressDuration(run)" class="agents-runmeta-cell"><span class="agents-runmeta-k">total model and tool time</span><span class="agents-runmeta-v">{{ turnProgressDuration(run) }}</span></div>
-                  <div class="agents-runmeta-cell"><span class="agents-runmeta-k">usage</span><span class="agents-runmeta-v">{{ fmtTokens(run.inputTokens) }} in · {{ fmtTokens(run.outputTokens) }} out · {{ fmtUSD(run.usdMicros) }}</span></div>
+                  <div class="agents-runmeta-cell">
+                    <span class="agents-runmeta-k">Usage</span>
+                    <span class="agents-runmeta-v">{{ fmtTokens(run.inputTokens) }} in · {{ fmtTokens(run.outputTokens) }} out · {{ fmtUSD(run.usdMicros) }}</span>
+                  </div>
+                  <div class="agents-runmeta-cell">
+                    <span class="agents-runmeta-k">Started</span>
+                    <span class="agents-runmeta-v"><ResourceTimestamp :value="run.startedAt || run.createdAt" label="Run started" /></span>
+                  </div>
+                  <div v-if="run.finishedAt" class="agents-runmeta-cell">
+                    <span class="agents-runmeta-k">Finished</span>
+                    <span class="agents-runmeta-v"><ResourceTimestamp :value="run.finishedAt" label="Run finished" /></span>
+                  </div>
                 </div>
               </section>
+
+              <section class="agents-run-inspector-section" aria-labelledby="agents-run-execution-meta-heading">
+                <h2 id="agents-run-execution-meta-heading" class="agents-run-inspector-heading">Context</h2>
+                <div class="agents-runmeta">
+                  <div class="agents-runmeta-cell">
+                    <span class="agents-runmeta-k">Trigger</span>
+                    <span class="agents-runmeta-v">{{ run.trigger }} <span class="muted">({{ run.class }})</span></span>
+                  </div>
+                  <div v-if="run.harnessSettings" class="agents-runmeta-cell">
+                    <span class="agents-runmeta-k">Model</span>
+                    <span class="agents-runmeta-v">
+                      <span :class="{ mono: !!run.harnessSettings.model?.trim() }">{{ run.harnessSettings.model?.trim() || 'Default' }}</span>
+                      <span v-if="ranOnHarness" class="muted"> (harness)</span>
+                    </span>
+                  </div>
+                  <div v-if="run.harnessSettings?.reasoningEffort?.trim()" class="agents-runmeta-cell">
+                    <span class="agents-runmeta-k">Reasoning effort</span>
+                    <span class="agents-runmeta-v">{{ run.harnessSettings.reasoningEffort.trim() }}</span>
+                  </div>
+                  <div v-if="run.object.spec.delivery?.kind" class="agents-runmeta-cell">
+                    <span class="agents-runmeta-k">Delivery</span>
+                    <span class="agents-runmeta-v">
+                      {{ run.object.spec.delivery.kind }}<template v-if="run.object.spec.delivery.sourceName"> · {{ run.object.spec.delivery.sourceName }}</template>
+                      <span v-if="run.delivered" class="muted"> (delivered)</span>
+                    </span>
+                  </div>
+                  <div v-if="!run.object.spec.repository && run.object.status?.result?.commit" class="agents-runmeta-cell">
+                    <span class="agents-runmeta-k">Commit</span>
+                    <span class="agents-runmeta-v">
+                      <CopyValue :value="run.object.status.result.commit" :display-value="shortSha(run.object.status.result.commit)" :scope="runScope" label="Copy commit SHA" tooltip="Copy full commit SHA" />
+                    </span>
+                  </div>
+                </div>
+              </section>
+
               <RunLineage :api="api" :run="run.object" @navigate="emit('navigate', $event)" />
+
               <section v-if="checks.length" class="agents-run-inspector-section" aria-labelledby="agents-run-checks-heading">
-                <h2 id="agents-run-checks-heading" class="agents-runmeta-k agents-run-checks-heading">Checks</h2>
+                <h2 id="agents-run-checks-heading" class="agents-run-inspector-heading">Checks</h2>
                 <div class="agents-runmeta">
                   <div v-for="check in checks" :key="check.type" class="agents-runmeta-cell agents-run-check">
                     <span class="agents-runmeta-k">{{ check.title }}</span>
@@ -780,6 +881,29 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
               </section>
+
+              <details
+                class="agents-run-inspector-details"
+                :open="technicalIdsOpen"
+                @toggle="technicalIdsOpen = ($event.target as HTMLDetailsElement).open"
+              >
+                <summary class="agents-run-inspector-details-summary">
+                  <span>Technical IDs</span>
+                  <ChevronDown class="agents-run-inspector-chevron" :size="14" :stroke-width="1.75" aria-hidden="true" />
+                </summary>
+                <div class="agents-run-inspector-details-body">
+                  <div class="agents-runmeta">
+                    <div class="agents-runmeta-cell">
+                      <span class="agents-runmeta-k">Run ID</span>
+                      <CopyValue class="agents-run-id" :value="run.id" :scope="runScope" label="Copy run ID" />
+                    </div>
+                    <div v-if="run.trace.sessionID || run.sessionID" class="agents-runmeta-cell">
+                      <span class="agents-runmeta-k">Session</span>
+                      <CopyValue :value="run.trace.sessionID || run.sessionID || ''" :scope="runScope" label="Copy session ID" />
+                    </div>
+                  </div>
+                </div>
+              </details>
             </div>
           </aside>
         </div>

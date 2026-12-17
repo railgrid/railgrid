@@ -32,10 +32,10 @@ watch(() => [props.run.metadata.name, props.run.status?.phase], async () => {
 
 <template>
   <section v-if="parent || children.length || childrenError" class="agents-run-inspector-section" aria-labelledby="agents-run-lineage-heading" data-run-lineage>
-    <h2 id="agents-run-lineage-heading" class="agents-runmeta-k">Delegation</h2>
+    <h2 id="agents-run-lineage-heading" class="agents-run-inspector-heading">Delegation</h2>
     <div class="agents-runmeta">
       <div v-if="parent" class="agents-runmeta-cell">
-        <span class="agents-runmeta-k">handed over by</span>
+        <span class="agents-runmeta-k">Handed over by</span>
         <span class="agents-runmeta-v">
           <button class="k-dashboard-action" type="button" @click="emit('navigate', { kind: 'agent', name: parent.agentRef, tab: 'chat' })">{{ parent.agentRef }}</button>
           <template v-if="parent.name">
@@ -45,7 +45,7 @@ watch(() => [props.run.metadata.name, props.run.status?.phase], async () => {
         </span>
       </div>
       <div v-for="child in children" :key="child.metadata.name" class="agents-runmeta-cell" data-child-run>
-        <span class="agents-runmeta-k">delegated to {{ child.spec.agentRef }}</span>
+        <span class="agents-runmeta-k">Delegated to {{ child.spec.agentRef }}</span>
         <span class="agents-runmeta-v">
           <button class="k-dashboard-action mono" type="button" @click="emit('navigate', { kind: 'run', id: child.metadata.name })">{{ child.metadata.name }}</button>
           <StatusBadge :status="child.status?.phase || 'Pending'" />
