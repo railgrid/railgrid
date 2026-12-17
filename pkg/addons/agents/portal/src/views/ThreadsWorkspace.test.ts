@@ -11,6 +11,7 @@ vi.mock('@portal/portalkit/confirm', () => ({ confirmDialog: vi.fn(async () => t
 vi.mock('dompurify', () => ({ default: { addHook: () => {}, sanitize: (html: string) => html } }))
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { isSessionProjectUnlinked, syncSessionProjectFromServer } from '../projectAffinity'
+import { activateAgentWorkbenchTab, enrichWorkbenchForProject } from '../agent-workbench'
 import { resetNotificationAudioContextForTest } from '../threadNotifications'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import ThreadsWorkspace from './ThreadsWorkspace.vue'
@@ -31,7 +32,7 @@ const activeAgentSlice = workspaceSource.match(
   /const activeAgent = computed[\s\S]*?(?=\nasync function assignSessionFolder)/,
 )?.[0] ?? ''
 const navSlice = workspaceSource.match(
-  /const chatRef =[\s\S]*?(?=\nfunction selectComposeAgent)/,
+  /let preserveAnchoredOnNextNav =[\s\S]*?(?=\nfunction selectComposeAgent)/,
 )?.[0] ?? ''
 const chooseSlice = workspaceSource.match(
   /function selectComposeAgent[\s\S]*?(?=\n\/\/ ---- responsive)/,
@@ -82,20 +83,20 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
   const state = new Function(
     'computed', 'ref', 'watch',
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
-    'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport',
-    'emit', 'resolveSessionProject', 'entryTitle', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
+    'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport', 'mobileViewport',
+    'emit', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
     'draftKey', 'readChatDraft', 'writeChatDraft',
     `${compiled}
     return {
       agentFilter, filterMenuOpen, filterBtnRef, chooseAgentFilter,
-      activeAgent, activeProjectName, pendingFolder, pendingProject, sessionProjectName,
-      startNewThread, startNewProjectThread, selectComposeAgent, chatRef,
+      activeAgent, activeProjectName, activeThreadProjects, anchoredProjectName, pendingFolder, pendingProject, sessionProjectName, sessionProjects,
+      selectThread, startNewThread, startNewProjectThread, selectComposeAgent, chatRef,
     }`,
   )(
     computed, ref, watch,
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
-    defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport,
-    emit, () => '', entryTitle, takePendingProjectHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
+    defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport, ref(false),
+    emit, () => '', () => [], (list: string[]) => list, entryTitle, takePendingProjectHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
     draftKey, readChatDraft, writeChatDraft,
   )
   state.chatRef.value = chatRefValue
@@ -367,8 +368,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
 
   it('switches activeProjectName cleanly across synchronous new-thread clicks without stale pendingProject re-emit', () => {
     const openEmptyBlock = chatSource.match(/if \(!id\) \{[\s\S]*?\n  \}/)?.[0] ?? ''
-    expect(openEmptyBlock).toContain("emit('session-project', '')")
+    expect(openEmptyBlock).toContain("emitSessionProjects('', [])")
     expect(openEmptyBlock).not.toContain('props.pendingProject')
+    expect(chatSource).toContain("emit('session-project', list[0] || '')")
 
     const s = setupThreadsState()
     s.chatRefValue.startNewChat.mockImplementation(() => {
@@ -2645,5 +2647,259 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(submitMatch).toContain('if (props.name === name && sessionID.value === session)')
 
     expect(workspaceSource).toContain('@turn-status="onAgentTurnStatus"')
+  })
+
+  it('opens cited projects in the workbench preview sidepane and anchors workbench across multi-project threads', () => {
+    expect(workspaceSource).toContain(':can-open-project-in-workbench="true"')
+    expect(workspaceSource).toContain('@open-project="openProjectInWorkbench"')
+    expect(workspaceSource).toContain('@session-projects="onSessionProjects"')
+    expect(workspaceSource).toContain(':projects="activeThreadProjects"')
+    expect(workspaceSource).toContain('@select-project="selectWorkbenchProject"')
+    expect(chatSource).toContain('canOpenProjectInWorkbench?: boolean')
+    expect(chatSource).toContain("'open-project': [projectName: string]")
+    expect(chatSource).toContain(':can-open-project-in-workbench="canOpenProjectInWorkbench"')
+    expect(chatSource).toContain('@open-project="emit(\'open-project\', $event)"')
+
+    const anchorSlice = workspaceSource.match(
+      /function onSessionProject\(projectName: string\)[\s\S]*?(?=\nfunction stripProjectFromEntries)/,
+    )?.[0] ?? ''
+    expect(anchorSlice).toBeTruthy()
+    const compiledAnchor = ts.transpileModule(anchorSlice, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+
+    const anchoredProjectName = ref('chicago-weather')
+    const sessionProjectName = ref('chicago-weather')
+    const sessionProjects = ref<string[]>(['chicago-weather', 'chicago-weather-hub'])
+    const pendingProject = ref('')
+    const activeSessionID = ref('chat-1')
+    const activeEntries = ref<unknown[]>([])
+    const projectRefreshTick = ref(0)
+    const activeProjectName = computed(() => anchoredProjectName.value || sessionProjectName.value)
+    const workspaceOpen = ref(false)
+    const requestedSkill = ref<unknown>(null)
+    let skillRequestNonce = 0
+    const ensureWorkbenchSurfaceMounted = vi.fn()
+    const loadAllThreads = vi.fn(async () => {})
+    const store = {
+      project: vi.fn((name: string) => (name === 'existing-proj' ? { name } : undefined)),
+      refresh: vi.fn(async () => {}),
+    }
+    const workbench = ref(
+      enrichWorkbenchForProject(
+        {
+          tabs: [
+            { id: 'side-question:sq-1', kind: 'side-question', title: 'Side question', closeable: true, sideQuestion: { parentSessionId: 's-1', parentItemSeq: 1, draftKey: 'k' } },
+          ],
+          activeTabID: 'side-question:sq-1',
+        },
+        'preview',
+      ),
+    )
+    expect(workbench.value.activeTabID).toBe('side-question:sq-1')
+
+    const fn = new Function(
+      'pendingProject', 'anchoredProjectName', 'sessionProjectName', 'sessionProjects', 'activeProjectName',
+      'activeSessionID', 'activeEntries', 'projectRefreshTick', 'requestedSkill', 'skillRequestNonce',
+      'props', 'workbench', 'workspaceOpen', 'normalizeProjectList',
+      'openAgentWorkbenchTab', 'activateAgentWorkbenchTab', 'enrichWorkbenchForProject', 'ensureWorkbenchSurfaceMounted', 'loadAllThreads',
+      `${compiledAnchor}
+      return { onSessionProject, onSessionProjects, onProjectBound, selectWorkbenchProject, openProjectInWorkbench }`,
+    )(
+      pendingProject, anchoredProjectName, sessionProjectName, sessionProjects, activeProjectName,
+      activeSessionID, activeEntries, projectRefreshTick, requestedSkill, skillRequestNonce,
+      { store }, workbench, workspaceOpen, (list: string[]) => Array.from(new Set(list)),
+      (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
+      activateAgentWorkbenchTab, enrichWorkbenchForProject, ensureWorkbenchSurfaceMounted, loadAllThreads,
+    )
+
+    fn.openProjectInWorkbench('  chicago-weather-hub  ')
+    expect(anchoredProjectName.value).toBe('chicago-weather-hub')
+    expect(activeProjectName.value).toBe('chicago-weather-hub')
+    expect(store.project).toHaveBeenCalledWith('chicago-weather-hub')
+    expect(store.refresh).toHaveBeenCalledWith('projects')
+    expect(workbench.value.activeTabID).toBe('preview')
+    expect(workbench.value.tabs.some(t => t.id === 'preview')).toBe(true)
+    expect(workspaceOpen.value).toBe(true)
+    expect(ensureWorkbenchSurfaceMounted).toHaveBeenCalledWith('preview')
+
+    // Subsequent session-project echoes from AgentChat must NOT revert an explicit user/folder anchor.
+    fn.onSessionProject('chicago-weather')
+    fn.onSessionProjects(['chicago-weather'])
+    expect(anchoredProjectName.value).toBe('chicago-weather-hub')
+    expect(activeProjectName.value).toBe('chicago-weather-hub')
+
+    // Selecting the same thread from a different Project folder anchors the workbench to that folder's project.
+    const s = setupThreadsState({ agent: 'another-bot', threadId: 'chat-multi' })
+    s.selectThread({ agentName: 'another-bot', session: { id: 'chat-multi' } }, 'chicago-weather-hub')
+    expect(s.anchoredProjectName.value).toBe('chicago-weather-hub')
+    expect(s.activeProjectName.value).toBe('chicago-weather-hub')
+    s.selectThread({ agentName: 'another-bot', session: { id: 'chat-multi' } }, 'chicago-weather')
+    expect(s.anchoredProjectName.value).toBe('chicago-weather')
+    expect(s.activeProjectName.value).toBe('chicago-weather')
+  })
+
+  it('self-heals multi-project snapshots and preserves sibling session settings on deep links', async () => {
+    const setProjectsSlice = chatSource.match(
+      /function sameProjectArray[\s\S]*?(?=\nasync function setSessionProject\()/,
+    )?.[0] ?? ''
+    const healSlice = chatSource.match(
+      /const serverProjects = projectsFromSession\(snapshot\.session\)[\s\S]*?persistedProjectsBySession\.set\(id, boundProjects\)\n        \}/,
+    )?.[0] ?? ''
+    expect(setProjectsSlice).toBeTruthy()
+    expect(healSlice).toBeTruthy()
+
+    const compiled = ts.transpileModule(`${setProjectsSlice}\nasync function runHeal() {\n${healSlice}\n}\n`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText
+
+    const editSession = vi.fn(async (_agent: string, patch: { sessionID: string; settings: Record<string, unknown> }) => ({
+      id: patch.sessionID,
+      settings: patch.settings,
+    }))
+    const persistedProjectsBySession = new Map<string, string[]>()
+    const setSessionProjectsCache = vi.fn()
+    const emitSessionProjects = vi.fn()
+    const sessions = ref<Array<{ id: string; settings?: Record<string, unknown> }>>([])
+    const sessionID = ref('chat-3432')
+    const snapshotSession = {
+      id: 'chat-3432',
+      settings: { project: 'chicago-weather', reasoningEffortByModel: { m1: 'high' } },
+    }
+    const state = { sessionID: 'chat-3432', session: snapshotSession }
+    const chat = ref<typeof state | null>(null)
+    const snapshot = { session: snapshotSession, items: [] as unknown[] }
+
+    const normalize = (list: string[]) => {
+      const seen = new Set<string>()
+      const out: string[] = []
+      for (const item of list) {
+        const clean = item.trim()
+        if (!clean || seen.has(clean)) continue
+        seen.add(clean)
+        out.push(clean)
+      }
+      return out
+    }
+    const projectsFromSession = (s?: { settings?: Record<string, unknown> }) => {
+      if (!s?.settings) return []
+      const arr = Array.isArray(s.settings.projects)
+        ? s.settings.projects.filter((v): v is string => typeof v === 'string')
+        : []
+      const primary = typeof s.settings.project === 'string' ? s.settings.project : ''
+      return normalize([primary, ...arr])
+    }
+
+    const runner = new Function(
+      'api', 'props', 'name', 'id', 'snapshot', 'snapshotProjects', 'state', 'chat', 'sessions', 'sessionID',
+      'persistedProjectsBySession', 'projectsFromSession', 'isSessionProjectUnlinked', 'resolveSessionProjects',
+      'normalizeProjectList', 'extractProjectFromPageContext', 'setSessionProjectsCache', 'emitSessionProjects',
+      `${compiled}
+      return { runHeal, setSessionProjects }`,
+    )(
+      { cluster: 'c1', editSession },
+      { name: 'workspace-assistant', api: { cluster: 'c1', editSession } },
+      'workspace-assistant',
+      'chat-3432',
+      snapshot,
+      ['chicago-weather-hub', 'chicago-weather'],
+      state,
+      chat,
+      sessions,
+      sessionID,
+      persistedProjectsBySession,
+      projectsFromSession,
+      () => false,
+      (_c: string, _n: string, s?: { settings?: Record<string, unknown> }) => projectsFromSession(s),
+      normalize,
+      () => '',
+      setSessionProjectsCache,
+      emitSessionProjects,
+    )
+
+    await runner.runHeal()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(chat.value?.sessionID).toBe('chat-3432')
+    expect(editSession).toHaveBeenCalledTimes(1)
+    expect(editSession).toHaveBeenCalledWith('workspace-assistant', {
+      sessionID: 'chat-3432',
+      settings: {
+        project: 'chicago-weather-hub',
+        projects: ['chicago-weather-hub', 'chicago-weather'],
+        reasoningEffortByModel: { m1: 'high' },
+      },
+    })
+    expect(emitSessionProjects).toHaveBeenCalledWith('chat-3432', ['chicago-weather-hub', 'chicago-weather'])
+    expect(chatSource).toContain('const boundProjectForContext = props.activeProject?.trim()')
+    expect(workspaceSource).toContain(':active-project="activeProjectName || undefined"')
+    expect(workspaceSource).toContain(':can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName))"')
+  })
+
+  it('keeps user workbench anchor on read-only live signals and avoids stripping secondary projects on intra-group drop', () => {
+    const signalSlice = chatSource.match(
+      /if \(liveSignals\.length\) \{[\s\S]*?\n  \}/,
+    )?.[0] ?? ''
+    expect(signalSlice).toBeTruthy()
+    const normalize = (list: string[]) => {
+      const out: string[] = []
+      const seen = new Set<string>()
+      for (const raw of list) {
+        const clean = raw.trim()
+        if (!clean || seen.has(clean)) continue
+        seen.add(clean)
+        out.push(clean)
+      }
+      return out
+    }
+    const sameProjectArray = (a: readonly string[] | undefined, b: readonly string[]) =>
+      Boolean(a && a.length === b.length && a.every((v, i) => v === b[i]))
+
+    const compiledSignals = ts.transpileModule(
+      `function runSignals(liveSignals, fromSessionProjects) {\n${signalSlice}\n}`,
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    const emit = vi.fn()
+    const toast = vi.fn()
+    const setSessionProjects = vi.fn()
+    const refresh = vi.fn(async () => {})
+    const runner = new Function(
+      'id', 'props', 'normalizeProjectList', 'sameProjectArray', 'setSessionProjects', 'emit', 'toast',
+      `${compiledSignals}\nreturn { runSignals }`,
+    )(
+      'chat-1',
+      { store: { refresh } },
+      normalize,
+      sameProjectArray,
+      setSessionProjects,
+      emit,
+      toast,
+    )
+
+    // Read-only signal on another project adds it to persisted projects without emitting project-bound.
+    runner.runSignals(
+      [{ project: 'bob-loblaw', mutated: false, created: false }],
+      ['chicago-weather-hub', 'chicago-weather'],
+    )
+    expect(setSessionProjects).toHaveBeenCalledWith('chat-1', ['chicago-weather-hub', 'chicago-weather', 'bob-loblaw'])
+    expect(emit.mock.calls.some(call => call[0] === 'project-bound')).toBe(false)
+
+    // Created + mutated signals in one tick emit project-bound and toast with createdProject.
+    emit.mockClear()
+    toast.mockClear()
+    runner.runSignals(
+      [
+        { project: 'project-new', mutated: true, created: true },
+        { project: 'chicago-weather', mutated: true, created: false },
+      ],
+      ['chicago-weather'],
+    )
+    expect(toast).toHaveBeenCalledWith('ok', 'Created project "project-new" and enriched workbench.')
+    expect(emit).toHaveBeenCalledWith('project-updated', 'chicago-weather')
+
+    // Intra-folder drag drop in a secondary project folder must check resolveSessionProjects membership.
+    expect(workspaceSource).toContain("group.kind === 'project'\n    ? entryProjects.includes(group.label)")
   })
 })

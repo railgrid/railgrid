@@ -29,10 +29,16 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 )
 
-// onTurnEnd names an untitled interactive session once its first turn finishes.
-// Only completed turns ask a model for a title; failed or interrupted turns
-// fall back directly to the opening line without invoking a model.
-func (a *Adapter) onTurnEnd(_ context.Context, session assistant.Session, turn assistant.Turn) {
+// onTurnEnd names an untitled interactive session once a turn finishes if it
+// has not already been titled while running. Only completed turns ask a model
+// for a title; failed or interrupted turns fall back directly to the opening
+// line without invoking a model.
+func (a *Adapter) onTurnEnd(ctx context.Context, session assistant.Session, turn assistant.Turn) {
+	a.syncSessionProjects(ctx, session, turn)
+	a.scheduleTitle(session, turn, turn.Status == assistant.TurnCompleted)
+}
+
+func (a *Adapter) scheduleTitle(session assistant.Session, turn assistant.Turn, allowModel bool) {
 	if Background(turn.Trigger) || strings.TrimSpace(session.Title) != "" {
 		return
 	}
@@ -50,7 +56,6 @@ func (a *Adapter) onTurnEnd(_ context.Context, session assistant.Session, turn a
 	a.titleWG.Add(1)
 	a.titleMu.Unlock()
 
-	allowModel := turn.Status == assistant.TurnCompleted
 	go func() {
 		defer func() {
 			a.titleMu.Lock()

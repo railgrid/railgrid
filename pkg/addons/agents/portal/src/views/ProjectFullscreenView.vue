@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { AppWindow, RefreshCw, Share2 } from 'lucide-vue-next'
+import { AppWindow, ExternalLink, MessageSquarePlus, RefreshCw, Share2 } from 'lucide-vue-next'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import { ensureAgentUIStyles } from '@portal/agentkit/styles'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
@@ -9,6 +9,7 @@ import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import type { ApiClient } from '../api'
 import { projectStatusTag } from '../projectsApi'
+import { offerPendingProjectHandoff } from '../projectAffinity'
 import { pathFor, type ProjectRouteTab, type Route } from '../routes'
 import type { AppStore } from '../store'
 import { useStoreRevision } from '../vue/runtime'
@@ -55,6 +56,14 @@ const shareOpen = ref(false)
 watch(canShowPreview, ok => {
   if (!ok) shareOpen.value = false
 })
+
+const openInNewTabURL = computed(() => (canShowPreview.value ? previewStatus.value.previewURL.trim() : ''))
+
+function startConversation(): void {
+  if (!canShowPreview.value) return
+  offerPendingProjectHandoff(props.api.cluster, props.name)
+  emit('navigate', { kind: 'threads' })
+}
 
 function reloadPreview(): void {
   refreshTick.value++
@@ -104,6 +113,38 @@ watch(
       </div>
 
       <div class="agents-project-header__actions">
+        <button
+          type="button"
+          class="agents-project-header__action-btn"
+          :disabled="!canShowPreview"
+          title="Start a conversation with Agents about this project"
+          aria-label="Chat with Agents"
+          @click="startConversation"
+        >
+          <MessageSquarePlus :size="14" :stroke-width="1.75" aria-hidden="true" />
+          <span class="agents-project-header__action-label">Chat with Agents</span>
+        </button>
+        <a
+          v-if="openInNewTabURL"
+          :href="openInNewTabURL"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="agents-project-header__icon-btn"
+          title="Open in new tab"
+          aria-label="Open in new tab"
+        >
+          <ExternalLink :size="15" :stroke-width="1.75" aria-hidden="true" />
+        </a>
+        <button
+          v-else
+          type="button"
+          class="agents-project-header__icon-btn"
+          disabled
+          title="Open in new tab"
+          aria-label="Open in new tab"
+        >
+          <ExternalLink :size="15" :stroke-width="1.75" aria-hidden="true" />
+        </button>
         <button
           type="button"
           class="agents-project-header__icon-btn"

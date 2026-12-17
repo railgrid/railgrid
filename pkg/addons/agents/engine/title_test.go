@@ -309,23 +309,14 @@ func TestSessionTitleFallsBackToFirstLineOnInvalidModelReply(t *testing.T) {
 	}
 }
 
-func TestSessionTitlePreservesManualAndConcurrentRenames(t *testing.T) {
+func TestSessionTitleGeneratesWhileFirstTurnIsStillActive(t *testing.T) {
 	a := agent(nil)
 	f := newFixture(t, a)
 	f.model.script(
-		text("Hello there."),
 		toolCall("c-ask", "ask_user", `{"question":"Proceed?"}`),
-		text("Completed after confirm."),
-		text("Running check."),
+		text("Done."),
 	)
-
-	tm := &scriptTitleModel{
-		blocking: true,
-		started:  make(chan struct{}),
-		release:  make(chan struct{}),
-		done:     make(chan struct{}, 2),
-		replies:  []string{"Model Suggested Title Here"},
-	}
+	tm := &scriptTitleModel{replies: []string{"Active Turn Title Summary"}}
 	adapter, turns := startAdapterForTitleTest(t, f, tm)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -333,38 +324,23 @@ func TestSessionTitlePreservesManualAndConcurrentRenames(t *testing.T) {
 	scope := scopeOf(a)
 	viewer := assistant.Viewer{User: "alice"}
 
-	// 1. Explicit title on create-session never triggers TitleModel.
-	titled, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{Title: "Manual Name"})
+	sess, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t1, err := adapter.Engine().StartTurn(ctx, scope, viewer, titled.ID, assistantengine.TurnRequest{
-		Content: "Hello helper", ClientRequestID: "t-title-keep",
+	turn, err := adapter.Engine().StartTurn(ctx, scope, viewer, sess.ID, assistantengine.TurnRequest{
+		Content:         "Audit active workload health",
+		ClientRequestID: "t-title-active",
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	waitTurnSettled(t, ctx, turns, t1.ID)
-	if calls := tm.recorded(); len(calls) != 0 {
-		t.Fatalf("expected 0 title model calls when already titled, got %d", len(calls))
 	}
 
-	// 2. Manual rename while a turn is running/parked skips TitleModel completely.
-	midTurn, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tMid, err := adapter.Engine().StartTurn(ctx, scope, viewer, midTurn.ID, assistantengine.TurnRequest{
-		Content: "Check live nodes", ClientRequestID: "t-title-mid",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	var req assistant.Request
 	for {
-		cur, gerr := turns.GetTurn(ctx, fakes.Cluster, tMid.ID)
+		cur, gerr := turns.GetTurn(ctx, fakes.Cluster, turn.ID)
 		if gerr == nil && cur.Status == assistant.TurnWaiting {
-			snap, serr := adapter.Engine().Snapshot(ctx, scope, viewer, midTurn.ID, assistantstore.ListOptions{})
+			snap, serr := adapter.Engine().Snapshot(ctx, scope, viewer, sess.ID, assistantstore.ListOptions{})
 			if serr == nil && len(snap.Requests) > 0 {
 				req = snap.Requests[0]
 				break
@@ -376,55 +352,205 @@ func TestSessionTitlePreservesManualAndConcurrentRenames(t *testing.T) {
 		case <-time.After(15 * time.Millisecond):
 		}
 	}
-	midTitle := "Renamed Mid Turn"
-	if _, err := adapter.Engine().EditSession(ctx, scope, viewer, midTurn.ID, assistantstore.SessionUpdate{Title: &midTitle}); err != nil {
+
+	// Title must be summarized and emitted while Turn 1 is still active (waiting).
+	waitSessionTitle(t, ctx, adapter, scope, viewer, sess.ID, "Active Turn Title Summary")
+
+	events, err := turns.ListEvents(ctx, fakes.Cluster, sess.ID, 0, 100)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adapter.Engine().Respond(ctx, scope, viewer, midTurn.ID, req.ID, assistantengine.Response{Answer: "Yes"}); err != nil {
-		t.Fatal(err)
+	var sawUpdated bool
+	for _, ev := range events {
+		if ev.Type == assistant.EventSessionUpdated {
+			var payload struct {
+				Session assistant.Session `json:"session"`
+			}
+			if err := json.Unmarshal(ev.Data, &payload); err == nil && payload.Session.Title == "Active Turn Title Summary" {
+				sawUpdated = true
+			}
+		}
 	}
-	waitTurnSettled(t, ctx, turns, tMid.ID)
-	if calls := tm.recorded(); len(calls) != 0 {
-		t.Fatalf("expected 0 title model calls when renamed mid-turn, got %d", len(calls))
+	if !sawUpdated {
+		t.Fatalf("expected %s event while turn active; events=%+v", assistant.EventSessionUpdated, events)
 	}
 
-	// 3. Concurrent rename while TitleModel is generating wins cleanly.
-	untitled, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
-	if err != nil {
+	if _, err := adapter.Engine().Respond(ctx, scope, viewer, sess.ID, req.ID, assistantengine.Response{Answer: "Yes"}); err != nil {
 		t.Fatal(err)
 	}
-	t2, err := adapter.Engine().StartTurn(ctx, scope, viewer, untitled.ID, assistantengine.TurnRequest{
-		Content: "Check worker restarts", ClientRequestID: "concurrent-1",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-tm.started:
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for TitleModel.Generate to start")
-	}
-	manual := "User Renamed This"
-	if _, err := adapter.Engine().EditSession(ctx, scope, viewer, untitled.ID, assistantstore.SessionUpdate{Title: &manual}); err != nil {
-		t.Fatal(err)
-	}
-	close(tm.release)
-	waitTurnSettled(t, ctx, turns, t2.ID)
-	select {
-	case <-tm.done:
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for TitleModel.Generate to return")
-	}
+	waitTurnSettled(t, ctx, turns, turn.ID)
 	adapter.Close()
 
-	// Verify against store directly after Close so in-flight titling has finished.
-	gotSess, err := turns.GetSession(ctx, scope, viewer, untitled.ID)
-	if err != nil {
-		t.Fatal(err)
+	if calls := tm.recorded(); len(calls) != 1 {
+		t.Fatalf("title calls = %d, want 1 (onTurnEnd must not re-title)", len(calls))
 	}
-	if gotSess.Title != manual {
-		t.Fatalf("session title = %q, want concurrent user rename %q", gotSess.Title, manual)
-	}
+}
+
+func TestSessionTitlePreservesManualAndConcurrentRenames(t *testing.T) {
+	t.Run("explicit title on create skips TitleModel", func(t *testing.T) {
+		a := agent(nil)
+		f := newFixture(t, a)
+		f.model.script(text("Hello there."))
+		tm := &scriptTitleModel{replies: []string{"Model Suggested Title Here"}}
+		adapter, turns := startAdapterForTitleTest(t, f, tm)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		scope := scopeOf(a)
+		viewer := assistant.Viewer{User: "alice"}
+
+		titled, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{Title: "Manual Name"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t1, err := adapter.Engine().StartTurn(ctx, scope, viewer, titled.ID, assistantengine.TurnRequest{
+			Content: "Hello helper", ClientRequestID: "t-title-keep",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitTurnSettled(t, ctx, turns, t1.ID)
+		adapter.Close()
+		if calls := tm.recorded(); len(calls) != 0 {
+			t.Fatalf("expected 0 title model calls when already titled, got %d", len(calls))
+		}
+	})
+
+	t.Run("manual rename while parked preserves rename across in-flight titling and turn end", func(t *testing.T) {
+		a := agent(nil)
+		f := newFixture(t, a)
+		f.model.script(
+			toolCall("c-ask", "ask_user", `{"question":"Proceed?"}`),
+			text("Completed after confirm."),
+		)
+		tm := &scriptTitleModel{
+			blocking: true,
+			started:  make(chan struct{}),
+			release:  make(chan struct{}),
+			done:     make(chan struct{}, 1),
+			replies:  []string{"Model Suggested Title Here"},
+		}
+		adapter, turns := startAdapterForTitleTest(t, f, tm)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		scope := scopeOf(a)
+		viewer := assistant.Viewer{User: "alice"}
+
+		midTurn, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tMid, err := adapter.Engine().StartTurn(ctx, scope, viewer, midTurn.ID, assistantengine.TurnRequest{
+			Content: "Check live nodes", ClientRequestID: "t-title-mid",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-tm.started:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for TitleModel.Generate to start")
+		}
+		var req assistant.Request
+		for {
+			cur, gerr := turns.GetTurn(ctx, fakes.Cluster, tMid.ID)
+			if gerr == nil && cur.Status == assistant.TurnWaiting {
+				snap, serr := adapter.Engine().Snapshot(ctx, scope, viewer, midTurn.ID, assistantstore.ListOptions{})
+				if serr == nil && len(snap.Requests) > 0 {
+					req = snap.Requests[0]
+					break
+				}
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for ask_user park")
+			case <-time.After(15 * time.Millisecond):
+			}
+		}
+		midTitle := "Renamed Mid Turn"
+		if _, err := adapter.Engine().EditSession(ctx, scope, viewer, midTurn.ID, assistantstore.SessionUpdate{Title: &midTitle}); err != nil {
+			t.Fatal(err)
+		}
+		close(tm.release)
+		select {
+		case <-tm.done:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for TitleModel.Generate to return")
+		}
+		if _, err := adapter.Engine().Respond(ctx, scope, viewer, midTurn.ID, req.ID, assistantengine.Response{Answer: "Yes"}); err != nil {
+			t.Fatal(err)
+		}
+		waitTurnSettled(t, ctx, turns, tMid.ID)
+		adapter.Close()
+
+		gotSess, err := turns.GetSession(ctx, scope, viewer, midTurn.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotSess.Title != midTitle {
+			t.Fatalf("session title = %q, want mid-turn rename %q", gotSess.Title, midTitle)
+		}
+		if calls := tm.recorded(); len(calls) != 1 {
+			t.Fatalf("expected 1 title model call total, got %d", len(calls))
+		}
+	})
+
+	t.Run("concurrent rename while generating wins cleanly", func(t *testing.T) {
+		a := agent(nil)
+		f := newFixture(t, a)
+		f.model.script(text("Running check."))
+		tm := &scriptTitleModel{
+			blocking: true,
+			started:  make(chan struct{}),
+			release:  make(chan struct{}),
+			done:     make(chan struct{}, 1),
+			replies:  []string{"Model Suggested Title Here"},
+		}
+		adapter, turns := startAdapterForTitleTest(t, f, tm)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		scope := scopeOf(a)
+		viewer := assistant.Viewer{User: "alice"}
+
+		untitled, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t2, err := adapter.Engine().StartTurn(ctx, scope, viewer, untitled.ID, assistantengine.TurnRequest{
+			Content: "Check worker restarts", ClientRequestID: "concurrent-1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-tm.started:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for TitleModel.Generate to start")
+		}
+		manual := "User Renamed This"
+		if _, err := adapter.Engine().EditSession(ctx, scope, viewer, untitled.ID, assistantstore.SessionUpdate{Title: &manual}); err != nil {
+			t.Fatal(err)
+		}
+		close(tm.release)
+		waitTurnSettled(t, ctx, turns, t2.ID)
+		select {
+		case <-tm.done:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for TitleModel.Generate to return")
+		}
+		adapter.Close()
+
+		// Verify against store directly after Close so in-flight titling has finished.
+		gotSess, err := turns.GetSession(ctx, scope, viewer, untitled.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotSess.Title != manual {
+			t.Fatalf("session title = %q, want concurrent user rename %q", gotSess.Title, manual)
+		}
+	})
 }
 
 func TestSessionTitleFallsBackToPrimaryModelOnTransientError(t *testing.T) {

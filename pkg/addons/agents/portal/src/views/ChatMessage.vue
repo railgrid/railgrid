@@ -43,7 +43,7 @@ import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, ty
 import { attachCodeCopy, renderAssistantReply } from '../vue/chat'
 import AIResourceReferences from '@portal/agentkit/AIResourceReferences.vue'
 import { stripResourceCitations, type CitedResource, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
-import { followAddonTarget } from '@portal/addons/addonLinks'
+import { followAddonTarget, isPlainClick } from '@portal/addons/addonLinks'
 import { splitPageContext } from '@portal/addons/pageContext'
 import { formatToolLabel } from '../toolLabel'
 
@@ -73,16 +73,19 @@ const props = withDefaults(defineProps<{
   appTheme?: 'light' | 'dark'
   /** Enables "Open in Workbench" on inline Generative UI widgets. */
   canOpenUiInWorkbench?: boolean
+  /** Enables opening cited App Studio projects in the workbench sidepane. */
+  canOpenProjectInWorkbench?: boolean
   /** Enables opening a hovered inline skill in the Skills workbench. */
   canOpenSkill?: boolean
   /** Known subagents in the active session for conversation:// link resolution. */
   subagents?: readonly SubagentCall[]
-}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, canOpenUiInWorkbench: false, canOpenSkill: false, subagents: () => [] })
+}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenSkill: false, subagents: () => [] })
 const emit = defineEmits<{
   approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply }]
   'view-run': [runID: string]
   recovery: [target: FailureRecoveryTarget]
   'open-ui': [ui: ToolUI]
+  'open-project': [projectName: string]
   'open-skill': [skillID: string]
   'open-subagent': [subagentID: string]
 }>()
@@ -430,8 +433,20 @@ const commentaryRendered = computed(() => {
 })
 
 // A citation opens the add-on page that shows the object, through the
-// console's router; a modified click is the browser's (a new tab).
+// console's router; plain clicks on project citations open the workbench
+// preview when available, while modified clicks still open in a new tab.
+function isProjectCitation(reference: CitedResource): boolean {
+  return reference.object.group === 'apps.ai.railgrid.ai'
+    && reference.object.resource === 'projects'
+    && Boolean(reference.object.name?.trim())
+}
+
 function openCitation(reference: CitedResource, event: MouseEvent): void {
+  if (props.canOpenProjectInWorkbench && isProjectCitation(reference) && isPlainClick(event)) {
+    event.preventDefault()
+    emit('open-project', reference.object.name.trim())
+    return
+  }
   followAddonTarget(props.resourceCitations?.ctx, reference.target, event)
 }
 function onBodyClick(event: MouseEvent): void {

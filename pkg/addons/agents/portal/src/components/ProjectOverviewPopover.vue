@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AppWindow,
   ArrowUpRight,
+  Check,
   Plus,
   Share2,
   SquareMenu,
@@ -14,11 +15,14 @@ import { projectStatusTag, type ProjectSummary } from '../projectsApi'
 const props = defineProps<{
   projectName: string
   project?: ProjectSummary
+  projects?: ReadonlyArray<{ name: string; project?: ProjectSummary }>
   allowNewThread?: boolean
+  canUnlink?: boolean
 }>()
 
 const emit = defineEmits<{
   'open-project': []
+  'select-project': [projectName: string]
   share: []
   unlink: []
   'new-thread': []
@@ -32,6 +36,11 @@ const panelStyle = ref<Record<string, string>>({})
 
 const displayTitle = computed(() => props.project?.displayName?.trim() || props.projectName)
 const showSlug = computed(() => Boolean(props.project?.displayName?.trim() && props.project.displayName.trim() !== props.projectName))
+const projectChoices = computed(() => {
+  if (props.projects?.length) return props.projects
+  return props.projectName ? [{ name: props.projectName, project: props.project }] : []
+})
+const hasMultipleProjects = computed(() => projectChoices.value.length > 1)
 const statusTag = computed(() => projectStatusTag(props.project ?? {}))
 const statusTone = computed<'success' | 'warning' | 'muted'>(() => statusTag.value.tone === 'neutral' ? 'muted' : statusTag.value.tone)
 
@@ -64,6 +73,13 @@ function toggle(): void {
 function onOpenProject(): void {
   close()
   emit('open-project')
+}
+
+function onSelectProject(name: string): void {
+  close()
+  if (name && name !== props.projectName) {
+    emit('select-project', name)
+  }
 }
 
 function onShare(): void {
@@ -142,7 +158,7 @@ onBeforeUnmount(() => {
       class="agents-overview-toggle"
       :aria-expanded="open ? 'true' : 'false'"
       aria-haspopup="dialog"
-      title="Toggle Project Overview"
+      :title="`Project overview: ${displayTitle}`"
       aria-label="Toggle Project Overview"
       @click="toggle"
     >
@@ -179,6 +195,22 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
+          <div v-if="hasMultipleProjects" class="agents-overview-panel__section">
+            <div class="agents-overview-panel__section-label">Projects in this thread</div>
+            <button
+              v-for="item in projectChoices"
+              :key="item.name"
+              type="button"
+              class="agents-overview-panel__row"
+              :class="{ 'is-active': item.name === projectName }"
+              @click="onSelectProject(item.name)"
+            >
+              <AppWindow :size="14" :stroke-width="1.75" aria-hidden="true" />
+              <span class="agents-overview-panel__row-label">{{ item.project?.displayName?.trim() || item.name }}</span>
+              <Check v-if="item.name === projectName" :size="13" :stroke-width="2" class="agents-overview-panel__row-trail" aria-hidden="true" />
+            </button>
+          </div>
+
           <div class="agents-overview-panel__section">
             <button type="button" class="agents-overview-panel__row" @click="onShare">
               <Share2 :size="14" :stroke-width="1.75" aria-hidden="true" />
@@ -188,7 +220,7 @@ onBeforeUnmount(() => {
               <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
               <span class="agents-overview-panel__row-label">New thread in project</span>
             </button>
-            <button type="button" class="agents-overview-panel__row agents-overview-panel__row--danger" @click="onUnlink">
+            <button v-if="canUnlink !== false" type="button" class="agents-overview-panel__row agents-overview-panel__row--danger" @click="onUnlink">
               <Unlink :size="14" :stroke-width="1.75" aria-hidden="true" />
               <span class="agents-overview-panel__row-label">Unlink from thread</span>
             </button>

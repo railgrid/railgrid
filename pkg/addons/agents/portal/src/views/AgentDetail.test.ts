@@ -29,7 +29,9 @@ describe('AgentDetail thread preservation across workbench tab switches', () => 
     })
     const activeSessionID = ref('chat-123')
     const pendingProject = ref('')
+    const anchoredProjectName = ref('')
     const sessionProjectName = ref('')
+    const sessionProjects = ref<string[]>([])
     const projectRefreshTick = ref(0)
     const workspaceOpen = ref(true)
     const workbenchExplicitlyOpened = ref(true)
@@ -39,27 +41,35 @@ describe('AgentDetail thread preservation across workbench tab switches', () => 
 
     const state = new Function(
       'ref', 'watch', 'props', 'activeSessionID', 'pendingProject',
-      'sessionProjectName', 'projectRefreshTick',
+      'anchoredProjectName', 'sessionProjectName', 'sessionProjects', 'projectRefreshTick',
       'workspaceOpen', 'workbenchExplicitlyOpened',
       'navigate', 'chatView', 'resolveProjectEntryThread',
       `${compiled}
       return { resolvedInitialThreadID, closeWorkbench }`,
     )(
       ref, watch, props, activeSessionID, pendingProject,
-      sessionProjectName, projectRefreshTick,
+      anchoredProjectName, sessionProjectName, sessionProjects, projectRefreshTick,
       workspaceOpen, workbenchExplicitlyOpened,
       navigate, chatView, resolveProjectEntryThread,
     )
 
     expect(state.resolvedInitialThreadID.value).toBe('chat-123')
+    expect(detailSource).toContain(':can-open-project-in-workbench="true"')
+    expect(detailSource).toContain('@open-project="openProjectInWorkbench"')
 
-    // Expanding/switching to Config drops threadId from the route, which must NOT clear the active thread.
+    // Expanding/switching to Config drops threadId from the route, which must NOT clear the active thread or project anchor.
+    anchoredProjectName.value = 'chicago-weather-hub'
+    sessionProjectName.value = 'chicago-weather'
+    sessionProjects.value = ['chicago-weather', 'chicago-weather-hub']
     props.tab = 'config'
     props.threadId = undefined
     await Promise.resolve()
     expect(state.resolvedInitialThreadID.value).toBe('chat-123')
+    expect(anchoredProjectName.value).toBe('chicago-weather-hub')
+    expect(sessionProjectName.value).toBe('chicago-weather')
+    expect(sessionProjects.value).toEqual(['chicago-weather', 'chicago-weather-hub'])
 
-    // Closing the workbench navigates back to chat WITH the active threadID.
+    // Closing the workbench navigates back to chat WITH the active threadID and keeps the project anchor.
     state.closeWorkbench()
     expect(navigate).toHaveBeenCalledWith({
       kind: 'agent',
@@ -67,11 +77,23 @@ describe('AgentDetail thread preservation across workbench tab switches', () => 
       tab: 'chat',
       threadID: 'chat-123',
     })
+    props.tab = 'chat'
+    props.threadId = 'chat-123'
+    await Promise.resolve()
+    expect(anchoredProjectName.value).toBe('chicago-weather-hub')
 
     // Explicitly returning to chat with no threadId clears resolvedInitialThreadID (+ New thread).
     props.tab = 'chat'
     props.threadId = undefined
     await Promise.resolve()
     expect(state.resolvedInitialThreadID.value).toBeUndefined()
+
+    // Switching to another thread clears any previous thread's anchored project.
+    props.threadId = 'chat-456'
+    await Promise.resolve()
+    anchoredProjectName.value = 'chicago-weather-hub'
+    props.threadId = 'chat-789'
+    await Promise.resolve()
+    expect(anchoredProjectName.value).toBe('')
   })
 })

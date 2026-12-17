@@ -40,6 +40,7 @@ import (
 	"testing"
 	"time"
 
+	einomodel "github.com/cloudwego/eino/components/model"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -76,6 +77,7 @@ import (
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 	assistantpostgres "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres/pgtest"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/dispatch"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
@@ -360,6 +362,9 @@ func newFixture(t *testing.T, a *agentsv1alpha1.Agent) *fixture {
 				f.harnessConfigs <- cfg
 				return nil, errors.New("the fake runner is not there")
 			}}),
+		},
+		TitleModel: func(context.Context, resolve.Settings) (einomodel.BaseChatModel, error) {
+			return nil, errors.New("title model disabled in fixture")
 		},
 	})
 	if err != nil {

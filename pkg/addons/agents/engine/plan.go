@@ -74,7 +74,11 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 	}
 	ws := tools.Workspace{Cluster: scope.Cluster, Owner: tp.Agent, Reader: tp.Workspace, Authorizer: a.hooks.Identities}
 	if tp.Runtime == agentsv1alpha1.RuntimeHarness {
-		return a.harnessPlan(ctx, ws, tp, tc)
+		plan, err := a.harnessPlan(ctx, ws, tp, tc)
+		if err == nil {
+			a.scheduleTitle(tc.Session, tc.Turn, false)
+		}
+		return plan, err
 	}
 	if a.runtimes[modelruntime.Name] == nil {
 		return assistantengine.Plan{}, errors.New("this add-on has no model runtime")
@@ -204,6 +208,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 	if extra.approver != nil {
 		plan.Approver = extra.approver(plan.Approver)
 	}
+	a.scheduleTitle(tc.Session, tc.Turn, true)
 	return plan, nil
 }
 

@@ -8,9 +8,13 @@ import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { toast } from '@portal/portalkit/toast'
 import type { ApiClient } from '../../api'
 import {
+  describeProjectAuthentication,
+  getProjectAuthentication,
   getPromotion,
   listReleases,
   promoteProject,
+  setProjectAuthentication,
+  type ProjectAuthentication,
   type ProjectPromotion,
   type ProjectRelease,
 } from '../../projectsApi'
@@ -21,17 +25,32 @@ const emit = defineEmits<{ 'open-share': []; promoted: [] }>()
 
 const loading = ref(false)
 const promoting = ref(false)
+const togglingAuth = ref(false)
 const error = ref('')
+const authError = ref('')
 const promotion = ref<ProjectPromotion | null>(null)
 const releases = ref<ProjectRelease[]>([])
+const authentication = ref<ProjectAuthentication | null>(null)
 const copiedURL = ref(false)
 
 let loadSerial = 0
+let authSerial = 0
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 
 const productionURL = computed(() => promotion.value?.production?.url || promotion.value?.production?.outputs?.url || '')
 const latestRelease = computed(() => releases.value.find(r => r.live) || releases.value[0] || null)
 const hasEdgeCapability = computed(() => promotion.value?.edgeAvailable === true || Boolean(promotion.value?.customDomain))
+
+const authView = computed(() =>
+  describeProjectAuthentication(authentication.value, {
+    loading: loading.value,
+    error: authError.value,
+    toggling: togglingAuth.value,
+  }),
+)
+const authBadge = computed(() => authView.value.badge)
+const authSubtitle = computed(() => authView.value.subtitle)
+const canToggleAuth = computed(() => authView.value.canToggle)
 
 function releaseTone(rel: ProjectRelease): 'success' | 'warning' | 'muted' {
   if (rel.live || rel.status?.toLowerCase() === 'ready' || rel.status?.toLowerCase() === 'live') return 'success'
@@ -61,17 +80,26 @@ async function load(): Promise<void> {
   if (!props.projectName) return
   const targetProject = props.projectName
   const serial = ++loadSerial
+  const currentAuthSerial = ++authSerial
   loading.value = true
   error.value = ''
+  authError.value = ''
   try {
-    const [promoRes, relRes] = await Promise.allSettled([
+    const [promoRes, relRes, authRes] = await Promise.allSettled([
       getPromotion(props.api.ctx, targetProject),
       listReleases(props.api.ctx, targetProject),
+      getProjectAuthentication(props.api.ctx, targetProject),
     ])
     if (serial !== loadSerial || props.projectName !== targetProject) return
     if (promoRes.status === 'fulfilled') promotion.value = promoRes.value
     else error.value = promoRes.reason instanceof Error ? promoRes.reason.message : 'Publishing status unavailable.'
     if (relRes.status === 'fulfilled') releases.value = relRes.value
+    if (authRes.status === 'fulfilled') {
+      if (currentAuthSerial === authSerial) authentication.value = authRes.value
+    } else if (currentAuthSerial === authSerial) {
+      authentication.value = null
+      authError.value = authRes.reason instanceof Error ? authRes.reason.message : 'Could not load Railgrid Auth status.'
+    }
   } finally {
     if (serial === loadSerial && props.projectName === targetProject) {
       loading.value = false
@@ -98,12 +126,39 @@ async function deployProduction(): Promise<void> {
   }
 }
 
+async function toggleAuthentication(): Promise<void> {
+  const targetProject = props.projectName
+  if (!targetProject || !authentication.value || togglingAuth.value) return
+  const nextEnabled = !authentication.value.enabled
+  if (nextEnabled && !authentication.value.supported) return
+  const currentAuthSerial = ++authSerial
+  togglingAuth.value = true
+  try {
+    const res = await setProjectAuthentication(props.api.ctx, targetProject, nextEnabled)
+    if (currentAuthSerial === authSerial && props.projectName === targetProject) {
+      authentication.value = res
+      authError.value = ''
+    }
+    toast('ok', res.enabled ? 'Railgrid Auth enabled. Runtime is updating.' : 'Railgrid Auth disabled.')
+  } catch (err) {
+    toast('error', err instanceof Error ? err.message : 'Could not update Railgrid Auth.')
+  } finally {
+    if (props.projectName === targetProject) {
+      togglingAuth.value = false
+    }
+  }
+}
+
 watch(() => props.projectName, () => {
   loadSerial++
+  authSerial++
   loading.value = false
+  togglingAuth.value = false
   error.value = ''
+  authError.value = ''
   promotion.value = null
   releases.value = []
+  authentication.value = null
   copiedURL.value = false
 })
 
@@ -197,10 +252,11 @@ onBeforeUnmount(() => {
           </li>
         </ul>
       </AgentsWorkbenchSection>
+    </template>
 
       <AgentsWorkbenchSection
         title="Access &amp; custom domains"
-        description="Authentication enforcement and edge hostname routing for production traffic."
+        :description="`Authentication enforcement and edge hostname routing for ${projectName}.`"
       >
         <template #actions>
           <button type="button" class="k-btn k-btn--ghost" @click="emit('open-share')">Manage access</button>
@@ -210,12 +266,22 @@ onBeforeUnmount(() => {
           <div class="agents-project-kv__row">
             <div>
               <strong>Railgrid Auth (SSO)</strong>
-              <p class="muted agents-kv-sub">Require workspace sign-in before serving routes.</p>
+              <p class="muted agents-kv-sub">{{ authSubtitle }}</p>
             </div>
-            <StatusBadge
-              :status="promotion?.railgridAuth === false ? 'OFF' : 'ENABLED'"
-              :tone="promotion?.railgridAuth === false ? 'muted' : 'success'"
-            />
+            <div class="agents-project-kv__controls">
+              <StatusBadge :status="authBadge.label" :tone="authBadge.tone" />
+              <button
+                v-if="authentication"
+                type="button"
+                class="k-btn k-btn--sm"
+                :class="authentication.enabled ? 'k-btn--ghost' : 'k-btn--primary'"
+                :disabled="!canToggleAuth"
+                @click="toggleAuthentication"
+              >
+                <Loader2 v-if="togglingAuth" class="k-spin" :size="13" aria-hidden="true" />
+                <span>{{ togglingAuth ? 'Saving…' : authentication.enabled ? 'Disable' : 'Enable' }}</span>
+              </button>
+            </div>
           </div>
 
           <div v-if="hasEdgeCapability" class="agents-project-kv__row">
@@ -234,6 +300,5 @@ onBeforeUnmount(() => {
           message="Internal production deploys work without Edges. Enable the Edges capability to bind custom hostnames and public TLS."
         />
       </AgentsWorkbenchSection>
-    </template>
   </AIWorkbenchPane>
 </template>

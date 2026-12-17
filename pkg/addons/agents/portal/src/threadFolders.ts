@@ -2,7 +2,7 @@
 // empty folder creation and pure chronological / grouped-by-folder sorting.
 
 import { ref } from 'vue'
-import { resolveSessionProject } from './projectAffinity'
+import { resolveSessionProjects } from './projectAffinity'
 import type { ThreadGroupBy, ThreadSortBy } from './threadSidebarPrefs'
 import { sessionLabel, type Session } from './types'
 
@@ -273,7 +273,12 @@ export function groupAggregateThreadsByMode(
   cluster: string,
   customFolders: readonly string[],
   mode: ThreadGroupBy,
-  options: { includeEmptyFolders?: boolean; sortBy?: ThreadSortBy; manualOrder?: ThreadManualOrderMap } = {},
+  options: {
+    includeEmptyFolders?: boolean
+    workspaceProjects?: readonly string[]
+    sortBy?: ThreadSortBy
+    manualOrder?: ThreadManualOrderMap
+  } = {},
 ): ThreadFolderGroup[] {
   let groups: ThreadFolderGroup[]
   if (mode === 'none') {
@@ -336,9 +341,15 @@ export function groupAggregateThreads(
   threads: readonly AggregateThread[],
   cluster: string,
   customFolders: readonly string[],
-  options: { includeEmptyFolders?: boolean } = {},
+  options: { includeEmptyFolders?: boolean; workspaceProjects?: readonly string[] } = {},
 ): ThreadFolderGroup[] {
   const projectMap = new Map<string, AggregateThread[]>()
+  if (options.includeEmptyFolders && options.workspaceProjects?.length) {
+    for (const rawProject of options.workspaceProjects) {
+      const clean = rawProject.trim()
+      if (clean && !projectMap.has(clean)) projectMap.set(clean, [])
+    }
+  }
   const folderMap = new Map<string, AggregateThread[]>()
   for (const name of customFolders) {
     const clean = name.trim()
@@ -347,11 +358,13 @@ export function groupAggregateThreads(
   const ungrouped: AggregateThread[] = []
 
   for (const entry of threads) {
-    const project = resolveSessionProject(cluster, entry.agentName, entry.session)
-    if (project) {
-      const list = projectMap.get(project) ?? []
-      list.push(entry)
-      projectMap.set(project, list)
+    const projects = resolveSessionProjects(cluster, entry.agentName, entry.session)
+    if (projects.length > 0) {
+      for (const project of projects) {
+        const list = projectMap.get(project) ?? []
+        list.push(entry)
+        projectMap.set(project, list)
+      }
       continue
     }
     const folder = resolveSessionFolder(cluster, entry.agentName, entry.session)

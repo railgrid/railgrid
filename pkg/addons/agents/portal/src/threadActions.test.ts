@@ -69,6 +69,7 @@ describe('threadActions helpers', () => {
       { kind: 'project', name: 'dog-club' },
     )).toEqual({
       project: 'dog-club',
+      projects: ['dog-club'],
       reasoningEffortByModel: { 'gpt-6-luna': 'high' },
     })
 

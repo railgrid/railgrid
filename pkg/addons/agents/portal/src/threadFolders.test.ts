@@ -257,4 +257,25 @@ describe('threadFolders', () => {
     expect(readThreadManualOrder('c-order', 'u-1')).toEqual({})
     expect(globalThis.localStorage.getItem('railgrid:agents:threads:manual-order:c-order:u-1')).toBeNull()
   })
+
+  it('places multi-project threads in every project folder they belong to and seeds workspaceProjects', () => {
+    const items: AggregateThread[] = [
+      entry('chat-weather', {
+        settings: {
+          project: 'chicago-weather-hub',
+          projects: ['chicago-weather-hub', 'chicago-weather'],
+        },
+      }),
+    ]
+
+    const grouped = groupAggregateThreads(items, 'c-multi', [], {
+      includeEmptyFolders: true,
+      workspaceProjects: ['bob-loblaw-app', 'chicago-weather', 'chicago-weather-hub'],
+    })
+    expect(grouped.map(g => [g.kind, g.label, g.items.map(i => i.session.id)])).toEqual([
+      ['project', 'bob-loblaw-app', []],
+      ['project', 'chicago-weather', ['chat-weather']],
+      ['project', 'chicago-weather-hub', ['chat-weather']],
+    ])
+  })
 })

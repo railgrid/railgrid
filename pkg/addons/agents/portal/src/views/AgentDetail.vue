@@ -17,7 +17,7 @@ import { computed, ref, watch } from 'vue'
 import { Bot, PanelRight, Share2, Trash2 } from 'lucide-vue-next'
 import type { ApiClient } from '../api'
 import { mutate } from '../mutate'
-import { getSessionProjectCache, latestSessionForProject } from '../projectAffinity'
+import { getSessionProjectCache, latestSessionForProject, normalizeProjectList } from '../projectAffinity'
 import { listSessionsWithTargetCount } from '../sessionPagination'
 import { pathFor, type AgentTab, type Route } from '../routes'
 import {
@@ -85,18 +85,40 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ navigate: [route: Route, mode?: NavMode] }>()
 const revision = useStoreRevision(() => props.store)
-const chatView = ref<{ startNewChat: () => void; setSessionProject: (projectName: string | null) => Promise<void> } | null>(null)
+const chatView = ref<{
+  startNewChat: () => void
+  setSessionProject: (projectName: string | null) => Promise<void>
+  setSessionProjects?: (projects: readonly string[] | null) => Promise<void>
+} | null>(null)
 const projectsList = computed(() => { revision.value; return props.store.projects.data })
 const activeSessionID = ref(props.threadId || '')
 const activeThreadSubagents = ref<SubagentCall[]>([])
 const pendingProject = ref(props.newInProject || props.initialProject || '')
+const anchoredProjectName = ref('')
 const sessionProjectName = ref('')
+const sessionProjects = ref<string[]>([])
 const projectRefreshTick = ref(0)
 const resolvedInitialThreadID = ref<string | undefined>(props.initialProject || props.newInProject ? '' : props.threadId)
 const resolvingProjectEntry = ref(Boolean(props.initialProject && !props.newInProject))
 const shareDialogOpen = ref(false)
-const activeProjectName = computed(() => sessionProjectName.value || pendingProject.value || '')
+const activeProjectName = computed(() => anchoredProjectName.value || sessionProjectName.value || pendingProject.value || '')
 const activeProject = computed(() => activeProjectName.value ? props.store.project(activeProjectName.value) : undefined)
+const activeLinkedProjects = computed(() =>
+  normalizeProjectList([
+    ...sessionProjects.value,
+    ...(sessionProjectName.value ? [sessionProjectName.value] : []),
+  ]),
+)
+const activeThreadProjects = computed(() => {
+  const names = normalizeProjectList([
+    ...activeLinkedProjects.value,
+    ...(activeProjectName.value ? [activeProjectName.value] : []),
+  ])
+  return names.map(name => ({
+    name,
+    project: projectsList.value.find(p => p.name === name),
+  }))
+})
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
 const deleteBusy = ref(false)
 const deleteButton = ref<HTMLButtonElement | null>(null)
@@ -212,16 +234,25 @@ async function resolveProjectEntryThread(): Promise<void> {
   }
 }
 
-watch([() => props.initialProject, () => props.newInProject, () => props.threadId, () => props.tab], () => {
-  if (props.newInProject) {
-    pendingProject.value = props.newInProject
+watch([() => props.initialProject, () => props.newInProject, () => props.threadId, () => props.tab], ([nextInitial, nextNewIn, nextThreadID, nextTab], prev) => {
+  const effectiveThreadChanged = Boolean(nextThreadID && activeSessionID.value && nextThreadID !== activeSessionID.value)
+  const leavingThreadForNewChat = !nextThreadID && !nextInitial && !nextNewIn && nextTab === 'chat' && Boolean(prev)
+  if (effectiveThreadChanged || leavingThreadForNewChat) {
+    anchoredProjectName.value = ''
+    sessionProjects.value = []
+    if (!nextThreadID) sessionProjectName.value = ''
+  }
+  if (nextNewIn) {
+    anchoredProjectName.value = nextNewIn
+    sessionProjects.value = []
+    pendingProject.value = nextNewIn
     resolvedInitialThreadID.value = ''
     chatView.value?.startNewChat()
-  } else if (props.initialProject) {
+  } else if (nextInitial) {
     void resolveProjectEntryThread()
-  } else if (props.threadId) {
-    resolvedInitialThreadID.value = props.threadId
-    activeSessionID.value = props.threadId
+  } else if (nextThreadID) {
+    resolvedInitialThreadID.value = nextThreadID
+    activeSessionID.value = nextThreadID
   } else if (props.tab !== 'chat' && activeSessionID.value) {
     resolvedInitialThreadID.value = activeSessionID.value
   } else {
@@ -311,8 +342,19 @@ function onSessionProject(projectName: string): void {
   if (projectName) pendingProject.value = ''
 }
 
+function onSessionProjects(projects: string[]): void {
+  const next = normalizeProjectList(projects)
+  sessionProjects.value = next
+  sessionProjectName.value = next[0] || ''
+  if (next.length) pendingProject.value = ''
+}
+
 function onProjectBound(projectName: string): void {
+  anchoredProjectName.value = projectName
   sessionProjectName.value = projectName
+  if (projectName && !sessionProjects.value.includes(projectName)) {
+    sessionProjects.value = normalizeProjectList([projectName, ...sessionProjects.value])
+  }
   pendingProject.value = ''
   workbench.value = enrichWorkbenchForProject(workbench.value, 'preview')
   workspaceOpen.value = true
@@ -322,12 +364,32 @@ function onProjectBound(projectName: string): void {
   }
 }
 
+function selectWorkbenchProject(projectName: string): void {
+  const clean = projectName.trim()
+  if (!clean) return
+  anchoredProjectName.value = clean
+  if (!props.store.project(clean)) {
+    void props.store.refresh('projects')
+  }
+}
+
+function openProjectInWorkbench(projectName: string): void {
+  const clean = projectName.trim()
+  if (!clean) return
+  selectWorkbenchProject(clean)
+  workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForProject(workbench.value, 'preview'), 'preview')
+  workspaceOpen.value = true
+  workbenchExplicitlyOpened.value = true
+}
+
 function onProjectUpdated(_projectName: string): void {
   projectRefreshTick.value++
 }
 
 function startThreadInProject(projectName: string): void {
+  anchoredProjectName.value = projectName
   sessionProjectName.value = ''
+  sessionProjects.value = []
   pendingProject.value = projectName
   resolvedInitialThreadID.value = ''
   chatView.value?.startNewChat()
@@ -337,10 +399,30 @@ function startThreadInProject(projectName: string): void {
 }
 
 function unlinkActiveProject(): void {
+  const currentActive = activeProjectName.value
+  const linked = activeLinkedProjects.value
+  if (currentActive && !linked.includes(currentActive)) {
+    anchoredProjectName.value = ''
+    return
+  }
+  if (linked.length > 1 && currentActive) {
+    const remaining = linked.filter(name => name !== currentActive)
+    anchoredProjectName.value = remaining[0] ?? ''
+    sessionProjectName.value = remaining[0] ?? ''
+    sessionProjects.value = remaining
+    if (activeSessionID.value) {
+      void (chatView.value?.setSessionProjects
+        ? chatView.value.setSessionProjects(remaining)
+        : chatView.value?.setSessionProject(remaining[0] ?? null))
+    }
+    return
+  }
   if (activeSessionID.value) {
     void chatView.value?.setSessionProject(null)
   }
+  anchoredProjectName.value = ''
   sessionProjectName.value = ''
+  sessionProjects.value = []
   pendingProject.value = ''
   workbench.value = stripProjectWorkbenchTabs(workbench.value)
   if (!keepWorkbenchOpen.value) workspaceOpen.value = false
@@ -577,12 +659,15 @@ async function remove(): Promise<void> {
                 :name="name"
                 :thread-id="resolvedInitialThreadID"
                 :projects="projectsList"
+                :active-project="activeProjectName || undefined"
                 :pending-project="pendingProject || undefined"
                 :readiness="readiness"
                 :conversation-hidden="workspaceOpen && workspaceCompact"
+                :can-open-project-in-workbench="true"
                 @not-ready="rearmReadiness"
                 @session-change="onSessionChange"
                 @session-project="onSessionProject"
+                @session-projects="onSessionProjects"
                 @project-bound="onProjectBound"
                 @project-updated="onProjectUpdated"
                 @create-in-project="startThreadInProject"
@@ -590,6 +675,7 @@ async function remove(): Promise<void> {
                 @open-skills="openSkillsTab"
                 @open-subagent="openSubagentByID"
                 @subagents-change="onSubagentsChange"
+                @open-project="openProjectInWorkbench"
               >
                 <template #leading>
                   <ResourceBackLink
@@ -621,8 +707,11 @@ async function remove(): Promise<void> {
                     v-if="activeProjectName"
                     :project-name="activeProjectName"
                     :project="activeProject"
+                    :projects="activeThreadProjects"
+                    :can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName))"
                     allow-new-thread
                     @open-project="navigate({ kind: 'project', name: activeProjectName })"
+                    @select-project="selectWorkbenchProject"
                     @share="shareDialogOpen = true"
                     @new-thread="startThreadInProject(activeProjectName)"
                     @unlink="unlinkActiveProject"

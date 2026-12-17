@@ -1,18 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import {
+  addSessionProjectCache,
   latestThreadForProject,
   extractProjectFromPageContext,
   extractProjectFromToolItem,
   getSessionProjectCache,
+  getSessionProjectsCache,
   hasNewProjectDraftHandoff,
   isSessionProjectUnlinked,
   latestSessionForProject,
   NEW_PROJECT_PRIMED_DRAFT,
+  normalizeProjectList,
   offerNewProjectDraftHandoff,
   offerPendingProjectHandoff,
   projectFromSession,
+  projectsFromSession,
   resolveSessionProject,
+  resolveSessionProjects,
   setSessionProjectCache,
+  setSessionProjectsCache,
+  settleSessionUnlinkCache,
   syncSessionProjectFromServer,
   takeNewProjectDraftHandoff,
   takePendingProjectHandoff,
@@ -116,6 +123,49 @@ describe('projectAffinity', () => {
 
     syncSessionProjectFromServer('c1', 'assistant', { id: 's-srv', settings: { projectUnlinked: true } })
     expect(getSessionProjectCache('c1', 'assistant', 's-srv')).toBeNull()
+
+    // Once the server confirms the unlink (or settleSessionUnlinkCache runs), a subsequent
+    // server-side re-binding replaces the unlink tombstone cleanly.
+    settleSessionUnlinkCache('c1', 'assistant', 's-local')
+    syncSessionProjectFromServer('c1', 'assistant', {
+      id: 's-local',
+      settings: { project: 'rebound-app', projects: ['rebound-app'] },
+    })
+    expect(resolveSessionProjects('c1', 'assistant', { id: 's-local', settings: {} })).toEqual(['rebound-app'])
+    syncSessionProjectFromServer('c1', 'assistant', {
+      id: 's-srv',
+      settings: { project: 'rebound-app-2', projects: ['rebound-app-2'] },
+    })
+    expect(resolveSessionProjects('c1', 'assistant', { id: 's-srv', settings: {} })).toEqual(['rebound-app-2'])
+  })
+
+  it('tracks multiple projects per session, deduplicates cleanly, and matches secondary projects in latestSessionForProject', () => {
+    expect(normalizeProjectList([' chicago-weather-hub ', '', 'chicago-weather', 'chicago-weather-hub'])).toEqual([
+      'chicago-weather-hub',
+      'chicago-weather',
+    ])
+
+    const multi = {
+      id: 's-multi',
+      updatedAt: '2026-12-16T12:00:00Z',
+      settings: {
+        project: 'chicago-weather',
+        projects: ['chicago-weather', 'chicago-weather-hub'],
+      },
+    }
+    expect(projectsFromSession(multi)).toEqual(['chicago-weather', 'chicago-weather-hub'])
+    expect(resolveSessionProjects('c1', 'assistant', multi)).toEqual(['chicago-weather', 'chicago-weather-hub'])
+
+    const updated = addSessionProjectCache('c1', 'assistant', 's-multi', 'chicago-weather-hub', projectsFromSession(multi))
+    expect(updated).toEqual(['chicago-weather-hub', 'chicago-weather'])
+    expect(getSessionProjectsCache('c1', 'assistant', 's-multi')).toEqual(['chicago-weather-hub', 'chicago-weather'])
+
+    expect(latestSessionForProject('c1', 'assistant', 'chicago-weather', [multi])).toBe('s-multi')
+    expect(latestSessionForProject('c1', 'assistant', 'chicago-weather-hub', [multi])).toBe('s-multi')
+
+    setSessionProjectsCache('c1', 'assistant', 's-multi', null)
+    expect(isSessionProjectUnlinked('c1', 'assistant', multi)).toBe(true)
+    expect(resolveSessionProjects('c1', 'assistant', multi)).toEqual([])
   })
 })
 
