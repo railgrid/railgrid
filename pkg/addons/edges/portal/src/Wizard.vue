@@ -11,8 +11,8 @@ import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { watchChanges } from '@portal/portalkit/watch'
 import { createEdge, edgeWatch, getEdge } from './api'
-import { MASKED, agentCommand, agentCredential, helmCommand } from './config'
-import Snippet from './Snippet.vue'
+import { agentCredential } from './config'
+import AgentCommands from './AgentCommands.vue'
 import { KINDS, type EdgeKind, type EdgesContext } from './types'
 
 const props = defineProps<{ ctx: EdgesContext }>()
@@ -69,10 +69,6 @@ watch(step, async current => {
   if (active) document.getElementById('edge-wizard-step-heading')?.focus()
 })
 
-const shown = computed(() => agentCommand(MASKED))
-const copied = computed(() => agentCommand(credential.value))
-const helmShown = computed(() => helmCommand(MASKED, release.value))
-const helmCopied = computed(() => helmCommand(credential.value, release.value))
 
 async function create() {
   if (!canContinue.value) return
@@ -235,28 +231,12 @@ function duration(seconds: number) {
           Install the agent into the cluster with Helm, or run it anywhere with a kubeconfig for the cluster. This updates
           automatically when <b>{{ trimmed }}</b> connects.
         </p>
-        <p v-else class="muted">Run the command below on the target. This updates automatically when <b>{{ trimmed }}</b> connects.</p>
-        <p v-if="kind === 'mac'" class="muted">
-          On a Mac, run it in a terminal as yourself, not with sudo, with the darwin build of <code>railgrid-agent</code>: its
-          coding harnesses run as the user the agent runs as. It keeps running while the terminal is open.
-        </p>
+        <p v-else class="muted">Run these on the target. This updates automatically when <b>{{ trimmed }}</b> connects.</p>
 
         <InlineNotification v-if="tokenError" tone="warning" announce="assertive" :message="tokenError" />
         <div v-else-if="!credential" class="muted row"><Loader2 :size="14" class="k-spin" aria-hidden="true" /> Preparing the agent credential…</div>
 
-        <template v-if="credential && kind === 'kubernetes'">
-          <Snippet title="Helm: in the cluster" label="Helm install command" :text="helmShown" :copy-text="helmCopied" />
-          <p class="muted">The agent acts in the cluster as cluster-admin; set <code>rbac.clusterRole</code> to bind less.</p>
-          <Snippet title="railgrid-agent: outside the cluster" label="agent command" :text="`${shown} [--kubeconfig <path>]`" :copy-text="copied" />
-        </template>
-        <Snippet
-          v-else-if="credential"
-          title="railgrid-agent"
-          label="agent command"
-          :text="shown"
-          :copy-text="copied"
-        />
-        <p v-if="credential" class="muted">The credential is shown masked and is in what you copy. It is this edge's own and stops working when the edge is deleted.</p>
+        <AgentCommands v-if="credential" :kind="kind" :credential="credential" :release="release" />
 
         <div class="waiting"><Loader2 :size="14" class="k-spin" aria-hidden="true" /> Waiting for <b>{{ trimmed }}</b> to connect… <span class="muted">({{ duration(elapsed) }})</span></div>
       </div>

@@ -66,13 +66,21 @@ func (a *agent) report(ctx context.Context, credential agentapi.Credential) {
 		return
 	}
 	a.until(ctx, "report the agent's version", func(ctx context.Context) error {
+		path := fmt.Sprintf(apiPath, credential.ClusterID, credential.Resource, credential.Name)
 		status := map[string]any{"agentVersion": a.opts.Version}
-		if labels := hostLabels(credential.Resource); labels != nil {
+		// status.labels is the agent's alone. A merge patch keeps keys it
+		// does not name, so a label the operator dropped is removed by name.
+		var reported map[string]any
+		if edge, err := a.get(ctx, client, credential, path); err != nil {
+			return err
+		} else if s, ok := edge["status"].(map[string]any); ok {
+			reported, _ = s["labels"].(map[string]any)
+		}
+		if labels := statusLabels(reported, a.opts.Labels, hostLabels(credential.Resource)); labels != nil {
 			status["labels"] = labels
 		}
 		patch, _ := json.Marshal(map[string]any{"status": status})
-		path := fmt.Sprintf(apiPath, credential.ClusterID, credential.Resource, credential.Name) + "/status"
-		return a.call(ctx, client, credential, http.MethodPatch, path, "application/merge-patch+json", patch)
+		return a.call(ctx, client, credential, http.MethodPatch, path+"/status", "application/merge-patch+json", patch)
 	})
 	if a.offersSSH(credential) {
 		a.until(ctx, "hand over the server's SSH credentials", func(ctx context.Context) error {
@@ -115,6 +123,26 @@ func hostLabels(resource string) map[string]string {
 		return nil
 	}
 	return map[string]string{"kubernetes.io/os": runtime.GOOS, "kubernetes.io/arch": runtime.GOARCH}
+}
+
+// statusLabels is the merge patch of status.labels: the operator's labels
+// and the machine's (which win: they are facts), with every label reported
+// before and no longer wanted set to null. nil when there is nothing to say.
+func statusLabels(reported map[string]any, operator, host map[string]string) map[string]any {
+	patch := map[string]any{}
+	for k := range reported {
+		patch[k] = nil
+	}
+	for k, v := range operator {
+		patch[k] = v
+	}
+	for k, v := range host {
+		patch[k] = v
+	}
+	if len(patch) == 0 {
+		return nil
+	}
+	return patch
 }
 
 // harnessReportInterval is how often the agent compares what its harnesses

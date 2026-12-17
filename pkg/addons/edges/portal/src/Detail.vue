@@ -22,7 +22,8 @@ import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { toast } from '@portal/portalkit/toast'
 import { deleteEdge, edgeWatch, getEdge, isStale, patchEdge } from './api'
-import { MASKED, agentCommand, agentCredential, helmCommand, verbPath } from './config'
+import { agentCredential, verbPath } from './config'
+import AgentCommands from './AgentCommands.vue'
 import { href } from './links'
 import Snippet from './Snippet.vue'
 import { EDGE_DELETE_MESSAGE, KINDS, KIND_ICONS, edgeStatus, isServer, offersSSH, statusTone, type EdgeKind, type EdgesContext, type HarnessPermissionMode, type HarnessStatus } from './types'
@@ -192,10 +193,6 @@ async function toggleAgentCommand(event: Event) {
   }
 }
 onUnmounted(() => { credential.value = '' })
-const joinShown = computed(() => agentCommand(MASKED))
-const joinCopied = computed(() => agentCommand(credential.value))
-const helmShown = computed(() => helmCommand(MASKED, release.value))
-const helmCopied = computed(() => helmCommand(credential.value, release.value))
 
 // ─── What the page shows ─────────────────────────────────────────────
 const stats = computed<ResourceStatCard[]>(() => [
@@ -356,16 +353,7 @@ const yaml = computed(() => {
                     <p class="muted">This edge is waiting for its agent. Run on the target {{ info.target }}:</p>
                     <InlineNotification v-if="credentialError" tone="warning" announce="polite" :message="credentialError" />
                     <div v-else-if="!credential" class="muted"><Loader2 :size="14" class="k-spin" aria-hidden="true" /> Reading the agent credential…</div>
-                    <template v-else-if="kind === 'kubernetes'">
-                      <Snippet title="Helm: in the cluster" label="Helm install command" :text="helmShown" :copy-text="helmCopied" />
-                      <p class="muted">The agent acts in the cluster as cluster-admin; set <code>rbac.clusterRole</code> to bind less.</p>
-                      <Snippet title="railgrid-agent: outside the cluster" label="agent command" :text="`${joinShown} [--kubeconfig <path>]`" :copy-text="joinCopied" />
-                      <p class="muted">The credential is shown masked and is in what you copy. It is this edge's own and stops working when the edge is deleted.</p>
-                    </template>
-                    <template v-else>
-                      <Snippet title="railgrid-agent" label="agent command" :text="joinShown" :copy-text="joinCopied" />
-                      <p class="muted">The credential is shown masked and is in what you copy. It is this edge's own and stops working when the edge is deleted.</p>
-                    </template>
+                    <AgentCommands v-else :kind="kind" :credential="credential" :release="release" />
                   </div>
                 </details>
 

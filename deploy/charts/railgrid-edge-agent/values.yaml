@@ -35,7 +35,11 @@ rbac:
   create: true
   clusterRole: cluster-admin
 
-# Extra flags for railgrid-agent, e.g. ["-v=4"].
+# The edge's own labels, in its status.labels (--label). kubernetes.io/ keys
+# are refused: they are the agent's.
+labels: {}
+
+# Extra flags for railgrid-agent, e.g. ["-v=4", "--debug-addr=127.0.0.1:6060"].
 extraArgs: []
 extraEnv: []
 

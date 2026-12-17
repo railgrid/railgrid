@@ -203,6 +203,36 @@ Every flag has a `RAILGRID_AGENT_*` environment variable. `--state-dir`
 (default `~/.railgrid`) holds the SSH key a server agent generates, the last
 `spec.harness` it saw, and the state of harness runners it runs as itself.
 
+- **Labels.** `--label key=value` (repeatable, or comma-separated in
+  `RAILGRID_AGENT_LABELS`) puts the edge's own labels into its
+  `status.labels`, next to a Mac's `kubernetes.io/os` and `/arch`. The agent
+  is the only writer of `status.labels`: a label dropped from the flags is
+  removed at the next connect. `kubernetes.io/` keys are refused.
+- **Debugging.** `--debug-addr 127.0.0.1:6060` serves pprof and `/healthz`.
+  Keep it on loopback.
+- **The binary.** Every release attaches `railgrid-agent-$(uname -s)-$(uname -m)`
+  (Linux x86_64 and aarch64, Darwin x86_64 and arm64) to its GitHub release;
+  the edge's page shows the download command for the add-on's own release.
+
+### Keeping it running
+
+`railgrid-agent install --credential <credential> [agent flags]` keeps a Linux
+server's or a Mac's agent running with the flags given (package
+`agent/install`); `railgrid-agent uninstall` removes it, and `--dry-run` on
+either prints what would be written and run. The credential goes into a file
+only the agent's account reads (`--credential-file`), never into the unit or
+the job, and `--ssh-password` is refused: give `--ssh-private-key`, or neither.
+
+| Who installs | What | Runs |
+|---|---|---|
+| root on Linux | the system unit `/etc/systemd/system/railgrid-agent.service` (`--unit-name`), state in `/var/lib/railgrid-agent` | from boot |
+| a user on Linux | a user unit in `~/.config/systemd/user` | while logged in; from boot with `loginctl enable-linger` |
+| a user on a Mac | the LaunchAgent `~/Library/LaunchAgents/com.railgrid.agent.<edge>.plist` | as that user, while logged in |
+| root on a Mac | a LaunchDaemon in `/Library/LaunchDaemons`, run as `--worker-user` (required) | as that account, from boot |
+
+A Mac's agent never runs as root: its harnesses run as the account it runs as.
+A Kubernetes edge's agent is not installed this way but with the chart.
+
 ### Trying it locally
 
 Tilt has two edges under **edges**, started by clicking them. Each creates its
