@@ -1915,6 +1915,75 @@ railgrid-addon-agents .agents-chat-welcome--hero {
   margin: 0 auto;
   padding: 32px 16px;
 }
+@keyframes agents-welcome-haze-outer {
+  0%, 100% { opacity: 0.62; }
+  50% { opacity: 1; }
+}
+@keyframes agents-welcome-haze-core {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 0.95; }
+}
+railgrid-addon-agents .agents-conversation-column--welcome-haze,
+railgrid-addon-agents .agents-zero-welcome-haze {
+  position: relative;
+  isolation: isolate;
+}
+railgrid-addon-agents .agents-conversation-column--welcome-haze::before,
+railgrid-addon-agents .agents-conversation-column--welcome-haze::after,
+railgrid-addon-agents .agents-zero-welcome-haze::before,
+railgrid-addon-agents .agents-zero-welcome-haze::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  border-radius: inherit;
+}
+railgrid-addon-agents .agents-conversation-column--welcome-haze::before,
+railgrid-addon-agents .agents-zero-welcome-haze::before {
+  background:
+    radial-gradient(ellipse 68% 52% at var(--agents-haze-x, 50%) var(--agents-haze-y, 30%), rgba(139, 107, 255, 0.24) 0%, rgba(107, 72, 232, 0.11) 42%, transparent 74%),
+    radial-gradient(ellipse 46% 36% at calc(var(--agents-haze-x, 50%) - 6%) var(--agents-haze-secondary-y, 37%), rgba(169, 146, 255, 0.12) 0%, transparent 68%);
+  animation: agents-welcome-haze-outer 7s ease-in-out infinite;
+}
+railgrid-addon-agents .agents-conversation-column--welcome-haze::after,
+railgrid-addon-agents .agents-zero-welcome-haze::after {
+  background:
+    radial-gradient(ellipse 38% 32% at var(--agents-haze-x, 50%) var(--agents-haze-core-y, 28%), rgba(196, 181, 253, 0.22) 0%, rgba(139, 107, 255, 0.12) 45%, transparent 72%);
+  animation: agents-welcome-haze-core 5.2s ease-in-out infinite;
+}
+html.light railgrid-addon-agents .agents-conversation-column--welcome-haze::before,
+html.light railgrid-addon-agents .agents-zero-welcome-haze::before {
+  background:
+    radial-gradient(ellipse 72% 56% at var(--agents-haze-x, 50%) var(--agents-haze-y, 30%), rgba(139, 107, 255, 0.20) 0%, rgba(196, 181, 253, 0.16) 44%, transparent 76%),
+    radial-gradient(ellipse 48% 38% at calc(var(--agents-haze-x, 50%) + 5%) var(--agents-haze-secondary-y, 37%), rgba(167, 139, 250, 0.14) 0%, transparent 70%);
+}
+html.light railgrid-addon-agents .agents-conversation-column--welcome-haze::after,
+html.light railgrid-addon-agents .agents-zero-welcome-haze::after {
+  background:
+    radial-gradient(ellipse 40% 34% at var(--agents-haze-x, 50%) var(--agents-haze-core-y, 28%), rgba(139, 107, 255, 0.16) 0%, rgba(196, 181, 253, 0.12) 46%, transparent 72%);
+}
+railgrid-addon-agents :is(.agents-conversation-column--welcome-haze, .agents-zero-welcome-haze) .k-ai-welcome-hero:not(.k-ai-welcome-hero--compact) .k-ai-welcome-hero__mark {
+  filter: drop-shadow(0 0 18px rgba(139, 107, 255, 0.45));
+}
+html.light railgrid-addon-agents :is(.agents-conversation-column--welcome-haze, .agents-zero-welcome-haze) .k-ai-welcome-hero:not(.k-ai-welcome-hero--compact) .k-ai-welcome-hero__mark {
+  filter: drop-shadow(0 0 14px rgba(107, 72, 232, 0.28));
+}
+html.is-tab-hidden railgrid-addon-agents .agents-conversation-column--welcome-haze::before,
+html.is-tab-hidden railgrid-addon-agents .agents-conversation-column--welcome-haze::after,
+html.is-tab-hidden railgrid-addon-agents .agents-zero-welcome-haze::before,
+html.is-tab-hidden railgrid-addon-agents .agents-zero-welcome-haze::after {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  railgrid-addon-agents .agents-conversation-column--welcome-haze::before,
+  railgrid-addon-agents .agents-conversation-column--welcome-haze::after,
+  railgrid-addon-agents .agents-zero-welcome-haze::before,
+  railgrid-addon-agents .agents-zero-welcome-haze::after {
+    animation: none !important;
+    opacity: 0.85;
+  }
+}
 railgrid-addon-agents .agents-chat-welcome h2:where(:not(.k-ai-welcome-hero__heading)) {
   margin: 0 0 12px;
   color: var(--color-text-primary);

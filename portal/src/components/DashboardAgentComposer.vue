@@ -545,7 +545,7 @@ async function send() {
   <DashboardHomeEmptyState v-if="!overlay.available && addons.loaded" :user-name="userName" />
   <AIWelcomeCanvas
     v-else
-    class="dashboard-home"
+    class="dashboard-home ambient-haze"
     :heading="greeting"
     heading-id="dashboard-agent-heading"
     :setup-mode="showNoModelsSetup"

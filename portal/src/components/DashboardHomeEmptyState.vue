@@ -183,7 +183,7 @@ function starterCardDescription(addon: AddonRow): string {
 </script>
 
 <template>
-  <section class="home-empty" aria-labelledby="dashboard-agent-heading">
+  <section class="home-empty ambient-haze" aria-labelledby="dashboard-agent-heading">
     <div class="contour-grid contour-grid-fade home-empty__contour" aria-hidden="true" />
 
     <div class="home-empty__stack">
@@ -427,6 +427,9 @@ function starterCardDescription(addon: AddonRow): string {
   min-block-size: 100%;
   padding: 2.5rem 1rem;
   overflow-x: hidden;
+  --rg-haze-y: 26%;
+  --rg-haze-core-y: 24%;
+  --rg-haze-secondary-y: 33%;
 }
 .home-empty__contour {
   position: absolute;

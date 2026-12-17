@@ -2339,6 +2339,58 @@ watch(sessionID, (current, previous) => {
   }
 })
 
+// ---- welcome haze -----------------------------------------------------------------------
+
+const showHeroWelcomeHaze = computed(() =>
+  !props.compact
+  && !props.sideQuestion
+  && messagesHasSnapshot.value
+  && messages.value.length === 0
+  && !(showBlockedCard.value && blockedRecovery.value)
+  && !modelCatalogPending.value
+  && (!agent.value || agentReady.value),
+)
+const conversationColumn = ref<HTMLElement | null>(null)
+const heroHazeStyle = ref<Record<string, string> | undefined>(undefined)
+
+function syncHeroHazeCenter(): void {
+  if (!showHeroWelcomeHaze.value) {
+    heroHazeStyle.value = undefined
+    return
+  }
+  const col = conversationColumn.value
+  const hero = col?.querySelector<HTMLElement>('.agents-chat-welcome--hero .k-ai-welcome-hero')
+    ?? col?.querySelector<HTMLElement>('.agents-chat-welcome--hero')
+  if (!col || !hero) {
+    heroHazeStyle.value = undefined
+    return
+  }
+  const colRect = col.getBoundingClientRect()
+  if (colRect.height <= 0 || colRect.width <= 0) return
+  const mark = hero.querySelector<HTMLElement>('.k-ai-welcome-hero__mark, .agents-chat-welcome__mark')
+  const heading = hero.querySelector<HTMLElement>('.k-ai-welcome-hero__heading, .agents-chat-welcome__heading')
+  const heroRect = hero.getBoundingClientRect()
+  const markRect = mark?.getBoundingClientRect()
+  const headingRect = heading?.getBoundingClientRect()
+  const top = markRect ? markRect.top : heroRect.top
+  const bottom = headingRect ? headingRect.bottom : heroRect.bottom
+  const xSource = markRect ?? heroRect
+  const xPct = Math.max(20, Math.min(80, (((xSource.left + xSource.right) / 2 - colRect.left) / colRect.width) * 100))
+  const yPct = Math.max(12, Math.min(80, (((top + bottom) / 2 - colRect.top) / colRect.height) * 100))
+  heroHazeStyle.value = {
+    '--agents-haze-x': `${xPct.toFixed(2)}%`,
+    '--agents-haze-y': `${yPct.toFixed(2)}%`,
+    '--agents-haze-core-y': `${Math.max(10, yPct - 2).toFixed(2)}%`,
+    '--agents-haze-secondary-y': `${Math.min(88, yPct + 7).toFixed(2)}%`,
+  }
+}
+
+watch(
+  [showHeroWelcomeHaze, () => props.pendingProject, welcomeHeading, welcomeDescription],
+  () => { void nextTick(syncHeroHazeCenter) },
+  { flush: 'post', immediate: true },
+)
+
 // ---- lifecycle -----------------------------------------------------------------------------
 
 watch([() => props.api, () => props.name], () => {
@@ -2569,10 +2621,15 @@ defineExpose({
 
 onMounted(() => {
   window.addEventListener('resize', syncMobileRailViewport)
-  if (typeof ResizeObserver !== 'undefined' && log.value) {
-    logResizeObserver = new ResizeObserver(() => scrollToBottom())
-    logResizeObserver.observe(log.value)
+  if (typeof ResizeObserver !== 'undefined' && (log.value || conversationColumn.value)) {
+    logResizeObserver = new ResizeObserver(() => {
+      scrollToBottom()
+      syncHeroHazeCenter()
+    })
+    if (log.value) logResizeObserver.observe(log.value)
+    if (conversationColumn.value) logResizeObserver.observe(conversationColumn.value)
   }
+  syncHeroHazeCenter()
 })
 onBeforeUnmount(() => {
   closeFollow()
@@ -2697,7 +2754,13 @@ onBeforeUnmount(() => {
 
       <div v-show="hideRail || !(compact && chatsOpen)" class="agents-chat-main">
         <div class="agents-chat-workspace">
-          <section class="agents-conversation-column" aria-label="Conversation and composer">
+          <section
+            ref="conversationColumn"
+            class="agents-conversation-column"
+            :class="{ 'agents-conversation-column--welcome-haze': showHeroWelcomeHaze }"
+            :style="heroHazeStyle"
+            aria-label="Conversation and composer"
+          >
             <InlineNotification
               v-if="sessionsError"
               class="agents-chat-read-notice agents-chat-sessions-notice"

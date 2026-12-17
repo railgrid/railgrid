@@ -611,3 +611,48 @@ test('Home DashboardAgentComposer populates Harness agent models and edge-report
     reasoningEffortByModel: { 'agy-neon': 'xhigh' },
   })
 })
+
+test('Workspace Home wires ambient violet haze, light-theme stops, reduced-motion fallback, and tab-hidden pause', () => {
+  const mainCss = readFileSync(new URL('../assets/main.css', import.meta.url), 'utf8')
+  const appVue = readFileSync(new URL('../App.vue', import.meta.url), 'utf8')
+
+  assert.match(composerSFC.template, /class="dashboard-home ambient-haze"/)
+
+  assert.match(mainCss, /@keyframes rg-haze-outer\b/)
+  assert.match(mainCss, /@keyframes rg-haze-core\b/)
+  assert.match(mainCss, /\.ambient-haze::before,\s*\.ambient-haze::after/)
+  assert.match(mainCss, /html\.light \.ambient-haze::before/)
+  assert.match(mainCss, /html\.light \.ambient-haze::after/)
+  assert.match(mainCss, /html\.is-tab-hidden \.ambient-haze::before,\s*html\.is-tab-hidden \.ambient-haze::after[\s\S]*?animation-play-state:\s*paused;/)
+  assert.match(mainCss, /\.ambient-haze \.k-ai-welcome-hero:not\(\.k-ai-welcome-hero--compact\) \.k-ai-welcome-hero__mark[\s\S]*?drop-shadow\(/)
+  assert.match(mainCss, /html\.light \.ambient-haze \.k-ai-welcome-hero:not\(\.k-ai-welcome-hero--compact\) \.k-ai-welcome-hero__mark[\s\S]*?drop-shadow\(/)
+  assert.match(mainCss, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.ambient-haze::before,\s*\.ambient-haze::after\s*\{[\s\S]*?animation:\s*none\s*!important;[\s\S]*?opacity:\s*0\.85;/)
+
+  assert.match(appVue, /document\.addEventListener\('visibilitychange', syncDocumentVisibility\)/)
+  assert.match(appVue, /document\.removeEventListener\('visibilitychange', syncDocumentVisibility\)/)
+  assert.match(appVue, /document\.documentElement\.classList\.remove\('is-tab-hidden'\)/)
+
+  const syncFnSource = appVue.match(/function syncDocumentVisibility\(\) \{[\s\S]*?\n\}/)?.[0] ?? ''
+  assert.ok(syncFnSource, 'App.vue must define syncDocumentVisibility')
+  const toggles = []
+  const mockDoc = {
+    hidden: false,
+    documentElement: {
+      classList: {
+        toggle: (cls, force) => toggles.push([cls, force]),
+      },
+    },
+  }
+  const syncFn = new Function('document', `${syncFnSource}\nreturn syncDocumentVisibility`)
+  const runSync = syncFn(mockDoc)
+  runSync()
+  mockDoc.hidden = true
+  runSync()
+  mockDoc.hidden = false
+  runSync()
+  assert.deepEqual(toggles, [
+    ['is-tab-hidden', false],
+    ['is-tab-hidden', true],
+    ['is-tab-hidden', false],
+  ])
+})
