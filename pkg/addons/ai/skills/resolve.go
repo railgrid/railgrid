@@ -60,8 +60,10 @@ type ResolveOptions struct {
 // the workspace's SkillSettings. A platform skill follows its
 // spec.default; an add-on's and the workspace's own are on. Disabled entries
 // are kept (the view shows them); callers that act use
-// snapshot.EnabledOnly(). A missing, unbound or forbidden SharedSkill, Skill
-// or SkillSettings API is a warning, not an error.
+// snapshot.EnabledOnly(). A missing, unbound or forbidden SharedSkill or
+// Skill API is a warning, not an error, and so is a workspace that does not
+// serve SkillSettings. A reader refused the SkillSettings is refused the
+// catalog: it cannot be told which skills are off.
 func Resolve(ctx context.Context, opts ResolveOptions) (Snapshot, error) {
 	if opts.Reader == nil {
 		return Snapshot{}, errors.New("resolving skills needs a reader of the workspace")
@@ -89,10 +91,13 @@ func Resolve(ctx context.Context, opts ResolveOptions) (Snapshot, error) {
 	}
 	overrides, err := readOverrides(ctx, opts.Reader)
 	if err != nil {
-		if !unavailable(err) {
+		// A reader refused the settings cannot be told which skills the
+		// workspace turned off, so it is told none: resolving them at their
+		// defaults would hand it the ones that are off.
+		if apierrors.IsForbidden(err) || !unavailable(err) {
 			return Snapshot{}, fmt.Errorf("reading the workspace's skill settings: %w", err)
 		}
-		warnings = append(warnings, Warning{Scope: ScopeWorkspace, Code: "skill_settings_unavailable", Message: "the workspace's skill settings could not be read; every skill is at its default"})
+		warnings = append(warnings, Warning{Scope: ScopeWorkspace, Code: "skill_settings_unavailable", Message: "the workspace does not serve skill settings; every skill is at its default"})
 	}
 
 	platform, workspace := newSharedSkillSource(shared.Items, opts.Layer == nil), NewSkillSource(own.Items)

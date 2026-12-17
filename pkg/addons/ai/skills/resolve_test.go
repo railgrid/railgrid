@@ -229,6 +229,21 @@ func TestResolveWithoutTheNewKinds(t *testing.T) {
 	if _, err := Resolve(context.Background(), ResolveOptions{}); err == nil {
 		t.Error("resolved without a reader")
 	}
+
+	// A reader refused the settings is refused the catalog: at the defaults
+	// it would be handed the skills the workspace turned off.
+	refused := interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*aiv1alpha1.SkillSettings); ok {
+				return apierrors.NewForbidden(schema.GroupResource{Group: aiv1alpha1.GroupName, Resource: "skillsettings"}, key.Name, nil)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}
+	c = fake.NewClientBuilder().WithScheme(aiScheme(t)).WithObjects(own("deploy")).WithInterceptorFuncs(refused).Build()
+	if _, err := Resolve(context.Background(), ResolveOptions{Reader: c}); !apierrors.IsForbidden(err) {
+		t.Errorf("resolved without the settings: %v, want forbidden", err)
+	}
 }
 
 // An owner inside the workspace layers its activations; what the workspace

@@ -488,7 +488,7 @@ func (s Skills) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 		notes = append(notes, fmt.Sprintf("Requested skill %q is not available or not enabled for this agent.", ref))
 	}
 	if len(overflow) > 0 {
-		prompt.WriteString("\n\nAlso pinned, not loaded here (read with skills_read):\n")
+		prompt.WriteString("\n\nAlso requested, not loaded here (read with skills_read):\n")
 		prompt.WriteString(strings.Join(overflow, "\n"))
 	}
 	for _, note := range notes {

@@ -127,6 +127,8 @@ its default. Without the object nothing is overridden, so a skill a release
 or an add-on adds is there without anyone acting. The catalog keeps the
 skills that are off (the skills page shows them); what an assistant searches
 and reads is the ones that are on.
+A caller who may not read the SkillSettings is refused the catalog, since
+it could not be told which skills are off.
 
 **Finding a skill** is two tools, the same wherever an assistant runs:
 `skills_search` (`query`, `tags`, `source`, `limit`: the matching skills'

@@ -199,13 +199,19 @@ func Seed(ctx context.Context, client dynamic.Interface, files fs.FS) (int, erro
 		shipped[skills[i].Name] = struct{}{}
 		// Two inits may run at once (a Job retried, two replicas' hooks),
 		// and each write loses to the other's at most once per object.
+		wrote := false
 		err := retry.OnError(retry.DefaultRetry, func(err error) bool {
 			return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
-		}, func() error { return apply(ctx, client, &skills[i]) })
+		}, func() (err error) {
+			wrote, err = apply(ctx, client, &skills[i])
+			return err
+		})
 		if err != nil {
 			return count, fmt.Errorf("SharedSkill %s: %w", skills[i].Name, err)
 		}
-		count++
+		if wrote {
+			count++
+		}
 	}
 	seeded, err := client.Resource(GVR).List(ctx, metav1.ListOptions{LabelSelector: SeededLabel + "=true"})
 	if err != nil {
@@ -222,10 +228,12 @@ func Seed(ctx context.Context, client dynamic.Interface, files fs.FS) (int, erro
 	return count, nil
 }
 
-func apply(ctx context.Context, client dynamic.Interface, skill *aiv1alpha1.SharedSkill) error {
+// apply writes one seeded SharedSkill, and says whether it did: one an
+// operator owns is left alone.
+func apply(ctx context.Context, client dynamic.Interface, skill *aiv1alpha1.SharedSkill) (bool, error) {
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(skill)
 	if err != nil {
-		return err
+		return false, err
 	}
 	desired := &unstructured.Unstructured{Object: object}
 	unstructured.RemoveNestedField(desired.Object, "metadata", "creationTimestamp")
@@ -233,20 +241,20 @@ func apply(ctx context.Context, client dynamic.Interface, skill *aiv1alpha1.Shar
 	current, err := shared.Get(ctx, skill.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		_, err = shared.Create(ctx, desired, metav1.CreateOptions{})
-		return err
+		return err == nil, err
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if current.GetLabels()[SeededLabel] != "true" {
-		return nil
+		return false, nil
 	}
 	if kept, found, _ := unstructured.NestedString(current.Object, "spec", "default"); found && kept != "" {
 		if err := unstructured.SetNestedField(desired.Object, kept, "spec", "default"); err != nil {
-			return err
+			return false, err
 		}
 	}
 	current.Object["spec"] = desired.Object["spec"]
 	_, err = shared.Update(ctx, current, metav1.UpdateOptions{})
-	return err
+	return err == nil, err
 }

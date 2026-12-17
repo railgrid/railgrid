@@ -369,6 +369,7 @@ function context(current: number): AddonContext {
       if (current !== epoch) return
       setActiveAddonViewState({ cluster: clusterName, addon: addonName, view: subPath.value || null }, state)
     },
+    viewStateSkillTags: true,
     setFullBleed: value => {
       if (current !== epoch) return
       fullBleed.value = Boolean(value)

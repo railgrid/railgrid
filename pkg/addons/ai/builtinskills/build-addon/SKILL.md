@@ -179,6 +179,8 @@ verb comes first), ship it as a skill, not as tool descriptions:
 - A page says what it is about so the right skills are offered without a
   search: put `skillTags` (up to 8 tags) in the view state it publishes,
   `ctx.publishViewState?.({ mode: 'editor', skillTags: ['slides', 'design'] })`.
+  Add `skillTags` only when `ctx.viewStateSkillTags` is true: a console
+  before it drops a whole view state that carries them.
   Tag by subject, never by tool name: a skill tagged `writing` serves every
   page that writes.
 
