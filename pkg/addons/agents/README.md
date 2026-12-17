@@ -260,26 +260,42 @@ a Run's `harnessSettings` may override model or reasoning effort for a single ru
 `GITHUB_TOKEN`. The turn reaches the edge as the Agent, with a token of its
 ServiceAccount, which the add-on grants `get` on the edge and `get`,
 `create`, `update` on its `harness` verb. The harness brings its own tools, so
-none of the above are offered and `requireApproval`/`autonomy` do not
-apply: its permission prompts park the turn as approvals, answered with
-`respond`. `BackendReady` is False (`HarnessNotReady`) while the
-edge's `status.harnesses` does not report that harness ready. A run can
-also work on a code Repository instead of the agent's workspace: see
-[Repository runs](#repository-runs). Known
-gaps of the runtime: `steer` messages are dropped on harness turns.
+none of the above are offered, and its permission prompts park the turn as
+approvals, answered with `respond`. `BackendReady` is False
+(`HarnessNotReady`) while the edge's `status.harnesses` does not report that
+harness ready. A run can also work on a code Repository instead of the
+agent's workspace: see [Repository runs](#repository-runs). Known gaps of
+the runtime: `steer` messages are dropped on harness turns.
 
-A harness finds the workspace's skills the way any MCP client does: a turn
-of an Agent whose `workspacePermissions` is not `None` is given the
-workspace's MCP endpoint (`/services/mcp/clusters/<cluster>/mcp`, through
-kcp at `RAILGRID_HUB_EXTERNAL_URL`) as an MCP server named `workspace`, with
-the Agent's own token. Only `skills_search` and `skills_read` are
-pre-approved on it. The bound add-ons' tools are on the same endpoint, as
-kcp lets the Agent's ServiceAccount call them, and each call of one goes
-through the harness's permission prompt like any other tool it was not
-allowed. Claude Code asks per tool. Codex and Antigravity have no prompt
-this runner can hold an MCP tool call on, so they are not given the server,
-and neither is a runner that does not advertise `remote-mcp-tools-v1`: on
-those a harness turn has no skill tools yet.
+A harness reaches the platform it runs for over MCP. A turn of an Agent
+whose `workspacePermissions` is not `None` is given an MCP server named
+`workspace`: the add-on's own `mcp` resource, through kcp at
+`RAILGRID_HUB_EXTERNAL_URL`, asking for the workspace's tools and naming the
+turn (`.../mcp?tools=workspace&turn=<id>`), with the Agent's own token. The
+add-on checks that the caller is an Agent's identity and the turn that
+Agent's and still running, and serves it what a model turn of the same Agent
+is given of its workspace: the tools of the add-ons bound there, named
+`<add-on>__<tool>` and called as the Agent, and `skills_search` and
+`skills_read`. The agents add-on's own `run_agent` is not among them, as it
+is not for a model turn.
+
+The add-on decides each call, by the Agent's posture, so `autonomy` and
+`requireApproval` hold for these tools on a harness as they do on a model
+runtime: under `auto` every call runs; under `ask` a call the grant's
+`requireApproval` names, and under `suggest` every call, runs only when a
+person approved exactly that call in the turn, and is otherwise refused with
+a message that says so. Because the gate is the add-on's, the runner is told
+every tool of the server is pre-approved, and Claude Code, Codex and
+Antigravity are all given it, on any runner that advertises `remote-mcp-v1`,
+for attended turns and unattended ones alike. What a turn reaches is opened
+once and kept for three minutes per replica, so a change of the Agent's
+posture or of the workspace's add-ons holds for a running turn within that.
+
+Two things are not there yet. Nothing parks a harness turn on a call the
+posture holds: the harness is refused and has to say what it wanted, and a
+person raises the posture or does it themselves. And the token the harness
+holds lives ten minutes (`workloadidentity.TokenTTL`) and is written once
+per launch, so a turn that runs longer loses the server until it is resumed.
 
 An Agent with `spec.workspacePermissions` `Write` (the default) or `Read` is
 bound to a hub-kept workspace role and has all of this. One with `None`

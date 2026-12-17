@@ -1,0 +1,155 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+
+	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+)
+
+// A harness turn reaches its workspace through the add-on.
+//
+// A harness brings its own tools and is offered none of a model turn's, so
+// what a model turn has of the workspace (the tools of the add-ons bound
+// there, and the workspace's skills) reaches a harness as one MCP server: the
+// add-on's own mcp resource, its URL naming the turn and asking for the
+// workspace's tools (virtual-workspaces/mcpserver gateway.go). The add-on
+// serves that turn the tools HarnessWorkspaceTools opens, which are the ones
+// a model turn of the same Agent would be given, under the same names, called
+// with the same identity, and held to the same approval posture
+// (spec.autonomy, the grant's requireApproval).
+//
+// The gate is the add-on's, not the harness's: the server is one that gates
+// its own calls (runner.MCPServer with no AllowedTools), so every harness may
+// be given it, one that cannot ask before an MCP tool call and an unattended
+// one with nobody to ask included.
+
+const (
+	// HarnessWorkspaceMCPName is how a harness addresses its workspace's
+	// tools. The runner refuses "railgrid", its own.
+	HarnessWorkspaceMCPName = "workspace"
+	// HarnessToolsParam is the query parameter that says which tools of the
+	// add-on's mcp resource a harness asks for, and HarnessToolsWorkspace the
+	// value that asks for its workspace's.
+	HarnessToolsParam     = "tools"
+	HarnessToolsWorkspace = "workspace"
+	// HarnessTurnParam names the turn a harness runs.
+	HarnessTurnParam = "turn"
+)
+
+// ErrNoHarnessWorkspace is a turn that is given no tools of its workspace.
+var ErrNoHarnessWorkspace = errors.New("the turn reaches no tools of its workspace")
+
+// HarnessWorkspaceMCPURL is where the harness of turnID finds its
+// workspace's tools: the add-on's mcp resource in cluster, through kcp at hub.
+func HarnessWorkspaceMCPURL(hub, cluster, turnID string) string {
+	query := url.Values{HarnessToolsParam: {HarnessToolsWorkspace}, HarnessTurnParam: {turnID}}
+	return hub + "/clusters/" + url.PathEscape(cluster) + "/apis/" + agentsv1alpha1.GroupName + "/" + agentsv1alpha1.Version + "/" +
+		agentsv1alpha1.MCPResource + "?" + query.Encode()
+}
+
+// harnessWorkspaceMCP is the workspace's tools as an MCP server, given to a
+// harness turn of an Agent that reaches into its workspace, with a token of
+// the Agent's own ServiceAccount. None for an Agent with no workspace access,
+// or without kcp's public address to give a machine elsewhere.
+func (a *Adapter) harnessWorkspaceMCP(tp *TurnPlan, cluster string, turn assistant.Turn, token string) []runner.MCPServer {
+	if a.hubURL == "" || token == "" || a.addons == nil || tp.Agent.Spec.EffectiveWorkspaceAccess() == agentsv1alpha1.WorkspaceAccessNone {
+		return nil
+	}
+	return []runner.MCPServer{{Name: HarnessWorkspaceMCPName, URL: HarnessWorkspaceMCPURL(a.hubURL, cluster, turn.ID), Token: token}}
+}
+
+// harnessWorkspacePrompt tells a harness what the server is: it has no other
+// way to know its tools act on the platform it runs for.
+const harnessWorkspacePrompt = "You are connected to the railgrid workspace this agent belongs to, as the MCP server \"" + HarnessWorkspaceMCPName + "\". " +
+	"Its tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, and skills_search and skills_read, which find and load the workspace's skills. " +
+	"They act as this agent, with what its identity is allowed. A call the agent's autonomy holds for a person is refused with a message saying so: do not retry it, say what you wanted to do."
+
+// HarnessWorkspaceTools opens what a harness turn of scope's Agent reaches
+// of its workspace: the workspace's skills, and the tools of the add-ons
+// bound there, found and called as the Agent. The Approver is the Agent's
+// posture over them, as a model turn's is. The caller closes the Set.
+//
+// A source that does not open is left out and named in the Set's
+// instructions, as a model turn's transcript would.
+func (a *Adapter) HarnessWorkspaceTools(ctx context.Context, scope assistant.Scope, turn assistant.Turn) (tools.Set, tools.Approver, error) {
+	if a.addons == nil {
+		return tools.Set{}, nil, fmt.Errorf("%w: this add-on reaches no other add-on", ErrNoHarnessWorkspace)
+	}
+	session, err := a.store.GetSession(ctx, scope, assistant.Viewer{System: true}, turn.SessionID)
+	if err != nil {
+		return tools.Set{}, nil, fmt.Errorf("the turn's session: %w", err)
+	}
+	tp, err := a.hooks.PrepareTurn(ctx, scope, session, turn)
+	if err != nil {
+		return tools.Set{}, nil, err
+	}
+	if tp.Runtime != agentsv1alpha1.RuntimeHarness {
+		return tools.Set{}, nil, fmt.Errorf("%w: agent %s does not run on a harness", ErrNoHarnessWorkspace, tp.Agent.Name)
+	}
+	if tp.Agent.Spec.EffectiveWorkspaceAccess() == agentsv1alpha1.WorkspaceAccessNone {
+		return tools.Set{}, nil, fmt.Errorf("%w: agent %s has workspacePermissions None", ErrNoHarnessWorkspace, tp.Agent.Name)
+	}
+	token := func(ctx context.Context) (string, error) {
+		t, _, err := tp.Token(ctx)
+		return t, err
+	}
+	skillReader := tp.Workspace
+	if a.hooks.DirectSharedSkills {
+		if skillReader, err = skills.WithDirectSharedSkills(tp.Workspace, tp.Config); err != nil {
+			return tools.Set{}, nil, err
+		}
+	}
+	sources := []tools.Source{agentSkillsSource{
+		reader: skillReader, addons: a.addons, cluster: scope.Cluster, token: token,
+		pinned: tp.Skills, tags: tp.SkillTags,
+	}}
+	sources = append(sources, a.addons.sources(ctx, scope.Cluster, true, token)...)
+
+	info := tools.TurnInfo{Scope: scope, SessionID: turn.SessionID, TurnID: turn.ID, Actor: turn.Actor}
+	claimed := map[string]bool{}
+	var out tools.Set
+	var closers []func() error
+	for _, src := range sources {
+		set, err := unique(src, claimed).Open(ctx, info)
+		if err != nil {
+			out.Instructions = append(out.Instructions, "Some of the workspace's tools are missing from this turn: "+err.Error())
+			continue
+		}
+		out.Tools = append(out.Tools, set.Tools...)
+		out.Instructions = append(out.Instructions, set.Instructions...)
+		if set.Close != nil {
+			closers = append(closers, set.Close)
+		}
+	}
+	out.Close = func() error {
+		var errs []error
+		for _, c := range closers {
+			errs = append(errs, c())
+		}
+		return errors.Join(errs...)
+	}
+	return out, Approver(tp.Autonomy, tp.RequireApproval), nil
+}

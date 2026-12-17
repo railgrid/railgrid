@@ -110,8 +110,13 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	}
 	// Self-configuration reaches a harness over MCP (harness_selfconfig.go).
 	config.MCPServers = append(config.MCPServers, a.harnessSelfMCP(tp, cluster, turn, token)...)
-	// The workspace's add-on tools and its skills reach a harness over MCP too.
-	config.MCPServers = append(config.MCPServers, a.harnessWorkspaceMCP(tp, cluster, token)...)
+	// The workspace's add-on tools and its skills reach a harness over MCP
+	// too (harness_workspace.go).
+	system := append(systemPrompt(tp, turn.Trigger), a.sideQuestionSystemPrompts(ctx, tc)...)
+	if servers := a.harnessWorkspaceMCP(tp, cluster, turn, token); len(servers) > 0 {
+		config.MCPServers = append(config.MCPServers, servers...)
+		system = append(system, harnessWorkspacePrompt)
+	}
 	if repositoryRun != nil {
 		// A repository attempt: a fresh clone of the approved commit, with a
 		// clone token minted as the Agent for this dispatch alone.
@@ -134,7 +139,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 			}
 			return settings, err
 		},
-		System:        append(systemPrompt(tp, turn.Trigger), a.sideQuestionSystemPrompts(ctx, tc)...),
+		System:        system,
 		Limits:        runtime.Limits{MaxToolRounds: tp.MaxToolTurns},
 		Timeout:       tp.Timeout,
 		RuntimeConfig: config,

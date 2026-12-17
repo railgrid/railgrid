@@ -71,12 +71,20 @@ type SelfConfigOptions struct {
 	// Turns is the assistant store: the turn a request names, and the
 	// approvals given in it.
 	Turns assistantstore.Store
+	// Workspace opens what a harness turn reaches of its workspace
+	// (gateway.go). Nil serves a harness none of it.
+	Workspace WorkspaceTools
 }
 
 // NewHandlerWithSelfConfig is NewHandler, and the self-configuration tools
-// for a caller that is a self-configuring Agent's identity.
+// for a caller that is a self-configuring Agent's identity, and the
+// workspace's tools for a harness that asks for them (gateway.go).
 func NewHandlerWithSelfConfig(callers Callers, self SelfConfigOptions, kinds []readtools.Kind) http.Handler {
-	return mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+	return self.withGateway(mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		// A harness asking for its workspace's tools is served those alone.
+		if g, ok := gatewayFrom(r.Context()); ok {
+			return g.server()
+		}
 		srv := mcp.NewServer(&mcp.Implementation{Name: "railgrid-agents", Title: "railgrid agents add-on", Version: "0.1.0"}, &mcp.ServerOptions{
 			Instructions: "The agents of your railgrid workspace: list_agents shows them and whether each can run; " +
 				"run_agent starts an unattended run with a task; list_runs and get_run show how runs went. " +
@@ -89,7 +97,7 @@ func NewHandlerWithSelfConfig(callers Callers, self SelfConfigOptions, kinds []r
 			klog.FromContext(r.Context()).V(2).Info("No self-configuration tools for the caller", "reason", err.Error())
 		}
 		return srv
-	}, &mcp.StreamableHTTPOptions{Stateless: true})
+	}, &mcp.StreamableHTTPOptions{Stateless: true}))
 }
 
 // errNotAnAgent is a caller that is no Agent's identity.

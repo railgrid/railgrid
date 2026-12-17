@@ -197,7 +197,9 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 	// A harness agent configures itself through the mcp resource
 	// (mcpserver/selfconfig.go), with its own token.
 	selfReview, _ := hooks.Identities.(engine.AccessReviewer)
-	selfConfigMCP := mcpserver.SelfConfigOptions{Clusters: clusters, Review: selfReview, Turns: turns}
+	// A harness reaches its workspace's tools through the same resource
+	// (mcpserver/gateway.go), opened by the engine as a model turn's are.
+	selfConfigMCP := mcpserver.SelfConfigOptions{Clusters: clusters, Review: selfReview, Turns: turns, Workspace: eng}
 	// A project an agent creates in a person's chat gets its development
 	// add-on asked for as that person, the same checks of the turn applied.
 	projMod.OnBehalf = selfConfigMCP.PersonOfTurn
