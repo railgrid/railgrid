@@ -5,6 +5,12 @@ import ts from 'typescript'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 
 const source = readFileSync(new URL('./AddonPage.vue', import.meta.url), 'utf8')
+const contextUserSource = readFileSync(new URL('../addons/useAddonContextUser.ts', import.meta.url), 'utf8')
+const contextUserMod = { exports: {} }
+new Function('module', 'exports', 'require', ts.transpileModule(contextUserSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(contextUserMod, contextUserMod.exports, id => (id === 'vue' ? { computed, watch } : undefined))
+const { useAddonContextUser } = contextUserMod.exports
 const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const templateStart = source.indexOf('<template>')
 const templateEnd = source.lastIndexOf('</template>')
@@ -70,7 +76,7 @@ function setup(overrides = {}) {
     'useAddonsStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
     'useAgentThreadReturn', 'useExpectedObjectCheck',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
-    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog',
+    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
     'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff', 'takeChatHandoffPayload',
     'setActiveAddonViewState', 'clearActiveAddonViewState',
     'POLL_INTERVAL_MS',
@@ -88,7 +94,7 @@ function setup(overrides = {}) {
     () => addons.value, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     overrides.useAgentThreadReturn ?? (() => ref(null)), () => ref(null),
     () => false, () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), () => null, loadAddonScript,
-    () => async () => new Response(), () => null, () => [],
+    () => async () => new Response(), () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
     overrides.setActiveAddonViewState ?? (() => {}), overrides.clearActiveAddonViewState ?? (() => {}),
     5000,
@@ -421,7 +427,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     'useAddonsStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
     'useAgentThreadReturn', 'useExpectedObjectCheck',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
-    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog',
+    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
     'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff', 'takeChatHandoffPayload',
     'setActiveAddonViewState', 'clearActiveAddonViewState',
     'POLL_INTERVAL_MS',
@@ -439,7 +445,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     () => addonsRef.value, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => ref(null), () => ref(null),
     () => false, () => ({ tag: `railgrid-addon-${routeRef.value.params.addon}` }), () => null, async () => {},
-    () => async () => new Response(), () => null, () => [],
+    () => async () => new Response(), () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
     () => {}, () => {}, 5000, () => null, () => ({}), () => 'keep', () => '',
     async () => new Response(), () => null, () => '', async () => '', () => '',
@@ -521,7 +527,7 @@ test('AddonPage passes displayName in AddonContext.user and updates mounted elem
     displayName: 'Craig Wilhite',
   })
 
-  // Rotating session token in-place (while isAuthenticated stays true) refetches self identity.
+  // Rotating session token in-place (while isAuthenticated stays true) re-invokes fetchSelf.
   auth.token = 'tok-2'
   await nextTick()
   assert.equal(fetchSelfCalls, 2)

@@ -35,6 +35,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Hexagon, Loader2 } from 'lucide-vue-next'
 import AIPaneDivider from '@/agentkit/AIPaneDivider.vue'
 import type { AddonContext, AddonTarget } from '@/addons/addonContext'
+import { useAddonContextUser } from '@/addons/useAddonContextUser'
 import { createAddonFetch } from '@/addons/addonFetch'
 import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
@@ -70,19 +71,7 @@ const terminal = useTerminalSessionsStore()
 const insets = useLayoutInsets()
 const { scopePath } = useScopedNavigation()
 
-watch([() => auth.isAuthenticated, () => auth.token] as const, ([authed, token]) => {
-  if (authed || Boolean(token)) void auth.fetchSelf?.()
-}, { immediate: true })
-const contextUser = computed<AddonContext['user']>(() => {
-  if (!auth.user) return null
-  const displayName = auth.self?.displayName?.trim()
-  const email = auth.user.email?.trim() || auth.self?.email?.trim() || ''
-  return {
-    id: auth.user.userId,
-    email,
-    ...(displayName ? { displayName } : {}),
-  }
-})
+const contextUser = useAddonContextUser(auth)
 
 function routeSubPath(): string[] {
   const rest = route.params.subPath

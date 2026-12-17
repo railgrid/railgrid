@@ -33,6 +33,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { useRoute, useRouter } from 'vue-router'
 import { Loader2 } from 'lucide-vue-next'
 import type { AddonContext, AddonTarget, AssistantOverlayMode } from '@/addons/addonContext'
+import { useAddonContextUser } from '@/addons/useAddonContextUser'
 import { createAddonFetch } from '@/addons/addonFetch'
 import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKubeconfig'
@@ -96,19 +97,7 @@ const catalogReady = computed(() =>
   addons.loaded && !!tenant.orgUUID && !!workspace.value && addons.scope === `${tenant.orgUUID}:${workspace.value.uuid}`)
 watch(subPath, () => { navSeq++ })
 const userKey = computed(() => auth.user?.userId || auth.user?.email || '')
-watch([() => auth.isAuthenticated, () => auth.token] as const, ([authed, token]) => {
-  if (authed || Boolean(token)) void auth.fetchSelf?.()
-}, { immediate: true })
-const contextUser = computed<AddonContext['user']>(() => {
-  if (!auth.user) return null
-  const displayName = auth.self?.displayName?.trim()
-  const email = auth.user.email?.trim() || auth.self?.email?.trim() || ''
-  return {
-    id: auth.user.userId,
-    email,
-    ...(displayName ? { displayName } : {}),
-  }
-})
+const contextUser = useAddonContextUser(auth)
 
 const mount = ref<HTMLElement | null>(null)
 const loading = ref(false)

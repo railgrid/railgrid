@@ -19,6 +19,12 @@ new Function('module', 'exports', ts.transpileModule(resizeSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(resizeMod, resizeMod.exports)
 const { maxSidePanelWidth, resizeSidePanel } = resizeMod.exports
+const contextUserSource = readFileSync(new URL('../addons/useAddonContextUser.ts', import.meta.url), 'utf8')
+const contextUserMod = { exports: {} }
+new Function('module', 'exports', 'require', ts.transpileModule(contextUserSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(contextUserMod, contextUserMod.exports, id => (id === 'vue' ? { computed, watch } : undefined))
+const { useAddonContextUser } = contextUserMod.exports
 
 const compiled = ts.transpileModule(script.replace(/^import .*$/gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
@@ -94,7 +100,7 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
   const wrapped = new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
     'useRoute', 'useRouter', 'Hexagon', 'Loader2', 'AIPaneDivider',
-    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog',
+    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
     'coreAddonScript', 'loadAddonScript', 'offerAssistantEvent',
     'pageResource', 'getActiveAddonViewState',
     'gettingStartedFocused', 'useLayoutInsets', 'useScopedNavigation',
@@ -115,7 +121,7 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
       fn.fetchID = id
       return fn
     },
-    () => null, () => [],
+    () => null, () => [], useAddonContextUser,
     () => ({ tag: 'railgrid-addon-agents' }), overrides.loadAddonScript ?? (async () => {}), () => false,
     () => null, () => undefined,
     ref(false), () => insets, () => ({ scopePath: p => `/org-1/ws-1${p}` }),
@@ -461,7 +467,7 @@ test('AgentsOverlay passes displayName from auth.self into AddonContext.user and
     displayName: 'Craig Wilhite',
   })
 
-  // Rotating session token in-place (while isAuthenticated stays true) refetches self identity.
+  // Rotating session token in-place (while isAuthenticated stays true) re-invokes fetchSelf.
   auth.token = 'tok-2'
   await nextTick()
   assert.equal(fetchSelfCalls, 2)
