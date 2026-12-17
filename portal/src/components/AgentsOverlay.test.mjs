@@ -85,7 +85,7 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
 
   const route = reactive({ name: routeName, params: {}, path: '/org-1/ws-1' })
   const router = { resolve: target => ({ href: typeof target === 'string' ? target : target.path }), push: async () => {}, replace: async () => {} }
-  const auth = { user: { userId: 'u-1', email: 'a@example.com' }, getValidToken: async () => 'tok' }
+  const auth = overrides.auth ?? { user: { userId: 'u-1', email: 'a@example.com' }, getValidToken: async () => 'tok' }
   const tenant = { orgUUID: 'org-1', activeWorkspace: { uuid: 'ws-1', clusterName: 'c-1', displayName: 'Workspace 1' } }
   const addons = { withPages: [{ name: 'agents' }] }
   const terminal = { isVisible: false, sessions: [], panelState: { height: 0, isMinimized: false, isFullscreen: false } }
@@ -411,4 +411,58 @@ test('AgentsOverlay refreshes mounted context when route changes while open and 
     path: '/org-1/ws-1/addons/infrastructure/instances/checkout',
     view: 'instances/checkout',
   })
+})
+
+test('AgentsOverlay passes displayName from auth.self into AddonContext.user and refreshes when auth.self resolves', async () => {
+  let fetchSelfCalls = 0
+  const auth = reactive({
+    isAuthenticated: true,
+    token: 'tok-1',
+    user: { userId: 'u-1', email: '  cdwilhite0601@example.com  ' },
+    self: null,
+    fetchSelf: async () => { fetchSelfCalls += 1 },
+    getValidToken: async () => 'tok',
+  })
+  const s = setup({ open: true, routeName: 'addon', auth })
+  s.route.params = { addon: 'infrastructure', subPath: ['instances'] }
+  await s.attach()
+  const el = s.getElement()
+
+  assert.equal(fetchSelfCalls, 1)
+  const initialCtx = el.railgridContext
+  assert.deepEqual(initialCtx.user, {
+    id: 'u-1',
+    email: 'cdwilhite0601@example.com',
+  })
+  assert.equal('displayName' in initialCtx.user, false)
+
+  // Resolving auth.self with blank displayName and matching email should not reassign railgridContext.
+  auth.self = {
+    user: 'u-1',
+    email: 'cdwilhite0601@example.com',
+    displayName: '   ',
+    rbacIdentity: 'oidc:cdwilhite0601@example.com',
+  }
+  await nextTick()
+  assert.equal(el.railgridContext, initialCtx)
+
+  auth.self = {
+    user: 'u-1',
+    email: 'cdwilhite0601@example.com',
+    displayName: 'Craig Wilhite',
+    rbacIdentity: 'oidc:cdwilhite0601@example.com',
+  }
+  await nextTick()
+
+  assert.notEqual(el.railgridContext, initialCtx)
+  assert.deepEqual(el.railgridContext.user, {
+    id: 'u-1',
+    email: 'cdwilhite0601@example.com',
+    displayName: 'Craig Wilhite',
+  })
+
+  // Rotating session token in-place (while isAuthenticated stays true) refetches self identity.
+  auth.token = 'tok-2'
+  await nextTick()
+  assert.equal(fetchSelfCalls, 2)
 })

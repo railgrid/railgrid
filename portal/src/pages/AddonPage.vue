@@ -96,6 +96,19 @@ const catalogReady = computed(() =>
   addons.loaded && !!tenant.orgUUID && !!workspace.value && addons.scope === `${tenant.orgUUID}:${workspace.value.uuid}`)
 watch(subPath, () => { navSeq++ })
 const userKey = computed(() => auth.user?.userId || auth.user?.email || '')
+watch([() => auth.isAuthenticated, () => auth.token] as const, ([authed, token]) => {
+  if (authed || Boolean(token)) void auth.fetchSelf?.()
+}, { immediate: true })
+const contextUser = computed<AddonContext['user']>(() => {
+  if (!auth.user) return null
+  const displayName = auth.self?.displayName?.trim()
+  const email = auth.user.email?.trim() || auth.self?.email?.trim() || ''
+  return {
+    id: auth.user.userId,
+    email,
+    ...(displayName ? { displayName } : {}),
+  }
+})
 
 const mount = ref<HTMLElement | null>(null)
 const loading = ref(false)
@@ -296,7 +309,7 @@ function context(current: number): AddonContext {
   mountedScope = { cluster: clusterName, addon: addonName }
   return {
     addon: addonName,
-    user: auth.user ? { id: auth.user.userId, email: auth.user.email } : null,
+    user: contextUser.value,
     cluster: clusterName,
     orgUUID: org,
     workspaceUUID,
@@ -516,10 +529,20 @@ watch(subPath, (next, prev) => {
     if (mountedScope) clearActiveAddonViewState(mountedScope)
   }
 })
-watch([subPath, () => theme.resolved, assistantAvailable, () => addons.withPages, agentThreadReturn], () => {
+watch([
+  subPath,
+  () => theme.resolved,
+  assistantAvailable,
+  () => addons.withPages,
+  agentThreadReturn,
+  () => contextUser.value?.id,
+  () => contextUser.value?.email,
+  () => contextUser.value?.displayName,
+], () => {
   if (element?.railgridContext && attachedForCurrentAddon.value && element.railgridContext.addon === name.value) {
     element.railgridContext = {
       ...element.railgridContext,
+      user: contextUser.value,
       subPath: subPath.value,
       theme: theme.resolved,
       assistantAvailable: assistantAvailable.value,
