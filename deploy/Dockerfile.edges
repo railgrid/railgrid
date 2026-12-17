@@ -34,9 +34,19 @@ COPY apis/ apis/
 COPY pkg/ pkg/
 COPY --from=portal /workspace/pkg/addons/edges/portal/dist/ pkg/addons/edges/portal/dist/
 
+ARG VERSION=dev
+ARG GIT_COMMIT=unknown
+ARG BUILD_DATE=unknown
+
+# The version names the edge agent chart the console's Helm command installs.
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go-retry go build \
-    -trimpath -ldflags="-s -w" -o /railgrid-edges ./pkg/addons/edges/
+    -trimpath \
+    -ldflags="-s -w \
+      -X github.com/railgrid/railgrid/pkg/version.Version=${VERSION} \
+      -X github.com/railgrid/railgrid/pkg/version.GitCommit=${GIT_COMMIT} \
+      -X github.com/railgrid/railgrid/pkg/version.BuildDate=${BUILD_DATE}" \
+    -o /railgrid-edges ./pkg/addons/edges/
 
 FROM gcr.io/distroless/static:nonroot
 COPY --from=builder /railgrid-edges /railgrid-edges

@@ -1,0 +1,9 @@
+The edge agent runs as {{ include "railgrid-edge-agent.fullname" . }} in {{ .Release.Namespace }}.
+The edge's page in the console shows it connected within a few seconds.
+
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "railgrid-edge-agent.fullname" . }}
+{{- if and .Values.rbac.create (eq .Values.rbac.clusterRole "cluster-admin") }}
+
+Everyone the workspace lets use this edge acts as cluster-admin here.
+Set rbac.clusterRole to bind a narrower ClusterRole.
+{{- end }}

@@ -1,0 +1,17 @@
+apiVersion: v2
+name: railgrid-edge-agent
+description: The Railgrid edge agent for a Kubernetes edge. It runs in the cluster, dials the workspace's edges add-on and serves this cluster through the tunnel.
+type: application
+# The chart's own version. A release sets both with
+# `helm package --version <v> --app-version <v>`.
+version: 0.1.0
+# The agent image's tag when image.tag is empty.
+appVersion: "dev"
+kubeVersion: ">=1.29.0-0"
+home: https://github.com/railgrid/railgrid
+sources:
+  - https://github.com/railgrid/railgrid
+keywords:
+  - railgrid
+  - edge
+  - agent

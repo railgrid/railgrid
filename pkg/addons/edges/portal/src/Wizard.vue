@@ -11,7 +11,7 @@ import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { watchChanges } from '@portal/portalkit/watch'
 import { createEdge, edgeWatch, getEdge } from './api'
-import { MASKED, agentCommand, agentCredential } from './config'
+import { MASKED, agentCommand, agentCredential, helmCommand } from './config'
 import Snippet from './Snippet.vue'
 import { KINDS, type EdgeKind, type EdgesContext } from './types'
 
@@ -26,6 +26,7 @@ const saving = ref(false)
 const error = ref('')
 
 const credential = ref('')
+const release = ref('')
 const tokenError = ref('')
 const agentVersion = ref('')
 const elapsed = ref(0)
@@ -70,6 +71,8 @@ watch(step, async current => {
 
 const shown = computed(() => agentCommand(MASKED))
 const copied = computed(() => agentCommand(credential.value))
+const helmShown = computed(() => helmCommand(MASKED, release.value))
+const helmCopied = computed(() => helmCommand(credential.value, release.value))
 
 async function create() {
   if (!canContinue.value) return
@@ -107,7 +110,8 @@ function watchEdge() {
       const issued = await agentCredential(props.ctx, KINDS[edgeKind].resource, edgeName)
       if (!active || step.value !== 2) return
       if (issued) {
-        credential.value = issued
+        credential.value = issued.credential
+        release.value = issued.release
         tokenError.value = ''
         clearInterval(poll)
         poll = undefined
@@ -227,7 +231,11 @@ function duration(seconds: number) {
     <div v-else-if="step === 2" class="k-create-surface">
       <div class="wiz-card">
         <h3 id="edge-wizard-step-heading" tabindex="-1">Install the agent on your {{ KINDS[kind].target }}</h3>
-        <p class="muted">Run the command below on the target. This updates automatically when <b>{{ trimmed }}</b> connects.</p>
+        <p v-if="kind === 'kubernetes'" class="muted">
+          Install the agent into the cluster with Helm, or run it anywhere with a kubeconfig for the cluster. This updates
+          automatically when <b>{{ trimmed }}</b> connects.
+        </p>
+        <p v-else class="muted">Run the command below on the target. This updates automatically when <b>{{ trimmed }}</b> connects.</p>
         <p v-if="kind === 'mac'" class="muted">
           On a Mac, run it in a terminal as yourself, not with sudo, with the darwin build of <code>railgrid-agent</code>: its
           coding harnesses run as the user the agent runs as. It keeps running while the terminal is open.
@@ -236,8 +244,13 @@ function duration(seconds: number) {
         <InlineNotification v-if="tokenError" tone="warning" announce="assertive" :message="tokenError" />
         <div v-else-if="!credential" class="muted row"><Loader2 :size="14" class="k-spin" aria-hidden="true" /> Preparing the agent credential…</div>
 
+        <template v-if="credential && kind === 'kubernetes'">
+          <Snippet title="Helm: in the cluster" label="Helm install command" :text="helmShown" :copy-text="helmCopied" />
+          <p class="muted">The agent acts in the cluster as cluster-admin; set <code>rbac.clusterRole</code> to bind less.</p>
+          <Snippet title="railgrid-agent: outside the cluster" label="agent command" :text="`${shown} [--kubeconfig <path>]`" :copy-text="copied" />
+        </template>
         <Snippet
-          v-if="credential"
+          v-else-if="credential"
           title="railgrid-agent"
           label="agent command"
           :text="shown"

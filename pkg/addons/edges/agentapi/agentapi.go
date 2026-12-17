@@ -142,4 +142,8 @@ type SSHCredentials struct {
 // Credential, encoded the way the agent takes it.
 type CredentialResponse struct {
 	Credential string `json:"credential"`
+	// Release is the platform release the add-on is (e.g. "v0.4.6"), under
+	// which the edge agent's image and Helm chart are published. Empty for a
+	// build that is not a release: no chart of that version exists.
+	Release string `json:"release,omitempty"`
 }

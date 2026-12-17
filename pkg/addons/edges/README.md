@@ -124,7 +124,8 @@ so the page asks it and never holds a token:
   edge's `ssh` verb, in the console's terminal dock, where it stays open while
   the user moves around.
 
-The agent command is `railgrid-agent --credential <credential>`. The page reads
+The agent command is `railgrid-agent --credential <credential>`; for a
+Kubernetes edge the page also shows the chart's `helm upgrade --install`. The page reads
 the credential from the edge's `agent-credential` verb when the command is
 shown, and keeps it only while it is.
 The shared components are the console's (`portal/src/portalkit`), imported from
@@ -159,6 +160,24 @@ railgrid-agent --credential <the edge's agent credential>
   of the cluster the agent runs in, as the identity that configuration has
   there. Everyone who reaches the cluster through the edge acts as that one
   identity; who may use the edge is decided in the workspace.
+  In the cluster itself, install it with the chart
+  (`deploy/charts/railgrid-edge-agent`, published with every release next to
+  its image `ghcr.io/railgrid/railgrid-edge-agent`); the edge's page shows
+  the command with the credential in it:
+
+  ```sh
+  helm upgrade --install railgrid-edge-agent oci://ghcr.io/railgrid/charts/railgrid-edge-agent \
+    --version <the platform's release, without the v> \
+    --namespace railgrid-edge-agent --create-namespace \
+    --set-string credential=<the edge's agent credential>
+  ```
+
+  The chart keeps the credential in a Secret (or reads `existingSecret`) and
+  binds the agent's ServiceAccount to `rbac.clusterRole`, `cluster-admin`
+  unless set. The `agent-credential` verb also answers with the add-on's
+  release (`release`, empty for a build that is none), which the page pins
+  `--version` to. `make lint-edge-agent-chart` lints it; `make
+  docker-build-edge-agent` builds the image.
 - **A Linux server** carries bytes to the machine's sshd (`--ssh-port`) and
   tells the workspace how to log in: `--ssh-user` with `--ssh-password` or
   `--ssh-private-key`, or, with neither, a key it generates and adds to the
