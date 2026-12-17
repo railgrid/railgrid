@@ -392,7 +392,3 @@ onUnmounted(() => {
     </div>
   </div>
 </template>
-
-<style scoped>
-.chip { margin-right: 0.35rem; }
-</style>

@@ -8,8 +8,8 @@ import { agentKitResourceSelectionKey, filterAgentKitSlashCommands, type AgentKi
 import { filterAssistantSkills } from './composerSkillsSearch'
 
 type PaletteView = 'commands' | 'skills' | 'providers' | 'resources'
-const emptyClass = 'px-3 py-6 text-center text-[12px] text-text-muted'
-const optionClass = 'k-agentkit-touch-target flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] leading-5 transition-colors'
+const emptyClass = 'k-ai-command-palette__empty'
+const optionClass = 'k-agentkit-touch-target k-ai-command-palette__option'
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -457,11 +457,11 @@ onBeforeUnmount(() => {
       :aria-label="preserveComposerFocus && (view === 'commands' || directSkillsMode) ? undefined : 'Assistant slash commands'"
     >
       <header v-if="!(preserveComposerFocus && (view === 'commands' || directSkillsMode))" class="k-ai-command-palette__header">
-        <button v-if="view !== 'commands' && !directSkillsMode" type="button" class="k-agentkit-touch-target flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface-hover hover:text-text-primary" aria-label="Back" @click="back">
-          <ArrowLeft class="h-4 w-4" :stroke-width="1.75" />
+        <button v-if="view !== 'commands' && !directSkillsMode" type="button" class="k-agentkit-touch-target k-ai-command-palette__back" aria-label="Back" @click="back">
+          <ArrowLeft class="k-ai-command-palette__back-icon" :stroke-width="1.75" />
         </button>
-        <div class="min-w-0 flex-1">
-          <div class="text-[12px] font-semibold text-text-primary">
+        <div class="k-ai-command-palette__heading-wrap">
+          <div class="k-ai-command-palette__heading">
             {{ view === 'commands' ? 'Commands' : view === 'skills' ? 'Attach a skill' : view === 'providers' ? 'Choose a provider' : selectedProvider?.displayName || 'Choose a resource' }}
           </div>
         </div>
@@ -469,7 +469,7 @@ onBeforeUnmount(() => {
 
       <div v-if="view !== 'commands' && !(directSkillsMode && preserveComposerFocus)">
         <label class="k-ai-command-palette__filter">
-          <span class="sr-only">Filter</span>
+          <span class="k-ai-sr-only">Filter</span>
           <span class="k-ai-search k-ai-search--compact">
             <Search class="k-ai-search__icon" :stroke-width="1.75" aria-hidden="true" />
             <input
@@ -489,7 +489,7 @@ onBeforeUnmount(() => {
         </label>
       </div>
 
-      <span class="sr-only" role="status" aria-live="polite">{{ readStatus }}</span>
+      <span class="k-ai-sr-only" role="status" aria-live="polite">{{ readStatus }}</span>
       <div
         :id="listboxID"
         ref="listboxRef"
@@ -503,13 +503,13 @@ onBeforeUnmount(() => {
       >
         <template v-if="view === 'commands'">
           <p v-if="!commands.length" :class="emptyClass" aria-hidden="true">No commands match.</p>
-          <button v-for="(command, index) in commands" :id="optionID(index)" :key="command.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" :class="[optionClass, activeIndex === index ? 'bg-surface-hover text-text-primary' : 'text-text-secondary hover:bg-surface-hover']" @mousedown.prevent @mouseenter="hoverOption(index)" @click="chooseCommand(command)">
-            <Plug v-if="command.id === 'skill'" class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
-            <Boxes v-else-if="command.id === 'resource'" class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
-            <ClipboardList v-else class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
-            <span class="shrink-0 font-medium text-text-primary">{{ command.id }}</span>
-            <span class="min-w-0 flex-1 truncate text-[12.5px] text-text-muted">{{ command.description }}</span>
-            <ChevronRight v-if="command.id === 'skill' || command.id === 'resource'" class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.75" />
+          <button v-for="(command, index) in commands" :id="optionID(index)" :key="command.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" :class="[optionClass, { 'is-active': activeIndex === index }]" @mousedown.prevent @mouseenter="hoverOption(index)" @click="chooseCommand(command)">
+            <Plug v-if="command.id === 'skill'" class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
+            <Boxes v-else-if="command.id === 'resource'" class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
+            <ClipboardList v-else class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
+            <span class="k-ai-command-palette__option-title">{{ command.id }}</span>
+            <span class="k-ai-command-palette__option-desc">{{ command.description }}</span>
+            <ChevronRight v-if="command.id === 'skill' || command.id === 'resource'" class="k-ai-command-palette__option-chevron" :stroke-width="1.75" />
           </button>
         </template>
 
@@ -522,57 +522,56 @@ onBeforeUnmount(() => {
             role="option"
             tabindex="-1"
             :aria-selected="activeIndex === index"
-            class="hover:bg-surface-hover"
-            :class="[optionClass, activeIndex === index ? 'bg-surface-hover' : '']"
+            :class="[optionClass, { 'is-active': activeIndex === index }]"
             @mousedown.prevent
             @mouseenter="hoverOption(index)"
             @click="chooseCommand(command)"
           >
-            <MessageSquarePlus v-if="command.icon === 'side-question'" class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
-            <ClipboardList v-else class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
-            <span class="shrink-0 font-medium text-accent">{{ command.label }}</span>
-            <span class="min-w-0 flex-1 truncate text-[12.5px] text-text-muted">{{ command.description }}</span>
+            <MessageSquarePlus v-if="command.icon === 'side-question'" class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
+            <ClipboardList v-else class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
+            <span class="k-ai-command-palette__option-title k-ai-command-palette__option-title--accent">{{ command.label }}</span>
+            <span class="k-ai-command-palette__option-desc">{{ command.description }}</span>
           </button>
-          <button v-for="(skill, index) in skills" :id="optionID(filteredActionCommands.length + index)" :key="skill.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === filteredActionCommands.length + index" :aria-disabled="optionDisabled(filteredActionCommands.length + index)" :disabled="optionDisabled(filteredActionCommands.length + index)" class="hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45" :class="[optionClass, activeIndex === filteredActionCommands.length + index ? 'bg-surface-hover' : '']" @mousedown.prevent @mouseenter="hoverSkillOption(index, filteredActionCommands.length + index)" @click="chooseSkill(skill)">
-            <AISkillIcon :skill="skill" :size="15" class="shrink-0" />
-            <span class="shrink-0 font-medium text-text-primary">{{ skill.name }}</span>
-            <span class="min-w-0 flex-1 truncate text-[12.5px] text-text-muted">{{ skill.description || skill.scope }}</span>
-            <span v-if="selectedSkillIDs.includes(skill.id)" class="shrink-0 text-[11px] font-medium text-accent">Added</span>
-            <span v-else-if="skill.pinned" class="shrink-0 text-[11px] text-text-muted">Pinned</span>
-            <span v-else-if="skillBadge(skill)" class="shrink-0 text-[11px] text-text-muted">{{ skillBadge(skill) }}</span>
+          <button v-for="(skill, index) in skills" :id="optionID(filteredActionCommands.length + index)" :key="skill.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === filteredActionCommands.length + index" :aria-disabled="optionDisabled(filteredActionCommands.length + index)" :disabled="optionDisabled(filteredActionCommands.length + index)" :class="[optionClass, { 'is-active': activeIndex === filteredActionCommands.length + index }]" @mousedown.prevent @mouseenter="hoverSkillOption(index, filteredActionCommands.length + index)" @click="chooseSkill(skill)">
+            <AISkillIcon :skill="skill" :size="15" class="k-ai-command-palette__option-skill-icon" />
+            <span class="k-ai-command-palette__option-title">{{ skill.name }}</span>
+            <span class="k-ai-command-palette__option-desc">{{ skill.description || skill.scope }}</span>
+            <span v-if="selectedSkillIDs.includes(skill.id)" class="k-ai-command-palette__option-badge k-ai-command-palette__option-badge--accent">Added</span>
+            <span v-else-if="skill.pinned" class="k-ai-command-palette__option-badge">Pinned</span>
+            <span v-else-if="skillBadge(skill)" class="k-ai-command-palette__option-badge">{{ skillBadge(skill) }}</span>
           </button>
           <p v-if="!filteredActionCommands.length && !skills.length" :class="emptyClass" aria-hidden="true">No matching results</p>
         </template>
 
         <template v-else-if="view === 'providers'">
-          <button v-for="(provider, index) in providers" :id="optionID(index)" :key="provider.name" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" class="hover:bg-surface-hover" :class="[optionClass, activeIndex === index ? 'bg-surface-hover' : '']" @mousedown.prevent @mouseenter="hoverOption(index)" @click="chooseProvider(provider.name)">
-            <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface"><Boxes class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" /></span>
-            <span class="min-w-0 flex-1"><span class="block truncate text-[13px] font-medium text-text-primary">{{ provider.displayName || provider.name }}</span><span class="block text-[11px] text-text-muted">{{ provider.resourceTypes.length }} resource {{ provider.resourceTypes.length === 1 ? 'type' : 'types' }}</span></span>
-            <ChevronRight class="h-3.5 w-3.5 text-text-muted" :stroke-width="1.75" />
+          <button v-for="(provider, index) in providers" :id="optionID(index)" :key="provider.name" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" :class="[optionClass, { 'is-active': activeIndex === index }]" @mousedown.prevent @mouseenter="hoverOption(index)" @click="chooseProvider(provider.name)">
+            <span class="k-ai-command-palette__provider-icon"><Boxes class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" /></span>
+            <span class="k-ai-command-palette__provider-meta"><span class="k-ai-command-palette__provider-name">{{ provider.displayName || provider.name }}</span><span class="k-ai-command-palette__provider-count">{{ provider.resourceTypes.length }} resource {{ provider.resourceTypes.length === 1 ? 'type' : 'types' }}</span></span>
+            <ChevronRight class="k-ai-command-palette__option-chevron" :stroke-width="1.75" />
           </button>
           <p v-if="!providers.length" :class="emptyClass" aria-hidden="true">No Ready providers publish usable actions.</p>
         </template>
 
         <template v-else>
-          <div v-if="resourceLoading" aria-hidden="true" class="flex items-center justify-center gap-2 px-3 py-8 text-[12px] text-text-muted"><Loader2 class="h-4 w-4 k-spin" :stroke-width="1.75" aria-hidden="true" />Loading resources…</div>
+          <div v-if="resourceLoading" aria-hidden="true" class="k-ai-command-palette__loading"><Loader2 class="k-ai-command-palette__loading-icon k-ai-spin" :stroke-width="1.75" aria-hidden="true" />Loading resources…</div>
           <template v-else>
             <template v-for="({ item, kind }, index) in resources" :key="agentKitResourceSelectionKey(item)">
-              <div v-if="index === 0 || resources[index - 1]?.kind !== kind" class="px-2.5 pb-1 pt-2 font-mono text-[9px] font-semibold uppercase tracking-wide text-text-muted">{{ kind }}</div>
-              <button :id="optionID(index)" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" :aria-disabled="optionDisabled(index)" :disabled="optionDisabled(index)" class="hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45" :class="[optionClass, activeIndex === index ? 'bg-surface-hover' : '']" @mousedown.prevent @mouseenter="hoverOption(index)" @click="chooseResource(item)">
-                <Hash class="h-4 w-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-                <span class="min-w-0 flex-1"><span class="block truncate font-mono text-[12px] text-text-primary">{{ item.resourceRef.name }}</span><span class="block truncate text-[10px] text-text-muted">{{ item.resourceRef.apiVersion }}</span></span>
-                <span v-if="selectedResourceKeys.has(agentKitResourceSelectionKey(item))" class="font-mono text-[9px] uppercase text-text-muted">Added</span>
+              <div v-if="index === 0 || resources[index - 1]?.kind !== kind" class="k-ai-command-palette__section-label">{{ kind }}</div>
+              <button :id="optionID(index)" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" :aria-disabled="optionDisabled(index)" :disabled="optionDisabled(index)" :class="[optionClass, { 'is-active': activeIndex === index }]" @mousedown.prevent @mouseenter="hoverOption(index)" @click="chooseResource(item)">
+                <Hash class="k-ai-command-palette__resource-icon" :stroke-width="1.75" aria-hidden="true" />
+                <span class="k-ai-command-palette__resource-meta"><span class="k-ai-command-palette__resource-name">{{ item.resourceRef.name }}</span><span class="k-ai-command-palette__resource-api">{{ item.resourceRef.apiVersion }}</span></span>
+                <span v-if="selectedResourceKeys.has(agentKitResourceSelectionKey(item))" class="k-ai-command-palette__added">Added</span>
               </button>
             </template>
             <p v-if="!resources.length" :class="emptyClass" aria-hidden="true">No accessible resources match.</p>
-            <div v-for="warning in resourceWarnings" :key="warning" role="status" class="mx-2 mt-2 flex gap-2 rounded-md border border-warning/30 bg-warning-subtle px-2.5 py-2 text-[11px] text-warning"><TriangleAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />{{ warning }}</div>
+            <div v-for="warning in resourceWarnings" :key="warning" role="status" class="k-ai-command-palette__warning"><TriangleAlert class="k-ai-command-palette__warning-icon" :stroke-width="1.75" />{{ warning }}</div>
           </template>
         </template>
       </div>
-      <footer v-if="view === 'skills' && hasSkillCommand && manageSkillsLabel" class="flex items-center justify-between border-t border-border-subtle px-3 py-1.5">
+      <footer v-if="view === 'skills' && hasSkillCommand && manageSkillsLabel" class="k-ai-command-palette__footer">
         <button
           type="button"
-          class="text-[11px] font-medium text-text-muted transition hover:text-text-primary focus-visible:outline-none focus-visible:underline"
+          class="k-ai-command-palette__footer-btn"
           @mousedown.prevent
           @click="emit('close'); emit('manageSkills')"
         >
@@ -587,7 +586,7 @@ onBeforeUnmount(() => {
       aria-hidden="true"
     >
       <div class="k-ai-command-palette-preview__head">
-        <AISkillIcon :skill="previewSkill" :size="16" class="shrink-0" />
+        <AISkillIcon :skill="previewSkill" :size="16" />
         <span class="k-ai-command-palette-preview__name">{{ previewSkill.name }}</span>
       </div>
       <div class="k-ai-command-palette-preview__meta">

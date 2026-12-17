@@ -1,6 +1,8 @@
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
 
 const SIDEBAR_EXPANDED_KEY = 'railgrid-sidebar-expanded'
+const sharedSidebarHovered = ref(false)
+let activeShellCount = 0
 
 function readSidebarExpansion(): boolean {
   try {
@@ -28,6 +30,7 @@ function writeSidebarExpansion(expanded: boolean): void {
  * consistent across navigation and reloads.
  */
 export function useSidebarExpansion() {
+  activeShellCount += 1
   const desktopExpanded = ref(readSidebarExpansion())
   const media = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     ? window.matchMedia('(max-width: 640px)') : null
@@ -38,9 +41,14 @@ export function useSidebarExpansion() {
   function onViewportChange(event: MediaQueryListEvent) {
     narrow.value = event.matches
     narrowExpanded.value = false
+    if (event.matches) sharedSidebarHovered.value = false
   }
   onMounted(() => media?.addEventListener('change', onViewportChange))
   onBeforeUnmount(() => media?.removeEventListener('change', onViewportChange))
+  onUnmounted(() => {
+    activeShellCount = Math.max(0, activeShellCount - 1)
+    if (activeShellCount === 0) sharedSidebarHovered.value = false
+  })
 
   function toggleSidebar() {
     if (narrow.value) narrowExpanded.value = !narrowExpanded.value
@@ -51,5 +59,5 @@ export function useSidebarExpansion() {
   }
   function closeNarrowSidebar() { narrowExpanded.value = false }
 
-  return { sidebarExpanded, narrow, toggleSidebar, closeNarrowSidebar }
+  return { sidebarExpanded, sidebarHovered: sharedSidebarHovered, narrow, toggleSidebar, closeNarrowSidebar }
 }

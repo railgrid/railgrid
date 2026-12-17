@@ -119,7 +119,7 @@ ensureAgentUIStyles()
     :class="[`k-ai-turn-progress--${statusClass}`, { 'k-ai-turn-progress--interrupted': showInterrupted }]"
     :data-status="status"
   >
-    <span v-if="announce" class="sr-only" role="status">{{ progressLabel }}</span>
+    <span v-if="announce" class="k-ai-sr-only" role="status">{{ progressLabel }}</span>
     <div class="k-ai-turn-progress__header">
       <button
         v-if="hasDetails()"

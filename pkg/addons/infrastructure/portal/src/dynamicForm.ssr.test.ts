@@ -31,7 +31,7 @@ describe('DynamicForm field identity', () => {
       values: {},
     }))
 
-    const ids = [...html.matchAll(/<(?:input|select)[^>]*\sid="([^"]+)"/g)].map(match => match[1])
+    const ids = [...html.matchAll(/<(?:input|select|button)[^>]*\sid="([^"]+)"/g)].map(match => match[1])
     expect(ids).toHaveLength(4)
     expect(new Set(ids).size).toBe(ids.length)
     expect(ids.filter(id => id.includes('database')).length).toBe(1)

@@ -15,6 +15,8 @@ test('WorkspaceOverflowMenu supports hover, click, Escape, pin toggles, and acce
   assert.match(menuSource, /emit\('togglePin', item\.addonName\)/)
   assert.match(menuSource, /event\.key === 'Escape'/)
   assert.match(menuSource, /@click\.stop\.prevent="emit\('togglePin', item\.addonName\)"/)
+  assert.match(menuSource, /if \(!props\.expanded \|\| isOpen\.value \|\| hoverOpenTimer !== undefined\) return/)
+  assert.match(menuSource, /if \(!props\.expanded \|\| !triggerRef\.value\?\.matches\(':hover'\)\) return/)
 })
 
 test('AppLayout partitions WORKSPACE add-ons into pinned rows and WorkspaceOverflowMenu unless searching', () => {

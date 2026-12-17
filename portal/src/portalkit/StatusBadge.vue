@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { AlertTriangle, CheckCircle, Circle, Clock, XCircle } from 'lucide-vue-next'
 
 type Tone = 'success' | 'warning' | 'danger' | 'muted'
 type ToneConfig = { toneClass: string; dotClass: string }
@@ -23,11 +22,10 @@ const toneConfig: Record<Tone, ToneConfig> = {
 
 const config = computed(() => {
   if (props.connected === false)
-    return { ...toneConfig.danger, icon: XCircle }
+    return toneConfig.danger
 
   if (props.tone) {
-    const tone = toneConfig[props.tone]
-    return { ...tone, icon: props.tone === 'danger' ? AlertTriangle : props.tone === 'warning' ? Clock : props.tone === 'success' ? CheckCircle : Circle }
+    return toneConfig[props.tone]
   }
 
   switch (props.status?.toLowerCase()) {
@@ -37,7 +35,7 @@ const config = computed(() => {
     case 'active':
     case 'connected':
     case 'loaded':
-      return { ...toneConfig.success, icon: CheckCircle }
+      return toneConfig.success
     case 'scheduling':
     case 'queued':
     case 'building':
@@ -49,7 +47,7 @@ const config = computed(() => {
     case 'loading':
     case 'starting':
     case 'loaded unverified':
-      return { ...toneConfig.warning, icon: Clock }
+      return toneConfig.warning
     case 'terminating':
     case 'failed':
     case 'error':
@@ -58,9 +56,9 @@ const config = computed(() => {
     case 'disconnected':
     case 'unreachable':
     case 'needs attention':
-      return { ...toneConfig.danger, icon: AlertTriangle }
+      return toneConfig.danger
     default:
-      return { ...toneConfig.muted, icon: Circle }
+      return toneConfig.muted
   }
 })
 

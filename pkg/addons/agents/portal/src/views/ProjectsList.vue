@@ -685,7 +685,7 @@ onBeforeUnmount(() => {
             </template>
             <template v-else>Loading…</template>
           </span>
-          <LayoutSelector v-model="projectLayout" class="agents-projects-layout-switch" aria-label="Project layout" />
+          <LayoutSelector v-model="projectLayout" class="agents-projects-layout-switch" aria-label="Project layout" grid-label="Cards" />
         </div>
 
         <template v-if="projectsAvailable">

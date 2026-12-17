@@ -67,7 +67,7 @@ onBeforeUnmount(revokePreview)
       <div v-if="status !== 'staged' && status !== 'ready'" class="k-agentkit-attachment-preview__overlay" aria-hidden="true" />
       <Loader2
         v-if="status === 'uploading' || status === 'deleting'"
-        class="k-agentkit-attachment-preview__spinner animate-spin motion-reduce:animate-none"
+        class="k-agentkit-attachment-preview__spinner k-ai-spin"
         :stroke-width="1.75"
         aria-hidden="true"
       />

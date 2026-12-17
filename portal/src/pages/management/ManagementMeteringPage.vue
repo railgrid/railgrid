@@ -12,6 +12,7 @@ import { RouterLink } from 'vue-router'
 import { authFetch } from '@/auth/session'
 import MeteringUsageList from '@/components/MeteringUsageList.vue'
 import CopyValue from '@/portalkit/CopyValue.vue'
+import FormSelect from '@/portalkit/FormSelect.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import ResourceTable from '@/portalkit/ResourceTable.vue'
 import ResourceTableEditButton from '@/portalkit/ResourceTableEditButton.vue'
@@ -391,10 +392,16 @@ onMounted(refresh)
       <form :id="formId" class="flex min-w-0 flex-col gap-5" @submit.prevent="save">
         <InlineNotification v-if="saveError" tone="error" title="The entitlement was not changed" :message="saveError" />
         <div class="min-w-0">
-          <label :for="`${formId}-plan`" class="block text-sm font-medium text-text-primary">Plan</label>
-          <select :id="`${formId}-plan`" v-model="draft.plan" class="k-input mt-1 w-full min-w-0 text-sm" :disabled="saving" data-initial-focus required>
-            <option v-for="plan in draftPlans" :key="plan.name" :value="plan.name">{{ plan.displayName }}{{ plan.archived ? ' (archived)' : '' }}</option>
-          </select>
+          <label :id="`${formId}-plan-label`" :for="`${formId}-plan`" class="block text-sm font-medium text-text-primary">Plan</label>
+          <FormSelect
+            :id="`${formId}-plan`"
+            v-model="draft.plan"
+            class="mt-1 w-full min-w-0"
+            :options="draftPlans.map((p) => ({ value: p.name, label: `${p.displayName}${p.archived ? ' (archived)' : ''}` }))"
+            :disabled="saving"
+            :labelledby="`${formId}-plan-label`"
+            required
+          />
           <p class="mt-1 text-xs text-text-muted">A subscription the organization bought can move it again when the payment provider next reports.</p>
         </div>
         <div class="min-w-0">

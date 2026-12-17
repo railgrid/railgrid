@@ -5,6 +5,7 @@
 
 import { computed, nextTick, ref, watch } from 'vue'
 import { Plus, X } from 'lucide-vue-next'
+import FormSelect from '@portal/portalkit/FormSelect.vue'
 import type { JSONSchema } from '../types'
 
 const props = withDefaults(defineProps<{
@@ -110,6 +111,17 @@ function enumSelection(field: Field): string {
   if (value === undefined || value === null) return ''
   const index = field.enum?.findIndex(option => JSON.stringify(option) === JSON.stringify(value)) ?? -1
   return index < 0 ? '' : String(index)
+}
+
+function enumOptions(field: Field): Array<{ value: string; label: string }> {
+  const options = (field.enum ?? []).map((option, index) => ({
+    value: String(index),
+    label: String(option),
+  }))
+  if (field.schemaDefault === undefined && !field.required) {
+    return [{ value: '', label: 'Select an option' }, ...options]
+  }
+  return options
 }
 
 function updateEnum(field: Field, selection: string): void {
@@ -260,13 +272,23 @@ function parseScalar(schema: JSONSchema | undefined, raw: string, path: string):
   return error ? { error } : { value }
 }
 
-type FormControl = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+type FormControl = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement
+
+function applyCustomValidity(control: FormControl, message: string): void {
+  if ('setCustomValidity' in control && typeof control.setCustomValidity === 'function') {
+    control.setCustomValidity(message)
+  }
+}
 
 function fieldControls(field: Field): FormControl[] {
   const root = rootElement.value
   if (!root) return []
   if (isMapField(field)) {
-    return [...root.querySelectorAll<FormControl>(`[data-map-field="${fieldID(field.name)}"]`)]
+    return [...root.querySelectorAll<HTMLElement>(`[data-map-field="${fieldID(field.name)}"]`)].map(control =>
+      control.matches('[data-form-select]')
+        ? control.querySelector<HTMLButtonElement>('[data-form-select-trigger]') ?? (control as FormControl)
+        : (control as FormControl),
+    )
   }
   const control = root.querySelector<FormControl>(`[id="${fieldID(field.name)}"]`)
   return control ? [control] : []
@@ -274,7 +296,7 @@ function fieldControls(field: Field): FormControl[] {
 
 function setFieldError(field: Field, error: string, target?: FormControl) {
   const controls = target ? [target] : isMapField(field) ? [] : fieldControls(field)
-  controls.forEach(control => control.setCustomValidity(error))
+  controls.forEach(control => applyCustomValidity(control, error))
   const next = { ...fieldErrors.value }
   if (error) next[field.name] = error
   else delete next[field.name]
@@ -284,7 +306,7 @@ function setFieldError(field: Field, error: string, target?: FormControl) {
 function clearFieldErrors(): void {
   fieldErrors.value = {}
   mapErrorTargets.value = {}
-  rootElement.value?.querySelectorAll<FormControl>('input, textarea, select').forEach(control => control.setCustomValidity(''))
+  rootElement.value?.querySelectorAll<FormControl>('input, textarea, select, button').forEach(control => applyCustomValidity(control, ''))
 }
 
 function focusField(field: Field): void {
@@ -365,7 +387,7 @@ function setMapError(field: Field, error: string, targetID?: string) {
   mapErrorTargets.value = targets
   setFieldError(field, error)
   void nextTick(() => fieldControls(field).forEach(control => {
-    control.setCustomValidity(control.id === mapErrorTargets.value[field.name] ? (fieldErrors.value[field.name] || '') : '')
+    applyCustomValidity(control, control.id === mapErrorTargets.value[field.name] ? (fieldErrors.value[field.name] || '') : '')
   }))
 }
 
@@ -580,14 +602,28 @@ defineExpose({ validate })
             <label class="dynform-sr-only" :for="mapKeyID(field, row)">Key for {{ field.name }}</label>
             <input :id="mapKeyID(field, row)" :data-map-field="fieldID(field.name)" class="k-input" :value="row.key" placeholder="Key" required :aria-invalid="mapErrorTargets[field.name] === mapKeyID(field, row) ? 'true' : undefined" :aria-describedby="mapErrorTargets[field.name] === mapKeyID(field, row) ? errorID(field.name) : undefined" @input="updateMapRow(field, row, 'key', ($event.target as HTMLInputElement).value)" />
             <label class="dynform-sr-only" :for="mapValueID(field, row)">Value for {{ field.name }} key {{ row.key || 'new entry' }}</label>
-            <select v-if="mapValueSchema(field)?.enum" :id="mapValueID(field, row)" :data-map-field="fieldID(field.name)" class="k-input" :value="row.rawValue" :aria-invalid="mapErrorTargets[field.name] === mapValueID(field, row) ? 'true' : undefined" :aria-describedby="mapErrorTargets[field.name] === mapValueID(field, row) ? errorID(field.name) : undefined" @change="updateMapRow(field, row, 'value', ($event.target as HTMLSelectElement).value)">
-              <option v-if="!mapValueSchema(field)?.enum?.some(option => String(option) === '')" value="" disabled>Select an option</option>
-              <option v-for="option in mapValueSchema(field)?.enum" :key="String(option)" :value="String(option)">{{ option }}</option>
-            </select>
-            <select v-else-if="mapValueSchema(field)?.type === 'boolean'" :id="mapValueID(field, row)" :data-map-field="fieldID(field.name)" class="k-input" :value="row.rawValue" :aria-invalid="mapErrorTargets[field.name] === mapValueID(field, row) ? 'true' : undefined" :aria-describedby="mapErrorTargets[field.name] === mapValueID(field, row) ? errorID(field.name) : undefined" @change="updateMapRow(field, row, 'value', ($event.target as HTMLSelectElement).value)">
-              <option value="" disabled>Select an option</option>
-              <option value="true">true</option><option value="false">false</option>
-            </select>
+            <FormSelect
+              v-if="mapValueSchema(field)?.enum"
+              :id="mapValueID(field, row)"
+              :data-map-field="fieldID(field.name)"
+              :model-value="row.rawValue"
+              :options="(mapValueSchema(field)?.enum ?? []).map(option => ({ value: String(option), label: String(option) }))"
+              placeholder="Select an option"
+              :invalid="mapErrorTargets[field.name] === mapValueID(field, row)"
+              :describedby="mapErrorTargets[field.name] === mapValueID(field, row) ? errorID(field.name) : undefined"
+              @update:model-value="updateMapRow(field, row, 'value', $event)"
+            />
+            <FormSelect
+              v-else-if="mapValueSchema(field)?.type === 'boolean'"
+              :id="mapValueID(field, row)"
+              :data-map-field="fieldID(field.name)"
+              :model-value="row.rawValue"
+              :options="[{ value: 'true', label: 'true' }, { value: 'false', label: 'false' }]"
+              placeholder="Select an option"
+              :invalid="mapErrorTargets[field.name] === mapValueID(field, row)"
+              :describedby="mapErrorTargets[field.name] === mapValueID(field, row) ? errorID(field.name) : undefined"
+              @update:model-value="updateMapRow(field, row, 'value', $event)"
+            />
             <textarea v-else-if="mapValueSchema(field) && !isScalarSchema(mapValueSchema(field))" :id="mapValueID(field, row)" :data-map-field="fieldID(field.name)" class="k-input dynform-map-json" :value="row.rawValue" rows="2" spellcheck="false" :aria-invalid="mapErrorTargets[field.name] === mapValueID(field, row) ? 'true' : undefined" :aria-describedby="mapErrorTargets[field.name] === mapValueID(field, row) ? errorID(field.name) : undefined" @input="updateMapRow(field, row, 'value', ($event.target as HTMLTextAreaElement).value)" />
             <input v-else :id="mapValueID(field, row)" :data-map-field="fieldID(field.name)" class="k-input" :type="inputType(mapValueSchema(field)?.type)" :value="row.rawValue" placeholder="Value" :min="mapValueSchema(field)?.minimum" :max="mapValueSchema(field)?.maximum" :minlength="mapValueSchema(field)?.minLength" :maxlength="mapValueSchema(field)?.maxLength" :pattern="mapValueSchema(field)?.pattern" :aria-invalid="mapErrorTargets[field.name] === mapValueID(field, row) ? 'true' : undefined" :aria-describedby="mapErrorTargets[field.name] === mapValueID(field, row) ? errorID(field.name) : undefined" @input="updateMapRow(field, row, 'value', ($event.target as HTMLInputElement).value)" />
             <button class="k-icon-action dynform-map-remove" type="button" :aria-label="`Remove ${field.name} key ${row.key || 'new entry'}`" :data-k-tip="`Remove ${field.name} key ${row.key || 'new entry'}`" @click="removeMapRow(field, row)"><X :size="14" :stroke-width="1.75" aria-hidden="true" /></button>
@@ -604,10 +640,17 @@ defineExpose({ validate })
         </label>
         <textarea v-if="isScalarArray(field)" :id="fieldID(field.name)" class="k-input dynform-lines" :aria-describedby="describedBy(field, true)" :aria-invalid="fieldErrors[field.name] ? 'true' : undefined" :required="field.required" :value="arrayText(field)" rows="4" spellcheck="false" @input="updateScalarArray(field, $event.target as HTMLTextAreaElement)" />
         <textarea v-else-if="isComplexArray(field)" :id="fieldID(field.name)" class="k-input dynform-json" :aria-describedby="describedBy(field)" :aria-invalid="fieldErrors[field.name] ? 'true' : undefined" :required="field.required" :value="complexArrayJSON(field)" rows="5" spellcheck="false" @input="updateComplexArray(field, $event.target as HTMLTextAreaElement)" />
-        <select v-else-if="field.enum" :id="fieldID(field.name)" class="k-input" :aria-describedby="describedBy(field)" :aria-invalid="fieldErrors[field.name] ? 'true' : undefined" :required="field.required" :value="enumSelection(field)" @change="updateEnum(field, ($event.target as HTMLSelectElement).value)">
-          <option value="" :disabled="field.schemaDefault !== undefined">Select an option</option>
-          <option v-for="(option, index) in field.enum" :key="index" :value="String(index)">{{ option }}</option>
-        </select>
+        <FormSelect
+          v-else-if="field.enum"
+          :id="fieldID(field.name)"
+          :model-value="enumSelection(field)"
+          :options="enumOptions(field)"
+          placeholder="Select an option"
+          :required="field.required"
+          :invalid="!!fieldErrors[field.name]"
+          :describedby="describedBy(field)"
+          @update:model-value="updateEnum(field, $event)"
+        />
         <input v-else-if="field.type === 'boolean'" :id="fieldID(field.name)" class="k-checkbox" :aria-describedby="describedBy(field)" :aria-invalid="fieldErrors[field.name] ? 'true' : undefined" type="checkbox" :checked="booleanInputValue(field)" @change="updateField(field, ($event.target as HTMLInputElement).checked)" />
         <input v-else :id="fieldID(field.name)" class="k-input" :aria-describedby="describedBy(field)" :aria-invalid="fieldErrors[field.name] ? 'true' : undefined" :type="inputType(field.type)" :required="field.required" :value="scalarInputValue(field)" :min="field.minimum" :max="field.maximum" :minlength="field.minLength" :maxlength="field.maxLength" :pattern="field.pattern" @input="updateField(field, coerce(field.type, ($event.target as HTMLInputElement).value))" />
         <span v-if="field.description" :id="descriptionID(field.name)" class="dynform-desc">{{ field.description }}</span>

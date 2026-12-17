@@ -16,20 +16,20 @@ withDefaults(defineProps<{ value: ResolvedValue; interactive?: boolean }>(), {
 </script>
 
 <template>
-  <span v-if="value.empty" class="text-[12px] text-text-muted/50">—</span>
+  <span v-if="value.empty" class="view-value-empty">—</span>
 
-  <span v-else-if="!interactive" class="text-[12px] text-text-secondary">{{ value.text }}</span>
+  <span v-else-if="!interactive" class="view-value-plain">{{ value.text }}</span>
 
   <a
     v-else-if="value.type === 'link' && value.href"
     :href="value.href"
     target="_blank"
     rel="noopener noreferrer"
-    class="view-value-link inline-flex items-center gap-1 text-[12px] font-medium text-accent transition-colors hover:underline"
+    class="view-value-link"
     @click.stop
   >
     <span class="view-value-text">{{ value.text }}</span>
-    <ExternalLink :size="12" :stroke-width="1.75" class="opacity-70" aria-hidden="true" />
+    <ExternalLink :size="12" :stroke-width="1.75" class="view-value-link__icon" aria-hidden="true" />
   </a>
 
   <CopyValue v-else-if="value.type === 'code'" :value="value.text" :label="`Copy ${value.text}`" tooltip="Copy value" />
@@ -41,5 +41,5 @@ withDefaults(defineProps<{ value: ResolvedValue; interactive?: boolean }>(), {
     {{ value.text }}
   </span>
 
-  <span v-else class="text-[12px] text-text-secondary">{{ value.text }}</span>
+  <span v-else class="view-value-plain">{{ value.text }}</span>
 </template>

@@ -4,6 +4,7 @@
      detail editing, OAuth sign-in status/connect/disconnect, and access grants. -->
 <script setup lang="ts">
 import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
+import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
@@ -325,14 +326,6 @@ const createPrimaryLabel = computed(() => {
   return 'Connect'
 })
 
-const createAsideBadge = computed<{ label: string; tone: 'success' | 'warning' | 'danger' | 'muted' }>(() => {
-  if (createScreen.value === 'oauth-ready' || createScreen.value === 'open') {
-    return { label: createScreen.value === 'oauth-ready' ? 'Ready to sign in' : 'Open tool', tone: 'success' }
-  }
-  if (createScreen.value === 'oauth-appid') return { label: 'Needs App ID', tone: 'warning' }
-  if (createScreen.value === 'token') return { label: 'Token required', tone: 'muted' }
-  return { label: 'Direct setup', tone: 'muted' }
-})
 const createAsideAccess = computed(() => {
   if (createScreen.value === 'oauth-ready' || createScreen.value === 'oauth-appid') {
     return createState.oauthScope === 'user' ? 'Each person uses their own account' : 'Shared workspace account'
@@ -945,6 +938,69 @@ async function saveEdit() {
     editBusy.value = false
   }
 }
+
+const connectGuidance = computed(() => {
+  if (createScreen.value === 'link') {
+    return {
+      title: 'How it works',
+      description: 'Personal sign-ins stay private to each person and never run unattended in the background.',
+      values: [],
+      nextSteps: [
+        'Paste the tool’s link, or choose a direct integration on the left.',
+        'We check how the tool signs you in — no manual endpoints needed.',
+        'Choose whether everyone signs in with their own account or shares one workspace connection.',
+      ],
+    }
+  }
+  if (createScreen.value === 'oauth-ready' || createScreen.value === 'oauth-appid' || createScreen.value === 'token' || createScreen.value === 'open') {
+    const firstStep = createScreen.value === 'oauth-ready'
+      ? `Click ${createPrimaryLabel.value} to finish signing in with ${detectedToolTitle.value}.`
+      : createScreen.value === 'oauth-appid'
+        ? 'Copy the callback link, enter your App ID, and sign in.'
+        : createScreen.value === 'token'
+          ? `Paste an access token for ${detectedToolTitle.value} and click Connect.`
+          : 'Click Connect to save this tool for agents in your workspace.'
+    const description = (createScreen.value === 'oauth-ready' || createScreen.value === 'oauth-appid') && createState.oauthScope === 'user'
+      ? `Teammates will see a prompt to sign in with their own ${detectedToolTitle.value} account before using this tool.`
+      : 'Review the detected sign-in method and workspace visibility before saving.'
+    return {
+      title: 'Connection summary',
+      description,
+      values: [
+        { label: 'Tool', value: detectedToolTitle.value },
+        ...(detectedHost.value ? [{ label: 'Host', value: detectedHost.value, technical: true }] : []),
+        { label: 'Access', value: createAsideAccess.value },
+        { label: 'Runs in', value: createAsideRunsIn.value },
+      ],
+      nextSteps: [
+        firstStep,
+        'Turn the tool on for any agent in its configuration once connected.',
+      ],
+    }
+  }
+  const toolLabel = createScreen.value === 'github'
+    ? 'GitHub'
+    : createScreen.value === 'websearch'
+      ? (createState.webMode === 'brave' ? 'Brave Search' : 'SearXNG')
+      : 'Custom API'
+  const tip = createScreen.value === 'github'
+    ? 'Create a fine-grained token with access only to the repositories agents should read. For GitHub Enterprise, open Advanced below.'
+    : createScreen.value === 'websearch'
+      ? (createState.webMode === 'brave'
+        ? 'Brave keys give agents live web search without hosting your own search server.'
+        : 'Make sure your SearXNG instance allows JSON search responses (/search?format=json).')
+      : 'Enter the base API URL agents should call and any access token if required. Custom headers like X-API-Key live under Advanced.'
+  return {
+    title: 'Setup tips',
+    description: tip,
+    values: [
+      { label: 'Tool', value: toolLabel },
+      { label: 'Access', value: createAsideAccess.value },
+      { label: 'Runs in', value: createAsideRunsIn.value },
+    ],
+    nextSteps: [],
+  }
+})
 </script>
 
 <template>
@@ -954,13 +1010,13 @@ async function saveEdit() {
       <ArrowLeft :stroke-width="1.75" aria-hidden="true" /> Tool connections
     </a>
     <header class="k-create-header">
-      <h1 class="k-create-title" tabindex="-1">{{ createHeaderTitle }}</h1>
+      <h2 class="k-create-title" tabindex="-1">{{ createHeaderTitle }}</h2>
       <p class="k-create-description">{{ createHeaderDescription }}</p>
     </header>
 
-    <form class="k-create-surface ai-create-surface k-model-form" :aria-busy="createLocked" novalidate @submit.prevent="submitCreate('primary')">
-      <div class="ai-workbench">
-        <div class="ai-workbench__primary">
+    <form class="k-create-surface k-create-surface--guided ai-create-surface k-model-form" :aria-busy="createLocked" novalidate @submit.prevent="submitCreate('primary')">
+      <div class="k-create-body k-create-body--guided">
+        <div class="k-create-fields">
         <!-- Entry screen: Paste tool link or pick a direct shortcut -->
         <template v-if="createScreen === 'link'">
           <label for="ai-tool-link" class="ai-field">
@@ -1343,81 +1399,13 @@ async function saveEdit() {
         </div>
         </div>
 
-        <aside class="ai-workbench__aside" aria-labelledby="ai-connect-aside-heading">
-          <template v-if="createScreen === 'link'">
-            <div class="k-model-form-row">
-              <h2 id="ai-connect-aside-heading" class="k-model-form-heading">How it works</h2>
-            </div>
-            <ol class="ai-connect-guide">
-              <li>Paste the tool’s link, or choose a direct integration on the left.</li>
-              <li>We check how the tool signs you in — no manual endpoints needed.</li>
-              <li>Choose whether everyone signs in with their own account or shares one workspace connection.</li>
-            </ol>
-            <p class="k-model-form-hint ai-aside-note">
-              Personal sign-ins stay private to each person and never run unattended in the background.
-            </p>
-          </template>
-
-          <template v-else-if="createScreen === 'oauth-ready' || createScreen === 'oauth-appid' || createScreen === 'token' || createScreen === 'open'">
-            <div class="k-model-form-row">
-              <h2 id="ai-connect-aside-heading" class="k-model-form-heading">Connection summary</h2>
-              <StatusBadge :status="createAsideBadge.label" :tone="createAsideBadge.tone" />
-            </div>
-            <dl class="ai-summary-dl">
-              <div><dt>Tool</dt><dd>{{ detectedToolTitle }}</dd></div>
-              <div v-if="detectedHost"><dt>Host</dt><dd>{{ detectedHost }}</dd></div>
-              <div><dt>Access</dt><dd>{{ createAsideAccess }}</dd></div>
-              <div><dt>Runs in</dt><dd>{{ createAsideRunsIn }}</dd></div>
-            </dl>
-            <div class="ai-aside-section">
-              <h3 class="k-model-form-heading">Next</h3>
-              <ol class="ai-connect-guide">
-                <li v-if="createScreen === 'oauth-ready'">Click <strong>{{ createPrimaryLabel }}</strong> to finish signing in with {{ detectedToolTitle }}.</li>
-                <li v-else-if="createScreen === 'oauth-appid'">Copy the callback link, enter your App ID, and sign in.</li>
-                <li v-else-if="createScreen === 'token'">Paste an access token for {{ detectedToolTitle }} and click Connect.</li>
-                <li v-else>Click <strong>Connect</strong> to save this tool for agents in your workspace.</li>
-                <li>Turn the tool on for any agent in its configuration once connected.</li>
-              </ol>
-            </div>
-            <p
-              v-if="(createScreen === 'oauth-ready' || createScreen === 'oauth-appid') && createState.oauthScope === 'user'"
-              class="k-model-form-hint ai-aside-note"
-            >
-              Teammates will see a prompt to sign in with their own {{ detectedToolTitle }} account before using this tool.
-            </p>
-          </template>
-
-          <template v-else>
-            <div class="k-model-form-row">
-              <h2 id="ai-connect-aside-heading" class="k-model-form-heading">Setup tips</h2>
-              <StatusBadge :status="createAsideBadge.label" :tone="createAsideBadge.tone" />
-            </div>
-            <dl class="ai-summary-dl">
-              <div>
-                <dt>Tool</dt>
-                <dd>{{ createScreen === 'github' ? 'GitHub' : createScreen === 'websearch' ? (createState.webMode === 'brave' ? 'Brave Search' : 'SearXNG') : 'Custom API' }}</dd>
-              </div>
-              <div><dt>Access</dt><dd>{{ createAsideAccess }}</dd></div>
-              <div><dt>Runs in</dt><dd>{{ createAsideRunsIn }}</dd></div>
-            </dl>
-            <div class="ai-aside-section">
-              <ol class="ai-connect-guide">
-                <template v-if="createScreen === 'github'">
-                  <li>Create a fine-grained token with access only to the repositories agents should read.</li>
-                  <li>Using GitHub Enterprise? Open <strong>Advanced</strong> below to set your server URL.</li>
-                </template>
-                <template v-else-if="createScreen === 'websearch'">
-                  <li v-if="createState.webMode === 'brave'">Brave keys give agents live web search without hosting your own search server.</li>
-                  <li v-else>Make sure your SearXNG instance allows JSON search responses (<code>/search?format=json</code>).</li>
-                </template>
-                <template v-else>
-                  <li>Enter the base API URL agents should call and any access token if required.</li>
-                  <li>Need custom headers like <code>X-API-Key</code>? Add them under <strong>Advanced</strong>.</li>
-                </template>
-              </ol>
-            </div>
-          </template>
-        </aside>
+        <CreateGuidance
+          :title="connectGuidance.title"
+          :description="connectGuidance.description"
+          values-heading="Connection details"
+          :values="connectGuidance.values"
+          :next-steps="connectGuidance.nextSteps"
+        />
       </div>
 
       <footer class="k-create-actions k-create-actions--split">

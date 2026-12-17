@@ -10,6 +10,7 @@ import { repositoryDeletionPresentation } from '../repositoryDeletion'
 import type { Collaborator, Connection, DeployKey, ErrorResponse, Package, RepositoryDetail } from '../types'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
+import FormSelect from '@portal/portalkit/FormSelect.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import ResourceTableDeleteButton from '@portal/portalkit/ResourceTableDeleteButton.vue'
@@ -68,7 +69,6 @@ const connectionsLoading = ref(true)
 const connectionsLoaded = ref(false)
 const connectionsError = ref<string | null>(null)
 const connectionWarning = ref<HTMLElement | null>(null)
-const connectionSelect = ref<HTMLSelectElement | null>(null)
 const selectedConn = ref('')
 const changingConn = ref(false)
 const connError = ref<string | null>(null)
@@ -327,7 +327,9 @@ async function retryConnections() {
   const focused = typeof document !== 'undefined' && !!connectionWarning.value?.contains(document.activeElement)
   await loadConnections()
   await nextTick()
-  if (focused && !connectionsError.value && typeof document !== 'undefined' && document.activeElement === document.body) connectionSelect.value?.focus()
+  if (focused && !connectionsError.value && typeof document !== 'undefined' && document.activeElement === document.body) {
+    document.getElementById('repository-managing-connection')?.focus()
+  }
 }
 function loadKeys(mode: ResourceRefreshMode = 'foreground') {
   if (mode === 'foreground') {
@@ -963,9 +965,13 @@ onUnmounted(() => {
               <div v-if="connectionExpanded" id="repository-integration-editor" class="repo-integration-editor">
               <div class="conn-edit" :aria-busy="connectionsLoading">
                 <label class="sr-only" for="repository-managing-connection">Managing connection</label>
-                <select id="repository-managing-connection" ref="connectionSelect" v-model="selectedConn" class="k-input" :disabled="repositoryDeleting || changingConn || !connectionsLoaded">
-                  <option v-for="c in connectionChoices" :key="c.name" :value="c.name">{{ c.name }} ({{ c.owner }})</option>
-                </select>
+                <FormSelect
+                  id="repository-managing-connection"
+                  :model-value="selectedConn"
+                  :options="connectionChoices.map(c => ({ value: c.name, label: `${c.name} (${c.owner})` }))"
+                  :disabled="repositoryDeleting || changingConn || !connectionsLoaded"
+                  @update:model-value="selectedConn = $event"
+                />
                 <button class="k-btn k-btn--ghost" type="button" :disabled="repositoryDeleting || changingConn || !connectionsLoaded || selectedConn === repo.connectionRef" @click="changeConnection"><ArrowLeftRight :size="14" aria-hidden="true" />{{ changingConn ? 'Changing…' : 'Change' }}</button>
               </div>
               <LoadingSkeleton v-if="connectionsLoading && !connectionsLoaded && !connectionsError" label="Loading connections…" compact />
@@ -1013,7 +1019,16 @@ onUnmounted(() => {
             <div class="panel-head"><h3 class="panel-title">Collaborators</h3><span v-if="collabsLoaded" class="muted">{{ collabRows.length }}</span></div>
             <form class="form" novalidate :aria-busy="collabSubmitting" @submit.prevent="addCollab">
               <label class="field" for="code-repository-collaborator-username"><span class="field-label">Username</span><input id="code-repository-collaborator-username" ref="collabUserInput" v-model="collabUser" class="k-input" :disabled="repositoryDeleting" placeholder="octocat" autocomplete="off" required aria-required="true" :aria-invalid="collabFieldError ? 'true' : undefined" :aria-describedby="collabFieldError ? 'code-repository-collaborator-username-error' : undefined" @input="clearCollabUserError" /><span v-if="collabFieldError" id="code-repository-collaborator-username-error" class="error" role="alert">{{ collabFieldError }}</span></label>
-              <label class="field"><span class="field-label">Permission</span><select v-model="collabPerm" class="k-input" :disabled="repositoryDeleting"><option value="pull">pull</option><option value="push">push</option><option value="admin">admin</option></select></label>
+              <div class="field">
+                <span id="code-repository-collaborator-permission-label" class="field-label">Permission</span>
+                <FormSelect
+                  :model-value="collabPerm"
+                  :options="[{ value: 'pull', label: 'pull' }, { value: 'push', label: 'push' }, { value: 'admin', label: 'admin' }]"
+                  :disabled="repositoryDeleting"
+                  labelledby="code-repository-collaborator-permission-label"
+                  @update:model-value="collabPerm = $event"
+                />
+              </div>
               <div class="code-form-actions"><button class="k-btn k-btn--ghost" type="submit" :disabled="repositoryDeleting || collabSubmitting || !collabsLoaded">{{ collabSubmitting ? 'Adding…' : 'Add collaborator' }}</button><span v-if="collabError" class="error" role="alert">{{ collabError }}</span></div>
             </form>
             <ResourceDeleteFailure v-for="(message, key) in collabDeleteErrors" :key="key" title="Could not remove collaborator" :message="message" @dismiss="dismissDeleteError('collaborator', String(key))" />

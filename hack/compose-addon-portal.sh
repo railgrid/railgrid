@@ -121,7 +121,6 @@ agentkit_seeds=(
     agentkit/AIActivityDisclosure.vue
     agentkit/AIActionRow.vue
     agentkit/AITurnProgress.vue
-    agentkit/AIInterrupt.vue
     agentkit/AIResourceReferences.vue
     agentkit/AIComposer.vue
     agentkit/AIConversationComposer.vue

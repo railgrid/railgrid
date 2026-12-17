@@ -7,6 +7,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { Info, TriangleAlert } from 'lucide-vue-next'
 import { confirmState, resolveConfirm } from './confirm'
+import { containModalTab } from './modal-focus'
 
 const cancelBtn = ref<HTMLButtonElement | null>(null)
 const confirmBtn = ref<HTMLButtonElement | null>(null)
@@ -46,24 +47,7 @@ function onKeydown(e: KeyboardEvent) {
   if (!confirmState.open) return
   const target = e.target
   if (!(target instanceof Node) || !modalRef.value?.contains(target)) return
-  if (e.key === 'Tab') {
-    const focusable = Array.from(modalRef.value?.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-    ) ?? [])
-    if (focusable.length === 0) {
-      e.preventDefault()
-      return
-    }
-    const first = focusable[0]
-    const last = focusable[focusable.length - 1]
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault()
-      last.focus()
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault()
-      first.focus()
-    }
-  } else if (e.key === 'Escape') {
+  if (e.key === 'Escape') {
     if (composingVerification.value || e.isComposing || e.keyCode === 229) return
     e.preventDefault()
     e.stopPropagation()
@@ -102,7 +86,7 @@ watch(() => confirmState.revision, (revision) => {
   <dialog v-if="confirmState.open" ref="dialogRef" class="k-modal-overlay" role="alertdialog" aria-modal="true"
     :aria-labelledby="titleID"
     :aria-describedby="[paragraphs.length ? messageID : '', confirmState.irreversibleMessage ? irreversibleID : ''].filter(Boolean).join(' ') || undefined"
-    @click.self="onCancel" @cancel.prevent="onNativeCancel">
+    @click.self="onCancel" @cancel.prevent="onNativeCancel" @keydown="containModalTab">
     <div
       ref="modalRef"
       class="k-modal k-modal--confirm"
@@ -124,12 +108,12 @@ watch(() => confirmState.revision, (revision) => {
         <input :id="verificationID" ref="verificationInput" v-model="verification" class="k-input" autocomplete="off" spellcheck="false" translate="no" dir="ltr" @compositionstart="composingVerification = true" @compositionend="composingVerification = false" @keydown.enter="onVerificationEnter" />
       </div>
       <div class="k-modal__foot">
-        <button ref="cancelBtn" type="button" class="k-modal-btn k-modal-btn--cancel" @click="onCancel">{{ confirmState.cancelLabel }}</button>
+        <button ref="cancelBtn" type="button" class="k-btn k-btn--ghost" @click="onCancel">{{ confirmState.cancelLabel }}</button>
         <button
           ref="confirmBtn"
           type="button"
-          class="k-modal-btn k-modal-btn--confirm"
-          :class="{ 'k-modal-btn--danger': confirmState.danger }"
+          class="k-btn"
+          :class="confirmState.danger ? 'k-btn--danger-solid' : 'k-btn--primary'"
           :disabled="!!confirmState.verificationText && verification !== confirmState.verificationText"
           @click="onConfirm"
         >{{ confirmState.confirmLabel }}</button>

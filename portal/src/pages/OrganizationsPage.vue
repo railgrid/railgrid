@@ -29,6 +29,7 @@ import {
   UserRound,
 } from 'lucide-vue-next'
 import { useTenantStore, type OrgRow } from '@/stores/tenant'
+import ResourceTimestamp from '@/portalkit/ResourceTimestamp.vue'
 
 const tenant = useTenantStore()
 const route = useRoute()
@@ -101,13 +102,6 @@ function organizationType(org: OrgRow): string {
 
 function organizationRole(org: OrgRow): string {
   return org.role === 'admin' ? 'Admin access' : 'Member access'
-}
-
-function createdLabel(org: OrgRow): string {
-  if (!org.createdAt) return ''
-  const date = new Date(org.createdAt)
-  if (Number.isNaN(date.valueOf())) return ''
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date)
 }
 
 async function chooseOrganization(org: OrgRow, destination?: string, preservingError = false) {
@@ -197,7 +191,7 @@ onMounted(() => { void loadOrganizations() })
     <div class="contour-grid contour-grid-fade pointer-events-none absolute inset-x-0 top-0 h-72" aria-hidden="true" />
 
     <header class="relative z-10 mx-auto flex w-full max-w-4xl items-center justify-between px-5 py-5 sm:px-8">
-      <router-link :to="backPath" v-if="backPath !== '/'" class="k-btn k-back-action text-[13px]">
+      <router-link :to="backPath" v-if="backPath !== '/'" class="k-btn k-btn--text k-back-action text-[13px]">
         <ArrowLeft class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
         <span>Back</span>
       </router-link>
@@ -290,15 +284,15 @@ onMounted(() => { void loadOrganizations() })
                 </span>
                 <span class="min-w-0 flex-1 text-left">
                   <span class="flex min-w-0 items-center gap-2">
-                    <span class="truncate font-mono text-[12px] text-text-primary">{{ org.displayName || 'Unnamed organization' }}</span>
+                    <span class="truncate text-[13px] font-medium text-text-primary">{{ org.displayName || 'Unnamed organization' }}</span>
                   </span>
                   <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-text-muted">
                     <span>{{ organizationType(org) }}</span>
                     <span aria-hidden="true">·</span>
                     <span>{{ organizationRole(org) }}</span>
-                    <template v-if="createdLabel(org)">
+                    <template v-if="org.createdAt">
                       <span aria-hidden="true">·</span>
-                      <span>Created {{ createdLabel(org) }}</span>
+                      <span>Created <ResourceTimestamp :value="org.createdAt" /></span>
                     </template>
                   </span>
                 </span>

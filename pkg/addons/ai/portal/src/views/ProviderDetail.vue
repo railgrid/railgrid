@@ -238,7 +238,7 @@ async function remove(value: ModelProvider) {
     >
       <template v-if="p" #status><StatusBadge :status="statusLabel" :tone="statusTone" /></template>
       <template v-if="p" #actions>
-        <button type="button" class="k-btn" :disabled="testing" @click="test"><Loader2 v-if="testing" :size="14" class="k-spin" aria-hidden="true" /><Play v-else :size="14" :stroke-width="1.75" aria-hidden="true" /> {{ testing ? 'Testing…' : 'Test connection' }}</button>
+        <button type="button" class="k-btn k-btn--ghost" :disabled="testing" @click="test"><Loader2 v-if="testing" :size="14" class="k-spin" aria-hidden="true" /><Play v-else :size="14" :stroke-width="1.75" aria-hidden="true" /> {{ testing ? 'Testing…' : 'Test connection' }}</button>
         <a class="k-btn k-btn--primary" :href="addonHref(`create/model/${encodeURIComponent(name)}`)" @click="follow($event, `create/model/${encodeURIComponent(name)}`)"><Plus :size="14" :stroke-width="1.75" aria-hidden="true" /> Add model</a>
         <button type="button" class="k-icon-action ai-danger" :disabled="deleting" :aria-label="`Delete ${name}`" :title="`Delete ${name}`" @click="remove(p)"><Loader2 v-if="deleting" class="k-spin" aria-hidden="true" /><Trash2 v-else :stroke-width="1.75" aria-hidden="true" /></button>
       </template>

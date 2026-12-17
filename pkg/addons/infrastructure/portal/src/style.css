@@ -19,6 +19,7 @@ railgrid-addon-infrastructure .app {
   flex-direction: column;
   gap: 16px;
   min-width: 0;
+  padding-bottom: 72px;
 }
 
 railgrid-addon-infrastructure .page {
@@ -140,8 +141,30 @@ railgrid-addon-infrastructure .catalog-guide-dismiss {
   position: absolute;
 }
 
+railgrid-addon-infrastructure .catalog-name-link {
+  text-align: left;
+}
+railgrid-addon-infrastructure .view-value-empty {
+  color: color-mix(in srgb, var(--color-text-muted) 50%, transparent);
+  font-size: 12px;
+}
+railgrid-addon-infrastructure .view-value-plain {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
 railgrid-addon-infrastructure .view-value-text { min-width: 0; overflow-wrap: anywhere; }
-railgrid-addon-infrastructure .view-value-link { max-width: 100%; }
+railgrid-addon-infrastructure .view-value-link {
+  align-items: center;
+  color: var(--color-accent);
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 4px;
+  max-width: 100%;
+  transition: color 0.15s ease;
+}
+railgrid-addon-infrastructure .view-value-link:hover { text-decoration: underline; }
+railgrid-addon-infrastructure .view-value-link__icon { opacity: 0.7; }
 @media (pointer: coarse), (any-pointer: coarse) {
   railgrid-addon-infrastructure .view-value-link { min-height: 44px; min-width: 44px; }
 }

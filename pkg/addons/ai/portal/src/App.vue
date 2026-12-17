@@ -2,8 +2,11 @@
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
 import Tabs from '@portal/portalkit/Tabs.vue'
+import ToastHost from '@portal/portalkit/ToastHost.vue'
 import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import { resolveConfirm } from '@portal/portalkit/confirm'
+import { ensureAgentUIStyles } from '@portal/agentkit/styles'
+import { BookOpen, Cpu, KeyRound, Wrench } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import type { RailgridContext } from './types'
 import { setBasePath, setContext } from './api'
@@ -20,6 +23,7 @@ import SkillsLibrary from './views/SkillsLibrary.vue'
 
 const props = defineProps<{ ctx: RailgridContext | null }>()
 provideAgentThreadReturn(() => props.ctx?.agentThreadReturn)
+ensureAgentUIStyles()
 
 const route = computed(() => parseRoute(props.ctx?.subPath))
 // generation remounts every page when the workspace or the person changes, so
@@ -42,11 +46,11 @@ watch(
 // The sections, as v1 had them: Models with its Provider connections tab,
 // the Skills library, and Connections (the tool half).
 const tabs = computed(() => ([
-  { id: 'models', label: 'Models' },
-  { id: 'providers', label: 'Provider connections' },
-  { id: 'skills', label: 'Skills library' },
-  { id: 'tools', label: 'Tool connections' },
-] as Array<{ id: Section; label: string }>).map(tab => ({ ...tab, href: addonHref(tab.id) })))
+  { id: 'models', label: 'Models', icon: Cpu },
+  { id: 'providers', label: 'Provider connections', icon: KeyRound },
+  { id: 'skills', label: 'Skills library', icon: BookOpen },
+  { id: 'tools', label: 'Tool connections', icon: Wrench },
+] as Array<{ id: Section; label: string; icon: typeof Cpu }>).map(tab => ({ ...tab, href: addonHref(tab.id) })))
 const showTabs = computed(() => route.value.view === 'list')
 const key = computed(() => `${generation.value}:${props.ctx?.subPath ?? ''}`)
 
@@ -89,5 +93,6 @@ function navigate(path: string, replace = false) {
     </template>
 
     <ConfirmDialog />
+    <ToastHost owner="fallback" />
   </div>
 </template>

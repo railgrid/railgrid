@@ -71,7 +71,7 @@ function decide(decision: 'approve' | 'deny'): void {
 .agents-permission-card__prompt { max-width: 72ch; margin: 0; color: var(--color-text-primary); font-size: 16px; font-weight: 500; line-height: 1.4; }
 .agents-permission-card__request { display: grid; gap: 6px; min-width: 0; }
 .agents-permission-card__label, .agents-permission-card__details { color: var(--color-text-secondary); font-size: 13px; }
-.agents-permission-card__command { max-block-size: 20dvh; overflow: auto; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--color-surface-raised); color: var(--color-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.agents-permission-card__command { max-block-size: 20dvh; overflow: auto; margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--color-surface-raised); color: var(--color-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .agents-permission-card__directory, .agents-permission-card__reason { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .agents-permission-card__details { min-width: 0; }
 .agents-permission-card__details summary { width: fit-content; cursor: pointer; }

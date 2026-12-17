@@ -107,11 +107,11 @@ async function createOrganization() {
     <div class="contour-grid contour-grid-fade pointer-events-none absolute inset-x-0 top-0 h-72" aria-hidden="true" />
 
     <header class="relative z-10 mx-auto flex w-full max-w-4xl items-center justify-between px-5 py-5 sm:px-8">
-      <router-link v-if="!creating" :to="chooserPath" class="k-btn k-back-action text-[13px]">
+      <router-link v-if="!creating" :to="chooserPath" class="k-btn k-btn--text k-back-action text-[13px]">
         <ArrowLeft class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
         <span>Back</span>
       </router-link>
-      <button v-else type="button" class="k-btn k-back-action text-[13px]" disabled aria-disabled="true">
+      <button v-else type="button" class="k-btn k-btn--text k-back-action text-[13px]" disabled aria-disabled="true">
         <ArrowLeft class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
         <span>Back</span>
       </button>

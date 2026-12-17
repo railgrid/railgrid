@@ -787,7 +787,7 @@ defineExpose({
             {{ labels.create }}
           </button>
           <label class="k-ai-conversation-rail__search">
-            <span class="sr-only">{{ labels.search }}</span>
+            <span class="k-ai-sr-only">{{ labels.search }}</span>
             <Search class="k-ai-conversation-rail__search-icon" :stroke-width="1.75" aria-hidden="true" />
             <input ref="searchInput" v-model="query" type="search" :placeholder="labels.search" />
           </label>
@@ -795,7 +795,7 @@ defineExpose({
 
         <div class="k-ai-conversation-rail__list" :aria-busy="loading ? 'true' : undefined">
           <div v-if="loading && !threads.length" class="k-ai-conversation-rail__loading" role="status" :aria-label="labels.loading">
-            <span class="sr-only">{{ labels.loading }}…</span>
+            <span class="k-ai-sr-only">{{ labels.loading }}…</span>
             <span v-for="width in ['80%', '60%', '66%']" :key="width" class="k-ai-conversation-rail__skeleton" :style="{ width }" />
           </div>
           <div v-else-if="hasAnyRailContent" class="k-ai-conversation-rail__sections" :aria-label="labels.list">

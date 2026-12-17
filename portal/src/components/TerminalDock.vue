@@ -64,13 +64,13 @@ const splitTitle = computed(() => {
   return 'Toggle split layout'
 })
 
-const panelStyle = computed<Record<string, string>>(() => {
-  // Honor AppLayout's published insets so the dock never slides under the side/bottom nav.
-  const base = { left: insets.left, right: insets.right, bottom: insets.bottom }
-  if (store.panelState.isMinimized) return { ...base, height: '44px' }
+const panelStyle = computed((): Record<string, string> => {
+  // Fullscreen spans the full viewport at --k-layer-fullscreen above nav docks
+  // and overlay triggers; docked modes honor AppLayout's published insets.
   if (store.panelState.isFullscreen)
-    return { ...base, height: `calc(100vh - 16px - ${insets.bottom})`, top: '16px' }
-  return { ...base, height: `${store.panelState.height}px` }
+    return { left: '0px', right: '0px', top: '0px', bottom: '0px', height: '100dvh' }
+  const height = store.panelState.isMinimized ? '44px' : `${store.panelState.height}px`
+  return { left: insets.left, right: insets.right, bottom: insets.bottom, height }
 })
 
 const viewportHeight = ref(typeof window === 'undefined' ? 160 : window.innerHeight)
@@ -367,8 +367,8 @@ onUnmounted(() => {
   <div
     v-if="store.isVisible && store.sessions.length > 0"
     :inert="!gettingStartedFocused && agentsOverlay.sidePanelFullscreen"
-    class="terminal-dock fixed z-40 flex flex-col border-t border-border-default bg-surface-raised shadow-[0_-8px_24px_-8px_rgba(0,0,0,0.5)]"
-    :class="{ 'rounded-t-xl': !store.panelState.isFullscreen }"
+    class="terminal-dock fixed flex flex-col border-t border-border-default bg-surface-raised shadow-[0_-8px_24px_-8px_rgba(0,0,0,0.5)]"
+    :class="store.panelState.isFullscreen ? 'z-(--k-layer-fullscreen)' : 'z-40 rounded-t-lg'"
     :style="panelStyle"
   >
     <!-- Resize handle (top edge) -->

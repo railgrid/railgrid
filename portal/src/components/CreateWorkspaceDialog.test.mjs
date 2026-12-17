@@ -204,11 +204,14 @@ test('permissions and empty names guard submission', async () => {
   assert.equal(state.creates, 0)
 })
 
+const modalDialogSource = readFileSync(new URL('../portalkit/ModalDialog.vue', import.meta.url), 'utf8')
+
 test('native modal provides protected focus, label, cancel and an announced error', () => {
-  assert.match(source, /<dialog/)
-  assert.match(source, /dialogRef\.value\?\.showModal\(\)/)
-  assert.match(source, /@cancel\.prevent="close"/)
-  assert.match(source, /:aria-labelledby=/)
+  assert.match(source, /<ModalDialog/)
+  assert.match(modalDialogSource, /<dialog/)
+  assert.match(modalDialogSource, /dialogRef\.value\.showModal\(\)/)
+  assert.match(modalDialogSource, /@cancel="onCancel"/)
+  assert.match(modalDialogSource, /:aria-labelledby=/)
   assert.match(source, /autofocus/)
   assert.match(source, /role="alert"/)
 })

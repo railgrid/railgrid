@@ -2,10 +2,13 @@
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
+import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import { Check, ExternalLink } from 'lucide-vue-next'
+import { computed } from 'vue'
 import { aiPageHref, followAddonLink, type ApiClient } from '../api'
 import ConfigSaveFeedback from '../components/ConfigSaveFeedback.vue'
 import type { AppStore } from '../store'
+import type { Agent, ToolConnection } from '../types'
 import { useAgentConfig } from '../vue/useAgentConfig'
 
 const props = defineProps<{
@@ -36,6 +39,25 @@ const {
   api: () => props.api,
   name: () => props.name,
 })
+
+function toolAuthLabel(connection: ToolConnection): string {
+  return toolAuthNote(connection)
+}
+
+function isBackgroundDisabled(agent: Agent, connection: ToolConnection): boolean {
+  return saveState.tools.status === 'pending'
+    || (!toolEnabled(agent, connection.metadata.name) && !toolEnabled(agent, connection.metadata.name, true))
+    || (isUserScopedOAuth(connection) && !toolEnabled(agent, connection.metadata.name, true))
+}
+
+const toolColumns = [
+  { key: 'name', label: 'Tool connection', primary: true },
+  { key: 'type', label: 'Type' },
+  { key: 'chat', label: 'Interactive chat' },
+  { key: 'background', label: 'Background runs' },
+]
+
+const toolRows = computed(() => toolConnections.value.map(connection => ({ id: connection.metadata.name, connection })))
 </script>
 
 <template>
@@ -96,57 +118,59 @@ const {
             :action-busy="toolSlice.loading"
             @action="store.refresh('toolConnections')"
           />
-          <div v-if="toolConnections.length" class="k-table agents-console-table">
-            <table aria-label="Tool connection permissions" :aria-describedby="domID('agent-background-permission-hint')">
-              <thead>
-                <tr>
-                  <th scope="col">Tool connection</th>
-                  <th scope="col">Type</th>
-                  <th scope="col">Interactive chat</th>
-                  <th scope="col">Background runs</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="connection in toolConnections" :key="connection.metadata.name">
-                  <th scope="row" class="agents-console-table__primary">
-                    {{ connection.spec.displayName || connection.metadata.name }}
-                    <span v-if="toolReadyCondition(connection)?.status === 'False'" class="agents-hint agents-warn-inline">
-                      {{ toolReadyCondition(connection)?.message || 'Not ready.' }}
-                      <a class="k-dashboard-action" :href="aiPageHref(api.ctx, `tools/${encodeURIComponent(connection.metadata.name)}`)" @click="followAddonLink(api.ctx, 'ai', `tools/${encodeURIComponent(connection.metadata.name)}`, $event)">Configure in AI</a>
-                    </span>
-                  </th>
-                  <td><span class="k-badge k-badge--muted k-badge--label">{{ toolAuthNote(connection) }}</span></td>
-                  <td>
-                    <label class="agents-console-check k-checkbox-hit">
-                      <input
-                        class="k-checkbox"
-                        type="checkbox"
-                        :aria-label="`Allow in chat: ${connection.spec.displayName || connection.metadata.name}`"
-                        :checked="toolEnabled(agent, connection.metadata.name)"
-                        :disabled="saveState.tools.status === 'pending'"
-                        @change="setToolLinked(agent, connection.metadata.name, ($event.target as HTMLInputElement).checked)"
-                      />
-                      <span>{{ toolEnabled(agent, connection.metadata.name) ? 'Allowed' : 'Off' }}</span>
-                    </label>
-                  </td>
-                  <td>
-                    <label class="agents-console-check k-checkbox-hit">
-                      <input
-                        class="k-checkbox"
-                        type="checkbox"
-                        :aria-label="`Allow in background: ${connection.spec.displayName || connection.metadata.name}`"
-                        :checked="toolEnabled(agent, connection.metadata.name, true)"
-                        :disabled="saveState.tools.status === 'pending' || (!toolEnabled(agent, connection.metadata.name) && !toolEnabled(agent, connection.metadata.name, true)) || (isUserScopedOAuth(connection) && !toolEnabled(agent, connection.metadata.name, true))"
-                        :title="isUserScopedOAuth(connection) ? 'Per-user OAuth connections require an interactive signed-in user and cannot run in background.' : undefined"
-                        @change="setToolBackground(agent, connection.metadata.name, ($event.target as HTMLInputElement).checked)"
-                      />
-                      <span>{{ toolEnabled(agent, connection.metadata.name, true) ? 'Allowed' : isUserScopedOAuth(connection) ? 'Interactive only' : toolEnabled(agent, connection.metadata.name) ? 'Off' : 'Enable chat first' }}</span>
-                    </label>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <ResourceTable
+            v-if="toolConnections.length"
+            class="agents-console-table"
+            variant="simple"
+            appearance="workbench"
+            :loaded="true"
+            :interactive="false"
+            aria-label="Tool connection permissions"
+            :aria-describedby="domID('agent-background-permission-hint')"
+            row-key="id"
+            :columns="toolColumns"
+            :rows="toolRows"
+          >
+            <template #name="{ row }">
+              <div class="agents-console-table__primary">
+                {{ (row.connection as ToolConnection).spec.displayName || (row.connection as ToolConnection).metadata.name }}
+                <span v-if="toolReadyCondition(row.connection as ToolConnection)?.status === 'False'" class="agents-hint agents-warn-inline">
+                  {{ toolReadyCondition(row.connection as ToolConnection)?.message || 'Not ready.' }}
+                  <a class="k-dashboard-action" :href="aiPageHref(api.ctx, `tools/${encodeURIComponent((row.connection as ToolConnection).metadata.name)}`)" @click="followAddonLink(api.ctx, 'ai', `tools/${encodeURIComponent((row.connection as ToolConnection).metadata.name)}`, $event)">Configure in AI</a>
+                </span>
+              </div>
+            </template>
+            <template #type="{ row }">
+              <span class="k-badge k-badge--muted k-badge--label">{{ toolAuthLabel(row.connection as ToolConnection) }}</span>
+            </template>
+            <template #chat="{ row }">
+              <label class="agents-console-check k-checkbox-hit">
+                <input
+                  class="k-checkbox"
+                  type="checkbox"
+                  :aria-label="`Allow in chat: ${(row.connection as ToolConnection).spec.displayName || (row.connection as ToolConnection).metadata.name}`"
+                  :checked="toolEnabled(agent, (row.connection as ToolConnection).metadata.name)"
+                  :disabled="saveState.tools.status === 'pending'"
+                  @change="setToolLinked(agent, (row.connection as ToolConnection).metadata.name, ($event.target as HTMLInputElement).checked)"
+                />
+                <span>{{ toolEnabled(agent, (row.connection as ToolConnection).metadata.name) ? 'Allowed' : 'Off' }}</span>
+              </label>
+            </template>
+            <template #background="{ row }">
+              <label class="agents-console-check k-checkbox-hit">
+                <input
+                  class="k-checkbox"
+                  type="checkbox"
+                  :aria-label="`Allow in background: ${(row.connection as ToolConnection).spec.displayName || (row.connection as ToolConnection).metadata.name}`"
+                  :checked="toolEnabled(agent, (row.connection as ToolConnection).metadata.name, true)"
+                  :disabled="isBackgroundDisabled(agent, row.connection as ToolConnection)"
+                  :title="isUserScopedOAuth(row.connection as ToolConnection) ? 'Per-user OAuth connections require an interactive signed-in user and cannot run in background.' : undefined"
+                  @change="setToolBackground(agent, (row.connection as ToolConnection).metadata.name, ($event.target as HTMLInputElement).checked)"
+                />
+                <span>{{ toolEnabled(agent, (row.connection as ToolConnection).metadata.name, true) ? 'Allowed' : isUserScopedOAuth(row.connection as ToolConnection) ? 'Interactive only' : toolEnabled(agent, (row.connection as ToolConnection).metadata.name) ? 'Off' : 'Enable chat first' }}</span>
+              </label>
+            </template>
+          </ResourceTable>
           <p v-else class="agents-hint">
             No tool connections yet — add a GitHub, HTTP, MCP or web-search connection
             <a class="k-dashboard-action" :href="aiPageHref(api.ctx, 'tools')" @click="followAddonLink(api.ctx, 'ai', 'tools', $event)">in AI</a>.

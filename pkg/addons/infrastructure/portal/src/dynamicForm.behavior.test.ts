@@ -32,19 +32,28 @@ function mountForm(schema: JSONSchema, initial: Record<string, unknown>) {
   return { host, values, form }
 }
 
+async function selectFormOption(trigger: HTMLButtonElement, label: string) {
+  trigger.click()
+  await nextTick()
+  const listboxID = trigger.getAttribute('aria-controls')
+  const listbox = listboxID ? document.getElementById(listboxID) : document.querySelector('[role="listbox"]')
+  const option = [...(listbox?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])]
+    .find(item => item.textContent?.trim() === label)
+  if (!option) throw new Error(`Missing FormSelect option "${label}"`)
+  option.click()
+  await nextTick()
+}
+
 describe('DynamicForm collection editors', () => {
   it('asks for an enum selection and preserves the selected value type', async () => {
     const { host, form } = mountForm({ type: 'object', required: ['size'], properties: {
       size: { type: 'integer', enum: [1, 2] },
     } }, {})
-    const select = host.querySelector<HTMLSelectElement>('select')!
-    expect(select.value).toBe('')
-    expect(select.selectedOptions[0].textContent).toBe('Select an option')
+    const select = host.querySelector<HTMLButtonElement>('[data-form-select-trigger]')!
+    expect(select.textContent?.trim()).toBe('Select an option')
     expect((await form.value!.validate()).valid).toBe(false)
     expect(document.activeElement).toBe(select)
-    select.value = '1'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    await nextTick()
+    await selectFormOption(select, '2')
     expect(await form.value!.validate()).toEqual({ valid: true, values: { size: 2 } })
   })
 
@@ -52,11 +61,9 @@ describe('DynamicForm collection editors', () => {
     const { host, form } = mountForm({ type: 'object', properties: {
       mode: { type: 'string', enum: ['safe', 'strict'], default: 'safe' },
     } }, {})
-    const select = host.querySelector<HTMLSelectElement>('select')!
-    expect(select.selectedOptions[0].textContent).toBe('safe')
-    select.value = '1'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    await nextTick()
+    const select = host.querySelector<HTMLButtonElement>('[data-form-select-trigger]')!
+    expect(select.textContent?.trim()).toBe('safe')
+    await selectFormOption(select, 'strict')
     expect(await form.value!.validate()).toEqual({ valid: true, values: { mode: 'strict' } })
   })
 
@@ -70,13 +77,11 @@ describe('DynamicForm collection editors', () => {
     key.value = 'cpu'
     key.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
-    const select = host.querySelector<HTMLSelectElement>('.dynform-map-row select')!
-    expect(select.selectedOptions[0].textContent).toBe('Select an option')
+    const select = host.querySelector<HTMLButtonElement>('.dynform-map-row [data-form-select-trigger]')!
+    expect(select.textContent?.trim()).toBe('Select an option')
     expect((await form.value!.validate()).valid).toBe(false)
     expect(document.activeElement).toBe(select)
-    select.value = '2'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    await nextTick()
+    await selectFormOption(select, '2')
     expect(await form.value!.validate()).toEqual({ valid: true, values: { limits: { cpu: 2 } } })
   })
 
@@ -336,11 +341,11 @@ describe('DynamicForm collection editors', () => {
 
     const enabled = host.querySelector<HTMLInputElement>('input.k-checkbox')!
     const retries = host.querySelector<HTMLInputElement>('input[type="number"]')!
-    const mode = host.querySelector<HTMLSelectElement>('select')!
+    const mode = host.querySelector<HTMLButtonElement>('[data-form-select-trigger]')!
     const notes = [...host.querySelectorAll<HTMLInputElement>('input.k-input')].find(input => input.type === 'text')!
     expect(enabled.checked).toBe(false)
     expect(retries.value).toBe('0')
-    expect(mode.selectedOptions[0].textContent).toBe('safe')
+    expect(mode.textContent?.trim()).toBe('safe')
     expect(notes.value).toBe('')
     expect(values.value).toEqual({ enabled: false, retries: 0 })
 

@@ -21,13 +21,13 @@ limitations under the License.
   where the add-on's contract is edited.
 -->
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, useId } from 'vue'
+import { onBeforeUnmount, ref, useId } from 'vue'
 import { useRouter } from 'vue-router'
 import { Loader2 } from 'lucide-vue-next'
 import { authFetch } from '@/auth/session'
 import { createAddonRequest, requestsURL, type AddonObject } from '@/lib/extensionsApi'
 import { statusMessage } from '@/lib/tenancyApi'
-import { containModalTab } from '@/portalkit/modal-focus'
+import ModalDialog from '@/portalkit/ModalDialog.vue'
 import { useTenantStore } from '@/stores/tenant'
 import { requestIdV7 } from '@/lib/requestId'
 
@@ -36,7 +36,6 @@ const tenant = useTenantStore()
 const router = useRouter()
 const orgID = tenant.orgUUID
 const orgName = tenant.activeOrg?.displayName || 'this organization'
-const dialogRef = ref<HTMLDialogElement | null>(null)
 const name = ref('')
 const busy = ref(false)
 const error = ref('')
@@ -45,9 +44,8 @@ let disposed = false
 let attempt: { name: string; requestId: string } | undefined
 
 function close() {
-  if (disposed) return
+  if (disposed || busy.value) return
   disposed = true
-  dialogRef.value?.close()
   emit('close')
 }
 
@@ -86,7 +84,8 @@ async function submit() {
     } finally {
       tenant.endWorkspaceTransition(transition)
     }
-    close()
+    disposed = true
+    emit('close')
   } catch (e) {
     if (disposed) return
     error.value = e instanceof Error ? e.message : 'Unable to create the add-on. Try again.'
@@ -94,67 +93,47 @@ async function submit() {
   }
 }
 
-onMounted(() => dialogRef.value?.showModal())
 onBeforeUnmount(() => {
   disposed = true
-  dialogRef.value?.close()
 })
 </script>
 
 <template>
-  <Teleport to="body">
-    <dialog
-      ref="dialogRef"
-      class="create-addon-dialog k-modal"
-      :aria-labelledby="`${id}-title`"
-      :aria-describedby="`${id}-description`"
-      @keydown="containModalTab"
-      @cancel.prevent="!busy && close()"
-    >
-      <form @submit.prevent="submit">
-        <h2 :id="`${id}-title`" class="k-modal__title">Create add-on</h2>
-        <p :id="`${id}-description`" class="break-words text-[12px] text-text-secondary">
-          You get a workspace of your own in {{ orgName }} to publish an API from. Workspaces of the
-          organization can bind it once it is published.
-        </p>
-        <label :for="`${id}-name`" class="mb-1.5 mt-4 block text-[12px] font-medium text-text-primary">Add-on name</label>
-        <input
-          :id="`${id}-name`"
-          v-model="name"
-          type="text"
-          class="k-input"
-          placeholder="e.g. Databases"
-          autocomplete="off"
-          maxlength="128"
-          autofocus
-          required
-          :readonly="busy"
-          :aria-describedby="error ? `${id}-error` : undefined"
-        />
-        <p v-if="error" :id="`${id}-error`" role="alert" class="mt-3 text-[12px] text-danger">{{ error }}</p>
-        <p v-else-if="busy" role="status" aria-live="polite" class="mt-3 flex items-center gap-2 text-[12px] text-text-secondary">
-          <Loader2 class="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
-          Preparing the add-on's workspace…
-        </p>
-        <div class="k-modal__actions">
-          <button type="button" class="k-btn k-btn--ghost" :disabled="busy" @click="close">Cancel</button>
-          <button type="submit" class="k-btn k-btn--primary" :disabled="busy || !name.trim()">
-            {{ busy ? 'Creating…' : 'Create add-on' }}
-          </button>
-        </div>
-      </form>
-    </dialog>
-  </Teleport>
-</template>
+  <ModalDialog
+    :open="true"
+    title="Create add-on"
+    :description="`You get a workspace of your own in ${orgName} to publish an API from. Workspaces of the organization can bind it once it is published.`"
+    :busy="busy"
+    :dismissible="!busy"
+    @close="close"
+  >
+    <form :id="`${id}-form`" @submit.prevent="submit">
+      <label :for="`${id}-name`" class="mb-1.5 block text-[12px] font-medium text-text-primary">Add-on name</label>
+      <input
+        :id="`${id}-name`"
+        v-model="name"
+        type="text"
+        class="k-input"
+        placeholder="e.g. Databases"
+        autocomplete="off"
+        maxlength="128"
+        autofocus
+        required
+        :readonly="busy"
+        :aria-describedby="error ? `${id}-error` : undefined"
+      />
+      <p v-if="error" :id="`${id}-error`" role="alert" class="mt-3 text-[12px] text-danger">{{ error }}</p>
+      <p v-else-if="busy" role="status" aria-live="polite" class="mt-3 flex items-center gap-2 text-[12px] text-text-secondary">
+        <Loader2 class="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+        Preparing the add-on's workspace…
+      </p>
+    </form>
 
-<style scoped>
-.create-addon-dialog {
-  margin: auto;
-  max-width: calc(100vw - 32px);
-  max-height: calc(100dvh - 32px);
-  overflow-y: auto;
-}
-.create-addon-dialog::backdrop {
-  background: color-mix(in srgb, var(--color-surface) 60%, transparent);
-}
-</style>
+    <template #footer>
+      <button type="button" class="k-btn k-btn--ghost" :disabled="busy" @click="close">Cancel</button>
+      <button type="submit" :form="`${id}-form`" class="k-btn k-btn--primary" :disabled="busy || !name.trim()">
+        {{ busy ? 'Creating…' : 'Create add-on' }}
+      </button>
+    </template>
+  </ModalDialog>
+</template>

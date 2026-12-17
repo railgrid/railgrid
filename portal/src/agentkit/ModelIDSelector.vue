@@ -238,13 +238,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="min-w-0">
+  <div ref="root" class="k-ai-model-selector-root">
     <button
       id="model-id"
       ref="trigger"
       type="button"
-      class="k-input flex h-10 w-full min-w-0 items-center justify-between gap-2 text-left font-mono text-[12px]"
-      :class="invalid ? 'border-danger/50 focus:border-danger focus:shadow-[0_0_0_3px_var(--color-danger-subtle)]' : ''"
+      class="k-input k-model-id-picker__trigger"
+      :class="{ 'is-invalid': invalid }"
       :disabled="disabled"
       :aria-controls="listboxID"
       :aria-expanded="open"
@@ -254,11 +254,11 @@ onBeforeUnmount(() => {
       @click="toggleSelector"
       @keydown="onTriggerKeydown"
     >
-      <span class="truncate" :class="modelValue ? 'text-text-primary' : 'text-text-muted'">{{ selectedLabel }}</span>
-      <ChevronDown class="h-3.5 w-3.5 shrink-0 text-text-muted transition-transform" :class="{ 'rotate-180': open }" :stroke-width="1.75" aria-hidden="true" />
+      <span class="k-model-id-picker__value" :class="{ 'is-placeholder': !modelValue }">{{ selectedLabel }}</span>
+      <ChevronDown class="k-model-id-picker__chevron" :class="{ 'is-open': open }" :stroke-width="1.75" aria-hidden="true" />
     </button>
 
-    <span v-if="required" :id="requiredDescriptionID" class="sr-only">Required</span>
+    <span v-if="required" :id="requiredDescriptionID" class="k-ai-sr-only">Required</span>
 
     <Teleport v-if="open" :to="trigger?.closest('dialog[open]') ?? 'body'">
       <div
@@ -296,10 +296,10 @@ onBeforeUnmount(() => {
             <li v-if="groupLabels[index]" role="presentation" class="k-table__filter-meta">{{ groupLabels[index] }}</li>
             <li
               :id="optionID(index)"
-              class="k-table__filter-option min-h-10"
+              class="k-table__filter-option k-model-id-picker__option"
               :class="{
                 'is-active': index === activeIndex && !option.disabled,
-                'cursor-not-allowed opacity-50': option.disabled,
+                'is-disabled': option.disabled,
               }"
               role="option"
               :aria-disabled="option.disabled || undefined"
@@ -309,9 +309,9 @@ onBeforeUnmount(() => {
               @click="chooseOption(option)"
             >
               <Check :stroke-width="1.75" aria-hidden="true" />
-              <span class="min-w-0 flex-1 truncate">{{ option.manual ? `Use “${option.label}”` : option.label }}</span>
-              <span v-if="option.model?.compatibility === 'recommended'" class="shrink-0 text-[8px] font-semibold uppercase tracking-wide text-accent">Recommended</span>
-              <span v-else-if="option.disabled" class="shrink-0 text-[8px] font-semibold uppercase tracking-wide text-text-muted">Not for chat</span>
+              <span class="k-model-id-picker__option-label">{{ option.manual ? `Use “${option.label}”` : option.label }}</span>
+              <span v-if="option.model?.compatibility === 'recommended'" class="k-model-id-picker__option-badge k-model-id-picker__option-badge--recommended">Recommended</span>
+              <span v-else-if="option.disabled" class="k-model-id-picker__option-badge">Not for chat</span>
             </li>
           </template>
         </ul>
@@ -322,23 +322,3 @@ onBeforeUnmount(() => {
     </Teleport>
   </div>
 </template>
-
-<style scoped>
-.k-model-id-picker {
-  display: flex;
-  flex-direction: column;
-}
-.k-model-id-picker__search-row {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-}
-.k-model-id-picker__search-row .k-table__filter-search {
-  flex: 1;
-  min-width: 0;
-}
-.k-model-id-picker .k-table__filter-options {
-  min-height: 0;
-}
-</style>

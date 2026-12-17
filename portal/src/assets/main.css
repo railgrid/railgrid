@@ -1,5 +1,9 @@
 @import "tailwindcss";
 @import "./railgrid-ui.css" layer(components);
+@import "../agentkit/agent-ui.css" layer(components);
+@import "../agentkit/activity.css" layer(components);
+@import "../agentkit/conversation.css" layer(components);
+@import "../agentkit/thread.css" layer(components);
 
 /*
  * Theme tokens — "Violet Circuit". DARK is the token base (in @theme); LIGHT

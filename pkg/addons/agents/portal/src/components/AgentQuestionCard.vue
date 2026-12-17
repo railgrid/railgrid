@@ -294,7 +294,7 @@ function send(): void {
   right: -2px;
   width: 6px;
   height: 6px;
-  border-radius: 9999px;
+  border-radius: 3px;
   background: var(--color-accent);
 }
 .agents-question-card__header-actions {

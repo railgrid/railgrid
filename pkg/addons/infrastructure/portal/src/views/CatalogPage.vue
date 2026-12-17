@@ -215,7 +215,7 @@ function followInstancesLink(event: MouseEvent): void {
       @row-click="selectTemplateRow"
     >
       <template #identity="{ value, row }">
-        <a class="k-btn k-btn--ghost k-table-resource-link text-left" :class="{ 'catalog-narrow-link': narrow }" :href="templateHref(String(row.name))" @click.stop="followTemplateLink($event, row)">
+        <a class="k-btn k-btn--ghost k-table-resource-link catalog-name-link" :class="{ 'catalog-narrow-link': narrow }" :href="templateHref(String(row.name))" @click.stop="followTemplateLink($event, row)">
           {{ value }}
         </a>
         <span v-if="narrow" class="catalog-row-details">

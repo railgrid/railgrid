@@ -188,7 +188,7 @@ onBeforeUnmount(() => {
 .agents-mcp-app {
   margin: 8px 0;
   border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
+  border-radius: 6px;
   background: var(--color-surface);
   overflow: hidden;
 }

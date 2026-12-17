@@ -51,3 +51,44 @@ test('narrow navigation does not overwrite the desktop preference', () => {
   assert.equal(listener, undefined)
   delete globalThis.window
 })
+
+test('sidebarHovered stays true across overlapping shell swaps and resets when the last shell unmounts', () => {
+  const media = { matches: false, addEventListener: () => {}, removeEventListener: () => {} }
+  globalThis.window = { matchMedia: () => media, localStorage: { getItem: () => '0', setItem: () => {} } }
+  let first
+  let second
+  const firstApp = createApp({ setup() { first = useSidebarExpansion(); return () => h('div') } })
+  firstApp.mount({})
+  first.sidebarHovered.value = true
+
+  // Simulate router-view swap: incoming shell mounts before outgoing shell unmounts.
+  const secondApp = createApp({ setup() { second = useSidebarExpansion(); return () => h('div') } })
+  secondApp.mount({})
+  assert.equal(second.sidebarHovered.value, true)
+
+  firstApp.unmount()
+  assert.equal(second.sidebarHovered.value, true)
+
+  // Unmounting the last shell (e.g., Login) clears shared hover state.
+  secondApp.unmount()
+  let third
+  const thirdApp = createApp({ setup() { third = useSidebarExpansion(); return () => h('div') } })
+  thirdApp.mount({})
+  assert.equal(third.sidebarHovered.value, false)
+  thirdApp.unmount()
+  delete globalThis.window
+})
+
+test('entering narrow viewport clears shared sidebarHovered', () => {
+  let listener
+  const media = { matches: false, addEventListener: (_type, fn) => { listener = fn }, removeEventListener: () => {} }
+  globalThis.window = { matchMedia: () => media, localStorage: { getItem: () => '0', setItem: () => {} } }
+  let state
+  const app = createApp({ setup() { state = useSidebarExpansion(); return () => h('div') } })
+  app.mount({})
+  state.sidebarHovered.value = true
+  listener({ matches: true })
+  assert.equal(state.sidebarHovered.value, false)
+  app.unmount()
+  delete globalThis.window
+})

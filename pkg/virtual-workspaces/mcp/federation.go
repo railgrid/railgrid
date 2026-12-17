@@ -542,11 +542,30 @@ func (fed *federation) instructions() string {
 // workspaceResourceURI names the one resource the endpoint has of its own.
 const workspaceResourceURI = "railgrid://workspace"
 
-// workspaceResource describes the workspace and its add-ons.
+// workspaceResource describes the workspace and its add-ons, deduplicating
+// multi-group APIExports so each bound add-on appears once.
 func (fed *federation) workspaceResource(context.Context, *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-	addons := fed.addons
-	if addons == nil {
-		addons = []*addon{}
+	byName := make(map[string]*addon, len(fed.addons))
+	addons := make([]*addon, 0, len(fed.addons))
+	for _, a := range fed.addons {
+		existing, seen := byName[a.Name]
+		if !seen {
+			merged := *a
+			byName[a.Name] = &merged
+			addons = append(addons, &merged)
+			continue
+		}
+		existing.ToolCount += a.ToolCount
+		if existing.Endpoint == "" && a.Endpoint != "" {
+			existing.Endpoint = a.Endpoint
+		}
+		if a.Error != "" {
+			if existing.Error == "" {
+				existing.Error = a.Error
+			} else if !strings.Contains(existing.Error, a.Error) {
+				existing.Error += "; " + a.Error
+			}
+		}
 	}
 	raw, err := json.MarshalIndent(struct {
 		Cluster string   `json:"cluster"`
