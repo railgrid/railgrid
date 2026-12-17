@@ -3,7 +3,7 @@ SHELL := /bin/bash
 .PHONY: all build build-hub build-hub-portal build-portal dev-portal preview-portal test test-portal e2e lint fix-lint vet \
 	boilerplate verify-boilerplate codegen verify-codegen verify tools certs clean \
 	docker-build-dex run-dex run-postgres test-assistant-postgres test-addon-database run-kcp run-hub run-hub-oidc run-hub-external docker-build-hub ldflags \
-	build-cli build-edges build-edges-portal build-agent docker-build-edges edges-init edges-dev-init run-edges \
+	build-cli build-edges build-edges-portal build-agent docker-build-edges docker-build-edge-agent lint-edge-agent-chart edges-init edges-dev-init run-edges \
 	build-code build-code-portal docker-build-code code-init code-dev-init run-code build-quickstart build-quickstart-portal \
 	build-quickstart-database build-quickstart-database-portal build-quickstart-backend build-quickstart-backend-portal test-quickstart-flavour-portals \
 	build-infrastructure build-infrastructure-portal docker-build-infrastructure infrastructure-init infrastructure-dev-init run-infrastructure \
@@ -270,6 +270,9 @@ docker-build-hub: ## Build the railgrid-hub container image
 docker-build-edges: ## Build the edges add-on container image
 	docker build -f deploy/Dockerfile.edges -t ghcr.io/railgrid/railgrid-edges:$(VERSION) .
 
+docker-build-edge-agent: ## Build the edge agent container image (a Kubernetes edge's agent, deploy/charts/railgrid-edge-agent)
+	docker build -f deploy/Dockerfile.edge-agent -t ghcr.io/railgrid/railgrid-edge-agent:$(VERSION) .
+
 docker-build-code: ## Build the code add-on container image
 	docker build -f deploy/Dockerfile.code -t ghcr.io/railgrid/railgrid-code:$(VERSION) .
 
@@ -348,6 +351,16 @@ lint-operator-chart: verify-operator-chart ## Lint the Helm chart and render it 
 	helm lint $(OPERATOR_CHART)
 	helm template railgrid-operator $(OPERATOR_CHART) --namespace railgrid-system >/dev/null
 	helm template railgrid-operator $(OPERATOR_CHART) --namespace railgrid-system --set scope=namespace >/dev/null
+
+# The edge agent's chart: a Kubernetes edge runs its agent in the cluster it
+# connects. The credential is required, so the renders pass a stand-in.
+EDGE_AGENT_CHART := deploy/charts/railgrid-edge-agent
+
+lint-edge-agent-chart: ## Lint the edge agent's Helm chart and render it with an inline and an existing credential (needs helm)
+	helm lint $(EDGE_AGENT_CHART) --set credential=lint
+	helm template edge $(EDGE_AGENT_CHART) --namespace railgrid-agent --set credential=lint >/dev/null
+	helm template edge $(EDGE_AGENT_CHART) --namespace railgrid-agent --set existingSecret=edge-credential --set rbac.clusterRole=view >/dev/null
+	@if helm template edge $(EDGE_AGENT_CHART) >/dev/null 2>&1; then echo "ERROR: the chart rendered without a credential"; exit 1; fi
 
 # The operator end to end, on a kind cluster of its own (railgrid-operator-e2e):
 # hack/dev/operator-e2e.sh brings the cluster, Gateway API with Envoy Gateway,

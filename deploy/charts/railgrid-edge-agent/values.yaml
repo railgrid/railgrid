@@ -1,0 +1,64 @@
+# The edge's agent credential, from the edge's page in the console. It says
+# where kcp is and which edge this is, and works for as long as the edge
+# exists. The chart keeps it in a Secret of its own. Give this or
+# existingSecret, not both.
+credential: ""
+
+# A Secret in the release's namespace that already holds the credential, under
+# existingSecretKey. The chart then creates no Secret.
+existingSecret: ""
+existingSecretKey: credential
+
+# The agent's image is <registry>/<repository>:<tag>.
+image:
+  registry: ghcr.io/railgrid
+  repository: railgrid-edge-agent
+  # Empty: the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  # Empty: the release's full name.
+  name: ""
+  annotations: {}
+
+# Everyone who reaches this cluster through the edge acts as the agent's
+# ServiceAccount; who may use the edge is decided in the workspace. By default
+# that is cluster-admin. Set clusterRole to bind a narrower ClusterRole, or
+# create: false to grant the ServiceAccount its permissions by other means.
+rbac:
+  create: true
+  clusterRole: cluster-admin
+
+# Extra flags for railgrid-agent, e.g. ["-v=4"].
+extraArgs: []
+extraEnv: []
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]

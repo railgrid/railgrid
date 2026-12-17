@@ -24,6 +24,20 @@ export async function agentCredential(ctx: EdgesContext, resource: string, name:
   return body.credential || null
 }
 
+// AGENT_CHART is the edge agent's Helm chart (deploy/charts/railgrid-edge-agent),
+// published with every release. Without --version, helm installs the latest.
+export const AGENT_CHART = 'oci://ghcr.io/railgrid/charts/railgrid-edge-agent'
+
+// helmCommand installs a Kubernetes edge's agent into the cluster it connects:
+// it runs there and serves that cluster as its own ServiceAccount.
+export function helmCommand(credential: string): string {
+  return [
+    `helm upgrade --install railgrid-edge-agent ${AGENT_CHART} \\`,
+    '  --namespace railgrid-edge-agent --create-namespace \\',
+    `  --set-string credential=${credential}`,
+  ].join('\n')
+}
+
 // verbPath is a verb of an edge, below the workspace's cluster: what the
 // console's terminal and kubeconfig are pointed at.
 export function verbPath(resource: string, name: string, verb: string): string {

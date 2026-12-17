@@ -1,7 +1,8 @@
 name: Release
 
-# Publishes a platform release: every image a Platform runs and the operator's
-# Helm chart, all under the one version of the tag.
+# Publishes a platform release: every image a Platform runs, the edge agent's
+# image and the Helm charts of the operator and the edge agent, all under the
+# one version of the tag.
 #
 # Triggered by a `v<X.Y.Z>` tag, cut with `go run ./cmd/release platform`.
 # publish-addon-scaffold.yaml runs on the same tag; the two Node SDKs have
@@ -18,8 +19,8 @@ name: Release
 # by digest (RAILGRID_DEV_IMAGE_UNIVERSAL); the version tag is where to read
 # that digest from.
 #
-# The chart is pushed last, and only once every image exists: its appVersion
-# is the operator image's tag.
+# The charts are pushed last, and only once every image exists: a chart's
+# appVersion is its image's tag.
 
 on:
   push:
@@ -74,6 +75,8 @@ jobs:
           - { name: dex,            dockerfile: hack/dex/Dockerfile, context: hack/dex }
           # The core add-ons.
           - { name: edges,          dockerfile: deploy/Dockerfile.edges }
+          # A Kubernetes edge's agent (deploy/charts/railgrid-edge-agent).
+          - { name: edge-agent,     dockerfile: deploy/Dockerfile.edge-agent }
           - { name: code,           dockerfile: deploy/Dockerfile.code }
           - { name: infrastructure, dockerfile: deploy/Dockerfile.infrastructure }
           - { name: ai,             dockerfile: deploy/Dockerfile.ai }
@@ -222,10 +225,16 @@ jobs:
           docker buildx imagetools inspect "${IMAGE}:${VERSION}"
 
   chart:
-    name: Chart railgrid-operator
+    name: Chart ${{ matrix.chart }}
     needs: [meta, images, addon-dev-manifest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { chart: railgrid-operator,   lint: lint-operator-chart }
+          - { chart: railgrid-edge-agent, lint: lint-edge-agent-chart }
     steps:
       - uses: actions/checkout@v4
 
@@ -233,12 +242,14 @@ jobs:
 
       - name: Verify, package and push
         env:
+          CHART: ${{ matrix.chart }}
+          LINT: ${{ matrix.lint }}
           VERSION: ${{ needs.meta.outputs.version }}
           SEMVER: ${{ needs.meta.outputs.semver }}
           HELM_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          make lint-operator-chart
-          helm package deploy/charts/railgrid-operator --version "${SEMVER}" --app-version "${VERSION}"
+          make "${LINT}"
+          helm package "deploy/charts/${CHART}" --version "${SEMVER}" --app-version "${VERSION}"
           printf '%s' "${HELM_PASSWORD}" | helm registry login "${REGISTRY}" --username "${{ github.actor }}" --password-stdin
-          helm push "railgrid-operator-${SEMVER}.tgz" "oci://${REGISTRY}/${{ github.repository_owner }}/charts"
+          helm push "${CHART}-${SEMVER}.tgz" "oci://${REGISTRY}/${{ github.repository_owner }}/charts"
