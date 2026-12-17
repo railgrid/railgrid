@@ -224,11 +224,14 @@ type Entry struct {
 	QualifiedName string `json:"qualifiedName"`
 	Description   string `json:"description"`
 	// Tags say what the skill is about, from its frontmatter.
-	Tags        []string `json:"tags,omitempty"`
-	Scope       Scope    `json:"scope"`
-	PackagePath string   `json:"packagePath"`
-	PackageName string   `json:"packageName,omitempty"`
-	Enabled     bool     `json:"enabled"`
+	Tags []string `json:"tags,omitempty"`
+	// Attribution is who the skill is by and on what terms, from its
+	// frontmatter: a credit to show, not instructions.
+	Attribution *Attribution `json:"attribution,omitempty"`
+	Scope       Scope        `json:"scope"`
+	PackagePath string       `json:"packagePath"`
+	PackageName string       `json:"packageName,omitempty"`
+	Enabled     bool         `json:"enabled"`
 	// DefaultEnabled is Enabled before an owner's overrides (Resolve's
 	// SkillSettings): what removing the override returns the skill to.
 	DefaultEnabled bool `json:"defaultEnabled"`
@@ -380,6 +383,7 @@ func cloneEntries(in []Entry) []Entry {
 		out[i] = in[i]
 		out[i].Resources = cloneResources(in[i].Resources)
 		out[i].Tags = append([]string(nil), in[i].Tags...)
+		out[i].Attribution = in[i].Attribution.clone()
 		out[i].Overrides = append([]string(nil), in[i].Overrides...)
 	}
 	return out
@@ -428,6 +432,7 @@ func (s Snapshot) filter(keep func(Entry) bool) Snapshot {
 		index := len(out.Entries)
 		entry.Resources = cloneResources(entry.Resources)
 		entry.Tags = append([]string(nil), entry.Tags...)
+		entry.Attribution = entry.Attribution.clone()
 		out.Entries = append(out.Entries, entry)
 		kept[entry.QualifiedName] = index
 		if resources, ok := s.resources[entry.QualifiedName]; ok {

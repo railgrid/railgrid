@@ -106,6 +106,10 @@ railgrid-addon-ai .ai-skill-tag--removable button { display: grid; place-items: 
 railgrid-addon-ai .ai-skill-tag--removable button:hover:not(:disabled) { color: var(--color-text-primary); }
 railgrid-addon-ai .ai-skill-tags-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 railgrid-addon-ai .ai-skill-tags-editor .k-input { flex: 1 1 160px; min-width: 0; }
+railgrid-addon-ai .ai-skill-credit { font-size: 11px; color: var(--color-text-muted); }
+railgrid-addon-ai .ai-skill-attribution { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0; font-size: 12px; }
+railgrid-addon-ai .ai-skill-attribution dt { color: var(--color-text-muted); }
+railgrid-addon-ai .ai-skill-attribution dd { margin: 0; color: var(--color-text-secondary); overflow-wrap: anywhere; }
 railgrid-addon-ai .ai-skill-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 railgrid-addon-ai .ai-skill-switch { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-top: 1px solid var(--color-border-subtle); border-bottom: 1px solid var(--color-border-subtle); }
 railgrid-addon-ai .ai-skill-switch .k-toggle { margin-top: 2px; }

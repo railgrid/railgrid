@@ -7,6 +7,52 @@
 
 export type SkillSource = 'platform' | 'addon' | 'user'
 
+// SkillAttribution is who a skill is by and on what terms, from its
+// frontmatter: the credit the view shows. It is text the skill's author
+// wrote, never trusted markup, and source is only ever an http(s) address.
+export interface SkillAttribution {
+  author?: string
+  license?: string
+  source?: string
+  changes?: string
+}
+
+// skillAttribution reads the catalog's attribution of one skill, or nothing
+// when it names none.
+export function skillAttribution(raw: unknown): SkillAttribution | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const value = raw as Record<string, unknown>
+  const line = (field: unknown, limit: number) => {
+    const text = typeof field === 'string' ? field.trim() : ''
+    // eslint-disable-next-line no-control-regex
+    return text && text.length <= limit && !/[\u0000-\u001f\u007f]/.test(text) ? text : ''
+  }
+  const out: SkillAttribution = {}
+  const author = line(value.author, 128)
+  const license = line(value.license, 64)
+  const changes = line(value.changes, 512)
+  const source = line(value.source, 512)
+  if (author) out.author = author
+  if (license) out.license = license
+  if (changes) out.changes = changes
+  if (source) {
+    try {
+      const address = new URL(source)
+      if ((address.protocol === 'https:' || address.protocol === 'http:') && !address.username && !address.password) out.source = address.toString()
+    } catch {
+      // Not an address: left out.
+    }
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+// creditLine is the short credit of a skill, for a list row: who it is by
+// and on what terms.
+export function creditLine(attribution: SkillAttribution | undefined): string {
+  if (!attribution) return ''
+  return [attribution.author ? `by ${attribution.author}` : '', attribution.license ?? ''].filter(Boolean).join(' · ')
+}
+
 // SkillView is one skill of the catalog.
 export interface SkillView {
   // id is the qualified id, what a SkillSettings override names.
@@ -17,6 +63,8 @@ export interface SkillView {
   // addon is the add-on's name, for source addon.
   addon?: string
   tags: string[]
+  // attribution is the skill's credit, when its frontmatter gives one.
+  attribution?: SkillAttribution
   enabled: boolean
   defaultEnabled: boolean
   // editable is true only for the workspace's own skills.
@@ -105,6 +153,7 @@ export function skillView(raw: unknown): SkillView | null {
     source: from,
     ...(from === 'addon' && typeof value.addon === 'string' && value.addon ? { addon: value.addon } : {}),
     tags: normalizeTags(value.tags),
+    ...(skillAttribution(value.attribution) ? { attribution: skillAttribution(value.attribution) } : {}),
     enabled,
     defaultEnabled: typeof value.defaultEnabled === 'boolean' ? value.defaultEnabled : enabled,
     editable: value.editable === true && from === 'user',

@@ -186,6 +186,7 @@ func (c *Catalog) loadCandidate(ctx context.Context, source Source, packageEntry
 		PackageName:   parsed.Name,
 		Description:   parsed.Description,
 		Tags:          parsed.Tags,
+		Attribution:   parsed.Attribution,
 		Scope:         source.Scope(),
 		PackagePath:   packagePath,
 		Enabled:       true,
@@ -528,6 +529,7 @@ func digestEntry(entry Entry) string {
 	writeDigestField(&builder, entry.Name)
 	writeDigestField(&builder, entry.Description)
 	writeDigestField(&builder, strings.Join(entry.Tags, ","))
+	writeDigestField(&builder, entry.Attribution.digestField())
 	writeDigestField(&builder, string(entry.Scope))
 	writeDigestField(&builder, entry.PackagePath)
 	writeDigestField(&builder, strconv.FormatBool(entry.Enabled))

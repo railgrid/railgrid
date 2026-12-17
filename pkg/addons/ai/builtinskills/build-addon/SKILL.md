@@ -171,7 +171,10 @@ verb comes first), ship it as a skill, not as tool descriptions:
   `description` (one line, what an agent decides by) and `tags` (a list:
   what the skill is about, such as `slides`, `design`, `writing`, `data`),
   then the instructions. Longer material goes in files beside it
-  (`reference/*.md`) that the `SKILL.md` points to.
+  (`reference/*.md`) that the `SKILL.md` points to. A skill adapted from
+  someone else's work says so in the frontmatter, not in the instructions:
+  `license` and, under `metadata`, `author`, `source` and `changes`. The
+  console shows that as the skill's credit.
 - Embed the directory (`//go:embed skills`) and pass it as `Skills` in
   `main.go`. Every workspace that binds the add-on then has the skills in
   its catalog, where any agent finds them with `skills_search` and reads

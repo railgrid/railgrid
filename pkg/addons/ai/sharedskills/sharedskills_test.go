@@ -43,8 +43,8 @@ func TestLoadShippedSkills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(skills) != 5 {
-		t.Fatalf("%d skills, want the 5 the add-on ships", len(skills))
+	if len(skills) != 7 {
+		t.Fatalf("%d skills, want the 7 the add-on ships", len(skills))
 	}
 	for _, skill := range skills {
 		parsed, err := aiskills.ParseSkill([]byte(skill.Spec.Document), aiskills.DefaultLimits())
@@ -64,7 +64,7 @@ func TestLoadShippedSkills(t *testing.T) {
 	}
 	source := aiskills.NewSharedSkillSource(skills)
 	snapshot, err := aiskills.Build(context.Background(), aiskills.CatalogOptions{Sources: []aiskills.Source{source}, ObjectIDs: true})
-	if err != nil || len(snapshot.Entries) != 5 || len(snapshot.Warnings) != 0 {
+	if err != nil || len(snapshot.Entries) != len(skills) || len(snapshot.Warnings) != 0 {
 		t.Fatalf("catalog of the shipped skills: %d entries, warnings %v, %v", len(snapshot.Entries), snapshot.Warnings, err)
 	}
 	entry, err := snapshot.Get("system:build-addon")

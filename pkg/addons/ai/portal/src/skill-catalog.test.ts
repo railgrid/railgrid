@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { catalogTags, filterCatalog, nextOverrides, normalizeTags, parseTagInput, readOverrides, routeSkillID, skillCatalog, skillDetail, skillRouteName, sourceLabel, userSkillName, withOverrides, MAX_SKILL_OVERRIDES, type SkillView } from './skill-catalog'
+import { catalogTags, creditLine, filterCatalog, nextOverrides, normalizeTags, parseTagInput, readOverrides, routeSkillID, skillAttribution, skillCatalog, skillDetail, skillView, skillRouteName, sourceLabel, userSkillName, withOverrides, MAX_SKILL_OVERRIDES, type SkillView } from './skill-catalog'
 
 function view(patch: Partial<SkillView> & { id: string }): SkillView {
   return { name: patch.id, description: '', source: 'user', tags: [], enabled: true, defaultEnabled: true, editable: true, files: [], ...patch }
@@ -134,5 +134,21 @@ describe('SkillSettings overrides', () => {
   it('reads the overrides of an object, the well-formed ones, each id once', () => {
     expect(readOverrides([{ id: 'a', enabled: false }, { id: 'a', enabled: true }, { id: '', enabled: true }, { id: 'b' }, null, { id: 'c', enabled: true }])).toEqual([{ id: 'a', enabled: false }, { id: 'c', enabled: true }])
     expect(readOverrides(undefined)).toEqual([])
+  })
+})
+
+describe('attribution', () => {
+  it('reads the credit a skill names and drops what is not one', () => {
+    const view = skillView({
+      id: 'system:humanize', name: 'humanize', source: 'platform',
+      attribution: { author: ' Siqi Chen ', license: 'MIT', source: 'https://github.com/blader/humanizer', changes: 'Trimmed.' },
+    })
+    expect(view?.attribution).toEqual({ author: 'Siqi Chen', license: 'MIT', source: 'https://github.com/blader/humanizer', changes: 'Trimmed.' })
+    expect(creditLine(view?.attribution)).toBe('by Siqi Chen · MIT')
+    // A source that is not a web address, and text with a line break, are left out.
+    expect(skillAttribution({ author: 'a\nb', source: 'javascript:alert(1)' })).toBeUndefined()
+    expect(skillAttribution({ license: 'MIT', source: 'https://user:pw@example.com/x' })).toEqual({ license: 'MIT' })
+    expect(skillView({ id: 'workspace:mine', source: 'user' })?.attribution).toBeUndefined()
+    expect(creditLine(undefined)).toBe('')
   })
 })

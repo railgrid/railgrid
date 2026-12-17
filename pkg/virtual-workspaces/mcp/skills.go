@@ -322,16 +322,19 @@ func (fed *federation) addSkillTools(srv *mcpsdk.Server, c *caller) {
 
 // skillView is one skill as the console's skills view reads it.
 type skillView struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	Description    string   `json:"description"`
-	Source         string   `json:"source"`
-	Addon          string   `json:"addon,omitempty"`
-	Tags           []string `json:"tags"`
-	Enabled        bool     `json:"enabled"`
-	DefaultEnabled bool     `json:"defaultEnabled"`
-	Editable       bool     `json:"editable"`
-	Files          []string `json:"files"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Source      string   `json:"source"`
+	Addon       string   `json:"addon,omitempty"`
+	Tags        []string `json:"tags"`
+	// Attribution is who the skill is by and on what terms, when its
+	// frontmatter says: the credit the view shows.
+	Attribution    *skills.Attribution `json:"attribution,omitempty"`
+	Enabled        bool                `json:"enabled"`
+	DefaultEnabled bool                `json:"defaultEnabled"`
+	Editable       bool                `json:"editable"`
+	Files          []string            `json:"files"`
 	// Overrides are the ids of the SkillSettings overrides that name the
 	// skill, as written there: what to remove to return it to its default.
 	Overrides []string `json:"overrides,omitempty"`
@@ -359,7 +362,7 @@ func viewOfSkill(entry skills.Entry) skillView {
 		ID: entry.QualifiedName, Name: entry.Name, Description: entry.Description, Source: entry.Source(),
 		Tags: append([]string{}, entry.Tags...), Enabled: entry.Enabled, DefaultEnabled: entry.DefaultEnabled,
 		Editable: entry.Scope == skills.ScopeWorkspace && entry.Editable, Files: entry.ResourcePaths(),
-		Overrides: append([]string(nil), entry.Overrides...),
+		Overrides: append([]string(nil), entry.Overrides...), Attribution: entry.Attribution,
 	}
 	if entry.Scope == skills.ScopeAddon {
 		view.Addon, _, _ = strings.Cut(entry.PackagePath, "/")

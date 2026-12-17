@@ -442,3 +442,39 @@ func TestResolveAddonIDsAreStable(t *testing.T) {
 		t.Errorf("addon:slides = %s, with two add-on skills of that name", entry.QualifiedName)
 	}
 }
+
+// A skill's credit is read from its frontmatter, kept out of its content,
+// and anything that is not one line of text or a web address is left out.
+func TestAttribution(t *testing.T) {
+	document := "---\nname: humanize\ndescription: Rewrite.\nlicense: MIT\nmetadata:\n  author: Siqi Chen\n  site: https://example.com/humanizer\n  source: https://github.com/blader/humanizer\n  changes: Trimmed.\n---\nBody.\n"
+	parsed, err := ParseSkill([]byte(document), DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Attribution{Author: "Siqi Chen", License: "MIT", Source: "https://github.com/blader/humanizer", Changes: "Trimmed."}
+	if parsed.Attribution == nil || *parsed.Attribution != want {
+		t.Errorf("attribution %+v, want %+v", parsed.Attribution, want)
+	}
+	if strings.Contains(parsed.Content, "Siqi") {
+		t.Errorf("the credit is in the content a model reads: %q", parsed.Content)
+	}
+	snapshot, err := Build(context.Background(), CatalogOptions{Sources: []Source{NewSkillSource([]aiv1alpha1.Skill{{
+		ObjectMeta: metav1.ObjectMeta{Name: "humanize"}, Spec: aiv1alpha1.SkillSpec{Document: document},
+	}})}})
+	if err != nil || len(snapshot.Entries) != 1 || snapshot.Entries[0].Attribution == nil || *snapshot.Entries[0].Attribution != want {
+		t.Fatalf("the catalog's entry: %+v, %v", snapshot.Entries, err)
+	}
+
+	for name, frontmatter := range map[string]string{
+		"none":            "",
+		"script address":  "metadata:\n  source: javascript:alert(1)\n",
+		"two lines":       "metadata:\n  author: \"a\\nb\"\n",
+		"metadata a list": "metadata: [a, b]\n",
+		"license a map":   "license: {a: b}\n",
+	} {
+		parsed, err := ParseSkill([]byte("---\nname: x\ndescription: y\n"+frontmatter+"---\nBody.\n"), DefaultLimits())
+		if err != nil || parsed.Attribution != nil {
+			t.Errorf("%s: attribution %+v, %v; want none and no error", name, parsed.Attribution, err)
+		}
+	}
+}

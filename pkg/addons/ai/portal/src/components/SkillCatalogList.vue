@@ -6,7 +6,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { BookOpen, ChevronRight, Loader2, Search, X } from 'lucide-vue-next'
-import { catalogTags, filterCatalog, sourceLabel, type SkillSource, type SkillView } from '../skill-catalog'
+import { catalogTags, creditLine, filterCatalog, sourceLabel, type SkillSource, type SkillView } from '../skill-catalog'
 
 // CatalogSkill is a skill as the list shows it. invalid marks one of the
 // workspace's own whose SKILL.md does not parse, which the catalog leaves out.
@@ -103,6 +103,7 @@ function switchTitle(skill: CatalogSkill): string {
               <span class="k-badge k-badge--muted k-badge--label">{{ sourceLabel(skill) }}</span>
               <span v-if="skill.invalid" class="k-badge k-badge--warning k-badge--label">Does not parse</span>
               <span v-for="tag in skill.tags" :key="tag" class="ai-skill-tag">{{ tag }}</span>
+              <span v-if="creditLine(skill.attribution)" class="ai-skill-credit">{{ creditLine(skill.attribution) }}</span>
             </span>
           </span>
           <ChevronRight class="ai-skill-catalog__chevron" :size="16" :stroke-width="1.75" aria-hidden="true" />

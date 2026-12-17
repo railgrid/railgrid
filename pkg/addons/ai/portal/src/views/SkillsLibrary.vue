@@ -471,6 +471,12 @@ function follow(event: MouseEvent, subPath: string) {
             <code>{{ selected.id }}</code>
             <span v-for="tag in selected.tags" :key="tag" class="ai-skill-tag">{{ tag }}</span>
           </p>
+          <dl v-if="selected.attribution" class="ai-skill-attribution" aria-label="Credit">
+            <template v-if="selected.attribution.author"><dt>Author</dt><dd>{{ selected.attribution.author }}</dd></template>
+            <template v-if="selected.attribution.license"><dt>License</dt><dd>{{ selected.attribution.license }}</dd></template>
+            <template v-if="selected.attribution.source"><dt>Source</dt><dd><a :href="selected.attribution.source" target="_blank" rel="noopener noreferrer">{{ selected.attribution.source }}</a></dd></template>
+            <template v-if="selected.attribution.changes"><dt>Changes</dt><dd>{{ selected.attribution.changes }}</dd></template>
+          </dl>
           <p v-if="selected.source === 'platform'" class="ai-hint">The platform maintains this skill. It is read-only here.</p>
           <p v-else-if="selected.source === 'addon'" class="ai-hint">This skill comes with the {{ selected.addon || 'bound' }} add-on. It is read-only here.</p>
           <div v-if="!selected.invalid" class="ai-skill-switch">

@@ -110,6 +110,28 @@ fails the skill. The vocabulary is a recommendation, not a rule: `writing`,
 `design`, `ui`, `slides`, `documents`, `sheets`, `data`, `code`, `apps`,
 `addons`, `auth`, `planning`.
 
+**Credit** is frontmatter too, so it stays out of the instructions a model
+reads and the console shows it beside the skill: `license` (an SPDX id), and
+under `metadata` the `author`, the `source` it was taken from (an http(s)
+address; `repository`, `url`, `site` and `homepage` are read in its place)
+and the `changes` made to it. Each is one line of text; one that is not is
+left out, and none of it fails the skill. A skill taken from someone else's
+work carries its credit this way, and its licence text, where the licence
+asks for it, as a file beside the `SKILL.md` (`LICENSE.txt`).
+
+```yaml
+---
+name: humanize
+description: Rewrite AI-sounding text so it reads like the writer.
+tags: [writing]
+license: MIT
+metadata:
+  author: Siqi Chen
+  source: https://github.com/blader/humanizer
+  changes: Adapted for the Railgrid skills catalog.
+---
+```
+
 **SkillSettings** is how a workspace turns a skill of any source on or off:
 
 ```yaml
@@ -150,7 +172,8 @@ add-on's Templates do. `SharedSkill` is a CRD of the add-on's own workspace.
 export's `sharedskills` resource names that slice as its virtual storage, so
 a workspace that binds the add-on lists them, read-only. `init` then seeds
 the skills the binary ships (`builtinskills/`: `build-app`, `build-addon`,
-`generative-ui`, `grill-me`, `railgrid-auth`), each as a SharedSkill named by
+`generative-ui`, `grill-me`, `humanize`, `railgrid-auth`, `slide-design`),
+each as a SharedSkill named by
 its directory and labelled `ai.railgrid.ai/seeded: "true"`. A later `init`
 brings a seeded one's document and files to the ones shipped and keeps its
 `spec.default`, which is an operator's to change, and deletes a seeded one
