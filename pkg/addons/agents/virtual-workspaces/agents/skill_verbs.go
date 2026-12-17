@@ -31,6 +31,7 @@ import (
 	"strconv"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
@@ -219,7 +220,14 @@ func (s *Server) skillSnapshot(w http.ResponseWriter, r *http.Request, c *call, 
 }
 
 func agentSkillSnapshotWithAddon(ctx context.Context, c *call, _ *agentsv1alpha1.Agent, addonSources ...skills.Source) (skills.Snapshot, error) {
-	return skills.Resolve(ctx, skills.ResolveOptions{Reader: c.client, AddonSources: addonSources})
+	var reader client.Reader = c.client
+	if c.directSharedSkills {
+		var err error
+		if reader, err = skills.WithDirectSharedSkills(c.client, c.config); err != nil {
+			return skills.Snapshot{}, err
+		}
+	}
+	return skills.Resolve(ctx, skills.ResolveOptions{Reader: reader, AddonSources: addonSources})
 }
 
 // mayReadSkills asks kcp whether the caller may verb Skills (one, by name),

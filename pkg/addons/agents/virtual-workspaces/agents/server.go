@@ -41,6 +41,7 @@ import (
 
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
@@ -139,6 +140,11 @@ type Options struct {
 	Reviewer *virtualworkspace.Reviewer
 	// Clusters acts as the add-on in the workspaces that bound it.
 	Clusters virtualworkspace.Clusters
+	// DirectSharedSkills reads the platform's skills straight from the
+	// workspace instead of through the add-on's cache, which cannot hold
+	// them: kcp serves them one workspace at a time, and that cache lists
+	// across all of them. Set wherever the add-on runs against kcp.
+	DirectSharedSkills bool
 	// Store is the add-on's own; Turns the assistant store.
 	Store store.Store
 	Turns assistantstore.Store
@@ -218,7 +224,11 @@ func (s *Server) VirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
 type call struct {
 	virtualworkspace.Request
 	client client.Client
-	caller string
+	// config addresses the workspace with no cache in between, for what the
+	// add-on's cache cannot hold (the platform's skills).
+	config             *rest.Config
+	directSharedSkills bool
+	caller             string
 	// runChanges wakes a wait on the workspace's Runs (runs.Wait), from the
 	// add-on's watch-backed cache of it.
 	runChanges runs.Changes
@@ -271,7 +281,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, http.StatusServiceUnavailable, "Unavailable", "the add-on cannot reach the workspace")
 		return
 	}
-	c := &call{Request: req, client: ws.GetClient(), runChanges: func(ctx context.Context) (<-chan struct{}, func(), error) {
+	c := &call{Request: req, client: ws.GetClient(), config: ws.GetConfig(), directSharedSkills: s.opts.DirectSharedSkills, runChanges: func(ctx context.Context) (<-chan struct{}, func(), error) {
 		return runs.InformerChanges(ws.GetCache())(ctx)
 	}}
 	if who, ok := virtualworkspace.CallerFrom(r.Context()); ok {

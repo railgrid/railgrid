@@ -156,8 +156,16 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 	if len(tc.Input.Data) > 0 {
 		_ = json.Unmarshal(tc.Input.Data, &turnData)
 	}
+	// The platform's skills are read straight from the workspace: the
+	// add-on's cache cannot hold them.
+	skillReader := tp.Workspace
+	if a.hooks.DirectSharedSkills {
+		if skillReader, err = skills.WithDirectSharedSkills(tp.Workspace, tp.Config); err != nil {
+			return assistantengine.Plan{}, err
+		}
+	}
 	add(agentSkillsSource{
-		reader:   tp.Workspace,
+		reader:   skillReader,
 		addons:   a.addons,
 		cluster:  scope.Cluster,
 		token:    token,

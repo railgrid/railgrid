@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
@@ -105,4 +106,40 @@ func (r dynamicReader) List(ctx context.Context, list client.ObjectList, _ ...cl
 		return fmt.Errorf("reading %s: %w", gvr.Resource, err)
 	}
 	return nil
+}
+
+// WithDirectSharedSkills is reader with the workspace's SharedSkills read
+// through config instead: straight from the workspace, with no cache in
+// between. An add-on's client in a workspace is backed by one cache over
+// every workspace that bound it, and kcp serves SharedSkills from its cache
+// server one workspace at a time, so that cache can never fill for them and
+// a read through it waits for good. A nil config is reader as it is.
+func WithDirectSharedSkills(reader client.Reader, config *rest.Config) (client.Reader, error) {
+	if config == nil {
+		return reader, nil
+	}
+	direct, err := dynamic.NewForConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("a client for the workspace's platform skills: %w", err)
+	}
+	return directSharedSkills{Reader: reader, shared: DynamicReader(direct)}, nil
+}
+
+type directSharedSkills struct {
+	client.Reader
+	shared client.Reader
+}
+
+func (r directSharedSkills) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	if resource, err := skillResource(object); err == nil && resource.Resource == "sharedskills" {
+		return r.shared.Get(ctx, key, object, opts...)
+	}
+	return r.Reader.Get(ctx, key, object, opts...)
+}
+
+func (r directSharedSkills) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if resource, err := skillResource(list); err == nil && resource.Resource == "sharedskills" {
+		return r.shared.List(ctx, list, opts...)
+	}
+	return r.Reader.List(ctx, list, opts...)
 }

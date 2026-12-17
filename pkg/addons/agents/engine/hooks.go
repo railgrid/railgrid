@@ -68,6 +68,11 @@ type Identities interface {
 type Hooks struct {
 	// Clusters reaches the workspaces that bound the add-on, as the add-on.
 	Clusters virtualworkspace.Clusters
+	// DirectSharedSkills reads the platform's skills straight from the
+	// workspace instead of through the add-on's cache, which cannot hold
+	// them: kcp serves them one workspace at a time, and that cache lists
+	// across all of them. Set wherever the add-on runs against kcp.
+	DirectSharedSkills bool
 	// Identities are the Agents' ServiceAccounts.
 	Identities Identities
 	// Store is the add-on's own: memory notes, and what a run was asked
