@@ -367,6 +367,15 @@ func TestSettleRetriesWithoutPublishingTwice(t *testing.T) {
 	if err != nil || s2.Result.Branch != "agents/coder-1" || len(w2.code.published) != 1 {
 		t.Fatalf("lost answer: %v %+v, published %d", err, s2.Result, len(w2.code.published))
 	}
+
+	// Permanent push rejection/forbidden fails the Run immediately without retrying.
+	out3, files3 := attempt(t, false, nil)
+	w3 := newWorld(t, files3, &agentsv1alpha1.RunRepository{RepositoryRef: "app", BaseCommit: base})
+	w3.code.publishErr = []error{&verbcall.Error{Code: "push_forbidden", Message: "connection credential cannot push to octo/app"}}
+	s3, err := w3.results.Settle(ctx, w3.c, fakes.Cluster, w3.run(t), turnOf(t, out3))
+	if err != nil || !strings.Contains(s3.Unusable, "cannot push to octo/app") {
+		t.Fatalf("push_forbidden settle = (%+v, %v), want Unusable with reason", s3, err)
+	}
 }
 
 func TestSettleRefusesWhatIsNotThisRunsResult(t *testing.T) {

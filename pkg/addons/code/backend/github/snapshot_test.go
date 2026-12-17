@@ -7,6 +7,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/code/backend"
 )
@@ -179,5 +181,86 @@ func TestSnapshotPushUsesAtomicAbsentAndExpectedHeadLeases(t *testing.T) {
 	}
 	if got := snapshotCommand(t, remoteDir, "", "rev-parse", "refs/heads/feature"); got != second {
 		t.Fatalf("unexpected remote head %s", got)
+	}
+}
+
+func TestClassifyPushFailureDistinguishesForbiddenRejectedAndLeaseRaces(t *testing.T) {
+	token := "ghp_superSecretTokenValue123"
+	cases := []struct {
+		name         string
+		stderr       string
+		wantSentinel error
+		wantContain  []string
+		notContain   []string
+	}{
+		{
+			name: "fine-grained PAT missing write access",
+			stderr: "remote: Write access to repository not granted.\n" +
+				"fatal: unable to access 'https://x-access-token:" + token + "@github.com/railgrid/website.git/': The requested URL returned error: 403",
+			wantSentinel: backend.ErrPushForbidden,
+			wantContain:  []string{"railgrid/website", "Contents: Read and write"},
+			notContain:   []string{token},
+		},
+		{
+			name:         "classic permission denied",
+			stderr:       "remote: Permission to railgrid/website.git denied to alice.\nfatal: unable to access 'https://github.com/railgrid/website.git/': The requested URL returned error: 403",
+			wantSentinel: backend.ErrPushForbidden,
+			wantContain:  []string{"railgrid/website"},
+		},
+		{
+			name: "ruleset GH013 rejection",
+			stderr: "remote: error: GH013: Repository rule violations found for refs/heads/agents/run-1.\n" +
+				"remote: - Changes must be made through a pull request.\n" +
+				"To https://github.com/railgrid/website.git\n ! [remote rejected] abc -> refs/heads/agents/run-1 (push declined due to repository rule violations)",
+			wantSentinel: backend.ErrPushRejected,
+			wantContain:  []string{"GH013", "Repository rule violations found"},
+		},
+		{
+			name:         "lease race stays transient",
+			stderr:       "To https://github.com/railgrid/website.git\n ! [rejected] abc -> refs/heads/agents/run-1 (stale info)\nerror: failed to push some refs",
+			wantSentinel: nil,
+			wantContain:  []string{"git branch publication failed"},
+		},
+		{
+			name: "403 rate limit stays transient",
+			stderr: "remote: You have exceeded a secondary rate limit. Please wait a few minutes before you try again.\n" +
+				"fatal: unable to access 'https://github.com/railgrid/website.git/': The requested URL returned error: 403",
+			wantSentinel: nil,
+			wantContain:  []string{"git branch publication failed"},
+		},
+		{
+			name:         "non-ASCII ruleset message truncates on rune boundary",
+			stderr:       "remote: error: GH013: Repository rule violations — " + strings.Repeat("é", 220),
+			wantSentinel: backend.ErrPushRejected,
+			wantContain:  []string{"GH013", "..."},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := classifyPushFailure("railgrid/website", "agents/run-1", tc.stderr, token)
+			if tc.wantSentinel != nil && !errors.Is(err, tc.wantSentinel) {
+				t.Fatalf("classifyPushFailure = %v, want %v", err, tc.wantSentinel)
+			}
+			if tc.wantSentinel == nil && (errors.Is(err, backend.ErrPushForbidden) || errors.Is(err, backend.ErrPushRejected)) {
+				t.Fatalf("lease race misclassified as permanent: %v", err)
+			}
+			msg := err.Error()
+			if !utf8.ValidString(msg) {
+				t.Fatalf("error is invalid UTF-8: %q", msg)
+			}
+			for _, sub := range tc.wantContain {
+				if !strings.Contains(msg, sub) {
+					t.Fatalf("error %q missing %q", msg, sub)
+				}
+			}
+			for _, forbidden := range tc.notContain {
+				if strings.Contains(msg, forbidden) {
+					t.Fatalf("error leaked secret %q: %q", forbidden, msg)
+				}
+			}
+		})
+	}
+	if scrubbed := sanitizeGitStderr("https://x-access-token:"+token+"@github.com", token); strings.Contains(scrubbed, token) || !strings.Contains(scrubbed, "[REDACTED]") {
+		t.Fatalf("token not scrubbed: %q", scrubbed)
 	}
 }

@@ -26,10 +26,12 @@ package actions
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -185,6 +187,8 @@ var errorStatusFor = map[string]int{
 	"checkout_not_created":         http.StatusBadGateway,
 	"checkout_not_completed":       http.StatusGatewayTimeout,
 	"checkout_failed":              http.StatusBadGateway,
+	"push_forbidden":               http.StatusForbidden,
+	"push_rejected":                http.StatusUnprocessableEntity,
 	"upstream_outcome_unconfirmed": http.StatusBadGateway,
 }
 
@@ -458,12 +462,36 @@ func (s *Server) run(ctx context.Context, provider dynamic.Interface, identity u
 		output = map[string]any{"commit": snapshot.Commit, "tree": snapshot.Tree}
 	}
 	if err != nil {
+		safeErr := redactErrorForLog(err, credential.Token)
 		if errors.Is(err, backend.ErrRepositoryIdentityConflict) {
 			return nil, wireError("identity_conflict")
 		}
+		if errors.Is(err, backend.ErrPushForbidden) {
+			klog.FromContext(ctx).Error(safeErr, "code action push forbidden", "verb", req.Verb, "repository", in.Repository, "branch", in.Branch)
+			return nil, &Error{Code: "push_forbidden", Message: err.Error(), Retryable: false}
+		}
+		if errors.Is(err, backend.ErrPushRejected) {
+			klog.FromContext(ctx).Error(safeErr, "code action push rejected", "verb", req.Verb, "repository", in.Repository, "branch", in.Branch)
+			return nil, &Error{Code: "push_rejected", Message: err.Error(), Retryable: false}
+		}
+		klog.FromContext(ctx).Error(safeErr, "code action failed", "verb", req.Verb, "repository", in.Repository)
 		return nil, wireError("upstream_outcome_unconfirmed")
 	}
 	return output, nil
+}
+
+func redactErrorForLog(err error, token string) error {
+	if err == nil || token == "" {
+		return err
+	}
+	msg := err.Error()
+	msg = strings.ReplaceAll(msg, token, "[REDACTED]")
+	if escaped := url.QueryEscape(token); escaped != "" {
+		msg = strings.ReplaceAll(msg, escaped, "[REDACTED]")
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	msg = strings.ReplaceAll(msg, basic, "[REDACTED]")
+	return errors.New(msg)
 }
 
 // decodeInput reads the action's own input strictly: an unknown member is a

@@ -549,6 +549,9 @@ func (r *Reconciler) advance(ctx context.Context, host forge, conn *codev1alpha1
 	}
 	snapshot.Message = head.Message
 	if err := host.PublishSnapshot(ctx, conn, cred, repo, snapshot, pr.Spec.Branch, expected); err != nil {
+		if errors.Is(err, backend.ErrPushForbidden) || errors.Is(err, backend.ErrPushRejected) {
+			return permanentError{fmt.Errorf("advancing the head branch: %w", err)}
+		}
 		return fmt.Errorf("advancing the head branch: %w", err)
 	}
 	return nil
@@ -616,6 +619,9 @@ func (r *Reconciler) advancePublication(ctx context.Context, host forge, conn *c
 		}
 		return intent.ExpectedHead
 	}()); err != nil {
+		if errors.Is(err, backend.ErrPushForbidden) || errors.Is(err, backend.ErrPushRejected) {
+			return "", permanentError{fmt.Errorf("advancing the head branch: %w", err)}
+		}
 		return "", fmt.Errorf("advancing the head branch: %w", err)
 	}
 	return "", nil
