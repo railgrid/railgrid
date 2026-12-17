@@ -31,9 +31,25 @@ import (
 	genericoptions "k8s.io/apiserver/pkg/server/options"
 )
 
-// consoleConfigPath is where the console reads the one thing it cannot know
-// by itself: where kcp's API is.
+// consoleConfigPath is where the console reads what it cannot know by
+// itself: where kcp's API is, and which release the hub is.
 const consoleConfigPath = "/config.json"
+
+// consoleConfig is the answer at consoleConfigPath.
+type consoleConfig struct {
+	// APIURL is kcp's public address.
+	APIURL string `json:"apiUrl"`
+	// Release is the hub's release, empty for a build that is none. The
+	// console puts it in the address it loads an add-on's main.js from: the
+	// file keeps its name from one release to the next, and a proxy in
+	// front of the hub may tell the browser to keep it (Cloudflare's
+	// Browser Cache TTL replaces the hub's no-cache), so a new release has
+	// to be a new address.
+	Release string `json:"release,omitempty"`
+}
+
+// devRelease is pkg/version.Version of a build that is no release.
+const devRelease = "dev"
 
 // apiPathPrefixes are kcp's paths, which the console's address never serves.
 var apiPathPrefixes = []string{"/services", "/clusters", "/apis", "/api"}
@@ -42,15 +58,19 @@ var apiPathPrefixes = []string{"/services", "/clusters", "/apis", "/api"}
 // It is the console and nothing else: static files, the add-ons'
 // micro-frontends and the MCP App sandbox under it, its configuration, and
 // health for whatever fronts the hub. Every API, the sign-in included, is
-// kcp's address: the console calls it across origins. console is nil when
-// the hub has no console to serve, and its paths are not found.
-func webHandler(apiURL string, console http.Handler) http.Handler {
+// kcp's address: the console calls it across origins. release is the hub's
+// version (pkg/version.Version). console is nil when the hub has no console
+// to serve, and its paths are not found.
+func webHandler(apiURL, release string, console http.Handler) http.Handler {
 	if console == nil {
 		console = http.NotFoundHandler()
 	}
-	config, err := json.Marshal(map[string]string{"apiUrl": strings.TrimRight(apiURL, "/")})
+	if release == devRelease {
+		release = ""
+	}
+	config, err := json.Marshal(consoleConfig{APIURL: strings.TrimRight(apiURL, "/"), Release: release})
 	if err != nil {
-		panic(err) // a map of two strings
+		panic(err) // a struct of two strings
 	}
 	mux := http.NewServeMux()
 	for _, path := range []string{"/healthz", "/readyz", "/livez"} {

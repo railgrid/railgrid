@@ -570,7 +570,7 @@ func (s *Server) Run(ctx context.Context) error {
 		serverErrCh <- nil
 	}()
 	go func() {
-		if err := s.runWebServer(ctx, webHandler(s.opts.APIURL, web)); err != nil {
+		if err := s.runWebServer(ctx, webHandler(s.opts.APIURL, pkgversion.Version, web)); err != nil {
 			serverErrCh <- fmt.Errorf("public listener: %w", err)
 			return
 		}

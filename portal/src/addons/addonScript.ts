@@ -23,12 +23,19 @@
 // The script is served from the console's own origin, at the root of the
 // hub's host (the hub reads it from the add-on), so the page's
 // Content-Security-Policy needs no other source.
+// A core add-on's script keeps its name from one release to the next, and
+// the hub answers it with no-cache; a proxy in front of the hub may still
+// tell the browser to keep it (Cloudflare's Browser Cache TTL does, for
+// hours), and the browser then runs the previous release's pages. So the
+// address carries the hub's release (?v=<release>, from /config.json): a new
+// release is an address the browser has never kept. Nothing reads the query.
 // An organization's add-on's script is loaded from the address its
 // AddonBinding's status.ui.script names, with Subresource Integrity pinning
 // the digest the hub reported: the browser runs those bytes or nothing.
 
 const LOAD_TIMEOUT_MS = 15_000
 const loads = new Map<string, Promise<void>>()
+let release = ''
 
 // CORE_ADDONS_UI is where a core add-on's files are, on the console's origin
 // (pkg/virtual-workspaces/portal/addons.go).
@@ -60,8 +67,15 @@ export function addonTag(name: string): string {
   return `railgrid-addon-${name}`
 }
 
+// setAddonsRelease records the hub's release, as /config.json names it;
+// an empty value (a build that is no release) forgets it.
+export function setAddonsRelease(value: string | undefined | null): void {
+  release = (value ?? '').trim()
+}
+
 export function addonScriptURL(name: string): string {
-  return `${CORE_ADDONS_UI}/${encodeURIComponent(name)}/main.js`
+  const url = `${CORE_ADDONS_UI}/${encodeURIComponent(name)}/main.js`
+  return release ? `${url}?v=${encodeURIComponent(release)}` : url
 }
 
 export function coreAddonScript(name: string): AddonScript {
