@@ -124,7 +124,7 @@ export function validateRelativeRoute(route: string): string | null {
   if (!route || route.length > 256 || !route.startsWith('/') || route.startsWith('//')) {
     return null
   }
-  if (/[?#\\\s\u0000-\u001f\u007f]/.test(route)) {
+  if (/[?#\\'"\s\u0000-\u001f\u007f]/.test(route)) {
     return null
   }
   for (const segment of route.slice(1).split('/')) {
@@ -140,7 +140,7 @@ export function validateRelativeRoute(route: string): string | null {
     if (
       decoded === '.' ||
       decoded === '..' ||
-      /[/?#\\\s\u0000-\u001f\u007f]/.test(decoded)
+      /[/?#\\'"\s\u0000-\u001f\u007f]/.test(decoded)
     ) {
       return null
     }
@@ -184,6 +184,15 @@ export function resolveEmbedIframeURL(
 
   const base = info.url.replace(/\/+$/, '')
   const joined = routePath === '/' ? `${base}/` : `${base}${routePath}`
+  let parsed: URL
+  try {
+    parsed = new URL(joined)
+  } catch {
+    return { url: '', origin: '', error: 'Invalid production embed URL.' }
+  }
+  if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.origin !== info.origin) {
+    return { url: '', origin: '', error: 'Invalid production embed URL.' }
+  }
   return {
     url: joined,
     origin: info.origin,
@@ -196,10 +205,7 @@ export function parseIncomingEmbedMessage(
   expectedOrigin: string,
   expectedSource: unknown,
 ): IncomingEmbedMessage | null {
-  if (!expectedOrigin || event.origin !== expectedOrigin) {
-    return null
-  }
-  if (expectedSource && event.source !== expectedSource) {
+  if (!expectedOrigin || !expectedSource || event.origin !== expectedOrigin || event.source !== expectedSource) {
     return null
   }
   const data = event.data
@@ -225,7 +231,13 @@ export function parseIncomingEmbedMessage(
       if (!isPlainRecord(payload.props)) {
         return null
       }
-      if (utf8ByteLength(JSON.stringify(payload.props)) > MAX_PROPS_BYTES) {
+      let serialized: string | undefined
+      try {
+        serialized = JSON.stringify(payload.props)
+      } catch {
+        return null
+      }
+      if (typeof serialized !== 'string' || utf8ByteLength(serialized) > MAX_PROPS_BYTES) {
         return null
       }
       return { type: 'embed:props-update', props: payload.props }
