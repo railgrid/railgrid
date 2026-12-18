@@ -69,16 +69,22 @@ var (
 )
 
 // fakeOpenAI is the slice of an OpenAI-compatible server the add-on calls:
-// GET /v1/models, for the one key it accepts.
+// GET /v1/models, and a Switchboard's GET /v1/usage, for the one key it
+// accepts.
 func fakeOpenAI(key string, models ...string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/models" {
+		if r.URL.Path != "/v1/models" && r.URL.Path != "/v1/usage" {
 			http.NotFound(w, r)
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer "+key {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":{"message":"Incorrect API key"}}`))
+			return
+		}
+		if r.URL.Path == "/v1/usage" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"usage","unit":"quota_tokens","limit":1000,"used":250,"remaining":750,"window":{"type":"Fixed","period_seconds":86400,"reset_time":"2030-01-01T00:00:00Z"}}`))
 			return
 		}
 		var data []map[string]string
@@ -312,6 +318,23 @@ func TestAIAddon(t *testing.T) {
 	draft["apiKey"] = "sk-alice"
 	if code, got := verb(testDraft, alice.token, draft); code != http.StatusOK {
 		t.Fatalf("a draft with the right key: %d %v", code, got)
+	}
+
+	// The usage verb is forwarded the same way, and asks the provider what is
+	// left of the saved key's allowance.
+	usageSaved := "/clusters/" + teamCluster + aiAPI + "/modelproviders/gateway/usage"
+	wait(t, "kcp to forward the usage verb to the server", func(context.Context) (bool, error) {
+		code, got := verb(usageSaved, alice.token, map[string]any{})
+		envelope = got
+		return code == http.StatusOK, fmt.Errorf("usage answered %d: %v", code, got)
+	})
+	usage, _ := envelope["result"].(map[string]any)
+	windows, _ := usage["windows"].([]any)
+	if usage["supported"] != true || usage["source"] != "switchboard" || len(windows) != 1 {
+		t.Fatalf("usage = %v, want the provider's allowance", envelope)
+	}
+	if window, _ := windows[0].(map[string]any); fmt.Sprint(window["remaining"]) != "750" || window["renewal"] != "fixed" {
+		t.Fatalf("usage = %v, want 750 left of a fixed window", envelope)
 	}
 
 	// The workspace's MCP endpoint lists the models, as the caller.

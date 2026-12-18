@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { TriangleAlert } from 'lucide-vue-next'
 import { computed } from 'vue'
+import RunFailureRetryLine from './RunFailureRetryLine.vue'
 import TechnicalDetails from './TechnicalDetails.vue'
 import {
   runFailurePresentation,
@@ -28,6 +29,7 @@ const presentation = computed(() => runFailurePresentation(props.phase, safeDiag
     <div class="agents-run-state__body">
       <h3>{{ presentation.title }}</h3>
       <p>{{ presentation.summary }}</p>
+      <RunFailureRetryLine v-if="presentation.retry" :retry="presentation.retry" />
       <button
         v-if="presentation.recovery"
         class="k-btn k-btn--primary agents-run-state__recovery"

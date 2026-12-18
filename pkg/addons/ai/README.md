@@ -214,6 +214,7 @@ core/v1 in its scheme, and reach the labelled Secret.
 | Path below `/clusters/{id}/apis/ai.railgrid.ai/v1alpha1/` | |
 |------|---|
 | `modelproviders/{name}/test` | POST `{"input": {}}` tests the saved provider; `{"input": {"type", "baseURL", "secretKey", "apiKey"}}` tests a draft (`{name}` need not exist). Answers the models listed. Writes nothing. |
+| `modelproviders/{name}/usage` | POST `{"input": {}}` asks the saved provider how much of its credential's allowance is left and when it comes back: a Switchboard (an openai-compatible endpoint that serves `GET {baseURL}/usage`) or OpenRouter (`GET {baseURL}/key`). Any other provider answers `supported: false`, and so does an endpoint that answers `/usage` with a redirect or a 4xx other than 402 and 429. Asked when called; writes nothing. |
 | `mcp` | `list_models`, `list_skills` and `get_skill` (the platform's and the workspace's skills, with their tags and whether each is on), `list_tool_connections`, as the caller |
 | `ui/main.js` | the pages, ported from v1's agents portal: models (cards or table, add from a provider's models or by id, settings, default, who may use it), provider connections and harness identities (connect with discovery through the test verb, rotate the key, models served, health), the skills library (create, edit, import, export) and tool connections (per-type forms, who may use it) |
 

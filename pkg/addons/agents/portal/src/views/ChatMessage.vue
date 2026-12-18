@@ -24,6 +24,7 @@ import AITurnProgress from '@portal/agentkit/AITurnProgress.vue'
 import DelegatedCallRow from '../components/DelegatedCallRow.vue'
 import GenerativeUIView from '../components/GenerativeUIView.vue'
 import McpAppView from '../components/McpAppView.vue'
+import RunFailureRetryLine from '../components/RunFailureRetryLine.vue'
 import SubagentCallRow from '../components/SubagentCallRow.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
 import type { SubagentCall, ToolApp, ToolUI } from '../types'
@@ -762,6 +763,7 @@ onBeforeUnmount(() => {
           <template #details>
             <div v-if="failurePresentation" class="agents-turn-failure">
               <p>{{ failurePresentation.summary }}</p>
+              <RunFailureRetryLine v-if="failurePresentation.retry" :retry="failurePresentation.retry" />
               <button
                 v-if="failurePresentation.recovery"
                 class="k-btn k-btn--ghost agents-run-state__recovery"

@@ -95,6 +95,16 @@ spec:
           apiGroup: ai.railgrid.ai
           kind: EndpointSlice
           name: ai
+  # Ask a saved provider how much of its credential's allowance is left.
+  - group: ai.railgrid.ai
+    name: modelproviders/usage
+    schema: v261218-5a23edfb7.usage.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: ai.railgrid.ai
+          kind: EndpointSlice
+          name: ai
   # Discover OAuth 2.1 metadata, exchange authorization codes, check status,
   # and disconnect OAuth grants on ToolConnections.
   - group: ai.railgrid.ai

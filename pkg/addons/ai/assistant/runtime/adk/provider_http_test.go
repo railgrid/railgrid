@@ -230,3 +230,45 @@ func TestTurnAgainstAProvider(t *testing.T) {
 		})
 	}
 }
+
+// TestProviderHTTPErrorSaysWhenToRetry: a refusal for a spent allowance
+// keeps the time the provider's headers gave, and its text ends with it.
+func TestProviderHTTPErrorSaysWhenToRetry(t *testing.T) {
+	response := func(status int, header map[string]string, body string) *http.Response {
+		r := &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+		for name, value := range header {
+			r.Header.Set(name, value)
+		}
+		return r
+	}
+	before := time.Now()
+	got := readProviderError(response(http.StatusTooManyRequests, map[string]string{"X-Ratelimit-Reset-Tokens": "13h59m12s", "X-Ratelimit-Remaining-Tokens": "0"},
+		`{"error":{"message":"quota exhausted","code":"insufficient_quota"}}`))
+	if wait := got.RetryAt.Sub(before); wait < 13*time.Hour+59*time.Minute || wait > 14*time.Hour {
+		t.Fatalf("RetryAt is %v away, want the allowance's reset", wait)
+	}
+	if want := "the provider answered HTTP 429: quota exhausted (insufficient_quota); retry after " + got.RetryAt.Format(time.RFC3339); got.Error() != want {
+		t.Fatalf("error %q, want %q", got.Error(), want)
+	}
+	if !Retryable(got) {
+		t.Fatal("a 429 is no longer retryable")
+	}
+
+	reset := time.Now().Add(90 * time.Second).UTC().Truncate(time.Second)
+	got = readProviderError(response(http.StatusTooManyRequests, map[string]string{
+		"anthropic-ratelimit-tokens-remaining": "0", "anthropic-ratelimit-tokens-reset": reset.Format(time.RFC3339),
+	}, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`))
+	if !got.RetryAt.Equal(reset) || !strings.HasSuffix(got.Error(), "; retry after "+reset.Format(time.RFC3339)) {
+		t.Fatalf("Anthropic's reset: %v, %q", got.RetryAt, got.Error())
+	}
+
+	got = readProviderError(response(http.StatusTooManyRequests, map[string]string{"X-Ratelimit-Reset-Tokens": "23h58m0s", "Retry-After": "3"}, `{"error":{"message":"slow down"}}`))
+	if wait := time.Until(got.RetryAt); wait <= 0 || wait > 4*time.Second {
+		t.Fatalf("RetryAt is %v away, want the provider's Retry-After", wait)
+	}
+
+	got = readProviderError(response(http.StatusBadRequest, map[string]string{"X-Ratelimit-Reset-Tokens": "6m0s"}, `{"error":{"message":"bad request"}}`))
+	if !got.RetryAt.IsZero() || got.Error() != "the provider answered HTTP 400: bad request" {
+		t.Fatalf("a refusal that is not about the allowance: %v, %q", got.RetryAt, got.Error())
+	}
+}

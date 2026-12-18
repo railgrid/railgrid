@@ -18,7 +18,6 @@ package ai
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,70 +72,32 @@ type OAuthResult struct {
 }
 
 func (s *Server) serveToolConnectionOAuth(w http.ResponseWriter, r *http.Request, req virtualworkspace.Request) {
-	id := strings.TrimSpace(r.Header.Get("X-Request-ID"))
-	if id == "" || len(id) > 160 {
-		id = rand.Text()
-	}
-	env := envelope{
-		RequestID: id,
-		Addon:     aiv1alpha1.Owner,
-		Verb:      req.Verb,
-		ResourceRef: resourceRef{
-			APIVersion: aiv1alpha1.SchemeGroupVersion.String(),
-			Kind:       "ToolConnection",
-			Resource:   req.Resource,
-			Name:       req.Name,
-		},
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Request-ID", id)
-	fail := func(verr *verbError) {
-		env.Error = verr
-		code := statusFor[verr.Code]
-		if code == 0 {
-			code = http.StatusBadRequest
+	s.serveVerb(w, r, req, "ToolConnection", func(ctx context.Context) (any, *verbError) {
+		in, err := readOAuthInput(w, r)
+		if err != nil {
+			return nil, &verbError{Code: "invalid_input", Message: err.Error()}
 		}
-		w.WriteHeader(code)
-		_ = json.NewEncoder(w).Encode(env)
-	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		env.Error = &verbError{Code: "method_not_allowed", Message: "a verb is a POST"}
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		_ = json.NewEncoder(w).Encode(env)
-		return
-	}
-	in, err := readOAuthInput(w, r)
-	if err != nil {
-		fail(&verbError{Code: "invalid_input", Message: err.Error()})
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), testTimeout)
-	defer cancel()
-
-	var (
-		res  *OAuthResult
-		verr *verbError
-	)
-	switch strings.TrimSpace(in.Action) {
-	case "discover":
-		res, verr = s.oauthDiscover(ctx, req, in)
-	case "exchange":
-		res, verr = s.oauthExchange(ctx, r, req, in)
-	case "status":
-		res, verr = s.oauthStatus(ctx, r, req)
-	case "disconnect":
-		res, verr = s.oauthDisconnect(ctx, r, req)
-	default:
-		verr = &verbError{Code: "invalid_input", Message: `action must be one of "discover", "exchange", "status", or "disconnect"`}
-	}
-	if verr != nil {
-		fail(verr)
-		return
-	}
-	env.Result, _ = json.Marshal(res)
-	_ = json.NewEncoder(w).Encode(env)
+		var (
+			res  *OAuthResult
+			verr *verbError
+		)
+		switch strings.TrimSpace(in.Action) {
+		case "discover":
+			res, verr = s.oauthDiscover(ctx, req, in)
+		case "exchange":
+			res, verr = s.oauthExchange(ctx, r, req, in)
+		case "status":
+			res, verr = s.oauthStatus(ctx, r, req)
+		case "disconnect":
+			res, verr = s.oauthDisconnect(ctx, r, req)
+		default:
+			verr = &verbError{Code: "invalid_input", Message: `action must be one of "discover", "exchange", "status", or "disconnect"`}
+		}
+		if verr != nil {
+			return nil, verr
+		}
+		return res, nil
+	})
 }
 
 func readOAuthInput(w http.ResponseWriter, r *http.Request) (OAuthInput, error) {

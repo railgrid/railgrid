@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import pickerSource from './components/ModelPickerList.vue?raw'
 import modelEditorSource from './views/ModelEditor.vue?raw'
@@ -8,6 +8,7 @@ import providerEditorSource from './views/ProviderEditor.vue?raw'
 import { presetFor, ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, PROVIDER_PRESETS, providerPreset } from './conn-defs'
 import { endpointInputError, isValidEndpoint } from './endpoint'
 import { failedProbe, presentModelProbeResult } from './model-probe-result'
+import { mayReportUsage, presentProviderUsage } from './provider-usage'
 import {
   brandForPreset,
   defaultEndpointForPreset,
@@ -534,6 +535,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
     })
     const updateProvider = vi.fn(async () => undefined)
     const testProvider = vi.fn(async () => ({ ok: true, models: [] }))
+    const providerUsage = vi.fn(async () => null)
     const pd = new Function(
       'computed',
       'ref',
@@ -556,6 +558,10 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'confirmDialog',
       'toast',
       'isKubeNotFound',
+      'shallowRef',
+      'useReactiveTimestampNow',
+      'presentProviderUsage',
+      'mayReportUsage',
       `${compiledProviderDetail}
       return { antigravityMode, credential, saveError, save }`,
     )(
@@ -569,6 +575,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
         listModels: vi.fn(),
         updateProvider,
         testProvider,
+        providerUsage,
         deleteProvider: vi.fn(),
       },
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -586,6 +593,10 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       vi.fn(async () => true),
       vi.fn(),
       () => false,
+      shallowRef,
+      () => ref(0),
+      presentProviderUsage,
+      mayReportUsage,
     )
 
     await nextTick()
@@ -596,5 +607,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
     expect(pd.saveError.value).toContain('Enter the new credential')
     expect(updateProvider).not.toHaveBeenCalled()
     expect(testProvider).not.toHaveBeenCalled()
+    // A harness identity has no allowance to ask about.
+    expect(providerUsage).not.toHaveBeenCalled()
   })
 })

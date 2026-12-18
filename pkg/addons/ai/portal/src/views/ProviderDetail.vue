@@ -14,15 +14,18 @@ import FormSelect from '@portal/portalkit/FormSelect.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { isKubeNotFound } from '@portal/portalkit/kube'
-import { Check, Loader2, Play, Plus, Trash2 } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { formatFullTimestamp } from '@portal/portalkit/timestamp'
+import { useReactiveTimestampNow } from '@portal/portalkit/timestampClock'
+import { Check, Loader2, Play, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { api, errorMessage } from '../api'
 import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, presetFor } from '../conn-defs'
 import { endpointInputError, isValidEndpoint } from '../endpoint'
 import { failedProbe, presentModelProbeResult } from '../model-probe-result'
+import { mayReportUsage, presentProviderUsage } from '../provider-usage'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
 import { addonHref } from '../links'
-import { isHarness, PROVIDER_TYPE_LABELS, type ModelProvider, type ProbeResult, type ProviderAuthMode } from '../types'
+import { isHarness, PROVIDER_TYPE_LABELS, type ModelProvider, type ProbeResult, type ProviderAuthMode, type ProviderUsage } from '../types'
 import { useRead } from '../useRead'
 
 const props = defineProps<{ name: string }>()
@@ -98,6 +101,48 @@ const statusLabel = computed(() => {
 })
 const statusTone = computed(() => p.value?.ready === true ? 'success' : p.value?.ready === false ? 'danger' : 'muted')
 
+// Usage is what the provider says is left on the key. It is asked when the
+// page opens and after the key was tested or saved, never on a timer; the
+// strings that count down move on a local clock. undefined is "asking", null
+// is "no answer" (an add-on without the verb, say), which shows nothing. A
+// type that cannot report usage is not asked: it reads as unsupported at once.
+const usage = shallowRef<ProviderUsage | null | undefined>(undefined)
+const usageLoading = ref(false)
+let usageCall = 0
+const usageAsked = computed(() => {
+  const value = p.value
+  if (!value || harness.value) return false
+  return !(value.ready === false && (value.reason === 'SecretUnresolved' || value.reason === 'SecretIncomplete'))
+})
+// loadUsage keeps what is shown while it asks again, and through an answer
+// that did not come; fresh starts over, for a key that may have changed.
+async function loadUsage(fresh = false) {
+  if (!usageAsked.value) return
+  const id = ++usageCall
+  if (!mayReportUsage(p.value?.type)) {
+    usageLoading.value = false
+    usage.value = { supported: false, source: '' }
+    return
+  }
+  if (fresh) usage.value = undefined
+  usageLoading.value = true
+  const next = await api.providerUsage(props.name)
+  if (id !== usageCall) return
+  usageLoading.value = false
+  if (next !== null || !usage.value) usage.value = next
+}
+watch([() => props.name, usageAsked], ([, asked]) => {
+  usageCall++
+  usage.value = undefined
+  usageLoading.value = false
+  if (asked) void loadUsage(true)
+}, { immediate: true })
+const clock = useReactiveTimestampNow()
+const now = computed(() => Math.floor(clock.value / 30_000) * 30_000)
+const usageView = computed(() => usage.value ? presentProviderUsage(usage.value, now.value) : null)
+const usageConsole = computed(() => presetFor(p.value ?? undefined).usageURL ?? '')
+const countsQuotaUnits = computed(() => usage.value?.source === 'switchboard' && (usage.value.windows ?? []).some(w => w.unit === 'tokens'))
+
 function follow(event: MouseEvent, subPath: string) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
@@ -110,7 +155,10 @@ async function test() {
   try {
     const result = await api.testProvider(props.name)
     tested.value = presentModelProbeResult(result, 'test')
-    if (result.ok) toast('info', `${props.name}: ${result.message}`)
+    if (result.ok) {
+      toast('info', `${props.name}: ${result.message}`)
+      void loadUsage()
+    }
   } catch (e) {
     tested.value = presentModelProbeResult(failedProbe(e), 'test')
   } finally {
@@ -193,6 +241,7 @@ async function save() {
     hydratedFor.value = ''
     toast('info', 'Provider connection updated.')
     await provider.reload()
+    void loadUsage(true)
   } catch (e) {
     saveError.value = errorMessage(e)
   } finally {
@@ -285,6 +334,37 @@ async function remove(value: ModelProvider) {
                 <button type="submit" class="k-btn k-btn--primary" :disabled="saving || !changed"><Loader2 v-if="saving" :size="14" class="k-spin" aria-hidden="true" /><Check v-else :size="14" aria-hidden="true" /> {{ saving ? 'Saving…' : credential.trim() ? 'Verify & save' : 'Save changes' }}</button>
               </div>
             </form>
+          </ResourceSectionCard>
+
+          <ResourceSectionCard v-if="usageAsked && usage !== null" eyebrow="Allowance" title="Usage" description="What is left on this key, as the provider reports it.">
+            <template v-if="usage?.supported" #actions>
+              <button type="button" class="k-icon-action" aria-label="Refresh usage" title="Refresh usage" :disabled="usageLoading" :aria-busy="usageLoading || undefined" @click="loadUsage()"><Loader2 v-if="usageLoading" class="k-spin" aria-hidden="true" /><RefreshCw v-else :stroke-width="1.75" aria-hidden="true" /></button>
+            </template>
+            <p v-if="!usageView" class="ai-hint" role="status">Checking usage…</p>
+            <p v-else-if="usageView.kind === 'unsupported'" class="ai-hint">This provider does not report usage.<template v-if="usageConsole"> <a class="ai-link" :href="usageConsole" target="_blank" rel="noopener noreferrer">Open the {{ presetFor(p).label }} usage console</a></template></p>
+            <div v-else class="ai-usage">
+              <p v-if="usageView.kind === 'unavailable'" class="ai-hint">{{ usageView.message }}</p>
+              <template v-else>
+                <div v-for="(w, index) in usageView.windows" :key="`${w.name}-${index}`" class="ai-usage__window">
+                  <div class="ai-usage__head">
+                    <span class="ai-usage__name">{{ w.label }}</span>
+                    <span class="ai-usage__figures">
+                      <span v-if="w.detail" class="ai-usage__amount">{{ w.detail }}</span>
+                      <span class="ai-usage__headline" :class="{ 'ai-warning': w.tone === 'warning', 'ai-danger': w.tone === 'danger' }">{{ w.headline }}</span>
+                    </span>
+                  </div>
+                  <div v-if="w.percent !== null" class="k-progress" role="progressbar" :aria-label="`${w.label} used`" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="w.percent" :aria-valuetext="`${w.headline}, ${w.detail}`">
+                    <div class="k-progress__bar" :class="w.tone === 'danger' ? 'k-progress__bar--danger' : w.tone === 'warning' ? 'k-progress__bar--warning' : 'k-progress__bar--accent'" :style="{ '--k-progress-value': w.percent / 100 }" />
+                  </div>
+                  <p v-if="w.renewal" class="ai-hint" :class="{ 'ai-danger': w.spent }" :title="w.resetTime ? formatFullTimestamp(w.resetTime) : undefined">{{ w.renewal }}</p>
+                </div>
+              </template>
+              <p v-if="usageView.expiry || usage?.observedTime" class="ai-hint ai-usage__meta">
+                <span v-if="usageView.expiry" :class="{ 'ai-danger': usageView.expiry.expired }" :title="formatFullTimestamp(usageView.expiry.time)">{{ usageView.expiry.text }}</span>
+                <span v-if="usage?.observedTime">Reported <ResourceTimestamp :value="usage.observedTime" label="Usage reported" /></span>
+              </p>
+              <p v-if="countsQuotaUnits" class="ai-hint">Switchboard counts tokens in weighted quota units, so the percentage is the figure to go by.</p>
+            </div>
           </ResourceSectionCard>
 
           <ResourceSectionCard v-if="!harness || discoveredModels.length" eyebrow="Models" :title="`Available models (${discoveredModels.length})`" :description="harness ? 'Models reported by your connected edge runners or accepted as aliases. Add the ones agents may use as Models.' : 'What the provider listed the last time it was asked. Add the ones agents and apps may use as Models.'">

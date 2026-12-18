@@ -85,6 +85,7 @@ import AgentRichComposer from '../components/AgentRichComposer.vue'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
 import AgentBlockedState from '../components/AgentBlockedState.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
+import ProviderUsageHint from '../components/ProviderUsageHint.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
 import WorkspaceActionsNav from '../components/WorkspaceActionsNav.vue'
@@ -96,7 +97,7 @@ import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessa
 import { useAgentDOMID, useAgentsRuntime, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
-import type { ToolApp } from '../types'
+import type { ProviderUsage, ToolApp } from '../types'
 import type { ThreadNotificationEvent } from '../threadNotifications'
 import { citedObjectsFromItems, indexCitedObjects, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
 import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalog'
@@ -2636,6 +2637,27 @@ defineExpose({
   hasActiveTurn: () => Boolean(turn.value),
 })
 
+// The provider behind the model this thread talks to, and how much of its
+// allowance is left. Asked once when the thread opens and when the provider
+// changes, never while typing; whatever goes wrong, the chat shows nothing.
+const activeProviderName = computed(() =>
+  modelSlice.value.data.find(m => m.metadata.name === selectedModelID.value)?.spec.providerRef?.name?.trim() ?? '',
+)
+const providerUsage = shallowRef<{ provider: string; usage: ProviderUsage } | null>(null)
+let providerUsageRequest = 0
+watch([() => props.name, sessionID, activeProviderName], async ([, , provider]) => {
+  const request = ++providerUsageRequest
+  if (providerUsage.value?.provider !== provider) providerUsage.value = null
+  if (!provider) return
+  let usage: ProviderUsage | null = null
+  try {
+    usage = await props.api.providerUsage(provider)
+  } catch {
+    usage = null
+  }
+  if (request === providerUsageRequest) providerUsage.value = usage ? { provider, usage } : null
+}, { immediate: true })
+
 onMounted(() => {
   window.addEventListener('resize', syncMobileRailViewport)
   if (typeof ResizeObserver !== 'undefined' && (log.value || conversationColumn.value)) {
@@ -3096,6 +3118,7 @@ onBeforeUnmount(() => {
                 <TriangleAlert :size="14" :stroke-width="1.75" aria-hidden="true" />
                 <span>A harness turn cannot be steered. Stop it, or wait for it to finish.</span>
               </p>
+              <ProviderUsageHint v-if="providerUsage" :usage="providerUsage.usage" :provider="providerUsage.provider" />
               <AIComposer
                 :compact="compact"
                 class="agents-composer-surface"

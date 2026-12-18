@@ -30,12 +30,14 @@ export interface ProviderPreset {
   guidance: string
   /** Harness identities only: where the value comes from. */
   origin?: string
+  /** The provider's own usage and billing console, for a key whose usage it does not report through its API. */
+  usageURL?: string
 }
 
 export const PROVIDER_PRESETS: ProviderPreset[] = [
-  { id: 'openai', label: 'OpenAI', type: 'openai', family: 'chat', baseURL: '', editableURL: false, modelHint: 'gpt-5', guidance: 'Uses OpenAI’s standard API endpoint, https://api.openai.com/v1.' },
-  { id: 'anthropic', label: 'Anthropic', type: 'anthropic', family: 'chat', baseURL: '', editableURL: false, modelHint: 'claude-sonnet-5-5', guidance: 'Anthropic’s Messages API at https://api.anthropic.com/v1, with an API key.' },
-  { id: 'google', label: 'Google Gemini', type: 'google', family: 'chat', baseURL: '', editableURL: false, modelHint: 'gemini-3-pro', guidance: 'The Gemini API at generativelanguage.googleapis.com, with an API key.' },
+  { id: 'openai', label: 'OpenAI', type: 'openai', family: 'chat', baseURL: '', editableURL: false, modelHint: 'gpt-5', guidance: 'Uses OpenAI’s standard API endpoint, https://api.openai.com/v1.', usageURL: 'https://platform.openai.com/usage' },
+  { id: 'anthropic', label: 'Anthropic', type: 'anthropic', family: 'chat', baseURL: '', editableURL: false, modelHint: 'claude-sonnet-5-5', guidance: 'Anthropic’s Messages API at https://api.anthropic.com/v1, with an API key.', usageURL: 'https://console.anthropic.com/settings/usage' },
+  { id: 'google', label: 'Google Gemini', type: 'google', family: 'chat', baseURL: '', editableURL: false, modelHint: 'gemini-3-pro', guidance: 'The Gemini API at generativelanguage.googleapis.com, with an API key.', usageURL: 'https://aistudio.google.com/usage' },
   { id: 'openrouter', label: 'OpenRouter', type: 'openai-compatible', family: 'chat', baseURL: 'https://openrouter.ai/api/v1', editableURL: false, modelHint: 'anthropic/claude-sonnet-5-5', guidance: 'Use a provider or gateway that implements OpenAI Chat Completions and GET /models.' },
   { id: 'custom', label: 'Custom OpenAI-compatible', type: 'openai-compatible', family: 'chat', baseURL: '', editableURL: true, modelHint: 'model-name', guidance: 'Use a provider or gateway that implements OpenAI Chat Completions and GET /models.' },
   {
