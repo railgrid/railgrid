@@ -55,17 +55,17 @@ const showWorkspaceWizard = computed(() => {
 })
 
 // Do not mount workspace-scoped content against a selected workspace whose
-// kcp cluster is still provisioning (or whose backing row disappeared). The
-// list guard avoids a hard-refresh flash while the persisted workspace is
-// being hydrated; once the list arrives, readiness is authoritative.
+// kcp cluster is still provisioning (or whose backing row disappeared).
+// Keep an already-authorized usable workspace (`activeWorkspaceUsable`) mounted
+// while WorkspaceSwitcher refreshes the full org workspace list in the background.
 const showWorkspacePending = computed(() => {
   const path = routePath.value
   if (path === '/workspaces' || path === '/settings' || path.startsWith('/settings/')) return false
   if (path === '/organizations' || path.startsWith('/organizations/')) return false
   if (!auth.token) return false
-  if (!tenantStore.workspaceSelectionHydrated) return true
   if (!tenantStore.workspaceUUID) return true
-  return !tenantStore.activeWorkspaceUsable
+  if (tenantStore.activeWorkspaceUsable) return false
+  return true
 })
 const showWorkspacePendingIndicator = useDelayedLoading(showWorkspacePending)
 const showWorkspacePendingContent = computed(() =>

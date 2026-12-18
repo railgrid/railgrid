@@ -21,16 +21,17 @@ function setup(fetchImpl = async () => new Response('{"items":[]}')) {
   const tenant = reactive({ orgUUID: 'org-1', activeWorkspace: { uuid: 'ws-1', clusterName: 'c-1' } })
   const addons = reactive({ loaded: true, scope: 'org-1:ws-1', withPages: [{ name: 'agents' }] })
   const auth = reactive({ user: { userId: 'u-1', email: 'u1@example.com' } })
+  let sessionRevision = 0
   let factory
   const defineStore = (_id, fn) => { factory = fn; return fn }
   const mod = { exports: {} }
   new Function(
-    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'useAddonsStore', 'useAuthStore', 'useTenantStore',
+    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'authSessionRevision', 'useAddonsStore', 'useAuthStore', 'useTenantStore',
     js,
   )(
-    mod.exports, defineStore, computed, ref, shallowRef, watch, fetchImpl, () => addons, () => auth, () => tenant,
+    mod.exports, defineStore, computed, ref, shallowRef, watch, fetchImpl, () => sessionRevision, () => addons, () => auth, () => tenant,
   )
-  return { store: factory(), storage, tenant, addons, auth }
+  return { store: factory(), storage, tenant, addons, auth, bumpSession: () => ++sessionRevision }
 }
 
 test('agentsOverlay coordinates sidePanel width persistence, drafts, and dashboard sends', () => {
@@ -225,4 +226,104 @@ test('agentsOverlay tracks activeSession normalization and clears it on scope or
 
   store.setActiveSession({ agent: '   ' })
   assert.equal(store.activeSession.value, null)
+})
+
+test('agentsOverlay pre-loads homeModels and fences responses across session revision changes', async () => {
+  let resolveModels
+  const { store, bumpSession } = setup(async (url) => {
+    if (String(url).endsWith('/models')) {
+      return new Promise(resolve => { resolveModels = resolve })
+    }
+    if (String(url).endsWith('/modelproviders')) {
+      return new Response(JSON.stringify({ items: [{ metadata: { name: 'google' }, spec: { type: 'gemini' } }] }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ items: [] }), { status: 200 })
+  })
+
+  const inflight = store.loadHomeModels()
+  assert.equal(store.homeModelsLoading.value, true)
+  assert.equal(store.homeModelsSettled.value, false)
+
+  bumpSession()
+  resolveModels(new Response(JSON.stringify({ items: [{ metadata: { name: 'stale-model' } }] }), { status: 200 }))
+  await inflight
+  assert.equal(store.homeModelsSettled.value, false)
+  assert.deepEqual(store.homeModels.value, [])
+
+  const { store: store2 } = setup(async (url) => {
+    if (String(url).endsWith('/models')) {
+      return new Response(JSON.stringify({ items: [{ metadata: { name: 'gemini-4-hydrogen' }, spec: { providerRef: { name: 'google' } } }] }), { status: 200 })
+    }
+    if (String(url).endsWith('/modelproviders')) {
+      return new Response(JSON.stringify({ items: [{ metadata: { name: 'google' }, spec: { type: 'gemini' } }] }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ items: [{ metadata: { name: 'dev-linux' } }] }), { status: 200 })
+  })
+  await store2.loadHomeModels()
+  assert.equal(store2.homeModelsSettled.value, true)
+  assert.equal(store2.homeModelsAttempted.value, true)
+  assert.equal(store2.homeModels.value.length, 1)
+  assert.equal(store2.homeModelProviders.value.length, 1)
+  assert.equal(store2.homeEdges.value.length, 2)
+})
+
+test('agentsOverlay marks homeModelsAttempted on failure and keeps stale models visible during background revisit refresh', async () => {
+  const failed = setup(async () => new Response('Forbidden', { status: 403 }))
+  await failed.store.loadHomeModels()
+  assert.equal(failed.store.homeModelsSettled.value, false)
+  assert.equal(failed.store.homeModelsAttempted.value, true)
+  assert.equal(failed.store.homeModelsLoading.value, false)
+  assert.deepEqual(failed.store.homeModels.value, [])
+
+  let callCount = 0
+  let releaseSecondModels
+  const refresh = setup(async (url) => {
+    if (String(url).endsWith('/models')) {
+      callCount += 1
+      if (callCount === 1) {
+        return new Response(JSON.stringify({ items: [{ metadata: { name: 'model-1' }, spec: { providerRef: { name: 'google' } } }] }), { status: 200 })
+      }
+      return new Promise(resolve => { releaseSecondModels = resolve })
+    }
+    if (String(url).endsWith('/modelproviders')) {
+      return new Response(JSON.stringify({ items: [{ metadata: { name: 'google' }, spec: { type: 'gemini' } }] }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ items: [] }), { status: 200 })
+  })
+
+  await refresh.store.loadHomeModels()
+  assert.equal(refresh.store.homeModelsSettled.value, true)
+  assert.equal(refresh.store.homeModelsAttempted.value, true)
+  assert.deepEqual(refresh.store.homeModels.value.map(m => m.metadata.name), ['model-1'])
+
+  const revisit = refresh.store.loadHomeModels()
+  assert.equal(refresh.store.homeModelsLoading.value, true)
+  // Stale-while-revalidate: existing models remain visible with no flash while revisiting.
+  assert.equal(refresh.store.homeModelsSettled.value, true)
+  assert.equal(refresh.store.homeModelsAttempted.value, true)
+  assert.deepEqual(refresh.store.homeModels.value.map(m => m.metadata.name), ['model-1'])
+
+  releaseSecondModels(new Response(JSON.stringify({
+    items: [
+      { metadata: { name: 'model-1' }, spec: { providerRef: { name: 'google' } } },
+      { metadata: { name: 'model-2' }, spec: { providerRef: { name: 'google' } } },
+    ],
+  }), { status: 200 }))
+  await revisit
+  assert.equal(refresh.store.homeModelsLoading.value, false)
+  assert.equal(refresh.store.homeModelsSettled.value, true)
+  assert.deepEqual(refresh.store.homeModels.value.map(m => m.metadata.name), ['model-1', 'model-2'])
+})
+
+test('agentsOverlay warm tracking is one-shot and clears synchronously on cluster or user change', async () => {
+  const { store, tenant } = setup()
+  store.markHomeWarmed()
+  assert.equal(store.consumeHomeWarm(), true)
+  assert.equal(store.consumeHomeWarm(), false)
+
+  store.markHomeWarmed()
+  tenant.activeWorkspace = { uuid: 'ws-1', clusterName: 'c-2' }
+  assert.equal(store.consumeHomeWarm(), false)
+  assert.equal(store.agentsLoaded.value, false)
+  assert.equal(store.homeModelsAttempted.value, false)
 })

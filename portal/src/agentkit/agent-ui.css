@@ -979,9 +979,12 @@ button.k-workbench-tab {
   border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
   background: var(--color-surface, #0a0b12);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--color-surface, #0a0b12) 40%, transparent);
-  transition: border-color .15s ease;
+  transition: border-color .15s ease, box-shadow .15s ease;
 }
-.k-ai-composer:not([aria-disabled="true"]):focus-within { border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 50%, transparent); }
+.k-ai-composer:not([aria-disabled="true"]):focus-within {
+  border-color: var(--color-accent, #8b6bff);
+  box-shadow: 0 0 0 3px var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+}
 .k-ai-composer--queued { border-radius: 0 0 4px 4px; }
 .k-ai-composer:not(.k-ai-composer--queued) { border-radius: 4px; }
 .k-ai-composer__editor {
@@ -1290,8 +1293,12 @@ button.k-workbench-tab {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.k-ai-composer .assistant-rich-composer:focus-visible { outline: none; }
-.k-ai-composer:has(.assistant-rich-composer:focus-visible) { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.k-ai-composer .assistant-rich-composer:focus,
+.k-ai-composer .assistant-rich-composer:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.k-ai-composer:has(.assistant-rich-composer:focus-visible) { outline: none; }
 .k-ai-composer__footer {
   display: flex;
   min-width: 0;

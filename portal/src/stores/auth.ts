@@ -31,6 +31,7 @@ export const useAuthStore = defineStore('auth', () => {
   const error = ref<string | null>(null)
   const initialized = ref(false)
   let initializationPromise: Promise<void> | null = null
+  let authConfigPromise: Promise<void> | null = null
 
   const isAuthenticated = computed(() => !!token.value && !!clusterName.value)
 
@@ -59,6 +60,33 @@ export const useAuthStore = defineStore('auth', () => {
       }
     })()
     return selfRequest
+  }
+
+  async function ensureAuthConfig(): Promise<void> {
+    if (authMode.value !== null) return
+    if (authConfigPromise) return authConfigPromise
+
+    authConfigPromise = (async () => {
+      try {
+        const config = await fetchAuthConfig()
+        // tokenLogin false means the hub disabled interactive token login
+        // (e.g. OIDC-only deployments).
+        authMode.value = config.oidc ? (config.tokenLogin ? 'both' : 'oidc') : 'token'
+      } catch (e) {
+        // The persisted bearer still works when auth discovery is
+        // temporarily unavailable. Keep the login form usable, and say
+        // where the API is: on a development stack the browser may not
+        // trust its certificate yet, which only a visit to it fixes.
+        authMode.value = 'token'
+        const api = apiOrigin()
+        if (typeof window !== 'undefined' && api && api !== window.location.origin) {
+          error.value = `The API at ${api} did not answer (${e instanceof Error ? e.message : String(e)}). If it serves a certificate your browser does not trust, open ${api} once and accept it, then reload.`
+        }
+      } finally {
+        authConfigPromise = null
+      }
+    })()
+    return authConfigPromise
   }
 
   async function detectAuthMode() {
@@ -91,22 +119,10 @@ export const useAuthStore = defineStore('auth', () => {
           return
         }
       }
-      try {
-        const config = await fetchAuthConfig()
-        // tokenLogin false means the hub disabled interactive token login
-        // (e.g. OIDC-only deployments).
-        authMode.value = config.oidc ? (config.tokenLogin ? 'both' : 'oidc') : 'token'
-      } catch (e) {
-        // The persisted bearer still works when auth discovery is
-        // temporarily unavailable. Keep the login form usable, and say
-        // where the API is: on a development stack the browser may not
-        // trust its certificate yet, which only a visit to it fixes.
-        authMode.value = 'token'
-        const api = apiOrigin()
-        if (typeof window !== 'undefined' && api && api !== window.location.origin) {
-          error.value = `The API at ${api} did not answer (${e instanceof Error ? e.message : String(e)}). If it serves a certificate your browser does not trust, open ${api} once and accept it, then reload.`
-        }
-      }
+      // Discovery of login methods (OIDC vs token) is only needed by the login
+      // screen. Start it in the background so authenticated reloads do not
+      // serialize behind an extra /services/authentication/config round-trip.
+      const configPromise = ensureAuthConfig()
 
       // The bearer persisted in localStorage is the whole session: there is
       // no server-side cookie to fall back on. After a reload it may have
@@ -127,6 +143,10 @@ export const useAuthStore = defineStore('auth', () => {
         } catch {
           /* superseded by a newer login or logout, which owns the state */
         }
+      }
+
+      if (!token.value) {
+        await configPromise
       }
     } finally {
       // Protected routes use this initialization as a barrier: they wait
@@ -264,6 +284,7 @@ export const useAuthStore = defineStore('auth', () => {
     initialized,
     isAuthenticated,
     detectAuthMode,
+    ensureAuthConfig,
     fetchSelf,
     loginStatic,
     loginFromOIDCResponse,
