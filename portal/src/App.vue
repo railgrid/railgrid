@@ -10,8 +10,8 @@ import { useTenantStore } from '@/stores/tenant'
 import { useRoute, useRouter } from 'vue-router'
 import { SESSION_EXPIRED_EVENT } from '@/auth/session'
 import { useLayoutInsets } from '@/composables/useLayoutInsets'
-import { toastBottomOffsetPx } from '@/composables/useToastBottomOffset'
-import { useTerminalSessionsStore } from '@/stores/terminalSessions'
+import { toastRightOffsetCss, toastTopOffsetPx } from '@/composables/useToastBottomOffset'
+import { useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import ControlPlaneProvisioning from '@/components/ControlPlaneProvisioning.vue'
 import PkConfirmDialog from '@/portalkit/ConfirmDialog.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
@@ -23,7 +23,7 @@ const routeContext = useRouteContextStore()
 
 const auth = useAuthStore()
 const tenant = useTenantStore()
-const terminal = useTerminalSessionsStore()
+const agentsOverlay = useAgentsOverlayStore()
 const layoutInsets = useLayoutInsets()
 const route = useRoute()
 const scopeBlocked = computed(() => routeContext.blocksRoute(route.path, !!route.meta.public))
@@ -63,21 +63,22 @@ const showTenantErrorInline = computed(() => {
 })
 
 // ToastHost teleports its visual stack to <body>, outside AppLayout's DOM
-// subtree. Publish the shell clearance at the document root so the host
-// follows a bottom navigation dock and the persistent TerminalDock.
-const terminalExposed = computed(() => hasPortalSession.value && !scopeBlocked.value && !showProvisioning.value && !gettingStartedFocused.value)
-const toastBottomOffset = computed(() => `${toastBottomOffsetPx({
-  navigationBottom: gettingStartedFocused.value ? '0px' : layoutInsets.bottom,
-  terminalVisible: terminalExposed.value && terminal.isVisible,
-  terminalSessionCount: terminal.sessions.length,
-  terminalHeight: terminal.panelState.height,
-  terminalMinimized: terminal.panelState.isMinimized,
-  terminalFullscreen: terminal.panelState.isFullscreen,
-})}px`)
+// subtree. Publish the shell clearance at the document root so top-right
+// notifications clear a top- or right-docked navigation bar and the
+// expanded desktop AgentsOverlay panel.
+const suppressShellChromeOffsets = computed(() => gettingStartedFocused.value || scopeBlocked.value || showProvisioning.value)
+const toastTopOffset = computed(() => `${toastTopOffsetPx(
+  suppressShellChromeOffsets.value ? '0px' : (layoutInsets.navigationTop ?? '0px'),
+)}px`)
+const toastRightOffset = computed(() => toastRightOffsetCss(
+  suppressShellChromeOffsets.value ? '0px' : (layoutInsets.navigationRight ?? '0px'),
+  suppressShellChromeOffsets.value ? 0 : agentsOverlay.sidePanelWidth,
+))
 
 watchEffect(() => {
   if (typeof document === 'undefined') return
-  document.documentElement.style.setProperty('--k-toast-bottom-offset', toastBottomOffset.value)
+  document.documentElement.style.setProperty('--k-toast-top-offset', toastTopOffset.value)
+  document.documentElement.style.setProperty('--k-toast-right-offset', toastRightOffset.value)
 })
 
 // A dead session (401) is detected inside @/auth/session, which does not
@@ -110,7 +111,8 @@ onUnmounted(() => {
   window.removeEventListener(SESSION_EXPIRED_EVENT, onSessionExpired)
   if (typeof document !== 'undefined') {
     document.documentElement.classList.remove('is-tab-hidden')
-    document.documentElement.style.removeProperty('--k-toast-bottom-offset')
+    document.documentElement.style.removeProperty('--k-toast-top-offset')
+    document.documentElement.style.removeProperty('--k-toast-right-offset')
   }
 })
 

@@ -67,3 +67,28 @@ export function toastBottomOffsetPx(input: ToastBottomOffsetInput | string): num
     : Number.isFinite(input.terminalHeight) ? Math.max(0, input.terminalHeight) : 0
   return navigationBottom + terminalHeight + TOAST_EDGE_GAP_PX
 }
+
+/**
+ * Compute the top clearance for root toast notifications from any top-docked
+ * navigation bar.
+ */
+export function toastTopOffsetPx(navigationTop: string): number {
+  return parsePixelLength(navigationTop) + TOAST_EDGE_GAP_PX
+}
+
+/**
+ * Compute the right-edge CSS offset for root toast notifications from any
+ * right-docked navigation rail (`px` or `rem` length) plus any expanded
+ * right-side overlay panel width in pixels.
+ */
+export function toastRightOffsetCss(navigationRight: string, reservedRightPx = 0): string {
+  const extraPx = Number.isFinite(reservedRightPx) && reservedRightPx > 0 ? reservedRightPx : 0
+  const basePx = TOAST_EDGE_GAP_PX + extraPx
+  const match = /^(-?\d+(?:\.\d+)?)(px|rem)$/i.exec(navigationRight.trim())
+  if (!match) return `${basePx}px`
+  const parsed = Number(match[1])
+  if (!Number.isFinite(parsed) || parsed <= 0) return `${basePx}px`
+  return match[2].toLowerCase() === 'rem'
+    ? `calc(${basePx}px + ${parsed}rem)`
+    : `${parsed + basePx}px`
+}
