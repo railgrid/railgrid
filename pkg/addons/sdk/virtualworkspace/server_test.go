@@ -353,9 +353,9 @@ func TestUIServesETag304AndGzipWithVary(t *testing.T) {
 		ClientCAFile: kcp().CAFile,
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
 			Workspaces("things", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), WorkspacesOptions{
-				Group:     testGroup,
-				Reviewer:  NewReviewer(reviews),
-				UI:        fstest.MapFS{"main.js": &fstest.MapFile{Data: []byte(payload)}},
+				Group:    testGroup,
+				Reviewer: NewReviewer(reviews),
+				UI:       fstest.MapFS{"main.js": &fstest.MapFile{Data: []byte(payload)}},
 			}),
 		},
 	})
