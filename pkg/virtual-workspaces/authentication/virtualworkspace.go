@@ -53,6 +53,12 @@ const (
 	PathAuthorize  = PathPrefix + "/oidc/authorize"
 	PathCallback   = PathPrefix + "/oidc/callback"
 	PathTokenLogin = PathPrefix + "/token-login"
+
+	PathDeviceStart     = PathPrefix + "/device/start"
+	PathDeviceVerify    = PathPrefix + "/device"
+	PathDevicePoll      = PathPrefix + "/device/poll"
+	PathDeviceAck       = PathPrefix + "/device/ack"
+	DeviceLoginHPKEInfo = "railgrid-device-login-v1"
 )
 
 // Options configures the authentication virtual workspace.
@@ -73,9 +79,12 @@ type Options struct {
 	// tokens keep authenticating API calls.
 	DisableTokenLogin bool
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For the
-	// token-login rate limiter may believe. kcp itself is one.
+	// pre-authentication rate limiters may believe. kcp itself is one.
 	TrustedProxies []netip.Prefix
 	DevMode        bool
+	// DeviceStore holds short-lived CLI device-login state across replicas.
+	// Unset disables device sign-in.
+	DeviceStore DeviceStore
 	// Apps signs people in to private apps (apps.go). Unset, there is no
 	// app access.
 	Apps *AppAccess
@@ -107,6 +116,10 @@ func New(ctx context.Context, opts Options, users tenancyclient.TenantsV1alpha1I
 		handler, err := NewHandler(ctx, &config, users, opts.ExternalURL, opts.APIURL, opts.DevMode)
 		if err != nil {
 			return nil, err
+		}
+		handler.SetTrustedProxies(opts.TrustedProxies)
+		if opts.DeviceStore != nil {
+			handler.SetDeviceLoginStore(opts.DeviceStore)
 		}
 		vw.oidc = handler
 	}
@@ -145,16 +158,22 @@ func (vw *VirtualWorkspace) NamedVirtualWorkspace() rootapiserver.NamedVirtualWo
 // refresh its ID token against it directly, and kcp's public address, the
 // one this is served on.
 type Config struct {
-	OIDC       bool   `json:"oidc"`
-	TokenLogin bool   `json:"tokenLogin"`
-	IssuerURL  string `json:"issuerUrl,omitempty"`
-	ClientID   string `json:"clientId,omitempty"`
-	APIURL     string `json:"apiUrl,omitempty"`
+	OIDC        bool   `json:"oidc"`
+	DeviceLogin bool   `json:"deviceLogin,omitempty"`
+	TokenLogin  bool   `json:"tokenLogin"`
+	IssuerURL   string `json:"issuerUrl,omitempty"`
+	ClientID    string `json:"clientId,omitempty"`
+	APIURL      string `json:"apiUrl,omitempty"`
 }
 
 func (vw *VirtualWorkspace) handleConfig(w http.ResponseWriter, _ *http.Request) {
-	config := Config{OIDC: vw.oidc != nil, TokenLogin: vw.tokenLoginEnabled(), APIURL: strings.TrimRight(vw.opts.APIURL, "/")}
+	config := Config{
+		OIDC:       vw.oidc != nil,
+		TokenLogin: vw.tokenLoginEnabled(),
+		APIURL:     strings.TrimRight(vw.opts.APIURL, "/"),
+	}
 	if vw.oidc != nil {
+		config.DeviceLogin = vw.oidc.deviceLoginEnabled()
 		config.IssuerURL = vw.opts.OIDC.IssuerURL
 		config.ClientID = vw.opts.OIDC.ClientID
 	}

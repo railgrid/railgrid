@@ -46,9 +46,13 @@ import (
 
 // The sign-in routes of railgrid's authentication service.
 const (
-	pathAuthConfig = "/services/authentication/config"
-	pathAuthorize  = "/services/authentication/oidc/authorize"
-	pathTokenLogin = "/services/authentication/token-login"
+	pathAuthConfig      = "/services/authentication/config"
+	pathAuthorize       = "/services/authentication/oidc/authorize"
+	pathTokenLogin      = "/services/authentication/token-login"
+	pathDeviceStart     = "/services/authentication/device/start"
+	pathDevicePoll      = "/services/authentication/device/poll"
+	pathDeviceAck       = "/services/authentication/device/ack"
+	deviceLoginHPKEInfo = "railgrid-device-login-v1"
 )
 
 // serverEnv names the environment variable read when --server is not given.
@@ -57,6 +61,7 @@ const serverEnv = "RAILGRID_SERVER"
 type loginOptions struct {
 	server   string
 	token    string
+	device   bool
 	insecure bool
 }
 
@@ -69,6 +74,7 @@ func newLoginCommand(session *Session) *cobra.Command {
 workspace and made current.
 
   railgrid login --server https://railgrid.example.com     opens the browser
+  railgrid login --server https://railgrid.example.com --device
   railgrid login --server https://railgrid.example.com --token <token>
   railgrid login                                           again, to the same address
 
@@ -99,21 +105,33 @@ and railgrid fetch a new token when the old one is about to expire.`,
 	}
 	cmd.Flags().StringVar(&opts.server, "server", "", "railgrid's address (or set "+serverEnv+")")
 	cmd.Flags().StringVar(&opts.token, "token", "", "sign in with a static token instead of the browser")
+	cmd.Flags().BoolVar(&opts.device, "device", false, "sign in using a code in a browser on another device")
 	cmd.Flags().BoolVar(&opts.insecure, "insecure-skip-tls-verify", false, "do not verify railgrid's certificate (development only)")
 	return cmd
 }
 
 func login(ctx context.Context, out io.Writer, session *Session, opts loginOptions) error {
+	if opts.device && opts.token != "" {
+		return errors.New("--device and --token cannot be used together")
+	}
+
 	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
 		Proxy:           http.ProxyFromEnvironment,
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: opts.insecure}, //nolint:gosec // a development flag, off by default
 	}}
 
 	var response tenancyv1alpha1.LoginResponse
+	var ack, cleanup func()
 	var err error
-	if opts.token != "" {
+	switch {
+	case opts.token != "":
 		response, err = tokenLogin(ctx, client, opts)
-	} else {
+	case opts.device:
+		response, ack, cleanup, err = deviceLogin(ctx, out, opts)
+		if cleanup != nil {
+			defer cleanup()
+		}
+	default:
 		response, err = browserLogin(ctx, out, client, opts)
 	}
 	if err != nil {
@@ -134,9 +152,17 @@ func login(ctx context.Context, out io.Writer, session *Session, opts loginOptio
 	cluster.InsecureSkipTLSVerify = cluster.InsecureSkipTLSVerify || opts.insecure
 
 	user := &clientcmdapi.AuthInfo{Token: opts.token}
+	var (
+		prevTokens []byte
+		hadTokens  bool
+	)
 	if opts.token == "" {
 		if response.IDToken == "" || response.IssuerURL == "" {
 			return errors.New("railgrid answered the sign-in without a token")
+		}
+		prevTokens, hadTokens, err = snapshotTokens(opts.server)
+		if err != nil {
+			return fmt.Errorf("reading the existing session: %w", err)
 		}
 		if err := saveTokens(opts.server, &tokens{
 			IDToken: response.IDToken, RefreshToken: response.RefreshToken, ExpiresAt: response.ExpiresAt,
@@ -145,11 +171,18 @@ func login(ctx context.Context, out io.Writer, session *Session, opts loginOptio
 			return fmt.Errorf("saving the session: %w", err)
 		}
 		if user, err = execUser(opts.server); err != nil {
+			_ = restoreTokens(opts.server, prevTokens, hadTokens)
 			return err
 		}
 	}
 	if err := session.signIn(cluster, user); err != nil {
+		if opts.token == "" {
+			_ = restoreTokens(opts.server, prevTokens, hadTokens)
+		}
 		return err
+	}
+	if ack != nil {
+		ack()
 	}
 
 	who := response.Email
