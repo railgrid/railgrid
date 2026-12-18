@@ -90,8 +90,8 @@ const (
 	chunkCacheTTL = 10 * time.Minute
 	// chunkManifestPrefix marks an optional single-line JSON map of
 	// digest-pinned sibling chunks in the header of main.js.
-	chunkManifestPrefix = "/* railgrid-ui-chunks:"
-	chunkManifestSuffix = " */"
+	chunkManifestPrefix   = "/* railgrid-ui-chunks:"
+	chunkManifestSuffix   = " */"
 	maxChunkManifestBytes = 64 << 10
 	maxChunkManifestItems = 512
 )
@@ -323,7 +323,7 @@ func validChunkFilename(name string) bool {
 	for i := 0; i < len(name); i++ {
 		c := name[i]
 		isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-		if i == 0 && !isAlnum {
+		if i == 0 && !isAlnum && c != '_' {
 			return false
 		}
 		if !isAlnum && c != '.' && c != '_' && c != '-' {

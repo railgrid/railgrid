@@ -304,14 +304,22 @@ func TestOrganizationAddonSiblingChunks(t *testing.T) {
 	chunkJS := strings.Repeat("export const v = 1;\n", 40)
 	coverWebp := []byte("RIFF\x00\x00\x00\x00WEBP")
 	manifest, _ := json.Marshal(map[string]string{
-		"chunk-1.js": ScriptDigest([]byte(chunkJS)),
-		"cover.webp": ScriptDigest(coverWebp),
+		"chunk-1.js":                        ScriptDigest([]byte(chunkJS)),
+		"__vite-browser-external-abc123.js": ScriptDigest([]byte("export default {};")),
+		"cover.webp":                        ScriptDigest(coverWebp),
 	})
 	mainScript := fmt.Sprintf("/* railgrid-ui-chunks:%s */\nconsole.log('boot');", manifest)
 
 	var (
-		mu        sync.Mutex
-		filesMap  = map[string][]byte{"main.js": []byte(mainScript), "chunk-1.js": []byte(chunkJS), "cover.webp": coverWebp, "evil.js": []byte("evil()"), "evil.html": []byte("<h1>x</h1>")}
+		mu       sync.Mutex
+		filesMap = map[string][]byte{
+			"main.js":                           []byte(mainScript),
+			"chunk-1.js":                        []byte(chunkJS),
+			"__vite-browser-external-abc123.js": []byte("export default {};"),
+			"cover.webp":                        coverWebp,
+			"evil.js":                           []byte("evil()"),
+			"evil.html":                         []byte("<h1>x</h1>"),
+		}
 		chunkHits = map[string]int{}
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -390,15 +398,20 @@ func TestOrganizationAddonSiblingChunks(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 2. Listed WebP asset returns 200 with image/webp.
+	// 2. Listed WebP asset and leading-underscore Vite virtual chunk return 200.
 	recWebp := httptest.NewRecorder()
 	handler.ServeHTTP(recWebp, httptest.NewRequest(http.MethodGet, "http://kcp"+grantDir+"cover.webp", nil))
 	if recWebp.Code != http.StatusOK || recWebp.Header().Get("Content-Type") != "image/webp" || recWebp.Body.String() != string(coverWebp) {
 		t.Fatalf("cover.webp: %d ct=%q body=%q", recWebp.Code, recWebp.Header().Get("Content-Type"), recWebp.Body.String())
 	}
+	recViteVirt := httptest.NewRecorder()
+	handler.ServeHTTP(recViteVirt, httptest.NewRequest(http.MethodGet, "http://kcp"+grantDir+"__vite-browser-external-abc123.js", nil))
+	if recViteVirt.Code != http.StatusOK || recViteVirt.Body.String() != "export default {};" {
+		t.Fatalf("leading underscore Vite chunk: %d body=%q", recViteVirt.Code, recViteVirt.Body.String())
+	}
 
-	// 3. Unlisted file or disallowed extension returns 404.
-	for _, blocked := range []string{"evil.js", "evil.html", "missing.js"} {
+	// 3. Unlisted file, invalid leading character, traversal, or disallowed extension returns 404.
+	for _, blocked := range []string{"evil.js", "evil.html", "missing.js", ".hidden.js", "../escape.js", "-dash.js"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://kcp"+grantDir+blocked, nil))
 		if rec.Code != http.StatusNotFound {
