@@ -52,7 +52,9 @@ const embedInfo = ref<ProjectEmbedInfo | null>(null)
 const iframeRef = ref<HTMLIFrameElement | null>(null)
 const frameKey = ref(0)
 const autoHeightPx = ref(DEFAULT_EMBED_HEIGHT)
+const hasAutoHeight = ref(false)
 const embedReady = ref(false)
+let lastIncomingPropsJson: string | null = null
 
 const resolved = computed(() => {
   if (!embedInfo.value) return null
@@ -67,7 +69,7 @@ const effectiveHeight = computed(() => {
     return clampEmbedHeight(props.height)
   }
   const widgetDefault = resolved.value?.widget?.defaultHeight
-  if (typeof widgetDefault === 'number' && !embedReady.value) {
+  if (typeof widgetDefault === 'number' && !hasAutoHeight.value) {
     return clampEmbedHeight(widgetDefault)
   }
   return autoHeightPx.value
@@ -110,6 +112,7 @@ async function loadEmbed() {
   loading.value = true
   errorState.value = null
   embedReady.value = false
+  hasAutoHeight.value = false
   try {
     const info = await fetchProjectEmbed(props.ctx, props.projectName, props.projectUid)
     if (unmounted || seq !== loadSeq) return
@@ -132,6 +135,7 @@ async function loadEmbed() {
 
 function reloadFrame() {
   embedReady.value = false
+  hasAutoHeight.value = false
   frameKey.value += 1
   void loadEmbed()
 }
@@ -158,11 +162,17 @@ function handleMessage(event: MessageEvent) {
       break
     case 'embed:resize':
       if (props.height === 'auto') {
+        hasAutoHeight.value = true
         autoHeightPx.value = msg.height
       }
       break
     case 'embed:props-update':
       if (props.mode === 'edit') {
+        try {
+          lastIncomingPropsJson = JSON.stringify(msg.props ?? {})
+        } catch {
+          lastIncomingPropsJson = null
+        }
         emit('props-update', msg.props)
       }
       break
@@ -187,7 +197,20 @@ watch(() => props.mode, (mode) => {
 })
 
 watch(() => props.widgetProps, (nextProps) => {
-  if (embedReady.value) postToFrame('embed:props', { props: nextProps ?? {} })
+  if (!embedReady.value) return
+  if (lastIncomingPropsJson !== null) {
+    try {
+      const nextSerialized = JSON.stringify(nextProps ?? {})
+      if (nextSerialized === lastIncomingPropsJson) {
+        lastIncomingPropsJson = null
+        return
+      }
+    } catch {
+      // Fall through to post props
+    }
+    lastIncomingPropsJson = null
+  }
+  postToFrame('embed:props', { props: nextProps ?? {} })
 }, { deep: true })
 
 onMounted(() => {
@@ -206,8 +229,8 @@ onBeforeUnmount(() => {
     <div class="k-project-embed__bar">
       <div class="k-project-embed__meta">
         <span class="k-badge k-badge--muted">Project</span>
-        <span class="k-project-embed__title">{{ embedInfo?.displayName || projectName }}</span>
-        <span class="k-badge k-badge--muted">{{ targetLabel }}</span>
+        <span class="k-project-embed__title">{{ embedInfo?.accessAllowed ? (embedInfo.displayName || projectName) : 'Embedded Railgrid Project' }}</span>
+        <span v-if="embedInfo?.accessAllowed" class="k-badge k-badge--muted">{{ targetLabel }}</span>
         <span v-if="embedInfo?.publishingMode" class="k-badge k-badge--muted">{{ embedInfo.publishingMode }}</span>
       </div>
 
@@ -242,7 +265,7 @@ onBeforeUnmount(() => {
           <ExternalLink :size="14" :stroke-width="1.75" aria-hidden="true" />
         </a>
         <a
-          v-if="studioHref || ctx.navigateTo"
+          v-if="embedInfo?.accessAllowed && (studioHref || ctx.navigateTo)"
           :href="studioHref || '#'"
           class="k-btn k-btn--ghost"
           @click="openStudio"
@@ -280,7 +303,7 @@ onBeforeUnmount(() => {
     <div v-else-if="embedInfo && !embedInfo.accessAllowed" class="k-project-embed__denied">
       <div class="k-project-embed__denied-head">
         <Lock :size="15" :stroke-width="1.75" aria-hidden="true" />
-        <span>Access required for {{ embedInfo.displayName || projectName }}</span>
+        <span>Access required for this embedded project</span>
         <span class="k-badge k-badge--danger">instances/access denied</span>
       </div>
       <p class="k-project-embed__denied-copy">

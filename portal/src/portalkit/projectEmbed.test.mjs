@@ -157,5 +157,71 @@ test('validateRelativeRoute rejects encoded traversal and malformed percent esca
   assert.equal(validateRelativeRoute('/%3fquery'), null)
   assert.equal(validateRelativeRoute('/%ZZ'), null)
   assert.equal(validateRelativeRoute('/widgets/margin%20v1'), null)
+  assert.equal(validateRelativeRoute('/app"evil'), null)
+  assert.equal(validateRelativeRoute("/app'evil"), null)
+  assert.equal(validateRelativeRoute('/%22evil'), null)
   assert.equal(validateRelativeRoute('/widgets/margin-v1'), '/widgets/margin-v1')
+})
+
+test('resolveEmbedIframeURL and parseIncomingEmbedMessage harden scheme, origin, source, and JSON errors', () => {
+  const originMismatch = resolveEmbedIframeURL(
+    {
+      projectName: 'pricing',
+      projectUID: 'u1',
+      displayName: 'Pricing',
+      promoted: true,
+      ready: true,
+      accessAllowed: true,
+      url: 'https://evil.example.com',
+      origin: 'https://pricing.apps.example.com',
+    },
+    { route: '/' },
+  )
+  assert.equal(originMismatch.url, '')
+  assert.ok(originMismatch.error)
+
+  const jsScheme = resolveEmbedIframeURL(
+    {
+      projectName: 'pricing',
+      projectUID: 'u1',
+      displayName: 'Pricing',
+      promoted: true,
+      ready: true,
+      accessAllowed: true,
+      url: 'javascript:alert(1)',
+      origin: 'https://pricing.apps.example.com',
+    },
+    { route: '/' },
+  )
+  assert.equal(jsScheme.url, '')
+  assert.ok(jsScheme.error)
+
+  const frameWin = { id: 'win' }
+  assert.equal(
+    parseIncomingEmbedMessage(
+      { origin: 'https://pricing.apps.example.com', source: null, data: { protocol: EMBED_PROTOCOL, type: 'embed:ready' } },
+      'https://pricing.apps.example.com',
+      null,
+    ),
+    null,
+  )
+
+  const circular = {}
+  circular.self = circular
+  assert.equal(
+    parseIncomingEmbedMessage(
+      { origin: 'https://pricing.apps.example.com', source: frameWin, data: { protocol: EMBED_PROTOCOL, type: 'embed:props-update', payload: { props: circular } } },
+      'https://pricing.apps.example.com',
+      frameWin,
+    ),
+    null,
+  )
+  assert.equal(
+    parseIncomingEmbedMessage(
+      { origin: 'https://pricing.apps.example.com', source: frameWin, data: { protocol: EMBED_PROTOCOL, type: 'embed:props-update', payload: { props: { big: 1n } } } },
+      'https://pricing.apps.example.com',
+      frameWin,
+    ),
+    null,
+  )
 })

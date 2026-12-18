@@ -251,8 +251,8 @@ func ValidateRoute(route string) error {
 	if strings.HasPrefix(route, "//") {
 		return errors.New("route cannot start with '//'")
 	}
-	if strings.ContainsAny(route, "?#\\") {
-		return errors.New("route cannot contain '?', '#', or '\\'")
+	if strings.ContainsAny(route, "?#\\\"'") {
+		return errors.New("route cannot contain '?', '#', '\\', or quotes")
 	}
 	for _, r := range route {
 		if unicode.IsSpace(r) || unicode.IsControl(r) {
@@ -267,7 +267,7 @@ func ValidateRoute(route string) error {
 		if err != nil {
 			return errors.New("route contains invalid percent-encoding")
 		}
-		if decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\?#") {
+		if decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\?#\"'") {
 			return errors.New("route cannot contain encoded traversal or delimiter characters")
 		}
 		for _, r := range decoded {

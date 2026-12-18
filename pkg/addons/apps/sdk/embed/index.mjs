@@ -233,6 +233,7 @@ export function connectRailgridEmbed(options = {}) {
         activeObserver.disconnect();
         activeObserver = null;
       }
+      activeMeasure = null;
       if (isEmbedded && typeof win.removeEventListener === 'function') {
         win.removeEventListener('message', handleMessage);
       }

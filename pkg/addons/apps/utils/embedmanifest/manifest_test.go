@@ -224,6 +224,18 @@ func TestParseRejectsEncodedRouteTraversalAndInt64FloatOverflow(t *testing.T) {
 			raw:  `{"version":1,"widgets":[{"id":"a","title":"A","route":"/%ZZ"}]}`,
 		},
 		{
+			name: "double quote in route",
+			raw:  `{"version":1,"widgets":[{"id":"a","title":"A","route":"/app\"evil"}]}`,
+		},
+		{
+			name: "single quote in route",
+			raw:  `{"version":1,"widgets":[{"id":"a","title":"A","route":"/app'evil"}]}`,
+		},
+		{
+			name: "encoded double quote in route",
+			raw:  `{"version":1,"widgets":[{"id":"a","title":"A","route":"/%22evil"}]}`,
+		},
+		{
 			name: "float64 2^63 integer type mismatch",
 			raw:  `{"version":1,"widgets":[{"id":"a","title":"A","route":"/","props":{"type":"object","properties":{"n":{"type":"integer","minimum":0,"default":9223372036854775808}}}}]}`,
 		},
