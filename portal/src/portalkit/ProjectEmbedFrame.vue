@@ -188,6 +188,14 @@ watch(() => [props.projectName, props.projectUid], () => {
   void loadEmbed()
 })
 
+watch(() => resolved.value?.url, (nextUrl, prevUrl) => {
+  if (nextUrl !== prevUrl) {
+    embedReady.value = false
+    hasAutoHeight.value = false
+    lastIncomingPropsJson = null
+  }
+})
+
 watch(() => props.ctx.theme, (theme) => {
   if (embedReady.value) postToFrame('embed:theme', { theme })
 })
