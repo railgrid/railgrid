@@ -403,3 +403,49 @@ func TestPromoteRefusesAForeignPullSecret(t *testing.T) {
 		t.Errorf("minted %d times for a Secret it may not write", e.mints.Load())
 	}
 }
+
+func TestPromoteValidatesAndPersistsEmbedManifest(t *testing.T) {
+	var manifestBytes []byte
+	var manifestFound bool
+	e := newEnv(t, Options{
+		ReadManifest: func(context.Context, verbs.Call, *appsv1alpha1.Project, string, bool) ([]byte, bool, error) {
+			return manifestBytes, manifestFound, nil
+		},
+	}, objects(project("acme"), connection())...)
+
+	var releases ReleasesResponse
+	e.result("releases", nil, &releases)
+	old, id := shaOld, releases.Items[1].ReleaseID
+
+	// Invalid manifest must be rejected with 400 before writing the Project.
+	manifestBytes = []byte(`{"version":1,"widgets":[{"id":"bad","title":"Bad","route":"//evil"}]}`)
+	manifestFound = true
+	status, envelope := e.do(http.MethodPost, "promote", PromoteRequest{CommitSHA: &old, ReleaseID: &id})
+	if status != http.StatusBadRequest || envelope.Error == nil || !strings.Contains(envelope.Error.Message, "railgrid-embed.json") {
+		t.Fatalf("expected 400 for invalid manifest, got %d %+v", status, envelope.Error)
+	}
+
+	// Valid manifest persists Spec.Embed on promote.
+	manifestBytes = []byte(`{"version":1,"widgets":[{"id":"margin","title":"Margin Model","route":"/margin","defaultHeight":420}]}`)
+	var got PromoteResponse
+	e.result("promote", PromoteRequest{CommitSHA: &old, ReleaseID: &id}, &got)
+
+	stored := &appsv1alpha1.Project{}
+	if err := e.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Spec.Embed == nil || len(stored.Spec.Embed.Widgets) != 1 || stored.Spec.Embed.Widgets[0].ID != "margin" {
+		t.Fatalf("expected Spec.Embed persisted, got %+v", stored.Spec.Embed)
+	}
+
+	// Re-promoting after removing railgrid-embed.json clears Spec.Embed.
+	manifestBytes = nil
+	manifestFound = false
+	e.result("promote", PromoteRequest{CommitSHA: &old, ReleaseID: &id}, &got)
+	if err := e.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Spec.Embed != nil {
+		t.Fatalf("expected Spec.Embed cleared when manifest removed, got %+v", stored.Spec.Embed)
+	}
+}

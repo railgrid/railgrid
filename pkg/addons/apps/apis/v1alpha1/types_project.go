@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -161,6 +162,117 @@ type ProjectSpec struct {
 	// add-on that serves them runs them.
 	// +optional
 	Environments []ProjectEnvironmentSpec `json:"environments,omitempty"`
+
+	// Embed holds the validated railgrid-embed.json widget manifest captured
+	// when the project was last promoted to production.
+	// +optional
+	Embed *ProjectEmbedSpec `json:"embed,omitempty"`
+}
+
+// ProjectEmbedSpec is the validated railgrid-embed.json manifest captured on
+// production promotion.
+type ProjectEmbedSpec struct {
+	// Version is the manifest schema version (1).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1
+	Version int32 `json:"version"`
+
+	// ManifestDigest is the canonical SHA-256 digest of the manifest.
+	// +kubebuilder:validation:MinLength=71
+	// +kubebuilder:validation:MaxLength=71
+	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
+	ManifestDigest string `json:"manifestDigest"`
+
+	// Widgets are the embeddable widget routes declared by the project.
+	// +optional
+	// +kubebuilder:validation:MaxItems=24
+	Widgets []ProjectEmbedWidgetSpec `json:"widgets,omitempty"`
+}
+
+// ProjectEmbedWidgetSpec describes one declared embeddable widget route.
+type ProjectEmbedWidgetSpec struct {
+	// ID is the unique widget identifier within the project manifest.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	ID string `json:"id"`
+
+	// Title is the human-readable widget title shown in insert pickers.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=80
+	Title string `json:"title"`
+
+	// Description summarizes what the widget displays or computes.
+	// +optional
+	// +kubebuilder:validation:MaxLength=240
+	Description string `json:"description,omitempty"`
+
+	// Route is the relative /-prefixed route path within the production app.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	Route string `json:"route"`
+
+	// DefaultHeight is either "auto" or a pixel height string in [160, 1200].
+	// +optional
+	// +kubebuilder:validation:MaxLength=16
+	DefaultHeight string `json:"defaultHeight,omitempty"`
+
+	// Props describes the widget's optional typed configuration schema.
+	// +optional
+	Props *ProjectEmbedPropsSchema `json:"props,omitempty"`
+}
+
+// ProjectEmbedPropsSchema is a bounded object schema for widget configuration.
+type ProjectEmbedPropsSchema struct {
+	// Type is always "object".
+	// +kubebuilder:validation:Enum=object
+	Type string `json:"type"`
+
+	// AdditionalProperties defaults to false when omitted.
+	// +optional
+	AdditionalProperties *bool `json:"additionalProperties,omitempty"`
+
+	// Properties lists the declared scalar configuration fields (max 16).
+	// +optional
+	// +kubebuilder:validation:MaxProperties=16
+	Properties map[string]ProjectEmbedPropSchema `json:"properties,omitempty"`
+}
+
+// ProjectEmbedPropSchema describes one scalar widget configuration property.
+type ProjectEmbedPropSchema struct {
+	// Type is one of string, number, integer, or boolean.
+	// +kubebuilder:validation:Enum=string;number;integer;boolean
+	Type string `json:"type"`
+
+	// +optional
+	// +kubebuilder:validation:MaxLength=80
+	Title string `json:"title,omitempty"`
+
+	// +optional
+	// +kubebuilder:validation:MaxLength=240
+	Description string `json:"description,omitempty"`
+
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Default *apiextensionsv1.JSON `json:"default,omitempty"`
+
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Enum []apiextensionsv1.JSON `json:"enum,omitempty"`
+
+	// +optional
+	Minimum *string `json:"minimum,omitempty"`
+
+	// +optional
+	Maximum *string `json:"maximum,omitempty"`
+
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	MinLength *int32 `json:"minLength,omitempty"`
+
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	MaxLength *int32 `json:"maxLength,omitempty"`
 }
 
 // ProjectAuthenticationSpec is an opt-in capability of the templates that
