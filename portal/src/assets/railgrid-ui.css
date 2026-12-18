@@ -2923,10 +2923,14 @@ html.light .k-table__primary-tooltip {
   display: inline-flex;
   max-width: 100%;
   min-width: 0;
-  vertical-align: bottom;
+  vertical-align: baseline;
+}
+.k-resource-timestamp--static {
+  display: inline;
+  white-space: nowrap;
 }
 .k-resource-timestamp__button {
-  align-items: baseline;
+  align-items: center;
   appearance: none;
   background: transparent;
   border: 0;
@@ -2960,7 +2964,7 @@ html.light .k-table__primary-tooltip {
   display: block;
   max-width: 100%;
   min-width: 0;
-  overflow: hidden;
+  overflow: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
