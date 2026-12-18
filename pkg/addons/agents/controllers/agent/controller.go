@@ -433,49 +433,122 @@ func identity(agent *agentsv1alpha1.Agent) shared.Verdict {
 	return shared.Fail(agentsv1alpha1.ReasonIdentityPending, "the agent's ServiceAccount is not created yet")
 }
 
-// models checks every Model the Agent names: there, Ready, a coding-harness
-// credential for a Harness runtime (all sharing one harness provider type), and
-// granted to the Agent's identity.
+type modelState struct {
+	name     string
+	notFound bool
+	ready    bool
+	why      string
+}
+
+// models checks every Model the Agent names: it ensures the primary model (or
+// a configured fallback for Model runtimes) is ready, while verifying all named
+// models on a Harness runtime share one coding-harness provider type.
 func (r *Reconciler) models(ctx context.Context, c client.Client, agent *agentsv1alpha1.Agent) (shared.Verdict, error) {
 	names := agent.Spec.Models()
 	if len(names) == 0 {
 		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "the agent names no Model"), nil
 	}
+	primary := strings.TrimSpace(agent.Spec.ModelFor(false))
+	if primary == "" {
+		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "the agent names no Model"), nil
+	}
+
+	states := make([]modelState, 0, len(names))
+	byName := make(map[string]modelState, len(names))
 	var primaryProviderType aiv1alpha1.ModelProviderType
 	for _, name := range names {
 		var model aiv1alpha1.Model
 		err := c.Get(ctx, types.NamespacedName{Name: name}, &model)
 		if apierrors.IsNotFound(err) {
-			return shared.Fail(agentsv1alpha1.ReasonNotFound, fmt.Sprintf("Model %q is not there", name)), nil
+			st := modelState{name: name, notFound: true}
+			states = append(states, st)
+			byName[name] = st
+			continue
 		}
 		if err != nil {
 			return shared.Verdict{}, err
 		}
-		if ready := apimeta.FindStatusCondition(model.Status.Conditions, aiv1alpha1.ConditionReady); ready == nil || ready.Status != metav1.ConditionTrue {
-			why := "it has not been checked yet"
-			if ready != nil {
-				why = ready.Message
-			}
-			return shared.Fail(agentsv1alpha1.ReasonModelNotReady, fmt.Sprintf("Model %q is not ready: %s", name, why)), nil
+		ready := apimeta.FindStatusCondition(model.Status.Conditions, aiv1alpha1.ConditionReady)
+		st := modelState{
+			name:  name,
+			ready: ready != nil && ready.Status == metav1.ConditionTrue,
 		}
+		if !st.ready {
+			st.why = "it has not been checked yet"
+			if ready != nil {
+				st.why = ready.Message
+			}
+		}
+		states = append(states, st)
+		byName[name] = st
+
 		if agent.Spec.HarnessBacked() {
 			var provider aiv1alpha1.ModelProvider
 			if err := c.Get(ctx, types.NamespacedName{Name: model.Spec.ProviderRef.Name}, &provider); err != nil {
-				return shared.Verdict{}, client.IgnoreNotFound(err)
-			}
-			if !provider.Spec.Type.Harness() {
-				return shared.Fail(agentsv1alpha1.ReasonNotAHarnessCredential,
-					fmt.Sprintf("Model %q is served by a %s provider; a Harness runtime needs a claude-code, codex, or antigravity one", name, provider.Spec.Type)), nil
-			}
-			if primaryProviderType == "" {
-				primaryProviderType = provider.Spec.Type
-			} else if provider.Spec.Type != primaryProviderType {
-				return shared.Fail(agentsv1alpha1.ReasonInvalidSpec,
-					fmt.Sprintf("Model %q uses %s, which does not match the agent's %s harness", name, provider.Spec.Type, primaryProviderType)), nil
+				if !apierrors.IsNotFound(err) {
+					return shared.Verdict{}, err
+				}
+			} else {
+				if !provider.Spec.Type.Harness() {
+					return shared.Fail(agentsv1alpha1.ReasonNotAHarnessCredential,
+						fmt.Sprintf("Model %q is served by a %s provider; a Harness runtime needs a claude-code, codex, or antigravity one", name, provider.Spec.Type)), nil
+				}
+				if primaryProviderType == "" {
+					primaryProviderType = provider.Spec.Type
+				} else if provider.Spec.Type != primaryProviderType {
+					return shared.Fail(agentsv1alpha1.ReasonInvalidSpec,
+						fmt.Sprintf("Model %q uses %s, which does not match the agent's %s harness", name, provider.Spec.Type, primaryProviderType)), nil
+				}
 			}
 		}
 	}
-	return shared.OK("every Model the agent names is ready"), nil
+
+	primaryState := byName[primary]
+	if primaryState.notFound {
+		return shared.Fail(agentsv1alpha1.ReasonNotFound, fmt.Sprintf("Model %q is not there", primary)), nil
+	}
+
+	secondaryIssues := func() []string {
+		var issues []string
+		for _, s := range states {
+			if s.name == primary {
+				continue
+			}
+			if s.notFound {
+				issues = append(issues, fmt.Sprintf("Model %q is not there", s.name))
+			} else if !s.ready {
+				issues = append(issues, fmt.Sprintf("Model %q is not ready: %s", s.name, s.why))
+			}
+		}
+		return issues
+	}
+
+	if agent.Spec.HarnessBacked() {
+		if !primaryState.ready {
+			return shared.Fail(agentsv1alpha1.ReasonModelNotReady, fmt.Sprintf("Model %q is not ready: %s", primary, primaryState.why)), nil
+		}
+		if issues := secondaryIssues(); len(issues) > 0 {
+			return shared.OK(fmt.Sprintf("Model %q is ready (%s)", primary, strings.Join(issues, "; "))), nil
+		}
+		return shared.OK("every Model the agent names is ready"), nil
+	}
+
+	if primaryState.ready {
+		if issues := secondaryIssues(); len(issues) > 0 {
+			return shared.OK(fmt.Sprintf("Model %q is ready (%s)", primary, strings.Join(issues, "; "))), nil
+		}
+		return shared.OK("every Model the agent names is ready"), nil
+	}
+
+	if m := agent.Spec.Runtime.Model; m != nil {
+		for _, f := range m.Fallbacks {
+			fb := strings.TrimSpace(f.Name)
+			if st, ok := byName[fb]; ok && !st.notFound && st.ready {
+				return shared.OK(fmt.Sprintf("fallback Model %q is ready while Model %q is not ready: %s", fb, primary, primaryState.why)), nil
+			}
+		}
+	}
+	return shared.Fail(agentsv1alpha1.ReasonModelNotReady, fmt.Sprintf("Model %q is not ready: %s", primary, primaryState.why)), nil
 }
 
 // toolConnections checks every ToolConnection the Agent names.

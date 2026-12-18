@@ -26,6 +26,7 @@ import {
   harnessModels,
   harnessProblem,
   modelLabel,
+  modelUnreadyMessage,
   orderedConditions,
   providerAuthModeOf,
   providerTypeOf,
@@ -147,6 +148,13 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     !chatModelList.value.some(model => model.metadata.name === modelRef.value))
   const missingFallbacks = computed(() => modelSlice.value.hasSnapshot
     ? fallbacks.value.filter(name => !chatModelList.value.some(model => model.metadata.name === name))
+    : [])
+  function fallbackStatusMessage(name: string): string {
+    if (!modelSlice.value.hasSnapshot) return ''
+    return modelUnreadyMessage(chatModelList.value.find(m => m.metadata.name === name)) ?? ''
+  }
+  const unreadyFallbacks = computed(() => modelSlice.value.hasSnapshot
+    ? fallbacks.value.filter(name => Boolean(fallbackStatusMessage(name)))
     : [])
   const availableFallbacks = computed(() => chatModelList.value.filter(model =>
     model.metadata.name !== modelRef.value && !fallbacks.value.includes(model.metadata.name)))
@@ -1217,6 +1225,8 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     modelBacked,
     missingModel,
     missingFallbacks,
+    unreadyFallbacks,
+    fallbackStatusMessage,
     availableFallbacks,
     credentialOptions,
     backgroundOptions,

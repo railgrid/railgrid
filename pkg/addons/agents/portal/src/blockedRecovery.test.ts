@@ -182,6 +182,57 @@ describe('classifyBlockedAgent', () => {
     })
   })
 
+  it('attributes ModelNotReady to the model named in the condition message instead of blaming a ready primary model', () => {
+    const ag = makeAgent({
+      name: 'claude-bot',
+      modelRef: 'claude-haiku-5-5',
+      conditions: [
+        T('IdentityReady'),
+        T('PermissionsReady'),
+        F('ModelUsable', 'ModelNotReady', 'Model "gemini-4-hydrogen" is not ready: model provider "google" is not ready'),
+        F('Ready', 'NotReady'),
+      ],
+    })
+    const store = makeStore({
+      providers: [
+        { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
+        { metadata: { name: 'google' }, spec: { type: 'google' } },
+        { metadata: { name: 'openai' }, spec: { type: 'openai' } },
+      ],
+      models: [
+        makeModel('claude-haiku-5-5', { providerRef: 'anthropic', ready: true, isDefault: true }),
+        makeModel('gemini-4-hydrogen', { providerRef: 'google', ready: false }),
+        makeModel('gpt-5', { providerRef: 'openai', ready: true }),
+      ],
+    })
+
+    const res = classifyBlockedAgent({ agent: ag, readiness: agentReadiness(ag), store })
+    expect(res).toEqual({
+      kind: 'model-not-ready',
+      modelName: 'gemini-4-hydrogen',
+      detail: 'Model "gemini-4-hydrogen" is not ready: model provider "google" is not ready',
+      settingsPath: 'models/gemini-4-hydrogen',
+      alternateReadyModels: [],
+    })
+
+    const innerModelTextAgent = makeAgent({
+      name: 'deploy-analyst',
+      modelRef: 'openai/gpt-5',
+      conditions: [
+        T('IdentityReady'),
+        T('PermissionsReady'),
+        F('ModelUsable', 'ModelNotReady', 'Provider openai failed: Model "upstream-id" is unavailable'),
+        F('Ready', 'NotReady'),
+      ],
+    })
+    const innerRes = classifyBlockedAgent({ agent: innerModelTextAgent, readiness: agentReadiness(innerModelTextAgent), store })
+    expect(innerRes).toMatchObject({
+      kind: 'model-not-ready',
+      modelName: 'openai/gpt-5',
+      settingsPath: 'models/openai%2Fgpt-5',
+    })
+  })
+
   it('waits cleanly while model catalogs settle and sanitizes "default" on failed provider snapshots', () => {
     const wsAgent = makeAgent({ name: 'workspace-assistant', modelRef: 'default' })
 

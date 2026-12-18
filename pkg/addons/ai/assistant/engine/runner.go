@@ -32,6 +32,7 @@ import (
 	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 )
 
 var (
@@ -536,16 +537,62 @@ func (r *runner) input(ctx context.Context, plan Plan) (runtime.Input, func(), e
 		}
 		in.Tools = assembled
 	}
-	if plan.Model != "" {
+	if primary := strings.TrimSpace(plan.Model); primary != "" {
 		if plan.Resolve == nil {
 			return in, closeAll, errors.New("the plan names a model and no Resolve")
 		}
-		for _, name := range append([]string{plan.Model}, plan.Fallbacks...) {
+		candidates := make([]string, 0, 1+len(plan.Fallbacks))
+		seen := make(map[string]struct{}, 1+len(plan.Fallbacks))
+		candidates = append(candidates, primary)
+		seen[primary] = struct{}{}
+		for _, raw := range plan.Fallbacks {
+			name := strings.TrimSpace(raw)
+			if name == "" {
+				continue
+			}
+			if _, ok := seen[name]; ok {
+				continue
+			}
+			seen[name] = struct{}{}
+			candidates = append(candidates, name)
+		}
+		var (
+			primaryErr        error
+			firstErr          error
+			firstErrName      string
+			firstResolvedName string
+		)
+		for i, name := range candidates {
 			settings, err := plan.Resolve(ctx, name)
 			if err != nil {
-				return in, closeAll, fmt.Errorf("model %q: %w", name, err)
+				if ctx.Err() != nil || (!errors.Is(err, resolve.ErrNotReady) && !errors.Is(err, resolve.ErrNotFound)) {
+					return in, closeAll, fmt.Errorf("model %q: %w", name, err)
+				}
+				if i == 0 {
+					primaryErr = err
+				}
+				if firstErr == nil {
+					firstErr, firstErrName = err, name
+				}
+				continue
+			}
+			if firstResolvedName == "" {
+				firstResolvedName = name
 			}
 			in.Models = append(in.Models, settings)
+		}
+		if len(in.Models) == 0 {
+			return in, closeAll, fmt.Errorf("model %q: %w", firstErrName, firstErr)
+		}
+		if primaryErr != nil && !r.resuming && !r.current().CancelRequested {
+			used := strings.TrimSpace(in.Models[0].Model)
+			if used == "" {
+				used = firstResolvedName
+			}
+			reason := strings.TrimPrefix(primaryErr.Error(), fmt.Sprintf("model %q: ", primary))
+			if nerr := r.notice(ctx, fmt.Sprintf("Model %q is unavailable (%s); using fallback %q.", primary, reason, used)); nerr != nil {
+				return in, closeAll, nerr
+			}
 		}
 	}
 	return in, closeAll, nil

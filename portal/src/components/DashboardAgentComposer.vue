@@ -57,6 +57,7 @@ import { welcomeFirstName, welcomeGreeting } from '@/agentkit/welcome'
 import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
 import { detectAIModelBrand, harnessNameForProvider, isHarnessProviderType } from '@/agentkit/modelBrand'
+import { modelUnreadyMessage } from '@/agentkit/modelReadiness'
 import {
   effectiveEffortForModel,
   isUnsupportedReasoningEffort,
@@ -172,6 +173,7 @@ const homeMenuModels = computed<AIModelMenuChoice[]>(() => {
     const effort = effectiveEffortForModel(draftReasoningEffortByModel.value, id)
     const baseline = modelCR?.spec?.reasoningEffort?.trim()
       || (harnessBacked ? edgeEntry?.defaultReasoningEffort || '' : '')
+    const unreadyMessage = modelUnreadyMessage(modelCR)
     return [{
       id,
       name: modelCR?.spec?.displayName?.trim() || edgeEntry?.displayName?.trim() || id,
@@ -182,6 +184,7 @@ const homeMenuModels = computed<AIModelMenuChoice[]>(() => {
       effort,
       effortOptions,
       resetRequired: isUnsupportedReasoningEffort(effort, effortOptions),
+      ...(unreadyMessage !== undefined ? { ready: false, statusMessage: unreadyMessage } : {}),
     }]
   })
 })

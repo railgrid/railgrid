@@ -162,4 +162,36 @@ func TestHarnessAgentAdditionalModelsSameAndMixedProviders(t *testing.T) {
 			t.Errorf("ModelUsable = %+v, want False / InvalidSpec", cond)
 		}
 	})
+
+	t.Run("remains usable when primary harness model is ready and additional/background models are not ready", func(t *testing.T) {
+		ag := &agentsv1alpha1.Agent{
+			ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid", Generation: 1},
+			Spec: agentsv1alpha1.AgentSpec{DisplayName: "Coder", Runtime: agentsv1alpha1.AgentRuntime{
+				Type: agentsv1alpha1.RuntimeHarness,
+				Harness: &agentsv1alpha1.AgentHarnessRuntime{
+					EdgeRef:    agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+					ModelRef:   agentsv1alpha1.LocalObjectReference{Name: "agy-hydrogen"},
+					Background: &agentsv1alpha1.LocalObjectReference{Name: "agy-flash"},
+					Models:     []agentsv1alpha1.LocalObjectReference{{Name: "agy-neon"}},
+				},
+			}},
+			Status: agentsv1alpha1.AgentStatus{ServiceAccount: &agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "sa"}},
+		}
+		c := fakes.Client(
+			ag,
+			readyModel("agy-hydrogen", "antigravity"),
+			unreadyModel("agy-flash", "antigravity", "flash disabled"),
+			unreadyModel("agy-neon", "antigravity", "neon disabled"),
+			agyProvider.DeepCopy(),
+			edge.DeepCopy(),
+		)
+		got, _ := reconcileAgent(t, c)
+		cond := condition(got, agentsv1alpha1.ConditionModelUsable)
+		if cond.Status != metav1.ConditionTrue {
+			t.Errorf("ModelUsable = %+v, want True", cond)
+		}
+		if ready := condition(got, agentsv1alpha1.ConditionReady); ready.Status != metav1.ConditionTrue {
+			t.Errorf("Ready = %+v, want True", ready)
+		}
+	})
 }

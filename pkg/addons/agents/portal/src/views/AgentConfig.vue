@@ -89,6 +89,8 @@ const {
   modelBacked,
   missingModel,
   missingFallbacks,
+  unreadyFallbacks,
+  fallbackStatusMessage,
   availableFallbacks,
   credentialOptions,
   backgroundOptions,
@@ -299,8 +301,8 @@ const toolTableRows = computed(() => toolConnections.value.map(connection => ({ 
         <div class="agents-setting-disclosure__body">
           <p class="agents-hint">Fallbacks are tried in order when the model does not answer at all: an outage, a rate limit, a timeout.</p>
           <div v-if="fallbacks.length" class="agents-chiprow">
-            <span v-for="(fallback, index) in fallbacks" :key="`${fallback}-${index}`" class="agents-chip">
-              {{ fallback }}{{ missingFallbacks.includes(fallback) ? ' — unavailable' : '' }}
+            <span v-for="(fallback, index) in fallbacks" :key="`${fallback}-${index}`" class="agents-chip" :title="fallbackStatusMessage(fallback) || undefined">
+              {{ fallback }}{{ missingFallbacks.includes(fallback) ? ' — unavailable' : unreadyFallbacks.includes(fallback) ? ' — not ready' : '' }}
               <button class="k-icon-action agents-chip-x" :aria-label="`Remove fallback ${fallback}`" type="button" @click="removeFallback(index)"><X :stroke-width="1.75" aria-hidden="true" /></button>
             </span>
           </div>

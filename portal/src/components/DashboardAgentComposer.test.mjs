@@ -41,6 +41,12 @@ new Function('module', 'exports', ts.transpileModule(modelBrandSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(modelBrandMod, modelBrandMod.exports)
 const { detectAIModelBrand, harnessNameForProvider, isHarnessProviderType } = modelBrandMod.exports
+const modelReadinessSource = readFileSync(new URL('../agentkit/modelReadiness.ts', import.meta.url), 'utf8')
+const modelReadinessMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(modelReadinessSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(modelReadinessMod, modelReadinessMod.exports)
+const { modelUnreadyMessage } = modelReadinessMod.exports
 const workspaceActionsSource = readFileSync(new URL('../agentkit/workspaceActions.ts', import.meta.url), 'utf8')
 const workspaceActionsMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(workspaceActionsSource, {
@@ -192,7 +198,7 @@ function mountComposer(options = {}) {
     'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal', 'X',
     'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu', 'selectWorkspaceActions', 'AINoModelsSetupCard', 'AIWelcomeCanvas', 'DashboardHomeEmptyState',
     'welcomeFirstName', 'welcomeGreeting',
-    'detectAIModelBrand', 'harnessNameForProvider', 'isHarnessProviderType',
+    'detectAIModelBrand', 'harnessNameForProvider', 'isHarnessProviderType', 'modelUnreadyMessage',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
@@ -203,7 +209,7 @@ function mountComposer(options = {}) {
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
     {}, {}, {}, {}, selectWorkspaceActions, {}, {}, {},
     welcomeFirstName, welcomeGreeting,
-    detectAIModelBrand, harnessNameForProvider, isHarnessProviderType,
+    detectAIModelBrand, harnessNameForProvider, isHarnessProviderType, modelUnreadyMessage,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
     authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
       handoffs.push({
@@ -749,4 +755,53 @@ test('Home DashboardAgentComposer refreshes on revisit, consumes one-shot warm m
   assert.equal(failedCatalog.getRetryCalls(), 1)
   await nextTick()
   assert.equal(failedCatalog.getLoadAgentsCalls(), 1)
+})
+
+test('Home DashboardAgentComposer marks unready models in homeMenuModels without hiding them', async () => {
+  const menuSFC = splitSFC('../agentkit/AIAgentModelMenu.vue')
+  assert.match(menuSFC.template, /Not ready/)
+  assert.match(menuSFC.template, /m\.ready === false/)
+
+  const mounted = mountComposer({
+    initialAgents: [{
+      name: 'claude-bot',
+      displayName: 'claude-bot',
+      runtimeType: 'Model',
+      defaultModel: 'claude-haiku-5-5',
+      models: ['claude-haiku-5-5', 'gemini-4-hydrogen'],
+    }],
+    authFetchImpl: async url => {
+      if (url.endsWith('/models')) {
+        return new Response(JSON.stringify({
+          items: [
+            {
+              metadata: { name: 'claude-haiku-5-5' },
+              spec: { displayName: 'claude-haiku-5-5', providerRef: { name: 'anthropic' }, model: 'claude-haiku-5-5' },
+              status: { conditions: [{ type: 'Ready', status: 'True' }] },
+            },
+            {
+              metadata: { name: 'gemini-4-hydrogen' },
+              spec: { displayName: 'gemini-4-hydrogen', providerRef: { name: 'google' }, model: 'gemini-4-hydrogen' },
+              status: { conditions: [{ type: 'Ready', status: 'False', message: 'provider google timed out' }] },
+            },
+          ],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/modelproviders')) {
+        return new Response(JSON.stringify({
+          items: [
+            { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
+            { metadata: { name: 'google' }, spec: { type: 'google' } },
+          ],
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  const primary = mounted.homeMenuModels.value.find(m => m.id === 'claude-haiku-5-5')
+  const fallback = mounted.homeMenuModels.value.find(m => m.id === 'gemini-4-hydrogen')
+  assert.equal(primary?.ready, undefined)
+  assert.equal(fallback?.ready, false)
+  assert.equal(fallback?.statusMessage, 'provider google timed out')
 })
