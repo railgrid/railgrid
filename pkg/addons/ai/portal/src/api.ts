@@ -22,6 +22,7 @@ import type {
   ProbeResult,
   ProviderAuthMode,
   ProviderType,
+  ProviderUsage,
   Readiness,
   Skill,
   SkillResource,
@@ -451,6 +452,19 @@ export const api = {
         }
       : {}
     return fetchVerb(kube().verbPath(PROVIDERS, name, 'test'), input)
+  },
+  // providerUsage runs the usage verb on the saved provider. Usage is an
+  // extra, never the reason a page fails: an add-on older than this portal
+  // has no such verb, so a call that does not answer is null, which the
+  // pages show as nothing at all.
+  async providerUsage(name: string): Promise<ProviderUsage | null> {
+    try {
+      const out = await callVerb<ProviderUsage>(kube().verbPath(PROVIDERS, name, 'usage'), {})
+      if (!out.ok || typeof out.result !== 'object') return null
+      return { ...out.result, supported: out.result.supported === true, windows: Array.isArray(out.result.windows) ? out.result.windows : [] }
+    } catch {
+      return null
+    }
   },
 
   // ---- models -------------------------------------------------------------
