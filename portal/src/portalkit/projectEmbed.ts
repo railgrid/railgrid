@@ -131,6 +131,19 @@ export function validateRelativeRoute(route: string): string | null {
     if (segment === '.' || segment === '..') {
       return null
     }
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(segment)
+    } catch {
+      return null
+    }
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      /[/?#\\\s\u0000-\u001f\u007f]/.test(decoded)
+    ) {
+      return null
+    }
   }
   return route
 }

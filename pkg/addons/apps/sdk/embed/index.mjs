@@ -54,6 +54,7 @@ export function connectRailgridEmbed(options = {}) {
   let state = null;
   let destroyed = false;
   let activeObserver = null;
+  let activeMeasure = null;
 
   const initListeners = new Set();
   const themeListeners = new Set();
@@ -95,6 +96,7 @@ export function connectRailgridEmbed(options = {}) {
       for (const cb of themeListeners) cb(state.theme);
       for (const cb of modeListeners) cb(state.mode);
       for (const cb of propsListeners) cb(state.props);
+      if (activeMeasure) activeMeasure();
       return;
     }
 
@@ -135,6 +137,8 @@ export function connectRailgridEmbed(options = {}) {
 
     if (activeObserver) {
       activeObserver.disconnect();
+      activeObserver = null;
+      activeMeasure = null;
     }
 
     const measure = () => {
@@ -147,11 +151,15 @@ export function connectRailgridEmbed(options = {}) {
     });
     observer.observe(target);
     activeObserver = observer;
+    activeMeasure = measure;
     if (state) measure();
 
     return () => {
       observer.disconnect();
-      if (activeObserver === observer) activeObserver = null;
+      if (activeObserver === observer) {
+        activeObserver = null;
+        activeMeasure = null;
+      }
     };
   }
 
@@ -159,7 +167,15 @@ export function connectRailgridEmbed(options = {}) {
     if (!isPlainObject(props)) {
       throw new TypeError('updateProps expects a plain JSON object');
     }
-    const serialized = JSON.stringify(props);
+    let serialized;
+    try {
+      serialized = JSON.stringify(props);
+    } catch {
+      throw new TypeError('updateProps props must be JSON-serializable');
+    }
+    if (typeof serialized !== 'string') {
+      throw new TypeError('updateProps props must be JSON-serializable');
+    }
     if (utf8ByteLength(serialized) > MAX_PROPS_BYTES) {
       throw new RangeError(`props payload exceeds ${MAX_PROPS_BYTES} bytes`);
     }

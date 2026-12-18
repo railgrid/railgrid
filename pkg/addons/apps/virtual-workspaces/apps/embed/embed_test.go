@@ -129,7 +129,8 @@ func promotedProject(name, uid, access, mode string, withManifest bool) (*appsv1
 			"values": map[string]any{"access": access},
 		},
 		"status": map[string]any{
-			"url": "https://" + name + ".apps.example.com/",
+			"phase": "Ready",
+			"url":   "https://" + name + ".apps.example.com/",
 		},
 	}}
 	inst.SetGroupVersionKind(instanceGVK)
@@ -255,5 +256,43 @@ func TestListEmbeddableProjectsFiltersAndZeroLeakage(t *testing.T) {
 	}
 	if resp.Items[2].ProjectName != "zeta-draft" || resp.Items[2].Promoted {
 		t.Fatalf("unexpected draft item: %+v", resp.Items[2])
+	}
+}
+
+func TestGetProjectEmbedNotReadyPendingInstanceAndDisplayNameFallback(t *testing.T) {
+	p, inst := promotedProject("unnamed", "uid-u", "public", "public", false)
+	p.Spec.DisplayName = ""
+	_ = unstructured.SetNestedField(inst.Object, "Pending", "status", "phase")
+	c := newFakeClient(p, inst)
+	tbl := New(Options{Reviewer: fakeReviewer{fn: func(authorizationv1.ResourceAttributes) (bool, error) {
+		return true, nil
+	}}}).Table()
+
+	status, env := callVerb(t, tbl, c, verbs.ProjectsResource, "unnamed", "embed", "")
+	if status != http.StatusOK || env.Error != nil {
+		t.Fatalf("unexpected status %d %+v", status, env.Error)
+	}
+	var got ProjectEmbedResponse
+	if err := json.Unmarshal(env.Result, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Promoted || !got.AccessAllowed || got.Ready || got.URL != "" || got.Origin != "" {
+		t.Fatalf("pending instance must not report ready or URL: %+v", got)
+	}
+	if got.DisplayName != "unnamed" {
+		t.Fatalf("expected displayName fallback to p.Name, got %q", got.DisplayName)
+	}
+}
+
+func TestListEmbeddableProjectsPropagatesReviewerError(t *testing.T) {
+	p, inst := promotedProject("alpha", "uid-a", "public", "public", false)
+	c := newFakeClient(p, inst)
+	tbl := New(Options{Reviewer: fakeReviewer{fn: func(authorizationv1.ResourceAttributes) (bool, error) {
+		return false, errors.New("sar unavailable")
+	}}}).Table()
+
+	status, env := callVerb(t, tbl, c, verbs.StudiosResource, "default", "embeddable-projects", "")
+	if status == http.StatusOK || env.Error == nil {
+		t.Fatalf("expected error response when reviewer fails, got %d %+v", status, env)
 	}
 }

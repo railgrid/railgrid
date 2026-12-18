@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -262,6 +263,18 @@ func ValidateRoute(route string) error {
 		if seg == "." || seg == ".." {
 			return errors.New("route cannot contain '.' or '..' segments")
 		}
+		decoded, err := url.PathUnescape(seg)
+		if err != nil {
+			return errors.New("route contains invalid percent-encoding")
+		}
+		if decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\?#") {
+			return errors.New("route cannot contain encoded traversal or delimiter characters")
+		}
+		for _, r := range decoded {
+			if unicode.IsSpace(r) || unicode.IsControl(r) {
+				return errors.New("route cannot contain encoded whitespace or control characters")
+			}
+		}
 	}
 	return nil
 }
@@ -421,7 +434,10 @@ func asNumber(raw any) (float64, int64, bool, error) {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return 0, 0, false, errors.New("invalid number")
 		}
-		if math.Trunc(v) == v && v >= math.MinInt64 && v <= math.MaxInt64 {
+		// float64(math.MaxInt64) rounds up to 2^63 (9223372036854775808.0),
+		// which overflows int64 to MinInt64 if cast directly.
+		const maxExactInt64Float = 9223372036854775808.0
+		if math.Trunc(v) == v && v >= math.MinInt64 && v < maxExactInt64Float {
 			return v, int64(v), true, nil
 		}
 		return v, 0, false, nil
