@@ -31,19 +31,30 @@ function switchAccount() {
     class="route-context-screen fixed inset-0 z-[2147483000] bg-surface text-text-primary"
     aria-busy="true"
   >
-    <div class="route-context-screen__backdrop ambient-haze flex h-full w-full flex-col items-center justify-center px-6">
+    <div class="route-context-screen__backdrop flex h-full w-full flex-col items-center justify-center px-6">
       <div class="route-context-screen__content" role="status" aria-live="polite">
-        <svg class="route-context-screen__mark ambient-haze__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <svg class="route-context-screen__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <defs>
             <linearGradient :id="markGradientId" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
-              <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
+              <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.32" />
+              <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.14" />
             </linearGradient>
           </defs>
           <path
+            class="route-context-screen__track"
             d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
             fill="none"
             :stroke="`url(#${markGradientId})`"
+            stroke-width="2.25"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <path
+            class="route-context-screen__trace"
+            d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
+            pathLength="100"
+            fill="none"
+            stroke="var(--color-accent)"
             stroke-width="2.5"
             stroke-linecap="round"
             stroke-linejoin="round"
@@ -76,11 +87,6 @@ function switchAccount() {
   inset: 0;
   z-index: 2147483000;
 }
-.route-context-screen__backdrop {
-  --rg-haze-y: 30%;
-  --rg-haze-secondary-y: 37%;
-  --rg-haze-core-y: 28%;
-}
 .route-context-screen__content {
   display: flex;
   flex-direction: column;
@@ -93,27 +99,78 @@ function switchAccount() {
   height: 36px;
   animation: rg-route-mark-breathe 2.4s ease-in-out infinite;
 }
+.route-context-screen__trace {
+  stroke-dasharray: 30 70;
+  stroke-dashoffset: 0;
+  animation: rg-route-mark-trace 1.6s linear infinite;
+}
 .route-context-screen__label {
   font-size: 13px;
   line-height: 1.4;
-  color: var(--color-text-secondary);
   letter-spacing: 0.005em;
+  color: var(--color-text-secondary);
+}
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .route-context-screen__label {
+    background-image: linear-gradient(
+      90deg,
+      var(--color-text-secondary) 0%,
+      var(--color-text-secondary) 40%,
+      var(--color-text-primary) 50%,
+      var(--color-text-secondary) 60%,
+      var(--color-text-secondary) 100%
+    );
+    background-size: 260% 100%;
+    background-position: 100% 0;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: rg-route-label-shimmer 2.2s ease-in-out infinite;
+  }
 }
 @keyframes rg-route-mark-breathe {
-  0%, 100% { opacity: 0.72; transform: scale(0.98); }
-  50% { opacity: 1; transform: scale(1.03); }
+  0%, 100% { transform: scale(0.97); }
+  50% { transform: scale(1.03); }
+}
+@keyframes rg-route-mark-trace {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: 100; }
+}
+@keyframes rg-route-label-shimmer {
+  0% { background-position: 100% 0; }
+  75%, 100% { background-position: 0% 0; }
+}
+@media (forced-colors: active) {
+  .route-context-screen__label {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .route-context-screen__mark {
-    animation: none;
-    opacity: 0.92;
+    animation: none !important;
     transform: none;
+  }
+  .route-context-screen__trace {
+    animation: none !important;
+    stroke-dasharray: none;
+    stroke-dashoffset: 0;
+    opacity: 0.85;
+  }
+  .route-context-screen__label {
+    animation: none !important;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+    color: var(--color-text-secondary);
   }
 }
 </style>
 
 <style>
-html.is-tab-hidden .route-context-screen__mark {
+html.is-tab-hidden .route-context-screen__mark,
+html.is-tab-hidden .route-context-screen__trace,
+html.is-tab-hidden .route-context-screen__label {
   animation-play-state: paused;
 }
 </style>
