@@ -179,6 +179,14 @@ metering's workspace (`status.metering.workspacePath`) with the kubeconfig in
 development set and a template. The Price goes on the Plan object of that
 environment (`spec.subscription.priceID`).
 
+A custom add-on (PlatformAddon `spec.custom`) reports its usage like a
+first-party one, but its API group is not one the operator meters. Name it in
+`spec.metering.additionalGroups` so that its creates and deletes reach the
+enforcement webhook, where its MeteringConfigs apply the Plans' Hard limits,
+and its requests count towards `request_cost_rpm`. Changing the list rolls the
+kcp shards. A meter shows on an Organization's billing page only once its
+Plan has a limit for it.
+
 The controller ignores events of the other Stripe mode, so a sandbox payment
 cannot change a production Organization.
 

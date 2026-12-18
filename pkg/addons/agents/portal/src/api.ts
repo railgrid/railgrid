@@ -26,7 +26,7 @@ import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import type { AgentTemplate } from './agent-template'
 import type {
-  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, InboxItem, Item, LinuxServer, Model, ModelProvider,
+  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
   Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, Skill, SkillResourceRange, ToolConnection, Trigger,
   TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, RailgridContext,
 } from './types'
@@ -322,6 +322,21 @@ export class ApiClient {
   }
 
   runAgent = (name: string, body: RunAgentInput) => this.verb<RunVerbResult>('agents', name, 'run', { body })
+
+  // providerUsage asks the AI add-on's usage verb how much of a provider's
+  // allowance is left. It feeds a hint, never a failure: a member who may not
+  // use the verb (403), an add-on without it, or a provider that reports
+  // nothing is null, and the chat shows nothing.
+  providerUsage = async (name: string): Promise<ProviderUsage | null> => {
+    try {
+      const out = await this.verb<{ result?: ProviderUsage }>('modelproviders', name, 'usage', { body: { input: {} } })
+      const result = out.result
+      if (!result || typeof result !== 'object' || result.supported !== true || !Array.isArray(result.windows)) return null
+      return result
+    } catch {
+      return null
+    }
+  }
 
   // waitRun answers the Run once it ended or waits on a person, or as it is
   // after timeoutSeconds (the server's default 60, at most 300).

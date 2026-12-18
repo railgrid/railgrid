@@ -1,9 +1,28 @@
 export type RunFailurePhase = 'failed' | 'aborted' | 'interrupted'
 export type FailureRecoveryTarget = 'agent-config' | 'model-connections'
 
+/**
+ * When a failure says the provider takes the request again. The backend closes
+ * a provider's failure with "; retry after <RFC 3339, UTC>"; this is that time
+ * and how to introduce it.
+ */
+export interface RunFailureRetry {
+  /** The earliest complete time the message names, RFC 3339. */
+  time: string
+  /**
+   * What the line says before the time: nothing when the title already says
+   * the allowance is spent, that it is spent, or only that the provider asked
+   * to wait.
+   */
+  lead: 'none' | 'allowance' | 'provider'
+  /** Several models were tried and they name different times. */
+  several: boolean
+}
+
 export interface RunFailurePresentation {
   title: string
   summary: string
+  retry?: RunFailureRetry
   recovery?: {
     label: string
     target: FailureRecoveryTarget
@@ -14,6 +33,75 @@ const MAX_DIAGNOSTIC_LENGTH = 4_000
 const HARNESS_START_404_PREFIX = 'starting the harness turn: runner HTTP 404:'
 const HARNESS_START_SERVER_ERROR = /^starting the harness turn: runner HTTP 5[0-9]{2}:/
 const EDGE_SERVICE_GROUP = 'edges.railgrid.ai'
+
+const RETRY_AFTER = /; retry after (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)/g
+// A Run keeps 2048 bytes of a failure, so the last phrase may be cut anywhere
+// in its time. That one is not a time to show, and not words to quote either.
+const CLIPPED_RETRY_AFTER = /; retry after [\dT:-]*(?:…|\.{3})?\s*$/
+
+/**
+ * retryAfterTimes is every complete retry time a failure names, earliest
+ * first, each once. One closes each model's failure when fallbacks were tried.
+ */
+export function retryAfterTimes(diagnostic: string): string[] {
+  const times = new Map<number, string>()
+  for (const match of diagnostic.matchAll(RETRY_AFTER)) {
+    const ms = Date.parse(match[1])
+    if (Number.isFinite(ms) && !times.has(ms)) times.set(ms, match[1])
+  }
+  return [...times.entries()].sort((a, b) => a[0] - b[0]).map(entry => entry[1])
+}
+
+/** stripRetryAfter is the failure's own words, without the retry phrases. */
+export function stripRetryAfter(diagnostic: string): string {
+  return diagnostic.replace(RETRY_AFTER, '').replace(CLIPPED_RETRY_AFTER, '')
+}
+
+/** formatWait is a span in at most two units: "3h 12m", "2d 4h", "40m". */
+export function formatWait(ms: number): string {
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 1) return 'less than a minute'
+  const days = Math.floor(minutes / 1440)
+  const hours = Math.floor((minutes % 1440) / 60)
+  const rest = minutes % 60
+  if (days > 0) return hours ? `${days}d ${hours}h` : `${days}d`
+  if (hours > 0) return rest ? `${hours}h ${rest}m` : `${hours}h`
+  return `${rest}m`
+}
+
+function clockTime(ms: number, nowMs: number, options: { locale?: string; timeZone?: string }): string {
+  const zone = options.timeZone ? { timeZone: options.timeZone } : {}
+  const format = (value: number, parts: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat(options.locale, { ...parts, ...zone }).format(new Date(value))
+  const day: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'numeric', day: 'numeric' }
+  const time: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' }
+  try {
+    // The day is named only when it is not today.
+    return format(ms, day) === format(nowMs, day) ? format(ms, time) : format(ms, { month: 'short', day: 'numeric', ...time })
+  } catch {
+    return new Date(ms).toISOString().slice(11, 16) + ' UTC'
+  }
+}
+
+/**
+ * retryAfterLine is the plain sentence for a failure's retry time at nowMs:
+ * the local clock time and how long that is from now. A time that has passed
+ * is "now", never a negative wait. Locale and time zone are the browser's
+ * unless given.
+ */
+export function retryAfterLine(retry: RunFailureRetry, nowMs: number, options: { locale?: string; timeZone?: string } = {}): string {
+  const ms = Date.parse(retry.time)
+  if (!Number.isFinite(ms)) return ''
+  if (ms <= nowMs) {
+    const again = 'It should be available again now.'
+    return retry.lead === 'allowance' ? `The model’s allowance was spent. ${again}` : again
+  }
+  const when = `${clockTime(ms, nowMs, options)} (in ${formatWait(ms - nowMs)})`
+  if (retry.lead === 'provider') return `The provider asked to retry after ${when}.`
+  const back = retry.several ? `The first model is back at ${when}.` : `It is back at ${when}.`
+  if (retry.lead === 'none') return back
+  return `${retry.several ? 'The models’ allowances are spent.' : 'The model’s allowance is spent.'} ${back}`
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
@@ -150,6 +238,26 @@ export function runFailurePresentation(phase: RunFailurePhase, diagnostic: strin
   // A rate limit or a quota setting is not this: those keep the generic
   // failure, which quotes the error.
   const outOfCredits = /\bHTTP 402\b|\b402\b.{0,40}(?:payment|credit)|(?:insufficient|out of|no)\s+(?:[\w-]+\s+){0,3}(?:credits?|balance)\b|\bcredit balance\b.{0,20}\btoo low\b|insufficient_quota|payment required/i.test(diagnostic)
+  // A failure that says when to retry closes each model's words with the
+  // time. The time is shown as its own line (retryAfterLine); the phrase stays
+  // in the technical details and out of the sentence a person reads. With
+  // fallbacks there is one time per model and the run goes on as soon as any
+  // model answers, so the earliest is the one to wait for.
+  const times = retryAfterTimes(diagnostic)
+  const retryAt = (lead: RunFailureRetry['lead']): { retry?: RunFailureRetry } =>
+    times.length ? { retry: { time: times[0], lead, several: times.length > 1 } } : {}
+  const allowance = outOfCredits || /\b429\b|rate[ _-]?limit|too many requests|quota|allowance|resource_exhausted/i.test(diagnostic)
+  const waitLead: RunFailureRetry['lead'] = allowance ? 'allowance' : 'provider'
+
+  // Credits do not come back by themselves; an allowance with a time does.
+  if (outOfCredits && times.length) {
+    return {
+      title: 'The model’s allowance is spent',
+      summary: 'The model provider refused this run because the allowance behind the model connection is spent. Retry from where it failed once it is back, or choose another model.',
+      recovery: { label: 'Review model connections', target: 'model-connections' },
+      ...retryAt('none'),
+    }
+  }
   if (outOfCredits) {
     return {
       title: 'The model is out of credits',
@@ -165,6 +273,7 @@ export function runFailurePresentation(phase: RunFailurePhase, diagnostic: strin
       title: 'The model rejected a reasoning setting',
       summary: 'This model does not accept a reasoning setting sent with the run. Choose a compatible model or share the technical details with a workspace administrator.',
       recovery: { label: 'Review model selection', target: 'agent-config' },
+      ...retryAt(waitLead),
     }
   }
 
@@ -177,6 +286,7 @@ export function runFailurePresentation(phase: RunFailurePhase, diagnostic: strin
       title: 'The model connection could not authenticate',
       summary: 'The provider did not accept the configured access. Review the model connection before starting another run.',
       recovery: { label: 'Review model connections', target: 'model-connections' },
+      ...retryAt(waitLead),
     }
   }
 
@@ -186,15 +296,17 @@ export function runFailurePresentation(phase: RunFailurePhase, diagnostic: strin
       title: 'The model rejected this request',
       summary: 'Review the agent’s model and request settings, then inspect the technical details before starting another run.',
       recovery: { label: 'Review agent settings', target: 'agent-config' },
+      ...retryAt(waitLead),
     }
   }
 
   // Say what failed: a reader should not have to find the error in the
   // run's details to learn the cause.
-  const reason = technicalDiagnosticExcerpt(diagnostic.split('\n')[0]?.trim() ?? '', 240).text
+  const reason = technicalDiagnosticExcerpt(stripRetryAfter(diagnostic.split('\n')[0] ?? '').trim(), 240).text
   return {
     title: 'Run failed',
     summary: reason ? `The run stopped with: ${reason}` : 'Review the run details for more information.',
+    ...retryAt(waitLead),
   }
 }
 

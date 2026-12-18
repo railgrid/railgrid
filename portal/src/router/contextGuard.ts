@@ -19,7 +19,9 @@ export function installContextGuard(router: Router): void {
     context.invalidate()
     context.destination = committed.fullPath
     const scope = parsePortalScope(committed.path)
-    if (scope && !committed.meta.public && useAuthStore().token) void context.resolve(scope, true)
+    if (scope && !committed.meta.public && useAuthStore().token) {
+      void context.resolve(scope, true, { warmDashboard: committed.name === 'dashboard' })
+    }
     else useAuthStore().setClusterName(null)
   }
 
@@ -54,7 +56,7 @@ export function installContextGuard(router: Router): void {
     context.invalidate()
     context.destination = to.fullPath
     const scope = parsePortalScope(to.path)
-    if (scope && !to.meta.public) void context.resolve(scope, true)
+    if (scope && !to.meta.public) void context.resolve(scope, true, { warmDashboard: to.name === 'dashboard' })
   })
   router.beforeEach(async (to) => {
     // Old settings entry links retain the workspace in the committed URL.
@@ -138,7 +140,11 @@ export function installContextGuard(router: Router): void {
         return { name: 'organizations' }
       }
     }
-    if (scope && !to.meta.public) return await context.resolve(scope) && current() ? undefined : false
+    if (scope && !to.meta.public) {
+      return await context.resolve(scope, false, { warmDashboard: to.name === 'dashboard' }) && current()
+        ? undefined
+        : false
+    }
     // Unscoped destinations release their loading gate in afterEach.
   })
 }

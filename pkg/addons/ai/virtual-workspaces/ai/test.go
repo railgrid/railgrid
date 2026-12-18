@@ -113,22 +113,21 @@ var statusFor = map[string]int{
 	"unavailable":       http.StatusServiceUnavailable,
 }
 
-func (s *Server) serveTest(w http.ResponseWriter, r *http.Request, req virtualworkspace.Request) {
+// serveVerb answers one call of a verb on the object of kind req names, in
+// the envelope every verb answers in. run reads the verb's input and does its
+// work, bounded by testTimeout; what it returns is the result, or the error
+// with the status its code maps to.
+func (s *Server) serveVerb(w http.ResponseWriter, r *http.Request, req virtualworkspace.Request, kind string, run func(ctx context.Context) (any, *verbError)) {
 	id := strings.TrimSpace(r.Header.Get("X-Request-ID"))
 	if id == "" || len(id) > 160 {
 		id = rand.Text()
 	}
 	env := envelope{RequestID: id, Addon: aiv1alpha1.Owner, Verb: req.Verb, ResourceRef: resourceRef{
-		APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider", Resource: req.Resource, Name: req.Name,
+		APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: kind, Resource: req.Resource, Name: req.Name,
 	}}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Request-ID", id)
-	fail := func(verr *verbError) {
-		env.Error = verr
-		w.WriteHeader(statusFor[verr.Code])
-		_ = json.NewEncoder(w).Encode(env)
-	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		env.Error = &verbError{Code: "method_not_allowed", Message: "a verb is a POST"}
@@ -136,20 +135,35 @@ func (s *Server) serveTest(w http.ResponseWriter, r *http.Request, req virtualwo
 		_ = json.NewEncoder(w).Encode(env)
 		return
 	}
-	input, err := readInput(w, r)
-	if err != nil {
-		fail(&verbError{Code: "invalid_input", Message: err.Error()})
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), testTimeout)
 	defer cancel()
-	result, verr := s.test(ctx, r, req, input)
+	result, verr := run(ctx)
 	if verr != nil {
-		fail(verr)
+		env.Error = verr
+		code := statusFor[verr.Code]
+		if code == 0 {
+			code = http.StatusBadRequest
+		}
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(env)
 		return
 	}
 	env.Result, _ = json.Marshal(result)
 	_ = json.NewEncoder(w).Encode(env)
+}
+
+func (s *Server) serveTest(w http.ResponseWriter, r *http.Request, req virtualworkspace.Request) {
+	s.serveVerb(w, r, req, "ModelProvider", func(ctx context.Context) (any, *verbError) {
+		input, err := readInput(w, r)
+		if err != nil {
+			return nil, &verbError{Code: "invalid_input", Message: err.Error()}
+		}
+		result, verr := s.test(ctx, r, req, input)
+		if verr != nil {
+			return nil, verr
+		}
+		return result, nil
+	})
 }
 
 // readInput reads exactly {"input": TestInput}: an unknown member is a

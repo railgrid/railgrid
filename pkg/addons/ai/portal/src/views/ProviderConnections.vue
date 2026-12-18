@@ -12,11 +12,14 @@ import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { Plus } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
+import { useReactiveTimestampNow } from '@portal/portalkit/timestampClock'
 import { api, errorMessage } from '../api'
+import ProviderUsageCell from '../components/ProviderUsageCell.vue'
 import { presetFor } from '../conn-defs'
+import { mayReportUsage } from '../provider-usage'
 import { addonHref } from '../links'
-import { isHarness, PROVIDER_TYPE_LABELS, type ModelProvider } from '../types'
+import { isHarness, PROVIDER_TYPE_LABELS, type ModelProvider, type ProviderUsage } from '../types'
 import { useRead } from '../useRead'
 
 const emit = defineEmits<{ navigate: [subPath: string] }>()
@@ -42,6 +45,22 @@ function statusTone(provider: ModelProvider): 'success' | 'danger' | 'muted' {
   return provider.ready === true ? 'success' : provider.ready === false ? 'danger' : 'muted'
 }
 
+// Usage is asked once per provider, by the row's cell when it is first shown
+// and only for a ready provider of a type that can report it; an answer is kept for as long as
+// the list is open. null is "nothing to show", which a failed call is too.
+const usage = reactive<Record<string, ProviderUsage | null>>({})
+const usageAsked = new Set<string>()
+const usageKey = (provider: ModelProvider) => provider.uid ?? provider.name
+async function requestUsage(provider: ModelProvider) {
+  const key = usageKey(provider)
+  if (usageAsked.has(key)) return
+  usageAsked.add(key)
+  usage[key] = await api.providerUsage(provider.name)
+}
+// "in 3h" moves on without asking again: the kit's clock, read every half minute.
+const clock = useReactiveTimestampNow()
+const now = computed(() => Math.floor(clock.value / 30_000) * 30_000)
+
 const rows = computed(() => (providers.value.value ?? []).map(provider => ({
   id: provider.name,
   name: provider.name,
@@ -52,6 +71,7 @@ const rows = computed(() => (providers.value.value ?? []).map(provider => ({
   status: statusLabel(provider),
   statusTone: statusTone(provider),
   harness: isHarness(provider.type),
+  reportsUsage: provider.ready === true && mayReportUsage(provider.type),
   provider,
 })))
 const asProvider = (row: Record<string, unknown>): ModelProvider => row.provider as ModelProvider
@@ -104,7 +124,7 @@ async function remove(provider: ModelProvider) {
     <FirstRunGuide v-if="showFirstRun && !providers.error.value" title="Add provider access or a harness identity" description="Connect an API provider to add chat models, or add a Claude Code, Codex, or Antigravity identity for an agent running on an edge machine." :actions-visible="false" :steps="[]" />
     <ResourceTable
       v-else
-      :columns="[{ key: 'name', label: 'Name', primary: true, sortable: true }, { key: 'type', label: 'Type', sortable: true }, { key: 'endpoint', label: 'Endpoint / machine', sortable: true }, { key: 'modelCount', label: 'Models', sortable: true }, { key: 'status', label: 'Readiness', sortable: true }, { key: 'actions', label: '', ariaLabel: 'Actions', align: 'end' }]"
+      :columns="[{ key: 'name', label: 'Name', primary: true, sortable: true }, { key: 'type', label: 'Type', sortable: true }, { key: 'endpoint', label: 'Endpoint / machine', sortable: true }, { key: 'modelCount', label: 'Models', sortable: true }, { key: 'usage', label: 'Usage' }, { key: 'status', label: 'Readiness', sortable: true }, { key: 'actions', label: '', ariaLabel: 'Actions', align: 'end' }]"
       :rows="rows"
       row-key="id"
       aria-label="Provider connections and harness identities"
@@ -129,6 +149,10 @@ async function remove(provider: ModelProvider) {
       <template #modelCount="{ row }">
         <template v-if="row.modelCount === null">—</template>
         <template v-else>{{ row.modelCount }} model{{ row.modelCount === 1 ? '' : 's' }} <span class="ai-muted">· {{ row.discovered }} available</span></template>
+      </template>
+      <template #usage="{ row }">
+        <ProviderUsageCell v-if="row.reportsUsage" :usage="usage[usageKey(asProvider(row))]" :now="now" @request="requestUsage(asProvider(row))" />
+        <span v-else class="ai-muted">—</span>
       </template>
       <template #status="{ row }">
         <StatusBadge :status="String(row.status)" :tone="row.statusTone as 'success' | 'danger' | 'muted'" :title="asProvider(row).message || ''" />

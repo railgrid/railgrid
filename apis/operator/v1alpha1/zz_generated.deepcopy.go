@@ -789,6 +789,11 @@ func (in *PlatformMetering) DeepCopyInto(out *PlatformMetering) {
 		*out = new(MeteringBilling)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.AdditionalGroups != nil {
+		in, out := &in.AdditionalGroups, &out.AdditionalGroups
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	in.Resources.DeepCopyInto(&out.Resources)
 	if in.ExtraArgs != nil {
 		in, out := &in.ExtraArgs, &out.ExtraArgs

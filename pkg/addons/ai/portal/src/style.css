@@ -50,6 +50,18 @@ railgrid-addon-ai .ai-facts dt { color: var(--color-text-secondary); }
 railgrid-addon-ai .ai-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 560px) { railgrid-addon-ai .ai-facts > div { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
 
+/* Provider usage */
+railgrid-addon-ai .ai-warning { color: var(--color-warning); }
+railgrid-addon-ai .ai-usage { display: grid; gap: 16px; min-width: 0; }
+railgrid-addon-ai .ai-usage__window { display: grid; gap: 8px; min-width: 0; }
+railgrid-addon-ai .ai-usage__head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+railgrid-addon-ai .ai-usage__name { font-size: 13px; font-weight: 600; }
+railgrid-addon-ai .ai-usage__figures { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-variant-numeric: tabular-nums; }
+railgrid-addon-ai .ai-usage__amount { font-size: 12px; color: var(--color-text-secondary); }
+railgrid-addon-ai .ai-usage__headline { font-size: 13px; font-weight: 600; }
+railgrid-addon-ai .ai-usage__meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+railgrid-addon-ai .ai-usage-cell { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
 /* Detail pages */
 railgrid-addon-ai .ai-detail { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 railgrid-addon-ai .ai-detail__sections { display: grid; gap: 16px; min-width: 0; }

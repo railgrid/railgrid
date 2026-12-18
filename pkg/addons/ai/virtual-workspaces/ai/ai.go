@@ -15,9 +15,10 @@ limitations under the License.
 */
 
 // Package ai is the virtual workspace kcp forwards the ai add-on's API to:
-// its verb, the workspace's mcp resource and the add-on's micro-frontend.
+// its verbs, the workspace's mcp resource and the add-on's micro-frontend.
 //
 //	a verb      /clusters/{id}/apis/ai.railgrid.ai/v1alpha1/modelproviders/{name}/test
+//	a verb      /clusters/{id}/apis/ai.railgrid.ai/v1alpha1/modelproviders/{name}/usage
 //	a resource  /clusters/{id}/apis/ai.railgrid.ai/v1alpha1/mcp
 //
 // The add-on's server (sdk/virtualworkspace) has decided who the caller is
@@ -47,7 +48,7 @@ const Name = "ai"
 // rather than a verb on one object.
 const ResourceMCP = "mcp"
 
-// ModelProvidersResource is the resource the test verb is on.
+// ModelProvidersResource is the resource the test and usage verbs are on.
 const ModelProvidersResource = "modelproviders"
 
 // ToolConnectionsResource is the resource the oauth verb is on.
@@ -55,6 +56,9 @@ const ToolConnectionsResource = "toolconnections"
 
 // TestVerb tries a provider's credential.
 const TestVerb = "test"
+
+// UsageVerb asks a provider how much of its credential's allowance is left.
+const UsageVerb = "usage"
 
 // OAuthVerb discovers, exchanges, checks status of, and disconnects OAuth
 // grants on a ToolConnection.
@@ -64,7 +68,7 @@ const OAuthVerb = "oauth"
 // "<resource>/<verb>" entry for each (verbs_test.go at the add-on's root keeps
 // them equal).
 var served = map[string][]string{
-	ModelProvidersResource:  {TestVerb},
+	ModelProvidersResource:  {TestVerb, UsageVerb},
 	ToolConnectionsResource: {OAuthVerb},
 }
 
@@ -96,13 +100,16 @@ type Options struct {
 	Workspaces Workspaces
 	// Probe lists a provider's models; nil is probe.Models.
 	Probe Prober
+	// Usage asks a provider for its credential's allowance; nil is
+	// probe.AskUsage.
+	Usage UsageProber
 	// HTTPClient is used for Remote MCP OAuth discovery and token exchange;
 	// nil builds mcpconnect.NewHTTPClient(AllowPrivateEndpoints).
 	HTTPClient *http.Client
 	// ConsoleURL is the console's public origin used to derive the OAuth
 	// callback URL (/addons/ai/oauth-callback).
 	ConsoleURL string
-	// AllowPrivateEndpoints lets the test and oauth verbs dial loopback and
+	// AllowPrivateEndpoints lets the test, usage and oauth verbs dial loopback and
 	// private addresses (probe.EnvAllowPrivateEndpoints); link-local never.
 	AllowPrivateEndpoints bool
 	// MCP answers the workspace's mcp resource.
@@ -157,6 +164,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case !req.IsResource() && req.Resource == ModelProvidersResource && req.Verb == TestVerb && req.Tail == "":
 		s.serveTest(w, r, req)
+	case !req.IsResource() && req.Resource == ModelProvidersResource && req.Verb == UsageVerb && req.Tail == "":
+		s.serveUsage(w, r, req)
 	case !req.IsResource() && req.Resource == ToolConnectionsResource && req.Verb == OAuthVerb && req.Tail == "":
 		s.serveToolConnectionOAuth(w, r, req)
 	case req.IsResource() && req.Resource == ResourceMCP && s.opts.MCP != nil:

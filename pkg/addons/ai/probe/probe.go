@@ -17,7 +17,8 @@ limitations under the License.
 // Package probe answers the two questions about a ModelProvider: does its
 // Secret hold a credential of the right shape (Credential), and which models
 // does the provider serve with it (Models). The reconciler and the test verb
-// both ask, and must get the same answer.
+// both ask, and must get the same answer. The usage verb asks a third: how
+// much of the credential's allowance is left (AskUsage).
 //
 // A credential is never logged, never put in an error, and an error never
 // carries what the provider answered: a provider may echo the request, and
@@ -271,16 +272,57 @@ func googleModels(ctx context.Context, client *http.Client, endpoint, credential
 // get is one GET of endpoint/suffix, decoded into out. Its error names the
 // address and the status, never the body.
 func get(ctx context.Context, client *http.Client, endpoint, suffix string, query url.Values, headers map[string]string, out any) error {
+	where, raw, err := fetch(ctx, client, endpoint, suffix, query, headers)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("%s answered with something that is not the model listing", where)
+	}
+	return nil
+}
+
+// statusError is a provider's answer with a status other than 200: the
+// address and the status, never the body.
+type statusError struct {
+	where  string
+	status int
+	text   string
+}
+
+func (e *statusError) Error() string {
+	switch e.status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Sprintf("%s answered %s; check the key", e.where, e.text)
+	case http.StatusNotFound:
+		return fmt.Sprintf("%s answered %s; check the base URL", e.where, e.text)
+	case http.StatusPaymentRequired:
+		return fmt.Sprintf("%s answered %s: %s", e.where, e.text, ErrAllowanceSpent)
+	}
+	return fmt.Sprintf("%s answered %s", e.where, e.text)
+}
+
+func (e *statusError) Unwrap() error {
+	if e.status == http.StatusPaymentRequired {
+		return ErrAllowanceSpent
+	}
+	return nil
+}
+
+// fetch is one GET of endpoint/suffix: the body of a 200, bounded, and how
+// to name the request in an error. Its error names the address and the
+// status, never the body.
+func fetch(ctx context.Context, client *http.Client, endpoint, suffix string, query url.Values, headers map[string]string) (where string, raw []byte, err error) {
 	u, err := url.Parse(strings.TrimSpace(endpoint))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("base URL %q is not an absolute http(s) URL", endpoint)
+		return "", nil, fmt.Errorf("base URL %q is not an absolute http(s) URL", endpoint)
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/" + suffix
 	u.RawPath, u.RawQuery, u.Fragment = "", query.Encode(), ""
-	where := "GET " + u.Scheme + "://" + u.Host + u.Path
+	where = "GET " + u.Scheme + "://" + u.Host + u.Path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return fmt.Errorf("%s: %w", where, err)
+		return where, nil, fmt.Errorf("%s: %w", where, err)
 	}
 	req.Header.Set("Accept", "application/json")
 	for name, value := range headers {
@@ -290,30 +332,18 @@ func get(ctx context.Context, client *http.Client, endpoint, suffix string, quer
 	if err != nil {
 		// The URL in a transport error is the one above, which carries no
 		// credential: every credential travels in a header.
-		return fmt.Errorf("%s: %w", where, errors.Unwrap(err))
+		return where, nil, fmt.Errorf("%s: %w", where, errors.Unwrap(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		hint := ""
-		switch resp.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden:
-			hint = "; check the key"
-		case http.StatusNotFound:
-			hint = "; check the base URL"
-		case http.StatusPaymentRequired:
-			return fmt.Errorf("%s answered %s: %w", where, resp.Status, ErrAllowanceSpent)
-		}
-		return fmt.Errorf("%s answered %s%s", where, resp.Status, hint)
+		return where, nil, &statusError{where: where, status: resp.StatusCode, text: resp.Status}
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	raw, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return fmt.Errorf("%s: reading the answer: %w", where, err)
+		return where, nil, fmt.Errorf("%s: reading the answer: %w", where, err)
 	}
 	if len(raw) > maxResponseBytes {
-		return fmt.Errorf("%s answered with more than %d bytes", where, maxResponseBytes)
+		return where, nil, fmt.Errorf("%s answered with more than %d bytes", where, maxResponseBytes)
 	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("%s answered with something that is not the model listing", where)
-	}
-	return nil
+	return where, raw, nil
 }

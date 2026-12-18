@@ -729,6 +729,23 @@ spec:
                   audit backend. Unset, there is no metering: Organizations have no
                   Account, nothing is counted or limited, and nothing is sold.
                 properties:
+                  additionalGroups:
+                    description: |-
+                      AdditionalGroups are API groups, beyond those of the first-party
+                      add-ons, whose creates and deletes go through metering's enforcement
+                      webhook and whose requests are audited for request cost: the groups
+                      of custom add-ons (PlatformAddon spec.custom) that report usage. A
+                      group here is metered like a first-party one; which of its kinds
+                      count is still said by the MeteringConfigs in metering's workspace.
+                      Changing the list rolls the kcp shards, which read it at start.
+                    items:
+                      maxLength: 253
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: set
                   billing:
                     description: |-
                       Billing turns on selling plans through Stripe. Unset, plans limit

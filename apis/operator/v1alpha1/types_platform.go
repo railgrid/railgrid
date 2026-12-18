@@ -234,6 +234,22 @@ type PlatformMetering struct {
 	// +optional
 	Billing *MeteringBilling `json:"billing,omitempty"`
 
+	// AdditionalGroups are API groups, beyond those of the first-party
+	// add-ons, whose creates and deletes go through metering's enforcement
+	// webhook and whose requests are audited for request cost: the groups
+	// of custom add-ons (PlatformAddon spec.custom) that report usage. A
+	// group here is metered like a first-party one; which of its kinds
+	// count is still said by the MeteringConfigs in metering's workspace.
+	// Changing the list rolls the kcp shards, which read it at start.
+	//
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$`
+	AdditionalGroups []string `json:"additionalGroups,omitempty"`
+
 	// Resources are the controller container's resource requirements. The
 	// webhook and the audit sink get the operator's defaults.
 	//

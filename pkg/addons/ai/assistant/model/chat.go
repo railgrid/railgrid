@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -312,10 +313,12 @@ func post(ctx context.Context, c *http.Client, url string, headers func(*http.Re
 	var wrapped struct {
 		Error *errorBody `json:"error"`
 	}
+	failure := &APIError{Status: resp.StatusCode, Message: strings.TrimSpace(string(data))}
 	if json.Unmarshal(data, &wrapped) == nil && wrapped.Error != nil {
-		return nil, wrapped.Error.apiError(resp.StatusCode)
+		failure = wrapped.Error.apiError(resp.StatusCode)
 	}
-	return nil, &APIError{Status: resp.StatusCode, Message: strings.TrimSpace(string(data))}
+	failure.RetryAt = RetryAt(resp.StatusCode, resp.Header, time.Now())
+	return nil, failure
 }
 
 // readEvents reads a server-sent event stream and hands each event's name

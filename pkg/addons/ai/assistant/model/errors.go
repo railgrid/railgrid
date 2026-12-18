@@ -24,6 +24,7 @@ import (
 	"net"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // APIError is a provider's refusal: an HTTP status with the error body, or
@@ -33,6 +34,10 @@ type APIError struct {
 	Code    string
 	Type    string
 	Message string
+	// RetryAt is when the provider said the request may be tried again
+	// (RetryAt). Zero when it did not say. The error's text ends with it
+	// (RetryAfterPhrase).
+	RetryAt time.Time
 }
 
 func (e *APIError) Error() string {
@@ -47,7 +52,7 @@ func (e *APIError) Error() string {
 	if e.Message != "" {
 		fmt.Fprintf(&b, ": %s", e.Message)
 	}
-	return b.String()
+	return WithRetryAfter(b.String(), e.RetryAt)
 }
 
 // OverflowError is a request larger than the model's context window. It is

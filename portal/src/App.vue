@@ -157,7 +157,9 @@ watch(
 
 <template>
   <div class="railgrid-workspace-viewport">
-    <RouteContextState v-if="scopeBlocked" />
+    <Transition name="route-gate">
+      <RouteContextState v-if="scopeBlocked" />
+    </Transition>
     <router-view v-slot="{ Component }">
       <component v-if="mountedChooserPath" :is="Component" :key="mountedChooserPath" v-show="!scopeBlocked" />
       <component v-else-if="!scopeBlocked" :is="Component" :key="scopeKey" />
@@ -181,3 +183,18 @@ watch(
   <PkConfirmDialog />
   <ToastHost owner="primary" />
 </template>
+
+<style scoped>
+.route-gate-leave-active {
+  transition: opacity 180ms ease-out;
+  pointer-events: none;
+}
+.route-gate-leave-to {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-gate-leave-active {
+    transition: none;
+  }
+}
+</style>

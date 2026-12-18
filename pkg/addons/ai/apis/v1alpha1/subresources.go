@@ -84,6 +84,26 @@ type TestRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// UsageRequest is the payload of the "usage" verb on modelproviders: ask the
+// provider how much of the credential's allowance is left.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=usage,scope=Cluster
+type UsageRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 // OAuthRequest is the payload of the "oauth" verb on toolconnections:
 // OAuth 2.1 discovery, DCR, code exchange, status, and disconnect.
 //
@@ -110,6 +130,7 @@ func init() {
 			&UIRequest{},
 			&McpRequest{},
 			&TestRequest{},
+			&UsageRequest{},
 			&OAuthRequest{},
 		)
 		return nil

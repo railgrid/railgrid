@@ -366,15 +366,13 @@ class Stream {
           const line = buffer.slice(0, newline).trim()
           buffer = buffer.slice(newline + 1)
           if (!line) continue
-          lines++
-          this.line(line)
+          if (this.line(line)) lines++
           if (this.stopped) return 'done'
         }
       }
       const rest = (buffer + decoder.decode()).trim()
       if (rest) {
-        lines++
-        this.line(rest)
+        if (this.line(rest)) lines++
       }
       ended = true
     } finally {
@@ -385,38 +383,39 @@ class Stream {
     return lines ? 'done' : 'quick'
   }
 
-  private line(text: string) {
+  private line(text: string): boolean {
     let event: { type?: string; object?: KubeObject & StatusBody }
     try {
       event = JSON.parse(text)
     } catch {
       throw new WatchError(200, '', 'the watch sent a line that is not JSON')
     }
-    const object = event.object
-    if (!object) return
+    const object = event && typeof event === 'object' ? event.object : undefined
+    if (!object) return false
     if (event.type === 'ERROR') {
       throw new WatchError(object.code ?? 500, object.reason ?? '', object.message ?? '')
     }
     const version = object.metadata?.resourceVersion
     if (event.type === 'BOOKMARK') {
       if (version) this.resourceVersion = version
-      return
+      return true
     }
-    if (event.type !== 'ADDED' && event.type !== 'MODIFIED' && event.type !== 'DELETED') return
+    if (event.type !== 'ADDED' && event.type !== 'MODIFIED' && event.type !== 'DELETED') return false
     if (version) this.resourceVersion = version
     const key = objectKey(object)
     const current = this.items.get(key)
     if (event.type === 'DELETED') {
-      if (!current) return
+      if (!current) return true
       this.items.delete(key)
     } else {
-      if (current && version && current.metadata?.resourceVersion === version) return
+      if (current && version && current.metadata?.resourceVersion === version) return true
       this.items.set(key, object)
     }
     this.snapshot = null
     const items = this.list()
     const applied: WatchEvent = { type: event.type, object }
     for (const listener of [...this.listeners]) listener.onEvent?.(applied, items)
+    return true
   }
 }
 
