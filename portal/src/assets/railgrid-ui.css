@@ -28,8 +28,9 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 71;
-  --k-toast-bottom-offset: 16px;
+  --railgrid-ui-core-version: 72;
+  --k-toast-top-offset: 16px;
+  --k-toast-right-offset: 16px;
   /* Shared stacking contract: menus sit above page content, fullscreen
    * surfaces above menus, and global modal/toast layers remain topmost. */
   --k-layer-menu: 1000;
@@ -1920,15 +1921,15 @@ html.light .k-modal {
  * here so host and standalone providers cannot drift. */
 #k-toasts {
   position: fixed;
-  right: calc(16px + env(safe-area-inset-right, 0px));
-  bottom: calc(var(--k-toast-bottom-offset, 16px) + env(safe-area-inset-bottom, 0px));
+  right: calc(var(--k-toast-right-offset, 16px) + env(safe-area-inset-right, 0px));
+  top: calc(var(--k-toast-top-offset, 16px) + env(safe-area-inset-top, 0px));
   z-index: var(--k-layer-toast, 2147483001);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
   max-width: 360px;
-  max-height: calc(100dvh - var(--k-toast-bottom-offset, 16px) - 16px);
+  max-height: calc(100dvh - var(--k-toast-top-offset, 16px) - 16px);
   overflow-y: auto;
 }
 .k-toast {
@@ -1949,7 +1950,7 @@ html.light .k-modal {
 html.light .k-toast {
   box-shadow: 0 12px 34px color-mix(in srgb, var(--color-text-primary, #14152a) 16%, transparent);
 }
-@keyframes k-toast-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes k-toast-in { from { opacity: 0; transform: translateY(-8px); } }
 .k-toast__icon { flex: none; margin-top: 1px; width: 14px; height: 14px; }
 .k-toast__icon svg { display: block; width: 100%; height: 100%; }
 .k-toast--ok .k-toast__icon { color: var(--color-success, #2fd6a0); }
@@ -2008,10 +2009,10 @@ html.light .k-toast {
  * technology and never duplicate the visible cards. */
 .k-toast-host {
   position: fixed;
-  inset-inline-end: calc(16px + env(safe-area-inset-right, 0px));
-  inset-block-end: calc(var(--k-toast-bottom-offset, 16px) + env(safe-area-inset-bottom, 0px));
+  inset-inline-end: calc(var(--k-toast-right-offset, 16px) + env(safe-area-inset-right, 0px));
+  inset-block-start: calc(var(--k-toast-top-offset, 16px) + env(safe-area-inset-top, 0px));
   z-index: var(--k-layer-toast, 2147483001);
-  inline-size: min(420px, calc(100vw - 32px));
+  inline-size: min(420px, calc(100vw - var(--k-toast-right-offset, 16px) - 16px - env(safe-area-inset-right, 0px) - env(safe-area-inset-left, 0px)));
   pointer-events: none;
   transition: opacity 0.16s ease;
 }
@@ -2074,7 +2075,7 @@ html.light .k-toast {
 .k-toast-leave-active,
 .k-toast-move { transition: opacity 0.16s cubic-bezier(0.2, 0.8, 0.3, 1), transform 0.16s cubic-bezier(0.2, 0.8, 0.3, 1); }
 .k-toast-enter-from,
-.k-toast-leave-to { opacity: 0; transform: translateY(8px); }
+.k-toast-leave-to { opacity: 0; transform: translateY(-8px); }
 
 .k-inline-notification {
   display: flex;
