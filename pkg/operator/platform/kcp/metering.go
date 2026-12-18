@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -43,7 +44,8 @@ import (
 // else: the webhook's rules and the audit policy are both made from it. A
 // new kind in a group that is already here needs no change: metering's own
 // MeteringConfigs say which kinds count. hack/dev/metering.sh keeps the
-// same list for the dev loop.
+// same list for the dev loop. A custom add-on's group is not listed here:
+// the Platform names it in spec.metering.additionalGroups.
 var meteredGroups = []string{
 	"edges.railgrid.ai",
 	"code.railgrid.ai",
@@ -51,6 +53,23 @@ var meteredGroups = []string{
 	"ai.railgrid.ai",
 	"agents.ai.railgrid.ai",
 	"apps.ai.railgrid.ai",
+}
+
+// platformMeteredGroups is meteredGroups followed by the Platform's
+// spec.metering.additionalGroups, the groups of its custom add-ons, each
+// group once and in a stable order so the rendered files, and with them the
+// shards' pod template, change only when the list does.
+func platformMeteredGroups(p *operatorv1alpha1.Platform) []string {
+	groups := slices.Clone(meteredGroups)
+	if p.Spec.Metering == nil {
+		return groups
+	}
+	for _, group := range p.Spec.Metering.AdditionalGroups {
+		if group != "" && !slices.Contains(groups, group) {
+			groups = append(groups, group)
+		}
+	}
+	return groups
 }
 
 // meteredKCPResources are kcp's own resources metering sees: workspaces,
@@ -180,9 +199,10 @@ func renderMeteringShardConfig(p *operatorv1alpha1.Platform, dir string, ca []by
 			},
 		}
 	}
-	rules := []admissionregistrationv1.RuleWithOperations{rule(meteredGroups, []string{"*"})}
-	audited := make([]auditGroupResources, 0, len(meteredGroups)+len(meteredKCPResources))
-	for _, group := range meteredGroups {
+	groups := platformMeteredGroups(p)
+	rules := []admissionregistrationv1.RuleWithOperations{rule(groups, []string{"*"})}
+	audited := make([]auditGroupResources, 0, len(groups)+len(meteredKCPResources))
+	for _, group := range groups {
 		audited = append(audited, auditGroupResources{Group: group})
 	}
 	for _, r := range meteredKCPResources {
