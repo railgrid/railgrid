@@ -97,6 +97,11 @@ export function isModelCatalogPending(store: AppStore): boolean {
   )
 }
 
+function modelNameFromConditionMessage(message: string): string {
+  const match = message.match(/^Model\s+"([^"]+)"/)
+  return match?.[1]?.trim() || ''
+}
+
 /**
  * Classifies a blocked Agent into a cause-specific UI recovery state.
  */
@@ -131,18 +136,23 @@ export function classifyBlockedAgent({
     }
 
     if (readiness.reason === 'ModelNotReady') {
-      const modelName = agentModelName(agent)
+      const primaryModelName = agentModelName(agent)
+      const reportedModelName = modelNameFromConditionMessage(readiness.line)
+      const modelName = reportedModelName || primaryModelName
+      const isSecondaryModel = Boolean(reportedModelName && primaryModelName && reportedModelName !== primaryModelName)
       return {
         kind: 'model-not-ready',
         modelName,
         detail: readiness.line,
         settingsPath: modelName ? `models/${encodeURIComponent(modelName)}` : 'models',
-        alternateReadyModels: modelsKnown && providersKnown ? available.filter(m => m.ready && m.name !== modelName) : [],
+        alternateReadyModels: !isSecondaryModel && modelsKnown && providersKnown
+          ? available.filter(m => m.ready && m.name !== modelName)
+          : [],
       }
     }
 
     if (isMissingModelReason && modelsKnown && providersKnown && available.length > 0) {
-      const rawName = agentModelName(agent)
+      const rawName = modelNameFromConditionMessage(readiness.line) || agentModelName(agent)
       return {
         kind: 'missing-model-switch',
         missingModelName: rawName && rawName !== 'default' ? rawName : '',

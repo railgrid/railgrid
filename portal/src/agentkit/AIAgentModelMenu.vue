@@ -25,6 +25,8 @@ export interface AIModelMenuChoice {
   effort: string
   effortOptions: EffortOption[]
   resetRequired?: boolean
+  ready?: boolean
+  statusMessage?: string
 }
 
 const props = withDefaults(defineProps<{
@@ -289,6 +291,13 @@ onBeforeUnmount(() => {
       <AIProviderBrandIcon :brand="triggerBrand" :size="13" class="k-ai-model-menu__trigger-icon" />
       <span class="k-ai-model-menu__trigger-primary">{{ triggerPrimaryText }}</span>
       <span v-if="triggerSecondaryText" class="k-ai-model-menu__trigger-secondary">{{ triggerSecondaryText }}</span>
+      <span
+        v-if="activeModel?.ready === false"
+        class="k-ai-model-menu__pill k-ai-model-menu__pill--warning"
+        :title="activeModel.statusMessage || 'Selected model is not ready'"
+      >
+        Not ready
+      </span>
       <LoaderCircle v-if="saving && !open" class="k-ai-model-menu__spinner" aria-hidden="true" />
       <ChevronDown v-else-if="canOpen" class="k-ai-model-menu__chev" :class="{ 'is-open': open }" :stroke-width="1.8" aria-hidden="true" />
     </button>
@@ -412,6 +421,13 @@ onBeforeUnmount(() => {
                   <span class="k-ai-model-menu__row-meta">{{ modelEffortLabel(m) }}</span>
                   <span v-if="m.resetRequired" class="k-ai-model-menu__pill" title="Saved thinking effort is not supported by this model">
                     Reset
+                  </span>
+                  <span
+                    v-if="m.ready === false"
+                    class="k-ai-model-menu__pill k-ai-model-menu__pill--warning"
+                    :title="m.statusMessage || 'Model is not ready'"
+                  >
+                    Not ready
                   </span>
                   <span class="k-ai-model-menu__row-tail">
                     <Check v-if="m.id === selectedModelID" :size="12" :stroke-width="2" aria-hidden="true" />

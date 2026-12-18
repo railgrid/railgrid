@@ -27,6 +27,8 @@ function setupModelPicker(options: {
   fallbacks?: Array<{ name: string }>
   harnessModels?: Array<{ name: string }>
   harnessEdgeModels?: Array<{ id: string; displayName?: string; reasoningEfforts?: string[]; defaultReasoningEffort?: string }>
+  extraModels?: Array<Record<string, unknown>>
+  extraProviders?: Array<Record<string, unknown>>
   sessionID?: string
   sessionModel?: string
   sessionSettings?: Record<string, unknown>
@@ -42,6 +44,7 @@ function setupModelPicker(options: {
           { metadata: { name: 'other-model' }, spec: { displayName: 'Other Model', providerRef: { name: 'openai' }, model: 'gpt-5' } },
           { metadata: { name: 'agy-hydrogen' }, spec: { displayName: 'Gemini 4 Hydrogen', providerRef: { name: 'antigravity' }, model: 'gemini-4-hydrogen' } },
           { metadata: { name: 'agy-neon' }, spec: { displayName: 'Gemini 4 Neon', providerRef: { name: 'antigravity' }, model: 'gemini-4-neon', reasoningEffort: 'xhigh' } },
+          ...(options.extraModels ?? []),
         ],
       },
       modelProviders: {
@@ -49,6 +52,7 @@ function setupModelPicker(options: {
           { metadata: { name: 'openai' }, spec: { type: 'openai' } },
           { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
           { metadata: { name: 'antigravity' }, spec: { type: 'antigravity', authMode: 'host' } },
+          ...(options.extraProviders ?? []),
         ],
       },
       edges: {
@@ -207,5 +211,25 @@ describe('AgentChat per-thread model and reasoning effort picker', () => {
     const s = setupModelPicker({ modelRefName: 'default', fallbacks: [] })
     expect(s.menuModels.value).toEqual([])
     expect(s.showModelReasoningPicker.value).toBe(false)
+  })
+
+  it('marks unready models in menuModels with ready: false and statusMessage without hiding them', () => {
+    const s = setupModelPicker({
+      modelRefName: 'claude-sonnet',
+      fallbacks: [{ name: 'gemini-4-hydrogen' }],
+      extraProviders: [{ metadata: { name: 'google' }, spec: { type: 'google' } }],
+      extraModels: [
+        {
+          metadata: { name: 'gemini-4-hydrogen' },
+          spec: { displayName: 'Gemini 4 Hydrogen', providerRef: { name: 'google' }, model: 'gemini-4-hydrogen' },
+          status: { conditions: [{ type: 'Ready', status: 'False', message: 'provider "google" lookup timed out' }] },
+        },
+      ],
+    })
+    const primary = s.menuModels.value.find((m: { id: string }) => m.id === 'claude-sonnet')
+    const fallback = s.menuModels.value.find((m: { id: string }) => m.id === 'gemini-4-hydrogen')
+    expect(primary?.ready).toBeUndefined()
+    expect(fallback?.ready).toBe(false)
+    expect(fallback?.statusMessage).toBe('provider "google" lookup timed out')
   })
 })

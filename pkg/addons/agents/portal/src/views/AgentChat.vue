@@ -1296,6 +1296,8 @@ const menuModels = computed<AIModelMenuChoice[]>(() =>
     const effort = effectiveEffortForModel(sessionEffortMap.value, id)
     const baseline = modelCR?.spec.reasoningEffort?.trim()
       || (harnessBacked.value ? edgeEntry?.defaultReasoningEffort || '' : '')
+    const readyCond = modelCR?.status?.conditions?.find(c => c.type === 'Ready')
+    const unready = Boolean(readyCond && readyCond.status !== 'True')
     return [{
       id,
       name: modelCR?.spec.displayName?.trim() || edgeEntry?.displayName?.trim() || id,
@@ -1306,6 +1308,7 @@ const menuModels = computed<AIModelMenuChoice[]>(() =>
       effort,
       effortOptions,
       resetRequired: isUnsupportedReasoningEffort(effort, effortOptions),
+      ...(unready ? { ready: false, statusMessage: readyCond?.message?.trim() || '' } : {}),
     }]
   }),
 )

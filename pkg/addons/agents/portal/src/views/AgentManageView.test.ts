@@ -545,4 +545,84 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
 
     scope.stop()
   })
+
+  it('tracks unreadyFallbacks from Ready=False models without blocking model saving', async () => {
+    const patchAgent = vi.fn(async () => makeAgent())
+    const agentWithFallback = makeAgent({
+      runtime: {
+        type: 'Model',
+        model: {
+          modelRef: { name: 'claude-haiku-5-5' },
+          fallbacks: [{ name: 'gemini-4-hydrogen' }, { name: 'gemini-4-neon' }],
+        },
+      },
+    })
+    const store = reactive({
+      agents: makeSlice([agentWithFallback]),
+      models: makeSlice([
+        {
+          apiVersion: 'ai.railgrid.ai/v1alpha1',
+          kind: 'Model',
+          metadata: { name: 'claude-haiku-5-5' },
+          spec: { displayName: 'Claude Haiku 5.5', providerRef: { name: 'anthropic' }, model: 'claude-haiku-5-5' },
+          status: { conditions: [{ type: 'Ready', status: 'True', reason: 'Ready' }] },
+        },
+        {
+          apiVersion: 'ai.railgrid.ai/v1alpha1',
+          kind: 'Model',
+          metadata: { name: 'gemini-4-hydrogen' },
+          spec: { displayName: 'Gemini 4 Hydrogen', providerRef: { name: 'google' }, model: 'gemini-4-hydrogen' },
+          status: { conditions: [{ type: 'Ready', status: 'False', reason: 'ProviderNotReady', message: 'provider lookup timed out' }] },
+        },
+        {
+          apiVersion: 'ai.railgrid.ai/v1alpha1',
+          kind: 'Model',
+          metadata: { name: 'gemini-4-neon' },
+          spec: { displayName: 'Gemini 4 Neon', providerRef: { name: 'google' }, model: 'gemini-4-neon' },
+          status: { conditions: [{ type: 'Ready', status: 'Unknown', reason: 'Probing', message: 'checking provider' }] },
+        },
+      ]),
+      modelProviders: makeSlice([
+        { apiVersion: 'ai.railgrid.ai/v1alpha1', kind: 'ModelProvider', metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
+        { apiVersion: 'ai.railgrid.ai/v1alpha1', kind: 'ModelProvider', metadata: { name: 'google' }, spec: { type: 'google' } },
+      ]),
+      toolConnections: makeSlice([]),
+      channels: makeSlice([]),
+      edges: makeSlice([]),
+      agent: (name: string) => store.agents.data.find(a => a.metadata.name === name),
+      refresh: vi.fn(async () => {}),
+      invalidate: vi.fn(),
+    }) as unknown as AppStore
+
+    const api = {
+      ctx: { cluster: 'c-1', basePath: '/org/ws/addons/agents' },
+      patchAgent,
+      agentAccess: vi.fn(async () => ({ uses: [], edge: false, workspaceAccess: true })),
+    } as unknown as ApiClient
+
+    const scope = effectScope()
+    const cfg = scope.run(() => useAgentConfig({
+      store: () => store,
+      api: () => api,
+      name: () => 'workspace-assistant',
+      domID: id => id,
+      authorityGuard: {
+        captureAuthority: () => ({ store, api, epoch: 1, routeKey: 'agents/workspace-assistant/config' }),
+        authorityIsCurrent: () => true,
+      },
+    }))!
+
+    expect(cfg.missingFallbacks.value).toEqual([])
+    expect(cfg.unreadyFallbacks.value).toEqual(['gemini-4-hydrogen', 'gemini-4-neon'])
+    expect(cfg.fallbackStatusMessage('gemini-4-hydrogen')).toBe('provider lookup timed out')
+    expect(cfg.fallbackStatusMessage('gemini-4-neon')).toBe('checking provider')
+    expect(cfg.fallbackStatusMessage('claude-haiku-5-5')).toBe('')
+
+    cfg.saveModel()
+    await vi.waitFor(() => expect(patchAgent).toHaveBeenCalledTimes(1))
+    expect(agentConfigConsoleSource).toContain("unreadyFallbacks.includes(fallback) ? ' — not ready' : ''")
+    expect(agentConfigConsoleSource).toContain(':title="fallbackStatusMessage(fallback) || undefined"')
+
+    scope.stop()
+  })
 })

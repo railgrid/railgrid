@@ -29,8 +29,10 @@ const (
 	// ConditionIdentityReady: the Agent's ServiceAccount exists and is
 	// recorded in status.serviceAccount.
 	ConditionIdentityReady = "IdentityReady"
-	// ConditionModelUsable: every Model the Agent names exists and is Ready
-	// (and is a coding-harness credential for a Harness runtime).
+	// ConditionModelUsable: a usable Model the Agent names exists and is
+	// Ready (the primary Model or a ready fallback for Model runtimes; the
+	// primary Model for Harness runtimes, where all named Models must share
+	// one coding-harness provider type).
 	ConditionModelUsable = "ModelUsable"
 	// ConditionToolConnectionsUsable: every ToolConnection the Agent names
 	// exists.

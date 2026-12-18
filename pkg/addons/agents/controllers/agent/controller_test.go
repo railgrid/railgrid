@@ -67,6 +67,15 @@ func readyModel(name, provider string) *aiv1alpha1.Model {
 	}
 }
 
+func unreadyModel(name, provider, message string) *aiv1alpha1.Model {
+	return &aiv1alpha1.Model{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: provider}, Model: "m"},
+		Status: aiv1alpha1.ModelStatus{Conditions: []metav1.Condition{{Type: aiv1alpha1.ConditionReady, Status: metav1.ConditionFalse,
+			Reason: "ProviderNotReady", Message: message, LastTransitionTime: metav1.Now()}}},
+	}
+}
+
 func modelAgent() *agentsv1alpha1.Agent {
 	return &agentsv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid", Generation: 2},
@@ -443,4 +452,155 @@ func TestSelfConfiguredIsProjectedFromTheRecord(t *testing.T) {
 	if cond.Status != metav1.ConditionTrue || cond.Message != "changed its skills, by turn s/t" || !cond.LastTransitionTime.Time.Equal(at) {
 		t.Errorf("SelfConfigured = %+v", cond)
 	}
+}
+
+func TestModelUsablePartialReadiness(t *testing.T) {
+	toolConn := &aiv1alpha1.ToolConnection{ObjectMeta: metav1.ObjectMeta{Name: "github"}}
+
+	t.Run("primary ready with unready fallback stays usable", func(t *testing.T) {
+		agent := modelAgent()
+		agent.Spec.Runtime.Model.ModelRef.Name = "claude-haiku-5-5"
+		agent.Spec.Runtime.Model.Fallbacks = []agentsv1alpha1.LocalObjectReference{{Name: "gemini-4-hydrogen"}}
+		c := fakes.Client(
+			agent,
+			readyModel("claude-haiku-5-5", "anthropic"),
+			unreadyModel("gemini-4-hydrogen", "google", "provider lookup timed out"),
+			toolConn,
+		)
+		got, _ := reconcileAgent(t, c)
+		cond := condition(got, agentsv1alpha1.ConditionModelUsable)
+		if cond.Status != metav1.ConditionTrue || !strings.Contains(cond.Message, "gemini-4-hydrogen") {
+			t.Errorf("ModelUsable = %+v, want True mentioning gemini-4-hydrogen", cond)
+		}
+		if ready := condition(got, agentsv1alpha1.ConditionReady); ready.Status != metav1.ConditionTrue {
+			t.Errorf("Ready = %+v, want True", ready)
+		}
+	})
+
+	t.Run("primary ready with missing fallback and unready background stays usable", func(t *testing.T) {
+		agent := modelAgent()
+		agent.Spec.Runtime.Model.Background = &agentsv1alpha1.LocalObjectReference{Name: "cheap"}
+		agent.Spec.Runtime.Model.Fallbacks = []agentsv1alpha1.LocalObjectReference{{Name: "missing-fb"}}
+		c := fakes.Client(
+			agent,
+			readyModel("smart", "openai"),
+			unreadyModel("cheap", "google", "provider down"),
+			toolConn,
+		)
+		got, _ := reconcileAgent(t, c)
+		cond := condition(got, agentsv1alpha1.ConditionModelUsable)
+		if cond.Status != metav1.ConditionTrue || !strings.Contains(cond.Message, "missing-fb") || !strings.Contains(cond.Message, "cheap") {
+			t.Errorf("ModelUsable = %+v, want True mentioning missing-fb and cheap", cond)
+		}
+		if ready := condition(got, agentsv1alpha1.ConditionReady); ready.Status != metav1.ConditionTrue {
+			t.Errorf("Ready = %+v, want True", ready)
+		}
+	})
+
+	t.Run("primary not ready with ready fallback stays usable", func(t *testing.T) {
+		agent := modelAgent()
+		agent.Spec.Runtime.Model.Fallbacks = []agentsv1alpha1.LocalObjectReference{{Name: "backup"}}
+		c := fakes.Client(
+			agent,
+			unreadyModel("smart", "openai", "401 Unauthorized"),
+			readyModel("backup", "anthropic"),
+			toolConn,
+		)
+		got, _ := reconcileAgent(t, c)
+		cond := condition(got, agentsv1alpha1.ConditionModelUsable)
+		if cond.Status != metav1.ConditionTrue || !strings.Contains(cond.Message, "backup") || !strings.Contains(cond.Message, "smart") {
+			t.Errorf("ModelUsable = %+v, want True mentioning backup and smart", cond)
+		}
+		if ready := condition(got, agentsv1alpha1.ConditionReady); ready.Status != metav1.ConditionTrue {
+			t.Errorf("Ready = %+v, want True", ready)
+		}
+	})
+
+	t.Run("primary not ready and all fallbacks not ready fails with ModelNotReady naming primary", func(t *testing.T) {
+		for _, fallbacks := range [][]agentsv1alpha1.LocalObjectReference{
+			nil,
+			{{Name: "backup"}},
+		} {
+			agent := modelAgent()
+			agent.Spec.Runtime.Model.Fallbacks = fallbacks
+			c := fakes.Client(
+				agent,
+				unreadyModel("smart", "openai", "401 Unauthorized"),
+				unreadyModel("backup", "anthropic", "503 Unavailable"),
+				toolConn,
+			)
+			got, _ := reconcileAgent(t, c)
+			cond := condition(got, agentsv1alpha1.ConditionModelUsable)
+			if cond.Status != metav1.ConditionFalse || cond.Reason != agentsv1alpha1.ReasonModelNotReady || !strings.Contains(cond.Message, `Model "smart"`) {
+				t.Errorf("fallbacks=%v ModelUsable = %+v, want False/ModelNotReady naming smart", fallbacks, cond)
+			}
+			if ready := condition(got, agentsv1alpha1.ConditionReady); ready.Status != metav1.ConditionFalse {
+				t.Errorf("Ready = %+v, want False", ready)
+			}
+		}
+	})
+
+	t.Run("primary missing with ready fallback fails with NotFound naming primary", func(t *testing.T) {
+		agent := modelAgent()
+		agent.Spec.Runtime.Model.Fallbacks = []agentsv1alpha1.LocalObjectReference{{Name: "backup"}}
+		c := fakes.Client(
+			agent,
+			readyModel("backup", "anthropic"),
+			toolConn,
+		)
+		got, _ := reconcileAgent(t, c)
+		cond := condition(got, agentsv1alpha1.ConditionModelUsable)
+		if cond.Status != metav1.ConditionFalse || cond.Reason != agentsv1alpha1.ReasonNotFound || !strings.Contains(cond.Message, `Model "smart"`) {
+			t.Errorf("ModelUsable = %+v, want False/NotFound naming smart", cond)
+		}
+		if ready := condition(got, agentsv1alpha1.ConditionReady); ready.Status != metav1.ConditionFalse {
+			t.Errorf("Ready = %+v, want False", ready)
+		}
+	})
+
+	t.Run("primary unready skips unready first fallback and uses ready second fallback", func(t *testing.T) {
+		agent := modelAgent()
+		agent.Spec.Runtime.Model.Fallbacks = []agentsv1alpha1.LocalObjectReference{
+			{Name: "fallback-down"},
+			{Name: "fallback-up"},
+		}
+		c := fakes.Client(
+			agent,
+			unreadyModel("smart", "openai", "401 Unauthorized"),
+			unreadyModel("fallback-down", "google", "dns timeout"),
+			readyModel("fallback-up", "anthropic"),
+			toolConn,
+		)
+		got, _ := reconcileAgent(t, c)
+		cond := condition(got, agentsv1alpha1.ConditionModelUsable)
+		if cond.Status != metav1.ConditionTrue || !strings.Contains(cond.Message, "fallback-up") || !strings.Contains(cond.Message, "smart") {
+			t.Errorf("ModelUsable = %+v, want True naming fallback-up and smart", cond)
+		}
+		if ready := condition(got, agentsv1alpha1.ConditionReady); ready.Status != metav1.ConditionTrue {
+			t.Errorf("Ready = %+v, want True", ready)
+		}
+	})
+
+	t.Run("primary ready with unchecked fallback stays usable and notes unchecked status", func(t *testing.T) {
+		agent := modelAgent()
+		agent.Spec.Runtime.Model.Fallbacks = []agentsv1alpha1.LocalObjectReference{{Name: "unchecked-fb"}}
+		unchecked := &aiv1alpha1.Model{
+			ObjectMeta: metav1.ObjectMeta{Name: "unchecked-fb"},
+			Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "google"}, Model: "gemini-4-hydrogen"},
+		}
+		c := fakes.Client(
+			agent,
+			readyModel("smart", "openai"),
+			unchecked,
+			toolConn,
+		)
+		got, _ := reconcileAgent(t, c)
+		cond := condition(got, agentsv1alpha1.ConditionModelUsable)
+		if cond.Status != metav1.ConditionTrue || !strings.Contains(cond.Message, "it has not been checked yet") {
+			t.Errorf("ModelUsable = %+v, want True mentioning unchecked fallback", cond)
+		}
+		if ready := condition(got, agentsv1alpha1.ConditionReady); ready.Status != metav1.ConditionTrue {
+			t.Errorf("Ready = %+v, want True", ready)
+		}
+	})
 }

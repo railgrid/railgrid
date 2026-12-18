@@ -69,6 +69,8 @@ const {
   modelBacked,
   missingModel,
   missingFallbacks,
+  unreadyFallbacks,
+  fallbackStatusMessage,
   availableFallbacks,
   credentialOptions,
   backgroundOptions,
@@ -300,8 +302,8 @@ const accessRows = computed(() => {
               <div class="agents-fieldset">
                 <span :id="domID('agent-fallbacks-label')" class="agents-fieldset-legend">Model fallbacks</span>
                 <div v-if="fallbacks.length" class="agents-chiprow">
-                  <span v-for="(fallback, index) in fallbacks" :key="`${fallback}-${index}`" class="agents-chip">
-                    {{ fallback }}{{ missingFallbacks.includes(fallback) ? ' — unavailable' : '' }}
+                  <span v-for="(fallback, index) in fallbacks" :key="`${fallback}-${index}`" class="agents-chip" :title="fallbackStatusMessage(fallback) || undefined">
+                    {{ fallback }}{{ missingFallbacks.includes(fallback) ? ' — unavailable' : unreadyFallbacks.includes(fallback) ? ' — not ready' : '' }}
                     <button class="k-icon-action agents-chip-x" :aria-label="`Remove fallback ${fallback}`" type="button" @click="removeFallback(index)"><X :stroke-width="1.75" aria-hidden="true" /></button>
                   </span>
                 </div>

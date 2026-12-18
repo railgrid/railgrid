@@ -1472,3 +1472,258 @@ func TestSubagentSinkCoalescesRapidRunningUpdates(t *testing.T) {
 		}
 	}
 }
+
+func TestModelResolutionSkipsUnavailableFallbacksAndUsesReadyFallback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	runCase := func(t *testing.T, primary string, fallbacks []string, resolveFn func(context.Context, string) (resolve.Settings, error)) (assistant.Turn, []resolve.Settings, []string) {
+		t.Helper()
+		st := memory.New()
+		scr := &script{}
+		scr.add(say("ok"))
+		var resolvedModels []resolve.Settings
+		rt := modelruntime.New(modelruntime.Options{
+			NewClient: func(models []resolve.Settings) (modelruntime.Client, error) {
+				resolvedModels = append([]resolve.Settings(nil), models...)
+				return scr, nil
+			},
+		})
+		e, err := New(Config{
+			Store: st, Worker: "w1", LeaseTTL: 300 * time.Millisecond, CoalesceInterval: 20 * time.Millisecond,
+			Runtimes: map[string]runtime.Runtime{modelruntime.Name: rt},
+			Hooks: Hooks{
+				Policy: func(assistant.Scope) Policy { return DefaultPolicy(assistant.VisibilityPrivate) },
+				PrepareTurn: func(context.Context, TurnContext) (Plan, error) {
+					return Plan{
+						Model:     primary,
+						Fallbacks: fallbacks,
+						Resolve:   resolveFn,
+						System:    []string{"sys"},
+					}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer e.Close()
+
+		scope := assistant.Scope{Cluster: "c1", OwnerKind: "Agent", Owner: "helper", OwnerUID: "uid-1"}
+		sess, err := e.CreateSession(ctx, scope, alice, SessionSpec{Title: "t"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		started, err := e.StartTurn(ctx, scope, alice, sess.ID, TurnRequest{Content: "go", ClientRequestID: "req-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn, err := e.Wait(ctx, scope.Cluster, started.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var notices []string
+		for _, it := range items {
+			if it.Type == assistant.ItemNotice {
+				notices = append(notices, it.Content)
+			}
+		}
+		return turn, resolvedModels, notices
+	}
+
+	t.Run("primary ready with unready fallback completes using primary without fallback notice", func(t *testing.T) {
+		turn, models, notices := runCase(t, "claude-haiku-5-5", []string{"gemini-4-hydrogen"}, func(_ context.Context, name string) (resolve.Settings, error) {
+			if name == "gemini-4-hydrogen" {
+				return resolve.Settings{}, fmt.Errorf("provider down: %w", resolve.ErrNotReady)
+			}
+			return resolve.Settings{Model: name}, nil
+		})
+		if turn.Status != assistant.TurnCompleted || answer(turn) != "ok" {
+			t.Fatalf("status=%s err=%s answer=%q", turn.Status, turn.Error, answer(turn))
+		}
+		if len(models) != 1 || models[0].Model != "claude-haiku-5-5" {
+			t.Fatalf("resolved models = %+v, want [claude-haiku-5-5]", models)
+		}
+		if len(notices) != 0 {
+			t.Fatalf("notices = %v, want none", notices)
+		}
+	})
+
+	t.Run("primary ready with missing fallback completes using primary", func(t *testing.T) {
+		turn, models, notices := runCase(t, "claude-haiku-5-5", []string{"missing-fb"}, func(_ context.Context, name string) (resolve.Settings, error) {
+			if name == "missing-fb" {
+				return resolve.Settings{}, fmt.Errorf("model %q: %w", name, resolve.ErrNotFound)
+			}
+			return resolve.Settings{Model: name}, nil
+		})
+		if turn.Status != assistant.TurnCompleted || answer(turn) != "ok" {
+			t.Fatalf("status=%s err=%s answer=%q", turn.Status, turn.Error, answer(turn))
+		}
+		if len(models) != 1 || models[0].Model != "claude-haiku-5-5" {
+			t.Fatalf("resolved models = %+v, want [claude-haiku-5-5]", models)
+		}
+		if len(notices) != 0 {
+			t.Fatalf("notices = %v, want none", notices)
+		}
+	})
+
+	t.Run("primary unready with ready fallback completes using fallback and emits notice", func(t *testing.T) {
+		turn, models, notices := runCase(t, "claude-haiku-5-5", []string{"gemini-4-hydrogen"}, func(_ context.Context, name string) (resolve.Settings, error) {
+			if name == "claude-haiku-5-5" {
+				return resolve.Settings{}, fmt.Errorf("rate limited: %w", resolve.ErrNotReady)
+			}
+			return resolve.Settings{Model: name}, nil
+		})
+		if turn.Status != assistant.TurnCompleted || answer(turn) != "ok" {
+			t.Fatalf("status=%s err=%s answer=%q", turn.Status, turn.Error, answer(turn))
+		}
+		if len(models) != 1 || models[0].Model != "gemini-4-hydrogen" {
+			t.Fatalf("resolved models = %+v, want [gemini-4-hydrogen]", models)
+		}
+		if len(notices) != 1 || !strings.Contains(notices[0], "claude-haiku-5-5") || !strings.Contains(notices[0], "gemini-4-hydrogen") {
+			t.Fatalf("notices = %v, want notice naming primary and fallback", notices)
+		}
+	})
+
+	turnErrorMsg := func(turn assistant.Turn) string {
+		var payload struct {
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(turn.Error, &payload); err == nil && payload.Message != "" {
+			return payload.Message
+		}
+		return string(turn.Error)
+	}
+
+	t.Run("primary and all fallbacks unready fails naming primary", func(t *testing.T) {
+		turn, models, _ := runCase(t, "claude-haiku-5-5", []string{"gemini-4-hydrogen"}, func(_ context.Context, name string) (resolve.Settings, error) {
+			return resolve.Settings{}, fmt.Errorf("%s down: %w", name, resolve.ErrNotReady)
+		})
+		if turn.Status != assistant.TurnFailed {
+			t.Fatalf("status=%s, want failed", turn.Status)
+		}
+		if len(models) != 0 {
+			t.Fatalf("resolved models = %+v, want empty", models)
+		}
+		errMsg := turnErrorMsg(turn)
+		if !strings.Contains(errMsg, `model "claude-haiku-5-5"`) || !strings.Contains(errMsg, resolve.ErrNotReady.Error()) {
+			t.Fatalf("turn.Error = %q, want primary model and ErrNotReady", errMsg)
+		}
+	})
+
+	t.Run("fallback returning unexpected error fails immediately", func(t *testing.T) {
+		turn, _, _ := runCase(t, "claude-haiku-5-5", []string{"gemini-4-hydrogen"}, func(_ context.Context, name string) (resolve.Settings, error) {
+			if name == "gemini-4-hydrogen" {
+				return resolve.Settings{}, errors.New("boom")
+			}
+			return resolve.Settings{Model: name}, nil
+		})
+		if turn.Status != assistant.TurnFailed {
+			t.Fatalf("status=%s, want failed", turn.Status)
+		}
+		errMsg := turnErrorMsg(turn)
+		if !strings.Contains(errMsg, `model "gemini-4-hydrogen"`) || !strings.Contains(errMsg, "boom") {
+			t.Fatalf("turn.Error = %q, want unexpected fallback error", errMsg)
+		}
+	})
+
+	t.Run("deduplicates repeated candidates and trims model prefix in notice without repeating on resume", func(t *testing.T) {
+		st := memory.New()
+		scr := &script{}
+		scr.add(call("d1", "deploy", `{"env":"prod"}`), say("deployed"))
+		var resolveCalls []string
+		rt := modelruntime.New(modelruntime.Options{
+			NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return scr, nil },
+		})
+		e, err := New(Config{
+			Store: st, Worker: "w1", LeaseTTL: 300 * time.Millisecond, CoalesceInterval: 20 * time.Millisecond,
+			Runtimes: map[string]runtime.Runtime{modelruntime.Name: rt},
+			Hooks: Hooks{
+				Policy: func(assistant.Scope) Policy { return DefaultPolicy(assistant.VisibilityPrivate) },
+				PrepareTurn: func(context.Context, TurnContext) (Plan, error) {
+					return Plan{
+						Model:     "claude-haiku-5-5",
+						Fallbacks: []string{"claude-haiku-5-5", "gemini-4-hydrogen", "gemini-4-hydrogen"},
+						Resolve: func(_ context.Context, name string) (resolve.Settings, error) {
+							resolveCalls = append(resolveCalls, name)
+							if name == "claude-haiku-5-5" {
+								return resolve.Settings{}, fmt.Errorf("model %q: provider down: %w", name, resolve.ErrNotReady)
+							}
+							return resolve.Settings{Model: name}, nil
+						},
+						Sources: []tools.Source{tools.Static(tools.Tool{
+							Name: "deploy", Effect: assistant.ToolWrite, Approval: tools.ApprovalOnRequest,
+							Exec: func(context.Context, json.RawMessage) (string, error) { return "ok", nil },
+						})},
+						System: []string{"sys"},
+					}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer e.Close()
+
+		scope := assistant.Scope{Cluster: "c1", OwnerKind: "Agent", Owner: "helper", OwnerUID: "uid-1"}
+		sess, err := e.CreateSession(ctx, scope, alice, SessionSpec{Title: "t"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		started, err := e.StartTurn(ctx, scope, alice, sess.ID, TurnRequest{Content: "deploy", ClientRequestID: "req-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool {
+			got, err := st.GetTurn(ctx, scope.Cluster, started.ID)
+			return err == nil && got.Status == assistant.TurnWaiting && got.LeaseOwner == ""
+		})
+		pending, err := e.Requests(ctx, scope, alice, sess.ID, assistant.RequestPending)
+		if err != nil || len(pending) != 1 {
+			t.Fatalf("pending = %+v, err = %v", pending, err)
+		}
+		if _, err := e.Respond(ctx, scope, alice, sess.ID, pending[0].ID, Response{Approved: true}); err != nil {
+			t.Fatal(err)
+		}
+		done, err := e.Wait(ctx, scope.Cluster, started.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done.Status != assistant.TurnCompleted || answer(done) != "deployed" {
+			t.Fatalf("status=%s err=%s answer=%q", done.Status, done.Error, answer(done))
+		}
+		// 2 unique candidates per preparation * 2 preparations (initial + resume) = 4 Resolve calls.
+		wantCalls := []string{"claude-haiku-5-5", "gemini-4-hydrogen", "claude-haiku-5-5", "gemini-4-hydrogen"}
+		if len(resolveCalls) != len(wantCalls) {
+			t.Fatalf("resolveCalls = %v, want %v", resolveCalls, wantCalls)
+		}
+		for i := range wantCalls {
+			if resolveCalls[i] != wantCalls[i] {
+				t.Fatalf("resolveCalls = %v, want %v", resolveCalls, wantCalls)
+			}
+		}
+		items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var notices []string
+		for _, it := range items {
+			if it.Type == assistant.ItemNotice {
+				notices = append(notices, it.Content)
+			}
+		}
+		if len(notices) != 1 {
+			t.Fatalf("notices = %v, want exactly 1 notice across initial+resume", notices)
+		}
+		if strings.Contains(notices[0], `model "claude-haiku-5-5":`) {
+			t.Fatalf("notice %q still contains redundant model prefix", notices[0])
+		}
+		if !strings.Contains(notices[0], `Model "claude-haiku-5-5" is unavailable (provider down: not ready); using fallback "gemini-4-hydrogen".`) {
+			t.Fatalf("notice = %q, unexpected text", notices[0])
+		}
+	})
+}
