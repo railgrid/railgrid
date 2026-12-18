@@ -26,6 +26,7 @@ import {
   harnessModels,
   harnessProblem,
   modelLabel,
+  modelUnreadyMessage,
   orderedConditions,
   providerAuthModeOf,
   providerTypeOf,
@@ -148,20 +149,13 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const missingFallbacks = computed(() => modelSlice.value.hasSnapshot
     ? fallbacks.value.filter(name => !chatModelList.value.some(model => model.metadata.name === name))
     : [])
-  const unreadyFallbacks = computed(() => modelSlice.value.hasSnapshot
-    ? fallbacks.value.filter(name => {
-        const model = chatModelList.value.find(m => m.metadata.name === name)
-        const ready = model ? condition(model, 'Ready') : undefined
-        return Boolean(ready && ready.status !== 'True')
-      })
-    : [])
   function fallbackStatusMessage(name: string): string {
     if (!modelSlice.value.hasSnapshot) return ''
-    const model = chatModelList.value.find(m => m.metadata.name === name)
-    const ready = model ? condition(model, 'Ready') : undefined
-    if (!ready || ready.status === 'True') return ''
-    return ready.message?.trim() || 'Model is not ready'
+    return modelUnreadyMessage(chatModelList.value.find(m => m.metadata.name === name)) ?? ''
   }
+  const unreadyFallbacks = computed(() => modelSlice.value.hasSnapshot
+    ? fallbacks.value.filter(name => Boolean(fallbackStatusMessage(name)))
+    : [])
   const availableFallbacks = computed(() => chatModelList.value.filter(model =>
     model.metadata.name !== modelRef.value && !fallbacks.value.includes(model.metadata.name)))
   const credentialOptions = computed<FormSelectOption[]>(() => [

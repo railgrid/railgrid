@@ -67,7 +67,7 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
-import { edgeHarnessModelsForAgent } from '../agent-config'
+import { edgeHarnessModelsForAgent, modelUnreadyMessage } from '../agent-config'
 import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
@@ -1296,8 +1296,7 @@ const menuModels = computed<AIModelMenuChoice[]>(() =>
     const effort = effectiveEffortForModel(sessionEffortMap.value, id)
     const baseline = modelCR?.spec.reasoningEffort?.trim()
       || (harnessBacked.value ? edgeEntry?.defaultReasoningEffort || '' : '')
-    const readyCond = modelCR?.status?.conditions?.find(c => c.type === 'Ready')
-    const unready = Boolean(readyCond && readyCond.status !== 'True')
+    const unreadyMessage = modelUnreadyMessage(modelCR)
     return [{
       id,
       name: modelCR?.spec.displayName?.trim() || edgeEntry?.displayName?.trim() || id,
@@ -1308,7 +1307,7 @@ const menuModels = computed<AIModelMenuChoice[]>(() =>
       effort,
       effortOptions,
       resetRequired: isUnsupportedReasoningEffort(effort, effortOptions),
-      ...(unready ? { ready: false, statusMessage: readyCond?.message?.trim() || '' } : {}),
+      ...(unreadyMessage !== undefined ? { ready: false, statusMessage: unreadyMessage } : {}),
     }]
   }),
 )

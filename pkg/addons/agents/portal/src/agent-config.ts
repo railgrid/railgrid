@@ -5,6 +5,7 @@
 // v2 both are ai.railgrid.ai Models, told apart by their provider's type.
 
 import { harnessNameForProvider, isHarnessProviderType } from '@portal/agentkit/modelBrand'
+import { modelUnreadyMessage } from '@portal/agentkit/modelReadiness'
 import type { AppStore } from './store'
 import { condition, type Agent, type Condition, type EdgeServer, type HarnessModel, type HarnessStatus, type Model, type ModelProvider } from './types'
 
@@ -70,6 +71,10 @@ export function uniqueModelName(modelId: string, existing: readonly Model[]): st
 export function modelReady(model: Model | undefined): boolean {
   return condition(model, 'Ready')?.status === 'True'
 }
+
+// Unlike modelReady (which treats a missing Ready condition as not ready),
+// modelUnreadyMessage flags only an explicit non-"True" Ready condition.
+export { modelUnreadyMessage }
 
 export function modelLabel(model: Model): string {
   const name = model.spec.displayName?.trim() || model.metadata.name

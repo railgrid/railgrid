@@ -11,7 +11,7 @@ import {
   reasoningEffortLabel,
   reasoningOptionsForModel,
 } from '@portal/agentkit/modelReasoning'
-import { edgeHarnessModelsForAgent } from '../agent-config'
+import { edgeHarnessModelsForAgent, modelUnreadyMessage } from '../agent-config'
 
 const section = chatSource.match(
   /\/\/ ---- per-thread model and reasoning effort ------------------------------------------[\s\S]*?(?=\n\/\/ ---- readiness:)/,
@@ -123,7 +123,7 @@ function setupModelPicker(options: {
   const state = new Function(
     'computed', 'ref', 'revision', 'props', 'propsProxy', 'slots', 'agent', 'harnessBacked',
     'sessionID', 'sessions', 'activeSession', 'chat', 'chatVersion',
-    'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel', 'detectAIModelBrand', 'edgeHarnessModelsForAgent',
+    'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel', 'detectAIModelBrand', 'edgeHarnessModelsForAgent', 'modelUnreadyMessage',
     'captureAuthority', 'authorityIsCurrent',
     `${compiled.replace(/props\./g, 'propsProxy.')}
     return {
@@ -134,7 +134,7 @@ function setupModelPicker(options: {
   )(
     computed, ref, revision, props, propsProxy, slots, agent, harnessBacked,
     sessionID, sessions, activeSession, chat, chatVersion,
-    effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel, detectAIModelBrand, edgeHarnessModelsForAgent,
+    effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel, detectAIModelBrand, edgeHarnessModelsForAgent, modelUnreadyMessage,
     () => ({ api: { editSession } }), () => true,
   )
 
