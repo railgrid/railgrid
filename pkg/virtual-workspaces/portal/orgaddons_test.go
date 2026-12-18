@@ -17,8 +17,12 @@ limitations under the License.
 package portal
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -26,6 +30,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"k8s.io/utils/lru"
 )
 
 // orgAddonUpstream is kcp serving one organization add-on's ui resource:
@@ -191,5 +197,342 @@ func TestOrganizationAddonsOff(t *testing.T) {
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://kcp"+OrganizationAddonsPrefix+"o1/addon-1/g/main.js", nil))
 	if recorder.Code != http.StatusNotFound || strings.Contains(recorder.Body.String(), "console") {
 		t.Fatalf("%d %q, want 404", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestOrganizationAddonRevalidationSingleflightAndGzip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	script := strings.Repeat("console.log('worksuite');\n", 40)
+	etag := `W/"rev-1"`
+
+	var (
+		mu          sync.Mutex
+		hits        int
+		ifNoneMatch []string
+		gate        = make(chan struct{})
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		inm := r.Header.Get("If-None-Match")
+		ifNoneMatch = append(ifNoneMatch, inm)
+		mu.Unlock()
+
+		<-gate
+		if inm == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		_, _ = w.Write([]byte(script))
+	}))
+	t.Cleanup(upstream.Close)
+
+	base, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addons := NewOrganizationAddons(func(_ context.Context, org, name string) (*AddonUIFiles, error) {
+		if org != "o1" || name != "addon-1" {
+			return nil, nil
+		}
+		return &AddonUIFiles{URL: base, Transport: http.DefaultTransport}, nil
+	}, staticKey)
+	now := time.Unix(1_800_000_000, 0)
+	addons.now = func() time.Time { return now }
+
+	handler, err := New(Options{DevURL: "http://127.0.0.1:1", OrganizationAddons: addons})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Concurrent cold Bundle calls coalesce into one upstream fetch.
+	var wg sync.WaitGroup
+	var b0 *AddonBundle
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			b, err := addons.Bundle(ctx, "o1", "addon-1")
+			if err != nil || b == nil || string(b.Script) != script {
+				t.Errorf("bundle %d: err=%v", idx, err)
+				return
+			}
+			if idx == 0 {
+				b0 = b
+			}
+		}(i)
+	}
+	close(gate)
+	wg.Wait()
+	gate = make(chan struct{})
+	close(gate)
+
+	mu.Lock()
+	if hits != 1 {
+		mu.Unlock()
+		t.Fatalf("concurrent cold Bundle hits=%d, want 1", hits)
+	}
+	mu.Unlock()
+
+	grantPath, err := addons.ScriptPath(ctx, "o1", "addon-1", b0.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Grant GET revalidates with If-None-Match -> 304 reused and serves gzip with Vary.
+	reqGz := httptest.NewRequest(http.MethodGet, "http://kcp"+grantPath, nil)
+	reqGz.Header.Set("Accept-Encoding", "gzip")
+	recGz := httptest.NewRecorder()
+	handler.ServeHTTP(recGz, reqGz)
+	if recGz.Code != http.StatusOK {
+		t.Fatalf("gzip grant GET: %d", recGz.Code)
+	}
+	if recGz.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("Content-Encoding=%q, want gzip", recGz.Header().Get("Content-Encoding"))
+	}
+	if recGz.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("Vary=%q, want Accept-Encoding", recGz.Header().Get("Vary"))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(recGz.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || string(decoded) != script {
+		t.Fatalf("decoded gzip mismatch: err=%v len=%d", err, len(decoded))
+	}
+
+	mu.Lock()
+	if len(ifNoneMatch) < 2 || ifNoneMatch[1] != etag {
+		t.Fatalf("expected second upstream fetch with If-None-Match=%q, got %v", etag, ifNoneMatch)
+	}
+	mu.Unlock()
+
+	// 3. gzip;q=0.0000 serves uncompressed bytes with Vary: Accept-Encoding.
+	reqQZero := httptest.NewRequest(http.MethodGet, "http://kcp"+grantPath, nil)
+	reqQZero.Header.Set("Accept-Encoding", "gzip;q=0.0000")
+	recQZero := httptest.NewRecorder()
+	handler.ServeHTTP(recQZero, reqQZero)
+	if recQZero.Code != http.StatusOK || recQZero.Body.String() != script {
+		t.Fatalf("q=0.0000 GET: %d len=%d", recQZero.Code, recQZero.Body.Len())
+	}
+	if recQZero.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("q=0.0000 Content-Encoding=%q, want empty", recQZero.Header().Get("Content-Encoding"))
+	}
+	if recQZero.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("q=0.0000 Vary=%q, want Accept-Encoding", recQZero.Header().Get("Vary"))
+	}
+}
+
+func TestOrganizationAddonCacheEvictionRevalidationCancelAndRemoval(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. LRU eviction keeps the most recently accessed entry.
+	var (
+		mu   sync.Mutex
+		hits = map[string]int{}
+	)
+	lruUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		name = strings.TrimSuffix(name, "/main.js")
+		mu.Lock()
+		hits[name]++
+		mu.Unlock()
+		w.Header().Set("ETag", `W/"`+name+`"`)
+		_, _ = w.Write([]byte("script-" + name))
+	}))
+	t.Cleanup(lruUpstream.Close)
+	lruBase, err := url.Parse(lruUpstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lruAddons := NewOrganizationAddons(func(_ context.Context, _, name string) (*AddonUIFiles, error) {
+		return &AddonUIFiles{URL: lruBase.JoinPath(name), Transport: http.DefaultTransport}, nil
+	}, staticKey)
+	lruAddons.bundles = lru.New(2)
+	now := time.Unix(1_800_000_000, 0)
+	lruAddons.now = func() time.Time { return now }
+
+	for _, name := range []string{"addon-a", "addon-b"} {
+		if _, err := lruAddons.Bundle(ctx, "o1", name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Touch addon-a so addon-b becomes the LRU entry.
+	if _, err := lruAddons.Bundle(ctx, "o1", "addon-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lruAddons.Bundle(ctx, "o1", "addon-c"); err != nil {
+		t.Fatal(err)
+	}
+	// addon-a and addon-c must still be cached; addon-b must re-fetch.
+	for _, name := range []string{"addon-a", "addon-c", "addon-b"} {
+		if _, err := lruAddons.Bundle(ctx, "o1", name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	if hits["addon-a"] != 1 || hits["addon-c"] != 1 || hits["addon-b"] != 2 {
+		mu.Unlock()
+		t.Fatalf("unexpected LRU hits: %v (want a=1 c=1 b=2)", hits)
+	}
+	mu.Unlock()
+
+	// 2. Expired entry revalidates via Bundle (cached=true) with If-None-Match -> 304 and refreshes expiresAt.
+	var (
+		revalMu   sync.Mutex
+		revalHits int
+		revalINM  string
+		notFound  bool
+	)
+	revalUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		revalMu.Lock()
+		revalHits++
+		revalINM = r.Header.Get("If-None-Match")
+		nf := notFound
+		revalMu.Unlock()
+		if nf {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("If-None-Match") == `W/"r1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `W/"r1"`)
+		_, _ = w.Write([]byte("revalidated"))
+	}))
+	t.Cleanup(revalUpstream.Close)
+	revalBase, err := url.Parse(revalUpstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasUI := true
+	revalAddons := NewOrganizationAddons(func(_ context.Context, _, _ string) (*AddonUIFiles, error) {
+		revalMu.Lock()
+		ok := hasUI
+		revalMu.Unlock()
+		if !ok {
+			return nil, nil
+		}
+		return &AddonUIFiles{URL: revalBase, Transport: http.DefaultTransport}, nil
+	}, staticKey)
+	revalNow := time.Unix(1_800_000_000, 0)
+	revalAddons.now = func() time.Time { return revalNow }
+
+	b, err := revalAddons.Bundle(ctx, "o1", "addon-r")
+	if err != nil || b == nil || string(b.Script) != "revalidated" {
+		t.Fatalf("initial bundle: %v %v", b, err)
+	}
+	revalNow = revalNow.Add(addonBundleTTL + time.Second)
+	b, err = revalAddons.Bundle(ctx, "o1", "addon-r")
+	if err != nil || b == nil || string(b.Script) != "revalidated" {
+		t.Fatalf("revalidated bundle: %v %v", b, err)
+	}
+	revalMu.Lock()
+	if revalHits != 2 || revalINM != `W/"r1"` {
+		revalMu.Unlock()
+		t.Fatalf("expected 304 revalidation (hits=%d inm=%q)", revalHits, revalINM)
+	}
+	revalMu.Unlock()
+	// Immediate follow-up must reuse refreshed expiresAt without hitting upstream.
+	if _, err := revalAddons.Bundle(ctx, "o1", "addon-r"); err != nil {
+		t.Fatal(err)
+	}
+	revalMu.Lock()
+	if revalHits != 2 {
+		mu2 := revalHits
+		revalMu.Unlock()
+		t.Fatalf("expected cached hit after 304 refresh, got hits=%d", mu2)
+	}
+	revalMu.Unlock()
+
+	// 3. Cache entry is removed when files returns nil or upstream returns 404.
+	revalMu.Lock()
+	hasUI = false
+	revalMu.Unlock()
+	revalNow = revalNow.Add(addonBundleTTL + time.Second)
+	if b, err := revalAddons.Bundle(ctx, "o1", "addon-r"); err != nil || b != nil {
+		t.Fatalf("files==nil: b=%v err=%v, want nil,nil", b, err)
+	}
+	if revalAddons.bundles.Len() != 0 {
+		t.Fatalf("expected cache entry removed when files==nil, len=%d", revalAddons.bundles.Len())
+	}
+	revalMu.Lock()
+	hasUI = true
+	revalMu.Unlock()
+	if b, err := revalAddons.Bundle(ctx, "o1", "addon-r"); err != nil || b == nil {
+		t.Fatalf("re-populate before 404: b=%v err=%v", b, err)
+	}
+	revalMu.Lock()
+	notFound = true
+	revalMu.Unlock()
+	revalNow = revalNow.Add(addonBundleTTL + time.Second)
+	if b, err := revalAddons.Bundle(ctx, "o1", "addon-r"); err != nil || b != nil {
+		t.Fatalf("404: b=%v err=%v, want nil,nil", b, err)
+	}
+	if revalAddons.bundles.Len() != 0 {
+		t.Fatalf("expected cache entry removed on 404, len=%d", revalAddons.bundles.Len())
+	}
+
+	// 4. Both leader and waiter return promptly on ctx cancellation while upstream completes in background.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	cancelUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		<-release
+		_, _ = w.Write([]byte("completed-after-cancel"))
+		close(finished)
+	}))
+	t.Cleanup(cancelUpstream.Close)
+	cancelBase, err := url.Parse(cancelUpstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelAddons := NewOrganizationAddons(func(_ context.Context, _, _ string) (*AddonUIFiles, error) {
+		return &AddonUIFiles{URL: cancelBase, Transport: http.DefaultTransport}, nil
+	}, staticKey)
+
+	leaderCtx, cancelLeader := context.WithCancel(ctx)
+	waiterCtx, cancelWaiter := context.WithCancel(ctx)
+	leaderErrCh := make(chan error, 1)
+	waiterErrCh := make(chan error, 1)
+
+	go func() {
+		_, err := cancelAddons.Bundle(leaderCtx, "o1", "addon-c")
+		leaderErrCh <- err
+	}()
+	<-started
+	go func() {
+		_, err := cancelAddons.Bundle(waiterCtx, "o1", "addon-c")
+		waiterErrCh <- err
+	}()
+
+	cancelWaiter()
+	cancelLeader()
+	if err := <-waiterErrCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiter err=%v, want context.Canceled", err)
+	}
+	if err := <-leaderErrCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("leader err=%v, want context.Canceled", err)
+	}
+	close(release)
+	<-finished
+	// Wait briefly for the singleflight goroutine to store the completed result in the cache.
+	deadline := time.Now().Add(2 * time.Second)
+	for cancelAddons.bundles.Len() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if cancelAddons.bundles.Len() != 1 {
+		t.Fatalf("expected background fetch to populate cache after caller cancellations, len=%d", cancelAddons.bundles.Len())
 	}
 }

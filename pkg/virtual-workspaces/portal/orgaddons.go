@@ -27,12 +27,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
-	utilcache "k8s.io/apimachinery/pkg/util/cache"
+	"golang.org/x/sync/singleflight"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/lru"
+
+	"github.com/railgrid/railgrid/pkg/internal/uiassets"
 )
 
 // OrganizationAddonsPrefix is where the console loads an organization's own
@@ -75,14 +79,24 @@ const (
 	maxAddonScriptBytes = 16 << 20
 	// grantMAC is the domain of the grant's HMAC.
 	grantMAC = "railgrid-addon-ui-grant-v1"
+	// maxCachedBundles bounds how many org/add-on bundles stay in memory for
+	// TTL reuse and conditional If-None-Match revalidation.
+	maxCachedBundles = 256
 )
 
 // AddonBundle is an add-on's main.js as the hub read it.
 type AddonBundle struct {
-	Script []byte
+	Script     []byte
+	ScriptGzip []byte
 	// Digest is the Subresource Integrity digest of Script,
 	// "sha384-<base64>".
 	Digest string
+	ETag   string
+}
+
+type cachedBundleEntry struct {
+	bundle    *AddonBundle
+	expiresAt time.Time
 }
 
 // OrganizationAddonUI says where an organization's add-on reads its
@@ -100,13 +114,19 @@ type OrganizationAddons struct {
 	// reads the same one, so an address issued by one is served by all.
 	key     func(ctx context.Context) ([]byte, error)
 	now     func() time.Time
-	bundles *utilcache.LRUExpireCache
+	bundles *lru.Cache
+	loads   singleflight.Group
 }
 
 // NewOrganizationAddons returns the organizations' add-on micro-frontends,
 // read through files and granted under key.
 func NewOrganizationAddons(files OrganizationAddonUI, key func(ctx context.Context) ([]byte, error)) *OrganizationAddons {
-	return &OrganizationAddons{files: files, key: key, now: time.Now, bundles: utilcache.NewLRUExpireCache(256)}
+	return &OrganizationAddons{
+		files:   files,
+		key:     key,
+		now:     time.Now,
+		bundles: lru.New(maxCachedBundles),
+	}
 }
 
 // Bundle reads the add-on's main.js as it is now: nil for an add-on without
@@ -118,37 +138,73 @@ func (o *OrganizationAddons) Bundle(ctx context.Context, org, name string) (*Add
 func (o *OrganizationAddons) bundle(ctx context.Context, org, name string, cached bool) (*AddonBundle, error) {
 	key := org + "/" + name
 	if cached {
-		if b, ok := o.bundles.Get(key); ok {
-			return b.(*AddonBundle), nil
+		if v, ok := o.bundles.Get(key); ok {
+			entry := v.(cachedBundleEntry)
+			if o.now().Before(entry.expiresAt) {
+				return entry.bundle, nil
+			}
 		}
 	}
-	files, err := o.files(ctx, org, name)
-	if err != nil || files == nil {
-		return nil, err
+
+	ch := o.loads.DoChan(key, func() (any, error) {
+		var prev *AddonBundle
+		if v, ok := o.bundles.Get(key); ok {
+			prev = v.(cachedBundleEntry).bundle
+		}
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+
+		var b *AddonBundle
+		files, err := o.files(fetchCtx, org, name)
+		if err == nil && files != nil {
+			b, err = readAddonScript(fetchCtx, files, prev)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if b != nil {
+			o.bundles.Add(key, cachedBundleEntry{
+				bundle:    b,
+				expiresAt: o.now().Add(addonBundleTTL),
+			})
+		} else {
+			o.bundles.Remove(key)
+		}
+		return b, nil
+	})
+
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		if res.Val == nil {
+			return nil, nil
+		}
+		return res.Val.(*AddonBundle), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	b, err := readAddonScript(ctx, files)
-	if err != nil {
-		return nil, err
-	}
-	if b != nil {
-		o.bundles.Add(key, b, addonBundleTTL)
-	}
-	return b, nil
 }
 
 // readAddonScript reads main.js, as the hub. nil when there is none.
-func readAddonScript(ctx context.Context, files *AddonUIFiles) (*AddonBundle, error) {
+func readAddonScript(ctx context.Context, files *AddonUIFiles, prev *AddonBundle) (*AddonBundle, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, files.URL.JoinPath(addonScript).String(), nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "*/*")
+	if prev != nil && prev.ETag != "" {
+		req.Header.Set("If-None-Match", prev.ETag)
+	}
 	resp, err := (&http.Client{Transport: files.Transport, Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("reading the add-on's %s: %w", addonScript, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch {
+	case resp.StatusCode == http.StatusNotModified && prev != nil:
+		return prev, nil
 	case resp.StatusCode == http.StatusNotFound:
 		return nil, nil
 	case resp.StatusCode != http.StatusOK:
@@ -161,7 +217,12 @@ func readAddonScript(ctx context.Context, files *AddonUIFiles) (*AddonBundle, er
 	if len(script) > maxAddonScriptBytes {
 		return nil, fmt.Errorf("the add-on's %s is larger than %d bytes", addonScript, maxAddonScriptBytes)
 	}
-	return &AddonBundle{Script: script, Digest: ScriptDigest(script)}, nil
+	return &AddonBundle{
+		Script:     script,
+		ScriptGzip: uiassets.GzipBytes(script, uiassets.MinGzipBytes),
+		Digest:     ScriptDigest(script),
+		ETag:       strings.TrimSpace(resp.Header.Get("ETag")),
+	}, nil
 }
 
 // addonScript is the one file of an organization's add-on the hub serves.
@@ -282,6 +343,16 @@ func (o *OrganizationAddons) handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		// Only the console's own document loads it.
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		if len(bundle.ScriptGzip) > 0 {
+			w.Header().Set("Vary", "Accept-Encoding")
+		}
+		if r.Method == http.MethodGet && r.Header.Get("Range") == "" && uiassets.AcceptsGzip(r) && len(bundle.ScriptGzip) > 0 {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", strconv.Itoa(len(bundle.ScriptGzip)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(bundle.ScriptGzip)
+			return
+		}
 		http.ServeContent(w, r, addonScript, time.Time{}, bytes.NewReader(bundle.Script))
 	})
 }

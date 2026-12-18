@@ -19,12 +19,16 @@ package virtualworkspace
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/kcp-dev/logicalcluster/v3"
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
@@ -35,6 +39,8 @@ import (
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericapiserver "k8s.io/apiserver/pkg/server"
+
+	"github.com/railgrid/railgrid/pkg/internal/uiassets"
 )
 
 // WorkspacesOptions configures the Workspaces virtual workspace.
@@ -133,8 +139,17 @@ type workspaces struct {
 	endpoints  map[string]bool
 	ui         fs.FS
 	uiHandlers map[string]http.Handler
+	uiCache    sync.Map
 	reviewer   *Reviewer
 	prefix     string
+}
+
+type cachedUIFile struct {
+	modTime     time.Time
+	size        int64
+	etag        string
+	contentType string
+	gz          []byte
 }
 
 // servesUI reports whether the add-on has a micro-frontend to serve.
@@ -329,7 +344,7 @@ func (w *workspaces) serve(h http.Handler) http.Handler {
 				http.NotFound(rw, r)
 				return
 			}
-			serveFile(rw, r, w.ui, req.Name)
+			w.serveFile(rw, r, req.Name)
 			return
 		}
 		// An endpoint's object is a name without a verb; anywhere else a name
@@ -343,27 +358,71 @@ func (w *workspaces) serve(h http.Handler) http.Handler {
 	})
 }
 
-// serveFile serves the file name at the root of files: the same for every
-// caller, so it may be cached anywhere, but asked for again each time, since
-// a rebuilt bundle keeps its name.
-func serveFile(w http.ResponseWriter, r *http.Request, files fs.FS, name string) {
+// serveFile serves the file name at the root of w.ui: the same for every
+// caller, so it may be cached anywhere, but revalidated each time since a
+// rebuilt bundle keeps its name.
+func (w *workspaces) serveFile(rw http.ResponseWriter, r *http.Request, name string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		rw.Header().Set("Allow", "GET, HEAD")
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	info, err := fs.Stat(files, name)
+	info, err := fs.Stat(w.ui, name)
 	if err != nil || info.IsDir() {
-		http.NotFound(w, r)
+		http.NotFound(rw, r)
 		return
 	}
-	content, err := fs.ReadFile(files, name)
-	if err != nil {
-		http.NotFound(w, r)
+	var entry cachedUIFile
+	var raw []byte
+	if cached, ok := w.uiCache.Load(name); ok {
+		c := cached.(cachedUIFile)
+		if c.size == info.Size() && c.modTime.Equal(info.ModTime()) {
+			entry = c
+		}
+	}
+	if entry.etag == "" {
+		raw, err = fs.ReadFile(w.ui, name)
+		if err != nil {
+			http.NotFound(rw, r)
+			return
+		}
+		sum := sha256.Sum256(raw)
+		contentType := uiassets.ContentType(name)
+		if contentType == "" {
+			contentType = http.DetectContentType(raw)
+		}
+		var gz []byte
+		if uiassets.IsCompressible(name) {
+			gz = uiassets.GzipBytes(raw, uiassets.MinGzipBytes)
+		}
+		entry = cachedUIFile{
+			modTime:     info.ModTime(),
+			size:        info.Size(),
+			etag:        fmt.Sprintf("W/%q", hex.EncodeToString(sum[:16])),
+			contentType: contentType,
+			gz:          gz,
+		}
+		w.uiCache.Store(name, entry)
+	}
+	rw.Header().Set("Cache-Control", "no-cache")
+	rw.Header().Set("ETag", entry.etag)
+	rw.Header().Set("Vary", "Accept-Encoding")
+	if entry.contentType != "" {
+		rw.Header().Set("Content-Type", entry.contentType)
+	}
+	if len(entry.gz) > 0 && r.Method == http.MethodGet && r.Header.Get("Range") == "" && uiassets.AcceptsGzip(r) {
+		rw.Header().Set("Content-Encoding", "gzip")
+		http.ServeContent(rw, r, name, entry.modTime, bytes.NewReader(entry.gz))
 		return
 	}
-	w.Header().Set("Cache-Control", "no-cache")
-	http.ServeContent(w, r, name, info.ModTime(), bytes.NewReader(content))
+	if raw == nil {
+		raw, err = fs.ReadFile(w.ui, name)
+		if err != nil {
+			http.NotFound(rw, r)
+			return
+		}
+	}
+	http.ServeContent(rw, r, name, entry.modTime, bytes.NewReader(raw))
 }
 
 func validSegment(s string) bool {
