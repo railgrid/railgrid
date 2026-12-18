@@ -37,7 +37,7 @@ import AgentQuestionCard from '../components/AgentQuestionCard.vue'
 import { skippedQuestionResponse } from '../question-presentation'
 import RunFailureNotice from '../components/RunFailureNotice.vue'
 import type { FailureRecoveryTarget, RunFailurePhase } from '../failure-presentation'
-import { inboxResolutionFailureMessage, redactTechnicalSecrets, sanitizeTechnicalDiagnostic } from '../failure-presentation'
+import { inboxResolutionFailureMessage, redactTechnicalSecrets, sanitizeTechnicalDiagnostic, stripRetryAfter } from '../failure-presentation'
 import { attachCodeCopy, renderAssistantReply, sanitizedMarkdown } from '../vue/chat'
 import type { ChatState } from '../chat/reducer'
 import { LIVE_PHASES, phaseMeta, replyAnswer, runChecks, runDisplayTitle, runSummary, shortSha, traceState, traceView, type RunStep, type RunSummary, type RunTraceView } from '../runs'
@@ -692,7 +692,7 @@ onBeforeUnmount(() => {
             <p v-if="traceError" class="agents-state agents-state-error" role="status">The run's trace could not be read: {{ traceError }}</p>
             <p v-if="retryScheduled" class="agents-composer-warning" role="status">
               <RefreshCw :size="14" :stroke-width="1.75" aria-hidden="true" />
-              <span>The last attempt failed before anything ran; the run tries again. {{ retryScheduled.message }}</span>
+              <span>The last attempt failed before anything ran; the run tries again. {{ stripRetryAfter(retryScheduled.message ?? '') }}</span>
             </p>
             <details v-if="run.input?.trim()" class="agents-run-request k-resource-technical" :open="requestOpen" @toggle="requestOpen = ($event.target as HTMLDetailsElement).open">
               <summary class="k-resource-technical__summary">
