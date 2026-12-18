@@ -479,7 +479,7 @@ async function send() {
     <div class="dashboard-home__error-card">
       <p class="dashboard-home__error-title">Could not load workspace add-ons</p>
       <p class="dashboard-home__error-detail">{{ addons.error }}</p>
-      <button type="button" class="k-btn k-btn--secondary" data-testid="home-catalog-retry" @click="void addons.retry()">
+      <button type="button" class="k-btn k-btn--ghost" data-testid="home-catalog-retry" @click="void addons.retry()">
         Retry
       </button>
     </div>
