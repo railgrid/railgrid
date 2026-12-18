@@ -6,6 +6,7 @@ import { computed, ref } from 'vue'
 import { ArrowLeft, ArrowRight, Check, ExternalLink, Loader2 } from 'lucide-vue-next'
 import type { OrgBilling, OrgBillingLimit, OrgBillingPlan } from '@/stores/tenant'
 import { planPrice, priceAvailable, priceInterval } from '@/lib/billing-flow'
+import { humanizeMeterID } from '@/components/metering-meters'
 
 const props = defineProps<{
   billing: OrgBilling
@@ -53,7 +54,7 @@ const meters = computed(() => [...new Set(plans.value.flatMap(plan => plan.limit
   return rank(a) - rank(b) || a.localeCompare(b)
 }))
 function label(meter: string): string {
-  return labels[meter] || meter.replace(/[_-]+/g, ' ').replace(/^./, letter => letter.toUpperCase())
+  return labels[meter] || humanizeMeterID(meter)
 }
 function quantity(value?: string): string {
   if (value === undefined || value === '') return 'Not specified'
