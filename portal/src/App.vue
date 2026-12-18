@@ -11,7 +11,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { SESSION_EXPIRED_EVENT } from '@/auth/session'
 import { useLayoutInsets } from '@/composables/useLayoutInsets'
 import { toastRightOffsetCss, toastTopOffsetPx } from '@/composables/useToastBottomOffset'
-import { useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import ControlPlaneProvisioning from '@/components/ControlPlaneProvisioning.vue'
 import PkConfirmDialog from '@/portalkit/ConfirmDialog.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
@@ -23,7 +22,6 @@ const routeContext = useRouteContextStore()
 
 const auth = useAuthStore()
 const tenant = useTenantStore()
-const agentsOverlay = useAgentsOverlayStore()
 const layoutInsets = useLayoutInsets()
 const route = useRoute()
 const scopeBlocked = computed(() => routeContext.blocksRoute(route.path, !!route.meta.public))
@@ -71,8 +69,7 @@ const toastTopOffset = computed(() => `${toastTopOffsetPx(
   suppressShellChromeOffsets.value ? '0px' : (layoutInsets.navigationTop ?? '0px'),
 )}px`)
 const toastRightOffset = computed(() => toastRightOffsetCss(
-  suppressShellChromeOffsets.value ? '0px' : (layoutInsets.navigationRight ?? '0px'),
-  suppressShellChromeOffsets.value ? 0 : agentsOverlay.sidePanelWidth,
+  suppressShellChromeOffsets.value ? '0px' : layoutInsets.right,
 ))
 
 watchEffect(() => {

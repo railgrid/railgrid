@@ -64,20 +64,21 @@ test('toastTopOffsetPx accounts for top navigation inset and ignores invalid val
   assert.equal(toastTopOffsetPx('not-a-length'), TOAST_EDGE_GAP_PX)
 })
 
-test('toastRightOffsetCss accounts for px and rem right navigation insets and fails closed', () => {
+test('toastRightOffsetCss handles px, rem, calc sums, and fails closed', () => {
   assert.equal(toastRightOffsetCss('0px'), `${TOAST_EDGE_GAP_PX}px`)
   assert.equal(toastRightOffsetCss('0rem'), `${TOAST_EDGE_GAP_PX}px`)
   assert.equal(toastRightOffsetCss('3.5rem'), `calc(${TOAST_EDGE_GAP_PX}px + 3.5rem)`)
   assert.equal(toastRightOffsetCss('15rem'), `calc(${TOAST_EDGE_GAP_PX}px + 15rem)`)
   assert.equal(toastRightOffsetCss('56px'), `${56 + TOAST_EDGE_GAP_PX}px`)
+  assert.equal(toastRightOffsetCss('calc(0px + 440px)'), `${TOAST_EDGE_GAP_PX + 440}px`)
+  assert.equal(toastRightOffsetCss('calc(3.5rem + 440px)'), `calc(${TOAST_EDGE_GAP_PX + 440}px + 3.5rem)`)
+  assert.equal(toastRightOffsetCss('calc(15rem + 440px)'), `calc(${TOAST_EDGE_GAP_PX + 440}px + 15rem)`)
+  assert.equal(toastRightOffsetCss('calc(0px + 0px)'), `${TOAST_EDGE_GAP_PX}px`)
   assert.equal(toastRightOffsetCss('-10px'), `${TOAST_EDGE_GAP_PX}px`)
   assert.equal(toastRightOffsetCss('-2rem'), `${TOAST_EDGE_GAP_PX}px`)
   assert.equal(toastRightOffsetCss('auto'), `${TOAST_EDGE_GAP_PX}px`)
-  assert.equal(toastRightOffsetCss('0px', 440), `${TOAST_EDGE_GAP_PX + 440}px`)
-  assert.equal(toastRightOffsetCss('3.5rem', 440), `calc(${TOAST_EDGE_GAP_PX + 440}px + 3.5rem)`)
-  assert.equal(toastRightOffsetCss('56px', 440), `${56 + TOAST_EDGE_GAP_PX + 440}px`)
-  assert.equal(toastRightOffsetCss('0px', -40), `${TOAST_EDGE_GAP_PX}px`)
-  assert.equal(toastRightOffsetCss('0px', Number.NaN), `${TOAST_EDGE_GAP_PX}px`)
+  assert.equal(toastRightOffsetCss('calc(-5px + 440px)'), `${TOAST_EDGE_GAP_PX}px`)
+  assert.equal(toastRightOffsetCss('calc(100% + 10px)'), `${TOAST_EDGE_GAP_PX}px`)
 })
 
 test('railgrid-ui.css anchors toast hosts to top-right and animates downward', () => {

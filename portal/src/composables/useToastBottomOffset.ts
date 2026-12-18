@@ -76,19 +76,35 @@ export function toastTopOffsetPx(navigationTop: string): number {
   return parsePixelLength(navigationTop) + TOAST_EDGE_GAP_PX
 }
 
+const CSS_LENGTH_RE = /^(-?\d+(?:\.\d+)?)(px|rem)$/i
+const CALC_SUM_RE = /^calc\(\s*([^\s+]+)\s*\+\s*([^\s)]+)\s*\)$/i
+
+function parseCssLength(term: string): { value: number; unit: 'px' | 'rem' } | null {
+  const match = CSS_LENGTH_RE.exec(term.trim())
+  if (!match) return null
+  const value = Number(match[1])
+  if (!Number.isFinite(value) || value < 0) return null
+  return { value, unit: match[2].toLowerCase() as 'px' | 'rem' }
+}
+
 /**
- * Compute the right-edge CSS offset for root toast notifications from any
- * right-docked navigation rail (`px` or `rem` length) plus any expanded
- * right-side overlay panel width in pixels.
+ * Compute the right-edge CSS offset for root toast notifications from the
+ * published `layoutInsets.right` contract (`px`, `rem`, or `calc(<a> + <b>)`).
  */
-export function toastRightOffsetCss(navigationRight: string, reservedRightPx = 0): string {
-  const extraPx = Number.isFinite(reservedRightPx) && reservedRightPx > 0 ? reservedRightPx : 0
-  const basePx = TOAST_EDGE_GAP_PX + extraPx
-  const match = /^(-?\d+(?:\.\d+)?)(px|rem)$/i.exec(navigationRight.trim())
-  if (!match) return `${basePx}px`
-  const parsed = Number(match[1])
-  if (!Number.isFinite(parsed) || parsed <= 0) return `${basePx}px`
-  return match[2].toLowerCase() === 'rem'
-    ? `calc(${basePx}px + ${parsed}rem)`
-    : `${parsed + basePx}px`
+export function toastRightOffsetCss(rightInset: string): string {
+  const trimmed = rightInset.trim()
+  const calcMatch = CALC_SUM_RE.exec(trimmed)
+  const terms = calcMatch
+    ? [parseCssLength(calcMatch[1]), parseCssLength(calcMatch[2])]
+    : [parseCssLength(trimmed)]
+  if (terms.some(term => term === null)) return `${TOAST_EDGE_GAP_PX}px`
+
+  let px = TOAST_EDGE_GAP_PX
+  let rem = 0
+  for (const term of terms) {
+    if (!term || term.value === 0) continue
+    if (term.unit === 'px') px += term.value
+    else rem += term.value
+  }
+  return rem > 0 ? `calc(${px}px + ${rem}rem)` : `${px}px`
 }
