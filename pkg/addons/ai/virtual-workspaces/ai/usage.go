@@ -30,14 +30,11 @@ package ai
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
-	"time"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/probe"
@@ -48,41 +45,16 @@ import (
 type UsageProber func(ctx context.Context, spec aiv1alpha1.ModelProviderSpec, credential string) probe.Usage
 
 func (s *Server) serveUsage(w http.ResponseWriter, r *http.Request, req virtualworkspace.Request) {
-	id := strings.TrimSpace(r.Header.Get("X-Request-ID"))
-	if id == "" || len(id) > 160 {
-		id = rand.Text()
-	}
-	env := envelope{RequestID: id, Addon: aiv1alpha1.Owner, Verb: req.Verb, ResourceRef: resourceRef{
-		APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider", Resource: req.Resource, Name: req.Name,
-	}}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Request-ID", id)
-	fail := func(verr *verbError) {
-		env.Error = verr
-		w.WriteHeader(statusFor[verr.Code])
-		_ = json.NewEncoder(w).Encode(env)
-	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		env.Error = &verbError{Code: "method_not_allowed", Message: "a verb is a POST"}
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		_ = json.NewEncoder(w).Encode(env)
-		return
-	}
-	if err := readUsageInput(w, r); err != nil {
-		fail(&verbError{Code: "invalid_input", Message: err.Error()})
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), testTimeout)
-	defer cancel()
-	result, verr := s.usage(ctx, r, req)
-	if verr != nil {
-		fail(verr)
-		return
-	}
-	env.Result, _ = json.Marshal(result)
-	_ = json.NewEncoder(w).Encode(env)
+	s.serveVerb(w, r, req, "ModelProvider", func(ctx context.Context) (any, *verbError) {
+		if err := readUsageInput(w, r); err != nil {
+			return nil, &verbError{Code: "invalid_input", Message: err.Error()}
+		}
+		result, verr := s.usage(ctx, r, req)
+		if verr != nil {
+			return nil, verr
+		}
+		return result, nil
+	})
 }
 
 // readUsageInput reads a body that says nothing: empty, {} or {"input": {}}.
@@ -108,16 +80,14 @@ func readUsageInput(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) usage(ctx context.Context, r *http.Request, req virtualworkspace.Request) (*probe.Usage, *verbError) {
+	// A host-auth provider comes back with no credential and no Secret read
+	// (saved); the prober answers that it does not report usage.
 	spec, credential, verr := s.saved(ctx, r, req)
 	if verr != nil {
 		if verr.Code == "not_found" {
 			verr.Message = fmt.Sprintf("model provider %q is not there", req.Name)
 		}
 		return nil, verr
-	}
-	if spec.HostAuth() {
-		// A login kept on the edge: there is no key here to ask with.
-		return &probe.Usage{ObservedTime: time.Now().UTC().Truncate(time.Second), Message: probe.UsageUnsupported, Windows: []probe.UsageWindow{}}, nil
 	}
 	ask := s.opts.Usage
 	if ask == nil {
