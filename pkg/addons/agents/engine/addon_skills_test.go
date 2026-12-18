@@ -19,11 +19,14 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -622,6 +625,131 @@ func skillToolsOf(t *testing.T, set tools.Set) (search, read tools.Tool) {
 		t.Fatalf("expected skills_search and skills_read, got %d tools", len(set.Tools))
 	}
 	return search, read
+}
+
+func TestSkillSourcesParallelizesAllowGroupChecksAndPreservesOrder(t *testing.T) {
+	mux := http.NewServeMux()
+	const cluster = "ws-par"
+	base := "/clusters/" + cluster
+	mux.HandleFunc(base+"/apis/apis.kcp.io/v1alpha2/apibindings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[` +
+			`{"metadata":{"name":"alpha"},"spec":{"reference":{"export":{"name":"alpha.providers.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"alpha.railgrid.ai","resource":"mcp"}]}},` +
+			`{"metadata":{"name":"beta"},"spec":{"reference":{"export":{"name":"beta.providers.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"beta.railgrid.ai","resource":"mcp"}]}}` +
+			`]}`))
+	})
+	for _, grp := range []string{"alpha.railgrid.ai", "beta.railgrid.ai"} {
+		group := grp
+		prefix := strings.Split(group, ".")[0]
+		srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: prefix, Version: "v1"}, nil)
+		srv.AddResource(&mcpsdk.Resource{
+			URI:  "railgrid+skill://" + prefix + "/" + prefix + "-skill/SKILL.md",
+			Name: prefix + "-skill/SKILL.md",
+		}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+			return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
+				URI:  req.Params.URI,
+				Text: "---\nname: " + prefix + "-skill\ndescription: " + prefix + ".\n---\nBody.\n",
+			}}}, nil
+		})
+		handler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return srv }, &mcpsdk.StreamableHTTPOptions{
+			Stateless: true, DisableLocalhostProtection: true,
+		})
+		mux.HandleFunc(base+"/apis/"+group, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
+		})
+		mux.HandleFunc(base+"/apis/"+group+"/v1alpha1/mcp", handler.ServeHTTP)
+	}
+	kcpSrv := httptest.NewServer(mux)
+	defer kcpSrv.Close()
+
+	endpoints, err := newAddonEndpoints(&rest.Config{Host: kcpSrv.URL + "/clusters/root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var inFlight atomic.Int32
+	var maxSeen atomic.Int32
+	var seenMu sync.Mutex
+	var seen []string
+	bothStarted := make(chan struct{})
+	sources, err := endpoints.skillSources(t.Context(), cluster, "tok", func(ctx context.Context, group string) (bool, error) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxSeen.Load()
+			if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		if cur == 2 {
+			close(bothStarted)
+		}
+		select {
+		case <-bothStarted:
+		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+		}
+		inFlight.Add(-1)
+		seenMu.Lock()
+		seen = append(seen, group)
+		seenMu.Unlock()
+		return true, nil
+	})
+	if err != nil {
+		t.Fatalf("skillSources: %v", err)
+	}
+	if maxSeen.Load() < 2 {
+		t.Fatalf("expected allowGroup calls to run concurrently, max concurrent=%d (seen=%v)", maxSeen.Load(), seen)
+	}
+	if len(sources) != 2 {
+		t.Fatalf("expected 2 skill sources, got %d", len(sources))
+	}
+	p0, err := sources[0].List(t.Context(), 10)
+	if err != nil || len(p0.Packages) != 1 || p0.Packages[0].Path != "alpha/alpha-skill" {
+		t.Fatalf("first source = %+v, err=%v", p0, err)
+	}
+	p1, err := sources[1].List(t.Context(), 10)
+	if err != nil || len(p1.Packages) != 1 || p1.Packages[0].Path != "beta/beta-skill" {
+		t.Fatalf("second source = %+v, err=%v", p1, err)
+	}
+}
+
+func TestSkillSourcesReturnsRootAllowGroupErrorOverContextCanceled(t *testing.T) {
+	mux := http.NewServeMux()
+	const cluster = "ws-err"
+	base := "/clusters/" + cluster
+	mux.HandleFunc(base+"/apis/apis.kcp.io/v1alpha2/apibindings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[` +
+			`{"metadata":{"name":"alpha"},"spec":{"reference":{"export":{"name":"alpha.providers.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"alpha.railgrid.ai","resource":"mcp"}]}},` +
+			`{"metadata":{"name":"beta"},"spec":{"reference":{"export":{"name":"beta.providers.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"beta.railgrid.ai","resource":"mcp"}]}}` +
+			`]}`))
+	})
+	kcpSrv := httptest.NewServer(mux)
+	defer kcpSrv.Close()
+
+	endpoints, err := newAddonEndpoints(&rest.Config{Host: kcpSrv.URL + "/clusters/root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sentinelErr := errors.New("sar boom")
+	alphaStarted := make(chan struct{})
+	_, gotErr := endpoints.skillSources(t.Context(), cluster, "tok", func(ctx context.Context, group string) (bool, error) {
+		if group == "alpha.railgrid.ai" {
+			close(alphaStarted)
+			<-ctx.Done()
+			return false, ctx.Err()
+		}
+		<-alphaStarted
+		return false, sentinelErr
+	})
+	if !errors.Is(gotErr, sentinelErr) {
+		t.Fatalf("skillSources error = %v, want errors.Is(_, %v)", gotErr, sentinelErr)
+	}
+	if errors.Is(gotErr, context.Canceled) {
+		t.Fatalf("skillSources masked root error with context.Canceled: %v", gotErr)
+	}
 }
 
 func searchIDs(t *testing.T, search tools.Tool, args string) string {

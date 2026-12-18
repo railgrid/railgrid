@@ -5,7 +5,7 @@
 
 import { ensureAgentUIStyles } from '@portal/agentkit/styles'
 import { AgentsElement } from './element'
-import styles from './style.css?raw'
+import styles from './style.css?inline'
 
 const TAG = 'railgrid-addon-agents'
 

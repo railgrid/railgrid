@@ -82,6 +82,21 @@ export function coreAddonScript(name: string): AddonScript {
   return { addon: name, src: addonScriptURL(name), tag: addonTag(name) }
 }
 
+const PRELOAD_SAFE_ADDON = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
+
+export function preloadAddonScript(name: string, doc: Document = document): void {
+  if (!name || !PRELOAD_SAFE_ADDON.test(name) || isOrganizationAddon(name) || !doc?.head) return
+  const tag = addonTag(name)
+  if (typeof customElements !== 'undefined' && customElements.get(tag)) return
+  if (doc.head.querySelector(`link[rel="preload"][data-railgrid-preload-addon="${name}"]`)) return
+  const link = doc.createElement('link')
+  link.rel = 'preload'
+  link.as = 'script'
+  link.href = addonScriptURL(name)
+  link.dataset.railgridPreloadAddon = name
+  doc.head.appendChild(link)
+}
+
 // buildID is the first 12 hex digits of the hash a "sha384-<base64>"
 // digest names, or null for anything else.
 export function buildID(digest: string): string | null {

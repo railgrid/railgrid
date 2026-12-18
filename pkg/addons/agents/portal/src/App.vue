@@ -87,6 +87,7 @@ function slicesFor(r: Route): SliceKey[] {
     case 'project':
       return ['projects', 'agents']
     case 'threads':
+      return ['agents', 'projects', 'models', 'modelProviders']
     case 'agent':
     case 'automation':
       return ['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills', 'channels', 'schedules', 'triggers', 'webhooks', 'edges', 'inbox']
@@ -101,6 +102,13 @@ function slicesFor(r: Route): SliceKey[] {
   }
 }
 
+const activeSlices = computed<SliceKey[]>(() => (
+  props.ctx?.overlay
+    ? ['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills']
+    : slicesFor(route.value)
+))
+const activeSlicesKey = computed(() => activeSlices.value.join(','))
+
 // The inbox is each agent's verb, not an object, so it alone is read on a
 // slow timer; so is everything while a watch is failing.
 const POLL_MS = 30_000
@@ -114,14 +122,12 @@ function stopFollowing() {
   unfollow = null
 }
 watch(
-  () => [authorityEpoch.value, pathFor(route.value)] as const,
+  () => [authorityEpoch.value, activeSlicesKey.value] as const,
   () => {
     stopFollowing()
     if (!contextUsable.value || !store.value) return
     const current = store.value
-    const keys: SliceKey[] = props.ctx?.overlay
-      ? ['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills']
-      : slicesFor(route.value)
+    const keys = activeSlices.value
     void current.refreshAll(keys)
     watchFailing = false
     unfollow = current.follow(keys, failing => { watchFailing = failing })
