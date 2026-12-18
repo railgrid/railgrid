@@ -62,12 +62,12 @@ function tone(phase: string): 'success' | 'danger' | 'warning' | 'muted' | null 
 }
 .agents-delegated-call__task {
   margin: 0;
-  color: var(--k-text-muted, inherit);
+  color: var(--color-text-muted, inherit);
   white-space: pre-wrap;
 }
 .agents-delegated-call__error {
   margin: 0;
-  color: var(--k-danger, inherit);
+  color: var(--color-danger, inherit);
 }
 .agents-delegated-call__runs {
   display: grid;

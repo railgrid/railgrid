@@ -52,36 +52,30 @@ onMounted(() => {
 
 <template>
   <div class="contour-grid relative flex min-h-screen items-center justify-center bg-surface">
-    <div class="pointer-events-none fixed inset-0 overflow-hidden">
-      <div class="absolute -top-40 left-1/2 h-96 w-[500px] -translate-x-1/2 rounded-full bg-accent/5 blur-[160px]" />
-    </div>
-
     <div
       v-if="error"
-      class="relative mx-4 w-full max-w-md rounded-xl border border-border-default shadow-sm"
+      class="k-card relative mx-4 w-full max-w-md p-6 text-center sm:p-8"
       role="alert"
       aria-live="assertive"
       aria-labelledby="auth-callback-error-title"
       aria-describedby="auth-callback-error-detail"
     >
-      <div class="rounded-xl border border-border-subtle bg-surface-raised/80 p-6 text-center backdrop-blur sm:p-8">
-        <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-danger/20 bg-danger-subtle">
-          <AlertCircle class="h-5 w-5 text-danger" :stroke-width="1.75" />
-        </div>
-        <h1 id="auth-callback-error-title" class="mt-4 text-[15px] font-semibold text-text-primary">
-          Sign-in could not be completed
-        </h1>
-        <p id="auth-callback-error-detail" class="mt-3 max-h-48 overflow-y-auto break-words text-left text-[13px] text-text-secondary">
-          {{ error }}
-        </p>
-        <router-link
-          to="/login"
-          class="mt-4 inline-flex items-center gap-1.5 text-[12px] font-medium text-accent transition-colors hover:text-accent-hover"
-        >
-          <ArrowLeft class="h-3.5 w-3.5" :stroke-width="1.75" />
-          Back to login
-        </router-link>
+      <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-md border border-danger/20 bg-danger-subtle">
+        <AlertCircle class="h-5 w-5 text-danger" :stroke-width="1.75" />
       </div>
+      <h1 id="auth-callback-error-title" class="mt-4 text-[15px] font-semibold text-text-primary">
+        Sign-in could not be completed
+      </h1>
+      <p id="auth-callback-error-detail" class="mt-3 max-h-48 overflow-y-auto break-words text-left text-[13px] text-text-secondary">
+        {{ error }}
+      </p>
+      <router-link
+        to="/login"
+        class="k-btn k-btn--ghost mt-4 inline-flex items-center gap-1.5"
+      >
+        <ArrowLeft class="h-3.5 w-3.5" :stroke-width="1.75" />
+        Back to login
+      </router-link>
     </div>
 
     <div v-else class="relative flex flex-col items-center gap-4" role="status" aria-live="polite" aria-busy="true">

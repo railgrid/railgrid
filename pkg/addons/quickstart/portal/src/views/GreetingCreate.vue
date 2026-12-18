@@ -51,7 +51,8 @@ async function submit() {
       <p class="k-create-description">The add-on greets whoever you name here, and its greet verb says the message to anyone who calls it.</p>
     </header>
     <form class="k-create-surface" :aria-busy="submitting" novalidate @submit.prevent="submit">
-      <div class="k-create-fields">
+      <div class="k-create-body">
+        <div class="k-create-fields">
         <label class="qs-field" for="qs-greeting-name">
           <span class="qs-field-label">Name</span>
           <input id="qs-greeting-name" v-model="name" class="k-input" placeholder="hello-world" autocomplete="off" required :aria-invalid="nameError ? 'true' : undefined" />
@@ -63,6 +64,7 @@ async function submit() {
           <span v-if="whoError" class="qs-field-error" role="alert">{{ whoError }}</span>
         </label>
         <InlineNotification v-if="formError" tone="error" :message="formError" />
+        </div>
       </div>
       <div class="k-create-actions">
         <a class="k-btn k-btn--ghost" :href="href('greetings')" @click="go('greetings', $event)">Cancel</a>

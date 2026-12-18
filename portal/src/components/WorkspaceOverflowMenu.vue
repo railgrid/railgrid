@@ -46,6 +46,7 @@ const expandedSections = ref<Record<string, boolean>>({})
 
 let hoverOpenTimer: ReturnType<typeof setTimeout> | undefined
 let hoverCloseTimer: ReturnType<typeof setTimeout> | undefined
+let expandRepositionTimer: ReturnType<typeof setTimeout> | undefined
 let positionFrame: number | null = null
 let disposed = false
 
@@ -67,6 +68,10 @@ function clearTimers() {
   if (hoverCloseTimer !== undefined) {
     clearTimeout(hoverCloseTimer)
     hoverCloseTimer = undefined
+  }
+  if (expandRepositionTimer !== undefined) {
+    clearTimeout(expandRepositionTimer)
+    expandRepositionTimer = undefined
   }
 }
 
@@ -160,9 +165,10 @@ function toggleOpen() {
 
 function onTriggerMouseEnter() {
   clearCloseTimer()
-  if (isOpen.value || hoverOpenTimer !== undefined) return
+  if (!props.expanded || isOpen.value || hoverOpenTimer !== undefined) return
   hoverOpenTimer = setTimeout(() => {
     hoverOpenTimer = undefined
+    if (!props.expanded || !triggerRef.value?.matches(':hover')) return
     setOpen(true)
   }, 60)
 }
@@ -210,6 +216,23 @@ function handleViewportChange() {
 
 watch(() => route.fullPath, () => {
   closeMenu()
+})
+
+watch(() => props.expanded, (expanded) => {
+  if (!expanded) {
+    if (hoverOpenTimer !== undefined) {
+      clearTimeout(hoverOpenTimer)
+      hoverOpenTimer = undefined
+    }
+    return
+  }
+  if (!isOpen.value) return
+  schedulePosition()
+  if (expandRepositionTimer !== undefined) clearTimeout(expandRepositionTimer)
+  expandRepositionTimer = setTimeout(() => {
+    expandRepositionTimer = undefined
+    if (isOpen.value && !disposed) updatePosition()
+  }, 210)
 })
 
 watch(() => props.items.length, (len) => {

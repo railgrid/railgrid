@@ -24,7 +24,7 @@ limitations under the License.
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ChevronDown, ChevronRight, KeyRound, Loader2, Plug, Plus, RefreshCw, Trash2, Wrench } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, KeyRound, Loader2, Plus, RefreshCw, Wrench } from 'lucide-vue-next'
 import { authFetch, getBearerToken } from '@/auth/session'
 import AppLayout from '@/components/AppLayout.vue'
 import {
@@ -36,8 +36,12 @@ import { statusMessage } from '@/lib/tenancyApi'
 import { confirmDialog } from '@/portalkit/confirm'
 import CopyValue from '@/portalkit/CopyValue.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
+import ResourcePage from '@/portalkit/ResourcePage.vue'
 import ResourceSectionCard from '@/portalkit/ResourceSectionCard.vue'
+import ResourceTable from '@/portalkit/ResourceTable.vue'
+import ResourceTableDeleteButton from '@/portalkit/ResourceTableDeleteButton.vue'
 import StatusBadge from '@/portalkit/StatusBadge.vue'
+import Tabs, { type PortalTabItem } from '@/portalkit/Tabs.vue'
 import { toast } from '@/portalkit/toast'
 import { useClipboardFeedback } from '@/portalkit/useClipboardFeedback'
 import { useTenantStore } from '@/stores/tenant'
@@ -52,6 +56,7 @@ const endpoint = computed(() => cluster.value ? mcpEndpointURL(apiOrigin(), clus
 
 // ===== connecting =====
 const selectedClient = ref<Client>('claude-code')
+const clientTabs: readonly PortalTabItem[] = clients.map((c) => ({ id: c.id, label: c.label }))
 const displaySnippet = computed(() => endpoint.value ? snippet(selectedClient.value, endpoint.value, TOKEN_PLACEHOLDER) : '')
 // The snippet is shown with a placeholder; copying puts the signed-in user's
 // own token in, which the page never displays.
@@ -64,7 +69,15 @@ async function copySnippet() {
 // ===== tokens =====
 const tokens = ref<TokenRow[]>([])
 const tokensLoading = ref(false)
+const tokensLoaded = ref(false)
 const tokensError = ref('')
+const tokenColumns = [
+  { key: 'name', label: 'Token', primary: true },
+  { key: 'description', label: 'Description' },
+  { key: 'identity', label: 'Identity' },
+  { key: 'actions', label: '', ariaLabel: 'Actions', align: 'end' as const },
+]
+const tokenRows = computed(() => tokens.value.map((t) => ({ ...t })))
 const creating = ref(false)
 const deleting = ref('')
 const name = ref('')
@@ -94,6 +107,7 @@ async function loadTokens() {
     }
     const list = (await response.json()) as { items?: TokenObject[] }
     tokens.value = (list.items ?? []).map(tokenRow).sort((a, b) => a.name.localeCompare(b.name))
+    tokensLoaded.value = true
   } catch (e) {
     tokensError.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -179,8 +193,8 @@ async function loadInventory() {
   }
 }
 
-// rows is every add-on the workspace has bound, with its tools when it has
-// any and why not when it has none.
+// rows is every add-on the workspace has bound (deduplicated server-side by
+// railgrid://workspace), paired with its federated tools.
 const rows = computed(() => {
   const byAddon = new Map(inventory.value.map((group) => [group.addon, group.tools]))
   const seen = new Set<string>()
@@ -203,14 +217,20 @@ function toggle(addon: string) {
   open.value = next
 }
 
+function hasAddonEndpoint(addon: WorkspaceAddon): boolean {
+  return Boolean(addon.endpoint || addon.endpoints?.length)
+}
+
 function statusOf(row: { addon: WorkspaceAddon; tools: MCPTool[] }): { label: string; tone: 'success' | 'danger' | 'muted' } {
   if (row.addon.error) return { label: 'Unreachable', tone: 'danger' }
-  if (!row.addon.endpoint && row.tools.length === 0) return { label: 'No tools', tone: 'muted' }
+  if (!hasAddonEndpoint(row.addon) && row.tools.length === 0) return { label: 'No tools', tone: 'muted' }
   return { label: 'Reachable', tone: 'success' }
 }
 
 watch(() => [orgUUID.value, workspaceUUID.value, cluster.value], () => {
   minted.value = null
+  tokens.value = []
+  tokensLoaded.value = false
   void loadTokens()
   void loadInventory()
 }, { immediate: true })
@@ -218,26 +238,17 @@ watch(() => [orgUUID.value, workspaceUUID.value, cluster.value], () => {
 
 <template>
   <AppLayout>
-    <div class="space-y-5">
-      <header class="flex flex-wrap items-start justify-between gap-3">
-        <div class="flex items-center gap-3">
-          <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/10 text-accent">
-            <Plug class="h-4.5 w-4.5" :stroke-width="1.75" aria-hidden="true" />
-          </div>
-          <div>
-            <h1 class="text-[17px] font-bold text-text-primary">MCP Access</h1>
-            <p class="text-[12px] text-text-muted">One endpoint that connects AI clients to this workspace's tools: those of every add-on bound here.</p>
-          </div>
-        </div>
-      </header>
-
-      <div v-if="!workspace" class="rounded-lg border border-border-subtle bg-surface-raised/60 p-6 text-sm text-text-muted" role="status">
+    <ResourcePage
+      title="MCP Access"
+      subtitle="One endpoint that connects AI clients to this workspace's tools: those of every add-on bound here."
+    >
+      <div v-if="!workspace" class="k-card p-6 text-sm text-text-muted" role="status">
         Choose a workspace to see its MCP endpoint.
       </div>
-      <div v-else-if="workspace.type === 'Addon'" class="rounded-lg border border-border-subtle bg-surface-raised/60 p-6 text-sm text-text-muted" role="status">
+      <div v-else-if="workspace.type === 'Addon'" class="k-card p-6 text-sm text-text-muted" role="status">
         An add-on's own workspace has no MCP endpoint; its tools are served to the workspaces that bind it.
       </div>
-      <div v-else-if="!cluster" class="rounded-lg border border-border-subtle bg-surface-raised/60 p-6 text-sm text-text-muted" role="status">
+      <div v-else-if="!cluster" class="k-card p-6 text-sm text-text-muted" role="status">
         The workspace is still being prepared. Its endpoint appears once it is ready.
       </div>
 
@@ -249,21 +260,13 @@ watch(() => [orgUUID.value, workspaceUUID.value, cluster.value], () => {
               <div class="mt-1 min-w-0"><CopyValue :value="endpoint" label="Copy the MCP endpoint" select-all /></div>
             </div>
             <div class="grid min-w-0 gap-2">
-              <div class="flex min-w-0 gap-1.5 overflow-x-auto" role="tablist" aria-label="AI client setup">
-                <button
-                  v-for="c in clients"
-                  :key="c.id"
-                  type="button"
-                  role="tab"
-                  :aria-selected="selectedClient === c.id"
-                  :tabindex="selectedClient === c.id ? 0 : -1"
-                  class="k-btn k-btn--ghost px-2.5 py-1.5 text-[12px]"
-                  :class="selectedClient === c.id ? 'border-accent bg-accent/10 text-accent' : 'border-border-subtle text-text-secondary hover:bg-surface-hover'"
-                  @click="selectedClient = c.id"
-                >
-                  {{ c.label }}
-                </button>
-              </div>
+              <Tabs
+                mode="tablist"
+                :tabs="clientTabs"
+                :model-value="selectedClient"
+                aria-label="AI client setup"
+                @update:model-value="selectedClient = $event as Client"
+              />
               <div class="min-w-0 max-w-full" role="tabpanel">
                 <div class="flex items-center justify-end rounded-t-md border border-b-0 border-border-subtle bg-surface-overlay px-2 py-1.5" role="toolbar" aria-label="Snippet actions">
                   <button type="button" class="k-btn k-btn--ghost h-8 px-2.5 text-[11px]" :aria-busy="pendingField === 'snippet' || undefined" @click="copySnippet">
@@ -311,23 +314,44 @@ watch(() => [orgUUID.value, workspaceUUID.value, cluster.value], () => {
               <p v-if="nameProblem" class="text-[11px] text-danger sm:col-span-3" role="alert">{{ nameProblem }}</p>
             </form>
 
-            <InlineNotification v-if="tokensError" tone="error" title="Could not load tokens" :message="tokensError" announce="auto" action-label="Retry" :action-busy="tokensLoading" @action="loadTokens" />
-            <p v-else-if="tokensLoading && tokens.length === 0" class="text-[12px] text-text-muted" role="status">Loading tokens…</p>
-            <p v-else-if="tokens.length === 0" class="text-[12px] text-text-muted">No tokens yet.</p>
-            <ul v-else class="divide-y divide-border-subtle">
-              <li v-for="token in tokens" :key="token.name" class="flex min-w-0 items-center gap-3 py-2">
-                <KeyRound class="h-4 w-4 shrink-0 text-text-muted" :stroke-width="1.5" aria-hidden="true" />
-                <div class="min-w-0 flex-1">
-                  <p class="truncate text-[12px] font-medium text-text-primary">{{ token.name }}<span v-if="token.description" class="font-normal text-text-secondary"> · {{ token.description }}</span></p>
-                  <p class="truncate font-mono text-[10px] text-text-muted" :title="token.identity">{{ token.identity }}</p>
-                </div>
-                <button type="button" class="k-btn k-btn--ghost text-[12px]" :disabled="!!deleting" @click="revoke(token)">
-                  <Loader2 v-if="deleting === token.name" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  <Trash2 v-else class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
-                  Revoke
-                </button>
-              </li>
-            </ul>
+            <ResourceTable
+              variant="simple"
+              :columns="tokenColumns"
+              :rows="tokenRows"
+              row-key="name"
+              :interactive="false"
+              :loaded="tokensLoaded"
+              :loading="tokensLoading"
+              :error="tokensError || null"
+              :stale="tokensLoaded && !!tokensError"
+              retryable
+              aria-label="Workspace MCP tokens"
+              empty-text="No tokens yet."
+              @retry="loadTokens"
+            >
+              <template #name="{ row }">
+                <span class="inline-flex items-center gap-2">
+                  <KeyRound class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.5" aria-hidden="true" />
+                  <span class="font-medium text-text-primary">{{ row.name }}</span>
+                </span>
+              </template>
+              <template #description="{ value }">
+                <span class="text-text-secondary">{{ value || '—' }}</span>
+              </template>
+              <template #identity="{ value }">
+                <CopyValue v-if="value" :value="String(value)" label="Copy token identity" />
+                <span v-else class="text-text-muted">—</span>
+              </template>
+              <template #actions="{ row }">
+                <ResourceTableDeleteButton
+                  :label="`Revoke token ${String(row.name)}`"
+                  :busy-label="`Revoking ${String(row.name)}…`"
+                  :busy="deleting === row.name"
+                  :disabled="!!deleting"
+                  @click="revoke(row as unknown as TokenRow)"
+                />
+              </template>
+            </ResourceTable>
           </div>
         </ResourceSectionCard>
 
@@ -364,7 +388,7 @@ watch(() => [orgUUID.value, workspaceUUID.value, cluster.value], () => {
               </button>
               <div v-if="open.has(row.addon.name)" class="border-t border-border-subtle p-3.5" role="region" :aria-label="`${row.addon.name} tools`">
                 <p v-if="row.addon.error" class="rounded-md border border-danger/30 bg-danger/5 p-2.5 text-[12px] text-danger [overflow-wrap:anywhere]">{{ row.addon.error }}</p>
-                <p v-else-if="!row.addon.endpoint && row.tools.length === 0" class="text-[12px] text-text-muted">This add-on brings an API, not tools.</p>
+                <p v-else-if="!hasAddonEndpoint(row.addon) && row.tools.length === 0" class="text-[12px] text-text-muted">This add-on brings an API, not tools.</p>
                 <p v-else-if="row.tools.length === 0" class="text-[12px] text-text-muted">This add-on serves no tools right now.</p>
                 <ul v-if="row.tools.length" class="grid min-w-0 gap-1.5">
                   <li v-for="t in row.tools" :key="t.name" class="min-w-0 rounded-md bg-surface p-3 [overflow-wrap:anywhere]">
@@ -378,6 +402,6 @@ watch(() => [orgUUID.value, workspaceUUID.value, cluster.value], () => {
           </div>
         </ResourceSectionCard>
       </div>
-    </div>
+    </ResourcePage>
   </AppLayout>
 </template>

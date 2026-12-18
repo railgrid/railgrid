@@ -51,7 +51,8 @@ async function submit() {
       <p class="k-create-description">A book members of the workspace sign. Its entries are kept in the add-on's database and go with it when it is deleted.</p>
     </header>
     <form class="k-create-surface" :aria-busy="submitting" novalidate @submit.prevent="submit">
-      <div class="k-create-fields">
+      <div class="k-create-body">
+        <div class="k-create-fields">
         <label class="qs-field" for="gb-name">
           <span class="qs-field-label">Name</span>
           <input id="gb-name" v-model="name" class="k-input" placeholder="team-offsite" autocomplete="off" required :aria-invalid="nameError ? 'true' : undefined" />
@@ -63,6 +64,7 @@ async function submit() {
           <span v-if="titleError" class="qs-field-error" role="alert">{{ titleError }}</span>
         </label>
         <InlineNotification v-if="formError" tone="error" :message="formError" />
+        </div>
       </div>
       <div class="k-create-actions">
         <a class="k-btn k-btn--ghost" :href="href('guestbooks')" @click="go('guestbooks', $event)">Cancel</a>

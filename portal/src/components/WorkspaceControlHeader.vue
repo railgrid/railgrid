@@ -28,7 +28,7 @@ defineProps<{
 
 <template>
   <section
-    class="rounded-lg border border-border-default bg-surface-raised p-4 sm:p-5"
+    class="k-card p-4 sm:p-5"
     aria-labelledby="workspace-settings-title"
   >
     <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">

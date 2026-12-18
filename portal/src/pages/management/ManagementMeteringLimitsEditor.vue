@@ -2,6 +2,7 @@
 // Rows of per-meter limits: the PlanLimit shape metering uses for a Plan's
 // limits and an Entitlement's overrides.
 import { Plus, X } from 'lucide-vue-next'
+import FormSelect from '@/portalkit/FormSelect.vue'
 import { meterDefinition, meteringMeters } from '@/components/metering-meters'
 import type { MeteringLimit as Limit } from '@/lib/meteringApi'
 
@@ -79,30 +80,28 @@ function remove(index: number): void {
           />
         </div>
         <div class="min-w-0">
-          <label :for="`${idPrefix}-shape-${i}`" class="block text-[11px] text-text-muted">Shape</label>
-          <select
+          <label :id="`${idPrefix}-shape-label-${i}`" :for="`${idPrefix}-shape-${i}`" class="block text-[11px] text-text-muted">Shape</label>
+          <FormSelect
             :id="`${idPrefix}-shape-${i}`"
-            :value="limit.shape"
-            class="k-input mt-1 w-full min-w-0 text-sm"
+            class="mt-1 w-full min-w-0"
+            :model-value="limit.shape"
+            :options="shapes"
             :disabled="disabled"
-            :aria-label="`${rowLabel} ${i + 1} shape`"
-            @change="update(i, { shape: ($event.target as HTMLSelectElement).value })"
-          >
-            <option v-for="s in shapes" :key="s.value" :value="s.value">{{ s.label }}</option>
-          </select>
+            :labelledby="`${idPrefix}-shape-label-${i}`"
+            @update:model-value="update(i, { shape: $event })"
+          />
         </div>
         <div class="min-w-0">
-          <label :for="`${idPrefix}-enforce-${i}`" class="block text-[11px] text-text-muted">Enforce</label>
-          <select
+          <label :id="`${idPrefix}-enforce-label-${i}`" :for="`${idPrefix}-enforce-${i}`" class="block text-[11px] text-text-muted">Enforce</label>
+          <FormSelect
             :id="`${idPrefix}-enforce-${i}`"
-            :value="limit.enforce"
-            class="k-input mt-1 w-full min-w-0 text-sm"
+            class="mt-1 w-full min-w-0"
+            :model-value="limit.enforce"
+            :options="modes"
             :disabled="disabled"
-            :aria-label="`${rowLabel} ${i + 1} enforcement`"
-            @change="update(i, { enforce: ($event.target as HTMLSelectElement).value })"
-          >
-            <option v-for="m in modes" :key="m.value" :value="m.value">{{ m.label }}</option>
-          </select>
+            :labelledby="`${idPrefix}-enforce-label-${i}`"
+            @update:model-value="update(i, { enforce: $event })"
+          />
         </div>
         <div class="min-w-0">
           <label :for="`${idPrefix}-max-${i}`" class="block text-[11px] text-text-muted">

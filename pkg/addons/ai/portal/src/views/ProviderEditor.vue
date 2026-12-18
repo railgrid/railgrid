@@ -3,6 +3,7 @@
      models on the right. -->
 <script setup lang="ts">
 import AIProviderBrandIcon from '@portal/agentkit/AIProviderBrandIcon.vue'
+import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
@@ -430,13 +431,13 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
       <ArrowLeft :stroke-width="1.75" aria-hidden="true" /> {{ backLabel }}
     </a>
     <header class="k-create-header">
-      <h1 class="k-create-title">{{ harness ? 'Add harness identity' : 'Connect a model provider' }}</h1>
+      <h2 class="k-create-title">{{ harness ? 'Add harness identity' : 'Connect a model provider' }}</h2>
       <p class="k-create-description">{{ harness ? 'Add a coding agent login stored in this workspace.' : 'Verify your API key, then pick and configure the models agents and apps in this workspace may use.' }}</p>
     </header>
 
-    <form class="k-create-surface ai-create-surface k-model-form" :aria-label="harness ? 'Harness identity form' : 'Provider connection form'" novalidate :aria-busy="locked" @submit.prevent="onPrimarySubmit">
-      <div class="ai-workbench">
-        <div class="ai-workbench__primary">
+    <form class="k-create-surface k-create-surface--guided ai-create-surface k-model-form" :aria-label="harness ? 'Harness identity form' : 'Provider connection form'" novalidate :aria-busy="locked" @submit.prevent="onPrimarySubmit">
+      <div class="k-create-body k-create-body--guided">
+        <div class="k-create-fields">
           <section class="k-model-form-section ai-section--first" aria-labelledby="provider-connection-heading">
             <div class="k-model-form-row">
               <h2 id="provider-connection-heading" class="k-model-form-heading">{{ harness ? 'Harness CLI' : 'Provider connection' }}</h2>
@@ -594,7 +595,27 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
           </section>
         </div>
 
-        <aside class="ai-workbench__aside" aria-labelledby="connection-summary-heading">
+        <CreateGuidance
+          v-if="harness || !verified"
+          title="Connection summary"
+          :description="harness
+            ? 'Verify the credential format before saving this identity for coding agents running on edge machines.'
+            : 'Verify your key to inspect available models and add them to this workspace in the same step.'"
+          values-heading="Connection details"
+          :values="[
+            { label: 'Provider', value: current.label },
+            { label: harness ? 'Target' : 'Endpoint', value: summaryEndpoint, technical: true },
+            { label: 'Resource name', value: summaryName, technical: true },
+            {
+              label: isAntigravityHost ? 'Authentication' : 'Secret',
+              value: isAntigravityHost
+                ? 'Host login (edge-managed, no workspace secret)'
+                : (resolvedName ? `${resolvedName}-key · ${effectiveSecretKey}` : 'Not set'),
+              technical: !isAntigravityHost,
+            },
+          ]"
+        />
+        <aside v-else class="k-create-guidance" aria-labelledby="connection-summary-heading">
           <div class="k-model-form-row">
             <h2 id="connection-summary-heading" class="k-model-form-heading">Connection summary</h2>
             <StatusBadge :status="verificationBadge.label" :tone="verificationBadge.tone" />
@@ -614,67 +635,58 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
             </div>
           </dl>
 
-          <template v-if="!harness && verified">
-            <div class="ai-aside-section">
-              <div class="k-model-form-row">
-                <h3 class="k-model-form-heading">Selected models</h3>
-                <span class="k-model-form-hint">{{ selectedModels.length }} selected</span>
-              </div>
-
-              <div v-if="!selectedModels.length" class="ai-aside-empty">
-                <p class="ai-aside-empty__title">No models selected</p>
-                <p class="k-model-form-hint">Select models from the catalog on the left to enable them right away, or choose <strong>Save provider only</strong> below.</p>
-              </div>
-
-              <template v-else>
-                <ul class="ai-selection-list" aria-label="Models staged to add">
-                  <li v-for="id in selectedModels" :key="id" class="ai-selection-item">
-                    <code class="ai-selection-id" :title="id">{{ id }}</code>
-                    <div class="ai-selection-actions">
-                      <button
-                        type="button"
-                        class="ai-selection-default"
-                        :class="{ 'is-default': makeDefault && defaultModelID === id }"
-                        :aria-pressed="makeDefault && defaultModelID === id"
-                        :title="makeDefault && defaultModelID === id ? 'Workspace default model (click to unset)' : `Make ${id} workspace default`"
-                        :disabled="locked"
-                        @click="toggleDefaultFor(id)"
-                      >
-                        <Star :size="13" :stroke-width="1.8" aria-hidden="true" />
-                        <span>{{ makeDefault && defaultModelID === id ? 'Default' : 'Set default' }}</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="ai-selection-remove"
-                        :aria-label="`Remove ${id}`"
-                        :title="`Remove ${id}`"
-                        :disabled="locked"
-                        @click="removeSelected(id)"
-                      >
-                        <X :size="14" :stroke-width="1.8" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </li>
-                </ul>
-
-                <div class="ai-aside-settings">
-                  <ModelSettingsFields v-model="settings" :provider-type="current.type" :disabled="locked" :errors="settingsErrors" :hide-display-name="selectedModels.length > 1" />
-                </div>
-              </template>
+          <div class="ai-aside-section">
+            <div class="k-model-form-row">
+              <h3 class="k-model-form-heading">Selected models</h3>
+              <span class="k-model-form-hint">{{ selectedModels.length }} selected</span>
             </div>
-          </template>
 
-          <p v-else class="k-model-form-hint ai-aside-note">
-            {{ harness
-              ? 'Verify the credential format before saving this identity for coding agents running on edge machines.'
-              : 'Verify your key to inspect available models and add them to this workspace in the same step.' }}
-          </p>
+            <div v-if="!selectedModels.length" class="ai-aside-empty">
+              <p class="ai-aside-empty__title">No models selected</p>
+              <p class="k-model-form-hint">Select models from the catalog on the left to enable them right away, or choose <strong>Save provider only</strong> below.</p>
+            </div>
 
-          <InlineNotification v-if="saveError" tone="error" :message="saveError" />
+            <template v-else>
+              <ul class="ai-selection-list" aria-label="Models staged to add">
+                <li v-for="id in selectedModels" :key="id" class="ai-selection-item">
+                  <code class="ai-selection-id" :title="id">{{ id }}</code>
+                  <div class="ai-selection-actions">
+                    <button
+                      type="button"
+                      class="ai-selection-default"
+                      :class="{ 'is-default': makeDefault && defaultModelID === id }"
+                      :aria-pressed="makeDefault && defaultModelID === id"
+                      :title="makeDefault && defaultModelID === id ? 'Workspace default model (click to unset)' : `Make ${id} workspace default`"
+                      :disabled="locked"
+                      @click="toggleDefaultFor(id)"
+                    >
+                      <Star :size="13" :stroke-width="1.8" aria-hidden="true" />
+                      <span>{{ makeDefault && defaultModelID === id ? 'Default' : 'Set default' }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="ai-selection-remove"
+                      :aria-label="`Remove ${id}`"
+                      :title="`Remove ${id}`"
+                      :disabled="locked"
+                      @click="removeSelected(id)"
+                    >
+                      <X :size="14" :stroke-width="1.8" aria-hidden="true" />
+                    </button>
+                  </div>
+                </li>
+              </ul>
+
+              <div class="ai-aside-settings">
+                <ModelSettingsFields v-model="settings" :provider-type="current.type" :disabled="locked" :errors="settingsErrors" :hide-display-name="selectedModels.length > 1" />
+              </div>
+            </template>
+          </div>
         </aside>
       </div>
 
       <footer class="k-create-actions k-create-actions--split">
+        <InlineNotification v-if="saveError" tone="error" :message="saveError" />
         <div class="ai-create-actions__left">
           <button v-if="!harness && verified" type="button" class="k-btn k-btn--quiet" :disabled="locked" @click="save({ skipModels: true })">Save provider only</button>
           <button v-else-if="result && !result.ok" type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="save({ skipVerification: true, skipModels: true })">Save without verifying</button>

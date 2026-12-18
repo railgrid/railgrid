@@ -2,6 +2,7 @@
      selected-models queue, default toggle, and inline settings on the right. -->
 <script setup lang="ts">
 import AIProviderBrandIcon from '@portal/agentkit/AIProviderBrandIcon.vue'
+import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
@@ -300,13 +301,13 @@ function connectionModelCountLabel(conn: ModelProvider): string {
       <ArrowLeft :stroke-width="1.75" aria-hidden="true" /> Models
     </a>
     <header class="k-create-header">
-      <h1 class="k-create-title">Add models</h1>
+      <h2 class="k-create-title">Add models</h2>
       <p class="k-create-description">Choose a saved provider connection and pick the models to enable in this workspace.</p>
     </header>
 
-    <form class="k-create-surface ai-create-surface k-model-form" aria-label="Model configuration form" novalidate :aria-busy="busy" @submit.prevent="save">
-      <div class="ai-workbench">
-        <div class="ai-workbench__primary">
+    <form class="k-create-surface k-create-surface--guided ai-create-surface k-model-form" aria-label="Model configuration form" novalidate :aria-busy="busy" @submit.prevent="save">
+      <div class="k-create-body k-create-body--guided">
+        <div class="k-create-fields">
           <section class="k-model-form-section ai-section--first" aria-labelledby="model-connection-heading">
             <div class="k-model-form-row">
               <h2 id="model-connection-heading" class="k-model-form-heading">Provider connection</h2>
@@ -368,19 +369,20 @@ function connectionModelCountLabel(conn: ModelProvider): string {
           </section>
         </div>
 
-        <aside class="ai-workbench__aside" aria-labelledby="selected-models-heading">
+        <CreateGuidance
+          v-if="!selectedModels.length"
+          title="Selected models"
+          description="Pick one or more models from the list to set the workspace default and configure how agents call them."
+          values-heading="Staging summary"
+          :values="[{ label: 'Provider', value: connection?.name || 'Not selected', technical: true }, { label: 'Selected', value: '0 models' }]"
+        />
+        <aside v-else class="k-create-guidance" aria-labelledby="selected-models-heading">
           <div class="k-model-form-row">
             <h2 id="selected-models-heading" class="k-model-form-heading">Selected models</h2>
             <span class="k-model-form-hint">{{ selectedModels.length }} selected</span>
           </div>
 
-          <div v-if="!selectedModels.length" class="ai-aside-empty">
-            <p class="ai-aside-empty__title">No models selected yet</p>
-            <p class="k-model-form-hint">Pick one or more models from the list to set the workspace default and configure how agents call them.</p>
-          </div>
-
-          <template v-else>
-            <ul class="ai-selection-list" aria-label="Models staged to add">
+          <ul class="ai-selection-list" aria-label="Models staged to add">
               <li v-for="id in selectedModels" :key="id" class="ai-selection-item">
                 <code class="ai-selection-id" :title="id">{{ id }}</code>
                 <div class="ai-selection-actions">
@@ -417,14 +419,12 @@ function connectionModelCountLabel(conn: ModelProvider): string {
               </label>
               <ModelSettingsFields v-model="settings" :provider-type="connection?.type" :effort-options="selectedEffortOptions" :disabled="busy" :errors="settingsErrors" :hide-display-name="selectedModels.length > 1" />
             </div>
-          </template>
-
-          <InlineNotification v-if="fieldError" tone="error" :message="fieldError" />
-          <InlineNotification v-if="saveError" tone="error" :message="saveError" />
         </aside>
       </div>
 
       <footer class="k-create-actions">
+        <InlineNotification v-if="fieldError" tone="error" :message="fieldError" />
+        <InlineNotification v-if="saveError" tone="error" :message="saveError" />
         <button type="button" class="k-btn k-btn--ghost" :disabled="busy" @click="cancel">Cancel</button>
         <button type="submit" class="k-btn k-btn--primary" :disabled="busy || !connection || !selectedModels.length">
           <Loader2 v-if="busy" :size="14" class="k-spin" aria-hidden="true" />

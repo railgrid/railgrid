@@ -64,11 +64,8 @@ async function handleCreate() {
 <template>
   <div class="mx-auto w-full max-w-xl pt-8">
     <div class="mb-6 flex items-start gap-4">
-      <div class="relative flex h-12 w-12 shrink-0 items-center justify-center">
-        <div class="absolute inset-0 rounded-xl bg-accent/20 blur-md" />
-        <div class="relative flex h-12 w-12 items-center justify-center rounded-xl border border-accent/25 bg-surface-overlay">
-          <FolderTree class="h-6 w-6 text-accent" :stroke-width="1.5" />
-        </div>
+      <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-surface-overlay">
+        <FolderTree class="h-6 w-6 text-accent" :stroke-width="1.5" />
       </div>
       <div class="flex-1">
         <h1 class="flex items-center gap-2 text-[18px] font-bold text-text-primary">
@@ -76,33 +73,33 @@ async function handleCreate() {
           <Sparkles class="h-4 w-4 text-accent" :stroke-width="1.75" />
         </h1>
         <p class="mt-1 text-[12px] text-text-muted">
-          <span class="font-mono text-text-secondary">{{ tenant.activeOrg?.displayName ?? 'This org' }}</span>
+          <span class="font-medium text-text-secondary">{{ tenant.activeOrg?.displayName ?? 'This org' }}</span>
           doesn't have a workspace yet. Workspaces are isolated kcp clusters where your resources live.
         </p>
       </div>
     </div>
 
-    <div class="rounded-xl border border-border-default shadow-sm">
-      <div class="space-y-5 rounded-xl border border-border-subtle bg-surface-raised/80 p-6 backdrop-blur">
-        <div
-          v-if="error"
-          id="first-workspace-error"
-          class="flex items-center gap-2 rounded-xl border border-danger/20 bg-danger-subtle p-3 text-[12px] text-danger"
-          role="alert"
-          aria-live="assertive"
-        >
-          <AlertCircle class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-          {{ error }}
-        </div>
-        <template v-if="planLimitReached && tenant.orgUUID">
-          <router-link v-if="tenant.activeOrg?.role === 'admin'" :to="billingSettingsLocation(tenant.orgUUID, 'workspaces')" class="k-btn k-btn--ghost text-[12px]">
-            Review plans
-            <ArrowRight class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
-          </router-link>
-          <p v-else class="text-[12px] text-text-secondary">An organization admin can move this organization to a larger plan.</p>
-        </template>
+    <div class="k-create-surface">
+      <form @submit.prevent="handleCreate">
+        <div class="k-create-body space-y-5">
+          <div
+            v-if="error"
+            id="first-workspace-error"
+            class="flex items-center gap-2 rounded-md border border-danger/20 bg-danger-subtle p-3 text-[12px] text-danger"
+            role="alert"
+            aria-live="assertive"
+          >
+            <AlertCircle class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+            {{ error }}
+          </div>
+          <template v-if="planLimitReached && tenant.orgUUID">
+            <router-link v-if="tenant.activeOrg?.role === 'admin'" :to="billingSettingsLocation(tenant.orgUUID, 'workspaces')" class="k-btn k-btn--ghost text-[12px]">
+              Review plans
+              <ArrowRight class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+            </router-link>
+            <p v-else class="text-[12px] text-text-secondary">An organization admin can move this organization to a larger plan.</p>
+          </template>
 
-        <form class="space-y-5" @submit.prevent="handleCreate">
           <div>
             <label for="first-workspace-name" class="mb-1 block text-[10px] font-semibold uppercase tracking-[0.15em] text-text-muted">
               Workspace name
@@ -120,27 +117,27 @@ async function handleCreate() {
               A friendly name. The hub will allocate the underlying kcp cluster automatically.
             </p>
           </div>
+        </div>
 
-          <div class="flex items-center justify-between gap-3 pt-2">
-            <router-link
-              :to="scopePath('/settings/organizations')"
-              class="flex items-center gap-1.5 text-[11px] font-medium text-text-muted transition-colors hover:text-text-secondary"
-            >
-              <Settings class="h-3 w-3" :stroke-width="2" />
-              Organization settings
-            </router-link>
-            <button
-              type="submit"
-              class="k-btn k-btn--primary group px-4 py-2.5 text-[12px] disabled:pointer-events-none disabled:opacity-40"
-              :disabled="!canSubmit"
-            >
-              <Loader2 v-if="busy" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
-              <span>{{ busy ? 'Creating…' : 'Create workspace' }}</span>
-              <ArrowRight v-if="!busy" class="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" :stroke-width="2" />
-            </button>
-          </div>
-        </form>
-      </div>
+        <div class="k-create-actions justify-between">
+          <router-link
+            :to="scopePath('/settings/organizations')"
+            class="flex items-center gap-1.5 text-[11px] font-medium text-text-muted transition-colors hover:text-text-secondary"
+          >
+            <Settings class="h-3 w-3" :stroke-width="2" />
+            Organization settings
+          </router-link>
+          <button
+            type="submit"
+            class="k-btn k-btn--primary group"
+            :disabled="!canSubmit"
+          >
+            <Loader2 v-if="busy" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+            <span>{{ busy ? 'Creating…' : 'Create workspace' }}</span>
+            <ArrowRight v-if="!busy" class="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" :stroke-width="2" />
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 </template>

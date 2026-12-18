@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { containModalTab } from '@/portalkit/modal-focus'
+import ModalDialog from '@/portalkit/ModalDialog.vue'
 
-import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ArrowRight, Loader2 } from 'lucide-vue-next'
 import { authFetch } from '@/auth/session'
@@ -20,7 +20,6 @@ const openingPath = router.currentRoute.value.fullPath
 const orgID = tenant.orgUUID
 const orgName = tenant.activeOrg?.displayName || 'this organization'
 const orgAdmin = tenant.activeOrg?.role === 'admin'
-const dialogRef = ref<HTMLDialogElement | null>(null)
 const name = ref(props.initialName || '')
 const busy = ref(false)
 const created = ref<WorkspaceRow | null>(null)
@@ -47,7 +46,6 @@ function close() {
   disposed = true
   generation++
   clearTimeout(timer)
-  dialogRef.value?.close()
   emit('close')
 }
 
@@ -144,77 +142,56 @@ function reviewPlans() {
 watch([() => tenant.orgUUID, () => router.currentRoute.value.fullPath, () => auth.token], () => {
   if (tenant.orgUUID !== orgID || router.currentRoute.value.fullPath !== openingPath || auth.token !== openingToken) close()
 })
-onMounted(() => dialogRef.value?.showModal())
 onBeforeUnmount(() => {
   disposed = true
   generation++
   clearTimeout(timer)
-  dialogRef.value?.close()
 })
 </script>
 
 <template>
-  <Teleport to="body">
-    <dialog
-      @keydown="containModalTab"
-      ref="dialogRef"
-      class="create-workspace-dialog k-modal"
-      :aria-labelledby="`${id}-title`"
-      :aria-describedby="`${id}-description`"
-      @cancel.prevent="close"
-    >
-      <form @submit.prevent="submit">
-        <h2 :id="`${id}-title`" class="k-modal__title">Create workspace</h2>
-        <p :id="`${id}-description`" class="break-words text-sm text-text-secondary">
-          Create a workspace in {{ orgName }}. You’ll enter it when it’s ready.
+  <ModalDialog
+    :open="true"
+    title="Create workspace"
+    :description="`Create a workspace in ${orgName}. You’ll enter it when it’s ready.`"
+    @close="close"
+  >
+    <form :id="`${id}-form`" @submit.prevent="submit">
+      <label :for="`${id}-name`" class="mb-2 block text-sm font-medium text-text-primary">Workspace name</label>
+      <input
+        :id="`${id}-name`"
+        v-model="name"
+        type="text"
+        class="k-input"
+        placeholder="e.g. Development"
+        autocomplete="off"
+        autofocus
+        required
+        :readonly="busy || !!created"
+        :aria-describedby="error ? `${id}-error` : undefined"
+      />
+      <p v-if="error" :id="`${id}-error`" role="alert" class="mt-4 text-sm text-danger">{{ error }}</p>
+      <div v-if="planLimitReached" class="mt-3">
+        <button v-if="orgAdmin" type="button" class="k-btn k-btn--ghost" @click="reviewPlans">
+          Review plans
+          <ArrowRight class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+        <p v-else class="text-xs text-text-secondary">An organization admin can move {{ orgName }} to a larger plan.</p>
+      </div>
+      <div v-if="busy || created" role="status" aria-live="polite" class="mt-4 text-sm text-text-secondary">
+        <p v-if="!error" class="flex items-center gap-2">
+          <Loader2 v-if="busy" class="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+          {{ created ? (timedOut ? 'Your workspace is taking longer to prepare. Check again in a moment.' : 'Your workspace has been created. Preparing to open it…') : 'Creating your workspace…' }}
         </p>
-        <label :for="`${id}-name`" class="mb-2 mt-5 block text-sm font-medium text-text-primary">Workspace name</label>
-        <input
-          :id="`${id}-name`"
-          v-model="name"
-          type="text"
-          class="k-input"
-          placeholder="e.g. Development"
-          autocomplete="off"
-          autofocus
-          required
-          :readonly="busy || !!created"
-          :aria-describedby="error ? `${id}-error` : undefined"
-        />
-        <p v-if="error" :id="`${id}-error`" role="alert" class="mt-4 text-sm text-danger">{{ error }}</p>
-        <div v-if="planLimitReached" class="mt-3">
-          <button v-if="orgAdmin" type="button" class="k-btn k-btn--ghost" @click="reviewPlans">
-            Review plans
-            <ArrowRight class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
-          </button>
-          <p v-else class="text-xs text-text-secondary">An organization admin can move {{ orgName }} to a larger plan.</p>
-        </div>
-        <div v-if="busy || created" role="status" aria-live="polite" class="mt-4 text-sm text-text-secondary">
-          <p v-if="!error" class="flex items-center gap-2">
-            <Loader2 v-if="busy" class="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
-            {{ created ? (timedOut ? 'Your workspace is taking longer to prepare. Check again in a moment.' : 'Your workspace has been created. Preparing to open it…') : 'Creating your workspace…' }}
-          </p>
-          <p class="mt-2">You can close this window and open the workspace from the picker later.</p>
-        </div>
-        <div class="k-modal__actions">
-          <button type="button" class="k-btn k-btn--secondary" @click="close">{{ busy || created ? 'Close' : 'Cancel' }}</button>
-          <button type="submit" class="k-btn k-btn--primary" :disabled="busy || (!created && (!name.trim() || !canCreate))">
-            {{ busy ? (created ? 'Preparing…' : 'Creating…') : created ? 'Check again' : 'Create workspace' }}
-          </button>
-        </div>
-      </form>
-    </dialog>
-  </Teleport>
-</template>
+        <p class="mt-2">You can close this window and open the workspace from the picker later.</p>
+      </div>
+    </form>
 
-<style scoped>
-.create-workspace-dialog {
-  margin: auto;
-  max-width: calc(100vw - 32px);
-  max-height: calc(100dvh - 32px);
-  overflow-y: auto;
-}
-.create-workspace-dialog::backdrop {
-  background: color-mix(in srgb, var(--color-surface) 60%, transparent);
-}
-</style>
+    <template #footer>
+      <button type="button" class="k-btn k-btn--ghost" @click="close">{{ busy || created ? 'Close' : 'Cancel' }}</button>
+      <button type="submit" :form="`${id}-form`" class="k-btn k-btn--primary" :disabled="busy || (!created && (!name.trim() || !canCreate))">
+        {{ busy ? (created ? 'Preparing…' : 'Creating…') : created ? 'Check again' : 'Create workspace' }}
+      </button>
+    </template>
+  </ModalDialog>
+</template>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { AppWindow, Clock, Folder, Lock, Users } from 'lucide-vue-next'
-import ProviderBrandIcon from './ProviderBrandIcon.vue'
+import AIProviderBrandIcon from '@portal/agentkit/AIProviderBrandIcon.vue'
 import type { ProviderBrand } from '../providerBrand'
 
 const props = defineProps<{
@@ -66,7 +66,7 @@ const cardStyle = computed<Record<string, string> | null>(() => {
           <span class="agents-thread-hover-card__text">{{ agentDisplayName }}</span>
           <template v-if="modelLabel">
             <span class="agents-thread-hover-card__sep" aria-hidden="true">·</span>
-            <ProviderBrandIcon v-if="providerBrand" :brand="providerBrand" :size="12" />
+            <AIProviderBrandIcon v-if="providerBrand" :brand="providerBrand" :size="12" />
             <span class="agents-thread-hover-card__text">{{ modelLabel }}{{ effortLabel ? ` ${effortLabel}` : '' }}</span>
           </template>
         </div>

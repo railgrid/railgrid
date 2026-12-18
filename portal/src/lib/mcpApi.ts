@@ -101,6 +101,7 @@ export interface WorkspaceAddon {
   name: string
   export?: string
   endpoint?: string
+  endpoints?: string[]
   error?: string
   tools: number
 }

@@ -42,6 +42,8 @@ export interface ToastLink {
 }
 
 export interface ToastOptions {
+  /** Optional short headline rendered above the toast message. */
+  title?: string
   action?: ToastAction
   /** Native navigation link; ignored when an action is supplied. */
   link?: ToastLink
@@ -334,7 +336,7 @@ function createCommand(id: ToastId, options: ToastInput, kind: ToastKind): Toast
   return {
     id,
     kind,
-    title: '',
+    title: options.title?.trim() || '',
     message: normaliseMessage(options.message),
     persistent: timing.persistent,
     duration: timing.duration,

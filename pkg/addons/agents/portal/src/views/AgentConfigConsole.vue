@@ -5,8 +5,10 @@ import FormSelect from '@portal/portalkit/FormSelect.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
+import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { Check, Circle, ExternalLink, Plus, RotateCcw, Send, Star, Trash2, X } from 'lucide-vue-next'
+import { computed } from 'vue'
 import { APP_BUILDER_ROLE, aiPageHref, edgesPageHref, followAddonLink, type ApiClient } from '../api'
 import AgentDelegationConfig from '../components/AgentDelegationConfig.vue'
 import ConfigSaveFeedback from '../components/ConfigSaveFeedback.vue'
@@ -126,6 +128,54 @@ const {
   store: () => props.store,
   api: () => props.api,
   name: () => props.name,
+})
+
+const accessColumns = [
+  { key: 'object', label: 'Object', primary: true },
+  { key: 'access', label: 'Access' },
+  { key: 'actions', label: '', ariaLabel: 'Actions', align: 'end' as const },
+]
+
+const accessRows = computed(() => {
+  if (!access.value) return []
+  const rows: Array<Record<string, unknown>> = []
+  for (const use of access.value.uses) {
+    if (!use.grants.length) {
+      rows.push({
+        id: `${use.resource}/${use.name}`,
+        kind: 'ungranted',
+        name: use.name,
+        kindLabel: useLabel(use.resource),
+      })
+      continue
+    }
+    for (const grant of use.grants) {
+      rows.push({
+        id: `${use.resource}/${use.name}/${grant.binding}`,
+        kind: 'grant',
+        name: use.name,
+        kindLabel: useLabel(use.resource),
+        resource: use.resource,
+        grant,
+        reconciledBy: grant.reconciledBy ?? '',
+        binding: grant.binding,
+        revokeKey: `${use.resource}/${use.name}/${grant.binding}`,
+        viaLabel: grantVia(grant, use.resource, use.name),
+        onRevoke: () => revokeUse(use.resource, use.name, grant),
+      })
+    }
+  }
+  if (grantEdge.value) {
+    rows.push({
+      id: `edge/${grantEdge.value}`,
+      kind: 'edge',
+      name: grantEdge.value,
+      kindLabel: 'Machine and harness',
+      edge: access.value.edge,
+      edgeManagedBy: access.value.edgeManagedBy,
+    })
+  }
+  return rows
 })
 </script>
 
@@ -435,49 +485,66 @@ const {
           <span class="agents-fieldset-legend">Access</span>
           <p v-if="accessError" class="agents-hint agents-warn-inline" role="status" aria-live="polite">Could not read the workspace’s grants. {{ accessError }} <button type="button" class="k-btn k-btn--text k-btn--sm" :disabled="accessLoading" @click="loadAccess">Retry</button></p>
           <LoadingSkeleton v-else-if="accessLoading && !access" label="Reading grants…" compact />
-          <div v-else-if="access && (access.uses.length || grantEdge)" class="k-table agents-console-table">
-            <table aria-label="What the agent may use">
-              <thead><tr><th scope="col">Object</th><th scope="col">Access</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
-              <tbody>
-                <template v-for="use in access.uses" :key="`${use.resource}/${use.name}`">
-                  <tr v-if="!use.grants.length">
-                    <th scope="row" class="agents-console-table__primary">{{ use.name }} <span class="agents-permission-note">{{ useLabel(use.resource) }}</span></th>
-                    <td><StatusBadge status="Not granted" tone="warning" /></td>
-                    <td></td>
-                  </tr>
-                  <tr v-for="grant in use.grants" :key="`${use.resource}/${use.name}/${grant.binding}`">
-                    <th scope="row" class="agents-console-table__primary">{{ use.name }} <span class="agents-permission-note">{{ useLabel(use.resource) }}</span></th>
-                    <td class="agents-console-table__wrap">
-                      <div v-if="grant.reconciledBy" class="agents-access-grant">
-                        <StatusBadge status="Managed" tone="success" />
-                        <span class="agents-access-grant__meta" :title="grant.binding">{{ managedByLabel(grant.reconciledBy) }}</span>
-                      </div>
-                      <div v-else class="agents-access-grant">
-                        <code class="agents-access-grant__code">{{ grantVia(grant, use.resource, use.name) }}</code>
-                      </div>
-                    </td>
-                    <td class="agents-console-table-actions">
-                      <button v-if="!grant.reconciledBy" type="button" class="k-btn k-btn--ghost k-btn--sm" :disabled="!!revoking" :aria-busy="revoking === `${use.resource}/${use.name}/${grant.binding}` || undefined" :aria-label="`Revoke use of ${use.name}`" @click="revokeUse(use.resource, use.name, grant)">{{ revoking === `${use.resource}/${use.name}/${grant.binding}` ? 'Revoking…' : 'Revoke' }}</button>
-                    </td>
-                  </tr>
-                </template>
-                <tr v-if="grantEdge">
-                  <th scope="row" class="agents-console-table__primary">{{ grantEdge }} <span class="agents-permission-note">Machine and harness</span></th>
-                  <td class="agents-console-table__wrap">
-                    <div v-if="access.edge" class="agents-access-grant">
-                      <code class="agents-access-grant__code">agent-{{ name }}-edge</code>
-                    </div>
-                    <div v-else-if="access.edgeManagedBy" class="agents-access-grant">
-                      <StatusBadge status="Managed" tone="success" />
-                      <span class="agents-access-grant__meta">{{ managedByLabel(access.edgeManagedBy) }}</span>
-                    </div>
-                    <StatusBadge v-else status="Not granted" tone="warning" />
-                  </td>
-                  <td class="agents-console-table-actions"><button v-if="access.edge" type="button" class="k-btn k-btn--ghost k-btn--sm" :disabled="!!revoking" :aria-busy="revoking === 'edge' || undefined" :aria-label="`Revoke access to ${grantEdge}`" @click="revokeOwn('edge')">{{ revoking === 'edge' ? 'Revoking…' : 'Revoke' }}</button></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <ResourceTable
+            v-else-if="access && (access.uses.length || grantEdge)"
+            class="agents-console-table"
+            variant="simple"
+            appearance="workbench"
+            :loaded="true"
+            :interactive="false"
+            aria-label="What the agent may use"
+            row-key="id"
+            :columns="accessColumns"
+            :rows="accessRows"
+          >
+            <template #object="{ row }">
+              <div class="agents-console-table__primary">{{ row.name }} <span class="agents-permission-note">{{ row.kindLabel }}</span></div>
+            </template>
+            <template #access="{ row }">
+              <StatusBadge v-if="row.kind === 'ungranted'" status="Not granted" tone="warning" />
+              <div v-else-if="row.kind === 'grant'" class="agents-console-table__wrap">
+                <div v-if="row.reconciledBy" class="agents-access-grant">
+                  <StatusBadge status="Managed" tone="success" />
+                  <span class="agents-access-grant__meta" :title="String(row.binding)">{{ managedByLabel(String(row.reconciledBy)) }}</span>
+                </div>
+                <div v-else class="agents-access-grant">
+                  <code class="agents-access-grant__code">{{ row.viaLabel }}</code>
+                </div>
+              </div>
+              <div v-else class="agents-console-table__wrap">
+                <div v-if="row.edge" class="agents-access-grant">
+                  <code class="agents-access-grant__code">agent-{{ name }}-edge</code>
+                </div>
+                <div v-else-if="row.edgeManagedBy" class="agents-access-grant">
+                  <StatusBadge status="Managed" tone="success" />
+                  <span class="agents-access-grant__meta">{{ managedByLabel(String(row.edgeManagedBy)) }}</span>
+                </div>
+                <StatusBadge v-else status="Not granted" tone="warning" />
+              </div>
+            </template>
+            <template #actions="{ row }">
+              <div class="agents-console-table-actions">
+                <button
+                  v-if="row.kind === 'grant' && !row.reconciledBy"
+                  type="button"
+                  class="k-btn k-btn--ghost k-btn--sm"
+                  :disabled="!!revoking"
+                  :aria-busy="revoking === row.revokeKey || undefined"
+                  :aria-label="`Revoke use of ${row.name}`"
+                  @click="typeof row.onRevoke === 'function' && row.onRevoke()"
+                >{{ revoking === row.revokeKey ? 'Revoking…' : 'Revoke' }}</button>
+                <button
+                  v-else-if="row.kind === 'edge' && row.edge"
+                  type="button"
+                  class="k-btn k-btn--ghost k-btn--sm"
+                  :disabled="!!revoking"
+                  :aria-busy="revoking === 'edge' || undefined"
+                  :aria-label="`Revoke access to ${row.name}`"
+                  @click="revokeOwn('edge')"
+                >{{ revoking === 'edge' ? 'Revoking…' : 'Revoke' }}</button>
+              </div>
+            </template>
+          </ResourceTable>
           <p v-else-if="access" class="agents-hint">No named models, tool connections, or machines configured yet.</p>
           <p v-if="missingUses.length" class="agents-hint" role="status" aria-live="polite">Not granted yet: {{ missingUses.map(use => use.name).join(', ') }}.</p>
         </div>

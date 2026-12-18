@@ -5,6 +5,7 @@
 import { computed, nextTick, ref } from 'vue'
 import { User as UserIcon } from 'lucide-vue-next'
 import type { MemberRow } from '@/stores/tenant'
+import FormSelect from '@/portalkit/FormSelect.vue'
 import ResourceTable from '@/portalkit/ResourceTable.vue'
 import ResourceTableDeleteButton from '@/portalkit/ResourceTableDeleteButton.vue'
 import type { TableFilterDefinition, TableSelectionKey } from '@/portalkit/table'
@@ -196,17 +197,15 @@ function memberPrimaryValue(row: Record<string, unknown>): string {
           v-if="readonly"
           class="k-badge k-badge--muted k-badge--label"
         >{{ memberRole(row) }}</span>
-        <select
+        <FormSelect
           v-else
-          class="k-input w-auto px-2 py-1 text-[12px] disabled:opacity-60"
+          compact
           :aria-label="`Role for ${memberUser(row)} in ${scopeLabel}`"
-          :value="memberRole(row)"
+          :model-value="memberRole(row)"
+          :options="[{ value: 'member', label: 'member' }, { value: 'admin', label: 'admin' }]"
           :disabled="bulkBusy || !!busy[memberUser(row)]"
-          @change="(e) => emit('changeRole', memberUser(row), (e.target as HTMLSelectElement).value as 'admin' | 'member')"
-        >
-          <option value="member">member</option>
-          <option value="admin">admin</option>
-        </select>
+          @update:model-value="emit('changeRole', memberUser(row), $event as 'admin' | 'member')"
+        />
       </template>
       <template #actions="{ row }">
         <div class="flex justify-end">

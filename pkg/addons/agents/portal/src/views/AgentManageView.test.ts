@@ -81,7 +81,8 @@ describe('Console AgentManageView and Console subviews', () => {
   })
 
   it('fixes Console table wrapping, skills modal lifecycle, sticky savebar placement, and tool checkboxes', async () => {
-    expect(agentSkillsConsoleSource).toContain('class="k-table agents-console-table"')
+    expect(agentSkillsConsoleSource).toContain('<ResourceTable')
+    expect(agentSkillsConsoleSource).toContain('class="agents-console-table"')
     expect(agentSkillsConsoleSource).toContain('agents-console-table__wrap')
     expect(agentSkillsConsoleSource).toContain('agents-console-table__skill-btn')
     expect(agentSkillsConsoleSource).toContain('v-if="selected && active"')
@@ -89,7 +90,8 @@ describe('Console AgentManageView and Console subviews', () => {
     expect(agentSkillsConsoleSource).toContain("Available{{ catalogHasSnapshot && !catalogIncomplete ? ` (${availableSkills.length})` : '' }}")
     expect(agentSkillsConsoleSource).not.toContain('Available ({{')
 
-    expect(agentToolsConsoleSource).toContain('class="k-table agents-console-table"')
+    expect(agentToolsConsoleSource).toContain('<ResourceTable')
+    expect(agentToolsConsoleSource).toContain('class="agents-console-table"')
     expect(agentToolsConsoleSource).toContain('agents-console-check k-checkbox-hit')
 
     const diagnosticsIdx = agentConfigConsoleSource.indexOf('eyebrow="Diagnostics"')
@@ -97,7 +99,8 @@ describe('Console AgentManageView and Console subviews', () => {
     expect(diagnosticsIdx).toBeGreaterThan(-1)
     expect(savebarIdx).toBeGreaterThan(diagnosticsIdx)
     expect(agentConfigConsoleSource).toContain("serviceAccount.namespace || 'default'")
-    expect(agentConfigConsoleSource).toContain('class="k-table agents-console-table"')
+    expect(agentConfigConsoleSource).toContain('<ResourceTable')
+    expect(agentConfigConsoleSource).toContain('class="agents-console-table"')
     expect(agentConfigConsoleSource).toContain('APP_BUILDER_ROLE')
     expect(agentConfigConsoleSource).toContain('WORKSPACE_PERMISSION_LEVELS')
     expect(agentConfigConsoleSource).toContain('managedByLabel')

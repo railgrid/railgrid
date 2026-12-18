@@ -1,8 +1,9 @@
 /*
    Railgrid OIDC surface — Violet Circuit.
 
-   Dex serves these pages as a standalone frontend, so this stylesheet uses
-   the dark palette locally instead of depending on the portal bundle. Keep
+   Dex serves these pages as a standalone frontend, so this stylesheet defines
+   light-default Violet Circuit tokens locally (with dark override under
+   prefers-color-scheme: dark) instead of depending on the portal bundle. Keep
    the selectors used by Dex's templates stable; the identity provider still
    owns every form action and callback.
 */
@@ -16,6 +17,15 @@
   font-display: swap;
   font-weight: 400 700;
   src: url("./fonts/instrument-sans-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+@font-face {
+  font-family: "Archivo Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  font-stretch: 62.5% 125%;
+  src: url("./fonts/archivo-latin-wdth-normal.woff2") format("woff2-variations");
 }
 
 @font-face {
@@ -43,25 +53,26 @@
 }
 
 :root {
-  color-scheme: dark;
-  --railgrid-surface: #0a0b12;
-  --railgrid-surface-raised: #111320;
-  --railgrid-surface-overlay: #171927;
-  --railgrid-surface-hover: #1e2033;
-  --railgrid-border-subtle: rgba(255, 255, 255, 0.07);
-  --railgrid-border-default: rgba(255, 255, 255, 0.11);
-  --railgrid-accent: #8b6bff;
-  --railgrid-accent-hover: #a18aff;
-  --railgrid-accent-subtle: rgba(139, 107, 255, 0.14);
-  --railgrid-accent-glow: rgba(139, 107, 255, 0.30);
-  --railgrid-success: #2fd6a0;
-  --railgrid-success-subtle: rgba(47, 214, 160, 0.12);
-  --railgrid-danger: #ff5d5d;
-  --railgrid-danger-subtle: rgba(255, 93, 93, 0.12);
-  --railgrid-text-primary: #e9e9f2;
-  --railgrid-text-secondary: #8a8ca6;
-  --railgrid-text-muted: #8587a1;
-  --railgrid-on-accent: #0a0b12;
+  color-scheme: light dark;
+  --railgrid-surface: #f1f1f6;
+  --railgrid-surface-raised: #ffffff;
+  --railgrid-surface-overlay: #eaeaf2;
+  --railgrid-surface-hover: #e3e3ee;
+  --railgrid-border-subtle: #e7e6f1;
+  --railgrid-border-default: #dfdeeb;
+  --railgrid-accent: #6b48e8;
+  --railgrid-accent-hover: #5a38d6;
+  --railgrid-accent-subtle: rgba(107, 72, 232, 0.10);
+  --railgrid-accent-glow: rgba(107, 72, 232, 0.18);
+  --railgrid-success: #067246;
+  --railgrid-success-subtle: #e5f6ef;
+  --railgrid-danger: #b22a32;
+  --railgrid-danger-subtle: #fcebec;
+  --railgrid-text-primary: #14152a;
+  --railgrid-text-secondary: #565975;
+  --railgrid-text-muted: #60637b;
+  --railgrid-on-accent: #ffffff;
+  --railgrid-panel-shadow: 0 1px 2px color-mix(in srgb, #14152a 6%, transparent), 0 16px 36px -12px color-mix(in srgb, #14152a 10%, transparent);
   /* design.quality.exceptions: provider identity tiles keep the provider's brand-approved ground. */
   --railgrid-brand-tile-google: #ffffff;
   --railgrid-brand-tile-light: #f5f5f5;
@@ -69,7 +80,32 @@
   --railgrid-brand-tile-bitbucket: #205081;
   --railgrid-brand-tile-atlassian: #cfdcea;
   --railgrid-font-sans: "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --railgrid-font-display: "Archivo Variable", "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif;
   --railgrid-font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --railgrid-surface: #0a0b12;
+    --railgrid-surface-raised: #111320;
+    --railgrid-surface-overlay: #171927;
+    --railgrid-surface-hover: #1e2033;
+    --railgrid-border-subtle: rgba(255, 255, 255, 0.07);
+    --railgrid-border-default: rgba(255, 255, 255, 0.11);
+    --railgrid-accent: #8b6bff;
+    --railgrid-accent-hover: #a18aff;
+    --railgrid-accent-subtle: rgba(139, 107, 255, 0.14);
+    --railgrid-accent-glow: rgba(139, 107, 255, 0.30);
+    --railgrid-success: #2fd6a0;
+    --railgrid-success-subtle: rgba(47, 214, 160, 0.12);
+    --railgrid-danger: #ff5d5d;
+    --railgrid-danger-subtle: rgba(255, 93, 93, 0.12);
+    --railgrid-text-primary: #e9e9f2;
+    --railgrid-text-secondary: #8a8ca6;
+    --railgrid-text-muted: #8587a1;
+    --railgrid-on-accent: #0a0b12;
+    --railgrid-panel-shadow: 0 1px 2px color-mix(in srgb, #0a0b12 40%, transparent);
+  }
 }
 
 *,
@@ -134,29 +170,33 @@ body::before {
   justify-content: center;
   gap: 10px;
   color: var(--railgrid-text-primary);
-  font-family: var(--railgrid-font-mono);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.20em;
-  line-height: 1;
-  text-transform: uppercase;
 }
 
 .brand-mark {
-  display: inline-grid;
+  display: inline-flex;
   width: 28px;
   height: 28px;
-  place-items: center;
-  border: 1px solid color-mix(in srgb, var(--railgrid-accent) 55%, var(--railgrid-border-default));
-  border-radius: 6px;
-  background: var(--railgrid-accent-subtle);
-  color: var(--railgrid-accent-hover);
-  font-size: 14px;
-  letter-spacing: 0;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--railgrid-accent);
+}
+
+.brand-mark svg {
+  display: block;
+  width: 26px;
+  height: 26px;
 }
 
 .brand-name {
   color: var(--railgrid-text-primary);
+  font-family: var(--railgrid-font-display);
+  font-stretch: 125%;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1;
+  text-transform: uppercase;
 }
 
 .theme-panel {
@@ -165,7 +205,7 @@ body::before {
   border: 1px solid var(--railgrid-border-default);
   border-radius: 6px;
   background: var(--railgrid-surface-raised);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--railgrid-surface) 40%, transparent);
+  box-shadow: var(--railgrid-panel-shadow);
 }
 
 .theme-heading {
@@ -221,8 +261,8 @@ body::before {
   outline: none;
   background: var(--railgrid-surface);
   color: var(--railgrid-text-primary);
-  font-family: var(--railgrid-font-mono);
-  font-size: 13px;
+  font-family: var(--railgrid-font-sans);
+  font-size: 14px;
   line-height: 1.4;
   transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
 }
@@ -405,6 +445,12 @@ body::before {
   content: "";
 }
 
+.code-section input,
+#user_code {
+  font-family: var(--railgrid-font-mono);
+  font-size: 13px;
+}
+
 .code-section input {
   cursor: copy;
   text-align: center;
@@ -425,21 +471,33 @@ body::before {
 }
 
 .theme-link-back {
-  display: inline-block;
-  margin-top: 18px;
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  margin-top: 12px;
+  padding: 0 16px;
+  border: 1px solid var(--railgrid-border-default);
+  border-radius: 4px;
+  background: transparent;
   color: var(--railgrid-text-secondary);
-  font-size: 12px;
+  font-family: var(--railgrid-font-sans);
+  font-size: 13px;
+  font-weight: 500;
   text-decoration: none;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .theme-link-back:hover,
 .theme-link-back:focus-visible {
-  color: var(--railgrid-accent-hover);
+  background: var(--railgrid-surface-overlay);
+  color: var(--railgrid-text-primary);
 }
 
 .theme-link-back:focus-visible {
   outline: 2px solid var(--railgrid-accent);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 
 .dex-footer-text {

@@ -81,7 +81,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="attachments.length" class="flex max-w-full flex-wrap justify-start gap-1.5" role="group" aria-label="Attachments">
+  <div v-if="attachments.length" class="k-ai-attachment-receipts" role="group" aria-label="Attachments">
     <template v-for="attachment in attachments" :key="attachment.id">
       <div
         v-if="isImageReceipt(attachment)"
@@ -93,8 +93,8 @@ onBeforeUnmount(() => {
       >
         <img v-if="previews[attachment.id]?.status === 'ready' && previews[attachment.id]?.url" :src="previews[attachment.id]?.url" :alt="attachment.filename" class="k-ai-attachment-receipt__image" />
         <div v-else-if="previews[attachment.id]?.status === 'loading'" class="k-ai-attachment-receipt__loading" role="status">
-          <Loader2 class="h-5 w-5 k-spin" :stroke-width="1.75" aria-hidden="true" />
-          <span class="sr-only">Loading {{ attachment.filename }}</span>
+          <Loader2 class="k-ai-attachment-receipt__spinner k-ai-spin" :stroke-width="1.75" aria-hidden="true" />
+          <span class="k-ai-sr-only">Loading {{ attachment.filename }}</span>
         </div>
         <div v-else class="k-ai-attachment-receipt__failed">
           <div class="k-ai-attachment-receipt__failure-status" role="status">
@@ -112,14 +112,14 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
-      <div v-else class="flex min-w-0 max-w-full flex-col rounded-sm border border-border-subtle bg-surface-raised px-2 py-1 text-[11px] font-mono text-text-secondary" :title="`${attachment.contentType} · ${assistantAttachmentSizeLabel(attachment.sizeBytes)}`" role="group" :aria-label="`${attachment.filename} file attachment`">
-        <div class="inline-flex min-w-0 items-center gap-1.5">
-          <FileIcon v-if="assistantAttachmentContentTypeKind(attachment.contentType, attachment.sizeBytes) === 'file'" class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-          <FileText v-else class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-          <span class="max-w-56 truncate">{{ attachment.filename }}</span>
-          <span v-if="assistantAttachmentContentTypeKind(attachment.contentType, attachment.sizeBytes) === 'file'" class="shrink-0 text-[10px] text-text-muted">{{ assistantAttachmentSizeLabel(attachment.sizeBytes) }}</span>
+      <div v-else class="k-ai-attachment-receipt-file" :title="`${attachment.contentType} · ${assistantAttachmentSizeLabel(attachment.sizeBytes)}`" role="group" :aria-label="`${attachment.filename} file attachment`">
+        <div class="k-ai-attachment-receipt-file__row">
+          <FileIcon v-if="assistantAttachmentContentTypeKind(attachment.contentType, attachment.sizeBytes) === 'file'" class="k-ai-attachment-receipt-file__icon" :stroke-width="1.75" aria-hidden="true" />
+          <FileText v-else class="k-ai-attachment-receipt-file__icon" :stroke-width="1.75" aria-hidden="true" />
+          <span class="k-ai-attachment-receipt-file__name">{{ attachment.filename }}</span>
+          <span v-if="assistantAttachmentContentTypeKind(attachment.contentType, attachment.sizeBytes) === 'file'" class="k-ai-attachment-receipt-file__size">{{ assistantAttachmentSizeLabel(attachment.sizeBytes) }}</span>
         </div>
-        <div v-if="assistantAttachmentContentTypeKind(attachment.contentType, attachment.sizeBytes) === 'file'" class="mt-1 text-[10px] font-sans text-text-muted" role="note">Stored file; contents unavailable for analysis</div>
+        <div v-if="assistantAttachmentContentTypeKind(attachment.contentType, attachment.sizeBytes) === 'file'" class="k-ai-attachment-receipt-file__note" role="note">Stored file; contents unavailable for analysis</div>
       </div>
     </template>
   </div>

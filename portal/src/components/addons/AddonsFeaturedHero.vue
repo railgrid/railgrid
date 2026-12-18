@@ -79,7 +79,7 @@ function tileStyle(index: number) {
   <section
     v-if="active"
     aria-label="Featured add-ons"
-    class="mb-8 grid grid-cols-1 overflow-hidden rounded-2xl border border-border-subtle bg-surface-raised md:grid-cols-[1.15fr_1fr]"
+    class="mb-8 grid grid-cols-1 overflow-hidden rounded-lg border border-border-subtle bg-surface-raised md:grid-cols-[1.15fr_1fr]"
   >
     <!-- Atmospheric Violet Circuit constellation stage -->
     <div
@@ -153,7 +153,7 @@ function tileStyle(index: number) {
 
         <button
           type="button"
-          class="k-btn border border-border-default bg-surface-overlay text-text-primary hover:border-accent hover:bg-surface-hover"
+          class="k-btn k-btn--ghost"
           @click="emit('details', active)"
         >
           Details

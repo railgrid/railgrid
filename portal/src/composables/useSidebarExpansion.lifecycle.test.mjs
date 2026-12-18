@@ -24,7 +24,7 @@ const dir = dirname(fileURLToPath(import.meta.url))
 const vueURL = pathToFileURL(join(dir, '../../node_modules/vue/dist/vue.runtime.esm-bundler.js')).href
 const { createRenderer, h } = await import(vueURL)
 const script = ts.transpileModule(readFileSync(join(dir, 'useSidebarExpansion.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText.replace("from 'vue'", `from '${vueURL}'`)
-const { useSidebarExpansion } = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(script)}`)
+const { useSidebarExpansion, useSidebarHoverOverlay } = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(script)}`)
 const noop = () => {}
 const { createApp } = createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}), setText: noop, setElementText: noop, patchProp: noop, insert: noop, remove: noop, parentNode: () => null, nextSibling: () => null })
 
@@ -49,5 +49,101 @@ test('narrow navigation does not overwrite the desktop preference', () => {
   assert.equal(preference, '1')
   app.unmount()
   assert.equal(listener, undefined)
+  delete globalThis.window
+})
+
+test('sidebarHovered stays true across overlapping shell swaps and resets when the last shell unmounts', () => {
+  const media = { matches: false, addEventListener: () => {}, removeEventListener: () => {} }
+  globalThis.window = { matchMedia: () => media, localStorage: { getItem: () => '0', setItem: () => {} } }
+  let first
+  let second
+  const firstApp = createApp({ setup() { first = useSidebarExpansion(); return () => h('div') } })
+  firstApp.mount({})
+  first.sidebarHovered.value = true
+
+  // Simulate router-view swap: incoming shell mounts before outgoing shell unmounts.
+  const secondApp = createApp({ setup() { second = useSidebarExpansion(); return () => h('div') } })
+  secondApp.mount({})
+  assert.equal(second.sidebarHovered.value, true)
+
+  firstApp.unmount()
+  assert.equal(second.sidebarHovered.value, true)
+
+  // Unmounting the last shell (e.g., Login) clears shared hover state.
+  secondApp.unmount()
+  let third
+  const thirdApp = createApp({ setup() { third = useSidebarExpansion(); return () => h('div') } })
+  thirdApp.mount({})
+  assert.equal(third.sidebarHovered.value, false)
+  thirdApp.unmount()
+  delete globalThis.window
+})
+
+test('entering narrow viewport clears shared sidebarHovered', () => {
+  let listener
+  const media = { matches: false, addEventListener: (_type, fn) => { listener = fn }, removeEventListener: () => {} }
+  globalThis.window = { matchMedia: () => media, localStorage: { getItem: () => '0', setItem: () => {} } }
+  let state
+  const app = createApp({ setup() { state = useSidebarExpansion(); return () => h('div') } })
+  app.mount({})
+  state.sidebarHovered.value = true
+  listener({ matches: true })
+  assert.equal(state.sidebarHovered.value, false)
+  app.unmount()
+  delete globalThis.window
+})
+
+test('useSidebarHoverOverlay manages enter/leave timers, blockers, and unmount cleanup', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let hovered = false
+  let blocked = false
+  const asideEl = {
+    querySelector: () => null,
+    contains: () => false,
+    matches: (sel) => sel === ':hover' && hovered,
+  }
+  const media = { matches: false, addEventListener: () => {}, removeEventListener: () => {} }
+  globalThis.window = { matchMedia: () => media, localStorage: { getItem: () => '0', setItem: () => {} } }
+
+  let overlay
+  let expansion
+  const app = createApp({
+    setup() {
+      expansion = useSidebarExpansion()
+      overlay = useSidebarHoverOverlay({
+        asideRef: () => asideEl,
+        sidebarExpanded: expansion.sidebarExpanded,
+        sidebarHovered: expansion.sidebarHovered,
+        narrow: expansion.narrow,
+        isBlocked: () => blocked,
+      })
+      return () => h('div')
+    },
+  })
+  app.mount({})
+
+  hovered = true
+  overlay.onSidebarMouseEnter()
+  assert.equal(expansion.sidebarHovered.value, false)
+  t.mock.timers.tick(90)
+  assert.equal(expansion.sidebarHovered.value, true)
+
+  blocked = true
+  hovered = false
+  overlay.onSidebarMouseLeave()
+  t.mock.timers.tick(150)
+  assert.equal(expansion.sidebarHovered.value, true)
+
+  blocked = false
+  overlay.onSidebarMouseLeave()
+  t.mock.timers.tick(150)
+  assert.equal(expansion.sidebarHovered.value, false)
+
+  // Unmounting cancels pending hover enter timer cleanly.
+  hovered = true
+  overlay.onSidebarMouseEnter()
+  app.unmount()
+  t.mock.timers.tick(90)
+  assert.equal(expansion.sidebarHovered.value, false)
   delete globalThis.window
 })

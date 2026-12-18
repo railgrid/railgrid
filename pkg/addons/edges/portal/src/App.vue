@@ -5,6 +5,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
+import ToastHost from '@portal/portalkit/ToastHost.vue'
 import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import Detail from './Detail.vue'
 import EdgeCollection from './EdgeCollection.vue'
@@ -43,5 +44,6 @@ function created(name: string, kind: EdgeKind) {
     </KeepAlive>
     <!-- The kit's confirm dialog renders the state of this bundle's copy. -->
     <ConfirmDialog />
+    <ToastHost owner="fallback" />
   </div>
 </template>
