@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
@@ -85,17 +86,33 @@ func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer strin
 		group     string
 	}
 	var targets []addonTarget
-	for _, b := range bindings {
-		if allowGroup != nil {
-			allowed, err := allowGroup(ctx, b.group)
-			if err != nil {
-				return nil, err
-			}
-			if !allowed {
-				continue
+	if allowGroup == nil {
+		targets = make([]addonTarget, 0, len(bindings))
+		for _, b := range bindings {
+			targets = append(targets, addonTarget{addonName: b.binding, group: b.group})
+		}
+	} else {
+		allowed := make([]bool, len(bindings))
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(maxAddonSkillWorkers)
+		for i, b := range bindings {
+			g.Go(func() error {
+				ok, err := allowGroup(gctx, b.group)
+				if err != nil {
+					return err
+				}
+				allowed[i] = ok
+				return nil
+			})
+		}
+		if err := g.Wait(); err != nil {
+			return nil, err
+		}
+		for i, ok := range allowed {
+			if ok {
+				targets = append(targets, addonTarget{addonName: bindings[i].binding, group: bindings[i].group})
 			}
 		}
-		targets = append(targets, addonTarget{addonName: b.binding, group: b.group})
 	}
 	if len(targets) == 0 {
 		return nil, nil

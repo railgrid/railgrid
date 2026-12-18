@@ -163,6 +163,10 @@ CREATE TABLE IF NOT EXISTS assistant_requests (
 CREATE INDEX IF NOT EXISTS assistant_requests_owner
     ON assistant_requests (cluster, owner_kind, owner_name, owner_uid, state, created_at);
 
+CREATE INDEX IF NOT EXISTS assistant_requests_session_pending
+    ON assistant_requests (cluster, session_id)
+    WHERE state = 'pending';
+
 -- Attachments deliberately have no foreign key to their session: deleting a
 -- session leaves them behind for DeleteExpiredAttachments, which hands them
 -- back so the blobs they point at are deleted too.

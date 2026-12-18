@@ -103,7 +103,6 @@ export function useAgentReadiness(getStore: () => AppStore, getApi: () => ApiCli
     unwatch = watchCollection(api.ctx.fetch, {
       cluster: api.ctx.cluster,
       ref: R.agents,
-      fieldSelector: `metadata.name=${name}`,
     }, {
       onSync: items => {
         if (stopped || store !== getStore()) return

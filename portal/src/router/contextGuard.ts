@@ -3,6 +3,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import { useRouteContextStore } from '@/stores/routeContext'
 import { useManagementStore } from '@/stores/management'
+import { isOrganizationAddon, preloadAddonScript } from '@/addons/addonScript'
 import { parsePortalScope, scopedPath } from '@/portalkit/navigation'
 import { preferredWorkspace } from './workspaceEntry'
 import { rememberPortalNext } from '@/auth/portalNext'
@@ -141,6 +142,9 @@ export function installContextGuard(router: Router): void {
       }
     }
     if (scope && !to.meta.public) {
+      if (scope.workspaceUUID && to.name === 'addon' && typeof to.params.addon === 'string' && !isOrganizationAddon(to.params.addon) && typeof document !== 'undefined') {
+        preloadAddonScript(to.params.addon)
+      }
       return await context.resolve(scope, false, { warmDashboard: to.name === 'dashboard' }) && current()
         ? undefined
         : false

@@ -108,7 +108,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 // pageSkillTags are the skill tags that page wants, sent as the turn's
 // data.skillTags.
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>()
 const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
@@ -146,6 +146,12 @@ function sessionDisplayTitle(session: Pick<Session, 'id' | 'title'>): string {
 }
 
 async function loadSessions(): Promise<void> {
+  if (props.hideRail) {
+    sessionsError.value = null
+    sessionsHasSnapshot.value = true
+    sessionsLoading.value = false
+    return
+  }
   const serial = ++sessionsSerial
   const authority = captureAuthority()
   const name = props.name
@@ -191,7 +197,10 @@ watch(() => Boolean(props.compact && props.chatsOpen), open => {
   if (open && !sessionsLoading.value) void loadSessions()
 })
 
-const activeSession = computed(() => sessions.value.find(session => session.id === sessionID.value))
+const activeSession = computed(() =>
+  sessions.value.find(session => session.id === sessionID.value)
+  ?? (props.selectedSession?.id === sessionID.value ? props.selectedSession : undefined),
+)
 
 // ---- the open session's journal ------------------------------------------------
 
@@ -367,6 +376,7 @@ async function loadEarlierMessages(): Promise<void> {
     const prevPendingRequestIDs = new Set(pendingRequests(state).map(r => r.id))
     atBottom.value = false
     applyHistoryPage(state, page)
+    if (hasTriggeredTurns(page.turns ?? [])) void loadRunLinks(sid)
     for (const item of page.items) {
       if (item.type !== 'tool_call' || item.status !== 'completed') continue
       seenProjectToolItems.add(item.id)
@@ -421,6 +431,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     return
   }
   const existingSession = sessions.value.find(item => item.id === id)
+    ?? (props.selectedSession?.id === id ? props.selectedSession : undefined)
     ?? (chat.value?.session?.id === id ? chat.value.session : { id })
   const knownProjects = resolveSessionProjects(props.api.cluster, props.name, existingSession)
   if (knownProjects.length) persistedProjectsBySession.set(id, knownProjects)
@@ -546,6 +557,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
       selectingSessionID.value = ''
       chatVersion.value++
       startFollow(api, name, id, state, controller)
+      if (hasTriggeredTurns(state.turns.values())) void loadRunLinks(id)
     },
     error => {
       if (follow !== controller || controller.signal.aborted) return
@@ -563,7 +575,11 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
       if (isNotFound(error) || isForbidden(error)) emit('session-unavailable', id)
     },
   )
-  void loadRunLinks(id)
+}
+
+function hasTriggeredTurns(turns: Iterable<{ trigger?: string }>): boolean {
+  for (const t of turns) if (t.trigger?.trim()) return true
+  return false
 }
 
 // A turn a Run started (a schedule's, a trigger's, the run verb's) links to
@@ -839,7 +855,7 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
 watch(() => turn.value?.id, (current, previous) => {
   if (previous && !current) {
     void loadSessions()
-    if (sessionID.value) void loadRunLinks(sessionID.value)
+    if (sessionID.value && chat.value && hasTriggeredTurns(chat.value.turns.values())) void loadRunLinks(sessionID.value)
   }
 })
 watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id ?? '', () => turn.value?.status ?? ''], ([id, hydrated, turnID, status]) => {

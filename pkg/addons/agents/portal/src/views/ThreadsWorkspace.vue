@@ -105,7 +105,7 @@ import {
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
 import { isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
 import type { Route } from '../routes'
-import type { AppStore } from '../store'
+import type { AppStore, SliceKey } from '../store'
 import {
   addCustomFolder,
   folderFromSession,
@@ -1831,6 +1831,31 @@ function openAIModels(path = 'models', event?: MouseEvent): void {
 }
 
 const workspaceOpen = ref(false)
+const WORKBENCH_SLICES: SliceKey[] = ['toolConnections', 'skills', 'channels', 'schedules', 'triggers', 'webhooks', 'edges']
+let stopWorkbenchFollow: (() => void) | null = null
+let workbenchFollowedStore: AppStore | null = null
+function clearWorkbenchFollow(): void {
+  stopWorkbenchFollow?.()
+  stopWorkbenchFollow = null
+  workbenchFollowedStore = null
+}
+watch(
+  [() => props.store, workspaceOpen],
+  ([store, open]) => {
+    if (workbenchFollowedStore && (workbenchFollowedStore !== store || !open)) {
+      clearWorkbenchFollow()
+    }
+    if (open && store && workbenchFollowedStore !== store) {
+      workbenchFollowedStore = store
+      void store.refreshAll?.(WORKBENCH_SLICES)
+      stopWorkbenchFollow = store.follow?.(WORKBENCH_SLICES) ?? null
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  clearWorkbenchFollow()
+})
 const workbenchMaximized = ref(false)
 const defaultBaseState = createDefaultAgentWorkbenchState()
 const workbench = ref<AgentWorkbenchState>(defaultBaseState)
@@ -2985,6 +3010,7 @@ function isGroupExpanded(key: string): boolean {
           :api="api"
           :name="activeAgent"
           :thread-id="activeSessionID || undefined"
+          :selected-session="selectedEntry?.session"
           :pending-project="pendingProject || undefined"
           :pending-folder="pendingFolder || undefined"
           :projects="projectsList"

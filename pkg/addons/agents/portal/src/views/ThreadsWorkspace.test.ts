@@ -2928,4 +2928,78 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     // Intra-folder drag drop in a secondary project folder must check resolveSessionProjects membership.
     expect(workspaceSource).toContain("group.kind === 'project'\n    ? entryProjects.includes(group.label)")
   })
+
+  it('refreshes and follows workbench slices only while open, and stops on close, store switch, or unmount', async () => {
+    const snippet = workspaceSource.match(
+      /const workspaceOpen = ref\(false\)[\s\S]*?onBeforeUnmount\(\(\) => \{\n  clearWorkbenchFollow\(\)\n\}\)/,
+    )?.[0] ?? ''
+    expect(snippet).toContain('store.refreshAll?.(WORKBENCH_SLICES)')
+    expect(snippet).not.toContain('store.ensure?.(WORKBENCH_SLICES)')
+
+    const compiled = ts.transpileModule(snippet, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext },
+    }).outputText
+
+    const makeFakeStore = () => {
+      const refreshAllCalls: string[][] = []
+      const followCalls: string[][] = []
+      let stopCount = 0
+      return {
+        refreshAllCalls,
+        followCalls,
+        getStopCount: () => stopCount,
+        store: {
+          refreshAll: async (keys: string[]) => { refreshAllCalls.push([...keys]) },
+          follow: (keys: string[]) => {
+            followCalls.push([...keys])
+            return () => { stopCount += 1 }
+          },
+        },
+      }
+    }
+
+    const storeA = makeFakeStore()
+    const storeB = makeFakeStore()
+    const props = reactive({ store: storeA.store })
+    const unmountHandlers: Array<() => void> = []
+
+    const runner = new Function(
+      'ref', 'watch', 'onBeforeUnmount', 'props',
+      `${compiled}\nreturn { workspaceOpen, WORKBENCH_SLICES }`,
+    )(ref, watch, (fn: () => void) => { unmountHandlers.push(fn) }, props) as {
+      workspaceOpen: { value: boolean }
+      WORKBENCH_SLICES: string[]
+    }
+
+    await nextTick()
+    expect(storeA.refreshAllCalls).toEqual([])
+    expect(storeA.followCalls).toEqual([])
+
+    runner.workspaceOpen.value = true
+    await nextTick()
+    expect(storeA.refreshAllCalls).toEqual([runner.WORKBENCH_SLICES])
+    expect(storeA.followCalls).toEqual([runner.WORKBENCH_SLICES])
+    expect(storeA.getStopCount()).toBe(0)
+
+    runner.workspaceOpen.value = false
+    await nextTick()
+    expect(storeA.getStopCount()).toBe(1)
+
+    runner.workspaceOpen.value = true
+    await nextTick()
+    expect(storeA.refreshAllCalls).toHaveLength(2)
+    expect(storeA.followCalls).toHaveLength(2)
+    expect(storeA.getStopCount()).toBe(1)
+
+    props.store = storeB.store
+    await nextTick()
+    expect(storeA.getStopCount()).toBe(2)
+    expect(storeB.refreshAllCalls).toEqual([runner.WORKBENCH_SLICES])
+    expect(storeB.followCalls).toEqual([runner.WORKBENCH_SLICES])
+    expect(storeB.getStopCount()).toBe(0)
+
+    expect(unmountHandlers).toHaveLength(1)
+    for (const fn of unmountHandlers) fn()
+    expect(storeB.getStopCount()).toBe(1)
+  })
 })
