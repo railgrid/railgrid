@@ -17,8 +17,11 @@ limitations under the License.
 package portal
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -191,5 +194,132 @@ func TestOrganizationAddonsOff(t *testing.T) {
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://kcp"+OrganizationAddonsPrefix+"o1/addon-1/g/main.js", nil))
 	if recorder.Code != http.StatusNotFound || strings.Contains(recorder.Body.String(), "console") {
 		t.Fatalf("%d %q, want 404", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestOrganizationAddonRevalidationSingleflightAndGzip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	script := strings.Repeat("console.log('worksuite');\n", 40)
+	etag := `W/"rev-1"`
+
+	var (
+		mu          sync.Mutex
+		hits        int
+		ifNoneMatch []string
+		gate        = make(chan struct{})
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		inm := r.Header.Get("If-None-Match")
+		ifNoneMatch = append(ifNoneMatch, inm)
+		mu.Unlock()
+
+		<-gate
+		if inm == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		_, _ = w.Write([]byte(script))
+	}))
+	t.Cleanup(upstream.Close)
+
+	base, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addons := NewOrganizationAddons(func(_ context.Context, org, name string) (*AddonUIFiles, error) {
+		if org != "o1" || name != "addon-1" {
+			return nil, nil
+		}
+		return &AddonUIFiles{URL: base, Transport: http.DefaultTransport}, nil
+	}, staticKey)
+	now := time.Unix(1_800_000_000, 0)
+	addons.now = func() time.Time { return now }
+
+	handler, err := New(Options{DevURL: "http://127.0.0.1:1", OrganizationAddons: addons})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Concurrent cold Bundle calls coalesce into one upstream fetch.
+	var wg sync.WaitGroup
+	var b0 *AddonBundle
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			b, err := addons.Bundle(ctx, "o1", "addon-1")
+			if err != nil || b == nil || string(b.Script) != script {
+				t.Errorf("bundle %d: err=%v", idx, err)
+				return
+			}
+			if idx == 0 {
+				b0 = b
+			}
+		}(i)
+	}
+	close(gate)
+	wg.Wait()
+	gate = make(chan struct{})
+	close(gate)
+
+	mu.Lock()
+	if hits != 1 {
+		mu.Unlock()
+		t.Fatalf("concurrent cold Bundle hits=%d, want 1", hits)
+	}
+	mu.Unlock()
+
+	grantPath, err := addons.ScriptPath(ctx, "o1", "addon-1", b0.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Grant GET revalidates with If-None-Match -> 304 reused and serves gzip with Vary.
+	reqGz := httptest.NewRequest(http.MethodGet, "http://kcp"+grantPath, nil)
+	reqGz.Header.Set("Accept-Encoding", "gzip")
+	recGz := httptest.NewRecorder()
+	handler.ServeHTTP(recGz, reqGz)
+	if recGz.Code != http.StatusOK {
+		t.Fatalf("gzip grant GET: %d", recGz.Code)
+	}
+	if recGz.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("Content-Encoding=%q, want gzip", recGz.Header().Get("Content-Encoding"))
+	}
+	if recGz.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("Vary=%q, want Accept-Encoding", recGz.Header().Get("Vary"))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(recGz.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || string(decoded) != script {
+		t.Fatalf("decoded gzip mismatch: err=%v len=%d", err, len(decoded))
+	}
+
+	mu.Lock()
+	if len(ifNoneMatch) < 2 || ifNoneMatch[1] != etag {
+		t.Fatalf("expected second upstream fetch with If-None-Match=%q, got %v", etag, ifNoneMatch)
+	}
+	mu.Unlock()
+
+	// 3. gzip;q=0.0000 serves uncompressed bytes with Vary: Accept-Encoding.
+	reqQZero := httptest.NewRequest(http.MethodGet, "http://kcp"+grantPath, nil)
+	reqQZero.Header.Set("Accept-Encoding", "gzip;q=0.0000")
+	recQZero := httptest.NewRecorder()
+	handler.ServeHTTP(recQZero, reqQZero)
+	if recQZero.Code != http.StatusOK || recQZero.Body.String() != script {
+		t.Fatalf("q=0.0000 GET: %d len=%d", recQZero.Code, recQZero.Body.Len())
+	}
+	if recQZero.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("q=0.0000 Content-Encoding=%q, want empty", recQZero.Header().Get("Content-Encoding"))
+	}
+	if recQZero.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("q=0.0000 Vary=%q, want Accept-Encoding", recQZero.Header().Get("Vary"))
 	}
 }

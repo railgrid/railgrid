@@ -17,8 +17,11 @@ limitations under the License.
 package virtualworkspace
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -338,5 +341,82 @@ func TestMultipleGroupsShareOneServer(t *testing.T) {
 	}
 	if code, got := do(t, h, http.MethodPost, "/clusters/"+testCluster+"/apis/"+secondGroup+"/v1alpha1/mcp", "alice", nil); code != http.StatusOK || got.Request.Group != secondGroup {
 		t.Fatalf("second group: %d %+v", code, got.Request)
+	}
+}
+
+func TestUIServesETag304AndGzipWithVary(t *testing.T) {
+	payload := strings.Repeat("export const addon = 'railgrid';\n", 80)
+	reviews := &fakeReviews{}
+	server, err := New(Options{
+		Name:         "ui-cache",
+		ClientCAFile: kcp().CAFile,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			Workspaces("things", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), WorkspacesOptions{
+				Group:     testGroup,
+				Reviewer:  NewReviewer(reviews),
+				UI:        fstest.MapFS{"main.js": &fstest.MapFile{Data: []byte(payload)}},
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := server.Handler()
+	target := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/ui/main.js"
+
+	// 1. Gzip request returns ETag, Vary: Accept-Encoding, and compressed body.
+	reqGz := httptest.NewRequest(http.MethodGet, target, nil)
+	reqGz.Header.Set("Authorization", "Bearer alice")
+	reqGz.Header.Set("Accept-Encoding", "gzip")
+	recGz := httptest.NewRecorder()
+	h.ServeHTTP(recGz, reqGz)
+	if recGz.Code != http.StatusOK {
+		t.Fatalf("gzip GET: %d", recGz.Code)
+	}
+	etag := recGz.Header().Get("ETag")
+	if !strings.HasPrefix(etag, `W/"`) {
+		t.Fatalf("ETag=%q, want weak ETag W/\"...\"", etag)
+	}
+	if recGz.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("Vary=%q, want Accept-Encoding", recGz.Header().Get("Vary"))
+	}
+	if recGz.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("Content-Encoding=%q, want gzip", recGz.Header().Get("Content-Encoding"))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(recGz.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || string(decoded) != payload {
+		t.Fatalf("gzip body mismatch: err=%v len=%d", err, len(decoded))
+	}
+
+	// 2. If-None-Match returns 304 Not Modified.
+	req304 := httptest.NewRequest(http.MethodGet, target, nil)
+	req304.Header.Set("Authorization", "Bearer alice")
+	req304.Header.Set("Accept-Encoding", "gzip")
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	h.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
+		t.Fatalf("If-None-Match: code=%d len=%d, want 304 empty", rec304.Code, rec304.Body.Len())
+	}
+
+	// 3. gzip;q=0.0000 serves identity bytes while keeping Vary: Accept-Encoding.
+	reqID := httptest.NewRequest(http.MethodGet, target, nil)
+	reqID.Header.Set("Authorization", "Bearer alice")
+	reqID.Header.Set("Accept-Encoding", "gzip;q=0.0000")
+	recID := httptest.NewRecorder()
+	h.ServeHTTP(recID, reqID)
+	if recID.Code != http.StatusOK || recID.Body.String() != payload {
+		t.Fatalf("q=0.0000 GET: code=%d len=%d", recID.Code, recID.Body.Len())
+	}
+	if recID.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("q=0.0000 Content-Encoding=%q, want empty", recID.Header().Get("Content-Encoding"))
+	}
+	if recID.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("q=0.0000 Vary=%q, want Accept-Encoding", recID.Header().Get("Vary"))
 	}
 }
