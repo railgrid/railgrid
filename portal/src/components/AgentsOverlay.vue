@@ -135,9 +135,9 @@ const launcherLabel = computed(() => {
 })
 
 watch(
-  [() => overlay.available, () => overlay.scope, () => overlay.agentsScope],
-  ([available, scope, loadedScope]) => {
-    if (available && scope && loadedScope !== scope) {
+  [offered, () => overlay.scope, () => overlay.agentsScope],
+  ([isOffered, scope, loadedScope]) => {
+    if (isOffered && scope && loadedScope !== scope) {
       void overlay.loadAgents()
     }
   },

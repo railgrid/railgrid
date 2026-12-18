@@ -2061,6 +2061,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
           { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
         ),
       ) as {
+        archivedOnly: { value: boolean }
         sidebarPrefs: { value: { sortBy: string } }
         manualThreadOrder: { value: Record<string, string[]> }
         groupedActive: { value: Array<{ key: string; kind: string; label: string; items: Array<{ session: { id: string } }> }> }
@@ -2074,10 +2075,20 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       await Promise.resolve()
       await new Promise(resolve => setTimeout(resolve, 10))
 
-      // 1. Initial complete snapshot pruned stale thread keys & deleted folder group while preserving valid order.
+      // 1a. Active-only initial load does NOT prune manualThreadOrder until archived threads are loaded too.
+      expect(setupState.manualThreadOrder.value).toEqual({
+        'f:group-a': ['assistant-a:a-z', 'assistant-a:stale-1', 'assistant-a:a-a'],
+        'f:deleted-folder': ['assistant-a:gone-1'],
+      })
+
+      // 1b. Loading archived threads completes the full snapshot and prunes stale thread keys & deleted folder group.
+      setupState.archivedOnly.value = true
+      await new Promise(resolve => setTimeout(resolve, 10))
       expect(setupState.manualThreadOrder.value).toEqual({
         'f:group-a': ['assistant-a:a-z', 'assistant-a:a-a'],
       })
+      setupState.archivedOnly.value = false
+      await nextTick()
 
       // 2. Switch sortBy to 'title' (Alpha B comes before Zeta B even though b-z has newer updatedAt),
       //    then drag a-a before a-z. Sibling 'f:group-b' must keep its Title order ['b-a', 'b-z']!
@@ -2927,5 +2938,253 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
 
     // Intra-folder drag drop in a secondary project folder must check resolveSessionProjects membership.
     expect(workspaceSource).toContain("group.kind === 'project'\n    ? entryProjects.includes(group.label)")
+  })
+
+  it('skips archived sessions on initial load, streams active agents progressively, lazily loads archived on toggle/deep-link, and lazily follows workbench slices', async () => {
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'fast-bot', resourceVersion: '1', uid: 'u-f' },
+          spec: { displayName: 'Fast Bot', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+        {
+          metadata: { name: 'slow-bot', resourceVersion: '1', uid: 'u-s' },
+          spec: { displayName: 'Slow Bot', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      let resolveSlow!: (res: { items: Record<string, unknown>[] }) => void
+      const slowPromise = new Promise<{ items: Record<string, unknown>[] }>(resolve => { resolveSlow = resolve })
+      const stopWorkbench = vi.fn()
+      const followMock = vi.fn(() => stopWorkbench)
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+        follow: followMock,
+      })
+      const sessionsMock = vi.fn(async (agent: string, opts?: { archived?: boolean }) => {
+        if (opts?.archived) {
+          if (agent === 'slow-bot') {
+            return {
+              items: [{
+                id: 'arch-1', title: 'Archived 1', createdBy: 'u-1', visibility: 'private', archived: true,
+                eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z',
+              }],
+            }
+          }
+          return { items: [] }
+        }
+        if (agent === 'fast-bot') {
+          return {
+            items: [{
+              id: 'fast-1', title: 'Fast 1', createdBy: 'u-1', visibility: 'private',
+              eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:02:00Z',
+            }],
+          }
+        }
+        return slowPromise
+      })
+      const fakeApi = {
+        cluster: 'c-perf',
+        ctx: { cluster: 'c-perf', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: sessionsMock,
+      }
+      const componentProps = reactive<{ store: typeof fakeStore; api: typeof fakeApi; agent?: string; threadId?: string }>({
+        store: fakeStore,
+        api: fakeApi,
+        agent: undefined,
+        threadId: undefined,
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(componentProps, { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} }),
+      ) as {
+        activeEntries: { value: Array<{ agentName: string; session: { id: string } }> }
+        settledEntries: { value: Array<{ agentName: string; session: { id: string } }> }
+        archivedOnly: { value: boolean }
+        workspaceOpen: { value: boolean }
+        loadingThreads: { value: boolean }
+        selectedEntry: { value: { agentName: string; session: { id: string } } | null }
+      }
+
+      // Fast agent populates activeEntries immediately while slow agent is still pending.
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(setupState.loadingThreads.value).toBe(true)
+      expect(setupState.activeEntries.value.map(e => e.session.id)).toEqual(['fast-1'])
+      expect(sessionsMock.mock.calls.some(c => c[1]?.archived === true)).toBe(false)
+      expect(followMock).not.toHaveBeenCalled()
+
+      // Resolve slow agent: still zero archived calls.
+      resolveSlow({
+        items: [{
+          id: 'slow-1', title: 'Slow 1', createdBy: 'u-1', visibility: 'private',
+          eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:03:00Z',
+        }],
+      })
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(setupState.loadingThreads.value).toBe(false)
+      expect(setupState.activeEntries.value.map(e => e.session.id)).toEqual(['slow-1', 'fast-1'])
+      expect(sessionsMock.mock.calls.some(c => c[1]?.archived === true)).toBe(false)
+
+      // Toggling archivedOnly loads archived sessions once.
+      setupState.archivedOnly.value = true
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(setupState.settledEntries.value.map(e => e.session.id)).toEqual(['arch-1'])
+      const archivedCallsAfterFirstToggle = sessionsMock.mock.calls.filter(c => c[1]?.archived === true).length
+      setupState.archivedOnly.value = false
+      await nextTick()
+      setupState.archivedOnly.value = true
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(sessionsMock.mock.calls.filter(c => c[1]?.archived === true)).toHaveLength(archivedCallsAfterFirstToggle)
+
+      // Opening workbench subscribes to workbench slices once.
+      setupState.workspaceOpen.value = true
+      await nextTick()
+      expect(followMock).toHaveBeenCalledTimes(1)
+      expect(followMock).toHaveBeenCalledWith(['toolConnections', 'skills', 'channels', 'schedules', 'triggers', 'webhooks', 'edges'])
+      setupState.workspaceOpen.value = false
+      await nextTick()
+      setupState.workspaceOpen.value = true
+      await nextTick()
+      expect(followMock).toHaveBeenCalledTimes(1)
+
+      // Agentless deep link to archived thread resolves via archived fallback.
+      componentProps.threadId = 'arch-1'
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(setupState.selectedEntry.value?.agentName).toBe('slow-bot')
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('loads archived threads when mounting an agent-scoped archived deep link', async () => {
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'slow-bot', resourceVersion: '1', uid: 'u-s' },
+          spec: { displayName: 'Slow Bot', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+        follow: vi.fn(() => () => {}),
+      })
+      const sessionsMock = vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+        items: opts?.archived
+          ? [{
+              id: 'arch-1', title: 'Archived 1', createdBy: 'u-1', visibility: 'private', archived: true,
+              eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z',
+            }]
+          : [],
+      }))
+      const fakeApi = {
+        cluster: 'c-deep-archived',
+        ctx: { cluster: 'c-deep-archived', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: sessionsMock,
+      }
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'slow-bot', threadId: 'arch-1' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        selectedEntry: { value: { agentName: string; session: { id: string } } | null }
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 15))
+      expect(sessionsMock.mock.calls.some(c => c[1]?.archived === true)).toBe(true)
+      expect(setupState.selectedEntry.value?.agentName).toBe('slow-bot')
+      expect(setupState.selectedEntry.value?.session.id).toBe('arch-1')
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('allows retrying archived threads after all agents fail to load archived sessions', async () => {
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'helper', resourceVersion: '1', uid: 'u-h' },
+          spec: { displayName: 'Helper', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+        follow: vi.fn(() => () => {}),
+      })
+      let archivedAttempts = 0
+      const sessionsMock = vi.fn(async (_agent: string, opts?: { archived?: boolean }) => {
+        if (opts?.archived) {
+          archivedAttempts++
+          if (archivedAttempts === 1) throw new Error('temporary 503')
+          return {
+            items: [{
+              id: 'arch-retry', title: 'Archived After Retry', createdBy: 'u-1', visibility: 'private', archived: true,
+              eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z',
+            }],
+          }
+        }
+        return { items: [] }
+      })
+      const fakeApi = {
+        cluster: 'c-retry-archived',
+        ctx: { cluster: 'c-retry-archived', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: sessionsMock,
+      }
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        archivedOnly: { value: boolean }
+        settledEntries: { value: Array<{ session: { id: string } }> }
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      // First toggle fails: settledEntries remains empty and archivedLoaded is not marked complete.
+      setupState.archivedOnly.value = true
+      await new Promise(resolve => setTimeout(resolve, 15))
+      expect(archivedAttempts).toBe(1)
+      expect(setupState.settledEntries.value).toEqual([])
+
+      // Toggling off and back on retries archived load and populates settledEntries on success.
+      setupState.archivedOnly.value = false
+      await nextTick()
+      setupState.archivedOnly.value = true
+      await new Promise(resolve => setTimeout(resolve, 15))
+      expect(archivedAttempts).toBe(2)
+      expect(setupState.settledEntries.value.map(e => e.session.id)).toEqual(['arch-retry'])
+    } finally {
+      scope.stop()
+    }
   })
 })

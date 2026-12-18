@@ -17,6 +17,7 @@ limitations under the License.
 package portal
 
 import (
+	"compress/gzip"
 	"context"
 	"io"
 	"net/http"
@@ -92,6 +93,19 @@ func TestAddonUI(t *testing.T) {
 		case "/clusters/root:addons:edges/apis/edges.railgrid.ai/v1alpha1/ui/main.js":
 			w.Header().Set("Content-Type", "text/javascript")
 			w.Header().Set("Set-Cookie", "a=b")
+			w.Header().Set("ETag", `W/"abc123"`)
+			w.Header().Set("Vary", "Accept-Encoding")
+			if r.Header.Get("If-None-Match") == `W/"abc123"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+				w.Header().Set("Content-Encoding", "gzip")
+				gw := gzip.NewWriter(w)
+				_, _ = gw.Write([]byte("bundle"))
+				_ = gw.Close()
+				return
+			}
 			_, _ = w.Write([]byte("bundle"))
 		case "/clusters/root:addons:edges/apis/edges.railgrid.ai/v1alpha1/ui/oauth-start":
 			http.Redirect(w, r, "https://github.example/authorize?"+r.URL.RawQuery, http.StatusFound)
@@ -143,6 +157,33 @@ func TestAddonUI(t *testing.T) {
 	}
 	if got.Header().Get("Set-Cookie") != "" || got.Header().Get("Content-Security-Policy") == "" {
 		t.Fatalf("response headers: %v", got.Header())
+	}
+	if got.Header().Get("ETag") != `W/"abc123"` || got.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("missing ETag/Vary headers: %v", got.Header())
+	}
+	req304 := httptest.NewRequest(http.MethodGet, "http://kcp"+AddonsPrefix+"edges/main.js", nil)
+	req304.Header.Set("If-None-Match", `W/"abc123"`)
+	req304.Header.Set("Accept-Encoding", "gzip")
+	rec304 := httptest.NewRecorder()
+	handler.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("If-None-Match = %d, want 304", rec304.Code)
+	}
+	reqGz := httptest.NewRequest(http.MethodGet, "http://kcp"+AddonsPrefix+"edges/main.js", nil)
+	reqGz.Header.Set("Accept-Encoding", "gzip")
+	recGz := httptest.NewRecorder()
+	handler.ServeHTTP(recGz, reqGz)
+	if recGz.Code != http.StatusOK || recGz.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("gzip pass-through = %d enc=%q", recGz.Code, recGz.Header().Get("Content-Encoding"))
+	}
+	zr, err := gzip.NewReader(recGz.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	gunzipped, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || string(gunzipped) != "bundle" {
+		t.Fatalf("gzip body = %q, err=%v", string(gunzipped), err)
 	}
 	// An object that is not a file gets its query, and may redirect the
 	// browser; one the add-on says not to store is not.

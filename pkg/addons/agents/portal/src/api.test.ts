@@ -12,7 +12,7 @@ import type { Agent, RailgridContext } from './types'
 
 interface Call { url: string; method: string; body: unknown; headers: Headers }
 
-function client(respond: (call: Call) => Response) {
+function client(respond: (call: Call) => Response | Promise<Response>) {
   const calls: Call[] = []
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const call: Call = {
@@ -443,5 +443,49 @@ describe('workspace role grants', () => {
     expect((calls[4].body as { subjects: unknown[] }).subjects).toEqual([
       { kind: 'ServiceAccount', namespace: 'default', name: 'other-sa' },
     ])
+  })
+
+  it('caches skillCatalog per agent for 30s and invalidates on agent mutation', async () => {
+    const { api, calls } = client(call => {
+      if (call.url.endsWith('/skill-catalog')) {
+        return json({ skills: [{ id: 's-1', name: 'build', description: '', scope: 'workspace', packagePath: 'build', packageName: 'build', enabled: true, editable: true, version: '1', digest: 'd', contentDigest: 'cd' }] })
+      }
+      return json({ metadata: { name: 'helper', resourceVersion: '2' }, spec: { displayName: 'Helper', runtime: { type: 'Model' } } })
+    })
+
+    const first = await api.skillCatalog('helper')
+    const second = await api.skillCatalog('helper')
+    expect(first).toEqual(second)
+    expect(calls.filter(c => c.url.endsWith('/skill-catalog'))).toHaveLength(1)
+
+    await api.patchAgent('helper', { spec: { displayName: 'Helper 2' } })
+    await api.skillCatalog('helper')
+    expect(calls.filter(c => c.url.endsWith('/skill-catalog'))).toHaveLength(2)
+  })
+
+  it('does not write stale in-flight skillCatalog result after an agent mutation', async () => {
+    let releaseFirst!: (response: Response) => void
+    let catalogCall = 0
+    const { api, calls } = client(call => {
+      if (call.url.endsWith('/skill-catalog')) {
+        catalogCall++
+        if (catalogCall === 1) {
+          return new Promise<Response>(resolve => { releaseFirst = resolve })
+        }
+        return json({ skills: [{ id: 's-new', name: 'fresh', description: '', scope: 'workspace', packagePath: 'fresh', packageName: 'fresh', enabled: true, editable: true, version: '2', digest: 'd2', contentDigest: 'cd2' }] })
+      }
+      return json({ metadata: { name: 'helper', resourceVersion: '2' }, spec: { displayName: 'Helper', runtime: { type: 'Model' } } })
+    })
+
+    const firstPromise = api.skillCatalog('helper')
+    await api.patchAgent('helper', { spec: { displayName: 'Helper 2' } })
+
+    releaseFirst(json({ skills: [{ id: 's-old', name: 'stale', description: '', scope: 'workspace', packagePath: 'stale', packageName: 'stale', enabled: true, editable: true, version: '1', digest: 'd1', contentDigest: 'cd1' }] }))
+    const first = await firstPromise
+    expect(first.skills.map(s => s.id)).toEqual(['s-old'])
+
+    const next = await api.skillCatalog('helper')
+    expect(next.skills.map(s => s.id)).toEqual(['s-new'])
+    expect(calls.filter(c => c.url.endsWith('/skill-catalog'))).toHaveLength(2)
   })
 })

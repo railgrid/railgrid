@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { computed, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, reactive, ref, shallowRef, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import source from './App.vue?raw'
 import { activeMenu, parseRoute, pathFor } from './routes'
@@ -38,12 +38,19 @@ function mountSetup(
     },
   })
   const defineProps = () => props
+  const followCalls: string[][] = []
+  const refreshCalls: string[] = []
+  const refreshAllCalls: string[][] = []
+  let stopCount = 0
   const fakeStore = {
     agents: { data: [] },
     pendingInbox: () => [],
-    refreshAll: async () => {},
-    refresh: async () => {},
-    follow: () => () => {},
+    refreshAll: async (keys: string[]) => { refreshAllCalls.push([...keys]) },
+    refresh: async (key: string) => { refreshCalls.push(key) },
+    follow: (keys: string[]) => {
+      followCalls.push([...keys])
+      return () => { stopCount += 1 }
+    },
   }
   const result = new Function(
     'computed', 'onBeforeUnmount', 'ref', 'shallowRef', 'watch',
@@ -58,7 +65,7 @@ function mountSetup(
     () => {}, class { constructor() {} }, activeMenu, parseRoute, pathFor,
     () => fakeStore, () => {}, () => {}, { visibilityState: 'hidden' }, () => 1, () => {},
   )
-  return { props, unmount: () => unmountHandler?.(), ...result }
+  return { props, unmount: () => unmountHandler?.(), followCalls, refreshCalls, refreshAllCalls, getStopCount: () => stopCount, ...result }
 }
 
 describe('Agents full-bleed layout negotiation', () => {
@@ -120,5 +127,29 @@ describe('Agents full-bleed layout negotiation', () => {
     const overlayApp = mountSetup('threads', undefined, true, overlaySpy)
     expect(overlaySpy).toHaveBeenLastCalledWith('default')
     overlayApp.unmount()
+  })
+
+  it('subscribes only to threads slices and keeps watches alive across thread switches', async () => {
+    const app = mountSetup('threads')
+    await nextTick()
+    expect(app.followCalls).toEqual([['agents', 'projects', 'models', 'modelProviders']])
+    expect(app.refreshAllCalls).toEqual([])
+    expect(app.refreshCalls).toEqual([])
+    expect(app.getStopCount()).toBe(0)
+
+    for (const subPath of ['threads/helper/s-1', 'threads/helper/s-2', 'threads/~agent/helper', 'threads']) {
+      app.props.ctx = { ...app.props.ctx!, subPath }
+      await nextTick()
+    }
+    expect(app.followCalls).toHaveLength(1)
+    expect(app.getStopCount()).toBe(0)
+
+    app.props.ctx = { ...app.props.ctx!, subPath: 'agents/helper/config' }
+    await nextTick()
+    expect(app.getStopCount()).toBe(1)
+    expect(app.followCalls).toHaveLength(2)
+    expect(app.followCalls[1]).toContain('inbox')
+    expect(app.refreshCalls).toEqual(['inbox'])
+    app.unmount()
   })
 })

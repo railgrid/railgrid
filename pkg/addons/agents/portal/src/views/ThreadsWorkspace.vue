@@ -105,7 +105,7 @@ import {
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
 import { isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
 import type { Route } from '../routes'
-import type { AppStore } from '../store'
+import type { AppStore, SliceKey } from '../store'
 import {
   addCustomFolder,
   folderFromSession,
@@ -211,8 +211,13 @@ const settledEntries = ref<AggregateThread[]>([])
 const sideQuestionEntries = ref<AggregateThread[]>([])
 const archivedSideQuestionEntries = ref<AggregateThread[]>([])
 const loadingThreads = ref(false)
+const activeCompleteSnapshot = ref(false)
+const loadingArchivedThreads = ref(false)
+const archivedLoaded = ref(false)
+const archivedCompleteSnapshot = ref(false)
 const loadError = ref('')
 let loadSerial = 0
+let archivedLoadSerial = 0
 const pendingTitles = ref<Record<string, string>>({})
 
 function clearPendingTitle(id: string): void {
@@ -270,7 +275,98 @@ function sortByUpdatedDesc(items: AggregateThread[]): AggregateThread[] {
   return [...items].sort((a, b) => (b.session.updatedAt || '').localeCompare(a.session.updatedAt || ''))
 }
 
-async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
+async function loadArchivedThreads(opts?: { force?: boolean }): Promise<void> {
+  const agents = agentsList.value
+  const expectedStore = props.store
+  const api = props.api
+  const cluster = api.cluster
+  if (!agents.length) {
+    archivedLoadSerial += 1
+    loadingArchivedThreads.value = false
+    archivedLoaded.value = false
+    archivedCompleteSnapshot.value = false
+    settledEntries.value = []
+    archivedSideQuestionEntries.value = []
+    return
+  }
+  if (!opts?.force && (archivedLoaded.value || loadingArchivedThreads.value)) return
+  const serial = ++archivedLoadSerial
+  loadingArchivedThreads.value = true
+  try {
+    const keepGoing = () => !unmounted && serial === archivedLoadSerial && props.store === expectedStore && props.api.cluster === cluster
+    const results = await Promise.all(agents.map(async agent => {
+      const name = agent.metadata.name
+      const displayName = agent.spec.displayName?.trim() || name
+      const [archivedRes] = await Promise.allSettled([
+        listSessionsWithTargetCount(api, name, { archived: true, targetPrimaryCount: 50, pageSize: 50, shouldContinue: keepGoing }),
+      ])
+      return { name, displayName, archivedRes }
+    }))
+    if (!keepGoing()) return
+    let archivedSucceeded = 0
+    let firstError: unknown = null
+    let complete = results.length === agents.length && results.length > 0
+    const settledItems: AggregateThread[] = []
+    const archivedSideItems: AggregateThread[] = []
+    for (const { name, displayName, archivedRes } of results) {
+      if (archivedRes.status === 'fulfilled') {
+        archivedSucceeded += 1
+        if (archivedRes.value.hasMore) complete = false
+        for (const session of archivedRes.value.items) {
+          syncSessionProjectFromServer(cluster, name, session)
+          const fld = folderFromSession(session)
+          if (fld) setSessionFolderCache(cluster, name, session.id, fld)
+          if (session.title?.trim()) clearPendingTitle(session.id)
+          const entry: AggregateThread = { agentName: name, agentDisplayName: displayName, session }
+          if (isSideQuestionSession(session)) archivedSideItems.push(entry)
+          else settledItems.push(entry)
+        }
+      } else {
+        complete = false
+        if (firstError === null) firstError = archivedRes.reason
+      }
+    }
+    if (archivedSucceeded === 0 && firstError !== null) {
+      archivedLoaded.value = false
+      archivedCompleteSnapshot.value = false
+      if (archivedOnly.value) {
+        toast('error', firstError instanceof Error ? firstError.message : 'Could not load archived threads.')
+      }
+      return
+    }
+    settledEntries.value = sortByUpdatedDesc(settledItems)
+    archivedSideQuestionEntries.value = sortByUpdatedDesc(archivedSideItems)
+    archivedLoaded.value = true
+    archivedCompleteSnapshot.value = complete
+    pruneManualOrderIfComplete(cluster)
+  } finally {
+    if (serial === archivedLoadSerial) loadingArchivedThreads.value = false
+  }
+}
+
+function pruneManualOrderIfComplete(cluster: string): void {
+  if (!activeCompleteSnapshot.value || !archivedLoaded.value || !archivedCompleteSnapshot.value) return
+  if (Object.keys(manualThreadOrder.value).length === 0) return
+  const validKeysByGroup = new Map<string, Set<string>>()
+  const addValid = (groupKey: string, key: string) => {
+    const set = validKeysByGroup.get(groupKey)
+    if (set) set.add(key)
+    else validKeysByGroup.set(groupKey, new Set([key]))
+  }
+  for (const entry of [...activeEntries.value, ...settledEntries.value]) {
+    const key = threadKey(entry.agentName, entry.session.id)
+    addValid('__flat__', key)
+    addValid(`a:${entry.agentName}`, key)
+    addValid(entryProjectOrFolderGroupKey(entry), key)
+  }
+  const pruned = pruneThreadManualOrder(manualThreadOrder.value, validKeysByGroup)
+  if (pruned.changed) {
+    manualThreadOrder.value = pruned.order
+    writeThreadManualOrder(cluster, userKey.value, pruned.order)
+  }
+}
+
+async function loadAllThreads(opts?: { silent?: boolean; includeArchived?: boolean }): Promise<void> {
   const silent = Boolean(opts?.silent)
   if (silent && (loadingThreads.value || activeSilentSerial !== 0)) return
   const agents = agentsList.value
@@ -279,8 +375,13 @@ async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
   const cluster = api.cluster
   if (!agents.length) {
     loadSerial += 1
+    archivedLoadSerial += 1
     activeSilentSerial = 0
     loadingThreads.value = false
+    activeCompleteSnapshot.value = false
+    loadingArchivedThreads.value = false
+    archivedLoaded.value = false
+    archivedCompleteSnapshot.value = false
     loadError.value = ''
     activeEntries.value = []
     settledEntries.value = []
@@ -302,19 +403,47 @@ async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
   }
   try {
     const keepGoing = () => !unmounted && serial === loadSerial && props.store === expectedStore && props.api.cluster === cluster
+    const agentNames = new Set(agents.map(a => a.metadata.name))
+    const activeByAgent = new Map<string, AggregateThread[]>()
+    const sideByAgent = new Map<string, AggregateThread[]>()
+    if (!silent) {
+      for (const entry of activeEntries.value) {
+        if (!agentNames.has(entry.agentName)) continue
+        const list = activeByAgent.get(entry.agentName)
+        if (list) list.push(entry)
+        else activeByAgent.set(entry.agentName, [entry])
+      }
+      for (const entry of sideQuestionEntries.value) {
+        if (!agentNames.has(entry.agentName)) continue
+        const list = sideByAgent.get(entry.agentName)
+        if (list) list.push(entry)
+        else sideByAgent.set(entry.agentName, [entry])
+      }
+    }
     const jobs = agents.map(async agent => {
       const name = agent.metadata.name
       const displayName = agent.spec.displayName?.trim() || name
-      const activePromise = listSessionsWithTargetCount(api, name, { targetPrimaryCount: 100, pageSize: 100, shouldContinue: keepGoing })
-      if (silent) {
-        const [activeRes] = await Promise.allSettled([activePromise])
-        return { name, displayName, activeRes, archivedRes: null }
-      }
-      const [activeRes, archivedRes] = await Promise.allSettled([
-        activePromise,
-        listSessionsWithTargetCount(api, name, { archived: true, targetPrimaryCount: 50, pageSize: 50, shouldContinue: keepGoing }),
+      const [activeRes] = await Promise.allSettled([
+        listSessionsWithTargetCount(api, name, { targetPrimaryCount: 100, pageSize: 100, shouldContinue: keepGoing }),
       ])
-      return { name, displayName, activeRes, archivedRes }
+      if (!silent && keepGoing() && activeRes.status === 'fulfilled') {
+        const agentActive: AggregateThread[] = []
+        const agentSide: AggregateThread[] = []
+        for (const session of activeRes.value.items) {
+          syncSessionProjectFromServer(cluster, name, session)
+          const fld = folderFromSession(session)
+          if (fld) setSessionFolderCache(cluster, name, session.id, fld)
+          if (session.title?.trim()) clearPendingTitle(session.id)
+          const entry = overlayLiveTurnStatus({ agentName: name, agentDisplayName: displayName, session }, fetchStartSeq)
+          if (isSideQuestionSession(session)) agentSide.push(entry)
+          else agentActive.push(entry)
+        }
+        activeByAgent.set(name, agentActive)
+        sideByAgent.set(name, agentSide)
+        activeEntries.value = sortByUpdatedDesc(Array.from(activeByAgent.values()).flat())
+        sideQuestionEntries.value = sortByUpdatedDesc(Array.from(sideByAgent.values()).flat())
+      }
+      return { name, displayName, activeRes }
     })
     const results = await Promise.all(jobs)
     if (unmounted || serial !== loadSerial || props.store !== expectedStore || props.api.cluster !== cluster) return
@@ -323,10 +452,8 @@ async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
     let firstError: unknown = null
     let completeSnapshot = results.length === agents.length && results.length > 0
     const activeItems: AggregateThread[] = []
-    const settledItems: AggregateThread[] = []
     const sideItems: AggregateThread[] = []
-    const archivedSideItems: AggregateThread[] = []
-    for (const { name, displayName, activeRes, archivedRes } of results) {
+    for (const { name, displayName, activeRes } of results) {
       if (activeRes.status === 'fulfilled') {
         activeSucceeded += 1
         if (activeRes.value.hasMore) completeSnapshot = false
@@ -334,6 +461,7 @@ async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
           syncSessionProjectFromServer(cluster, name, session)
           const fld = folderFromSession(session)
           if (fld) setSessionFolderCache(cluster, name, session.id, fld)
+          if (session.title?.trim()) clearPendingTitle(session.id)
           const entry = overlayLiveTurnStatus({ agentName: name, agentDisplayName: displayName, session }, fetchStartSeq)
           if (isSideQuestionSession(session)) sideItems.push(entry)
           else activeItems.push(entry)
@@ -342,19 +470,6 @@ async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
         completeSnapshot = false
         if (firstError === null) firstError = activeRes.reason
       }
-      if (archivedRes && archivedRes.status === 'fulfilled') {
-        if (archivedRes.value.hasMore) completeSnapshot = false
-        for (const session of archivedRes.value.items) {
-          syncSessionProjectFromServer(cluster, name, session)
-          const fld = folderFromSession(session)
-          if (fld) setSessionFolderCache(cluster, name, session.id, fld)
-          const entry: AggregateThread = { agentName: name, agentDisplayName: displayName, session }
-          if (isSideQuestionSession(session)) archivedSideItems.push(entry)
-          else settledItems.push(entry)
-        }
-      } else {
-        completeSnapshot = false
-      }
     }
     if (activeSucceeded === 0 && firstError !== null) {
       if (!silent) {
@@ -362,33 +477,18 @@ async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
       }
       return
     }
-    for (const item of [...activeItems, ...settledItems, ...sideItems, ...archivedSideItems]) {
-      if (item.session.title?.trim()) clearPendingTitle(item.session.id)
-    }
     activeEntries.value = sortByUpdatedDesc(activeItems)
     sideQuestionEntries.value = sortByUpdatedDesc(sideItems)
     if (!silent) {
-      settledEntries.value = sortByUpdatedDesc(settledItems)
-      archivedSideQuestionEntries.value = sortByUpdatedDesc(archivedSideItems)
-      if (completeSnapshot && Object.keys(manualThreadOrder.value).length > 0) {
-        const validKeysByGroup = new Map<string, Set<string>>()
-        const addValid = (groupKey: string, key: string) => {
-          const set = validKeysByGroup.get(groupKey)
-          if (set) set.add(key)
-          else validKeysByGroup.set(groupKey, new Set([key]))
-        }
-        for (const entry of [...activeItems, ...settledItems]) {
-          const key = threadKey(entry.agentName, entry.session.id)
-          addValid('__flat__', key)
-          addValid(`a:${entry.agentName}`, key)
-          addValid(entryProjectOrFolderGroupKey(entry), key)
-        }
-        const pruned = pruneThreadManualOrder(manualThreadOrder.value, validKeysByGroup)
-        if (pruned.changed) {
-          manualThreadOrder.value = pruned.order
-          writeThreadManualOrder(cluster, userKey.value, pruned.order)
-        }
+      activeCompleteSnapshot.value = completeSnapshot
+      const needDeepLinkArchived = Boolean(
+        props.threadId && !archivedLoaded.value && !activeItems.some(e => e.session.id === props.threadId && (!props.agent || e.agentName === props.agent)),
+      )
+      if (opts?.includeArchived || archivedOnly.value || archivedLoaded.value || needDeepLinkArchived) {
+        await loadArchivedThreads({ force: Boolean(opts?.includeArchived || archivedOnly.value || archivedLoaded.value) })
+        if (!keepGoing()) return
       }
+      pruneManualOrderIfComplete(cluster)
     }
     reconcileBackgroundTurnTransitions([...activeItems, ...sideItems])
   } catch (err) {
@@ -407,7 +507,16 @@ async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
 
 watch(
   [() => props.api.cluster, () => agentsList.value.map(a => a.metadata.name).join(',')],
-  () => { void loadAllThreads() },
+  () => {
+    archivedLoadSerial += 1
+    activeCompleteSnapshot.value = false
+    loadingArchivedThreads.value = false
+    archivedLoaded.value = false
+    archivedCompleteSnapshot.value = false
+    settledEntries.value = []
+    archivedSideQuestionEntries.value = []
+    void loadAllThreads()
+  },
   { immediate: true },
 )
 
@@ -456,6 +565,9 @@ function clearAgentFilter(): void {
 const sidebarPrefs = ref<ThreadSidebarPrefs>({ ...DEFAULT_THREAD_SIDEBAR_PREFS })
 const manualThreadOrder = ref<ThreadManualOrderMap>({})
 const archivedOnly = ref(false)
+watch(archivedOnly, only => {
+  if (only && !archivedLoaded.value) void loadArchivedThreads()
+})
 const unreadOnly = ref(false)
 const visibilityFilter = ref<'' | 'private' | 'shared'>('')
 
@@ -1831,6 +1943,30 @@ function openAIModels(path = 'models', event?: MouseEvent): void {
 }
 
 const workspaceOpen = ref(false)
+const WORKBENCH_SLICES: SliceKey[] = ['toolConnections', 'skills', 'channels', 'schedules', 'triggers', 'webhooks', 'edges']
+let stopWorkbenchFollow: (() => void) | null = null
+let workbenchFollowedStore: AppStore | null = null
+function clearWorkbenchFollow(): void {
+  stopWorkbenchFollow?.()
+  stopWorkbenchFollow = null
+  workbenchFollowedStore = null
+}
+watch(
+  [() => props.store, workspaceOpen],
+  ([store, open]) => {
+    if (workbenchFollowedStore && workbenchFollowedStore !== store) {
+      clearWorkbenchFollow()
+    }
+    if (open && store && workbenchFollowedStore !== store) {
+      workbenchFollowedStore = store
+      stopWorkbenchFollow = store.follow?.(WORKBENCH_SLICES) ?? null
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  clearWorkbenchFollow()
+})
 const workbenchMaximized = ref(false)
 const defaultBaseState = createDefaultAgentWorkbenchState()
 const workbench = ref<AgentWorkbenchState>(defaultBaseState)
@@ -2985,6 +3121,7 @@ function isGroupExpanded(key: string): boolean {
           :api="api"
           :name="activeAgent"
           :thread-id="activeSessionID || undefined"
+          :selected-session="selectedEntry?.session"
           :pending-project="pendingProject || undefined"
           :pending-folder="pendingFolder || undefined"
           :projects="projectsList"
@@ -3185,11 +3322,11 @@ function isGroupExpanded(key: string): boolean {
                 </div>
               </div>
 
-              <div class="k-ai-conversation-rail__list" :aria-busy="loadingThreads && !activeEntries.length ? 'true' : undefined" @scroll="clearHoverCard">
+              <div class="k-ai-conversation-rail__list" :aria-busy="(loadingThreads && !activeEntries.length) || (archivedOnly && loadingArchivedThreads && !settledEntries.length) ? 'true' : undefined" @scroll="clearHoverCard">
                 <div v-if="loadError" class="k-ai-conversation-rail__empty agents-threads-empty--error">
                   {{ loadError }}
                 </div>
-                <div v-else-if="loadingThreads && !activeEntries.length && !settledEntries.length" class="k-ai-conversation-rail__loading" role="status" aria-label="Loading threads">
+                <div v-else-if="(loadingThreads && !activeEntries.length && !settledEntries.length) || (archivedOnly && loadingArchivedThreads && !settledEntries.length)" class="k-ai-conversation-rail__loading" role="status" aria-label="Loading threads">
                   <span class="sr-only">Loading threads…</span>
                   <span v-for="width in ['80%', '60%', '66%']" :key="width" class="k-ai-conversation-rail__skeleton" :style="{ width }" />
                 </div>

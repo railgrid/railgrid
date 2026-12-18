@@ -211,6 +211,13 @@ export interface AgentAccess {
 export class ApiClient {
   readonly ctx: RailgridContext
   readonly kube: KubeClient
+  private readonly skillCatalogCache = new Map<string, { expiresAt: number; value?: AgentSkillCatalog; inflight?: Promise<AgentSkillCatalog> }>()
+  private readonly skillCatalogVersion = new Map<string, number>()
+
+  private invalidateSkillCatalog(agent: string): void {
+    this.skillCatalogVersion.set(agent, (this.skillCatalogVersion.get(agent) ?? 0) + 1)
+    this.skillCatalogCache.delete(agent)
+  }
 
   constructor(ctx: RailgridContext) {
     this.ctx = ctx
@@ -227,9 +234,31 @@ export class ApiClient {
   getAgent = (name: string) => this.kube.get(R.agents, name) as unknown as Promise<Agent>
   createAgent = (agent: Agent) => this.kube.create(R.agents, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Agent', ...agent } as never) as unknown as Promise<Agent>
   // updateAgent replaces the spec, guarded by the resourceVersion it was read at.
-  updateAgent = (agent: Agent) => this.kube.update(R.agents, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Agent', ...agent } as never) as unknown as Promise<Agent>
-  patchAgent = (name: string, patch: unknown) => this.kube.patch(R.agents, name, patch, { type: 'merge' }) as unknown as Promise<Agent>
-  deleteAgent = (name: string, uid?: string) => this.kube.delete(R.agents, name, uid ? { preconditions: { uid } } : {}).then(() => undefined)
+  updateAgent = async (agent: Agent): Promise<Agent> => {
+    const name = agent.metadata.name
+    this.invalidateSkillCatalog(name)
+    try {
+      return await (this.kube.update(R.agents, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Agent', ...agent } as never) as unknown as Promise<Agent>)
+    } finally {
+      this.invalidateSkillCatalog(name)
+    }
+  }
+  patchAgent = async (name: string, patch: unknown): Promise<Agent> => {
+    this.invalidateSkillCatalog(name)
+    try {
+      return await (this.kube.patch(R.agents, name, patch, { type: 'merge' }) as unknown as Promise<Agent>)
+    } finally {
+      this.invalidateSkillCatalog(name)
+    }
+  }
+  deleteAgent = async (name: string, uid?: string): Promise<void> => {
+    this.invalidateSkillCatalog(name)
+    try {
+      await this.kube.delete(R.agents, name, uid ? { preconditions: { uid } } : {})
+    } finally {
+      this.invalidateSkillCatalog(name)
+    }
+  }
 
   listRuns = async (opts: ListRunsOptions = {}): Promise<Run[]> => {
     const items = await this.kube.listAll(R.runs, opts.agent ? { labelSelector: `${RUN_AGENT_LABEL}=${opts.agent}` } : {}) as unknown as Run[]
@@ -388,8 +417,45 @@ export class ApiClient {
   // ---- skills (agents/{name}/skill-catalog, skill-detail) ----------------------
 
   skillCatalog = async (agent: string, signal?: AbortSignal): Promise<AgentSkillCatalog> => {
-    const out = await this.verb<Partial<AgentSkillCatalog>>('agents', agent, 'skill-catalog', { signal })
-    return { skills: out.skills ?? [], catalogDigest: out.catalogDigest, warnings: out.warnings ?? [], inputCapabilities: out.inputCapabilities }
+    const version = this.skillCatalogVersion.get(agent) ?? 0
+    const cached = this.skillCatalogCache.get(agent)
+    if (cached?.value && cached.expiresAt > Date.now()) {
+      return cached.value
+    }
+    if (!signal && cached?.inflight) {
+      return cached.inflight
+    }
+    const fetchCatalog = async (): Promise<AgentSkillCatalog> => {
+      const out = await this.verb<Partial<AgentSkillCatalog>>('agents', agent, 'skill-catalog', { signal })
+      const catalog: AgentSkillCatalog = {
+        skills: out.skills ?? [],
+        catalogDigest: out.catalogDigest,
+        warnings: out.warnings ?? [],
+        inputCapabilities: out.inputCapabilities,
+      }
+      if ((this.skillCatalogVersion.get(agent) ?? 0) === version) {
+        this.skillCatalogCache.set(agent, { value: catalog, expiresAt: Date.now() + 30_000 })
+      }
+      return catalog
+    }
+    const pending = fetchCatalog()
+    if (!signal) {
+      this.skillCatalogCache.set(agent, { value: cached?.value, expiresAt: cached?.value ? cached.expiresAt : 0, inflight: pending })
+      try {
+        return await pending
+      } catch (err) {
+        const current = this.skillCatalogCache.get(agent)
+        if (current?.inflight === pending) {
+          if (current.value && current.expiresAt > Date.now()) {
+            this.skillCatalogCache.set(agent, { value: current.value, expiresAt: current.expiresAt })
+          } else {
+            this.skillCatalogCache.delete(agent)
+          }
+        }
+        throw err
+      }
+    }
+    return pending
   }
   skillDetail = (agent: string, skillID: string, signal?: AbortSignal) =>
     this.verb<AgentSkillDetail>('agents', agent, 'skill-detail', { query: { skillID }, signal })

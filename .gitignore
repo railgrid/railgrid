@@ -50,6 +50,7 @@ pkg/virtual-workspaces/portal/dist/
 **/portal/node_modules/
 portal/dist/
 portal/.vite-cache/
+.vite/
 portal/node_modules/
 providers/*/portal/node_modules
 providers/quickstart/portal/dist/

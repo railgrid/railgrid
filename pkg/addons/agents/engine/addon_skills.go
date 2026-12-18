@@ -85,17 +85,56 @@ func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer strin
 		group     string
 	}
 	var targets []addonTarget
-	for _, b := range bindings {
-		if allowGroup != nil {
-			allowed, err := allowGroup(ctx, b.group)
-			if err != nil {
-				return nil, err
+	if allowGroup == nil {
+		targets = make([]addonTarget, 0, len(bindings))
+		for _, b := range bindings {
+			targets = append(targets, addonTarget{addonName: b.binding, group: b.group})
+		}
+	} else {
+		type checkResult struct {
+			allowed bool
+			err     error
+		}
+		checkCtx, cancelChecks := context.WithCancel(ctx)
+		defer cancelChecks()
+		checks := make([]checkResult, len(bindings))
+		sem := make(chan struct{}, maxAddonSkillWorkers)
+		var firstErr error
+		var firstErrOnce sync.Once
+		var wg sync.WaitGroup
+		for i, b := range bindings {
+			wg.Add(1)
+			go func(idx int, group string) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+				case <-checkCtx.Done():
+					checks[idx].err = checkCtx.Err()
+					return
+				}
+				defer func() { <-sem }()
+				allowed, err := allowGroup(checkCtx, group)
+				if err != nil {
+					firstErrOnce.Do(func() { firstErr = err })
+					checks[idx].err = err
+					cancelChecks()
+					return
+				}
+				checks[idx].allowed = allowed
+			}(i, b.group)
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		for i, res := range checks {
+			if res.err != nil {
+				return nil, res.err
 			}
-			if !allowed {
-				continue
+			if res.allowed {
+				targets = append(targets, addonTarget{addonName: bindings[i].binding, group: bindings[i].group})
 			}
 		}
-		targets = append(targets, addonTarget{addonName: b.binding, group: b.group})
 	}
 	if len(targets) == 0 {
 		return nil, nil

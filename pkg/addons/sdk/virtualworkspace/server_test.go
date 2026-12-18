@@ -17,8 +17,10 @@ limitations under the License.
 package virtualworkspace
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -277,6 +279,65 @@ func TestTheUIIsAWorkspaceResource(t *testing.T) {
 	}
 	if code, body := get(http.MethodGet, ui+"hello?who=alice", "alice"); code != http.StatusOK || body != "hello alice" {
 		t.Fatalf("alice reading hello: %d %q", code, body)
+	}
+	// UI files carry ETag and Vary, support 304 Not Modified, gzip compressible assets >= 1 KiB, and serve Range uncompressed.
+	largeJS := strings.Repeat("console.log('railgrid');\n", 80)
+	var largeReviews fakeReviews
+	largeSrv, err := New(Options{
+		Name:         "large-ui",
+		ClientCAFile: kcp().CAFile,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			Workspaces("things", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), WorkspacesOptions{
+				Group: testGroup,
+				UI:    fstest.MapFS{"main.js": {Data: []byte(largeJS)}},
+				Reviewer: NewReviewer(&largeReviews),
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	largeH := largeSrv.Handler()
+	req := httptest.NewRequest(http.MethodGet, ui+"main.js", nil)
+	req.Header.Set("Authorization", "Bearer alice")
+	req.Header.Set("Accept-Encoding", "gzip, br")
+	rec := httptest.NewRecorder()
+	largeH.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("gzip main.js status = %d", rec.Code)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" || rec.Header().Get("Vary") != "Accept-Encoding" || rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("unexpected headers: %v", rec.Header())
+	}
+	zr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	gunzipped, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || string(gunzipped) != largeJS {
+		t.Fatalf("gunzipped body mismatch: err=%v len=%d", err, len(gunzipped))
+	}
+
+	req304 := httptest.NewRequest(http.MethodGet, ui+"main.js", nil)
+	req304.Header.Set("Authorization", "Bearer alice")
+	req304.Header.Set("If-None-Match", etag)
+	req304.Header.Set("Accept-Encoding", "gzip")
+	rec304 := httptest.NewRecorder()
+	largeH.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 || rec304.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("If-None-Match status = %d body=%d enc=%q, want 304 empty uncompressed", rec304.Code, rec304.Body.Len(), rec304.Header().Get("Content-Encoding"))
+	}
+
+	reqRange := httptest.NewRequest(http.MethodGet, ui+"main.js", nil)
+	reqRange.Header.Set("Authorization", "Bearer alice")
+	reqRange.Header.Set("Accept-Encoding", "gzip")
+	reqRange.Header.Set("Range", "bytes=0-6")
+	recRange := httptest.NewRecorder()
+	largeH.ServeHTTP(recRange, reqRange)
+	if recRange.Code != http.StatusPartialContent || recRange.Header().Get("Content-Encoding") != "" || recRange.Body.String() != "console" {
+		t.Fatalf("Range = %d enc=%q body=%q", recRange.Code, recRange.Header().Get("Content-Encoding"), recRange.Body.String())
 	}
 	for _, c := range []struct {
 		method, path, token string
