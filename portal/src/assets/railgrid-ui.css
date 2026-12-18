@@ -1156,7 +1156,7 @@ railgrid-form-select {
   z-index: var(--k-layer-menu, 1000);
   box-shadow: 0 6px 18px color-mix(in srgb, var(--color-surface, #0a0b12) 24%, transparent);
 }
-.k-form-select__panel.k-form-select__portal.k-portal--over-dock {
+.k-form-select__panel.k-form-select__portal.k-portal--over-fullscreen {
   z-index: calc(var(--k-layer-fullscreen, 2000) + 10);
 }
 html.light .k-form-select__panel.k-form-select__portal {

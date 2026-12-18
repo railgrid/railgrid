@@ -27,6 +27,8 @@ const props = withDefaults(defineProps<{
   name?: string
   id?: string
   size?: 'md' | 'sm'
+  /** Force elevated stacking above fullscreen surfaces when teleported to body. */
+  overFullscreen?: boolean
 }>(), {
   placeholder: 'Select an option',
   disabled: false,
@@ -38,6 +40,7 @@ const props = withDefaults(defineProps<{
   name: undefined,
   id: undefined,
   size: 'md',
+  overFullscreen: false,
 })
 
 const emit = defineEmits<{
@@ -58,9 +61,10 @@ const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
 const { host: popupHost, modalPopover, reset: resetPopupHost, promote: promotePopup } = usePopupHosting(trigger)
 const nativeLabelID = ref('')
+const OVER_FULLSCREEN_SELECTOR = '.k-fullscreen, :fullscreen, [data-k-portal-layer="fullscreen"]'
 const panel = ref<HTMLElement | null>(null)
 const open = ref(false)
-const isInEditorDock = ref(false)
+const isOverFullscreen = ref(false)
 const activeIndex = ref(-1)
 const panelStyle = ref<Record<string, string>>({})
 
@@ -145,7 +149,7 @@ async function openSelect(): Promise<void> {
   const label = !props.labelledby ? trigger.value?.labels?.[0] : undefined
   if (label && !label.id) label.id = `${triggerID.value}-native-label`
   nativeLabelID.value = label?.id || ''
-  isInEditorDock.value = !!trigger.value?.closest('.k-editor-dock')
+  isOverFullscreen.value = props.overFullscreen || !!trigger.value?.closest(OVER_FULLSCREEN_SELECTOR)
   setInitialActive()
   resetPopupHost()
   open.value = true
@@ -362,7 +366,7 @@ onBeforeUnmount(() => {
       <div
         ref="panel"
         class="k-menu k-form-select__panel k-form-select__portal"
-        :class="{ 'k-portal--over-dock': isInEditorDock }"
+        :class="{ 'k-portal--over-fullscreen': isOverFullscreen }"
         :style="[modalPopover ? { inset: 'auto', margin: '0' } : {}, panelStyle]"
         :popover="modalPopover ? 'manual' : undefined"
         role="listbox"
