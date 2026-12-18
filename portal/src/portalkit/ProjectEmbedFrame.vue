@@ -313,8 +313,8 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
-  background: var(--color-surface, #0a0b12);
+  border-bottom: 1px solid var(--border-subtle, var(--color-border-subtle));
+  background: var(--bg-surface, var(--color-surface));
 }
 .k-project-embed__meta {
   display: flex;
@@ -326,7 +326,7 @@ onBeforeUnmount(() => {
 .k-project-embed__title {
   font-size: 13px;
   font-weight: 600;
-  color: var(--color-text-primary, #e9e9f2);
+  color: var(--text-primary, var(--color-text-primary));
 }
 .k-project-embed__actions {
   display: flex;
@@ -345,17 +345,17 @@ onBeforeUnmount(() => {
   gap: 8px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--color-text-primary, #e9e9f2);
+  color: var(--text-primary, var(--color-text-primary));
 }
 .k-project-embed__denied-copy {
   margin: 6px 0 0;
   font-size: 12px;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--text-secondary, var(--color-text-secondary));
 }
 .k-project-embed__frame {
   width: 100%;
   border: 0;
   display: block;
-  background: var(--color-surface-raised, #111320);
+  background: var(--bg-surface-elevated, var(--color-surface-raised));
 }
 </style>
