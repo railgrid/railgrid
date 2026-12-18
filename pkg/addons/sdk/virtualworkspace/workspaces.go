@@ -358,8 +358,6 @@ func (w *workspaces) serve(h http.Handler) http.Handler {
 	})
 }
 
-const minCompressibleUIBytes = 1024
-
 // serveFile serves the file name at the root of w.ui: the same for every
 // caller, so it may be cached anywhere, but revalidated each time since a
 // rebuilt bundle keeps its name.
@@ -395,7 +393,7 @@ func (w *workspaces) serveFile(rw http.ResponseWriter, r *http.Request, name str
 		}
 		var gz []byte
 		if uiassets.IsCompressible(name) {
-			gz = uiassets.GzipBytes(raw, minCompressibleUIBytes)
+			gz = uiassets.GzipBytes(raw, uiassets.MinGzipBytes)
 		}
 		entry = cachedUIFile{
 			modTime:     info.ModTime(),

@@ -98,7 +98,7 @@ func TestGzipBytes(t *testing.T) {
 	if gz := GzipBytes([]byte("tiny"), 0); gz != nil {
 		t.Fatalf("expected nil for incompressible tiny payload, got %d bytes", len(gz))
 	}
-	gz := GzipBytes(raw, 256)
+	gz := GzipBytes(raw, MinGzipBytes)
 	if len(gz) == 0 || len(gz) >= len(raw) {
 		t.Fatalf("expected compressed output strictly smaller than %d, got %d", len(raw), len(gz))
 	}

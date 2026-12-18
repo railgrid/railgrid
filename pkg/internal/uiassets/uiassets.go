@@ -27,6 +27,9 @@ import (
 	"strings"
 )
 
+// MinGzipBytes is the minimum asset size worth gzip-compressing.
+const MinGzipBytes = 1024
+
 // AcceptsGzip reports whether r permits a gzip-encoded response according to
 // its Accept-Encoding header(s), honoring case-insensitive tokens and q values.
 func AcceptsGzip(r *http.Request) bool {

@@ -29,11 +29,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/lru"
 
 	"github.com/railgrid/railgrid/pkg/internal/uiassets"
 )
@@ -94,15 +95,8 @@ type AddonBundle struct {
 }
 
 type cachedBundleEntry struct {
-	bundle     *AddonBundle
-	expiresAt  time.Time
-	lastAccess time.Time
-}
-
-type bundleCall struct {
-	done   chan struct{}
-	bundle *AddonBundle
-	err    error
+	bundle    *AddonBundle
+	expiresAt time.Time
 }
 
 // OrganizationAddonUI says where an organization's add-on reads its
@@ -118,22 +112,20 @@ type OrganizationAddons struct {
 	files OrganizationAddonUI
 	// key returns the key grants are signed with. Every replica of the hub
 	// reads the same one, so an address issued by one is served by all.
-	key      func(ctx context.Context) ([]byte, error)
-	now      func() time.Time
-	mu       sync.Mutex
-	bundles  map[string]cachedBundleEntry
-	inflight map[string]*bundleCall
+	key     func(ctx context.Context) ([]byte, error)
+	now     func() time.Time
+	bundles *lru.Cache
+	loads   singleflight.Group
 }
 
 // NewOrganizationAddons returns the organizations' add-on micro-frontends,
 // read through files and granted under key.
 func NewOrganizationAddons(files OrganizationAddonUI, key func(ctx context.Context) ([]byte, error)) *OrganizationAddons {
 	return &OrganizationAddons{
-		files:    files,
-		key:      key,
-		now:      time.Now,
-		bundles:  make(map[string]cachedBundleEntry),
-		inflight: make(map[string]*bundleCall),
+		files:   files,
+		key:     key,
+		now:     time.Now,
+		bundles: lru.New(maxCachedBundles),
 	}
 }
 
@@ -145,79 +137,53 @@ func (o *OrganizationAddons) Bundle(ctx context.Context, org, name string) (*Add
 
 func (o *OrganizationAddons) bundle(ctx context.Context, org, name string, cached bool) (*AddonBundle, error) {
 	key := org + "/" + name
-	now := o.now()
-
-	o.mu.Lock()
-	entry, hasPrev := o.bundles[key]
-	if cached && hasPrev && now.Before(entry.expiresAt) {
-		entry.lastAccess = now
-		o.bundles[key] = entry
-		o.mu.Unlock()
-		return entry.bundle, nil
-	}
-	if call, ok := o.inflight[key]; ok {
-		o.mu.Unlock()
-		select {
-		case <-call.done:
-			return call.bundle, call.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	call := &bundleCall{done: make(chan struct{})}
-	o.inflight[key] = call
-	o.mu.Unlock()
-
-	var prev *AddonBundle
-	if hasPrev {
-		prev = entry.bundle
-	}
-	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-
-	var b *AddonBundle
-	files, err := o.files(fetchCtx, org, name)
-	if err == nil && files != nil {
-		b, err = readAddonScript(fetchCtx, files, prev)
-	}
-
-	o.mu.Lock()
-	if err == nil {
-		if b != nil {
-			o.storeBundleLocked(key, b, o.now())
-		} else {
-			delete(o.bundles, key)
-		}
-	}
-	call.bundle, call.err = b, err
-	delete(o.inflight, key)
-	close(call.done)
-	o.mu.Unlock()
-
-	if err != nil && ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	return b, err
-}
-
-func (o *OrganizationAddons) storeBundleLocked(key string, b *AddonBundle, now time.Time) {
-	if _, exists := o.bundles[key]; !exists && len(o.bundles) >= maxCachedBundles {
-		var oldestKey string
-		var oldestTime time.Time
-		for k, e := range o.bundles {
-			if oldestKey == "" || e.lastAccess.Before(oldestTime) {
-				oldestKey = k
-				oldestTime = e.lastAccess
+	if cached {
+		if v, ok := o.bundles.Get(key); ok {
+			entry := v.(cachedBundleEntry)
+			if o.now().Before(entry.expiresAt) {
+				return entry.bundle, nil
 			}
 		}
-		if oldestKey != "" {
-			delete(o.bundles, oldestKey)
-		}
 	}
-	o.bundles[key] = cachedBundleEntry{
-		bundle:     b,
-		expiresAt:  now.Add(addonBundleTTL),
-		lastAccess: now,
+
+	ch := o.loads.DoChan(key, func() (any, error) {
+		var prev *AddonBundle
+		if v, ok := o.bundles.Get(key); ok {
+			prev = v.(cachedBundleEntry).bundle
+		}
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+
+		var b *AddonBundle
+		files, err := o.files(fetchCtx, org, name)
+		if err == nil && files != nil {
+			b, err = readAddonScript(fetchCtx, files, prev)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if b != nil {
+			o.bundles.Add(key, cachedBundleEntry{
+				bundle:    b,
+				expiresAt: o.now().Add(addonBundleTTL),
+			})
+		} else {
+			o.bundles.Remove(key)
+		}
+		return b, nil
+	})
+
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		if res.Val == nil {
+			return nil, nil
+		}
+		return res.Val.(*AddonBundle), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
@@ -253,7 +219,7 @@ func readAddonScript(ctx context.Context, files *AddonUIFiles, prev *AddonBundle
 	}
 	return &AddonBundle{
 		Script:     script,
-		ScriptGzip: uiassets.GzipBytes(script, 256),
+		ScriptGzip: uiassets.GzipBytes(script, uiassets.MinGzipBytes),
 		Digest:     ScriptDigest(script),
 		ETag:       strings.TrimSpace(resp.Header.Get("ETag")),
 	}, nil
