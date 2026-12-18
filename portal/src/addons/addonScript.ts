@@ -118,7 +118,10 @@ export function organizationAddonScript(org: string, name: string, ui: { script?
 export function loadAddonScript(spec: AddonScript, doc: Document = document, force = false): Promise<void> {
   const { addon, tag } = spec
   if (!force && customElements.get(tag)) return Promise.resolve()
-  if (force) loads.delete(tag)
+  if (force) {
+    loads.delete(tag)
+    doc.head?.querySelectorAll?.(`script[data-railgrid-element="${tag}"]`)?.forEach(el => el.remove())
+  }
   const pending = loads.get(tag)
   if (pending) return pending
 

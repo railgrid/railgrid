@@ -6,6 +6,7 @@ import { authFetch, getBearerToken, resetSessionExpired } from '@/auth/session'
 import { fetchAuthConfig, fetchConsoleConfig, loginWithToken } from '@/lib/api'
 import { apiOrigin, setApiOrigin } from '@/lib/apiOrigin'
 import { setAddonsRelease } from '@/addons/addonScript'
+import { clearRememberedAddonUI } from '@/addons/organizationAddonUI'
 import { STORAGE_KEYS } from '@/lib/constants'
 import { selfIdentity, selfURL } from '@/lib/tenancyApi'
 
@@ -171,6 +172,7 @@ export const useAuthStore = defineStore('auth', () => {
         clusterName: cluster,
       }
       saveAuth(auth)
+      clearRememberedAddonUI()
       token.value = auth.idToken
       user.value = { email: auth.email, userId: auth.userId }
       self.value = null
@@ -186,6 +188,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   function loginFromOIDCResponse(auth: StoredAuth) {
     saveAuth(auth)
+    clearRememberedAddonUI()
     token.value = auth.idToken
     user.value = { email: auth.email, userId: auth.userId }
     self.value = null
@@ -217,6 +220,7 @@ export const useAuthStore = defineStore('auth', () => {
   // stored bearer is the whole operation.
   function logout() {
     clearAuth()
+    clearRememberedAddonUI()
     token.value = null
     user.value = null
     self.value = null

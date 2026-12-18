@@ -103,10 +103,13 @@ test('the script element names the element and pins the bytes', async () => {
   // Loaded once per element.
   await scripts.loadAddonScript(spec, doc)
   assert.equal(appended.length, 1)
-  // Force reload appends a fresh grant script even when customElements.get(tag) is already defined.
+  // Force reload appends a fresh grant script and removes superseded script tags even when customElements.get(tag) is already defined.
+  const removed = []
+  doc.head.querySelectorAll = () => [{ remove() { removed.push(true) } }]
   const rotated = { ...spec, src: `/organization-addons/${ORG}/${ADDON}/g-rotated/main.js` }
   await scripts.loadAddonScript(rotated, doc, true)
   assert.equal(appended.length, 2)
+  assert.equal(removed.length, 1)
   assert.equal(appended[1].src, rotated.src)
   // A script that defines another name fails.
   const wrong = { ...scripts.organizationAddonScript(ORG, ADDON, granted('build 3')) }
@@ -150,25 +153,27 @@ test('a new build is loaded, the same one kept, a refused one taken down', () =>
   assert.deepEqual(JSON.parse(request.body), { spec: { ui: { approvedDigest: 'sha384-x' } } })
 })
 
-test('remembered org add-on UI status is cached until expiry or removal and scriptBaseURL strips main.js', () => {
+test('remembered org add-on UI status is cached until expiry or removal and cleared wholesale', () => {
   ui.clearRememberedAddonUI()
   const status = { access: 'Allowed', digest: 'sha384-abc', script: '/organization-addons/o1/addon-1/g1/main.js', author: true, development: false, canApprove: false, message: '' }
-  ui.rememberAddonUI('o1:ws-1:addon-1', status, 1_000)
-  assert.deepEqual(ui.rememberedAddonUI('o1:ws-1:addon-1', 1_000 + ui.REMEMBERED_UI_TTL_MS - 1), status)
-  assert.equal(ui.rememberedAddonUI('o1:ws-1:addon-1', 1_000 + ui.REMEMBERED_UI_TTL_MS), null)
+  ui.rememberAddonUI('u1:o1:ws-1:addon-1', status, 1_000)
+  assert.deepEqual(ui.rememberedAddonUI('u1:o1:ws-1:addon-1', 1_000 + ui.REMEMBERED_UI_TTL_MS - 1), status)
+  assert.equal(ui.rememberedAddonUI('u1:o1:ws-1:addon-1', 1_000 + ui.REMEMBERED_UI_TTL_MS), null)
 
   // Non-Allowed entries are never cached and clear existing entries.
-  ui.rememberAddonUI('o1:ws-1:addon-1', status, 2_000)
-  ui.rememberAddonUI('o1:ws-1:addon-1', { ...status, access: 'ApprovalRequired' }, 2_001)
-  assert.equal(ui.rememberedAddonUI('o1:ws-1:addon-1', 2_002), null)
+  ui.rememberAddonUI('u1:o1:ws-1:addon-1', status, 2_000)
+  ui.rememberAddonUI('u1:o1:ws-1:addon-1', { ...status, access: 'ApprovalRequired' }, 2_001)
+  assert.equal(ui.rememberedAddonUI('u1:o1:ws-1:addon-1', 2_002), null)
 
-  ui.rememberAddonUI('o1:ws-1:addon-1', status, 3_000)
-  ui.forgetAddonUI('o1:ws-1:addon-1')
-  assert.equal(ui.rememberedAddonUI('o1:ws-1:addon-1', 3_001), null)
+  ui.rememberAddonUI('u1:o1:ws-1:addon-1', status, 3_000)
+  ui.forgetAddonUI('u1:o1:ws-1:addon-1')
+  assert.equal(ui.rememberedAddonUI('u1:o1:ws-1:addon-1', 3_001), null)
 
-  assert.equal(ui.scriptBaseURL('/organization-addons/o1/addon-1/g1/main.js'), '/organization-addons/o1/addon-1/g1/')
-  assert.equal(ui.scriptBaseURL('/addons/agents/main.js?v=1.2.3'), '/addons/agents/')
-  assert.equal(ui.scriptBaseURL(''), '')
+  ui.rememberAddonUI('u1:o1:ws-1:addon-1', status, 4_000)
+  ui.rememberAddonUI('u2:o1:ws-1:addon-1', status, 4_000)
+  ui.clearRememberedAddonUI()
+  assert.equal(ui.rememberedAddonUI('u1:o1:ws-1:addon-1', 4_001), null)
+  assert.equal(ui.rememberedAddonUI('u2:o1:ws-1:addon-1', 4_001), null)
 })
 
 test('a page\'s draft for the assistant is the overlay\'s, taken once, and no agent page\'s', () => {

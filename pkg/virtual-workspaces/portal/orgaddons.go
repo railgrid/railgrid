@@ -61,9 +61,10 @@ import (
 // still have that digest, so the address serves those bytes and no others,
 // and the console pins them again with Subresource Integrity.
 //
-// Only main.js is served for an organization's add-on: it is the one file
-// the approval names, and a second script file would be code nobody
-// approved. The bundle carries everything else (styles, images) inside it.
+// In addition to main.js, digest-pinned sibling chunks declared in main.js's
+// header manifest (/* railgrid-ui-chunks:{...} */) are served beneath the
+// same grant directory only after verifying their bytes match the manifest's
+// sha384 digest.
 const OrganizationAddonsPrefix = "/organization-addons/"
 
 const (
@@ -127,6 +128,12 @@ type bundleCall struct {
 	err    error
 }
 
+type chunkCall struct {
+	done  chan struct{}
+	chunk *cachedChunk
+	err   error
+}
+
 // OrganizationAddonUI says where an organization's add-on reads its
 // micro-frontend from: nil for one that is no add-on of the organization
 // with a micro-frontend.
@@ -140,24 +147,26 @@ type OrganizationAddons struct {
 	files OrganizationAddonUI
 	// key returns the key grants are signed with. Every replica of the hub
 	// reads the same one, so an address issued by one is served by all.
-	key      func(ctx context.Context) ([]byte, error)
-	now      func() time.Time
-	mu       sync.Mutex
-	bundles  map[string]cachedBundleEntry
-	inflight map[string]*bundleCall
-	chunks   *utilcache.LRUExpireCache
+	key           func(ctx context.Context) ([]byte, error)
+	now           func() time.Time
+	mu            sync.Mutex
+	bundles       map[string]cachedBundleEntry
+	inflight      map[string]*bundleCall
+	chunkInflight map[string]*chunkCall
+	chunks        *utilcache.LRUExpireCache
 }
 
 // NewOrganizationAddons returns the organizations' add-on micro-frontends,
 // read through files and granted under key.
 func NewOrganizationAddons(files OrganizationAddonUI, key func(ctx context.Context) ([]byte, error)) *OrganizationAddons {
 	return &OrganizationAddons{
-		files:    files,
-		key:      key,
-		now:      time.Now,
-		bundles:  make(map[string]cachedBundleEntry),
-		inflight: make(map[string]*bundleCall),
-		chunks:   utilcache.NewLRUExpireCache(maxCachedChunks),
+		files:         files,
+		key:           key,
+		now:           time.Now,
+		bundles:       make(map[string]cachedBundleEntry),
+		inflight:      make(map[string]*bundleCall),
+		chunkInflight: make(map[string]*chunkCall),
+		chunks:        utilcache.NewLRUExpireCache(maxCachedChunks),
 	}
 }
 
@@ -382,6 +391,45 @@ func (o *OrganizationAddons) readVerifiedChunk(ctx context.Context, org, name, f
 			return entry.(*cachedChunk), nil
 		}
 	}
+
+	o.mu.Lock()
+	if o.chunkInflight == nil {
+		o.chunkInflight = make(map[string]*chunkCall)
+	}
+	if call, ok := o.chunkInflight[cacheKey]; ok {
+		o.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.chunk, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &chunkCall{done: make(chan struct{})}
+	o.chunkInflight[cacheKey] = call
+	o.mu.Unlock()
+
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+
+	chunk, err := o.fetchAndVerifyChunk(fetchCtx, org, name, file, expectedDigest)
+
+	o.mu.Lock()
+	if err == nil && chunk != nil && o.chunks != nil {
+		o.chunks.Add(cacheKey, chunk, chunkCacheTTL)
+	}
+	call.chunk, call.err = chunk, err
+	delete(o.chunkInflight, cacheKey)
+	close(call.done)
+	o.mu.Unlock()
+
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return chunk, err
+}
+
+func (o *OrganizationAddons) fetchAndVerifyChunk(ctx context.Context, org, name, file, expectedDigest string) (*cachedChunk, error) {
 	files, err := o.files(ctx, org, name)
 	if err != nil || files == nil {
 		return nil, err
@@ -413,15 +461,11 @@ func (o *OrganizationAddons) readVerifiedChunk(ctx context.Context, org, name, f
 	if isCompressibleChunk(file) {
 		gz = compressGzipBytes(data)
 	}
-	chunk := &cachedChunk{
+	return &cachedChunk{
 		data:        data,
 		gzip:        gz,
 		contentType: chunkContentType(file),
-	}
-	if o.chunks != nil {
-		o.chunks.Add(cacheKey, chunk, chunkCacheTTL)
-	}
-	return chunk, nil
+	}, nil
 }
 
 func compressGzipBytes(raw []byte) []byte {

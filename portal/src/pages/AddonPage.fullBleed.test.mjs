@@ -81,14 +81,14 @@ function setup(overrides = {}) {
     'setActiveAddonViewState', 'clearActiveAddonViewState',
     'POLL_INTERVAL_MS',
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
-    'forgetAddonUI', 'rememberAddonUI', 'rememberedAddonUI', 'scriptBaseURL',
+    'forgetAddonUI', 'rememberAddonUI', 'rememberedAddonUI',
     'authFetch', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
     'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink',
     'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval', 'onAppendChildArg',
     `${compiled}
     mount.value = { appendChild(el) { onAppendChildArg?.(el) } }
-    return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, context, attach, detach, poll, currentScriptSrc, getEpoch: () => epoch }`,
+    return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, uiScopeKey, context, attach, detach, poll, getEpoch: () => epoch }`,
   )(
     ref, shallowRef, computed, overrides.watch ?? (() => {}), () => {}, overrides.onBeforeUnmount ?? (() => {}),
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
@@ -100,7 +100,7 @@ function setup(overrides = {}) {
     overrides.setActiveAddonViewState ?? (() => {}), overrides.clearActiveAddonViewState ?? (() => {}),
     5000,
     overrides.addonUIStatus ?? (() => null), () => ({}), overrides.buildChange ?? (() => 'keep'), () => '',
-    overrides.forgetAddonUI ?? (() => {}), overrides.rememberAddonUI ?? (() => {}), overrides.rememberedAddonUI ?? (() => null), overrides.scriptBaseURL ?? (p => (p ? p.replace(/[^/]*$/, '') : '')),
+    overrides.forgetAddonUI ?? (() => {}), overrides.rememberAddonUI ?? (() => {}), overrides.rememberedAddonUI ?? (() => null),
     overrides.authFetch ?? (async () => new Response()), () => null, () => '', async () => '', overrides.addonBindingsURL ?? (() => ''),
     () => '', () => null, t => t, async () => true, () => {},
     {}, {}, {},
@@ -434,7 +434,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     'setActiveAddonViewState', 'clearActiveAddonViewState',
     'POLL_INTERVAL_MS',
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
-    'forgetAddonUI', 'rememberAddonUI', 'rememberedAddonUI', 'scriptBaseURL',
+    'forgetAddonUI', 'rememberAddonUI', 'rememberedAddonUI',
     'authFetch', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
     'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink',
@@ -451,7 +451,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     () => async () => new Response(), () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
     () => {}, () => {}, 5000, () => null, () => ({}), () => 'keep', () => '',
-    () => {}, () => {}, () => null, p => (p ? p.replace(/[^/]*$/, '') : ''),
+    () => {}, () => {}, () => null,
     async () => new Response(), () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
     {}, {}, {},
@@ -538,7 +538,7 @@ test('AddonPage passes displayName in AddonContext.user and updates mounted elem
   page.dispose()
 })
 
-test('AddonPage attaches org add-ons synchronously on warm revisit and supports force reloadAddon', async () => {
+test('AddonPage scopes remembered UI cache by user identity, attaches fast on warm revisit, and supports force reloadAddon', async () => {
   const orgAddon = 'addon-36321ff1-357f-48be-965a-785097ef7e78'
   const cachedStatus = {
     access: 'Allowed',
@@ -553,7 +553,7 @@ test('AddonPage attaches org add-ons synchronously on warm revisit and supports 
     ...cachedStatus,
     script: `/organization-addons/org-1/${orgAddon}/grant-2/main.js`,
   }
-  let remembered = cachedStatus
+  const rememberedMap = new Map([[`u-1:org-1:ws-1:${orgAddon}`, cachedStatus]])
   let bindingCalls = 0
   const scriptLoadCalls = []
 
@@ -566,10 +566,9 @@ test('AddonPage attaches org add-ons synchronously on warm revisit and supports 
     organizationAddonScript: (_org, _name, st) => ({ addon: orgAddon, src: st.script, tag: `railgrid-addon-${orgAddon}-abc` }),
     customElements: { get: tag => (tag === `railgrid-addon-${orgAddon}-abc` ? function Dummy() {} : undefined) },
     loadAddonScript: async (spec, _doc, force) => { scriptLoadCalls.push({ src: spec.src, force: Boolean(force) }) },
-    rememberedAddonUI: () => remembered,
-    rememberAddonUI: (_k, st) => { remembered = st },
-    forgetAddonUI: () => { remembered = null },
-    scriptBaseURL: p => p.split(/[?#]/, 1)[0].replace(/[^/]*$/, ''),
+    rememberedAddonUI: k => rememberedMap.get(k) ?? null,
+    rememberAddonUI: (k, st) => { rememberedMap.set(k, st) },
+    forgetAddonUI: k => { rememberedMap.delete(k) },
     addonUIStatus: b => b.status.ui,
     buildChange: (shown, next) => (shown === next.digest ? 'keep' : 'load'),
     addonBindingsURL: () => '/bindings/ws',
@@ -579,6 +578,9 @@ test('AddonPage attaches org add-ons synchronously on warm revisit and supports 
     },
   })
 
+  // Cache key includes userKey; empty userKey disables cache key.
+  assert.equal(page.uiScopeKey.value, `u-1:org-1:ws-1:${orgAddon}`)
+
   // Flush post-watch attach(): fast-path attaches synchronously with loading=false without calling loadAddonScript.
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(page.attached.value, true)
@@ -586,15 +588,35 @@ test('AddonPage attaches org add-ons synchronously on warm revisit and supports 
   assert.equal(scriptLoadCalls.length, 0)
   assert.equal(bindingCalls >= 1, true, 'background poll() must revalidate remembered grant')
 
-  // Background poll() updates remembered cache for future mounts but keeps active grant-1 base so ES chunks share one runtime.
+  // Background poll() updates remembered cache under user+tenant scope.
   await nextTick()
-  assert.deepEqual(remembered, refreshedStatus)
-  assert.equal(page.mountNode.railgridContext.scriptBase, `/organization-addons/org-1/${orgAddon}/grant-1/`)
+  assert.deepEqual(rememberedMap.get(`u-1:org-1:ws-1:${orgAddon}`), refreshedStatus)
+  assert.equal(rememberedMap.get(`u-2:org-1:ws-1:${orgAddon}`), undefined)
 
-  // reloadAddon() force-reloads the fresh grant script with force=true and switches scriptBase to grant-2.
+  // reloadAddon() force-reloads the fresh grant script with force=true.
   page.mountNode.railgridContext.reloadAddon()
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.deepEqual(scriptLoadCalls, [{ src: refreshedStatus.script, force: true }])
-  assert.equal(page.mountNode.railgridContext.scriptBase, `/organization-addons/org-1/${orgAddon}/grant-2/`)
   page.dispose()
+
+  // Another user (or unauthenticated state) never reuses u-1's cached grant.
+  const pageOtherUser = setup({
+    addon: orgAddon,
+    subPath: [],
+    auth: { user: { userId: 'u-2', email: 'other@example.com' }, getValidToken: async () => 'token-2' },
+    extraAddons: [{ name: orgAddon, displayName: 'Worksuite', logo: '', exportName: 'worksuite.railgrid.ai' }],
+    isOrganizationAddon: n => n.startsWith('addon-'),
+  })
+  assert.equal(pageOtherUser.uiScopeKey.value, `u-2:org-1:ws-1:${orgAddon}`)
+  pageOtherUser.dispose()
+
+  const pageAnon = setup({
+    addon: orgAddon,
+    subPath: [],
+    auth: { user: null, getValidToken: async () => '' },
+    extraAddons: [{ name: orgAddon, displayName: 'Worksuite', logo: '', exportName: 'worksuite.railgrid.ai' }],
+    isOrganizationAddon: n => n.startsWith('addon-'),
+  })
+  assert.equal(pageAnon.uiScopeKey.value, '')
+  pageAnon.dispose()
 })

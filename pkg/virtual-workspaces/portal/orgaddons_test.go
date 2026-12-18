@@ -455,4 +455,47 @@ func TestOrganizationAddonSiblingChunks(t *testing.T) {
 	if recExpired.Code != http.StatusNotFound {
 		t.Fatalf("expired grant chunk: %d, want 404", recExpired.Code)
 	}
+
+	// 7. Concurrent cold chunk fetches coalesce into a single upstream request.
+	concurrentJS := strings.Repeat("export const concurrent = 1;\n", 40)
+	concurrentGate := make(chan struct{})
+	mu.Lock()
+	filesMap["concurrent-chunk.js"] = []byte(concurrentJS)
+	cManifest, _ := json.Marshal(map[string]string{
+		"concurrent-chunk.js": ScriptDigest([]byte(concurrentJS)),
+	})
+	filesMap["main.js"] = []byte(fmt.Sprintf("/* railgrid-ui-chunks:%s */\nconsole.log('boot3');", cManifest))
+	mu.Unlock()
+	now = now.Add(addonBundleTTL + time.Second)
+	b3, err := addons.Bundle(ctx, "o1", "addon-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p3, _ := addons.ScriptPath(ctx, "o1", "addon-1", b3.Digest)
+	g3 := strings.TrimSuffix(p3, "main.js")
+	baseFiles := addons.files
+	addons.files = func(ctx context.Context, org, name string) (*AddonUIFiles, error) {
+		<-concurrentGate
+		return baseFiles(ctx, org, name)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://kcp"+g3+"concurrent-chunk.js", nil))
+			if rec.Code != http.StatusOK || rec.Body.String() != concurrentJS {
+				t.Errorf("concurrent chunk: %d len=%d", rec.Code, rec.Body.Len())
+			}
+		}()
+	}
+	close(concurrentGate)
+	wg.Wait()
+	mu.Lock()
+	cHits := chunkHits["concurrent-chunk.js"]
+	mu.Unlock()
+	if cHits != 1 {
+		t.Fatalf("concurrent chunk upstream hits=%d, want 1", cHits)
+	}
 }

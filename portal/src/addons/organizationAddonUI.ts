@@ -114,9 +114,3 @@ export function forgetAddonUI(key: string): void {
 export function clearRememberedAddonUI(): void {
   rememberedUI.clear()
 }
-
-export function scriptBaseURL(scriptPath: string): string {
-  const clean = (scriptPath || '').split(/[?#]/, 1)[0]
-  const slash = clean.lastIndexOf('/')
-  return slash >= 0 ? clean.slice(0, slash + 1) : ''
-}

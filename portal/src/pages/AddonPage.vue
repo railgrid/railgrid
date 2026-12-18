@@ -42,7 +42,7 @@ import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
 import { AssistantHandlers, showAssistantPage } from '@/addons/assistantEvents'
 import { clearActiveAddonViewState, setActiveAddonViewState } from '@/addons/viewStateRegistry'
 import { chatHandoffKey, takeChatHandoff, takeChatHandoffPayload } from '@/addons/chatHandoff'
-import { POLL_INTERVAL_MS, addonUIStatus, approveAddonUIRequest, buildChange, forgetAddonUI, rememberAddonUI, rememberedAddonUI, scriptBaseURL, type AddonUIStatus } from '@/addons/organizationAddonUI'
+import { POLL_INTERVAL_MS, addonUIStatus, approveAddonUIRequest, buildChange, forgetAddonUI, rememberAddonUI, rememberedAddonUI, type AddonUIStatus } from '@/addons/organizationAddonUI'
 import { authFetch } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
 import AddonLogo from '@/components/AddonLogo.vue'
@@ -107,8 +107,11 @@ const failure = ref('')
 const gate = ref<AddonUIStatus | null>(null)
 // shownDigest is the build attached now, for an organization's add-on.
 const shownDigest = ref('')
-const currentScriptSrc = ref('')
-const uiScopeKey = computed(() => (organization.value && workspace.value?.uuid ? `${organization.value}:${workspace.value.uuid}:${name.value}` : ''))
+const uiScopeKey = computed(() =>
+  organization.value && workspace.value?.uuid && userKey.value
+    ? `${userKey.value}:${organization.value}:${workspace.value.uuid}:${name.value}`
+    : '',
+)
 const approving = ref(false)
 // buildNotice is announced when a new build replaces the one shown.
 const buildNotice = ref('')
@@ -219,7 +222,6 @@ function detach() {
   hideFromAssistant = null
   loading.value = false
   shownDigest.value = ''
-  currentScriptSrc.value = ''
   attached.value = false
   attachedAddon.value = ''
   fullBleed.value = false
@@ -382,7 +384,6 @@ function context(current: number): AddonContext {
       overlayMode.value = mode === 'hidden' ? 'hidden' : 'default'
     },
     agentThreadReturn: buildAgentThreadReturn(current, addonName, subPath.value),
-    scriptBase: scriptBaseURL(currentScriptSrc.value || (organization.value ? '' : coreAddonScript(addonName).src)) || undefined,
     reloadAddon: () => {
       if (current !== epoch) return
       if (uiScopeKey.value) forgetAddonUI(uiScopeKey.value)
@@ -407,7 +408,6 @@ async function readUIStatus(): Promise<AddonUIStatus> {
 
 function mountAddonElement(current: number, script: AddonScript, digest: string) {
   if (!mount.value) return
-  currentScriptSrc.value = script.src
   element = document.createElement(script.tag) as AddonElement
   // The context is there before the element is attached, so its first
   // render already knows where it is.
@@ -554,13 +554,11 @@ watch([
   assistantAvailable,
   () => addons.withPages,
   agentThreadReturn,
-  currentScriptSrc,
   () => contextUser.value?.id,
   () => contextUser.value?.email,
   () => contextUser.value?.displayName,
 ], () => {
   if (element?.railgridContext && attachedForCurrentAddon.value && element.railgridContext.addon === name.value) {
-    const nextScriptBase = scriptBaseURL(currentScriptSrc.value || (organization.value ? '' : coreAddonScript(name.value).src)) || undefined
     element.railgridContext = {
       ...element.railgridContext,
       user: contextUser.value,
@@ -568,7 +566,6 @@ watch([
       theme: theme.resolved,
       assistantAvailable: assistantAvailable.value,
       agentThreadReturn: buildAgentThreadReturn(epoch, name.value, subPath.value),
-      scriptBase: nextScriptBase,
     }
   }
 })
@@ -670,7 +667,7 @@ onBeforeUnmount(() => {
           :message="failure"
           action-label="Retry"
           :action-busy="loading"
-          @action="attach"
+          @action="() => attach()"
         />
         <AIThreadsSkeleton v-else-if="loading && !attached && pendingFullBleed && pendingThreadsSkeleton" :label="`Opening ${addon.displayName}…`" />
         <div v-else-if="loading && !attached && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
@@ -708,7 +705,7 @@ onBeforeUnmount(() => {
             :title="`Could not open ${addon.displayName}`"
             :message="gate.message"
             action-label="Retry"
-            @action="attach"
+            @action="() => attach()"
           />
           <div v-else class="rounded-lg border border-dashed border-border-default px-4 py-10 text-center">
             <template v-if="approvalWaiting && gate.canApprove">

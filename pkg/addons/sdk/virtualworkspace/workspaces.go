@@ -21,6 +21,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"mime"
@@ -30,6 +31,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/kcp-dev/logicalcluster/v3"
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
@@ -138,8 +141,18 @@ type workspaces struct {
 	endpoints  map[string]bool
 	ui         fs.FS
 	uiHandlers map[string]http.Handler
+	uiCache    sync.Map
 	reviewer   *Reviewer
 	prefix     string
+}
+
+type cachedUIFile struct {
+	modTime     time.Time
+	size        int64
+	etag        string
+	contentType string
+	raw         []byte
+	gz          []byte
 }
 
 // servesUI reports whether the add-on has a micro-frontend to serve.
@@ -334,7 +347,7 @@ func (w *workspaces) serve(h http.Handler) http.Handler {
 				http.NotFound(rw, r)
 				return
 			}
-			serveFile(rw, r, w.ui, req.Name)
+			w.serveFile(rw, r, req.Name)
 			return
 		}
 		// An endpoint's object is a name without a verb; anywhere else a name
@@ -348,75 +361,91 @@ func (w *workspaces) serve(h http.Handler) http.Handler {
 	})
 }
 
-// serveFile serves the file name at the root of files: the same for every
-// caller, so it may be cached anywhere, but asked for again each time, since
-// a rebuilt bundle keeps its name.
-func serveFile(w http.ResponseWriter, r *http.Request, files fs.FS, name string) {
+const minCompressibleUIBytes = 1024
+
+// serveFile serves the file name at the root of w.ui: the same for every
+// caller, so it may be cached anywhere, but revalidated each time since a
+// rebuilt bundle keeps its name.
+func (w *workspaces) serveFile(rw http.ResponseWriter, r *http.Request, name string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		rw.Header().Set("Allow", "GET, HEAD")
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	info, err := fs.Stat(files, name)
+	info, err := fs.Stat(w.ui, name)
 	if err != nil || info.IsDir() {
-		http.NotFound(w, r)
+		http.NotFound(rw, r)
 		return
 	}
-	content, err := fs.ReadFile(files, name)
-	if err != nil {
-		http.NotFound(w, r)
-		return
+	var entry cachedUIFile
+	if cached, ok := w.uiCache.Load(name); ok {
+		c := cached.(cachedUIFile)
+		if c.size == info.Size() && c.modTime.Equal(info.ModTime()) {
+			entry = c
+		}
 	}
-	sum := sha256.Sum256(content)
-	etag := fmt.Sprintf("\"%x\"", sum[:16])
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("ETag", etag)
-	if etagMatches(r.Header.Get("If-None-Match"), etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && len(content) >= 1024 && acceptsGzip(r) && isCompressibleUIFile(name) {
-		if compressed, ok := gzipBytes(content); ok {
-			w.Header().Set("Content-Type", uiFileContentType(name))
-			w.Header().Set("Vary", "Accept-Encoding")
-			w.Header().Set("Content-Encoding", "gzip")
-			w.Header().Set("ETag", "W/"+etag)
-			w.Header().Set("Content-Length", strconv.Itoa(len(compressed)))
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(compressed)
+	if entry.etag == "" {
+		raw, err := fs.ReadFile(w.ui, name)
+		if err != nil {
+			http.NotFound(rw, r)
 			return
 		}
-	}
-	http.ServeContent(w, r, name, info.ModTime(), bytes.NewReader(content))
-}
-
-func etagMatches(ifNoneMatch, etag string) bool {
-	if strings.TrimSpace(ifNoneMatch) == "" {
-		return false
-	}
-	normTarget := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
-	for _, candidate := range strings.Split(ifNoneMatch, ",") {
-		c := strings.TrimSpace(candidate)
-		if c == "*" {
-			return true
+		sum := sha256.Sum256(raw)
+		etag := fmt.Sprintf("W/%q", hex.EncodeToString(sum[:16]))
+		contentType := uiFileContentType(name, raw)
+		var gz []byte
+		if len(raw) >= minCompressibleUIBytes && isCompressibleUIFile(name) {
+			if compressed, ok := gzipBytes(raw); ok {
+				gz = compressed
+			}
 		}
-		if strings.TrimPrefix(c, "W/") == normTarget {
-			return true
+		entry = cachedUIFile{
+			modTime:     info.ModTime(),
+			size:        info.Size(),
+			etag:        etag,
+			contentType: contentType,
+			raw:         raw,
+			gz:          gz,
 		}
+		w.uiCache.Store(name, entry)
 	}
-	return false
+	rw.Header().Set("Cache-Control", "no-cache")
+	rw.Header().Set("ETag", entry.etag)
+	rw.Header().Set("Vary", "Accept-Encoding")
+	if entry.contentType != "" {
+		rw.Header().Set("Content-Type", entry.contentType)
+	}
+	if len(entry.gz) > 0 && r.Method == http.MethodGet && r.Header.Get("Range") == "" && acceptsGzip(r) {
+		rw.Header().Set("Content-Encoding", "gzip")
+		http.ServeContent(rw, r, name, entry.modTime, bytes.NewReader(entry.gz))
+		return
+	}
+	http.ServeContent(rw, r, name, entry.modTime, bytes.NewReader(entry.raw))
 }
 
 func acceptsGzip(r *http.Request) bool {
-	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		enc, params, _ := strings.Cut(strings.TrimSpace(part), ";")
-		if !strings.EqualFold(strings.TrimSpace(enc), "gzip") {
-			continue
+	for _, header := range r.Header.Values("Accept-Encoding") {
+		for _, part := range strings.Split(header, ",") {
+			enc, params, hasParams := strings.Cut(strings.TrimSpace(part), ";")
+			if !strings.EqualFold(strings.TrimSpace(enc), "gzip") {
+				continue
+			}
+			if !hasParams {
+				return true
+			}
+			allowed := true
+			for _, param := range strings.Split(params, ";") {
+				k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
+				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+					if q, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && q <= 0 {
+						allowed = false
+					}
+				}
+			}
+			if allowed {
+				return true
+			}
 		}
-		if q, ok := strings.CutPrefix(strings.TrimSpace(params), "q="); ok && (q == "0" || q == "0.0" || q == "0.00" || q == "0.000") {
-			return false
-		}
-		return true
 	}
 	return false
 }
@@ -430,7 +459,7 @@ func isCompressibleUIFile(name string) bool {
 	}
 }
 
-func uiFileContentType(name string) string {
+func uiFileContentType(name string, raw []byte) string {
 	switch strings.ToLower(path.Ext(name)) {
 	case ".js", ".mjs":
 		return "text/javascript; charset=utf-8"
@@ -440,7 +469,7 @@ func uiFileContentType(name string) string {
 		if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
 			return ct
 		}
-		return "application/octet-stream"
+		return http.DetectContentType(raw)
 	}
 }
 
