@@ -897,12 +897,23 @@ func TestWorkspaceResourceDeduplicatesMultiGroupAddon(t *testing.T) {
 	if body.Addons[0].Name != "agents" || body.Addons[0].ToolCount != 31 {
 		t.Fatalf("expected merged agents entry with 31 tools, got %+v", body.Addons[0])
 	}
+	if body.Addons[0].Endpoint != "/apis/agents.ai.railgrid.ai/v1alpha1/mcp" ||
+		len(body.Addons[0].Endpoints) != 2 ||
+		body.Addons[0].Endpoints[0] != "/apis/agents.ai.railgrid.ai/v1alpha1/mcp" ||
+		body.Addons[0].Endpoints[1] != "/apis/apps.ai.railgrid.ai/v1alpha1/mcp" {
+		t.Fatalf("expected both group endpoints preserved on merged agents entry, got %+v", body.Addons[0])
+	}
+	if body.Addons[1].Name != "ai" || body.Addons[1].Endpoint != "/apis/ai.railgrid.ai/v1alpha1/mcp" || len(body.Addons[1].Endpoints) != 0 {
+		t.Fatalf("expected single-group ai entry to keep Endpoint and omit Endpoints, got %+v", body.Addons[1])
+	}
 
 	partialErrFed := &federation{
 		cluster: testCluster,
 		addons: []*addon{
 			{Name: "agents", Export: "agents.providers.railgrid.ai", Endpoint: "/apis/agents.ai.railgrid.ai/v1alpha1/mcp", ToolCount: 25},
-			{Name: "agents", Export: "agents.providers.railgrid.ai", Error: "apps group unreachable"},
+			{Name: "agents", Export: "agents.providers.railgrid.ai", Endpoint: "/apis/apps.ai.railgrid.ai/v1alpha1/mcp", Error: "connection refused"},
+			{Name: "broken", Export: "broken.providers.railgrid.ai", Endpoint: "/apis/a.broken.railgrid.ai/v1alpha1/mcp", Error: "timeout"},
+			{Name: "broken", Export: "broken.providers.railgrid.ai", Endpoint: "/apis/b.broken.railgrid.ai/v1alpha1/mcp", Error: "time"},
 		},
 	}
 	partialRes, err := partialErrFed.workspaceResource(t.Context(), &mcpsdk.ReadResourceRequest{})
@@ -915,8 +926,16 @@ func TestWorkspaceResourceDeduplicatesMultiGroupAddon(t *testing.T) {
 	if err := json.Unmarshal([]byte(partialRes.Contents[0].Text), &partialBody); err != nil {
 		t.Fatal(err)
 	}
-	if len(partialBody.Addons) != 1 || partialBody.Addons[0].Error != "apps group unreachable" || partialBody.Addons[0].ToolCount != 25 {
-		t.Fatalf("expected partial multi-group error to be preserved, got %+v", partialBody.Addons)
+	if len(partialBody.Addons) != 2 ||
+		partialBody.Addons[0].ToolCount != 25 ||
+		partialBody.Addons[0].Endpoint != "/apis/agents.ai.railgrid.ai/v1alpha1/mcp" ||
+		len(partialBody.Addons[0].Endpoints) != 2 ||
+		partialBody.Addons[0].Error != "/apis/apps.ai.railgrid.ai/v1alpha1/mcp: connection refused" {
+		t.Fatalf("expected partial multi-group error and endpoints to be preserved, got %+v", partialBody.Addons)
+	}
+	wantBrokenErr := "/apis/a.broken.railgrid.ai/v1alpha1/mcp: timeout; /apis/b.broken.railgrid.ai/v1alpha1/mcp: time"
+	if partialBody.Addons[1].Error != wantBrokenErr {
+		t.Fatalf("expected distinct errors not to be swallowed by substring check: got %q, want %q", partialBody.Addons[1].Error, wantBrokenErr)
 	}
 }
 

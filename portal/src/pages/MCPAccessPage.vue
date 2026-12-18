@@ -193,35 +193,18 @@ async function loadInventory() {
   }
 }
 
-// rows is every add-on the workspace has bound, deduplicated by add-on name so
-// multi-group APIExports render once with their aggregated tools.
+// rows is every add-on the workspace has bound (deduplicated server-side by
+// railgrid://workspace), paired with its federated tools.
 const rows = computed(() => {
   const byAddon = new Map(inventory.value.map((group) => [group.addon, group.tools]))
-  const merged = new Map<string, WorkspaceAddon>()
-  for (const addon of addons.value) {
-    const prev = merged.get(addon.name)
-    if (!prev) {
-      merged.set(addon.name, { ...addon })
-      continue
-    }
-    const toolsTotal = prev.tools + addon.tools
-    const errors = [prev.error, addon.error].filter((msg): msg is string => Boolean(msg))
-    const uniqueErrors = [...new Set(errors)]
-    const combinedError = uniqueErrors.length ? uniqueErrors.join('; ') : undefined
-    const { error: _ignoredError, ...prevRest } = prev
-    merged.set(addon.name, {
-      ...prevRest,
-      endpoint: prev.endpoint || addon.endpoint,
-      tools: toolsTotal,
-      ...(combinedError ? { error: combinedError } : {}),
-    })
-  }
+  const seen = new Set<string>()
   const out: { addon: WorkspaceAddon; tools: MCPTool[] }[] = []
-  for (const addon of merged.values()) {
+  for (const addon of addons.value) {
+    seen.add(addon.name)
     out.push({ addon, tools: byAddon.get(addon.name) ?? [] })
   }
   for (const group of inventory.value) {
-    if (!merged.has(group.addon)) out.push({ addon: { name: group.addon || 'railgrid', tools: group.tools.length }, tools: group.tools })
+    if (!seen.has(group.addon)) out.push({ addon: { name: group.addon || 'railgrid', tools: group.tools.length }, tools: group.tools })
   }
   return out.sort((a, b) => a.addon.name.localeCompare(b.addon.name))
 })
@@ -234,9 +217,13 @@ function toggle(addon: string) {
   open.value = next
 }
 
+function hasAddonEndpoint(addon: WorkspaceAddon): boolean {
+  return Boolean(addon.endpoint || addon.endpoints?.length)
+}
+
 function statusOf(row: { addon: WorkspaceAddon; tools: MCPTool[] }): { label: string; tone: 'success' | 'danger' | 'muted' } {
   if (row.addon.error) return { label: 'Unreachable', tone: 'danger' }
-  if (!row.addon.endpoint && row.tools.length === 0) return { label: 'No tools', tone: 'muted' }
+  if (!hasAddonEndpoint(row.addon) && row.tools.length === 0) return { label: 'No tools', tone: 'muted' }
   return { label: 'Reachable', tone: 'success' }
 }
 
@@ -401,7 +388,7 @@ watch(() => [orgUUID.value, workspaceUUID.value, cluster.value], () => {
               </button>
               <div v-if="open.has(row.addon.name)" class="border-t border-border-subtle p-3.5" role="region" :aria-label="`${row.addon.name} tools`">
                 <p v-if="row.addon.error" class="rounded-md border border-danger/30 bg-danger/5 p-2.5 text-[12px] text-danger [overflow-wrap:anywhere]">{{ row.addon.error }}</p>
-                <p v-else-if="!row.addon.endpoint && row.tools.length === 0" class="text-[12px] text-text-muted">This add-on brings an API, not tools.</p>
+                <p v-else-if="!hasAddonEndpoint(row.addon) && row.tools.length === 0" class="text-[12px] text-text-muted">This add-on brings an API, not tools.</p>
                 <p v-else-if="row.tools.length === 0" class="text-[12px] text-text-muted">This add-on serves no tools right now.</p>
                 <ul v-if="row.tools.length" class="grid min-w-0 gap-1.5">
                   <li v-for="t in row.tools" :key="t.name" class="min-w-0 rounded-md bg-surface p-3 [overflow-wrap:anywhere]">

@@ -8,7 +8,7 @@ import { useTenantStore } from '@/stores/tenant'
 import { useAddonsStore } from '@/stores/addons'
 import { useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
-import { useSidebarExpansion } from '@/composables/useSidebarExpansion'
+import { useSidebarExpansion, useSidebarHoverOverlay } from '@/composables/useSidebarExpansion'
 import { useNavigationDock } from '@/composables/useNavigationDock'
 import { normalizeNavFilterQuery, shouldHandleQuickSearchShortcut } from '@/composables/navFilter'
 import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
@@ -215,159 +215,41 @@ function retryWorkspaceHydration() {
 // locks it open and persists per browser.
 const { sidebarExpanded, sidebarHovered, narrow, toggleSidebar, closeNarrowSidebar } = useSidebarExpansion()
 
-const sidebarFocused = ref(false)
 const workspaceOverflowOpen = ref(false)
 const navFilterQuery = ref('')
 const navFilterInputRef = ref<HTMLInputElement | null>(null)
 const navFilterFocused = ref(false)
-let hoverEnterTimer: ReturnType<typeof setTimeout> | undefined
-let hoverLeaveTimer: ReturnType<typeof setTimeout> | undefined
-let hoverCheckTimer: ReturnType<typeof setTimeout> | undefined
-let hoverCheckFrame: number | null = null
-let disposed = false
 
-const isPinnedDesktopSidebar = computed(() =>
-  !narrow.value && sidebarExpanded.value,
-)
-const effectiveSidebarExpanded = computed(() =>
-  sidebarExpanded.value || (!narrow.value && (sidebarHovered.value || sidebarFocused.value || workspaceOverflowOpen.value)),
-)
-const isHoverOverlay = computed(() =>
-  !narrow.value && !sidebarExpanded.value && (sidebarHovered.value || sidebarFocused.value),
-)
+const {
+  sidebarFocused,
+  isPinnedDesktopSidebar,
+  effectiveSidebarExpanded,
+  isHoverOverlay,
+  clearHoverEnterTimer,
+  clearSidebarHoverTimers,
+  resetSidebarHover,
+  collapseHoverIfIdle,
+  scheduleHoverIdleCheck,
+  onSidebarMouseEnter,
+  onSidebarMouseLeave,
+  onSidebarFocusIn,
+  onSidebarFocusOut,
+} = useSidebarHoverOverlay({
+  asideRef: () => dockedRef.value,
+  sidebarExpanded,
+  sidebarHovered,
+  narrow,
+  isBlocked: () => navFilterFocused.value || workspaceOverflowOpen.value,
+  extraExpanded: () => workspaceOverflowOpen.value,
+  isKeyboardFocusTarget: target => target === navFilterInputRef.value,
+})
 const isMacPlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
 const quickSearchShortcutLabel = isMacPlatform ? 'Cmd+K' : 'Ctrl+K'
-
-function clearSidebarHoverTimers() {
-  if (hoverEnterTimer !== undefined) {
-    clearTimeout(hoverEnterTimer)
-    hoverEnterTimer = undefined
-  }
-  if (hoverLeaveTimer !== undefined) {
-    clearTimeout(hoverLeaveTimer)
-    hoverLeaveTimer = undefined
-  }
-  if (hoverCheckTimer !== undefined) {
-    clearTimeout(hoverCheckTimer)
-    hoverCheckTimer = undefined
-  }
-  if (hoverCheckFrame !== null && typeof cancelAnimationFrame === 'function') {
-    cancelAnimationFrame(hoverCheckFrame)
-    hoverCheckFrame = null
-  }
-}
-
-function resetSidebarHover() {
-  clearSidebarHoverTimers()
-  sidebarHovered.value = false
-  sidebarFocused.value = false
-}
-
-function hasOpenSidebarPopover(): boolean {
-  const aside = dockedRef.value
-  if (!aside) return false
-  if (aside.querySelector('[aria-expanded="true"][aria-haspopup]')) return true
-  if (typeof document !== 'undefined' && document.querySelector('[role="dialog"][aria-modal="true"]')) return true
-  return false
-}
-
-function collapseHoverIfIdle() {
-  if (disposed || narrow.value || sidebarExpanded.value) return
-  const aside = dockedRef.value
-  if (!aside) return
-  if (navFilterFocused.value || sidebarFocused.value || workspaceOverflowOpen.value || hasOpenSidebarPopover()) return
-  if (aside.matches(':hover')) return
-  sidebarHovered.value = false
-}
-
-function onSidebarMouseEnter() {
-  if (narrow.value || sidebarExpanded.value) return
-  if (hoverLeaveTimer !== undefined) {
-    clearTimeout(hoverLeaveTimer)
-    hoverLeaveTimer = undefined
-  }
-  if (sidebarHovered.value || hoverEnterTimer !== undefined) return
-  hoverEnterTimer = setTimeout(() => {
-    hoverEnterTimer = undefined
-    sidebarHovered.value = true
-  }, 90)
-}
-
-function onSidebarMouseLeave() {
-  if (narrow.value || sidebarExpanded.value) return
-  if (hoverEnterTimer !== undefined) {
-    clearTimeout(hoverEnterTimer)
-    hoverEnterTimer = undefined
-  }
-  if (navFilterFocused.value || sidebarFocused.value || hasOpenSidebarPopover()) return
-  hoverLeaveTimer = setTimeout(() => {
-    hoverLeaveTimer = undefined
-    collapseHoverIfIdle()
-  }, 150)
-}
-
-function onSidebarFocusIn(event: FocusEvent) {
-  if (narrow.value || sidebarExpanded.value) return
-  const target = event.target as HTMLElement | null
-  if (!target) return
-  let keyboardOrInput = target === navFilterInputRef.value
-  if (!keyboardOrInput) {
-    try {
-      keyboardOrInput = target.matches(':focus-visible')
-    } catch {
-      keyboardOrInput = false
-    }
-  }
-  if (keyboardOrInput) {
-    sidebarFocused.value = true
-  }
-}
-
-function onSidebarFocusOut(event: FocusEvent) {
-  const next = event.relatedTarget as Node | null
-  if (next && dockedRef.value?.contains(next)) return
-  sidebarFocused.value = false
-  if (hoverLeaveTimer !== undefined) clearTimeout(hoverLeaveTimer)
-  hoverLeaveTimer = setTimeout(() => {
-    hoverLeaveTimer = undefined
-    collapseHoverIfIdle()
-  }, 80)
-}
 
 function onNavFilterFocusOut() {
   navFilterFocused.value = false
   collapseHoverIfIdle()
 }
-
-watchEffect((onCleanup) => {
-  if (typeof document === 'undefined' || !isHoverOverlay.value) return
-  const scheduleCheck = () => {
-    if (hoverCheckTimer !== undefined) clearTimeout(hoverCheckTimer)
-    hoverCheckTimer = setTimeout(() => {
-      hoverCheckTimer = undefined
-      collapseHoverIfIdle()
-    }, 0)
-  }
-  const onPointerMove = (event: PointerEvent) => {
-    if (event.target instanceof Node && dockedRef.value && !dockedRef.value.contains(event.target)) {
-      if (hoverLeaveTimer === undefined) onSidebarMouseLeave()
-    }
-  }
-  document.addEventListener('pointerdown', scheduleCheck, true)
-  document.addEventListener('click', scheduleCheck, true)
-  document.addEventListener('keyup', scheduleCheck, true)
-  document.addEventListener('pointermove', onPointerMove, true)
-  onCleanup(() => {
-    if (hoverCheckTimer !== undefined) {
-      clearTimeout(hoverCheckTimer)
-      hoverCheckTimer = undefined
-    }
-    document.removeEventListener('pointerdown', scheduleCheck, true)
-    document.removeEventListener('click', scheduleCheck, true)
-    document.removeEventListener('keyup', scheduleCheck, true)
-    document.removeEventListener('pointermove', onPointerMove, true)
-  })
-})
 
 async function openSidebarQuickSearch() {
   if (!effectiveSidebarExpanded.value) {
@@ -392,17 +274,9 @@ function onGlobalQuickSearchKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', onGlobalQuickSearchKeydown)
-  if (sidebarHovered.value && typeof requestAnimationFrame === 'function') {
-    hoverCheckFrame = requestAnimationFrame(() => {
-      hoverCheckFrame = null
-      collapseHoverIfIdle()
-    })
-  }
 })
 
 onUnmounted(() => {
-  disposed = true
-  clearSidebarHoverTimers()
   window.removeEventListener('keydown', onGlobalQuickSearchKeydown)
 })
 
@@ -442,10 +316,7 @@ watch(() => route.fullPath, () => {
   else if (!sidebarExpanded.value) {
     navFilterQuery.value = ''
     sidebarFocused.value = false
-    if (hoverEnterTimer !== undefined) {
-      clearTimeout(hoverEnterTimer)
-      hoverEnterTimer = undefined
-    }
+    clearHoverEnterTimer()
     collapseHoverIfIdle()
   }
 })
@@ -495,7 +366,7 @@ function toggleWorkspacePin(addonName: string) {
 function onWorkspaceOverflowOpenChange(open: boolean) {
   workspaceOverflowOpen.value = open
   if (!open) {
-    setTimeout(() => { collapseHoverIfIdle() }, 0)
+    scheduleHoverIdleCheck()
   }
 }
 

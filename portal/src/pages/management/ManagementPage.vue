@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Hexagon, PanelLeftClose, PanelLeftOpen } from 'lucide-vue-next'
 
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import { claimLayoutInsets } from '@/composables/useLayoutInsets'
-import { useSidebarExpansion } from '@/composables/useSidebarExpansion'
+import { useSidebarExpansion, useSidebarHoverOverlay } from '@/composables/useSidebarExpansion'
 import { useAuthStore } from '@/stores/auth'
 import { managementIcons } from './managementIcons'
 import { consumeManagementNavigation, rememberManagementNavigation } from './managementNavigationFocus'
@@ -19,20 +19,22 @@ watch(() => route.fullPath, () => { if (narrow.value) closeNarrowSidebar() })
 
 const sidebar = ref<HTMLElement | null>(null)
 const main = ref<HTMLElement | null>(null)
-const sidebarFocused = ref(false)
-let hoverEnterTimer: ReturnType<typeof setTimeout> | undefined
-let hoverLeaveTimer: ReturnType<typeof setTimeout> | undefined
-let hoverCheckTimer: ReturnType<typeof setTimeout> | undefined
-let hoverCheckFrame: number | null = null
-let disposed = false
 
-const isPinnedDesktopSidebar = computed(() => !narrow.value && sidebarExpanded.value)
-const effectiveSidebarExpanded = computed(() =>
-  sidebarExpanded.value || (!narrow.value && (sidebarHovered.value || sidebarFocused.value)),
-)
-const isHoverOverlay = computed(() =>
-  !narrow.value && !sidebarExpanded.value && (sidebarHovered.value || sidebarFocused.value),
-)
+const {
+  isPinnedDesktopSidebar,
+  effectiveSidebarExpanded,
+  isHoverOverlay,
+  resetSidebarHover,
+  onSidebarMouseEnter,
+  onSidebarMouseLeave,
+  onSidebarFocusIn,
+  onSidebarFocusOut,
+} = useSidebarHoverOverlay({
+  asideRef: sidebar,
+  sidebarExpanded,
+  sidebarHovered,
+  narrow,
+})
 
 const layoutInsets = claimLayoutInsets()
 watchEffect(() => {
@@ -47,126 +49,8 @@ watchEffect(() => {
   })
 })
 
-function clearSidebarHoverTimers() {
-  if (hoverEnterTimer !== undefined) {
-    clearTimeout(hoverEnterTimer)
-    hoverEnterTimer = undefined
-  }
-  if (hoverLeaveTimer !== undefined) {
-    clearTimeout(hoverLeaveTimer)
-    hoverLeaveTimer = undefined
-  }
-  if (hoverCheckTimer !== undefined) {
-    clearTimeout(hoverCheckTimer)
-    hoverCheckTimer = undefined
-  }
-  if (hoverCheckFrame !== null && typeof cancelAnimationFrame === 'function') {
-    cancelAnimationFrame(hoverCheckFrame)
-    hoverCheckFrame = null
-  }
-}
-
-function hasOpenSidebarPopover(): boolean {
-  const aside = sidebar.value
-  if (!aside) return false
-  if (aside.querySelector('[aria-expanded="true"][aria-haspopup]')) return true
-  if (typeof document !== 'undefined' && document.querySelector('[role="dialog"][aria-modal="true"]')) return true
-  return false
-}
-
-function collapseHoverIfIdle() {
-  if (disposed || narrow.value || sidebarExpanded.value) return
-  const aside = sidebar.value
-  if (!aside) return
-  if (sidebarFocused.value || hasOpenSidebarPopover()) return
-  if (aside.matches(':hover')) return
-  sidebarHovered.value = false
-}
-
-function onSidebarMouseEnter() {
-  if (narrow.value || sidebarExpanded.value) return
-  if (hoverLeaveTimer !== undefined) {
-    clearTimeout(hoverLeaveTimer)
-    hoverLeaveTimer = undefined
-  }
-  if (sidebarHovered.value || hoverEnterTimer !== undefined) return
-  hoverEnterTimer = setTimeout(() => {
-    hoverEnterTimer = undefined
-    sidebarHovered.value = true
-  }, 90)
-}
-
-function onSidebarMouseLeave() {
-  if (narrow.value || sidebarExpanded.value) return
-  if (hoverEnterTimer !== undefined) {
-    clearTimeout(hoverEnterTimer)
-    hoverEnterTimer = undefined
-  }
-  if (sidebarFocused.value || hasOpenSidebarPopover()) return
-  hoverLeaveTimer = setTimeout(() => {
-    hoverLeaveTimer = undefined
-    collapseHoverIfIdle()
-  }, 150)
-}
-
-function onSidebarFocusIn(event: FocusEvent) {
-  if (narrow.value || sidebarExpanded.value) return
-  const target = event.target as HTMLElement | null
-  if (!target) return
-  let keyboardFocused = false
-  try {
-    keyboardFocused = target.matches(':focus-visible')
-  } catch {
-    keyboardFocused = false
-  }
-  if (keyboardFocused) sidebarFocused.value = true
-}
-
-function onSidebarFocusOut(event: FocusEvent) {
-  const next = event.relatedTarget as Node | null
-  if (next && sidebar.value?.contains(next)) return
-  sidebarFocused.value = false
-  if (hoverLeaveTimer !== undefined) clearTimeout(hoverLeaveTimer)
-  hoverLeaveTimer = setTimeout(() => {
-    hoverLeaveTimer = undefined
-    collapseHoverIfIdle()
-  }, 80)
-}
-
-watchEffect((onCleanup) => {
-  if (typeof document === 'undefined' || !isHoverOverlay.value) return
-  const scheduleCheck = () => {
-    if (hoverCheckTimer !== undefined) clearTimeout(hoverCheckTimer)
-    hoverCheckTimer = setTimeout(() => {
-      hoverCheckTimer = undefined
-      collapseHoverIfIdle()
-    }, 0)
-  }
-  const onPointerMove = (event: PointerEvent) => {
-    if (event.target instanceof Node && sidebar.value && !sidebar.value.contains(event.target)) {
-      if (hoverLeaveTimer === undefined) onSidebarMouseLeave()
-    }
-  }
-  document.addEventListener('pointerdown', scheduleCheck, true)
-  document.addEventListener('click', scheduleCheck, true)
-  document.addEventListener('keyup', scheduleCheck, true)
-  document.addEventListener('pointermove', onPointerMove, true)
-  onCleanup(() => {
-    if (hoverCheckTimer !== undefined) {
-      clearTimeout(hoverCheckTimer)
-      hoverCheckTimer = undefined
-    }
-    document.removeEventListener('pointerdown', scheduleCheck, true)
-    document.removeEventListener('click', scheduleCheck, true)
-    document.removeEventListener('keyup', scheduleCheck, true)
-    document.removeEventListener('pointermove', onPointerMove, true)
-  })
-})
-
 function toggleSidebarAndFocus() {
-  clearSidebarHoverTimers()
-  sidebarHovered.value = false
-  sidebarFocused.value = false
+  resetSidebarHover()
   toggleSidebar()
 }
 
@@ -196,17 +80,9 @@ const sections = managementSections.map(section => ({
 
 onMounted(() => {
   if (consumeManagementNavigation(route.path)) void focusDestination(document.body)
-  if (sidebarHovered.value && typeof requestAnimationFrame === 'function') {
-    hoverCheckFrame = requestAnimationFrame(() => {
-      hoverCheckFrame = null
-      collapseHoverIfIdle()
-    })
-  }
 })
 
 onBeforeUnmount(() => {
-  disposed = true
-  clearSidebarHoverTimers()
   layoutInsets.release()
 })
 
@@ -233,7 +109,7 @@ function handleLogout() {
       @mouseleave="onSidebarMouseLeave"
       @focusin="onSidebarFocusIn"
       @focusout="onSidebarFocusOut"
-      @keydown.esc="narrow && sidebarExpanded ? toggleSidebarAndFocus() : (isHoverOverlay && (sidebarHovered = false, sidebarFocused = false))"
+      @keydown.esc="narrow && sidebarExpanded ? toggleSidebarAndFocus() : (isHoverOverlay && resetSidebarHover())"
     >
       <div class="flex h-12 shrink-0 items-center border-b border-border-default/60">
         <div class="flex w-10 shrink-0 items-center justify-center">

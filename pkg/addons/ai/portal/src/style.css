@@ -294,12 +294,6 @@ railgrid-addon-ai .ai-header-row { display: grid; grid-template-columns: minmax(
 railgrid-addon-ai .ai-header-secret { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--color-text-secondary); cursor: pointer; white-space: nowrap; }
 @media (max-width: 640px) { railgrid-addon-ai .ai-header-row { grid-template-columns: minmax(0, 1fr); } }
 
-/* ActionMenu's own scoped rules, which do not survive the bundle. */
-.k-action-menu__menu--primary { width: 288px; }
-.k-action-menu__copy { display: grid; gap: 2px; }
-.k-action-menu__label { color: var(--color-text-primary); font-weight: 600; }
-.k-action-menu__description { color: var(--color-text-secondary); }
-
 /* Unified provider & model connection workbench (Violet Circuit / Precision Flat) */
 railgrid-addon-ai .ai-create-page {
   padding-bottom: 72px;
