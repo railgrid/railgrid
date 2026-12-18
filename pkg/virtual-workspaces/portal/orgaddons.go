@@ -25,14 +25,18 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 )
@@ -80,6 +84,16 @@ const (
 	// maxCachedBundles bounds how many org/add-on bundles stay in memory for
 	// TTL reuse and conditional If-None-Match revalidation.
 	maxCachedBundles = 256
+	// maxCachedChunks bounds how many digest-verified sibling chunks stay in memory.
+	maxCachedChunks = 512
+	// chunkCacheTTL is how long a verified immutable chunk stays cached.
+	chunkCacheTTL = 10 * time.Minute
+	// chunkManifestPrefix marks an optional single-line JSON map of
+	// digest-pinned sibling chunks in the header of main.js.
+	chunkManifestPrefix = "/* railgrid-ui-chunks:"
+	chunkManifestSuffix = " */"
+	maxChunkManifestBytes = 64 << 10
+	maxChunkManifestItems = 512
 )
 
 // AddonBundle is an add-on's main.js as the hub read it.
@@ -90,6 +104,15 @@ type AddonBundle struct {
 	// "sha384-<base64>".
 	Digest string
 	ETag   string
+	// Chunks maps allowed sibling filenames declared in main.js's header
+	// manifest to their pinned "sha384-<base64>" digests.
+	Chunks map[string]string
+}
+
+type cachedChunk struct {
+	data        []byte
+	gzip        []byte
+	contentType string
 }
 
 type cachedBundleEntry struct {
@@ -122,6 +145,7 @@ type OrganizationAddons struct {
 	mu       sync.Mutex
 	bundles  map[string]cachedBundleEntry
 	inflight map[string]*bundleCall
+	chunks   *utilcache.LRUExpireCache
 }
 
 // NewOrganizationAddons returns the organizations' add-on micro-frontends,
@@ -133,6 +157,7 @@ func NewOrganizationAddons(files OrganizationAddonUI, key func(ctx context.Conte
 		now:      time.Now,
 		bundles:  make(map[string]cachedBundleEntry),
 		inflight: make(map[string]*bundleCall),
+		chunks:   utilcache.NewLRUExpireCache(maxCachedChunks),
 	}
 }
 
@@ -255,7 +280,148 @@ func readAddonScript(ctx context.Context, files *AddonUIFiles, prev *AddonBundle
 		ScriptGzip: compressGzipBytes(script),
 		Digest:     ScriptDigest(script),
 		ETag:       strings.TrimSpace(resp.Header.Get("ETag")),
+		Chunks:     parseChunkManifest(script),
 	}, nil
+}
+
+func parseChunkManifest(script []byte) map[string]string {
+	head := script
+	if len(head) > maxChunkManifestBytes {
+		head = head[:maxChunkManifestBytes]
+	}
+	idx := bytes.Index(head, []byte(chunkManifestPrefix))
+	if idx < 0 {
+		return nil
+	}
+	rest := head[idx+len(chunkManifestPrefix):]
+	if nl := bytes.IndexAny(rest, "\r\n"); nl >= 0 {
+		rest = rest[:nl]
+	}
+	end := bytes.Index(rest, []byte(chunkManifestSuffix))
+	if end < 0 {
+		return nil
+	}
+	var raw map[string]string
+	if err := json.Unmarshal(rest[:end], &raw); err != nil || len(raw) == 0 || len(raw) > maxChunkManifestItems {
+		return nil
+	}
+	for name, digest := range raw {
+		if !validChunkFilename(name) {
+			return nil
+		}
+		if _, ok := digestSum(digest); !ok {
+			return nil
+		}
+	}
+	return raw
+}
+
+func validChunkFilename(name string) bool {
+	if len(name) == 0 || len(name) > 128 || name == addonScript || strings.Contains(name, "..") {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlnum {
+			return false
+		}
+		if !isAlnum && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	switch strings.ToLower(path.Ext(name)) {
+	case ".js", ".mjs", ".css", ".webp", ".png", ".jpg", ".jpeg", ".svg", ".woff2", ".woff", ".json", ".bcmap", ".icc", ".pfb":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCompressibleChunk(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".js", ".mjs", ".css", ".svg", ".json", ".bcmap":
+		return true
+	default:
+		return false
+	}
+}
+
+func chunkContentType(name string) string {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".webp":
+		return "image/webp"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".svg":
+		return "image/svg+xml"
+	case ".woff2":
+		return "font/woff2"
+	case ".woff":
+		return "font/woff"
+	case ".json":
+		return "application/json; charset=utf-8"
+	default:
+		if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
+			return ct
+		}
+		return "application/octet-stream"
+	}
+}
+
+func (o *OrganizationAddons) readVerifiedChunk(ctx context.Context, org, name, file, expectedDigest string) (*cachedChunk, error) {
+	cacheKey := org + "/" + name + "/" + file + "@" + expectedDigest
+	if o.chunks != nil {
+		if entry, ok := o.chunks.Get(cacheKey); ok {
+			return entry.(*cachedChunk), nil
+		}
+	}
+	files, err := o.files(ctx, org, name)
+	if err != nil || files == nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, files.URL.JoinPath(file).String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "*/*")
+	resp, err := (&http.Client{Transport: files.Transport, Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("reading the add-on's %s: %w", file, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return nil, nil
+	case resp.StatusCode != http.StatusOK:
+		return nil, fmt.Errorf("reading the add-on's %s: HTTP %d", file, resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAddonScriptBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading the add-on's %s: %w", file, err)
+	}
+	if len(data) > maxAddonScriptBytes || ScriptDigest(data) != expectedDigest {
+		return nil, nil
+	}
+	var gz []byte
+	if isCompressibleChunk(file) {
+		gz = compressGzipBytes(data)
+	}
+	chunk := &cachedChunk{
+		data:        data,
+		gzip:        gz,
+		contentType: chunkContentType(file),
+	}
+	if o.chunks != nil {
+		o.chunks.Add(cacheKey, chunk, chunkCacheTTL)
+	}
+	return chunk, nil
 }
 
 func compressGzipBytes(raw []byte) []byte {
@@ -373,12 +539,16 @@ func (o *OrganizationAddons) handler() http.Handler {
 			return
 		}
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, OrganizationAddonsPrefix), "/")
-		if len(parts) != 4 || parts[3] != addonScript ||
+		if len(parts) != 4 ||
 			len(validation.IsDNS1123Label(parts[0])) > 0 || len(validation.IsDNS1123Label(parts[1])) > 0 {
 			http.NotFound(w, r)
 			return
 		}
-		org, name, grant := parts[0], parts[1], parts[2]
+		org, name, grant, file := parts[0], parts[1], parts[2], parts[3]
+		if file != addonScript && !validChunkFilename(file) {
+			http.NotFound(w, r)
+			return
+		}
 		logger := klog.FromContext(r.Context()).WithValues("organization", org, "addon", name)
 		digest, ok, err := o.verifyGrant(r.Context(), org, name, grant)
 		if err != nil {
@@ -390,32 +560,67 @@ func (o *OrganizationAddons) handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		// Read now, not remembered: what is served is the add-on's current
-		// main.js, and only if it is the granted build.
-		bundle, err := o.bundle(r.Context(), org, name, false)
+		if file == addonScript {
+			// Read now (with conditional If-None-Match): what is served is the
+			// add-on's current main.js, and only if it is the granted build.
+			bundle, err := o.bundle(r.Context(), org, name, false)
+			if err != nil {
+				logger.Error(err, "Reading an add-on's micro-frontend")
+				http.Error(w, "the add-on's UI is unavailable", http.StatusBadGateway)
+				return
+			}
+			// A build other than the granted one is not what the caller may run.
+			if bundle == nil || bundle.Digest != digest {
+				http.NotFound(w, r)
+				return
+			}
+			serveOrganizationAsset(w, r, addonScript, "text/javascript; charset=utf-8", bundle.Script, bundle.ScriptGzip)
+			return
+		}
+		// Sibling chunk: reuse the active bundle manifest and verify the fetched
+		// bytes match the manifest's pinned sha384 digest.
+		bundle, err := o.bundle(r.Context(), org, name, true)
 		if err != nil {
 			logger.Error(err, "Reading an add-on's micro-frontend")
 			http.Error(w, "the add-on's UI is unavailable", http.StatusBadGateway)
 			return
 		}
-		// A build other than the granted one is not what the caller may run.
 		if bundle == nil || bundle.Digest != digest {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		// The address is the grant: nothing is to keep it, or the bytes.
-		w.Header().Set("Cache-Control", "no-store")
-		// Only the console's own document loads it.
-		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-		if r.Method == http.MethodGet && r.Header.Get("Range") == "" && requestAcceptsGzip(r) && len(bundle.ScriptGzip) > 0 {
-			w.Header().Set("Vary", "Accept-Encoding")
-			w.Header().Set("Content-Encoding", "gzip")
-			w.Header().Set("Content-Length", strconv.Itoa(len(bundle.ScriptGzip)))
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(bundle.ScriptGzip)
+		expectedDigest, listed := bundle.Chunks[file]
+		if !listed {
+			http.NotFound(w, r)
 			return
 		}
-		http.ServeContent(w, r, addonScript, time.Time{}, bytes.NewReader(bundle.Script))
+		chunk, err := o.readVerifiedChunk(r.Context(), org, name, file, expectedDigest)
+		if err != nil {
+			logger.Error(err, "Reading an add-on's micro-frontend chunk", "file", file)
+			http.Error(w, "the add-on's UI is unavailable", http.StatusBadGateway)
+			return
+		}
+		if chunk == nil {
+			http.NotFound(w, r)
+			return
+		}
+		serveOrganizationAsset(w, r, file, chunk.contentType, chunk.data, chunk.gzip)
 	})
+}
+
+func serveOrganizationAsset(w http.ResponseWriter, r *http.Request, name, contentType string, raw, gz []byte) {
+	w.Header().Set("Content-Type", contentType)
+	// The address is the grant: nothing is to keep it, or the bytes.
+	w.Header().Set("Cache-Control", "no-store")
+	// Only the console's own document loads it.
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && requestAcceptsGzip(r) && len(gz) > 0 {
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(gz)
+		return
+	}
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(raw))
 }

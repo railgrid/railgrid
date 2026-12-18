@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -295,5 +296,150 @@ func TestOrganizationAddonETagRevalidationAndGzip(t *testing.T) {
 	b3, err := addons.Bundle(ctx, "o1", "addon-1")
 	if err != nil || b3 == nil || b3.Digest == b1.Digest {
 		t.Fatalf("rebuilt bundle: %+v %v", b3, err)
+	}
+}
+
+func TestOrganizationAddonSiblingChunks(t *testing.T) {
+	t.Parallel()
+	chunkJS := strings.Repeat("export const v = 1;\n", 40)
+	coverWebp := []byte("RIFF\x00\x00\x00\x00WEBP")
+	manifest, _ := json.Marshal(map[string]string{
+		"chunk-1.js": ScriptDigest([]byte(chunkJS)),
+		"cover.webp": ScriptDigest(coverWebp),
+	})
+	mainScript := fmt.Sprintf("/* railgrid-ui-chunks:%s */\nconsole.log('boot');", manifest)
+
+	var (
+		mu        sync.Mutex
+		filesMap  = map[string][]byte{"main.js": []byte(mainScript), "chunk-1.js": []byte(chunkJS), "cover.webp": coverWebp, "evil.js": []byte("evil()"), "evil.html": []byte("<h1>x</h1>")}
+		chunkHits = map[string]int{}
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		prefix := "/clusters/root:o1:addon-1/apis/widgets.example.com/v1/ui/"
+		if !strings.HasPrefix(r.URL.Path, prefix) {
+			http.NotFound(w, r)
+			return
+		}
+		file := strings.TrimPrefix(r.URL.Path, prefix)
+		data, ok := filesMap[file]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		chunkHits[file]++
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(srv.Close)
+
+	files := func(_ context.Context, org, name string) (*AddonUIFiles, error) {
+		if org != "o1" || name != "addon-1" {
+			return nil, nil
+		}
+		base, err := url.Parse(srv.URL + "/clusters/root:o1:addon-1/apis/widgets.example.com/v1/ui")
+		if err != nil {
+			return nil, err
+		}
+		return &AddonUIFiles{URL: base, Transport: http.DefaultTransport}, nil
+	}
+
+	addons := NewOrganizationAddons(files, staticKey)
+	now := time.Unix(1_800_000_000, 0)
+	addons.now = func() time.Time { return now }
+	handler, err := New(Options{DevURL: "http://127.0.0.1:1", OrganizationAddons: addons})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	bundle, err := addons.Bundle(ctx, "o1", "addon-1")
+	if err != nil || bundle == nil {
+		t.Fatalf("bundle: %+v %v", bundle, err)
+	}
+	mainPath, err := addons.ScriptPath(ctx, "o1", "addon-1", bundle.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantDir := strings.TrimSuffix(mainPath, "main.js")
+
+	// 1. Listed JS chunk returns 200 with gzip and caches verified chunk across repeated requests.
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "http://kcp"+grantDir+"chunk-1.js", nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") ||
+			rec.Header().Get("Content-Encoding") != "gzip" || rec.Header().Get("Cache-Control") != "no-store" ||
+			rec.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" {
+			t.Fatalf("chunk-1.js attempt %d: %d headers=%v", i, rec.Code, rec.Header())
+		}
+		gr, err := gzip.NewReader(rec.Body)
+		if err != nil {
+			t.Fatalf("gzip reader: %v", err)
+		}
+		body, err := io.ReadAll(gr)
+		_ = gr.Close()
+		if err != nil || string(body) != chunkJS {
+			t.Fatalf("chunk-1.js body mismatch: %v", err)
+		}
+	}
+	mu.Lock()
+	if hits := chunkHits["chunk-1.js"]; hits != 1 {
+		t.Fatalf("chunk-1.js upstream hits=%d, want 1 (cached by digest)", hits)
+	}
+	mu.Unlock()
+
+	// 2. Listed WebP asset returns 200 with image/webp.
+	recWebp := httptest.NewRecorder()
+	handler.ServeHTTP(recWebp, httptest.NewRequest(http.MethodGet, "http://kcp"+grantDir+"cover.webp", nil))
+	if recWebp.Code != http.StatusOK || recWebp.Header().Get("Content-Type") != "image/webp" || recWebp.Body.String() != string(coverWebp) {
+		t.Fatalf("cover.webp: %d ct=%q body=%q", recWebp.Code, recWebp.Header().Get("Content-Type"), recWebp.Body.String())
+	}
+
+	// 3. Unlisted file or disallowed extension returns 404.
+	for _, blocked := range []string{"evil.js", "evil.html", "missing.js"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://kcp"+grantDir+blocked, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s: %d, want 404", blocked, rec.Code)
+		}
+	}
+
+	// 4. Tampered chunk bytes (sha384 mismatch) return 404.
+	badManifest, _ := json.Marshal(map[string]string{
+		"tampered.js": ScriptDigest([]byte("expected bytes")),
+	})
+	tamperedMain := fmt.Sprintf("/* railgrid-ui-chunks:%s */\nconsole.log('boot2');", badManifest)
+	mu.Lock()
+	filesMap["main.js"] = []byte(tamperedMain)
+	filesMap["tampered.js"] = []byte("tampered bytes!")
+	mu.Unlock()
+	now = now.Add(addonBundleTTL + time.Second)
+	b2, err := addons.Bundle(ctx, "o1", "addon-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPath, _ := addons.ScriptPath(ctx, "o1", "addon-1", b2.Digest)
+	newGrantDir := strings.TrimSuffix(newPath, "main.js")
+	recTampered := httptest.NewRecorder()
+	handler.ServeHTTP(recTampered, httptest.NewRequest(http.MethodGet, "http://kcp"+newGrantDir+"tampered.js", nil))
+	if recTampered.Code != http.StatusNotFound {
+		t.Fatalf("tampered chunk: %d, want 404", recTampered.Code)
+	}
+
+	// 5. Old grant's chunk returns 404 after main.js rebuild.
+	recOldGrant := httptest.NewRecorder()
+	handler.ServeHTTP(recOldGrant, httptest.NewRequest(http.MethodGet, "http://kcp"+grantDir+"chunk-1.js", nil))
+	if recOldGrant.Code != http.StatusNotFound {
+		t.Fatalf("old grant chunk after rebuild: %d, want 404", recOldGrant.Code)
+	}
+
+	// 6. Expired grant's chunk returns 404.
+	now = now.Add(addonScriptGrantTTL + time.Second)
+	recExpired := httptest.NewRecorder()
+	handler.ServeHTTP(recExpired, httptest.NewRequest(http.MethodGet, "http://kcp"+newGrantDir+"tampered.js", nil))
+	if recExpired.Code != http.StatusNotFound {
+		t.Fatalf("expired grant chunk: %d, want 404", recExpired.Code)
 	}
 }
