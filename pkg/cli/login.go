@@ -115,22 +115,21 @@ func login(ctx context.Context, out io.Writer, session *Session, opts loginOptio
 		return errors.New("--device and --token cannot be used together")
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
+	transport := &http.Transport{
 		Proxy:           http.ProxyFromEnvironment,
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: opts.insecure}, //nolint:gosec // a development flag, off by default
-	}}
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Timeout: 30 * time.Second, Transport: transport}
 
 	var response tenancyv1alpha1.LoginResponse
-	var ack, cleanup func()
+	var ack func()
 	var err error
 	switch {
 	case opts.token != "":
 		response, err = tokenLogin(ctx, client, opts)
 	case opts.device:
-		response, ack, cleanup, err = deviceLogin(ctx, out, opts)
-		if cleanup != nil {
-			defer cleanup()
-		}
+		response, ack, err = deviceLogin(ctx, out, client, opts)
 	default:
 		response, err = browserLogin(ctx, out, client, opts)
 	}

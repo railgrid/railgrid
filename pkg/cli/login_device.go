@@ -21,7 +21,6 @@ import (
 	"crypto/ecdh"
 	"crypto/hpke"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -53,79 +52,63 @@ func waitTimer(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func deviceLogin(ctx context.Context, out io.Writer, opts loginOptions) (tenancyv1alpha1.LoginResponse, func(), func(), error) {
+func deviceLogin(ctx context.Context, out io.Writer, client *http.Client, opts loginOptions) (tenancyv1alpha1.LoginResponse, func(), error) {
 	var none tenancyv1alpha1.LoginResponse
 	if !strings.HasPrefix(opts.server, "https://") {
-		return none, nil, nil, fmt.Errorf("device sign-in requires an HTTPS server URL")
+		return none, nil, fmt.Errorf("device sign-in requires an HTTPS server URL")
 	}
 	serverURL, err := url.Parse(opts.server)
 	if err != nil || serverURL.Hostname() == "" {
-		return none, nil, nil, fmt.Errorf("invalid server URL %q", opts.server)
+		return none, nil, fmt.Errorf("invalid server URL %q", opts.server)
 	}
 
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if opts.insecure {
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // explicit CLI flag
-	}
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   15 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
+	deviceClient := *client
+	deviceClient.Timeout = 15 * time.Second
+	deviceClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		transport.CloseIdleConnections()
-		return none, nil, nil, fmt.Errorf("generating device sign-in key: %w", err)
+		return none, nil, fmt.Errorf("generating device sign-in key: %w", err)
 	}
 	recipient, err := hpke.NewDHKEMPrivateKey(key)
 	if err != nil {
-		transport.CloseIdleConnections()
-		return none, nil, nil, fmt.Errorf("preparing device sign-in key: %w", err)
+		return none, nil, fmt.Errorf("preparing device sign-in key: %w", err)
 	}
 
 	form := url.Values{"recipient_key": {base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())}}
-	status, _, body, err := deviceLoginPOST(ctx, client, opts.server+pathDeviceStart, form)
+	status, _, body, err := deviceLoginPOST(ctx, &deviceClient, opts.server+pathDeviceStart, form)
 	switch {
 	case err != nil:
-		transport.CloseIdleConnections()
-		return none, nil, nil, fmt.Errorf("starting device sign-in: %w", err)
+		return none, nil, fmt.Errorf("starting device sign-in: %w", err)
 	case status == http.StatusNotFound:
-		transport.CloseIdleConnections()
-		return none, nil, nil, fmt.Errorf("%s does not support device sign-in; update the server or run login without --device", opts.server)
+		return none, nil, fmt.Errorf("%s does not support device sign-in; update the server or run login without --device", opts.server)
 	case status != http.StatusOK:
-		transport.CloseIdleConnections()
-		return none, nil, nil, fmt.Errorf("starting device sign-in: server returned HTTP %d", status)
+		return none, nil, fmt.Errorf("starting device sign-in: server returned HTTP %d", status)
 	}
 
 	var device oauth2.DeviceAuthResponse
 	if err := json.Unmarshal(body, &device); err != nil {
-		transport.CloseIdleConnections()
-		return none, nil, nil, fmt.Errorf("decoding device sign-in response: %w", err)
+		return none, nil, fmt.Errorf("decoding device sign-in response: %w", err)
 	}
 	if device.DeviceCode == "" || device.UserCode == "" || device.VerificationURI == "" || device.Expiry.IsZero() || device.Interval < 0 || device.Interval > 60 {
-		transport.CloseIdleConnections()
-		return none, nil, nil, fmt.Errorf("server returned an invalid device sign-in response")
+		return none, nil, fmt.Errorf("server returned an invalid device sign-in response")
 	}
 	if err := validateDeviceDisplayValues(serverURL, device.VerificationURI, device.UserCode); err != nil {
-		transport.CloseIdleConnections()
-		return none, nil, nil, err
+		return none, nil, err
 	}
 
 	_, _ = fmt.Fprintf(out, "Open %s in your browser and enter code %s.\nWaiting for sign-in approval…\n", device.VerificationURI, device.UserCode)
 
 	pollCtx, cancel := context.WithDeadline(ctx, device.Expiry)
 	defer cancel()
-	response, err := pollDeviceLogin(pollCtx, client, opts.server, device, recipient)
+	response, err := pollDeviceLogin(pollCtx, &deviceClient, opts.server, device, recipient)
 	if errors.Is(err, context.DeadlineExceeded) {
-		transport.CloseIdleConnections()
-		return none, nil, nil, fmt.Errorf("device sign-in expired; run railgrid login --device again")
+		return none, nil, fmt.Errorf("device sign-in expired; run railgrid login --device again")
 	}
 	if err != nil {
-		transport.CloseIdleConnections()
-		return none, nil, nil, fmt.Errorf("waiting for device sign-in: %w", err)
+		return none, nil, fmt.Errorf("waiting for device sign-in: %w", err)
 	}
 
 	// Acknowledge only after the caller finishes saving the session and kubeconfig.
@@ -133,12 +116,12 @@ func deviceLogin(ctx context.Context, out io.Writer, opts loginOptions) (tenancy
 	ack := func() {
 		ackCtx, cancelAck := context.WithTimeout(ctx, 2*time.Second)
 		defer cancelAck()
-		_, _, _, _ = deviceLoginPOST(ackCtx, client, opts.server+pathDeviceAck, url.Values{
+		_, _, _, _ = deviceLoginPOST(ackCtx, &deviceClient, opts.server+pathDeviceAck, url.Values{
 			"device_code": {device.DeviceCode},
 			"ack_nonce":   {response.AckNonce},
 		})
 	}
-	return response.LoginResponse, ack, transport.CloseIdleConnections, nil
+	return response.LoginResponse, ack, nil
 }
 
 func validateDeviceDisplayValues(serverURL *url.URL, verificationURI, userCode string) error {

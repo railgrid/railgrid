@@ -102,34 +102,6 @@ func (s *Store) unavailableErr() error {
 	return nil
 }
 
-// Put writes value under key, replacing any existing entry, and stamps the
-// expiry the reader enforces.
-func (s *Store) Put(ctx context.Context, key string, value []byte, expiresAt time.Time) error {
-	if err := s.unavailableErr(); err != nil {
-		return err
-	}
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      s.objectName(key),
-			Namespace: s.namespace,
-			Labels:    map[string]string{LabelKind: s.kind},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			dataKeyValue:     value,
-			dataKeyExpiresAt: []byte(expiresAt.UTC().Format(time.RFC3339Nano)),
-		},
-	}
-	_, err := s.client.CoreV1().Secrets(s.namespace).Create(ctx, secret, metav1.CreateOptions{})
-	if apierrors.IsAlreadyExists(err) {
-		_, err = s.client.CoreV1().Secrets(s.namespace).Update(ctx, secret, metav1.UpdateOptions{})
-	}
-	if err != nil {
-		return fmt.Errorf("sharedstore: writing %s entry: %w", s.kind, err)
-	}
-	return nil
-}
-
 // CreateIfAbsent atomically creates value under key. The Kubernetes API's
 // Create operation is the cross-replica compare-and-set: exactly one caller
 // can claim a key, while all others observe AlreadyExists.

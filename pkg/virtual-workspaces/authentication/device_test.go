@@ -573,34 +573,71 @@ func TestDeviceRateLimits(t *testing.T) {
 	router := mux.NewRouter()
 	h.RegisterRoutes(router)
 
-	for i := 0; i <= deviceStartsPerMinute; i++ {
+	startFrom := func(remoteAddr string) int {
 		req := httptest.NewRequest(http.MethodPost, PathDeviceStart, nil)
-		req.RemoteAddr = "198.51.100.10:1234"
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		want := http.StatusBadRequest
-		if i == deviceStartsPerMinute {
-			want = http.StatusTooManyRequests
-		}
-		if w.Code != want {
-			t.Fatalf("device start %d = HTTP %d, want %d", i, w.Code, want)
-		}
-	}
-
-	poll := func() int {
-		req := httptest.NewRequest(http.MethodPost, PathDevicePoll, nil)
-		req.RemoteAddr = "198.51.100.11:1234"
+		req.RemoteAddr = remoteAddr
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		return w.Code
 	}
-	for range deviceRequestsPerMinute {
-		if status := poll(); status != http.StatusBadRequest {
-			t.Fatalf("invalid device poll = HTTP %d, want 400", status)
+
+	// Single IPv4 hits its 6/min cap on the 7th request.
+	for i := 0; i <= deviceStartsPerMinute; i++ {
+		want := http.StatusBadRequest
+		if i == deviceStartsPerMinute {
+			want = http.StatusTooManyRequests
+		}
+		if got := startFrom("198.51.100.10:1234"); got != want {
+			t.Fatalf("device start %d = HTTP %d, want %d", i, got, want)
 		}
 	}
-	if status := poll(); status != http.StatusTooManyRequests {
-		t.Fatalf("device poll above budget = HTTP %d, want 429", status)
+
+	// Excess requests from an already-throttled client must not drain the global budget.
+	for range deviceGlobalStartsPerMinute {
+		if got := startFrom("198.51.100.10:1234"); got != http.StatusTooManyRequests {
+			t.Fatalf("throttled client start = HTTP %d, want 429", got)
+		}
+	}
+
+	// Rotating IPv6 addresses within one /64 share a single 6/min bucket.
+	for i := 0; i <= deviceStartsPerMinute; i++ {
+		want := http.StatusBadRequest
+		if i == deviceStartsPerMinute {
+			want = http.StatusTooManyRequests
+		}
+		addr := fmt.Sprintf("[2001:db8:abcd:1234::%d]:1234", i+1)
+		if got := startFrom(addr); got != want {
+			t.Fatalf("ipv6 /64 device start %d (%s) = HTTP %d, want %d", i, addr, got, want)
+		}
+	}
+
+	// Distinct clients exhaust the remaining global budget (60 - 6 - 6 = 48).
+	remaining := deviceGlobalStartsPerMinute - 2*deviceStartsPerMinute
+	for i := range remaining {
+		addr := fmt.Sprintf("203.0.113.%d:1234", i+1)
+		if got := startFrom(addr); got != http.StatusBadRequest {
+			t.Fatalf("global budget start %d (%s) = HTTP %d, want 400", i, addr, got)
+		}
+	}
+	if got := startFrom("192.0.2.99:1234"); got != http.StatusTooManyRequests {
+		t.Fatalf("device start past global budget = HTTP %d, want 429", got)
+	}
+
+	poll := func(remoteAddr string) int {
+		req := httptest.NewRequest(http.MethodPost, PathDevicePoll, nil)
+		req.RemoteAddr = remoteAddr
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w.Code
+	}
+	for i := range deviceRequestsPerMinute {
+		addr := fmt.Sprintf("[2001:db8:9999:1::%d]:1234", i+1)
+		if status := poll(addr); status != http.StatusBadRequest {
+			t.Fatalf("invalid device poll %d (%s) = HTTP %d, want 400", i, addr, status)
+		}
+	}
+	if status := poll("[2001:db8:9999:1::ffff]:1234"); status != http.StatusTooManyRequests {
+		t.Fatalf("device poll above ipv6 /64 budget = HTTP %d, want 429", status)
 	}
 }
 

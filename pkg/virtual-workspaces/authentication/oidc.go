@@ -52,14 +52,15 @@ type Handler struct {
 	railgridClient tenancyclient.TenantsV1alpha1Interface
 	// hubExternalURL is the hub's public address, the origin a console
 	// callback must be on; apiURL is kcp's, what kubeconfigs point at.
-	hubExternalURL     string
-	apiURL             string
-	devMode            bool
-	logger             klog.Logger
-	trustedProxies     []netip.Prefix
-	deviceStore        DeviceStore
-	deviceLimiter      *ratelimit.IPRateLimiter
-	deviceStartLimiter *ratelimit.IPRateLimiter
+	hubExternalURL           string
+	apiURL                   string
+	devMode                  bool
+	logger                   klog.Logger
+	trustedProxies           []netip.Prefix
+	deviceStore              DeviceStore
+	deviceLimiter            *ratelimit.IPRateLimiter
+	deviceStartLimiter       *ratelimit.IPRateLimiter
+	deviceGlobalStartLimiter *ratelimit.IPRateLimiter
 }
 
 // NewHandler creates a new OIDC auth handler.
@@ -450,11 +451,11 @@ func (h *Handler) RegisterRoutes(router *mux.Router) {
 	if h.deviceLoginEnabled() {
 		h.registerDeviceLoginLimits()
 		sameOrigin := http.NewCrossOriginProtection()
-		router.Handle(PathDeviceStart, sameOrigin.Handler(h.deviceStartLimiter.Middleware(h.startDeviceLogin))).Methods(http.MethodPost)
+		router.Handle(PathDeviceStart, sameOrigin.Handler(h.deviceRateLimitMiddleware(h.deviceStartLimiter, h.deviceGlobalStartLimiter, h.startDeviceLogin))).Methods(http.MethodPost)
 		router.HandleFunc(PathDeviceVerify, h.showDeviceCodePage).Methods(http.MethodGet)
-		router.Handle(PathDeviceVerify, sameOrigin.Handler(h.deviceLimiter.Middleware(h.approveDeviceLogin))).Methods(http.MethodPost)
-		router.Handle(PathDevicePoll, sameOrigin.Handler(h.deviceLimiter.Middleware(h.pollDeviceLogin))).Methods(http.MethodPost)
-		router.Handle(PathDeviceAck, sameOrigin.Handler(h.deviceLimiter.Middleware(h.ackDeviceLogin))).Methods(http.MethodPost)
+		router.Handle(PathDeviceVerify, sameOrigin.Handler(h.deviceRateLimitMiddleware(h.deviceLimiter, nil, h.approveDeviceLogin))).Methods(http.MethodPost)
+		router.Handle(PathDevicePoll, sameOrigin.Handler(h.deviceRateLimitMiddleware(h.deviceLimiter, nil, h.pollDeviceLogin))).Methods(http.MethodPost)
+		router.Handle(PathDeviceAck, sameOrigin.Handler(h.deviceRateLimitMiddleware(h.deviceLimiter, nil, h.ackDeviceLogin))).Methods(http.MethodPost)
 	}
 }
 
@@ -462,12 +463,6 @@ func (h *Handler) RegisterRoutes(router *mux.Router) {
 // proxies whose X-Forwarded-For may be believed.
 func (h *Handler) SetTrustedProxies(prefixes []netip.Prefix) {
 	h.trustedProxies = prefixes
-	if h.deviceLimiter != nil {
-		h.deviceLimiter.SetTrustedProxies(prefixes)
-	}
-	if h.deviceStartLimiter != nil {
-		h.deviceStartLimiter.SetTrustedProxies(prefixes)
-	}
 }
 
 // oidcIdentity is the part of a verified ID token that seedUser binds to a

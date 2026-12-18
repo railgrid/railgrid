@@ -46,11 +46,12 @@ import (
 )
 
 const (
-	deviceLoginTTL          = 10 * time.Minute
-	devicePollInterval      = 5
-	deviceStatePrefix       = "device."
-	deviceRequestsPerMinute = 120
-	deviceStartsPerMinute   = 6
+	deviceLoginTTL              = 10 * time.Minute
+	devicePollInterval          = 5
+	deviceStatePrefix           = "device."
+	deviceRequestsPerMinute     = 120
+	deviceStartsPerMinute       = 6
+	deviceGlobalStartsPerMinute = 60
 )
 
 var deviceUserCodes = base32.NewEncoding("ABCDEFGHJKLMNPQRSTUVWXYZ23456789").WithPadding(base32.NoPadding)
@@ -100,9 +101,38 @@ func (h *Handler) deviceLoginEnabled() bool {
 
 func (h *Handler) registerDeviceLoginLimits() {
 	h.deviceLimiter = ratelimit.NewIPRateLimiter(time.Minute/deviceRequestsPerMinute, deviceRequestsPerMinute)
-	h.deviceLimiter.SetTrustedProxies(h.trustedProxies)
 	h.deviceStartLimiter = ratelimit.NewIPRateLimiter(time.Minute/deviceStartsPerMinute, deviceStartsPerMinute)
-	h.deviceStartLimiter.SetTrustedProxies(h.trustedProxies)
+	h.deviceGlobalStartLimiter = ratelimit.NewIPRateLimiter(time.Minute/deviceGlobalStartsPerMinute, deviceGlobalStartsPerMinute)
+}
+
+func deviceRateLimitKey(r *http.Request, trusted []netip.Prefix) string {
+	clientIP := ratelimit.ClientIP(r, trusted)
+	addr, err := netip.ParseAddr(clientIP)
+	if err != nil {
+		return clientIP
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
+}
+
+func (h *Handler) deviceRateLimitMiddleware(perClient, global *ratelimit.IPRateLimiter, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key := deviceRateLimitKey(r, h.trustedProxies)
+		if !perClient.Allow(key) {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "rate limit exceeded - too many requests", http.StatusTooManyRequests)
+			return
+		}
+		if global != nil && !global.Allow("global") {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "rate limit exceeded - too many requests", http.StatusTooManyRequests)
+			return
+		}
+		next(w, r)
+	}
 }
 
 func deviceRequesterNetwork(r *http.Request, trusted []netip.Prefix) string {

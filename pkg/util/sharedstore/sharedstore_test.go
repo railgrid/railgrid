@@ -46,13 +46,16 @@ func newTestStore(t *testing.T, clientset *kubefake.Clientset, now *time.Time) *
 	return store
 }
 
-func TestPutGetRoundTrip(t *testing.T) {
+func TestCreateGetRoundTrip(t *testing.T) {
 	now := time.Unix(1000, 0)
 	store := newTestStore(t, kubefake.NewClientset(), &now)
 	ctx := context.Background()
 
-	if err := store.Put(ctx, "handle-1", []byte("payload"), now.Add(time.Hour)); err != nil {
-		t.Fatalf("put: %v", err)
+	if created, err := store.CreateIfAbsent(ctx, "handle-1", []byte("payload"), now.Add(time.Hour)); err != nil || !created {
+		t.Fatalf("create: created=%v err=%v", created, err)
+	}
+	if created, err := store.CreateIfAbsent(ctx, "handle-1", []byte("other"), now.Add(time.Hour)); err != nil || created {
+		t.Fatalf("duplicate create: created=%v err=%v, want false, nil", created, err)
 	}
 	got, err := store.Get(ctx, "handle-1")
 	if err != nil {
@@ -72,8 +75,8 @@ func TestEntryIsVisibleToAnotherReplica(t *testing.T) {
 	replicaB := newTestStore(t, clientset, &now)
 	ctx := context.Background()
 
-	if err := replicaA.Put(ctx, "handle-1", []byte("payload"), now.Add(time.Hour)); err != nil {
-		t.Fatalf("put on replica A: %v", err)
+	if created, err := replicaA.CreateIfAbsent(ctx, "handle-1", []byte("payload"), now.Add(time.Hour)); err != nil || !created {
+		t.Fatalf("create on replica A: created=%v err=%v", created, err)
 	}
 	got, err := replicaB.Get(ctx, "handle-1")
 	if err != nil {
@@ -99,8 +102,8 @@ func TestExpiredEntryIsRefusedAndRemoved(t *testing.T) {
 	store := newTestStore(t, clientset, &now)
 	ctx := context.Background()
 
-	if err := store.Put(ctx, "handle-1", []byte("payload"), now.Add(time.Minute)); err != nil {
-		t.Fatalf("put: %v", err)
+	if created, err := store.CreateIfAbsent(ctx, "handle-1", []byte("payload"), now.Add(time.Minute)); err != nil || !created {
+		t.Fatalf("create: created=%v err=%v", created, err)
 	}
 	now = now.Add(2 * time.Minute)
 
@@ -125,8 +128,8 @@ func TestTakeRedeemsOnceAcrossReplicas(t *testing.T) {
 	replicaB := newTestStore(t, clientset, &now)
 	ctx := context.Background()
 
-	if err := replicaA.Put(ctx, "code-1", []byte("grant"), now.Add(time.Minute)); err != nil {
-		t.Fatalf("put: %v", err)
+	if created, err := replicaA.CreateIfAbsent(ctx, "code-1", []byte("grant"), now.Add(time.Minute)); err != nil || !created {
+		t.Fatalf("create: created=%v err=%v", created, err)
 	}
 	got, err := replicaB.Take(ctx, "code-1")
 	if err != nil {
@@ -145,8 +148,8 @@ func TestTakeRefusesExpiredEntry(t *testing.T) {
 	store := newTestStore(t, kubefake.NewClientset(), &now)
 	ctx := context.Background()
 
-	if err := store.Put(ctx, "code-1", []byte("grant"), now.Add(time.Minute)); err != nil {
-		t.Fatalf("put: %v", err)
+	if created, err := store.CreateIfAbsent(ctx, "code-1", []byte("grant"), now.Add(time.Minute)); err != nil || !created {
+		t.Fatalf("create: created=%v err=%v", created, err)
 	}
 	now = now.Add(2 * time.Minute)
 	if _, err := store.Take(ctx, "code-1"); !errors.Is(err, ErrNotFound) {
@@ -159,8 +162,8 @@ func TestDeleteIsIdempotent(t *testing.T) {
 	store := newTestStore(t, kubefake.NewClientset(), &now)
 	ctx := context.Background()
 
-	if err := store.Put(ctx, "handle-1", []byte("payload"), now.Add(time.Hour)); err != nil {
-		t.Fatalf("put: %v", err)
+	if created, err := store.CreateIfAbsent(ctx, "handle-1", []byte("payload"), now.Add(time.Hour)); err != nil || !created {
+		t.Fatalf("create: created=%v err=%v", created, err)
 	}
 	for i := range 2 {
 		if err := store.Delete(ctx, "handle-1"); err != nil {
@@ -179,14 +182,14 @@ func TestGCRemovesOnlyExpiredEntriesOfItsKind(t *testing.T) {
 	other := &Store{client: clientset, namespace: testNamespace, kind: "other-kind", now: func() time.Time { return now }}
 	ctx := context.Background()
 
-	if err := store.Put(ctx, "stale", []byte("a"), now.Add(time.Minute)); err != nil {
-		t.Fatalf("put stale: %v", err)
+	if created, err := store.CreateIfAbsent(ctx, "stale", []byte("a"), now.Add(time.Minute)); err != nil || !created {
+		t.Fatalf("create stale: created=%v err=%v", created, err)
 	}
-	if err := store.Put(ctx, "live", []byte("b"), now.Add(time.Hour)); err != nil {
-		t.Fatalf("put live: %v", err)
+	if created, err := store.CreateIfAbsent(ctx, "live", []byte("b"), now.Add(time.Hour)); err != nil || !created {
+		t.Fatalf("create live: created=%v err=%v", created, err)
 	}
-	if err := other.Put(ctx, "stale", []byte("c"), now.Add(time.Minute)); err != nil {
-		t.Fatalf("put other: %v", err)
+	if created, err := other.CreateIfAbsent(ctx, "stale", []byte("c"), now.Add(time.Minute)); err != nil || !created {
+		t.Fatalf("create other: created=%v err=%v", created, err)
 	}
 
 	now = now.Add(2 * time.Minute)
@@ -239,8 +242,8 @@ func TestTakeYieldsNothingWhenAnotherReplicaWinsTheDelete(t *testing.T) {
 	store := newTestStore(t, clientset, &now)
 	ctx := context.Background()
 
-	if err := store.Put(ctx, "code-1", []byte("grant"), now.Add(time.Minute)); err != nil {
-		t.Fatalf("put: %v", err)
+	if created, err := store.CreateIfAbsent(ctx, "code-1", []byte("grant"), now.Add(time.Minute)); err != nil || !created {
+		t.Fatalf("create: created=%v err=%v", created, err)
 	}
 	clientset.PrependReactor("delete", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewConflict(
@@ -299,9 +302,6 @@ func TestUnavailableStoreReturnsErrorWithoutPanicking(t *testing.T) {
 		{"zero-value store", &Store{kind: "empty"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.store.Put(ctx, "k", []byte("v"), expires); err == nil {
-				t.Fatal("Put: expected error")
-			}
 			if ok, err := tc.store.CreateIfAbsent(ctx, "k", []byte("v"), expires); ok || err == nil {
 				t.Fatalf("CreateIfAbsent: ok=%v err=%v", ok, err)
 			}
@@ -330,11 +330,11 @@ func TestGCDoesNotCountConflictedOrMissingDeletes(t *testing.T) {
 	store := newTestStore(t, clientset, &now)
 	ctx := context.Background()
 
-	if err := store.Put(ctx, "k1", []byte("a"), now.Add(time.Minute)); err != nil {
-		t.Fatal(err)
+	if created, err := store.CreateIfAbsent(ctx, "k1", []byte("a"), now.Add(time.Minute)); err != nil || !created {
+		t.Fatalf("create k1: created=%v err=%v", created, err)
 	}
-	if err := store.Put(ctx, "k2", []byte("b"), now.Add(time.Minute)); err != nil {
-		t.Fatal(err)
+	if created, err := store.CreateIfAbsent(ctx, "k2", []byte("b"), now.Add(time.Minute)); err != nil || !created {
+		t.Fatalf("create k2: created=%v err=%v", created, err)
 	}
 	now = now.Add(2 * time.Minute)
 
