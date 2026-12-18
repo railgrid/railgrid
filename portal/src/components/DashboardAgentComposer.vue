@@ -87,50 +87,17 @@ const input = ref<InstanceType<typeof AIConversationComposer> | null>(null)
 const draft = ref('')
 const contentParts = ref<AgentKitComposerPart[]>([])
 const selectedSkills = ref<AgentKitSkill[]>([])
-interface WorkspaceModelItem {
-  metadata: { name: string }
-  spec?: {
-    displayName?: string
-    providerRef?: { name?: string }
-    model?: string
-    reasoningEffort?: string
-  }
-}
-
-interface WorkspaceModelProviderItem {
-  metadata: { name: string }
-  spec?: { type?: string }
-}
-
-interface WorkspaceEdgeItem {
-  kind?: string
-  metadata?: { name?: string }
-  status?: {
-    harnesses?: Array<{
-      name?: string
-      ready?: boolean
-      models?: Array<{
-        id: string
-        displayName?: string
-        reasoningEfforts?: string[]
-        defaultReasoningEffort?: string
-      }>
-    }>
-  }
-}
-
 const enabledSkills = ref<AgentKitSkill[]>([])
 const skillsSupported = ref(true)
-const workspaceModels = ref<WorkspaceModelItem[]>([])
-const workspaceModelProviders = ref<WorkspaceModelProviderItem[]>([])
-const workspaceEdges = ref<WorkspaceEdgeItem[]>([])
-const modelsSettled = ref(false)
+const workspaceModels = computed(() => overlay.homeModels)
+const workspaceModelProviders = computed(() => overlay.homeModelProviders)
+const workspaceEdges = computed(() => overlay.homeEdges)
+const modelsSettled = computed(() => overlay.homeModelsScope === overlay.scope && overlay.homeModelsSettled)
 const draftModel = ref('')
 const draftReasoningEffortByModel = ref<Record<string, string>>({})
 const sending = ref(false)
 const sendError = ref('')
 let skillCatalogSerial = 0
-let modelCatalogSerial = 0
 
 watch(() => auth.isAuthenticated, authed => {
   if (authed) void auth.fetchSelf()
@@ -142,22 +109,15 @@ watch(() => overlay.scope, () => {
   selectedSkills.value = []
   draftModel.value = ''
   draftReasoningEffortByModel.value = {}
-  if (overlay.available && overlay.agentsScope !== overlay.scope && !overlay.agentsLoading) {
-    void overlay.loadAgents()
-  }
 }, { immediate: true })
-watch(() => overlay.available, available => {
-  if (available && overlay.agentsScope !== overlay.scope && !overlay.agentsLoading) {
-    void overlay.loadAgents()
-  }
-})
 
 const userName = computed(() =>
   welcomeFirstName(auth.self?.displayName, auth.self?.email || auth.user?.email))
 
 const greeting = computed(() => welcomeGreeting(userName.value))
 
-const agentsReady = computed(() => overlay.agentsScope === overlay.scope && !overlay.agentsLoading)
+const agentsReady = computed(() => overlay.agentsScope === overlay.scope && (overlay.agentsLoaded || !overlay.agentsLoading))
+const homeMenuPending = computed(() => overlay.available && (!agentsReady.value || !overlay.homeModelsAttempted))
 // Option 2 routes every Home prompt as a new thread using the remembered or first agent.
 const agent = computed(() => {
   const chosen = overlay.agent
@@ -390,75 +350,14 @@ async function loadAgentSkills(clusterName: string, agentName: string): Promise<
   }
 }
 
-async function loadWorkspaceModels(clusterName: string): Promise<void> {
-  const serial = ++modelCatalogSerial
-  if (clusterName && overlay.available && overlay.homeModelsScope === overlay.scope && overlay.homeModelsSettled) {
-    workspaceModels.value = (overlay.homeModels ?? []) as WorkspaceModelItem[]
-    workspaceModelProviders.value = (overlay.homeModelProviders ?? []) as WorkspaceModelProviderItem[]
-    workspaceEdges.value = (overlay.homeEdges ?? []) as WorkspaceEdgeItem[]
-    modelsSettled.value = true
-    return
-  }
-  modelsSettled.value = false
-  workspaceModels.value = []
-  workspaceModelProviders.value = []
-  workspaceEdges.value = []
-  if (!clusterName || !overlay.available) {
-    return
-  }
-  if (overlay.homeModelsLoading && overlay.homeModelsScope === overlay.scope) {
-    return
-  }
-  const readEdgeKind = async (resource: 'linuxservers' | 'macosservers', kind: string): Promise<WorkspaceEdgeItem[]> => {
-    try {
-      const res = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/edges.railgrid.ai/v1alpha1/${resource}`)
-      if (!res.ok) return []
-      const data = (await res.json()) as { items?: WorkspaceEdgeItem[] }
-      return Array.isArray(data.items) ? data.items.map(item => ({ ...item, kind: item.kind || kind })) : []
-    } catch {
-      return []
-    }
-  }
-  try {
-    const [[mRes, pRes], edgeLists] = await Promise.all([
-      Promise.allSettled([
-        authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/models`),
-        authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/modelproviders`),
-      ]),
-      Promise.all([
-        readEdgeKind('linuxservers', 'LinuxServer'),
-        readEdgeKind('macosservers', 'MacOSServer'),
-      ]),
-    ])
-    if (serial !== modelCatalogSerial || overlay.cluster !== clusterName || !overlay.available) return
-    if (mRes.status !== 'fulfilled' || !mRes.value.ok || pRes.status !== 'fulfilled' || !pRes.value.ok) {
-      workspaceModels.value = []
-      workspaceModelProviders.value = []
-      workspaceEdges.value = []
-      return
-    }
-    const [modelsData, providersData] = await Promise.all([
-      mRes.value.json() as Promise<{ items?: WorkspaceModelItem[] }>,
-      pRes.value.json() as Promise<{ items?: WorkspaceModelProviderItem[] }>,
-    ])
-    if (serial !== modelCatalogSerial || overlay.cluster !== clusterName || !overlay.available) return
-    workspaceModelProviders.value = Array.isArray(providersData.items) ? providersData.items : []
-    workspaceModels.value = Array.isArray(modelsData.items) ? modelsData.items : []
-    workspaceEdges.value = [...edgeLists[0], ...edgeLists[1]]
-    modelsSettled.value = true
-  } catch {
-    if (serial !== modelCatalogSerial || overlay.cluster !== clusterName || !overlay.available) return
-    workspaceModels.value = []
-    workspaceModelProviders.value = []
-    workspaceEdges.value = []
-  }
-}
-
 watch([() => overlay.cluster, agent, () => overlay.available], ([clusterName, agentName]) => {
   void loadAgentSkills(clusterName, agentName)
 }, { immediate: true })
-watch([() => overlay.cluster, () => overlay.available, () => overlay.homeModelsSettled], ([clusterName]) => {
-  void loadWorkspaceModels(clusterName)
+watch([() => overlay.scope, () => overlay.cluster, () => overlay.available], ([, clusterName, available]) => {
+  if (!available || !clusterName) return
+  if (overlay.consumeHomeWarm()) return
+  void overlay.loadAgents()
+  void overlay.loadHomeModels()
 }, { immediate: true })
 
 type WorkspaceAction = WorkspaceActionDefinition & {
@@ -558,7 +457,7 @@ async function send() {
 </script>
 
 <template>
-  <div v-if="!addons.loaded" class="dashboard-home dashboard-home__loading ambient-haze" aria-busy="true">
+  <div v-if="!addons.loaded && !addons.error" class="dashboard-home dashboard-home__loading ambient-haze" aria-busy="true">
     <svg class="dashboard-home__loading-mark ambient-haze__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <defs>
         <linearGradient id="rg-home-loading-mark" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
@@ -575,6 +474,15 @@ async function send() {
         stroke-linejoin="round"
       />
     </svg>
+  </div>
+  <div v-else-if="!addons.loaded && addons.error" class="dashboard-home dashboard-home__loading ambient-haze" role="alert" data-testid="home-catalog-error">
+    <div class="dashboard-home__error-card">
+      <p class="dashboard-home__error-title">Could not load workspace add-ons</p>
+      <p class="dashboard-home__error-detail">{{ addons.error }}</p>
+      <button type="button" class="k-btn k-btn--secondary" data-testid="home-catalog-retry" @click="void addons.retry()">
+        Retry
+      </button>
+    </div>
   </div>
   <DashboardHomeEmptyState v-else-if="!overlay.available" :user-name="userName" />
   <AIWelcomeCanvas
@@ -694,7 +602,7 @@ async function send() {
               @manage-skills="openManageSkills"
               @submit="send"
             >
-              <template v-if="showHomeUnifiedMenu || (overlay.available && (!agentsReady || !modelsSettled))" #actions>
+              <template v-if="showHomeUnifiedMenu || homeMenuPending" #actions>
                 <AIAgentModelMenu
                   v-if="showHomeUnifiedMenu"
                   :agents="homeAgentChoices"
@@ -755,6 +663,26 @@ async function send() {
 .dashboard-home__loading-mark {
   width: 36px;
   height: 36px;
+}
+.dashboard-home__error-card {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 24rem;
+  padding: 24px;
+  text-align: center;
+}
+.dashboard-home__error-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+.dashboard-home__error-detail {
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
 }
 .dashboard-home__resume-pill {
   margin-top: 1rem;

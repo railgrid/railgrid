@@ -41,6 +41,24 @@ export const useAddonsStore = defineStore('addons', () => {
     error.value = ''
   }
 
+  function commitError(orgUUID: string, workspaceUUID: string, message: string) {
+    generation++
+    scope.value = `${orgUUID}:${workspaceUUID}`
+    addons.value = []
+    loaded.value = false
+    loading.value = false
+    error.value = message || 'Could not load add-ons.'
+  }
+
+  async function retry() {
+    const sep = scope.value.indexOf(':')
+    if (sep <= 0) return
+    const orgUUID = scope.value.slice(0, sep)
+    const workspaceUUID = scope.value.slice(sep + 1)
+    if (!orgUUID || !workspaceUUID) return
+    await load(orgUUID, workspaceUUID)
+  }
+
   // load reads the catalog of a team workspace. Asking for the workspace the
   // list is already for reads it again, keeping what is shown meanwhile.
   async function load(orgUUID: string, workspaceUUID: string) {
@@ -71,5 +89,5 @@ export const useAddonsStore = defineStore('addons', () => {
     }
   }
 
-  return { addons, withPages, loading, loaded, error, scope, load, commitCatalog, clear }
+  return { addons, withPages, loading, loaded, error, scope, load, commitCatalog, commitError, retry, clear }
 })

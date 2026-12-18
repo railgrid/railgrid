@@ -124,6 +124,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   const choices = ref<Record<string, string>>({})
   const agents = ref<AgentChoice[]>([])
   const agentsScope = ref('')
+  const agentsLoaded = ref(false)
   const agentsLoading = ref(false)
   const agentsError = ref('')
   const homeModels = ref<WorkspaceModelItem[]>([])
@@ -131,6 +132,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   const homeEdges = ref<WorkspaceEdgeItem[]>([])
   const homeModelsScope = ref('')
   const homeModelsSettled = ref(false)
+  const homeModelsAttempted = ref(false)
   const homeModelsLoading = ref(false)
   const panelWidthPref = ref(readPanelWidth())
   const sidePanelWidth = ref(0)
@@ -147,18 +149,21 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   let agentsInFlight: { key: string; revision: number; promise: Promise<void> } | null = null
   let homeModelsGeneration = 0
   let homeModelsInFlight: { key: string; revision: number; promise: Promise<void> } | null = null
+  let homeWarmedScope = ''
   let promptSeq = 0
 
   // scope is the workspace, as "<organization>:<workspace>".
   const scope = computed(() => tenant.orgUUID && tenant.activeWorkspace ? `${tenant.orgUUID}:${tenant.activeWorkspace.uuid}` : '')
+  const cluster = computed(() => tenant.activeWorkspace?.clusterName ?? '')
   const userKey = computed(() => auth.user?.userId || auth.user?.email || '')
   const choiceScope = computed(() => (scope.value ? (userKey.value ? `${userKey.value}:${scope.value}` : scope.value) : ''))
 
-  watch([scope, userKey], () => {
+  watch([scope, cluster, userKey], () => {
     generation += 1
     agentsInFlight = null
     homeModelsGeneration += 1
     homeModelsInFlight = null
+    homeWarmedScope = ''
     open.value = false
     sidePanelWidth.value = 0
     sidePanelFullscreen.value = false
@@ -166,6 +171,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     addonOverlayMode.value = 'default'
     agents.value = []
     agentsScope.value = ''
+    agentsLoaded.value = false
     agentsLoading.value = false
     agentsError.value = ''
     homeModels.value = []
@@ -173,13 +179,13 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     homeEdges.value = []
     homeModelsScope.value = ''
     homeModelsSettled.value = false
+    homeModelsAttempted.value = false
     homeModelsLoading.value = false
     pendingDraft.value = null
     pendingSend.value = null
     activeSession.value = null
     dashboardOrigin.value = null
   }, { flush: 'sync' })
-  const cluster = computed(() => tenant.activeWorkspace?.clusterName ?? '')
   // available: the catalog has answered for this workspace, and it has bound
   // the agents add-on with pages.
   const available = computed(() => !!scope.value && !!cluster.value && addons.loaded && addons.scope === scope.value &&
@@ -230,10 +236,14 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     const key = scope.value
     const clusterName = cluster.value
     if (!key || !clusterName) return
-    if (agentsInFlight && agentsInFlight.key === key && agentsLoading.value) {
+    const inFlightKey = `${key}:${clusterName}`
+    if (agentsInFlight && agentsInFlight.key === inFlightKey && agentsLoading.value) {
       return agentsInFlight.promise
     }
-    if (agentsScope.value !== key) agents.value = []
+    if (agentsScope.value !== key) {
+      agents.value = []
+      agentsLoaded.value = false
+    }
     agentsScope.value = key
     const revision = ++generation
     const session = authSessionRevision()
@@ -314,12 +324,27 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
         if (revision !== generation || session !== authSessionRevision()) return
         agentsError.value = e instanceof Error ? e.message : 'Could not list agents.'
       } finally {
-        if (revision === generation && session === authSessionRevision()) agentsLoading.value = false
+        if (revision === generation && session === authSessionRevision()) {
+          agentsLoaded.value = true
+          agentsLoading.value = false
+        }
         if (agentsInFlight?.revision === revision) agentsInFlight = null
       }
     })()
-    agentsInFlight = { key, revision, promise: run }
+    agentsInFlight = { key: inFlightKey, revision, promise: run }
     return run
+  }
+
+  function markHomeWarmed(): void {
+    if (scope.value) homeWarmedScope = scope.value
+  }
+
+  function consumeHomeWarm(): boolean {
+    if (homeWarmedScope && homeWarmedScope === scope.value) {
+      homeWarmedScope = ''
+      return true
+    }
+    return false
   }
 
   // loadHomeModels pre-loads the workspace's AI models, providers, and edges
@@ -328,7 +353,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     const key = scope.value
     const clusterName = cluster.value
     if (!key || !clusterName || !available.value) return
-    if (homeModelsInFlight && homeModelsInFlight.key === key && homeModelsLoading.value) {
+    const inFlightKey = `${key}:${clusterName}`
+    if (homeModelsInFlight && homeModelsInFlight.key === inFlightKey && homeModelsLoading.value) {
       return homeModelsInFlight.promise
     }
     if (homeModelsScope.value !== key) {
@@ -336,6 +362,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
       homeModelProviders.value = []
       homeEdges.value = []
       homeModelsSettled.value = false
+      homeModelsAttempted.value = false
     }
     homeModelsScope.value = key
     const revision = ++homeModelsGeneration
@@ -378,6 +405,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
           homeModelProviders.value = []
           homeEdges.value = []
           homeModelsSettled.value = false
+          homeModelsAttempted.value = true
           return
         }
         const [modelsData, providersData] = await Promise.all([
@@ -389,18 +417,20 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
         homeModels.value = Array.isArray(modelsData.items) ? modelsData.items : []
         homeEdges.value = [...edgeLists[0], ...edgeLists[1]]
         homeModelsSettled.value = true
+        homeModelsAttempted.value = true
       } catch {
         if (!isCurrent()) return
         homeModels.value = []
         homeModelProviders.value = []
         homeEdges.value = []
         homeModelsSettled.value = false
+        homeModelsAttempted.value = true
       } finally {
         if (revision === homeModelsGeneration && session === authSessionRevision()) homeModelsLoading.value = false
         if (homeModelsInFlight?.revision === revision) homeModelsInFlight = null
       }
     })()
-    homeModelsInFlight = { key, revision, promise: run }
+    homeModelsInFlight = { key: inFlightKey, revision, promise: run }
     return run
   }
 
@@ -457,6 +487,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     agent,
     agents,
     agentsScope,
+    agentsLoaded,
     agentsLoading,
     agentsError,
     homeModels,
@@ -464,6 +495,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     homeEdges,
     homeModelsScope,
     homeModelsSettled,
+    homeModelsAttempted,
     homeModelsLoading,
     panelWidthPref,
     sidePanelWidth,
@@ -487,6 +519,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     setAddonOverlayMode,
     loadAgents,
     loadHomeModels,
+    markHomeWarmed,
+    consumeHomeWarm,
     openOverlay,
     openWithDraft,
     sendFromDashboard,

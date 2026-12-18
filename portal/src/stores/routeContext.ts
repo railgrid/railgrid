@@ -3,7 +3,7 @@ import { ref, watch } from 'vue'
 import { authFetch } from '@/auth/session'
 import { authSessionRevision } from '@/auth/token'
 import { catalogURL, type AddonObject } from '@/lib/extensionsApi'
-import { organizationRow, organizationsURL, workspaceRow, workspacesURL } from '@/lib/tenancyApi'
+import { organizationRow, organizationsURL, statusMessage, workspaceRow, workspacesURL } from '@/lib/tenancyApi'
 import { useAddonsStore } from './addons'
 import { useAgentsOverlayStore } from './agentsOverlay'
 import { useAuthStore } from './auth'
@@ -55,6 +55,7 @@ export const useRouteContextStore = defineStore('route-context', () => {
   async function warmDashboardContext(current: () => boolean, session: number): Promise<boolean> {
     let timeoutId: ReturnType<typeof setTimeout> | undefined
     try {
+      overlay.markHomeWarmed()
       await Promise.race([
         Promise.all([overlay.loadAgents(), overlay.loadHomeModels()]),
         new Promise<void>((resolveTimer) => {
@@ -64,7 +65,11 @@ export const useRouteContextStore = defineStore('route-context', () => {
     } finally {
       if (timeoutId !== undefined) clearTimeout(timeoutId)
     }
-    return current() && session === authSessionRevision()
+    if (!current() || session !== authSessionRevision()) {
+      overlay.consumeHomeWarm()
+      return false
+    }
+    return true
   }
 
   async function resolve(
@@ -74,12 +79,13 @@ export const useRouteContextStore = defineStore('route-context', () => {
   ): Promise<boolean> {
     tenant.routeManaged = true
     const key = JSON.stringify([scope.orgUUID, scope.workspaceUUID, auth.user])
+    const wantedScope = scope.workspaceUUID ? `${scope.orgUUID}:${scope.workspaceUUID}` : ''
     const needsWorkspaceCatalog = Boolean(
       scope.workspaceUUID && !scope.workspaceUUID.startsWith('addon-') && tenant.activeWorkspace?.type !== 'Addon',
     )
-    const catalogReady = !needsWorkspaceCatalog || (addons.loaded && addons.scope === `${scope.orgUUID}:${scope.workspaceUUID}`)
-    if (!force && key === identity && state.value === 'ready' && catalogReady) {
-      if (options?.warmDashboard && overlay.available && (overlay.agentsScope !== overlay.scope || !overlay.homeModelsSettled)) {
+    const catalogSettled = !needsWorkspaceCatalog || (addons.scope === wantedScope && (addons.loaded || Boolean(addons.error)))
+    if (!force && key === identity && state.value === 'ready' && catalogSettled) {
+      if (options?.warmDashboard && overlay.available && (!overlay.agentsLoaded || !overlay.homeModelsAttempted)) {
         const revision = ++generation.value
         const session = authSessionRevision()
         return warmDashboardContext(() => revision === generation.value, session)
@@ -140,10 +146,17 @@ export const useRouteContextStore = defineStore('route-context', () => {
           if (!current() || session !== authSessionRevision()) return false
           addons.commitCatalog(orgUUID, workspace.uuid, list.items ?? [])
         } catch {
-          if (addons.scope !== `${orgUUID}:${workspace.uuid}`) addons.clear()
+          if (!current() || session !== authSessionRevision()) return false
+          if (!(addons.loaded && addons.scope === wantedScope)) {
+            addons.commitError(orgUUID, workspace.uuid, 'Could not load add-ons.')
+          }
         }
-      } else if (addons.scope !== `${orgUUID}:${workspace.uuid}`) {
-        addons.clear()
+      } else if (!(addons.loaded && addons.scope === wantedScope)) {
+        const msg = catalogRes
+          ? ((await statusMessage(catalogRes).catch(() => '')) || `Could not load add-ons (HTTP ${catalogRes.status}).`)
+          : 'Could not load add-ons.'
+        if (!current() || session !== authSessionRevision()) return false
+        addons.commitError(orgUUID, workspace.uuid, msg)
       }
 
       if (options?.warmDashboard && workspace && workspace.type !== 'Addon' && workspace.clusterName && overlay.available) {

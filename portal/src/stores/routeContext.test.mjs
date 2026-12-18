@@ -75,7 +75,7 @@ function setupSession({ fetchImpl }) {
   saveAuth({
     idToken: 'bearer-1',
     expiresAt: 0,
-    email: 'cdwilhite0601@gmail.com',
+    email: 'alice@example.com',
     userId: 'u-1',
     clusterName: '',
   })
@@ -100,7 +100,7 @@ test('routeContext Wave 1 fetches org, workspace, self, and addons catalog in pa
       if (target.endsWith('/users/me')) {
         return jsonResponse({
           metadata: { name: 'u-1' },
-          spec: { name: 'Craig Wilhite', email: 'cdwilhite0601@gmail.com', rbacIdentity: 'u-1' },
+          spec: { name: 'Alice Example', email: 'alice@example.com', rbacIdentity: 'u-1' },
         })
       }
       if (target.endsWith('/apis/extensions.railgrid.ai/v1alpha1/addons')) {
@@ -116,7 +116,7 @@ test('routeContext Wave 1 fetches org, workspace, self, and addons catalog in pa
   assert.equal(addons.loaded, true)
   assert.equal(addons.scope, `${ORG_ID}:${WS_ID}`)
   assert.equal(addons.withPages.length, 1)
-  assert.equal(auth.self?.displayName, 'Craig Wilhite')
+  assert.equal(auth.self?.displayName, 'Alice Example')
   assert.equal(calls.some(u => u.endsWith('/users/me')), true)
   assert.equal(calls.some(u => u.endsWith('/addons')), true)
 })
@@ -176,14 +176,27 @@ test('routeContext clears addons for Addon workspaces and provisioning workspace
   assert.equal(pendingWs.addons.loaded, false)
 })
 
-test('routeContext keeps workspace ready when speculative catalog returns 500', async () => {
+test('routeContext keeps workspace ready when speculative catalog returns 500, skips repeat loading gate, and supports retry', async () => {
+  let catalogStatus = 500
+  let orgCalls = 0
+  let wsCalls = 0
+  let catalogCalls = 0
   const { addons, context } = setupSession({
     fetchImpl: async (url) => {
       const target = String(url)
-      if (target.endsWith(`/organizations/${ORG_ID}`)) return jsonResponse(orgObject())
-      if (target.endsWith(`/workspaces/${WS_ID}`)) return jsonResponse(workspaceObject())
+      if (target.endsWith(`/organizations/${ORG_ID}`)) {
+        orgCalls += 1
+        return jsonResponse(orgObject())
+      }
+      if (target.endsWith(`/workspaces/${WS_ID}`)) {
+        wsCalls += 1
+        return jsonResponse(workspaceObject())
+      }
       if (target.endsWith('/apis/extensions.railgrid.ai/v1alpha1/addons')) {
-        return new Response('upstream error', { status: 500 })
+        catalogCalls += 1
+        return catalogStatus === 200
+          ? jsonResponse({ items: addonCatalogItems(true) })
+          : new Response('upstream error', { status: catalogStatus })
       }
       return jsonResponse({})
     },
@@ -193,6 +206,32 @@ test('routeContext keeps workspace ready when speculative catalog returns 500', 
   assert.equal(ok, true)
   assert.equal(context.state, 'ready')
   assert.equal(addons.loaded, false)
+  assert.equal(addons.scope, `${ORG_ID}:${WS_ID}`)
+  assert.match(addons.error, /500/)
+  assert.equal(orgCalls, 1)
+  assert.equal(wsCalls, 1)
+  // readDestination retries HTTP 500 twice (1 initial + 2 retries = 3).
+  assert.equal(catalogCalls, 3)
+
+  const statesSeen = []
+  const { watch } = await import('vue')
+  const stop = watch(() => context.state, (next) => { statesSeen.push(next) }, { flush: 'sync' })
+
+  const secondOk = await context.resolve({ orgUUID: ORG_ID, workspaceUUID: WS_ID })
+  stop()
+  assert.equal(secondOk, true)
+  assert.equal(context.state, 'ready')
+  assert.equal(statesSeen.includes('loading'), false, `repeat resolve must not re-enter loading: ${JSON.stringify(statesSeen)}`)
+  assert.equal(orgCalls, 1)
+  assert.equal(wsCalls, 1)
+  assert.equal(catalogCalls, 3)
+
+  catalogStatus = 200
+  await addons.retry()
+  assert.equal(addons.loaded, true)
+  assert.equal(addons.error, '')
+  assert.equal(addons.addons.length, 1)
+  assert.equal(catalogCalls, 4)
 })
 
 test('routeContext clears addons synchronously on identity switch and fences in-flight responses', async () => {

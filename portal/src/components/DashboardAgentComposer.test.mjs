@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, shallowRef, watch } from 'vue'
 
 function splitSFC(url) {
   const source = readFileSync(new URL(url, import.meta.url), 'utf8')
@@ -19,6 +19,10 @@ function splitSFC(url) {
 
 const composerSFC = splitSFC('./DashboardAgentComposer.vue')
 const overviewSFC = splitSFC('../pages/WorkspaceOverviewPage.vue')
+const agentsOverlaySource = readFileSync(new URL('../stores/agentsOverlay.ts', import.meta.url), 'utf8')
+const agentsOverlayJs = ts.transpileModule(agentsOverlaySource.replace(/^import .*$/gm, ''), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText
 const modelReasoningSource = readFileSync(new URL('../agentkit/modelReasoning.ts', import.meta.url), 'utf8')
 const modelReasoningMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(modelReasoningSource, {
@@ -57,6 +61,9 @@ function mountComposer(options = {}) {
     boundAddons = ['apps', 'agents', 'edges', 'code'],
     overlayOpen = false,
     overlayAvailable = true,
+    addonsLoaded = true,
+    addonsError = '',
+    preWarmed = false,
     initialAgents = [{
       name: 'general-assistant',
       displayName: 'General Assistant',
@@ -88,37 +95,35 @@ function mountComposer(options = {}) {
   const fetchedURLs = []
   let overlayOpened = 0
   let ensureCalls = 0
+  let loadAgentsCalls = 0
+  let retryCalls = 0
+  const storage = new Map()
+  globalThis.localStorage = {
+    getItem: k => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: k => storage.delete(k),
+  }
   const auth = reactive({
     isAuthenticated: true,
     self: displayName ? { displayName, email } : null,
     user: email ? { email, userId: 'u-1' } : null,
     fetchSelf: async () => {},
   })
+  const tenant = reactive({
+    orgUUID: 'org-1',
+    activeWorkspace: { uuid: 'ws-1', clusterName: 'c-1' },
+  })
+  const effectiveAddons = overlayAvailable ? boundAddons : boundAddons.filter(name => name !== 'agents')
   const addons = reactive({
-    loaded: true,
-    withPages: boundAddons.map(name => ({ name })),
-  })
-  const overlay = reactive({
+    loaded: addonsLoaded,
+    error: addonsError,
     scope: 'org-1:ws-1',
-    cluster: 'c-1',
-    available: overlayAvailable,
-    open: overlayOpen,
-    activeSession: null,
-    agent: initialAgents[0]?.name ?? null,
-    agents: initialAgents,
-    agentsScope: 'org-1:ws-1',
-    agentsLoading: false,
-    agentsError: '',
-    loadAgents: async () => {},
-    select: name => { selectedAgents.push(name) },
-    openOverlay: () => { overlayOpened += 1; overlay.open = true },
-    close: () => { overlay.open = false },
+    withPages: effectiveAddons.map(name => ({ name })),
+    retry: async () => {
+      retryCalls += 1
+      if (options.retryAddonsImpl) return options.retryAddonsImpl(addons)
+    },
   })
-  const ensureWorkspaceAgent = async (_cluster, existing, preferred) => {
-    ensureCalls++
-    if (preferred && existing.some(a => a.name === preferred)) return preferred
-    return existing[0]?.name || 'workspace-assistant'
-  }
   const authFetchMock = options.authFetchImpl || (async url => {
     fetchedURLs.push(url)
     if (url.endsWith('/models')) {
@@ -129,6 +134,59 @@ function mountComposer(options = {}) {
     }
     return new Response(JSON.stringify(skillCatalog), { status: 200, headers: { 'Content-Type': 'application/json' } })
   })
+  let overlayFactory
+  const defineStore = (_id, fn) => { overlayFactory = fn; return fn }
+  const overlayMod = { exports: {} }
+  new Function(
+    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'authSessionRevision', 'useAddonsStore', 'useAuthStore', 'useTenantStore',
+    agentsOverlayJs,
+  )(
+    overlayMod.exports, defineStore, computed, ref, shallowRef, watch, authFetchMock, () => 0, () => addons, () => auth, () => tenant,
+  )
+  const rawOverlay = overlayFactory()
+  rawOverlay.agents.value = [...initialAgents]
+  rawOverlay.agentsScope.value = 'org-1:ws-1'
+  rawOverlay.agentsLoaded.value = true
+  rawOverlay.open.value = overlayOpen
+  if (preWarmed) rawOverlay.markHomeWarmed()
+  const reactiveOverlay = reactive(rawOverlay)
+  const overlay = new Proxy(reactiveOverlay, {
+    get(target, prop, receiver) {
+      if (prop === 'loadAgents') {
+        return async () => {
+          loadAgentsCalls += 1
+          if (options.loadAgentsImpl) return options.loadAgentsImpl(target)
+        }
+      }
+      if (prop === 'select') {
+        return (name) => {
+          selectedAgents.push(name)
+          return target.select(name)
+        }
+      }
+      if (prop === 'openOverlay') {
+        return () => {
+          overlayOpened += 1
+          return target.openOverlay()
+        }
+      }
+      return Reflect.get(target, prop, receiver)
+    },
+    set(target, prop, value, receiver) {
+      if (prop === 'cluster') {
+        tenant.activeWorkspace = value
+          ? { ...(tenant.activeWorkspace || { uuid: 'ws-1' }), clusterName: value }
+          : null
+        return true
+      }
+      return Reflect.set(target, prop, value, receiver)
+    },
+  })
+  const ensureWorkspaceAgent = async (_cluster, existing, preferred) => {
+    ensureCalls++
+    if (preferred && existing.some(a => a.name === preferred)) return preferred
+    return existing[0]?.name || 'workspace-assistant'
+  }
   const res = new Function(
     'computed', 'ref', 'watch', 'useRouter',
     'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal', 'X',
@@ -139,7 +197,7 @@ function mountComposer(options = {}) {
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, modelsSettled, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
+    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
   )(
     computed, ref, watch, () => ({ push: async to => { pushed.push(to) } }),
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
@@ -161,7 +219,7 @@ function mountComposer(options = {}) {
     () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     'agents', () => overlay, () => addons, () => auth,
   )
-  return { auth, addons, overlay, pushed, handoffs, fetchedURLs, selectedAgents, getOverlayOpened: () => overlayOpened, getEnsureCalls: () => ensureCalls, ...res }
+  return { auth, addons, tenant, overlay, pushed, handoffs, fetchedURLs, selectedAgents, getOverlayOpened: () => overlayOpened, getEnsureCalls: () => ensureCalls, getLoadAgentsCalls: () => loadAgentsCalls, getRetryCalls: () => retryCalls, ...res }
 }
 
 test('DashboardAgentComposer personalizes the greeting from displayName or email with a clean fallback', () => {
@@ -367,11 +425,14 @@ test('Home DashboardAgentComposer supports agent switching and Configure agent n
     { name: 'general-assistant', brand: 'openai', runtimeType: 'Model' },
     { name: 'codex-bot', brand: 'anthropic', runtimeType: 'Harness' },
   ])
+  mounted.openConfigureAgent()
+  assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/agents/general-assistant/config')
+
   mounted.selectHomeAgent('codex-bot')
   assert.deepEqual(mounted.selectedAgents, ['codex-bot'])
 
   mounted.openConfigureAgent()
-  assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/agents/general-assistant/config')
+  assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/agents/codex-bot/config')
 })
 
 test('Home DashboardAgentComposer shows smart AI setup card when 0 chat models exist and avoids dead-end composer', async () => {
@@ -477,9 +538,11 @@ test('Home DashboardAgentComposer does not flash no-models card when /models or 
   })
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(failed.modelsSettled.value, false)
+  assert.equal(failed.overlay.homeModelsAttempted, true)
+  assert.equal(failed.homeMenuPending.value, false)
   assert.equal(failed.showNoModelsSetup.value, false)
 
-  // /models 200 OK while /modelproviders 500 must keep modelsSettled=false so setup card never claims 0 providers falsely
+  // /models 200 OK while /modelproviders 500 must keep modelsSettled=false and clear homeMenuPending
   const partialFail = mountComposer({
     initialAgents: [],
     modelsList: [],
@@ -496,6 +559,7 @@ test('Home DashboardAgentComposer does not flash no-models card when /models or 
   })
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(partialFail.modelsSettled.value, false)
+  assert.equal(partialFail.homeMenuPending.value, false)
   assert.equal(partialFail.showNoModelsSetup.value, false)
 
   // Slow JSON parse from cluster c-1 finishing after switch to c-2 must not clobber c-2 state
@@ -655,4 +719,34 @@ test('Workspace Home wires ambient violet haze, light-theme stops, reduced-motio
     ['is-tab-hidden', true],
     ['is-tab-hidden', false],
   ])
+})
+
+test('Home DashboardAgentComposer refreshes on revisit, consumes one-shot warm marker, and renders catalog error retry UI', async () => {
+  const cold = mountComposer({ preWarmed: false })
+  assert.equal(cold.getLoadAgentsCalls(), 1)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(cold.modelsSettled.value, true)
+  assert.equal(cold.overlay.homeModels.length, 3)
+
+  const preWarmed = mountComposer({ preWarmed: true })
+  assert.equal(preWarmed.getLoadAgentsCalls(), 0)
+  assert.equal(preWarmed.overlay.consumeHomeWarm(), false)
+
+  assert.match(composerSFC.template, /v-if="!addons\.loaded && !addons\.error"/)
+  assert.match(composerSFC.template, /v-else-if="!addons\.loaded && addons\.error"[\s\S]*data-testid="home-catalog-error"/)
+  assert.match(composerSFC.template, /data-testid="home-catalog-retry"[\s\S]*@click="void addons\.retry\(\)"/)
+
+  const failedCatalog = mountComposer({
+    addonsLoaded: false,
+    addonsError: 'Could not load add-ons (HTTP 500).',
+    retryAddonsImpl: async (addons) => {
+      addons.error = ''
+      addons.loaded = true
+    },
+  })
+  assert.equal(failedCatalog.getLoadAgentsCalls(), 0)
+  await failedCatalog.addons.retry()
+  assert.equal(failedCatalog.getRetryCalls(), 1)
+  await nextTick()
+  assert.equal(failedCatalog.getLoadAgentsCalls(), 1)
 })

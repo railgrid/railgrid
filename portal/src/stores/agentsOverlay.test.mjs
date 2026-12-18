@@ -261,7 +261,69 @@ test('agentsOverlay pre-loads homeModels and fences responses across session rev
   })
   await store2.loadHomeModels()
   assert.equal(store2.homeModelsSettled.value, true)
+  assert.equal(store2.homeModelsAttempted.value, true)
   assert.equal(store2.homeModels.value.length, 1)
   assert.equal(store2.homeModelProviders.value.length, 1)
   assert.equal(store2.homeEdges.value.length, 2)
+})
+
+test('agentsOverlay marks homeModelsAttempted on failure and keeps stale models visible during background revisit refresh', async () => {
+  const failed = setup(async () => new Response('Forbidden', { status: 403 }))
+  await failed.store.loadHomeModels()
+  assert.equal(failed.store.homeModelsSettled.value, false)
+  assert.equal(failed.store.homeModelsAttempted.value, true)
+  assert.equal(failed.store.homeModelsLoading.value, false)
+  assert.deepEqual(failed.store.homeModels.value, [])
+
+  let callCount = 0
+  let releaseSecondModels
+  const refresh = setup(async (url) => {
+    if (String(url).endsWith('/models')) {
+      callCount += 1
+      if (callCount === 1) {
+        return new Response(JSON.stringify({ items: [{ metadata: { name: 'model-1' }, spec: { providerRef: { name: 'google' } } }] }), { status: 200 })
+      }
+      return new Promise(resolve => { releaseSecondModels = resolve })
+    }
+    if (String(url).endsWith('/modelproviders')) {
+      return new Response(JSON.stringify({ items: [{ metadata: { name: 'google' }, spec: { type: 'gemini' } }] }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ items: [] }), { status: 200 })
+  })
+
+  await refresh.store.loadHomeModels()
+  assert.equal(refresh.store.homeModelsSettled.value, true)
+  assert.equal(refresh.store.homeModelsAttempted.value, true)
+  assert.deepEqual(refresh.store.homeModels.value.map(m => m.metadata.name), ['model-1'])
+
+  const revisit = refresh.store.loadHomeModels()
+  assert.equal(refresh.store.homeModelsLoading.value, true)
+  // Stale-while-revalidate: existing models remain visible with no flash while revisiting.
+  assert.equal(refresh.store.homeModelsSettled.value, true)
+  assert.equal(refresh.store.homeModelsAttempted.value, true)
+  assert.deepEqual(refresh.store.homeModels.value.map(m => m.metadata.name), ['model-1'])
+
+  releaseSecondModels(new Response(JSON.stringify({
+    items: [
+      { metadata: { name: 'model-1' }, spec: { providerRef: { name: 'google' } } },
+      { metadata: { name: 'model-2' }, spec: { providerRef: { name: 'google' } } },
+    ],
+  }), { status: 200 }))
+  await revisit
+  assert.equal(refresh.store.homeModelsLoading.value, false)
+  assert.equal(refresh.store.homeModelsSettled.value, true)
+  assert.deepEqual(refresh.store.homeModels.value.map(m => m.metadata.name), ['model-1', 'model-2'])
+})
+
+test('agentsOverlay warm tracking is one-shot and clears synchronously on cluster or user change', async () => {
+  const { store, tenant } = setup()
+  store.markHomeWarmed()
+  assert.equal(store.consumeHomeWarm(), true)
+  assert.equal(store.consumeHomeWarm(), false)
+
+  store.markHomeWarmed()
+  tenant.activeWorkspace = { uuid: 'ws-1', clusterName: 'c-2' }
+  assert.equal(store.consumeHomeWarm(), false)
+  assert.equal(store.agentsLoaded.value, false)
+  assert.equal(store.homeModelsAttempted.value, false)
 })
