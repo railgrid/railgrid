@@ -498,4 +498,31 @@ func TestOrganizationAddonSiblingChunks(t *testing.T) {
 	if cHits != 1 {
 		t.Fatalf("concurrent chunk upstream hits=%d, want 1", cHits)
 	}
+
+	// 8. Accept-Encoding q=0.0000 and multi-header Accept-Encoding obey Vary & q parsing.
+	reqQZero := httptest.NewRequest(http.MethodGet, "http://kcp"+g3+"concurrent-chunk.js", nil)
+	reqQZero.Header.Set("Accept-Encoding", "gzip;q=0.0000")
+	recQZero := httptest.NewRecorder()
+	handler.ServeHTTP(recQZero, reqQZero)
+	if recQZero.Code != http.StatusOK || recQZero.Body.String() != concurrentJS {
+		t.Fatalf("q=0.0000 chunk: %d len=%d", recQZero.Code, recQZero.Body.Len())
+	}
+	if ce := recQZero.Header().Get("Content-Encoding"); ce != "" {
+		t.Fatalf("q=0.0000 Content-Encoding=%q, want empty", ce)
+	}
+	if vary := recQZero.Header().Get("Vary"); vary != "Accept-Encoding" {
+		t.Fatalf("q=0.0000 Vary=%q, want Accept-Encoding", vary)
+	}
+
+	reqMultiHeader := httptest.NewRequest(http.MethodGet, "http://kcp"+g3+"concurrent-chunk.js", nil)
+	reqMultiHeader.Header.Add("Accept-Encoding", "deflate")
+	reqMultiHeader.Header.Add("Accept-Encoding", "br;q=1, gzip;level=5;q=0.8")
+	recMulti := httptest.NewRecorder()
+	handler.ServeHTTP(recMulti, reqMultiHeader)
+	if recMulti.Code != http.StatusOK || recMulti.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("multi-header chunk: %d Content-Encoding=%q, want gzip", recMulti.Code, recMulti.Header().Get("Content-Encoding"))
+	}
+	if vary := recMulti.Header().Get("Vary"); vary != "Accept-Encoding" {
+		t.Fatalf("multi-header Vary=%q, want Accept-Encoding", vary)
+	}
 }

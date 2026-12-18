@@ -487,15 +487,28 @@ func compressGzipBytes(raw []byte) []byte {
 }
 
 func requestAcceptsGzip(r *http.Request) bool {
-	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		enc, params, _ := strings.Cut(strings.TrimSpace(part), ";")
-		if !strings.EqualFold(strings.TrimSpace(enc), "gzip") {
-			continue
+	for _, header := range r.Header.Values("Accept-Encoding") {
+		for _, part := range strings.Split(header, ",") {
+			enc, params, hasParams := strings.Cut(strings.TrimSpace(part), ";")
+			if !strings.EqualFold(strings.TrimSpace(enc), "gzip") {
+				continue
+			}
+			if !hasParams {
+				return true
+			}
+			allowed := true
+			for _, param := range strings.Split(params, ";") {
+				k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
+				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+					if q, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && q <= 0 {
+						allowed = false
+					}
+				}
+			}
+			if allowed {
+				return true
+			}
 		}
-		if q, ok := strings.CutPrefix(strings.TrimSpace(params), "q="); ok && (q == "0" || q == "0.0" || q == "0.00" || q == "0.000") {
-			return false
-		}
-		return true
 	}
 	return false
 }
@@ -658,8 +671,10 @@ func serveOrganizationAsset(w http.ResponseWriter, r *http.Request, name, conten
 	w.Header().Set("Cache-Control", "no-store")
 	// Only the console's own document loads it.
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && requestAcceptsGzip(r) && len(gz) > 0 {
+	if len(gz) > 0 {
 		w.Header().Set("Vary", "Accept-Encoding")
+	}
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && requestAcceptsGzip(r) && len(gz) > 0 {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
 		w.WriteHeader(http.StatusOK)
