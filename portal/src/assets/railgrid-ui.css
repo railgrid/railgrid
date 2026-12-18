@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 70;
+  --railgrid-ui-core-version: 71;
   --k-toast-bottom-offset: 16px;
   /* Shared stacking contract: menus sit above page content, fullscreen
    * surfaces above menus, and global modal/toast layers remain topmost. */
@@ -1127,6 +1127,15 @@ railgrid-form-select {
   text-align: start;
   background: var(--color-surface-raised, #111320);
 }
+.k-form-select--sm .k-form-select__trigger {
+  min-block-size: 28px;
+  height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
+  line-height: 1.25;
+  border-radius: 4px;
+  gap: 6px;
+}
 .k-form-select__trigger:focus {
   box-shadow: none;
 }
@@ -1179,6 +1188,9 @@ railgrid-form-select {
   position: fixed;
   z-index: var(--k-layer-menu, 1000);
   box-shadow: 0 6px 18px color-mix(in srgb, var(--color-surface, #0a0b12) 24%, transparent);
+}
+.k-form-select__panel.k-form-select__portal.k-portal--over-fullscreen {
+  z-index: calc(var(--k-layer-fullscreen, 2000) + 10);
 }
 .k-form-select__panel.k-form-select__portal.k-form-select__panel--compact {
   min-width: 84px;
@@ -2133,6 +2145,7 @@ html.light .k-toast {
 }
 .k-inline-notification__action:disabled { cursor: wait; opacity: 0.65; }
 .k-inline-notification__dismiss { display: grid; place-items: center; min-width: 24px; color: var(--color-text-muted, #8587a1); padding: 2px; }
+.k-inline-notification__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; }
 .k-inline-notification__dismiss svg { inline-size: 13px; block-size: 13px; }
 .k-inline-notification__dismiss:hover { background: var(--color-surface-hover, #1e2033); color: var(--color-text-primary, #e9e9f2); }
 
@@ -3874,6 +3887,10 @@ html.light .k-table__primary-tooltip {
   .k-input {
     min-height: 44px;
     min-width: 44px;
+  }
+  .k-form-select--sm .k-form-select__trigger {
+    min-block-size: 44px;
+    height: auto;
   }
   :is(input, textarea).k-input { min-height: 44px; }
   .k-checkbox-hit {

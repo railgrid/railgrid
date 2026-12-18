@@ -18,9 +18,12 @@ const props = withDefaults(defineProps<{
   locale?: string
   /** Optional IANA time zone passed to Intl.DateTimeFormat. */
   timeZone?: string
+  /** Apply tabular monospace formatting to the timestamp label. */
+  mono?: boolean
 }>(), {
   value: null,
   label: 'Timestamp',
+  mono: true,
 })
 
 const now = useReactiveTimestampNow()
@@ -54,7 +57,7 @@ function toggle(): void {
       :aria-pressed="expanded"
       @click.stop="toggle"
     >
-      <time class="k-resource-timestamp__time k-cell-mono" :datetime="dateTime">{{ displayValue }}</time>
+      <time class="k-resource-timestamp__time" :class="{ 'k-cell-mono': mono }" :datetime="dateTime">{{ displayValue }}</time>
     </button>
     <ResourceTableActionTooltip :anchor="button" :label="exactLabel" />
   </span>

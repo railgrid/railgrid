@@ -273,3 +273,53 @@ test('watchChanges calls back once per burst of changes, not for the first list'
   assert.equal(calls, 1)
   stop()
 })
+
+test('non-event JSON lines count as quick closes and back off', async () => {
+  const server = fakeServer()
+  const delays = []
+  const errors = []
+  const hub = createWatchHub(server.fetch, {
+    ...options,
+    backoffInitialMs: 50,
+    backoffMaxMs: 200,
+    setTimer(cb, ms) {
+      delays.push(ms)
+      return setTimeout(cb, 1)
+    },
+  })
+  const stop = hub.subscribe(target, { onError: err => { if (err) errors.push(err) } })
+  ;(await server.next()).resolve(json(200, { items: [], metadata: { resourceVersion: '1' } }))
+  const firstWatch = stream(await server.next())
+  firstWatch.send({ result: {} })
+  firstWatch.close()
+  await server.next()
+  assert.equal(errors.length, 0, 'non-event JSON lines must not report watch errors')
+  assert.equal(delays.length, 1, 'quick non-event watch close must schedule a backoff timer')
+  assert.ok(delays[0] >= 50, 'delay must use backoffInitialMs')
+  stop()
+})
+
+test('null JSON watch lines do not report errors and back off on quick close', async () => {
+  const server = fakeServer()
+  const delays = []
+  const errors = []
+  const hub = createWatchHub(server.fetch, {
+    ...options,
+    backoffInitialMs: 50,
+    backoffMaxMs: 200,
+    setTimer(cb, ms) {
+      delays.push(ms)
+      return setTimeout(cb, 1)
+    },
+  })
+  const stop = hub.subscribe(target, { onError: err => { if (err) errors.push(err) } })
+  ;(await server.next()).resolve(json(200, { items: [], metadata: { resourceVersion: '1' } }))
+  const firstWatch = stream(await server.next())
+  firstWatch.send(null)
+  firstWatch.close()
+  await server.next()
+  assert.equal(errors.length, 0, 'null JSON watch lines must not trigger a TypeError or listener error')
+  assert.equal(delays.length, 1, 'quick null-line watch close must schedule a backoff timer')
+  assert.ok(delays[0] >= 50, 'delay must use backoffInitialMs')
+  stop()
+})
