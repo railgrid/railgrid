@@ -20,10 +20,13 @@ const props = withDefaults(defineProps<{
   timeZone?: string
   /** Apply tabular monospace formatting to the timestamp label. */
   mono?: boolean
+  /** Render as an interactive disclosure button; set false inside button/link rows to avoid nested interactive elements. */
+  interactive?: boolean
 }>(), {
   value: null,
   label: 'Timestamp',
   mono: true,
+  interactive: true,
 })
 
 const now = useReactiveTimestampNow()
@@ -40,7 +43,7 @@ const accessibleLabel = computed(() => `${accessibleSourceLabel.value}: ${relati
 const unavailableLabel = computed(() => `${accessibleSourceLabel.value}: unavailable`)
 const displayValue = computed(() => expanded.value ? full.value : relative.value)
 
-watch(() => props.value, () => { expanded.value = false })
+watch(() => [props.value, props.interactive], () => { expanded.value = false })
 
 function toggle(): void {
   expanded.value = !expanded.value
@@ -48,7 +51,7 @@ function toggle(): void {
 </script>
 
 <template>
-  <span v-if="visible" class="k-resource-timestamp">
+  <span v-if="visible && interactive" class="k-resource-timestamp">
     <button
       ref="button"
       class="k-resource-timestamp__button"
@@ -61,5 +64,12 @@ function toggle(): void {
     </button>
     <ResourceTableActionTooltip :anchor="button" :label="exactLabel" />
   </span>
+  <time
+    v-else-if="visible"
+    class="k-resource-timestamp k-resource-timestamp--static"
+    :class="{ 'k-cell-mono': mono }"
+    :datetime="dateTime"
+    :title="exactLabel"
+  >{{ relative }}</time>
   <span v-else class="k-resource-timestamp__missing" role="img" :aria-label="unavailableLabel">—</span>
 </template>

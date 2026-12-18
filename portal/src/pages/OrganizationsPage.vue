@@ -30,6 +30,7 @@ import {
 } from 'lucide-vue-next'
 import { useTenantStore, type OrgRow } from '@/stores/tenant'
 import ResourceTimestamp from '@/portalkit/ResourceTimestamp.vue'
+import { isValidTimestamp } from '@/portalkit/timestamp'
 
 const tenant = useTenantStore()
 const route = useRoute()
@@ -290,9 +291,9 @@ onMounted(() => { void loadOrganizations() })
                     <span>{{ organizationType(org) }}</span>
                     <span aria-hidden="true">·</span>
                     <span>{{ organizationRole(org) }}</span>
-                    <template v-if="org.createdAt">
+                    <template v-if="isValidTimestamp(org.createdAt)">
                       <span aria-hidden="true">·</span>
-                      <span>Created <ResourceTimestamp :value="org.createdAt" /></span>
+                      <span>Created <ResourceTimestamp :value="org.createdAt" label="Organization created" :mono="false" :interactive="false" /></span>
                     </template>
                   </span>
                 </span>
