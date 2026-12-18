@@ -20,23 +20,28 @@ import urllib.parse
 import urllib.request
 import uuid
 
-CONSOLE_ORIGIN = "https://console-dev.railgrid.ai"
-ORG_ID = "151b156d-fb38-4f3e-a335-6865dd3f56e0"
-WORKSPACE_ID = "a1201795-bbf2-4fcb-98ef-b9f637ff96b0"
 DEFAULT_ENV_FILE = Path.home() / ".config" / "railgrid" / "frontend-pr-document.env"
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 MCP_URL_RE = re.compile(r"^(https?://[^/]+)/services/mcp/clusters/([^/]+)/mcp/?$")
+DOCUMENTS_URL_RE = re.compile(r"^(https?://[^/]+/.+/addons/worksuite/documents)/?$")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PLACEHOLDER_RE = re.compile(r"\{\{image:([A-Za-z0-9._-]+)\}\}")
 
 
-def canonical_doc_url(doc_name: str) -> str:
+def parse_documents_url(documents_url: str) -> str:
+    match = DOCUMENTS_URL_RE.match(documents_url.strip())
+    if not match:
+        raise ValueError(
+            "RAILGRID_DEV_DOCUMENTS_URL must match "
+            "'https://<console-host>/<org-id>/<workspace-id>/addons/worksuite/documents'"
+        )
+    return match.group(1)
+
+
+def canonical_doc_url(documents_url: str, doc_name: str) -> str:
     encoded = urllib.parse.quote(doc_name, safe="")
-    return (
-        f"{CONSOLE_ORIGIN}/{ORG_ID}/{WORKSPACE_ID}"
-        f"/addons/worksuite/documents/documents/{encoded}"
-    )
+    return f"{documents_url.rstrip('/')}/documents/{encoded}"
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -87,6 +92,7 @@ def resolve_credentials(env_file_arg: str | None = None) -> dict[str, str]:
         "RAILGRID_DEV_MCP_URL",
         "RAILGRID_DEV_API_URL",
         "RAILGRID_DEV_CLUSTER",
+        "RAILGRID_DEV_DOCUMENTS_URL",
     )
     resolved: dict[str, str] = {}
     sources: dict[str, str] = {}
@@ -102,6 +108,7 @@ def resolve_credentials(env_file_arg: str | None = None) -> dict[str, str]:
     api_url = resolved.get("RAILGRID_DEV_API_URL", "").rstrip("/")
     cluster = resolved.get("RAILGRID_DEV_CLUSTER", "").strip()
     mcp_url = resolved.get("RAILGRID_DEV_MCP_URL", "").strip()
+    documents_url_raw = resolved.get("RAILGRID_DEV_DOCUMENTS_URL", "").strip()
 
     if mcp_url and (not api_url or not cluster):
         derived_api, derived_cluster = parse_mcp_url(mcp_url)
@@ -121,6 +128,8 @@ def resolve_credentials(env_file_arg: str | None = None) -> dict[str, str]:
         missing.append("RAILGRID_DEV_API_URL (or RAILGRID_DEV_MCP_URL)")
     if not cluster:
         missing.append("RAILGRID_DEV_CLUSTER (or RAILGRID_DEV_MCP_URL)")
+    if not documents_url_raw:
+        missing.append("RAILGRID_DEV_DOCUMENTS_URL")
 
     if missing:
         raise RuntimeError(
@@ -129,10 +138,12 @@ def resolve_credentials(env_file_arg: str | None = None) -> dict[str, str]:
             + f".\nSet them as environment variables or fill in {env_path}."
         )
 
+    documents_url = parse_documents_url(documents_url_raw)
     source_parts = sorted(set(sources.values()))
     return {
         "api_url": api_url,
         "cluster": cluster,
+        "documents_url": documents_url,
         "token": token,
         "env_path": str(env_path),
         "source": ", ".join(source_parts),
@@ -382,6 +393,7 @@ def main(argv: list[str] | None = None) -> int:
                         "ok": True,
                         "apiUrl": creds["api_url"],
                         "cluster": creds["cluster"],
+                        "documentsUrl": creds["documents_url"],
                         "source": creds["source"],
                         "accessibleDocumentsSample": len(items),
                     },
@@ -389,10 +401,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
         else:
-            print(f"OK: authenticated to Worksuite documents API")
-            print(f"  API URL: {creds['api_url']}")
-            print(f"  Cluster: {creds['cluster']}")
-            print(f"  Source:  {creds['source']}")
+            print("OK: authenticated to Worksuite documents API")
+            print(f"  API URL:       {creds['api_url']}")
+            print(f"  Cluster:       {creds['cluster']}")
+            print(f"  Documents URL: {creds['documents_url']}")
+            print(f"  Source:        {creds['source']}")
             print(f"  Sample documents returned: {len(items)}")
         return 0
 
@@ -404,9 +417,18 @@ def main(argv: list[str] | None = None) -> int:
 
     # Pre-validate all arguments and local images before making any API calls.
     try:
+        if args.upload and not args.markdown_file:
+            raise ValueError("--upload requires --markdown-file")
+
         parsed_pairs = [parse_pair_arg(p) for p in args.pair]
         parsed_images = [parse_image_arg(i) for i in args.image]
         parsed_uploads = [parse_upload_arg(u) for u in args.upload]
+
+        seen_upload_keys: set[str] = set()
+        for key, _ in parsed_uploads:
+            if key in seen_upload_keys:
+                raise ValueError(f"Duplicate --upload key: {key}")
+            seen_upload_keys.add(key)
 
         validated_pairs = [
             (
@@ -429,6 +451,8 @@ def main(argv: list[str] | None = None) -> int:
             if not md_path.is_file():
                 raise FileNotFoundError(f"Markdown file not found: {md_path}")
             template_text = md_path.read_text(encoding="utf-8")
+            if not template_text.strip():
+                raise ValueError(f"--markdown-file must not be empty: {md_path}")
             upload_keys = {k for k, _ in validated_uploads}
             referenced = set(PLACEHOLDER_RE.findall(template_text))
             missing_keys = sorted(referenced - upload_keys)
@@ -437,11 +461,24 @@ def main(argv: list[str] | None = None) -> int:
                     "Markdown file references missing --upload keys: "
                     + ", ".join(missing_keys)
                 )
+            unused_keys = sorted(upload_keys - referenced)
+            if unused_keys:
+                raise ValueError(
+                    "--upload keys not referenced by {{image:<key>}} in --markdown-file: "
+                    + ", ".join(unused_keys)
+                )
+
+        total_images = len(validated_pairs) * 2 + len(validated_images) + len(validated_uploads)
+        if total_images == 0:
+            raise ValueError(
+                "At least one screenshot must be provided via --pair, --image, or --markdown-file with --upload"
+            )
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
     title = args.title.strip()
+    doc_name = ""
     try:
         created = post_verb(
             base_url,
@@ -521,10 +558,16 @@ def main(argv: list[str] | None = None) -> int:
             },
         )
     except Exception as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        if doc_name:
+            print(
+                f"error: {exc}\n  document {doc_name} was created but not completed: {canonical_doc_url(creds['documents_url'], doc_name)}",
+                file=sys.stderr,
+            )
+        else:
+            print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    url = canonical_doc_url(doc_name)
+    url = canonical_doc_url(creds["documents_url"], doc_name)
     pr_snippet = build_pr_body_snippet(title, url)
 
     if args.json:
