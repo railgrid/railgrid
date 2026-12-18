@@ -17,8 +17,10 @@ limitations under the License.
 package virtualworkspace
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -274,6 +276,44 @@ func TestTheUIIsAWorkspaceResource(t *testing.T) {
 	}
 	if last := reviews.asked[len(reviews.asked)-1]; last.Resource != UIResource || last.Name != "main.js" || last.Verb != "get" {
 		t.Fatalf("asked kcp %+v, want get on ui main.js", last)
+	}
+	// ETag + If-None-Match 304 revalidation and gzip encoding for larger UI files.
+	largeScript := strings.Repeat("console.log('worksuite');\n", 100)
+	uiFS := fstest.MapFS{"large.js": {Data: []byte(largeScript)}}
+	var largeRec = httptest.NewRecorder()
+	serveFile(largeRec, httptest.NewRequest(http.MethodGet, "/large.js", nil), uiFS, "large.js")
+	if largeRec.Code != http.StatusOK || largeRec.Header().Get("ETag") == "" {
+		t.Fatalf("serveFile initial: %d etag=%q", largeRec.Code, largeRec.Header().Get("ETag"))
+	}
+	condReq := httptest.NewRequest(http.MethodGet, "/large.js", nil)
+	condReq.Header.Set("If-None-Match", largeRec.Header().Get("ETag"))
+	condRec := httptest.NewRecorder()
+	serveFile(condRec, condReq, uiFS, "large.js")
+	if condRec.Code != http.StatusNotModified {
+		t.Fatalf("serveFile If-None-Match: %d, want 304", condRec.Code)
+	}
+	gzReq := httptest.NewRequest(http.MethodGet, "/large.js", nil)
+	gzReq.Header.Set("Accept-Encoding", "gzip, deflate")
+	gzRec := httptest.NewRecorder()
+	serveFile(gzRec, gzReq, uiFS, "large.js")
+	if gzRec.Code != http.StatusOK || gzRec.Header().Get("Content-Encoding") != "gzip" || gzRec.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("serveFile gzip: %d enc=%q vary=%q", gzRec.Code, gzRec.Header().Get("Content-Encoding"), gzRec.Header().Get("Vary"))
+	}
+	gr, err := gzip.NewReader(gzRec.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	unzipped, err := io.ReadAll(gr)
+	_ = gr.Close()
+	if err != nil || string(unzipped) != largeScript {
+		t.Fatalf("gzip body mismatch: %v len=%d", err, len(unzipped))
+	}
+	weakCondReq := httptest.NewRequest(http.MethodGet, "/large.js", nil)
+	weakCondReq.Header.Set("If-None-Match", gzRec.Header().Get("ETag"))
+	weakCondRec := httptest.NewRecorder()
+	serveFile(weakCondRec, weakCondReq, uiFS, "large.js")
+	if weakCondRec.Code != http.StatusNotModified {
+		t.Fatalf("serveFile weak ETag If-None-Match: %d, want 304", weakCondRec.Code)
 	}
 	if code, body := get(http.MethodGet, ui+"hello?who=alice", "alice"); code != http.StatusOK || body != "hello alice" {
 		t.Fatalf("alice reading hello: %d %q", code, body)

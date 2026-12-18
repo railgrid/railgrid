@@ -18,12 +18,17 @@ package virtualworkspace
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/kcp-dev/logicalcluster/v3"
@@ -362,8 +367,96 @@ func serveFile(w http.ResponseWriter, r *http.Request, files fs.FS, name string)
 		http.NotFound(w, r)
 		return
 	}
+	sum := sha256.Sum256(content)
+	etag := fmt.Sprintf("\"%x\"", sum[:16])
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", etag)
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && len(content) >= 1024 && acceptsGzip(r) && isCompressibleUIFile(name) {
+		if compressed, ok := gzipBytes(content); ok {
+			w.Header().Set("Content-Type", uiFileContentType(name))
+			w.Header().Set("Vary", "Accept-Encoding")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("ETag", "W/"+etag)
+			w.Header().Set("Content-Length", strconv.Itoa(len(compressed)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(compressed)
+			return
+		}
+	}
 	http.ServeContent(w, r, name, info.ModTime(), bytes.NewReader(content))
+}
+
+func etagMatches(ifNoneMatch, etag string) bool {
+	if strings.TrimSpace(ifNoneMatch) == "" {
+		return false
+	}
+	normTarget := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for _, candidate := range strings.Split(ifNoneMatch, ",") {
+		c := strings.TrimSpace(candidate)
+		if c == "*" {
+			return true
+		}
+		if strings.TrimPrefix(c, "W/") == normTarget {
+			return true
+		}
+	}
+	return false
+}
+
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		enc, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if !strings.EqualFold(strings.TrimSpace(enc), "gzip") {
+			continue
+		}
+		if q, ok := strings.CutPrefix(strings.TrimSpace(params), "q="); ok && (q == "0" || q == "0.0" || q == "0.00" || q == "0.000") {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func isCompressibleUIFile(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".js", ".mjs", ".css", ".svg", ".json", ".html", ".txt", ".map":
+		return true
+	default:
+		return false
+	}
+}
+
+func uiFileContentType(name string) string {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	default:
+		if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
+			return ct
+		}
+		return "application/octet-stream"
+	}
+}
+
+func gzipBytes(raw []byte) ([]byte, bool) {
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write(raw); err != nil {
+		return nil, false
+	}
+	if err := gw.Close(); err != nil {
+		return nil, false
+	}
+	if buf.Len() >= len(raw) {
+		return nil, false
+	}
+	return buf.Bytes(), true
 }
 
 func validSegment(s string) bool {

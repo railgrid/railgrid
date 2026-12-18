@@ -17,8 +17,12 @@ limitations under the License.
 package portal
 
 import (
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -191,5 +195,105 @@ func TestOrganizationAddonsOff(t *testing.T) {
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://kcp"+OrganizationAddonsPrefix+"o1/addon-1/g/main.js", nil))
 	if recorder.Code != http.StatusNotFound || strings.Contains(recorder.Body.String(), "console") {
 		t.Fatalf("%d %q, want 404", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestOrganizationAddonETagRevalidationAndGzip(t *testing.T) {
+	t.Parallel()
+	var (
+		mu       sync.Mutex
+		script   = strings.Repeat("console.log('worksuite-v1');\n", 120)
+		fullHits int
+		condHits int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		sum := sha256.Sum256([]byte(script))
+		etag := fmt.Sprintf("\"%x\"", sum[:16])
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			condHits++
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		fullHits++
+		_, _ = w.Write([]byte(script))
+	}))
+	t.Cleanup(srv.Close)
+
+	files := func(_ context.Context, org, name string) (*AddonUIFiles, error) {
+		if org != "o1" || name != "addon-1" {
+			return nil, nil
+		}
+		base, err := url.Parse(srv.URL + "/clusters/root:o1:addon-1/apis/widgets.example.com/v1/ui")
+		if err != nil {
+			return nil, err
+		}
+		return &AddonUIFiles{URL: base, Transport: http.DefaultTransport}, nil
+	}
+
+	addons := NewOrganizationAddons(files, staticKey)
+	now := time.Unix(1_800_000_000, 0)
+	addons.now = func() time.Time { return now }
+	handler, err := New(Options{DevURL: "http://127.0.0.1:1", OrganizationAddons: addons})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// 1. Initial Bundle() does one full fetch.
+	b1, err := addons.Bundle(ctx, "o1", "addon-1")
+	if err != nil || b1 == nil {
+		t.Fatalf("initial bundle: %+v %v", b1, err)
+	}
+	path, err := addons.ScriptPath(ctx, "o1", "addon-1", b1.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Serving main.js revalidates with If-None-Match -> 304 (no second full read),
+	//    and returns gzip when Accept-Encoding: gzip is set.
+	req := httptest.NewRequest(http.MethodGet, "http://kcp"+path, nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "gzip" ||
+		rec.Header().Get("Vary") != "Accept-Encoding" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("gzip response: %d headers=%v", rec.Code, rec.Header())
+	}
+	gr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	gotBody, err := io.ReadAll(gr)
+	_ = gr.Close()
+	if err != nil || string(gotBody) != script {
+		t.Fatalf("gzip body mismatch: %v", err)
+	}
+
+	// 3. After TTL expires, Bundle() revalidates via 304 without full re-transfer.
+	now = now.Add(addonBundleTTL + time.Second)
+	b2, err := addons.Bundle(ctx, "o1", "addon-1")
+	if err != nil || b2 == nil || b2.Digest != b1.Digest {
+		t.Fatalf("post-TTL bundle: %+v %v", b2, err)
+	}
+	mu.Lock()
+	if fullHits != 1 || condHits != 2 {
+		t.Fatalf("upstream fetches: full=%d cond304=%d, want full=1 cond304=2", fullHits, condHits)
+	}
+	script = strings.Repeat("console.log('worksuite-v2');\n", 120)
+	mu.Unlock()
+
+	// 4. Once upstream changes bytes/ETag, old grant 404s and new Bundle() fetches v2.
+	recOld := httptest.NewRecorder()
+	handler.ServeHTTP(recOld, httptest.NewRequest(http.MethodGet, "http://kcp"+path, nil))
+	if recOld.Code != http.StatusNotFound {
+		t.Fatalf("old grant after rebuild: %d, want 404", recOld.Code)
+	}
+	now = now.Add(addonBundleTTL + time.Second)
+	b3, err := addons.Bundle(ctx, "o1", "addon-1")
+	if err != nil || b3 == nil || b3.Digest == b1.Digest {
+		t.Fatalf("rebuilt bundle: %+v %v", b3, err)
 	}
 }
