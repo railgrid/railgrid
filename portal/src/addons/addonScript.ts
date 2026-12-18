@@ -19,6 +19,13 @@
 //     build of the same add-on is a new element: a custom element cannot be
 //     redefined, so the console loads the new build beside the old one and
 //     swaps the page over to it without reloading the document.
+//     When the host force-reloads an unchanged digest (reloadAddon, e.g. after
+//     a grant expires), the element tag stays the same because custom elements
+//     cannot be redefined. Bundles MUST guard `if (!customElements.get(tag))`
+//     before calling `customElements.define(tag, ...)` and, if they load
+//     sibling ES chunks, rotate their bootstrap slot to `document.currentScript.src`
+//     on re-execution so the remounted element boots a unified module graph
+//     under the new grant base.
 //
 // The script is served from the console's own origin, at the root of the
 // hub's host (the hub reads it from the add-on), so the page's
@@ -114,7 +121,11 @@ export function organizationAddonScript(org: string, name: string, ui: { script?
 }
 
 // loadAddonScript resolves once the script's element is defined. A failed
-// load is forgotten, so asking again tries again.
+// load is forgotten, so asking again tries again. With force=true, any prior
+// <script data-railgrid-element="..."> tag is removed and the script is
+// re-executed from spec.src even if its custom element tag is already defined;
+// the bundle is expected to guard customElements.define and rotate any
+// grant-scoped bootstrap slot from document.currentScript.src.
 export function loadAddonScript(spec: AddonScript, doc: Document = document, force = false): Promise<void> {
   const { addon, tag } = spec
   if (!force && customElements.get(tag)) return Promise.resolve()

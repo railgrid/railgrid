@@ -118,6 +118,68 @@ test('the script element names the element and pins the bytes', async () => {
   delete globalThis.customElements
 })
 
+test('force-reloading an unchanged digest rotates a split bundle slot without redefining its custom element', async () => {
+  const registry = new Map()
+  const slots = new Map()
+  const removed = []
+  const appended = []
+  globalThis.customElements = {
+    get: tag => registry.get(tag),
+    define(tag, ctor) {
+      if (registry.has(tag)) throw new DOMException(`"${tag}" has already been defined`, 'NotSupportedError')
+      registry.set(tag, ctor)
+    },
+  }
+  const runSplitBootstrap = el => {
+    const tag = el.attributes[scripts.ELEMENT_ATTRIBUTE]
+    const base = el.src.slice(0, el.src.lastIndexOf('/') + 1)
+    let slot = slots.get(tag)
+    if (!slot) {
+      slot = { base }
+      slots.set(tag, slot)
+    } else if (slot.base !== base) {
+      slot.base = base
+    }
+    if (!globalThis.customElements.get(tag)) {
+      const bound = slot
+      globalThis.customElements.define(tag, class {
+        connectedBase() { return bound.base }
+      })
+    }
+    el.onload()
+  }
+  const doc = {
+    createElement: () => ({ dataset: {}, attributes: {}, setAttribute(k, v) { this.attributes[k] = v }, remove() { removed.push(this.src) } }),
+    head: {
+      querySelectorAll: selector => appended.filter(el => selector.includes(el.attributes[scripts.ELEMENT_ATTRIBUTE]) && !removed.includes(el.src)),
+      appendChild: el => { appended.push(el); runSplitBootstrap(el) },
+    },
+  }
+  try {
+    const spec1 = scripts.organizationAddonScript(ORG, ADDON, {
+      ...granted('same build'),
+      script: `/organization-addons/${ORG}/${ADDON}/grant-1/main.js`,
+    })
+    const spec2 = scripts.organizationAddonScript(ORG, ADDON, {
+      ...granted('same build'),
+      script: `/organization-addons/${ORG}/${ADDON}/grant-2/main.js`,
+    })
+    assert.equal(spec1.tag, spec2.tag)
+
+    await scripts.loadAddonScript(spec1, doc)
+    const FirstCtor = registry.get(spec1.tag)
+    assert.equal(new FirstCtor().connectedBase(), `/organization-addons/${ORG}/${ADDON}/grant-1/`)
+
+    await scripts.loadAddonScript(spec2, doc, true)
+    assert.deepEqual(removed, [spec1.src])
+    assert.equal(appended.length, 2)
+    assert.equal(registry.get(spec1.tag), FirstCtor)
+    assert.equal(new FirstCtor().connectedBase(), `/organization-addons/${ORG}/${ADDON}/grant-2/`)
+  } finally {
+    delete globalThis.customElements
+  }
+})
+
 test('the fetch reaches the organization add-on\'s files, not a core add-on\'s or another organization\'s', () => {
   const origin = 'https://console.example'
   assert.deepEqual(fetching.addonFetchPrefixes(ADDON, 'c1', ORG),

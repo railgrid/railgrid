@@ -18,7 +18,6 @@ package portal
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -28,7 +27,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"path"
 	"strconv"
@@ -39,6 +37,8 @@ import (
 	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
+
+	"github.com/railgrid/railgrid/pkg/internal/uiassets"
 )
 
 // OrganizationAddonsPrefix is where the console loads an organization's own
@@ -286,7 +286,7 @@ func readAddonScript(ctx context.Context, files *AddonUIFiles, prev *AddonBundle
 	}
 	return &AddonBundle{
 		Script:     script,
-		ScriptGzip: compressGzipBytes(script),
+		ScriptGzip: uiassets.GzipBytes(script, 256),
 		Digest:     ScriptDigest(script),
 		ETag:       strings.TrimSpace(resp.Header.Get("ETag")),
 		Chunks:     parseChunkManifest(script),
@@ -344,43 +344,6 @@ func validChunkFilename(name string) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-func isCompressibleChunk(name string) bool {
-	switch strings.ToLower(path.Ext(name)) {
-	case ".js", ".mjs", ".css", ".svg", ".json", ".bcmap":
-		return true
-	default:
-		return false
-	}
-}
-
-func chunkContentType(name string) string {
-	switch strings.ToLower(path.Ext(name)) {
-	case ".js", ".mjs":
-		return "text/javascript; charset=utf-8"
-	case ".css":
-		return "text/css; charset=utf-8"
-	case ".webp":
-		return "image/webp"
-	case ".png":
-		return "image/png"
-	case ".jpg", ".jpeg":
-		return "image/jpeg"
-	case ".svg":
-		return "image/svg+xml"
-	case ".woff2":
-		return "font/woff2"
-	case ".woff":
-		return "font/woff"
-	case ".json":
-		return "application/json; charset=utf-8"
-	default:
-		if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
-			return ct
-		}
-		return "application/octet-stream"
 	}
 }
 
@@ -458,59 +421,18 @@ func (o *OrganizationAddons) fetchAndVerifyChunk(ctx context.Context, org, name,
 		return nil, nil
 	}
 	var gz []byte
-	if isCompressibleChunk(file) {
-		gz = compressGzipBytes(data)
+	if uiassets.IsCompressible(file) {
+		gz = uiassets.GzipBytes(data, 256)
+	}
+	ct := uiassets.ContentType(file)
+	if ct == "" {
+		ct = "application/octet-stream"
 	}
 	return &cachedChunk{
 		data:        data,
 		gzip:        gz,
-		contentType: chunkContentType(file),
+		contentType: ct,
 	}, nil
-}
-
-func compressGzipBytes(raw []byte) []byte {
-	if len(raw) < 256 {
-		return nil
-	}
-	var buf bytes.Buffer
-	gw := gzip.NewWriter(&buf)
-	if _, err := gw.Write(raw); err != nil {
-		return nil
-	}
-	if err := gw.Close(); err != nil {
-		return nil
-	}
-	if buf.Len() >= len(raw) {
-		return nil
-	}
-	return buf.Bytes()
-}
-
-func requestAcceptsGzip(r *http.Request) bool {
-	for _, header := range r.Header.Values("Accept-Encoding") {
-		for _, part := range strings.Split(header, ",") {
-			enc, params, hasParams := strings.Cut(strings.TrimSpace(part), ";")
-			if !strings.EqualFold(strings.TrimSpace(enc), "gzip") {
-				continue
-			}
-			if !hasParams {
-				return true
-			}
-			allowed := true
-			for _, param := range strings.Split(params, ";") {
-				k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
-				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
-					if q, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && q <= 0 {
-						allowed = false
-					}
-				}
-			}
-			if allowed {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // addonScript is the one file of an organization's add-on the hub serves.
@@ -674,7 +596,7 @@ func serveOrganizationAsset(w http.ResponseWriter, r *http.Request, name, conten
 	if len(gz) > 0 {
 		w.Header().Set("Vary", "Accept-Encoding")
 	}
-	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && requestAcceptsGzip(r) && len(gz) > 0 {
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && uiassets.AcceptsGzip(r) && len(gz) > 0 {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
 		w.WriteHeader(http.StatusOK)

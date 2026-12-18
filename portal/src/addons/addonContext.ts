@@ -133,8 +133,14 @@ export interface AddonContext {
   // thread citation (`fromThread`), so the add-on's detail page may claim the
   // return link in its own back-link slot instead of the host's fallback bar.
   agentThreadReturn?: AgentThreadReturn
-  // reloadAddon asks the host to re-run add-on attachment (e.g. if a grant
-  // expired before a lazy chunk could be loaded).
+  // reloadAddon asks the host to re-run add-on attachment with a freshly
+  // fetched grant (for example if a grant expired before a lazy chunk loaded).
+  // When the digest is unchanged the custom element tag stays the same because
+  // custom elements cannot be redefined; the host removes the previous script
+  // tag and re-executes main.js from the new grant URL. Split bundles guard
+  // customElements.define and rotate their bootstrap slot to currentScript.src
+  // on re-execution so the remounted element loads a single unified ES module
+  // graph under the new grant base instead of mixing grant bases.
   reloadAddon?: () => void
 }
 

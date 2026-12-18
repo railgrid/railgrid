@@ -18,18 +18,14 @@ package virtualworkspace
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io/fs"
-	"mime"
 	"net/http"
 	"net/url"
-	"path"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +39,8 @@ import (
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericapiserver "k8s.io/apiserver/pkg/server"
+
+	"github.com/railgrid/railgrid/pkg/internal/uiassets"
 )
 
 // WorkspacesOptions configures the Workspaces virtual workspace.
@@ -392,12 +390,13 @@ func (w *workspaces) serveFile(rw http.ResponseWriter, r *http.Request, name str
 		}
 		sum := sha256.Sum256(raw)
 		etag := fmt.Sprintf("W/%q", hex.EncodeToString(sum[:16]))
-		contentType := uiFileContentType(name, raw)
+		contentType := uiassets.ContentType(name)
+		if contentType == "" {
+			contentType = http.DetectContentType(raw)
+		}
 		var gz []byte
-		if len(raw) >= minCompressibleUIBytes && isCompressibleUIFile(name) {
-			if compressed, ok := gzipBytes(raw); ok {
-				gz = compressed
-			}
+		if uiassets.IsCompressible(name) {
+			gz = uiassets.GzipBytes(raw, minCompressibleUIBytes)
 		}
 		entry = cachedUIFile{
 			modTime:     info.ModTime(),
@@ -415,77 +414,12 @@ func (w *workspaces) serveFile(rw http.ResponseWriter, r *http.Request, name str
 	if entry.contentType != "" {
 		rw.Header().Set("Content-Type", entry.contentType)
 	}
-	if len(entry.gz) > 0 && r.Method == http.MethodGet && r.Header.Get("Range") == "" && acceptsGzip(r) {
+	if len(entry.gz) > 0 && r.Method == http.MethodGet && r.Header.Get("Range") == "" && uiassets.AcceptsGzip(r) {
 		rw.Header().Set("Content-Encoding", "gzip")
 		http.ServeContent(rw, r, name, entry.modTime, bytes.NewReader(entry.gz))
 		return
 	}
 	http.ServeContent(rw, r, name, entry.modTime, bytes.NewReader(entry.raw))
-}
-
-func acceptsGzip(r *http.Request) bool {
-	for _, header := range r.Header.Values("Accept-Encoding") {
-		for _, part := range strings.Split(header, ",") {
-			enc, params, hasParams := strings.Cut(strings.TrimSpace(part), ";")
-			if !strings.EqualFold(strings.TrimSpace(enc), "gzip") {
-				continue
-			}
-			if !hasParams {
-				return true
-			}
-			allowed := true
-			for _, param := range strings.Split(params, ";") {
-				k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
-				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
-					if q, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && q <= 0 {
-						allowed = false
-					}
-				}
-			}
-			if allowed {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func isCompressibleUIFile(name string) bool {
-	switch strings.ToLower(path.Ext(name)) {
-	case ".js", ".mjs", ".css", ".svg", ".json", ".html", ".txt", ".map":
-		return true
-	default:
-		return false
-	}
-}
-
-func uiFileContentType(name string, raw []byte) string {
-	switch strings.ToLower(path.Ext(name)) {
-	case ".js", ".mjs":
-		return "text/javascript; charset=utf-8"
-	case ".css":
-		return "text/css; charset=utf-8"
-	default:
-		if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
-			return ct
-		}
-		return http.DetectContentType(raw)
-	}
-}
-
-func gzipBytes(raw []byte) ([]byte, bool) {
-	var buf bytes.Buffer
-	gw := gzip.NewWriter(&buf)
-	if _, err := gw.Write(raw); err != nil {
-		return nil, false
-	}
-	if err := gw.Close(); err != nil {
-		return nil, false
-	}
-	if buf.Len() >= len(raw) {
-		return nil, false
-	}
-	return buf.Bytes(), true
 }
 
 func validSegment(s string) bool {
