@@ -25,6 +25,9 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
+
+	llm "github.com/railgrid/railgrid/pkg/addons/ai/assistant/model"
 )
 
 // ProviderHTTPError is a model provider's answer that is not the one the
@@ -43,6 +46,10 @@ type ProviderHTTPError struct {
 	// Message is the provider's error message, or a redacted excerpt of its
 	// body when it gave none.
 	Message string
+	// RetryAt is when the provider said the request may be tried again
+	// (model.RetryAt). Zero when it did not say. The error's text ends with
+	// it (model.RetryAfterPhrase).
+	RetryAt time.Time
 }
 
 func (e *ProviderHTTPError) Error() string {
@@ -53,6 +60,7 @@ func (e *ProviderHTTPError) Error() string {
 	if e.Code != "" {
 		message += " (" + e.Code + ")"
 	}
+	message = llm.WithRetryAfter(message, e.RetryAt)
 	if e.Status < 300 {
 		contentType := e.ContentType
 		if contentType == "" {
@@ -122,6 +130,7 @@ func readProviderError(response *http.Response) *ProviderHTTPError {
 		out.Message = excerpt(body)
 	}
 	out.Code, out.Message = redact(out.Code), redact(out.Message)
+	out.RetryAt = llm.RetryAt(response.StatusCode, response.Header, time.Now())
 	return out
 }
 
