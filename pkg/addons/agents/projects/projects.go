@@ -42,6 +42,7 @@ import (
 	appintegrations "github.com/railgrid/railgrid/pkg/addons/apps/utils/integrations"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/addonflow"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
+	appsembed "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/embed"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/integrations"
 	appsprojects "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/projects"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/release"
@@ -175,11 +176,12 @@ func (m *Module) VirtualWorkspace(reviewer *virtualworkspace.Reviewer, ready fun
 		Files:    m.Files,
 		Reviewer: reviewer,
 	}
-	releaseOpts := release.Options{Callers: m.Callers}
+	releaseOpts := release.Options{Callers: m.Callers, Files: m.Files}
 	tbl := verbs.Merge(
 		dev.Table(),
 		release.Table(releaseOpts),
 		appsprojects.New(projectOpts).Table(),
+		appsembed.New(appsembed.Options{Reviewer: reviewer}).Table(),
 		m.Thumbnails.Table(),
 		skills.New(skillOpts).Table(),
 		m.Integrations.Table(),
@@ -204,6 +206,7 @@ func Served() map[string][]string {
 		dev.Table(),
 		release.Table(release.Options{}),
 		appsprojects.New(appsprojects.Options{Thumbnails: thumbs}).Table(),
+		appsembed.New(appsembed.Options{}).Table(),
 		thumbs.Table(),
 		skills.New(skills.Options{}).Table(),
 		integrations.New(integrations.Options{}).Table(),

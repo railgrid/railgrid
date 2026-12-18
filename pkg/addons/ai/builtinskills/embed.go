@@ -27,5 +27,5 @@ import "embed"
 
 // FS is the bundled skill directories.
 //
-//go:embed build-addon build-app generative-ui grill-me humanize railgrid-auth slide-design
+//go:embed build-addon build-app generative-ui grill-me humanize railgrid-auth railgrid-embed slide-design
 var FS embed.FS

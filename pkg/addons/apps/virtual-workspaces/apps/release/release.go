@@ -35,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -44,15 +45,19 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/buildrun"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/embedmanifest"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/pullcredential"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
 )
 
@@ -78,6 +83,12 @@ type Options struct {
 	// the promotion of an add-on project asks for its production add-on as
 	// them (addon.go). Nil refuses to promote an add-on project.
 	Callers addonrequests.Callers
+	// Files reads railgrid-embed.json from the project's working copy when
+	// promoting the current commit.
+	Files *workspace.FileStore
+	// ReadManifest optionally overrides reading railgrid-embed.json during
+	// promote (used by tests).
+	ReadManifest func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, commitSHA string, commitSelected bool) ([]byte, bool, error)
 }
 
 type server struct{ opts Options }
@@ -353,6 +364,10 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 	if err != nil {
 		return PromoteResponse{}, err
 	}
+	embedSpec, err := s.resolveEmbedSpec(ctx, call, p, check.CommitSHA, commitSelected)
+	if err != nil {
+		return PromoteResponse{}, err
+	}
 	// The production add-on, asked for as the caller and recorded on the
 	// project, before the binding that waits for it is written.
 	if info.Addon {
@@ -374,6 +389,7 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 		binding.ImagePullSecretRef = &appsv1alpha1.LocalSecretReference{Name: pullSecret}
 	}
 	next := p.DeepCopy()
+	next.Spec.Embed = embedSpec
 	upsertProductionBinding(next, binding)
 	if err := c.Update(ctx, next); err != nil {
 		return PromoteResponse{}, err
@@ -789,4 +805,100 @@ func isFullCommitSHA(value string) bool {
 		}
 	}
 	return true
+}
+
+type releaseConfigs struct{ call verbs.Call }
+
+func (c releaseConfigs) Config(_ context.Context, cluster string) (*rest.Config, error) {
+	if cluster != c.call.Cluster || c.call.Workspace.Config == nil {
+		return nil, fmt.Errorf("no workspace config for %q", cluster)
+	}
+	return c.call.Workspace.Config, nil
+}
+
+func (s *server) resolveEmbedSpec(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, commitSHA string, commitSelected bool) (*appsv1alpha1.ProjectEmbedSpec, error) {
+	raw, found, err := s.readEmbedManifest(ctx, call, p, commitSHA, commitSelected)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, nil
+	}
+	manifest, digest, err := embedmanifest.Parse(raw)
+	if err != nil {
+		return nil, &validationError{fmt.Sprintf("invalid %s: %v", embedmanifest.FileName, err)}
+	}
+	spec, err := embedmanifest.ToProjectEmbedSpec(manifest, digest)
+	if err != nil {
+		return nil, fmt.Errorf("convert %s: %w", embedmanifest.FileName, err)
+	}
+	return spec, nil
+}
+
+func (s *server) readEmbedManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, commitSHA string, commitSelected bool) ([]byte, bool, error) {
+	if s.opts.ReadManifest != nil {
+		return s.opts.ReadManifest(ctx, call, p, commitSHA, commitSelected)
+	}
+	if repositoryRef(p) != "" && strings.TrimSpace(commitSHA) != "" && call.Workspace.Config != nil {
+		return checkoutManifest(ctx, call, p, commitSHA)
+	}
+	if s.opts.Files != nil {
+		scope := workspace.Scope{Cluster: call.Cluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
+		raw, err := s.opts.Files.ReadFileBytes(ctx, scope, embedmanifest.FileName, embedmanifest.MaxBytes+1)
+		switch {
+		case err == nil:
+			return raw, true, nil
+		case errors.Is(err, os.ErrNotExist), errors.Is(err, workspace.ErrSourceTreeUnavailable):
+			return nil, false, nil
+		default:
+			var tooLarge *workspace.FileTooLargeError
+			if errors.As(err, &tooLarge) {
+				return nil, false, &validationError{fmt.Sprintf("invalid %s: manifest exceeds %d bytes", embedmanifest.FileName, embedmanifest.MaxBytes)}
+			}
+			return nil, false, fmt.Errorf("reading %s from workspace: %w", embedmanifest.FileName, err)
+		}
+	}
+	return nil, false, nil
+}
+
+func checkoutManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, commitSHA string) ([]byte, bool, error) {
+	repoRef := repositoryRef(p)
+	if repoRef == "" || call.Workspace.Config == nil || strings.TrimSpace(commitSHA) == "" {
+		return nil, false, nil
+	}
+	repo := &unstructured.Unstructured{}
+	repo.SetGroupVersionKind(codev1alpha1.SchemeGroupVersion.WithKind("Repository"))
+	if err := call.Workspace.Client.Get(ctx, client.ObjectKey{Name: repoRef}, repo); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("reading Code repository %q: %w", repoRef, err)
+	}
+	repoUID := strings.TrimSpace(string(repo.GetUID()))
+	if repoUID == "" {
+		return nil, false, nil
+	}
+	out, err := (&codecommit.Client{Configs: releaseConfigs{call: call}}).Checkout(ctx, codecommit.CheckoutRequest{
+		Cluster:       call.Cluster,
+		RepositoryRef: repoRef,
+		RepositoryUID: repoUID,
+		Ref:           commitSHA,
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("checking out %s at %s: %w", embedmanifest.FileName, commitSHA, err)
+	}
+	for _, f := range out.Files {
+		if f.Path != embedmanifest.FileName {
+			continue
+		}
+		data, err := codecommit.DecodeContent(f.Content, f.Encoding)
+		if err != nil {
+			return nil, false, &validationError{fmt.Sprintf("invalid %s: %v", embedmanifest.FileName, err)}
+		}
+		if len(data) > embedmanifest.MaxBytes {
+			return nil, false, &validationError{fmt.Sprintf("invalid %s: manifest exceeds %d bytes", embedmanifest.FileName, embedmanifest.MaxBytes)}
+		}
+		return data, true, nil
+	}
+	return nil, false, nil
 }

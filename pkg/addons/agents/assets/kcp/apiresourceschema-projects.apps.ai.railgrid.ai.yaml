@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261213-253909d66.projects.apps.ai.railgrid.ai
+  name: v261218-d406626cc.projects.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -80,6 +80,133 @@ spec:
               maxLength: 128
               minLength: 1
               type: string
+            embed:
+              description: |-
+                Embed holds the validated railgrid-embed.json widget manifest captured
+                when the project was last promoted to production.
+              properties:
+                manifestDigest:
+                  description: ManifestDigest is the canonical SHA-256 digest of the
+                    manifest.
+                  maxLength: 71
+                  minLength: 71
+                  pattern: ^sha256:[a-f0-9]{64}$
+                  type: string
+                version:
+                  description: Version is the manifest schema version (1).
+                  format: int32
+                  maximum: 1
+                  minimum: 1
+                  type: integer
+                widgets:
+                  description: Widgets are the embeddable widget routes declared by
+                    the project.
+                  items:
+                    description: ProjectEmbedWidgetSpec describes one declared embeddable
+                      widget route.
+                    properties:
+                      defaultHeight:
+                        description: DefaultHeight is either "auto" or a pixel height
+                          string in [160, 1200].
+                        maxLength: 16
+                        type: string
+                      description:
+                        description: Description summarizes what the widget displays
+                          or computes.
+                        maxLength: 240
+                        type: string
+                      id:
+                        description: ID is the unique widget identifier within the
+                          project manifest.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      props:
+                        description: Props describes the widget's optional typed configuration
+                          schema.
+                        properties:
+                          additionalProperties:
+                            description: AdditionalProperties defaults to false when
+                              omitted.
+                            type: boolean
+                          properties:
+                            additionalProperties:
+                              description: ProjectEmbedPropSchema describes one scalar
+                                widget configuration property.
+                              properties:
+                                default:
+                                  x-kubernetes-preserve-unknown-fields: true
+                                description:
+                                  maxLength: 240
+                                  type: string
+                                enum:
+                                  items:
+                                    x-kubernetes-preserve-unknown-fields: true
+                                  maxItems: 32
+                                  type: array
+                                  x-kubernetes-preserve-unknown-fields: true
+                                maxLength:
+                                  format: int32
+                                  minimum: 0
+                                  type: integer
+                                maximum:
+                                  type: string
+                                minLength:
+                                  format: int32
+                                  minimum: 0
+                                  type: integer
+                                minimum:
+                                  type: string
+                                title:
+                                  maxLength: 80
+                                  type: string
+                                type:
+                                  description: Type is one of string, number, integer,
+                                    or boolean.
+                                  enum:
+                                  - string
+                                  - number
+                                  - integer
+                                  - boolean
+                                  type: string
+                              required:
+                              - type
+                              type: object
+                            description: Properties lists the declared scalar configuration
+                              fields (max 16).
+                            maxProperties: 16
+                            type: object
+                          type:
+                            description: Type is always "object".
+                            enum:
+                            - object
+                            type: string
+                        required:
+                        - type
+                        type: object
+                      route:
+                        description: Route is the relative /-prefixed route path within
+                          the production app.
+                        maxLength: 256
+                        minLength: 1
+                        type: string
+                      title:
+                        description: Title is the human-readable widget title shown
+                          in insert pickers.
+                        maxLength: 80
+                        minLength: 1
+                        type: string
+                    required:
+                    - id
+                    - route
+                    - title
+                    type: object
+                  maxItems: 24
+                  type: array
+              required:
+              - manifestDigest
+              - version
+              type: object
             environments:
               description: |-
                 Environments are where the project runs, each backed by Instances of
