@@ -1097,9 +1097,16 @@ run-agents: build-agents certs ## Run the agents add-on server with the kubeconf
 #   make tilt TILT_ARGS="--switchboard=../switchboard --addons=edges,code"
 #   make tilt TILT_ARGS="--addons-repo=../providers"
 TILT_ARGS ?=
-.PHONY: tilt
+DEV_URLS = DEV_URL=$(DEV_URL) API_URL=$(API_URL) PORTAL_DEV_URL=$(PORTAL_DEV_URL) \
+	DEV_APPS_DOMAIN=$(DEV_APPS_DOMAIN) DEV_APPS_PORT=$(DEV_APPS_PORT) \
+	KCP_DATA_DIR=$(KCP_DATA_DIR) DEV_KRO_KUBECONFIG=$(DEV_KRO_KUBECONFIG) hack/dev/urls.sh
+.PHONY: tilt dev-urls
+dev-urls: ## Dev loop: print the dev stack's addresses, sign-in and kubeconfigs
+	@$(DEV_URLS)
+
 tilt: ## Dev loop: create the kro kind cluster and start Tilt against it (TILT_ARGS="..." for Tiltfile options)
 	hack/dev/kind.sh $(DEV_KRO_KIND_CLUSTER) $(DEV_KRO_KUBECONFIG)
+	@$(DEV_URLS)
 	KUBECONFIG="$(abspath $(DEV_KRO_KUBECONFIG)):$${KUBECONFIG:-$$HOME/.kube/config}" \
 		tilt up --context kind-$(DEV_KRO_KIND_CLUSTER) -- $(TILT_ARGS)
 
