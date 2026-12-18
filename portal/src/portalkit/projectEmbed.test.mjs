@@ -26,6 +26,7 @@ const {
   fetchProjectEmbed,
   parseIncomingEmbedMessage,
   resolveEmbedIframeURL,
+  validateRelativeRoute,
 } = await loadModule()
 
 test('resolveEmbedIframeURL handles widgets, custom routes, and fail-closed states', () => {
@@ -148,4 +149,13 @@ test('fetchProjectEmbed and fetchEmbeddableProjects unwrap verb envelopes', asyn
   assert.equal(list.length, 1)
 
   await assert.rejects(() => fetchProjectEmbed(ctx, 'other', 'bad'), /stale uid/)
+})
+
+test('validateRelativeRoute rejects encoded traversal and malformed percent escapes', () => {
+  assert.equal(validateRelativeRoute('/app/%2e%2e/secret'), null)
+  assert.equal(validateRelativeRoute('/%2f/evil'), null)
+  assert.equal(validateRelativeRoute('/%3fquery'), null)
+  assert.equal(validateRelativeRoute('/%ZZ'), null)
+  assert.equal(validateRelativeRoute('/widgets/margin%20v1'), null)
+  assert.equal(validateRelativeRoute('/widgets/margin-v1'), '/widgets/margin-v1')
 })

@@ -102,22 +102,31 @@ function sendInit() {
   })
 }
 
+let loadSeq = 0
+let unmounted = false
+
 async function loadEmbed() {
+  const seq = ++loadSeq
   loading.value = true
   errorState.value = null
   embedReady.value = false
   try {
     const info = await fetchProjectEmbed(props.ctx, props.projectName, props.projectUid)
+    if (unmounted || seq !== loadSeq) return
     embedInfo.value = info
     emit('resolved', info)
   } catch (err) {
+    if (unmounted || seq !== loadSeq) return
+    embedInfo.value = null
     if (err instanceof ProjectEmbedRequestError) {
       errorState.value = { code: err.code, message: err.message }
     } else {
       errorState.value = { code: 'RequestError', message: err instanceof Error ? err.message : 'Failed to load project embed.' }
     }
   } finally {
-    loading.value = false
+    if (!unmounted && seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -158,7 +167,9 @@ function handleMessage(event: MessageEvent) {
       }
       break
     case 'embed:propose-summary':
-      emit('propose-summary', msg.proposal)
+      if (props.mode === 'edit') {
+        emit('propose-summary', msg.proposal)
+      }
       break
   }
 }
@@ -185,6 +196,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   window.removeEventListener('message', handleMessage)
 })
 </script>

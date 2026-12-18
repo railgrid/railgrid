@@ -839,16 +839,17 @@ func (s *server) readEmbedManifest(ctx context.Context, call verbs.Call, p *apps
 	if s.opts.ReadManifest != nil {
 		return s.opts.ReadManifest(ctx, call, p, commitSHA, commitSelected)
 	}
-	if !commitSelected && s.opts.Files != nil {
+	if repositoryRef(p) != "" && strings.TrimSpace(commitSHA) != "" && call.Workspace.Config != nil {
+		return checkoutManifest(ctx, call, p, commitSHA)
+	}
+	if s.opts.Files != nil {
 		scope := workspace.Scope{Cluster: call.Cluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
 		raw, err := s.opts.Files.ReadFileBytes(ctx, scope, embedmanifest.FileName, embedmanifest.MaxBytes+1)
 		switch {
 		case err == nil:
 			return raw, true, nil
-		case errors.Is(err, os.ErrNotExist):
+		case errors.Is(err, os.ErrNotExist), errors.Is(err, workspace.ErrSourceTreeUnavailable):
 			return nil, false, nil
-		case errors.Is(err, workspace.ErrSourceTreeUnavailable):
-			// Fall back to Git checkout if this replica has no local working copy.
 		default:
 			var tooLarge *workspace.FileTooLargeError
 			if errors.As(err, &tooLarge) {
@@ -857,7 +858,7 @@ func (s *server) readEmbedManifest(ctx context.Context, call verbs.Call, p *apps
 			return nil, false, fmt.Errorf("reading %s from workspace: %w", embedmanifest.FileName, err)
 		}
 	}
-	return checkoutManifest(ctx, call, p, commitSHA)
+	return nil, false, nil
 }
 
 func checkoutManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, commitSHA string) ([]byte, bool, error) {

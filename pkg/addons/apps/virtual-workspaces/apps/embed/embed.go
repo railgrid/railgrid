@@ -154,7 +154,11 @@ func (s *Server) listEmbeddableProjects(w http.ResponseWriter, r *http.Request, 
 			Name:     p.Name,
 			Verb:     "get",
 		})
-		if err != nil || !allowed {
+		if err != nil {
+			verbs.WriteError(w, r, call, err)
+			return
+		}
+		if !allowed {
 			continue
 		}
 		resolved, err := s.resolveProjectEmbed(ctx, call, p)
@@ -190,10 +194,14 @@ func (s *Server) listEmbeddableProjects(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) resolveProjectEmbed(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (ProjectEmbedResponse, error) {
+	displayName := strings.TrimSpace(p.Spec.DisplayName)
+	if displayName == "" {
+		displayName = p.Name
+	}
 	resp := ProjectEmbedResponse{
 		ProjectName: p.Name,
 		ProjectUID:  string(p.UID),
-		DisplayName: p.Spec.DisplayName,
+		DisplayName: displayName,
 	}
 	prod := findProductionBinding(p)
 	if prod == nil {
@@ -237,7 +245,7 @@ func (s *Server) resolveProjectEmbed(ctx context.Context, call verbs.Call, p *ap
 		if !found || observedAccess == "" {
 			observedAccess = bindings.AccessPublic
 		}
-		if rawURL != "" && observedAccess == desiredAccess && !accessUnavailable(instance) {
+		if rawURL != "" && observedAccess == desiredAccess && instanceReady(instance) && !accessUnavailable(instance) {
 			if origin := originOf(rawURL); origin != "" {
 				resp.Ready = true
 				resp.URL = rawURL
@@ -316,6 +324,16 @@ func publishingModeLabel(p *appsv1alpha1.Project, desiredAccess string) string {
 	default:
 		return "private"
 	}
+}
+
+func instanceReady(instance *unstructured.Unstructured) bool {
+	if instance == nil {
+		return false
+	}
+	if status, ok := bindings.ConditionStatus(instance, "Ready"); ok {
+		return strings.EqualFold(status, "True")
+	}
+	return strings.EqualFold(bindings.Phase(instance), "Ready")
 }
 
 func accessUnavailable(instance *unstructured.Unstructured) bool {

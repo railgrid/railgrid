@@ -141,3 +141,36 @@ test('standalone mode degrades safely to no-ops', () => {
   assert.equal(posted.length, 0);
   embed.destroy();
 });
+
+test('enableAutoHeight registered before embed:init flushes initial measurement on init', () => {
+  const { win, parentWin, posted } = makeFakeWindow({ embedded: true });
+  const fakeEl = { scrollHeight: 410 };
+  class FakeObserver {
+    observe() {}
+    disconnect() {}
+  }
+  const embed = connectRailgridEmbed({ window: win, ResizeObserver: FakeObserver });
+  const stop = embed.enableAutoHeight(fakeEl);
+  assert.equal(posted.length, 1); // only embed:ready so far
+
+  win.dispatchMessage({
+    origin: 'https://console.railgrid.example',
+    source: parentWin,
+    data: {
+      protocol: EMBED_PROTOCOL,
+      type: 'embed:init',
+      payload: { surface: 'document', mode: 'view', theme: 'light', blockId: 'b1', props: {} },
+    },
+  });
+
+  const resizes = posted.filter((p) => p.data.type === 'embed:resize');
+  assert.equal(resizes.length, 1);
+  assert.equal(resizes[0].data.payload.height, 410);
+
+  const circular = {};
+  circular.self = circular;
+  assert.throws(() => embed.updateProps(circular), TypeError);
+
+  stop();
+  embed.destroy();
+});

@@ -205,3 +205,35 @@ func TestParseRejectsTooManyWidgetsAndProps(t *testing.T) {
 		t.Fatal("expected error for > MaxProps")
 	}
 }
+
+func TestParseRejectsEncodedRouteTraversalAndInt64FloatOverflow(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "encoded dot-dot traversal",
+			raw:  `{"version":1,"widgets":[{"id":"a","title":"A","route":"/app/%2e%2e/secret"}]}`,
+		},
+		{
+			name: "encoded slash in segment",
+			raw:  `{"version":1,"widgets":[{"id":"a","title":"A","route":"/%2f/evil"}]}`,
+		},
+		{
+			name: "invalid percent encoding",
+			raw:  `{"version":1,"widgets":[{"id":"a","title":"A","route":"/%ZZ"}]}`,
+		},
+		{
+			name: "float64 2^63 integer type mismatch",
+			raw:  `{"version":1,"widgets":[{"id":"a","title":"A","route":"/","props":{"type":"object","properties":{"n":{"type":"integer","minimum":0,"default":9223372036854775808}}}}]}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := Parse([]byte(tc.raw)); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
