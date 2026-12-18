@@ -12,6 +12,7 @@ import RepositoryCreateView from './views/RepositoryCreateView.vue'
 import RepoDetailView from './views/RepoDetailView.vue'
 import PackagesView from './views/PackagesView.vue'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
+import ToastHost from '@portal/portalkit/ToastHost.vue'
 import { resolveConfirm } from '@portal/portalkit/confirm'
 import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import { createResourceDeletions } from './refresh'
@@ -256,5 +257,6 @@ function completeConnectionPrerequisite(success: boolean, connectionName?: strin
     </template>
 
     <ConfirmDialog />
+    <ToastHost owner="fallback" />
   </div>
 </template>

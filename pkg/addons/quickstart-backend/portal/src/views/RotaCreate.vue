@@ -66,7 +66,8 @@ async function submit() {
       <p class="k-create-description">The members take turns from the start, one shift after another. The add-on plans the shifts into its database and answers who is on call.</p>
     </header>
     <form class="k-create-surface" :aria-busy="submitting" novalidate @submit.prevent="submit">
-      <div class="k-create-fields">
+      <div class="k-create-body">
+        <div class="k-create-fields">
         <label class="qs-field" for="oc-name">
           <span class="qs-field-label">Name</span>
           <input id="oc-name" v-model="name" class="k-input" placeholder="platform-team" autocomplete="off" required />
@@ -93,6 +94,7 @@ async function submit() {
           <span v-if="errors.weeks" class="qs-field-error" role="alert">{{ errors.weeks }}</span>
         </label>
         <InlineNotification v-if="formError" tone="error" :message="formError" />
+        </div>
       </div>
       <div class="k-create-actions">
         <a class="k-btn k-btn--ghost" :href="href('rotas')" @click="go('rotas', $event)">Cancel</a>

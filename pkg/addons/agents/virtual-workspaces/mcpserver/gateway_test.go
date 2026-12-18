@@ -214,7 +214,7 @@ func TestTheGatewayHoldsACallForAPerson(t *testing.T) {
 	}
 
 	input, _ := json.Marshal(args)
-	payload, _ := json.Marshal(map[string]string{"tool": "mcp__workspace__shop__create_order", "input": string(input)})
+	payload, _ := json.Marshal(map[string]string{"tool": "mcp__platform__shop__create_order", "input": string(input)})
 	request, err := turns.CreateRequest(ctx, assistant.Request{Scope: scope, ID: "r1", SessionID: turn.SessionID, TurnID: turn.ID,
 		Kind: assistant.RequestApproval, CallID: "p1", Payload: payload, State: assistant.RequestPending, CreatedAt: time.Now()})
 	if err != nil {

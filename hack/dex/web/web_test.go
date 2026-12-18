@@ -29,10 +29,12 @@ func TestEmbeddedRailgridWebAssetsKeepOIDCFrontendContract(t *testing.T) {
 		"static/main.css",
 		"static/railgrid-mark.svg",
 		"static/fonts/instrument-sans-latin-wght-normal.woff2",
+		"static/fonts/archivo-latin-wdth-normal.woff2",
 		"static/fonts/ibm-plex-mono-latin-400-normal.woff2",
 		"static/fonts/ibm-plex-mono-latin-600-normal.woff2",
 		"static/fonts/ibm-plex-mono-latin-700-normal.woff2",
 		"static/fonts/LICENSE-instrument-sans.txt",
+		"static/fonts/LICENSE-archivo.txt",
 		"static/fonts/LICENSE-ibm-plex-mono.txt",
 		"static/img/google-icon.svg",
 		"templates/header.html",
@@ -111,11 +113,15 @@ func TestEmbeddedRailgridWebAssetsKeepOIDCFrontendContract(t *testing.T) {
 	content := pages.String()
 	css := readEmbedded(t, assets, "static/main.css")
 	for _, want := range []string{
+		"--railgrid-surface: #f1f1f6",
+		"--railgrid-accent: #6b48e8",
+		"--railgrid-on-accent: #ffffff",
+		"@media (prefers-color-scheme: dark)",
 		"--railgrid-text-muted: #8587a1",
 		"--railgrid-on-accent: #0a0b12",
 	} {
 		if !strings.Contains(css, want) {
-			t.Fatalf("Dex stylesheet is missing canonical dark token %q", want)
+			t.Fatalf("Dex stylesheet is missing canonical theme token %q", want)
 		}
 	}
 	for _, forbidden := range []string{
@@ -132,6 +138,7 @@ func TestEmbeddedRailgridWebAssetsKeepOIDCFrontendContract(t *testing.T) {
 
 	for _, localFont := range []string{
 		`url("./fonts/instrument-sans-latin-wght-normal.woff2")`,
+		`url("./fonts/archivo-latin-wdth-normal.woff2")`,
 		`url("./fonts/ibm-plex-mono-latin-400-normal.woff2")`,
 		`url("./fonts/ibm-plex-mono-latin-600-normal.woff2")`,
 		`url("./fonts/ibm-plex-mono-latin-700-normal.woff2")`,

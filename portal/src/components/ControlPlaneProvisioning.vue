@@ -56,19 +56,10 @@ const overBudget = computed(() => props.attempts >= 15)
 
 <template>
   <div class="contour-grid fixed inset-0 z-(--k-layer-fullscreen) flex items-center justify-center bg-surface" aria-busy="true">
-    <!-- Ambient glow, matching the login / auth-callback takeovers -->
-    <div class="pointer-events-none fixed inset-0 overflow-hidden">
-      <div class="absolute -top-40 left-1/2 h-96 w-[500px] -translate-x-1/2 rounded-full bg-accent/5 blur-[160px]" />
-      <div class="absolute bottom-1/4 right-1/3 h-64 w-64 rounded-full bg-success/4 blur-[140px]" />
-    </div>
-
     <div class="relative flex w-full max-w-md flex-col items-center px-6">
       <!-- Setup activity mark -->
-      <div class="relative flex h-16 w-16 items-center justify-center">
-        <div class="absolute inset-0 animate-pulse rounded-xl bg-accent/20 blur-lg" />
-        <div class="relative flex h-16 w-16 items-center justify-center rounded-xl border border-accent/25 bg-surface-overlay">
-          <Loader2 class="h-8 w-8 animate-spin text-accent" style="animation-duration: 3s" :stroke-width="1.5" aria-hidden="true" />
-        </div>
+      <div class="flex h-16 w-16 items-center justify-center rounded-lg border border-accent/25 bg-surface-overlay">
+        <Loader2 class="h-8 w-8 animate-spin text-accent" style="animation-duration: 3s" :stroke-width="1.5" aria-hidden="true" />
       </div>
 
       <h1 class="mt-6 text-center text-[18px] font-bold tracking-tight text-text-primary">
@@ -82,25 +73,23 @@ const overBudget = computed(() => props.attempts >= 15)
       <!-- Step list. These are the controller's work areas, not a progress
            indicator. Completion is shown only when the tenant store unmounts
            this overlay after an authoritative readiness result. -->
-      <div class="mt-7 w-full rounded-xl border border-border-default shadow-sm">
-        <ul class="space-y-1 rounded-xl border border-border-subtle bg-surface-raised/80 p-3 backdrop-blur">
-          <li
-            v-for="step in steps"
-            :key="step.label"
-            class="flex items-center gap-3 rounded-xl px-3 py-2 transition-colors"
+      <ul class="k-card mt-7 w-full space-y-1 p-3">
+        <li
+          v-for="step in steps"
+          :key="step.label"
+          class="flex items-center gap-3 rounded-md px-3 py-2 transition-colors"
+        >
+          <!-- No item is marked complete from timing alone. -->
+          <span
+            class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border-default/40 bg-surface-overlay/40 text-text-secondary"
           >
-            <!-- No item is marked complete from timing alone. -->
-            <span
-              class="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-border-default/40 bg-surface-overlay/40 text-text-secondary"
-            >
-              <component :is="step.icon" class="h-3.5 w-3.5" :stroke-width="2" />
-            </span>
-            <span class="text-[12px] font-medium text-text-secondary">
-              {{ step.label }}
-            </span>
-          </li>
-        </ul>
-      </div>
+            <component :is="step.icon" class="h-3.5 w-3.5" :stroke-width="2" />
+          </span>
+          <span class="text-[12px] font-medium text-text-secondary">
+            {{ step.label }}
+          </span>
+        </li>
+      </ul>
 
       <Transition name="fade">
         <p v-if="overBudget" class="mt-4 text-center text-[11px] text-text-muted/70">

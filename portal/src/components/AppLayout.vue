@@ -8,7 +8,7 @@ import { useTenantStore } from '@/stores/tenant'
 import { useAddonsStore } from '@/stores/addons'
 import { useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
-import { useSidebarExpansion } from '@/composables/useSidebarExpansion'
+import { useSidebarExpansion, useSidebarHoverOverlay } from '@/composables/useSidebarExpansion'
 import { useNavigationDock } from '@/composables/useNavigationDock'
 import { normalizeNavFilterQuery, shouldHandleQuickSearchShortcut } from '@/composables/navFilter'
 import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
@@ -213,134 +213,43 @@ function retryWorkspaceHydration() {
 // a permanent label column. Hovering the unpinned rail temporarily expands it
 // as an overlay (240px) without shifting the page; clicking the pin toggle
 // locks it open and persists per browser.
-const { sidebarExpanded, narrow, toggleSidebar, closeNarrowSidebar } = useSidebarExpansion()
+const { sidebarExpanded, sidebarHovered, narrow, toggleSidebar, closeNarrowSidebar } = useSidebarExpansion()
 
-const sidebarHovered = ref(false)
-const sidebarFocused = ref(false)
 const workspaceOverflowOpen = ref(false)
 const navFilterQuery = ref('')
 const navFilterInputRef = ref<HTMLInputElement | null>(null)
 const navFilterFocused = ref(false)
-let hoverEnterTimer: ReturnType<typeof setTimeout> | undefined
-let hoverLeaveTimer: ReturnType<typeof setTimeout> | undefined
 
-const isPinnedDesktopSidebar = computed(() =>
-  !narrow.value && sidebarExpanded.value,
-)
-const effectiveSidebarExpanded = computed(() =>
-  sidebarExpanded.value || (!narrow.value && (sidebarHovered.value || sidebarFocused.value || workspaceOverflowOpen.value)),
-)
-const isHoverOverlay = computed(() =>
-  !narrow.value && !sidebarExpanded.value && (sidebarHovered.value || sidebarFocused.value),
-)
+const {
+  sidebarFocused,
+  isPinnedDesktopSidebar,
+  effectiveSidebarExpanded,
+  isHoverOverlay,
+  clearHoverEnterTimer,
+  clearSidebarHoverTimers,
+  resetSidebarHover,
+  collapseHoverIfIdle,
+  scheduleHoverIdleCheck,
+  onSidebarMouseEnter,
+  onSidebarMouseLeave,
+  onSidebarFocusIn,
+  onSidebarFocusOut,
+} = useSidebarHoverOverlay({
+  asideRef: () => dockedRef.value,
+  sidebarExpanded,
+  sidebarHovered,
+  narrow,
+  isBlocked: () => navFilterFocused.value || workspaceOverflowOpen.value,
+  extraExpanded: () => workspaceOverflowOpen.value,
+  isKeyboardFocusTarget: target => target === navFilterInputRef.value,
+})
 const isMacPlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
 const quickSearchShortcutLabel = isMacPlatform ? 'Cmd+K' : 'Ctrl+K'
-
-function clearSidebarHoverTimers() {
-  if (hoverEnterTimer !== undefined) {
-    clearTimeout(hoverEnterTimer)
-    hoverEnterTimer = undefined
-  }
-  if (hoverLeaveTimer !== undefined) {
-    clearTimeout(hoverLeaveTimer)
-    hoverLeaveTimer = undefined
-  }
-}
-
-function resetSidebarHover() {
-  clearSidebarHoverTimers()
-  sidebarHovered.value = false
-  sidebarFocused.value = false
-}
-
-function hasOpenSidebarPopover(): boolean {
-  const aside = dockedRef.value
-  if (!aside) return false
-  if (aside.querySelector('[aria-expanded="true"][aria-haspopup]')) return true
-  if (typeof document !== 'undefined' && document.querySelector('[role="dialog"][aria-modal="true"]')) return true
-  return false
-}
-
-function collapseHoverIfIdle() {
-  if (narrow.value || sidebarExpanded.value) return
-  if (navFilterFocused.value || sidebarFocused.value || workspaceOverflowOpen.value || hasOpenSidebarPopover()) return
-  if (dockedRef.value?.matches(':hover')) return
-  sidebarHovered.value = false
-}
-
-function onSidebarMouseEnter() {
-  if (narrow.value || sidebarExpanded.value) return
-  if (hoverLeaveTimer !== undefined) {
-    clearTimeout(hoverLeaveTimer)
-    hoverLeaveTimer = undefined
-  }
-  if (sidebarHovered.value || hoverEnterTimer !== undefined) return
-  hoverEnterTimer = setTimeout(() => {
-    hoverEnterTimer = undefined
-    sidebarHovered.value = true
-  }, 90)
-}
-
-function onSidebarMouseLeave() {
-  if (narrow.value || sidebarExpanded.value) return
-  if (hoverEnterTimer !== undefined) {
-    clearTimeout(hoverEnterTimer)
-    hoverEnterTimer = undefined
-  }
-  if (navFilterFocused.value || sidebarFocused.value || hasOpenSidebarPopover()) return
-  hoverLeaveTimer = setTimeout(() => {
-    hoverLeaveTimer = undefined
-    collapseHoverIfIdle()
-  }, 150)
-}
-
-function onSidebarFocusIn(event: FocusEvent) {
-  if (narrow.value || sidebarExpanded.value) return
-  const target = event.target as HTMLElement | null
-  if (!target) return
-  let keyboardOrInput = target === navFilterInputRef.value
-  if (!keyboardOrInput) {
-    try {
-      keyboardOrInput = target.matches(':focus-visible')
-    } catch {
-      keyboardOrInput = false
-    }
-  }
-  if (keyboardOrInput) {
-    sidebarFocused.value = true
-  }
-}
-
-function onSidebarFocusOut(event: FocusEvent) {
-  const next = event.relatedTarget as Node | null
-  if (next && dockedRef.value?.contains(next)) return
-  sidebarFocused.value = false
-  if (hoverLeaveTimer !== undefined) clearTimeout(hoverLeaveTimer)
-  hoverLeaveTimer = setTimeout(() => {
-    hoverLeaveTimer = undefined
-    collapseHoverIfIdle()
-  }, 80)
-}
 
 function onNavFilterFocusOut() {
   navFilterFocused.value = false
   collapseHoverIfIdle()
 }
-
-watchEffect((onCleanup) => {
-  if (typeof document === 'undefined' || !isHoverOverlay.value) return
-  const scheduleCheck = () => {
-    setTimeout(() => { collapseHoverIfIdle() }, 0)
-  }
-  document.addEventListener('pointerdown', scheduleCheck, true)
-  document.addEventListener('click', scheduleCheck, true)
-  document.addEventListener('keyup', scheduleCheck, true)
-  onCleanup(() => {
-    document.removeEventListener('pointerdown', scheduleCheck, true)
-    document.removeEventListener('click', scheduleCheck, true)
-    document.removeEventListener('keyup', scheduleCheck, true)
-  })
-})
 
 async function openSidebarQuickSearch() {
   if (!effectiveSidebarExpanded.value) {
@@ -368,7 +277,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  clearSidebarHoverTimers()
   window.removeEventListener('keydown', onGlobalQuickSearchKeydown)
 })
 
@@ -406,8 +314,10 @@ async function toggleSidebarAndFocus() {
 watch(() => route.fullPath, () => {
   if (narrow.value) closeNarrowSidebar()
   else if (!sidebarExpanded.value) {
-    resetSidebarHover()
     navFilterQuery.value = ''
+    sidebarFocused.value = false
+    clearHoverEnterTimer()
+    collapseHoverIfIdle()
   }
 })
 watch(effectiveSidebarExpanded, (expanded) => {
@@ -456,7 +366,7 @@ function toggleWorkspacePin(addonName: string) {
 function onWorkspaceOverflowOpenChange(open: boolean) {
   workspaceOverflowOpen.value = open
   if (!open) {
-    setTimeout(() => { collapseHoverIfIdle() }, 0)
+    scheduleHoverIdleCheck()
   }
 }
 
@@ -695,15 +605,15 @@ const contextStatus = computed<ContextStatus>(() => {
 
       <!-- Navigation groups: unlabeled top items (Threads), then WORK and WORKSPACE dividers. -->
       <template v-for="(group, groupIndex) in filteredAddonGroups" :key="group.key">
-        <template v-if="group.label">
-          <div
+        <div v-if="group.label" class="mt-2 mb-1 flex h-4 shrink-0 items-center">
+          <span
             v-if="effectiveSidebarExpanded"
-            class="mt-3 mb-1 px-2.5 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-text-secondary/80 select-none"
+            class="px-2.5 font-mono text-[10px] font-semibold uppercase leading-none tracking-[0.12em] text-text-secondary/80 select-none"
           >
             {{ group.label }}
-          </div>
-          <div v-else class="mx-2 my-2 h-px shrink-0 bg-border-default/60" role="separator" :title="group.label" />
-        </template>
+          </span>
+          <span v-else class="mx-2 h-px w-full bg-border-default/60" role="separator" :title="group.label" />
+        </div>
         <div v-else-if="groupIndex > 0" class="mx-2 my-1.5 h-px shrink-0 bg-border-default/60" role="separator" />
         <template v-for="item in groupVisibleItems(group)" :key="item.to">
           <div

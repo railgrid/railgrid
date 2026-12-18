@@ -36,5 +36,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 
 FROM gcr.io/distroless/static:nonroot
 COPY --from=builder /railgrid-agent /railgrid-agent
-USER nonroot:nonroot
+# Numeric, distroless's nonroot: the chart sets runAsNonRoot, and the kubelet
+# cannot check a user it is given by name.
+USER 65532:65532
 ENTRYPOINT ["/railgrid-agent"]

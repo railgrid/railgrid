@@ -520,6 +520,8 @@ onBeforeUnmount(() => {
         v-if="management.isManager === true"
         to="/management"
         class="account-menu-item k-menu-item"
+        :class="route.path.startsWith('/management') ? 'is-selected' : ''"
+        :aria-current="route.path.startsWith('/management') ? 'page' : undefined"
         @click="closeMenu(true)"
       >
         <ShieldAlert class="h-3.5 w-3.5 shrink-0 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />

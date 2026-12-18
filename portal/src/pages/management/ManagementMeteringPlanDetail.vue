@@ -6,6 +6,7 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { meteringMeters } from '@/components/metering-meters'
 import CopyValue from '@/portalkit/CopyValue.vue'
+import ResourceTable from '@/portalkit/ResourceTable.vue'
 import { planLimitRows, unlistedMeters, type MeteringPlanRow } from '@/lib/meteringApi'
 
 const props = defineProps<{
@@ -24,6 +25,13 @@ const shown = computed(() => props.organizations.slice(0, SHOWN))
 const more = computed(() => props.organizations.length - shown.value.length)
 
 const enforceLabel: Record<string, string> = { Hard: 'Hard limit', Soft: 'Soft limit', Meter: 'Metered' }
+const limitColumns = [
+  { key: 'label', label: 'Counted', primary: true },
+  { key: 'allowance', label: 'Allowed', align: 'end' as const },
+  { key: 'enforce', label: 'At the limit' },
+  { key: 'counting', label: 'Read as' },
+]
+const limitRows = computed(() => limits.value.map((limit) => ({ ...limit })))
 </script>
 
 <template>
@@ -49,35 +57,30 @@ const enforceLabel: Record<string, string> = { Hard: 'Hard limit', Soft: 'Soft l
 
     <div class="min-w-0">
       <h3 class="k-eyebrow mb-2">What the plan allows</h3>
-      <div v-if="limits.length" class="plan-limits-scroll">
-        <table class="plan-limits">
-          <colgroup><col style="width: 34%"><col style="width: 18%"><col style="width: 33%"><col style="width: 15%"></colgroup>
-          <thead>
-            <tr>
-              <th scope="col">Counted</th>
-              <th scope="col" class="plan-limits__num">Allowed</th>
-              <th scope="col">At the limit</th>
-              <th scope="col">Read as</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="limit in limits" :key="limit.meter">
-              <th scope="row">
-                <span class="font-medium text-text-primary">{{ limit.label }}</span>
-                <span v-if="limit.description" class="plan-limits__note">{{ limit.description }}</span>
-                <span v-if="limit.resources.length" class="plan-limits__note">Counts {{ limit.resources.join(', ') }}</span>
-                <span class="plan-limits__id">{{ limit.meter }}</span>
-              </th>
-              <td class="plan-limits__num k-cell-mono tabular-nums">{{ limit.allowance }}</td>
-              <td>
-                <span class="k-badge k-badge--muted k-badge--label">{{ enforceLabel[limit.enforce] ?? limit.enforce }}</span>
-                <span class="plan-limits__note">{{ limit.effect }}</span>
-              </td>
-              <td class="text-text-secondary">{{ limit.counting }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <ResourceTable
+        v-if="limits.length"
+        class="plan-limits-table"
+        variant="simple"
+        :columns="limitColumns"
+        :rows="limitRows"
+        row-key="meter"
+        :interactive="false"
+        loaded
+        aria-label="What the plan allows"
+      >
+        <template #label="{ row }">
+          <span class="font-medium text-text-primary">{{ row.label }}</span>
+          <span v-if="row.description" class="plan-limits__note">{{ row.description }}</span>
+          <span v-if="(row.resources as string[]).length" class="plan-limits__note">Counts {{ (row.resources as string[]).join(', ') }}</span>
+          <span class="plan-limits__id">{{ row.meter }}</span>
+        </template>
+        <template #allowance="{ row }"><span class="k-cell-mono tabular-nums">{{ row.allowance }}</span></template>
+        <template #enforce="{ row }">
+          <span class="k-badge k-badge--muted k-badge--label">{{ enforceLabel[String(row.enforce)] ?? row.enforce }}</span>
+          <span class="plan-limits__note">{{ row.effect }}</span>
+        </template>
+        <template #counting="{ row }"><span class="text-text-secondary">{{ row.counting }}</span></template>
+      </ResourceTable>
       <p v-else class="text-[12px] text-text-secondary">The plan sets no limits.</p>
       <p v-if="unlisted.length" class="mt-2 text-[12px] text-text-secondary">
         No limit set for: {{ unlisted.map(meter => meter.label).join(', ') }}.
@@ -102,16 +105,7 @@ const enforceLabel: Record<string, string> = { Hard: 'Hard limit', Soft: 'Soft l
 .plan-facts { display: grid; padding-top: 8px; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 16px 40px; margin: 0; font-size: 12px; }
 .plan-facts > div { min-width: 0; }
 .plan-facts dd { margin: 4px 0 0; min-width: 0; overflow-wrap: anywhere; }
-.plan-limits-scroll { overflow-x: auto; }
-.plan-limits { width: 100%; max-width: 72rem; min-width: 40rem; table-layout: fixed; border-collapse: collapse; font-size: 12px; white-space: normal; }
-/* The host table keeps its cells on one line; these hold sentences. */
-.plan-limits th, .plan-limits td { padding: 9px 16px 9px 0; text-align: start; vertical-align: top; font-weight: 400; white-space: normal; overflow-wrap: anywhere; }
-/* A row header is prose, not the host table's uppercase column heading. */
-.plan-limits tbody th { font-family: inherit; font-size: inherit; letter-spacing: normal; text-transform: none; color: inherit; }
-.plan-limits thead th { padding-top: 0; font-size: 11px; color: var(--color-text-muted); border-bottom: 1px solid var(--color-border-subtle); }
-.plan-limits tbody tr + tr { border-top: 1px solid var(--color-border-subtle); }
-.plan-limits .plan-limits__num { text-align: end; overflow-wrap: normal; padding-right: 32px; color: var(--color-text-primary); }
-.plan-limits thead .plan-limits__num { color: var(--color-text-muted); }
+.plan-limits-table :deep(.k-table__cell) { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
 .plan-limits__note { display: block; overflow-wrap: anywhere; margin-top: 3px; color: var(--color-text-secondary); line-height: 1.5; }
 .plan-limits__id { display: block; margin-top: 2px; font-family: var(--font-mono); font-size: 11px; color: var(--color-text-muted); }
 </style>

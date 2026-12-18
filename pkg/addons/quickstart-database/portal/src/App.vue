@@ -3,6 +3,8 @@
 // page in the address bar (ctx.subPath); routes.ts says which page that is.
 // Every page reads and writes through api.ts, built on ctx.fetch.
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
+import ToastHost from '@portal/portalkit/ToastHost.vue'
+import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import { resolveConfirm } from '@portal/portalkit/confirm'
 import { addonTargetHref, isPlainClick } from '@portal/addons/addonLinks'
 import { computed, onScopeDispose, ref, watch } from 'vue'
@@ -14,6 +16,7 @@ import GuestbookDetail from './views/GuestbookDetail.vue'
 import GuestbookList from './views/GuestbookList.vue'
 
 const props = defineProps<{ ctx: QuickstartContext | null }>()
+provideAgentThreadReturn(() => props.ctx?.agentThreadReturn)
 
 const route = computed(() => parseRoute(props.ctx?.subPath))
 // A new workspace or a new transport is a new client; the pages read again.
@@ -83,5 +86,6 @@ function go(path: string, event?: MouseEvent, options?: { replace?: boolean }): 
       <GuestbookList v-else :key="`${workspaceKey}:list`" :api="api" :ctx="ctx" :href="href" :go="go" />
     </template>
     <ConfirmDialog />
+    <ToastHost owner="fallback" />
   </div>
 </template>

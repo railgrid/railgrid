@@ -46,19 +46,19 @@ onBeforeUnmount(() => { loadSerial += 1 })
 <template>
   <div
     v-if="assistantAttachmentKind(file) === 'file'"
-    class="mt-1.5 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[10px] text-text-muted"
+    class="k-agentkit-attachment-note"
     role="note"
   >
     Stored file; contents unavailable for analysis
   </div>
   <div
     v-else-if="assistantAttachmentIsText(file)"
-    class="mt-1.5 min-w-0 rounded-lg border border-border-subtle bg-surface px-2 py-1.5"
+    class="k-agentkit-attachment-text-preview"
     :aria-label="`${label} text preview`"
     :aria-busy="loading ? 'true' : undefined"
   >
-    <div class="text-[10px] font-semibold uppercase tracking-wide text-text-muted">Preview</div>
-    <p class="mt-0.5 max-h-10 overflow-hidden whitespace-pre-wrap break-words text-[11px] leading-4 text-text-secondary">
+    <div class="k-agentkit-attachment-text-preview__label">Preview</div>
+    <p class="k-agentkit-attachment-text-preview__body">
       <span v-if="loading">Reading preview…</span>
       <span v-else-if="failed">Preview unavailable</span>
       <template v-else-if="preview"><span>{{ preview.text }}</span><span v-if="preview.truncated" aria-hidden="true">…</span></template>

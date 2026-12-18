@@ -15,7 +15,7 @@ import { Check, Loader2, Star, Trash2 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { api, errorMessage } from '../api'
 import AccessSection from '../components/AccessSection.vue'
-import ModelIDSelector from '../components/ModelIDSelector.vue'
+import ModelIDSelector from '@portal/agentkit/ModelIDSelector.vue'
 import ModelSettingsFields from '../components/ModelSettingsFields.vue'
 import { addonHref } from '../links'
 import { draftOf, settingsOf, type DraftErrors, type ModelSettingsDraft } from '../model-settings'
@@ -147,7 +147,7 @@ function follow(event: MouseEvent, subPath: string) {
         <span v-if="m.isDefault" class="k-badge k-badge--muted k-badge--label ai-default-badge">Default</span>
       </template>
       <template v-if="m" #actions>
-        <button type="button" class="k-btn" :disabled="busy" @click="toggleDefault"><Star :size="14" :stroke-width="1.75" aria-hidden="true" /> {{ m.isDefault || m.markedDefault ? 'Remove default' : 'Make default' }}</button>
+        <button type="button" class="k-btn k-btn--ghost" :disabled="busy" @click="toggleDefault"><Star :size="14" :stroke-width="1.75" aria-hidden="true" /> {{ m.isDefault || m.markedDefault ? 'Remove default' : 'Make default' }}</button>
         <button type="button" class="k-icon-action ai-danger" :disabled="busy" :aria-label="`Delete ${label}`" :title="`Delete ${label}`" @click="remove"><Trash2 :stroke-width="1.75" aria-hidden="true" /></button>
       </template>
       <template #body>

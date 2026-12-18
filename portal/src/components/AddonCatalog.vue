@@ -40,6 +40,7 @@ import { confirmDialog } from '@/portalkit/confirm'
 import ActionMenu from '@/portalkit/ActionMenu.vue'
 import ResourcePage from '@/portalkit/ResourcePage.vue'
 import StatusBadge from '@/portalkit/StatusBadge.vue'
+import Tabs, { type PortalTabItem } from '@/portalkit/Tabs.vue'
 import { toast } from '@/portalkit/toast'
 import { useAddonsStore } from '@/stores/addons'
 import { useTenantStore } from '@/stores/tenant'
@@ -69,7 +70,7 @@ type CatalogTab = 'catalog' | 'enabled'
 const tab = computed<CatalogTab>(() => route.query.tab === 'enabled' ? 'enabled' : 'catalog')
 
 const boundAddons = computed(() => addons.value.filter((addon) => addon.bound))
-const sectionTabs = computed<readonly { id: CatalogTab; label: string; count?: number }[]>(() => [
+const sectionTabs = computed<readonly PortalTabItem[]>(() => [
   { id: 'catalog', label: 'Catalog' },
   { id: 'enabled', label: 'Enabled', count: boundAddons.value.length },
 ])
@@ -91,24 +92,6 @@ function selectTab(next: string) {
   if (next === 'catalog') delete query.tab
   else query.tab = 'enabled'
   void router.push({ query })
-}
-
-function onTabKeydown(event: KeyboardEvent) {
-  let nextTab: CatalogTab | null = null
-  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-    nextTab = tab.value === 'catalog' ? 'enabled' : 'catalog'
-  } else if (event.key === 'Home') {
-    nextTab = 'catalog'
-  } else if (event.key === 'End') {
-    nextTab = 'enabled'
-  }
-  if (!nextTab) return
-  event.preventDefault()
-  selectTab(nextTab)
-  const list = (event.currentTarget as HTMLElement | null)?.parentElement
-  void nextTick(() => {
-    list?.querySelector<HTMLButtonElement>(`[data-addon-tab="${nextTab}"]`)?.focus()
-  })
 }
 
 function openDetail(name: string, subTab = 'overview') {
@@ -497,36 +480,13 @@ watch(
         <h1 class="k-resource-page__title addons-page-title font-semibold tracking-tight text-text-primary" tabindex="-1">
           Add-ons
         </h1>
-        <div
-          class="inline-flex items-center rounded-md border border-border-subtle bg-surface-raised p-1"
-          role="tablist"
+        <Tabs
+          mode="tablist"
+          :tabs="sectionTabs"
+          :model-value="tab"
           aria-label="Add-on views"
-        >
-          <button
-            v-for="item in sectionTabs"
-            :key="item.id"
-            type="button"
-            role="tab"
-            :data-addon-tab="item.id"
-            :aria-selected="tab === item.id"
-            :tabindex="tab === item.id ? 0 : -1"
-            class="inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            :class="tab === item.id
-              ? 'border-border-default bg-surface-overlay text-text-primary'
-              : 'border-transparent text-text-muted hover:text-text-primary'"
-            @click="selectTab(item.id)"
-            @keydown="onTabKeydown"
-          >
-            <span>{{ item.label }}</span>
-            <span
-              v-if="item.count !== undefined"
-              class="inline-flex h-5 min-w-5 items-center justify-center rounded-lg px-1.5 font-sans text-[11px] font-medium leading-none tabular-nums"
-              :class="tab === item.id ? 'bg-accent-subtle text-accent' : (item.count > 0 ? 'bg-surface-overlay text-text-secondary' : 'bg-surface-overlay text-text-muted')"
-            >
-              {{ item.count }}
-            </span>
-          </button>
-        </div>
+          @select="selectTab"
+        />
       </div>
     </template>
 
@@ -617,10 +577,10 @@ watch(
               <button
                 ref="filterTrigger"
                 type="button"
-                class="k-btn h-10 w-10 justify-center border p-0 transition-colors"
+                class="k-btn k-btn--ghost h-10 w-10 justify-center p-0 transition-colors"
                 :class="filtersOpen || hasActivePopoverFilters
                   ? 'border-accent bg-accent-subtle text-accent'
-                  : 'border-border-default bg-surface-raised text-text-secondary hover:bg-surface-hover hover:text-text-primary'"
+                  : 'bg-surface-raised text-text-secondary hover:bg-surface-hover hover:text-text-primary'"
                 aria-haspopup="menu"
                 :aria-controls="filtersOpen ? 'addon-catalog-filter-menu' : undefined"
                 :aria-expanded="filtersOpen"
@@ -772,7 +732,7 @@ watch(
                   class="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   @click="openDetail(addon.name)"
                 >
-                  <AddonLogo :logo="addon.logo" size="row" :tint="addonTint(addon)" :active="addon.bound" />
+                  <AddonLogo :logo="addon.logo" size="md" :tint="addonTint(addon)" :active="addon.bound" />
 
                   <span class="block min-w-0 flex-1">
                     <span class="flex flex-wrap items-center gap-2">

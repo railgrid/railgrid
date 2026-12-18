@@ -50,7 +50,6 @@ const emit = defineEmits<{
 }>()
 
 const activeTab = ref('overview')
-const toolsExpanded = ref(true)
 const pagesExpanded = ref(true)
 
 watch(
@@ -198,9 +197,9 @@ const detailTabs = computed<PortalTabItem[]>(() => [
 
     <!-- Sub-tabs -->
     <Tabs
+      mode="tablist"
       :tabs="detailTabs"
-      :active="activeTab"
-      variant="secondary"
+      :model-value="activeTab"
       aria-label="Add-on details"
       @select="(id) => { activeTab = id }"
     />
@@ -210,69 +209,6 @@ const detailTabs = computed<PortalTabItem[]>(() => [
       <p class="max-w-3xl text-sm leading-relaxed text-text-secondary">
         {{ overviewSummary }}
       </p>
-
-      <!-- Collapsible MCP Tools (mirrors Commands accordion in Screenshot 2) -->
-      <div>
-        <button
-          type="button"
-          class="inline-flex items-center gap-2 py-1 text-sm font-semibold text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          :aria-expanded="toolsExpanded"
-          @click="toolsExpanded = !toolsExpanded"
-        >
-          <span>MCP Tools</span>
-          <span
-            class="inline-flex h-5 min-w-5 items-center justify-center rounded-lg bg-surface-overlay px-1.5 font-sans text-[11px] font-medium leading-none tabular-nums"
-            :class="tools.length > 0 ? 'text-text-secondary' : 'text-text-muted'"
-          >
-            {{ tools.length }}
-          </span>
-          <ChevronDown
-            class="h-4 w-4 text-text-muted transition-transform"
-            :class="{ '-rotate-90': !toolsExpanded }"
-            :stroke-width="2"
-            aria-hidden="true"
-          />
-        </button>
-
-        <div v-if="toolsExpanded" class="mt-2.5 space-y-2.5">
-          <InlineNotification
-            v-if="toolsError && addon.bound"
-            tone="warning"
-            title="Could not discover MCP tools"
-            :message="toolsError"
-            action-label="Retry"
-            action-busy-label="Retrying…"
-            :action-busy="toolsLoading"
-            @action="emit('retryTools')"
-          />
-          <p v-else-if="!addon.bound" class="text-xs text-text-muted">
-            Enable {{ addon.displayName }} in this workspace to register and inspect its live MCP tools.
-          </p>
-          <p v-else-if="toolsLoading && !tools.length" class="text-xs text-text-muted">
-            Discovering tools from workspace MCP endpoint&hellip;
-          </p>
-          <p v-else-if="!tools.length" class="text-xs text-text-muted">
-            {{ addon.displayName }} does not expose MCP tools on the workspace endpoint.
-          </p>
-          <div
-            v-else
-            class="divide-y divide-border-subtle rounded-lg border border-border-subtle bg-surface-raised"
-          >
-            <div
-              v-for="tool in tools"
-              :key="tool.name"
-              class="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-baseline sm:gap-4"
-            >
-              <span class="flex-shrink-0 font-mono text-xs font-semibold text-text-primary sm:w-64">
-                {{ tool.name }}
-              </span>
-              <span class="flex-1 text-xs text-text-secondary">
-                {{ tool.description || tool.title || 'Workspace MCP tool' }}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
 
       <!-- Collapsible Workspace Pages -->
       <div v-if="addon.pages.length">

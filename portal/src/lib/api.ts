@@ -3,9 +3,11 @@ import { apiUrl } from './apiOrigin'
 import type { AuthConfigResponse, LoginResponse } from '@/auth/types'
 
 // ConsoleConfig is what the hub serves at /config.json on the console's own
-// origin: where kcp's API is. Everything else the console needs is there.
+// origin: where kcp's API is, and the hub's release (none for a build that is
+// no release). Everything else the console needs is at the API.
 export interface ConsoleConfig {
   apiUrl?: string
+  release?: string
 }
 
 export async function fetchConsoleConfig(): Promise<ConsoleConfig> {

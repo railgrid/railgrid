@@ -160,7 +160,7 @@ function duration(seconds: number) {
       <ArrowLeft :size="14" aria-hidden="true" /> {{ step === 1 ? 'Back to edges' : `Go to ${trimmed}` }}
     </button>
     <header class="k-create-header">
-      <h1 class="k-create-title">Connect an edge</h1>
+      <h2 class="k-create-title">Connect an edge</h2>
       <p class="k-create-description">A Kubernetes cluster, a Linux host or a Mac that you want to manage from this workspace.</p>
     </header>
 

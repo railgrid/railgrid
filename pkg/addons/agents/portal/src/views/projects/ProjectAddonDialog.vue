@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Blocks, X } from 'lucide-vue-next'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
+import ModalDialog from '@portal/portalkit/ModalDialog.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import type { ApiClient } from '../../api'
 import { getDevelopmentProcesses, getProjectView, requestDevelopmentAddon, type DevelopmentProcess, type ProjectDevelopmentAddon } from '../../projectsApi'
@@ -38,7 +39,6 @@ const error = ref('')
 const requestError = ref('')
 const addon = ref<ProjectDevelopmentAddon | null>(props.initialAddon ?? null)
 const resolvedTemplate = ref(props.templateName || '')
-const closeButtonRef = ref<HTMLButtonElement | null>(null)
 
 let serial = 0
 let requestSeq = 0
@@ -46,7 +46,6 @@ let pollDelay = POLL_INITIAL_MS
 let pollStarted = 0
 const pollGaveUp = ref(false)
 let pollTimer: ReturnType<typeof setTimeout> | undefined
-let previouslyFocused: HTMLElement | null = null
 let unmounted = false
 
 // server is the sandbox process that serves the add-on, read while the
@@ -155,15 +154,9 @@ async function handleRequestAddon(): Promise<void> {
   }
 }
 
-function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && props.open) {
-    emit('close')
-  }
-}
-
 watch(
   [() => props.open, () => props.projectName, () => props.api.cluster],
-  ([open], prev) => {
+  ([open]) => {
     serial += 1
     requestSeq += 1
     clearPoll()
@@ -175,19 +168,6 @@ watch(
     requesting.value = false
     addon.value = props.initialAddon ?? null
     resolvedTemplate.value = props.templateName || ''
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('keydown', onKeydown)
-      if (open) window.addEventListener('keydown', onKeydown)
-    }
-    if (open && !prev?.[0] && typeof document !== 'undefined') {
-      previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      void nextTick(() => {
-        closeButtonRef.value?.focus()
-      })
-    } else if (!open && prev?.[0]) {
-      if (previouslyFocused?.isConnected) previouslyFocused.focus()
-      previouslyFocused = null
-    }
     if (open && props.projectName) {
       void refresh({ resetBackoff: true })
     }
@@ -199,77 +179,74 @@ onBeforeUnmount(() => {
   unmounted = true
   requestSeq += 1
   clearPoll()
-  if (typeof window !== 'undefined') {
-    window.removeEventListener('keydown', onKeydown)
-  }
-  if (previouslyFocused?.isConnected) previouslyFocused.focus()
-  previouslyFocused = null
 })
 </script>
 
 <template>
-  <div
-    v-if="open"
-    class="agents-modal-backdrop"
-    role="dialog"
-    aria-modal="true"
+  <ModalDialog
+    :open="open"
+    :teleport-to="false"
+    size="md"
     :aria-label="title"
-    @click.self="emit('close')"
+    panel-class="agents-addon-dialog-card"
+    @close="emit('close')"
   >
-    <div class="k-card agents-modal-card agents-addon-dialog-card">
-      <header class="agents-modal-card__head">
+    <template #header>
+      <div class="k-modal__head-main">
         <div class="agents-addon-dialog__head-title">
           <Blocks :size="18" :stroke-width="1.75" aria-hidden="true" />
           <h3>{{ title }}</h3>
           <StatusBadge v-if="status" :status="status.label" :tone="status.tone" />
         </div>
-        <button ref="closeButtonRef" type="button" class="k-icon-action" aria-label="Close add-on dialog" @click="emit('close')">
-          <X :size="15" :stroke-width="2" aria-hidden="true" />
-        </button>
-      </header>
+      </div>
+    </template>
+    <template #header-extra>
+      <button type="button" class="k-icon-action" aria-label="Close add-on dialog" @click="emit('close')">
+        <X :size="16" :stroke-width="1.75" aria-hidden="true" />
+      </button>
+    </template>
 
-      <div class="agents-modal-card__body">
-        <LoadingSkeleton v-if="!addon && loading" label="Checking development add-on…" compact />
+    <div class="agents-modal-card__body">
+      <LoadingSkeleton v-if="!addon && loading" label="Checking development add-on…" compact />
+      <InlineNotification
+        v-else-if="error && !addon"
+        tone="warning"
+        title="Could not load add-on status"
+        :message="error"
+        action-label="Retry"
+        @action="refresh({ resetBackoff: true })"
+      />
+      <template v-else-if="addon">
         <InlineNotification
-          v-else-if="error && !addon"
+          v-if="error"
           tone="warning"
-          title="Could not load add-on status"
+          title="Could not refresh add-on status"
           :message="error"
           action-label="Retry"
           @action="refresh({ resetBackoff: true })"
         />
-        <template v-else-if="addon">
-          <InlineNotification
-            v-if="error"
-            tone="warning"
-            title="Could not refresh add-on status"
-            :message="error"
-            action-label="Retry"
-            @action="refresh({ resetBackoff: true })"
-          />
-          <InlineNotification
-            v-if="pollGaveUp"
-            tone="info"
-            title="Stopped checking"
-            message="This add-on has not been bound after 15 minutes. Check again once its server runs."
-          />
-          <ProjectAddonCard
-            :ctx="api.ctx"
-            :addon="addon"
-            :server="server"
-            :template-name="resolvedTemplate"
-            :loading="loading"
-            :requesting="requesting"
-            :request-error="requestError"
-            modal
-            show-thread-action
-            @refresh="refresh({ resetBackoff: true })"
-            @request-addon="handleRequestAddon"
-            @open-thread="emit('open-thread', projectName)"
-            @opened-addon="emit('close')"
-          />
-        </template>
-      </div>
+        <InlineNotification
+          v-if="pollGaveUp"
+          tone="info"
+          title="Stopped checking"
+          message="This add-on has not been bound after 15 minutes. Check again once its server runs."
+        />
+        <ProjectAddonCard
+          :ctx="api.ctx"
+          :addon="addon"
+          :server="server"
+          :template-name="resolvedTemplate"
+          :loading="loading"
+          :requesting="requesting"
+          :request-error="requestError"
+          modal
+          show-thread-action
+          @refresh="refresh({ resetBackoff: true })"
+          @request-addon="handleRequestAddon"
+          @open-thread="emit('open-thread', projectName)"
+          @opened-addon="emit('close')"
+        />
+      </template>
     </div>
-  </div>
+  </ModalDialog>
 </template>

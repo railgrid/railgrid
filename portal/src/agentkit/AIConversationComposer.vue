@@ -120,7 +120,7 @@ const emit = defineEmits<{
   openSkill: [skillID: string]
 }>()
 
-const attachmentActionClass = 'k-agentkit-touch-target inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent'
+const attachmentActionClass = 'k-agentkit-touch-target k-ai-composer__file-action'
 const attachmentErrorID = crypto.randomUUID()
 const rootRef = ref<HTMLDivElement | null>(null)
 const addMenuRootRef = ref<HTMLDivElement | null>(null)
@@ -399,9 +399,9 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
     icon.append(createQuoteIconSVG())
     label.className = 'assistant-composer-chip-label'
   } else {
-    chip.className = 'assistant-composer-chip k-agentkit-touch-target inline-flex max-w-full cursor-default select-none items-center gap-1 rounded-sm border border-accent/30 bg-accent/10 px-1.5 py-0.5 align-baseline text-[11px] leading-4 text-accent'
+    chip.className = 'assistant-composer-chip k-agentkit-touch-target assistant-composer-chip--resource'
     icon.textContent = '#'
-    label.className = 'assistant-composer-chip-label max-w-48 truncate font-mono'
+    label.className = 'assistant-composer-chip-label assistant-composer-chip-label--mono'
   }
   chip.append(icon, label)
   return chip
@@ -1574,16 +1574,16 @@ defineExpose({
 
 <template>
   <div
-    ref="rootRef" class="k-ai-rich-editor relative min-h-[72px]"
+    ref="rootRef" class="k-ai-rich-editor"
     :aria-busy="submitting"
     @dragenter="handleDragEnter"
     @dragover="handleDragOver"
     @dragleave="handleDragLeave"
     @drop="handleDrop"
   >
-    <div v-if="dropActive" class="pointer-events-none absolute inset-0 z-20 rounded-md bg-surface-raised p-1" aria-hidden="true">
-      <div class="k-dropzone is-dragover h-full">
-        <Paperclip class="h-4 w-4" :stroke-width="1.75" />
+    <div v-if="dropActive" class="k-ai-composer__drop-overlay" aria-hidden="true">
+      <div class="k-dropzone is-dragover k-ai-composer__dropzone">
+        <Paperclip class="k-ai-composer__dropzone-icon" :stroke-width="1.75" />
         <span>Drop files to attach</span>
       </div>
     </div>
@@ -1608,7 +1608,7 @@ defineExpose({
     />
     <!-- Retain draft receipts until acceptance: clearing them while sending
          would trigger cleanup of files the pending turn still needs. -->
-    <div v-if="visibleAttachmentChips.length" v-show="!submitting" class="relative z-10 flex flex-wrap gap-1.5 px-3 pt-2.5">
+    <div v-if="visibleAttachmentChips.length" v-show="!submitting" class="k-ai-composer__chips">
       <template v-for="chip in visibleAttachmentChips" :key="chip.clientID">
         <AgentKitAttachmentPreview
           v-if="chip.file && assistantAttachmentIsImage(chip.file)"
@@ -1628,23 +1628,23 @@ defineExpose({
           role="group"
           :aria-label="attachmentLabel(chip)"
           :aria-describedby="chip.status === 'error' && chip.error ? `${attachmentErrorID}-${chip.clientID}` : undefined"
-          class="flex min-w-0 max-w-full flex-col items-stretch rounded-sm border px-2 py-1 text-[11px] font-mono"
+          class="k-ai-composer__file-chip"
           :class="chip.status === 'error'
-            ? 'border-danger/40 bg-danger-subtle text-danger'
+            ? 'k-ai-composer__file-chip--error'
             : chip.status === 'ready'
-              ? 'border-accent/30 bg-accent/10 text-accent'
-              : 'border-border-subtle bg-surface-raised text-text-secondary'"
+              ? 'k-ai-composer__file-chip--ready'
+              : undefined"
           :title="chip.error || attachmentStatusLabel(chip)"
         >
-          <div class="flex min-w-0 items-center gap-1.5">
-            <Loader2 v-if="chip.status === 'uploading' || chip.status === 'deleting'" class="h-3 w-3 shrink-0 animate-spin motion-reduce:animate-none" :stroke-width="1.75" />
-            <Image v-else-if="(chip.receipt && assistantAttachmentContentTypeKind(chip.receipt.contentType, chip.receipt.sizeBytes) === 'image') || (chip.file && assistantAttachmentIsImage(chip.file))" class="h-3 w-3 shrink-0" :stroke-width="1.75" />
-            <FileIcon v-else-if="attachmentKind(chip) === 'file'" class="h-3 w-3 shrink-0" :stroke-width="1.75" />
-            <FileText v-else class="h-3 w-3 shrink-0" :stroke-width="1.75" />
-            <span class="max-w-48 truncate">{{ attachmentLabel(chip) }}</span>
-            <span v-if="attachmentKind(chip) === 'file' && attachmentSize(chip)" class="shrink-0 text-[10px] opacity-75">{{ attachmentSize(chip) }}</span>
-            <span class="text-[10px] opacity-75">{{ attachmentStatusLabel(chip) }}</span>
-            <div class="ml-auto flex shrink-0 items-center gap-0.5">
+          <div class="k-ai-composer__file-chip-row">
+            <Loader2 v-if="chip.status === 'uploading' || chip.status === 'deleting'" class="k-ai-composer__file-chip-icon k-ai-spin" :stroke-width="1.75" />
+            <Image v-else-if="(chip.receipt && assistantAttachmentContentTypeKind(chip.receipt.contentType, chip.receipt.sizeBytes) === 'image') || (chip.file && assistantAttachmentIsImage(chip.file))" class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
+            <FileIcon v-else-if="attachmentKind(chip) === 'file'" class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
+            <FileText v-else class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
+            <span class="k-ai-composer__file-chip-name">{{ attachmentLabel(chip) }}</span>
+            <span v-if="attachmentKind(chip) === 'file' && attachmentSize(chip)" class="k-ai-composer__file-chip-meta">{{ attachmentSize(chip) }}</span>
+            <span class="k-ai-composer__file-chip-meta">{{ attachmentStatusLabel(chip) }}</span>
+            <div class="k-ai-composer__file-chip-actions">
               <button
                 v-if="chip.status === 'error' && chip.retryAction"
                 type="button"
@@ -1653,7 +1653,7 @@ defineExpose({
                 :title="chip.retryAction === 'delete' ? 'Retry removal' : 'Retry upload'"
                 @click="retryAttachment(chip)"
               >
-                <RotateCcw class="h-3 w-3" :stroke-width="1.75" />
+                <RotateCcw class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
               </button>
               <button
                 v-if="chip.status !== 'deleting'"
@@ -1663,7 +1663,7 @@ defineExpose({
                 title="Remove attachment"
                 @click="removeAttachment(chip)"
               >
-                <X class="h-3 w-3" :stroke-width="1.75" />
+                <X class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
               </button>
             </div>
           </div>
@@ -1673,13 +1673,13 @@ defineExpose({
             :file="chip.file"
             :label="attachmentLabel(chip)"
           />
-          <div v-else-if="attachmentKind(chip) === 'file'" class="mt-1.5 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[10px] text-text-muted" role="note">
+          <div v-else-if="attachmentKind(chip) === 'file'" class="k-agentkit-attachment-note" role="note">
             Stored file; contents unavailable for analysis
           </div>
         </div>
       </template>
     </div>
-    <div v-if="localAnnotations.length && $slots.annotations" v-show="!submitting" class="relative z-10 px-3 pt-2.5">
+    <div v-if="localAnnotations.length && $slots.annotations" v-show="!submitting" class="k-ai-composer__annotations">
       <slot name="annotations" :annotations="localAnnotations" :remove-all="removeAllAnnotations" />
     </div>
     <div v-if="responseMode !== 'default'" class="k-ai-composer__mode-status">
@@ -1699,7 +1699,7 @@ defineExpose({
         <X aria-hidden="true" :stroke-width="1.75" />
       </button>
     </div>
-    <div v-if="submitting" role="status" class="min-h-10 px-3 py-2.5 text-[13px] leading-5 text-text-muted">
+    <div v-if="submitting" role="status" class="k-ai-composer__submitting">
       Sending…
     </div>
     <div
@@ -1710,7 +1710,7 @@ defineExpose({
       :aria-label="placeholder"
       :data-placeholder="placeholder"
       :contenteditable="disabled ? 'false' : 'true'"
-      class="assistant-rich-composer min-h-10 w-full whitespace-pre-wrap break-words rounded-md border-0 bg-transparent px-3 py-2.5 text-[13px] leading-5 text-text-primary outline-none empty:before:pointer-events-none empty:before:text-text-muted empty:before:content-[attr(data-placeholder)]"
+      class="assistant-rich-composer"
       @keydown="handleKeydown"
       @input="handleInput"
       @paste="handlePaste"
@@ -1726,7 +1726,7 @@ defineExpose({
     <input
       ref="attachmentInputRef"
       type="file"
-      class="hidden"
+      class="k-ai-composer__file-input"
       :accept="ASSISTANT_ATTACHMENT_ACCEPT"
       multiple
       @change="handleAttachmentInput"
@@ -1788,7 +1788,7 @@ defineExpose({
           <button
             ref="attachmentMenuTriggerRef"
             type="button"
-            class="k-agentkit-touch-target flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-muted transition hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45"
+            class="k-agentkit-touch-target k-ai-composer__add-trigger"
             :disabled="disabled || activeRun"
             :title="addMenuTriggerTitle"
             :aria-label="addMenuTriggerLabel"
@@ -1796,7 +1796,7 @@ defineExpose({
             :aria-expanded="attachmentMenuOpen"
             @click="toggleAttachmentMenu"
           >
-            <Plus class="h-4 w-4" :stroke-width="1.75" />
+            <Plus class="k-ai-composer__add-trigger-icon" :stroke-width="1.75" />
           </button>
         </div>
         <slot name="controls" />

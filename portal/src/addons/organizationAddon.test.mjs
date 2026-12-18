@@ -39,6 +39,24 @@ test('a core add-on defines railgrid-addon-<name>, as it always did', () => {
   assert.equal(scripts.isOrganizationAddon(ADDON), true)
 })
 
+test('a core add-on is loaded from an address that names the hub\'s release', () => {
+  try {
+    scripts.setAddonsRelease('v0.4.9')
+    assert.equal(scripts.coreAddonScript('edges').src, '/addons/edges/main.js?v=v0.4.9')
+    assert.equal(scripts.coreAddonScript('edges').tag, 'railgrid-addon-edges')
+    scripts.setAddonsRelease('v0.5.0-rc.1+build 2')
+    assert.equal(scripts.addonScriptURL('edges'), '/addons/edges/main.js?v=v0.5.0-rc.1%2Bbuild%202')
+    // An organization's add-on is pinned by its digest, at the address the hub granted.
+    assert.equal(scripts.organizationAddonScript(ORG, ADDON, granted('build 1')).src, granted('build 1').script)
+    for (const none of ['', '  ', undefined, null]) {
+      scripts.setAddonsRelease(none)
+      assert.equal(scripts.addonScriptURL('edges'), '/addons/edges/main.js')
+    }
+  } finally {
+    scripts.setAddonsRelease('')
+  }
+})
+
 test('an organization add-on defines one element per build, named by the console', () => {
   const first = scripts.organizationAddonScript(ORG, ADDON, granted('build 1'))
   assert.equal(first.tag, `railgrid-addon-${ADDON}-${hexOf('build 1')}`)

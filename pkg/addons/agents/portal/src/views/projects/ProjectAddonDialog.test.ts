@@ -7,7 +7,7 @@ import addonDialogSource from './ProjectAddonDialog.vue?raw'
 import projectsListSource from '../ProjectsList.vue?raw'
 
 const dialogScript = addonDialogSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
-const dialogTemplate = addonDialogSource.match(/<template>([\s\S]*?)<\/template>/)?.[1] ?? ''
+const dialogTemplate = addonDialogSource.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
 const compiledDialog = ts.transpileModule(
   dialogScript.replace(/^import .*$/gm, ''),
   { compilerOptions: { target: ts.ScriptTarget.ES2020 } },

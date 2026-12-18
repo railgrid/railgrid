@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import test from 'node:test'
+
+const here = path.dirname(new URL(import.meta.url).pathname)
+const repoRoot = path.resolve(here, '../..')
+const portalSrc = path.join(repoRoot, 'portal/src')
+const addonsRoot = path.join(repoRoot, 'pkg/addons')
+
+const CORE_ADDONS = [
+  'agents',
+  'ai',
+  'code',
+  'edges',
+  'infrastructure',
+  'quickstart',
+  'quickstart-backend',
+  'quickstart-database',
+]
+
+function walkFiles(dir) {
+  if (!fs.existsSync(dir)) return []
+  const out = []
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === 'dist') continue
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...walkFiles(full))
+    else out.push(full)
+  }
+  return out
+}
+
+function isTestFile(filePath) {
+  return /\.(?:test|spec)\.[^.]+$/.test(filePath)
+}
+
+function rel(filePath) {
+  return path.relative(repoRoot, filePath)
+}
+
+function allFrontendRoots() {
+  const dirs = [portalSrc]
+  if (fs.existsSync(addonsRoot)) {
+    for (const entry of fs.readdirSync(addonsRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const addonSrc = path.join(addonsRoot, entry.name, 'portal/src')
+      if (fs.existsSync(addonSrc)) dirs.push(addonSrc)
+    }
+  }
+  return dirs
+}
+
+const TAILWIND_TOKEN = /^(?:(?:hover|focus|focus-visible|active|disabled|dark|sm|md|lg|xl):)*(?:flex|inline-flex|grid|inline-grid|block|inline-block|hidden|relative|absolute|fixed|sticky|flex-row|flex-col|flex-wrap|flex-1|shrink-0|grow|items-(?:start|end|center|stretch|baseline)|justify-(?:start|end|center|between|around|evenly)|gap-\S+|space-[xy]-\S+|p[trblxy]?-(?:\d+\S*|px)|m[trblxy]?-(?:\d+\S*|px|auto)|-m[trblxy]?-\S+|text-(?:left|center|right|xs|sm|base|lg|xl|2xl|\[[^\]]+\]|text-\S+|surface\S*|accent\S*|white|black)|font-(?:normal|medium|semibold|bold)|leading-\S+|tracking-\S+|rounded(?:-\S+)?|bg-(?:surface\S*|accent\S*|white|black|transparent|\S+\/\d+)|border(?:-(?:0|2|4|t|r|b|l|subtle|default|strong|accent\S*|surface\S*))?|w-(?:\d+\S*|full|auto|px|screen|\S+\/\S+)|h-(?:\d+\S*|full|auto|px|screen|\S+\/\S+)|min-w-\S+|max-w-\S+|min-h-\S+|max-h-\S+|overflow-\S+|truncate|whitespace-\S+|opacity-\d+|cursor-\S+|select-none|transition(?:-\S+)?|underline|no-underline|shadow(?:-\S+)?)$/
+
+test('portalkit and agentkit contain zero Tailwind utility classes and zero <style> blocks', () => {
+  const kitDirs = [
+    path.join(portalSrc, 'portalkit'),
+    path.join(portalSrc, 'agentkit'),
+  ]
+  const violations = []
+  for (const dir of kitDirs) {
+    for (const file of walkFiles(dir)) {
+      if (isTestFile(file) || file.endsWith('.css')) continue
+      if (path.basename(file) === 'generativeUIHost.ts') continue
+      if (!/\.(?:vue|ts|js|mjs)$/.test(file)) continue
+      const content = fs.readFileSync(file, 'utf8')
+      if (/<style\b/i.test(content)) {
+        violations.push(`${rel(file)}: contains <style> block`)
+      }
+      if (file.endsWith('.vue')) {
+        const template = content.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
+        for (const match of template.matchAll(/(?:^|[\s<]):?class=(?:"([^"]+)"|'([^']+)')/g)) {
+          const raw = match[1] ?? match[2] ?? ''
+          for (const segment of raw.matchAll(/'([^']+)'|"([^"]+)"/g)) {
+            const inner = segment[1] ?? segment[2] ?? ''
+            for (const token of inner.trim().split(/\s+/)) {
+              if (TAILWIND_TOKEN.test(token)) violations.push(`${rel(file)}: Tailwind class "${token}"`)
+            }
+          }
+          if (!match[0].trimStart().startsWith(':')) {
+            for (const token of raw.trim().split(/\s+/)) {
+              if (TAILWIND_TOKEN.test(token)) violations.push(`${rel(file)}: Tailwind class "${token}"`)
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
+})
+
+test('portalkit contains zero @/ alias imports', () => {
+  const violations = []
+  for (const file of walkFiles(path.join(portalSrc, 'portalkit'))) {
+    if (isTestFile(file) || !/\.(?:vue|ts|js|mjs)$/.test(file)) continue
+    const content = fs.readFileSync(file, 'utf8')
+    if (/(?:from\s+|import\s*\(\s*)['"]@\//.test(content)) {
+      violations.push(rel(file))
+    }
+  }
+  assert.deepEqual(violations, [])
+})
+
+test('frontend sources contain zero .k-btn--secondary or bare k-btn classes', () => {
+  const violations = []
+  for (const root of allFrontendRoots()) {
+    for (const file of walkFiles(root)) {
+      if (isTestFile(file) || !/\.(?:vue|ts|js|mjs|css)$/.test(file)) continue
+      const content = fs.readFileSync(file, 'utf8')
+      if (/\bk-btn--secondary\b/.test(content)) {
+        violations.push(`${rel(file)}: references k-btn--secondary`)
+      }
+      if (!file.endsWith('.vue')) continue
+      const template = content.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
+      const aiScoped = file.includes(`${path.sep}pkg${path.sep}addons${path.sep}ai${path.sep}`)
+      for (const tag of template.matchAll(/<[a-zA-Z][\w-]*(?:\s+(?:"[^"]*"|'[^']*'|[^>"']))*>/g)) {
+        const classMatch = tag[0].match(/(?:^|\s)class=(?:"([^"]*)"|'([^']*)')/)
+        if (!classMatch) continue
+        const classValue = classMatch[1] ?? classMatch[2] ?? ''
+        const tokens = classValue.trim().split(/\s+/)
+        if (!tokens.includes('k-btn')) continue
+        const hasStaticVariant = tokens.some(t =>
+          /^k-btn--(?:primary|ghost|danger|danger-solid|text)$/.test(t) || (aiScoped && t === 'k-btn--quiet'),
+        )
+        const hasDynamicClass = /\s:class=/.test(tag[0])
+        if (!hasStaticVariant && !hasDynamicClass) {
+          violations.push(`${rel(file)}: bare k-btn without variant (${classValue})`)
+        }
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
+})
+
+test('frontend sources contain zero native <select> elements', () => {
+  const violations = []
+  for (const root of allFrontendRoots()) {
+    for (const file of walkFiles(root)) {
+      if (isTestFile(file) || !/\.(?:vue|ts|js|mjs)$/.test(file)) continue
+      const raw = fs.readFileSync(file, 'utf8')
+      const stripped = raw.replace(/<!--[\s\S]*?-->/g, '')
+      if (/<select\b/i.test(stripped)) {
+        violations.push(rel(file))
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
+})
+
+test('frontend sources do not reference undefined design tokens', () => {
+  const forbiddenTokens = [
+    '--color-accent-text',
+    '--color-border-strong',
+    '--color-surface-subtle',
+    '--k-text-muted',
+    '--k-danger',
+  ]
+  const pattern = new RegExp(`(?:${forbiddenTokens.join('|')})\\b`)
+  const violations = []
+  for (const root of allFrontendRoots()) {
+    for (const file of walkFiles(root)) {
+      if (isTestFile(file) || !/\.(?:vue|ts|js|mjs|css)$/.test(file)) continue
+      const content = fs.readFileSync(file, 'utf8')
+      const match = content.match(pattern)
+      if (match) {
+        violations.push(`${rel(file)}: uses ${match[0]}`)
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
+})
+
+test('portal sources do not use backdrop-blur', () => {
+  const violations = []
+  for (const file of walkFiles(portalSrc)) {
+    if (isTestFile(file) || !/\.(?:vue|ts|js|mjs|css)$/.test(file)) continue
+    const content = fs.readFileSync(file, 'utf8')
+    if (/backdrop-blur\b/.test(content)) {
+      violations.push(rel(file))
+    }
+  }
+  assert.deepEqual(violations, [])
+})
+
+test('every core add-on App.vue mounts ToastHost fallback and wires provideAgentThreadReturn', () => {
+  for (const addon of CORE_ADDONS) {
+    const appPath = path.join(addonsRoot, addon, 'portal/src/App.vue')
+    const content = fs.readFileSync(appPath, 'utf8')
+    assert.match(content, /<ToastHost\b[^>]*\bowner="fallback"/, `${rel(appPath)} missing <ToastHost owner="fallback" />`)
+    assert.match(content, /\bprovideAgentThreadReturn\(/, `${rel(appPath)} missing provideAgentThreadReturn(...)`)
+  }
+})

@@ -36,9 +36,12 @@ import { useTenantStore, type MemberRow, type WorkspaceRow } from '@/stores/tena
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsBulkAction, type SettingsBulkItem } from '@/composables/useSettingsBulkAction'
 import { confirmDialog } from '@/portalkit/confirm'
+import ResourcePage from '@/portalkit/ResourcePage.vue'
+import ResourceSectionCard from '@/portalkit/ResourceSectionCard.vue'
 import ResourceTable from '@/portalkit/ResourceTable.vue'
 import ResourceTimestamp from '@/portalkit/ResourceTimestamp.vue'
 import ResourceTableActionButton from '@/portalkit/ResourceTableActionButton.vue'
+import CopyValue from '@/portalkit/CopyValue.vue'
 import StatusBadge from '@/portalkit/StatusBadge.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import type { TableFilterDefinition } from '@/portalkit/table'
@@ -56,7 +59,6 @@ import {
   Pencil,
   Plus,
   RotateCcw,
-  Settings2,
   Trash2,
 } from 'lucide-vue-next'
 
@@ -799,7 +801,6 @@ async function onRetryFailedWorkspaceDeletions(): Promise<void> {
 }
 
 const deletingWorkspaceUUID = ref<string | null>(null)
-const workspaceInventoryHeading = ref<HTMLElement | null>(null)
 
 function workspaceRowDeleteDisabledReason(workspace: WorkspaceRow): string | null {
   if (!workspaceInventoryVerified.value) return 'Verify the current workspace inventory before deleting.'
@@ -815,6 +816,8 @@ function workspaceRowDeleteDisabledReason(workspace: WorkspaceRow): string | nul
   }
   return null
 }
+
+const workspaceInventoryHeading = ref<HTMLElement | null>(null)
 
 // Deletes one workspace from the inventory. A delete is immediate and final,
 // so the confirmation says so in plain words and names the exact target.
@@ -849,7 +852,11 @@ async function deleteWorkspaceRow(workspace: WorkspaceRow, event?: MouseEvent): 
         await nextTick()
         if (!source.isConnected && document.activeElement === document.body &&
           !pageDisposed && generation === workspaceDeleteScopeGeneration && tenant.orgUUID === org) {
-          workspaceInventoryHeading.value?.focus({ preventScroll: true })
+          const target = workspaceInventoryHeading.value ?? document.getElementById?.('organization-workspaces-title')
+          if (target) {
+            target.tabIndex = -1
+            target.focus({ preventScroll: true })
+          }
         }
       }
     }
@@ -1749,25 +1756,10 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
 <template>
   <AppLayout>
     <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ workspaceDeleteAnnouncement }}</div>
-    <div>
-      <header class="mb-4">
-        <div>
-          <h1 class="flex items-center gap-2 text-xl font-semibold text-text-primary">
-            <FolderTree v-if="activeSection === 'workspaces'" class="h-5 w-5 text-accent" :stroke-width="1.75" />
-            <Settings2 v-else class="h-5 w-5 text-accent" :stroke-width="1.75" />
-            {{ activeSection === 'workspaces' ? 'Workspace settings' : 'Organization settings' }}
-          </h1>
-          <p class="mt-1 text-sm text-text-muted">
-            <template v-if="activeSection === 'workspaces'">
-              Manage the workspace you’re currently using.
-            </template>
-            <template v-else>
-              Manage your organization, its members, and all its workspaces.
-            </template>
-          </p>
-        </div>
-      </header>
-
+    <ResourcePage
+      :title="activeSection === 'workspaces' ? 'Workspace settings' : 'Organization settings'"
+      :subtitle="activeSection === 'workspaces' ? 'Manage the workspace you’re currently using.' : 'Manage your organization, its members, and all its workspaces.'"
+    >
       <Tabs
         :tabs="visibleSettingsTabs"
         :active="activeSection"
@@ -1886,12 +1878,15 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                 </div>
                 <div>
                   <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">UUID</div>
-                  <div class="break-all font-mono text-[12px] text-text-secondary">{{ selWs.uuid }}</div>
+                  <div class="mt-1">
+                    <CopyValue :value="selWs.uuid" label="Copy workspace UUID" />
+                  </div>
                 </div>
                 <div>
                   <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Cluster</div>
-                  <div class="font-mono text-[12px] text-text-secondary">
-                    {{ selWs.clusterName || 'provisioning…' }}
+                  <div class="mt-1">
+                    <CopyValue v-if="selWs.clusterName" :value="selWs.clusterName" label="Copy cluster name" />
+                    <span v-else class="font-mono text-[12px] text-text-secondary">provisioning…</span>
                   </div>
                 </div>
                 <div>
@@ -1939,20 +1934,19 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
             </WorkspaceControlHeader>
 
             <!-- Access -->
-            <section class="rounded-lg border border-border-subtle bg-surface-raised/60 p-4 sm:p-5" aria-labelledby="workspace-members-title" :aria-busy="wsMembersLoading">
-                  <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div class="min-w-0 flex-1">
-                      <h2 id="workspace-members-title" class="text-lg font-semibold text-text-primary">Workspace members</h2>
-                      <p class="mt-1 text-[12px] text-text-muted">
-                        Manage who can open {{ selWs.displayName || selWs.uuid }}.
-                        Only workspace admins can add, remove, or change members.
-                      </p>
-                    </div>
-                    <button v-if="canAddWsMembers" type="button" class="k-btn k-btn--primary self-start shrink-0" :disabled="anySettingsAccessMutationBusy" @click="openMemberDialog('workspace')">
-                      <Plus class="h-4 w-4" aria-hidden="true" /> Add member
-                    </button>
-                  </div>
-                    <MemberList
+            <ResourceSectionCard
+              id="workspace-members"
+              heading-id="workspace-members-title"
+              title="Workspace members"
+              :description="`Manage who can open ${selWs.displayName || selWs.uuid}. Only workspace admins can add, remove, or change members.`"
+              :aria-busy="wsMembersLoading"
+            >
+              <template #actions>
+                <button v-if="canAddWsMembers" type="button" class="k-btn k-btn--primary shrink-0" :disabled="anySettingsAccessMutationBusy" @click="openMemberDialog('workspace')">
+                  <Plus class="h-4 w-4" aria-hidden="true" /> Add member
+                </button>
+              </template>
+              <MemberList
                       :key="`${tenant.orgUUID}/${selectedWorkspaceUUID}`"
                       :members="wsMembers"
                       :loading="wsMembersLoading"
@@ -2010,7 +2004,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                         Failed members remain selected so you can retry them.
                       </p>
                     </div>
-            </section>
+            </ResourceSectionCard>
 
           </template>
 
@@ -2035,33 +2029,30 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
             :can-manage="canManageOrg"
           />
           <div v-show="organizationPanel === 'general'" class="space-y-5">
-          <section class="rounded-xl border border-border-subtle bg-surface-raised/60 p-5" aria-labelledby="organization-settings-title">
-            <div class="mb-4 flex items-start justify-between gap-3">
-              <div class="min-w-0">
-                <p class="text-[10px] font-semibold uppercase tracking-[0.15em] text-text-muted">Organization</p>
-                <div class="mt-1 flex flex-wrap items-center gap-3">
-                  <h2 id="organization-settings-title" class="min-w-0 break-words text-lg font-semibold text-text-primary">
-                    {{ activeOrg.displayName }}
-                  </h2>
-                  <router-link
-                    :to="{ path: '/organizations', query: { from: scopePath('/settings/organizations') } }"
-                    class="k-btn k-btn--ghost shrink-0"
-                  >
-                    <Building2 class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
-                    Switch organization
-                  </router-link>
-                </div>
-                <p class="mt-1 text-[12px] text-text-muted">
-                  Organization metadata and lifecycle for this selected organization.
-                </p>
-              </div>
+          <ResourceSectionCard
+            id="organization-settings"
+            heading-id="organization-settings-title"
+            eyebrow="Organization"
+            :title="activeOrg.displayName"
+            description="Organization metadata and lifecycle for this selected organization."
+          >
+            <template #actions>
+              <router-link
+                :to="{ path: '/organizations', query: { from: scopePath('/settings/organizations') } }"
+                class="k-btn k-btn--ghost shrink-0"
+              >
+                <Building2 class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
+                Switch organization
+              </router-link>
               <StatusBadge status="Active" tone="success" />
-            </div>
+            </template>
 
             <div class="grid gap-3 sm:grid-cols-2">
               <div>
                 <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">UUID</div>
-                <div class="font-mono text-[12px] text-text-secondary">{{ activeOrg.uuid }}</div>
+                <div class="mt-1">
+                  <CopyValue :value="activeOrg.uuid" label="Copy organization UUID" />
+                </div>
               </div>
               <div>
                 <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Type</div>
@@ -2152,13 +2143,15 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                 </div>
               </div>
             </div>
-          </section>
+          </ResourceSectionCard>
 
-          <section class="space-y-4 rounded-xl border border-border-subtle bg-surface-raised/60 p-5" aria-labelledby="organization-workspaces-title" :aria-busy="workspaceListLoading">
-            <div>
-              <h2 id="organization-workspaces-title" ref="workspaceInventoryHeading" tabindex="-1" class="text-lg font-semibold text-text-primary">Workspaces</h2>
-              <p class="mt-1 text-[12px] text-text-muted">All workspaces you can access in this organization.</p>
-            </div>
+          <ResourceSectionCard
+            id="organization-workspaces"
+            heading-id="organization-workspaces-title"
+            title="Workspaces"
+            description="All workspaces you can access in this organization."
+            :aria-busy="workspaceListLoading"
+          >
             <WorkspaceDeletionProgress
               v-if="workspaceDeleteBatchBusy && workspaceDeleteProgress?.orgUUID === organizationTargetUUID"
               :completed="workspaceDeleteProgress.completed"
@@ -2256,7 +2249,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                 <span v-if="tenant.workspaceMode === 'workspace' && tenant.workspaceUUID === row.uuid" class="k-badge k-badge--muted k-badge--label ml-2">Current workspace</span>
               </template>
               <template #uuid="{ row }">
-                <span class="k-cell-mono">{{ row.uuid }}</span>
+                <CopyValue :value="String(row.uuid)" :label="`Copy the UUID of ${String(row.name)}`" />
               </template>
               <template #status="{ row }">
                 <StatusBadge :status="String(row.status)" :tone="row.status === 'Ready' ? 'success' : 'warning'" />
@@ -2274,20 +2267,20 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                 />
               </template>
             </ResourceTable>
-          </section>
+          </ResourceSectionCard>
 
-          <section class="rounded-xl border border-border-subtle bg-surface-raised/60 p-5" aria-labelledby="organization-members-title" :aria-busy="orgMembersLoading">
-            <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-              <div class="min-w-0 flex-1">
-                <h2 id="organization-members-title" class="text-lg font-semibold text-text-primary">Organization members</h2>
-                <p class="mt-1 text-[12px] text-text-muted">
-                  Members can use this organization and its workspaces. Only organization admins can add, remove, or change roles.
-                </p>
-              </div>
-              <button v-if="canAddOrgMembers" type="button" class="k-btn k-btn--primary self-start shrink-0" :disabled="orgMemberBulkBusy || orgBusy" @click="openMemberDialog('organization')">
+          <ResourceSectionCard
+            id="organization-members"
+            heading-id="organization-members-title"
+            title="Organization members"
+            description="Members can use this organization and its workspaces. Only organization admins can add, remove, or change roles."
+            :aria-busy="orgMembersLoading"
+          >
+            <template #actions>
+              <button v-if="canAddOrgMembers" type="button" class="k-btn k-btn--primary shrink-0" :disabled="orgMemberBulkBusy || orgBusy" @click="openMemberDialog('organization')">
                 <Plus class="h-4 w-4" aria-hidden="true" /> Add member
               </button>
-            </div>
+            </template>
               <MemberList
                 :key="organizationTargetUUID ?? ''"
                 :members="orgMembers"
@@ -2373,14 +2366,14 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                   You can retry incomplete removals above.
                 </p>
               </div>
-          </section>
+          </ResourceSectionCard>
           </div>
         </div>
       </template>
 
         </template>
       </div>
-    </div>
+    </ResourcePage>
 
     <AddMemberDialog
       v-if="memberDialog === 'workspace' && selWs && canAddWsMembers"

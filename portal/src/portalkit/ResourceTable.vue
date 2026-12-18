@@ -26,8 +26,11 @@ import {
   type TableSortValue,
 } from './table'
 import FirstRunGuide from './FirstRunGuide.vue'
+import FormSelect from './FormSelect.vue'
 import ResourceTableFilter from './ResourceTableFilter.vue'
 import { useDelayedLoading } from './useDelayedLoading'
+
+defineOptions({ inheritAttrs: false })
 
 type ResourceTableColumn = {
   key: string
@@ -1144,6 +1147,7 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
 <template>
   <div
     ref="tableElement"
+    v-bind="$attrs"
     class="k-table--resource"
     role="group"
     :aria-label="tableAriaLabel"
@@ -1413,11 +1417,17 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
           <template v-else-if="filteredRows.length">Showing <strong>{{ visibleRange.start }}–{{ visibleRange.end }}</strong> of <strong>{{ filteredRows.length }}</strong></template>
           <template v-else>Showing <strong>0</strong> results</template>
         </div>
-        <label class="k-table__page-size">Rows per page
-          <select :value="currentPageSize" class="k-table__page-size-select" aria-label="Rows per page" @change="setPageSize(Number(($event.target as HTMLSelectElement).value))">
-            <option v-for="size in normalizedPageSizes" :key="size" :value="size">{{ size }}</option>
-          </select>
-        </label>
+        <div class="k-table__page-size">
+          <label :id="`${componentID}-page-size-label`" :for="`${componentID}-page-size`">Rows per page</label>
+          <FormSelect
+            :id="`${componentID}-page-size`"
+            compact
+            :model-value="String(currentPageSize)"
+            :options="normalizedPageSizes.map((size) => ({ value: String(size), label: String(size) }))"
+            :labelledby="`${componentID}-page-size-label`"
+            @update:model-value="setPageSize(Number($event))"
+          />
+        </div>
         <div class="k-table__page-actions">
           <button class="k-table__page-button" type="button" aria-label="Previous page" :aria-disabled="!canPrevious" @click="previousPage"><ChevronLeft :stroke-width="1.75" aria-hidden="true" /></button>
           <span class="k-table__page-indicator" aria-live="polite">

@@ -24,6 +24,8 @@ const props = withDefaults(defineProps<{
   errorMessage?: string
   describedby?: string
   labelledby?: string
+  ariaLabel?: string
+  compact?: boolean
   name?: string
   id?: string
   size?: 'md' | 'sm'
@@ -37,6 +39,8 @@ const props = withDefaults(defineProps<{
   errorMessage: '',
   describedby: undefined,
   labelledby: undefined,
+  ariaLabel: undefined,
+  compact: false,
   name: undefined,
   id: undefined,
   size: 'md',
@@ -53,8 +57,12 @@ const triggerID = computed(() => props.id || `form-select-${instanceID}`)
 const listboxID = computed(() => `${triggerID.value}-listbox`)
 const valueID = computed(() => `${triggerID.value}-value`)
 const errorID = computed(() => `${triggerID.value}-error`)
+const ariaLabelID = computed(() => `${triggerID.value}-aria-label`)
 const accessibleDescribedby = computed(() => [props.describedby, props.invalid && props.errorMessage ? errorID.value : ''].filter(Boolean).join(' '))
-const accessibleLabelledby = computed(() => props.labelledby ? `${props.labelledby} ${valueID.value}` : undefined)
+const accessibleLabelledby = computed(() => {
+  if (props.ariaLabel) return `${ariaLabelID.value} ${valueID.value}`
+  return props.labelledby ? `${props.labelledby} ${valueID.value}` : undefined
+})
 const optionID = (index: number): string => `${listboxID.value}-option-${index}`
 
 const root = ref<HTMLElement | null>(null)
@@ -108,7 +116,7 @@ function updatePanelPosition(): void {
   const gap = 6
   const edge = 8
   const width = Math.min(
-    Math.max(rect.width, 200),
+    Math.max(rect.width, props.compact ? 84 : 200),
     Math.max(viewportWidth - edge * 2, 0),
   )
   const left = Math.min(
@@ -322,9 +330,14 @@ onBeforeUnmount(() => {
   <div
     ref="root"
     class="k-form-select"
-    :class="{ 'is-open': open, 'is-disabled': disabled, 'is-invalid': invalid, 'k-form-select--sm': size === 'sm' }"
+    :class="{ 'is-open': open, 'is-disabled': disabled, 'is-invalid': invalid, 'k-form-select--sm': size === 'sm', 'k-form-select--compact': compact }"
     data-form-select
   >
+    <span
+      v-if="ariaLabel"
+      :id="ariaLabelID"
+      style="position:absolute;block-size:1px;inline-size:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;"
+    >{{ ariaLabel }}</span>
     <button
       :id="triggerID"
       ref="trigger"
@@ -366,12 +379,13 @@ onBeforeUnmount(() => {
       <div
         ref="panel"
         class="k-menu k-form-select__panel k-form-select__portal"
-        :class="{ 'k-portal--over-fullscreen': isOverFullscreen }"
+        :class="{ 'k-portal--over-fullscreen': isOverFullscreen, 'k-form-select__panel--compact': compact }"
         :style="[modalPopover ? { inset: 'auto', margin: '0' } : {}, panelStyle]"
         :popover="modalPopover ? 'manual' : undefined"
         role="listbox"
         :id="listboxID"
-        :aria-labelledby="accessibleLabelledby || nativeLabelID || valueID"
+        :aria-label="ariaLabel || undefined"
+        :aria-labelledby="!ariaLabel ? (accessibleLabelledby || nativeLabelID || valueID) : undefined"
         @keydown="onKeydown"
       >
         <button

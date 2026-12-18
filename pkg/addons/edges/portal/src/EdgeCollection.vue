@@ -81,7 +81,7 @@ function edgeHref(row: Record<string, unknown>): string {
   <div class="edges-app">
     <header class="edges-header">
       <div>
-        <h1 tabindex="-1">Edges</h1>
+        <h2 tabindex="-1">Edges</h2>
         <p>Kubernetes clusters, Linux hosts and Macs connected to this workspace.</p>
       </div>
       <div v-if="(edges.loaded.value || edges.error.value) && !firstRun" class="header-actions">

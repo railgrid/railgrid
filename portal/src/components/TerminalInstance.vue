@@ -82,16 +82,19 @@ async function initialize() {
   initialized = true
   connectionStatus.value = 'connecting'
 
+  const computedMono = typeof document !== 'undefined'
+    ? getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim()
+    : ''
   terminal = new Terminal({
     cursorBlink: true,
     fontSize: 13,
-    fontFamily: "'IBM Plex Mono', ui-monospace, Menlo, monospace",
+    fontFamily: computedMono || "'IBM Plex Mono', ui-monospace, Menlo, monospace",
     theme: {
-      background: '#0b0c11',
+      background: '#0a0b12',
       foreground: '#c8c8d0',
       cursor: '#8b6bff',
       selectionBackground: '#8b6bff33',
-      black: '#0b0c11',
+      black: '#0a0b12',
       red: '#f87171',
       green: '#34d399',
       yellow: '#fbbf24',
@@ -242,7 +245,7 @@ defineExpose({ resize, focusTerminal, clearTerminal, reconnect })
 </script>
 
 <template>
-  <div class="terminal-instance flex h-full w-full flex-col bg-[#0b0c11]">
+  <div class="terminal-instance flex h-full w-full flex-col bg-surface">
     <div class="flex h-7 items-center justify-between gap-2 border-b border-border-subtle bg-surface-overlay/40 px-3 text-[10px] text-text-muted">
       <div class="flex items-center gap-1.5">
         <component
@@ -280,7 +283,7 @@ defineExpose({ resize, focusTerminal, clearTerminal, reconnect })
         </button>
       </div>
     </div>
-    <div ref="termEl" class="min-h-0 flex-1" @click="focusTerminal" />
+    <div ref="termEl" class="min-h-0 flex-1 bg-[#0a0b12]" @click="focusTerminal" />
   </div>
 </template>
 

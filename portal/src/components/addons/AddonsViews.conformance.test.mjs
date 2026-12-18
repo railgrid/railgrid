@@ -53,15 +53,17 @@ test('v2 add-on views use canonical PortalKit and AddonLogo primitives with Viol
     assert.doesNotMatch(source, /role="button"/)
   }
 
-  for (const source of [detail, enabled, catalog]) {
+  for (const source of [detail, enabled]) {
     assert.match(source, /rounded-lg[^"]*font-sans[^"]*tabular-nums/)
   }
+  assert.match(catalog, /<Tabs[\s\S]*mode="tablist"/)
+  assert.doesNotMatch(detail, /variant="secondary"/)
 })
 
-test('AddonDetailView renders Examples, synthesized Overview, Tools, and Dependencies tabs', () => {
+test('AddonDetailView renders Examples, synthesized Overview, Tools, and Dependencies tabs without duplicating MCP Tools accordion', () => {
   assert.match(detail, /addonExamples\(props\.addon\)/)
   assert.match(detail, /addonOverviewSummary\(props\.addon, props\.tools\.length\)/)
-  assert.match(detail, /MCP Tools/)
+  assert.doesNotMatch(detail, /<span>MCP Tools<\/span>/)
   assert.match(detail, /Workspace Pages/)
   assert.match(detail, /API Export/)
   assert.match(detail, /activeTab === 'overview'/)

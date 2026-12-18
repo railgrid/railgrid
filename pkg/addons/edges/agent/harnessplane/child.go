@@ -86,6 +86,7 @@ type childConfig struct {
 	StateRoot      string
 	Executable     string
 	Account        RunAsAccount
+	HubCA          []byte
 	ProbeDeadline  time.Duration
 	ProbeTimeout   time.Duration
 	InitialBackoff time.Duration
@@ -152,6 +153,7 @@ func (c *child) configPath() string  { return filepath.Join(c.stateDir(), "runne
 func (c *child) harnessHome() string { return filepath.Join(c.stateDir(), c.harness+"-home") }
 func (c *child) runnerState() string { return filepath.Join(c.stateDir(), "state") }
 func (c *child) logPath() string     { return filepath.Join(c.stateDir(), "runner.log") }
+func (c *child) hubCAPath() string   { return filepath.Join(c.stateDir(), "hub-ca.crt") }
 
 // runnerID is the identity the runner advertises: "<edge>-<harness>" is unique
 // per tenant workspace and readable in a capabilities response.
@@ -181,7 +183,30 @@ func (c *child) ensure(ctx context.Context, binary string, limits permissionLimi
 	if err := safeio.WriteFile(c.configPath(), config, 0600, uid, gid); err != nil {
 		return fmt.Errorf("writing runner.json: %w", err)
 	}
+	if len(c.cfg.HubCA) > 0 {
+		if err := safeio.WriteFile(c.hubCAPath(), c.cfg.HubCA, 0600, uid, gid); err != nil {
+			return fmt.Errorf("writing the hub's CA: %w", err)
+		}
+	}
 	return c.ensureSupervisor(ctx, c.childArgs(binary), config)
+}
+
+// childEnv is the runner's environment, built from scratch: the agent's
+// credential, its kubeconfig path and any API keys in its environment must
+// never reach a code-execution child.
+//
+// The one thing of the agent's it carries is the CA the agent verifies kcp
+// with, when its credential brought one. A harness is handed MCP servers at
+// kcp's address (the agents add-on's own) and connects to them itself, so
+// with a CA no system pool knows it would refuse every one of them. Claude
+// Code reads NODE_EXTRA_CA_CERTS, which adds to the system pool rather than
+// replacing it.
+func (c *child) childEnv() []string {
+	env := supervisor.ChildEnv(c.cfg.Account.Home, "")
+	if len(c.cfg.HubCA) > 0 {
+		env = append(env, "NODE_EXTRA_CA_CERTS="+c.hubCAPath())
+	}
+	return env
 }
 
 // stop terminates the child and keeps everything on disk. The token, the
@@ -333,6 +358,7 @@ func (c *child) ensureSupervisor(ctx context.Context, args []string, config []by
 		sum.Write([]byte{0})
 	}
 	sum.Write(config)
+	sum.Write(c.cfg.HubCA)
 	hash := hex.EncodeToString(sum.Sum(nil))
 
 	c.mu.Lock()
@@ -361,13 +387,11 @@ func (c *child) ensureSupervisor(ctx context.Context, args []string, config []by
 	}
 
 	sup, err := supervisor.New(supervisor.Config{
-		Name:       "runner/" + c.harness,
-		Executable: c.cfg.Executable,
-		Args:       args,
-		Dir:        c.stateDir(),
-		// Built from scratch: the agent's credential, its kubeconfig path and any
-		// API keys in its environment must never reach a code-execution child.
-		Env:            supervisor.ChildEnv(c.cfg.Account.Home, ""),
+		Name:           "runner/" + c.harness,
+		Executable:     c.cfg.Executable,
+		Args:           args,
+		Dir:            c.stateDir(),
+		Env:            c.childEnv(),
 		UID:            c.cfg.Account.UID,
 		GID:            c.cfg.Account.GID,
 		LogPath:        c.logPath(),

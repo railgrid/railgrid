@@ -7,6 +7,7 @@ import InstanceListPage from './views/InstanceListPage.vue'
 import InstanceDetailPage from './views/InstanceDetailPage.vue'
 import MissingCredentialsPage from './views/MissingCredentialsPage.vue'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
+import ToastHost from '@portal/portalkit/ToastHost.vue'
 import Tabs from '@portal/portalkit/Tabs.vue'
 import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import { Boxes, LayoutTemplate } from 'lucide-vue-next'
@@ -171,5 +172,6 @@ function provisioned(name: string) {
       <MissingCredentialsPage :key="`credentials:${contextVersion}`" :tenant-path="tenantPath" @navigate="legacyNavigate" />
     </template>
     <ConfirmDialog />
+    <ToastHost owner="fallback" />
   </div>
 </template>

@@ -17,6 +17,8 @@ function mountFormSelect({
   errorMessage = '',
   describedby = undefined,
   labelledby = undefined,
+  ariaLabel = undefined,
+  compact = false,
   name = undefined,
   id = undefined,
   size = 'md',
@@ -32,7 +34,7 @@ function mountFormSelect({
   const runnable = outputText.replace(/^\s*export\s*\{\s*\};?\s*$/gm, '')
   const props = {
     modelValue, options, placeholder, disabled, required, invalid, errorMessage,
-    describedby, labelledby, name, id, size, overFullscreen,
+    describedby, labelledby, ariaLabel, compact, name, id, size, overFullscreen,
   }
   let seq = 0
   return new Function(
@@ -78,7 +80,7 @@ test('FormSelect elevates teleported panel over fullscreen containers and explic
     readFile(path.join(here, 'FormSelect.vue'), 'utf8'),
     readFile(path.join(here, '../assets/railgrid-ui.css'), 'utf8'),
   ])
-  assert.match(source, /:class="\{\s*'k-portal--over-fullscreen':\s*isOverFullscreen\s*\}"/)
+  assert.match(source, /:class="\{[^}]*'k-portal--over-fullscreen':\s*isOverFullscreen/)
   assert.match(css, /\.k-form-select__panel\.k-form-select__portal\.k-portal--over-fullscreen\s*\{[^}]*z-index:\s*calc\(var\(--k-layer-fullscreen,\s*2000\)\s*\+\s*10\)/)
 
   // Normal context stays below fullscreen layer.

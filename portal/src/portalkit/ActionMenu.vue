@@ -397,22 +397,3 @@ onBeforeUnmount(() => {
     </Teleport>
   </div>
 </template>
-
-<style scoped>
-.k-action-menu__menu--primary { width: 288px; }
-.k-action-menu__copy { display: grid; gap: 2px; }
-.k-action-menu__label { color: var(--color-text-primary); font-weight: 600; }
-.k-action-menu__description { color: var(--color-text-secondary); }
-.k-action-menu__trigger--quiet {
-  background: transparent;
-  border-color: transparent;
-  border-radius: 6px;
-  color: var(--color-text-muted, #8587a1);
-}
-.k-action-menu__trigger--quiet:hover:not(:disabled),
-.k-action-menu__trigger--quiet[aria-expanded="true"] {
-  background: var(--color-surface-hover, #1e2033);
-  border-color: transparent;
-  color: var(--color-text-primary, #e9e9f2);
-}
-</style>

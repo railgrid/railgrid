@@ -14,14 +14,17 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
 import CopyValue from '@portal/portalkit/CopyValue.vue'
 import FormSelect from '@portal/portalkit/FormSelect.vue'
+import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
 import { Check, ChevronRight, Circle, ExternalLink, Plus, Send, Star, Trash2, X } from 'lucide-vue-next'
+import { computed } from 'vue'
 import { APP_BUILDER_ROLE, aiPageHref, edgesPageHref, followAddonLink, type ApiClient } from '../api'
 import ConfigSaveFeedback from '../components/ConfigSaveFeedback.vue'
 import SecretHandoff from '../components/SecretHandoff.vue'
 import type { Route } from '../routes'
 import type { AppStore } from '../store'
+import type { Agent, ToolConnection } from '../types'
 import { AUTONOMY_MODES, BACKEND_MODES, WORKSPACE_PERMISSION_LEVELS, useAgentConfig } from '../vue/useAgentConfig'
 import AgentsWorkbenchSection from './AgentsWorkbenchSection.vue'
 import AgentDelegationConfig from '../components/AgentDelegationConfig.vue'
@@ -162,6 +165,60 @@ const {
   api: () => props.api,
   name: () => props.name,
 })
+
+function toolAuthLabel(connection: ToolConnection): string {
+  return toolAuthNote(connection)
+}
+
+function isBackgroundDisabled(agent: Agent, connection: ToolConnection): boolean {
+  return saveState.tools.status === 'pending'
+    || (!toolEnabled(agent, connection.metadata.name) && !toolEnabled(agent, connection.metadata.name, true))
+    || (isUserScopedOAuth(connection) && !toolEnabled(agent, connection.metadata.name, true))
+}
+
+const accessTableRows = computed(() => {
+  if (!access.value) return []
+  const rows: Array<Record<string, unknown>> = []
+  for (const use of access.value.uses) {
+    if (!use.grants.length) {
+      rows.push({
+        id: `${use.resource}/${use.name}`,
+        kind: 'ungranted',
+        name: use.name,
+        kindLabel: useLabel(use.resource),
+      })
+      continue
+    }
+    for (const grant of use.grants) {
+      rows.push({
+        id: `${use.resource}/${use.name}/${grant.binding}`,
+        kind: 'grant',
+        name: use.name,
+        kindLabel: useLabel(use.resource),
+        resource: use.resource,
+        grant,
+        reconciledBy: grant.reconciledBy ?? '',
+        binding: grant.binding,
+        revokeKey: `${use.resource}/${use.name}/${grant.binding}`,
+        viaLabel: grantVia(grant, use.resource, use.name),
+        onRevoke: () => revokeUse(use.resource, use.name, grant),
+      })
+    }
+  }
+  if (grantEdge.value) {
+    rows.push({
+      id: `edge/${grantEdge.value}`,
+      kind: 'edge',
+      name: grantEdge.value,
+      kindLabel: 'Machine and harness',
+      edge: access.value.edge,
+      edgeManagedBy: access.value.edgeManagedBy,
+    })
+  }
+  return rows
+})
+
+const toolTableRows = computed(() => toolConnections.value.map(connection => ({ id: connection.metadata.name, connection })))
 </script>
 
 <template>
@@ -438,47 +495,68 @@ const {
           <span class="agents-fieldset-legend">Access</span>
           <p v-if="accessError" class="agents-hint agents-warn-inline" role="status" aria-live="polite">Could not read the workspace’s grants. {{ accessError }} <button type="button" class="k-btn k-btn--text agents-access-revoke" :disabled="accessLoading" @click="loadAccess">Retry</button></p>
           <LoadingSkeleton v-else-if="accessLoading && !access" label="Reading grants…" compact />
-          <table v-else-if="access && (access.uses.length || grantEdge)" class="agents-permission-table agents-access-table" aria-label="What the agent may use">
-            <thead><tr><th scope="col">Object</th><th scope="col">Access</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
-            <tbody>
-              <template v-for="use in access.uses" :key="`${use.resource}/${use.name}`">
-                <tr v-if="!use.grants.length">
-                  <th scope="row">{{ use.name }} <span class="agents-permission-note">{{ useLabel(use.resource) }}</span></th>
-                  <td><StatusBadge status="Not granted" tone="warning" /></td>
-                  <td></td>
-                </tr>
-                <tr v-for="grant in use.grants" :key="`${use.resource}/${use.name}/${grant.binding}`">
-                  <th scope="row">{{ use.name }} <span class="agents-permission-note">{{ useLabel(use.resource) }}</span></th>
-                  <td>
-                    <div v-if="grant.reconciledBy" class="agents-access-grant">
-                      <StatusBadge status="Managed" tone="success" />
-                      <span class="agents-access-grant__meta" :title="grant.binding">{{ managedByLabel(grant.reconciledBy) }}</span>
-                    </div>
-                    <div v-else class="agents-access-grant">
-                      <code class="agents-access-grant__code">{{ grantVia(grant, use.resource, use.name) }}</code>
-                    </div>
-                  </td>
-                  <td>
-                    <button v-if="!grant.reconciledBy" type="button" class="k-btn k-btn--ghost agents-access-revoke" :disabled="!!revoking" :aria-busy="revoking === `${use.resource}/${use.name}/${grant.binding}` || undefined" :aria-label="`Revoke use of ${use.name}`" @click="revokeUse(use.resource, use.name, grant)">{{ revoking === `${use.resource}/${use.name}/${grant.binding}` ? 'Revoking…' : 'Revoke' }}</button>
-                  </td>
-                </tr>
+          <ResourceTable
+            v-else-if="access && (access.uses.length || grantEdge)"
+            class="agents-permission-table agents-access-table"
+            variant="simple"
+            appearance="workbench"
+            :loaded="true"
+            :interactive="false"
+            aria-label="What the agent may use"
+            row-key="id"
+            :columns="[
+              { key: 'object', label: 'Object', primary: true },
+              { key: 'access', label: 'Access' },
+              { key: 'actions', label: '', ariaLabel: 'Actions', align: 'end' },
+            ]"
+            :rows="accessTableRows"
+          >
+            <template #object="{ row }">
+              <span>{{ row.name }} <span class="agents-permission-note">{{ row.kindLabel }}</span></span>
+            </template>
+            <template #access="{ row }">
+              <StatusBadge v-if="row.kind === 'ungranted'" status="Not granted" tone="warning" />
+              <template v-else-if="row.kind === 'grant'">
+                <div v-if="row.reconciledBy" class="agents-access-grant">
+                  <StatusBadge status="Managed" tone="success" />
+                  <span class="agents-access-grant__meta" :title="String(row.binding)">{{ managedByLabel(String(row.reconciledBy)) }}</span>
+                </div>
+                <div v-else class="agents-access-grant">
+                  <code class="agents-access-grant__code">{{ row.viaLabel }}</code>
+                </div>
               </template>
-              <tr v-if="grantEdge">
-                <th scope="row">{{ grantEdge }} <span class="agents-permission-note">Machine and harness</span></th>
-                <td>
-                  <div v-if="access.edge" class="agents-access-grant">
-                    <code class="agents-access-grant__code">agent-{{ name }}-edge</code>
-                  </div>
-                  <div v-else-if="access.edgeManagedBy" class="agents-access-grant">
-                    <StatusBadge status="Managed" tone="success" />
-                    <span class="agents-access-grant__meta">{{ managedByLabel(access.edgeManagedBy) }}</span>
-                  </div>
-                  <StatusBadge v-else status="Not granted" tone="warning" />
-                </td>
-                <td><button v-if="access.edge" type="button" class="k-btn k-btn--ghost agents-access-revoke" :disabled="!!revoking" :aria-busy="revoking === 'edge' || undefined" :aria-label="`Revoke access to ${grantEdge}`" @click="revokeOwn('edge')">{{ revoking === 'edge' ? 'Revoking…' : 'Revoke' }}</button></td>
-              </tr>
-            </tbody>
-          </table>
+              <template v-else>
+                <div v-if="row.edge" class="agents-access-grant">
+                  <code class="agents-access-grant__code">agent-{{ name }}-edge</code>
+                </div>
+                <div v-else-if="row.edgeManagedBy" class="agents-access-grant">
+                  <StatusBadge status="Managed" tone="success" />
+                  <span class="agents-access-grant__meta">{{ managedByLabel(String(row.edgeManagedBy)) }}</span>
+                </div>
+                <StatusBadge v-else status="Not granted" tone="warning" />
+              </template>
+            </template>
+            <template #actions="{ row }">
+              <button
+                v-if="row.kind === 'grant' && !row.reconciledBy"
+                type="button"
+                class="k-btn k-btn--ghost agents-access-revoke"
+                :disabled="!!revoking"
+                :aria-busy="revoking === row.revokeKey || undefined"
+                :aria-label="`Revoke use of ${row.name}`"
+                @click="typeof row.onRevoke === 'function' && row.onRevoke()"
+              >{{ revoking === row.revokeKey ? 'Revoking…' : 'Revoke' }}</button>
+              <button
+                v-else-if="row.kind === 'edge' && row.edge"
+                type="button"
+                class="k-btn k-btn--ghost agents-access-revoke"
+                :disabled="!!revoking"
+                :aria-busy="revoking === 'edge' || undefined"
+                :aria-label="`Revoke access to ${row.name}`"
+                @click="revokeOwn('edge')"
+              >{{ revoking === 'edge' ? 'Revoking…' : 'Revoke' }}</button>
+            </template>
+          </ResourceTable>
           <p v-else-if="access" class="agents-hint">No named models, tool connections, or machines configured yet.</p>
           <p v-if="missingUses.length" class="agents-hint" role="status" aria-live="polite">Not granted yet: {{ missingUses.map(use => use.name).join(', ') }}.</p>
         </div>
@@ -533,54 +611,66 @@ const {
               <legend class="sr-only">Tool connections</legend>
               <div v-if="toolSlice.error && !toolSlice.hasSnapshot" class="agents-state agents-state-error" role="alert">
                 <span>Could not load tool connections. {{ toolSlice.error }}</span>
-                <button class="k-btn k-btn--ghost secondary" type="button" :disabled="toolSlice.loading" @click="store.refresh('toolConnections')">{{ toolSlice.loading ? 'Retrying…' : 'Retry' }}</button>
+                <button class="k-btn k-btn--ghost" type="button" :disabled="toolSlice.loading" @click="store.refresh('toolConnections')">{{ toolSlice.loading ? 'Retrying…' : 'Retry' }}</button>
               </div>
               <LoadingSkeleton v-else-if="!toolSlice.hasSnapshot" label="Loading tool connections…" compact />
               <template v-else>
                 <div v-if="toolSlice.error" class="agents-stale" role="status">
                   Showing the last loaded connections. {{ toolSlice.error }}
-                  <button class="k-btn k-btn--ghost secondary" type="button" :disabled="toolSlice.loading" @click="store.refresh('toolConnections')">{{ toolSlice.loading ? 'Retrying…' : 'Retry' }}</button>
+                  <button class="k-btn k-btn--ghost" type="button" :disabled="toolSlice.loading" @click="store.refresh('toolConnections')">{{ toolSlice.loading ? 'Retrying…' : 'Retry' }}</button>
                 </div>
-                <table v-if="toolConnections.length" class="agents-permission-table" aria-label="Tool connection permissions">
-                  <thead><tr><th scope="col">Tool</th><th scope="col">Chat</th><th scope="col">Background</th></tr></thead>
-                  <tbody>
-                    <tr v-for="connection in toolConnections" :key="connection.metadata.name">
-                      <th scope="row">
-                        {{ connection.spec.displayName || connection.metadata.name }}
-                        <span class="agents-permission-note">{{ toolAuthNote(connection) }}</span>
-                        <span v-if="toolReadyCondition(connection)?.status === 'False'" class="agents-hint agents-warn-inline">
-                          {{ toolReadyCondition(connection)?.message || 'Not ready.' }}
-                          <a class="k-dashboard-action" :href="aiPageHref(api.ctx, `tools/${encodeURIComponent(connection.metadata.name)}`)" @click="followAddonLink(api.ctx, 'ai', `tools/${encodeURIComponent(connection.metadata.name)}`, $event)">Configure in AI</a>
-                        </span>
-                      </th>
-                      <td>
-                        <label class="agents-permission-check k-checkbox-hit">
-                          <input
-                            class="k-checkbox"
-                            type="checkbox"
-                            :aria-label="`Allow in chat: ${connection.spec.displayName || connection.metadata.name}`"
-                            :checked="toolEnabled(agent, connection.metadata.name)"
-                            :disabled="saveState.tools.status === 'pending'"
-                            @change="setToolLinked(agent, connection.metadata.name, ($event.target as HTMLInputElement).checked)"
-                          />
-                        </label>
-                      </td>
-                      <td>
-                        <label class="agents-permission-check k-checkbox-hit">
-                          <input
-                            class="k-checkbox"
-                            type="checkbox"
-                            :aria-label="`Allow in background: ${connection.spec.displayName || connection.metadata.name}`"
-                            :checked="toolEnabled(agent, connection.metadata.name, true)"
-                            :disabled="saveState.tools.status === 'pending' || (!toolEnabled(agent, connection.metadata.name) && !toolEnabled(agent, connection.metadata.name, true)) || (isUserScopedOAuth(connection) && !toolEnabled(agent, connection.metadata.name, true))"
-                            :title="isUserScopedOAuth(connection) ? 'Per-user OAuth connections require an interactive signed-in user and cannot run in background.' : undefined"
-                            @change="setToolBackground(agent, connection.metadata.name, ($event.target as HTMLInputElement).checked)"
-                          />
-                        </label>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+                <ResourceTable
+                  v-if="toolConnections.length"
+                  class="agents-permission-table"
+                  variant="simple"
+                  appearance="workbench"
+                  :loaded="true"
+                  :interactive="false"
+                  aria-label="Tool connection permissions"
+                  row-key="id"
+                  :columns="[
+                    { key: 'tool', label: 'Tool', primary: true },
+                    { key: 'chat', label: 'Chat' },
+                    { key: 'background', label: 'Background' },
+                  ]"
+                  :rows="toolTableRows"
+                >
+                  <template #tool="{ row }">
+                    <span>
+                      {{ (row.connection as ToolConnection).spec.displayName || (row.connection as ToolConnection).metadata.name }}
+                      <span class="agents-permission-note">{{ toolAuthLabel(row.connection as ToolConnection) }}</span>
+                      <span v-if="toolReadyCondition(row.connection as ToolConnection)?.status === 'False'" class="agents-hint agents-warn-inline">
+                        {{ toolReadyCondition(row.connection as ToolConnection)?.message || 'Not ready.' }}
+                        <a class="k-dashboard-action" :href="aiPageHref(api.ctx, `tools/${encodeURIComponent((row.connection as ToolConnection).metadata.name)}`)" @click="followAddonLink(api.ctx, 'ai', `tools/${encodeURIComponent((row.connection as ToolConnection).metadata.name)}`, $event)">Configure in AI</a>
+                      </span>
+                    </span>
+                  </template>
+                  <template #chat="{ row }">
+                    <label class="agents-permission-check k-checkbox-hit">
+                      <input
+                        class="k-checkbox"
+                        type="checkbox"
+                        :aria-label="`Allow in chat: ${(row.connection as ToolConnection).spec.displayName || (row.connection as ToolConnection).metadata.name}`"
+                        :checked="toolEnabled(agent, (row.connection as ToolConnection).metadata.name)"
+                        :disabled="saveState.tools.status === 'pending'"
+                        @change="setToolLinked(agent, (row.connection as ToolConnection).metadata.name, ($event.target as HTMLInputElement).checked)"
+                      />
+                    </label>
+                  </template>
+                  <template #background="{ row }">
+                    <label class="agents-permission-check k-checkbox-hit">
+                      <input
+                        class="k-checkbox"
+                        type="checkbox"
+                        :aria-label="`Allow in background: ${(row.connection as ToolConnection).spec.displayName || (row.connection as ToolConnection).metadata.name}`"
+                        :checked="toolEnabled(agent, (row.connection as ToolConnection).metadata.name, true)"
+                        :disabled="isBackgroundDisabled(agent, row.connection as ToolConnection)"
+                        :title="isUserScopedOAuth(row.connection as ToolConnection) ? 'Per-user OAuth connections require an interactive signed-in user and cannot run in background.' : undefined"
+                        @change="setToolBackground(agent, (row.connection as ToolConnection).metadata.name, ($event.target as HTMLInputElement).checked)"
+                      />
+                    </label>
+                  </template>
+                </ResourceTable>
                 <p v-else class="agents-hint">No tool connections yet — add a GitHub, HTTP, MCP or web-search connection <a class="k-dashboard-action" :href="aiPageHref(api.ctx, 'tools')" @click="followAddonLink(api.ctx, 'ai', 'tools', $event)">in AI</a>.</p>
               </template>
             </fieldset>
@@ -603,12 +693,12 @@ const {
       <SecretHandoff v-if="slackRequestURL" :value="slackRequestURL" label="Slack request URL" copy-label="Copy Slack request URL" @cleared="slackRequestURL = ''" />
       <div v-if="channelSlice.error && !channelSlice.hasSnapshot" class="agents-state agents-state-error" role="alert">
         <span>Could not load channels. {{ channelSlice.error }}</span>
-        <button class="k-btn k-btn--ghost secondary" type="button" :disabled="channelSlice.loading" @click="store.refresh('channels')">{{ channelSlice.loading ? 'Retrying…' : 'Retry' }}</button>
+        <button class="k-btn k-btn--ghost" type="button" :disabled="channelSlice.loading" @click="store.refresh('channels')">{{ channelSlice.loading ? 'Retrying…' : 'Retry' }}</button>
       </div>
       <LoadingSkeleton v-else-if="!channelSlice.hasSnapshot" label="Loading channels…" compact />
       <div v-else-if="channelSlice.error" class="agents-stale" role="status">
         Showing the last loaded channels. {{ channelSlice.error }}
-        <button class="k-btn k-btn--ghost secondary" type="button" :disabled="channelSlice.loading" @click="store.refresh('channels')">{{ channelSlice.loading ? 'Retrying…' : 'Retry' }}</button>
+        <button class="k-btn k-btn--ghost" type="button" :disabled="channelSlice.loading" @click="store.refresh('channels')">{{ channelSlice.loading ? 'Retrying…' : 'Retry' }}</button>
       </div>
       <p v-if="channelSlice.hasSnapshot && channelObjects.length === 0" class="agents-hint">No channels yet — add a Telegram, Slack, Discord or email channel under <button type="button" class="k-dashboard-action" @click="emit('navigate', { kind: 'menu', menu: 'channels' })">Channels</button>.</p>
       <div v-if="channelSlice.hasSnapshot" class="agents-chan-editor" role="group" :aria-labelledby="domID('agent-channels-heading')" :aria-describedby="channelError ? domID('agent-channels-error') : undefined">

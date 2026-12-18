@@ -37,7 +37,7 @@ function mountThreadRailItem(initial: { title?: string; renaming?: boolean; busy
   const scope = effectScope()
   const state = scope.run(() => new Function(
     'computed', 'nextTick', 'ref', 'watch',
-    'Archive', 'ArchiveRestore', 'Loader2', 'MoreVertical', 'Pin', 'ProviderBrandIcon',
+    'Archive', 'ArchiveRestore', 'Loader2', 'MoreVertical', 'Pin', 'AIProviderBrandIcon',
     'withDefaults', 'defineProps', 'defineEmits',
     `${compiled}
     return {

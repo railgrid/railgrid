@@ -13,9 +13,7 @@
 // files it carried. A new chat gets its session id in the browser, so files
 // can be attached before the first message creates it.
 //
-// Both model switching and per-thread thinking effort live in the shared
-// AIModelReasoningPicker, strictly scoped to the Agent's configured models
-// (engine/plan.go). Skill commands use AgentRichComposer.
+// Skill commands use AgentRichComposer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
 import { ArrowDown, ArrowRight, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, Play, TriangleAlert } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
@@ -2927,7 +2925,7 @@ onBeforeUnmount(() => {
             <div v-if="!atBottom && messages.length" class="agents-return-latest-anchor">
               <button
                 type="button"
-                class="k-btn agents-return-latest"
+                class="k-btn k-btn--ghost agents-return-latest"
                 aria-label="Return to latest"
                 title="Return to latest"
                 @click="returnToLatest"

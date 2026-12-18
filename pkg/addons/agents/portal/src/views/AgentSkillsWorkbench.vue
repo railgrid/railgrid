@@ -11,6 +11,7 @@ import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import Tabs from '@portal/portalkit/Tabs.vue'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
+import AISkillCatalogList from '@portal/agentkit/AISkillCatalogList.vue'
 import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import { filterAssistantSkills } from '@portal/agentkit/composerSkillsSearch'
 import { ensureAgentUIStyles } from '@portal/agentkit/styles'
@@ -326,62 +327,73 @@ watch([() => props.name, () => props.api], () => {
         />
       </div>
       <LoadingSkeleton v-if="loading && !catalogHasSnapshot" label="Loading skills…" />
-      <p v-else-if="loading && catalogHasSnapshot" class="sr-only" role="status" aria-live="polite">Refreshing skills…</p>
-      <ul v-if="catalogHasSnapshot && (filteredSkills.length || filteredMissing.length || filteredUnverified.length)" class="agents-skill-activation__list" role="list" :aria-label="view === 'enabled' ? 'Enabled skills' : 'Available skills'">
-        <li v-for="id in filteredUnverified" :key="`unverified:${id}`" class="agents-skill-activation__row">
-          <div class="agents-skill-activation__summary">
-            <div class="agents-skill-activation__name">
-              <TriangleAlert :size="14" class="text-warning" aria-hidden="true" />
-              <strong>Not listed in this catalog</strong>
-              <StatusBadge class="agents-badge" status="Enabled" tone="muted" />
+      <p v-else-if="loading && catalogHasSnapshot" class="k-ai-sr-only" role="status" aria-live="polite">Refreshing skills…</p>
+      <template v-if="catalogHasSnapshot && (filteredSkills.length || filteredMissing.length || filteredUnverified.length)">
+        <ul v-if="filteredUnverified.length || filteredMissing.length" class="agents-skill-activation__list" role="list" :aria-label="view === 'enabled' ? 'Enabled skill notices' : 'Available skill notices'">
+          <li v-for="id in filteredUnverified" :key="`unverified:${id}`" class="agents-skill-activation__row">
+            <div class="agents-skill-activation__summary">
+              <div class="agents-skill-activation__name">
+                <TriangleAlert :size="14" class="agents-warn-icon" aria-hidden="true" />
+                <strong>Not listed in this catalog</strong>
+                <StatusBadge class="agents-badge" status="Enabled" tone="muted" />
+              </div>
+              <p>This enabled reference could not be verified because the catalog returned warnings. Retry before removing it.</p>
+              <code>{{ id }}</code>
             </div>
-            <p>This enabled reference could not be verified because the catalog returned warnings. Retry before removing it.</p>
-            <code>{{ id }}</code>
-          </div>
-        </li>
-        <li v-for="id in filteredMissing" :key="`missing:${id}`" class="agents-skill-activation__row">
-          <div class="agents-skill-activation__summary">
-            <div class="agents-skill-activation__name">
-              <TriangleAlert :size="14" class="text-warning" aria-hidden="true" />
-              <strong>Unavailable skill</strong>
-              <StatusBadge class="agents-badge" status="Enabled" tone="muted" />
+          </li>
+          <li v-for="id in filteredMissing" :key="`missing:${id}`" class="agents-skill-activation__row">
+            <div class="agents-skill-activation__summary">
+              <div class="agents-skill-activation__name">
+                <TriangleAlert :size="14" class="agents-warn-icon" aria-hidden="true" />
+                <strong>Unavailable skill</strong>
+                <StatusBadge class="agents-badge" status="Enabled" tone="muted" />
+              </div>
+              <p>This enabled reference is missing from the current catalog. Remove it or restore the skill.</p>
+              <code>{{ id }}</code>
             </div>
-            <p>This enabled reference is missing from the current catalog. Remove it or restore the skill.</p>
-            <code>{{ id }}</code>
-          </div>
-          <button type="button" class="k-btn k-btn--ghost secondary shrink-0 agents-skill-activation__action" :disabled="Boolean(busySkill) || loading" :aria-busy="busySkill === id ? 'true' : undefined" @click="updateEnabled(id, id, false)">
-            <Loader2 v-if="busySkill === id" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
-            {{ busySkill === id ? 'Saving…' : 'Remove' }}
-          </button>
-        </li>
-        <li v-for="skill in filteredSkills" :key="skill.id" class="agents-skill-activation__row">
-          <div class="agents-skill-activation__summary">
-            <div class="agents-skill-activation__name">
-              <AISkillIcon :skill="skill" :size="16" class="agents-skill-activation__icon" />
-              <button type="button" class="k-dashboard-action agents-skill-activation__open" :data-skill-open="skill.id" :aria-label="`View ${skill.name}`" @click="openSkill(skill)"><strong>{{ skill.name }}</strong></button>
-              <span v-if="skill.scope !== 'system' && skill.scope !== 'addon'" class="k-badge k-badge--muted k-badge--label agents-badge">{{ skill.scope }}</span>
-              <span v-if="skill.scope !== 'system' && skill.scope !== 'addon' && !skill.editable" class="k-badge k-badge--muted k-badge--label agents-badge">Read-only</span>
-            </div>
-            <p>{{ skill.description || 'No description provided.' }}</p>
-            <code v-if="skill.packagePath && skill.packagePath !== skill.name">{{ skill.packagePath }}</code>
-          </div>
-          <StatusBadge v-if="skill.scope === 'system'" class="agents-badge shrink-0" status="Built-in" tone="muted" />
-          <StatusBadge v-else-if="skill.scope === 'addon'" class="agents-badge shrink-0" status="Add-on" tone="muted" />
-          <button
-            v-else-if="skill.scope === 'workspace'"
-            type="button"
-            class="k-btn k-btn--ghost secondary shrink-0 agents-skill-activation__action"
-            :disabled="Boolean(busySkill) || loading"
-            :aria-label="`${isEnabled(skill) ? 'Disable' : 'Enable'} ${skill.name} for ${name}`"
-            :aria-busy="busySkill === skill.packagePath ? 'true' : undefined"
-            @click="updateEnabled(skill.packagePath, skill.name, !isEnabled(skill))"
-          >
-            <Loader2 v-if="busySkill === skill.packagePath" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
-            {{ busySkill === skill.packagePath ? 'Saving…' : isEnabled(skill) ? 'Disable' : 'Enable' }}
-          </button>
-          <span v-else class="k-badge k-badge--muted k-badge--label shrink-0 agents-badge">Bundled</span>
-        </li>
-      </ul>
+            <button type="button" class="k-btn k-btn--ghost agents-skill-activation__action" :disabled="Boolean(busySkill) || loading" :aria-busy="busySkill === id ? 'true' : undefined" @click="updateEnabled(id, id, false)">
+              <Loader2 v-if="busySkill === id" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
+              {{ busySkill === id ? 'Saving…' : 'Remove' }}
+            </button>
+          </li>
+        </ul>
+        <AISkillCatalogList
+          v-if="filteredSkills.length"
+          :skills="filteredSkills"
+          :searchable="false"
+          :show-header="false"
+          :show-status="false"
+          :busy="Boolean(busySkill) || loading"
+          variant="workbench"
+          @select="openSkill($event as AgentSkill)"
+        >
+          <template #item-icon="{ skill }">
+            <AISkillIcon :skill="skill" :size="16" class="agents-skill-activation__icon" />
+          </template>
+          <template #item-meta="{ skill }">
+            <span v-if="skill.packagePath && skill.packagePath !== skill.name"><code>{{ skill.packagePath }}</code></span>
+            <span v-if="skill.scope !== 'system' && skill.scope !== 'addon'" class="k-badge k-badge--muted k-badge--label agents-badge">{{ skill.scope }}</span>
+            <span v-if="skill.scope !== 'system' && skill.scope !== 'addon' && !skill.editable" class="k-badge k-badge--muted k-badge--label agents-badge">Read-only</span>
+          </template>
+          <template #row-after="{ skill }">
+            <StatusBadge v-if="skill.scope === 'system'" class="agents-badge agents-skill-activation__action" status="Built-in" tone="muted" />
+            <StatusBadge v-else-if="skill.scope === 'addon'" class="agents-badge agents-skill-activation__action" status="Add-on" tone="muted" />
+            <button
+              v-else-if="skill.scope === 'workspace'"
+              type="button"
+              class="k-btn k-btn--ghost agents-skill-activation__action"
+              :disabled="Boolean(busySkill) || loading"
+              :aria-label="`${isEnabled(skill as AgentSkill) ? 'Disable' : 'Enable'} ${skill.name} for ${name}`"
+              :aria-busy="busySkill === skill.packagePath ? 'true' : undefined"
+              @click="updateEnabled(skill.packagePath || skill.id, skill.name, !isEnabled(skill as AgentSkill))"
+            >
+              <Loader2 v-if="busySkill === skill.packagePath" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
+              {{ busySkill === skill.packagePath ? 'Saving…' : isEnabled(skill as AgentSkill) ? 'Disable' : 'Enable' }}
+            </button>
+            <span v-else class="k-badge k-badge--muted k-badge--label agents-badge agents-skill-activation__action">Bundled</span>
+          </template>
+        </AISkillCatalogList>
+      </template>
       <p v-else-if="error && !catalogHasSnapshot" class="agents-hint" role="status">Skill availability is unknown until this catalog can be loaded.</p>
       <p v-else-if="catalogHasSnapshot && query.trim()" class="agents-hint" role="status">No skills match this search.</p>
       <div v-else-if="catalogHasSnapshot" class="agents-state agents-state-empty" role="status">

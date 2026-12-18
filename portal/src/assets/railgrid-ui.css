@@ -360,6 +360,23 @@ html.light .k-card {
   background: transparent;
   border-color: transparent;
 }
+.k-btn--sm {
+  padding: 4px 10px;
+  min-height: 28px;
+  font-size: 12px;
+  gap: 5px;
+}
+.k-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 /* Back navigation is a borderless inline link, not a second control surface.
  * Explicit intrinsic sizing prevents column flex/grid parents from stretching
  * it into a full-width bar. */
@@ -719,7 +736,7 @@ html.light .k-create-surface {
   height: 36px;
   flex-shrink: 0;
   padding: 0 12px;
-  border-radius: 6px;
+  border-radius: 4px;
   border-color: color-mix(in srgb, var(--color-danger, #ff5d5d) 30%, transparent);
   background: var(--color-danger, #ff5d5d);
   color: var(--color-on-accent, #0a0b12);
@@ -1055,6 +1072,22 @@ html.light .k-menu {
   animation: k-action-menu-spin 0.9s linear infinite;
   flex: 0 0 auto;
 }
+.k-action-menu__menu--primary { width: 288px; }
+.k-action-menu__copy { display: grid; gap: 2px; }
+.k-action-menu__label { color: var(--color-text-primary); font-weight: 600; }
+.k-action-menu__description { color: var(--color-text-secondary); }
+.k-action-menu__trigger--quiet {
+  background: transparent;
+  border-color: transparent;
+  border-radius: 4px;
+  color: var(--color-text-muted);
+}
+.k-action-menu__trigger--quiet:hover:not(:disabled),
+.k-action-menu__trigger--quiet[aria-expanded="true"] {
+  background: var(--color-surface-hover);
+  border-color: transparent;
+  color: var(--color-text-primary);
+}
 @keyframes k-action-menu-spin { to { transform: rotate(360deg); } }
 .k-fullscreen {
   inset: 0;
@@ -1158,6 +1191,17 @@ railgrid-form-select {
 }
 .k-form-select__panel.k-form-select__portal.k-portal--over-fullscreen {
   z-index: calc(var(--k-layer-fullscreen, 2000) + 10);
+}
+.k-form-select__panel.k-form-select__portal.k-form-select__panel--compact {
+  min-width: 84px;
+}
+.k-form-select--compact .k-form-select__trigger {
+  height: 30px;
+  min-height: 30px;
+  min-width: 68px;
+  padding: 0 8px 0 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 html.light .k-form-select__panel.k-form-select__portal {
   box-shadow: 0 6px 18px color-mix(in srgb, var(--color-text-primary, #e9e9f2) 12%, transparent);
@@ -1403,6 +1447,9 @@ html.light .k-tooltip-layer { box-shadow: 0 4px 12px color-mix(in srgb, var(--co
   box-shadow: 0 1px 2px color-mix(in srgb, var(--color-surface, #0a0b12) 30%, transparent);
   transition: inset-inline-start 0.15s ease;
 }
+html.light .k-toggle__knob {
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text-primary, #14152a) 18%, transparent);
+}
 .k-toggle[aria-checked="true"] .k-toggle__knob { inset-inline-start: 18px; }
 @media (prefers-reduced-motion: reduce) {
   .k-toggle, .k-toggle__knob { transition: none; }
@@ -1513,7 +1560,8 @@ html.light .k-tooltip-layer { box-shadow: 0 4px 12px color-mix(in srgb, var(--co
   outline-offset: 2px;
 }
 .k-tab--active,
-.k-tab[aria-current="page"] {
+.k-tab[aria-current="page"],
+.k-tab[aria-selected="true"] {
   border: 0;
   background: transparent;
   color: var(--color-accent-hover, #a18aff);
@@ -1521,12 +1569,14 @@ html.light .k-tooltip-layer { box-shadow: 0 4px 12px color-mix(in srgb, var(--co
   box-shadow: none;
 }
 .k-tab--active:hover:not(:disabled),
-.k-tab[aria-current="page"]:hover:not(:disabled) {
+.k-tab[aria-current="page"]:hover:not(:disabled),
+.k-tab[aria-selected="true"]:hover:not(:disabled) {
   background: transparent;
   color: var(--color-accent-hover, #a18aff);
   box-shadow: none;
 }
 .k-tabs:not(.k-tabs--secondary):not(.k-tabs--compact) .k-tab[aria-current="page"]::after,
+.k-tabs:not(.k-tabs--secondary):not(.k-tabs--compact) .k-tab[aria-selected="true"]::after,
 .k-tabs:not(.k-tabs--secondary):not(.k-tabs--compact) .k-tab--active::after {
   content: '';
   position: absolute;
@@ -1569,7 +1619,8 @@ html.light .k-tooltip-layer { box-shadow: 0 4px 12px color-mix(in srgb, var(--co
   font-variant-numeric: tabular-nums;
 }
 .k-tab--active .k-tab__count,
-.k-tab[aria-current="page"] .k-tab__count {
+.k-tab[aria-current="page"] .k-tab__count,
+.k-tab[aria-selected="true"] .k-tab__count {
   background: var(--color-surface-overlay, #171927);
   color: var(--color-text-primary, #e9e9f2);
 }
@@ -1591,8 +1642,10 @@ html.light .k-tooltip-layer { box-shadow: 0 4px 12px color-mix(in srgb, var(--co
 }
 .k-tabs--compact .k-tab--active,
 .k-tabs--compact .k-tab[aria-current="page"],
+.k-tabs--compact .k-tab[aria-selected="true"],
 .k-tabs--secondary .k-tab--active,
-.k-tabs--secondary .k-tab[aria-current="page"] {
+.k-tabs--secondary .k-tab[aria-current="page"],
+.k-tabs--secondary .k-tab[aria-selected="true"] {
   background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
   color: var(--color-accent-hover, #a18aff);
 }
@@ -1630,6 +1683,14 @@ dialog.k-modal-overlay {
 }
 dialog.k-modal-overlay:not([open]) { display: none; }
 dialog.k-modal-overlay::backdrop { background: transparent; }
+dialog.k-modal::backdrop {
+  background: color-mix(in srgb, var(--color-surface, #0a0b12) 60%, transparent);
+  backdrop-filter: blur(2px);
+}
+html.light dialog.k-modal::backdrop,
+html.light .k-modal-overlay {
+  background: color-mix(in srgb, var(--color-text-primary, #14152a) 28%, transparent);
+}
 .k-modal {
   width: min(440px, 100%);
   padding: 22px 22px 18px;
@@ -1642,6 +1703,49 @@ dialog.k-modal-overlay::backdrop { background: transparent; }
   font-size: 14px;
   line-height: 1.5;
   animation: k-modal-rise 0.18s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+html.light .k-modal {
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text-primary, #14152a) 8%, transparent), 0 24px 48px -12px color-mix(in srgb, var(--color-text-primary, #14152a) 22%, transparent);
+}
+.k-modal--sm { width: min(400px, 100%); }
+.k-modal--md { width: min(480px, 100%); }
+.k-modal--lg { width: min(680px, 100%); }
+.k-modal--framed {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: min(680px, calc(100dvh - 48px));
+  max-width: calc(100vw - 48px);
+}
+.k-modal--framed .k-modal__head {
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 18px 20px 12px;
+  border-bottom: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+}
+.k-modal__head-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+}
+.k-modal__subtitle {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--color-text-secondary, #8a8ca6);
+}
+.k-modal--framed .k-modal__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px;
+  white-space: normal;
+  color: var(--color-text-primary, #e9e9f2);
+}
+.k-modal--framed .k-modal__foot {
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
 }
 .k-modal--vanilla {
   padding: 0;
@@ -1798,7 +1902,9 @@ dialog.k-modal-overlay::backdrop { background: transparent; }
   margin-top: 20px;
   padding: 16px 24px;
 }
-.k-modal--confirm .k-modal-btn {
+.k-modal--confirm .k-modal-btn,
+.k-modal--confirm .k-btn {
+  height: auto;
   max-width: 100%;
   min-height: 38px;
   overflow-wrap: anywhere;
@@ -1839,6 +1945,9 @@ dialog.k-modal-overlay::backdrop { background: transparent; }
   border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
   box-shadow: 0 12px 34px color-mix(in srgb, var(--color-surface, #0a0b12) 40%, transparent);
   animation: k-toast-in 0.16s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+html.light .k-toast {
+  box-shadow: 0 12px 34px color-mix(in srgb, var(--color-text-primary, #14152a) 16%, transparent);
 }
 @keyframes k-toast-in { from { opacity: 0; transform: translateY(8px); } }
 .k-toast__icon { flex: none; margin-top: 1px; width: 14px; height: 14px; }
@@ -2251,8 +2360,7 @@ dialog.k-modal-overlay::backdrop { background: transparent; }
   transform: translateY(-50%);
   width: 14px;
 }
-.k-table__search-input,
-.k-table__page-size-select {
+.k-table__search-input {
   background: var(--color-surface-overlay, #171927);
   border: 1px solid var(--k-table-control-border, var(--color-text-secondary, #8a8ca6));
   border-radius: 4px;
@@ -2774,6 +2882,9 @@ railgrid-resource-table-filter { display: contents; }
   z-index: 1100;
 }
 .k-table__primary-tooltip--positioned { visibility: visible; }
+html.light .k-table__primary-tooltip {
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--color-text-primary, #14152a) 14%, transparent);
+}
 .k-table-action-tooltip {
   font-family: var(--font-sans, "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif);
   pointer-events: auto;
@@ -2921,7 +3032,6 @@ railgrid-resource-table-filter { display: contents; }
   margin-inline-start: auto;
   white-space: nowrap;
 }
-.k-table__page-size-select { height: 30px; padding: 0 24px 0 8px; border-color: var(--color-border-subtle, rgba(255, 255, 255, 0.07)); }
 .k-table__page-actions { align-items: center; display: flex; gap: 2px; justify-content: flex-end; }
 .k-table__page-indicator { min-width: 42px; text-align: center; }
 .k-table__page-button {
@@ -3081,7 +3191,7 @@ railgrid-resource-table-filter { display: contents; }
   .k-table__filter-search input,
   .k-table__filter-option,
   .k-table__filter,
-  .k-table__page-size-select {
+  .k-table__page-size .k-form-select__trigger {
     min-height: 44px;
   }
   .k-table__search-clear {
@@ -3870,7 +3980,7 @@ railgrid-resource-table-filter { display: contents; }
   gap: 16px;
   padding: 12px;
   border-color: var(--color-border-subtle);
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
 }
 .k-resource-section-card--document > .k-resource-section-card__body { gap: 16px; }

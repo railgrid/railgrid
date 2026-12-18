@@ -631,7 +631,7 @@ onBeforeUnmount(() => {
   height: 48px;
   padding: 0;
   margin-left: auto;
-  border-radius: 50%;
+  border-radius: 6px;
   pointer-events: auto;
   transition: opacity 140ms ease, transform 200ms ease;
 }

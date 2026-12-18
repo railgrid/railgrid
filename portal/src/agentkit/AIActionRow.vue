@@ -77,7 +77,7 @@ function stateLabel(): string {
       <slot v-else name="icon">
         <Circle class="k-ai-action-row__icon" :stroke-width="1.75" aria-hidden="true" />
       </slot>
-      <span class="sr-only">{{ stateLabel() }}:</span>
+      <span class="k-ai-sr-only">{{ stateLabel() }}:</span>
 
       <button
         v-if="expandable"

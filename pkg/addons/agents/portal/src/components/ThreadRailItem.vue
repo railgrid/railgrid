@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { Archive, ArchiveRestore, Loader2, MoreVertical, Pin, Users } from 'lucide-vue-next'
-import ProviderBrandIcon from './ProviderBrandIcon.vue'
+import AIProviderBrandIcon from '@portal/agentkit/AIProviderBrandIcon.vue'
 import type { ProviderBrand } from '../providerBrand'
 import type { AggregateThread } from '../threadFolders'
 import type { ThreadSubtitleMode } from '../threadSidebarPrefs'
@@ -239,7 +239,7 @@ function onDragStart(event: DragEvent): void {
             aria-label="Shared with workspace"
             data-testid="thread-item-shared-icon"
           />
-          <ProviderBrandIcon
+          <AIProviderBrandIcon
             v-if="showInlineProviderIcon && providerBrand"
             :brand="providerBrand"
             :size="13"
@@ -263,7 +263,7 @@ function onDragStart(event: DragEvent): void {
           <span v-else-if="subtitleMode === 'project'" class="agents-threads-item__project-sub">
             {{ subtitleLabel || 'No project' }}
           </span>
-          <ProviderBrandIcon
+          <AIProviderBrandIcon
             v-if="showProviderIcon && providerBrand"
             :brand="providerBrand"
             :size="13"

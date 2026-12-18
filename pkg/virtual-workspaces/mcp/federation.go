@@ -363,8 +363,10 @@ type addon struct {
 	Name   string `json:"name"`
 	Export string `json:"export,omitempty"`
 	// Endpoint is the add-on's MCP endpoint relative to kcp, or "" for an
-	// add-on with none.
-	Endpoint string `json:"endpoint,omitempty"`
+	// add-on with none. When an add-on exports multiple MCP groups, Endpoints
+	// retains every distinct endpoint while Endpoint keeps the first one.
+	Endpoint  string   `json:"endpoint,omitempty"`
+	Endpoints []string `json:"endpoints,omitempty"`
 	// Error says why the add-on's tools are missing, when they are.
 	Error        string `json:"error,omitempty"`
 	ToolCount    int    `json:"tools"`
@@ -542,12 +544,77 @@ func (fed *federation) instructions() string {
 // workspaceResourceURI names the one resource the endpoint has of its own.
 const workspaceResourceURI = "railgrid://workspace"
 
-// workspaceResource describes the workspace and its add-ons.
+// workspaceResource describes the workspace and its add-ons, deduplicating
+// multi-group APIExports so each bound add-on appears once while retaining
+// every distinct group endpoint and attributing partial errors per endpoint.
 func (fed *federation) workspaceResource(context.Context, *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-	addons := fed.addons
-	if addons == nil {
-		addons = []*addon{}
+	groupCount := make(map[string]int, len(fed.addons))
+	for _, a := range fed.addons {
+		if a.Endpoint != "" {
+			groupCount[a.Name]++
+		}
 	}
+
+	type mergedAddon struct {
+		entry         *addon
+		seenEndpoints map[string]struct{}
+		seenErrors    map[string]struct{}
+		errors        []string
+	}
+	byName := make(map[string]*mergedAddon, len(fed.addons))
+	order := make([]*mergedAddon, 0, len(fed.addons))
+
+	for _, a := range fed.addons {
+		state, seen := byName[a.Name]
+		if !seen {
+			copyEntry := *a
+			copyEntry.Endpoint = ""
+			copyEntry.Endpoints = nil
+			copyEntry.Error = ""
+			state = &mergedAddon{
+				entry:         &copyEntry,
+				seenEndpoints: make(map[string]struct{}),
+				seenErrors:    make(map[string]struct{}),
+			}
+			byName[a.Name] = state
+			order = append(order, state)
+		} else {
+			state.entry.ToolCount += a.ToolCount
+		}
+
+		if a.Endpoint != "" {
+			if _, ok := state.seenEndpoints[a.Endpoint]; !ok {
+				state.seenEndpoints[a.Endpoint] = struct{}{}
+				if state.entry.Endpoint == "" {
+					state.entry.Endpoint = a.Endpoint
+				}
+				state.entry.Endpoints = append(state.entry.Endpoints, a.Endpoint)
+			}
+		}
+
+		if a.Error != "" {
+			msg := a.Error
+			if groupCount[a.Name] > 1 && a.Endpoint != "" && !strings.Contains(msg, a.Endpoint) {
+				msg = a.Endpoint + ": " + msg
+			}
+			if _, ok := state.seenErrors[msg]; !ok {
+				state.seenErrors[msg] = struct{}{}
+				state.errors = append(state.errors, msg)
+			}
+		}
+	}
+
+	addons := make([]*addon, 0, len(order))
+	for _, state := range order {
+		if len(state.entry.Endpoints) <= 1 {
+			state.entry.Endpoints = nil
+		}
+		if len(state.errors) > 0 {
+			state.entry.Error = strings.Join(state.errors, "; ")
+		}
+		addons = append(addons, state.entry)
+	}
+
 	raw, err := json.MarshalIndent(struct {
 		Cluster string   `json:"cluster"`
 		Addons  []*addon `json:"addons"`

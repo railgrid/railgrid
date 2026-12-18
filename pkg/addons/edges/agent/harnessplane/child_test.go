@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -238,5 +239,26 @@ func TestTruncateModelsEnforcesAdmissionCaps(t *testing.T) {
 	}
 	if len(got[0].DefaultReasoningEffort) != maxHarnessEffortBytes {
 		t.Fatalf("len(got[0].DefaultReasoningEffort) = %d, want %d", len(got[0].DefaultReasoningEffort), maxHarnessEffortBytes)
+	}
+}
+
+// TestChildEnvCarriesTheHubCAAndNothingElseOfTheAgents: a harness connects to
+// kcp itself for its MCP servers, so the CA the agent verifies kcp with goes
+// with it; without one the environment is the from-scratch one.
+func TestChildEnvCarriesTheHubCAAndNothingElseOfTheAgents(t *testing.T) {
+	t.Setenv("RAILGRID_AGENT_CREDENTIAL", "secret")
+	plain := newChild(HarnessClaude, 8788, childConfig{EdgeName: "build-01", StateRoot: "/state", Account: RunAsAccount{Home: "/home/r"}})
+	for _, item := range plain.childEnv() {
+		if !strings.HasPrefix(item, "HOME=") && !strings.HasPrefix(item, "PATH=") {
+			t.Errorf("a runner with no hub CA is given %s", item)
+		}
+	}
+	withCA := newChild(HarnessClaude, 8788, childConfig{EdgeName: "build-01", StateRoot: "/state", Account: RunAsAccount{Home: "/home/r"}, HubCA: []byte("pem")})
+	env := withCA.childEnv()
+	if want := "NODE_EXTRA_CA_CERTS=" + withCA.hubCAPath(); !slices.Contains(env, want) {
+		t.Errorf("the runner's environment is %v, want %s in it", env, want)
+	}
+	if len(env) != 3 {
+		t.Errorf("the runner's environment is %v, want HOME, PATH and the CA only", env)
 	}
 }

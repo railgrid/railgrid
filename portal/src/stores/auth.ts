@@ -5,6 +5,7 @@ import { loadAuth, saveAuth, clearAuth, parseClusterName, authSessionRevision, a
 import { authFetch, getBearerToken, resetSessionExpired } from '@/auth/session'
 import { fetchAuthConfig, fetchConsoleConfig, loginWithToken } from '@/lib/api'
 import { apiOrigin, setApiOrigin } from '@/lib/apiOrigin'
+import { setAddonsRelease } from '@/addons/addonScript'
 import { STORAGE_KEYS } from '@/lib/constants'
 import { selfIdentity, selfURL } from '@/lib/tenancyApi'
 
@@ -80,7 +81,9 @@ export const useAuthStore = defineStore('auth', () => {
       // it does not go on: the login page shows why. The standalone Vite
       // dev server has no /config.json and the API on its own origin.
       try {
-        setApiOrigin((await fetchConsoleConfigWithRetries()).apiUrl)
+        const config = await fetchConsoleConfigWithRetries()
+        setApiOrigin(config.apiUrl)
+        setAddonsRelease(config.release)
       } catch (e) {
         if (!import.meta.env.DEV) {
           error.value = `The console cannot read its configuration (${e instanceof Error ? e.message : String(e)}); reload the page to try again.`

@@ -28,7 +28,7 @@ const spec = computed(() => SKILL_ICON_SPECS[visual.value.preset])
     :stroke-linejoin="spec.strokeWidth ? 'round' : undefined"
     aria-hidden="true"
     class="k-ai-skill-icon"
-    :class="visual.colorful ? 'k-ai-skill-icon--colorful' : 'text-text-muted'"
+    :class="visual.colorful ? 'k-ai-skill-icon--colorful' : 'k-ai-skill-icon--muted'"
   >
     <component
       :is="shape.tag"

@@ -4,6 +4,7 @@
      provider or no model yet. The provider connections are their own tab
      (ProviderConnections.vue). -->
 <script setup lang="ts">
+import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
@@ -12,11 +13,11 @@ import ResourceTableDeleteButton from '@portal/portalkit/ResourceTableDeleteButt
 import ResourceTableEditButton from '@portal/portalkit/ResourceTableEditButton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
-import { ArrowRight, Cpu, Loader2, Plus, Star, Trash2 } from 'lucide-vue-next'
+import { ArrowRight, Cpu, Plus, Star } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { api, errorMessage } from '../api'
-import ModelCollection from '../components/ModelCollection.vue'
-import ModelConnectionCard from '../components/ModelConnectionCard.vue'
+import ModelCollection from '@portal/agentkit/ModelCollection.vue'
+import ModelConnectionCard from '@portal/agentkit/ModelConnectionCard.vue'
 import { addonHref } from '../links'
 import { reasoningEffortLabel } from '../reasoning'
 import type { Model, ModelProvider } from '../types'
@@ -105,6 +106,20 @@ async function remove(model: Model) {
     busy.value = null
   }
 }
+
+function cardMenuItems(row: { default?: boolean }): ActionMenuItem[] {
+  return [
+    { id: 'edit', label: 'Edit' },
+    ...(row.default ? [] : [{ id: 'default', label: 'Make default' }]),
+    { id: 'delete', label: 'Delete', separatorBefore: true, tone: 'danger' as const },
+  ]
+}
+
+function handleCardAction(row: { id: string; item: Model }, actionID: string) {
+  if (actionID === 'edit') emit('navigate', `models/${encodeURIComponent(row.id)}`)
+  else if (actionID === 'default') void makeDefault(row.item)
+  else if (actionID === 'delete') void remove(row.item)
+}
 </script>
 
 <template>
@@ -132,7 +147,7 @@ async function remove(model: Model) {
     </FirstRunGuide>
     <LoadingSkeleton v-else-if="!models.loaded.value && !models.error.value" label="Loading models…" />
 
-    <ModelCollection v-if="models.loaded.value && rows.length" :rows="rows" preference-key="railgrid:ai:models:layout">
+    <ModelCollection v-if="models.loaded.value && rows.length" :rows="rows" preference-key="railgrid:ai:models:layout" endpoint-label="Provider" :show-reasoning="true">
       <template #name="{ row }">
         <a class="k-btn k-btn--ghost k-table-resource-link" :href="addonHref(`models/${encodeURIComponent(row.id)}`)" @click="follow($event, `models/${encodeURIComponent(row.id)}`)">{{ row.name }}</a>
       </template>
@@ -141,17 +156,22 @@ async function remove(model: Model) {
       </template>
       <template #reasoning="{ row }"><span class="ai-muted">{{ row.reasoning }}</span></template>
       <template #cards="{ rows: cards }">
-        <ModelConnectionCard v-for="row in cards" :key="row.id" :name="row.name" :model="row.model" :endpoint="row.endpoint" :configured="row.configured" :is-default="row.default" :test-state="row.status" :test-tone="row.tone" :busy="busy === row.id">
+        <ModelConnectionCard v-for="row in cards" :key="row.id" :name="row.name" :model="row.model" :endpoint="row.endpoint" endpoint-label="Provider" :configured="row.configured" :is-default="row.default" :test-state="row.status" :test-tone="row.tone" :busy="busy === row.id">
+          <template #header-actions>
+            <ActionMenu
+              :label="`Actions for ${row.name}`"
+              :items="cardMenuItems(row)"
+              :disabled="busy !== null"
+              :busy="busy === row.id"
+              :busy-label="`Updating ${row.name}…`"
+              quiet
+              orientation="vertical"
+              @select="handleCardAction(row, $event)"
+            />
+          </template>
           <p class="k-model-form-hint">Reasoning effort: {{ row.reasoning }}</p>
           <InlineNotification v-if="row.item.ready === false && row.item.message" tone="error" :message="row.item.message" />
           <p v-else-if="row.item.defaultMessage" class="k-model-form-hint">{{ row.item.defaultMessage }}</p>
-          <template #actions>
-            <a class="k-btn k-btn--ghost" :href="addonHref(`models/${encodeURIComponent(row.id)}`)" @click="follow($event, `models/${encodeURIComponent(row.id)}`)">Edit</a>
-            <button v-if="!row.default" type="button" class="k-btn k-btn--ghost" :disabled="busy !== null" @click="makeDefault(row.item)">Make default</button>
-            <button class="k-icon-action" type="button" :disabled="busy !== null" :aria-label="busy === row.id ? `Deleting ${row.name}…` : `Delete ${row.name}`" :title="`Delete ${row.name}`" @click="remove(row.item)">
-              <Loader2 v-if="busy === row.id" class="k-spin" :stroke-width="1.75" aria-hidden="true" /><Trash2 v-else :stroke-width="1.75" aria-hidden="true" />
-            </button>
-          </template>
         </ModelConnectionCard>
       </template>
       <template #actions="{ row }">

@@ -99,11 +99,11 @@ test('AddonLogo renders safe base64 SVGs via currentColor mask across expanded s
 
 test('AddonCatalog uses ResourcePage, segmented switcher, Featured hero, 2-col shelves, Detail & Enabled views, and dependency guards', () => {
   assert.match(catalogSFC.template, /<ResourcePage[\s\S]*:loaded="loaded"[\s\S]*:loading="loading"[\s\S]*:error="error \|\| null"[\s\S]*:stale="loaded && !!error"[\s\S]*retryable/)
-  assert.match(catalogSFC.template, /role="tablist"[\s\S]*aria-label="Add-on views"[\s\S]*role="tab"/)
+  assert.match(catalogSFC.template, /<Tabs[\s\S]*mode="tablist"[\s\S]*aria-label="Add-on views"/)
   assert.match(catalogSFC.template, /<AddonsFeaturedHero\b/)
   assert.match(catalogSFC.template, /<AddonDetailView\b/)
   assert.match(catalogSFC.template, /<AddonsEnabledView\b/)
-  assert.match(catalogSFC.template, /<AddonLogo :logo="addon\.logo" size="row" :tint="addonTint\(addon\)" :active="addon\.bound" \/>/)
+  assert.match(catalogSFC.template, /<AddonLogo :logo="addon\.logo" size="md" :tint="addonTint\(addon\)" :active="addon\.bound" \/>/)
   assert.match(catalogSFC.template, /<StatusBadge v-if="addon\.bound" status="Enabled" tone="success" \/>/)
   assert.match(catalogSFC.template, /<ul class="grid grid-cols-1 gap-x-8 gap-y-1 md:grid-cols-2">/)
   assert.match(catalogSFC.template, /<ActionMenu[\s\S]*v-if="addon\.bound"[\s\S]*orientation="vertical"[\s\S]*quiet/)
@@ -140,7 +140,7 @@ test('AddonCatalog uses ResourcePage, segmented switcher, Featured hero, 2-col s
     'authFetch', 'AddonLogo', 'AddonDetailView', 'AddonsEnabledView', 'AddonsFeaturedHero', 'CreateAddonDialog',
     'useScopedNavigation', 'ADDON_CATEGORIES', 'addonTint', 'buildAddonMenuItems', 'categoryForAddon', 'groupAddonsByCategory',
     'addonBindingsURL', 'bindAddonRequest', 'groupTools', 'jsonRPC', 'mcpEndpointPath', 'parseJSONRPC',
-    'statusMessage', 'confirmDialog', 'ActionMenu', 'ResourcePage', 'StatusBadge', 'toast',
+    'statusMessage', 'confirmDialog', 'ActionMenu', 'ResourcePage', 'StatusBadge', 'Tabs', 'toast',
     'useAddonsStore', 'useTenantStore', 'defineProps',
     `${catalogSFC.compiled}
     return { missingRequiresByName, boundDependentsByName, bindBlockedReason, unbindBlockedReason }`,
@@ -151,7 +151,7 @@ test('AddonCatalog uses ResourcePage, segmented switcher, Featured hero, 2-col s
     async () => new Response(), {}, {}, {}, {}, {},
     () => ({ scopePath: p => p }), [], () => 'violet', () => [], () => ({ id: 'other' }), () => [],
     () => '', () => ({}), () => [], () => ({}), () => '', () => ({}),
-    async () => '', async () => true, {}, {}, {}, () => {},
+    async () => '', async () => true, {}, {}, {}, {}, () => {},
     () => ({ load: async () => {} }),
     () => ({ activeWorkspace: { role: 'admin', clusterName: '' }, activeOrg: { role: 'admin' } }),
     () => ({ orgUUID: 'org-1', workspaceUUID: 'ws-1' }),
@@ -177,11 +177,14 @@ test('AddonCatalog uses ResourcePage, segmented switcher, Featured hero, 2-col s
   assert.equal(res.unbindBlockedReason(ai), undefined)
 })
 
+const modalDialogSFC = splitSFC('../portalkit/ModalDialog.vue')
+
 test('AddonContract reuses AddonLogo and CreateAddonDialog uses valid k-btn--ghost recipe', () => {
   assert.match(contractSFC.template, /<AddonLogo :logo="form\.logo" size="lg" active \/>/)
   assert.match(dialogSFC.template, /class="k-btn k-btn--ghost" :disabled="busy"/)
   assert.doesNotMatch(dialogSFC.template, /k-btn--secondary/)
-  assert.match(dialogSFC.template, /@cancel\.prevent="!busy && close\(\)"/)
+  assert.match(dialogSFC.template, /:dismissible="!busy"/)
+  assert.match(modalDialogSFC.template, /@cancel="onCancel"/)
 })
 
 function mountCatalogHarness(options = {}) {

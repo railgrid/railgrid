@@ -29,6 +29,7 @@ railgrid-addon-code .app {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  padding-bottom: 72px;
 }
 
 /* Page scaffold */
@@ -513,7 +514,8 @@ railgrid-addon-code .conn-edit {
   gap: 8px;
   align-items: center;
 }
-railgrid-addon-code .conn-edit select {
+railgrid-addon-code .conn-edit select,
+railgrid-addon-code .conn-edit .k-form-select {
   flex: 1;
   min-width: 0;
 }
@@ -599,6 +601,12 @@ railgrid-addon-code code {
   border-radius: 4px;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, Menlo, monospace);
   font-size: 11px;
+}
+railgrid-addon-code .chip {
+  margin-right: 0.35rem;
+}
+railgrid-addon-code .tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 640px) {
