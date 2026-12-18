@@ -1842,12 +1842,12 @@ function clearWorkbenchFollow(): void {
 watch(
   [() => props.store, workspaceOpen],
   ([store, open]) => {
-    if (workbenchFollowedStore && workbenchFollowedStore !== store) {
+    if (workbenchFollowedStore && (workbenchFollowedStore !== store || !open)) {
       clearWorkbenchFollow()
     }
     if (open && store && workbenchFollowedStore !== store) {
       workbenchFollowedStore = store
-      void store.ensure?.(WORKBENCH_SLICES)
+      void store.refreshAll?.(WORKBENCH_SLICES)
       stopWorkbenchFollow = store.follow?.(WORKBENCH_SLICES) ?? null
     }
   },

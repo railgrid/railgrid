@@ -30,7 +30,7 @@ const compiled = ts.transpileModule(script.replace(/^import .*$/gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText
 
-function setup({ open = true, routeName = 'dashboard', routeParams = {}, addonOverlayMode = 'default', agentsScope = 'org-1:ws-1', loadAgents = async () => {}, ...overrides } = {}) {
+function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
   const overlay = reactive({
     available: true,
     open,
@@ -38,11 +38,11 @@ function setup({ open = true, routeName = 'dashboard', routeParams = {}, addonOv
     cluster: 'c-1',
     agent: 'helper',
     agents: [{ name: 'helper', displayName: 'Helper' }],
-    agentsScope,
+    agentsScope: 'org-1:ws-1',
     agentsLoading: false,
     panelWidthPref: 440,
     overlayFailed: false,
-    addonOverlayMode,
+    addonOverlayMode: 'default',
     pendingDraft: null,
     pendingSend: null,
     activeSession: null,
@@ -53,7 +53,7 @@ function setup({ open = true, routeName = 'dashboard', routeParams = {}, addonOv
     setSidePanelClosing() {},
     setChatLauncherVisible() {},
     setActiveSession(session) { overlay.activeSession = session },
-    loadAgents,
+    loadAgents: async () => {},
     openOverlay() { overlay.open = true },
     consumeDraft(id) { if (overlay.pendingDraft?.id === id) overlay.pendingDraft = null },
     consumeSend(id) { if (overlay.pendingSend?.id === id) overlay.pendingSend = null },
@@ -89,7 +89,7 @@ function setup({ open = true, routeName = 'dashboard', routeParams = {}, addonOv
     getElementById: () => null,
   }
 
-  const route = reactive({ name: routeName, params: routeParams, path: '/org-1/ws-1' })
+  const route = reactive({ name: routeName, params: {}, path: '/org-1/ws-1' })
   const router = { resolve: target => ({ href: typeof target === 'string' ? target : target.path }), push: async () => {}, replace: async () => {} }
   const auth = overrides.auth ?? { user: { userId: 'u-1', email: 'a@example.com' }, getValidToken: async () => 'tok' }
   const tenant = { orgUUID: 'org-1', activeWorkspace: { uuid: 'ws-1', clusterName: 'c-1', displayName: 'Workspace 1' } }
@@ -471,25 +471,4 @@ test('AgentsOverlay passes displayName from auth.self into AddonContext.user and
   auth.token = 'tok-2'
   await nextTick()
   assert.equal(fetchSelfCalls, 2)
-})
-
-test('AgentsOverlay skips loadAgents while suppressed and loads once offered becomes true', async () => {
-  let calls = 0
-  const s = setup({
-    open: false,
-    routeName: 'addon',
-    routeParams: { addon: 'agents', subPath: ['threads'] },
-    addonOverlayMode: 'hidden',
-    agentsScope: '',
-    loadAgents: async () => { calls += 1 },
-  })
-  await nextTick()
-  assert.equal(s.offered.value, false)
-  assert.equal(calls, 0)
-
-  s.route.params = { addon: 'agents', subPath: ['projects'] }
-  s.overlay.addonOverlayMode = 'default'
-  await nextTick()
-  assert.equal(s.offered.value, true)
-  assert.equal(calls, 1)
 })
