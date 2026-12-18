@@ -386,7 +386,7 @@ function context(current: number): AddonContext {
     reloadAddon: () => {
       if (current !== epoch) return
       if (uiScopeKey.value) forgetAddonUI(uiScopeKey.value)
-      void attach()
+      void attach({ forceReload: true })
     },
   }
 }
@@ -420,7 +420,8 @@ function mountAddonElement(current: number, script: AddonScript, digest: string)
   hideFromAssistant = showAssistantPage(name.value, event => current === epoch && handlers.deliver(event))
 }
 
-async function attach() {
+async function attach(options?: { forceReload?: boolean }) {
+  const forceReload = options?.forceReload === true
   detach()
   failure.value = ''
   if (!addon.value || !cluster.value || !mount.value) {
@@ -432,11 +433,11 @@ async function attach() {
   if (!organization.value) {
     gate.value = null
     script = coreAddonScript(name.value)
-    if (typeof customElements !== 'undefined' && customElements.get(script.tag)) {
+    if (!forceReload && typeof customElements !== 'undefined' && customElements.get(script.tag)) {
       mountAddonElement(current, script, '')
       return
     }
-  } else if (uiScopeKey.value) {
+  } else if (!forceReload && uiScopeKey.value) {
     const cached = rememberedAddonUI(uiScopeKey.value)
     const cachedScript = cached ? organizationAddonScript(organization.value, name.value, cached) : null
     if (cached && cachedScript && typeof customElements !== 'undefined' && customElements.get(cachedScript.tag)) {
@@ -464,7 +465,7 @@ async function attach() {
       gate.value = null
       script = coreAddonScript(name.value)
     }
-    await loadAddonScript(script)
+    await loadAddonScript(script, document, forceReload)
   } catch (e) {
     if (current !== epoch) return
     failure.value = e instanceof Error ? e.message : 'The add-on\'s interface could not be loaded.'
@@ -495,9 +496,6 @@ async function poll() {
   if (change === 'keep') {
     gate.value = status
     rememberAddonUI(uiScopeKey.value, status)
-    if (status.script && status.script !== currentScriptSrc.value) {
-      currentScriptSrc.value = status.script
-    }
     return
   }
   if (change === 'stop') {

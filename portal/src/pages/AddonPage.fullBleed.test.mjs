@@ -538,7 +538,7 @@ test('AddonPage passes displayName in AddonContext.user and updates mounted elem
   page.dispose()
 })
 
-test('AddonPage attaches org add-ons synchronously on warm revisit and updates scriptBase when poll refreshes grant', async () => {
+test('AddonPage attaches org add-ons synchronously on warm revisit and supports force reloadAddon', async () => {
   const orgAddon = 'addon-36321ff1-357f-48be-965a-785097ef7e78'
   const cachedStatus = {
     access: 'Allowed',
@@ -555,7 +555,7 @@ test('AddonPage attaches org add-ons synchronously on warm revisit and updates s
   }
   let remembered = cachedStatus
   let bindingCalls = 0
-  let scriptLoads = 0
+  const scriptLoadCalls = []
 
   const page = setup({
     addon: orgAddon,
@@ -565,7 +565,7 @@ test('AddonPage attaches org add-ons synchronously on warm revisit and updates s
     isOrganizationAddon: n => n.startsWith('addon-'),
     organizationAddonScript: (_org, _name, st) => ({ addon: orgAddon, src: st.script, tag: `railgrid-addon-${orgAddon}-abc` }),
     customElements: { get: tag => (tag === `railgrid-addon-${orgAddon}-abc` ? function Dummy() {} : undefined) },
-    loadAddonScript: async () => { scriptLoads++ },
+    loadAddonScript: async (spec, _doc, force) => { scriptLoadCalls.push({ src: spec.src, force: Boolean(force) }) },
     rememberedAddonUI: () => remembered,
     rememberAddonUI: (_k, st) => { remembered = st },
     forgetAddonUI: () => { remembered = null },
@@ -583,11 +583,18 @@ test('AddonPage attaches org add-ons synchronously on warm revisit and updates s
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(page.attached.value, true)
   assert.equal(page.loading.value, false)
-  assert.equal(scriptLoads, 0)
+  assert.equal(scriptLoadCalls.length, 0)
   assert.equal(bindingCalls >= 1, true, 'background poll() must revalidate remembered grant')
 
-  // Background poll() refreshed scriptBase on railgridContext when grant rotated from grant-1 to grant-2.
+  // Background poll() updates remembered cache for future mounts but keeps active grant-1 base so ES chunks share one runtime.
   await nextTick()
+  assert.deepEqual(remembered, refreshedStatus)
+  assert.equal(page.mountNode.railgridContext.scriptBase, `/organization-addons/org-1/${orgAddon}/grant-1/`)
+
+  // reloadAddon() force-reloads the fresh grant script with force=true and switches scriptBase to grant-2.
+  page.mountNode.railgridContext.reloadAddon()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(scriptLoadCalls, [{ src: refreshedStatus.script, force: true }])
   assert.equal(page.mountNode.railgridContext.scriptBase, `/organization-addons/org-1/${orgAddon}/grant-2/`)
   page.dispose()
 })

@@ -103,6 +103,11 @@ test('the script element names the element and pins the bytes', async () => {
   // Loaded once per element.
   await scripts.loadAddonScript(spec, doc)
   assert.equal(appended.length, 1)
+  // Force reload appends a fresh grant script even when customElements.get(tag) is already defined.
+  const rotated = { ...spec, src: `/organization-addons/${ORG}/${ADDON}/g-rotated/main.js` }
+  await scripts.loadAddonScript(rotated, doc, true)
+  assert.equal(appended.length, 2)
+  assert.equal(appended[1].src, rotated.src)
   // A script that defines another name fails.
   const wrong = { ...scripts.organizationAddonScript(ORG, ADDON, granted('build 3')) }
   const lying = { ...doc, head: { appendChild: el => el.onload() } }

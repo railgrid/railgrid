@@ -115,9 +115,10 @@ export function organizationAddonScript(org: string, name: string, ui: { script?
 
 // loadAddonScript resolves once the script's element is defined. A failed
 // load is forgotten, so asking again tries again.
-export function loadAddonScript(spec: AddonScript, doc: Document = document): Promise<void> {
+export function loadAddonScript(spec: AddonScript, doc: Document = document, force = false): Promise<void> {
   const { addon, tag } = spec
-  if (customElements.get(tag)) return Promise.resolve()
+  if (!force && customElements.get(tag)) return Promise.resolve()
+  if (force) loads.delete(tag)
   const pending = loads.get(tag)
   if (pending) return pending
 
