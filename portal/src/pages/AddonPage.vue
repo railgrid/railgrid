@@ -42,7 +42,7 @@ import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
 import { AssistantHandlers, showAssistantPage } from '@/addons/assistantEvents'
 import { clearActiveAddonViewState, setActiveAddonViewState } from '@/addons/viewStateRegistry'
 import { chatHandoffKey, takeChatHandoff, takeChatHandoffPayload } from '@/addons/chatHandoff'
-import { POLL_INTERVAL_MS, addonUIStatus, approveAddonUIRequest, buildChange, type AddonUIStatus } from '@/addons/organizationAddonUI'
+import { POLL_INTERVAL_MS, addonUIStatus, approveAddonUIRequest, buildChange, forgetAddonUI, rememberAddonUI, rememberedAddonUI, scriptBaseURL, type AddonUIStatus } from '@/addons/organizationAddonUI'
 import { authFetch } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
 import AddonLogo from '@/components/AddonLogo.vue'
@@ -107,6 +107,8 @@ const failure = ref('')
 const gate = ref<AddonUIStatus | null>(null)
 // shownDigest is the build attached now, for an organization's add-on.
 const shownDigest = ref('')
+const currentScriptSrc = ref('')
+const uiScopeKey = computed(() => (organization.value && workspace.value?.uuid ? `${organization.value}:${workspace.value.uuid}:${name.value}` : ''))
 const approving = ref(false)
 // buildNotice is announced when a new build replaces the one shown.
 const buildNotice = ref('')
@@ -217,6 +219,7 @@ function detach() {
   hideFromAssistant = null
   loading.value = false
   shownDigest.value = ''
+  currentScriptSrc.value = ''
   attached.value = false
   attachedAddon.value = ''
   fullBleed.value = false
@@ -379,6 +382,12 @@ function context(current: number): AddonContext {
       overlayMode.value = mode === 'hidden' ? 'hidden' : 'default'
     },
     agentThreadReturn: buildAgentThreadReturn(current, addonName, subPath.value),
+    scriptBase: scriptBaseURL(currentScriptSrc.value || (organization.value ? '' : coreAddonScript(addonName).src)) || undefined,
+    reloadAddon: () => {
+      if (current !== epoch) return
+      if (uiScopeKey.value) forgetAddonUI(uiScopeKey.value)
+      void attach()
+    },
   }
 }
 
@@ -396,6 +405,21 @@ async function readUIStatus(): Promise<AddonUIStatus> {
   }
 }
 
+function mountAddonElement(current: number, script: AddonScript, digest: string) {
+  if (!mount.value) return
+  currentScriptSrc.value = script.src
+  element = document.createElement(script.tag) as AddonElement
+  // The context is there before the element is attached, so its first
+  // render already knows where it is.
+  element.railgridContext = context(current)
+  mount.value.appendChild(element)
+  attached.value = true
+  attachedAddon.value = name.value
+  loading.value = false
+  shownDigest.value = digest
+  hideFromAssistant = showAssistantPage(name.value, event => current === epoch && handlers.deliver(event))
+}
+
 async function attach() {
   detach()
   failure.value = ''
@@ -409,16 +433,16 @@ async function attach() {
     gate.value = null
     script = coreAddonScript(name.value)
     if (typeof customElements !== 'undefined' && customElements.get(script.tag)) {
-      element = document.createElement(script.tag) as AddonElement
-      // The context is there before the element is attached, so its first
-      // render already knows where it is.
-      element.railgridContext = context(current)
-      mount.value.appendChild(element)
-      attached.value = true
-      attachedAddon.value = name.value
-      loading.value = false
-      shownDigest.value = ''
-      hideFromAssistant = showAssistantPage(name.value, event => current === epoch && handlers.deliver(event))
+      mountAddonElement(current, script, '')
+      return
+    }
+  } else if (uiScopeKey.value) {
+    const cached = rememberedAddonUI(uiScopeKey.value)
+    const cachedScript = cached ? organizationAddonScript(organization.value, name.value, cached) : null
+    if (cached && cachedScript && typeof customElements !== 'undefined' && customElements.get(cachedScript.tag)) {
+      gate.value = cached
+      mountAddonElement(current, cachedScript, cached.digest)
+      void poll()
       return
     }
   }
@@ -429,9 +453,11 @@ async function attach() {
       if (current !== epoch) return
       gate.value = status
       if (status.access !== 'Allowed') {
+        forgetAddonUI(uiScopeKey.value)
         loading.value = false
         return
       }
+      rememberAddonUI(uiScopeKey.value, status)
       script = organizationAddonScript(organization.value, name.value, status)
       if (!script) throw new Error('The hub answered with an address the console does not load add-on pages from.')
     } else {
@@ -449,16 +475,7 @@ async function attach() {
     if (current === epoch) loading.value = false
     return
   }
-  element = document.createElement(script.tag) as AddonElement
-  // The context is there before the element is attached, so its first
-  // render already knows where it is.
-  element.railgridContext = context(current)
-  mount.value.appendChild(element)
-  attached.value = true
-  attachedAddon.value = name.value
-  loading.value = false
-  shownDigest.value = gate.value?.digest ?? ''
-  hideFromAssistant = showAssistantPage(name.value, event => current === epoch && handlers.deliver(event))
+  mountAddonElement(current, script, gate.value?.digest ?? '')
 }
 
 // poll asks the hub again about an organization's add-on: a new build is
@@ -475,9 +492,23 @@ async function poll() {
   }
   if (current !== epoch || loading.value) return
   const change = buildChange(shownDigest.value, status)
-  if (change === 'keep' || (change === 'stop' && !attached.value && gate.value?.access === status.access && gate.value?.digest === status.digest)) {
+  if (change === 'keep') {
     gate.value = status
+    rememberAddonUI(uiScopeKey.value, status)
+    if (status.script && status.script !== currentScriptSrc.value) {
+      currentScriptSrc.value = status.script
+    }
     return
+  }
+  if (change === 'stop') {
+    forgetAddonUI(uiScopeKey.value)
+    if (!attached.value && gate.value?.access === status.access && gate.value?.digest === status.digest) {
+      gate.value = status
+      return
+    }
+  }
+  if (change === 'load') {
+    forgetAddonUI(uiScopeKey.value)
   }
   const replacing = change === 'load' && attached.value
   await attach()
@@ -525,11 +556,13 @@ watch([
   assistantAvailable,
   () => addons.withPages,
   agentThreadReturn,
+  currentScriptSrc,
   () => contextUser.value?.id,
   () => contextUser.value?.email,
   () => contextUser.value?.displayName,
 ], () => {
   if (element?.railgridContext && attachedForCurrentAddon.value && element.railgridContext.addon === name.value) {
+    const nextScriptBase = scriptBaseURL(currentScriptSrc.value || (organization.value ? '' : coreAddonScript(name.value).src)) || undefined
     element.railgridContext = {
       ...element.railgridContext,
       user: contextUser.value,
@@ -537,6 +570,7 @@ watch([
       theme: theme.resolved,
       assistantAvailable: assistantAvailable.value,
       agentThreadReturn: buildAgentThreadReturn(epoch, name.value, subPath.value),
+      scriptBase: nextScriptBase,
     }
   }
 })

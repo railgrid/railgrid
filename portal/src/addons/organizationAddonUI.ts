@@ -15,6 +15,10 @@
 // (a custom element cannot be redefined, so a new build has its own name).
 
 export const POLL_INTERVAL_MS = 15_000
+// REMEMBERED_UI_TTL_MS bounds how long a previously granted organization add-on
+// UI status may be reused for an instant warm revisit while poll() revalidates
+// in the background.
+export const REMEMBERED_UI_TTL_MS = 60_000
 
 export type AddonUIAccess = 'Allowed' | 'ApprovalRequired' | 'AuthorsOnly' | 'Disabled' | 'Unavailable'
 
@@ -74,4 +78,45 @@ export function approveAddonUIRequest(digest: string): RequestInit {
     headers: { 'Content-Type': 'application/merge-patch+json' },
     body: JSON.stringify({ spec: { ui: { approvedDigest: digest } } }),
   }
+}
+
+interface RememberedAddonUIEntry {
+  status: AddonUIStatus
+  expiresAt: number
+}
+
+const rememberedUI = new Map<string, RememberedAddonUIEntry>()
+
+export function rememberedAddonUI(key: string, now = Date.now()): AddonUIStatus | null {
+  if (!key) return null
+  const entry = rememberedUI.get(key)
+  if (!entry) return null
+  if (now >= entry.expiresAt) {
+    rememberedUI.delete(key)
+    return null
+  }
+  return entry.status
+}
+
+export function rememberAddonUI(key: string, status: AddonUIStatus, now = Date.now()): void {
+  if (!key) return
+  if (status.access !== 'Allowed' || !status.digest || !status.script) {
+    rememberedUI.delete(key)
+    return
+  }
+  rememberedUI.set(key, { status, expiresAt: now + REMEMBERED_UI_TTL_MS })
+}
+
+export function forgetAddonUI(key: string): void {
+  if (key) rememberedUI.delete(key)
+}
+
+export function clearRememberedAddonUI(): void {
+  rememberedUI.clear()
+}
+
+export function scriptBaseURL(scriptPath: string): string {
+  const clean = (scriptPath || '').split(/[?#]/, 1)[0]
+  const slash = clean.lastIndexOf('/')
+  return slash >= 0 ? clean.slice(0, slash + 1) : ''
 }

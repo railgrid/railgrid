@@ -133,6 +133,13 @@ export interface AddonContext {
   // thread citation (`fromThread`), so the add-on's detail page may claim the
   // return link in its own back-link slot instead of the host's fallback bar.
   agentThreadReturn?: AgentThreadReturn
+  // scriptBase is the directory URL (trailing slash) from which the add-on's
+  // active script and digest-pinned sibling chunks are served. For an
+  // organization's add-on, poll() updates it as grants roll forward.
+  scriptBase?: string
+  // reloadAddon asks the host to re-run add-on attachment (e.g. if a grant
+  // expired before a lazy chunk could be loaded).
+  reloadAddon?: () => void
 }
 
 // ConsolePage is a console page an add-on may link to: the workspace's home

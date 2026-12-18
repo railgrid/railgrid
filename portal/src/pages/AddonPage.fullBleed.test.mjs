@@ -81,25 +81,27 @@ function setup(overrides = {}) {
     'setActiveAddonViewState', 'clearActiveAddonViewState',
     'POLL_INTERVAL_MS',
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
+    'forgetAddonUI', 'rememberAddonUI', 'rememberedAddonUI', 'scriptBaseURL',
     'authFetch', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
     'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink',
     'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval', 'onAppendChildArg',
     `${compiled}
     mount.value = { appendChild(el) { onAppendChildArg?.(el) } }
-    return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, context, attach, detach, getEpoch: () => epoch }`,
+    return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, context, attach, detach, poll, currentScriptSrc, getEpoch: () => epoch }`,
   )(
     ref, shallowRef, computed, overrides.watch ?? (() => {}), () => {}, overrides.onBeforeUnmount ?? (() => {}),
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
     () => addons.value, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     overrides.useAgentThreadReturn ?? (() => ref(null)), () => ref(null),
-    () => false, () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), () => null, loadAddonScript,
+    overrides.isOrganizationAddon ?? (() => false), () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), overrides.organizationAddonScript ?? (() => null), loadAddonScript,
     () => async () => new Response(), () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
     overrides.setActiveAddonViewState ?? (() => {}), overrides.clearActiveAddonViewState ?? (() => {}),
     5000,
-    () => null, () => ({}), () => 'keep', () => '',
-    async () => new Response(), () => null, () => '', async () => '', () => '',
+    overrides.addonUIStatus ?? (() => null), () => ({}), overrides.buildChange ?? (() => 'keep'), () => '',
+    overrides.forgetAddonUI ?? (() => {}), overrides.rememberAddonUI ?? (() => {}), overrides.rememberedAddonUI ?? (() => null), overrides.scriptBaseURL ?? (p => (p ? p.replace(/[^/]*$/, '') : '')),
+    overrides.authFetch ?? (async () => new Response()), () => null, () => '', async () => '', overrides.addonBindingsURL ?? (() => ''),
     () => '', () => null, t => t, async () => true, () => {},
     {}, {}, {},
     'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj, () => 1, () => {}, onAppendChild,
@@ -432,6 +434,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     'setActiveAddonViewState', 'clearActiveAddonViewState',
     'POLL_INTERVAL_MS',
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
+    'forgetAddonUI', 'rememberAddonUI', 'rememberedAddonUI', 'scriptBaseURL',
     'authFetch', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
     'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink',
@@ -448,6 +451,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     () => async () => new Response(), () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
     () => {}, () => {}, 5000, () => null, () => ({}), () => 'keep', () => '',
+    () => {}, () => {}, () => null, p => (p ? p.replace(/[^/]*$/, '') : ''),
     async () => new Response(), () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
     {}, {}, {},
@@ -531,5 +535,59 @@ test('AddonPage passes displayName in AddonContext.user and updates mounted elem
   auth.token = 'tok-2'
   await nextTick()
   assert.equal(fetchSelfCalls, 2)
+  page.dispose()
+})
+
+test('AddonPage attaches org add-ons synchronously on warm revisit and updates scriptBase when poll refreshes grant', async () => {
+  const orgAddon = 'addon-36321ff1-357f-48be-965a-785097ef7e78'
+  const cachedStatus = {
+    access: 'Allowed',
+    digest: 'sha384-d1',
+    script: `/organization-addons/org-1/${orgAddon}/grant-1/main.js`,
+    author: true,
+    development: false,
+    canApprove: false,
+    message: '',
+  }
+  const refreshedStatus = {
+    ...cachedStatus,
+    script: `/organization-addons/org-1/${orgAddon}/grant-2/main.js`,
+  }
+  let remembered = cachedStatus
+  let bindingCalls = 0
+  let scriptLoads = 0
+
+  const page = setup({
+    addon: orgAddon,
+    subPath: [],
+    watch,
+    extraAddons: [{ name: orgAddon, displayName: 'Worksuite', logo: '', exportName: 'worksuite.railgrid.ai' }],
+    isOrganizationAddon: n => n.startsWith('addon-'),
+    organizationAddonScript: (_org, _name, st) => ({ addon: orgAddon, src: st.script, tag: `railgrid-addon-${orgAddon}-abc` }),
+    customElements: { get: tag => (tag === `railgrid-addon-${orgAddon}-abc` ? function Dummy() {} : undefined) },
+    loadAddonScript: async () => { scriptLoads++ },
+    rememberedAddonUI: () => remembered,
+    rememberAddonUI: (_k, st) => { remembered = st },
+    forgetAddonUI: () => { remembered = null },
+    scriptBaseURL: p => p.split(/[?#]/, 1)[0].replace(/[^/]*$/, ''),
+    addonUIStatus: b => b.status.ui,
+    buildChange: (shown, next) => (shown === next.digest ? 'keep' : 'load'),
+    addonBindingsURL: () => '/bindings/ws',
+    authFetch: async () => {
+      bindingCalls++
+      return new Response(JSON.stringify({ status: { ui: refreshedStatus } }), { status: 200 })
+    },
+  })
+
+  // Flush post-watch attach(): fast-path attaches synchronously with loading=false without calling loadAddonScript.
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(page.attached.value, true)
+  assert.equal(page.loading.value, false)
+  assert.equal(scriptLoads, 0)
+  assert.equal(bindingCalls >= 1, true, 'background poll() must revalidate remembered grant')
+
+  // Background poll() refreshed scriptBase on railgridContext when grant rotated from grant-1 to grant-2.
+  await nextTick()
+  assert.equal(page.mountNode.railgridContext.scriptBase, `/organization-addons/org-1/${orgAddon}/grant-2/`)
   page.dispose()
 })
