@@ -82,7 +82,7 @@ const filteredMissing = computed(() => view.value === 'enabled' ? missingSkillNa
 const filteredUnverified = computed(() => view.value === 'enabled' ? unverifiedEnabledNames.value.filter(matchesQuery) : [])
 const catalogWarningMessage = 'Catalog needs attention. Returned skills remain usable, but the list may be incomplete. Review the warning details below.'
 
-async function load(): Promise<void> {
+async function load(options?: { fresh?: boolean }): Promise<void> {
   if (loading.value) return
   const serial = ++requestSerial
   const name = props.name
@@ -90,7 +90,7 @@ async function load(): Promise<void> {
   const authority = captureAuthority()
   loading.value = true
   try {
-    const result = await api.skillCatalog(name)
+    const result = await api.skillCatalog(name, options?.fresh ? { fresh: true } : undefined)
     if (serial !== requestSerial || props.name !== name || props.api !== api || !authorityIsCurrent(authority)) return
     catalog.value = result
     catalogHasSnapshot.value = true
@@ -313,7 +313,7 @@ watch([() => props.name, () => props.api], () => {
           action-label="Retry"
           action-busy-label="Retrying skills…"
           :action-busy="loading"
-          @action="load"
+          @action="load({ fresh: true })"
         />
       </div>
       <div v-if="catalogIncomplete" class="mb-3">
@@ -323,7 +323,7 @@ watch([() => props.name, () => props.api], () => {
           :action-label="error ? '' : 'Retry'"
           action-busy-label="Retrying skills…"
           :action-busy="loading"
-          @action="load"
+          @action="load({ fresh: true })"
         />
       </div>
       <LoadingSkeleton v-if="loading && !catalogHasSnapshot" label="Loading skills…" />

@@ -488,4 +488,99 @@ describe('workspace role grants', () => {
     expect(next.skills.map(s => s.id)).toEqual(['s-new'])
     expect(calls.filter(c => c.url.endsWith('/skill-catalog'))).toHaveLength(2)
   })
+
+  it('does not cache skillCatalog responses that contain warnings', async () => {
+    let catalogCall = 0
+    const { api, calls } = client(call => {
+      if (call.url.endsWith('/skill-catalog')) {
+        catalogCall++
+        if (catalogCall === 1) {
+          return json({
+            skills: [{ id: 's-1', name: 'build', description: '', scope: 'workspace', packagePath: 'build', packageName: 'build', enabled: true, editable: true, version: '1', digest: 'd', contentDigest: 'cd' }],
+            warnings: ['addon_skill_unavailable'],
+          })
+        }
+        return json({
+          skills: [{ id: 's-2', name: 'deploy', description: '', scope: 'workspace', packagePath: 'deploy', packageName: 'deploy', enabled: true, editable: true, version: '1', digest: 'd2', contentDigest: 'cd2' }],
+          warnings: [],
+        })
+      }
+      return json({})
+    })
+
+    const partial = await api.skillCatalog('helper')
+    expect(partial.warnings).toEqual(['addon_skill_unavailable'])
+
+    const retry = await api.skillCatalog('helper')
+    expect(retry.skills.map(s => s.id)).toEqual(['s-2'])
+    expect(retry.warnings).toEqual([])
+    expect(calls.filter(c => c.url.endsWith('/skill-catalog'))).toHaveLength(2)
+
+    await api.skillCatalog('helper')
+    expect(calls.filter(c => c.url.endsWith('/skill-catalog'))).toHaveLength(2)
+  })
+
+  it('bypasses warm skillCatalog cache when fresh is true', async () => {
+    let catalogCall = 0
+    const { api, calls } = client(call => {
+      if (call.url.endsWith('/skill-catalog')) {
+        catalogCall++
+        return json({
+          skills: [{ id: `s-${catalogCall}`, name: `skill-${catalogCall}`, description: '', scope: 'workspace', packagePath: `skill-${catalogCall}`, packageName: `skill-${catalogCall}`, enabled: true, editable: true, version: String(catalogCall), digest: `d${catalogCall}`, contentDigest: `cd${catalogCall}` }],
+        })
+      }
+      return json({})
+    })
+
+    const first = await api.skillCatalog('helper')
+    expect(first.skills.map(s => s.id)).toEqual(['s-1'])
+
+    const cached = await api.skillCatalog('helper')
+    expect(cached.skills.map(s => s.id)).toEqual(['s-1'])
+    expect(calls.filter(c => c.url.endsWith('/skill-catalog'))).toHaveLength(1)
+
+    const refreshed = await api.skillCatalog('helper', { fresh: true })
+    expect(refreshed.skills.map(s => s.id)).toEqual(['s-2'])
+    expect(calls.filter(c => c.url.endsWith('/skill-catalog'))).toHaveLength(2)
+
+    const afterRefresh = await api.skillCatalog('helper')
+    expect(afterRefresh.skills.map(s => s.id)).toEqual(['s-2'])
+    expect(calls.filter(c => c.url.endsWith('/skill-catalog'))).toHaveLength(2)
+  })
+
+  it('invalidates all agents and drops stale in-flight results on workspace-wide invalidateSkillCatalog()', async () => {
+    let releaseInflight!: (response: Response) => void
+    const counts: Record<string, number> = {}
+    const { api, calls } = client(call => {
+      if (call.url.includes('/agents/') && call.url.endsWith('/skill-catalog')) {
+        const agent = call.url.includes('/agents/alpha/') ? 'alpha' : 'beta'
+        counts[agent] = (counts[agent] ?? 0) + 1
+        if (agent === 'beta' && counts[agent] === 1) {
+          return new Promise<Response>(resolve => { releaseInflight = resolve })
+        }
+        return json({
+          skills: [{ id: `${agent}-${counts[agent]}`, name: agent, description: '', scope: 'workspace', packagePath: agent, packageName: agent, enabled: true, editable: true, version: String(counts[agent]), digest: 'd', contentDigest: 'cd' }],
+        })
+      }
+      return json({})
+    })
+
+    const alpha1 = await api.skillCatalog('alpha')
+    expect(alpha1.skills.map(s => s.id)).toEqual(['alpha-1'])
+
+    const betaInflight = api.skillCatalog('beta')
+    api.invalidateSkillCatalog()
+
+    releaseInflight(json({
+      skills: [{ id: 'beta-stale', name: 'beta', description: '', scope: 'workspace', packagePath: 'beta', packageName: 'beta', enabled: true, editable: true, version: '0', digest: 'd', contentDigest: 'cd' }],
+    }))
+    const beta1 = await betaInflight
+    expect(beta1.skills.map(s => s.id)).toEqual(['beta-stale'])
+
+    const alpha2 = await api.skillCatalog('alpha')
+    const beta2 = await api.skillCatalog('beta')
+    expect(alpha2.skills.map(s => s.id)).toEqual(['alpha-2'])
+    expect(beta2.skills.map(s => s.id)).toEqual(['beta-2'])
+    expect(calls.filter(c => c.url.endsWith('/skill-catalog'))).toHaveLength(4)
+  })
 })

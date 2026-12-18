@@ -347,6 +347,9 @@ export function createStore(api: ApiClient): AppStore {
           applySliceData(key, sorted as Collections[typeof key])
           settle()
           setFailing(key, false)
+          if (key === 'skills' && !isSync) {
+            api.invalidateSkillCatalog()
+          }
           if (key === 'agents' && keys.includes('inbox')) {
             if (isSync && firstSync) {
               firstSync = false

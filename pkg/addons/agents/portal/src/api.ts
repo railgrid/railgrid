@@ -208,13 +208,24 @@ export interface AgentAccess {
   appBuilderBindings: string[]
 }
 
+export interface SkillCatalogOptions {
+  signal?: AbortSignal
+  fresh?: boolean
+}
+
 export class ApiClient {
   readonly ctx: RailgridContext
   readonly kube: KubeClient
   private readonly skillCatalogCache = new Map<string, { expiresAt: number; value?: AgentSkillCatalog; inflight?: Promise<AgentSkillCatalog> }>()
   private readonly skillCatalogVersion = new Map<string, number>()
+  private skillCatalogEpoch = 0
 
-  private invalidateSkillCatalog(agent: string): void {
+  invalidateSkillCatalog(agent?: string): void {
+    if (agent === undefined) {
+      this.skillCatalogEpoch += 1
+      this.skillCatalogCache.clear()
+      return
+    }
     this.skillCatalogVersion.set(agent, (this.skillCatalogVersion.get(agent) ?? 0) + 1)
     this.skillCatalogCache.delete(agent)
   }
@@ -416,9 +427,16 @@ export class ApiClient {
 
   // ---- skills (agents/{name}/skill-catalog, skill-detail) ----------------------
 
-  skillCatalog = async (agent: string, signal?: AbortSignal): Promise<AgentSkillCatalog> => {
+  skillCatalog = async (agent: string, options?: AbortSignal | SkillCatalogOptions): Promise<AgentSkillCatalog> => {
+    const isSignal = options != null && typeof (options as AbortSignal).aborted === 'boolean'
+    const signal = isSignal ? (options as AbortSignal) : (options as SkillCatalogOptions | undefined)?.signal
+    const fresh = isSignal ? false : Boolean((options as SkillCatalogOptions | undefined)?.fresh)
+    if (fresh) {
+      this.invalidateSkillCatalog(agent)
+    }
+    const epoch = this.skillCatalogEpoch
     const version = this.skillCatalogVersion.get(agent) ?? 0
-    const cached = this.skillCatalogCache.get(agent)
+    const cached = fresh ? undefined : this.skillCatalogCache.get(agent)
     if (cached?.value && cached.expiresAt > Date.now()) {
       return cached.value
     }
@@ -433,8 +451,12 @@ export class ApiClient {
         warnings: out.warnings ?? [],
         inputCapabilities: out.inputCapabilities,
       }
-      if ((this.skillCatalogVersion.get(agent) ?? 0) === version) {
-        this.skillCatalogCache.set(agent, { value: catalog, expiresAt: Date.now() + 30_000 })
+      if (this.skillCatalogEpoch === epoch && (this.skillCatalogVersion.get(agent) ?? 0) === version) {
+        if ((catalog.warnings?.length ?? 0) === 0) {
+          this.skillCatalogCache.set(agent, { value: catalog, expiresAt: Date.now() + 30_000 })
+        } else {
+          this.skillCatalogCache.delete(agent)
+        }
       }
       return catalog
     }

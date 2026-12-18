@@ -288,8 +288,8 @@ func TestTheUIIsAWorkspaceResource(t *testing.T) {
 		ClientCAFile: kcp().CAFile,
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
 			Workspaces("things", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), WorkspacesOptions{
-				Group: testGroup,
-				UI:    fstest.MapFS{"main.js": {Data: []byte(largeJS)}},
+				Group:    testGroup,
+				UI:       fstest.MapFS{"main.js": {Data: []byte(largeJS)}},
 				Reviewer: NewReviewer(&largeReviews),
 			}),
 		},

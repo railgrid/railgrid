@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
@@ -91,47 +92,24 @@ func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer strin
 			targets = append(targets, addonTarget{addonName: b.binding, group: b.group})
 		}
 	} else {
-		type checkResult struct {
-			allowed bool
-			err     error
-		}
-		checkCtx, cancelChecks := context.WithCancel(ctx)
-		defer cancelChecks()
-		checks := make([]checkResult, len(bindings))
-		sem := make(chan struct{}, maxAddonSkillWorkers)
-		var firstErr error
-		var firstErrOnce sync.Once
-		var wg sync.WaitGroup
+		allowed := make([]bool, len(bindings))
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(maxAddonSkillWorkers)
 		for i, b := range bindings {
-			wg.Add(1)
-			go func(idx int, group string) {
-				defer wg.Done()
-				select {
-				case sem <- struct{}{}:
-				case <-checkCtx.Done():
-					checks[idx].err = checkCtx.Err()
-					return
-				}
-				defer func() { <-sem }()
-				allowed, err := allowGroup(checkCtx, group)
+			g.Go(func() error {
+				ok, err := allowGroup(gctx, b.group)
 				if err != nil {
-					firstErrOnce.Do(func() { firstErr = err })
-					checks[idx].err = err
-					cancelChecks()
-					return
+					return err
 				}
-				checks[idx].allowed = allowed
-			}(i, b.group)
+				allowed[i] = ok
+				return nil
+			})
 		}
-		wg.Wait()
-		if firstErr != nil {
-			return nil, firstErr
+		if err := g.Wait(); err != nil {
+			return nil, err
 		}
-		for i, res := range checks {
-			if res.err != nil {
-				return nil, res.err
-			}
-			if res.allowed {
+		for i, ok := range allowed {
+			if ok {
 				targets = append(targets, addonTarget{addonName: bindings[i].binding, group: bindings[i].group})
 			}
 		}
