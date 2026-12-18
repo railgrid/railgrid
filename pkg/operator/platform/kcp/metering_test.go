@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -306,6 +307,52 @@ func TestMeteringExternal(t *testing.T) {
 	h.get(resources.KCPHubMappingsConfigMapName(p), &configMap)
 	if _, ok := configMap.Data["admission.yaml"]; ok || strings.Contains(configMap.Data[KCPFlagsKey], "audit") || strings.Contains(result.Message, "metering") {
 		t.Errorf("the metering files are left without spec.metering: %v", configMap.Data)
+	}
+}
+
+// TestRenderMeteringShardConfigAdditionalGroups checks that a custom
+// add-on's group named in spec.metering.additionalGroups is metered after
+// the first-party ones, once, in the webhook's rules and the audit policy,
+// and that naming one changes the hash the shards roll on.
+func TestRenderMeteringShardConfigAdditionalGroups(t *testing.T) {
+	ca := []byte(testCA)
+	plain, err := renderMeteringShardConfig(withMeteringSpec(newPlatform(embedded())), "/mnt/metering", ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := withMeteringSpec(newPlatform(embedded()))
+	p.Spec.Metering.AdditionalGroups = []string{"custom.example.com", "edges.railgrid.ai", "custom.example.com"}
+	config, err := renderMeteringShardConfig(p, "/mnt/metering", ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(append([]string{}, meteredGroups...), "custom.example.com")
+
+	var webhook admissionregistrationv1.ValidatingWebhookConfiguration
+	if err := yaml.UnmarshalStrict([]byte(config.files["globalwebhook.yaml"]), &webhook); err != nil {
+		t.Fatalf("globalwebhook.yaml: %v", err)
+	}
+	if got := webhook.Webhooks[0].Rules[0].APIGroups; !reflect.DeepEqual(got, want) {
+		t.Errorf("webhook groups = %v, want %v", got, want)
+	}
+
+	var policy auditPolicy
+	if err := yaml.UnmarshalStrict([]byte(config.files["audit-policy.yaml"]), &policy); err != nil {
+		t.Fatalf("audit-policy.yaml: %v", err)
+	}
+	var audited []string
+	for _, r := range policy.Rules[0].Resources {
+		audited = append(audited, r.Group)
+	}
+	if wantAudited := append(append([]string{}, want...), "tenancy.kcp.io", "apis.kcp.io"); !reflect.DeepEqual(audited, wantAudited) {
+		t.Errorf("audited groups = %v, want %v", audited, wantAudited)
+	}
+
+	if plain.hash() == config.hash() {
+		t.Error("the hash did not change with an additional group")
+	}
+	if slices.Contains(meteredGroups, "custom.example.com") {
+		t.Error("rendering an additional group changed meteredGroups")
 	}
 }
 
