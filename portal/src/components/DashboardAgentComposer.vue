@@ -142,9 +142,15 @@ watch(() => overlay.scope, () => {
   selectedSkills.value = []
   draftModel.value = ''
   draftReasoningEffortByModel.value = {}
-  if (overlay.available) void overlay.loadAgents()
+  if (overlay.available && overlay.agentsScope !== overlay.scope && !overlay.agentsLoading) {
+    void overlay.loadAgents()
+  }
 }, { immediate: true })
-watch(() => overlay.available, available => { if (available) void overlay.loadAgents() })
+watch(() => overlay.available, available => {
+  if (available && overlay.agentsScope !== overlay.scope && !overlay.agentsLoading) {
+    void overlay.loadAgents()
+  }
+})
 
 const userName = computed(() =>
   welcomeFirstName(auth.self?.displayName, auth.self?.email || auth.user?.email))
@@ -386,11 +392,21 @@ async function loadAgentSkills(clusterName: string, agentName: string): Promise<
 
 async function loadWorkspaceModels(clusterName: string): Promise<void> {
   const serial = ++modelCatalogSerial
+  if (clusterName && overlay.available && overlay.homeModelsScope === overlay.scope && overlay.homeModelsSettled) {
+    workspaceModels.value = (overlay.homeModels ?? []) as WorkspaceModelItem[]
+    workspaceModelProviders.value = (overlay.homeModelProviders ?? []) as WorkspaceModelProviderItem[]
+    workspaceEdges.value = (overlay.homeEdges ?? []) as WorkspaceEdgeItem[]
+    modelsSettled.value = true
+    return
+  }
   modelsSettled.value = false
   workspaceModels.value = []
   workspaceModelProviders.value = []
   workspaceEdges.value = []
   if (!clusterName || !overlay.available) {
+    return
+  }
+  if (overlay.homeModelsLoading && overlay.homeModelsScope === overlay.scope) {
     return
   }
   const readEdgeKind = async (resource: 'linuxservers' | 'macosservers', kind: string): Promise<WorkspaceEdgeItem[]> => {
@@ -441,7 +457,7 @@ async function loadWorkspaceModels(clusterName: string): Promise<void> {
 watch([() => overlay.cluster, agent, () => overlay.available], ([clusterName, agentName]) => {
   void loadAgentSkills(clusterName, agentName)
 }, { immediate: true })
-watch([() => overlay.cluster, () => overlay.available], ([clusterName]) => {
+watch([() => overlay.cluster, () => overlay.available, () => overlay.homeModelsSettled], ([clusterName]) => {
   void loadWorkspaceModels(clusterName)
 }, { immediate: true })
 
@@ -542,14 +558,32 @@ async function send() {
 </script>
 
 <template>
-  <DashboardHomeEmptyState v-if="!overlay.available && addons.loaded" :user-name="userName" />
+  <div v-if="!addons.loaded" class="dashboard-home dashboard-home__loading ambient-haze" aria-busy="true">
+    <svg class="dashboard-home__loading-mark ambient-haze__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="rg-home-loading-mark" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
+          <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
+        fill="none"
+        stroke="url(#rg-home-loading-mark)"
+        stroke-width="2.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  </div>
+  <DashboardHomeEmptyState v-else-if="!overlay.available" :user-name="userName" />
   <AIWelcomeCanvas
     v-else
     class="dashboard-home ambient-haze"
     :heading="greeting"
     heading-id="dashboard-agent-heading"
     :setup-mode="showNoModelsSetup"
-    :show-dock="overlay.available || addons.loaded"
+    :show-dock="true"
   >
     <template #hero-extra>
       <div v-if="hasPausedSideChat" class="dashboard-home__resume-pill" data-testid="home-resume-side-chat">
@@ -660,8 +694,9 @@ async function send() {
               @manage-skills="openManageSkills"
               @submit="send"
             >
-              <template v-if="showHomeUnifiedMenu" #actions>
+              <template v-if="showHomeUnifiedMenu || (overlay.available && (!agentsReady || !modelsSettled))" #actions>
                 <AIAgentModelMenu
+                  v-if="showHomeUnifiedMenu"
                   :agents="homeAgentChoices"
                   :selected-agent="agent"
                   :agent-label="agentLabel"
@@ -676,6 +711,7 @@ async function send() {
                   @select-model-effort="selectHomeModelAndEffort"
                   @configure="openConfigureAgent"
                 />
+                <span v-else class="dashboard-composer__menu-placeholder" aria-hidden="true" />
               </template>
             </AIConversationComposer>
           </template>
@@ -709,6 +745,16 @@ async function send() {
 <style scoped>
 .dashboard-home {
   min-block-size: 100%;
+}
+.dashboard-home__loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  block-size: 100%;
+}
+.dashboard-home__loading-mark {
+  width: 36px;
+  height: 36px;
 }
 .dashboard-home__resume-pill {
   margin-top: 1rem;
@@ -778,6 +824,25 @@ async function send() {
 }
 .dashboard-composer {
   display: block;
+}
+.dashboard-composer__menu-placeholder {
+  display: inline-block;
+  width: 7.5rem;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--color-surface-overlay);
+  opacity: 0.55;
+  animation: rg-composer-pill-pulse 1.6s ease-in-out infinite;
+}
+@keyframes rg-composer-pill-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.65; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-composer__menu-placeholder {
+    animation: none;
+    opacity: 0.45;
+  }
 }
 .dashboard-composer :deep(.assistant-rich-composer) {
   max-height: 11rem;

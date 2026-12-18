@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import { useRouter } from 'vue-router'
+import { parsePortalScope } from '@/portalkit/navigation'
 import { useRouteContextStore } from '@/stores/routeContext'
 import { useAuthStore } from '@/stores/auth'
 import { rememberPortalNext } from '@/auth/portalNext'
-import { Loader2 } from 'lucide-vue-next'
 
 const context = useRouteContextStore()
 const router = useRouter()
+const markGradientId = `rg-route-gate-mark-${useId()}`
+
 // This gate can remain mounted between invalidation, resolution, and the
 // router committing its destination. Only settled failures are error screens.
 const busy = computed(() => !['unavailable', 'pending', 'error'].includes(context.state))
+const activeScope = computed(() => context.target ?? parsePortalScope(context.destination || router.currentRoute.value.path))
+const busyLabel = computed(() => activeScope.value?.workspaceUUID ? 'Loading workspace…' : 'Opening destination…')
 const title = computed(() => busy.value ? 'Opening destination' : context.state === 'pending' ? 'Workspace is provisioning' : context.state === 'error' ? 'Unable to verify destination' : 'Destination unavailable')
 function retry() { if (context.target) void context.resolve(context.target, true) }
 function switchAccount() {
@@ -22,12 +26,42 @@ function switchAccount() {
 </script>
 
 <template>
-  <main class="min-h-screen bg-surface px-6 py-16 text-text-primary">
-    <section class="mx-auto max-w-lg" :aria-busy="busy" aria-live="polite">
-      <Loader2 v-if="busy" class="mb-4 h-6 w-6 animate-spin text-accent motion-reduce:animate-none" aria-hidden="true" />
+  <main
+    v-if="busy"
+    class="route-context-screen fixed inset-0 z-[2147483000] bg-surface text-text-primary"
+    aria-busy="true"
+  >
+    <div class="route-context-screen__backdrop ambient-haze flex h-full w-full flex-col items-center justify-center px-6">
+      <div class="route-context-screen__content" role="status" aria-live="polite">
+        <svg class="route-context-screen__mark ambient-haze__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient :id="markGradientId" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
+              <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
+            fill="none"
+            :stroke="`url(#${markGradientId})`"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <p class="route-context-screen__label">{{ busyLabel }}</p>
+      </div>
+    </div>
+  </main>
+
+  <main
+    v-else
+    class="fixed inset-0 z-[2147483000] flex items-center justify-center bg-surface px-6 text-text-primary"
+  >
+    <section class="w-full max-w-md" aria-live="polite">
       <h1 class="text-xl font-semibold">{{ title }}</h1>
-      <p class="mt-3 text-sm text-text-secondary">{{ busy ? 'Verifying your organization and workspace access…' : context.message }}</p>
-      <div v-if="!busy" class="mt-6 flex flex-wrap gap-3">
+      <p class="mt-3 text-sm text-text-secondary">{{ context.message }}</p>
+      <div class="mt-6 flex flex-wrap gap-3">
         <button type="button" class="k-btn k-btn--primary" @click="retry">Retry</button>
         <button type="button" class="k-btn k-btn--ghost" @click="switchAccount">Switch account</button>
         <router-link to="/organizations" class="k-btn k-btn--ghost">Choose organization</router-link>
@@ -35,3 +69,51 @@ function switchAccount() {
     </section>
   </main>
 </template>
+
+<style scoped>
+.route-context-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+}
+.route-context-screen__backdrop {
+  --rg-haze-y: 30%;
+  --rg-haze-secondary-y: 37%;
+  --rg-haze-core-y: 28%;
+}
+.route-context-screen__content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+}
+.route-context-screen__mark {
+  width: 36px;
+  height: 36px;
+  animation: rg-route-mark-breathe 2.4s ease-in-out infinite;
+}
+.route-context-screen__label {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+  letter-spacing: 0.005em;
+}
+@keyframes rg-route-mark-breathe {
+  0%, 100% { opacity: 0.72; transform: scale(0.98); }
+  50% { opacity: 1; transform: scale(1.03); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-context-screen__mark {
+    animation: none;
+    opacity: 0.92;
+    transform: none;
+  }
+}
+</style>
+
+<style>
+html.is-tab-hidden .route-context-screen__mark {
+  animation-play-state: paused;
+}
+</style>

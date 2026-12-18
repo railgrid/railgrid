@@ -10,6 +10,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import type { OverlaySessionInfo } from '@/addons/overlayContext'
 import { authFetch } from '@/auth/session'
+import { authSessionRevision } from '@/auth/token'
 import { useAddonsStore } from './addons'
 import { useAuthStore } from './auth'
 import { useTenantStore } from './tenant'
@@ -38,6 +39,41 @@ export interface OverlaySend {
   id: number
   agent: string
   text: string
+}
+
+export interface WorkspaceModelItem {
+  metadata: { name: string }
+  spec?: {
+    displayName?: string
+    providerRef?: { name?: string }
+    model?: string
+    reasoningEffort?: string
+  }
+  status?: {
+    conditions?: Array<{ type?: string; status?: string; message?: string }>
+  }
+}
+
+export interface WorkspaceModelProviderItem {
+  metadata: { name: string }
+  spec?: { type?: string }
+}
+
+export interface WorkspaceEdgeItem {
+  kind?: string
+  metadata?: { name?: string }
+  status?: {
+    harnesses?: Array<{
+      name?: string
+      ready?: boolean
+      models?: Array<{
+        id: string
+        displayName?: string
+        reasoningEfforts?: string[]
+        defaultReasoningEffort?: string
+      }>
+    }>
+  }
 }
 
 function storageKey(scope: string): string {
@@ -90,6 +126,12 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   const agentsScope = ref('')
   const agentsLoading = ref(false)
   const agentsError = ref('')
+  const homeModels = ref<WorkspaceModelItem[]>([])
+  const homeModelProviders = ref<WorkspaceModelProviderItem[]>([])
+  const homeEdges = ref<WorkspaceEdgeItem[]>([])
+  const homeModelsScope = ref('')
+  const homeModelsSettled = ref(false)
+  const homeModelsLoading = ref(false)
   const panelWidthPref = ref(readPanelWidth())
   const sidePanelWidth = ref(0)
   const sidePanelFullscreen = ref(false)
@@ -102,6 +144,9 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   const activeSession = ref<OverlaySessionInfo | null>(null)
   const dashboardOrigin = shallowRef<HTMLElement | null>(null)
   let generation = 0
+  let agentsInFlight: { key: string; revision: number; promise: Promise<void> } | null = null
+  let homeModelsGeneration = 0
+  let homeModelsInFlight: { key: string; revision: number; promise: Promise<void> } | null = null
   let promptSeq = 0
 
   // scope is the workspace, as "<organization>:<workspace>".
@@ -111,6 +156,9 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
 
   watch([scope, userKey], () => {
     generation += 1
+    agentsInFlight = null
+    homeModelsGeneration += 1
+    homeModelsInFlight = null
     open.value = false
     sidePanelWidth.value = 0
     sidePanelFullscreen.value = false
@@ -120,11 +168,17 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     agentsScope.value = ''
     agentsLoading.value = false
     agentsError.value = ''
+    homeModels.value = []
+    homeModelProviders.value = []
+    homeEdges.value = []
+    homeModelsScope.value = ''
+    homeModelsSettled.value = false
+    homeModelsLoading.value = false
     pendingDraft.value = null
     pendingSend.value = null
     activeSession.value = null
     dashboardOrigin.value = null
-  })
+  }, { flush: 'sync' })
   const cluster = computed(() => tenant.activeWorkspace?.clusterName ?? '')
   // available: the catalog has answered for this workspace, and it has bound
   // the agents add-on with pages.
@@ -176,87 +230,178 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     const key = scope.value
     const clusterName = cluster.value
     if (!key || !clusterName) return
+    if (agentsInFlight && agentsInFlight.key === key && agentsLoading.value) {
+      return agentsInFlight.promise
+    }
     if (agentsScope.value !== key) agents.value = []
     agentsScope.value = key
     const revision = ++generation
+    const session = authSessionRevision()
     agentsLoading.value = true
     agentsError.value = ''
-    try {
-      const response = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/${AGENTS_API}`)
-      if (revision !== generation) return
-      if (!response.ok) throw new Error(`Could not list agents (HTTP ${response.status}).`)
-      const list = (await response.json()) as {
-        items?: {
-          metadata?: { name?: string }
-          spec?: {
-            displayName?: string
-            runtime?: {
-              type?: string
-              model?: {
-                modelRef?: { name?: string }
-                background?: { name?: string }
-                fallbacks?: Array<{ name?: string }>
-              }
-              harness?: {
-                edgeRef?: { kind?: string; name?: string }
-                modelRef?: { name?: string }
-                background?: { name?: string }
-                models?: Array<{ name?: string }>
+    const run = (async () => {
+      try {
+        const response = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/${AGENTS_API}`)
+        if (revision !== generation || session !== authSessionRevision()) return
+        if (!response.ok) throw new Error(`Could not list agents (HTTP ${response.status}).`)
+        const list = (await response.json()) as {
+          items?: {
+            metadata?: { name?: string }
+            spec?: {
+              displayName?: string
+              runtime?: {
+                type?: string
+                model?: {
+                  modelRef?: { name?: string }
+                  background?: { name?: string }
+                  fallbacks?: Array<{ name?: string }>
+                }
+                harness?: {
+                  edgeRef?: { kind?: string; name?: string }
+                  modelRef?: { name?: string }
+                  background?: { name?: string }
+                  models?: Array<{ name?: string }>
+                }
               }
             }
-          }
-        }[]
-      }
-      if (revision !== generation) return
-      agents.value = (list.items ?? [])
-        .map(item => {
-          const runtime = item.spec?.runtime
-          const runtimeType: 'Model' | 'Harness' | undefined = runtime?.type === 'Harness'
-            ? 'Harness'
-            : runtime?.type === 'Model'
-              ? 'Model'
+          }[]
+        }
+        if (revision !== generation || session !== authSessionRevision()) return
+        agents.value = (list.items ?? [])
+          .map(item => {
+            const runtime = item.spec?.runtime
+            const runtimeType: 'Model' | 'Harness' | undefined = runtime?.type === 'Harness'
+              ? 'Harness'
+              : runtime?.type === 'Model'
+                ? 'Model'
+                : undefined
+            const defaultModel = runtimeType === 'Harness'
+              ? runtime?.harness?.modelRef?.name?.trim() || ''
+              : runtimeType === 'Model'
+                ? runtime?.model?.modelRef?.name?.trim() || ''
+                : ''
+            const models: string[] = []
+            const addModel = (candidate?: string) => {
+              const clean = typeof candidate === 'string' ? candidate.trim() : ''
+              if (clean && !models.includes(clean)) models.push(clean)
+            }
+            if (runtimeType === 'Harness' && runtime?.harness) {
+              addModel(runtime.harness.modelRef?.name)
+              addModel(runtime.harness.background?.name)
+              for (const m of runtime.harness.models ?? []) addModel(m?.name)
+            } else if (runtimeType === 'Model' && runtime?.model) {
+              addModel(runtime.model.modelRef?.name)
+              addModel(runtime.model.background?.name)
+              for (const f of runtime.model.fallbacks ?? []) addModel(f?.name)
+            }
+            const edgeKind = runtime?.harness?.edgeRef?.kind?.trim()
+            const edgeName = runtime?.harness?.edgeRef?.name?.trim()
+            const harnessEdgeRef = runtimeType === 'Harness' && edgeName
+              ? { kind: edgeKind || 'LinuxServer', name: edgeName }
               : undefined
-          const defaultModel = runtimeType === 'Harness'
-            ? runtime?.harness?.modelRef?.name?.trim() || ''
-            : runtimeType === 'Model'
-              ? runtime?.model?.modelRef?.name?.trim() || ''
-              : ''
-          const models: string[] = []
-          const addModel = (candidate?: string) => {
-            const clean = typeof candidate === 'string' ? candidate.trim() : ''
-            if (clean && !models.includes(clean)) models.push(clean)
-          }
-          if (runtimeType === 'Harness' && runtime?.harness) {
-            addModel(runtime.harness.modelRef?.name)
-            addModel(runtime.harness.background?.name)
-            for (const m of runtime.harness.models ?? []) addModel(m?.name)
-          } else if (runtimeType === 'Model' && runtime?.model) {
-            addModel(runtime.model.modelRef?.name)
-            addModel(runtime.model.background?.name)
-            for (const f of runtime.model.fallbacks ?? []) addModel(f?.name)
-          }
-          const edgeKind = runtime?.harness?.edgeRef?.kind?.trim()
-          const edgeName = runtime?.harness?.edgeRef?.name?.trim()
-          const harnessEdgeRef = runtimeType === 'Harness' && edgeName
-            ? { kind: edgeKind || 'LinuxServer', name: edgeName }
-            : undefined
-          return {
-            name: item.metadata?.name ?? '',
-            displayName: item.spec?.displayName?.trim() || item.metadata?.name || '',
-            ...(runtimeType ? { runtimeType } : {}),
-            ...(defaultModel ? { defaultModel } : {}),
-            ...(models.length ? { models } : {}),
-            ...(harnessEdgeRef ? { harnessEdgeRef } : {}),
-          }
-        })
-        .filter(item => !!item.name)
-        .sort((a, b) => a.displayName.localeCompare(b.displayName))
-    } catch (e) {
-      if (revision !== generation) return
-      agentsError.value = e instanceof Error ? e.message : 'Could not list agents.'
-    } finally {
-      if (revision === generation) agentsLoading.value = false
+            return {
+              name: item.metadata?.name ?? '',
+              displayName: item.spec?.displayName?.trim() || item.metadata?.name || '',
+              ...(runtimeType ? { runtimeType } : {}),
+              ...(defaultModel ? { defaultModel } : {}),
+              ...(models.length ? { models } : {}),
+              ...(harnessEdgeRef ? { harnessEdgeRef } : {}),
+            }
+          })
+          .filter(item => !!item.name)
+          .sort((a, b) => a.displayName.localeCompare(b.displayName))
+      } catch (e) {
+        if (revision !== generation || session !== authSessionRevision()) return
+        agentsError.value = e instanceof Error ? e.message : 'Could not list agents.'
+      } finally {
+        if (revision === generation && session === authSessionRevision()) agentsLoading.value = false
+        if (agentsInFlight?.revision === revision) agentsInFlight = null
+      }
+    })()
+    agentsInFlight = { key, revision, promise: run }
+    return run
+  }
+
+  // loadHomeModels pre-loads the workspace's AI models, providers, and edges
+  // so Workspace Home can render its composer menu without a post-paint pop-in.
+  async function loadHomeModels(): Promise<void> {
+    const key = scope.value
+    const clusterName = cluster.value
+    if (!key || !clusterName || !available.value) return
+    if (homeModelsInFlight && homeModelsInFlight.key === key && homeModelsLoading.value) {
+      return homeModelsInFlight.promise
     }
+    if (homeModelsScope.value !== key) {
+      homeModels.value = []
+      homeModelProviders.value = []
+      homeEdges.value = []
+      homeModelsSettled.value = false
+    }
+    homeModelsScope.value = key
+    const revision = ++homeModelsGeneration
+    const session = authSessionRevision()
+    homeModelsLoading.value = true
+
+    const isCurrent = () =>
+      revision === homeModelsGeneration
+      && session === authSessionRevision()
+      && scope.value === key
+      && cluster.value === clusterName
+      && available.value
+
+    const readEdgeKind = async (resource: 'linuxservers' | 'macosservers', kind: string): Promise<WorkspaceEdgeItem[]> => {
+      try {
+        const res = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/edges.railgrid.ai/v1alpha1/${resource}`)
+        if (!res.ok) return []
+        const data = (await res.json()) as { items?: WorkspaceEdgeItem[] }
+        return Array.isArray(data.items) ? data.items.map(item => ({ ...item, kind: item.kind || kind })) : []
+      } catch {
+        return []
+      }
+    }
+
+    const run = (async () => {
+      try {
+        const [[mRes, pRes], edgeLists] = await Promise.all([
+          Promise.allSettled([
+            authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/models`),
+            authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/modelproviders`),
+          ]),
+          Promise.all([
+            readEdgeKind('linuxservers', 'LinuxServer'),
+            readEdgeKind('macosservers', 'MacOSServer'),
+          ]),
+        ])
+        if (!isCurrent()) return
+        if (mRes.status !== 'fulfilled' || !mRes.value.ok || pRes.status !== 'fulfilled' || !pRes.value.ok) {
+          homeModels.value = []
+          homeModelProviders.value = []
+          homeEdges.value = []
+          homeModelsSettled.value = false
+          return
+        }
+        const [modelsData, providersData] = await Promise.all([
+          mRes.value.json() as Promise<{ items?: WorkspaceModelItem[] }>,
+          pRes.value.json() as Promise<{ items?: WorkspaceModelProviderItem[] }>,
+        ])
+        if (!isCurrent()) return
+        homeModelProviders.value = Array.isArray(providersData.items) ? providersData.items : []
+        homeModels.value = Array.isArray(modelsData.items) ? modelsData.items : []
+        homeEdges.value = [...edgeLists[0], ...edgeLists[1]]
+        homeModelsSettled.value = true
+      } catch {
+        if (!isCurrent()) return
+        homeModels.value = []
+        homeModelProviders.value = []
+        homeEdges.value = []
+        homeModelsSettled.value = false
+      } finally {
+        if (revision === homeModelsGeneration && session === authSessionRevision()) homeModelsLoading.value = false
+        if (homeModelsInFlight?.revision === revision) homeModelsInFlight = null
+      }
+    })()
+    homeModelsInFlight = { key, revision, promise: run }
+    return run
   }
 
   function openOverlay(): void {
@@ -314,6 +459,12 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     agentsScope,
     agentsLoading,
     agentsError,
+    homeModels,
+    homeModelProviders,
+    homeEdges,
+    homeModelsScope,
+    homeModelsSettled,
+    homeModelsLoading,
     panelWidthPref,
     sidePanelWidth,
     sidePanelFullscreen,
@@ -335,6 +486,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     setChatLauncherVisible,
     setAddonOverlayMode,
     loadAgents,
+    loadHomeModels,
     openOverlay,
     openWithDraft,
     sendFromDashboard,

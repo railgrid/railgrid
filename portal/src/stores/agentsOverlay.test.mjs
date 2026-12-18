@@ -21,16 +21,17 @@ function setup(fetchImpl = async () => new Response('{"items":[]}')) {
   const tenant = reactive({ orgUUID: 'org-1', activeWorkspace: { uuid: 'ws-1', clusterName: 'c-1' } })
   const addons = reactive({ loaded: true, scope: 'org-1:ws-1', withPages: [{ name: 'agents' }] })
   const auth = reactive({ user: { userId: 'u-1', email: 'u1@example.com' } })
+  let sessionRevision = 0
   let factory
   const defineStore = (_id, fn) => { factory = fn; return fn }
   const mod = { exports: {} }
   new Function(
-    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'useAddonsStore', 'useAuthStore', 'useTenantStore',
+    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'authSessionRevision', 'useAddonsStore', 'useAuthStore', 'useTenantStore',
     js,
   )(
-    mod.exports, defineStore, computed, ref, shallowRef, watch, fetchImpl, () => addons, () => auth, () => tenant,
+    mod.exports, defineStore, computed, ref, shallowRef, watch, fetchImpl, () => sessionRevision, () => addons, () => auth, () => tenant,
   )
-  return { store: factory(), storage, tenant, addons, auth }
+  return { store: factory(), storage, tenant, addons, auth, bumpSession: () => ++sessionRevision }
 }
 
 test('agentsOverlay coordinates sidePanel width persistence, drafts, and dashboard sends', () => {
@@ -225,4 +226,42 @@ test('agentsOverlay tracks activeSession normalization and clears it on scope or
 
   store.setActiveSession({ agent: '   ' })
   assert.equal(store.activeSession.value, null)
+})
+
+test('agentsOverlay pre-loads homeModels and fences responses across session revision changes', async () => {
+  let resolveModels
+  const { store, bumpSession } = setup(async (url) => {
+    if (String(url).endsWith('/models')) {
+      return new Promise(resolve => { resolveModels = resolve })
+    }
+    if (String(url).endsWith('/modelproviders')) {
+      return new Response(JSON.stringify({ items: [{ metadata: { name: 'google' }, spec: { type: 'gemini' } }] }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ items: [] }), { status: 200 })
+  })
+
+  const inflight = store.loadHomeModels()
+  assert.equal(store.homeModelsLoading.value, true)
+  assert.equal(store.homeModelsSettled.value, false)
+
+  bumpSession()
+  resolveModels(new Response(JSON.stringify({ items: [{ metadata: { name: 'stale-model' } }] }), { status: 200 }))
+  await inflight
+  assert.equal(store.homeModelsSettled.value, false)
+  assert.deepEqual(store.homeModels.value, [])
+
+  const { store: store2 } = setup(async (url) => {
+    if (String(url).endsWith('/models')) {
+      return new Response(JSON.stringify({ items: [{ metadata: { name: 'gemini-4-hydrogen' }, spec: { providerRef: { name: 'google' } } }] }), { status: 200 })
+    }
+    if (String(url).endsWith('/modelproviders')) {
+      return new Response(JSON.stringify({ items: [{ metadata: { name: 'google' }, spec: { type: 'gemini' } }] }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ items: [{ metadata: { name: 'dev-linux' } }] }), { status: 200 })
+  })
+  await store2.loadHomeModels()
+  assert.equal(store2.homeModelsSettled.value, true)
+  assert.equal(store2.homeModels.value.length, 1)
+  assert.equal(store2.homeModelProviders.value.length, 1)
+  assert.equal(store2.homeEdges.value.length, 2)
 })

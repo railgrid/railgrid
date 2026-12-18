@@ -45,6 +45,7 @@ onMounted(async () => {
     router.replace(consumePortalNext() ?? '/')
     return
   }
+  await auth.ensureAuthConfig()
   if (switching && oidcAvailable.value) handleOIDCLogin(true)
 })
 
