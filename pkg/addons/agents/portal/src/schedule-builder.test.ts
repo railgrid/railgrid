@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  parseGoDurationNs,
+  parseStandardCronFields,
+  splitCronTimeZonePrefix,
+} from './agent-digest-cron'
+import {
   buildCronFromBuilderState,
   buildCronFromDays,
   buildWakeupRFC3339,
@@ -245,6 +250,36 @@ describe('regression guards (Intl zones, empty times, step ranges, DST, impossib
     const formatted = formatRunTimestamp(midnight, 'UTC')
     expect(formatted).toContain('00:00')
     expect(formatted).not.toContain('24:00')
+  })
+
+  it('shares Go duration, standard cron field, and TZ prefix parsing with agent-digest-cron', () => {
+    expect(parseGoDurationNs('30m')).toBe(1_800_000_000_000n)
+    expect(parseGoDurationNs('+30m')).toBe(1_800_000_000_000n)
+    expect(parseGoDurationNs('-30m')).toBe(-1_800_000_000_000n)
+    expect(parseGoDurationNs('.m')).toBeNull()
+    expect(parseGoDurationNs('0')).toBe(0n)
+
+    const now = new Date('2026-12-18T10:00:00Z')
+    expect(computeNextCronRuns('@every -30m', 'UTC', 2, now)).toEqual([])
+    expect(computeNextCronRuns('@every 0', 'UTC', 2, now)).toEqual([])
+
+    const hugeStep = parseStandardCronFields('5/999999999999 * * * *')
+    expect(hugeStep).not.toBeNull()
+    expect([...hugeStep!.minutes]).toEqual([5])
+
+    expect(splitCronTimeZonePrefix('TZ=Europe/Vilnius 0 9 * * 1-5')).toEqual({
+      timeZone: 'Europe/Vilnius',
+      expression: '0 9 * * 1-5',
+      invalidPrefix: false,
+    })
+    expect(splitCronTimeZonePrefix('TZ=Mars/Olympus 0 9 * * *')).toEqual({
+      expression: '',
+      invalidPrefix: true,
+    })
+    expect(splitCronTimeZonePrefix('0 9 * * *')).toEqual({
+      expression: '0 9 * * *',
+      invalidPrefix: false,
+    })
   })
 })
 

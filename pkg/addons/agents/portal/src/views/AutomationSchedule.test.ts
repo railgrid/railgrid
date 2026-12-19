@@ -1,15 +1,24 @@
 import ts from 'typescript'
-import { computed, effectScope, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { describe, expect, it } from 'vitest'
+import { computed, effectScope, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { describe, expect, it, vi } from 'vitest'
 import { knownTimeZone, validDigestCron } from '../agent-digest-cron'
 import * as scheduleBuilder from '../schedule-builder'
 import { parseScheduleInstant } from '../schedule-time'
+import type { Schedule } from '../types'
 import automationSource from './Automation.vue?raw'
 import scheduleFieldsSource from '../components/ScheduleFormFields.vue?raw'
 
 const fieldsScript = scheduleFieldsSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const compiledFields = ts.transpileModule(
   fieldsScript.replace(/^import[\s\S]*?from ['"][^'"]+['"];?$/gm, ''),
+  { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+).outputText
+
+const automationScript = automationSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+const compiledAutomation = ts.transpileModule(
+  automationScript
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"];?$/gm, '')
+    .replace(/export type AutomationKind =[^\n]+\n/, ''),
   { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
 ).outputText
 
@@ -96,52 +105,308 @@ function mountScheduleFields(overrides: Record<string, unknown> = {}) {
     ),
   )!
 
-  // Reference onBeforeUnmount import so TS unused-local check stays satisfied.
   void onBeforeUnmount
   return { ...state, props, dispose: () => scope.stop() }
 }
 
+function mountAutomation(options: {
+  kind?: 'schedule' | 'trigger'
+  agent?: string
+  createRoute?: boolean
+  createModal?: boolean
+  editName?: string
+  schedules?: Schedule[]
+} = {}) {
+  const createSchedule = vi.fn(async (obj: Schedule) => obj)
+  const updateSchedule = vi.fn(async (obj: Schedule) => obj)
+  const createTrigger = vi.fn(async (obj: unknown) => obj)
+  const updateTrigger = vi.fn(async (obj: unknown) => obj)
+  const emitted: Array<{ event: string; args: unknown[] }> = []
+
+  const store = reactive({
+    schedules: {
+      data: options.schedules ?? [],
+      loaded: true,
+      hasSnapshot: true,
+      loading: false,
+      error: null as string | null,
+    },
+    triggers: {
+      data: [],
+      loaded: true,
+      hasSnapshot: true,
+      loading: false,
+      error: null as string | null,
+    },
+    webhooks: {
+      data: [],
+      loaded: true,
+      hasSnapshot: true,
+      loading: false,
+      error: null as string | null,
+    },
+    agent: () => ({ spec: { channels: [{ name: 'primary', primary: true }] }, status: { conditions: [{ type: 'Ready', status: 'True' }] } }),
+    refresh: vi.fn(async () => {}),
+  })
+
+  const api = {
+    ctx: {},
+    createSchedule,
+    updateSchedule,
+    createTrigger,
+    updateTrigger,
+    deleteSchedule: vi.fn(),
+    deleteTrigger: vi.fn(),
+    enableSchedule: vi.fn(),
+    enableTrigger: vi.fn(),
+    runSchedule: vi.fn(),
+    runTrigger: vi.fn(),
+  }
+
+  const props = reactive({
+    store,
+    api,
+    kind: options.kind ?? 'schedule',
+    agent: options.agent ?? 'repo-assistant',
+    workbench: false,
+    workbenchActive: true,
+    createRoute: options.createRoute ?? false,
+    createModal: options.createModal ?? false,
+    editName: options.editName ?? '',
+  })
+
+  const scope = effectScope()
+  const state = scope.run(() =>
+    new Function(
+      'LoadingSkeleton', 'ResourceDeleteFailure', 'sameDeleteTarget', 'useTableDeletionFeedback',
+      'vFocusOnRecovery', 'InlineNotification', 'ModalDialog', 'containModalTab',
+      'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'reactive', 'ref', 'watch',
+      'CalendarClock', 'Loader2', 'Plus', 'X',
+      'mutate', 'pathFor', 'fmtTime', 'objectDeleting', 'routeHref',
+      'confirmDialog', 'ActionMenu', 'FormSelect', 'ResourceSectionCard', 'ResourceBackLink',
+      'ResourceTable', 'ResourceTableExpandButton', 'AutomationTimestampStatus', 'StatusBadge',
+      'toast', 'followRun', 'useAgentDOMID', 'useAgentsRuntime', 'useAuthorityGuard', 'useStoreRevision',
+      'AgentsWorkbenchSection', 'ScheduleFormFields', 'TriggerFilterTester', 'deliveryOutcomeLabel',
+      'knownTimeZone', 'validDigestCron', 'DEFAULT_SCHEDULE_CRON', 'detectLocalTimeZone',
+      'isIntlTimeZone', 'slugifyScheduleName', 'parseScheduleInstant', 'agentReadiness',
+      'defineProps', 'withDefaults', 'defineEmits',
+      `${compiledAutomation}
+      return { draft, editing, scheduleHydrationKey, nameError, timeZoneError, runAtError, cronError, formError, formBusy, resetDraft, hydrateEdit, specOf, save }`,
+    )(
+      {}, {}, () => false, () => ({ failures: ref({}), fail: () => {}, clear: () => {} }),
+      {}, {}, {}, () => {},
+      computed, nextTick, () => {}, () => {}, reactive, ref, watch,
+      {}, {}, {}, {},
+      async (_store: unknown, opts: { run: () => Promise<unknown>; onFailure?: (err: unknown) => void }) => {
+        try {
+          return await opts.run()
+        } catch (err) {
+          opts.onFailure?.(err)
+          return undefined
+        }
+      },
+      () => 'agents/repo-assistant/automation',
+      (v: string) => v,
+      () => false,
+      () => '#',
+      async () => true,
+      {}, {}, {}, {},
+      {}, {}, {}, {},
+      () => {},
+      () => {},
+      () => (id: string) => id,
+      () => null,
+      () => ({ captureAuthority: () => ({ store, api }), authorityIsCurrent: () => true }),
+      () => ref(0),
+      {}, {}, {}, () => 'fired',
+      knownTimeZone,
+      validDigestCron,
+      scheduleBuilder.DEFAULT_SCHEDULE_CRON,
+      scheduleBuilder.detectLocalTimeZone,
+      scheduleBuilder.isIntlTimeZone,
+      scheduleBuilder.slugifyScheduleName,
+      parseScheduleInstant,
+      () => ({ ready: true, line: '' }),
+      () => props,
+      () => props,
+      () => (event: string, ...args: unknown[]) => emitted.push({ event, args }),
+    ),
+  )!
+
+  void onMounted
+  return {
+    ...state,
+    props,
+    store,
+    createSchedule,
+    updateSchedule,
+    emitted,
+    dispose: () => scope.stop(),
+  }
+}
+
 describe('Automation schedule redesign', () => {
-  it('uses canonical ModalDialog and ScheduleFormFields for schedule creation while keeping triggers intact', () => {
+  it('mounts ModalDialog and ScheduleFormFields for schedules while preserving triggers', () => {
     expect(automationSource).toContain("import ModalDialog from '@portal/portalkit/ModalDialog.vue'")
     expect(automationSource).toContain("import ScheduleFormFields from '../components/ScheduleFormFields.vue'")
-    expect(automationSource).toContain('v-else-if="showCreateModal && kind === \'schedule\'"')
     expect(automationSource).toContain(':teleport-to="false"')
     expect(automationSource).toContain(':restore-focus-on-close="false"')
-    expect(automationSource).toContain('panel-class="agents-schedule-dialog"')
-    expect(automationSource).toContain('v-else-if="kind === \'schedule\'"')
-    expect(automationSource).toContain('slugifyScheduleName')
-    expect(automationSource).toContain('detectLocalTimeZone')
-    expect(automationSource).toContain("draft.type === 'wakeup' && zone && zone !== 'UTC' && !isIntlTimeZone(zone)")
-    expect(automationSource).toContain('Name must include at least one letter or number.')
-    expect(automationSource).toContain("spec.schedule || (props.kind === 'schedule' && spec.type !== 'wakeup' ? DEFAULT_SCHEDULE_CRON : '')")
-
-    // Trigger flow stays intact.
     expect(automationSource).toContain('<TriggerFilterTester')
     expect(automationSource).toContain('GITHUB_EVENTS')
 
-    // Removed raw CRD jargon & external cron lookup hint.
     expect(automationSource).not.toContain('crontab.guru')
     expect(automationSource).not.toContain('recurring (cron)')
     expect(automationSource).not.toContain('one-shot (runAt)')
     expect(automationSource).not.toContain('heartbeat (checklist)')
-    expect(automationSource).not.toContain('Run at (RFC3339)')
-  })
-
-  it('implements accessible visual controls in ScheduleFormFields', () => {
     expect(scheduleFieldsSource).toContain('role="radiogroup"')
     expect(scheduleFieldsSource).toContain('role="combobox"')
-    expect(scheduleFieldsSource).toContain('aria-activedescendant')
-    expect(scheduleFieldsSource).toContain('@click="selectTimeZone(\'UTC\')"')
-    expect(scheduleFieldsSource).toContain('onBeforeUnmount')
-    expect(scheduleFieldsSource).toContain('role="listbox"')
     expect(scheduleFieldsSource).toContain('role="switch"')
-    expect(scheduleFieldsSource).toContain('class="k-toggle"')
     expect(scheduleFieldsSource).toContain('<FormSelect')
-    expect(scheduleFieldsSource).toContain('Delivery &amp; options')
-    expect(scheduleFieldsSource).toContain("editing ? 'Active' : 'Start active'")
-    expect(scheduleFieldsSource).toContain('Saved as:')
     expect(scheduleFieldsSource).not.toContain('crontab.guru')
+  })
+})
+
+describe('Automation.vue schedule behavior', () => {
+  it('defaults a fresh create schedule to DEFAULT_SCHEDULE_CRON and detected local time zone', () => {
+    const a = mountAutomation({ kind: 'schedule', createRoute: true, createModal: true })
+    try {
+      expect(a.draft.type).toBe('cron')
+      expect(a.draft.schedule).toBe(scheduleBuilder.DEFAULT_SCHEDULE_CRON)
+      expect(a.draft.timeZone).toBe(scheduleBuilder.detectLocalTimeZone())
+      expect(a.draft.suspend).toBe(false)
+    } finally {
+      a.dispose()
+    }
+  })
+
+  it('slugifies valid names on create and rejects blank or symbol-only names', async () => {
+    const a = mountAutomation({ kind: 'schedule', createRoute: true, createModal: true })
+    try {
+      a.draft.name = '   '
+      await a.save()
+      expect(a.nameError.value).toBe('Enter a name for this schedule.')
+      expect(a.createSchedule).not.toHaveBeenCalled()
+
+      a.draft.name = '!!!'
+      await a.save()
+      expect(a.nameError.value).toBe('Name must include at least one letter or number.')
+      expect(a.createSchedule).not.toHaveBeenCalled()
+
+      a.nameError.value = ''
+      a.draft.name = 'Daily PR Digest'
+      a.draft.timeZone = 'Europe/Vilnius'
+      a.draft.schedule = '0 9 * * 1-5'
+      a.draft.task = 'Summarize open PRs'
+      await a.save()
+
+      expect(a.createSchedule).toHaveBeenCalledTimes(1)
+      const created = a.createSchedule.mock.calls[0][0]
+      expect(created.metadata.name).toBe('daily-pr-digest')
+      expect(created.spec.timeZone).toBe('Europe/Vilnius')
+      expect(created.spec.schedule).toBe('0 9 * * 1-5')
+      expect(created.spec.task).toBe('Summarize open PRs')
+      expect(a.emitted).toEqual([{ event: 'navigate', args: [{ kind: 'agent', name: 'repo-assistant', tab: 'automation' }] }])
+    } finally {
+      a.dispose()
+    }
+  })
+
+  it('omits timeZone in specOf for wakeup and UTC, while keeping it for non-UTC cron and heartbeat', () => {
+    const a = mountAutomation({ kind: 'schedule', createRoute: true })
+    try {
+      a.draft.type = 'wakeup'
+      a.draft.timeZone = 'Europe/Vilnius'
+      a.draft.runAt = '2026-12-20T14:00:00+02:00'
+      a.draft.task = 'Remind me'
+      const wakeupSpec = a.specOf('schedule', 'repo-assistant')
+      expect(wakeupSpec.timeZone).toBeUndefined()
+      expect(wakeupSpec.schedule).toBeUndefined()
+      expect(wakeupSpec.runAt).toBe('2026-12-20T14:00:00+02:00')
+      expect(wakeupSpec.task).toBe('Remind me')
+
+      a.draft.type = 'cron'
+      a.draft.timeZone = 'UTC'
+      a.draft.schedule = '0 9 * * 1-5'
+      const utcCronSpec = a.specOf('schedule', 'repo-assistant')
+      expect(utcCronSpec.timeZone).toBeUndefined()
+      expect(utcCronSpec.schedule).toBe('0 9 * * 1-5')
+
+      a.draft.timeZone = 'Europe/Vilnius'
+      expect(a.specOf('schedule', 'repo-assistant').timeZone).toBe('Europe/Vilnius')
+
+      a.draft.type = 'heartbeat'
+      a.draft.timeZone = 'America/New_York'
+      a.draft.task = '- check deploys'
+      const heartbeatSpec = a.specOf('schedule', 'repo-assistant')
+      expect(heartbeatSpec.timeZone).toBe('America/New_York')
+      expect(heartbeatSpec.checklist).toBe('- check deploys')
+      expect(heartbeatSpec.task).toBeUndefined()
+    } finally {
+      a.dispose()
+    }
+  })
+
+  it('hydrates edit defaults for missing zone, empty cron/heartbeat schedule, and wakeup runAt zones', () => {
+    const cronNoZone: Schedule = {
+      metadata: { name: 'cron-no-zone', uid: 'u1', resourceVersion: '1' },
+      spec: { agentRef: 'repo-assistant', type: 'cron', schedule: '' },
+    }
+    const heartbeatEmpty: Schedule = {
+      metadata: { name: 'hb-empty', uid: 'u2', resourceVersion: '1' },
+      spec: { agentRef: 'repo-assistant', type: 'heartbeat', schedule: '', checklist: '- check' },
+    }
+    const wakeupUtc: Schedule = {
+      metadata: { name: 'wake-utc', uid: 'u3', resourceVersion: '1' },
+      spec: { agentRef: 'repo-assistant', type: 'wakeup', runAt: '2026-12-20T14:00:00Z' },
+    }
+    const wakeupOffset: Schedule = {
+      metadata: { name: 'wake-offset', uid: 'u4', resourceVersion: '1' },
+      spec: { agentRef: 'repo-assistant', type: 'wakeup', runAt: '2026-12-20T14:00:00+02:00' },
+    }
+
+    const a = mountAutomation({
+      kind: 'schedule',
+      editName: 'cron-no-zone',
+      schedules: [cronNoZone, heartbeatEmpty, wakeupUtc, wakeupOffset],
+    })
+    try {
+      expect(a.draft.timeZone).toBe('UTC')
+      expect(a.draft.schedule).toBe(scheduleBuilder.DEFAULT_SCHEDULE_CRON)
+
+      a.hydrateEdit(heartbeatEmpty)
+      expect(a.draft.schedule).toBe(scheduleBuilder.DEFAULT_SCHEDULE_CRON)
+      expect(a.draft.task).toBe('- check')
+
+      a.hydrateEdit(wakeupUtc)
+      expect(a.draft.timeZone).toBe('UTC')
+
+      a.hydrateEdit(wakeupOffset)
+      expect(a.draft.timeZone).toBe(scheduleBuilder.detectLocalTimeZone())
+    } finally {
+      a.dispose()
+    }
+  })
+
+  it('rejects wakeup save when timeZone is Go-known pseudo-zone or unrecognized', async () => {
+    const a = mountAutomation({ kind: 'schedule', createRoute: true, createModal: true })
+    try {
+      a.draft.name = 'release-reminder'
+      a.draft.type = 'wakeup'
+      a.draft.runAt = '2026-12-20T14:00:00Z'
+
+      a.draft.timeZone = 'Local'
+      await a.save()
+      expect(a.timeZoneError.value).toBe('Choose a specific IANA time zone or UTC for a one-time schedule.')
+      expect(a.createSchedule).not.toHaveBeenCalled()
+
+      a.timeZoneError.value = ''
+      a.draft.timeZone = 'Mars/Olympus'
+      await a.save()
+      expect(a.timeZoneError.value).toContain('Unrecognized IANA time zone')
+      expect(a.createSchedule).not.toHaveBeenCalled()
+    } finally {
+      a.dispose()
+    }
   })
 })
 

@@ -1,4 +1,11 @@
-import { ALL_TIME_ZONES, knownTimeZone, validDigestCron } from './agent-digest-cron'
+import {
+  ALL_TIME_ZONES,
+  knownTimeZone,
+  parseGoDurationNs,
+  parseStandardCronFields,
+  splitCronTimeZonePrefix,
+  validDigestCron,
+} from './agent-digest-cron'
 import { parseScheduleInstant } from './schedule-time'
 
 export type ScheduleMode = 'cron' | 'wakeup' | 'heartbeat'
@@ -62,8 +69,6 @@ export const POPULAR_TIME_ZONES: readonly string[] = [
   'Pacific/Auckland',
 ]
 
-const MONTH_NAMES = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
-const DOW_NAMES = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']
 const DAY_SHORT_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0]
 
@@ -154,8 +159,8 @@ export function isIntlTimeZone(tz: string): boolean {
 }
 
 export function effectiveCronTimeZone(expr: string, fallbackTimeZone: string): string {
-  const tzMatch = /^(?:CRON_)?TZ=([^\s]+) +(.+)$/.exec(expr.trim())
-  if (tzMatch && knownTimeZone(tzMatch[1])) return tzMatch[1]
+  const parsed = splitCronTimeZonePrefix(expr)
+  if (!parsed.invalidPrefix && parsed.timeZone) return parsed.timeZone
   return fallbackTimeZone.trim() || 'UTC'
 }
 
@@ -372,9 +377,9 @@ export function describeCronPlain(
 
   if (!trimmed || !validDigestCron(trimmed)) return 'Invalid cron expression'
 
-  const tzMatch = /^(?:CRON_)?TZ=([^\s]+) +(.+)$/.exec(trimmed)
-  const displayZone = tzMatch ? tzMatch[1] : activeZone
-  const core = tzMatch ? tzMatch[2].trim() : trimmed
+  const parsedPrefix = splitCronTimeZonePrefix(trimmed)
+  const displayZone = parsedPrefix.timeZone || activeZone
+  const core = parsedPrefix.expression
   const suffix = ` (${displayZone})`
 
   if (INTERVAL_SUMMARY[core]) return `${INTERVAL_SUMMARY[core]}${suffix}`
@@ -407,30 +412,6 @@ export function describeCronPlain(
     }
   }
   return `Custom cron${suffix}`
-}
-
-function expandCronField(field: string, min: number, max: number, names: readonly string[] = []): Set<number> {
-  const result = new Set<number>()
-  const parseNum = (value: string): number => {
-    const idx = names.indexOf(value.toLowerCase())
-    if (idx >= 0) return idx + min
-    return Number(value)
-  }
-  for (const part of field.split(',')) {
-    const [range, stepText] = part.split('/')
-    const step = stepText ? Number(stepText) : 1
-    let start = min
-    let end = max
-    if (range !== '*' && range !== '?') {
-      const [first, last] = range.split('-')
-      start = parseNum(first)
-      end = last !== undefined ? parseNum(last) : (stepText !== undefined ? max : start)
-    }
-    for (let value = start; value <= end; value += step) {
-      if (value >= min && value <= max) result.add(value)
-    }
-  }
-  return result
 }
 
 interface ZonedParts {
@@ -474,33 +455,6 @@ function getZonedParts(
   }
 }
 
-function parseEveryDurationMs(duration: string): number | null {
-  const trimmed = duration.trim()
-  if (!trimmed || trimmed.startsWith('-')) return null
-  const clean = trimmed.startsWith('+') ? trimmed.slice(1) : trimmed
-  if (!clean) return null
-  const unitMs: Record<string, number> = {
-    ns: 1e-6,
-    us: 1e-3,
-    'µs': 1e-3,
-    'μs': 1e-3,
-    ms: 1,
-    s: 1000,
-    m: 60_000,
-    h: 3_600_000,
-  }
-  let total = 0
-  let consumed = 0
-  for (const match of clean.matchAll(/(\d*(?:\.\d*)?)(ns|us|µs|μs|ms|s|m|h)/gy)) {
-    const [full, amount, unit] = match
-    if (!amount || amount === '.') return null
-    total += Number(amount) * unitMs[unit]
-    consumed += full.length
-  }
-  if (consumed !== clean.length || total <= 0) return null
-  return Math.max(1000, Math.round(total))
-}
-
 export function computeNextCronRuns(
   expr: string,
   timeZone: string,
@@ -512,33 +466,26 @@ export function computeNextCronRuns(
   if (!trimmed || !validDigestCron(trimmed)) return []
   if (zoneInput && !knownTimeZone(zoneInput)) return []
 
-  const activeZone = effectiveCronTimeZone(trimmed, zoneInput)
+  const parsedPrefix = splitCronTimeZonePrefix(trimmed)
+  if (parsedPrefix.invalidPrefix) return []
+
+  const activeZone = parsedPrefix.timeZone || zoneInput || 'UTC'
   if (!isIntlTimeZone(activeZone)) return []
 
-  let core = trimmed
-  const tzPrefix = /^(?:CRON_)?TZ=([^\s]+) +(.+)$/.exec(core)
-  if (tzPrefix) {
-    core = tzPrefix[2].trim()
-  }
+  let core = parsedPrefix.expression
 
   if (core.startsWith('@every ')) {
-    const ms = parseEveryDurationMs(core.slice('@every '.length))
-    if (!ms) return []
+    const ns = parseGoDurationNs(core.slice('@every '.length))
+    if (ns === null || ns <= 0n) return []
+    const ms = Math.max(1000, Math.round(Number(ns) / 1_000_000))
     return Array.from({ length: count }, (_, idx) => new Date(now.getTime() + ms * (idx + 1)))
   }
 
   if (DESCRIPTOR_TO_CRON[core]) core = DESCRIPTOR_TO_CRON[core]
 
-  const fields = core.split(/\s+/)
-  if (fields.length !== 5) return []
-
-  const mins = expandCronField(fields[0], 0, 59)
-  const hours = expandCronField(fields[1], 0, 23)
-  const doms = expandCronField(fields[2], 1, 31)
-  const mons = expandCronField(fields[3], 1, 12, MONTH_NAMES)
-  const dows = expandCronField(fields[4], 0, 6, DOW_NAMES)
-  const domWild = fields[2] === '*' || fields[2] === '?'
-  const dowWild = fields[4] === '*' || fields[4] === '?'
+  const parsedFields = parseStandardCronFields(core)
+  if (!parsedFields) return []
+  const { minutes: mins, hours, doms, months: mons, dows, domWild, dowWild } = parsedFields
 
   // Short-circuit impossible (month, day-of-month) combinations such as Feb 31.
   if (!domWild && dowWild) {
