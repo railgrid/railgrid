@@ -157,3 +157,37 @@ func TestReasoningEventsRouteSeparatelyFromProse(t *testing.T) {
 		t.Fatalf("plain observer received reasoning: text=%v saved=%q final=%q", plain.text, s2.text.String(), s2.final)
 	}
 }
+
+type planRecorder struct {
+	recorder
+	plans [][]PlanStep
+}
+
+func (r *planRecorder) Plan(steps []PlanStep) {
+	r.plans = append(r.plans, steps)
+}
+
+func TestPlanEventsRouteSeparatelyFromProse(t *testing.T) {
+	rec := &planRecorder{}
+	s := newStream(rec, 0)
+	s.observe(event(1, runner.EventProgress, "ignored fallback", `{"type":"railgrid.plan","steps":[{"content":"Inspect repo","status":"completed"},{"content":"Apply fix","activeForm":"Applying fix","status":"in_progress"}]}`))
+	s.observe(event(2, runner.EventProgress, "", `{"type":"railgrid.plan","steps":[]}`))
+	s.observe(event(3, runner.EventProgress, "Done.", `{"itemId":"agy-msg-1","delta":"Done."}`))
+
+	if len(rec.plans) != 1 || len(rec.plans[0]) != 2 {
+		t.Fatalf("plans = %+v, want 1 snapshot with 2 steps", rec.plans)
+	}
+	if rec.plans[0][0].Content != "Inspect repo" || rec.plans[0][0].Status != "completed" || rec.plans[0][1].ActiveForm != "Applying fix" {
+		t.Fatalf("unexpected plan steps: %+v", rec.plans[0])
+	}
+	if s.text.String() != "Done." || len(rec.text) != 1 {
+		t.Fatalf("plan event leaked into prose: live=%v saved=%q", rec.text, s.text.String())
+	}
+
+	plain := &recorder{}
+	s2 := newStream(plain, 0)
+	s2.observe(event(1, runner.EventProgress, "should not leak", `{"type":"railgrid.plan","steps":[{"content":"Step","status":"pending"}]}`))
+	if len(plain.text) != 0 || s2.text.String() != "" {
+		t.Fatalf("plain observer received plan: text=%v saved=%q", plain.text, s2.text.String())
+	}
+}

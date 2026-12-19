@@ -283,6 +283,9 @@ type run struct {
 	// caps caches the runner's advertised capabilities for this run.
 	caps        *runner.Capabilities
 	capsChecked bool
+	// systemPrompt is whether the runner accepts StartRequest.SystemPrompt,
+	// once asked.
+	systemPrompt *bool
 }
 
 func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Input, sink runtime.Sink) (*run, context.Context, func(), error) {
@@ -510,7 +513,16 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 		return req, err
 	}
 	req.ApprovedInput = approved
-	req.Instructions = instructions(in.System, in.Messages, req.SessionID != "")
+	systemForInstructions := in.System
+	if sys := joinSystemPrompt(in.System); sys != "" && t.supportsSystemPrompt(ctx) {
+		req.SystemPrompt = sys
+		systemForInstructions = nil
+	}
+	req.Instructions = instructions(systemForInstructions, in.Messages, req.SessionID != "")
+	if req.SystemPrompt != "" && strings.TrimSpace(req.Instructions) == "" {
+		req.SystemPrompt = ""
+		req.Instructions = instructions(in.System, in.Messages, req.SessionID != "")
+	}
 	if strings.TrimSpace(req.Instructions) == "" {
 		return req, errors.New("the turn has nothing to ask the harness")
 	}
@@ -764,6 +776,27 @@ func (t *run) capabilities(ctx context.Context) (runner.Capabilities, bool, erro
 	t.caps = &got
 	t.capsChecked = true
 	return got, true, nil
+}
+
+func (t *run) supportsSystemPrompt(ctx context.Context) bool {
+	if t.systemPrompt == nil {
+		supported := false
+		if got, ok, err := t.capabilities(ctx); ok && err == nil {
+			supported = slices.Contains(got.Verification, runner.SystemPromptCapability)
+		}
+		t.systemPrompt = &supported
+	}
+	return *t.systemPrompt
+}
+
+func joinSystemPrompt(parts []string) string {
+	var cleaned []string
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			cleaned = append(cleaned, part)
+		}
+	}
+	return strings.Join(cleaned, "\n\n")
 }
 
 // mcpServers is the MCP servers a dispatch carries. A server that

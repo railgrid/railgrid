@@ -294,7 +294,28 @@ func (o *observer) Reasoning(delta string) {
 	o.t.sink.Reasoning(delta)
 }
 
-var _ dispatch.ReasoningObserver = (*observer)(nil)
+func (o *observer) Plan(steps []dispatch.PlanStep) {
+	if len(steps) == 0 {
+		return
+	}
+	sink, ok := o.t.sink.(runtime.EventSink)
+	if !ok {
+		return
+	}
+	data, err := json.Marshal(struct {
+		Steps []dispatch.PlanStep `json:"steps"`
+	}{Steps: steps})
+	if err != nil {
+		o.note(err)
+		return
+	}
+	o.note(sink.Event(o.ctx, "x.apps.plan", data))
+}
+
+var (
+	_ dispatch.ReasoningObserver = (*observer)(nil)
+	_ dispatch.PlanObserver      = (*observer)(nil)
+)
 
 func (o *observer) ToolStart(id, name, args string) {
 	if o.open != nil {

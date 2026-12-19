@@ -466,6 +466,9 @@ func (a *Adapter) args(launch harness.Launch, permissions *permissionServer, mcp
 	if model := a.model(launch); model != "" {
 		args = append(args, "--model", model)
 	}
+	if sys := strings.TrimSpace(launch.SystemPrompt); sys != "" {
+		args = append(args, "--append-system-prompt", sys)
+	}
 	// One flag per pattern: a pattern may contain spaces ("Bash(git *)"), and
 	// each argv element is passed through unchanged. Under default mode, the
 	// caller asked to prompt for every tool call, so edge-level pre-approvals

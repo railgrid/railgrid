@@ -10,7 +10,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, Copy, CircleHelp, ExternalLink, Loader2, Terminal, X } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from '../agentkit/styles'
 import {
+  diffLineKind,
   executionStatusPresentation,
+  isUnifiedDiff,
   safeExecutionURL,
 } from '../agentkit/activity'
 import type { AIExecutionVariant, AIExecutionView } from '../agentkit/activity'
@@ -72,6 +74,16 @@ watch(
 const fullOutput = computed(() => outputLines(view.value).join('\n'))
 const previewOutput = computed(() => fullOutput.value.split('\n').slice(0, 12).map(line => line.slice(0, 2000)).join('\n'))
 const hasMoreOutput = computed(() => previewOutput.value !== fullOutput.value)
+const outputIsDiff = computed(() => isUnifiedDiff(fullOutput.value))
+const visibleDiffLines = computed(() => {
+  if (!outputIsDiff.value) return []
+  const source = expandedOutput.value ? fullOutput.value : previewOutput.value
+  return source.split('\n').map((text, index) => ({
+    key: index,
+    text,
+    kind: diffLineKind(text),
+  }))
+})
 async function copyExecution(): Promise<void> {
   resetCopy()
   const generation = copyGeneration
@@ -151,7 +163,8 @@ function outputLines(execution?: AIExecutionView): readonly string[] {
       </div>
       <div v-if="outputLines(view).length" class="k-ai-execution-details__section">
         <div v-if="view.outputLabel" class="k-ai-execution-details__label">{{ view.outputLabel }}</div>
-        <pre class="k-ai-execution-details__output" :class="{ 'is-wrapped': wrapOutput }" tabindex="0" aria-label="Command output">{{ expandedOutput ? fullOutput : previewOutput }}</pre>
+        <pre v-if="outputIsDiff" class="k-ai-execution-details__output k-ai-execution-details__output--diff" :class="{ 'is-wrapped': wrapOutput }" tabindex="0" aria-label="Diff output"><span v-for="line in visibleDiffLines" :key="line.key" class="k-ai-diff-line" :class="`k-ai-diff-line--${line.kind}`">{{ line.text || ' ' }}</span></pre>
+        <pre v-else class="k-ai-execution-details__output" :class="{ 'is-wrapped': wrapOutput }" tabindex="0" aria-label="Command output">{{ expandedOutput ? fullOutput : previewOutput }}</pre>
       </div>
       <div v-else class="k-ai-execution-details__no-output">{{ status.busy ? 'Waiting for output…' : 'No output' }}</div>
       <div v-if="view.outputTruncated" class="k-ai-execution-details__truncated">Output truncated to the latest bounded lines.</div>

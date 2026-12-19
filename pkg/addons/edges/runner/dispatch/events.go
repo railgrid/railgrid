@@ -302,6 +302,14 @@ func (s *stream) progress(event runner.Event) {
 		}
 		return
 	}
+	if steps, ok := planUpdate(event.Data); ok {
+		if len(steps) > 0 {
+			if observer, ok := s.obs.(PlanObserver); ok {
+				observer.Plan(steps)
+			}
+		}
+		return
+	}
 	// Classify completed assistant messages without replaying Codex deltas.
 	if message, ok := completedMessage(event.Data); ok {
 		if message.ID != "" && s.messages[s.codexTurnID+"/"+message.ID] {
@@ -401,6 +409,22 @@ func reasoningDelta(data json.RawMessage) (string, bool) {
 		return "", false
 	}
 	return *rec.Delta, true
+}
+
+// planUpdate recognizes the normalized plan snapshot payload emitted by
+// adapters that forward harness plan updates separately from assistant prose.
+func planUpdate(data json.RawMessage) ([]PlanStep, bool) {
+	if len(data) == 0 {
+		return nil, false
+	}
+	var rec struct {
+		Type  string     `json:"type"`
+		Steps []PlanStep `json:"steps"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.plan" {
+		return nil, false
+	}
+	return rec.Steps, true
 }
 
 // codexMessageDelta recognizes the data shape Codex's app-server emits for

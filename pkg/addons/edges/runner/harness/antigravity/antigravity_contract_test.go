@@ -116,7 +116,17 @@ func runFakeAgy(args []string) int {
 		id := req["id"]
 		switch method {
 		case "initialize":
-			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"protocolVersion": 1}})
+			result := map[string]any{"protocolVersion": 1}
+			if scenario == "system-prompt-append" {
+				result["agentCapabilities"] = map[string]any{
+					"_meta": map[string]any{
+						"antigravity": map[string]any{
+							"systemPrompt": map[string]any{"append": true},
+						},
+					},
+				}
+			}
+			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 		case "session/list":
 			switch scenario {
 			case "probe-login-required":
@@ -2000,6 +2010,376 @@ func TestAntigravityThoughtChunks(t *testing.T) {
 	if !strings.Contains(got[1].Delta, "[redacted]") {
 		t.Fatalf("reasoning[1].Delta = %q, want redacted placeholder", got[1].Delta)
 	}
+}
+
+func TestAntigravitySubagentThoughtChunks(t *testing.T) {
+	prevInterval := antigravitySubagentDeltaInterval
+	antigravitySubagentDeltaInterval = time.Hour
+	t.Cleanup(func() { antigravitySubagentDeltaInterval = prevInterval })
+
+	var events []harness.Event
+	s := &runState{
+		sessionID: "root-sess",
+		attemptID: "att-sub-thought",
+		emit:      func(e harness.Event) error { events = append(events, e); return nil },
+	}
+	mustHandle := func(params map[string]any) {
+		raw, _ := json.Marshal(params)
+		if err := s.handle(wireMessage{Method: "session/update", Params: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustHandle(map[string]any{
+		"sessionId": "root-sess",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "call-sub-1",
+			"title":         "invoke_subagent",
+			"status":        "completed",
+			"rawInput":      map[string]any{"TypeName": "research", "Role": "Thinker"},
+			"content":       `{"conversationId":"conv-think"}`,
+		},
+	})
+	mustHandle(map[string]any{
+		"sessionId": "conv-think",
+		"update": map[string]any{
+			"sessionUpdate": "agent_thought_chunk",
+			"content":       map[string]any{"type": "text", "text": "Step one. "},
+		},
+	})
+	// Second chunk is buffered under throttle interval until message chunk flushes it.
+	mustHandle(map[string]any{
+		"sessionId": "conv-think",
+		"update": map[string]any{
+			"sessionUpdate": "agent_thought_chunk",
+			"content":       map[string]any{"type": "text", "text": "Step two."},
+		},
+	})
+	mustHandle(map[string]any{
+		"sessionId": "conv-think",
+		"update": map[string]any{
+			"sessionUpdate": "agent_message_chunk",
+			"content":       map[string]any{"type": "text", "text": "Subagent answer."},
+		},
+	})
+	mustHandle(map[string]any{
+		"sessionId": "conv-think",
+		"update": map[string]any{
+			"sessionUpdate": "agent_thought_chunk",
+			"content":       map[string]any{"type": "text", "text": "Trailing thought."},
+		},
+	})
+	mustHandle(map[string]any{
+		"sessionId": "conv-think",
+		"update": map[string]any{
+			"sessionUpdate": "session_completed",
+		},
+	})
+
+	var reasoning []harness.SubagentEvent
+	var completedText string
+	for _, ev := range events {
+		if ev.Type != "subagent_progress" {
+			continue
+		}
+		var sub harness.SubagentEvent
+		if err := json.Unmarshal(ev.Data, &sub); err != nil {
+			t.Fatal(err)
+		}
+		switch sub.Action {
+		case harness.SubagentActionReasoning:
+			reasoning = append(reasoning, sub)
+		case harness.SubagentActionCompleted:
+			completedText = sub.Text
+		}
+	}
+	if completedText != "Subagent answer." {
+		t.Fatalf("completed text = %q, want %q (thoughts leaked into final?)", completedText, "Subagent answer.")
+	}
+	if len(reasoning) != 3 {
+		t.Fatalf("reasoning events = %d (%+v), want 3", len(reasoning), reasoning)
+	}
+	if reasoning[0].MessageID != "call-sub-1-thought-1" || reasoning[0].Text != "Step one. " {
+		t.Fatalf("reasoning[0] = %+v", reasoning[0])
+	}
+	if reasoning[1].MessageID != "call-sub-1-thought-1" || reasoning[1].Text != "Step one. Step two." {
+		t.Fatalf("reasoning[1] = %+v", reasoning[1])
+	}
+	if reasoning[2].MessageID != "call-sub-1-thought-2" || reasoning[2].Text != "Trailing thought." {
+		t.Fatalf("reasoning[2] = %+v", reasoning[2])
+	}
+}
+
+func TestAntigravityDiffContentBlocks(t *testing.T) {
+	t.Run("create edit delete unified diffs", func(t *testing.T) {
+		createRaw := json.RawMessage(`[{"type":"diff","path":"hello.txt","oldText":"","newText":"line1\nline2\n"}]`)
+		gotCreate := extractToolOutput(nil, createRaw)
+		if !strings.Contains(gotCreate, "--- /dev/null\n+++ b/hello.txt\n@@ -0,0 +1,2 @@\n+line1\n+line2") {
+			t.Fatalf("create diff = %q", gotCreate)
+		}
+
+		deleteRaw := json.RawMessage(`[{"type":"diff","path":"old.txt","oldText":"gone1\ngone2\n","newText":""}]`)
+		gotDelete := extractToolOutput(nil, deleteRaw)
+		if !strings.Contains(gotDelete, "--- a/old.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-gone1\n-gone2") {
+			t.Fatalf("delete diff = %q", gotDelete)
+		}
+
+		absRaw := json.RawMessage(`[{"type":"diff","path":"/tmp/note.txt","oldText":"old\n","newText":"new\n"}]`)
+		gotAbs := extractToolOutput(nil, absRaw)
+		if !strings.Contains(gotAbs, "--- a/tmp/note.txt\n+++ b/tmp/note.txt\n") {
+			t.Fatalf("abs path diff = %q, want no double slash", gotAbs)
+		}
+
+		editOld := strings.Join([]string{"1", "2", "3", "4", "old", "6", "7", "8", "9"}, "\n") + "\n"
+		editNew := strings.Join([]string{"1", "2", "3", "4", "new", "6", "7", "8", "9"}, "\n") + "\n"
+		editJSON, _ := json.Marshal([]map[string]any{{"type": "diff", "path": "a/b.go", "oldText": editOld, "newText": editNew}})
+		gotEdit := extractToolOutput(nil, editJSON)
+		if !strings.Contains(gotEdit, "--- a/a/b.go\n+++ b/a/b.go\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-old\n+new\n 6\n 7\n 8") {
+			t.Fatalf("edit diff = %q", gotEdit)
+		}
+		if strings.Contains(gotEdit, "\n 1\n") || strings.Contains(gotEdit, "\n 9") {
+			t.Fatalf("edit diff included lines outside 3-line context: %q", gotEdit)
+		}
+	})
+
+	t.Run("large diff falls back to affix diff without quadratic DP", func(t *testing.T) {
+		oldLines := make([]string, 700)
+		newLines := make([]string, 700)
+		for i := range 700 {
+			oldLines[i] = fmt.Sprintf("line-%d", i)
+			newLines[i] = fmt.Sprintf("line-%d", i)
+		}
+		newLines[350] = "changed-350"
+		got := formatUnifiedDiff("big.txt", strings.Join(oldLines, "\n"), strings.Join(newLines, "\n"))
+		if !strings.Contains(got, "--- a/big.txt\n+++ b/big.txt") || !strings.Contains(got, "-line-350\n+changed-350") {
+			t.Fatalf("large diff missing expected change: %q", got[:min(len(got), 300)])
+		}
+	})
+
+	t.Run("handleToolCallUpdate emits formatted diff output", func(t *testing.T) {
+		var events []harness.Event
+		s := &runState{
+			sessionID: "sess-diff",
+			attemptID: "att-diff",
+			emit:      func(e harness.Event) error { events = append(events, e); return nil },
+		}
+		raw, _ := json.Marshal(map[string]any{
+			"sessionId": "sess-diff",
+			"update": map[string]any{
+				"sessionUpdate": "tool_call",
+				"toolCallId":    "tc-diff-1",
+				"title":         "edit_file",
+				"status":        "completed",
+				"content": []map[string]any{{
+					"type":    "diff",
+					"path":    "note.txt",
+					"oldText": "before\n",
+					"newText": "after\n",
+				}},
+			},
+		})
+		if err := s.handle(wireMessage{Method: "session/update", Params: raw}); err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 1 || events[0].Type != "tool_use" {
+			t.Fatalf("events = %+v, want 1 tool_use", events)
+		}
+		if !strings.Contains(string(events[0].Data), "--- a/note.txt") || !strings.Contains(string(events[0].Data), "+after") {
+			t.Fatalf("tool_use data missing formatted diff: %s", events[0].Data)
+		}
+	})
+}
+
+func TestAntigravityPlanUpdates(t *testing.T) {
+	var events []harness.Event
+	s := &runState{
+		sessionID: "sess-plan",
+		attemptID: "att-plan",
+		emit:      func(e harness.Event) error { events = append(events, e); return nil },
+	}
+	mustHandle := func(update map[string]any) {
+		raw, _ := json.Marshal(map[string]any{
+			"sessionId": "sess-plan",
+			"update":    update,
+		})
+		if err := s.handle(wireMessage{Method: "session/update", Params: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// ACP entries format with mixed statuses, blank entry, and long content.
+	longText := strings.Repeat("a", maxPlanStepRunes+25)
+	entries := []map[string]any{
+		{"content": "Inspect\n  codebase", "priority": "high", "status": "done"},
+		{"content": "   ", "status": "pending"},
+		{"content": "Apply fix", "status": "inProgress"},
+		{"content": longText, "status": "queued"},
+	}
+	for range maxPlanSteps + 5 {
+		entries = append(entries, map[string]any{"content": "extra", "status": "pending"})
+	}
+	mustHandle(map[string]any{
+		"sessionUpdate": "plan",
+		"entries":       entries,
+	})
+
+	// Steps format with title + activeForm.
+	mustHandle(map[string]any{
+		"sessionUpdate": "plan",
+		"steps": []map[string]any{
+			{"title": "Run tests", "activeForm": "Running tests", "status": "in_progress"},
+		},
+	})
+
+	// Empty plan emits nothing.
+	mustHandle(map[string]any{
+		"sessionUpdate": "plan",
+		"entries":       []map[string]any{{"content": "  ", "status": "pending"}},
+	})
+
+	if len(events) != 2 {
+		t.Fatalf("plan events = %d, want 2", len(events))
+	}
+	for _, ev := range events {
+		if ev.Type != "plan" || ev.Message != "" {
+			t.Fatalf("unexpected plan event header: %+v", ev)
+		}
+	}
+	var p1 struct {
+		Type  string        `json:"type"`
+		Steps []acpPlanStep `json:"steps"`
+	}
+	if err := json.Unmarshal(events[0].Data, &p1); err != nil {
+		t.Fatal(err)
+	}
+	if p1.Type != "railgrid.plan" || len(p1.Steps) != maxPlanSteps {
+		t.Fatalf("plan 1 = %+v, want type=railgrid.plan and %d steps", p1, maxPlanSteps)
+	}
+	if p1.Steps[0].Content != "Inspect codebase" || p1.Steps[0].Status != "completed" {
+		t.Fatalf("step 0 = %+v", p1.Steps[0])
+	}
+	if p1.Steps[1].Content != "Apply fix" || p1.Steps[1].Status != "in_progress" {
+		t.Fatalf("step 1 = %+v", p1.Steps[1])
+	}
+	if len([]rune(p1.Steps[2].Content)) != maxPlanStepRunes || p1.Steps[2].Status != "pending" {
+		t.Fatalf("step 2 = %+v (runes=%d)", p1.Steps[2], len([]rune(p1.Steps[2].Content)))
+	}
+
+	var p2 struct {
+		Type  string        `json:"type"`
+		Steps []acpPlanStep `json:"steps"`
+	}
+	if err := json.Unmarshal(events[1].Data, &p2); err != nil {
+		t.Fatal(err)
+	}
+	if p2.Type != "railgrid.plan" || len(p2.Steps) != 1 || p2.Steps[0].Content != "Run tests" || p2.Steps[0].ActiveForm != "Running tests" || p2.Steps[0].Status != "in_progress" {
+		t.Fatalf("plan 2 = %+v", p2)
+	}
+}
+
+func TestAntigravitySystemPromptAppendAndFallback(t *testing.T) {
+	t.Run("advertised sends _meta.antigravity.systemPrompt.append on new and resume", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			sessionID string
+			wantMeth  string
+		}{
+			{name: "new", wantMeth: "session/new"},
+			{name: "resume", sessionID: "agy-sess-1", wantMeth: "session/resume"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				bin, stateDir := fakeAgyBinary(t, "system-prompt-append")
+				res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+					AttemptID:    "sp-1",
+					Workdir:      t.TempDir(),
+					SessionID:    tc.sessionID,
+					SystemPrompt: "Be concise.",
+					Instructions: "Summarize the diff.",
+					Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+				}, nil)
+				if err != nil || res.Phase != "completed" {
+					t.Fatalf("Run = %+v, %v", res, err)
+				}
+				rawReqs, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var reqs []struct {
+					Method string         `json:"method"`
+					Params map[string]any `json:"params"`
+				}
+				if err := json.Unmarshal(rawReqs, &reqs); err != nil {
+					t.Fatal(err)
+				}
+				var sawSession, sawPrompt bool
+				for _, req := range reqs {
+					if req.Method == tc.wantMeth {
+						sawSession = true
+						meta, _ := req.Params["_meta"].(map[string]any)
+						agy, _ := meta["antigravity"].(map[string]any)
+						sp, _ := agy["systemPrompt"].(map[string]any)
+						appendText, _ := sp["append"].(string)
+						if !strings.Contains(appendText, "Be concise.") || !strings.Contains(appendText, clarificationSystemPrompt) {
+							t.Fatalf("%s _meta.antigravity.systemPrompt.append = %q", tc.wantMeth, appendText)
+						}
+					}
+					if req.Method == "session/prompt" {
+						sawPrompt = true
+						blocks, _ := req.Params["prompt"].([]any)
+						first, _ := blocks[0].(map[string]any)
+						text, _ := first["text"].(string)
+						if text != "Summarize the diff." {
+							t.Fatalf("session/prompt text = %q, want exact launch.Instructions", text)
+						}
+					}
+				}
+				if !sawSession || !sawPrompt {
+					t.Fatalf("missing expected calls: session=%v prompt=%v", sawSession, sawPrompt)
+				}
+			})
+		}
+	})
+
+	t.Run("fallback prepends systemPrompt and clarificationPreamble when unadvertised", func(t *testing.T) {
+		bin, stateDir := fakeAgyBinary(t, "success")
+		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+			AttemptID:    "sp-fb",
+			Workdir:      t.TempDir(),
+			SystemPrompt: "Be concise.",
+			Instructions: "Summarize the diff.",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+		}, nil)
+		if err != nil || res.Phase != "completed" {
+			t.Fatalf("Run = %+v, %v", res, err)
+		}
+		rawReqs, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reqs []struct {
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		if err := json.Unmarshal(rawReqs, &reqs); err != nil {
+			t.Fatal(err)
+		}
+		for _, req := range reqs {
+			if req.Method == "session/new" {
+				if _, hasMeta := req.Params["_meta"]; hasMeta {
+					t.Fatalf("session/new unexpectedly carried _meta: %+v", req.Params["_meta"])
+				}
+			}
+			if req.Method == "session/prompt" {
+				blocks, _ := req.Params["prompt"].([]any)
+				first, _ := blocks[0].(map[string]any)
+				text, _ := first["text"].(string)
+				if !strings.HasPrefix(text, "[standing instructions]\nBe concise.\n\n"+clarificationPreamble) || !strings.HasSuffix(text, "Summarize the diff.") {
+					t.Fatalf("fallback prompt text = %q", text)
+				}
+			}
+		}
+	})
 }
 
 type permissionFunc func(context.Context, harness.PermissionRequest) (harness.PermissionVerdict, error)

@@ -25,9 +25,11 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
-const clarificationPreamble = "Runner protocol: when asking the user a question that needs a reply, delimit it using " +
+const clarificationSystemPrompt = "Runner protocol: when asking the user a question that needs a reply, delimit it using " +
 	harness.ClarificationOpen + " and " + harness.ClarificationClose + " or ask through the elicitation form. " +
-	harness.ClarificationGuidance + "\n\nTask:\n"
+	harness.ClarificationGuidance
+
+const clarificationPreamble = clarificationSystemPrompt + "\n\nTask:\n"
 
 type elicitationParams struct {
 	SessionID       string          `json:"sessionId"`

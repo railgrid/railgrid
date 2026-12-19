@@ -194,6 +194,28 @@
   tab-size: 4;
 }
 .k-ai-execution-details__output.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
+.k-ai-diff-line {
+  display: block;
+  min-width: max-content;
+  padding-inline: 6px;
+}
+.k-ai-execution-details__output--diff.is-wrapped .k-ai-diff-line { min-width: 0; }
+.k-ai-diff-line--file {
+  color: var(--color-text-primary, #e9e9f2);
+  font-weight: 600;
+}
+.k-ai-diff-line--hunk {
+  color: var(--color-accent, #8b6bff);
+  background: color-mix(in srgb, var(--color-accent, #8b6bff) 10%, transparent);
+}
+.k-ai-diff-line--add {
+  color: color-mix(in srgb, var(--color-success, #2fd6a0) 80%, var(--color-text-primary, #e9e9f2));
+  background: color-mix(in srgb, var(--color-success, #2fd6a0) 14%, transparent);
+}
+.k-ai-diff-line--del {
+  color: color-mix(in srgb, var(--color-danger, #ff5d5d) 80%, var(--color-text-primary, #e9e9f2));
+  background: color-mix(in srgb, var(--color-danger, #ff5d5d) 14%, transparent);
+}
 
 .k-ai-execution-details__no-output {
   margin-top: 8px;

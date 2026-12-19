@@ -93,6 +93,19 @@ type ReasoningObserver interface {
 	Reasoning(delta string)
 }
 
+// PlanStep is one item of a normalized plan snapshot emitted by a harness.
+type PlanStep struct {
+	Content    string `json:"content"`
+	ActiveForm string `json:"activeForm,omitempty"`
+	Status     string `json:"status"`
+}
+
+// PlanObserver is an optional Observer extension receiving plan snapshots
+// emitted separately from assistant prose.
+type PlanObserver interface {
+	Plan(steps []PlanStep)
+}
+
 // SubagentStatus names where a harness-spawned subagent stands.
 type SubagentStatus string
 
@@ -106,7 +119,7 @@ const (
 // SubagentStep is one recorded message or tool call inside a subagent.
 type SubagentStep struct {
 	ID         string `json:"id"`
-	Kind       string `json:"kind"` // "message" | "tool"
+	Kind       string `json:"kind"` // "message" | "reasoning" | "tool"
 	Phase      string `json:"phase,omitempty"`
 	Text       string `json:"text,omitempty"`
 	Name       string `json:"name,omitempty"`
@@ -151,6 +164,7 @@ func (Noop) Checkpoint(Snapshot)              {}
 func (Noop) Aborted(context.Context) error    { return nil }
 func (Noop) Assistant(AssistantResult)        {}
 func (Noop) Reasoning(string)                 {}
+func (Noop) Plan([]PlanStep)                  {}
 func (Noop) Subagent(SubagentState)           {}
 
 var _ Observer = Noop{}

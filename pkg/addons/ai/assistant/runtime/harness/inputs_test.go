@@ -223,3 +223,33 @@ func TestPermissionModeSentForConversationalTurnsOnly(t *testing.T) {
 		t.Fatalf("invalid permissionMode = %v, starts = %d", err, len(badRunner.starts))
 	}
 }
+
+func TestSystemPromptCapabilityGated(t *testing.T) {
+	completed := func() *fakeRunner {
+		return &fakeRunner{receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+			events: []runner.Event{event(1, runner.EventCompleted, "", "")}}
+	}
+	in := input("fix it", nil)
+	in.System = []string{"  Rule one.  ", "", "Rule two."}
+
+	// Old runner without system-prompt-v1 keeps system text inside Instructions.
+	old := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}}
+	if _, err := fullRuntime(old).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil {
+		t.Fatal(err)
+	}
+	if old.starts[0].SystemPrompt != "" || !strings.Contains(old.starts[0].Instructions, "[standing instructions]\nRule one.") {
+		t.Fatalf("old runner start = %+v, want system inlined into Instructions", old.starts[0])
+	}
+
+	// Capable runner receives SystemPrompt separately without duplicating it in Instructions.
+	current := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}, caps: runner.Capabilities{Verification: []string{runner.SystemPromptCapability}}}
+	if _, err := fullRuntime(current).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil {
+		t.Fatal(err)
+	}
+	if current.starts[0].SystemPrompt != "Rule one.\n\nRule two." {
+		t.Fatalf("SystemPrompt = %q, want %q", current.starts[0].SystemPrompt, "Rule one.\n\nRule two.")
+	}
+	if strings.Contains(current.starts[0].Instructions, "[standing instructions]") {
+		t.Fatalf("Instructions duplicated standing instructions: %q", current.starts[0].Instructions)
+	}
+}

@@ -725,3 +725,16 @@ func TestPermissionModeAndAllowedToolsReachArgv(t *testing.T) {
 		t.Fatalf("argv = %v, an unsupported mode must not reach the command line", args)
 	}
 }
+
+func TestSystemPromptUsesAppendSystemPromptFlag(t *testing.T) {
+	a := &Adapter{cfg: Config{PermissionMode: PermissionAcceptEdits}}
+	argv := a.args(harness.Launch{AttemptID: "a-1", Workdir: "/w", SystemPrompt: "  Be concise.  ", Instructions: "x"}, nil, "")
+	idx := indexOf(argv, "--append-system-prompt")
+	if idx < 0 || idx+1 >= len(argv) || argv[idx+1] != "Be concise." {
+		t.Fatalf("argv = %v, want --append-system-prompt 'Be concise.'", argv)
+	}
+	empty := a.args(harness.Launch{AttemptID: "a-1", Workdir: "/w", SystemPrompt: "   ", Instructions: "x"}, nil, "")
+	if contains(empty, "--append-system-prompt") {
+		t.Fatalf("argv = %v, blank SystemPrompt must not emit --append-system-prompt", empty)
+	}
+}

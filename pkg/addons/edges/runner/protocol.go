@@ -99,6 +99,11 @@ const (
 	PermissionModeBypass      = harness.PermissionModeBypass
 )
 
+// SystemPromptCapability advertises that this runner accepts
+// StartRequest.SystemPrompt and forwards it to the harness separately from
+// turn instructions. Callers must check for it before sending the field.
+const SystemPromptCapability = "system-prompt-v1"
+
 // HarnessCapability describes an installed harness and its readiness.
 type HarnessCapability struct {
 	Name     string          `json:"name"`
@@ -302,6 +307,7 @@ type StartRequest struct {
 	// HarnessCredential is the identity this attempt runs as. Required, and
 	// stripped before anything durable is derived from the request.
 	HarnessCredential      *HarnessCredential `json:"harnessCredential,omitempty"`
+	SystemPrompt           string             `json:"systemPrompt,omitempty"`
 	Instructions           string             `json:"instructions"`
 	Model                  string             `json:"model,omitempty"`
 	ReasoningEffort        string             `json:"reasoningEffort,omitempty"`

@@ -575,12 +575,16 @@ func (a *Adapter) threadResumeParams(launch harness.Launch) map[string]any {
 }
 
 func (a *Adapter) turnStartParams(launch harness.Launch, sessionID string) map[string]any {
+	text := launch.Instructions
+	if sys := strings.TrimSpace(launch.SystemPrompt); sys != "" {
+		text = "[standing instructions]\n" + sys + "\n\n" + text
+	}
 	params := map[string]any{
 		"approvalPolicy": a.approvalPolicyFor(launch),
 		"cwd":            launch.Workdir,
 		"input": []map[string]string{{
 			"type": "text",
-			"text": clarificationPreamble + launch.Instructions,
+			"text": clarificationPreamble + text,
 		}},
 		"sandboxPolicy": map[string]any{
 			"networkAccess": a.cfg.networkAccess,

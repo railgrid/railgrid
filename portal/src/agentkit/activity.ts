@@ -292,3 +292,35 @@ export function activitySummaryTitle(rows: readonly AIActivityRow[]): string {
     .filter(category => categories.has(category))
     .map((category, index) => index ? labels(category).toLowerCase() : labels(category)).join(', ')
 }
+
+export type AIDiffLineKind = 'file' | 'hunk' | 'add' | 'del' | 'context'
+
+/**
+ * Recognizes standard unified diff output produced by edit tools or git diff.
+ * Requires either a `diff --git ` header or `--- ` / `+++ ` headers paired
+ * with a `@@ ` hunk header so markdown horizontal rules or bullet lists are
+ * never misclassified.
+ */
+export function isUnifiedDiff(text: string): boolean {
+  if (!text) return false
+  const lines = text.split('\n')
+  let sawOld = false
+  let sawNew = false
+  let sawHunk = false
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) return true
+    if (line.startsWith('--- ')) sawOld = true
+    else if (line.startsWith('+++ ')) sawNew = true
+    else if (line.startsWith('@@ ')) sawHunk = true
+    if (sawOld && sawNew && sawHunk) return true
+  }
+  return false
+}
+
+export function diffLineKind(line: string): AIDiffLineKind {
+  if (line.startsWith('diff --git ') || line.startsWith('--- ') || line.startsWith('+++ ')) return 'file'
+  if (line.startsWith('@@ ')) return 'hunk'
+  if (line.startsWith('+')) return 'add'
+  if (line.startsWith('-')) return 'del'
+  return 'context'
+}

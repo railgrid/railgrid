@@ -22,8 +22,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 
@@ -121,7 +123,7 @@ func TestCredentialMCPServersAdvertised(t *testing.T) {
 	source, commit := testGitSource(t)
 	testRunner := newTestRunner(t, &fakeAdapter{}, source, commit)
 	capabilities := testRunner.Capabilities()
-	for _, want := range []string{RemoteMCPCapability, RemoteMCPToolsCapability} {
+	for _, want := range []string{RemoteMCPCapability, RemoteMCPToolsCapability, runner.SystemPromptCapability} {
 		found := false
 		for _, capability := range capabilities.Verification {
 			found = found || capability == want
@@ -129,6 +131,79 @@ func TestCredentialMCPServersAdvertised(t *testing.T) {
 		if !found {
 			t.Fatalf("verification capabilities = %v, want %s", capabilities.Verification, want)
 		}
+	}
+}
+
+func TestSystemPromptForwardedOnStartAndResume(t *testing.T) {
+	source, commit := testGitSource(t)
+	var seen []string
+	var mu sync.Mutex
+	adapter := &fakeAdapter{
+		run: func(_ context.Context, launch harness.Launch, _ harness.Emit) (harness.Result, error) {
+			mu.Lock()
+			seen = append(seen, launch.SystemPrompt)
+			count := len(seen)
+			mu.Unlock()
+			if count == 1 {
+				return harness.Result{
+					Phase:         string(runner.PhaseNeedsInput),
+					SessionID:     "sess-sp-1",
+					Clarification: &harness.Clarification{ID: "clar-1", Text: "Which branch?"},
+				}, nil
+			}
+			return harness.Result{Phase: string(runner.PhaseCompleted), SessionID: "sess-sp-1"}, nil
+		},
+	}
+	testRunner := newTestRunner(t, adapter, source, commit)
+	request := testStartRequest(commit)
+	request.SystemPrompt = "Keep edits minimal."
+
+	receipt, err := testRunner.Start(context.Background(), request)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		cur, iErr := testRunner.Inspect(context.Background(), receipt.AttemptID)
+		if iErr == nil && cur.Phase == runner.PhaseNeedsInput {
+			receipt = cur
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for needs_input, last=%+v err=%v", cur, iErr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := testRunner.Resume(context.Background(), runner.ResumeRequest{
+		ProtocolVersion:   runner.ProtocolVersion,
+		RequestID:         "resume-sp-1",
+		TaskID:            receipt.TaskID,
+		AttemptID:         receipt.AttemptID,
+		AttemptEpoch:      receipt.AttemptEpoch,
+		SessionID:         receipt.SessionID,
+		ClarificationID:   "clar-1",
+		Resolution:        "main",
+		HarnessCredential: testHarnessCredential(),
+	}); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		n := len(seen)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for resumed launch, seen=%v", seen)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(seen, []string{"Keep edits minimal.", "Keep edits minimal."}) {
+		t.Fatalf("launch SystemPrompts = %q, want preserved across Start and Resume", seen)
 	}
 }
 

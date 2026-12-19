@@ -250,6 +250,21 @@ func TestRunEnablesDefaultModeRequestUserInputForStartAndResume(t *testing.T) {
 	}
 }
 
+func TestTurnStartParamsPrependsSystemPrompt(t *testing.T) {
+	a := &Adapter{}
+	params := a.turnStartParams(harness.Launch{
+		Workdir:      "/w",
+		SystemPrompt: "  Follow repo style.  ",
+		Instructions: "Fix lint.",
+	}, "thread-1")
+	input := params["input"].([]map[string]string)
+	got := input[0]["text"]
+	want := clarificationPreamble + "[standing instructions]\nFollow repo style.\n\nFix lint."
+	if got != want {
+		t.Fatalf("turn prompt = %q, want %q", got, want)
+	}
+}
+
 func TestRunResumeMissingThreadNeedsInputWithoutStartingNewThread(t *testing.T) {
 	binary := fakeCodexBinary(t, "missing-resume")
 	adapter := New(Config{Binary: binary, Home: t.TempDir(), ExpectedVersion: "0.155.1"})

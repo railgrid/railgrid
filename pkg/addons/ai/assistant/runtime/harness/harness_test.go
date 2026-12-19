@@ -170,8 +170,12 @@ type sink struct {
 	checkpoints []json.RawMessage
 	sessions    []json.RawMessage
 	subagents   []runtime.Subagent
-	abort       error
-	onAbort     func()
+	events      []struct {
+		typ  assistant.EventType
+		data json.RawMessage
+	}
+	abort   error
+	onAbort func()
 }
 
 func (s *sink) Delta(text string) { s.mu.Lock(); s.deltas = append(s.deltas, text); s.mu.Unlock() }
@@ -222,6 +226,15 @@ func (s *sink) Subagent(_ context.Context, sub runtime.Subagent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.subagents = append(s.subagents, sub)
+	return nil
+}
+func (s *sink) Event(_ context.Context, typ assistant.EventType, data json.RawMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, struct {
+		typ  assistant.EventType
+		data json.RawMessage
+	}{typ: typ, data: append(json.RawMessage(nil), data...)})
 	return nil
 }
 
@@ -894,5 +907,37 @@ func TestReasoningEventsReachSinkWithoutAlteringFinal(t *testing.T) {
 	}
 	if out.Final != "Final answer." {
 		t.Fatalf("Final = %q, want %q", out.Final, "Final answer.")
+	}
+}
+
+func TestPlanEventsReachEventSink(t *testing.T) {
+	f := &fakeRunner{
+		receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+		events: []runner.Event{
+			event(1, runner.EventProgress, "", `{"type":"railgrid.plan","steps":[{"content":"Read files","status":"completed"},{"content":"Write patch","activeForm":"Writing patch","status":"in_progress"}]}`),
+			event(2, runner.EventProgress, "Done.", `{"itemId":"agy-msg-1","delta":"Done."}`),
+			event(3, runner.EventProgress, "Done.", `{"type":"result","result":"Done."}`),
+			event(4, runner.EventCompleted, "", ""),
+		},
+	}
+	s := &sink{}
+	out, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("fix it", nil), s)
+	if err != nil || out.Status != runtime.StatusCompleted {
+		t.Fatalf("Start = %+v, %v", out, err)
+	}
+	if len(s.events) != 1 || s.events[0].typ != "x.apps.plan" {
+		t.Fatalf("events = %+v, want 1 x.apps.plan event", s.events)
+	}
+	var got struct {
+		Steps []dispatch.PlanStep `json:"steps"`
+	}
+	if err := json.Unmarshal(s.events[0].data, &got); err != nil {
+		t.Fatalf("unmarshal plan event: %v", err)
+	}
+	if len(got.Steps) != 2 || got.Steps[0].Content != "Read files" || got.Steps[0].Status != "completed" || got.Steps[1].ActiveForm != "Writing patch" || got.Steps[1].Status != "in_progress" {
+		t.Fatalf("unexpected plan steps: %+v", got.Steps)
+	}
+	if out.Final != "Done." {
+		t.Fatalf("Final = %q, want Done.", out.Final)
 	}
 }

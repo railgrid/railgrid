@@ -452,13 +452,15 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		hostAuth:    launch.Credential.Kind == harness.CredentialAntigravityHost,
 	}
 
-	if _, callErr := procHandle.conn.call(ctx, "initialize", initializeParams(), state.handle); callErr != nil {
+	initResp, callErr := procHandle.conn.call(ctx, "initialize", initializeParams(), state.handle)
+	if callErr != nil {
 		if ctx.Err() != nil {
 			return harness.Result{Phase: "cancelled", SessionID: state.sessionID}, nil
 		}
 		detailed := withStderr(callErr, procHandle.stderr)
 		return state.errorResult(detailed), detailed
 	}
+	nativeSystemPrompt := supportsSystemPromptAppend(initResp.Result)
 
 	// Nothing here tells an MCP tool call's permission prompt from any other
 	// and pre-approves by tool name, so a server that pre-approves only some
@@ -472,6 +474,19 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	sessionParams := map[string]any{
 		"cwd":        launch.Workdir,
 		"mcpServers": mcpServers,
+	}
+	if nativeSystemPrompt {
+		appendText := clarificationSystemPrompt
+		if sys := strings.TrimSpace(launch.SystemPrompt); sys != "" {
+			appendText = sys + "\n\n" + clarificationSystemPrompt
+		}
+		sessionParams["_meta"] = map[string]any{
+			"antigravity": map[string]any{
+				"systemPrompt": map[string]any{
+					"append": appendText,
+				},
+			},
+		}
 	}
 	if launch.SessionID != "" {
 		sessionMethod = "session/resume"
@@ -574,11 +589,19 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}
 	}
 
+	promptText := launch.Instructions
+	if !nativeSystemPrompt {
+		if sys := strings.TrimSpace(launch.SystemPrompt); sys != "" {
+			promptText = "[standing instructions]\n" + sys + "\n\n" + clarificationPreamble + launch.Instructions
+		} else {
+			promptText = clarificationPreamble + launch.Instructions
+		}
+	}
 	promptParams := map[string]any{
 		"sessionId": state.sessionID,
 		"prompt": []map[string]any{{
 			"type": "text",
-			"text": clarificationPreamble + launch.Instructions,
+			"text": promptText,
 		}},
 	}
 	promptResp, callErr := procHandle.conn.callWithCancel(ctx, "session/prompt", promptParams, state.handle, func() {
@@ -857,6 +880,27 @@ func initializeParams() map[string]any {
 			"version": "0.1.0",
 		},
 	}
+}
+
+func supportsSystemPromptAppend(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var resp struct {
+		AgentCapabilities struct {
+			Meta struct {
+				Antigravity struct {
+					SystemPrompt struct {
+						Append bool `json:"append"`
+					} `json:"systemPrompt"`
+				} `json:"antigravity"`
+			} `json:"_meta"`
+		} `json:"agentCapabilities"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return false
+	}
+	return resp.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
 }
 
 func ensureHomeDir(home string) error {

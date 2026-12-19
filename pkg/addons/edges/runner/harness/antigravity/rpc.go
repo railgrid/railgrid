@@ -256,6 +256,11 @@ type antigravitySubagent struct {
 	lastDeltaEmit    time.Time
 	activeMsgID      string
 	msgSeq           int
+	pendingThought   strings.Builder
+	thoughtDirty     bool
+	lastThoughtEmit  time.Time
+	activeThoughtID  string
+	thoughtSeq       int
 }
 
 type runState struct {
@@ -395,6 +400,8 @@ func (s *runState) handleSessionUpdate(raw json.RawMessage) error {
 		})
 	case "tool_call", "tool_call_update":
 		return s.handleToolCallUpdate(kind, params.Update)
+	case "plan":
+		return s.handlePlanUpdate(params.Update)
 	case "usage_update", "token_usage":
 		var u struct {
 			InputTokens  int64 `json:"inputTokens"`
@@ -452,6 +459,102 @@ func (s *runState) flushCommentary() error {
 		TurnID:    s.attemptID,
 		Data:      boundedData(payload),
 	})
+}
+
+func (s *runState) handlePlanUpdate(raw json.RawMessage) error {
+	steps := parseACPPlan(raw)
+	if len(steps) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(map[string]any{
+		"type":  "railgrid.plan",
+		"steps": steps,
+	})
+	if err != nil {
+		return err
+	}
+	return s.emitEvent(harness.Event{
+		Type:      "plan",
+		SessionID: s.sessionID,
+		TurnID:    s.attemptID,
+		Data:      boundedData(data),
+	})
+}
+
+const (
+	maxPlanSteps     = 32
+	maxPlanStepRunes = 200
+)
+
+type acpPlanStep struct {
+	Content    string `json:"content"`
+	ActiveForm string `json:"activeForm,omitempty"`
+	Status     string `json:"status"`
+}
+
+func parseACPPlan(raw json.RawMessage) []acpPlanStep {
+	var payload struct {
+		Entries []struct {
+			Content    string `json:"content"`
+			Title      string `json:"title"`
+			ActiveForm string `json:"activeForm"`
+			Priority   string `json:"priority"`
+			Status     string `json:"status"`
+		} `json:"entries"`
+		Steps []struct {
+			Content    string `json:"content"`
+			Title      string `json:"title"`
+			ActiveForm string `json:"activeForm"`
+			Status     string `json:"status"`
+		} `json:"steps"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return nil
+	}
+	out := make([]acpPlanStep, 0, min(maxPlanSteps, len(payload.Entries)+len(payload.Steps)))
+	add := func(content, title, activeForm, status string) {
+		if len(out) >= maxPlanSteps {
+			return
+		}
+		text := planLabel(firstNonEmpty(content, title))
+		if text == "" {
+			return
+		}
+		out = append(out, acpPlanStep{
+			Content:    text,
+			ActiveForm: planLabel(activeForm),
+			Status:     normalizePlanStatus(status),
+		})
+	}
+	if len(payload.Entries) > 0 {
+		for _, entry := range payload.Entries {
+			add(entry.Content, entry.Title, entry.ActiveForm, entry.Status)
+		}
+		return out
+	}
+	for _, step := range payload.Steps {
+		add(step.Content, step.Title, step.ActiveForm, step.Status)
+	}
+	return out
+}
+
+func normalizePlanStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "completed", "done":
+		return "completed"
+	case "in_progress", "inprogress":
+		return "in_progress"
+	default:
+		return "pending"
+	}
+}
+
+func planLabel(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if utf8.RuneCountInString(s) <= maxPlanStepRunes {
+		return s
+	}
+	return string([]rune(s)[:maxPlanStepRunes-1]) + "…"
 }
 
 func (s *runState) handleToolCallUpdate(kind string, raw json.RawMessage) error {
@@ -578,13 +681,50 @@ func (s *runState) flushSubagentMessage(sub *antigravitySubagent) error {
 	})
 }
 
+func (s *runState) flushSubagentThought(sub *antigravitySubagent) error {
+	if sub == nil || !sub.thoughtDirty || sub.activeThoughtID == "" || sub.pendingThought.Len() == 0 {
+		if sub != nil {
+			sub.thoughtDirty = false
+		}
+		return nil
+	}
+	text := boundedText(sub.pendingThought.String())
+	sub.thoughtDirty = false
+	sub.lastThoughtEmit = time.Now()
+	return s.emitSubagentEvent(harness.SubagentEvent{
+		Action:     harness.SubagentActionReasoning,
+		SubagentID: sub.id,
+		MessageID:  sub.activeThoughtID,
+		Text:       text,
+	})
+}
+
+func (s *runState) resetSubagentThought(sub *antigravitySubagent) error {
+	if sub == nil {
+		return nil
+	}
+	if err := s.flushSubagentThought(sub); err != nil {
+		return err
+	}
+	sub.pendingThought.Reset()
+	sub.activeThoughtID = ""
+	sub.thoughtDirty = false
+	sub.lastThoughtEmit = time.Time{}
+	return nil
+}
+
 func (s *runState) closeSubagentWithLinked(sub *antigravitySubagent, action, text string, inferred bool) error {
 	if sub == nil || sub.closed {
 		return nil
 	}
+	if err := s.flushSubagentThought(sub); err != nil {
+		return err
+	}
 	if err := s.flushSubagentMessage(sub); err != nil {
 		return err
 	}
+	sub.thoughtDirty = false
+	sub.lastThoughtEmit = time.Time{}
 	sub.pendingDirty = false
 	sub.lastDeltaEmit = time.Time{}
 	sub.closed = true
@@ -942,10 +1082,39 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 	}
 	kind := firstNonEmpty(base.SessionUpdate, base.Type)
 	switch kind {
+	case "agent_thought_chunk":
+		text := extractUpdateText(raw)
+		if text == "" {
+			return nil
+		}
+		if sub.activeThoughtID == "" {
+			sub.thoughtSeq++
+			sub.activeThoughtID = fmt.Sprintf("%s-thought-%d", sub.id, sub.thoughtSeq)
+		}
+		if sub.pendingThought.Len() < maxMessageText {
+			sub.pendingThought.WriteString(text)
+		}
+		if antigravitySubagentDeltaInterval <= 0 || sub.lastThoughtEmit.IsZero() || time.Since(sub.lastThoughtEmit) >= antigravitySubagentDeltaInterval {
+			sub.lastThoughtEmit = time.Now()
+			sub.thoughtDirty = false
+			return s.emitSubagentEvent(harness.SubagentEvent{
+				Action:     harness.SubagentActionReasoning,
+				SubagentID: sub.id,
+				MessageID:  sub.activeThoughtID,
+				Text:       boundedText(sub.pendingThought.String()),
+			})
+		}
+		sub.thoughtDirty = true
+		return nil
 	case "agent_message_chunk":
 		text := extractUpdateText(raw)
 		if text == "" {
 			return nil
+		}
+		if sub.activeThoughtID != "" {
+			if err := s.resetSubagentThought(sub); err != nil {
+				return err
+			}
 		}
 		if sub.activeMsgID == "" {
 			sub.msgSeq++
@@ -981,6 +1150,9 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 			return nil
 		}
 		if kind == "tool_call" {
+			if err := s.resetSubagentThought(sub); err != nil {
+				return err
+			}
 			if err := s.flushSubagentMessage(sub); err != nil {
 				return err
 			}
@@ -1348,9 +1520,22 @@ func extractContentBlockObject(raw json.RawMessage, depth int) (string, bool) {
 		Type    string          `json:"type"`
 		Text    string          `json:"text"`
 		Content json.RawMessage `json:"content"`
+		Path    string          `json:"path"`
+		OldText *string         `json:"oldText"`
+		NewText *string         `json:"newText"`
 	}
 	if json.Unmarshal(raw, &blk) != nil {
 		return "", false
+	}
+	if strings.EqualFold(strings.TrimSpace(blk.Type), "diff") {
+		var oldText, newText string
+		if blk.OldText != nil {
+			oldText = *blk.OldText
+		}
+		if blk.NewText != nil {
+			newText = *blk.NewText
+		}
+		return formatUnifiedDiff(blk.Path, oldText, newText), true
 	}
 	if strings.TrimSpace(blk.Text) != "" {
 		return strings.TrimSpace(blk.Text), true
@@ -1370,6 +1555,237 @@ func extractContentBlockObject(raw json.RawMessage, depth int) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+type diffOp struct {
+	tag  byte // ' ', '-', '+'
+	text string
+}
+
+const (
+	diffContextLines = 3
+	diffMaxDPDim     = 600
+	diffMaxDPProduct = 250_000
+)
+
+func formatUnifiedDiff(path, oldText, newText string) string {
+	oldLines := splitDiffLines(oldText)
+	newLines := splitDiffLines(newText)
+	if len(oldLines) == 0 && len(newLines) == 0 {
+		return ""
+	}
+	if len(oldLines) == len(newLines) {
+		same := true
+		for i := range oldLines {
+			if oldLines[i] != newLines[i] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return ""
+		}
+	}
+	cleanPath := strings.TrimSpace(path)
+	if cleanPath == "" {
+		cleanPath = "file"
+	}
+	headerPath := strings.TrimLeft(cleanPath, "/")
+	if headerPath == "" {
+		headerPath = "file"
+	}
+	oldHeader := "--- a/" + headerPath
+	newHeader := "+++ b/" + headerPath
+	if len(oldLines) == 0 {
+		oldHeader = "--- /dev/null"
+	}
+	if len(newLines) == 0 {
+		newHeader = "+++ /dev/null"
+	}
+
+	ops := computeDiffOps(oldLines, newLines)
+	type hunkRange struct{ start, end int }
+	var ranges []hunkRange
+	for i, op := range ops {
+		if op.tag == ' ' {
+			continue
+		}
+		s := max(0, i-diffContextLines)
+		e := min(len(ops), i+diffContextLines+1)
+		if len(ranges) > 0 && s <= ranges[len(ranges)-1].end {
+			ranges[len(ranges)-1].end = e
+		} else {
+			ranges = append(ranges, hunkRange{start: s, end: e})
+		}
+	}
+	if len(ranges) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString(oldHeader)
+	b.WriteByte('\n')
+	b.WriteString(newHeader)
+	oldLine := 1
+	newLine := 1
+	idx := 0
+	for _, r := range ranges {
+		for idx < r.start {
+			if ops[idx].tag != '+' {
+				oldLine++
+			}
+			if ops[idx].tag != '-' {
+				newLine++
+			}
+			idx++
+		}
+		oldCount, newCount := 0, 0
+		for j := r.start; j < r.end; j++ {
+			if ops[j].tag != '+' {
+				oldCount++
+			}
+			if ops[j].tag != '-' {
+				newCount++
+			}
+		}
+		oldStart := oldLine
+		if oldCount == 0 {
+			oldStart = oldLine - 1
+		}
+		newStart := newLine
+		if newCount == 0 {
+			newStart = newLine - 1
+		}
+		fmt.Fprintf(&b, "\n@@ -%d,%d +%d,%d @@", oldStart, oldCount, newStart, newCount)
+		for idx < r.end {
+			op := ops[idx]
+			b.WriteByte('\n')
+			b.WriteByte(op.tag)
+			b.WriteString(op.text)
+			if op.tag != '+' {
+				oldLine++
+			}
+			if op.tag != '-' {
+				newLine++
+			}
+			idx++
+		}
+	}
+	return b.String()
+}
+
+func splitDiffLines(s string) []string {
+	if s == "" {
+		return nil
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+func computeDiffOps(oldLines, newLines []string) []diffOp {
+	n, m := len(oldLines), len(newLines)
+	if n == 0 {
+		ops := make([]diffOp, m)
+		for j, line := range newLines {
+			ops[j] = diffOp{tag: '+', text: line}
+		}
+		return ops
+	}
+	if m == 0 {
+		ops := make([]diffOp, n)
+		for i, line := range oldLines {
+			ops[i] = diffOp{tag: '-', text: line}
+		}
+		return ops
+	}
+	if n > diffMaxDPDim || m > diffMaxDPDim || n*m > diffMaxDPProduct {
+		return computeAffixDiffOps(oldLines, newLines)
+	}
+	// Strip common prefix/suffix first to shrink the LCS DP table.
+	prefix := 0
+	for prefix < n && prefix < m && oldLines[prefix] == newLines[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < n-prefix && suffix < m-prefix && oldLines[n-1-suffix] == newLines[m-1-suffix] {
+		suffix++
+	}
+	midOld := oldLines[prefix : n-suffix]
+	midNew := newLines[prefix : m-suffix]
+	mn, mm := len(midOld), len(midNew)
+	stride := mm + 1
+	dp := make([]int32, (mn+1)*stride)
+	for i := mn - 1; i >= 0; i-- {
+		row := i * stride
+		nextRow := (i + 1) * stride
+		for j := mm - 1; j >= 0; j-- {
+			if midOld[i] == midNew[j] {
+				dp[row+j] = dp[nextRow+j+1] + 1
+			} else if dp[nextRow+j] >= dp[row+j+1] {
+				dp[row+j] = dp[nextRow+j]
+			} else {
+				dp[row+j] = dp[row+j+1]
+			}
+		}
+	}
+	ops := make([]diffOp, 0, n+m)
+	for i := range prefix {
+		ops = append(ops, diffOp{tag: ' ', text: oldLines[i]})
+	}
+	i, j := 0, 0
+	for i < mn && j < mm {
+		switch {
+		case midOld[i] == midNew[j]:
+			ops = append(ops, diffOp{tag: ' ', text: midOld[i]})
+			i++
+			j++
+		case dp[(i+1)*stride+j] >= dp[i*stride+j+1]:
+			ops = append(ops, diffOp{tag: '-', text: midOld[i]})
+			i++
+		default:
+			ops = append(ops, diffOp{tag: '+', text: midNew[j]})
+			j++
+		}
+	}
+	for ; i < mn; i++ {
+		ops = append(ops, diffOp{tag: '-', text: midOld[i]})
+	}
+	for ; j < mm; j++ {
+		ops = append(ops, diffOp{tag: '+', text: midNew[j]})
+	}
+	for k := n - suffix; k < n; k++ {
+		ops = append(ops, diffOp{tag: ' ', text: oldLines[k]})
+	}
+	return ops
+}
+
+func computeAffixDiffOps(oldLines, newLines []string) []diffOp {
+	n, m := len(oldLines), len(newLines)
+	prefix := 0
+	for prefix < n && prefix < m && oldLines[prefix] == newLines[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < n-prefix && suffix < m-prefix && oldLines[n-1-suffix] == newLines[m-1-suffix] {
+		suffix++
+	}
+	ops := make([]diffOp, 0, n+m)
+	for i := range prefix {
+		ops = append(ops, diffOp{tag: ' ', text: oldLines[i]})
+	}
+	for i := prefix; i < n-suffix; i++ {
+		ops = append(ops, diffOp{tag: '-', text: oldLines[i]})
+	}
+	for j := prefix; j < m-suffix; j++ {
+		ops = append(ops, diffOp{tag: '+', text: newLines[j]})
+	}
+	for i := n - suffix; i < n; i++ {
+		ops = append(ops, diffOp{tag: ' ', text: oldLines[i]})
+	}
+	return ops
 }
 
 func extractConversationID(output string, meta map[string]any, rawPayloads ...json.RawMessage) string {
