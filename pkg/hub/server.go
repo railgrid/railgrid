@@ -56,6 +56,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/hub/metering"
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
+	"github.com/railgrid/railgrid/pkg/util/sharedstore"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/extensions"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/management"
@@ -287,6 +288,17 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("creating the app identity key store: %w", err)
 	}
+	var (
+		deviceStore     *sharedstore.Store
+		authDeviceStore authentication.DeviceStore
+	)
+	if s.opts.IDPIssuerURL != "" {
+		deviceStore, err = sharedstore.New(bootstrapper.ControllersConfig(), kcp.HubSystemNamespace, "railgrid-device-login")
+		if err != nil {
+			return fmt.Errorf("creating shared device login store: %w", err)
+		}
+		authDeviceStore = deviceStore
+	}
 	// The hub's keys (Railgrid Auth's, and the one Tokens are marked with)
 	// are created here, before anything reads them: the first replica to
 	// start writes fresh keys and every other one finds them. The leader
@@ -326,6 +338,7 @@ func (s *Server) Run(ctx context.Context) error {
 		DisableTokenLogin: s.opts.DisableTokenLogin,
 		TrustedProxies:    trustedProxies,
 		DevMode:           s.opts.DevMode,
+		DeviceStore:       authDeviceStore,
 		// A person signed in to the console signed in to a private app; the
 		// infrastructure add-on, which runs the apps, asks for its browser
 		// sign-ins.
@@ -535,6 +548,13 @@ func (s *Server) Run(ctx context.Context) error {
 			"management":                  managementMgr,
 		}
 		var wg sync.WaitGroup
+		if deviceStore != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sharedstore.RunGC(ctx, 5*time.Minute, deviceStore)
+			}()
+		}
 		for name, mgr := range managers {
 			wg.Add(1)
 			go func() {

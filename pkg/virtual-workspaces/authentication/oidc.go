@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -40,6 +41,7 @@ import (
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/util/identity"
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
+	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 )
 
 // Handler provides OAuth2/OIDC authentication endpoints.
@@ -50,10 +52,15 @@ type Handler struct {
 	railgridClient tenancyclient.TenantsV1alpha1Interface
 	// hubExternalURL is the hub's public address, the origin a console
 	// callback must be on; apiURL is kcp's, what kubeconfigs point at.
-	hubExternalURL string
-	apiURL         string
-	devMode        bool
-	logger         klog.Logger
+	hubExternalURL           string
+	apiURL                   string
+	devMode                  bool
+	logger                   klog.Logger
+	trustedProxies           []netip.Prefix
+	deviceStore              DeviceStore
+	deviceLimiter            *ratelimit.IPRateLimiter
+	deviceStartLimiter       *ratelimit.IPRateLimiter
+	deviceGlobalStartLimiter *ratelimit.IPRateLimiter
 }
 
 // NewHandler creates a new OIDC auth handler.
@@ -255,15 +262,40 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	stateParam := r.URL.Query().Get("state")
 	var authCode tenancyv1alpha1.AuthCode
-	// Decode the state to get the browser callback URL.
-	stateJSON, err := base64.URLEncoding.DecodeString(stateParam)
-	if err != nil {
-		http.Error(w, "invalid state parameter", http.StatusBadRequest)
-		return
-	}
-	if err := json.Unmarshal(stateJSON, &authCode); err != nil {
-		http.Error(w, "invalid state payload", http.StatusBadRequest)
-		return
+	var device deviceRequest
+	var deviceFinished bool
+	isDevice := strings.HasPrefix(stateParam, deviceStatePrefix)
+	if isDevice {
+		state, ok := h.takeDeviceBrowserState(w, r, stateParam)
+		if !ok {
+			return
+		}
+		device = state.deviceRequest
+		defer func() {
+			if !deviceFinished {
+				h.recordDeviceLoginFailure(ctx, device)
+			}
+		}()
+		if oauthErr := r.URL.Query().Get("error"); oauthErr != "" {
+			errCode := "server_error"
+			if oauthErr == "access_denied" {
+				errCode = "access_denied"
+			}
+			deviceFinished = h.completeDeviceLogin(w, r, device, deviceResult{Error: errCode})
+			return
+		}
+		authCode.CodeVerifier = state.Verifier
+	} else {
+		// Decode the state to get the browser callback URL.
+		stateJSON, err := base64.URLEncoding.DecodeString(stateParam)
+		if err != nil {
+			http.Error(w, "invalid state parameter", http.StatusBadRequest)
+			return
+		}
+		if err := json.Unmarshal(stateJSON, &authCode); err != nil {
+			http.Error(w, "invalid state payload", http.StatusBadRequest)
+			return
+		}
 	}
 	if code == "" {
 		http.Error(w, "missing authorization code", http.StatusBadRequest)
@@ -366,6 +398,10 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		IssuerURL:    h.oidcConfig.IssuerURL,
 		ClientID:     h.oidcConfig.ClientID,
 	}
+	if isDevice {
+		deviceFinished = h.completeDeviceLogin(w, r, device, deviceResult{LoginResponse: resp})
+		return
+	}
 	respJSON, err := json.Marshal(resp)
 	if err != nil {
 		http.Error(w, "failed to encode response", http.StatusInternalServerError)
@@ -412,6 +448,21 @@ func (h *Handler) clearPortalOnboardingPending(ctx context.Context, userID strin
 func (h *Handler) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc(PathAuthorize, h.HandleAuthorize).Methods(http.MethodGet)
 	router.HandleFunc(PathCallback, h.HandleCallback).Methods(http.MethodGet)
+	if h.deviceLoginEnabled() {
+		h.registerDeviceLoginLimits()
+		sameOrigin := http.NewCrossOriginProtection()
+		router.Handle(PathDeviceStart, sameOrigin.Handler(h.deviceRateLimitMiddleware(h.deviceStartLimiter, h.deviceGlobalStartLimiter, h.startDeviceLogin))).Methods(http.MethodPost)
+		router.HandleFunc(PathDeviceVerify, h.showDeviceCodePage).Methods(http.MethodGet)
+		router.Handle(PathDeviceVerify, sameOrigin.Handler(h.deviceRateLimitMiddleware(h.deviceLimiter, nil, h.approveDeviceLogin))).Methods(http.MethodPost)
+		router.Handle(PathDevicePoll, sameOrigin.Handler(h.deviceRateLimitMiddleware(h.deviceLimiter, nil, h.pollDeviceLogin))).Methods(http.MethodPost)
+		router.Handle(PathDeviceAck, sameOrigin.Handler(h.deviceRateLimitMiddleware(h.deviceLimiter, nil, h.ackDeviceLogin))).Methods(http.MethodPost)
+	}
+}
+
+// SetTrustedProxies tells the handler which connection peers are reverse
+// proxies whose X-Forwarded-For may be believed.
+func (h *Handler) SetTrustedProxies(prefixes []netip.Prefix) {
+	h.trustedProxies = prefixes
 }
 
 // oidcIdentity is the part of a verified ID token that seedUser binds to a

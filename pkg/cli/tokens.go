@@ -107,15 +107,19 @@ func loadTokens(server string) (*tokens, error) {
 // saveTokens replaces the file in one step, so another command reading it
 // meanwhile sees the old tokens or the new ones.
 func saveTokens(server string, t *tokens) error {
+	raw, err := json.Marshal(t)
+	if err != nil {
+		return err
+	}
+	return writeTokensFile(server, raw)
+}
+
+func writeTokensFile(server string, raw []byte) error {
 	file, err := tokensFile(server)
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(t)
-	if err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(file), ".session-*")
@@ -135,6 +139,35 @@ func saveTokens(server string, t *tokens) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), file)
+}
+
+func snapshotTokens(server string) ([]byte, bool, error) {
+	file, err := tokensFile(server)
+	if err != nil {
+		return nil, false, err
+	}
+	raw, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return raw, true, nil
+}
+
+func restoreTokens(server string, raw []byte, existed bool) error {
+	if existed {
+		return writeTokensFile(server, raw)
+	}
+	file, err := tokensFile(server)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // currentToken returns an ID token that is good for a while, fetching a new
