@@ -21,15 +21,8 @@ let releasePromise: Promise<string | undefined> | null = null
 
 export function loadConsoleRelease(): Promise<string | undefined> {
   if (!releasePromise) {
-    releasePromise = fetch('/config.json', { signal: AbortSignal.timeout(2000) })
-      .then(async (res) => {
-        if (!res.ok) {
-          releasePromise = null
-          return undefined
-        }
-        const cfg = await res.json() as ConsoleConfig
-        return typeof cfg.release === 'string' && cfg.release.trim() ? cfg.release.trim() : undefined
-      })
+    releasePromise = fetchConsoleConfig()
+      .then(cfg => (typeof cfg.release === 'string' && cfg.release.trim() ? cfg.release.trim() : undefined))
       .catch(() => {
         releasePromise = null
         return undefined

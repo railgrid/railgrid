@@ -429,8 +429,86 @@ func TestResolveWorkspaceRejectsInvalidIdentifiersAndEmptyKey(t *testing.T) {
 	if _, err := db.ResolveWorkspace(t.Context(), "share_index", "k;drop", "w", "abc"); err == nil {
 		t.Fatal("expected invalid key column identifier to be rejected")
 	}
+	if _, err := db.ResolveWorkspace(t.Context(), "share_index", "k", database.WorkspaceColumn, "abc"); err == nil {
+		t.Fatalf("expected %q workspace column to be rejected", database.WorkspaceColumn)
+	}
 	if _, err := db.ResolveWorkspace(t.Context(), "share_index", "k", "w", "   "); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("empty key err = %v, want sql.ErrNoRows", err)
+	}
+}
+
+func TestResolveWorkspaceRoundTripAndForget(t *testing.T) {
+	migrations := fstest.MapFS{
+		"0001_create_shares.sql": {Data: []byte(`
+CREATE TABLE shares (
+	workspace text NOT NULL,
+	token_hash text NOT NULL,
+	PRIMARY KEY (workspace, token_hash)
+);
+
+CREATE TABLE share_index (
+	token_hash text PRIMARY KEY,
+	target_workspace text NOT NULL
+);
+
+CREATE FUNCTION sync_share_index() RETURNS trigger AS $$
+BEGIN
+	IF TG_OP = 'DELETE' THEN
+		DELETE FROM share_index WHERE token_hash = OLD.token_hash;
+		RETURN OLD;
+	END IF;
+	IF TG_OP = 'UPDATE' AND OLD.token_hash IS DISTINCT FROM NEW.token_hash THEN
+		DELETE FROM share_index WHERE token_hash = OLD.token_hash;
+	END IF;
+	INSERT INTO share_index (token_hash, target_workspace)
+	VALUES (NEW.token_hash, NEW.workspace)
+	ON CONFLICT (token_hash) DO UPDATE SET target_workspace = EXCLUDED.target_workspace;
+	RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_share_index
+	AFTER INSERT OR UPDATE OR DELETE ON shares
+	FOR EACH ROW EXECUTE FUNCTION sync_share_index();
+`)},
+	}
+
+	url := databasetest.URLAs(t, "addon")
+	ctx := t.Context()
+	db, err := database.Open(ctx, database.Options{URL: url, Migrations: migrations})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Workspace("team-a").Exec(ctx, `INSERT INTO shares (workspace, token_hash) VALUES ($1, $2)`, "hash-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Workspace("team-b").Exec(ctx, `INSERT INTO shares (workspace, token_hash) VALUES ($1, $2)`, "hash-b"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := db.ResolveWorkspace(ctx, "share_index", "token_hash", "target_workspace", "hash-a"); err != nil || got != "team-a" {
+		t.Fatalf("ResolveWorkspace(hash-a) = %q, %v; want team-a, nil", got, err)
+	}
+	if got, err := db.ResolveWorkspace(ctx, "share_index", "token_hash", "target_workspace", "hash-b"); err != nil || got != "team-b" {
+		t.Fatalf("ResolveWorkspace(hash-b) = %q, %v; want team-b, nil", got, err)
+	}
+	if _, err := db.ResolveWorkspace(ctx, "share_index", "token_hash", "target_workspace", "missing"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("ResolveWorkspace(missing) err = %v, want sql.ErrNoRows", err)
+	}
+	if _, err := db.ResolveWorkspace(ctx, "shares", "token_hash", database.WorkspaceColumn, "hash-a"); err == nil {
+		t.Fatalf("expected ResolveWorkspace on RLS-scoped column %q to return an error", database.WorkspaceColumn)
+	}
+
+	if err := db.Workspace("team-a").Forget(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ResolveWorkspace(ctx, "share_index", "token_hash", "target_workspace", "hash-a"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("ResolveWorkspace(hash-a) after Forget err = %v, want sql.ErrNoRows", err)
+	}
+	if got, err := db.ResolveWorkspace(ctx, "share_index", "token_hash", "target_workspace", "hash-b"); err != nil || got != "team-b" {
+		t.Fatalf("ResolveWorkspace(hash-b) after team-a Forget = %q, %v; want team-b, nil", got, err)
 	}
 }
 
