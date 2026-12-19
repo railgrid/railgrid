@@ -174,8 +174,12 @@ type sink struct {
 	onAbort     func()
 }
 
-func (s *sink) Delta(text string)     { s.mu.Lock(); s.deltas = append(s.deltas, text); s.mu.Unlock() }
-func (s *sink) Reasoning(text string) { s.mu.Lock(); s.reasoning = append(s.reasoning, text); s.mu.Unlock() }
+func (s *sink) Delta(text string) { s.mu.Lock(); s.deltas = append(s.deltas, text); s.mu.Unlock() }
+func (s *sink) Reasoning(text string) {
+	s.mu.Lock()
+	s.reasoning = append(s.reasoning, text)
+	s.mu.Unlock()
+}
 func (s *sink) AssistantMessage(_ context.Context, m runtime.AssistantMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
