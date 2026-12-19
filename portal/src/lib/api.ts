@@ -17,6 +17,27 @@ export async function fetchConsoleConfig(): Promise<ConsoleConfig> {
   return res.json()
 }
 
+let releasePromise: Promise<string | undefined> | null = null
+
+export function loadConsoleRelease(): Promise<string | undefined> {
+  if (!releasePromise) {
+    releasePromise = fetch('/config.json', { signal: AbortSignal.timeout(2000) })
+      .then(async (res) => {
+        if (!res.ok) {
+          releasePromise = null
+          return undefined
+        }
+        const cfg = await res.json() as ConsoleConfig
+        return typeof cfg.release === 'string' && cfg.release.trim() ? cfg.release.trim() : undefined
+      })
+      .catch(() => {
+        releasePromise = null
+        return undefined
+      })
+  }
+  return releasePromise
+}
+
 // The sign-in API is kcp's address, like every /services path.
 export async function fetchAuthConfig(): Promise<AuthConfigResponse> {
   const res = await fetch(apiUrl(API_PATHS.authConfig), { signal: AbortSignal.timeout(8000) })

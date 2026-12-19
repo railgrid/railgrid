@@ -3,8 +3,8 @@
   Uses relative imports only so vendored add-on copies stay self-contained.
 -->
 <script setup lang="ts">
-import { nextTick, ref, useId, watch } from 'vue'
-import { AlertTriangle, Check, Copy, ExternalLink, Globe, Info, Loader2, Lock, Users, X } from 'lucide-vue-next'
+import { computed, nextTick, ref, useId, watch } from 'vue'
+import { AlertTriangle, Check, Copy, ExternalLink, Globe, Info, Loader2, Lock, RotateCw, Users, X } from 'lucide-vue-next'
 import ModalDialog from './ModalDialog.vue'
 import { useClipboardFeedback } from './useClipboardFeedback'
 import {
@@ -26,7 +26,10 @@ const props = withDefaults(defineProps<{
   accessSummary?: ShareAccessSummary | null
   accessOptions?: ShareAccessOption[]
   selectedAccess?: string
+  loading?: boolean
   accessBusy?: boolean
+  accessBusyLabel?: string
+  resetBusy?: boolean
   accessError?: string
   notice?: ShareNotice | null
   footerStatus?: ShareFooterStatus | null
@@ -40,7 +43,10 @@ const props = withDefaults(defineProps<{
   accessSummary: null,
   accessOptions: () => [],
   selectedAccess: '',
+  loading: false,
   accessBusy: false,
+  accessBusyLabel: 'Saving…',
+  resetBusy: false,
   accessError: '',
   notice: null,
   footerStatus: null,
@@ -52,11 +58,13 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   close: []
   'select-access': [value: string]
+  'reset-link': [link: ShareDialogLink]
   copied: [link: ShareDialogLink]
 }>()
 
 const instanceId = useId()
 const pendingOptionValue = ref<string | null>(null)
+const pendingResetLinkId = ref<string | null>(null)
 const focusedLinkId = ref<string | null>(null)
 const liveAnnouncement = ref('')
 const radioGroupRef = ref<HTMLElement | null>(null)
@@ -77,6 +85,7 @@ function iconComponent(name?: ShareIconName) {
 watch(() => props.open, (isOpen) => {
   if (!isOpen) {
     pendingOptionValue.value = null
+    pendingResetLinkId.value = null
     focusedLinkId.value = null
     liveAnnouncement.value = ''
   }
@@ -84,6 +93,11 @@ watch(() => props.open, (isOpen) => {
 
 watch(() => props.selectedAccess, () => {
   pendingOptionValue.value = null
+  pendingResetLinkId.value = null
+})
+
+watch(() => props.links.map(l => `${l.id}:${l.url}`).join('|'), () => {
+  pendingResetLinkId.value = null
 })
 
 function inputIdFor(linkId: string): string {
@@ -117,7 +131,7 @@ function announce(message: string): void {
 }
 
 async function copyLink(link: ShareDialogLink): Promise<void> {
-  if (link.copyDisabled || pendingField.value !== null) return
+  if (link.copyDisabled || pendingField.value !== null || (Boolean(link.resettable) && isBusy.value)) return
   const ok = await copy(
     link.url,
     link.id,
@@ -137,8 +151,11 @@ function pendingOption(): ShareAccessOption | undefined {
   return props.accessOptions.find(opt => opt.value === pendingOptionValue.value)
 }
 
+const isBusy = computed(() => props.accessBusy || props.resetBusy)
+const controlsLocked = computed(() => isBusy.value || props.loading)
+
 function onSelectOption(option: ShareAccessOption): void {
-  if (props.accessBusy) return
+  if (controlsLocked.value) return
   if (option.value === props.selectedAccess) {
     pendingOptionValue.value = null
     return
@@ -156,8 +173,22 @@ function cancelPending(): void {
 }
 
 function confirmPending(): void {
-  if (props.accessBusy || !pendingOptionValue.value) return
+  if (controlsLocked.value || !pendingOptionValue.value) return
   emit('select-access', pendingOptionValue.value)
+}
+
+function requestResetLink(link: ShareDialogLink): void {
+  if (controlsLocked.value || !link.resettable) return
+  pendingResetLinkId.value = pendingResetLinkId.value === link.id ? null : link.id
+}
+
+function cancelResetLink(): void {
+  pendingResetLinkId.value = null
+}
+
+function confirmResetLink(link: ShareDialogLink): void {
+  if (controlsLocked.value) return
+  emit('reset-link', link)
 }
 
 // Arrow keys move focus between radios WITHOUT auto-mutating access/security scope.
@@ -181,7 +212,7 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
     size="md"
     panel-class="k-modal--share"
     :title="title"
-    :busy="accessBusy"
+    :busy="isBusy"
     @close="emit('close')"
   >
     <template #header-extra>
@@ -189,7 +220,7 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
         type="button"
         class="k-icon-action k-icon-action--quiet"
         aria-label="Close share dialog"
-        :disabled="accessBusy"
+        :disabled="isBusy"
         @click="emit('close')"
       >
         <X :size="16" :stroke-width="1.75" aria-hidden="true" />
@@ -221,7 +252,20 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
                 <span>{{ link.label }}</span>
                 <span v-if="link.tag" class="k-share-tag" :class="`k-share-tag--${link.tagTone || 'accent'}`">{{ link.tag }}</span>
               </label>
-              <span v-if="link.subtext">{{ link.subtext }}</span>
+              <div class="k-share-link__meta-right">
+                <span v-if="link.subtext">{{ link.subtext }}</span>
+                <button
+                  v-if="link.resettable"
+                  type="button"
+                  class="k-share-link__action"
+                  :disabled="controlsLocked"
+                  :aria-expanded="pendingResetLinkId === link.id"
+                  @click="requestResetLink(link)"
+                >
+                  <RotateCw :size="12" :stroke-width="1.85" aria-hidden="true" />
+                  <span>{{ link.resetLabel || 'Reset link' }}</span>
+                </button>
+              </div>
             </div>
 
             <div class="k-share-well">
@@ -235,11 +279,10 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
                 :title="link.url"
                 :aria-label="`${link.label}: ${link.url}`"
                 @focus="onInputFocus(link.id, $event)"
-                @click="onInputFocus(link.id, $event)"
                 @blur="onInputBlur(link.id)"
               />
               <a
-                v-if="link.openable !== false"
+                v-if="link.openable !== false && !(Boolean(link.resettable) && isBusy)"
                 class="k-share-well__open"
                 :href="link.url"
                 target="_blank"
@@ -253,7 +296,7 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
                 type="button"
                 class="k-share-well__copy"
                 :class="{ 'is-copied': copiedField === link.id }"
-                :disabled="link.copyDisabled || pendingField !== null"
+                :disabled="link.copyDisabled || pendingField !== null || (Boolean(link.resettable) && isBusy)"
                 :aria-busy="pendingField === link.id || undefined"
                 :title="link.copyDisabled ? 'Copy unavailable' : undefined"
                 @click="copyLink(link)"
@@ -268,6 +311,27 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
               <AlertTriangle :size="14" :stroke-width="1.75" aria-hidden="true" />
               <span>{{ clipboardErrors[link.id] }}</span>
             </p>
+
+            <div
+              v-if="link.resettable && pendingResetLinkId === link.id"
+              class="k-share-confirm"
+              role="region"
+              :aria-label="link.resetConfirmLabel || 'Reset link'"
+            >
+              <div class="k-share-confirm__text">
+                <AlertTriangle :size="15" :stroke-width="1.75" aria-hidden="true" />
+                <span>{{ link.resetConfirmMessage || 'Generate a new public link? The current link will stop working immediately.' }}</span>
+              </div>
+              <div class="k-share-confirm__actions">
+                <button type="button" class="k-btn k-btn--ghost" :disabled="isBusy" @click="cancelResetLink">
+                  Cancel
+                </button>
+                <button type="button" class="k-btn k-share-confirm__btn" :disabled="isBusy" @click="confirmResetLink(link)">
+                  <Loader2 v-if="resetBusy" class="k-spin" :size="14" :stroke-width="2" aria-hidden="true" />
+                  <span>{{ resetBusy ? 'Resetting…' : (link.resetConfirmLabel || 'Reset link') }}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -284,7 +348,7 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
           <span>{{ accessHeading }}</span>
           <span v-if="accessBusy" class="k-share-section__meta">
             <Loader2 class="k-spin" :size="14" :stroke-width="2" aria-hidden="true" />
-            Saving…
+            {{ accessBusyLabel }}
           </span>
         </div>
 
@@ -300,7 +364,7 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
               'is-pending': pendingOptionValue === option.value && option.value !== selectedAccess,
             }"
             :aria-checked="option.value === selectedAccess ? 'true' : 'false'"
-            :disabled="accessBusy"
+            :disabled="controlsLocked"
             @click="onSelectOption(option)"
             @keydown="onRadioKeydown($event, index)"
           >
@@ -322,20 +386,20 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
           </div>
           <p v-if="pendingOption()?.confirm?.extra" class="k-share-confirm__extra">{{ pendingOption()?.confirm?.extra }}</p>
           <div class="k-share-confirm__actions">
-            <button type="button" class="k-btn k-btn--ghost" :disabled="accessBusy" @click="cancelPending">
+            <button type="button" class="k-btn k-btn--ghost" :disabled="isBusy" @click="cancelPending">
               {{ pendingOption()?.confirm?.cancelLabel || 'Cancel' }}
             </button>
-            <button type="button" class="k-btn k-share-confirm__btn" :disabled="accessBusy" @click="confirmPending">
+            <button type="button" class="k-btn k-share-confirm__btn" :disabled="isBusy" @click="confirmPending">
               <Loader2 v-if="accessBusy" class="k-spin" :size="14" :stroke-width="2" aria-hidden="true" />
               <span>{{ accessBusy ? 'Updating…' : pendingOption()?.confirm?.confirmLabel }}</span>
             </button>
           </div>
         </div>
+      </div>
 
-        <div v-if="accessError" class="k-share-notice k-share-notice--danger" role="alert">
-          <AlertTriangle :size="15" :stroke-width="1.75" aria-hidden="true" />
-          <span>{{ accessError }}</span>
-        </div>
+      <div v-if="accessError" class="k-share-notice k-share-notice--danger" role="alert">
+        <AlertTriangle :size="15" :stroke-width="1.75" aria-hidden="true" />
+        <span>{{ accessError }}</span>
       </div>
 
       <span class="k-share-sr-only" role="status" aria-live="polite">{{ liveAnnouncement }}</span>
@@ -343,12 +407,13 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
 
     <template #footer>
       <div v-if="footerStatus" class="k-share-foot-status" :class="{ 'is-warning': footerStatus.tone === 'warning' }">
-        <component :is="iconComponent(footerStatus.icon)" :size="15" :stroke-width="1.75" aria-hidden="true" />
+        <Loader2 v-if="loading" class="k-spin" :size="15" :stroke-width="2" aria-hidden="true" />
+        <component v-else :is="iconComponent(footerStatus.icon)" :size="15" :stroke-width="1.75" aria-hidden="true" />
         <span>{{ footerStatus.text }}</span>
         <span v-if="footerStatus.tag" class="k-share-tag" :class="`k-share-tag--${footerStatus.tagTone || 'warning'}`">{{ footerStatus.tag }}</span>
       </div>
       <span v-else />
-      <button type="button" class="k-btn k-btn--ghost" :disabled="accessBusy" @click="emit('close')">
+      <button type="button" class="k-btn k-btn--ghost" :disabled="isBusy" @click="emit('close')">
         {{ doneLabel }}
       </button>
     </template>
