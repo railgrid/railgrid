@@ -8,7 +8,9 @@ const maxInt64 = (1n << 63n) - 1n
 const descriptors = new Set(['@yearly', '@annually', '@monthly', '@weekly', '@daily', '@midnight', '@hourly'])
 // Go looks up zone names case-sensitively, including IANA aliases. Refresh this
 // list from the Go toolchain with unzip -Z1 "$(go env GOROOT)/lib/time/zoneinfo.zip" | LC_ALL=C sort.
-const timeZones = new Set(['Local', ...timeZoneNames.trim().split('\n')])
+const bundledTimeZones = timeZoneNames.trim().split('\n').map(zone => zone.trim()).filter(Boolean)
+export const ALL_TIME_ZONES: readonly string[] = bundledTimeZones
+const timeZones = new Set(['Local', ...bundledTimeZones])
 const durationUnits: Record<string, bigint> = {
   ns: 1n, us: 1_000n, 'µs': 1_000n, 'μs': 1_000n, ms: 1_000_000n,
   s: 1_000_000_000n, m: 60_000_000_000n, h: 3_600_000_000_000n,

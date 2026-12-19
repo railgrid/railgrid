@@ -2513,6 +2513,627 @@ railgrid-addon-agents .agents-automation-dialog__error {
   }
 }
 
+/* --- Redesigned schedule creation modal & visual builder --- */
+railgrid-addon-agents .agents-schedule-dialog {
+  width: min(560px, 100%);
+  max-height: min(780px, calc(100dvh - 40px));
+}
+railgrid-addon-agents .agents-schedule-dialog .k-modal__foot {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+railgrid-addon-agents .agents-sched-dialog__error {
+  max-block-size: 20dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+railgrid-addon-agents .agents-sched-dialog__foot-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+railgrid-addon-agents .agents-sched-dialog__foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+railgrid-addon-agents .agents-sched-footer-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+railgrid-addon-agents .agents-sched-footer-agent code {
+  font-family: var(--agents-mono);
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-sched-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--color-success);
+  flex: none;
+}
+
+railgrid-addon-agents form.agents-sched-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+}
+railgrid-addon-agents .agents-sched-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+/* Single crisp focus border + soft glow inside the schedule form, fixing the
+ * double concentric border+outline ring from base .k-input:focus. */
+railgrid-addon-agents .agents-sched-form :is(input, textarea, select).k-input {
+  background: var(--color-surface-raised);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+railgrid-addon-agents .agents-sched-form :is(input[type="time"], input[type="date"]).k-input {
+  color-scheme: dark;
+}
+html.light railgrid-addon-agents .agents-sched-form :is(input[type="time"], input[type="date"]).k-input {
+  color-scheme: light;
+}
+railgrid-addon-agents .agents-sched-form :is(input, textarea, select).k-input:hover:not(:disabled):not(:focus) {
+  border-color: color-mix(in srgb, var(--color-text-secondary) 40%, var(--color-border-default));
+}
+railgrid-addon-agents .agents-sched-form :is(input, textarea, select).k-input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-subtle);
+}
+railgrid-addon-agents .agents-sched-form :is(input, textarea, select).k-input[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+railgrid-addon-agents .agents-sched-form :is(input, textarea, select).k-input[aria-invalid="true"]:focus {
+  outline: none;
+  border-color: var(--color-danger);
+  box-shadow: 0 0 0 3px var(--color-danger-subtle);
+}
+
+railgrid-addon-agents .agents-sched-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+railgrid-addon-agents .agents-sched-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+railgrid-addon-agents .agents-sched-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-sched-sublabel {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  min-width: 0;
+}
+railgrid-addon-agents .agents-sched-sublabel-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-sched-req {
+  color: var(--color-danger);
+}
+railgrid-addon-agents .agents-sched-slug-badge {
+  font-size: 12px;
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: 400;
+  padding: 2px 7px;
+}
+railgrid-addon-agents .agents-sched-slug-badge strong {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+/* Type segmented cards */
+railgrid-addon-agents .agents-sched-type-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+railgrid-addon-agents .agents-sched-type-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 11px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+railgrid-addon-agents .agents-sched-type-card:hover:not(:disabled):not([aria-checked="true"]) {
+  background: var(--color-surface-overlay);
+  border-color: color-mix(in srgb, var(--color-text-secondary) 40%, var(--color-border-default));
+}
+railgrid-addon-agents .agents-sched-type-card[aria-checked="true"] {
+  background: var(--color-accent-subtle);
+  border-color: var(--color-accent);
+  box-shadow: inset 0 0 0 0.5px var(--color-accent);
+}
+railgrid-addon-agents .agents-sched-type-card:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--color-accent-subtle), 0 0 0 1px var(--color-accent);
+}
+railgrid-addon-agents .agents-sched-type-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+railgrid-addon-agents .agents-sched-type-card__head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+railgrid-addon-agents .agents-sched-type-card__head svg {
+  flex: none;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-sched-type-card[aria-checked="true"] .agents-sched-type-card__head svg {
+  color: var(--color-accent);
+}
+railgrid-addon-agents .agents-sched-type-card__desc {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--color-text-secondary);
+}
+
+/* When section */
+railgrid-addon-agents .agents-sched-when {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-block-start: 2px;
+}
+railgrid-addon-agents .agents-sched-when__section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+railgrid-addon-agents .agents-sched-cadence {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 4px;
+  background: var(--color-surface-overlay);
+  border: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-agents .agents-sched-cadence__btn {
+  border-radius: 3px;
+  padding: 5px 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+railgrid-addon-agents .agents-sched-cadence__btn:hover:not(:disabled):not([aria-pressed="true"]) {
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-sched-cadence__btn[aria-pressed="true"] {
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+  font-weight: 600;
+  border-color: var(--color-border-default);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-surface) 18%, transparent);
+}
+railgrid-addon-agents .agents-sched-cadence__btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-accent);
+}
+railgrid-addon-agents .agents-sched-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+railgrid-addon-agents .agents-sched-select-sm {
+  width: min(11rem, 100%);
+  font-variant-numeric: tabular-nums;
+}
+railgrid-addon-agents .agents-sched-time-input {
+  width: 8.5rem;
+  font-variant-numeric: tabular-nums;
+}
+railgrid-addon-agents .agents-sched-weekly {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+railgrid-addon-agents .agents-sched-weekly__time {
+  flex: none;
+}
+railgrid-addon-agents .agents-sched-weekly__days {
+  display: flex;
+  flex: 1 1 17rem;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+railgrid-addon-agents .agents-sched-quick-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+railgrid-addon-agents .agents-sched-link {
+  font-size: 12px;
+  padding: 0 2px;
+  text-decoration: none;
+}
+railgrid-addon-agents .agents-sched-link:hover {
+  text-decoration: underline;
+}
+railgrid-addon-agents .agents-sched-dot-sep {
+  font-size: 12px;
+  color: var(--color-border-default);
+}
+railgrid-addon-agents .agents-sched-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+railgrid-addon-agents .agents-sched-day-btn {
+  height: 32px;
+  min-width: 38px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+railgrid-addon-agents .agents-sched-day-btn:hover:not(:disabled):not([aria-pressed="true"]) {
+  background: var(--color-surface-overlay);
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-sched-day-btn[aria-pressed="true"] {
+  background: var(--color-accent-subtle);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+railgrid-addon-agents .agents-sched-day-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--color-accent-subtle);
+}
+
+/* Raw cron & field guide chips */
+railgrid-addon-agents .agents-sched-cron {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+railgrid-addon-agents .agents-sched-cron-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+railgrid-addon-agents .agents-sched-cron-chips .k-badge {
+  font-size: 12px;
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: 500;
+  padding: 2px 6px;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-sched-cron-chips em {
+  font-style: normal;
+  opacity: 0.65;
+}
+railgrid-addon-agents .agents-sched-cron-chips__alt {
+  margin-inline-start: auto;
+}
+railgrid-addon-agents .agents-sched-cron-chips__alt code {
+  font-family: var(--agents-mono);
+  font-size: 12px;
+}
+
+/* One-time (wakeup) controls */
+railgrid-addon-agents .agents-sched-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+railgrid-addon-agents .agents-sched-preset-chip {
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+railgrid-addon-agents .agents-sched-preset-chip:hover:not(:disabled) {
+  background: var(--color-surface-overlay);
+  border-color: var(--color-accent);
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-sched-preset-chip:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--color-accent-subtle);
+}
+railgrid-addon-agents .agents-sched-wakeup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+/* Time zone combobox */
+railgrid-addon-agents .agents-sched-tz {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+railgrid-addon-agents .agents-sched-tz__control {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+railgrid-addon-agents .agents-sched-tz__input {
+  padding-inline-end: 58px;
+}
+railgrid-addon-agents .agents-sched-tz__clear,
+railgrid-addon-agents .agents-sched-tz__toggle {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  flex-basis: 24px;
+  padding: 0;
+}
+railgrid-addon-agents .agents-sched-tz__clear {
+  inset-inline-end: 30px;
+}
+railgrid-addon-agents .agents-sched-tz__toggle {
+  inset-inline-end: 6px;
+}
+railgrid-addon-agents .agents-sched-tz__menu {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline: 0;
+  max-height: 208px;
+  overflow-y: auto;
+  z-index: 40;
+}
+railgrid-addon-agents .agents-sched-tz__option {
+  justify-content: space-between;
+  gap: 10px;
+}
+railgrid-addon-agents .agents-sched-tz__option.is-highlighted:not(.is-selected) {
+  background: var(--color-surface-overlay);
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-sched-tz__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+railgrid-addon-agents .agents-sched-tz__offset {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+}
+railgrid-addon-agents .agents-sched-tz__empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* Precision readout strip */
+railgrid-addon-agents .agents-sched-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-overlay);
+}
+railgrid-addon-agents .agents-sched-readout__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 16rem;
+}
+railgrid-addon-agents .agents-sched-readout__summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-sched-readout__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex: none;
+}
+railgrid-addon-agents .agents-sched-readout__dot.is-ok {
+  background: var(--color-success);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--color-success) 55%, transparent);
+  animation: agents-sched-pulse 2.4s ease-in-out infinite;
+}
+railgrid-addon-agents .agents-sched-readout__dot.is-warn {
+  background: var(--color-warning);
+}
+railgrid-addon-agents .agents-sched-readout__dot.is-error {
+  background: var(--color-danger);
+}
+@keyframes agents-sched-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+railgrid-addon-agents .agents-sched-readout__next {
+  padding-inline-start: 14px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-sched-expr-badge {
+  flex: none;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  padding: 2px 7px;
+  background: var(--color-accent-subtle);
+  border-color: color-mix(in srgb, var(--color-accent) 32%, transparent);
+  color: var(--color-accent);
+  cursor: pointer;
+}
+railgrid-addon-agents .agents-sched-expr-badge:hover:not(:disabled) {
+  opacity: 0.85;
+}
+railgrid-addon-agents .agents-sched-expr-badge:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--color-accent-subtle), 0 0 0 1px var(--color-accent);
+}
+railgrid-addon-agents .agents-sched-expr-badge--static {
+  cursor: default;
+}
+
+/* Delivery & options progressive disclosure */
+railgrid-addon-agents .agents-sched-disclosure {
+  border-radius: 6px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-raised);
+  overflow: hidden;
+}
+railgrid-addon-agents .agents-sched-disclosure__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+railgrid-addon-agents .agents-sched-disclosure__head:hover {
+  background: color-mix(in srgb, var(--color-surface-overlay) 60%, transparent);
+}
+railgrid-addon-agents .agents-sched-disclosure__head:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+railgrid-addon-agents .agents-sched-disclosure__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  flex: none;
+}
+railgrid-addon-agents .agents-sched-disclosure__chevron {
+  color: var(--color-text-muted);
+  transition: transform 0.14s ease;
+}
+railgrid-addon-agents .agents-sched-disclosure__chevron.is-open {
+  transform: rotate(90deg);
+}
+railgrid-addon-agents .agents-sched-disclosure__summary {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+railgrid-addon-agents .agents-sched-disclosure__body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px 14px 14px;
+  border-block-start: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-agents .agents-sched-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+railgrid-addon-agents .agents-sched-toggle-row__title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+
+@media (max-width: 520px) {
+  railgrid-addon-agents .agents-sched-type-grid,
+  railgrid-addon-agents .agents-sched-wakeup-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  railgrid-addon-agents .agents-sched-cadence {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  railgrid-addon-agents .agents-sched-cron-chips__alt {
+    margin-inline-start: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  railgrid-addon-agents .agents-sched-readout__dot.is-ok {
+    animation: none;
+  }
+  railgrid-addon-agents :is(
+    .agents-sched-type-card,
+    .agents-sched-cadence__btn,
+    .agents-sched-day-btn,
+    .agents-sched-preset-chip,
+    .agents-sched-disclosure__chevron
+  ) {
+    transition: none;
+  }
+}
+
 /* --- agent config and workbench sections (fork B). v1 kept these as SFC
  * scoped styles; the add-on injects only this stylesheet, so they live here. */
 railgrid-addon-agents .agents-setting-region,
