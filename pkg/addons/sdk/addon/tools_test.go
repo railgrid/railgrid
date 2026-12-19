@@ -450,3 +450,26 @@ func TestKindsGetReadTools(t *testing.T) {
 		t.Error("an add-on with a kind and no tools of its own exports no mcp resource")
 	}
 }
+
+// A tool's images follow its text, as MCP image content.
+func TestToolResultImages(t *testing.T) {
+	got, err := toolResult(ToolResult{Value: map[string]string{"slide": "s1"}, Images: []ToolImage{{MediaType: "image/png", Data: []byte("PNG")}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Content) != 2 {
+		t.Fatalf("content %+v", got.Content)
+	}
+	text, isText := got.Content[0].(*mcp.TextContent)
+	image, isImage := got.Content[1].(*mcp.ImageContent)
+	if !isText || !isImage || text.Text != `{"slide":"s1"}` || image.MIMEType != "image/png" || string(image.Data) != "PNG" {
+		t.Fatalf("content %+v", got.Content)
+	}
+	// Without images a result is its text, as before; a pointer is the same.
+	for _, result := range []any{"plain", ToolResult{Value: "plain"}, &ToolResult{Value: "plain"}} {
+		got, err := toolResult(result, nil)
+		if err != nil || len(got.Content) != 1 || got.Content[0].(*mcp.TextContent).Text != "plain" {
+			t.Fatalf("%T: %+v, %v", result, got, err)
+		}
+	}
+}

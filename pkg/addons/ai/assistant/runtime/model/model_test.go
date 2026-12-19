@@ -615,3 +615,42 @@ func TestDisabledToolRefusedAtExecutionTime(t *testing.T) {
 		t.Fatalf("expected failed tool result for disabled tool, got %+v", s.ended)
 	}
 }
+
+// What a call shows (tools.Show) is with its answer when the model is asked
+// again, and a call that failed shows nothing.
+func TestToolImagesReachTheNextModelCall(t *testing.T) {
+	png := runtime.Image{MediaType: "image/png", Data: []byte("PNG")}
+	draw := tools.Tool{Name: "draw", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(ctx context.Context, _ json.RawMessage) (string, error) {
+		if !tools.Show(ctx, png) {
+			return "", errors.New("the call had nowhere to show an image")
+		}
+		return "drawn", nil
+	}}
+	fail := tools.Tool{Name: "fail", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: func(ctx context.Context, _ json.RawMessage) (string, error) {
+		tools.Show(ctx, png)
+		return "", errors.New("no")
+	}}
+	var seen []runtime.Message
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		calls(runtime.ToolCall{ID: "1", Name: "draw", Arguments: "{}"}, runtime.ToolCall{ID: "2", Name: "fail", Arguments: "{}"}),
+		func(req llm.Request) (llm.Response, error) {
+			seen = append([]runtime.Message(nil), req.Messages...)
+			return say("looked")(req)
+		},
+	}}
+	if _, err := newRuntime(model).Start(context.Background(), turn, input(ledgered(t, draw, fail)), &sink{}); err != nil {
+		t.Fatal(err)
+	}
+	images := map[string]int{}
+	for _, m := range seen {
+		if m.Role == runtime.RoleTool {
+			images[m.Name] = len(m.Images)
+			if m.Name == "draw" && (len(m.Images) != 1 || string(m.Images[0].Data) != "PNG" || m.Content != "drawn") {
+				t.Errorf("the draw call's answer: %q with %d images", m.Content, len(m.Images))
+			}
+		}
+	}
+	if images["draw"] != 1 || images["fail"] != 0 {
+		t.Fatalf("images by tool: %v", images)
+	}
+}

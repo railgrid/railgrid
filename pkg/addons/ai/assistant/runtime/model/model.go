@@ -499,6 +499,8 @@ type callResult struct {
 	text     string
 	err      error
 	duration time.Duration
+	// images are what the call showed the model (tools.Show).
+	images []runtime.Image
 }
 
 // runBatch runs calls, in parallel when there are several, and answers them
@@ -543,7 +545,7 @@ func (l *loop) runBatch(ctx context.Context, batch []runtime.ToolCall) (*runtime
 		if err := l.sink.ToolEnd(ctx, runtime.ToolResult{Call: call, Result: text, Error: failed, Duration: res.duration}); err != nil {
 			return nil, err
 		}
-		l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleTool, ToolCallID: call.ID, Name: call.Name, Content: text})
+		l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleTool, ToolCallID: call.ID, Name: call.Name, Content: text, Images: res.images})
 		l.st.Pending = l.st.Pending[1:]
 	}
 	return nil, nil
@@ -563,8 +565,15 @@ func (l *loop) exec(ctx context.Context, call runtime.ToolCall) callResult {
 		args = json.RawMessage("{}")
 	}
 	ctx = tools.WithCall(ctx, tools.Call{ID: call.ID, Name: call.Name, Args: args})
+	// What the call shows the model beside its text. A call that failed
+	// shows nothing: its error is the whole of its answer.
+	ctx, shown := tools.WithShown(ctx)
 	text, err := tool.Exec(ctx, args)
-	return callResult{text: text, err: err, duration: time.Since(started)}
+	res := callResult{text: text, err: err, duration: time.Since(started)}
+	if err == nil {
+		res.images = shown.Take()
+	}
+	return res
 }
 
 // answer settles the parked call with what the person said, without running

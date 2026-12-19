@@ -94,7 +94,23 @@ func responsesBody(s resolve.Settings, req Request) responsesRequest {
 	if s.ReasoningEffort != "" {
 		body.Reasoning = map[string]string{"effort": s.ReasoningEffort}
 	}
+	// As on the chat wire, a tool's answer is text and the images its call
+	// showed follow the round's answers in a message of the user's role.
+	var shown []runtime.Message
+	flush := func() {
+		if parts := toolImageParts(shown, "input_text", func(img runtime.Image) any {
+			return map[string]string{"type": "input_image", "image_url": dataURL(img)}
+		}); parts != nil {
+			body.Input = append(body.Input, responsesItem{Type: "message", Role: "user", Content: parts})
+		}
+		shown = nil
+	}
 	for _, m := range req.Messages {
+		if m.Role != runtime.RoleTool {
+			flush()
+		} else if len(m.Images) > 0 {
+			shown = append(shown, m)
+		}
 		switch m.Role {
 		case runtime.RoleTool:
 			body.Input = append(body.Input, responsesItem{Type: "function_call_output", CallID: m.ToolCallID, Output: m.Content})
@@ -120,6 +136,7 @@ func responsesBody(s resolve.Settings, req Request) responsesRequest {
 			body.Input = append(body.Input, item)
 		}
 	}
+	flush()
 	for _, t := range req.Tools {
 		body.Tools = append(body.Tools, responsesTool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Schema})
 	}

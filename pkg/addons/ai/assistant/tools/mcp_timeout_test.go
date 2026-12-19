@@ -116,3 +116,53 @@ func TestMCPCallTimeoutIsCapped(t *testing.T) {
 		t.Fatalf("a zero answer is %s, want %s", got, DefaultMCPCallTimeout)
 	}
 }
+
+// An add-on's server may show the model images with a result; a server a
+// person connected may not, and its result is the text it always was.
+func TestMCPImages(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "pictures"}, nil)
+	server.AddTool(&mcp.Tool{Name: "draw", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			content := []mcp.Content{&mcp.TextContent{Text: "six slides"}}
+			for range MaxShownImages + 2 {
+				content = append(content, &mcp.ImageContent{MIMEType: "image/png", Data: []byte("PNG")})
+			}
+			return &mcp.CallToolResult{Content: content}, nil
+		})
+	srv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil))
+	t.Cleanup(srv.Close)
+
+	call := func(groups []string, ctx context.Context) string {
+		t.Helper()
+		set, err := MCP{Prefix: "s", Endpoint: srv.URL, AllowedSourceGroups: groups}.Open(context.Background(), TurnInfo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = set.Close() }()
+		text, err := set.Tools[0].Exec(ctx, json.RawMessage(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+
+	ctx, shown := WithShown(context.Background())
+	text := call([]string{"worksuite.railgrid.ai"}, ctx)
+	if got := shown.Take(); len(got) != MaxShownImages || got[0].MediaType != "image/png" || string(got[0].Data) != "PNG" {
+		t.Fatalf("an add-on's images: %d", len(got))
+	}
+	if !strings.HasPrefix(text, "six slides") || !strings.Contains(text, "6 image(s)") || !strings.Contains(text, "4 shown") {
+		t.Fatalf("the text does not say what was shown: %q", text)
+	}
+
+	// Where nothing can show an image, the text says so.
+	if text := call([]string{"worksuite.railgrid.ai"}, context.Background()); !strings.Contains(text, "cannot be shown images") {
+		t.Fatalf("with nowhere to show: %q", text)
+	}
+
+	// Not an add-on's server: text only, and unremarked.
+	ctx, shown = WithShown(context.Background())
+	if text := call(nil, ctx); text != "six slides" || len(shown.Take()) != 0 {
+		t.Fatalf("a connected server's images were passed on: %q", text)
+	}
+}

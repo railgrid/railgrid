@@ -67,11 +67,25 @@ type Tool struct {
 }
 
 // ToolResult lets a tool handler return MCP metadata and provenance sources
-// (pkg/addons/sdk/mcpsources) alongside its JSON or string result.
+// (pkg/addons/sdk/mcpsources) alongside its JSON or string result, and
+// images for the caller to look at.
 type ToolResult struct {
 	Value   any
 	Sources []mcpsources.Reference
 	Meta    map[string]any
+	// Images follow the result's text as MCP image content. The hub's
+	// assistant shows a model up to four of them, each at most 2 MiB, for
+	// the rest of the turn that made the call, and keeps none: say in Value
+	// what an image is of, since later that is all that is left of it. A
+	// caller that takes no images gets the text alone.
+	Images []ToolImage
+}
+
+// ToolImage is one image of a ToolResult.
+type ToolImage struct {
+	// MediaType is image/png, image/jpeg, image/gif or image/webp.
+	MediaType string
+	Data      []byte
 }
 
 var toolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
@@ -202,22 +216,24 @@ func toolResult(result any, err error) (*mcp.CallToolResult, error) {
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil
 	}
 	var meta map[string]any
-	switch r := result.(type) {
-	case ToolResult:
+	var images []mcp.Content
+	if r, ok := result.(*ToolResult); ok && r != nil {
+		result = *r
+	}
+	if r, ok := result.(ToolResult); ok {
 		result = r.Value
 		meta = mcpsources.Attach(r.Meta, r.Sources...)
-	case *ToolResult:
-		if r != nil {
-			result = r.Value
-			meta = mcpsources.Attach(r.Meta, r.Sources...)
+		for _, image := range r.Images {
+			images = append(images, &mcp.ImageContent{MIMEType: image.MediaType, Data: image.Data})
 		}
 	}
-	if text, ok := result.(string); ok {
-		return &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+	text, ok := result.(string)
+	if !ok {
+		raw, err := json.Marshal(result)
+		if err != nil {
+			return nil, fmt.Errorf("the tool's result is not JSON: %w", err)
+		}
+		text = string(raw)
 	}
-	raw, err := json.Marshal(result)
-	if err != nil {
-		return nil, fmt.Errorf("the tool's result is not JSON: %w", err)
-	}
-	return &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil
+	return &mcp.CallToolResult{Meta: meta, Content: append([]mcp.Content{&mcp.TextContent{Text: text}}, images...)}, nil
 }

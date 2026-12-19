@@ -86,3 +86,54 @@ func TestImagesOnTheWires(t *testing.T) {
 		t.Errorf("a plain chat message: %s", plain)
 	}
 }
+
+// A tool's call may show images with its answer. On the wire that has a
+// place for them in a tool's answer they go there; on the others they follow
+// the round's answers, named by the tool they are from.
+func TestToolImagesOnTheWires(t *testing.T) {
+	const data = "UE5H" // base64 of PNG
+	req := Request{Messages: []runtime.Message{
+		{Role: runtime.RoleUser, Content: "draw it"},
+		{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "c1", Name: "render", Arguments: "{}"}, {ID: "c2", Name: "list", Arguments: "{}"}}},
+		{Role: runtime.RoleTool, ToolCallID: "c1", Name: "render", Content: "slide 1", Images: []runtime.Image{{MediaType: "image/png", Data: []byte("PNG")}}},
+		{Role: runtime.RoleTool, ToolCallID: "c2", Name: "list", Content: "two decks"},
+		{Role: runtime.RoleAssistant, Content: "here"},
+	}}
+
+	body, _, err := messagesBody(anthropic("m", "http://x"), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := encoded(t, body)
+	for _, want := range []string{
+		`{"type":"tool_result","tool_use_id":"c1","content":[{"type":"text","text":"slide 1"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + data + `"}}]}`,
+		`{"type":"tool_result","tool_use_id":"c2","content":"two decks"}`,
+	} {
+		if !strings.Contains(messages, want) {
+			t.Errorf("messages body lacks %s:\n%s", want, messages)
+		}
+	}
+
+	chat := encoded(t, chatBody(settings("m", "http://x", aiv1alpha1.ModelWireChat), req))
+	// Both answers first, as text, then the picture, then the conversation.
+	want := `{"role":"tool","content":"slide 1","tool_call_id":"c1"},{"role":"tool","content":"two decks","tool_call_id":"c2"},` +
+		`{"role":"user","content":[{"text":"Shown by the tool render (call c1) with its result above:","type":"text"},{"image_url":{"url":"data:image/png;base64,` + data + `"},"type":"image_url"}]},` +
+		`{"role":"assistant","content":"here"}`
+	if !strings.Contains(chat, want) {
+		t.Errorf("chat body lacks %s:\n%s", want, chat)
+	}
+
+	responses := encoded(t, responsesBody(settings("m", "http://x", aiv1alpha1.ModelWireResponses), req))
+	want = `{"type":"function_call_output","call_id":"c1","output":"slide 1"},{"type":"function_call_output","call_id":"c2","output":"two decks"},` +
+		`{"type":"message","role":"user","content":[{"text":"Shown by the tool render (call c1) with its result above:","type":"input_text"},{"image_url":"data:image/png;base64,` + data + `","type":"input_image"}]}`
+	if !strings.Contains(responses, want) {
+		t.Errorf("responses body lacks %s:\n%s", want, responses)
+	}
+
+	// A round that ends the request still has its picture.
+	req.Messages = req.Messages[:4]
+	chat = encoded(t, chatBody(settings("m", "http://x", aiv1alpha1.ModelWireChat), req))
+	if !strings.Contains(chat, `"tool_call_id":"c2"},{"role":"user","content":[{"text":"Shown by the tool render`) {
+		t.Errorf("the last round's picture is missing:\n%s", chat)
+	}
+}
