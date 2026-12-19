@@ -89,7 +89,7 @@ const QUICK_WAKEUP_OPTIONS: readonly { preset: QuickWakeupPreset; label: string 
 ]
 
 const MONTHLY_DAYS = Array.from({ length: 28 }, (_, idx) => ({
-  value: idx + 1,
+  value: String(idx + 1),
   label: ordinalDay(idx + 1),
 }))
 
@@ -274,8 +274,8 @@ function selectCadence(cadence: ScheduleCadence): void {
   commitCron()
 }
 
-function onIntervalChange(event: Event): void {
-  builder.intervalExpr = (event.target as HTMLSelectElement).value
+function onIntervalChange(value: string): void {
+  builder.intervalExpr = value
   commitCron()
 }
 
@@ -314,8 +314,10 @@ function setEveryDay(): void {
   commitCron()
 }
 
-function onMonthlyDayChange(event: Event): void {
-  builder.monthlyDay = Number((event.target as HTMLSelectElement).value)
+function onMonthlyDayChange(value: string): void {
+  const day = Number(value)
+  if (!Number.isInteger(day) || day < 1 || day > 28) return
+  builder.monthlyDay = day
   commitCron()
 }
 
@@ -563,18 +565,18 @@ const idFor = (suffix: string) => `${props.domPrefix}-${suffix}`
         </div>
 
         <div v-if="builder.cadence === 'interval'" class="agents-sched-row">
-          <label :for="idFor('interval')" class="agents-sched-sublabel">
-            Repeat every
-            <select
+          <div class="agents-sched-sublabel">
+            <label :id="idFor('interval-label')" :for="idFor('interval')">Repeat every</label>
+            <FormSelect
               :id="idFor('interval')"
-              class="k-input agents-sched-select-sm"
-              :value="builder.intervalExpr"
+              class="agents-sched-select-sm"
+              :model-value="builder.intervalExpr"
+              :options="INTERVAL_PRESETS"
               :disabled="disabled"
-              @change="onIntervalChange"
-            >
-              <option v-for="preset in INTERVAL_PRESETS" :key="preset.value" :value="preset.value">{{ preset.label }}</option>
-            </select>
-          </label>
+              :labelledby="idFor('interval-label')"
+              @update:model-value="onIntervalChange"
+            />
+          </div>
         </div>
 
         <div v-else-if="builder.cadence === 'daily'" class="agents-sched-row">
@@ -633,18 +635,18 @@ const idFor = (suffix: string) => `${props.domPrefix}-${suffix}`
         </div>
 
         <div v-else-if="builder.cadence === 'monthly'" class="agents-sched-row">
-          <label :for="idFor('monthly-day')" class="agents-sched-sublabel">
-            Day of month
-            <select
+          <div class="agents-sched-sublabel">
+            <label :id="idFor('monthly-day-label')" :for="idFor('monthly-day')">Day of month</label>
+            <FormSelect
               :id="idFor('monthly-day')"
-              class="k-input agents-sched-select-sm"
-              :value="builder.monthlyDay"
+              class="agents-sched-select-sm"
+              :model-value="String(builder.monthlyDay)"
+              :options="MONTHLY_DAYS"
               :disabled="disabled"
-              @change="onMonthlyDayChange"
-            >
-              <option v-for="day in MONTHLY_DAYS" :key="day.value" :value="day.value">{{ day.label }}</option>
-            </select>
-          </label>
+              :labelledby="idFor('monthly-day-label')"
+              @update:model-value="onMonthlyDayChange"
+            />
+          </div>
           <label :for="idFor('monthly-time')" class="agents-sched-sublabel">
             At time
             <input

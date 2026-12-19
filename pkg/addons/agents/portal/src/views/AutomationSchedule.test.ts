@@ -73,7 +73,7 @@ function mountScheduleFields(overrides: Record<string, unknown> = {}) {
         builder, wakeupDate, wakeupTime, tzQuery, tzFiltering, lastCommittedTimeZone,
         tzOpen, tzHighlightedIndex, disclosureOpen, filteredZones, wakeupRFC3339,
         readoutSummary, readoutNext, readoutTone, disclosureSummary,
-        syncFromProps, selectMode, selectCadence, toggleWeekday,
+        syncFromProps, selectMode, selectCadence, onIntervalChange, onMonthlyDayChange, toggleWeekday,
         openTzList, closeTzList, selectTimeZone, onTzInput, onTzKeydown,
       }`,
     )(
@@ -513,6 +513,29 @@ describe('ScheduleFormFields reactive behavior', () => {
       f.syncFromProps()
       expect(f.tzOpen.value).toBe(false)
       expect(f.tzFiltering.value).toBe(false)
+    } finally {
+      f.dispose()
+    }
+  })
+
+  it('updates interval and monthly day via FormSelect handlers and ignores invalid monthly days', () => {
+    const f = mountScheduleFields({ type: 'cron', schedule: '0 9 * * 1-5' })
+    try {
+      f.selectCadence('interval')
+      f.onIntervalChange('*/15 * * * *')
+      expect(f.builder.intervalExpr).toBe('*/15 * * * *')
+      expect(f.props.schedule).toBe('*/15 * * * *')
+
+      f.selectCadence('monthly')
+      f.onMonthlyDayChange('15')
+      expect(f.builder.monthlyDay).toBe(15)
+      expect(f.props.schedule).toBe('0 9 15 * *')
+
+      for (const invalid of ['0', '31', 'abc']) {
+        f.onMonthlyDayChange(invalid)
+        expect(f.builder.monthlyDay).toBe(15)
+        expect(f.props.schedule).toBe('0 9 15 * *')
+      }
     } finally {
       f.dispose()
     }
