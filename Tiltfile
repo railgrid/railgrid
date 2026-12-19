@@ -346,25 +346,37 @@ for index, name in enumerate(repo_addons):
     # What an add-on's pod has beside its server (the PlatformAddon's
     # spec.sidecars) it says for the dev loop in dev/tilt.json:
     #
-    #   {"sidecars": [{"name": "browser", "image": "...", "args": [], "ports": ["9339:9222"]}],
+    #   {"sidecars": [{"name": "browser", "image": "...", "args": [],
+    #                  "ports": ["9339:9222"], "env": {"FOO": "bar"},
+    #                  "mounts": ["dev/init:/docker-entrypoint-initdb.d:ro"]}],
     #    "env": {"MY_BROWSER_URL": "http://127.0.0.1:9339"}}
     #
     # Each sidecar runs as a container of its own, `<name>-<sidecar>`, with its
-    # ports published on localhost only ("host:container"), and env is added to
-    # the server's environment: where in a pod the server finds its sidecar on
-    # localhost at the container's port, here it finds it at the published one.
+    # ports published on localhost only ("host:container"), optional env vars,
+    # and optional bind mounts (relative host paths resolve against the add-on
+    # directory). env at the top level is added to the server's environment.
     dev = read_json(os.path.join(source, 'dev', 'tilt.json'), default = {})
     sidecars = []
     for sidecar in dev.get('sidecars', []):
         resource = '%s-%s' % (name, sidecar['name'])
         container = 'railgrid-dev-' + resource
         publish = ' '.join(['-p 127.0.0.1:' + port for port in sidecar.get('ports', [])])
+        sidecar_env = ' '.join(['-e ' + shlex.quote('%s=%s' % (k, str(v))) for k, v in sorted(sidecar.get('env', {}).items())])
+        sidecar_deps = [os.path.join(source, 'dev', 'tilt.json')]
+        mount_flags = []
+        for mount in sidecar.get('mounts', []):
+            parts = str(mount).split(':')
+            host_path = parts[0] if os.path.isabs(parts[0]) else os.path.abspath(os.path.join(source, parts[0]))
+            sidecar_deps.append(host_path)
+            parts[0] = host_path
+            mount_flags.append('-v ' + shlex.quote(':'.join(parts)))
+        mounts = ' '.join(mount_flags)
         local_resource(
             resource,
-            serve_cmd = 'docker rm -f %s >/dev/null 2>&1; exec docker run --rm --name %s %s %s %s' % (
-                container, container, publish, shlex.quote(sidecar['image']),
+            serve_cmd = 'docker rm -f %s >/dev/null 2>&1; exec docker run --rm --name %s %s %s %s %s %s' % (
+                container, container, publish, sidecar_env, mounts, shlex.quote(sidecar['image']),
                 ' '.join([shlex.quote(arg) for arg in sidecar.get('args', [])])),
-            deps = [os.path.join(source, 'dev', 'tilt.json')],
+            deps = sidecar_deps,
             allow_parallel = True,
             labels = ['addons'],
         )
