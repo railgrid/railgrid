@@ -158,8 +158,16 @@ func (m *Manager) createAddonBinding(ctx context.Context, req *resource.Request,
 	if err := m.requirementsBound(ctx, org, ws, addon); err != nil {
 		return nil, err
 	}
-	if err := m.ops.EnsureAddonBinding(ctx, org, ws, name, addon.Spec.Export.Name); err != nil {
+	created, err := m.ops.EnsureAddonBinding(ctx, org, ws, name, addon.Spec.Export.Name)
+	if err != nil {
 		return nil, err
+	}
+	if created && m.telemetry != nil {
+		addonLabel := name
+		if strings.HasPrefix(name, "addon-") {
+			addonLabel = "org-addon"
+		}
+		m.telemetry.Record(ctx, "addon_bound", map[string]string{"addon": addonLabel})
 	}
 	return m.getAddonBinding(ctx, req, name)
 }

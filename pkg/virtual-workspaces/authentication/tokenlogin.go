@@ -33,6 +33,7 @@ import (
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/hub/telemetry"
 	"github.com/railgrid/railgrid/pkg/util/identity"
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
@@ -56,7 +57,13 @@ type TokenLogin struct {
 	// limiter protects the login against brute force. It is keyed on the
 	// client address, so it only sees through a proxy once SetTrustedProxies
 	// has been called with that proxy's range.
-	limiter *ratelimit.IPRateLimiter
+	limiter   *ratelimit.IPRateLimiter
+	telemetry telemetry.Recorder
+}
+
+// SetTelemetry installs the recorder for hub-confirmed sign-up events.
+func (p *TokenLogin) SetTelemetry(r telemetry.Recorder) {
+	p.telemetry = r
 }
 
 // SetTrustedProxies tells the rate limiter which connection peers are reverse
@@ -187,6 +194,9 @@ func (p *TokenLogin) ensureStaticTokenUserOnce(ctx context.Context, id identity.
 			return existing, nil
 		}
 		return nil, fmt.Errorf("creating user: %w", err)
+	}
+	if p.telemetry != nil {
+		p.telemetry.Record(ctx, "user_signed_up", map[string]string{"method": "token"})
 	}
 
 	// Update status (best-effort).

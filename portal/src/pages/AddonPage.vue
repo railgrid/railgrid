@@ -62,6 +62,7 @@ import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { missingAddonNotice, PROJECTS_PATH } from '@/addons/missingAddon'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
+import { addonTrack } from '@/telemetry/install'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useThemeStore } from '@/stores/theme'
 
@@ -328,6 +329,12 @@ function context(current: number): AddonContext {
       if (current !== epoch) throw new DOMException('The workspace has changed', 'AbortError')
       await downloadKubeconfig(org, workspaceUUID, clusterName, target)
     },
+    track: organization.value
+      ? () => {}
+      : (eventName, eventProps) => {
+          if (current !== epoch) return
+          addonTrack(addonName)(eventName, eventProps)
+        },
     hrefFor: target => {
       if (current !== epoch) return null
       const location = resolveTarget(target)

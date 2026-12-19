@@ -739,6 +739,46 @@ type PlatformHub struct {
 	// +kubebuilder:validation:items:MaxLength=2048
 	// +kubebuilder:validation:items:Pattern=`^[^\s,;]+$`
 	PortalFrameSources []string `json:"portalFrameSources,omitempty"`
+
+	// Telemetry configures product telemetry and anonymous daily instance
+	// reporting for the hub. Unset, the hub's defaults apply: tagged releases
+	// report anonymously to telemetry.railgrid.ai.
+	//
+	// +optional
+	Telemetry *PlatformTelemetry `json:"telemetry,omitempty"`
+}
+
+// PlatformTelemetry configures the hub's product telemetry and instance report.
+//
+// +kubebuilder:validation:XValidation:rule="(has(self.url) && size(self.url) > 0) == (has(self.websiteID) && size(self.websiteID) > 0)",message="url and websiteID must be set together"
+type PlatformTelemetry struct {
+	// Enabled turns product telemetry and instance reporting on or off. Unset,
+	// telemetry is enabled (--telemetry=true).
+	//
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// InstanceReport turns the anonymous daily instance report on or off on
+	// tagged releases. Unset, it is enabled (--telemetry-instance-report=true).
+	//
+	// +optional
+	InstanceReport *bool `json:"instanceReport,omitempty"`
+
+	// URL is the base URL of your own Umami backend for console usage events.
+	// Must be set together with WebsiteID.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://[^/?#@\s]+$`
+	URL string `json:"url,omitempty"`
+
+	// WebsiteID is the website ID in your own Umami backend. Must be set
+	// together with URL.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[^\s]+$`
+	WebsiteID string `json:"websiteID,omitempty"`
 }
 
 // PlatformStatus is what the operator observed and resolved. Each part below

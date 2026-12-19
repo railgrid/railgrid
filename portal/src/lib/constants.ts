@@ -8,11 +8,15 @@ export const TENANCY_API = '/services/tenancy'
 export const EXTENSIONS_API = '/services/extensions'
 // Platform management: served only to the hub's platform managers.
 export const MANAGEMENT_API = '/services/management'
+// Product telemetry relay (anonymous /public and authenticated /events).
+export const TELEMETRY_API = '/services/telemetry'
 
 export const API_PATHS = {
   authConfig: `${AUTHENTICATION_API}/config`,
   tokenLogin: `${AUTHENTICATION_API}/token-login`,
   authorize: `${AUTHENTICATION_API}/oidc/authorize`,
+  telemetryEvents: `${TELEMETRY_API}/events`,
+  telemetryPublic: `${TELEMETRY_API}/public`,
 } as const
 
 export const STORAGE_KEYS = {

@@ -32,6 +32,7 @@ import (
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
+	"github.com/railgrid/railgrid/pkg/hub/telemetry"
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
@@ -88,6 +89,8 @@ type Manager struct {
 	// awaitBudget is how long a call waits for the controllers to make what
 	// it stored so (AwaitBudget).
 	awaitBudget time.Duration
+	// telemetry records hub-confirmed outcomes; nil records nothing.
+	telemetry telemetry.Recorder
 }
 
 // NewManager builds a Manager. client must target the workspace holding the
@@ -131,6 +134,12 @@ func (m *Manager) WithFreeOrganizations(perUser int32, freePlan string, plans Pl
 // WithKubeconfig installs what the kubeconfigs served for workspaces point at.
 func (m *Manager) WithKubeconfig(o kubeconfig.Options) *Manager {
 	m.kubeconfig = o
+	return m
+}
+
+// WithTelemetry installs the recorder for hub-confirmed tenancy outcomes.
+func (m *Manager) WithTelemetry(r telemetry.Recorder) *Manager {
+	m.telemetry = r
 	return m
 }
 

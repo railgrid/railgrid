@@ -30,6 +30,7 @@ export const useAuthStore = defineStore('auth', () => {
   const loading = ref(false)
   const error = ref<string | null>(null)
   const initialized = ref(false)
+  const telemetryEnabled = ref(false)
   let initializationPromise: Promise<void> | null = null
   let authConfigPromise: Promise<void> | null = null
 
@@ -112,6 +113,7 @@ export const useAuthStore = defineStore('auth', () => {
         const config = await fetchConsoleConfigWithRetries()
         setApiOrigin(config.apiUrl)
         setAddonsRelease(config.release)
+        telemetryEnabled.value = config.telemetry === true
       } catch (e) {
         if (!import.meta.env.DEV) {
           error.value = `The console cannot read its configuration (${e instanceof Error ? e.message : String(e)}); reload the page to try again.`
@@ -282,6 +284,7 @@ export const useAuthStore = defineStore('auth', () => {
     loading,
     error,
     initialized,
+    telemetryEnabled,
     isAuthenticated,
     detectAuthMode,
     ensureAuthConfig,

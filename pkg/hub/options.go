@@ -18,6 +18,7 @@ package hub
 
 import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/module"
+	"github.com/railgrid/railgrid/pkg/hub/telemetry"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy/quota"
 )
 
@@ -216,6 +217,10 @@ type Options struct {
 	// which is its serving certificate itself and so stops matching when that
 	// is issued again.
 	KCPAdminKubeconfigCAFile string
+
+	// Telemetry configures anonymous console usage and daily instance
+	// reporting. The zero value is the default: on for tagged releases.
+	Telemetry telemetry.Config
 }
 
 // NewOptions returns default Options.

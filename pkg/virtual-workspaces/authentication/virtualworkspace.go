@@ -44,6 +44,7 @@ import (
 	"k8s.io/klog/v2"
 
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/hub/telemetry"
 )
 
 // The authentication virtual workspace's routes on kcp's address.
@@ -88,6 +89,8 @@ type Options struct {
 	// Apps signs people in to private apps (apps.go). Unset, there is no
 	// app access.
 	Apps *AppAccess
+	// Telemetry records hub-confirmed sign-up events; nil records nothing.
+	Telemetry telemetry.Recorder
 }
 
 // VirtualWorkspace serves the authentication routes.
@@ -121,10 +124,12 @@ func New(ctx context.Context, opts Options, users tenancyclient.TenantsV1alpha1I
 		if opts.DeviceStore != nil {
 			handler.SetDeviceLoginStore(opts.DeviceStore)
 		}
+		handler.SetTelemetry(opts.Telemetry)
 		vw.oidc = handler
 	}
 	vw.tokenLogin = NewTokenLogin(users, opts.StaticTokens, opts.APIURL, opts.DevMode)
 	vw.tokenLogin.SetTrustedProxies(opts.TrustedProxies)
+	vw.tokenLogin.SetTelemetry(opts.Telemetry)
 	return vw, nil
 }
 

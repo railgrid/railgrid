@@ -43,6 +43,7 @@ var hubPathPrefixes = []string{
 	"/services/management",
 	"/services/mcp",
 	"/services/billing",
+	"/services/telemetry",
 }
 
 // pathMapping is one entry of kcp's proxy mapping file: the front proxy's

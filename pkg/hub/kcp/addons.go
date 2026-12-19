@@ -271,14 +271,14 @@ func addonBindingFrom(binding *unstructured.Unstructured) AddonBinding {
 // add-on's server may do for them, and the claims it accepts from then on are
 // the workspace's roles and claims, which pkg/hub/controllers/addonroles
 // brings to the binding once kcp reports it.
-func (b *Bootstrapper) EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, addon, export string) error {
+func (b *Bootstrapper) EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, addon, export string) (bool, error) {
 	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
-		return fmt.Errorf("creating workspace client: %w", err)
+		return false, fmt.Errorf("creating workspace client: %w", err)
 	}
 	binding, err := b.addonBinding(ctx, orgUUID, addon, export)
 	if err != nil {
-		return err
+		return false, err
 	}
 	return createAddonBinding(ctx, client, binding)
 }
@@ -309,21 +309,22 @@ func (b *Bootstrapper) addonBinding(ctx context.Context, orgUUID, addon, export 
 // createAddonBinding creates binding in the workspace client addresses. One
 // of the name that is there already is taken as it is, unless kcp is still
 // removing it: that one would take this bind with it.
-func createAddonBinding(ctx context.Context, client dynamic.Interface, binding *unstructured.Unstructured) error {
+func createAddonBinding(ctx context.Context, client dynamic.Interface, binding *unstructured.Unstructured) (bool, error) {
 	name := binding.GetName()
 	if _, err := client.Resource(apiBindingGVR).Create(ctx, binding, metav1.CreateOptions{}); err != nil {
 		if !errors.IsAlreadyExists(err) {
-			return fmt.Errorf("creating APIBinding %s: %w", name, err)
+			return false, fmt.Errorf("creating APIBinding %s: %w", name, err)
 		}
 		existing, err := client.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
 		if err != nil && !errors.IsNotFound(err) {
-			return err
+			return false, err
 		}
 		if err != nil || existing.GetDeletionTimestamp() != nil {
-			return errors.NewConflict(apiBindingGVR.GroupResource(), name, fmt.Errorf("the add-on is still being unbound; try again in a moment"))
+			return false, errors.NewConflict(apiBindingGVR.GroupResource(), name, fmt.Errorf("the add-on is still being unbound; try again in a moment"))
 		}
+		return false, nil
 	}
-	return nil
+	return true, nil
 }
 
 // addonClaims is the permission claims of an add-on's APIExport, accepted:

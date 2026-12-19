@@ -777,6 +777,8 @@ watch(
                       v-else
                       type="button"
                       class="k-btn k-btn--ghost h-8 w-8 justify-center border-transparent p-0 text-text-muted hover:bg-accent-subtle hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
+                      data-track="bind_addon"
+                      data-track-placement="catalog"
                       :disabled="!!busy"
                       :title="`Enable ${addon.displayName}`"
                       :aria-label="`Enable ${addon.displayName}`"

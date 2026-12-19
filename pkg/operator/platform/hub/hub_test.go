@@ -1376,3 +1376,39 @@ func TestOnlyEmbeddedKCPIsGivenMeteringFlags(t *testing.T) {
 		t.Error("a hub without kcp carries the metering hash")
 	}
 }
+
+func TestHubTelemetryFlags(t *testing.T) {
+	telemetryFlags := []string{"--telemetry=", "--telemetry-instance-report=", "--telemetry-url=", "--telemetry-website-id="}
+
+	// Default: no telemetry flags emitted.
+	got := args(newPlatform(embedded()), inputs{embedded: true})
+	for _, flag := range telemetryFlags {
+		for _, arg := range got {
+			if strings.HasPrefix(arg, flag) {
+				t.Errorf("default args unexpectedly contain %q", arg)
+			}
+		}
+	}
+
+	// Disabled + instance report disabled + custom backend.
+	p := newPlatform(embedded())
+	p.Spec.Hub = &operatorv1alpha1.PlatformHub{
+		Telemetry: &operatorv1alpha1.PlatformTelemetry{
+			Enabled:        ptr.To(false),
+			InstanceReport: ptr.To(false),
+			URL:            "https://telemetry.example.com",
+			WebsiteID:      "site-123",
+		},
+	}
+	got = args(p, inputs{embedded: true})
+	for _, want := range []string{
+		"--telemetry=false",
+		"--telemetry-instance-report=false",
+		"--telemetry-url=https://telemetry.example.com",
+		"--telemetry-website-id=site-123",
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("args missing %q; got %v", want, got)
+		}
+	}
+}

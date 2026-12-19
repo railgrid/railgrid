@@ -148,7 +148,8 @@ func rebindAddon(ctx context.Context, client dynamic.Interface, binding *unstruc
 			return err
 		}
 		return retry.OnError(retry.DefaultBackoff, func(err error) bool { return !apierrors.IsAlreadyExists(err) }, func() error {
-			return createAddonBinding(ctx, client, next.DeepCopy())
+			_, err := createAddonBinding(ctx, client, next.DeepCopy())
+			return err
 		})
 	case export == "" || export == current:
 		if held {

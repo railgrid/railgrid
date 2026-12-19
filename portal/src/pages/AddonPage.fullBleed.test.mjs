@@ -83,7 +83,7 @@ function setup(overrides = {}) {
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
     'authFetch', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
-    'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink',
+    'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink', 'addonTrack',
     'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval', 'onAppendChildArg',
     `${compiled}
     mount.value = { appendChild(el) { onAppendChildArg?.(el) } }
@@ -101,7 +101,7 @@ function setup(overrides = {}) {
     () => null, () => ({}), () => 'keep', () => '',
     async () => new Response(), () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
-    {}, {}, {},
+    {}, {}, {}, () => () => {},
     'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj, () => 1, () => {}, onAppendChild,
   )
   return { ...state, route, overlayStore, mountNode, dispose: () => { active = false; state.detach() } }
@@ -434,7 +434,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
     'authFetch', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
-    'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink',
+    'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink', 'addonTrack',
     'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval',
     `${compiled}
     mount.value = { appendChild() {} }
@@ -450,7 +450,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     () => {}, () => {}, 5000, () => null, () => ({}), () => 'keep', () => '',
     async () => new Response(), () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
-    {}, {}, {},
+    {}, {}, {}, () => () => {},
     'agents', customDoc, {}, { get: () => function Dummy() {} }, () => 1, () => {},
   )
 

@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 
 	"github.com/railgrid/railgrid/pkg/hub/metering"
+	"github.com/railgrid/railgrid/pkg/hub/telemetry"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/extensions"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/management"
@@ -37,7 +38,7 @@ import (
 // provider's webhook (metering.WithWebhook). Every /services
 // path is kcp's; the one thing that is not is the console, which the hub
 // serves itself on Options.WebListenAddr.
-var virtualWorkspacePrefixes = []string{authentication.PathPrefix, tenancy.PathPrefix, extensions.PathPrefix, management.PathPrefix, mcp.PathPrefix, metering.WebhookPathPrefix}
+var virtualWorkspacePrefixes = []string{authentication.PathPrefix, tenancy.PathPrefix, extensions.PathPrefix, management.PathPrefix, mcp.PathPrefix, metering.WebhookPathPrefix, telemetry.PathPrefix}
 
 // pathMapping is one entry of kcp's proxy mapping file (the front-proxy's
 // --mapping-file and standalone kcp's --miniproxy-mapping-file).
