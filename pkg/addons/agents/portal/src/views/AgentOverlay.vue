@@ -81,6 +81,7 @@ const chatVisibilityState = ref<{
   createdBy: string
   hasAttachments: boolean
   error: string
+  shareUrl: string
 }>({
   visibility: 'private',
   persisted: false,
@@ -91,6 +92,7 @@ const chatVisibilityState = ref<{
   createdBy: '',
   hasAttachments: false,
   error: '',
+  shareUrl: '',
 })
 let bootstrapSeq = 0
 let unmounted = false
@@ -111,6 +113,7 @@ watch(agent, nextAgent => {
       createdBy: '',
       hasAttachments: false,
       error: '',
+      shareUrl: '',
     }
   }
 })
@@ -598,6 +601,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
           :created-by="chatVisibilityState.createdBy"
           :has-attachments="chatVisibilityState.hasAttachments"
           :error="chatVisibilityState.error"
+          :share-url="chatVisibilityState.shareUrl"
           @select-draft="chatRef?.selectDraftVisibility($event)"
           @share="chatRef?.shareActiveSession()"
         />
