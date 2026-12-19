@@ -22,6 +22,9 @@ export const useAddonsStore = defineStore('addons', () => {
 
   // withPages are the bound add-ons that bring pages of their own.
   const withPages = computed(() => addons.value.filter(addon => addon.bound && addon.hasUI))
+  // withDocks are the bound add-ons with pages whose element the console
+  // also mounts over every page of the workspace.
+  const withDocks = computed(() => withPages.value.filter(addon => addon.dock))
 
   function clear() {
     generation++
@@ -89,5 +92,5 @@ export const useAddonsStore = defineStore('addons', () => {
     }
   }
 
-  return { addons, withPages, loading, loaded, error, scope, load, commitCatalog, commitError, retry, clear }
+  return { addons, withPages, withDocks, loading, loaded, error, scope, load, commitCatalog, commitError, retry, clear }
 })

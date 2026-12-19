@@ -25,6 +25,30 @@ new Function('module', 'exports', 'require', ts.transpileModule(contextUserSourc
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(contextUserMod, contextUserMod.exports, id => (id === 'vue' ? { computed, watch } : undefined))
 const { useAddonContextUser } = contextUserMod.exports
+const consolePageSource = readFileSync(new URL('../composables/useConsolePage.ts', import.meta.url), 'utf8')
+const consolePageJS = ts.transpileModule(consolePageSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText
+
+// consolePage is the overlay's page context and targets (useConsolePage.ts)
+// over the test's route, workspace and catalog.
+function consolePage({ route, tenant, addons }) {
+  const mod = { exports: {} }
+  const modules = {
+    'vue-router': { useRoute: () => route },
+    '@/addons/addonNavigation': { resolveAddonTarget: () => null },
+    '@/addons/addonResourceRoutes': { resourceRouteCatalog: () => [] },
+    '@/addons/assistantEvents': { offerAssistantEvent: () => false },
+    '@/addons/pageContext': { pageResource: () => undefined },
+    '@/addons/viewStateRegistry': { getActiveAddonViewState: () => undefined },
+    '@/composables/useScopedNavigation': { useScopedNavigation: () => ({ scopePath: p => `/org-1/ws-1${p}` }) },
+    '@/portalkit/navigation': { portalRoutePath: p => p },
+    '@/stores/addons': { useAddonsStore: () => addons },
+    '@/stores/tenant': { useTenantStore: () => tenant },
+  }
+  new Function('module', 'exports', 'require', consolePageJS)(mod, mod.exports, id => modules[id] ?? {})
+  return mod.exports.useConsolePage
+}
 
 const compiled = ts.transpileModule(script.replace(/^import .*$/gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
@@ -96,22 +120,29 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
   const addons = { withPages: [{ name: 'agents' }] }
   const terminal = { isVisible: false, sessions: [], panelState: { height: 0, isMinimized: false, isFullscreen: false } }
   const insets = reactive({ left: '56px', right: '0px', bottom: '0px', navigationWidth: 56, navigationTop: '0px', navigationRight: '0px' })
+  const reservation = ref({ left: 0, right: 0 })
+  const docks = reactive({
+    mounted: [],
+    available: name => docks.mounted.includes(name),
+    mountedDocks: () => docks.mounted.map(addon => ({ addon, displayName: `${addon} dock` })),
+    open() {},
+    listMembers: async () => [{ user: 'ada' }],
+  })
 
   const wrapped = new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
     'useRoute', 'useRouter', 'Hexagon', 'Loader2', 'AIPaneDivider',
-    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
-    'coreAddonScript', 'loadAddonScript', 'offerAssistantEvent',
-    'pageResource', 'getActiveAddonViewState',
-    'gettingStartedFocused', 'useLayoutInsets', 'useScopedNavigation',
+    'createAddonFetch', 'resourceRouteCatalog', 'useAddonContextUser',
+    'coreAddonScript', 'loadAddonScript',
+    'gettingStartedFocused', 'useConsolePage', 'useDockInsets', 'useLayoutInsets', 'useScopedNavigation',
     'toastBottomOffsetPx', 'maxSidePanelWidth', 'resizeSidePanel',
-    'portalRoutePath', 'InlineNotification', 'useAddonsStore',
+    'portalRoutePath', 'InlineNotification', 'useAddonDocksStore', 'useAddonsStore',
     'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAuthStore', 'useTenantStore', 'addonTrack',
     'useTerminalSessionsStore', 'useThemeStore', 'document', 'window', 'requestAnimationFrame', 'cancelAnimationFrame', 'mountElArg',
     `${compiled}
     mount.value = mountElArg
     panel.value = { offsetWidth: 440, focus() {} }
-    return { offered, panelVisible, launcherVisible, viewportWidth, minPanelWidth, panelWidth, maxPanelWidth, resizing, resize, attach, detach, context, getElement: () => element, getEpoch: () => epoch }`,
+    return { offered, panelVisible, launcherVisible, launcherRight, viewportWidth, minPanelWidth, panelWidth, maxPanelWidth, resizing, resize, attach, detach, context, getElement: () => element, getEpoch: () => epoch }`,
   )(
     computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
     () => route, () => router, {}, {}, {},
@@ -121,17 +152,16 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
       fn.fetchID = id
       return fn
     },
-    () => null, () => [], useAddonContextUser,
-    () => ({ tag: 'railgrid-addon-agents' }), overrides.loadAddonScript ?? (async () => {}), () => false,
-    () => null, () => undefined,
-    ref(false), () => insets, () => ({ scopePath: p => `/org-1/ws-1${p}` }),
+    () => [], useAddonContextUser,
+    () => ({ tag: 'railgrid-addon-agents' }), overrides.loadAddonScript ?? (async () => {}),
+    ref(false), consolePage({ route, tenant, addons }), () => ({ reservation }), () => insets, () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => 16, maxSidePanelWidth, resizeSidePanel,
-    p => p, {}, () => addons,
+    p => p, {}, () => docks, () => addons,
     'agents', () => overlay, () => auth, () => tenant, () => () => {},
     () => terminal, () => theme, createdDocument, { innerWidth: 1280, addEventListener() {}, removeEventListener() {} }, () => 1, () => {}, mountEl,
   )
 
-  return { ...wrapped, overlay, theme, route, insets, mountEl, createdDocument, elements, getFetchCount: () => fetchCount }
+  return { ...wrapped, overlay, theme, route, insets, reservation, docks, mountEl, createdDocument, elements, getFetchCount: () => fetchCount }
 }
 
 test('AgentsOverlay keeps container mounted across offered transitions and uses canonical AIPaneDivider', () => {
@@ -194,6 +224,23 @@ test('AgentsOverlay initializes launcherVisible without TDZ ReferenceError when 
   const onAddon = setup({ open: false, routeName: 'addon' })
   assert.equal(onAddon.offered.value, true)
   assert.equal(onAddon.launcherVisible.value, true)
+})
+
+test('AgentsOverlay moves its launcher left of what the docks reserved at the right, and back', () => {
+  const s = setup({ open: false, routeName: 'addon' })
+  assert.match(template, /'--overlay-right': launcherRight/)
+  // Nothing reserved: the launcher sits where it always has, at the right
+  // inset (the navigation rail, here none).
+  assert.equal(s.launcherRight.value, '0px')
+  // A dock attached a 360px panel at the right: the launcher moves into the
+  // page's bottom corner, left of it.
+  s.reservation.value = { left: 300, right: 360 }
+  assert.equal(s.launcherRight.value, 'calc(0px + 360px)')
+  s.insets.right = '56px'
+  assert.equal(s.launcherRight.value, 'calc(56px + 360px)')
+  // A left reservation alone does not move it.
+  s.reservation.value = { left: 300, right: 0 }
+  assert.equal(s.launcherRight.value, '56px')
 })
 
 test('AgentsOverlay reuses a single fetch instance per attach epoch and re-attaches if element disconnects', async () => {
@@ -418,6 +465,28 @@ test('AgentsOverlay refreshes mounted context when route changes while open and 
     path: '/org-1/ws-1/addons/infrastructure/instances/checkout',
     view: 'instances/checkout',
   })
+})
+
+test('AgentsOverlay context lists the mounted docks and the members, and is pushed again when a dock mounts', async () => {
+  const s = setup({ open: true, routeName: 'addon' })
+  s.route.params = { addon: 'infrastructure', subPath: ['instances'] }
+  s.route.path = '/org-1/ws-1/addons/infrastructure/instances'
+  await s.attach()
+  const el = s.getElement()
+  const initialContext = el.railgridContext
+  assert.deepEqual(initialContext.docks(), [])
+  assert.deepEqual(await initialContext.members(), [{ user: 'ada' }])
+
+  s.docks.mounted = ['notes']
+  await nextTick()
+
+  assert.notEqual(el.railgridContext, initialContext)
+  assert.deepEqual(el.railgridContext.docks(), [{ addon: 'notes', displayName: 'notes dock' }])
+  assert.equal(el.railgridContext.dockAvailable('notes'), true)
+
+  s.detach()
+  assert.deepEqual(initialContext.docks(), [])
+  await assert.rejects(initialContext.members(), /closed/)
 })
 
 test('AgentsOverlay passes displayName from auth.self into AddonContext.user and refreshes when auth.self resolves', async () => {

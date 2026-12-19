@@ -70,10 +70,17 @@ function setup(overrides = {}) {
     close() {},
     ...storeOverrides,
   }
+  const docksStore = {
+    mounted: ['notes'],
+    available: addon => addon === 'notes',
+    mountedDocks: () => [{ addon: 'notes', displayName: 'Notes' }],
+    open() {},
+    listMembers: async () => [{ user: 'ada', displayName: 'Ada' }],
+  }
   const state = new Function(
     'ref', 'shallowRef', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
     'useRoute', 'useRouter', 'useAuthStore', 'useTenantStore', 'useThemeStore',
-    'useAddonsStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
+    'useAddonsStore', 'useAddonDocksStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
     'useAgentThreadReturn', 'useExpectedObjectCheck',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
     'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
@@ -91,7 +98,7 @@ function setup(overrides = {}) {
   )(
     ref, shallowRef, computed, overrides.watch ?? (() => {}), () => {}, overrides.onBeforeUnmount ?? (() => {}),
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
-    () => addons.value, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
+    () => addons.value, () => docksStore, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     overrides.useAgentThreadReturn ?? (() => ref(null)), () => ref(null),
     () => false, () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), () => null, loadAddonScript,
     () => async () => new Response(), () => null, () => [], useAddonContextUser,
@@ -253,6 +260,19 @@ test('AddonPage clears loading on fast-path attach when an earlier loadAddonScri
   await first
   assert.equal(page.attached.value, true)
   assert.equal(page.loading.value, false)
+})
+
+test('AddonPage context lists the mounted docks and the members only while its epoch is current', async () => {
+  const page = setup({ addon: 'infrastructure', subPath: [] })
+  const current = page.context(page.getEpoch())
+  assert.deepEqual(current.docks(), [{ addon: 'notes', displayName: 'Notes' }])
+  assert.deepEqual(await current.members(), [{ user: 'ada', displayName: 'Ada' }])
+  assert.equal(current.dockAvailable('notes'), true)
+
+  const stale = page.context(page.getEpoch() - 1)
+  assert.deepEqual(stale.docks(), [])
+  await assert.rejects(stale.members(), /closed/)
+  page.dispose()
 })
 
 test('AddonPage suppresses host thread-return fallback while claimed and restores it on release', async () => {
@@ -424,7 +444,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
   const state = new Function(
     'ref', 'shallowRef', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
     'useRoute', 'useRouter', 'useAuthStore', 'useTenantStore', 'useThemeStore',
-    'useAddonsStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
+    'useAddonsStore', 'useAddonDocksStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
     'useAgentThreadReturn', 'useExpectedObjectCheck',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
     'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
@@ -442,7 +462,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
   )(
     ref, shallowRef, computed, watch, () => {}, () => {},
     () => routeRef.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
-    () => addonsRef.value, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
+    () => addonsRef.value, () => ({ mounted: [], available: () => false, open() {}, mountedDocks: () => [], listMembers: async () => [] }), () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => ref(null), () => ref(null),
     () => false, () => ({ tag: `railgrid-addon-${routeRef.value.params.addon}` }), () => null, async () => {},
     () => async () => new Response(), () => null, () => [], useAddonContextUser,

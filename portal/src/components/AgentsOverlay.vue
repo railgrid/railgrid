@@ -34,23 +34,21 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Hexagon, Loader2 } from 'lucide-vue-next'
 import AIPaneDivider from '@/agentkit/AIPaneDivider.vue'
-import type { AddonContext, AddonTarget } from '@/addons/addonContext'
+import type { AddonContext } from '@/addons/addonContext'
 import { useAddonContextUser } from '@/addons/useAddonContextUser'
 import { createAddonFetch } from '@/addons/addonFetch'
-import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
 import { coreAddonScript, loadAddonScript } from '@/addons/addonScript'
-import { offerAssistantEvent } from '@/addons/assistantEvents'
 import type { AddonOverlay } from '@/addons/overlayContext'
-import { pageResource, type PageContext } from '@/addons/pageContext'
-import { getActiveAddonViewState } from '@/addons/viewStateRegistry'
 import { gettingStartedFocused } from '@/composables/gettingStartedFocus'
+import { useConsolePage } from '@/composables/useConsolePage'
+import { useDockInsets } from '@/composables/useDockInsets'
 import { useLayoutInsets } from '@/composables/useLayoutInsets'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { toastBottomOffsetPx } from '@/composables/useToastBottomOffset'
 import { maxSidePanelWidth, resizeSidePanel } from '@/lib/overlayResize'
-import { portalRoutePath } from '@/portalkit/navigation'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
+import { useAddonDocksStore } from '@/stores/addonDocks'
 import { useAddonsStore } from '@/stores/addons'
 import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useAuthStore } from '@/stores/auth'
@@ -68,9 +66,12 @@ const tenant = useTenantStore()
 const theme = useThemeStore()
 const addons = useAddonsStore()
 const overlay = useAgentsOverlayStore()
+const docks = useAddonDocksStore()
 const terminal = useTerminalSessionsStore()
 const insets = useLayoutInsets()
+const dockLayout = useDockInsets()
 const { scopePath } = useScopedNavigation()
+const { pageContext, resolveTarget, shownByPage } = useConsolePage()
 
 const contextUser = useAddonContextUser(auth)
 
@@ -153,6 +154,16 @@ const bottom = computed(() => `${toastBottomOffsetPx({
   terminalMinimized: terminal.panelState.isMinimized,
   terminalFullscreen: terminal.panelState.isFullscreen,
 })}px`)
+
+// launcherRight is where the collapsed overlay, and so its launcher, ends:
+// at the page area's right edge, left of the panels add-on docks attached to
+// the right (clamped as the page's margins are), so the launcher stays in the
+// page's bottom corner rather than on top of such a panel. The docks keep
+// their own bottom row clear of it (dock.insets.bottomRight).
+const launcherRight = computed(() => {
+  const reserved = dockLayout.reservation.value.right
+  return reserved ? `calc(${insets.right} + ${reserved}px)` : insets.right
+})
 
 const width = ref(overlay.panelWidthPref)
 const navigationWidth = computed(() => insets.navigationWidth ?? 0)
@@ -252,51 +263,13 @@ watch(
   { immediate: true },
 )
 
-function resolveTarget(target: AddonTarget) {
-  const resolved = resolveAddonTarget(target, name => addons.withPages.some(row => row.name === name))
-  if (!resolved) return null
-  return { path: scopePath(resolved.path), query: resolved.query, hash: resolved.hash }
-}
-
-// shownByPage offers an object the person opens from the overlay to the
-// add-on page in view, when it is that add-on's (addons/assistantEvents.ts).
-// true: the page showed it, and the console stays where it is.
-function shownByPage(target: AddonTarget): boolean {
-  if (!('addon' in target) || route.name !== 'addon' || route.params.addon !== target.addon) return false
-  const path = (target.path ?? '').replace(/^\/+/, '')
-  const resource = pageResource(target.addon, path, resourceRouteCatalog(addons.withPages))
-  if (!resource) return false
-  return offerAssistantEvent(target.addon, { type: 'resource', resource: resource.resource, name: resource.name, path })
-}
-
-// pageContext is what the person is looking at now: the console's route,
-// the add-on page in view, and the object a resource route says it shows.
-function pageContext(): PageContext | null {
-  const workspace = tenant.activeWorkspace
-  if (!workspace) return null
-  const addon = route.name === 'addon' ? String(route.params.addon ?? '') || null : null
-  const rest = route.params.subPath
-  const view = addon ? (Array.isArray(rest) ? rest : rest ? [rest] : []).join('/') || null : null
-  const context: PageContext = {
-    workspace: workspace.displayName?.trim() || workspace.uuid,
-    addon,
-    path: portalRoutePath(route.path),
-    view,
-  }
-  const resource = pageResource(addon, view, resourceRouteCatalog(addons.withPages))
-  if (resource) context.resource = resource
-  const viewState = getActiveAddonViewState({ cluster: cluster.value, addon, view })
-  if (viewState) context.viewState = viewState
-  return context
-}
-
 function context(current: number): AddonContext {
   const base = scopePath(`/addons/${AGENTS_ADDON}`)
   const overlayContext: AddonOverlay = {
     agent: overlay.agent,
     project: activeProjectName.value,
     selectAgent: name => { if (current === epoch) overlay.select(name) },
-    pageContext: () => (current === epoch ? pageContext() : null),
+    pageContext: () => (current === epoch ? pageContext(cluster.value) : null),
     close: () => { if (current === epoch) void collapse() },
     pendingDraft: overlay.pendingDraft,
     consumeDraft: id => { if (current === epoch) overlay.consumeDraft(id) },
@@ -348,6 +321,10 @@ function context(current: number): AddonContext {
       return true
     },
     resourceRoutes: () => (current === epoch ? resourceRouteCatalog(addons.withPages) : []),
+    dockAvailable: addon => current === epoch && docks.available(addon),
+    openDock: (addon, payload) => { if (current === epoch) docks.open(addon, payload) },
+    docks: () => (current === epoch ? docks.mountedDocks() : []),
+    members: () => (current === epoch ? docks.listMembers() : Promise.reject(new DOMException('The overlay has closed', 'AbortError'))),
     overlay: overlayContext,
   }
 }
@@ -425,6 +402,7 @@ watch(
     () => contextUser.value?.id,
     () => contextUser.value?.email,
     () => contextUser.value?.displayName,
+    () => docks.mounted,
   ],
   ([, , , draft, send]) => {
     if (draft || send) cancelClosingAnimation()
@@ -545,7 +523,7 @@ onBeforeUnmount(() => {
     :style="{
       '--overlay-width': `${panelWidth}px`,
       '--overlay-bottom': bottom,
-      '--overlay-right': insets.right,
+      '--overlay-right': launcherRight,
       '--overlay-left': insets.left,
       '--overlay-nav-top': insets.navigationTop ?? '0px',
       '--overlay-nav-right': insets.navigationRight ?? '0px',

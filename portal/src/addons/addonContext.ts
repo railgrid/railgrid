@@ -15,6 +15,7 @@
 import type { AddonFetch } from './addonFetch'
 import type { AddonResourceRoutes } from './addonResourceRoutes'
 import type { AssistantEventHandler } from './assistantEvents'
+import type { AddonDock, DockMember } from './dockContext'
 import type { AddonOverlay } from './overlayContext'
 import type { PageViewState } from './pageContext'
 
@@ -136,6 +137,19 @@ export interface AddonContext {
   // track records a product telemetry event from a core add-on (no-op for
   // organization add-ons and when telemetry is disabled).
   track?: (name: string, props?: Record<string, string>) => void
+  // dock is set when the element is mounted as the add-on's dock.
+  dock?: AddonDock
+  // dockAvailable says whether <addon> has a dock mounted in this workspace.
+  dockAvailable?: (addon: string) => boolean
+  // openDock asks <addon>'s dock to open, handing it a payload it understands.
+  // A no-op when that add-on has no dock here.
+  openDock?: (addon: string, payload?: unknown) => void
+  // docks lists the docks mounted in this workspace, so a page can offer a
+  // button for each without knowing any add-on by name. displayName is the
+  // add-on's name in the catalog.
+  docks?: () => Array<{ addon: string; displayName: string }>
+  // members lists the workspace's members (for @mentions, pickers). May reject.
+  members?: () => Promise<DockMember[]>
 }
 
 // ConsolePage is a console page an add-on may link to: the workspace's home

@@ -14,12 +14,21 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// A right-docked panel has one moving edge. Keep at least 360px for the
-// workspace on desktop after navigation; narrow viewports fill the remaining width.
+// MIN_PAGE_WIDTH_PX is the room a side panel leaves the page on desktop: the
+// Agents panel here, and the panels add-on docks attach (lib/dockLayout.ts).
+export const MIN_PAGE_WIDTH_PX = 360
+
+// AGENTS_LAUNCHER_RESERVE_PX is the Agents launcher's 48px button with its
+// 16px margin at the right edge of the viewport.
+export const AGENTS_LAUNCHER_RESERVE_PX = 64
+
+// A right-docked panel has one moving edge. Keep at least MIN_PAGE_WIDTH_PX
+// for the workspace on desktop after navigation; narrow viewports fill the
+// remaining width.
 export function maxSidePanelWidth(viewportWidth: number, navigationWidth = 0): number {
   const available = Math.max(0, viewportWidth - navigationWidth)
   if (viewportWidth < 768) return available
-  return Math.max(0, Math.min(available * 0.6, available - 360))
+  return Math.max(0, Math.min(available * 0.6, available - MIN_PAGE_WIDTH_PX))
 }
 
 export function resizeSidePanel(width: number, dx: number, viewportWidth: number, navigationWidth = 0): number {

@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Hexagon, PanelLeftClose, PanelLeftOpen, Tag } from 'lucide-vue-next'
 
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
-import { claimLayoutInsets } from '@/composables/useLayoutInsets'
+import { claimLayoutInsets, NAV_RAIL_COLLAPSED_PX, NAV_RAIL_EXPANDED_PX } from '@/composables/useLayoutInsets'
 import { useSidebarExpansion, useSidebarHoverOverlay } from '@/composables/useSidebarExpansion'
 import { useAuthStore } from '@/stores/auth'
 import { managementIcons } from './managementIcons'
@@ -40,12 +40,13 @@ const {
 
 const layoutInsets = claimLayoutInsets()
 watchEffect(() => {
-  const width = isPinnedDesktopSidebar.value ? 240 : 56
+  const width = isPinnedDesktopSidebar.value ? NAV_RAIL_EXPANDED_PX : NAV_RAIL_COLLAPSED_PX
   layoutInsets.set({
-    left: isPinnedDesktopSidebar.value ? '15rem' : '3.5rem',
+    left: `${width}px`,
     right: '0px',
     bottom: '0px',
     navigationTop: '0px',
+    navigationLeft: `${width}px`,
     navigationRight: '0px',
     navigationWidth: width,
   })
