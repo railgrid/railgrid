@@ -16,7 +16,31 @@ limitations under the License.
 
 package harness
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestResolvePermissionMode(t *testing.T) {
+	got, err := ResolvePermissionMode("Claude Code", "", "")
+	if err != nil || got != PermissionModeAcceptEdits {
+		t.Fatalf("ResolvePermissionMode('', '') = (%q, %v), want (%q, nil)", got, err, PermissionModeAcceptEdits)
+	}
+	got, err = ResolvePermissionMode("Claude Code", PermissionModeBypass, PermissionModeDefault)
+	if err != nil || got != PermissionModeDefault {
+		t.Fatalf("ResolvePermissionMode(bypass, default) = (%q, %v), want (%q, nil)", got, err, PermissionModeDefault)
+	}
+	got, err = ResolvePermissionMode("Claude Code", PermissionModeAcceptEdits, PermissionModeBypass)
+	if err != nil || got != PermissionModeAcceptEdits {
+		t.Fatalf("ResolvePermissionMode(acceptEdits, bypass) = (%q, %v), want (%q, nil)", got, err, PermissionModeAcceptEdits)
+	}
+	if _, err := ResolvePermissionMode("Codex", "plan", ""); err == nil || !strings.Contains(err.Error(), "Codex permission mode") {
+		t.Fatalf("invalid ceiling error = %v, want Codex permission mode error", err)
+	}
+	if _, err := ResolvePermissionMode("Antigravity", PermissionModeBypass, "yolo"); err == nil || !strings.Contains(err.Error(), "Antigravity launch permission mode") {
+		t.Fatalf("invalid launch error = %v, want Antigravity launch permission mode error", err)
+	}
+}
 
 func TestValidPermissionMode(t *testing.T) {
 	for _, valid := range []string{"", PermissionModeDefault, PermissionModeAcceptEdits, PermissionModeBypass} {

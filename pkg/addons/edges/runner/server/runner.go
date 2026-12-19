@@ -200,7 +200,6 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, "cancel-unseen-v1")
 	verificationCapabilities = appendUnique(verificationCapabilities, "warm-environments-v1")
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.InputFilesCapability)
-	verificationCapabilities = appendUnique(verificationCapabilities, runner.PermissionModeCapability)
 	// The runner fetches for itself now: it either refreshes the enrolled
 	// checkout or maintains its own clone of a remote it is given, so the
 	// capability no longer depends on an enrollment naming a remote.

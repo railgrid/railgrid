@@ -16,7 +16,10 @@ limitations under the License.
 
 package harness
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 // The permission round-trip: how a harness that wants to run something its
 // permission mode does not pre-approve ASKS a human, instead of being denied
@@ -115,6 +118,23 @@ func permissionModeRank(mode string) int {
 		// default and any unknown value fail closed to the strictest rank.
 		return 0
 	}
+}
+
+// ResolvePermissionMode validates the edge ceiling (empty, acceptEdits, or
+// bypassPermissions) and the per-launch requested mode (empty, default,
+// acceptEdits, or bypassPermissions), then caps requested at the ceiling.
+func ResolvePermissionMode(harnessName, ceiling, requested string) (string, error) {
+	switch ceiling {
+	case "", PermissionModeAcceptEdits:
+		ceiling = PermissionModeAcceptEdits
+	case PermissionModeBypass:
+	default:
+		return "", fmt.Errorf("unsupported %s permission mode %q (use %s or %s)", harnessName, ceiling, PermissionModeAcceptEdits, PermissionModeBypass)
+	}
+	if !ValidPermissionMode(requested) {
+		return "", fmt.Errorf("unsupported %s launch permission mode %q (use %s, %s, or %s)", harnessName, requested, PermissionModeDefault, PermissionModeAcceptEdits, PermissionModeBypass)
+	}
+	return EffectivePermissionMode(ceiling, requested), nil
 }
 
 // EffectivePermissionMode returns the permission mode a launch should run with,

@@ -346,14 +346,10 @@ func TestAStartThatDidNotOptInIsNeverAsked(t *testing.T) {
 	}
 }
 
-func TestPermissionModeAdvertisedForwardedAndValidated(t *testing.T) {
+func TestPermissionModeForwardedAndValidated(t *testing.T) {
 	source, commit := testGitSource(t)
 	ask := newAskOnce(harness.PermissionRequest{ID: "permission-mode", Tool: "Bash"})
 	testRunner := newTestRunner(t, ask.adapter("session-mode"), source, commit)
-
-	if !contains(testRunner.Capabilities().Verification, runner.PermissionModeCapability) {
-		t.Fatalf("verification capabilities = %+v, want %q", testRunner.Capabilities().Verification, runner.PermissionModeCapability)
-	}
 
 	req := permissionStartRequest(commit)
 	req.PermissionMode = runner.PermissionModeDefault

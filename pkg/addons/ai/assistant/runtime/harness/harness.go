@@ -124,8 +124,7 @@ type Config struct {
 	MaxDurationSeconds int
 	// PermissionMode optionally lowers a conversational turn below the edge's
 	// configured ceiling (default, acceptEdits, or bypassPermissions). Empty
-	// keeps the edge ceiling; ignored on repository attempts and omitted on
-	// runners without runner.PermissionModeCapability.
+	// keeps the edge ceiling; ignored on repository attempts.
 	PermissionMode string
 	// Repository makes the turn a repository attempt; nil is a
 	// conversational turn in a workspace.
@@ -748,11 +747,8 @@ func (t *run) credential(ctx context.Context) runner.HarnessCredential {
 // verification capabilities.
 const RemoteMCPToolsCapability = "remote-mcp-tools-v1"
 
-// mcpServers is the MCP servers a dispatch carries. A server that
-// pre-approves only some of its tools goes to a runner that says it honours
-// that, and to no other: an older runner refuses the field, and would
-// pre-approve every tool of the server if it did not. The turn runs without
-// the server rather than fail.
+// capabilities returns the runner's advertised capabilities, caching only a
+// successful response for this run so transient lookup errors are never cached.
 func (t *run) capabilities(ctx context.Context) (runner.Capabilities, bool, error) {
 	if t.capsChecked {
 		return *t.caps, true, nil
@@ -770,6 +766,11 @@ func (t *run) capabilities(ctx context.Context) (runner.Capabilities, bool, erro
 	return got, true, nil
 }
 
+// mcpServers is the MCP servers a dispatch carries. A server that
+// pre-approves only some of its tools goes to a runner that says it honours
+// that, and to no other: an older runner refuses the field, and would
+// pre-approve every tool of the server if it did not. The turn runs without
+// the server rather than fail.
 func (t *run) mcpServers(ctx context.Context) []runner.MCPServer {
 	scoped := false
 	for _, server := range t.cfg.MCPServers {

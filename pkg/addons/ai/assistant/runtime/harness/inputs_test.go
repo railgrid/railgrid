@@ -201,7 +201,7 @@ func TestPermissionModeSentForConversationalTurnsOnly(t *testing.T) {
 		inspectErr: &runner.Error{Code: runner.ErrorUnavailable, Message: "attempt not found"},
 		receipt:    runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted},
 		events:     []runner.Event{event(1, runner.EventCompleted, "", "")},
-	}, staged: map[string][]client.InputUpload{}, caps: runner.Capabilities{Verification: []string{runner.PermissionModeCapability, CompletionArtifactsCapability}}}
+	}, staged: map[string][]client.InputUpload{}, caps: runner.Capabilities{Verification: []string{CompletionArtifactsCapability}}}
 	repoCfg := repositoryConfig()
 	repoCfg.PermissionMode = runner.PermissionModeDefault
 	repoIn := input("fix it", nil)

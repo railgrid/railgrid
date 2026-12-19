@@ -37,14 +37,8 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 )
 
-// harnessPlan is a turn of a Harness agent: it runs on the coding harness of
-// the agent's server, a LinuxServer or a MacOSServer, logged in with the
-// agent's Model (a claude-code, codex, or antigravity credential), and reaches the edge as
-// the Agent: with a token of its ServiceAccount, which needs get on the edge
-// and get, create and update on its harness verb. The harness owns its tools, so the plan
-// offers none and gates none: tp.Autonomy requests the turn's permission mode
-// (capped by the edge's spec.harness.permissionMode ceiling), and prompts that
-// remain park the turn as approvals.
+// harnessPermissionMode maps an Agent's autonomy posture to the runner
+// permission mode requested for a conversational harness turn.
 func harnessPermissionMode(autonomy string) string {
 	switch autonomy {
 	case agentsv1alpha1.AutonomyAuto:
@@ -56,6 +50,14 @@ func harnessPermissionMode(autonomy string) string {
 	}
 }
 
+// harnessPlan is a turn of a Harness agent: it runs on the coding harness of
+// the agent's server, a LinuxServer or a MacOSServer, logged in with the
+// agent's Model (a claude-code, codex, or antigravity credential), and reaches the edge as
+// the Agent: with a token of its ServiceAccount, which needs get on the edge
+// and get, create and update on its harness verb. The harness owns its tools, so the plan
+// offers none and gates none: tp.Autonomy requests the turn's permission mode
+// (capped by the edge's spec.harness.permissionMode ceiling), and prompts that
+// remain park the turn as approvals.
 func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnPlan, tc assistantengine.TurnContext) (assistantengine.Plan, error) {
 	turn := tc.Turn
 	h := tp.Harness

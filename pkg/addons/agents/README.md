@@ -265,7 +265,9 @@ none of the above are offered. For conversational turns, the Agent's
 (`suggest` → `default`, `ask` or unset → `acceptEdits`,
 `auto` → `bypassPermissions`), always capped by the edge's
 `spec.harness.permissionMode` ceiling (`acceptEdits` by default, or
-`bypassPermissions`). Repository runs leave the permission mode unset so the
+`bypassPermissions`). Note that Codex CLI only supports `on-request` and
+`never` approval policies, so on Codex both `suggest` and `ask` run with
+`on-request`. Repository runs leave the permission mode unset so the
 edge ceiling applies directly. Any permission prompts that remain park the
 turn as approvals, answered with `respond`. `BackendReady` is False
 (`HarnessNotReady`) while the edge's `status.harnesses` does not report that

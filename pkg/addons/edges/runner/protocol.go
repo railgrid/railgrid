@@ -91,12 +91,6 @@ const (
 // fields and cannot serve the staged bytes to a harness.
 const InputFilesCapability = "input-files-v1"
 
-// PermissionModeCapability is the versioned capability for per-attempt
-// permission mode lowering (StartRequest.PermissionMode). A coordinator must
-// check for it before setting PermissionMode; older runners reject unknown
-// fields.
-const PermissionModeCapability = "permission-mode-v1"
-
 // Per-attempt permission mode values, ordered from strictest to most
 // permissive. Requests are always capped by the edge's configured ceiling.
 const (

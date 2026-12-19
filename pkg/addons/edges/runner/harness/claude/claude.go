@@ -202,26 +202,15 @@ const (
 
 // permissionMode resolves the configured mode, validating it.
 func (a *Adapter) permissionMode() (PermissionMode, error) {
-	switch a.cfg.PermissionMode {
-	case "", PermissionAcceptEdits:
-		return PermissionAcceptEdits, nil
-	case PermissionBypass:
-		return PermissionBypass, nil
-	}
-	return "", fmt.Errorf("unsupported Claude Code permission mode %q (use %s or %s)", a.cfg.PermissionMode, PermissionAcceptEdits, PermissionBypass)
+	mode, err := harness.ResolvePermissionMode("Claude Code", string(a.cfg.PermissionMode), "")
+	return PermissionMode(mode), err
 }
 
 // effectivePermissionMode resolves the mode for launch, capped at the edge's
 // configured ceiling. An empty launch.PermissionMode keeps the ceiling.
 func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode, error) {
-	ceiling, err := a.permissionMode()
-	if err != nil {
-		return "", err
-	}
-	if !harness.ValidPermissionMode(launch.PermissionMode) {
-		return "", fmt.Errorf("unsupported Claude Code launch permission mode %q (use %s, %s, or %s)", launch.PermissionMode, PermissionDefault, PermissionAcceptEdits, PermissionBypass)
-	}
-	return PermissionMode(harness.EffectivePermissionMode(string(ceiling), launch.PermissionMode)), nil
+	mode, err := harness.ResolvePermissionMode("Claude Code", string(a.cfg.PermissionMode), launch.PermissionMode)
+	return PermissionMode(mode), err
 }
 
 // Adapter is the Claude Code implementation of harness.Adapter.
