@@ -60,16 +60,19 @@ without completing the browser OAuth redirect flow by sending a `railgrid-dev`
 OIDC ID token from `railgrid get-token`:
 
 ```bash
-TOKEN=$(railgrid get-token --server https://api-dev.railgrid.ai | jq -r .status.token)
-curl -fsS -H "Authorization: Bearer $TOKEN" "https://prow-dev.railgrid.ai/log?job=<job>&id=<id>"
+set -o pipefail
+# Requires a prior: railgrid login --server https://api-dev.railgrid.ai
+TOKEN=$(railgrid get-token --server https://api-dev.railgrid.ai | jq -er .status.token)
+curl -fsS -H "Accept: application/json" -H "Authorization: Bearer $TOKEN" \
+  "https://prow-dev.railgrid.ai/log?job=<job>&id=<id>"
 ```
 
 The same `Authorization: Bearer $TOKEN` header also works for `/gcs/...`
 artifacts (such as `hub.log`) and `/prowjobs.js`.
 
-An invalid or expired bearer token falls back to a `302` login redirect with
-default `curl` (`Accept: */*`); pass `-H "Accept: application/json"` to get a
-`401` instead.
+`-H "Accept: application/json"` makes invalid or expired tokens return `401` so
+`curl -f` exits non-zero; with default `curl` (`Accept: */*`), oauth2-proxy
+falls back to a `302` login redirect that `curl -f` treats as success.
 
 ## Working with it
 
