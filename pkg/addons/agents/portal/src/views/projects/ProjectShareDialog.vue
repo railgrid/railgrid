@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import ModalDialog from '@portal/portalkit/ModalDialog.vue'
-import { Copy, X } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import ShareDialog from '@portal/portalkit/ShareDialog.vue'
+import type { ShareAccessOption, ShareDialogLink, ShareFooterStatus } from '@portal/portalkit/share'
 import { toast } from '@portal/portalkit/toast'
 import type { ApiClient } from '../../api'
 import { getPreviewAccess, setPreviewAccess, type ProjectPreviewAccess } from '../../projectsApi'
@@ -11,11 +11,69 @@ const emit = defineEmits<{ close: [] }>()
 
 const loading = ref(false)
 const saving = ref(false)
+const saveError = ref('')
 const access = ref<ProjectPreviewAccess | null>(null)
+
+const isPublic = computed(() => access.value?.mode === 'public')
+const selectedAccess = computed(() => (isPublic.value ? 'public' : 'private'))
+
+const links = computed<ShareDialogLink[]>(() => {
+  const items: ShareDialogLink[] = []
+  if (access.value?.productionURL) {
+    items.push({
+      id: 'production',
+      label: 'Production',
+      url: access.value.productionURL,
+      tag: 'Live',
+      tagTone: 'success',
+      subtext: 'Managed in Publishing',
+    })
+  }
+  const previewURL = access.value?.previewURL || `https://${props.projectName}-dev.railgrid.local`
+  items.push({
+    id: 'preview',
+    label: access.value?.productionURL ? 'Preview' : 'Preview URL',
+    url: previewURL,
+    tag: access.value?.productionURL ? 'Dev' : undefined,
+    tagTone: access.value?.productionURL ? 'warning' : undefined,
+  })
+  return items
+})
+
+const accessOptions: ShareAccessOption[] = [
+  {
+    value: 'private',
+    title: 'Workspace members',
+    description: 'Signed-in members via Railgrid SSO',
+    icon: 'lock',
+  },
+  {
+    value: 'public',
+    title: 'Anyone with the link',
+    description: 'Public preview — no Railgrid sign-in required',
+    icon: 'globe',
+    confirm: {
+      message: 'Preview traffic will bypass Railgrid SSO. Anyone with the preview URL can open it.',
+      confirmLabel: 'Make preview public',
+      cancelLabel: 'Cancel',
+    },
+  },
+]
+
+const footerStatus = computed<ShareFooterStatus>(() => {
+  if (loading.value && !access.value) {
+    return { text: 'Checking preview access…', icon: 'lock' }
+  }
+  if (isPublic.value) {
+    return { text: 'Public preview active', icon: 'globe', tone: 'warning', tag: 'Public', tagTone: 'warning' }
+  }
+  return { text: 'Railgrid SSO · Preview', icon: 'lock' }
+})
 
 async function load(): Promise<void> {
   if (!props.open || !props.projectName) return
   loading.value = true
+  saveError.value = ''
   try {
     access.value = await getPreviewAccess(props.api.ctx, props.projectName)
   } catch {
@@ -27,89 +85,38 @@ async function load(): Promise<void> {
 
 watch([() => props.open, () => props.projectName], () => { void load() }, { immediate: true })
 
-async function updateMode(mode: 'private' | 'public'): Promise<void> {
-  if (saving.value) return
+async function updateMode(mode: string): Promise<void> {
+  if (saving.value || (mode !== 'private' && mode !== 'public')) return
   saving.value = true
+  saveError.value = ''
   try {
     access.value = await setPreviewAccess(props.api.ctx, props.projectName, mode)
-    toast('ok', `Visibility set to ${access.value.mode}.`)
+    const label = access.value.mode === 'public' ? 'Anyone with the link' : 'Workspace members'
+    toast('ok', `Visibility set to ${label}.`)
   } catch (err) {
-    toast('error', err instanceof Error ? err.message : 'Could not update sharing visibility.')
+    const message = err instanceof Error ? err.message : 'Could not update preview visibility. Please try again.'
+    saveError.value = message
+    toast('error', message)
   } finally {
     saving.value = false
-  }
-}
-
-async function copyURL(url?: string): Promise<void> {
-  if (!url || typeof navigator === 'undefined' || !navigator.clipboard) return
-  try {
-    await navigator.clipboard.writeText(url)
-    toast('ok', 'URL copied to clipboard.')
-  } catch {
-    toast('error', 'Could not copy URL.')
   }
 }
 </script>
 
 <template>
-  <ModalDialog
+  <ShareDialog
     :open="open"
     :teleport-to="false"
-    size="sm"
     :title="`Share ${projectName}`"
-    description="Manage preview URL access and Railgrid SSO visibility."
+    :links="links"
+    access-mode="selectable"
+    access-heading="Preview access"
+    :access-options="accessOptions"
+    :selected-access="selectedAccess"
+    :access-busy="saving"
+    :access-error="saveError"
+    :footer-status="footerStatus"
+    @select-access="updateMode"
     @close="emit('close')"
-  >
-    <template #header-extra>
-      <button type="button" class="k-icon-action" aria-label="Close share dialog" @click="emit('close')">
-        <X :size="16" :stroke-width="1.75" aria-hidden="true" />
-      </button>
-    </template>
-    <div class="agents-modal-card__body">
-      <div v-if="access?.productionURL" class="agents-modal-row">
-        <div class="agents-modal-row__text">
-          <strong>Production URL</strong>
-          <code>{{ access.productionURL }}</code>
-        </div>
-        <button type="button" class="k-btn k-btn--ghost" @click="copyURL(access.productionURL)">
-          <Copy :size="13" aria-hidden="true" /> Copy
-        </button>
-      </div>
-
-      <div class="agents-modal-row">
-        <div class="agents-modal-row__text">
-          <strong>Preview URL</strong>
-          <code>{{ access?.previewURL || `https://${projectName}-dev.railgrid.local` }}</code>
-        </div>
-        <button v-if="access?.previewURL" type="button" class="k-btn k-btn--ghost" @click="copyURL(access.previewURL)">
-          <Copy :size="13" aria-hidden="true" /> Copy
-        </button>
-      </div>
-
-      <div class="agents-modal-row">
-        <div class="agents-modal-row__text">
-          <strong>Preview visibility</strong>
-          <span class="muted">{{ loading ? 'Loading…' : access?.mode === 'public' ? 'Anyone with link' : 'Workspace members (Railgrid SSO)' }}</span>
-        </div>
-        <div class="agents-modal-seg">
-          <button
-            type="button"
-            :class="['k-btn', access?.mode !== 'public' ? 'k-btn--primary' : 'k-btn--ghost']"
-            :disabled="saving"
-            @click="updateMode('private')"
-          >
-            Workspace
-          </button>
-          <button
-            type="button"
-            :class="['k-btn', access?.mode === 'public' ? 'k-btn--primary' : 'k-btn--ghost']"
-            :disabled="saving"
-            @click="updateMode('public')"
-          >
-            Public
-          </button>
-        </div>
-      </div>
-    </div>
-  </ModalDialog>
+  />
 </template>

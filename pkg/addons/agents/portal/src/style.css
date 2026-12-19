@@ -4927,10 +4927,6 @@ railgrid-addon-agents .agents-modal-card { width: 100%; max-width: 460px; paddin
 railgrid-addon-agents .agents-modal-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 railgrid-addon-agents .agents-modal-card__head h3 { margin: 0; font-size: 15px; font-weight: 600; }
 railgrid-addon-agents .agents-modal-card__body { display: grid; gap: 10px; }
-railgrid-addon-agents .agents-modal-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px; border: 1px solid var(--color-border-subtle); border-radius: 4px; background: var(--color-surface); }
-railgrid-addon-agents .agents-modal-row__text { min-width: 0; display: grid; gap: 2px; }
-railgrid-addon-agents .agents-modal-row__text code { font-family: var(--agents-mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-railgrid-addon-agents .agents-modal-seg { display: inline-flex; gap: 4px; }
 
 /* ---- Cross-agent Threads hub ---- */
 railgrid-addon-agents .agents-threads-root {
@@ -5697,6 +5693,9 @@ railgrid-addon-agents .agents-project-header__icon-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
+@media (max-width: 639px) {
+  railgrid-addon-agents .agents-project-header__share-label { display: none; }
+}
 railgrid-addon-agents .agents-project-header__action-btn {
   display: inline-flex;
   align-items: center;
@@ -5728,7 +5727,10 @@ railgrid-addon-agents .agents-project-header__action-btn:disabled {
   cursor: not-allowed;
 }
 @media (max-width: 560px) {
-  railgrid-addon-agents .agents-project-header__action-btn {
+  @media (max-width: 639px) {
+  railgrid-addon-agents .agents-project-header__share-label { display: none; }
+}
+railgrid-addon-agents .agents-project-header__action-btn {
     padding: 0 8px;
   }
   railgrid-addon-agents .agents-project-header__action-label {
@@ -6947,14 +6949,14 @@ railgrid-addon-agents .agents-visibility-wrap {
 railgrid-addon-agents .agents-visibility-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px;
-  border: 1px solid var(--color-border-subtle);
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-default, var(--color-border-subtle));
   border-radius: 4px;
-  background: var(--color-surface-hover, transparent);
-  color: var(--color-text-secondary);
-  font-size: 11.5px;
+  background: var(--color-surface-raised, transparent);
+  color: var(--color-text-primary);
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
@@ -6967,8 +6969,9 @@ railgrid-addon-agents .agents-visibility-pill:hover {
   color: var(--color-text-primary);
 }
 railgrid-addon-agents .agents-visibility-pill.is-shared {
-  border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 35%, var(--color-border-subtle));
-  color: var(--color-text-primary);
+  border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 38%, transparent);
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+  color: var(--color-accent-ink, #c2b2ff);
 }
 railgrid-addon-agents .agents-visibility-pill[aria-expanded="true"] {
   border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 55%, transparent);
@@ -6976,43 +6979,49 @@ railgrid-addon-agents .agents-visibility-pill[aria-expanded="true"] {
   color: var(--color-text-primary);
 }
 railgrid-addon-agents .agents-visibility-pill:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--color-accent, #8b6bff) 50%, transparent);
+  outline: 2px solid var(--color-accent, #8b6bff);
   outline-offset: 2px;
 }
 @media (pointer: coarse), (any-pointer: coarse) {
   railgrid-addon-agents .agents-visibility-pill {
-    min-height: 36px;
-    padding: 0 11px;
+    min-height: 44px;
+    padding: 0 12px;
   }
 }
 
 .agents-visibility-popover {
   position: fixed;
   z-index: var(--k-layer-menu, 1000);
-  width: 296px;
+  width: 320px;
   max-width: calc(100vw - 24px);
-  padding: 12px;
-  border: 1px solid var(--color-border-subtle);
+  padding: 14px;
+  border: 1px solid var(--color-border-default, var(--color-border-subtle));
   border-radius: 6px;
   background: var(--color-surface-raised);
   color: var(--color-text-primary);
-  box-shadow: 0 12px 32px color-mix(in srgb, #000 28%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, #000 18%, transparent), 0 14px 32px color-mix(in srgb, #000 28%, transparent);
   display: grid;
-  gap: 8px;
+  gap: 10px;
 }
 .agents-visibility-popover__eyebrow {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--color-text-muted);
+  color: var(--color-text-primary);
 }
 .agents-visibility-popover__head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 13px;
   font-weight: 600;
   color: var(--color-text-primary);
+}
+.agents-visibility-popover__head-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
 }
 .agents-visibility-popover__head svg {
   flex: none;

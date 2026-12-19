@@ -157,13 +157,14 @@ watch(
         </button>
         <button
           type="button"
-          class="agents-project-header__icon-btn"
+          class="k-btn k-btn--ghost k-btn--sm agents-share-btn"
           :disabled="!canShowPreview"
           title="Share project"
           aria-label="Share project"
           @click="shareOpen = true"
         >
-          <Share2 :size="15" :stroke-width="1.75" aria-hidden="true" />
+          <Share2 :size="14" :stroke-width="1.75" aria-hidden="true" />
+          <span class="agents-project-header__share-label">Share</span>
         </button>
       </div>
     </header>

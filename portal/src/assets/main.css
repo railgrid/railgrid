@@ -51,6 +51,7 @@
   --color-border-default: rgba(255, 255, 255, 0.11);
   --color-accent: #8b6bff;
   --color-accent-hover: #a18aff;
+  --color-accent-ink: #c2b2ff;
   --color-accent-subtle: rgba(139, 107, 255, 0.14);
   --color-accent-glow: rgba(139, 107, 255, 0.3);
   --color-text-primary: #e9e9f2;
@@ -106,6 +107,7 @@ html.light {
   --color-border-default: #dfdeeb;
   --color-accent: #6b48e8;
   --color-accent-hover: #5a38d6;
+  --color-accent-ink: #4d2ec0;
   --color-accent-subtle: rgba(107, 72, 232, 0.1);
   --color-accent-glow: rgba(107, 72, 232, 0.18);
   --color-text-primary: #14152a;

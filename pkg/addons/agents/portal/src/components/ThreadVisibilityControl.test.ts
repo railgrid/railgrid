@@ -1,6 +1,7 @@
 import ts from 'typescript'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { describe, expect, it } from 'vitest'
+import { middleTruncateUrl } from '@portal/portalkit/share'
 import controlSource from './ThreadVisibilityControl.vue?raw'
 
 const controlScript = controlSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
@@ -19,6 +20,7 @@ function mountVisibilityControl(initial: {
   sideQuestionCount?: number
   hasAttachments?: boolean
   error?: string
+  shareUrl?: string
 } = {}) {
   const emitted: Array<{ event: string; args: unknown[] }> = []
   const props = reactive({
@@ -31,17 +33,18 @@ function mountVisibilityControl(initial: {
     sideQuestionCount: initial.sideQuestionCount ?? 0,
     hasAttachments: initial.hasAttachments ?? false,
     error: initial.error ?? '',
+    shareUrl: initial.shareUrl ?? '',
   })
 
   const state = new Function(
-    'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
-    'Check', 'Lock', 'Share2', 'Users',
+    'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'useId', 'watch',
+    'AlertTriangle', 'Check', 'Copy', 'Lock', 'Share2', 'Users', 'middleTruncateUrl',
     'defineProps', 'withDefaults', 'defineEmits',
     `${compiledControl}
-    return { open, confirmingShare, isShared, triggerLabel, triggerTitle, toggle, close, chooseDraft, startShareConfirm, confirmShare }`,
+    return { open, confirmingShare, isShared, triggerLabel, triggerTitle, displayShareUrl, copiedLink, copyLinkError, copyShareUrl, toggle, close, chooseDraft, startShareConfirm, confirmShare }`,
   )(
-    computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
-    {}, {}, {}, {},
+    computed, nextTick, onBeforeUnmount, onMounted, ref, () => 'vis-1', watch,
+    {}, {}, {}, {}, {}, {}, middleTruncateUrl,
     () => props,
     () => props,
     () => (event: string, ...args: unknown[]) => emitted.push({ event, args }),
@@ -134,5 +137,32 @@ describe('ThreadVisibilityControl', () => {
     await nextTick()
     expect(view.open.value).toBe(false)
     expect(view.confirmingShare.value).toBe(false)
+  })
+
+  it('middle-truncates shared thread URL and reports clipboard failures honestly', async () => {
+    const shareUrl = 'https://app.railgrid.ai/services/portal/org/ws/addons/agents/agents/assistant/chat/thr-82e1b49'
+    const view = mountVisibilityControl({
+      visibility: 'shared',
+      persisted: true,
+      sessionKey: 'thr-82e1b49',
+      canShare: false,
+      shareUrl,
+    })
+
+    expect(view.displayShareUrl.value).toContain('…')
+    expect(view.displayShareUrl.value.endsWith('thr-82e1b49')).toBe(true)
+
+    const original = globalThis.navigator
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText: async () => { throw new Error('blocked') } } },
+    })
+    try {
+      await view.copyShareUrl()
+      expect(view.copiedLink.value).toBe(false)
+      expect(view.copyLinkError.value).toContain('Automatic copy is unavailable')
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: original })
+    }
   })
 })
