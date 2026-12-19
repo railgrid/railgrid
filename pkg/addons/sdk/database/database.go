@@ -230,12 +230,26 @@ var sqlIdentPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
 // ResolveWorkspace looks up the kcp logical cluster name associated with an
 // opaque key (such as a SHA-256 public-share token hash) in a dedicated
-// lookup index table that holds no tenant content. All subsequent reads must
-// open db.Workspace(cluster) so tenant data remains governed by row-level
-// security. Returns sql.ErrNoRows when the key is not found.
+// lookup index table that holds no tenant content.
+//
+// Because migrate enforces FORCE ROW LEVEL SECURITY on every table that has a
+// column named WorkspaceColumn ("workspace"), the lookup table MUST NOT use
+// WorkspaceColumn as its workspace column; passing workspaceColumn ==
+// WorkspaceColumn is rejected. Furthermore, Workspace.Forget only deletes rows
+// from tables that have a WorkspaceColumn column, so the add-on is responsible
+// for deleting index rows when a workspace is forgotten (for example, via an
+// AFTER INSERT OR UPDATE OR DELETE trigger or ON DELETE CASCADE from a
+// workspace-scoped table, or explicit deletion in its forget path).
+//
+// All subsequent reads must open db.Workspace(cluster) so tenant data remains
+// governed by row-level security. Returns sql.ErrNoRows when the key is not
+// found.
 func (d *DB) ResolveWorkspace(ctx context.Context, table, keyColumn, workspaceColumn, key string) (string, error) {
 	if !sqlIdentPattern.MatchString(table) || !sqlIdentPattern.MatchString(keyColumn) || !sqlIdentPattern.MatchString(workspaceColumn) {
 		return "", fmt.Errorf("invalid lookup identifier")
+	}
+	if workspaceColumn == WorkspaceColumn {
+		return "", fmt.Errorf("lookup workspace column must not be %q (tables with a %s column are RLS-scoped)", WorkspaceColumn, WorkspaceColumn)
 	}
 	if strings.TrimSpace(key) == "" {
 		return "", sql.ErrNoRows
