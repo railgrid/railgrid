@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@portal/portalkit/confirm', () => ({ confirmDialog: vi.fn(async () => true) }))
 vi.mock('@portal/portalkit/toast', () => ({ toast: () => {} }))
 import activitySource from './Activity.vue?raw'
+import agentConfigSource from './AgentConfig.vue?raw'
 import agentConfigConsoleSource from './AgentConfigConsole.vue?raw'
 import agentDelegationSource from '../components/AgentDelegationConfig.vue?raw'
 import agentManageSource from './AgentManageView.vue?raw'
@@ -622,6 +623,95 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
     await vi.waitFor(() => expect(patchAgent).toHaveBeenCalledTimes(1))
     expect(agentConfigConsoleSource).toContain("unreadyFallbacks.includes(fallback) ? ' — not ready' : ''")
     expect(agentConfigConsoleSource).toContain(':title="fallbackStatusMessage(fallback) || undefined"')
+
+    scope.stop()
+  })
+
+  it('warns when harness auto autonomy is capped by the selected edge permissionMode and links to the edge', async () => {
+    const linuxEdge = {
+      apiVersion: 'edges.railgrid.ai/v1alpha1',
+      kind: 'LinuxServer',
+      metadata: { name: 'dev-server' },
+      spec: { displayName: 'Dev Server', harness: { mode: 'auto', permissionMode: 'acceptEdits' } },
+      status: { harnesses: [{ name: 'claude', detected: true, enabled: true, ready: true }] },
+    }
+    const macEdge = {
+      apiVersion: 'edges.railgrid.ai/v1alpha1',
+      kind: 'MacOSServer',
+      metadata: { name: 'mac-mini' },
+      spec: { displayName: 'Mac Mini', harness: { mode: 'auto', permissionMode: 'bypassPermissions' } },
+      status: { harnesses: [{ name: 'claude', detected: true, enabled: true, ready: true }] },
+    }
+    const harnessAgent = makeAgent({
+      autonomy: 'auto',
+      runtime: {
+        type: 'Harness',
+        harness: {
+          edgeRef: { kind: 'LinuxServer', name: 'dev-server' },
+          modelRef: { name: 'claude-sonnet' },
+        },
+      },
+    })
+    const store = reactive({
+      agents: makeSlice([harnessAgent]),
+      models: makeSlice([
+        { apiVersion: 'ai.railgrid.ai/v1alpha1', kind: 'Model', metadata: { name: 'claude-sonnet' }, spec: { displayName: 'Claude Sonnet', providerRef: { name: 'claude-code' }, model: 'sonnet' } },
+      ]),
+      modelProviders: makeSlice([
+        { apiVersion: 'ai.railgrid.ai/v1alpha1', kind: 'ModelProvider', metadata: { name: 'claude-code' }, spec: { type: 'claude-code' } },
+      ]),
+      toolConnections: makeSlice([]),
+      channels: makeSlice([]),
+      edges: makeSlice([linuxEdge, macEdge]),
+      agent: (name: string) => store.agents.data.find(a => a.metadata.name === name),
+      refresh: vi.fn(async () => {}),
+      invalidate: vi.fn(),
+    }) as unknown as AppStore
+
+    const api = {
+      ctx: { cluster: 'c-1', basePath: '/org/ws/addons/agents' },
+      patchAgent: vi.fn(async () => harnessAgent),
+      agentAccess: vi.fn(async () => ({ uses: [], edge: true, workspaceAccess: true })),
+    } as unknown as ApiClient
+
+    const scope = effectScope()
+    const cfg = scope.run(() => useAgentConfig({
+      store: () => store,
+      api: () => api,
+      name: () => 'workspace-assistant',
+      domID: id => id,
+      authorityGuard: {
+        captureAuthority: () => ({ store, api, epoch: 1, routeKey: 'agents/workspace-assistant/config' }),
+        authorityIsCurrent: () => true,
+      },
+    }))!
+
+    expect(cfg.selectedEdgePermissionMode.value).toBe('acceptEdits')
+    expect(cfg.selectedEdgePath.value).toBe('server/dev-server')
+    expect(cfg.harnessAutoCapped.value).toBe(true)
+
+    cfg.autonomy.value = 'ask'
+    await nextTick()
+    expect(cfg.harnessAutoCapped.value).toBe(false)
+
+    cfg.autonomy.value = 'auto'
+    cfg.harnessEdge.value = 'MacOSServer/mac-mini'
+    await nextTick()
+    expect(cfg.selectedEdgePermissionMode.value).toBe('bypassPermissions')
+    expect(cfg.selectedEdgePath.value).toBe('mac/mac-mini')
+    expect(cfg.harnessAutoCapped.value).toBe(false)
+
+    cfg.backendType.value = 'model'
+    cfg.harnessEdge.value = 'dev-server'
+    await nextTick()
+    expect(cfg.harnessAutoCapped.value).toBe(false)
+
+    for (const source of [agentConfigSource, agentConfigConsoleSource]) {
+      expect(source).toContain("domID('agent-harness-auto-capped')")
+      expect(source).toContain('edgesPageHref(api.ctx, selectedEdgePath)')
+      expect(source).toContain("followAddonLink(api.ctx, 'edges', selectedEdgePath, $event)")
+      expect(source).not.toContain('Autonomy and approval patterns do not apply to it.')
+    }
 
     scope.stop()
   })

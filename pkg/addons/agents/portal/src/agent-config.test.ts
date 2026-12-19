@@ -7,6 +7,7 @@ import {
   harnessName,
   harnessProblem,
 } from './agent-config'
+import { edgeDetailPath } from './edges'
 import type { AppStore } from './store'
 import type { Agent, EdgeServer, HarnessStatus } from './types'
 
@@ -79,5 +80,12 @@ describe('antigravity harness config helpers', () => {
     expect(edgeHarnessModelsForAgent(store, agent)).toEqual([
       { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', reasoningEfforts: ['low', 'medium', 'high', 'xhigh'] },
     ])
+  })
+
+  it('builds edges portal detail paths for LinuxServer and MacOSServer', () => {
+    expect(edgeDetailPath('LinuxServer', 'box-1')).toBe('server/box-1')
+    expect(edgeDetailPath(undefined, 'box-1')).toBe('server/box-1')
+    expect(edgeDetailPath('MacOSServer', 'studio mac')).toBe('mac/studio%20mac')
+    expect(edgeDetailPath('LinuxServer', '')).toBe('')
   })
 })

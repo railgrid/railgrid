@@ -11,10 +11,10 @@ import {
 } from '../api'
 import { serviceAccountSubject, subjectLabel, useGrantName, type Grant, type UseResource } from '../access'
 import type { ConfigSaveStatus } from '../components/ConfigSaveFeedback.vue'
-import { MACOS_SERVER, edgeKey, edgeKeyOf, edgeLabel, edgeRefOf } from '../edges'
+import { MACOS_SERVER, edgeDetailPath, edgeKey, edgeKeyOf, edgeLabel, edgeRefOf } from '../edges'
 import { mutate } from '../mutate'
 import type { AppStore } from '../store'
-import { condition, type Agent, type AgentChannelBinding, type Autonomy, type ToolConnection, type WorkspacePermissions } from '../types'
+import { condition, type Agent, type AgentChannelBinding, type Autonomy, type HarnessPermissionMode, type ToolConnection, type WorkspacePermissions } from '../types'
 import {
   MAX_HARNESS_MODELS,
   WORKSPACE_MODES,
@@ -174,6 +174,18 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const fallbackSummary = computed(() => fallbacks.value.length ? fallbacks.value.join(', ') : 'None')
 
   const selectedEdge = computed(() => edgeSlice.value.data.find(edge => edgeKeyOf(edge) === harnessEdge.value))
+  const selectedEdgePermissionMode = computed<HarnessPermissionMode>(() =>
+    selectedEdge.value?.spec?.harness?.permissionMode === 'bypassPermissions' ? 'bypassPermissions' : 'acceptEdits',
+  )
+  const selectedEdgePath = computed(() =>
+    selectedEdge.value ? edgeDetailPath(selectedEdge.value.kind, selectedEdge.value.metadata.name) : '',
+  )
+  const harnessAutoCapped = computed(() =>
+    backendType.value === 'harness'
+    && autonomy.value === 'auto'
+    && Boolean(selectedEdge.value)
+    && selectedEdgePermissionMode.value !== 'bypassPermissions',
+  )
   const edgeOptions = computed<FormSelectOption[]>(() => [
     { value: '', label: '— pick a machine —' },
     ...(harnessEdge.value && edgeSlice.value.hasSnapshot && !selectedEdge.value ? [{ value: harnessEdge.value, label: `${edgeLabel(harnessEdge.value)} — not found`, disabled: true }] : []),
@@ -1233,6 +1245,9 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     fallbackOptions,
     fallbackSummary,
     selectedEdge,
+    selectedEdgePermissionMode,
+    selectedEdgePath,
+    harnessAutoCapped,
     edgeOptions,
     harnessCredentialOptions,
     workspaceOptions,

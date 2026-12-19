@@ -200,6 +200,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, "cancel-unseen-v1")
 	verificationCapabilities = appendUnique(verificationCapabilities, "warm-environments-v1")
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.InputFilesCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, runner.PermissionModeCapability)
 	// The runner fetches for itself now: it either refreshes the enrolled
 	// checkout or maintains its own clone of a remote it is given, so the
 	// capability no longer depends on an enrollment naming a remote.
@@ -1045,6 +1046,7 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 		ReasoningEffort: attempt.Start.ReasoningEffort,
 		Credential:      credential,
 		InputFiles:      inputFiles,
+		PermissionMode:  attempt.Start.PermissionMode,
 		RegisterProcessScope: func(reference string) error {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -1933,6 +1935,9 @@ func validateStartRequest(request runner.StartRequest) error {
 	}
 	if request.Limits.MaxDurationSeconds < 0 || request.Limits.MaxOutputBytes < 0 || request.Limits.MaxTurns < 0 {
 		return errors.New("execution limits cannot be negative")
+	}
+	if !harness.ValidPermissionMode(request.PermissionMode) {
+		return fmt.Errorf("permissionMode %q is invalid (use %s, %s, or %s)", request.PermissionMode, harness.PermissionModeDefault, harness.PermissionModeAcceptEdits, harness.PermissionModeBypass)
 	}
 	return nil
 }

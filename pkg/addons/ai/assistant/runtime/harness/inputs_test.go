@@ -167,3 +167,68 @@ func TestToolScopedMCPServersNeedARunnerThatScopesThem(t *testing.T) {
 		t.Fatalf("the workspace server's pre-approved tools = %v", tools)
 	}
 }
+
+func TestPermissionModeRequiresCapabilityAndSkipsRepositoryRuns(t *testing.T) {
+	completed := func() *fakeRunner {
+		return &fakeRunner{receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+			events: []runner.Event{event(1, runner.EventCompleted, "", "")}}
+	}
+
+	// Runner without permission-mode-v1: omitted so older runners do not reject unknown fields.
+	old := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}}
+	in := input("fix it", nil)
+	cfg := config()
+	cfg.PermissionMode = runner.PermissionModeBypass
+	in.Config = cfg
+	if _, err := fullRuntime(old).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil {
+		t.Fatalf("old runner failed: %v", err)
+	}
+	if len(old.starts) != 1 || old.starts[0].PermissionMode != "" || !old.starts[0].AskPermission {
+		t.Fatalf("old runner start = %+v, want empty PermissionMode and AskPermission=true", old.starts)
+	}
+
+	// Runner without Capabilities interface: also omitted.
+	plain := completed()
+	if _, err := newRuntime(plain).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil {
+		t.Fatalf("plain runner failed: %v", err)
+	}
+	if len(plain.starts) != 1 || plain.starts[0].PermissionMode != "" || !plain.starts[0].AskPermission {
+		t.Fatalf("plain runner start = %+v, want empty PermissionMode and AskPermission=true", plain.starts)
+	}
+
+	// Runner advertising permission-mode-v1: forwarded alongside AskPermission=true.
+	current := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}, caps: runner.Capabilities{Verification: []string{runner.PermissionModeCapability}}}
+	if _, err := fullRuntime(current).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil {
+		t.Fatalf("current runner failed: %v", err)
+	}
+	if len(current.starts) != 1 || current.starts[0].PermissionMode != runner.PermissionModeBypass || !current.starts[0].AskPermission {
+		t.Fatalf("current runner start = %+v, want PermissionMode=%q and AskPermission=true", current.starts, runner.PermissionModeBypass)
+	}
+
+	// Repository run: always leaves PermissionMode empty even when configured and supported.
+	repoRunner := &fullRunner{fakeRunner: &fakeRunner{
+		inspectErr: &runner.Error{Code: runner.ErrorUnavailable, Message: "attempt not found"},
+		receipt:    runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted},
+		events:     []runner.Event{event(1, runner.EventCompleted, "", "")},
+	}, staged: map[string][]client.InputUpload{}, caps: runner.Capabilities{Verification: []string{runner.PermissionModeCapability, CompletionArtifactsCapability}}}
+	repoCfg := repositoryConfig()
+	repoCfg.PermissionMode = runner.PermissionModeDefault
+	repoIn := input("fix it", nil)
+	repoIn.Config = repoCfg
+	if _, err := fullRuntime(repoRunner).Start(context.Background(), turnOf("t1"), repoIn, &sink{}); err != nil {
+		t.Fatalf("repo runner failed: %v", err)
+	}
+	if len(repoRunner.starts) != 1 || repoRunner.starts[0].PermissionMode != "" || repoRunner.starts[0].AskPermission {
+		t.Fatalf("repo runner start = %+v, want empty PermissionMode and AskPermission=false", repoRunner.starts)
+	}
+
+	// Invalid PermissionMode fails before dispatch.
+	badCfg := config()
+	badCfg.PermissionMode = "yolo"
+	badIn := input("fix it", nil)
+	badIn.Config = badCfg
+	badRunner := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}, caps: runner.Capabilities{Verification: []string{runner.PermissionModeCapability}}}
+	if _, err := fullRuntime(badRunner).Start(context.Background(), turnOf("t1"), badIn, &sink{}); err == nil || len(badRunner.starts) != 0 {
+		t.Fatalf("invalid permissionMode = %v, starts = %d", err, len(badRunner.starts))
+	}
+}

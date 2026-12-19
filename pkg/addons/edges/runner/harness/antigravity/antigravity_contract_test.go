@@ -929,6 +929,57 @@ func TestIteration1RegressionFixes(t *testing.T) {
 		}
 	})
 
+	t.Run("per-launch permission mode lowering and ceiling", func(t *testing.T) {
+		tests := []struct {
+			name            string
+			ceiling         PermissionMode
+			requested       string
+			wantSkipFlag    bool
+			wantAcceptEdits bool
+		}{
+			{"bypass + empty keeps bypass", PermissionBypass, "", true, false},
+			{"bypass + bypass keeps bypass", PermissionBypass, string(PermissionBypass), true, false},
+			{"bypass + acceptEdits lowers to accept-edits", PermissionBypass, string(PermissionAcceptEdits), false, true},
+			{"bypass + default lowers to default", PermissionBypass, string(PermissionDefault), false, false},
+			{"acceptEdits + bypass capped at accept-edits", PermissionAcceptEdits, string(PermissionBypass), false, true},
+			{"acceptEdits + default lowers to default", PermissionAcceptEdits, string(PermissionDefault), false, false},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				bin, stateDir := fakeAgyBinary(t, "accept-edits")
+				res, err := New(Config{Binary: bin, Home: t.TempDir(), PermissionMode: tc.ceiling}).Run(context.Background(), harness.Launch{
+					AttemptID:      "pm-1",
+					Workdir:        t.TempDir(),
+					Instructions:   "hi",
+					Credential:     harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+					PermissionMode: tc.requested,
+				}, nil)
+				if err != nil || res.Phase != "completed" {
+					t.Fatalf("res=%+v err=%v", res, err)
+				}
+				rawArgs, _ := os.ReadFile(filepath.Join(stateDir, "args.json"))
+				if got := strings.Contains(string(rawArgs), `"--dangerously-skip-permissions"`); got != tc.wantSkipFlag {
+					t.Errorf("args %s skip flag = %v, want %v", rawArgs, got, tc.wantSkipFlag)
+				}
+				rawReqs, _ := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+				gotAccept := strings.Contains(string(rawReqs), `"configId":"mode"`) && strings.Contains(string(rawReqs), `"value":"accept-edits"`)
+				if gotAccept != tc.wantAcceptEdits {
+					t.Errorf("requests %s accept-edits = %v, want %v", rawReqs, gotAccept, tc.wantAcceptEdits)
+				}
+			})
+		}
+		bin, _ := fakeAgyBinary(t, "accept-edits")
+		if _, err := New(Config{Binary: bin, Home: t.TempDir(), PermissionMode: PermissionBypass}).Run(context.Background(), harness.Launch{
+			AttemptID:      "pm-bad",
+			Workdir:        t.TempDir(),
+			Instructions:   "hi",
+			Credential:     harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+			PermissionMode: "yolo",
+		}, nil); err == nil || !strings.Contains(err.Error(), "permission mode") {
+			t.Fatalf("expected invalid launch permission mode error, got %v", err)
+		}
+	})
+
 	t.Run("Probe and ProbeHostAuth pass --log-file and invalidate cache on token change", func(t *testing.T) {
 		bin, stateDir := fakeAgyBinary(t, "success")
 		home := t.TempDir()

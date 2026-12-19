@@ -91,6 +91,20 @@ const (
 // fields and cannot serve the staged bytes to a harness.
 const InputFilesCapability = "input-files-v1"
 
+// PermissionModeCapability is the versioned capability for per-attempt
+// permission mode lowering (StartRequest.PermissionMode). A coordinator must
+// check for it before setting PermissionMode; older runners reject unknown
+// fields.
+const PermissionModeCapability = "permission-mode-v1"
+
+// Per-attempt permission mode values, ordered from strictest to most
+// permissive. Requests are always capped by the edge's configured ceiling.
+const (
+	PermissionModeDefault     = harness.PermissionModeDefault
+	PermissionModeAcceptEdits = harness.PermissionModeAcceptEdits
+	PermissionModeBypass      = harness.PermissionModeBypass
+)
+
 // HarnessCapability describes an installed harness and its readiness.
 type HarnessCapability struct {
 	Name     string          `json:"name"`
@@ -312,8 +326,13 @@ type StartRequest struct {
 	// coordinator that does not send it — or an older one that has never heard
 	// of the field — gets exactly the behaviour it had before: anything that
 	// would have prompted is denied and the turn carries on.
-	AskPermission   bool `json:"askPermission,omitempty"`
-	ExportGitResult bool `json:"exportGitResult,omitempty"`
+	AskPermission bool `json:"askPermission,omitempty"`
+	// PermissionMode optionally requests a per-attempt permission mode (default,
+	// acceptEdits, or bypassPermissions). Empty keeps the edge's configured
+	// ceiling; requests more permissive than the ceiling are capped to it.
+	// Callers must check PermissionModeCapability before setting this field.
+	PermissionMode  string `json:"permissionMode,omitempty"`
+	ExportGitResult bool   `json:"exportGitResult,omitempty"`
 	// CommitMessage is the subject the exported git result's snapshot commit
 	// is stamped with: one line of coordinator-authored public text, such as
 	// the ticket's title or "Address review on #7". It is the coordinator's

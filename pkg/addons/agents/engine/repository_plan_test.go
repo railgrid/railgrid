@@ -78,4 +78,7 @@ func TestAHarnessRepositoryRunGetsItsCloneSource(t *testing.T) {
 	if len(prep.bearers) != 1 || prep.bearers[0] != agentToken {
 		t.Fatalf("prepared as %v, not the agent", prep.bearers)
 	}
+	if cfg.PermissionMode != "" {
+		t.Fatalf("repository run set PermissionMode = %q, want empty", cfg.PermissionMode)
+	}
 }

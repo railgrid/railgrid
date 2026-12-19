@@ -78,6 +78,7 @@ import (
 	assistantpostgres "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres/pgtest"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/dispatch"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
@@ -922,6 +923,42 @@ func TestAHarnessAgentRunsOnTheHarness(t *testing.T) {
 	}
 	if len(cfg.Environment) != 2 || cfg.Environment[0].Name != "GH_TOKEN" || cfg.Environment[0].Value != "ghp-test" {
 		t.Errorf("environment = %+v", cfg.Environment)
+	}
+	if cfg.PermissionMode != runner.PermissionModeAcceptEdits {
+		t.Errorf("permissionMode = %q, want %q", cfg.PermissionMode, runner.PermissionModeAcceptEdits)
+	}
+}
+
+func TestHarnessAutonomyMapsToPermissionMode(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		autonomy string
+		want     string
+	}{
+		{"auto", agentsv1alpha1.AutonomyAuto, runner.PermissionModeBypass},
+		{"ask", agentsv1alpha1.AutonomyAsk, runner.PermissionModeAcceptEdits},
+		{"unset", "", runner.PermissionModeAcceptEdits},
+		{"suggest", agentsv1alpha1.AutonomySuggest, runner.PermissionModeDefault},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, agent(func(s *agentsv1alpha1.AgentSpec) {
+				s.Autonomy = tc.autonomy
+				s.Runtime = agentsv1alpha1.AgentRuntime{Type: agentsv1alpha1.RuntimeHarness, Harness: &agentsv1alpha1.AgentHarnessRuntime{
+					EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"}, ModelRef: agentsv1alpha1.LocalObjectReference{Name: "sonnet"},
+				}}
+			}))
+			run := createRun(t, f, "helper-pm-"+tc.name, agentsv1alpha1.RunTriggerAPI, "fix the build", nil)
+			f.reconcileRun(run.Name)
+			f.waitRun(run.Name, agentsv1alpha1.RunPhaseFailed)
+			select {
+			case cfg := <-f.harnessConfigs:
+				if cfg.PermissionMode != tc.want {
+					t.Errorf("autonomy %q -> PermissionMode %q, want %q", tc.autonomy, cfg.PermissionMode, tc.want)
+				}
+			default:
+				t.Fatal("the harness runtime was never asked for the edge's runner")
+			}
+		})
 	}
 }
 

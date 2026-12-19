@@ -71,12 +71,15 @@ const (
 type PermissionMode string
 
 const (
+	// PermissionDefault keeps ACP in its default mode, prompting on edits and
+	// commands/tools.
+	PermissionDefault PermissionMode = harness.PermissionModeDefault
 	// PermissionAcceptEdits runs with ACP permission prompts forwarded to the
 	// caller when Launch.Permissions is set, or denied when unattended.
-	PermissionAcceptEdits PermissionMode = "acceptEdits"
+	PermissionAcceptEdits PermissionMode = harness.PermissionModeAcceptEdits
 	// PermissionBypass passes --dangerously-skip-permissions to agy acp.
 	// Suitable only when the edge owner opted into bypassPermissions.
-	PermissionBypass PermissionMode = "bypassPermissions"
+	PermissionBypass PermissionMode = harness.PermissionModeBypass
 )
 
 // Host-managed auth states reported on harness.Info.HostAuth.
@@ -156,6 +159,17 @@ func (a *Adapter) permissionMode() (PermissionMode, error) {
 	default:
 		return "", fmt.Errorf("unsupported Antigravity permission mode %q (use %s or %s)", a.cfg.PermissionMode, PermissionAcceptEdits, PermissionBypass)
 	}
+}
+
+func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode, error) {
+	ceiling, err := a.permissionMode()
+	if err != nil {
+		return "", err
+	}
+	if !harness.ValidPermissionMode(launch.PermissionMode) {
+		return "", fmt.Errorf("unsupported Antigravity launch permission mode %q (use %s, %s, or %s)", launch.PermissionMode, PermissionDefault, PermissionAcceptEdits, PermissionBypass)
+	}
+	return PermissionMode(harness.EffectivePermissionMode(string(ceiling), launch.PermissionMode)), nil
 }
 
 // Probe checks the agy binary, its version, ACP initialize handshake, and
@@ -380,7 +394,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err := a.validateWorkdir(launch.Workdir); err != nil {
 		return result, err
 	}
-	mode, err := a.permissionMode()
+	mode, err := a.effectivePermissionMode(launch)
 	if err != nil {
 		return result, err
 	}

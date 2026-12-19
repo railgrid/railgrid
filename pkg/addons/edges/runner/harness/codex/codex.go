@@ -91,14 +91,16 @@ var versionPattern = regexp.MustCompile(`(?:codex-cli\s+)?v?([0-9]+\.[0-9]+\.[0-
 type PermissionMode string
 
 const (
+	// PermissionDefault requests prompts for edits and commands/tools.
+	PermissionDefault PermissionMode = harness.PermissionModeDefault
 	// PermissionAcceptEdits runs with Codex's on-request approval policy,
 	// forwarding approval prompts when Launch.Permissions is set or denying
 	// them when unattended.
-	PermissionAcceptEdits PermissionMode = "acceptEdits"
+	PermissionAcceptEdits PermissionMode = harness.PermissionModeAcceptEdits
 	// PermissionBypass runs with Codex's "never" approval policy so tool
 	// calls run without prompting. Suitable only when the edge owner opted
 	// into bypassPermissions.
-	PermissionBypass PermissionMode = "bypassPermissions"
+	PermissionBypass PermissionMode = harness.PermissionModeBypass
 )
 
 // Config selects the Codex executable and its isolated worker home.
@@ -268,7 +270,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err := validateLaunch(launch); err != nil {
 		return result, err
 	}
-	if _, err := a.permissionMode(); err != nil {
+	if _, err := a.effectivePermissionMode(launch); err != nil {
 		return result, err
 	}
 	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
@@ -536,8 +538,23 @@ func (a *Adapter) permissionMode() (PermissionMode, error) {
 	}
 }
 
+func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode, error) {
+	ceiling, err := a.permissionMode()
+	if err != nil {
+		return "", err
+	}
+	if !harness.ValidPermissionMode(launch.PermissionMode) {
+		return "", fmt.Errorf("unsupported Codex launch permission mode %q (use %s, %s, or %s)", launch.PermissionMode, PermissionDefault, PermissionAcceptEdits, PermissionBypass)
+	}
+	return PermissionMode(harness.EffectivePermissionMode(string(ceiling), launch.PermissionMode)), nil
+}
+
 func (a *Adapter) approvalPolicy() string {
-	if mode, _ := a.permissionMode(); mode == PermissionBypass {
+	return a.approvalPolicyFor(harness.Launch{})
+}
+
+func (a *Adapter) approvalPolicyFor(launch harness.Launch) string {
+	if mode, _ := a.effectivePermissionMode(launch); mode == PermissionBypass {
 		return "never"
 	}
 	return "on-request"
@@ -545,7 +562,7 @@ func (a *Adapter) approvalPolicy() string {
 
 func (a *Adapter) threadStartParams(launch harness.Launch) map[string]any {
 	params := map[string]any{
-		"approvalPolicy": a.approvalPolicy(),
+		"approvalPolicy": a.approvalPolicyFor(launch),
 		"cwd":            launch.Workdir,
 		"sandbox":        a.sandboxMode(),
 	}
@@ -557,7 +574,7 @@ func (a *Adapter) threadStartParams(launch harness.Launch) map[string]any {
 
 func (a *Adapter) threadResumeParams(launch harness.Launch) map[string]any {
 	params := map[string]any{
-		"approvalPolicy": a.approvalPolicy(),
+		"approvalPolicy": a.approvalPolicyFor(launch),
 		"cwd":            launch.Workdir,
 		"sandbox":        a.sandboxMode(),
 		"threadId":       launch.SessionID,
@@ -570,7 +587,7 @@ func (a *Adapter) threadResumeParams(launch harness.Launch) map[string]any {
 
 func (a *Adapter) turnStartParams(launch harness.Launch, sessionID string) map[string]any {
 	params := map[string]any{
-		"approvalPolicy": a.approvalPolicy(),
+		"approvalPolicy": a.approvalPolicyFor(launch),
 		"cwd":            launch.Workdir,
 		"input": []map[string]string{{
 			"type": "text",

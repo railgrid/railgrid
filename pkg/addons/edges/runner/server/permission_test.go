@@ -18,6 +18,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -342,5 +343,53 @@ func TestAStartThatDidNotOptInIsNeverAsked(t *testing.T) {
 	}
 	if receipt.Permission != nil {
 		t.Fatalf("permission = %+v, want none on a start that did not opt in", receipt.Permission)
+	}
+}
+
+func TestPermissionModeAdvertisedForwardedAndValidated(t *testing.T) {
+	source, commit := testGitSource(t)
+	ask := newAskOnce(harness.PermissionRequest{ID: "permission-mode", Tool: "Bash"})
+	testRunner := newTestRunner(t, ask.adapter("session-mode"), source, commit)
+
+	if !contains(testRunner.Capabilities().Verification, runner.PermissionModeCapability) {
+		t.Fatalf("verification capabilities = %+v, want %q", testRunner.Capabilities().Verification, runner.PermissionModeCapability)
+	}
+
+	req := permissionStartRequest(commit)
+	req.PermissionMode = runner.PermissionModeDefault
+	started, err := testRunner.Start(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	select {
+	case launch := <-ask.launches:
+		if launch.PermissionMode != harness.PermissionModeDefault {
+			t.Fatalf("launch.PermissionMode = %q, want %q", launch.PermissionMode, harness.PermissionModeDefault)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for adapter launch")
+	}
+	waitForPhase(t, testRunner, started.AttemptID, runner.PhaseNeedsInput)
+	parked, err := testRunner.Inspect(context.Background(), started.AttemptID)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if _, err := testRunner.Resume(context.Background(), permissionResume(parked, "permission-mode", runner.PermissionDeny, "")); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	waitForPhase(t, testRunner, started.AttemptID, runner.PhaseCompleted)
+
+	bad := permissionStartRequest(commit)
+	bad.RequestID = "start-invalid-mode"
+	bad.AttemptID = "attempt-invalid-mode"
+	bad.TaskID = "task-invalid-mode"
+	bad.PermissionMode = "yolo"
+	_, err = testRunner.Start(context.Background(), bad)
+	if err == nil {
+		t.Fatal("Start accepted invalid permissionMode")
+	}
+	var protoErr *runner.Error
+	if !errors.As(err, &protoErr) || protoErr.Code != runner.ErrorInvalidRequest {
+		t.Fatalf("Start error = %v, want %s", err, runner.ErrorInvalidRequest)
 	}
 }

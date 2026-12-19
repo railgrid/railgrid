@@ -260,8 +260,16 @@ a Run's `harnessSettings` may override model or reasoning effort for a single ru
 `GITHUB_TOKEN`. The turn reaches the edge as the Agent, with a token of its
 ServiceAccount, which the add-on grants `get` on the edge and `get`,
 `create`, `update` on its `harness` verb. The harness brings its own tools, so
-none of the above are offered, and its permission prompts park the turn as
-approvals, answered with `respond`. `BackendReady` is False
+none of the above are offered. For conversational turns, the Agent's
+`spec.autonomy` maps to the harness's requested permission mode
+(`suggest` → `default`, `ask` or unset → `acceptEdits`,
+`auto` → `bypassPermissions`), sent to runners that advertise
+`permission-mode-v1` and always capped by the edge's
+`spec.harness.permissionMode` ceiling (`acceptEdits` by default, or
+`bypassPermissions`); older runners without `permission-mode-v1` fall back to
+the edge ceiling alone. Repository runs leave the permission mode unset so the
+edge ceiling applies directly. Any permission prompts that remain park the
+turn as approvals, answered with `respond`. `BackendReady` is False
 (`HarnessNotReady`) while the edge's `status.harnesses` does not report that
 harness ready. A run can also work on a code Repository instead of the
 agent's workspace: see [Repository runs](#repository-runs). Known gaps of

@@ -42,8 +42,20 @@ import (
 // agent's Model (a claude-code, codex, or antigravity credential), and reaches the edge as
 // the Agent: with a token of its ServiceAccount, which needs get on the edge
 // and get, create and update on its harness verb. The harness owns its tools, so the plan
-// offers none and gates none: what it may do is decided on the runner, and
-// its permission prompts park the turn as approvals.
+// offers none and gates none: tp.Autonomy requests the turn's permission mode
+// (capped by the edge's spec.harness.permissionMode ceiling), and prompts that
+// remain park the turn as approvals.
+func harnessPermissionMode(autonomy string) string {
+	switch autonomy {
+	case agentsv1alpha1.AutonomyAuto:
+		return runner.PermissionModeBypass
+	case agentsv1alpha1.AutonomySuggest:
+		return runner.PermissionModeDefault
+	default:
+		return runner.PermissionModeAcceptEdits
+	}
+}
+
 func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnPlan, tc assistantengine.TurnContext) (assistantengine.Plan, error) {
 	turn := tc.Turn
 	h := tp.Harness
@@ -128,6 +140,8 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 			return assistantengine.Plan{}, fmt.Errorf("preparing repository run %s: %w", repositoryRun.Name, err)
 		}
 		config.Repository = repo
+	} else {
+		config.PermissionMode = harnessPermissionMode(tp.Autonomy)
 	}
 	return assistantengine.Plan{
 		Runtime: harness.Name,

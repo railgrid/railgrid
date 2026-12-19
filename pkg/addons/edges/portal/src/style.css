@@ -48,6 +48,7 @@ railgrid-addon-edges .header-actions button { flex: 0 0 auto; white-space: nowra
   railgrid-addon-edges .edges-header { align-items: stretch; flex-direction: column; }
   railgrid-addon-edges .header-actions { justify-content: flex-start; width: 100%; }
   railgrid-addon-edges .wiz-actions { align-items: stretch; flex-direction: column-reverse; }
+  railgrid-addon-edges .types { grid-template-columns: 1fr; }
 }
 
 /* ── Inputs & labels ── */
@@ -265,3 +266,8 @@ railgrid-addon-edges .edge-technical pre { overflow: auto; }
 railgrid-addon-edges .edge-copy-feedback { margin: 6px 0 0; font-size: 11px; color: var(--color-text-secondary); }
 railgrid-addon-edges .edge-copy-feedback--error { color: var(--color-danger); }
 railgrid-addon-edges .edge-connect-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+railgrid-addon-edges .edge-permission-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+railgrid-addon-edges .edge-permission-section .types legend { margin-bottom: 4px; }
+railgrid-addon-edges .edge-permission-section .type { align-items: flex-start; }
+railgrid-addon-edges .edge-permission-section .type:disabled { cursor: not-allowed; opacity: .65; }
+railgrid-addon-edges .edge-permission-hint { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; }

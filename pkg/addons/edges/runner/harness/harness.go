@@ -190,6 +190,10 @@ type Launch struct {
 	// ask, and an adapter must then keep its harness from prompting at all —
 	// which is what every caller that predates this field gets, unchanged.
 	Permissions PermissionAsker `json:"-"`
+	// PermissionMode optionally lowers this launch below the adapter's
+	// configured edge ceiling (default, acceptEdits, or bypassPermissions).
+	// Empty keeps the edge ceiling; values above the ceiling are capped to it.
+	PermissionMode string `json:"permissionMode,omitempty"`
 }
 
 // AppendInputFiles adds stable paths for the current turn's selected files to

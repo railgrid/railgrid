@@ -50,3 +50,10 @@ export function edgeLabel(key: string): string {
   const ref = edgeRefOf(key)
   return ref.kind === MACOS_SERVER ? `${ref.name} (Mac)` : ref.name
 }
+
+// edgeDetailPath is the edges add-on portal sub-path for one machine
+// (matches pkg/addons/edges/portal/src/routes.ts).
+export function edgeDetailPath(kind: string | undefined, name: string): string {
+  if (!name) return ''
+  return `${kind === MACOS_SERVER ? 'mac' : 'server'}/${encodeURIComponent(name)}`
+}

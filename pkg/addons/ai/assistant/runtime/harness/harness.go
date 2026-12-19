@@ -122,6 +122,11 @@ type Config struct {
 	// MaxDurationSeconds bounds the attempt on the runner; zero is the
 	// runner's default.
 	MaxDurationSeconds int
+	// PermissionMode optionally lowers a conversational turn below the edge's
+	// configured ceiling (default, acceptEdits, or bypassPermissions). Empty
+	// keeps the edge ceiling; ignored on repository attempts and omitted on
+	// runners without runner.PermissionModeCapability.
+	PermissionMode string
 	// Repository makes the turn a repository attempt; nil is a
 	// conversational turn in a workspace.
 	Repository *Repository
@@ -276,9 +281,9 @@ type run struct {
 	others map[string]json.RawMessage
 	// pos is the attempt as far as it is known, for a cancel.
 	pos dispatch.Position
-	// toolScopedMCP is whether the runner honours MCPServer.AllowedTools,
-	// once asked.
-	toolScopedMCP *bool
+	// caps caches the runner's advertised capabilities for this run.
+	caps        *runner.Capabilities
+	capsChecked bool
 }
 
 func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Input, sink runtime.Sink) (*run, context.Context, func(), error) {
@@ -338,6 +343,9 @@ func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Inp
 	}
 	if t.cfg.Workspace != "" && t.cfg.Workspace != WorkspacePersistent && t.cfg.Workspace != WorkspaceEphemeral {
 		return nil, nil, nil, fmt.Errorf("harness runtime: unknown workspace %q", t.cfg.Workspace)
+	}
+	if !runnerharness.ValidPermissionMode(t.cfg.PermissionMode) {
+		return nil, nil, nil, fmt.Errorf("harness runtime: unknown permissionMode %q", t.cfg.PermissionMode)
 	}
 	t.address = address(t.cfg.Edge)
 	var err error
@@ -494,6 +502,9 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 		req.WorkspaceID = t.workspaceID()
 		req.SessionID = t.session.SessionID
 		req.AskPermission = true
+		if t.cfg.PermissionMode != "" && t.hasVerificationCapability(ctx, runner.PermissionModeCapability) {
+			req.PermissionMode = t.cfg.PermissionMode
+		}
 	}
 	approved, err := t.approvedInput()
 	if err != nil {
@@ -742,6 +753,18 @@ const RemoteMCPToolsCapability = "remote-mcp-tools-v1"
 // that, and to no other: an older runner refuses the field, and would
 // pre-approve every tool of the server if it did not. The turn runs without
 // the server rather than fail.
+func (t *run) hasVerificationCapability(ctx context.Context, capability string) bool {
+	if !t.capsChecked {
+		if caps, ok := t.runner.(Capabilities); ok {
+			if got, err := caps.Capabilities(ctx); err == nil {
+				t.caps = &got
+			}
+		}
+		t.capsChecked = true
+	}
+	return t.caps != nil && slices.Contains(t.caps.Verification, capability)
+}
+
 func (t *run) mcpServers(ctx context.Context) []runner.MCPServer {
 	scoped := false
 	for _, server := range t.cfg.MCPServers {
@@ -750,18 +773,10 @@ func (t *run) mcpServers(ctx context.Context) []runner.MCPServer {
 	if !scoped {
 		return append([]runner.MCPServer(nil), t.cfg.MCPServers...)
 	}
-	if t.toolScopedMCP == nil {
-		honoured := false
-		if caps, ok := t.runner.(Capabilities); ok {
-			if got, err := caps.Capabilities(ctx); err == nil {
-				honoured = slices.Contains(got.Verification, RemoteMCPToolsCapability)
-			}
-		}
-		t.toolScopedMCP = &honoured
-	}
+	honoured := t.hasVerificationCapability(ctx, RemoteMCPToolsCapability)
 	out := make([]runner.MCPServer, 0, len(t.cfg.MCPServers))
 	for _, server := range t.cfg.MCPServers {
-		if len(server.AllowedTools) > 0 && !*t.toolScopedMCP {
+		if len(server.AllowedTools) > 0 && !honoured {
 			continue
 		}
 		out = append(out, server)

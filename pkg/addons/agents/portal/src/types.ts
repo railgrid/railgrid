@@ -369,8 +369,10 @@ export interface HarnessStatus {
   models?: HarnessModel[]
 }
 
+export type HarnessPermissionMode = 'acceptEdits' | 'bypassPermissions'
+
 export type LinuxServer = KObject<
-  { displayName?: string; harness?: { mode?: string; hostAuthHarnesses?: string[] } },
+  { displayName?: string; harness?: { mode?: string; permissionMode?: HarnessPermissionMode | string; hostAuthHarnesses?: string[] } },
   { harnesses?: HarnessStatus[]; conditions?: Condition[] }
 >
 

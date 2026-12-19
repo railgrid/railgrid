@@ -253,6 +253,125 @@ func TestBypassPermissionsNeverAsks(t *testing.T) {
 	}
 }
 
+func TestPerLaunchPermissionModeLoweringAndCeiling(t *testing.T) {
+	tests := []struct {
+		name           string
+		ceiling        PermissionMode
+		allowedTools   []string
+		requested      string
+		wantMode       string
+		wantPrompts    string
+		wantAsk        bool
+		wantToolFlag   bool
+		wantMCPServers bool
+	}{
+		{
+			name:        "bypass ceiling + empty keeps bypass",
+			ceiling:     PermissionBypass,
+			requested:   "",
+			wantMode:    string(PermissionBypass),
+			wantPrompts: "none",
+		},
+		{
+			name:        "bypass ceiling + bypass keeps bypass",
+			ceiling:     PermissionBypass,
+			requested:   string(PermissionBypass),
+			wantMode:    string(PermissionBypass),
+			wantPrompts: "none",
+		},
+		{
+			name:           "bypass ceiling + acceptEdits lowers and prompts",
+			ceiling:        PermissionBypass,
+			allowedTools:   []string{"Bash(git *)"},
+			requested:      string(PermissionAcceptEdits),
+			wantMode:       string(PermissionAcceptEdits),
+			wantPrompts:    "host",
+			wantAsk:        true,
+			wantToolFlag:   true,
+			wantMCPServers: true,
+		},
+		{
+			name:           "bypass ceiling + default lowers, prompts, omits allowedTools",
+			ceiling:        PermissionBypass,
+			allowedTools:   []string{"Bash(git *)"},
+			requested:      string(PermissionDefault),
+			wantMode:       string(PermissionDefault),
+			wantPrompts:    "host",
+			wantAsk:        true,
+			wantToolFlag:   false,
+			wantMCPServers: true,
+		},
+		{
+			name:           "acceptEdits ceiling + bypass stays capped at acceptEdits",
+			ceiling:        PermissionAcceptEdits,
+			allowedTools:   []string{"Bash(git *)"},
+			requested:      string(PermissionBypass),
+			wantMode:       string(PermissionAcceptEdits),
+			wantPrompts:    "host",
+			wantAsk:        true,
+			wantToolFlag:   true,
+			wantMCPServers: true,
+		},
+		{
+			name:           "acceptEdits ceiling + default lowers and omits allowedTools",
+			ceiling:        PermissionAcceptEdits,
+			allowedTools:   []string{"Bash(git *)"},
+			requested:      string(PermissionDefault),
+			wantMode:       string(PermissionDefault),
+			wantPrompts:    "host",
+			wantAsk:        true,
+			wantToolFlag:   false,
+			wantMCPServers: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			binary, dir := fakeClaude(t, "permission-ask")
+			adapter := testAdapter(t, binary, func(c *Config) {
+				c.PermissionMode = tc.ceiling
+				c.AllowedTools = tc.allowedTools
+			})
+			asker := newRecordingAsker(harness.PermissionVerdict{Allow: true})
+			_, err := adapter.Run(context.Background(), launch(func(l *harness.Launch) {
+				l.Workdir = t.TempDir()
+				l.Permissions = asker
+				l.PermissionMode = tc.requested
+			}), nil)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			argv := readLines(t, filepath.Join(dir, "argv"))
+			if !contains(argv, tc.wantMode) {
+				t.Errorf("argv %v lacks mode %q", argv, tc.wantMode)
+			}
+			if idx := indexOf(argv, "--permission-prompts"); idx < 0 || idx+1 >= len(argv) || argv[idx+1] != tc.wantPrompts {
+				t.Errorf("argv %v has wrong --permission-prompts, want %q", argv, tc.wantPrompts)
+			}
+			if gotMCP := contains(argv, "--mcp-config"); gotMCP != tc.wantMCPServers {
+				t.Errorf("argv %v --mcp-config = %v, want %v", argv, gotMCP, tc.wantMCPServers)
+			}
+			if gotTool := contains(argv, "Bash(git *)"); gotTool != tc.wantToolFlag {
+				t.Errorf("argv %v Bash(git *) = %v, want %v", argv, gotTool, tc.wantToolFlag)
+			}
+			if tc.wantAsk && asker.asked.Load() == 0 {
+				t.Errorf("expected permission prompt under mode %q", tc.wantMode)
+			}
+			if !tc.wantAsk && asker.asked.Load() != 0 {
+				t.Errorf("got %d permission prompts under mode %q, want 0", asker.asked.Load(), tc.wantMode)
+			}
+		})
+	}
+
+	binary, _ := fakeClaude(t, "permission-ask")
+	adapter := testAdapter(t, binary, func(c *Config) { c.PermissionMode = PermissionBypass })
+	if _, err := adapter.Run(context.Background(), launch(func(l *harness.Launch) {
+		l.Workdir = t.TempDir()
+		l.PermissionMode = "yolo"
+	}), nil); err == nil || !strings.Contains(err.Error(), "permission mode") {
+		t.Fatalf("expected invalid launch permission mode error, got %v", err)
+	}
+}
+
 // TestPermissionServerIsReachableOnlyWithItsSecret: the server is on loopback,
 // but loopback is shared with everything else on the host.
 func TestPermissionServerIsReachableOnlyWithItsSecret(t *testing.T) {
