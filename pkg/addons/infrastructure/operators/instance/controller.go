@@ -486,11 +486,18 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if stampedValues == nil {
 		stampedValues = map[string]any{}
 	}
-	currentRuntime, _ := c.currentRuntime(ctx, tenant, tmpl, inst)
+	// An Instance whose runtime object could not be read is not taken for
+	// a new one: it would be pinned to this release's images and to the
+	// platform's storage class, which its existing volumes cannot take.
+	currentRuntime, err := c.currentRuntime(ctx, tenant, tmpl, inst)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	if tmpl.Spec.Development != nil {
 		stampedValues[infrav1alpha1.RailgridNetworkPhaseField] = desiredNetworkPhase(currentRuntime)
 	}
 	pinDevelopmentImages(stampedValues, tmpl, currentRuntime)
+	pinStorageClass(stampedValues, currentRuntime)
 	runtimeObj, err := c.syncRuntime(ctx, tenantClient, tenant, tmpl, inst, stampedValues)
 	var conflict *runtimeObjectConflict
 	if errors.As(err, &conflict) {

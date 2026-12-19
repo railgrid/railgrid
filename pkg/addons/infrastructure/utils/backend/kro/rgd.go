@@ -72,6 +72,13 @@ const (
 	// Kata). Empty keeps the cluster default runtime.
 	sandboxRuntimeClassNameConfigKey = "railgrid.sandboxRuntimeClassName"
 
+	// defaultStorageClassNameConfigKey is internal backend configuration,
+	// not a template substitution token: the storage class of new
+	// Instances' volume claims (storageclass.go), from
+	// RAILGRID_DEFAULT_STORAGE_CLASS_NAME. Empty leaves every claim to the
+	// runtime cluster's default.
+	defaultStorageClassNameConfigKey = "railgrid.defaultStorageClassName"
+
 	// appPublicPortToken is the ":<port>" suffix templates append to
 	// synthesized exposure URLs (status.url). Empty in production — the
 	// Gateway serves on 443 and the URL implies it — and ":10443" style when
@@ -166,6 +173,12 @@ func buildRGD(tmpl *infrav1alpha1.Template, tokens map[string]string) (*unstruct
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	// After the dev overlay, so its workspace and platform-state claims
+	// take the platform's storage class too (storageclass.go).
+	if err := applyDefaultStorageClass(tmpl.Name, simpleSpec, resources, tokens[defaultStorageClassNameConfigKey]); err != nil {
+		return nil, err
 	}
 
 	// On a GKE Gateway every route backend needs its own HealthCheckPolicy or
@@ -462,7 +475,7 @@ func substituteTokens(raw []byte, tokens map[string]string) []byte {
 	}
 	for token, value := range resolved {
 		if token == previewBridgePortalOriginsConfigKey || token == sandboxRuntimeClassNameConfigKey ||
-			token == gatewayBackendHealthCheckConfigKey {
+			token == gatewayBackendHealthCheckConfigKey || token == defaultStorageClassNameConfigKey {
 			continue
 		}
 		raw = bytes.ReplaceAll(raw, []byte(token), []byte(value))

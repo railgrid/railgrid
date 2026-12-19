@@ -157,6 +157,7 @@ as the caller, with the bearer kcp forwarded.
 | `RAILGRID_ACCESS_HUB_URL` | the hub's origin as the gate reaches it from the runtime cluster, when that is another; defaults to the public one |
 | `RAILGRID_ACCESS_HUB_INSECURE` | `true`: the gate does not verify the hub's certificate (a self-signed dev hub only) |
 | `RAILGRID_ACCESS_PROXY_IMAGE` | the gate's image, built from `access-proxy/` by `make docker-build-access-proxy`. A release build defaults to `ghcr.io/railgrid/railgrid-access-proxy:<its version>`, as it does for the dev agent; any other build has no default (the dev loop loads one built from the checkout, `make access-proxy-kind-load`). Pin a digest in production |
+| `RAILGRID_DEFAULT_STORAGE_CLASS_NAME` | the StorageClass of the volume claims of Instances made from now on (a Template's PersistentVolumeClaims and StatefulSet claim templates that name none, a sandbox's workspace and platform-state volumes); unset, the runtime cluster's default. See "Storage class" |
 | `RAILGRID_TENANT_NETWORK_POLICY_ENABLED` and its companions | ingress isolation of each tenant's runtime namespace |
 | `RAILGRID_CODING_SANDBOX_ENABLED`, `RAILGRID_DEV_IMAGE_UNIVERSAL`, `RAILGRID_DEV_AGENT_IMAGE` | the universal coding sandbox Template (off by default; images pinned by digest) |
 | `RAILGRID_DEV_AGENT_IMAGE` | the dev agent image every development component runs (a release defaults to `ghcr.io/railgrid/railgrid-dev-agent:<its version>`, other builds have no default; pin a digest) |
@@ -180,6 +181,33 @@ operator) is the add-on's only credential on the runtime cluster. It needs:
 
 A Secret or NetworkPolicy informer that cannot sync (no cluster-wide
 list/watch) makes the add-on not ready rather than silently deaf.
+
+## Storage class
+
+A Template's volume claims name no StorageClass, so they land on the runtime
+cluster's default. `RAILGRID_DEFAULT_STORAGE_CLASS_NAME` names another for
+them: every PersistentVolumeClaim and StatefulSet claim template of a graph
+that names none, and a sandbox's workspace and platform-state volumes. A
+claim whose Template names a class keeps it.
+
+A claim's class cannot change once the claim exists, so the class is pinned
+per Instance (`utils/backend/kro/storageclass.go`): the Instance controller
+writes it to the reserved value `railgridStorageClassName` of the runtime
+object when it first makes it, and keeps what is there afterwards. Setting
+or changing the variable therefore moves no existing volume: an Instance
+made earlier stays where it is, and gets the new class only when it is made
+again. A tenant cannot set the value.
+
+A claim of an Instance pinned to no class is written without the field, by
+kro's `omit()`, an alpha function behind kro's `CELOmitFunction` feature
+gate. With the variable set, the runtime cluster's kro must run with
+`--feature-gates=CELOmitFunction=true`, or it rejects every Template's graph.
+The operator sets the gate on a kro it manages (`RuntimeCluster`
+`spec.kro.managed`) and `make dev-kro-up` on the dev loop's; on a kro of your
+own, set the chart value `config.featureGates.CELOmitFunction=true`.
+
+Do not unset the variable while Instances made with it exist: their claims
+would lose the class and the API server would refuse the update.
 
 ## Add-ons on the runtime
 

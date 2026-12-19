@@ -330,6 +330,12 @@ const (
 	// RailgridDevImageFieldPrefix begins the reserved field of each
 	// development toolchain image: railgridDevImage<Toolchain>.
 	RailgridDevImageFieldPrefix = "railgridDevImage"
+	// RailgridStorageClassNameField is a platform-reserved value: the
+	// storage class of the Instance's volume claims that name none, pinned
+	// by the Instance controller when the Instance is first made, because a
+	// claim's class cannot change. Empty leaves the claims to the runtime
+	// cluster's default. Tenants cannot set it.
+	RailgridStorageClassNameField = "railgridStorageClassName"
 	// RailgridNetworkPhaseStatusField is the controller-owned status mirror of
 	// RailgridNetworkPhaseField. Tenant spec values are never authoritative for
 	// execution readiness.

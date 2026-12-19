@@ -64,6 +64,12 @@ const (
 	kroNamespace      = "kro-system"
 	kroDeploymentName = "kro"
 
+	// kroFeatureGates is what the operator turns on in a kro it manages:
+	// omit(), which the infrastructure add-on's graphs use to leave a
+	// volume claim's storage class to the cluster's default
+	// (RAILGRID_DEFAULT_STORAGE_CLASS_NAME).
+	kroFeatureGates = "CELOmitFunction=true"
+
 	// kroRGDCRDName is the CRD of the kind the infrastructure add-on writes
 	// its Templates as, and kroRGDVersion the version it writes them in.
 	kroRGDCRDName = "resourcegraphdefinitions.kro.run"
@@ -179,6 +185,9 @@ func installKro(ctx context.Context, c client.Client) error {
 	if err != nil {
 		return err
 	}
+	if err := enableKroFeatureGates(bundle); err != nil {
+		return err
+	}
 	objects := append([]*unstructured.Unstructured{kroNamespaceObject(), kroWorkloadsRole()}, bundle...)
 	for _, object := range objects {
 		if err := c.Apply(ctx, client.ApplyConfigurationFromUnstructured(object), client.FieldOwner(fieldOwner), client.ForceOwnership); err != nil {
@@ -186,6 +195,30 @@ func installKro(ctx context.Context, c client.Client) error {
 		}
 	}
 	return nil
+}
+
+// enableKroFeatureGates adds kroFeatureGates to the arguments of the
+// bundle's controller, which the released file runs with none.
+func enableKroFeatureGates(bundle []*unstructured.Unstructured) error {
+	for _, object := range bundle {
+		if object.GetKind() != "Deployment" || object.GetName() != kroDeploymentName {
+			continue
+		}
+		containers, _, err := unstructured.NestedSlice(object.Object, "spec", "template", "spec", "containers")
+		if err != nil {
+			return fmt.Errorf("reading the kro %s Deployment: %w", KroVersion, err)
+		}
+		for i := range containers {
+			container, _ := containers[i].(map[string]any)
+			if container["name"] != kroDeploymentName {
+				continue
+			}
+			args, _ := container["args"].([]any)
+			container["args"] = append(args, "--feature-gates", kroFeatureGates)
+			return unstructured.SetNestedSlice(object.Object, containers, "spec", "template", "spec", "containers")
+		}
+	}
+	return fmt.Errorf("the kro %s manifest has no %s controller container to set feature gates on", KroVersion, kroDeploymentName)
 }
 
 // observeKro reports the kro found on the cluster. With anyNamespace false

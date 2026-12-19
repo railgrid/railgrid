@@ -1119,6 +1119,7 @@ dev-kro-up: ## Dev loop: a kind cluster with upstream kro and a Gateway (Envoy) 
 	@# version bump upgrades them too.
 	helm show crds $(KRO_CHART) --version $(KRO_CHART_VERSION) | sed -n '/^---$$/,$$p' | kubectl --kubeconfig=$(DEV_KRO_KUBECONFIG) apply --server-side -f -
 	helm upgrade --install kro $(KRO_CHART) --version $(KRO_CHART_VERSION) \
+		--set config.featureGates.CELOmitFunction=true \
 		--kubeconfig=$(DEV_KRO_KUBECONFIG) --namespace $(KRO_NAMESPACE) --create-namespace --wait --timeout 5m
 	hack/dev/gateway.sh $(DEV_KRO_KUBECONFIG) $(DEV_APPS_GATEWAY_NAMESPACE) $(DEV_APPS_GATEWAY) \
 		$(DEV_APPS_DOMAIN) $(DEV_APPS_PORT) $(KCP_DATA_DIR)/apps-gateway-tls

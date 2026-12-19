@@ -113,6 +113,31 @@ func nestedStrings(value any) []string {
 	return nil
 }
 
+// TestKroFeatureGates checks that the kro the operator installs runs with
+// the feature gates the infrastructure add-on's graphs need, and that the
+// released bundle is not what was changed.
+func TestKroFeatureGates(t *testing.T) {
+	bundle, err := parseKroBundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := enableKroFeatureGates(bundle); err != nil {
+		t.Fatal(err)
+	}
+	for _, object := range bundle {
+		if object.GetKind() != "Deployment" {
+			continue
+		}
+		containers, _, _ := unstructured.NestedSlice(object.Object, "spec", "template", "spec", "containers")
+		args, _, _ := unstructured.NestedStringSlice(containers[0].(map[string]any), "args")
+		if n := len(args); n < 2 || args[n-2] != "--feature-gates" || args[n-1] != kroFeatureGates {
+			t.Fatalf("kro controller args = %v, want them to end with --feature-gates %s", args, kroFeatureGates)
+		}
+		return
+	}
+	t.Fatal("the bundle has no Deployment")
+}
+
 // TestKroVersionIsTheDevLoops keeps the operator's pin and the dev loop's
 // (make dev-kro-up) on one release: what is developed against is what is
 // installed.

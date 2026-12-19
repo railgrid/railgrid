@@ -120,6 +120,9 @@ const (
 //     attaches to and the port of its TLS listener
 //     (${railgrid.addonGatewayName}, ${railgrid.addonGatewayNamespace},
 //     ${railgrid.addonPublicPort}). Unset, the exposure Gateway and its port.
+//   - RAILGRID_DEFAULT_STORAGE_CLASS_NAME — the storage class of the volume
+//     claims of Instances made from now on, where a Template names none
+//     (storageclass.go). Unset, the runtime cluster's default.
 //
 // Per-instance inputs (container images, etc.) are NOT env tokens — templates
 // declare them as schema fields (e.g. simple-webapp's spec.image, database's
@@ -142,6 +145,7 @@ func New(runtime dynamic.Interface) *Backend {
 		addonGatewayNamespaceToken:       strings.TrimSpace(os.Getenv("RAILGRID_ADDON_GATEWAY_NAMESPACE")),
 		addonPublicPortToken:             appPublicPortSuffix(os.Getenv("RAILGRID_ADDON_PUBLIC_PORT")),
 		sandboxRuntimeClassNameConfigKey: strings.TrimSpace(os.Getenv("RAILGRID_SANDBOX_RUNTIME_CLASS_NAME")),
+		defaultStorageClassNameConfigKey: DefaultStorageClassName(),
 		gatewayBackendHealthCheckConfigKey: strings.TrimSpace(
 			os.Getenv("RAILGRID_GATEWAY_BACKEND_HEALTH_CHECK"),
 		),
