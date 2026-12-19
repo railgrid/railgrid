@@ -539,10 +539,6 @@ func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode
 	return PermissionMode(mode), err
 }
 
-func (a *Adapter) approvalPolicy() string {
-	return a.approvalPolicyFor(harness.Launch{})
-}
-
 // approvalPolicyFor returns Codex's approvalPolicy for launch. Codex CLI only
 // supports "on-request" and "never" ("untrusted" was removed), so default and
 // acceptEdits both use "on-request", the strictest policy Codex offers.

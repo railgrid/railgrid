@@ -939,12 +939,12 @@ func TestIteration1RegressionFixes(t *testing.T) {
 
 	t.Run("per-launch permission mode lowering and ceiling", func(t *testing.T) {
 		tests := []struct {
-			name            string
-			ceiling         PermissionMode
-			requested       string
-			sessionID       string
-			wantSkipFlag    bool
-			wantModeValue   string
+			name          string
+			ceiling       PermissionMode
+			requested     string
+			sessionID     string
+			wantSkipFlag  bool
+			wantModeValue string
 		}{
 			{"bypass + empty keeps bypass", PermissionBypass, "", "", true, ""},
 			{"bypass + bypass keeps bypass", PermissionBypass, string(PermissionBypass), "", true, ""},
