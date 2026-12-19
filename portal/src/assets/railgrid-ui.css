@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 73;
+  --railgrid-ui-core-version: 74;
   --k-toast-top-offset: 16px;
   --k-toast-right-offset: 16px;
   /* Shared stacking contract: menus sit above page content, fullscreen
@@ -4234,6 +4234,38 @@ html.light .k-table__primary-tooltip {
   gap: 7px;
   font-weight: 500;
   color: var(--color-text-primary, #e9e9f2);
+}
+.k-share-link__meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.k-share-link__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--color-text-secondary, #8a8ca6);
+  font-family: var(--font-sans, "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+.k-share-link__action:hover:not(:disabled) {
+  color: var(--color-text-primary, #e9e9f2);
+  background: var(--color-surface-hover, #1e2033);
+}
+.k-share-link__action:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 1px;
+}
+.k-share-link__action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .k-share-well {
   display: flex;

@@ -19,6 +19,7 @@ package portal
 import (
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 )
 
@@ -46,7 +47,13 @@ func WithSecurityHeaders(next http.Handler, apiURL string, frameSources ...strin
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		cleanedPath := strings.ToLower(path.Clean("/" + r.URL.Path))
+		if cleanedPath == "/s" || strings.HasPrefix(cleanedPath, "/s/") {
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		} else {
+			w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		}
 		next.ServeHTTP(w, r)
 	})
 }

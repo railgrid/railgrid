@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import test from 'node:test'
 import ts from 'typescript'
-import { effectScope, nextTick, onScopeDispose, reactive, readonly, ref, watch } from 'vue'
+import { computed, effectScope, nextTick, onScopeDispose, reactive, readonly, ref, watch } from 'vue'
 
 const here = path.resolve(new URL('.', import.meta.url).pathname)
 
@@ -61,7 +61,10 @@ async function mountShareDialog(initial = {}) {
       },
     ],
     selectedAccess: initial.selectedAccess ?? 'private',
+    loading: initial.loading ?? false,
     accessBusy: initial.accessBusy ?? false,
+    accessBusyLabel: initial.accessBusyLabel ?? 'Saving…',
+    resetBusy: initial.resetBusy ?? false,
     accessError: initial.accessError ?? '',
     notice: initial.notice ?? null,
     footerStatus: initial.footerStatus ?? null,
@@ -71,15 +74,15 @@ async function mountShareDialog(initial = {}) {
   })
   const scope = effectScope()
   const vm = scope.run(() => new Function(
-    'nextTick', 'ref', 'useId', 'watch',
-    'AlertTriangle', 'Check', 'Copy', 'ExternalLink', 'Globe', 'Info', 'Loader2', 'Lock', 'Users', 'X',
+    'computed', 'nextTick', 'ref', 'useId', 'watch',
+    'AlertTriangle', 'Check', 'Copy', 'ExternalLink', 'Globe', 'Info', 'Loader2', 'Lock', 'RotateCw', 'Users', 'X',
     'ModalDialog', 'useClipboardFeedback', 'middleTruncateUrl',
     'defineProps', 'withDefaults', 'defineEmits',
     `${outputText}
-    return { pendingOptionValue, focusedLinkId, copiedField, pendingField, clipboardErrors, liveAnnouncement, displayUrlFor, onInputFocus, onInputBlur, copyLink, onSelectOption, cancelPending, confirmPending }`,
+    return { isBusy, controlsLocked, pendingOptionValue, pendingResetLinkId, focusedLinkId, copiedField, pendingField, clipboardErrors, liveAnnouncement, displayUrlFor, onInputFocus, onInputBlur, copyLink, onSelectOption, cancelPending, confirmPending, requestResetLink, cancelResetLink, confirmResetLink }`,
   )(
-    nextTick, ref, () => 'test-1', watch,
-    {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+    computed, nextTick, ref, () => 'test-1', watch,
+    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
     {}, useClipboardFeedback, helpers.middleTruncateUrl,
     () => props, () => props,
     () => (event, ...args) => emitted.push({ event, args }),
@@ -183,14 +186,82 @@ test('ShareDialog ignores stale clipboard resolution after closing', async () =>
   }
 })
 
-test('Precision Flat tokens and core version 73 are defined in stylesheets', async () => {
+test('resettable link opens inline confirmation, emits reset-link on confirm, and clears when URL rotates', async () => {
+  const vm = await mountShareDialog({
+    links: [{
+      id: 'public',
+      label: 'Public link',
+      url: 'https://console.railgrid.ai/s/worksuite/token-old-1234567890',
+      resettable: true,
+    }],
+  })
+  try {
+    assert.equal(vm.pendingResetLinkId.value, null)
+    vm.requestResetLink(vm.props.links[0])
+    assert.equal(vm.pendingResetLinkId.value, 'public')
+    assert.deepEqual(vm.emitted, [])
+
+    vm.confirmResetLink(vm.props.links[0])
+    assert.deepEqual(vm.emitted, [{ event: 'reset-link', args: [vm.props.links[0]] }])
+
+    vm.props.links = [{
+      ...vm.props.links[0],
+      url: 'https://console.railgrid.ai/s/worksuite/token-new-9876543210',
+    }]
+    await nextTick()
+    assert.equal(vm.pendingResetLinkId.value, null)
+  } finally {
+    vm.stop()
+  }
+})
+
+test('resetBusy locks dialog actions and accessError renders outside selectable block', async () => {
+  const vm = await mountShareDialog({ resetBusy: true, accessMode: 'readonly', accessError: 'Load failed' })
+  try {
+    assert.equal(vm.isBusy.value, true)
+    vm.onSelectOption(vm.props.accessOptions[1])
+    assert.equal(vm.pendingOptionValue.value, null)
+    assert.deepEqual(vm.emitted, [])
+
+    // Error block must appear after the selectable section closes, so readonly mode also displays it.
+    const selectableStart = vm.source.indexOf(`v-if="accessMode === 'selectable' && accessOptions.length"`)
+    const errorIdx = vm.source.indexOf(`v-if="accessError"`)
+    const srOnlyIdx = vm.source.indexOf(`class="k-share-sr-only"`)
+    assert.ok(selectableStart > 0 && errorIdx > selectableStart && srOnlyIdx > errorIdx)
+    const between = vm.source.slice(selectableStart, errorIdx)
+    assert.match(between, /accessBusyLabel/)
+    const openDivs = (between.match(/<div\b/g) || []).length
+    const closeDivs = (between.match(/<\/div>/g) || []).length
+    assert.equal(openDivs, closeDivs, 'accessError must sit outside the selectable <div> subtree')
+    assert.match(vm.source, /:busy="isBusy"/)
+    assert.equal((vm.source.match(/:disabled="resetBusy"/g) || []).length, 0, 'reset confirm buttons must lock on isBusy')
+  } finally {
+    vm.stop()
+  }
+})
+
+test('loading keeps dialog dismissible while locking selection controls', async () => {
+  const vm = await mountShareDialog({ loading: true })
+  try {
+    assert.equal(vm.isBusy.value, false, 'read-only loading must not lock modal close/Escape')
+    assert.equal(vm.controlsLocked.value, true)
+    vm.onSelectOption(vm.props.accessOptions[1])
+    assert.equal(vm.pendingOptionValue.value, null)
+    assert.deepEqual(vm.emitted, [])
+  } finally {
+    vm.stop()
+  }
+})
+
+test('Precision Flat tokens and core version 74 are defined in stylesheets', async () => {
   const [mainCSS, uiCSS] = await Promise.all([
     readFile(path.join(here, '../assets/main.css'), 'utf8'),
     readFile(path.join(here, '../assets/railgrid-ui.css'), 'utf8'),
   ])
   assert.match(mainCSS, /--color-accent-ink:\s*#c2b2ff/)
   assert.match(mainCSS, /--color-accent-ink:\s*#4d2ec0/)
-  assert.match(uiCSS, /--railgrid-ui-core-version:\s*73;/)
+  assert.match(uiCSS, /--railgrid-ui-core-version:\s*74;/)
   assert.match(uiCSS, /\.k-share-well\s*\{/)
+  assert.match(uiCSS, /\.k-share-link__action\s*\{/)
   assert.match(uiCSS, /\.k-share-tag\s*\{[\s\S]*?font-size:\s*11px;/)
 })

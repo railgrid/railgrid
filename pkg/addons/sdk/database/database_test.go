@@ -421,6 +421,19 @@ func scan(t *testing.T, ws database.Workspace, query string) []string {
 	return out
 }
 
+func TestResolveWorkspaceRejectsInvalidIdentifiersAndEmptyKey(t *testing.T) {
+	db := database.New(database.Options{Migrations: notes})
+	if _, err := db.ResolveWorkspace(t.Context(), "bad-table", "k", "w", "abc"); err == nil {
+		t.Fatal("expected invalid table identifier to be rejected")
+	}
+	if _, err := db.ResolveWorkspace(t.Context(), "share_index", "k;drop", "w", "abc"); err == nil {
+		t.Fatal("expected invalid key column identifier to be rejected")
+	}
+	if _, err := db.ResolveWorkspace(t.Context(), "share_index", "k", "w", "   "); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("empty key err = %v, want sql.ErrNoRows", err)
+	}
+}
+
 func rawDB(t *testing.T, url string) *sql.DB {
 	t.Helper()
 	raw, err := sql.Open("postgres", url)

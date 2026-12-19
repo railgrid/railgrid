@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -145,6 +146,11 @@ func TestTheUIIsValidated(t *testing.T) {
 		"invalid section":          widgetsAddon(&UI{Files: bundle, Section: "other"}),
 		"a route with no resource": widgetsAddon(&UI{Files: bundle, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{}}}),
 		"a route with no {name}":   widgetsAddon(&UI{Files: bundle, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{Resource: "widgets", PathTemplate: "widgets/all"}}}),
+		"handler shadowing main":   widgetsAddon(&UI{Files: bundle, Handlers: map[string]UIHandler{UIScript: func(http.ResponseWriter, *http.Request, PublicCall) {}}}),
+		"handler with slash":       widgetsAddon(&UI{Files: bundle, Handlers: map[string]UIHandler{"a/b": func(http.ResponseWriter, *http.Request, PublicCall) {}}}),
+		"handler needing escaping": widgetsAddon(&UI{Files: bundle, Handlers: map[string]UIHandler{"public share": func(http.ResponseWriter, *http.Request, PublicCall) {}}}),
+		"handler too long":         widgetsAddon(&UI{Files: bundle, Handlers: map[string]UIHandler{strings.Repeat("a", 254): func(http.ResponseWriter, *http.Request, PublicCall) {}}}),
+		"nil handler":              widgetsAddon(&UI{Files: bundle, Handlers: map[string]UIHandler{"public-share": nil}}),
 		"spec.ui written by hand": func() Addon {
 			a := widgetsAddon(&UI{Files: bundle})
 			a.Spec.UI = &extensionsv1alpha1.AddonUI{Group: "example.dev", Version: "v1"}
@@ -183,7 +189,7 @@ func uiServer(t *testing.T, a Addon) func(file string) (int, string) {
 		Name:         a.Name,
 		ClientCAFile: certs.CAFile,
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
-			virtualworkspace.Workspaces(a.Name, http.NotFoundHandler(), a.workspacesOptions(reviewer, nil)),
+			virtualworkspace.Workspaces(a.Name, http.NotFoundHandler(), a.workspacesOptions(nil, reviewer, nil, "")),
 		},
 	})
 	if err != nil {
@@ -247,5 +253,77 @@ func TestTheUIDirectoryOverridesTheBundle(t *testing.T) {
 	}
 	if spec, err := a.uiSpec(); err != nil || spec != nil {
 		t.Fatalf("spec.ui with no main.js in the directory: %+v, %v", spec, err)
+	}
+}
+
+func TestUIHandlersAreServed(t *testing.T) {
+	a := widgetsAddon(&UI{
+		Files: bundle,
+		Handlers: map[string]UIHandler{
+			"public-share": func(w http.ResponseWriter, r *http.Request, call PublicCall) {
+				if call.WorkspaceFor == nil {
+					http.Error(w, "missing WorkspaceFor", http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				_, _ = w.Write([]byte(`{"token":"` + r.Header.Get("X-Railgrid-Share-Token") + `"}`))
+			},
+		},
+	})
+	if err := a.validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	certs, err := vwtest.Generate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewer := virtualworkspace.NewReviewer(uiReviews{})
+	server, err := virtualworkspace.New(virtualworkspace.Options{
+		Name:         a.Name,
+		ClientCAFile: certs.CAFile,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			virtualworkspace.Workspaces(a.Name, http.NotFoundHandler(), a.workspacesOptions(nil, reviewer, nil, "addon-own")),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Request routed through the add-on's own workspace succeeds.
+	req := httptest.NewRequest(http.MethodGet, "/clusters/addon-own/apis/example.dev/v1/ui/public-share", nil)
+	req.Header.Set("Authorization", "Bearer alice")
+	req.Header.Set("X-Railgrid-Share-Token", "tok-123")
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"token":"tok-123"}` {
+		t.Fatalf("public-share (own cluster): %d %q", rec.Code, rec.Body.String())
+	}
+	// Direct request against a tenant workspace is rejected with 404.
+	tenantReq := httptest.NewRequest(http.MethodGet, "/clusters/team1/apis/example.dev/v1/ui/public-share", nil)
+	tenantReq.Header.Set("Authorization", "Bearer alice")
+	tenantReq.Header.Set("X-Railgrid-Share-Token", "tok-123")
+	tenantRec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(tenantRec, tenantReq)
+	if tenantRec.Code != http.StatusNotFound {
+		t.Fatalf("public-share (tenant cluster): %d %q, want 404", tenantRec.Code, tenantRec.Body.String())
+	}
+	// Empty ownCluster fails closed with 404.
+	failClosedServer, err := virtualworkspace.New(virtualworkspace.Options{
+		Name:         a.Name,
+		ClientCAFile: certs.CAFile,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			virtualworkspace.Workspaces(a.Name, http.NotFoundHandler(), a.workspacesOptions(nil, reviewer, nil, "")),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failClosedReq := httptest.NewRequest(http.MethodGet, "/clusters/addon-own/apis/example.dev/v1/ui/public-share", nil)
+	failClosedReq.Header.Set("Authorization", "Bearer alice")
+	failClosedReq.Header.Set("X-Railgrid-Share-Token", "tok-123")
+	failClosedRec := httptest.NewRecorder()
+	failClosedServer.Handler().ServeHTTP(failClosedRec, failClosedReq)
+	if failClosedRec.Code != http.StatusNotFound {
+		t.Fatalf("public-share (empty ownCluster): %d %q, want 404", failClosedRec.Code, failClosedRec.Body.String())
 	}
 }

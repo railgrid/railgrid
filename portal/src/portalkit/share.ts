@@ -14,6 +14,10 @@ export interface ShareDialogLink {
   subtext?: string
   openable?: boolean
   copyDisabled?: boolean
+  resettable?: boolean
+  resetLabel?: string
+  resetConfirmMessage?: string
+  resetConfirmLabel?: string
 }
 
 export interface ShareAccessSummary {
