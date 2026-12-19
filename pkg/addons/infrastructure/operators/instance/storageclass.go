@@ -25,16 +25,31 @@ import (
 
 // pinStorageClass sets, on an Instance's runtime values, the storage class
 // of its volume claims (krobackend storageclass.go): the platform's default
-// for an Instance made now, and the one its runtime object already has,
-// none included, for one that exists, because a claim's class cannot
-// change. A value a tenant put under the name is dropped, never used.
-func pinStorageClass(values map[string]any, currentRuntime *unstructured.Unstructured) {
+// for an Instance made now, and for one that exists the class it was made
+// with, none included, because a claim's class cannot change. A value a
+// tenant put under the name is dropped, never used.
+//
+// The class an Instance was made with is read from its runtime object's
+// RailgridStorageClassAnnotation, which the result holds for an Instance
+// made now, and not from the spec field: the API server prunes that field
+// from an object written before kro has put it into the kind's CRD (the
+// add-on just got the variable, or kro refuses the graph for want of its
+// feature gate), and an Instance made then would be taken for one made
+// before the platform had a default and left on the cluster's for good. A
+// runtime object without the annotation was made while there was none.
+func pinStorageClass(values map[string]any, currentRuntime *unstructured.Unstructured) map[string]string {
 	delete(values, infrav1alpha1.RailgridStorageClassNameField)
 	pinned := ""
 	if currentRuntime != nil {
-		pinned, _, _ = unstructured.NestedString(currentRuntime.Object, "spec", infrav1alpha1.RailgridStorageClassNameField)
+		pinned = currentRuntime.GetAnnotations()[infrav1alpha1.RailgridStorageClassAnnotation]
 	}
-	if class, set := krobackend.StorageClassPin(pinned, currentRuntime != nil); set {
-		values[infrav1alpha1.RailgridStorageClassNameField] = class
+	class, set := krobackend.StorageClassPin(pinned, currentRuntime != nil)
+	if !set {
+		return nil
 	}
+	values[infrav1alpha1.RailgridStorageClassNameField] = class
+	if currentRuntime != nil {
+		return nil
+	}
+	return map[string]string{infrav1alpha1.RailgridStorageClassAnnotation: class}
 }

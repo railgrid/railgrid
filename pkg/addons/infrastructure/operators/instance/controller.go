@@ -497,8 +497,8 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		stampedValues[infrav1alpha1.RailgridNetworkPhaseField] = desiredNetworkPhase(currentRuntime)
 	}
 	pinDevelopmentImages(stampedValues, tmpl, currentRuntime)
-	pinStorageClass(stampedValues, currentRuntime)
-	runtimeObj, err := c.syncRuntime(ctx, tenantClient, tenant, tmpl, inst, stampedValues)
+	pins := pinStorageClass(stampedValues, currentRuntime)
+	runtimeObj, err := c.syncRuntime(ctx, tenantClient, tenant, tmpl, inst, stampedValues, pins)
 	var conflict *runtimeObjectConflict
 	if errors.As(err, &conflict) {
 		// Terminal until the object goes or the tenant picks another name;

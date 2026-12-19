@@ -193,7 +193,8 @@ claim whose Template names a class keeps it.
 A claim's class cannot change once the claim exists, so the class is pinned
 per Instance (`utils/backend/kro/storageclass.go`): the Instance controller
 writes it to the reserved value `railgridStorageClassName` of the runtime
-object when it first makes it, and keeps what is there afterwards. Setting
+object when it first makes it, records it in the object's annotation
+`railgrid.ai/storage-class`, and keeps what the annotation says afterwards. Setting
 or changing the variable therefore moves no existing volume: an Instance
 made earlier stays where it is, and gets the new class only when it is made
 again. A tenant cannot set the value.

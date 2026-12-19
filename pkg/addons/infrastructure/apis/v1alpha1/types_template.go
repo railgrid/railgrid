@@ -371,6 +371,13 @@ const (
 	RailgridInstanceClusterAnnotation   = "railgrid.ai/instance-cluster"
 	RailgridInstanceNamespaceAnnotation = "railgrid.ai/instance-namespace"
 	RailgridInstanceNameAnnotation      = "railgrid.ai/instance-name"
+
+	// RailgridStorageClassAnnotation records, on a runtime CR made while the
+	// platform had a default storage class, the class the Instance is
+	// pinned to (RailgridStorageClassNameField). It is the record the pin is
+	// read back from: the API server prunes the spec field while kro's CRD
+	// for the kind does not have it yet, and never an annotation.
+	RailgridStorageClassAnnotation = "railgrid.ai/storage-class"
 )
 
 // TemplateDevelopment is the development-mode contract for a template's

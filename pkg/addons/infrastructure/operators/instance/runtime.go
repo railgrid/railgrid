@@ -68,8 +68,9 @@ func (c *Controller) currentRuntime(ctx context.Context, tenant string, tmpl *in
 }
 
 // syncRuntime ensures the tenant's runtime namespace and converges the
-// per-template kro CR on the stamped values. Returns the live runtime
-// object (its status feeds the mirror).
+// per-template kro CR on the stamped values and the pin annotations
+// (pinStorageClass). Returns the live runtime object (its status feeds the
+// mirror).
 //
 // Where the runtime CR goes is recorded on the Instance (status.runtimeRef)
 // BEFORE it is created: the address is deterministic, and finalize must be
@@ -77,7 +78,7 @@ func (c *Controller) currentRuntime(ctx context.Context, tenant string, tmpl *in
 // the status mirror, or the Template is deleted meanwhile. An object of that
 // name this add-on did not write for this Instance is a runtimeObjectConflict
 // and is never adopted.
-func (c *Controller) syncRuntime(ctx context.Context, tenantClient client.Client, tenant string, tmpl *infrav1alpha1.Template, inst *unstructured.Unstructured, values map[string]any) (*unstructured.Unstructured, error) {
+func (c *Controller) syncRuntime(ctx context.Context, tenantClient client.Client, tenant string, tmpl *infrav1alpha1.Template, inst *unstructured.Unstructured, values map[string]any, pins map[string]string) (*unstructured.Unstructured, error) {
 	ns := kro.RuntimeNamespace(tenant, inst.GetNamespace())
 	if err := c.ensureNamespace(ctx, ns, tenant); err != nil {
 		return nil, err
@@ -90,7 +91,11 @@ func (c *Controller) syncRuntime(ctx context.Context, tenantClient client.Client
 	labels := runtimeObjectLabels(tenant, tmpl.Name)
 	// The annotations point the runtime-cluster watch back at this Instance
 	// (mapRuntimeObject); the tenant label above is a hash and can't.
+	// pins are the annotations that record what the Instance was made with.
 	annotations := instanceAnnotations(tenant, inst)
+	for k, v := range pins {
+		annotations[k] = v
+	}
 
 	existing, err := c.cfg.Runtime.Resource(gvr).Namespace(ns).Get(ctx, inst.GetName(), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {

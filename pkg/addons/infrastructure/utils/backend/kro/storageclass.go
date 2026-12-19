@@ -34,10 +34,11 @@ import (
 //
 // A claim's class cannot be changed once the claim exists, so the class is
 // pinned per Instance, as a sandbox's images are (devpins.go): the Instance
-// controller sets the field on the runtime object when it first makes it and
-// keeps what is there afterwards (StorageClassPin). The field's RGD default
-// is empty, so an Instance made before the variable was set stays on the
-// class it has, and changing the variable moves no existing volume.
+// controller sets the field on the runtime object when it first makes it,
+// records the class in RailgridStorageClassAnnotation, and keeps what the
+// annotation says afterwards (StorageClassPin). The field's RGD default is
+// empty, so an Instance made before the variable was set stays on the class
+// it has, and changing the variable moves no existing volume.
 //
 // Leaving the field out of a claim is kro's omit(), an alpha function behind
 // its CELOmitFunction feature gate: the runtime cluster's kro must run with
@@ -65,7 +66,8 @@ func DefaultStorageClassName() string {
 // StorageClassPin is the value of RailgridStorageClassNameField for an
 // Instance's runtime object, and whether the field is set at all: the
 // platform's default class for an Instance made now, and for one that
-// exists the class it was made with, empty included. With no default
+// exists the class it was made with (pinned, from its annotation), empty
+// included. With no default
 // configured the RGD has no such field and none is set.
 func StorageClassPin(pinned string, exists bool) (string, bool) {
 	class := DefaultStorageClassName()
