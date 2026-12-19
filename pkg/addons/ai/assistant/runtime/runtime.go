@@ -88,12 +88,26 @@ type Hydrated struct {
 	Images []Image
 }
 
+// ToolLocation names a file path (and optional 1-based line) touched by a tool call.
+type ToolLocation struct {
+	Path string `json:"path"`
+	Line *int   `json:"line,omitempty"`
+}
+
+// ToolUpdate reports progressive metadata or streaming output for an in-flight tool call.
+type ToolUpdate struct {
+	Call   ToolCall
+	Result string
+}
+
 // ToolCall is a call a model asked for. Arguments is the model's JSON text.
 type ToolCall struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	Arguments        string `json:"arguments"`
-	ThoughtSignature string `json:"thoughtSignature,omitempty"`
+	ID               string         `json:"id"`
+	Name             string         `json:"name"`
+	Kind             string         `json:"kind,omitempty"`
+	Arguments        string         `json:"arguments"`
+	Locations        []ToolLocation `json:"locations,omitempty"`
+	ThoughtSignature string         `json:"thoughtSignature,omitempty"`
 }
 
 // Turn names the turn a runtime works on.
@@ -271,6 +285,13 @@ type EventSink interface {
 // runtime asks for it with a type assertion; a Sink without it is not told.
 type NoticeSink interface {
 	Notice(ctx context.Context, text string) error
+}
+
+// ToolUpdateSink is a Sink that records progressive metadata and streaming
+// output for an in-flight tool call. A runtime asks for it with a type
+// assertion; a Sink without it is not told.
+type ToolUpdateSink interface {
+	ToolUpdate(ctx context.Context, update ToolUpdate) error
 }
 
 // SubagentStep is one recorded message or tool call inside a harness subagent.

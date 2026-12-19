@@ -266,10 +266,31 @@ type runner struct {
 	// already holds, for a call the ledger replays without running it.
 	receipts         *tools.Receipts
 	prior            map[string]tools.Receipt
+	toolMu           sync.Mutex
+	toolState        map[string]*toolRecord
+	toolStateSeeded  bool
+	toolsStopped     bool
 	subagentMu       sync.Mutex
 	subagents        map[string]*subagentRecord
 	subagentsSeeded  bool
 	subagentsStopped bool
+}
+
+type pendingToolUpdate struct {
+	content    string
+	data       json.RawMessage
+	metaDigest [32]byte
+	digest     [32]byte
+}
+
+type toolRecord struct {
+	settled     bool
+	metaDigest  [32]byte
+	digest      [32]byte
+	lastPersist time.Time
+	pending     *pendingToolUpdate
+	timer       *time.Timer
+	timerGen    uint64
 }
 
 type subagentRecord struct {
@@ -319,6 +340,7 @@ func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runn
 }
 
 func (r *runner) close() {
+	r.stopToolTimers()
 	r.stopSubagentTimers()
 	r.prepCancel()
 	r.cancel(nil)
@@ -791,7 +813,6 @@ func (r *runner) closeStream(ctx context.Context, slot **stream, status assistan
 	if s == nil {
 		return nil
 	}
-	*slot = nil
 	if s.timer != nil {
 		s.timer.Stop()
 		s.timer = nil
@@ -799,7 +820,11 @@ func (r *runner) closeStream(ctx context.Context, slot **stream, status assistan
 	s.pending.Reset()
 	it := s.item
 	it.Status, it.Content, it.Phase, it.Data = status, content, phase, data
-	return r.settle(ctx, it)
+	if err := r.settle(ctx, it); err != nil {
+		return err
+	}
+	*slot = nil
+	return nil
 }
 
 func redactToolCallArguments(call runtime.ToolCall) string {
@@ -883,11 +908,21 @@ func (r *runner) ToolStart(ctx context.Context, call runtime.ToolCall) error {
 	r.mu.Unlock()
 	saved, err := r.item(ctx, assistant.Item{
 		ID: toolItemID(r.turnID, call.ID), Type: assistant.ItemToolCall, Status: assistant.ItemInProgress,
-		Data: mustJSON(toolData{CallID: call.ID, Name: call.Name, Arguments: redactToolCallArguments(call)}),
+		Data: mustJSON(toolData{CallID: call.ID, Name: call.Name, Kind: call.Kind, Arguments: redactToolCallArguments(call), Locations: call.Locations}),
 	})
 	if err != nil {
 		return err
 	}
+	r.toolMu.Lock()
+	if r.toolState == nil {
+		r.toolState = map[string]*toolRecord{}
+	}
+	data := mustJSON(toolData{CallID: call.ID, Name: call.Name, Kind: call.Kind, Arguments: redactToolCallArguments(call), Locations: call.Locations})
+	r.toolState[call.ID] = &toolRecord{
+		settled:    saved.Status != assistant.ItemInProgress,
+		metaDigest: sha256.Sum256(data),
+	}
+	r.toolMu.Unlock()
 	// A resumed turn re-appends the item and gets back the one it stored,
 	// settled the first time with the call's receipt. The ledger replays
 	// such a call without running it, so nothing records the receipt again.
@@ -900,7 +935,208 @@ func (r *runner) ToolStart(ctx context.Context, call runtime.ToolCall) error {
 	return nil
 }
 
+func (r *runner) ToolUpdate(ctx context.Context, u runtime.ToolUpdate) error {
+	if strings.TrimSpace(u.Call.ID) == "" {
+		return nil
+	}
+	r.mu.Lock()
+	if r.sinkErr != nil {
+		err := r.sinkErr
+		r.mu.Unlock()
+		return err
+	}
+	r.mu.Unlock()
+	args := redactToolCallArguments(u.Call)
+	content := u.Result
+	if u.Call.Name == tools.ReadUIName {
+		content = tools.RedactReadUIResult(content)
+	}
+	data := mustJSON(toolData{
+		CallID:    u.Call.ID,
+		Name:      u.Call.Name,
+		Kind:      u.Call.Kind,
+		Arguments: args,
+		Locations: u.Call.Locations,
+	})
+	metaSig := sha256.Sum256(data)
+	sig := sha256.Sum256(append(append([]byte(content), 0), data...))
+
+	r.toolMu.Lock()
+	defer r.toolMu.Unlock()
+	if r.toolState == nil {
+		r.toolState = map[string]*toolRecord{}
+	}
+	if r.resuming && !r.toolStateSeeded {
+		if err := r.seedToolStateLocked(ctx); err != nil {
+			return err
+		}
+		r.toolStateSeeded = true
+	}
+	rec := r.toolState[u.Call.ID]
+	if rec == nil {
+		rec = &toolRecord{}
+		r.toolState[u.Call.ID] = rec
+	}
+	if rec.settled {
+		return nil
+	}
+	if rec.digest == sig {
+		r.cancelToolTimerLocked(rec)
+		return nil
+	}
+	if rec.pending != nil && rec.pending.digest == sig {
+		return nil
+	}
+	metaChanged := metaSig != rec.metaDigest
+	interval := r.e.cfg.CoalesceInterval
+	if !metaChanged && !r.toolsStopped && interval > 0 && !rec.lastPersist.IsZero() && time.Since(rec.lastPersist) < interval {
+		rec.pending = &pendingToolUpdate{
+			content:    content,
+			data:       data,
+			metaDigest: metaSig,
+			digest:     sig,
+		}
+		if rec.timer == nil {
+			rec.timerGen++
+			gen := rec.timerGen
+			delay := max(time.Millisecond, interval-time.Since(rec.lastPersist))
+			callID := u.Call.ID
+			rec.timer = time.AfterFunc(delay, func() { r.flushToolUpdate(callID, gen) })
+		}
+		return nil
+	}
+	r.cancelToolTimerLocked(rec)
+	return r.persistToolUpdateLocked(ctx, u.Call.ID, rec, content, data, metaSig, sig)
+}
+
+func (r *runner) cancelToolTimerLocked(rec *toolRecord) {
+	if rec.timer != nil {
+		rec.timer.Stop()
+		rec.timer = nil
+	}
+	rec.timerGen++
+	rec.pending = nil
+}
+
+func (r *runner) persistToolUpdateLocked(ctx context.Context, callID string, rec *toolRecord, content string, data json.RawMessage, metaSig, sig [32]byte) error {
+	saved, err := r.e.cfg.Store.UpdateItem(ctx, assistant.Item{
+		Cluster:   r.cluster,
+		SessionID: r.session.ID,
+		ID:        toolItemID(r.turnID, callID),
+		Status:    assistant.ItemInProgress,
+		Content:   content,
+		Data:      data,
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if saved.Status != assistant.ItemInProgress {
+		rec.settled = true
+		return nil
+	}
+	rec.metaDigest = metaSig
+	rec.digest = sig
+	rec.lastPersist = time.Now()
+	return r.event(ctx, saved.ID, assistant.EventItemUpdated, map[string]any{"item": saved})
+}
+
+func (r *runner) flushToolUpdate(callID string, gen uint64) {
+	r.toolMu.Lock()
+	defer r.toolMu.Unlock()
+	if r.toolsStopped || r.ctx.Err() != nil {
+		return
+	}
+	rec := r.toolState[callID]
+	if rec == nil || rec.timerGen != gen || rec.pending == nil || rec.settled {
+		return
+	}
+	p := rec.pending
+	rec.pending = nil
+	rec.timer = nil
+	if rec.digest == p.digest {
+		return
+	}
+	_ = r.persistToolUpdateLocked(context.WithoutCancel(r.ctx), callID, rec, p.content, p.data, p.metaDigest, p.digest)
+}
+
+func (r *runner) flushAllToolUpdates(ctx context.Context) {
+	r.toolMu.Lock()
+	defer r.toolMu.Unlock()
+	r.toolsStopped = true
+	for callID, rec := range r.toolState {
+		p := rec.pending
+		if rec.timer != nil {
+			rec.timer.Stop()
+			rec.timer = nil
+		}
+		rec.timerGen++
+		rec.pending = nil
+		if p != nil && !rec.settled && rec.digest != p.digest {
+			_ = r.persistToolUpdateLocked(ctx, callID, rec, p.content, p.data, p.metaDigest, p.digest)
+		}
+	}
+}
+
+func (r *runner) stopToolTimers() {
+	r.toolMu.Lock()
+	defer r.toolMu.Unlock()
+	r.toolsStopped = true
+	for _, rec := range r.toolState {
+		r.cancelToolTimerLocked(rec)
+	}
+}
+
+func (r *runner) seedToolStateLocked(ctx context.Context) error {
+	var after int64
+	for {
+		page, err := r.e.cfg.Store.ListItems(ctx, r.cluster, r.session.ID, store.ListOptions{After: after, Limit: store.MaxLimit})
+		if err != nil {
+			return err
+		}
+		for _, it := range page {
+			if it.TurnID != r.turnID || it.Type != assistant.ItemToolCall {
+				continue
+			}
+			var td toolData
+			if len(it.Data) > 0 {
+				_ = json.Unmarshal(it.Data, &td)
+			}
+			if td.CallID == "" {
+				continue
+			}
+			if _, exists := r.toolState[td.CallID]; exists {
+				continue
+			}
+			canon := mustJSON(td)
+			r.toolState[td.CallID] = &toolRecord{
+				settled:    it.Status != assistant.ItemInProgress,
+				metaDigest: sha256.Sum256(canon),
+				digest:     sha256.Sum256(append(append([]byte(it.Content), 0), canon...)),
+			}
+		}
+		if len(page) < store.MaxLimit {
+			return nil
+		}
+		after = page[len(page)-1].Seq
+	}
+}
+
 func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
+	r.toolMu.Lock()
+	if r.toolState == nil {
+		r.toolState = map[string]*toolRecord{}
+	}
+	rec := r.toolState[res.Call.ID]
+	if rec == nil {
+		rec = &toolRecord{}
+		r.toolState[res.Call.ID] = rec
+	}
+	r.cancelToolTimerLocked(rec)
+	rec.settled = true
+	r.toolMu.Unlock()
 	status := assistant.ItemCompleted
 	if res.Error {
 		status = assistant.ItemFailed
@@ -925,7 +1161,7 @@ func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
 	}
 	return r.settle(ctx, assistant.Item{
 		ID: toolItemID(r.turnID, res.Call.ID), Status: status, Content: content,
-		Data: mustJSON(toolData{CallID: res.Call.ID, Name: res.Call.Name, Arguments: args, Error: res.Error, Receipt: receipt}),
+		Data: mustJSON(toolData{CallID: res.Call.ID, Name: res.Call.Name, Kind: res.Call.Kind, Arguments: args, Locations: res.Call.Locations, Error: res.Error, Receipt: receipt}),
 	})
 }
 
@@ -1303,7 +1539,10 @@ func (r *runner) Aborted(ctx context.Context) error {
 	return nil
 }
 
-var _ runtime.EventSink = (*runner)(nil)
+var (
+	_ runtime.EventSink      = (*runner)(nil)
+	_ runtime.ToolUpdateSink = (*runner)(nil)
+)
 
 // Event journals an add-on's event of the turn; only x.<addon>.<name> types
 // are an add-on's to write.
@@ -1319,6 +1558,7 @@ func (r *runner) Event(ctx context.Context, typ assistant.EventType, data json.R
 func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) {
 	cause := context.Cause(r.ctx)
 	if errors.Is(cause, errShutdown) || errors.Is(cause, errLeaseLost) || errors.Is(runErr, errLeaseLost) {
+		r.stopToolTimers()
 		r.stopSubagentTimers()
 		return
 	}
@@ -1335,6 +1575,7 @@ func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) 
 		_ = r.closeStream(ctx, &r.reasoning, reasoningStatus, r.reasoning.text.String(), "", nil)
 	}
 	r.mu.Unlock()
+	r.flushAllToolUpdates(ctx)
 	r.flushAllSubagents(ctx)
 
 	if out.Status == runtime.StatusParked && out.Parked != nil && runErr == nil {

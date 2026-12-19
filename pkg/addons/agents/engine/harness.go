@@ -18,19 +18,27 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
+	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
@@ -144,6 +152,15 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		config.Repository = repo
 	} else {
 		config.PermissionMode = harnessPermissionMode(tp.Autonomy)
+		if a.hooks.Attachments != nil && len(tc.Input.Data) > 0 {
+			scope := tc.Session.Scope
+			sessionID := tc.Session.ID
+			actor := turn.Actor
+			turnData := append(json.RawMessage(nil), tc.Input.Data...)
+			config.LoadInputFiles = func(loadCtx context.Context) ([]harness.InputFile, error) {
+				return a.harnessInputFiles(loadCtx, scope, sessionID, actor, turnData)
+			}
+		}
 	}
 	return assistantengine.Plan{
 		Runtime: harness.Name,
@@ -160,4 +177,139 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		Timeout:       tp.Timeout,
 		RuntimeConfig: config,
 	}, nil
+}
+
+func (a *Adapter) harnessInputFiles(ctx context.Context, scope assistant.Scope, sessionID, actor string, raw json.RawMessage) ([]harness.InputFile, error) {
+	var turnData struct {
+		Attachments []string `json:"attachments"`
+	}
+	if json.Unmarshal(raw, &turnData) != nil || len(turnData.Attachments) == 0 {
+		return nil, nil
+	}
+	out := make([]harness.InputFile, 0, min(len(turnData.Attachments), runner.MaxInputFiles))
+	seen := make(map[string]struct{}, len(turnData.Attachments))
+	usedIDs := make(map[string]struct{}, len(turnData.Attachments))
+	var totalBytes int64
+	for _, id := range turnData.Attachments {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		att, data, err := a.hooks.Attachments.Open(ctx, scope, actor, id)
+		if errors.Is(err, assistantstore.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("opening attachment %s: %w", id, err)
+		}
+		if sessionID != "" && att.SessionID != "" && att.SessionID != sessionID {
+			continue
+		}
+		if len(out) >= runner.MaxInputFiles {
+			return nil, fmt.Errorf("attachment count exceeds runner limit of %d files", runner.MaxInputFiles)
+		}
+		size := int64(len(data))
+		if totalBytes > runner.MaxInputBytes-size {
+			return nil, fmt.Errorf("attachments exceed runner aggregate limit of %d bytes", runner.MaxInputBytes)
+		}
+		totalBytes += size
+		mediaType := strings.TrimSpace(att.MediaType)
+		if mediaType == "" {
+			mediaType = "application/octet-stream"
+		}
+		fileID := uniqueSafeInputFileID(att.ID, usedIDs)
+		out = append(out, harness.InputFile{
+			Reference: runner.InputFile{
+				ID:        fileID,
+				Name:      safeInputFileName(att.Filename, fileID),
+				MediaType: mediaType,
+				Digest:    "sha256:" + att.SHA256,
+				Size:      att.Size,
+			},
+			Data: data,
+		})
+	}
+	return out, nil
+}
+
+func uniqueSafeInputFileID(rawID string, used map[string]struct{}) string {
+	base := safeInputFileID(rawID)
+	key := strings.ToLower(base)
+	if _, exists := used[key]; !exists {
+		used[key] = struct{}{}
+		return base
+	}
+	sum := sha256.Sum256([]byte(rawID))
+	hashBase := "att-" + hex.EncodeToString(sum[:12])
+	for i := 0; ; i++ {
+		cand := hashBase
+		if i > 0 {
+			cand = fmt.Sprintf("%s-%d", hashBase, i)
+		}
+		ck := strings.ToLower(cand)
+		if _, exists := used[ck]; !exists {
+			used[ck] = struct{}{}
+			return cand
+		}
+	}
+}
+
+func safeInputFileID(id string) string {
+	if len(id) > 0 && len(id) <= 128 && isASCIIAlphaNum(id[0]) {
+		valid := true
+		for i := 1; i < len(id); i++ {
+			b := id[i]
+			if !isASCIIAlphaNum(b) && b != '.' && b != '_' && b != '-' {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return id
+		}
+	}
+	sum := sha256.Sum256([]byte(id))
+	return "att-" + hex.EncodeToString(sum[:12])
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+func safeInputFileName(filename, id string) string {
+	base := strings.TrimSpace(filename)
+	base = strings.ReplaceAll(base, `\`, "/")
+	base = path.Base(base)
+	var b strings.Builder
+	for _, r := range base {
+		if unicode.IsControl(r) || r == '/' || r == '\\' || r == ':' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	trimTrail := func(r rune) bool { return r == '.' || unicode.IsSpace(r) }
+	clean := strings.TrimRightFunc(strings.TrimSpace(b.String()), trimTrail)
+	if len(clean) > 255 {
+		var end int
+		for _, r := range clean {
+			n := utf8.RuneLen(r)
+			if end+n > 255 {
+				break
+			}
+			end += n
+		}
+		clean = strings.TrimRightFunc(strings.TrimSpace(clean[:end]), trimTrail)
+	}
+	if clean == "" || clean == "." || clean == ".." {
+		fallbackID := strings.TrimRight(id, ".")
+		if fallbackID == "" {
+			return "attachment"
+		}
+		return "attachment-" + fallbackID
+	}
+	return clean
 }

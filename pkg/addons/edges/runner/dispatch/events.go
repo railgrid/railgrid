@@ -76,17 +76,36 @@ type stream struct {
 }
 
 type toolInFlight struct {
-	name  string
-	args  string
-	ended bool
+	name       string
+	kind       string
+	args       string
+	locations  []ToolLocation
+	lastResult string
+	ended      bool
 }
 
 const streamSnapshotVersion = 1
 
 type toolSnapshot struct {
-	Name  string `json:"name,omitempty"`
-	Args  string `json:"args,omitempty"`
-	Ended bool   `json:"ended,omitempty"`
+	Name       string         `json:"name,omitempty"`
+	Kind       string         `json:"kind,omitempty"`
+	Args       string         `json:"args,omitempty"`
+	LastResult string         `json:"lastResult,omitempty"`
+	Locations  []ToolLocation `json:"locations,omitempty"`
+	Ended      bool           `json:"ended,omitempty"`
+}
+
+const maxSnapshotToolResult = 8 << 10
+
+func boundSnapshotResult(s string) string {
+	if len(s) <= maxSnapshotToolResult {
+		return s
+	}
+	cut := maxSnapshotToolResult
+	for cut > 0 && s[cut]&0xC0 == 0x80 {
+		cut--
+	}
+	return s[:cut]
 }
 
 type streamSnapshot struct {
@@ -139,7 +158,7 @@ func restoreStream(obs Observer, snap Snapshot) (*stream, error) {
 	s.lastTextClassified = restored.LastTextClassified
 	s.tools = make(map[string]toolInFlight, len(restored.Tools))
 	for id, tool := range restored.Tools {
-		s.tools[id] = toolInFlight{name: tool.Name, args: tool.Args, ended: tool.Ended}
+		s.tools[id] = toolInFlight{name: tool.Name, kind: tool.Kind, args: tool.Args, lastResult: tool.LastResult, locations: cloneToolLocations(tool.Locations), ended: tool.Ended}
 	}
 	if len(restored.Subagents) > 0 {
 		s.subagents = cloneSubagentsMap(restored.Subagents)
@@ -160,7 +179,7 @@ func restoreStream(obs Observer, snap Snapshot) (*stream, error) {
 func (s *stream) snapshot(pos Position) Snapshot {
 	tools := make(map[string]toolSnapshot, len(s.tools))
 	for id, tool := range s.tools {
-		tools[id] = toolSnapshot{Name: tool.name, Args: tool.args, Ended: tool.ended}
+		tools[id] = toolSnapshot{Name: tool.name, Kind: tool.kind, Args: tool.args, LastResult: boundSnapshotResult(tool.lastResult), Locations: cloneToolLocations(tool.locations), Ended: tool.ended}
 	}
 	state := streamSnapshot{
 		Messages: s.messages, LastTextID: s.lastTextID, LastTextClassified: s.lastTextClassified,
@@ -494,13 +513,64 @@ func (s *stream) observeClarification(event runner.Event) {
 	}
 }
 
-// tool announces a tool item, once as a start and once as an end.
+// tool announces a tool item, once as a start, optional live updates, and once as an end.
 func (s *stream) tool(item harnessItem) {
 	seen, known := s.tools[item.ID]
 	if !known {
-		s.tools[item.ID] = toolInFlight{name: item.Name, args: item.Args}
+		seen = toolInFlight{name: item.Name, kind: item.Kind, args: item.Args, locations: cloneToolLocations(item.Locations)}
+		if !item.Done && item.Result != "" {
+			seen.lastResult = item.Result
+		}
+		s.tools[item.ID] = seen
 		s.obs.ToolStart(item.ID, item.Name, item.Args)
-		seen = s.tools[item.ID]
+		if !item.Done && (seen.kind != "" || len(seen.locations) > 0 || seen.lastResult != "") {
+			if observer, ok := s.obs.(ToolUpdateObserver); ok {
+				observer.ToolUpdate(ToolUpdate{
+					ID:        item.ID,
+					Name:      seen.name,
+					Kind:      seen.kind,
+					Args:      seen.args,
+					Result:    seen.lastResult,
+					Locations: cloneToolLocations(seen.locations),
+				})
+			}
+		}
+	} else if !seen.ended {
+		changed := false
+		if name := strings.TrimSpace(item.Name); name != "" && name != seen.name &&
+			(seen.name == "" || seen.name == "tool" || toolItemTypes[seen.name] || (item.ExplicitName && name != "tool")) {
+			seen.name = name
+			changed = true
+		}
+		if item.Kind != "" && item.Kind != seen.kind {
+			seen.kind = item.Kind
+			changed = true
+		}
+		if item.Args != "" && item.Args != seen.args {
+			seen.args = item.Args
+			changed = true
+		}
+		if len(item.Locations) > 0 && !toolLocationsEqual(seen.locations, item.Locations) {
+			seen.locations = cloneToolLocations(item.Locations)
+			changed = true
+		}
+		if !item.Done && item.Result != "" && item.Result != seen.lastResult {
+			seen.lastResult = item.Result
+			changed = true
+		}
+		s.tools[item.ID] = seen
+		if !item.Done && changed {
+			if observer, ok := s.obs.(ToolUpdateObserver); ok {
+				observer.ToolUpdate(ToolUpdate{
+					ID:        item.ID,
+					Name:      seen.name,
+					Kind:      seen.kind,
+					Args:      seen.args,
+					Result:    seen.lastResult,
+					Locations: cloneToolLocations(seen.locations),
+				})
+			}
+		}
 	}
 	if !item.Done || seen.ended {
 		return
@@ -508,10 +578,49 @@ func (s *stream) tool(item harnessItem) {
 	seen.ended = true
 	s.tools[item.ID] = seen
 	s.toolDuration += item.Duration
+	result := item.Result
+	if result == "" {
+		result = seen.lastResult
+	}
 	s.obs.ToolEnd(ToolResult{
-		ID: item.ID, Name: seen.name, Args: seen.args,
-		Result: item.Result, Failed: item.Failed, ExitCode: item.ExitCode, Duration: item.Duration,
+		ID: item.ID, Name: seen.name, Kind: seen.kind, Args: seen.args,
+		Result: result, Locations: cloneToolLocations(seen.locations),
+		Failed: item.Failed, ExitCode: item.ExitCode, Duration: item.Duration,
 	})
+}
+
+func cloneToolLocations(src []ToolLocation) []ToolLocation {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]ToolLocation, len(src))
+	for i, loc := range src {
+		cp := ToolLocation{Path: loc.Path}
+		if loc.Line != nil {
+			v := *loc.Line
+			cp.Line = &v
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func toolLocationsEqual(a, b []ToolLocation) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Path != b[i].Path {
+			return false
+		}
+		if (a[i].Line == nil) != (b[i].Line == nil) {
+			return false
+		}
+		if a[i].Line != nil && *a[i].Line != *b[i].Line {
+			return false
+		}
+	}
+	return true
 }
 
 // endOpenTools closes any tool the stream never reported finishing, so a
@@ -524,7 +633,7 @@ func (s *stream) endOpenTools() {
 		}
 		t.ended = true
 		s.tools[id] = t
-		s.obs.ToolEnd(ToolResult{ID: id, Name: t.name, Args: t.args,
+		s.obs.ToolEnd(ToolResult{ID: id, Name: t.name, Kind: t.kind, Args: t.args, Locations: cloneToolLocations(t.locations),
 			Result: "the attempt ended before this tool call reported a result", Failed: true, OutcomeUnknown: true})
 	}
 }
@@ -628,14 +737,17 @@ func codexTurnStarted(data json.RawMessage) (string, bool) {
 
 // harnessItem is one tool call as a harness reported it.
 type harnessItem struct {
-	ID       string
-	Name     string
-	Args     string
-	Result   string
-	Duration time.Duration
-	ExitCode *int64
-	Done     bool
-	Failed   bool
+	ID           string
+	Name         string
+	ExplicitName bool
+	Kind         string
+	Args         string
+	Result       string
+	Locations    []ToolLocation
+	Duration     time.Duration
+	ExitCode     *int64
+	Done         bool
+	Failed       bool
 }
 
 // toolItemTypes are the item types that ARE a tool call. Anything else an item
@@ -661,18 +773,20 @@ func toolItem(data json.RawMessage) (harnessItem, bool) {
 	}
 	var rec struct {
 		Item *struct {
-			ID               string `json:"id"`
-			Type             string `json:"type"`
-			Name             string `json:"name"`
-			Tool             string `json:"tool"`
-			Command          string `json:"command"`
-			Status           string `json:"status"`
-			Output           string `json:"output"`
-			Result           string `json:"result"`
-			AggregatedOutput string `json:"aggregatedOutput"`
-			ExitCode         *int64 `json:"exitCode"`
-			CLIExitCode      *int64 `json:"exit_code"`
-			DurationMS       *int64 `json:"durationMs"`
+			ID               string         `json:"id"`
+			Type             string         `json:"type"`
+			Name             string         `json:"name"`
+			Tool             string         `json:"tool"`
+			Kind             string         `json:"kind"`
+			Command          string         `json:"command"`
+			Status           string         `json:"status"`
+			Output           string         `json:"output"`
+			Result           string         `json:"result"`
+			AggregatedOutput string         `json:"aggregatedOutput"`
+			Locations        []ToolLocation `json:"locations"`
+			ExitCode         *int64         `json:"exitCode"`
+			CLIExitCode      *int64         `json:"exit_code"`
+			DurationMS       *int64         `json:"durationMs"`
 		} `json:"item"`
 	}
 	if json.Unmarshal(data, &rec) != nil || rec.Item == nil {
@@ -681,12 +795,16 @@ func toolItem(data json.RawMessage) (harnessItem, bool) {
 	if !toolItemTypes[rec.Item.Type] {
 		return harnessItem{}, false
 	}
+	explicitName := strings.TrimSpace(firstNonEmpty(rec.Item.Name, rec.Item.Tool))
 	item := harnessItem{
-		ID:       strings.TrimSpace(rec.Item.ID),
-		Name:     firstNonEmpty(rec.Item.Name, rec.Item.Tool, rec.Item.Type),
-		Args:     strings.TrimSpace(rec.Item.Command),
-		Result:   firstNonBlank(rec.Item.AggregatedOutput, rec.Item.Output, rec.Item.Result),
-		Duration: durationFromMillis(rec.Item.DurationMS),
+		ID:           strings.TrimSpace(rec.Item.ID),
+		Name:         firstNonEmpty(rec.Item.Name, rec.Item.Tool, rec.Item.Type),
+		ExplicitName: explicitName != "",
+		Kind:         strings.ToLower(strings.TrimSpace(rec.Item.Kind)),
+		Args:         strings.TrimSpace(rec.Item.Command),
+		Result:       firstNonBlank(rec.Item.AggregatedOutput, rec.Item.Output, rec.Item.Result),
+		Locations:    cloneToolLocations(rec.Item.Locations),
+		Duration:     durationFromMillis(rec.Item.DurationMS),
 	}
 	if item.ID == "" {
 		// Without an id there is nothing to correlate a start with an end, so
@@ -698,7 +816,7 @@ func toolItem(data json.RawMessage) (harnessItem, bool) {
 	switch strings.ToLower(strings.TrimSpace(rec.Item.Status)) {
 	case "completed", "success", "succeeded", "done":
 		item.Done = true
-	case "failed", "error", "aborted":
+	case "failed", "error", "aborted", "cancelled", "canceled":
 		item.Done, item.Failed = true, true
 	}
 	if rec.Item.Type == "commandExecution" || rec.Item.Type == "command_execution" {

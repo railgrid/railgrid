@@ -130,7 +130,7 @@ const transcriptMessages = computed<ChatMessage[]>(() => {
         const text = (step.text ?? '').trim()
         if (!text) return
         trace.push({
-          id: step.id,
+          id: `${step.kind}:${step.id}`,
           kind: 'reasoning',
           content: step.text ?? text,
           createdAt: turn.updatedAt || turn.createdAt,
@@ -142,7 +142,7 @@ const transcriptMessages = computed<ChatMessage[]>(() => {
         if (!text) return
         if (finalTrimmed && stepIdx > lastToolIdx && text === finalTrimmed) return
         trace.push({
-          id: step.id,
+          id: `${step.kind}:${step.id}`,
           kind: 'commentary',
           content: step.text ?? text,
           createdAt: turn.updatedAt || turn.createdAt,
@@ -152,7 +152,7 @@ const transcriptMessages = computed<ChatMessage[]>(() => {
       const tool = stepToToolCall(step, turnRunning)
       tools.push(tool)
       trace.push({
-        id: step.id,
+        id: `${step.kind}:${step.id}`,
         kind: 'tool',
         tool,
         createdAt: turn.updatedAt || turn.createdAt,
@@ -197,7 +197,10 @@ const showInferredNote = computed(() => {
 const subagentTargets = computed(() => props.allSubagents.length ? props.allSubagents : [props.subagent, ...props.childSubagents])
 
 watch(
-  () => `${props.subagent.id}:${props.subagent.steps.length}:${props.subagent.status}:${props.subagent.final ?? ''}`,
+  () => {
+    const last = props.subagent.steps[props.subagent.steps.length - 1]
+    return `${props.subagent.id}:${props.subagent.steps.length}:${last?.text?.length ?? 0}:${last?.result?.length ?? 0}:${props.subagent.status}:${props.subagent.final ?? ''}`
+  },
   () => {
     if (!nearBottom.value) return
     void nextTick(() => {

@@ -39,7 +39,7 @@ import ApprovalDisclosure from '../components/ApprovalDisclosure.vue'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
 import { runFailurePresentation, sanitizeTechnicalDiagnostic, type FailureRecoveryTarget, type RunFailurePhase } from '../failure-presentation'
 import { questionPresentation, skippedQuestionResponse } from '../question-presentation'
-import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
+import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel, toolTarget } from '../toolExecution'
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
 import { attachCodeCopy, renderAssistantReply } from '../vue/chat'
 import { sanitizedMarkdown } from '@portal/agentkit/markdown'
@@ -618,9 +618,23 @@ function actionOutcome(tool: ToolCall): string {
   return tool.durationMS ? `Elapsed ${fmtDuration(tool.durationMS)}` : ''
 }
 
-type AgentToolIconKey = 'inspect' | 'edit' | 'run' | 'commit' | 'clarify' | 'other'
+type AgentToolIconKey = 'inspect' | 'read' | 'search' | 'edit' | 'run' | 'commit' | 'clarify' | 'other'
 
-function toolIconKey(name: string): AgentToolIconKey {
+function toolIconKey(name: string, kind?: string): AgentToolIconKey {
+  switch (kind?.trim().toLowerCase()) {
+    case 'read':
+      return 'read'
+    case 'search':
+      return 'search'
+    case 'fetch':
+      return 'inspect'
+    case 'edit':
+    case 'delete':
+    case 'move':
+      return 'edit'
+    case 'execute':
+      return 'run'
+  }
   const normalized = name.trim().toLowerCase()
   // Memory tools are provider-neutral operations: keep the neutral icon.
   if (!normalized || /^memory(?:[_:./-]|$)/.test(normalized)) return 'other'
@@ -679,13 +693,22 @@ function activityRowsFor(block: Extract<TracePresentation, { kind: 'tools' }>): 
     const status = actionStatus(tool)
     const statusLabel = actionStatusLabel(status)
     const activity = command ? toolCommandActivity(command, outcome ? 'succeeded' : status, statusLabel) : undefined
+    const title = tool.ui
+      ? `Rendered UI: ${tool.ui.title}`
+      : outcome?.kind === 'unknown' && command ? command : activity?.title ?? formatToolLabel(tool.name)
+    const rawTarget = toolTarget(tool)
+    const lowerTitle = title.toLowerCase()
+    const target = rawTarget
+      && !lowerTitle.includes(rawTarget.toLowerCase())
+      && !lowerTitle.includes(formatToolLabel(rawTarget).toLowerCase())
+      ? rawTarget
+      : undefined
     return {
       id: tool.id,
-      title: tool.ui
-        ? `Rendered UI: ${tool.ui.title}`
-        : outcome?.kind === 'unknown' && command ? command : activity?.title ?? formatToolLabel(tool.name),
+      title,
+      ...(target ? { target } : {}),
       category: activity?.category,
-      iconKey: activity?.iconKey || toolIconKey(tool.name),
+      iconKey: activity?.iconKey || toolIconKey(tool.name, tool.kind),
       status: outcome ? (outcome.kind === 'unknown' ? 'unknown' : 'succeeded') : status,
       statusLabel: label || statusLabel,
       outcome: tool.ui
@@ -696,7 +719,7 @@ function activityRowsFor(block: Extract<TracePresentation, { kind: 'tools' }>): 
       needsReview,
       exitCode: outcome?.exitCode,
       error: !outcome && !!tool.error,
-      expandable: Boolean(outcome || tool.args || tool.result || tool.error),
+      expandable: Boolean(outcome || tool.args || tool.result || tool.error || tool.locations?.length),
       detailsId: `agents-action-details-${tool.id}`,
     }
   })

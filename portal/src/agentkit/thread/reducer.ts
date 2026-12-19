@@ -60,6 +60,14 @@ function upsertItem(state: ChatState, item: Item): void {
     if (item.type === 'subagent') {
       if (item.data !== undefined) merged.data = item.data
       if (item.content !== undefined) merged.content = item.content
+    } else if (item.type === 'tool_call' && prev.data && item.data && typeof prev.data === 'object' && !Array.isArray(prev.data) && typeof item.data === 'object' && !Array.isArray(item.data)) {
+      const prevData = record(prev.data)
+      const nextData = record(item.data)
+      const mergedData: Record<string, unknown> = { ...prevData, ...dropUndefined(nextData) }
+      if (Array.isArray(prevData.locations) && prevData.locations.length > 0 && (!Array.isArray(nextData.locations) || nextData.locations.length === 0)) {
+        mergedData.locations = prevData.locations
+      }
+      merged.data = mergedData
     }
     next = merged
   } else {
@@ -272,14 +280,31 @@ function argsText(value: unknown): string {
   try { return JSON.stringify(value) } catch { return String(value) }
 }
 
+function toolLocationsOf(raw: unknown): ToolCall['locations'] {
+  if (!Array.isArray(raw)) return undefined
+  const out: { path: string; line?: number }[] = []
+  for (const entry of raw) {
+    const obj = record(entry)
+    const path = typeof obj.path === 'string' ? obj.path.trim() : ''
+    if (!path) continue
+    const line = typeof obj.line === 'number' && Number.isSafeInteger(obj.line) && obj.line > 0 ? obj.line : undefined
+    out.push(line !== undefined ? { path, line } : { path })
+  }
+  return out.length ? out : undefined
+}
+
 function toolOf(item: Item): ToolCall {
   const data = record(item.data)
   const failed = item.status === 'failed' || data.error === true
+  const kind = typeof data.kind === 'string' && data.kind.trim() ? data.kind.trim() : undefined
+  const locations = toolLocationsOf(data.locations)
   return {
     id: typeof data.callID === 'string' && data.callID ? data.callID : item.id,
     name: typeof data.name === 'string' ? data.name : 'tool',
+    ...(kind ? { kind } : {}),
     args: argsText(data.arguments),
-    result: item.status === 'in_progress' ? undefined : item.content ?? '',
+    ...(locations ? { locations } : {}),
+    result: item.status === 'in_progress' ? (item.content || undefined) : item.content ?? '',
     error: failed ? (item.content || true) : undefined,
     pending: item.status === 'in_progress',
     ...appOf(item, data, failed),
@@ -399,7 +424,7 @@ export function subagentOf(item: Item): SubagentCall | null {
   for (const entry of rawSteps) {
     const step = record(entry)
     const stepID = typeof step.id === 'string' ? step.id : ''
-    const kind = step.kind === 'message' ? 'message' : step.kind === 'tool' ? 'tool' : ''
+    const kind = step.kind === 'message' ? 'message' : step.kind === 'tool' ? 'tool' : step.kind === 'reasoning' ? 'reasoning' : ''
     if (!stepID || !kind) continue
     const text = typeof step.text === 'string'
       ? step.text

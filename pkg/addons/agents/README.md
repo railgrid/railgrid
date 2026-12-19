@@ -597,8 +597,9 @@ on the Chat Completions, Responses and Messages wires alike; a text file up
 to 32 KiB is read inline; a larger one through `read_chat_attachment`, in
 ranges; any other file is named and not opened. Only the uploader's turns
 see the bytes: in a shared session, somebody else's turn is told a file was
-attached, and nothing more. A harness agent takes no files yet (the list's
-`inputCapabilities` says so). Every replica collects, every ten minutes,
+attached, and nothing more. Harness agents receive chat file attachments as
+staged runner input files (and native multimodal prompt blocks when supported);
+inline skill packages remain Model-only (the list's `inputCapabilities` says so). Every replica collects, every ten minutes,
 what expired or lost its session, receipt first, then bytes
 (`DeleteExpiredAttachments`).
 

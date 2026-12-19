@@ -32,6 +32,9 @@ import (
 // ProtocolVersion is the wire protocol implemented by the local runner.
 const ProtocolVersion = "runner/v1"
 
+// MaxSystemPromptBytes bounds StartRequest.SystemPrompt accepted by runner/v1.
+const MaxSystemPromptBytes = 64 << 10
+
 // Phase describes the durable lifecycle of an attempt.
 type Phase string
 

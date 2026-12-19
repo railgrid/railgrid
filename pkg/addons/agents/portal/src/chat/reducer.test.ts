@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Request, SessionEvent, Turn } from '../types'
-import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, contentPartsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, uiArtifactsOf, type ChatState } from './reducer'
+import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, contentPartsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, subagentsOf, uiArtifactsOf, type ChatState } from './reducer'
 
 const S = 's1'
 let seq = 0
@@ -692,5 +692,88 @@ describe('reducer', () => {
     expect(answer.content).toBe('Done.')
     expect(answer.progress?.trace.map(b => b.kind)).toEqual(['reasoning', 'tool', 'reasoning'])
     expect((answer.progress?.trace[2] as { pending?: boolean }).pending).toBeUndefined()
+  })
+
+  it('projects tool kind, locations, and live in_progress output from item.updated', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('u1', 't1', 'user_message', 'completed', { content: 'Run tests' }) }),
+      ev('item.started', { item: item('tc1', 't1', 'tool_call', 'in_progress', { data: { callID: 'c1', name: 'run_command' } }) }),
+    ])
+    let [, answer] = project(state)
+    expect(answer.tools[0].result).toBeUndefined()
+
+    applyEvent(state, ev('item.updated', {
+      item: item('tc1', 't1', 'tool_call', 'in_progress', {
+        content: 'running suite...',
+        data: { callID: 'c1', name: 'run_command', kind: 'execute', locations: [{ path: '/repo/a.go', line: 12 }] },
+      }),
+    }))
+    ;[, answer] = project(state)
+    expect(answer.tools[0]).toMatchObject({
+      kind: 'execute',
+      result: 'running suite...',
+      pending: true,
+      locations: [{ path: '/repo/a.go', line: 12 }],
+    })
+
+    // Partial item.updated / item.completed omitting kind/locations/args must preserve prior metadata.
+    applyEvent(state, ev('item.updated', {
+      item: item('tc1', 't1', 'tool_call', 'in_progress', {
+        content: 'still running...',
+        data: { callID: 'c1', name: 'run_command' },
+      }),
+    }))
+    ;[, answer] = project(state)
+    expect(answer.tools[0]).toMatchObject({
+      kind: 'execute',
+      result: 'still running...',
+      pending: true,
+      locations: [{ path: '/repo/a.go', line: 12 }],
+    })
+
+    applyEvent(state, ev('item.completed', {
+      item: item('tc1', 't1', 'tool_call', 'completed', {
+        content: 'done',
+        data: { callID: 'c1', name: 'run_command' },
+      }),
+    }))
+    ;[, answer] = project(state)
+    expect(answer.tools[0]).toMatchObject({
+      kind: 'execute',
+      result: 'done',
+      pending: false,
+      locations: [{ path: '/repo/a.go', line: 12 }],
+    })
+  })
+
+  it('preserves reasoning steps in subagent items', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('u1', 't1', 'user_message', 'completed', { content: 'Delegate' }) }),
+      ev('item.started', {
+        item: item('sa1', 't1', 'subagent', 'in_progress', {
+          data: {
+            id: 'sub-1',
+            role: 'Researcher',
+            status: 'running',
+            steps: [
+              { id: 'r1', kind: 'reasoning', text: 'Checking callers first.' },
+              { id: 'm1', kind: 'message', text: 'Looking at reducer.ts.' },
+            ],
+          },
+        }),
+      }),
+    ])
+    const subagents = subagentsOf(state)
+    expect(subagents).toHaveLength(1)
+    expect(subagents[0].steps.map(s => ({ id: s.id, kind: s.kind, text: s.text }))).toEqual([
+      { id: 'r1', kind: 'reasoning', text: 'Checking callers first.' },
+      { id: 'm1', kind: 'message', text: 'Looking at reducer.ts.' },
+    ])
   })
 })

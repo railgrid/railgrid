@@ -117,10 +117,17 @@ export interface Request {
 
 // ---- chat view model (what the chat components render) -----------------------
 
+export interface ToolLocation {
+  readonly path: string
+  readonly line?: number
+}
+
 export interface ToolCall {
   id: string
   name: string
+  kind?: string
   args?: string
+  locations?: readonly ToolLocation[]
   result?: string
   error?: string | boolean
   // A harness's shell commands report these; the model runtime's tools do not.

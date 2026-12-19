@@ -10,7 +10,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, Copy, CircleHelp, ExternalLink, Loader2, Terminal, X } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from '../agentkit/styles'
 import {
-  diffLineKind,
+  classifyDiffLines,
   executionStatusPresentation,
   isUnifiedDiff,
   safeExecutionURL,
@@ -71,17 +71,34 @@ watch(
     resetCopy()
   },
 )
+const MAX_HIGHLIGHTED_DIFF_LINES = 2000
 const fullOutput = computed(() => outputLines(view.value).join('\n'))
-const previewOutput = computed(() => fullOutput.value.split('\n').slice(0, 12).map(line => line.slice(0, 2000)).join('\n'))
-const hasMoreOutput = computed(() => previewOutput.value !== fullOutput.value)
+const previewInfo = computed(() => {
+  const full = fullOutput.value
+  let lineCount = 1
+  let idx = -1
+  let end = full.length
+  let twelfthEnd = -1
+  while ((idx = full.indexOf('\n', idx + 1)) !== -1) {
+    if (lineCount === 12) twelfthEnd = idx
+    lineCount += 1
+    if (lineCount > MAX_HIGHLIGHTED_DIFF_LINES && twelfthEnd !== -1) break
+  }
+  if (twelfthEnd !== -1) end = twelfthEnd
+  const preview = full.slice(0, end).split('\n').slice(0, 12).map(line => line.slice(0, 2000)).join('\n')
+  return { preview, hasMore: preview !== full, exceedsHighlightCap: lineCount > MAX_HIGHLIGHTED_DIFF_LINES }
+})
+const previewOutput = computed(() => previewInfo.value.preview)
+const hasMoreOutput = computed(() => previewInfo.value.hasMore)
 const outputIsDiff = computed(() => isUnifiedDiff(fullOutput.value))
+const renderHighlightedDiff = computed(() => outputIsDiff.value && (!expandedOutput.value || !previewInfo.value.exceedsHighlightCap))
 const visibleDiffLines = computed(() => {
-  if (!outputIsDiff.value) return []
+  if (!renderHighlightedDiff.value) return []
   const source = expandedOutput.value ? fullOutput.value : previewOutput.value
-  return source.split('\n').map((text, index) => ({
+  return classifyDiffLines(source).map((line, index) => ({
     key: index,
-    text,
-    kind: diffLineKind(text),
+    text: line.text,
+    kind: line.kind,
   }))
 })
 async function copyExecution(): Promise<void> {
@@ -163,7 +180,7 @@ function outputLines(execution?: AIExecutionView): readonly string[] {
       </div>
       <div v-if="outputLines(view).length" class="k-ai-execution-details__section">
         <div v-if="view.outputLabel" class="k-ai-execution-details__label">{{ view.outputLabel }}</div>
-        <pre v-if="outputIsDiff" class="k-ai-execution-details__output k-ai-execution-details__output--diff" :class="{ 'is-wrapped': wrapOutput }" tabindex="0" aria-label="Diff output"><span v-for="line in visibleDiffLines" :key="line.key" class="k-ai-diff-line" :class="`k-ai-diff-line--${line.kind}`">{{ line.text || ' ' }}</span></pre>
+        <div v-if="renderHighlightedDiff" class="k-ai-execution-details__output k-ai-execution-details__output--diff" :class="{ 'is-wrapped': wrapOutput }" tabindex="0" aria-label="Diff output"><div class="k-ai-diff-lines"><div v-for="line in visibleDiffLines" :key="line.key" class="k-ai-diff-line" :class="`k-ai-diff-line--${line.kind}`">{{ line.text }}<br v-if="!line.text" /></div></div></div>
         <pre v-else class="k-ai-execution-details__output" :class="{ 'is-wrapped': wrapOutput }" tabindex="0" aria-label="Command output">{{ expandedOutput ? fullOutput : previewOutput }}</pre>
       </div>
       <div v-else class="k-ai-execution-details__no-output">{{ status.busy ? 'Waiting for output…' : 'No output' }}</div>

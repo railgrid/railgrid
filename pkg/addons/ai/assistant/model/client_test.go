@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -169,7 +170,7 @@ func TestResponsesWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	if resp.Content != "Sure" || resp.Reasoning != "plan" || len(resp.ToolCalls) != 1 ||
-		resp.ToolCalls[0] != (runtime.ToolCall{ID: "call_1", Name: "look", Arguments: `{"q":"x"}`}) || resp.Usage.InputTokens != 10 {
+		!reflect.DeepEqual(resp.ToolCalls[0], runtime.ToolCall{ID: "call_1", Name: "look", Arguments: `{"q":"x"}`}) || resp.Usage.InputTokens != 10 {
 		t.Fatalf("response %+v", resp)
 	}
 	body := f.bodies[0]
@@ -322,7 +323,7 @@ func TestGoogleThoughtSignatureRoundTrip(t *testing.T) {
 		{ID: "c1", Name: "look", Arguments: `{"a":1}`, ThoughtSignature: "sig-xyz"},
 		{ID: "c2", Name: "look", Arguments: `{}`},
 	}
-	if len(first.ToolCalls) != 2 || first.ToolCalls[0] != wantCalls[0] || first.ToolCalls[1] != wantCalls[1] {
+	if !reflect.DeepEqual(first.ToolCalls, wantCalls) {
 		t.Fatalf("captured tool calls = %+v, want %+v", first.ToolCalls, wantCalls)
 	}
 
@@ -448,7 +449,7 @@ func TestGoogleNilIndexStreamingAndFirstParallelFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []runtime.ToolCall{{ID: "c1", Name: "look", Arguments: `{"a":1}`, ThoughtSignature: "nil-idx-sig"}}
-	if len(first.ToolCalls) != 1 || first.ToolCalls[0] != want[0] {
+	if !reflect.DeepEqual(first.ToolCalls, want) {
 		t.Fatalf("nil-index tool calls = %+v, want %+v", first.ToolCalls, want)
 	}
 

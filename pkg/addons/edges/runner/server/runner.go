@@ -1886,6 +1886,9 @@ func validateStartRequest(request runner.StartRequest) error {
 	if strings.TrimSpace(request.Instructions) == "" {
 		return errors.New("instructions are required")
 	}
+	if err := validateSystemPrompt(request.SystemPrompt); err != nil {
+		return err
+	}
 	if len(request.ApprovedInput) == 0 {
 		return errors.New("approvedInput provenance envelope is required")
 	}
@@ -2353,4 +2356,17 @@ func newArtifactID(name string) string {
 		return "artifact-" + name + "-" + fmt.Sprint(time.Now().UnixNano())
 	}
 	return "artifact-" + name + "-" + hex.EncodeToString(raw[:])
+}
+
+func validateSystemPrompt(prompt string) error {
+	if len(prompt) > runner.MaxSystemPromptBytes {
+		return fmt.Errorf("systemPrompt exceeds the %d-byte limit", runner.MaxSystemPromptBytes)
+	}
+	if strings.ContainsRune(prompt, 0) {
+		return errors.New("systemPrompt must not contain NUL bytes")
+	}
+	if !utf8.ValidString(prompt) {
+		return errors.New("systemPrompt must be valid UTF-8")
+	}
+	return nil
 }

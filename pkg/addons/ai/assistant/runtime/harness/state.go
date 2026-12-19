@@ -313,9 +313,42 @@ func (o *observer) Plan(steps []dispatch.PlanStep) {
 }
 
 var (
-	_ dispatch.ReasoningObserver = (*observer)(nil)
-	_ dispatch.PlanObserver      = (*observer)(nil)
+	_ dispatch.ReasoningObserver  = (*observer)(nil)
+	_ dispatch.PlanObserver       = (*observer)(nil)
+	_ dispatch.ToolUpdateObserver = (*observer)(nil)
 )
+
+func toRuntimeToolLocations(src []dispatch.ToolLocation) []runtime.ToolLocation {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]runtime.ToolLocation, len(src))
+	for i, loc := range src {
+		cp := runtime.ToolLocation{Path: loc.Path}
+		if loc.Line != nil {
+			v := *loc.Line
+			cp.Line = &v
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func cloneDispatchToolLocations(src []dispatch.ToolLocation) []dispatch.ToolLocation {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]dispatch.ToolLocation, len(src))
+	for i, loc := range src {
+		cp := dispatch.ToolLocation{Path: loc.Path}
+		if loc.Line != nil {
+			v := *loc.Line
+			cp.Line = &v
+		}
+		out[i] = cp
+	}
+	return out
+}
 
 func (o *observer) ToolStart(id, name, args string) {
 	if o.open != nil {
@@ -324,10 +357,59 @@ func (o *observer) ToolStart(id, name, args string) {
 	o.note(o.t.sink.ToolStart(o.ctx, runtime.ToolCall{ID: id, Name: name, Arguments: args}))
 }
 
+func (o *observer) ToolUpdate(u dispatch.ToolUpdate) {
+	call := runtime.ToolCall{
+		ID:        u.ID,
+		Name:      u.Name,
+		Kind:      u.Kind,
+		Arguments: u.Args,
+		Locations: toRuntimeToolLocations(u.Locations),
+	}
+	if o.open != nil {
+		if cur, ok := o.open[u.ID]; ok {
+			if u.Name != "" {
+				cur.Name = u.Name
+			}
+			if u.Kind != "" {
+				cur.Kind = u.Kind
+			}
+			if u.Args != "" {
+				cur.Args = u.Args
+			}
+			if len(u.Locations) > 0 {
+				cur.Locations = cloneDispatchToolLocations(u.Locations)
+			}
+			o.open[u.ID] = cur
+			call = runtime.ToolCall{
+				ID:        cur.ID,
+				Name:      cur.Name,
+				Kind:      cur.Kind,
+				Arguments: cur.Args,
+				Locations: toRuntimeToolLocations(cur.Locations),
+			}
+		}
+	}
+	sink, ok := o.t.sink.(runtime.ToolUpdateSink)
+	if !ok {
+		return
+	}
+	o.note(sink.ToolUpdate(o.ctx, runtime.ToolUpdate{
+		Call:   call,
+		Result: u.Result,
+	}))
+}
+
 func (o *observer) ToolEnd(r dispatch.ToolResult) {
 	delete(o.open, r.ID)
 	o.note(o.t.sink.ToolEnd(o.ctx, runtime.ToolResult{
-		Call: runtime.ToolCall{ID: r.ID, Name: r.Name, Arguments: r.Args}, Result: r.Result, Error: r.Failed, Duration: r.Duration,
+		Call: runtime.ToolCall{
+			ID:        r.ID,
+			Name:      r.Name,
+			Kind:      r.Kind,
+			Arguments: r.Args,
+			Locations: toRuntimeToolLocations(r.Locations),
+		},
+		Result: r.Result, Error: r.Failed, Duration: r.Duration,
 	}))
 }
 

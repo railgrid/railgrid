@@ -22,6 +22,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -89,7 +90,7 @@ func TestMessagesWire(t *testing.T) {
 	if resp.Content != "Let me look." || text.String() != "Let me look." || resp.Reasoning != "look first" || thought.String() != "look first" {
 		t.Fatalf("response %+v, streamed %q / %q", resp, text.String(), thought.String())
 	}
-	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0] != (runtime.ToolCall{ID: "toolu_1", Name: "look", Arguments: `{"q":"x"}`}) {
+	if len(resp.ToolCalls) != 1 || !reflect.DeepEqual(resp.ToolCalls[0], runtime.ToolCall{ID: "toolu_1", Name: "look", Arguments: `{"q":"x"}`}) {
 		t.Fatalf("tool calls %+v", resp.ToolCalls)
 	}
 	// Input is every token read, cache included: 100 + 50 + 10. Priced at

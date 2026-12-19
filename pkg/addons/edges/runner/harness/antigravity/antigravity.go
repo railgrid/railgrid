@@ -35,10 +35,13 @@ package antigravity
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +50,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/proc"
@@ -461,6 +465,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return state.errorResult(detailed), detailed
 	}
 	nativeSystemPrompt := supportsSystemPromptAppend(initResp.Result)
+	promptCaps := parsePromptCapabilities(initResp.Result)
 
 	// Nothing here tells an MCP tool call's permission prompt from any other
 	// and pre-approves by tool name, so a server that pre-approves only some
@@ -599,10 +604,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 	promptParams := map[string]any{
 		"sessionId": state.sessionID,
-		"prompt": []map[string]any{{
-			"type": "text",
-			"text": promptText,
-		}},
+		"prompt":    buildPromptBlocks(promptText, launch.Workdir, launch.InputFiles, promptCaps),
 	}
 	promptResp, callErr := procHandle.conn.callWithCancel(ctx, "session/prompt", promptParams, state.handle, func() {
 		_ = procHandle.conn.notify("session/cancel", map[string]any{"sessionId": state.sessionID})
@@ -901,6 +903,206 @@ func supportsSystemPromptAppend(raw json.RawMessage) bool {
 		return false
 	}
 	return resp.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
+}
+
+type promptCapabilities struct {
+	Image           bool `json:"image"`
+	Audio           bool `json:"audio"`
+	EmbeddedContext bool `json:"embeddedContext"`
+}
+
+func parsePromptCapabilities(raw json.RawMessage) promptCapabilities {
+	if len(raw) == 0 {
+		return promptCapabilities{}
+	}
+	var resp struct {
+		AgentCapabilities struct {
+			PromptCapabilities promptCapabilities `json:"promptCapabilities"`
+		} `json:"agentCapabilities"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return promptCapabilities{}
+	}
+	return resp.AgentCapabilities.PromptCapabilities
+}
+
+const (
+	maxInlineImageBytes = int64(8 << 20)
+	maxInlineAudioBytes = int64(8 << 20)
+	maxInlineTextBytes  = int64(256 << 10)
+	maxInlineTotalBytes = int64(12 << 20)
+)
+
+func buildPromptBlocks(promptText, workdir string, files []harness.InputFile, caps promptCapabilities) []map[string]any {
+	blocks := []map[string]any{{
+		"type": "text",
+		"text": promptText,
+	}}
+	if !caps.Image && !caps.Audio && !caps.EmbeddedContext {
+		return blocks
+	}
+	remaining := maxInlineTotalBytes
+	for _, file := range files {
+		if remaining <= 0 || strings.TrimSpace(file.Path) == "" {
+			continue
+		}
+		mediaType, _, err := mime.ParseMediaType(file.MediaType)
+		if err != nil {
+			continue
+		}
+		mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+		var (
+			kind    string
+			maxSize int64
+		)
+		switch {
+		case caps.Image && isInlineImageMediaType(mediaType):
+			kind, maxSize = "image", maxInlineImageBytes
+		case caps.Audio && isInlineAudioMediaType(mediaType):
+			kind, maxSize = "audio", maxInlineAudioBytes
+		case caps.EmbeddedContext && isInlineTextMediaType(mediaType):
+			kind, maxSize = "resource", maxInlineTextBytes
+		default:
+			continue
+		}
+		readMax := min(maxSize, remaining)
+		if kind == "image" || kind == "audio" {
+			// Base64 expands raw bytes by ~4/3; bound raw read so wire size fits remaining.
+			maxRaw := (remaining / 4) * 3
+			if maxRaw <= 0 {
+				continue
+			}
+			readMax = min(maxSize, maxRaw)
+		}
+		data, ok := readContainedInputFile(workdir, file.Path, readMax)
+		if !ok {
+			continue
+		}
+		var wireCost int64
+		switch kind {
+		case "image", "audio":
+			encodedLen := int64(base64.StdEncoding.EncodedLen(len(data)))
+			if encodedLen > remaining {
+				continue
+			}
+			blocks = append(blocks, map[string]any{
+				"type":     kind,
+				"data":     base64.StdEncoding.EncodeToString(data),
+				"mimeType": mediaType,
+			})
+			wireCost = encodedLen
+		case "resource":
+			if !utf8.Valid(data) {
+				continue
+			}
+			slashPath := filepath.ToSlash(file.Path)
+			if !strings.HasPrefix(slashPath, "/") {
+				slashPath = "/" + slashPath
+			}
+			uri := (&url.URL{Scheme: "file", Path: slashPath}).String()
+			blocks = append(blocks, map[string]any{
+				"type": "resource",
+				"resource": map[string]any{
+					"uri":      uri,
+					"mimeType": mediaType,
+					"text":     string(data),
+				},
+			})
+			wireCost = int64(len(data))
+		}
+		remaining -= wireCost
+	}
+	return blocks
+}
+
+func readContainedInputFile(workdir, filePath string, maxSize int64) ([]byte, bool) {
+	if maxSize <= 0 {
+		return nil, false
+	}
+	cleanPath, err := filepath.Abs(filePath)
+	if err != nil {
+		return nil, false
+	}
+	cleanPath = filepath.Clean(cleanPath)
+	if strings.TrimSpace(workdir) != "" {
+		cleanRoot, err := filepath.Abs(workdir)
+		if err != nil {
+			return nil, false
+		}
+		cleanRoot = filepath.Clean(cleanRoot)
+		rel, err := filepath.Rel(cleanRoot, cleanPath)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, false
+		}
+		// Reject any symlink component inside workdir along the path to the file.
+		cur := cleanRoot
+		for _, part := range strings.Split(rel, string(filepath.Separator)) {
+			if part == "" || part == "." {
+				continue
+			}
+			cur = filepath.Join(cur, part)
+			st, err := os.Lstat(cur)
+			if err != nil || st.Mode()&os.ModeSymlink != 0 {
+				return nil, false
+			}
+		}
+	}
+	info, err := os.Lstat(cleanPath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() <= 0 || info.Size() > maxSize {
+		return nil, false
+	}
+	f, err := os.Open(cleanPath)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) || !opened.Mode().IsRegular() || opened.Size() <= 0 || opened.Size() > maxSize {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	if err != nil || len(data) == 0 || int64(len(data)) > maxSize {
+		return nil, false
+	}
+	return data, true
+}
+
+func isInlineImageMediaType(mediaType string) bool {
+	switch mediaType {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		return true
+	default:
+		return false
+	}
+}
+
+func isInlineAudioMediaType(mediaType string) bool {
+	switch mediaType {
+	case "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/ogg", "audio/flac", "audio/aac", "audio/mp4", "audio/webm":
+		return true
+	default:
+		return false
+	}
+}
+
+func isInlineTextMediaType(mediaType string) bool {
+	if strings.HasPrefix(mediaType, "text/") {
+		return true
+	}
+	switch mediaType {
+	case "image/svg+xml",
+		"application/json",
+		"application/xml",
+		"application/yaml",
+		"application/x-yaml",
+		"application/javascript",
+		"application/typescript",
+		"application/toml",
+		"application/sql":
+		return true
+	default:
+		return false
+	}
 }
 
 func ensureHomeDir(home string) error {

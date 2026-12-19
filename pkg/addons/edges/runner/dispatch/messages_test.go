@@ -191,3 +191,79 @@ func TestPlanEventsRouteSeparatelyFromProse(t *testing.T) {
 		t.Fatalf("plain observer received plan: text=%v saved=%q", plain.text, s2.text.String())
 	}
 }
+
+type toolUpdateRecorder struct {
+	recorder
+	updates []ToolUpdate
+	ended   []ToolResult
+}
+
+func (r *toolUpdateRecorder) ToolUpdate(u ToolUpdate) {
+	r.updates = append(r.updates, u)
+}
+
+func (r *toolUpdateRecorder) ToolEnd(res ToolResult) {
+	r.ended = append(r.ended, res)
+}
+
+func TestToolUpdatesPreserveKindLocationsAndStreamAcrossCheckpoint(t *testing.T) {
+	rec := &toolUpdateRecorder{}
+	s := newStream(rec, 0)
+	s.observe(event(1, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","name":"run_command","kind":"execute","command":"echo hi","locations":[{"path":"/repo/a.go","line":12}],"status":"in_progress"}}`))
+	s.observe(event(2, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","status":"in_progress","output":"partial line"}}`))
+
+	if len(rec.updates) != 2 {
+		t.Fatalf("updates = %d (%+v), want 2", len(rec.updates), rec.updates)
+	}
+	if rec.updates[0].Kind != "execute" || len(rec.updates[0].Locations) != 1 || *rec.updates[0].Locations[0].Line != 12 {
+		t.Fatalf("update[0] = %+v", rec.updates[0])
+	}
+	if rec.updates[1].Result != "partial line" || rec.updates[1].Kind != "execute" {
+		t.Fatalf("update[1] = %+v", rec.updates[1])
+	}
+
+	// Restore checkpoint and verify ToolEnd still carries kind/locations.
+	rec2 := &toolUpdateRecorder{}
+	restored, err := restoreStream(rec2, s.snapshot(Position{Cursor: 2}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored.observe(event(3, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","status":"completed","output":"final output"}}`))
+	if len(rec2.ended) != 1 {
+		t.Fatalf("ended = %d, want 1", len(rec2.ended))
+	}
+	if rec2.ended[0].Kind != "execute" || len(rec2.ended[0].Locations) != 1 || rec2.ended[0].Locations[0].Path != "/repo/a.go" || rec2.ended[0].Result != "final output" {
+		t.Fatalf("ended[0] = %+v", rec2.ended[0])
+	}
+
+	// Restore checkpoint and verify empty-output completion retains lastResult.
+	rec3 := &toolUpdateRecorder{}
+	restored2, err := restoreStream(rec3, s.snapshot(Position{Cursor: 2}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored2.observe(event(3, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","status":"completed"}}`))
+	if len(rec3.ended) != 1 || rec3.ended[0].Result != "partial line" {
+		t.Fatalf("expected restored ToolEnd to preserve lastResult, got %+v", rec3.ended)
+	}
+}
+
+func TestToolUpdateFallbackTypeDoesNotOverwriteExplicitName(t *testing.T) {
+	rec := &toolUpdateRecorder{}
+	s := newStream(rec, 0)
+	s.observe(event(1, runner.EventProgress, "", `{"item":{"id":"m1","type":"mcpToolCall","tool":"search_issues","status":"inProgress"}}`))
+	s.observe(event(2, runner.EventProgress, "", `{"item":{"id":"m1","type":"mcpToolCall","status":"completed","output":"ok"}}`))
+	if len(rec.ended) != 1 || rec.ended[0].Name != "search_issues" {
+		t.Fatalf("ended = %+v, want Name=search_issues", rec.ended)
+	}
+}
+
+func TestToolCancelledStatusEndsToolAsFailed(t *testing.T) {
+	rec := &toolUpdateRecorder{}
+	s := newStream(rec, 0)
+	s.observe(event(1, runner.EventProgress, "", `{"item":{"id":"c1","type":"tool_call","name":"run_command","status":"in_progress"}}`))
+	s.observe(event(2, runner.EventProgress, "", `{"item":{"id":"c1","type":"tool_call","status":"cancelled"}}`))
+	if len(rec.ended) != 1 || !rec.ended[0].Failed {
+		t.Fatalf("expected cancelled tool to end as Failed=true, got %+v", rec.ended)
+	}
+}

@@ -1816,3 +1816,190 @@ func TestReasoningSettlesAcrossPhaseTransitionsAndPark(t *testing.T) {
 		}
 	})
 }
+
+func TestToolUpdateStreamsLiveOutputAndIgnoresPostSettle(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+	st := h.store
+	scope := h.scope
+	sess, err := st.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, _, err := st.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, ID: "t-tool-upd", SessionID: sess.ID, Actor: "alice",
+		Status: assistant.TurnRunning, Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := h.a.newRunner(sess, tr)
+	line := 19
+	call := runtime.ToolCall{ID: "c1", Name: "run_command", Arguments: `{"CommandLine":"ls"}`}
+	if err := r.ToolStart(ctx, call); err != nil {
+		t.Fatal(err)
+	}
+	call.Kind = "execute"
+	call.Locations = []runtime.ToolLocation{{Path: "/repo/app.go", Line: &line}}
+	if err := r.ToolUpdate(ctx, runtime.ToolUpdate{Call: call, Result: "line 1\n"}); err != nil {
+		t.Fatal(err)
+	}
+	liveEvents, err := st.ListEvents(ctx, scope.Cluster, sess.ID, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawUpdated bool
+	for _, ev := range liveEvents {
+		if ev.Type == assistant.EventItemUpdated && strings.Contains(string(ev.Data), "line 1") {
+			sawUpdated = true
+		}
+	}
+	if !sawUpdated {
+		t.Fatalf("expected live item.updated event with output before ToolEnd, got %+v", liveEvents)
+	}
+	if err := r.ToolEnd(ctx, runtime.ToolResult{Call: call, Result: "final output"}); err != nil {
+		t.Fatal(err)
+	}
+	// Late update after ToolEnd must be ignored.
+	if err := r.ToolUpdate(ctx, runtime.ToolUpdate{Call: call, Result: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Status != assistant.ItemCompleted || items[0].Content != "final output" {
+		t.Fatalf("items = %+v, want settled tool with final output", items)
+	}
+	var td toolData
+	if err := json.Unmarshal(items[0].Data, &td); err != nil {
+		t.Fatal(err)
+	}
+	if td.Kind != "execute" || len(td.Locations) != 1 || td.Locations[0].Path != "/repo/app.go" || *td.Locations[0].Line != 19 {
+		t.Fatalf("toolData = %+v", td)
+	}
+	events, err := st.ListEvents(ctx, scope.Cluster, sess.ID, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range events {
+		if ev.Type == assistant.EventItemUpdated || strings.Contains(string(ev.Data), "stale") {
+			t.Fatalf("expected item.updated pruned after ToolEnd and late update ignored, got %+v", events)
+		}
+	}
+}
+
+func TestToolUpdateCoalescesWithTrailingFlushAndSeedsOnResume(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+	h.a.cfg.CoalesceInterval = 40 * time.Millisecond
+	st, scope := h.store, h.scope
+	sess, err := st.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, _, err := st.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, ID: "t-tool-coalesce", SessionID: sess.ID, Actor: "alice",
+		Status: assistant.TurnRunning, StartedAt: time.Now(), Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := h.a.newRunner(sess, tr)
+	defer r.close()
+	// Unknown call ID before ToolStart returns nil (no turn abort).
+	if err := r.ToolUpdate(ctx, runtime.ToolUpdate{Call: runtime.ToolCall{ID: "missing", Name: "x"}, Result: "early"}); err != nil {
+		t.Fatalf("unknown call ID ToolUpdate failed: %v", err)
+	}
+	call := runtime.ToolCall{ID: "c1", Name: "run_command", Kind: "execute", Arguments: `{"cmd":"echo"}`}
+	if err := r.ToolStart(ctx, call); err != nil {
+		t.Fatal(err)
+	}
+	// Immediate update sets lastPersist; burst update within CoalesceInterval must flush trailing output.
+	if err := r.ToolUpdate(ctx, runtime.ToolUpdate{Call: call, Result: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ToolUpdate(ctx, runtime.ToolUpdate{Call: call, Result: "trailing-output"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+	if err != nil || len(items) != 1 || items[0].Content != "trailing-output" {
+		t.Fatalf("trailing ToolUpdate was not flushed: items=%+v err=%v", items, err)
+	}
+	if err := r.ToolEnd(ctx, runtime.ToolResult{Call: call, Result: "done"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Resumed runner must seed settled tool items and never regress them to in_progress.
+	r2 := h.a.newRunner(sess, tr)
+	defer r2.close()
+	if err := r2.ToolUpdate(ctx, runtime.ToolUpdate{Call: call, Result: "stale-replay"}); err != nil {
+		t.Fatal(err)
+	}
+	items, err = st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+	if err != nil || len(items) != 1 || items[0].Status != assistant.ItemCompleted || items[0].Content != "done" {
+		t.Fatalf("resumed ToolUpdate regressed settled item: %+v err=%v", items, err)
+	}
+
+	// seedToolStateLocked hashes canonical toolData (immune to Postgres jsonb formatting) and keeps existing entries.
+	sess2, err := st.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr2, _, err := st.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, ID: "t-tool-jsonb", SessionID: sess2.ID, Actor: "alice",
+		Status: assistant.TurnRunning, StartedAt: time.Now(), Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate Postgres jsonb reordered/spaced formatting.
+	if _, err := st.AppendItem(ctx, assistant.Item{
+		Cluster: scope.Cluster, SessionID: sess2.ID, TurnID: tr2.ID,
+		ID: toolItemID(tr2.ID, "c-jsonb"), Type: assistant.ItemToolCall, Status: assistant.ItemInProgress,
+		Content: "same", Data: json.RawMessage(`{ "kind": "execute", "name": "bash", "callID": "c-jsonb" }`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r3 := h.a.newRunner(sess2, tr2)
+	defer r3.close()
+	if err := r3.ToolUpdate(ctx, runtime.ToolUpdate{Call: runtime.ToolCall{ID: "c-jsonb", Name: "bash", Kind: "execute"}, Result: "same"}); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := st.ListEvents(ctx, scope.Cluster, sess2.ID, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range evs {
+		if ev.Type == assistant.EventItemUpdated {
+			t.Fatalf("expected canonical jsonb digest dedup to suppress duplicate item.updated, got %+v", evs)
+		}
+	}
+
+	// Reverting A -> B (coalesced) -> A within CoalesceInterval cancels the pending B timer.
+	revCall := runtime.ToolCall{ID: "c-rev", Name: "run_command", Kind: "execute"}
+	if err := r3.ToolStart(ctx, revCall); err != nil {
+		t.Fatal(err)
+	}
+	if err := r3.ToolUpdate(ctx, runtime.ToolUpdate{Call: revCall, Result: "A"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r3.ToolUpdate(ctx, runtime.ToolUpdate{Call: revCall, Result: "B"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r3.ToolUpdate(ctx, runtime.ToolUpdate{Call: revCall, Result: "A"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	revItems, err := st.ListItems(ctx, scope.Cluster, sess2.ID, store.ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range revItems {
+		if it.ID == toolItemID(tr2.ID, "c-rev") && it.Content != "A" {
+			t.Fatalf("pending stale update overwrote reverted value: got %q, want %q", it.Content, "A")
+		}
+	}
+}

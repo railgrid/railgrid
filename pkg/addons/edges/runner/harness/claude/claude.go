@@ -116,6 +116,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/proc"
@@ -129,13 +130,14 @@ const (
 	// There is deliberately no default version pin: unlike Codex, Claude Code
 	// self-updates on a fast cadence and an operator who has not chosen a pin
 	// is better served by "whatever is installed" than by a stale constant.
-	maxEventData       = 64 << 10
-	maxWireLine        = 2 << 20
-	maxStreamBytes     = 64 << 20
-	maxCredentialBytes = 64 << 10
-	maxMessageText     = 8 << 10
-	processStopGrace   = 750 * time.Millisecond
-	processStopTimeout = 2 * time.Second
+	maxEventData         = 64 << 10
+	maxWireLine          = 2 << 20
+	maxStreamBytes       = 64 << 20
+	maxCredentialBytes   = 64 << 10
+	maxSystemPromptBytes = 64 << 10
+	maxMessageText       = 8 << 10
+	processStopGrace     = 750 * time.Millisecond
+	processStopTimeout   = 2 * time.Second
 )
 
 // A Claude Code home may hold session state and the config the adapter itself
@@ -701,6 +703,15 @@ func validateLaunch(launch harness.Launch) error {
 	}
 	if strings.TrimSpace(launch.Instructions) == "" {
 		return errors.New("claude launch instructions are required")
+	}
+	if len(launch.SystemPrompt) > maxSystemPromptBytes {
+		return fmt.Errorf("claude launch systemPrompt exceeds the %d-byte limit", maxSystemPromptBytes)
+	}
+	if strings.ContainsRune(launch.SystemPrompt, 0) {
+		return errors.New("claude launch systemPrompt must not contain NUL bytes")
+	}
+	if !utf8.ValidString(launch.SystemPrompt) {
+		return errors.New("claude launch systemPrompt must be valid UTF-8")
 	}
 	return nil
 }

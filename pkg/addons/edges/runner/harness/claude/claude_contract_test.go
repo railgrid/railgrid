@@ -737,4 +737,10 @@ func TestSystemPromptUsesAppendSystemPromptFlag(t *testing.T) {
 	if contains(empty, "--append-system-prompt") {
 		t.Fatalf("argv = %v, blank SystemPrompt must not emit --append-system-prompt", empty)
 	}
+	if err := validateLaunch(harness.Launch{Workdir: "/w", Instructions: "x", SystemPrompt: "bad\x00prompt"}); err == nil {
+		t.Fatal("expected validateLaunch to reject NUL byte in SystemPrompt")
+	}
+	if err := validateLaunch(harness.Launch{Workdir: "/w", Instructions: "x", SystemPrompt: strings.Repeat("a", maxSystemPromptBytes+1)}); err == nil {
+		t.Fatal("expected validateLaunch to reject oversized SystemPrompt")
+	}
 }

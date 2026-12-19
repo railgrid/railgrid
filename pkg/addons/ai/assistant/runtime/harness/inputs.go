@@ -114,7 +114,15 @@ func (t *run) preflight(ctx context.Context, req *runner.StartRequest) error {
 			return fmt.Errorf("the runner on %s does not collect artifacts on completion (%s); update it, or ask for none", t.address, CompletionArtifactsCapability)
 		}
 	}
-	if len(t.cfg.InputFiles) == 0 {
+	inputFiles := t.cfg.InputFiles
+	if len(inputFiles) == 0 && t.cfg.LoadInputFiles != nil {
+		var err error
+		inputFiles, err = t.cfg.LoadInputFiles(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if len(inputFiles) == 0 {
 		return nil
 	}
 	if t.cfg.Repository != nil {
@@ -124,9 +132,9 @@ func (t *run) preflight(ctx context.Context, req *runner.StartRequest) error {
 	if !ok {
 		return errors.New("this runner connection cannot stage input files")
 	}
-	refs := make([]runner.InputFile, len(t.cfg.InputFiles))
-	uploads := make([]client.InputUpload, len(t.cfg.InputFiles))
-	for i, f := range t.cfg.InputFiles {
+	refs := make([]runner.InputFile, len(inputFiles))
+	uploads := make([]client.InputUpload, len(inputFiles))
+	for i, f := range inputFiles {
 		sum := sha256.Sum256(f.Data)
 		if int64(len(f.Data)) != f.Reference.Size || f.Reference.Digest != "sha256:"+hex.EncodeToString(sum[:]) {
 			return fmt.Errorf("input file %q does not match its size and digest", f.Reference.ID)

@@ -122,6 +122,34 @@ func TestInputFilesAreStagedBeforeTheStart(t *testing.T) {
 	if _, err := fullRuntime(f2).Start(context.Background(), turnOf("t1"), in, &sink{}); err == nil || len(f2.starts) != 0 || len(f2.staged) != 0 {
 		t.Fatalf("staged bytes that are not the manifest's: %v", err)
 	}
+
+	// Lazy LoadInputFiles runs on Start (preflight) and not on Resume.
+	var loaded int
+	f3 := &fullRunner{fakeRunner: &fakeRunner{receipt: runner.Receipt{AttemptID: "t2", AttemptEpoch: 1, Phase: runner.PhaseCompleted}}, staged: map[string][]client.InputUpload{}}
+	cfgLazy := config()
+	cfgLazy.LoadInputFiles = func(context.Context) ([]InputFile, error) {
+		loaded++
+		return []InputFile{file}, nil
+	}
+	inLazy := input("read lazy", nil)
+	inLazy.Config = cfgLazy
+	startSink := &sink{}
+	if _, err := fullRuntime(f3).Start(context.Background(), turnOf("t2"), inLazy, startSink); err != nil {
+		t.Fatal(err)
+	}
+	if loaded != 1 || len(f3.staged["t2"]) != 1 {
+		t.Fatalf("lazy LoadInputFiles Start: loaded=%d staged=%d", loaded, len(f3.staged["t2"]))
+	}
+	f4 := &fullRunner{fakeRunner: &fakeRunner{receipt: runner.Receipt{AttemptID: "t2", AttemptEpoch: 1, Phase: runner.PhaseCompleted}, events: []runner.Event{event(1, runner.EventCompleted, "", "")}}, staged: map[string][]client.InputUpload{}}
+	rawState, _ := json.Marshal(state{Address: "c1/build-1/claude", Snapshot: dispatch.Snapshot{Position: dispatch.Position{AttemptID: "t2", Epoch: 1, Cursor: 0}, State: json.RawMessage(`{"version":1}`)}})
+	resum := resumption(rawState, nil, startSink.lastSession())
+	resum.Input.Config = cfgLazy
+	if _, err := fullRuntime(f4).Resume(context.Background(), turnOf("t2"), resum, &sink{}); err != nil {
+		t.Fatal(err)
+	}
+	if loaded != 1 {
+		t.Fatalf("lazy LoadInputFiles should not run on Resume: loaded=%d", loaded)
+	}
 }
 
 // A server that pre-approves only some of its tools goes to a runner that

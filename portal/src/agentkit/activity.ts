@@ -295,32 +295,123 @@ export function activitySummaryTitle(rows: readonly AIActivityRow[]): string {
 
 export type AIDiffLineKind = 'file' | 'hunk' | 'add' | 'del' | 'context'
 
+const UNIFIED_HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
+const DIFF_SCAN_MAX_BYTES = 32 * 1024
+const DIFF_SCAN_MAX_LINES = 256
+const GIT_DIFF_HEADER_PREFIXES = [
+  'index ',
+  'old mode ',
+  'new mode ',
+  'new file mode ',
+  'deleted file mode ',
+  'similarity index ',
+  'dissimilarity index ',
+  'rename from ',
+  'rename to ',
+  'copy from ',
+  'copy to ',
+  'Binary files ',
+  '--- ',
+  '+++ ',
+]
+
+function isGitDiffHeaderLine(line: string): boolean {
+  return GIT_DIFF_HEADER_PREFIXES.some(prefix => line.startsWith(prefix)) || UNIFIED_HUNK_HEADER_RE.test(line)
+}
+
 /**
  * Recognizes standard unified diff output produced by edit tools or git diff.
- * Requires either a `diff --git ` header or `--- ` / `+++ ` headers paired
- * with a `@@ ` hunk header so markdown horizontal rules or bullet lists are
- * never misclassified.
+ * Scans only a bounded prefix and requires either a `diff --git ` header
+ * immediately followed by a git diff header line, or adjacent `--- ` / `+++ `
+ * headers immediately followed by a valid `@@ -x,y +a,b @@` hunk header so
+ * prose lookalikes are rejected.
  */
 export function isUnifiedDiff(text: string): boolean {
   if (!text) return false
-  const lines = text.split('\n')
-  let sawOld = false
-  let sawNew = false
-  let sawHunk = false
-  for (const line of lines) {
-    if (line.startsWith('diff --git ')) return true
-    if (line.startsWith('--- ')) sawOld = true
-    else if (line.startsWith('+++ ')) sawNew = true
-    else if (line.startsWith('@@ ')) sawHunk = true
-    if (sawOld && sawNew && sawHunk) return true
+  const sample = text.length > DIFF_SCAN_MAX_BYTES ? text.slice(0, DIFF_SCAN_MAX_BYTES) : text
+  const lines = sample.split('\n', DIFF_SCAN_MAX_LINES)
+  let sawGitHeader = false
+  let sawOldLine = -2
+  let sawFilePairLine = -2
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (line.startsWith('diff --git ')) {
+      sawGitHeader = true
+      sawOldLine = -2
+      sawFilePairLine = -2
+      continue
+    }
+    if (sawGitHeader) {
+      if (isGitDiffHeaderLine(line)) return true
+      sawGitHeader = false
+    }
+    if (sawFilePairLine === i - 1 && UNIFIED_HUNK_HEADER_RE.test(line)) {
+      return true
+    }
+    if (line.startsWith('--- ')) {
+      sawOldLine = i
+      continue
+    }
+    if (sawOldLine === i - 1 && line.startsWith('+++ ')) {
+      sawFilePairLine = i
+    }
   }
   return false
 }
 
 export function diffLineKind(line: string): AIDiffLineKind {
   if (line.startsWith('diff --git ') || line.startsWith('--- ') || line.startsWith('+++ ')) return 'file'
-  if (line.startsWith('@@ ')) return 'hunk'
+  if (UNIFIED_HUNK_HEADER_RE.test(line)) return 'hunk'
   if (line.startsWith('+')) return 'add'
   if (line.startsWith('-')) return 'del'
   return 'context'
+}
+
+export function classifyDiffLines(text: string): Array<{ text: string; kind: AIDiffLineKind }> {
+  if (!text) return []
+  const lines = text.split('\n')
+  let inHunk = false
+  let oldRemaining = 0
+  let newRemaining = 0
+  return lines.map((line, i) => {
+    if (line.startsWith('diff --git ')) {
+      inHunk = false
+      oldRemaining = 0
+      newRemaining = 0
+      return { text: line, kind: 'file' }
+    }
+    const hunkMatch = UNIFIED_HUNK_HEADER_RE.exec(line)
+    if (hunkMatch) {
+      oldRemaining = hunkMatch[2] !== undefined ? Number(hunkMatch[2]) : 1
+      newRemaining = hunkMatch[4] !== undefined ? Number(hunkMatch[4]) : 1
+      inHunk = oldRemaining > 0 || newRemaining > 0
+      return { text: line, kind: 'hunk' }
+    }
+    if (inHunk && (oldRemaining !== 1 || newRemaining !== 1) && line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ') && UNIFIED_HUNK_HEADER_RE.test(lines[i + 2] ?? '')) {
+      inHunk = false
+      oldRemaining = 0
+      newRemaining = 0
+    }
+    if (!inHunk) {
+      if (line.startsWith('--- ') || line.startsWith('+++ ')) return { text: line, kind: 'file' }
+      return { text: line, kind: 'context' }
+    }
+    if (line.startsWith('\\ No newline')) {
+      return { text: line, kind: 'context' }
+    }
+    if (line.startsWith('+')) {
+      if (newRemaining > 0) newRemaining -= 1
+      inHunk = oldRemaining > 0 || newRemaining > 0
+      return { text: line, kind: 'add' }
+    }
+    if (line.startsWith('-')) {
+      if (oldRemaining > 0) oldRemaining -= 1
+      inHunk = oldRemaining > 0 || newRemaining > 0
+      return { text: line, kind: 'del' }
+    }
+    if (oldRemaining > 0) oldRemaining -= 1
+    if (newRemaining > 0) newRemaining -= 1
+    inHunk = oldRemaining > 0 || newRemaining > 0
+    return { text: line, kind: 'context' }
+  })
 }

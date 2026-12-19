@@ -166,6 +166,7 @@ type sink struct {
 	reasoning   []string
 	messages    []runtime.AssistantMessage
 	started     []string
+	updated     []runtime.ToolUpdate
 	ended       []runtime.ToolResult
 	checkpoints []json.RawMessage
 	sessions    []json.RawMessage
@@ -195,6 +196,12 @@ func (s *sink) ToolStart(_ context.Context, call runtime.ToolCall) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.started = append(s.started, call.ID+":"+call.Name)
+	return nil
+}
+func (s *sink) ToolUpdate(_ context.Context, u runtime.ToolUpdate) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.updated = append(s.updated, u)
 	return nil
 }
 func (s *sink) ToolEnd(_ context.Context, r runtime.ToolResult) error {
@@ -939,5 +946,65 @@ func TestPlanEventsReachEventSink(t *testing.T) {
 	}
 	if out.Final != "Done." {
 		t.Fatalf("Final = %q, want Done.", out.Final)
+	}
+}
+
+func TestToolUpdatesReachToolUpdateSinkAndToolEnd(t *testing.T) {
+	f := &fakeRunner{
+		receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+		events: []runner.Event{
+			event(1, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","name":"edit_file","kind":"edit","locations":[{"path":"/repo/x.go","line":7}],"status":"in_progress"}}`),
+			event(2, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","status":"in_progress","output":"streaming..."}}`),
+			event(3, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","status":"completed","output":"done"}}`),
+			event(4, runner.EventCompleted, "", ""),
+		},
+	}
+	s := &sink{}
+	if _, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("edit", nil), s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.updated) != 2 || s.updated[0].Call.Kind != "edit" || len(s.updated[0].Call.Locations) != 1 || s.updated[1].Result != "streaming..." {
+		t.Fatalf("updated = %+v", s.updated)
+	}
+	if len(s.ended) != 1 || s.ended[0].Call.Kind != "edit" || len(s.ended[0].Call.Locations) != 1 || *s.ended[0].Call.Locations[0].Line != 7 {
+		t.Fatalf("ended = %+v", s.ended)
+	}
+}
+
+func TestObserverToolUpdateClonesLocationsAndForwardsMergedFields(t *testing.T) {
+	s := &sink{}
+	tState := &run{sink: s}
+	obs := &observer{t: tState, ctx: context.Background(), open: map[string]dispatch.ToolResult{}}
+	obs.ToolStart("tc-9", "edit_file", `{"path":"a.go"}`)
+	line := 10
+	locs := []dispatch.ToolLocation{{Path: "/repo/a.go", Line: &line}}
+	obs.ToolUpdate(dispatch.ToolUpdate{ID: "tc-9", Kind: "edit", Locations: locs, Result: "diff"})
+	// Mutate caller's slice and pointer after ToolUpdate.
+	line = 999
+	locs[0].Path = "/mutated"
+	if got := obs.open["tc-9"]; got.Locations[0].Path != "/repo/a.go" || *got.Locations[0].Line != 10 {
+		t.Fatalf("observer aliased caller Locations: %+v", got.Locations)
+	}
+	if len(s.updated) != 1 || s.updated[0].Call.Name != "edit_file" || s.updated[0].Call.Arguments != `{"path":"a.go"}` || s.updated[0].Call.Kind != "edit" {
+		t.Fatalf("sparse ToolUpdate did not forward merged fields: %+v", s.updated)
+	}
+}
+
+func TestOversizedSystemPromptFallsBackToInstructions(t *testing.T) {
+	f := &fullRunner{
+		fakeRunner: &fakeRunner{
+			receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted},
+			events:  []runner.Event{event(1, runner.EventCompleted, "", "")},
+		},
+		staged: map[string][]client.InputUpload{},
+		caps:   runner.Capabilities{Verification: []string{runner.SystemPromptCapability}},
+	}
+	in := input("hi", nil)
+	in.System = []string{strings.Repeat("x", runner.MaxSystemPromptBytes+1)}
+	if _, err := fullRuntime(f).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.starts) != 1 || f.starts[0].SystemPrompt != "" || !strings.Contains(f.starts[0].Instructions, "[standing instructions]") {
+		t.Fatalf("oversized system prompt did not fall back: SystemPrompt=%d Instructions=%d", len(f.starts[0].SystemPrompt), len(f.starts[0].Instructions))
 	}
 }

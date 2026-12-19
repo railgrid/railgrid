@@ -201,11 +201,11 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request, scope 
 	writeJSON(w, code, policy.ReceiptOf(a))
 }
 
-// capabilitiesOf is what a message to agent may carry: a Model agent takes
-// files; a harness gets none on its edge yet.
+// capabilitiesOf is what a message to agent may carry: both Model and Harness
+// agents accept file attachments; inline skill packages remain Model-only.
 func capabilitiesOf(agent *agentsv1alpha1.Agent) *inputCapabilities {
 	if agent.Spec.Runtime.Type == agentsv1alpha1.RuntimeHarness {
-		return &inputCapabilities{Resources: true, Reason: "A harness agent cannot receive files or skill packages yet."}
+		return &inputCapabilities{Attachments: true, Resources: true, Reason: "A harness agent cannot receive skill packages yet."}
 	}
 	return &inputCapabilities{Attachments: true, Skills: true, Resources: true}
 }

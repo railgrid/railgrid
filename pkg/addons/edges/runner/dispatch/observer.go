@@ -56,13 +56,37 @@ type Observer interface {
 	Aborted(ctx context.Context) error
 }
 
+// ToolLocation names a file path (and optional 1-based line) touched by a tool call.
+type ToolLocation struct {
+	Path string `json:"path"`
+	Line *int   `json:"line,omitempty"`
+}
+
+// ToolUpdate reports progressive metadata or streaming output for an in-flight tool call.
+type ToolUpdate struct {
+	ID        string
+	Name      string
+	Kind      string
+	Args      string
+	Result    string
+	Locations []ToolLocation
+}
+
+// ToolUpdateObserver is an optional Observer extension receiving live updates
+// for tool calls that are still in flight.
+type ToolUpdateObserver interface {
+	ToolUpdate(ToolUpdate)
+}
+
 // ToolResult is one finished tool call.
 type ToolResult struct {
-	ID     string
-	Name   string
-	Args   string
-	Result string
-	Failed bool
+	ID        string
+	Name      string
+	Kind      string
+	Args      string
+	Result    string
+	Locations []ToolLocation
+	Failed    bool
 	// ExitCode is the process exit receipt, including an explicitly reported zero.
 	ExitCode       *int64
 	OutcomeUnknown bool
@@ -159,6 +183,7 @@ type Noop struct{}
 
 func (Noop) Text(string)                      {}
 func (Noop) ToolStart(string, string, string) {}
+func (Noop) ToolUpdate(ToolUpdate)            {}
 func (Noop) ToolEnd(ToolResult)               {}
 func (Noop) Checkpoint(Snapshot)              {}
 func (Noop) Aborted(context.Context) error    { return nil }

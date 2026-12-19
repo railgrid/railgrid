@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import AIExecutionDetails from '@portal/agentkit/AIExecutionDetails.vue'
 import type { AIExecutionView } from '@portal/agentkit/activity'
 import { redactTechnicalSecrets } from '../failure-presentation'
-import { toolCommand, toolOutcome } from '../toolExecution'
+import { formatToolLocation, toolCommand, toolOutcome } from '../toolExecution'
 import { prettyJSON, type ToolCall } from '../types'
 
 const props = defineProps<{
@@ -23,6 +23,10 @@ const execution = computed<AIExecutionView>(() => {
   const output = text
     ? [command || outcome || props.tool.error ? redactTechnicalSecrets(text) : prettyJSON(text)]
     : undefined
+  const locationsDetail = props.tool.locations?.length
+    ? props.tool.locations.map(loc => formatToolLocation(loc, false)).filter(Boolean).join(', ')
+    : ''
+  const detail = [outcome?.detail, locationsDetail].filter(Boolean).join(' · ') || undefined
   return {
     ...(command ? {
       command,
@@ -37,7 +41,7 @@ const execution = computed<AIExecutionView>(() => {
       : props.failed || props.tool.error ? 'failed' : 'succeeded',
     statusLabel: outcome?.label,
     exitCode: outcome?.exitCode,
-    detail: outcome?.detail,
+    detail,
     ...(typeof value === 'number' && Number.isFinite(value) && value >= 0 ? { durationMs: value } : {}),
   }
 })

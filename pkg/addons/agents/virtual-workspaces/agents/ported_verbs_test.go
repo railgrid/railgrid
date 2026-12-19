@@ -141,6 +141,29 @@ func TestAttachments(t *testing.T) {
 	}
 }
 
+func TestHarnessInputCapabilities(t *testing.T) {
+	harnessAgent := agent()
+	harnessAgent.Spec.Runtime = agentsv1alpha1.AgentRuntime{
+		Type:    agentsv1alpha1.RuntimeHarness,
+		Harness: &agentsv1alpha1.AgentHarnessRuntime{},
+	}
+	f := newFixture(harnessAgent)
+	f.server.opts.Attachments = &policy.Service{Turns: f.turns, Blobs: objectstore.NewMemory()}
+
+	w := f.as(t, "alice", http.MethodGet, "agents", "helper", "attachments", "", "sessionID=s1", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", w.Code, w.Body)
+	}
+	var list attachmentList
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	caps := list.InputCapabilities
+	if caps == nil || !caps.Attachments || caps.Skills || !caps.Resources || caps.Reason == "" {
+		t.Fatalf("harness InputCapabilities = %+v, want attachments=true skills=false resources=true reason!=\"\"", caps)
+	}
+}
+
 func TestAttachmentsWithoutStorage(t *testing.T) {
 	f := newFixture(agent())
 	if w := f.as(t, "alice", http.MethodGet, "agents", "helper", "attachments", "", "sessionID=s1", nil, ""); w.Code != http.StatusNotImplemented {

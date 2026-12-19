@@ -18,6 +18,7 @@ package antigravity
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -123,6 +124,15 @@ func runFakeAgy(args []string) int {
 						"antigravity": map[string]any{
 							"systemPrompt": map[string]any{"append": true},
 						},
+					},
+				}
+			}
+			if scenario == "prompt-capabilities" {
+				result["agentCapabilities"] = map[string]any{
+					"promptCapabilities": map[string]any{
+						"image":           true,
+						"audio":           true,
+						"embeddedContext": true,
 					},
 				}
 			}
@@ -2191,6 +2201,187 @@ func TestAntigravityDiffContentBlocks(t *testing.T) {
 	})
 }
 
+func TestAntigravityMultimodalPromptBlocks(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "pixel.png")
+	audioPath := filepath.Join(dir, "clip.wav")
+	txtPath := filepath.Join(dir, "notes.txt")
+	bigPath := filepath.Join(dir, "big.txt")
+	symPath := filepath.Join(dir, "link.png")
+	imgBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3}
+	audioBytes := []byte("RIFFfakewav")
+	txtBytes := []byte("hello embedded context")
+	if err := os.WriteFile(imgPath, imgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(audioPath, audioBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(txtPath, txtBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bigPath, bytes.Repeat([]byte("x"), int(maxInlineTextBytes)+10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(imgPath, symPath); err != nil {
+		t.Fatal(err)
+	}
+
+	files := []harness.InputFile{
+		{ID: "i1", Name: "pixel.png", MediaType: "image/png; charset=binary", Path: imgPath},
+		{ID: "a1", Name: "clip.wav", MediaType: "audio/wav", Path: audioPath},
+		{ID: "t1", Name: "notes.txt", MediaType: "text/plain", Path: txtPath},
+		{ID: "b1", Name: "big.txt", MediaType: "text/plain", Path: bigPath},
+		{ID: "s1", Name: "link.png", MediaType: "image/png", Path: symPath},
+	}
+
+	// Unadvertised capabilities keep text-only prompt.
+	plainBlocks := buildPromptBlocks("hello", dir, files, promptCapabilities{})
+	if len(plainBlocks) != 1 || plainBlocks[0]["type"] != "text" {
+		t.Fatalf("unadvertised blocks = %+v, want single text block", plainBlocks)
+	}
+
+	// Advertised capabilities embed image, audio, and resource while skipping big + symlink.
+	bin, stateDir := fakeAgyBinary(t, "prompt-capabilities")
+	res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+		AttemptID:    "mm-1",
+		Workdir:      dir,
+		Instructions: "inspect attachments",
+		InputFiles:   files,
+		Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+	rawReqs, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reqs []struct {
+		Method string `json:"method"`
+		Params struct {
+			Prompt []map[string]any `json:"prompt"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(rawReqs, &reqs); err != nil {
+		t.Fatal(err)
+	}
+	var prompt []map[string]any
+	for _, r := range reqs {
+		if r.Method == "session/prompt" {
+			prompt = r.Params.Prompt
+			break
+		}
+	}
+	if len(prompt) != 4 {
+		t.Fatalf("prompt blocks = %d (%+v), want 4 (text, image, audio, resource)", len(prompt), prompt)
+	}
+	if prompt[0]["type"] != "text" || prompt[1]["type"] != "image" || prompt[1]["mimeType"] != "image/png" ||
+		prompt[2]["type"] != "audio" || prompt[2]["mimeType"] != "audio/wav" ||
+		prompt[3]["type"] != "resource" {
+		t.Fatalf("unexpected prompt block types: %+v", prompt)
+	}
+	resObj, _ := prompt[3]["resource"].(map[string]any)
+	if resObj["text"] != string(txtBytes) || resObj["mimeType"] != "text/plain" || !strings.HasPrefix(resObj["uri"].(string), "file://") {
+		t.Fatalf("unexpected embedded resource: %+v", resObj)
+	}
+
+	// Aggregate budget cap stops embedding further images after maxInlineTotalBytes.
+	largeImgPath := filepath.Join(dir, "large.png")
+	if err := os.WriteFile(largeImgPath, make([]byte, maxInlineImageBytes-100), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	capped := buildPromptBlocks("cap", dir, []harness.InputFile{
+		{ID: "l1", Name: "large1.png", MediaType: "image/png", Path: largeImgPath},
+		{ID: "l2", Name: "large2.png", MediaType: "image/png", Path: largeImgPath},
+	}, promptCapabilities{Image: true})
+	if len(capped) != 2 {
+		t.Fatalf("aggregate budget cap produced %d blocks, want 2 (text + 1 image)", len(capped))
+	}
+
+	// Paths outside workdir are rejected, and image/svg+xml routes to resource (not raster image).
+	outsidePath := filepath.Join(t.TempDir(), "secret.png")
+	if err := os.WriteFile(outsidePath, imgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svgPath := filepath.Join(dir, "icon.svg")
+	if err := os.WriteFile(svgPath, []byte("<svg></svg>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	routed := buildPromptBlocks("route", dir, []harness.InputFile{
+		{ID: "o1", Name: "secret.png", MediaType: "image/png", Path: outsidePath},
+		{ID: "v1", Name: "icon.svg", MediaType: "image/svg+xml", Path: svgPath},
+	}, promptCapabilities{Image: true, EmbeddedContext: true})
+	if len(routed) != 2 || routed[1]["type"] != "resource" {
+		t.Fatalf("routed blocks = %+v, want [text, resource(svg)] with outside path skipped", routed)
+	}
+}
+
+func TestAntigravityRichToolCallUpdates(t *testing.T) {
+	var events []harness.Event
+	s := &runState{
+		sessionID: "sess-rich",
+		attemptID: "att-rich",
+		emit:      func(e harness.Event) error { events = append(events, e); return nil },
+	}
+	mustHandle := func(update map[string]any) {
+		raw, _ := json.Marshal(map[string]any{"sessionId": "sess-rich", "update": update})
+		if err := s.handle(wireMessage{Method: "session/update", Params: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	line := 42
+	mustHandle(map[string]any{
+		"sessionUpdate": "tool_call",
+		"toolCallId":    "tc-rich-1",
+		"title":         "run_command",
+		"kind":          "execute",
+		"status":        "in_progress",
+		"rawInput":      map[string]any{"CommandLine": "go test ./..."},
+		"locations":     []map[string]any{{"path": "/repo/main.go", "line": line}},
+	})
+	// Partial update omits kind, rawInput, and locations; streams terminal output.
+	mustHandle(map[string]any{
+		"sessionUpdate": "tool_call_update",
+		"toolCallId":    "tc-rich-1",
+		"status":        "in_progress",
+		"content":       []map[string]any{{"type": "terminal", "terminalId": "term-9", "output": "ok pkg/a"}},
+	})
+	// Final update has only terminalId (no output text).
+	mustHandle(map[string]any{
+		"sessionUpdate": "tool_call_update",
+		"toolCallId":    "tc-rich-1",
+		"status":        "completed",
+		"content":       []map[string]any{{"type": "terminal", "terminalId": "term-9"}},
+	})
+
+	if len(events) != 3 {
+		t.Fatalf("events = %d, want 3", len(events))
+	}
+	var p1, p2, p3 struct {
+		Item struct {
+			Kind      string            `json:"kind"`
+			Command   string            `json:"command"`
+			Output    string            `json:"output"`
+			Locations []acpToolLocation `json:"locations"`
+		} `json:"item"`
+	}
+	_ = json.Unmarshal(events[0].Data, &p1)
+	_ = json.Unmarshal(events[1].Data, &p2)
+	_ = json.Unmarshal(events[2].Data, &p3)
+
+	if p1.Item.Kind != "execute" || len(p1.Item.Locations) != 1 || p1.Item.Locations[0].Path != "/repo/main.go" || *p1.Item.Locations[0].Line != 42 {
+		t.Fatalf("start item = %+v", p1.Item)
+	}
+	if p2.Item.Kind != "execute" || !strings.Contains(p2.Item.Command, "go test") || len(p2.Item.Locations) != 1 || p2.Item.Output != "ok pkg/a" {
+		t.Fatalf("partial update did not inherit fields or extract terminal output: %+v", p2.Item)
+	}
+	if p3.Item.Output != "[terminal term-9]" {
+		t.Fatalf("terminal id fallback = %q, want [terminal term-9]", p3.Item.Output)
+	}
+}
+
 func TestAntigravityPlanUpdates(t *testing.T) {
 	var events []harness.Event
 	s := &runState{
@@ -2380,6 +2571,151 @@ func TestAntigravitySystemPromptAppendAndFallback(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAntigravityRound1RegressionFixes(t *testing.T) {
+	// 1. extractToolOutput prefers diff over rawOutput, and prefers rawOutput over bare [terminal id].
+	diffBlock := json.RawMessage(`[{"type":"diff","path":"/repo/a.go","oldText":"old\n","newText":"new\n"}]`)
+	rawSummary := json.RawMessage(`"Edited a.go"`)
+	if got := extractToolOutput(rawSummary, diffBlock); !strings.Contains(got, "--- a/repo/a.go") || !strings.Contains(got, "-old") {
+		t.Fatalf("extractToolOutput dropped diff in favor of rawOutput: %q", got)
+	}
+	bareTerm := json.RawMessage(`[{"type":"terminal","terminalId":"t1"}]`)
+	if got := extractToolOutput(json.RawMessage(`"hello stdout"`), bareTerm); got != "hello stdout" {
+		t.Fatalf("extractToolOutput let bare terminal placeholder shadow rawOutput: %q", got)
+	}
+
+	// 2. computeDiffOps strips prefix/suffix before DP limit on >700-line files.
+	lines := make([]string, 720)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line %d", i+1)
+	}
+	oldLarge := strings.Join(lines, "\n") + "\n"
+	lines[40] = "line 41 CHANGED"
+	lines[60] = "line 61 CHANGED"
+	newLarge := strings.Join(lines, "\n") + "\n"
+	largeDiff := formatUnifiedDiff("/repo/big.go", oldLarge, newLarge)
+	if strings.Count(largeDiff, "@@ ") != 2 {
+		t.Fatalf("expected 2 compact hunks on >700-line file, got:\n%s", largeDiff)
+	}
+
+	// 3. Trailing-newline-only diff and CRLF stripping.
+	tnl := formatUnifiedDiff("/repo/f.txt", "alpha\n", "alpha")
+	if !strings.Contains(tnl, "No newline at end of file") {
+		t.Fatalf("expected trailing newline diff, got %q", tnl)
+	}
+	crlf := formatUnifiedDiff("/repo/c.txt", "a\r\nb\r\n", "a\r\nc\r\n")
+	if strings.Contains(crlf, "\r") {
+		t.Fatalf("expected CR stripped from diff, got %q", crlf)
+	}
+
+	// 4. Malformed locations JSON does not drop update; empty {} rawInput does not wipe command.
+	var events []harness.Event
+	s := &runState{
+		sessionID: "sess-r1",
+		attemptID: "att-r1",
+		emit:      func(e harness.Event) error { events = append(events, e); return nil },
+	}
+	must := func(update map[string]any) {
+		raw, _ := json.Marshal(map[string]any{"sessionId": "sess-r1", "update": update})
+		if err := s.handle(wireMessage{Method: "session/update", Params: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(map[string]any{
+		"sessionUpdate": "tool_call",
+		"toolCallId":    "tc-r1",
+		"title":         "run",
+		"status":        "in_progress",
+		"rawInput":      map[string]any{"cmd": "ls"},
+		"locations":     "not-an-array",
+	})
+	must(map[string]any{
+		"sessionUpdate": "tool_call_update",
+		"toolCallId":    "tc-r1",
+		"status":        "completed",
+		"rawInput":      map[string]any{},
+		"output":        "ok",
+	})
+	if len(events) != 2 {
+		t.Fatalf("events = %d, want 2 (malformed locations must not drop tool event)", len(events))
+	}
+	var payload struct {
+		Item struct {
+			Command string `json:"command"`
+			Status  string `json:"status"`
+		} `json:"item"`
+	}
+	_ = json.Unmarshal(events[1].Data, &payload)
+	if !strings.Contains(payload.Item.Command, "ls") || payload.Item.Status != "completed" {
+		t.Fatalf("empty {} rawInput wiped cached command: %+v", payload.Item)
+	}
+
+	// 5. Untyped JSON object with error/exit_code preserves error diagnostics.
+	errObj := json.RawMessage(`{"output":"partial","error":"permission denied","exit_code":1}`)
+	if got := extractToolOutput(errObj, nil); !strings.Contains(got, "permission denied") || !strings.Contains(got, "exit_code") {
+		t.Fatalf("extractToolOutput dropped sibling error diagnostics: %q", got)
+	}
+
+	// 6. Late duplicate tool_call_update after completion does not split final prose,
+	//    and trailing root-session thought preserves "Done." instead of concatenating s.text.
+	var evs []harness.Event
+	rs := &runState{
+		sessionID: "sess-r2",
+		attemptID: "att-r2",
+		emit:      func(e harness.Event) error { evs = append(evs, e); return nil },
+	}
+	send := func(update map[string]any) {
+		raw, _ := json.Marshal(map[string]any{"sessionId": "sess-r2", "update": update})
+		if err := rs.handle(wireMessage{Method: "session/update", Params: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Checking files."}})
+	send(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-dup", "title": "ls", "status": "in_progress"})
+	send(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "tc-dup", "status": "completed"})
+	send(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Do"}})
+	send(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "tc-dup", "status": "completed"})
+	send(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "ne."}})
+	send(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "All good."}})
+	if _, err := rs.completePrompt(nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) == 0 || evs[len(evs)-1].Message != "Done." {
+		t.Fatalf("completePrompt final event Message = %q, want %q", evs[len(evs)-1].Message, "Done.")
+	}
+
+	// 7. Cancelled invoke_subagent closes as SubagentActionCancelled instead of settling completed.
+	var cancelEvents []harness.Event
+	cs := &runState{
+		sessionID: "sess-cancel",
+		attemptID: "att-cancel",
+		emit:      func(e harness.Event) error { cancelEvents = append(cancelEvents, e); return nil },
+	}
+	sendCancel := func(update map[string]any) {
+		raw, _ := json.Marshal(map[string]any{"sessionId": "sess-cancel", "update": update})
+		if err := cs.handle(wireMessage{Method: "session/update", Params: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sendCancel(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "sub-c1", "title": "invoke_subagent", "status": "in_progress", "rawInput": map[string]any{"TypeName": "research", "Role": "Scout"}})
+	sendCancel(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "sub-c1", "title": "invoke_subagent", "status": "cancelled"})
+	if _, err := cs.completePrompt(nil); err != nil {
+		t.Fatal(err)
+	}
+	var actions []string
+	for _, ev := range cancelEvents {
+		if ev.Type != "subagent_progress" {
+			continue
+		}
+		var sub harness.SubagentEvent
+		if json.Unmarshal(ev.Data, &sub) == nil {
+			actions = append(actions, sub.Action)
+		}
+	}
+	if len(actions) < 2 || actions[len(actions)-1] != harness.SubagentActionCancelled {
+		t.Fatalf("cancelled invoke_subagent actions = %v, want terminal %q", actions, harness.SubagentActionCancelled)
+	}
 }
 
 type permissionFunc func(context.Context, harness.PermissionRequest) (harness.PermissionVerdict, error)

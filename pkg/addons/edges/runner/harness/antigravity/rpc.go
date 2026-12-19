@@ -252,6 +252,7 @@ type antigravitySubagent struct {
 	closedText       string
 	toolNames        map[string]string
 	pendingText      strings.Builder
+	lastMessageText  string
 	pendingDirty     bool
 	lastDeltaEmit    time.Time
 	activeMsgID      string
@@ -274,12 +275,17 @@ type runState struct {
 
 	text                 strings.Builder
 	pendingText          strings.Builder
+	lastMessageText      string
 	msgSeq               int
 	activeMsgID          string
 	thoughtSeq           int
 	activeThoughtID      string
 	usage                usageCounts
 	toolNames            map[string]string
+	toolKinds            map[string]string
+	toolLocations        map[string][]acpToolLocation
+	toolInputs           map[string]string
+	seenTools            map[string]struct{}
 	manageSubagentInputs map[string]json.RawMessage
 	subagents            map[string]*antigravitySubagent
 	subagentOrder        []string
@@ -375,6 +381,14 @@ func (s *runState) handleSessionUpdate(raw json.RawMessage) error {
 		text := extractUpdateText(params.Update)
 		if text == "" {
 			return nil
+		}
+		if s.activeMsgID != "" || s.pendingText.Len() > 0 {
+			if t := strings.TrimSpace(s.pendingText.String()); t != "" {
+				s.lastMessageText = t
+			}
+			if err := s.flushCommentary(); err != nil {
+				return err
+			}
 		}
 		if s.activeThoughtID == "" {
 			s.thoughtSeq++
@@ -557,6 +571,86 @@ func planLabel(s string) string {
 	return string([]rune(s)[:maxPlanStepRunes-1]) + "…"
 }
 
+type acpToolLocation struct {
+	Path string `json:"path"`
+	Line *int   `json:"line,omitempty"`
+}
+
+const (
+	maxToolLocations    = 16
+	maxToolLocationPath = 1024
+)
+
+func boundedLocationPath(path string) string {
+	p := strings.TrimSpace(path)
+	if len(p) <= maxToolLocationPath {
+		return p
+	}
+	cut := maxToolLocationPath
+	for cut > 0 && !utf8.RuneStart(p[cut]) {
+		cut--
+	}
+	return p[:cut]
+}
+
+func parseRawToolLocations(raw json.RawMessage) []acpToolLocation {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(trimmed, &entries) != nil || len(entries) == 0 {
+		return nil
+	}
+	out := make([]acpToolLocation, 0, min(len(entries), maxToolLocations))
+	for _, entry := range entries {
+		if len(out) >= maxToolLocations {
+			break
+		}
+		var loc struct {
+			Path string          `json:"path"`
+			Line json.RawMessage `json:"line"`
+		}
+		if json.Unmarshal(entry, &loc) != nil {
+			continue
+		}
+		p := boundedLocationPath(loc.Path)
+		if p == "" {
+			continue
+		}
+		item := acpToolLocation{Path: p}
+		if lineRaw := bytes.TrimSpace(loc.Line); len(lineRaw) > 0 && !bytes.Equal(lineRaw, []byte("null")) {
+			var lineInt int
+			if json.Unmarshal(lineRaw, &lineInt) == nil && lineInt > 0 {
+				v := lineInt
+				item.Line = &v
+			}
+		}
+		out = append(out, item)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func isMeaningfulRawInput(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
+		return "", false
+	}
+	return boundedText(string(trimmed)), true
+}
+
+func isTerminalToolStatus(status string) bool {
+	switch status {
+	case "completed", "success", "succeeded", "done", "failed", "error", "aborted", "cancelled", "canceled":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *runState) handleToolCallUpdate(kind string, raw json.RawMessage) error {
 	var tc struct {
 		ToolCallID string          `json:"toolCallId"`
@@ -566,6 +660,7 @@ func (s *runState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		RawInput   json.RawMessage `json:"rawInput"`
 		RawOutput  json.RawMessage `json:"rawOutput"`
 		Content    json.RawMessage `json:"content"`
+		Locations  json.RawMessage `json:"locations"`
 		Meta       map[string]any  `json:"_meta"`
 	}
 	if err := json.Unmarshal(raw, &tc); err != nil {
@@ -575,18 +670,42 @@ func (s *runState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 	if id == "" {
 		return nil
 	}
-	if kind == "tool_call" {
+	if s.seenTools == nil {
+		s.seenTools = map[string]struct{}{}
+	}
+	_, alreadySeen := s.seenTools[id]
+	if kind == "tool_call" || !alreadySeen {
 		s.activeThoughtID = ""
+		s.lastMessageText = ""
 		if err := s.flushCommentary(); err != nil {
 			return err
 		}
 	}
+	s.seenTools[id] = struct{}{}
 	if s.toolNames == nil {
 		s.toolNames = map[string]string{}
 	}
 	name := firstNonEmpty(tc.Title, s.toolNames[id], tc.Kind, "tool")
 	if tc.Title != "" || (kind == "tool_call" && tc.Kind != "" && s.toolNames[id] == "") {
 		s.toolNames[id] = name
+	}
+	toolKind := strings.ToLower(strings.TrimSpace(tc.Kind))
+	if toolKind != "" {
+		if s.toolKinds == nil {
+			s.toolKinds = map[string]string{}
+		}
+		s.toolKinds[id] = toolKind
+	} else if s.toolKinds != nil {
+		toolKind = s.toolKinds[id]
+	}
+	locs := parseRawToolLocations(tc.Locations)
+	if len(locs) > 0 {
+		if s.toolLocations == nil {
+			s.toolLocations = map[string][]acpToolLocation{}
+		}
+		s.toolLocations[id] = locs
+	} else if s.toolLocations != nil {
+		locs = s.toolLocations[id]
 	}
 	status := strings.ToLower(strings.TrimSpace(tc.Status))
 	if status == "" {
@@ -607,13 +726,35 @@ func (s *runState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		"name":   name,
 		"status": status,
 	}
-	if len(tc.RawInput) > 0 && string(tc.RawInput) != "null" {
-		item["command"] = boundedText(strings.TrimSpace(string(tc.RawInput)))
+	if toolKind != "" {
+		item["kind"] = toolKind
+	}
+	if len(locs) > 0 {
+		item["locations"] = locs
+	}
+	var command string
+	if val, ok := isMeaningfulRawInput(tc.RawInput); ok {
+		command = val
+		if s.toolInputs == nil {
+			s.toolInputs = map[string]string{}
+		}
+		s.toolInputs[id] = command
+	} else if s.toolInputs != nil {
+		command = s.toolInputs[id]
+	}
+	if command != "" {
+		item["command"] = command
 	}
 	if output != "" {
 		item["output"] = output
 	}
-	data, err := json.Marshal(map[string]any{"item": item})
+	if isTerminalToolStatus(status) {
+		delete(s.toolNames, id)
+		delete(s.toolKinds, id)
+		delete(s.toolLocations, id)
+		delete(s.toolInputs, id)
+	}
+	data, err := marshalBoundedToolItem(item)
 	if err != nil {
 		return err
 	}
@@ -622,8 +763,32 @@ func (s *runState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		SessionID: s.sessionID,
 		TurnID:    s.attemptID,
 		Message:   name,
-		Data:      boundedData(data),
+		Data:      data,
 	})
+}
+
+func marshalBoundedToolItem(item map[string]any) (json.RawMessage, error) {
+	data, err := json.Marshal(map[string]any{"item": item})
+	if err != nil || len(data) <= maxEventData {
+		return data, err
+	}
+	for _, key := range []string{"output", "command"} {
+		if _, ok := item[key]; ok {
+			delete(item, key)
+			data, err = json.Marshal(map[string]any{"item": item})
+			if err != nil || len(data) <= maxEventData {
+				return data, err
+			}
+		}
+	}
+	if _, ok := item["locations"]; ok {
+		delete(item, "locations")
+		data, err = json.Marshal(map[string]any{"item": item})
+		if err != nil || len(data) <= maxEventData {
+			return data, err
+		}
+	}
+	return boundedData(data), nil
 }
 
 const maxTrackedSubagents = 256
@@ -743,6 +908,16 @@ func (s *runState) closeSubagentWithLinked(sub *antigravitySubagent, action, tex
 	}
 	if sub.aliasID != "" && s.subagents != nil {
 		if alias := s.subagents[sub.aliasID]; alias != nil && !alias.closed {
+			if err := s.flushSubagentThought(alias); err != nil {
+				return err
+			}
+			if err := s.flushSubagentMessage(alias); err != nil {
+				return err
+			}
+			alias.thoughtDirty = false
+			alias.lastThoughtEmit = time.Time{}
+			alias.pendingDirty = false
+			alias.lastDeltaEmit = time.Time{}
 			alias.closed = true
 			alias.closedAction = action
 			alias.closedText = text
@@ -902,6 +1077,16 @@ func (s *runState) handleInvokeSubagent(id, status string, rawInput, rawOutput, 
 						return err
 					}
 				} else if sub.closed && !existing.closed {
+					if err := s.flushSubagentThought(existing); err != nil {
+						return err
+					}
+					if err := s.flushSubagentMessage(existing); err != nil {
+						return err
+					}
+					existing.thoughtDirty = false
+					existing.lastThoughtEmit = time.Time{}
+					existing.pendingDirty = false
+					existing.lastDeltaEmit = time.Time{}
 					action := firstNonEmpty(sub.closedAction, harness.SubagentActionCompleted)
 					existing.closed = true
 					existing.closedAction = action
@@ -939,8 +1124,13 @@ func (s *runState) handleInvokeSubagent(id, status string, rawInput, rawOutput, 
 			}
 		}
 	}
-	if !sub.closed && (status == "failed" || status == "error" || status == "aborted") {
-		return s.closeSubagentWithLinked(sub, harness.SubagentActionFailed, output, false)
+	if !sub.closed {
+		switch status {
+		case "failed", "error", "aborted":
+			return s.closeSubagentWithLinked(sub, harness.SubagentActionFailed, output, false)
+		case "cancelled", "canceled":
+			return s.closeSubagentWithLinked(sub, harness.SubagentActionCancelled, output, false)
+		}
 	}
 	return nil
 }
@@ -1087,12 +1277,27 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 		if text == "" {
 			return nil
 		}
+		if sub.activeMsgID != "" || sub.pendingText.Len() > 0 {
+			if err := s.flushSubagentMessage(sub); err != nil {
+				return err
+			}
+			if t := strings.TrimSpace(sub.pendingText.String()); t != "" {
+				sub.lastMessageText = t
+			}
+			sub.pendingText.Reset()
+			sub.activeMsgID = ""
+			sub.pendingDirty = false
+			sub.lastDeltaEmit = time.Time{}
+		}
 		if sub.activeThoughtID == "" {
 			sub.thoughtSeq++
 			sub.activeThoughtID = fmt.Sprintf("%s-thought-%d", sub.id, sub.thoughtSeq)
 		}
-		if sub.pendingThought.Len() < maxMessageText {
+		wasFull := sub.pendingThought.Len() >= maxMessageText
+		if !wasFull {
 			sub.pendingThought.WriteString(text)
+		} else if !sub.thoughtDirty {
+			return nil
 		}
 		if antigravitySubagentDeltaInterval <= 0 || sub.lastThoughtEmit.IsZero() || time.Since(sub.lastThoughtEmit) >= antigravitySubagentDeltaInterval {
 			sub.lastThoughtEmit = time.Now()
@@ -1120,8 +1325,11 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 			sub.msgSeq++
 			sub.activeMsgID = fmt.Sprintf("%s-msg-%d", sub.id, sub.msgSeq)
 		}
-		if sub.pendingText.Len() < maxMessageText {
+		wasFull := sub.pendingText.Len() >= maxMessageText
+		if !wasFull {
 			sub.pendingText.WriteString(text)
+		} else if !sub.pendingDirty {
+			return nil
 		}
 		if antigravitySubagentDeltaInterval <= 0 || sub.lastDeltaEmit.IsZero() || time.Since(sub.lastDeltaEmit) >= antigravitySubagentDeltaInterval {
 			sub.lastDeltaEmit = time.Now()
@@ -1149,7 +1357,12 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 		if json.Unmarshal(raw, &tc) != nil || strings.TrimSpace(tc.ToolCallID) == "" {
 			return nil
 		}
-		if kind == "tool_call" {
+		if sub.toolNames == nil {
+			sub.toolNames = map[string]string{}
+		}
+		toolID := strings.TrimSpace(tc.ToolCallID)
+		_, toolSeen := sub.toolNames[toolID]
+		if kind == "tool_call" || !toolSeen {
 			if err := s.resetSubagentThought(sub); err != nil {
 				return err
 			}
@@ -1157,16 +1370,13 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 				return err
 			}
 			sub.pendingText.Reset()
+			sub.lastMessageText = ""
 			sub.activeMsgID = ""
 			sub.pendingDirty = false
 			sub.lastDeltaEmit = time.Time{}
 		}
-		if sub.toolNames == nil {
-			sub.toolNames = map[string]string{}
-		}
-		toolID := strings.TrimSpace(tc.ToolCallID)
 		name := firstNonEmpty(tc.Title, sub.toolNames[toolID], tc.Kind, "tool")
-		if tc.Title != "" || (kind == "tool_call" && tc.Kind != "" && sub.toolNames[toolID] == "") {
+		if tc.Title != "" || (kind == "tool_call" && tc.Kind != "" && sub.toolNames[toolID] == "") || !toolSeen {
 			sub.toolNames[toolID] = name
 		}
 		status := strings.ToLower(strings.TrimSpace(tc.Status))
@@ -1176,8 +1386,8 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 		}
 		failed := status == "failed" || status == "error" || status == "aborted"
 		var args string
-		if len(tc.RawInput) > 0 && string(tc.RawInput) != "null" {
-			args = boundedText(strings.TrimSpace(string(tc.RawInput)))
+		if val, ok := isMeaningfulRawInput(tc.RawInput); ok {
+			args = val
 		}
 		output := extractToolOutput(tc.RawOutput, tc.Content)
 		return s.emitSubagentEvent(harness.SubagentEvent{
@@ -1193,14 +1403,14 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 			},
 		})
 	case "session_completed", "turn_completed", "completed":
-		final := strings.TrimSpace(sub.pendingText.String())
+		final := firstNonEmpty(strings.TrimSpace(sub.pendingText.String()), sub.lastMessageText)
 		if t := strings.TrimSpace(extractUpdateText(raw)); t != "" {
 			final = t
 		}
 		return s.closeSubagentWithLinked(sub, harness.SubagentActionCompleted, final, false)
 	case "session_failed", "turn_failed", "failed":
 		return s.closeSubagentWithLinked(sub, harness.SubagentActionFailed, firstNonEmpty(base.Error, extractUpdateText(raw), "Subagent failed"), false)
-	case "session_cancelled", "turn_cancelled", "cancelled":
+	case "session_cancelled", "session_canceled", "turn_cancelled", "turn_canceled", "cancelled", "canceled":
 		return s.closeSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false)
 	}
 	return nil
@@ -1230,10 +1440,7 @@ func (s *runState) completePrompt(raw json.RawMessage) (harness.Result, error) {
 		}
 	}
 
-	final := strings.TrimSpace(s.pendingText.String())
-	if final == "" {
-		final = strings.TrimSpace(s.text.String())
-	}
+	final := firstNonEmpty(strings.TrimSpace(s.pendingText.String()), s.lastMessageText, strings.TrimSpace(s.text.String()))
 	clarification := parseClarificationMarker(s.sessionID, final)
 
 	phase := "completed"
@@ -1448,11 +1655,15 @@ func isManageSubagentsTool(name string) bool {
 }
 
 func extractToolOutput(rawOutput, content json.RawMessage) string {
-	if text := extractJSONTextValue(rawOutput); text != "" {
-		return boundedText(text)
+	contentText := extractJSONTextValue(content)
+	rawText := extractJSONTextValue(rawOutput)
+	// Prefer structured content (such as unified diffs or real terminal output)
+	// over rawOutput, except when content is only a bare "[terminal <id>]" placeholder.
+	if contentText != "" && (!strings.HasPrefix(contentText, "[terminal ") || !strings.HasSuffix(contentText, "]") || rawText == "") {
+		return boundedText(contentText)
 	}
-	if text := extractJSONTextValue(content); text != "" {
-		return boundedText(text)
+	if rawText != "" {
+		return boundedText(rawText)
 	}
 	return ""
 }
@@ -1517,15 +1728,28 @@ func extractContentBlockObject(raw json.RawMessage, depth int) (string, bool) {
 		return "", false
 	}
 	var blk struct {
-		Type    string          `json:"type"`
-		Text    string          `json:"text"`
-		Content json.RawMessage `json:"content"`
-		Path    string          `json:"path"`
-		OldText *string         `json:"oldText"`
-		NewText *string         `json:"newText"`
+		Type       string          `json:"type"`
+		Text       json.RawMessage `json:"text"`
+		Output     json.RawMessage `json:"output"`
+		TerminalID string          `json:"terminalId"`
+		Content    json.RawMessage `json:"content"`
+		Path       string          `json:"path"`
+		OldText    *string         `json:"oldText"`
+		NewText    *string         `json:"newText"`
 	}
 	if json.Unmarshal(raw, &blk) != nil {
 		return "", false
+	}
+	textVal := decodeOptionalJSONString(blk.Text)
+	outputVal := decodeOptionalJSONString(blk.Output)
+	if strings.EqualFold(strings.TrimSpace(blk.Type), "terminal") {
+		if out := firstNonEmpty(outputVal, textVal); out != "" {
+			return out, true
+		}
+		if id := strings.TrimSpace(blk.TerminalID); id != "" {
+			return "[terminal " + id + "]", true
+		}
+		return "", true
 	}
 	if strings.EqualFold(strings.TrimSpace(blk.Type), "diff") {
 		var oldText, newText string
@@ -1537,8 +1761,8 @@ func extractContentBlockObject(raw json.RawMessage, depth int) (string, bool) {
 		}
 		return formatUnifiedDiff(blk.Path, oldText, newText), true
 	}
-	if strings.TrimSpace(blk.Text) != "" {
-		return strings.TrimSpace(blk.Text), true
+	if strings.TrimSpace(textVal) != "" {
+		return strings.TrimSpace(textVal), true
 	}
 	if len(bytes.TrimSpace(blk.Content)) > 0 && !bytes.Equal(bytes.TrimSpace(blk.Content), []byte("null")) {
 		return extractContentBlockText(blk.Content, depth+1), true
@@ -1555,6 +1779,18 @@ func extractContentBlockObject(raw json.RawMessage, depth int) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func decodeOptionalJSONString(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return s
+	}
+	return ""
 }
 
 type diffOp struct {
@@ -1583,6 +1819,22 @@ func formatUnifiedDiff(path, oldText, newText string) string {
 			}
 		}
 		if same {
+			if oldText != newText && strings.HasSuffix(oldText, "\n") != strings.HasSuffix(newText, "\n") && len(oldLines) > 0 {
+				cleanPath := strings.TrimSpace(path)
+				if cleanPath == "" {
+					cleanPath = "file"
+				}
+				headerPath := strings.TrimLeft(cleanPath, "/")
+				if headerPath == "" {
+					headerPath = "file"
+				}
+				lastLine := oldLines[len(oldLines)-1]
+				lineNo := len(oldLines)
+				if strings.HasSuffix(oldText, "\n") {
+					return fmt.Sprintf("--- a/%s\n+++ b/%s\n@@ -%d,1 +%d,1 @@\n-%s\n+%s\n\\ No newline at end of file", headerPath, headerPath, lineNo, lineNo, lastLine, lastLine)
+				}
+				return fmt.Sprintf("--- a/%s\n+++ b/%s\n@@ -%d,1 +%d,1 @@\n-%s\n\\ No newline at end of file\n+%s", headerPath, headerPath, lineNo, lineNo, lastLine, lastLine)
+			}
 			return ""
 		}
 	}
@@ -1682,6 +1934,9 @@ func splitDiffLines(s string) []string {
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
+	for i := range lines {
+		lines[i] = strings.TrimSuffix(lines[i], "\r")
+	}
 	return lines
 }
 
@@ -1701,9 +1956,6 @@ func computeDiffOps(oldLines, newLines []string) []diffOp {
 		}
 		return ops
 	}
-	if n > diffMaxDPDim || m > diffMaxDPDim || n*m > diffMaxDPProduct {
-		return computeAffixDiffOps(oldLines, newLines)
-	}
 	// Strip common prefix/suffix first to shrink the LCS DP table.
 	prefix := 0
 	for prefix < n && prefix < m && oldLines[prefix] == newLines[prefix] {
@@ -1716,6 +1968,25 @@ func computeDiffOps(oldLines, newLines []string) []diffOp {
 	midOld := oldLines[prefix : n-suffix]
 	midNew := newLines[prefix : m-suffix]
 	mn, mm := len(midOld), len(midNew)
+	if mn == 0 || mm == 0 {
+		ops := make([]diffOp, 0, n+m)
+		for i := range prefix {
+			ops = append(ops, diffOp{tag: ' ', text: oldLines[i]})
+		}
+		for _, line := range midOld {
+			ops = append(ops, diffOp{tag: '-', text: line})
+		}
+		for _, line := range midNew {
+			ops = append(ops, diffOp{tag: '+', text: line})
+		}
+		for k := n - suffix; k < n; k++ {
+			ops = append(ops, diffOp{tag: ' ', text: oldLines[k]})
+		}
+		return ops
+	}
+	if mn > diffMaxDPDim || mm > diffMaxDPDim || mn*mm > diffMaxDPProduct {
+		return computeAffixDiffOps(oldLines, newLines)
+	}
 	stride := mm + 1
 	dp := make([]int32, (mn+1)*stride)
 	for i := mn - 1; i >= 0; i-- {

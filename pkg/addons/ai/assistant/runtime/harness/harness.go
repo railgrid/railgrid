@@ -57,6 +57,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"k8s.io/client-go/rest"
 
@@ -132,6 +133,9 @@ type Config struct {
 	// InputFiles are staged on the runner before a conversational turn
 	// starts (inputs.go). Dispatch data, like the credential.
 	InputFiles []InputFile
+	// LoadInputFiles lazily loads InputFiles only inside preflight right before
+	// runner.Start, avoiding unnecessary blob reads on Resume or cancel.
+	LoadInputFiles func(context.Context) ([]InputFile, error)
 }
 
 // Repository makes a turn a repository attempt: a fresh clone of an
@@ -514,7 +518,9 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 	}
 	req.ApprovedInput = approved
 	systemForInstructions := in.System
-	if sys := joinSystemPrompt(in.System); sys != "" && t.supportsSystemPrompt(ctx) {
+	if sys := joinSystemPrompt(in.System); sys != "" &&
+		len(sys) <= runner.MaxSystemPromptBytes && !strings.ContainsRune(sys, 0) && utf8.ValidString(sys) &&
+		t.supportsSystemPrompt(ctx) {
 		req.SystemPrompt = sys
 		systemForInstructions = nil
 	}

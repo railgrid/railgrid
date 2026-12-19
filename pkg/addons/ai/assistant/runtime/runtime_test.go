@@ -18,6 +18,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -33,7 +34,7 @@ func TestMessageWire(t *testing.T) {
 		t.Fatalf("got %s, want %s", data, want)
 	}
 	var back Message
-	if err := json.Unmarshal(data, &back); err != nil || back.ToolCalls[0] != m.ToolCalls[0] {
+	if err := json.Unmarshal(data, &back); err != nil || !reflect.DeepEqual(back.ToolCalls[0], m.ToolCalls[0]) {
 		t.Fatalf("round trip %+v: %v", back, err)
 	}
 }
