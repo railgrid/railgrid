@@ -120,10 +120,12 @@ type toolUseBlock struct {
 	Input json.RawMessage `json:"input"`
 }
 
+// toolResultBlock is a tool's answer. Content is its text, or, when the call
+// showed images, a text block and an image block for each.
 type toolResultBlock struct {
 	Type      string `json:"type"`
 	ToolUseID string `json:"tool_use_id"`
-	Content   string `json:"content"`
+	Content   any    `json:"content"`
 }
 
 // continuation is a Response.Continuation of this wire: the thinking and
@@ -269,7 +271,20 @@ func messagesBody(s resolve.Settings, req Request) (messagesRequest, string, err
 		case runtime.RoleSystem:
 			system = append(system, m.Content)
 		case runtime.RoleTool:
-			add("user", toolResultBlock{Type: "tool_result", ToolUseID: m.ToolCallID, Content: m.Content})
+			var content any = m.Content
+			if len(m.Images) > 0 {
+				blocks := []any{}
+				if strings.TrimSpace(m.Content) != "" {
+					blocks = append(blocks, textBlock{Type: "text", Text: m.Content})
+				}
+				for _, img := range m.Images {
+					blocks = append(blocks, imageBlock{Type: "image", Source: imageSource{
+						Type: "base64", MediaType: img.MediaType, Data: base64.StdEncoding.EncodeToString(img.Data),
+					}})
+				}
+				content = blocks
+			}
+			add("user", toolResultBlock{Type: "tool_result", ToolUseID: m.ToolCallID, Content: content})
 		case runtime.RoleAssistant:
 			var blocks []any
 			var c continuation

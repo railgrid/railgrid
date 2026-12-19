@@ -294,15 +294,39 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, prefix, name strin
 		return "", err
 	}
 	var b strings.Builder
+	var images []*mcp.ImageContent
 	for _, c := range result.Content {
-		if text, ok := c.(*mcp.TextContent); ok {
-			b.WriteString(text.Text)
+		switch c := c.(type) {
+		case *mcp.TextContent:
+			b.WriteString(c.Text)
 			b.WriteString("\n")
+		case *mcp.ImageContent:
+			images = append(images, c)
 		}
 	}
 	text := strings.TrimSpace(b.String())
 	if result.IsError {
 		return "", errors.New(clip(text, 2000))
+	}
+	// Pictures are passed on from an add-on's server only: what a server a
+	// person connected returns is text, as it always was. The text says how
+	// many the model is shown, since the pictures themselves are not kept:
+	// read again in a later turn, the result is this text alone.
+	if len(allowedGroups) > 0 && len(images) > 0 {
+		shown := 0
+		for _, image := range images {
+			if Show(ctx, Image{MediaType: image.MIMEType, Data: image.Data}) {
+				shown++
+			}
+		}
+		switch {
+		case shown == 0 && !CanShow(ctx):
+			text = strings.TrimSpace(text + fmt.Sprintf("\n\n[The tool returned %d image(s). This assistant cannot be shown images from a tool, so none was passed on.]", len(images)))
+		case shown < len(images):
+			text = strings.TrimSpace(text + fmt.Sprintf("\n\n[The tool returned %d image(s); %d shown with this result. At most %d are passed on, each up to %d MiB. They are visible during this turn only.]", len(images), shown, MaxShownImages, MaxShownImageBytes>>20))
+		default:
+			text = strings.TrimSpace(text + fmt.Sprintf("\n\n[%d image(s) from the tool are shown with this result. They are visible during this turn only.]", shown))
+		}
 	}
 	if len(text) > mcpResultMax {
 		return "", fmt.Errorf("the tool returned %d bytes, more than the %d a result may have; nothing was passed on. It has run, so do not repeat a call that changes something; narrow a read instead", len(text), mcpResultMax)

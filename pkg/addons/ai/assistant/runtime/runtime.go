@@ -68,17 +68,17 @@ type Message struct {
 	// sent to a model, so neither a checkpoint nor the transcript ever holds
 	// their bytes.
 	Attachments []string `json:"attachments,omitempty"`
-	// Images are what Hydrate made of Attachments, on the copy of the
-	// message sent to the model only. Never stored.
+	// Images are what the model is shown with the message: on a user
+	// message, what Hydrate made of Attachments, on the copy sent to the
+	// model only; on a tool message, what the call showed (tools.Show), for
+	// as long as the turn that made the call runs. Never stored: a turn
+	// that is resumed, and every later turn, has the tool's text alone.
 	Images []Image `json:"-"`
 }
 
-// Image is an image a user message shows the model. Tool results stay text.
-type Image struct {
-	// MediaType is image/png, image/jpeg, image/gif or image/webp.
-	MediaType string
-	Data      []byte
-}
+// Image is an image a message shows the model: one a person attached, or one
+// a tool's call returned.
+type Image = tools.Image
 
 // Hydrated is what a message's attachments are at model time: text the
 // model reads after the message's own (a small text file inline, a note on

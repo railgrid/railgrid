@@ -147,7 +147,24 @@ func chatBody(s resolve.Settings, req Request) chatRequest {
 	if system := systemText(req.System); system != "" {
 		body.Messages = append(body.Messages, chatMessage{Role: "system", Content: text(system)})
 	}
+	// A tool's answer is text on this wire. The images its call showed
+	// follow the answers of the round they came in, as a message of the
+	// user's role that says which tool each is from.
+	var shown []runtime.Message
+	flush := func() {
+		if parts := toolImageParts(shown, "text", func(img runtime.Image) any {
+			return map[string]any{"type": "image_url", "image_url": map[string]string{"url": dataURL(img)}}
+		}); parts != nil {
+			body.Messages = append(body.Messages, chatMessage{Role: "user", Content: parts})
+		}
+		shown = nil
+	}
 	for _, m := range req.Messages {
+		if m.Role != runtime.RoleTool {
+			flush()
+		} else if len(m.Images) > 0 {
+			shown = append(shown, m)
+		}
 		cm := chatMessage{Role: string(m.Role), Content: text(m.Content), ToolCallID: m.ToolCallID}
 		for _, call := range m.ToolCalls {
 			var tc chatToolCall
@@ -180,6 +197,7 @@ func chatBody(s resolve.Settings, req Request) chatRequest {
 		}
 		body.Messages = append(body.Messages, cm)
 	}
+	flush()
 	for _, t := range req.Tools {
 		var ct chatTool
 		ct.Type = "function"
@@ -280,6 +298,24 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 		out.Usage.Completeness = assistant.UsageUnavailable
 	}
 	return out, nil
+}
+
+// toolImageParts is the content of the message that carries the images tool
+// calls showed, on a wire whose tool answers are text: for each tool, a line
+// naming it (a part of type textType) and its images, as part makes them.
+// Nil when no message has an image.
+func toolImageParts(messages []runtime.Message, textType string, part func(runtime.Image) any) []any {
+	var parts []any
+	for _, m := range messages {
+		if len(m.Images) == 0 {
+			continue
+		}
+		parts = append(parts, map[string]string{"type": textType, "text": fmt.Sprintf("Shown by the tool %s (call %s) with its result above:", m.Name, m.ToolCallID)})
+		for _, img := range m.Images {
+			parts = append(parts, part(img))
+		}
+	}
+	return parts
 }
 
 // dataURL is an image inline, as Chat Completions and Responses take one.
