@@ -97,6 +97,7 @@ const builder = reactive<ScheduleBuilderState>(defaultBuilderState())
 const wakeupDate = ref('')
 const wakeupTime = ref('09:00')
 const tzQuery = ref('')
+const tzFiltering = ref(false)
 const lastCommittedTimeZone = ref('UTC')
 const tzOpen = ref(false)
 const tzHighlightedIndex = ref(0)
@@ -136,11 +137,7 @@ const tzValid = computed(() => {
 })
 const cronValid = computed(() => validDigestCron(currentCron.value))
 
-const filteredZones = computed(() => {
-  const active = props.timeZone.trim()
-  const query = tzQuery.value === active ? '' : tzQuery.value
-  return filterTimeZones(query)
-})
+const filteredZones = computed(() => filterTimeZones(tzFiltering.value ? tzQuery.value : ''))
 
 const wakeupRFC3339 = computed(() => buildWakeupRFC3339(wakeupDate.value, wakeupTime.value, activeTimeZone.value))
 const wakeupValid = computed(() => Boolean(parseScheduleInstant(wakeupRFC3339.value)))
@@ -215,6 +212,8 @@ function syncFromProps(): void {
     lastCommittedTimeZone.value = resolvedZone
   }
 
+  tzOpen.value = false
+  tzFiltering.value = false
   disclosureOpen.value = props.editing && (Boolean(props.channelRef) || props.suspend)
 }
 
@@ -246,7 +245,7 @@ function selectMode(mode: ScheduleMode): void {
       wakeupDate.value = next.date
       wakeupTime.value = next.time
     }
-    if (!props.runAt) commitWakeup()
+    commitWakeup()
   } else if (!props.schedule.trim()) {
     emit('update:schedule', currentCron.value)
   }
@@ -364,6 +363,7 @@ function openTzList(): void {
     tzBlurTimer = null
   }
   tzOpen.value = true
+  tzFiltering.value = false
   const currentIdx = filteredZones.value.indexOf(activeTimeZone.value)
   tzHighlightedIndex.value = currentIdx >= 0 ? currentIdx : 0
   void nextTick(() => {
@@ -373,6 +373,7 @@ function openTzList(): void {
 
 function closeTzList(): void {
   tzOpen.value = false
+  tzFiltering.value = false
 }
 
 function selectTimeZone(zone: string): void {
@@ -381,6 +382,7 @@ function selectTimeZone(zone: string): void {
     tzBlurTimer = null
   }
   tzQuery.value = zone
+  tzFiltering.value = false
   lastCommittedTimeZone.value = zone
   emit('update:timeZone', zone)
   emit('clear-error', 'timeZone')
@@ -392,19 +394,12 @@ function onTzInput(event: Event): void {
   const value = (event.target as HTMLInputElement).value
   tzQuery.value = value
   tzOpen.value = true
+  tzFiltering.value = true
   tzHighlightedIndex.value = 0
   emit('clear-error', 'timeZone')
-  const trimmed = value.trim()
-  if (!trimmed) {
-    emit('update:timeZone', 'UTC')
-    if (isWakeup.value) commitWakeup('UTC')
-  } else if (knownTimeZone(trimmed)) {
-    emit('update:timeZone', trimmed)
-    if (isWakeup.value) commitWakeup(trimmed)
-  } else {
-    emit('update:timeZone', trimmed)
-    if (isWakeup.value) commitWakeup(trimmed)
-  }
+  const nextZone = value.trim() || 'UTC'
+  emit('update:timeZone', nextZone)
+  if (isWakeup.value) commitWakeup(nextZone)
 }
 
 function onTzBlur(): void {

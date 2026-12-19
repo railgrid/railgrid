@@ -9,6 +9,7 @@ import {
   effectiveCronTimeZone,
   filterTimeZones,
   formatRelativeFromNow,
+  formatRunTimestamp,
   isIntlTimeZone,
   parseCronToBuilderState,
   parseRunAtToLocal,
@@ -228,6 +229,22 @@ describe('regression guards (Intl zones, empty times, step ranges, DST, impossib
     expect(effectiveCronTimeZone('CRON_TZ=Asia/Tokyo 0 9 * * *', 'UTC')).toBe('Asia/Tokyo')
     expect(effectiveCronTimeZone('0 9 * * *', 'Europe/Vilnius')).toBe('Europe/Vilnius')
     expect(effectiveCronTimeZone('0 9 * * *', '')).toBe('UTC')
+  })
+
+  it('supports leading + in @every durations and rejects bare decimal dots', () => {
+    const now = new Date('2026-12-18T10:00:00Z')
+    expect(computeNextCronRuns('@every +30m', 'UTC', 2, now).map(d => d.toISOString())).toEqual([
+      '2026-12-18T10:30:00.000Z',
+      '2026-12-18T11:00:00.000Z',
+    ])
+    expect(computeNextCronRuns('@every .m', 'UTC', 2, now)).toEqual([])
+  })
+
+  it('formats midnight as 00:00 using hourCycle h23 instead of 24:00', () => {
+    const midnight = new Date('2026-12-21T00:00:00Z')
+    const formatted = formatRunTimestamp(midnight, 'UTC')
+    expect(formatted).toContain('00:00')
+    expect(formatted).not.toContain('24:00')
   })
 })
 

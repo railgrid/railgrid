@@ -533,7 +533,7 @@ function hydrateEdit(row: Automation): void {
   resetDraft({
     name: row.metadata.name,
     type: spec.type || 'cron',
-    schedule: spec.schedule || '',
+    schedule: spec.schedule || (props.kind === 'schedule' && spec.type !== 'wakeup' ? DEFAULT_SCHEDULE_CRON : ''),
     runAt: spec.runAt || '',
     timeZone: hydratedZone,
     webhookRef: spec.webhookRef || '',

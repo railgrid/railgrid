@@ -459,7 +459,7 @@ function getZonedParts(
     hour: 'numeric',
     minute: 'numeric',
     weekday: 'short',
-    hour12: false,
+    hourCycle: 'h23',
   })
   const parts = fmt.formatToParts(date)
   const map: Record<string, string> = {}
@@ -477,6 +477,8 @@ function getZonedParts(
 function parseEveryDurationMs(duration: string): number | null {
   const trimmed = duration.trim()
   if (!trimmed || trimmed.startsWith('-')) return null
+  const clean = trimmed.startsWith('+') ? trimmed.slice(1) : trimmed
+  if (!clean) return null
   const unitMs: Record<string, number> = {
     ns: 1e-6,
     us: 1e-3,
@@ -489,13 +491,13 @@ function parseEveryDurationMs(duration: string): number | null {
   }
   let total = 0
   let consumed = 0
-  for (const match of trimmed.matchAll(/(\d*(?:\.\d*)?)(ns|us|µs|μs|ms|s|m|h)/gy)) {
+  for (const match of clean.matchAll(/(\d*(?:\.\d*)?)(ns|us|µs|μs|ms|s|m|h)/gy)) {
     const [full, amount, unit] = match
-    if (!amount) return null
+    if (!amount || amount === '.') return null
     total += Number(amount) * unitMs[unit]
     consumed += full.length
   }
-  if (consumed !== trimmed.length || total <= 0) return null
+  if (consumed !== clean.length || total <= 0) return null
   return Math.max(1000, Math.round(total))
 }
 
@@ -562,7 +564,7 @@ export function computeNextCronRuns(
     hour: 'numeric',
     minute: 'numeric',
     weekday: 'short',
-    hour12: false,
+    hourCycle: 'h23',
   })
 
   const results: Date[] = []
@@ -610,7 +612,7 @@ export function formatRunTimestamp(date: Date, timeZone: string): string {
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-      hour12: false,
+      hourCycle: 'h23',
     }).format(date)
   } catch {
     return `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`
