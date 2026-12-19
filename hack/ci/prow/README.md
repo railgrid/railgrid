@@ -1,9 +1,10 @@
 # Prow CI (v2 branch)
 
 Prow runs on the railgrid-dev cluster at https://prow-dev.railgrid.ai (log in
-with GitHub; railgrid org members only). Its deployment and configuration live
-in `railgrid/ops` (`cicd/apps/railgrid-dev/prow/`). This branch owns its own
-job definitions and what they run.
+with GitHub, or pass a `railgrid-dev` OIDC bearer token; railgrid org members
+only). Its deployment and configuration live in `railgrid/ops`
+(`cicd/apps/railgrid-dev/prow/`). This branch owns its own job definitions and
+what they run.
 
 | File | What |
 | ---- | ---- |
@@ -51,6 +52,24 @@ whole log is the `hub.log` artifact.
 `test/e2e/operator` (`make e2e-operator`) runs the operator on a kind cluster
 and is not a Prow job: the jobs are not privileged and have no Docker. Run it
 locally before changing the operator, its chart or the images.
+
+## Fetching logs programmatically
+
+Headless environments, CLIs, and agents can fetch Prow logs and artifacts
+without completing the browser OAuth redirect flow by sending a `railgrid-dev`
+OIDC ID token from `railgrid get-token`:
+
+```bash
+TOKEN=$(railgrid get-token --server https://api-dev.railgrid.ai | jq -r .status.token)
+curl -fsS -H "Authorization: Bearer $TOKEN" "https://prow-dev.railgrid.ai/log?job=<job>&id=<id>"
+```
+
+The same `Authorization: Bearer $TOKEN` header also works for `/gcs/...`
+artifacts (such as `hub.log`) and `/prowjobs.js`.
+
+An invalid or expired bearer token falls back to a `302` login redirect with
+default `curl` (`Accept: */*`); pass `-H "Accept: application/json"` to get a
+`401` instead.
 
 ## Working with it
 
