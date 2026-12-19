@@ -80,33 +80,18 @@ its resource ref and type in `addon.ts`, its calls in `api.ts`, and a
 parses (`<plural>/{name}`).
 
 A dock (`UI.Dock: true` in `main.go`): the console also mounts the same
-element once over every page of a workspace that binds the add-on, and keeps
-it mounted while the person moves between pages. There `ctx.dock` is set
-(`@portal/addons/dockContext.ts`): `App.vue` renders a launcher and floating
-windows instead of a page, with `position: fixed` and `pointer-events: auto`
-on what it draws (the console's layer under it lets clicks through), kept
-clear of `ctx.dock.insets` (`{ top, right, bottom, left, bottomRight }`:
-`top` to `left` are the console's own full-height or full-width chrome at
-each edge, never what a dock reserved; `bottomRight` is the width the
-console's corner button, the Agents launcher, takes at the right end of the
-bottom edge, 0 when it is not shown). A dock may also attach panels to the
-left or right edge itself, a left one starting at `insets.left` and a right
-one ending at `insets.right`, and say how wide they are with
-`ctx.dock.reserve?.({ left, right })` (0 for none): the console then lays
-the page out beside them, keeping it a minimum width, moves its launcher
-left of them, and forgets the reservation when the dock goes away. Panels
-ignore `bottomRight`; what the dock lines up along the bottom (a launcher,
-chips, windows) keeps that much clear, measured from `insets.right` plus
-its own right panel. `ctx.subPath` is empty and `ctx.navigate` does
-nothing there: keep the dock's views in its own state, and go to a page with
-`ctx.navigateTo`. `ctx.dock.pageContext()` is the page under it (read it
-again whenever a new context arrives), and `ctx.dock.pendingOpen` a request
-a page made with `ctx.openDock('<add-on>', payload)`: act on it once, then
-call `ctx.dock.consumeOpen(id)`. An empty payload, `ctx.openDock('<add-on>', {})`,
-asks the dock to open for the page the person is on: every dock handles it.
-On every context, page or dock, `ctx.members?.()` lists the workspace's
-members (for @mentions and pickers; it may reject), and `ctx.docks?.()` the
-docks mounted in the workspace (`{ addon, displayName }`), so a page can offer
-a button for each, sending the empty payload, without naming any add-on.
-`ctx.dockAvailable?.('<add-on>')` asks about one. All of these are absent on
-an older console.
+element once over every page of a workspace that binds the add-on. There
+`ctx.dock` is set (`@portal/addons/dockContext.ts` documents each field):
+`App.vue` renders a launcher and windows instead of a page, `position: fixed`
+with `pointer-events: auto` on what it draws, kept clear of `ctx.dock.insets`.
+Panels it attaches to the left or right edge it reports with
+`ctx.dock.reserve?.({ left, right })`, and the console lays the page out
+beside them. `ctx.subPath` is empty and `ctx.navigate` does nothing there: go
+to a page with `ctx.navigateTo`. `ctx.dock.pageContext()` is the page under
+it, and `ctx.dock.pendingOpen` a request a page made with
+`ctx.openDock('<add-on>', payload)`: act on it once, then call
+`ctx.dock.consumeOpen(id)`. An empty payload asks the dock to open for the
+page the person is on. On every context, `ctx.members?.()` lists the
+workspace's members and `ctx.docks?.()` the docks mounted in it, so a page
+can offer a button for each without naming an add-on. All of these are absent
+on an older console.
