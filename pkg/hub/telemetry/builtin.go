@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"regexp"
 	"strings"
 )
@@ -83,20 +84,16 @@ const otherAddon = "other"
 // may see and Railgrid's may not. See Relay.Anonymous.
 func anonymize(e Event) Event {
 	e.Referrer = ""
-	if name, ok := e.Props["addon"]; ok && !railgridAddons[name] {
-		props := make(map[string]string, len(e.Props))
-		for k, v := range e.Props {
-			props[k] = v
+	var props map[string]string
+	for _, key := range []string{"addon", "provider"} {
+		if name, ok := e.Props[key]; ok && !railgridAddons[name] {
+			if props == nil {
+				props = maps.Clone(e.Props)
+			}
+			props[key] = otherAddon
 		}
-		props["addon"] = otherAddon
-		e.Props = props
 	}
-	if name, ok := e.Props["provider"]; ok && !railgridAddons[name] {
-		props := make(map[string]string, len(e.Props))
-		for k, v := range e.Props {
-			props[k] = v
-		}
-		props["provider"] = otherAddon
+	if props != nil {
 		e.Props = props
 	}
 	// /:orgID/:workspaceID/addons/<name> (and legacy /providers/<name>): the

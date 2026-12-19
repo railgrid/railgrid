@@ -164,7 +164,7 @@ func (m *Manager) createAddonBinding(ctx context.Context, req *resource.Request,
 	}
 	if created && m.telemetry != nil {
 		addonLabel := name
-		if strings.HasPrefix(name, "addon-") {
+		if kcp.IsAddonWorkspace(name) {
 			addonLabel = "org-addon"
 		}
 		m.telemetry.Record(ctx, "addon_bound", map[string]string{"addon": addonLabel})

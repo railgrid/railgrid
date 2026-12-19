@@ -133,6 +133,6 @@ func (r *Reporter) build(report Report) (Client, Event) {
 	// The session is the installation: one visitor on the instances property
 	// is one hub. The user agent is browser-shaped because Umami discards
 	// anything it takes for a bot, and Go's default is one.
-	client := Client{ID: r.instanceID, UserAgent: "Mozilla/5.0 (X11; Linux x86_64) railgrid-hub/" + r.version}
+	client := Client{ID: r.instanceID, UserAgent: defaultHubUserAgent + "/" + r.version}
 	return client, Event{Type: "event", Name: instanceReportEvent, Route: serverRoute, Props: props}
 }
