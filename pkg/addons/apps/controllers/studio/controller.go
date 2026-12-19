@@ -18,7 +18,8 @@ limitations under the License.
 // add-on: the services every project shares, web search and a headless
 // browser, each an infrastructure Instance the Studio owns and deletes
 // (with its finalizer) when it goes or the service is turned off; and
-// whether its default model names a Model of the ai add-on.
+// whether its default model names a Model of the ai add-on. Where the
+// operator provides a service (apps/backend), the Studio runs none for it.
 //
 // Instances and Models are claimed kinds of other add-ons, read, written and
 // watched on the same client as the Studio, through the add-on's export's
@@ -46,6 +47,7 @@ import (
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/backend"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
@@ -67,12 +69,15 @@ type service struct {
 	instance string
 	spec     appsv1alpha1.StudioService
 	starting string
+	// provided says the service runs elsewhere: the Studio keeps no
+	// Instance for it, and it is Ready unless turned off.
+	provided bool
 }
 
-func services(st *appsv1alpha1.Studio) []service {
+func (r *Reconciler) services(st *appsv1alpha1.Studio) []service {
 	return []service{
-		{name: "search", template: "searxng", instance: appsv1alpha1.SearchInstanceName, spec: st.Spec.Search, starting: "the search backend is starting"},
-		{name: "browser", template: "browser", instance: appsv1alpha1.BrowserInstanceName, spec: st.Spec.Browser, starting: "the preview browser is starting"},
+		{name: "search", template: "searxng", instance: appsv1alpha1.SearchInstanceName, spec: st.Spec.Search, starting: "the search backend is starting", provided: r.Backends.Search.IsProvided()},
+		{name: "browser", template: "browser", instance: appsv1alpha1.BrowserInstanceName, spec: st.Spec.Browser, starting: "the preview browser is starting", provided: r.Backends.Browser.IsProvided()},
 	}
 }
 
@@ -81,6 +86,9 @@ type Reconciler struct {
 	// SkipInfraWatch omits the watch on infrastructure Instances when the
 	// infrastructure add-on is not installed on the platform.
 	SkipInfraWatch bool
+	// Backends are where the services are: the Studio's own Instances, or
+	// ones the operator provides, for which the Studio runs none.
+	Backends backend.Backends
 
 	clusters virtualworkspace.Clusters
 }
@@ -130,7 +138,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !st.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, finalize(ctx, c, &st)
+		return ctrl.Result{}, r.finalize(ctx, c, &st)
 	}
 	if !controllerutil.ContainsFinalizer(&st, appsv1alpha1.StudioFinalizer) {
 		controllerutil.AddFinalizer(&st, appsv1alpha1.StudioFinalizer)
@@ -139,7 +147,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 
 	next := st.Status.DeepCopy()
 	next.Phase = appsv1alpha1.StudioServiceReady
-	for _, svc := range services(&st) {
+	for _, svc := range r.services(&st) {
 		status, err := converge(ctx, c, &st, svc)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("%s: %w", svc.name, err)
@@ -183,6 +191,14 @@ func converge(ctx context.Context, c client.Client, st *appsv1alpha1.Studio, svc
 			return nil, err
 		}
 		return &appsv1alpha1.StudioServiceStatus{Phase: appsv1alpha1.StudioServiceDisabled}, nil
+	}
+	if svc.provided {
+		// An Instance the Studio ran before the service was provided is
+		// no longer used.
+		if err := deleteInstance(ctx, c, st, svc.instance); err != nil {
+			return nil, err
+		}
+		return &appsv1alpha1.StudioServiceStatus{Phase: appsv1alpha1.StudioServiceReady}, nil
 	}
 	want := desiredInstance(st, svc)
 	inst := &unstructured.Unstructured{}
@@ -340,11 +356,11 @@ func deleteOwned(ctx context.Context, c client.Client, obj client.Object) error 
 }
 
 // finalize deletes the shared Instances and releases the finalizer.
-func finalize(ctx context.Context, c client.Client, st *appsv1alpha1.Studio) error {
+func (r *Reconciler) finalize(ctx context.Context, c client.Client, st *appsv1alpha1.Studio) error {
 	if !controllerutil.ContainsFinalizer(st, appsv1alpha1.StudioFinalizer) {
 		return nil
 	}
-	for _, svc := range services(st) {
+	for _, svc := range r.services(st) {
 		if err := deleteInstance(ctx, c, st, svc.instance); err != nil {
 			return fmt.Errorf("deleting the %s Instance %s: %w", svc.name, svc.instance, err)
 		}

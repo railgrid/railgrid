@@ -107,6 +107,8 @@ func sharedSource(name string) []string {
 	if name == "agents" {
 		// The blob store it opens, under its own prefix.
 		dirs = append(dirs, filepath.Join(addonDir("ai"), "assistant", "blobs"))
+		// Where the Studio's services are, of the apps module it embeds.
+		dirs = append(dirs, filepath.Join(addonDir("apps"), "backend"))
 	}
 	return dirs
 }

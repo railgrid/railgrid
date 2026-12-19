@@ -37,6 +37,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/stream"
 	assistanttitle "github.com/railgrid/railgrid/pkg/addons/ai/assistant/title"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/verbs"
+	appsbackend "github.com/railgrid/railgrid/pkg/addons/apps/backend"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -66,6 +67,9 @@ type Options struct {
 	// harness finds its agent's self-configuration tools (the add-on's mcp
 	// resource). Empty gives a harness none.
 	HubExternalURL string
+	// Backends are where the Studio's search and browser are
+	// (apps/backend): the zero value is the workspace's own Instances.
+	Backends appsbackend.Backends
 	// TitleModel builds the chat model queried to name an untitled session
 	// after its first turn; nil uses adk.NewChatModel.
 	TitleModel assistanttitle.ModelFunc
@@ -81,6 +85,7 @@ type Adapter struct {
 	runtimes    map[string]runtime.Runtime
 	addons      *addonEndpoints
 	fetchClient *http.Client
+	backends    appsbackend.Backends
 	verbs       http.Handler
 	hubURL      string
 	titleModel  assistanttitle.ModelFunc
@@ -106,6 +111,7 @@ func New(opts Options) (*Adapter, error) {
 		hooks:         opts.Hooks,
 		runtimes:      opts.Runtimes,
 		fetchClient:   opts.FetchClient,
+		backends:      opts.Backends,
 		hubURL:        strings.TrimRight(strings.TrimSpace(opts.HubExternalURL), "/"),
 		titleModel:    opts.TitleModel,
 		titleCtx:      titleCtx,

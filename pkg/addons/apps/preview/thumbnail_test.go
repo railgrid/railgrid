@@ -34,6 +34,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/backend"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
@@ -144,7 +145,7 @@ func TestPreviewTargetAndThumbnailOptions(t *testing.T) {
 			Resource:     "instances",
 			ResourceName: "cat-club-dev",
 		},
-	})
+	}, backend.Backend{})
 	call := verbs.Call{Workspace: verbs.Workspace{Config: &rest.Config{Host: infra.URL}}}
 
 	target, err := opts.Preview(context.Background(), call, p)

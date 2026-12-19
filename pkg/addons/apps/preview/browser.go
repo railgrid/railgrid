@@ -15,15 +15,14 @@ limitations under the License.
 */
 
 // Package preview captures project card thumbnails from a project's running
-// development preview through the workspace's shared Playwright MCP browser
-// Instance (apps-browser).
+// development preview through the Studio's Playwright MCP browser
+// (apps/backend).
 package preview
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"sync"
 
@@ -31,6 +30,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/backend"
 )
 
 const (
@@ -40,20 +40,15 @@ const (
 
 var errBrowserUnavailable = errors.New("no shared browser is ready in this workspace")
 
-func endpoint(config *rest.Config) string {
-	return strings.TrimSuffix(config.Host, "/") + "/apis/infrastructure.railgrid.ai/v1alpha1/instances/" +
-		url.PathEscape(appsv1alpha1.BrowserInstanceName) + "/proxy"
-}
-
 type session struct {
 	mcp *mcp.ClientSession
 }
 
-func connect(ctx context.Context, config *rest.Config) (*session, error) {
+func connect(ctx context.Context, browser backend.Backend, config *rest.Config) (*session, error) {
 	if config == nil {
 		return nil, errors.New("preview browser: no client config")
 	}
-	httpClient, err := rest.HTTPClientFor(config)
+	httpClient, err := browser.HTTPClient(config)
 	if err != nil {
 		return nil, fmt.Errorf("preview browser: %w", err)
 	}
@@ -64,7 +59,7 @@ func connect(ctx context.Context, config *rest.Config) (*session, error) {
 		Capabilities: &mcp.ClientCapabilities{},
 	})
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint: endpoint(config), HTTPClient: httpClient, DisableStandaloneSSE: true,
+		Endpoint: browser.Endpoint(config, appsv1alpha1.BrowserInstanceName), HTTPClient: httpClient, DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errBrowserUnavailable, err)
@@ -108,15 +103,15 @@ func (s *session) call(ctx context.Context, name string, args map[string]any) (c
 	return out, nil
 }
 
-// locks serializes thumbnail captures on one workspace's browser so its single
-// Chromium is not asked for two navigations at once.
-var locks sync.Map // endpoint -> chan struct{}
+// locks serializes a workspace's thumbnail captures, so that its projects
+// take their pictures one at a time whichever browser takes them.
+var locks sync.Map // workspace address -> chan struct{}
 
 func lock(ctx context.Context, config *rest.Config) (func(), error) {
 	if config == nil {
 		return nil, errors.New("preview browser: no client config")
 	}
-	actual, _ := locks.LoadOrStore(endpoint(config), make(chan struct{}, 1))
+	actual, _ := locks.LoadOrStore(strings.TrimSuffix(config.Host, "/"), make(chan struct{}, 1))
 	gate := actual.(chan struct{})
 	select {
 	case gate <- struct{}{}:

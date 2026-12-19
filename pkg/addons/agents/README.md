@@ -771,6 +771,7 @@ server's pod reaches too.
 | `PORT` | what kcp forwards to (8089) |
 | `AGENTS_DATABASE_URL` | Postgres; empty keeps everything in memory |
 | `AGENTS_PUBLIC_ADDR`, `AGENTS_PUBLIC_URL` | the public listener, and the address it is reached at from outside |
+| `RAILGRID_AGENTS_STUDIO_SEARCH_URL`, `RAILGRID_AGENTS_STUDIO_BROWSER_URL` | a SearXNG and the MCP endpoint of a Playwright MCP browser the operator runs; each also takes a bearer token in `..._SEARCH_TOKEN` / `..._BROWSER_TOKEN` if it asks for one. Unset, every Studio runs that service as an Instance of its own (`pkg/addons/apps/backend`) |
 | `AGENTS_MCP_APP_APPROVED_DIGESTS` | the MCP App HTML an operator reviewed, by ToolConnection and SHA-256 ([MCP App views](#mcp-app-views)); empty shows none |
 | `AGENTS_INBOUND_KEY` | the key of the public URLs' tokens; default derived from the kubeconfig |
 | `RAILGRID_AGENTS_TLS_CERT_FILE`, `_KEY_FILE` | TLS for what kcp forwards |

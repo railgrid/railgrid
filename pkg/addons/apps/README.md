@@ -26,7 +26,8 @@ through their APIs:
 | `apis/v1alpha1/` | the API: `Project` and `Studio` |
 | `sdk/` | the Node SDKs (`@railgrid/auth-node`, `@railgrid/actions-node`) installed by generated apps |
 | `controllers/` | the reconcilers embedded by `agents`: `project/` (Instances, Repository, pull credentials, the actions token, teardown), `development/` (syncing working copies), `studio/` (shared services, default model), and `thumbnail/` (project card thumbnails) |
-| `preview/` | headless browser thumbnail capture via the workspace's shared Playwright MCP Instance (`apps-browser`) |
+| `backend/` | where the Studio's search and browser are: the workspace's Instances (`apps-search`, `apps-browser`), or endpoints the operator provides (`RAILGRID_AGENTS_STUDIO_SEARCH_URL`, `RAILGRID_AGENTS_STUDIO_BROWSER_URL`) |
+| `preview/` | headless browser thumbnail capture via the Studio's browser |
 | `virtual-workspaces/apps/verbs/` | what every verb is served through: the table, the workspace a verb acts in as the add-on, and the wire |
 | `virtual-workspaces/apps/development/` | the development sandbox and preview: `sync-development`, `restart-development`, `development-exec`, `development-logs`, `development-status`, `authorize-development-preview`, `preview` |
 | `virtual-workspaces/apps/release/` | releases and promotion: `releases`, `promotion`, `promote` |
@@ -117,7 +118,7 @@ reads: the stored one, and `refreshing` while the preview has synced a later
 revision of the working copy. The thumbnail reconciler (`controllers/thumbnail`)
 takes the picture of the revision every development component serves when the
 Project's preview checkpoint moves past the stored one. The screenshot is taken
-by the shared browser (`preview.CaptureThumbnail`). A capture that fails is
+by the Studio's browser (`preview.CaptureThumbnail`). A capture that fails is
 recorded in `status.thumbnail` and retried a few times, backing off; then the
 view stops reporting it refreshing until the next revision.
 

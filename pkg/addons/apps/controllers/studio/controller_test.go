@@ -35,6 +35,7 @@ import (
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/backend"
 	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
 )
 
@@ -71,7 +72,12 @@ func (e engaged) GetClient() client.Client { return e.client }
 
 func (w *workspace) reconcile(t *testing.T) {
 	t.Helper()
-	r := &Reconciler{clusters: w}
+	w.reconcileWith(t, backend.Backends{})
+}
+
+func (w *workspace) reconcileWith(t *testing.T, backends backend.Backends) {
+	t.Helper()
+	r := &Reconciler{clusters: w, Backends: backends}
 	if _, err := r.Reconcile(t.Context(), mcreconcile.Request{ClusterName: testCluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: appsv1alpha1.StudioName}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -212,6 +218,63 @@ func TestReconcileDisablesAService(t *testing.T) {
 	}
 	if st := w.studio(t); st.Status.Search.Phase != appsv1alpha1.StudioServiceDisabled {
 		t.Errorf("search status %+v", st.Status.Search)
+	}
+}
+
+// A service the operator provides needs no Instance: the Studio runs none,
+// deletes the one it ran before, and reports the service Ready. The other
+// service is not affected, and turning a provided one off still does.
+func TestReconcileProvidedBrowser(t *testing.T) {
+	provided, err := backend.Provided(backend.EnvBrowserURL, backend.EnvBrowserToken, "http://browser.example:8931/mcp", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backends := backend.Backends{Browser: provided}
+	old := studioInstance(appsv1alpha1.BrowserInstanceName, "browser", "small")
+	w := newWorkspace(newStudio(appsv1alpha1.StudioSpec{}), old)
+	w.reconcileWith(t, backends)
+	if _, err := w.instance(t, appsv1alpha1.BrowserInstanceName); !apierrors.IsNotFound(err) {
+		t.Errorf("the browser Instance of a provided browser: %v", err)
+	}
+	if _, err := w.instance(t, appsv1alpha1.SearchInstanceName); err != nil {
+		t.Errorf("the search Instance: %v", err)
+	}
+	st := w.studio(t)
+	if got := st.Status.Browser; got == nil || got.Phase != appsv1alpha1.StudioServiceReady || got.Instance != "" {
+		t.Errorf("browser status %+v", got)
+	}
+
+	st.Spec.Browser.Disabled = true
+	if err := w.client.Update(t.Context(), st); err != nil {
+		t.Fatal(err)
+	}
+	w.reconcileWith(t, backends)
+	if got := w.studio(t).Status.Browser; got.Phase != appsv1alpha1.StudioServiceDisabled {
+		t.Errorf("browser status of a disabled service %+v", got)
+	}
+}
+
+// With both services provided the Studio creates nothing through the
+// infrastructure add-on, and is Ready.
+func TestReconcileProvidedServices(t *testing.T) {
+	search, err := backend.Provided(backend.EnvSearchURL, backend.EnvSearchToken, "http://search.example:8080", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser, err := backend.Provided(backend.EnvBrowserURL, backend.EnvBrowserToken, "http://browser.example:8931/mcp", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newWorkspace(newStudio(appsv1alpha1.StudioSpec{}), studioInstance(appsv1alpha1.SearchInstanceName, "searxng", "small"))
+	w.reconcileWith(t, backend.Backends{Search: search, Browser: browser})
+	for _, name := range []string{appsv1alpha1.SearchInstanceName, appsv1alpha1.BrowserInstanceName} {
+		if _, err := w.instance(t, name); !apierrors.IsNotFound(err) {
+			t.Errorf("Instance %s of a provided service: %v", name, err)
+		}
+	}
+	st := w.studio(t)
+	if st.Status.Phase != appsv1alpha1.StudioServiceReady || st.Status.Search.Phase != appsv1alpha1.StudioServiceReady || st.Status.Browser.Phase != appsv1alpha1.StudioServiceReady {
+		t.Errorf("status %+v", st.Status)
 	}
 }
 
