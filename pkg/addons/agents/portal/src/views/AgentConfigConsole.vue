@@ -76,6 +76,10 @@ const {
   backgroundOptions,
   fallbackOptions,
   edgeOptions,
+  selectedEdge,
+  selectedEdgePermissionMode,
+  selectedEdgePath,
+  harnessAutoCapped,
   harnessCredentialOptions,
   workspaceOptions,
   selectedHarness,
@@ -420,11 +424,22 @@ const accessRows = computed(() => {
       description="How freely this agent acts, what it remembers, and how long one turn may run."
     >
       <div class="agents-console-form">
-        <fieldset class="agents-cap-fs" :aria-describedby="harnessStored ? domID('agent-harness-permission-policy') : undefined">
+        <fieldset class="agents-cap-fs" :aria-describedby="backendType === 'harness' ? [domID('agent-harness-permission-policy'), harnessAutoCapped ? domID('agent-harness-auto-capped') : ''].filter(Boolean).join(' ') : undefined">
           <legend>Autonomy</legend>
-          <p v-if="harnessStored" :id="domID('agent-harness-permission-policy')" class="agents-hint" role="status">
-            A coding harness asks its own permission prompts; they wait here as approvals. Autonomy and approval patterns do not apply to it.
+          <p v-if="backendType === 'harness'" :id="domID('agent-harness-permission-policy')" class="agents-hint" role="status">
+            Applies to workspace MCP tools and controls how freely the coding harness acts, up to the edge’s harness permission ceiling<template v-if="selectedEdge"> (currently <code>{{ selectedEdgePermissionMode }}</code> on {{ selectedEdge.spec?.displayName || selectedEdge.metadata.name }})</template>.
           </p>
+          <InlineNotification
+            v-if="harnessAutoCapped"
+            :id="domID('agent-harness-auto-capped')"
+            tone="warning"
+            title="Edge permission ceiling still requires approval"
+          >
+            {{ selectedEdge?.spec?.displayName || selectedEdge?.metadata.name }} is set to <code>acceptEdits</code>, so the coding harness will still prompt before shell commands and other tools even in Auto mode.
+            <template v-if="selectedEdgePath">
+              {{ ' ' }}<a class="k-dashboard-action" :href="edgesPageHref(api.ctx, selectedEdgePath)" @click="followAddonLink(api.ctx, 'edges', selectedEdgePath, $event)">Open edge harness permissions</a>
+            </template>
+          </InlineNotification>
           <div class="agents-radiocards">
             <label v-for="mode in AUTONOMY_MODES" :key="mode.id" class="agents-radiocard k-checkbox-hit" :class="{ sel: mode.id === autonomy }">
               <input class="k-checkbox" v-model="autonomy" type="radio" :name="domID('console-autonomy')" :value="mode.id" />

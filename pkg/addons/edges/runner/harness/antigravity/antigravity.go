@@ -71,12 +71,15 @@ const (
 type PermissionMode string
 
 const (
+	// PermissionDefault keeps ACP in its default mode, prompting on edits and
+	// commands/tools.
+	PermissionDefault PermissionMode = harness.PermissionModeDefault
 	// PermissionAcceptEdits runs with ACP permission prompts forwarded to the
 	// caller when Launch.Permissions is set, or denied when unattended.
-	PermissionAcceptEdits PermissionMode = "acceptEdits"
+	PermissionAcceptEdits PermissionMode = harness.PermissionModeAcceptEdits
 	// PermissionBypass passes --dangerously-skip-permissions to agy acp.
 	// Suitable only when the edge owner opted into bypassPermissions.
-	PermissionBypass PermissionMode = "bypassPermissions"
+	PermissionBypass PermissionMode = harness.PermissionModeBypass
 )
 
 // Host-managed auth states reported on harness.Info.HostAuth.
@@ -148,14 +151,13 @@ func New(cfg Config) harness.Adapter {
 }
 
 func (a *Adapter) permissionMode() (PermissionMode, error) {
-	switch a.cfg.PermissionMode {
-	case "", PermissionAcceptEdits:
-		return PermissionAcceptEdits, nil
-	case PermissionBypass:
-		return PermissionBypass, nil
-	default:
-		return "", fmt.Errorf("unsupported Antigravity permission mode %q (use %s or %s)", a.cfg.PermissionMode, PermissionAcceptEdits, PermissionBypass)
-	}
+	mode, err := harness.ResolvePermissionMode("Antigravity", string(a.cfg.PermissionMode), "")
+	return PermissionMode(mode), err
+}
+
+func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode, error) {
+	mode, err := harness.ResolvePermissionMode("Antigravity", string(a.cfg.PermissionMode), launch.PermissionMode)
+	return PermissionMode(mode), err
 }
 
 // Probe checks the agy binary, its version, ACP initialize handshake, and
@@ -380,7 +382,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err := a.validateWorkdir(launch.Workdir); err != nil {
 		return result, err
 	}
-	mode, err := a.permissionMode()
+	mode, err := a.effectivePermissionMode(launch)
 	if err != nil {
 		return result, err
 	}
@@ -541,9 +543,18 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return state.errorResult(detailed), true, detailed
 	}
 
-	if mode == PermissionAcceptEdits && sessionSupportsAcceptEdits(sessionResp.Result) {
-		if res, stop, err := setConfigOption("mode", "accept-edits"); stop {
-			return res, err
+	switch mode {
+	case PermissionAcceptEdits:
+		if sessionSupportsMode(sessionResp.Result, "accept-edits") {
+			if res, stop, err := setConfigOption("mode", "accept-edits"); stop {
+				return res, err
+			}
+		}
+	case PermissionDefault:
+		if sessionSupportsMode(sessionResp.Result, "default") {
+			if res, stop, err := setConfigOption("mode", "default"); stop {
+				return res, err
+			}
 		}
 	}
 
@@ -973,7 +984,7 @@ func (a *Adapter) validateWorkdir(workdir string) error {
 
 var errWorkdirRejected = errors.New("antigravity launch workdir is not a managed task checkout")
 
-func sessionSupportsAcceptEdits(raw json.RawMessage) bool {
+func sessionSupportsMode(raw json.RawMessage, want string) bool {
 	if len(raw) == 0 {
 		return false
 	}
@@ -998,7 +1009,7 @@ func sessionSupportsAcceptEdits(raw json.RawMessage) bool {
 			if slices.ContainsFunc(opt.Options, func(o struct {
 				Value string `json:"value"`
 			}) bool {
-				return o.Value == "accept-edits"
+				return o.Value == want
 			}) {
 				return true
 			}
@@ -1008,7 +1019,7 @@ func sessionSupportsAcceptEdits(raw json.RawMessage) bool {
 		return slices.ContainsFunc(resp.Modes.AvailableModes, func(m struct {
 			ID string `json:"id"`
 		}) bool {
-			return m.ID == "accept-edits"
+			return m.ID == want
 		})
 	}
 	return false

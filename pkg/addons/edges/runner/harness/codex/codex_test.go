@@ -849,4 +849,40 @@ func TestPermissionModeApprovalPolicy(t *testing.T) {
 	}, nil); err == nil || !strings.Contains(err.Error(), "permission mode") {
 		t.Fatalf("expected Run to reject invalid permission mode, got %v", err)
 	}
+
+	t.Run("per-launch lowering and ceiling", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			ceiling   PermissionMode
+			requested string
+			want      string
+		}{
+			{"bypass + empty", PermissionBypass, "", "never"},
+			{"bypass + bypass", PermissionBypass, string(PermissionBypass), "never"},
+			{"bypass + acceptEdits", PermissionBypass, string(PermissionAcceptEdits), "on-request"},
+			{"bypass + default", PermissionBypass, string(PermissionDefault), "on-request"},
+			{"acceptEdits + bypass capped", PermissionAcceptEdits, string(PermissionBypass), "on-request"},
+			{"acceptEdits + default", PermissionAcceptEdits, string(PermissionDefault), "on-request"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a := &Adapter{cfg: Config{PermissionMode: tc.ceiling}}
+				l := harness.Launch{Workdir: "/tmp/wt", SessionID: "sess-1", Instructions: "hello", PermissionMode: tc.requested}
+				for fn, params := range map[string]map[string]any{
+					"threadStart":  a.threadStartParams(l),
+					"threadResume": a.threadResumeParams(l),
+					"turnStart":    a.turnStartParams(l, "sess-1"),
+				} {
+					if got := params["approvalPolicy"]; got != tc.want {
+						t.Fatalf("%s approvalPolicy = %v, want %q", fn, got, tc.want)
+					}
+				}
+			})
+		}
+		good := New(Config{Binary: bin, Home: t.TempDir(), PermissionMode: PermissionBypass})
+		if _, err := good.Run(context.Background(), harness.Launch{
+			AttemptID: "a-bad-launch-mode", Workdir: t.TempDir(), Instructions: "hi", Credential: testCredential(), PermissionMode: "yolo",
+		}, nil); err == nil || !strings.Contains(err.Error(), "permission mode") {
+			t.Fatalf("expected Run to reject invalid launch permission mode, got %v", err)
+		}
+	})
 }

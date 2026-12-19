@@ -91,10 +91,10 @@ async function setPermissionMode(next: HarnessPermissionMode) {
   if (!current || deleting.value || permissionBusy.value || permissionMode.value === next) return
   if (next === 'bypassPermissions') {
     const confirmed = await confirmDialog({
-      title: 'Auto-approve all tool calls on this edge?',
-      message: 'Coding harnesses on this machine will run shell commands and other tools without asking for approval. Only enable this on machines you treat as a sandbox. Running harness runners will restart to apply the change.',
+      title: 'Allow auto-approved tool calls on this edge?',
+      message: 'Agents in Auto mode on this machine will run shell commands and other tools without asking for approval (agents in Ask or Suggest mode still prompt). Only enable this on machines you treat as a sandbox. Running harness runners will restart to apply the change.',
       danger: true,
-      confirmLabel: 'Enable auto-approve',
+      confirmLabel: 'Allow auto-approve',
     })
     if (!confirmed || deleting.value || permissionBusy.value || edge.value?.uid !== current.uid) return
   }
@@ -111,7 +111,7 @@ async function setPermissionMode(next: HarnessPermissionMode) {
     toast(
       'info',
       next === 'bypassPermissions'
-        ? 'Harness auto-approve enabled on this edge. Runners will restart.'
+        ? 'Harness auto-approve ceiling enabled on this edge. Runners will restart.'
         : 'Harness approvals restored to default (acceptEdits) on this edge.',
     )
     await read.refresh()
@@ -416,46 +416,71 @@ const yaml = computed(() => {
                   </div>
                 </details>
 
-                <!-- Harness permissions: machine-wide ceiling (acceptEdits vs bypassPermissions). -->
-                <details v-if="showHarnessPermissions" class="k-resource-technical" :open="permissionMode === 'bypassPermissions'">
-                  <summary class="k-resource-technical__summary">
-                    <span class="k-resource-technical__summary-copy">
-                      <span class="k-resource-technical__summary-label">Harness permissions</span>
-                      <span class="k-resource-technical__summary-context">
-                        {{ permissionMode === 'bypassPermissions' ? 'Auto-approve all tools (bypassPermissions)' : 'Ask before commands (acceptEdits)' }}
+                <p v-else-if="kind === 'mac' && edge.connected" class="muted" style="margin: 0;">
+                  Connected over the outbound tunnel. Enable Remote Login on this Mac to open a terminal here.
+                </p>
+              </div>
+            </ResourceSectionCard>
+
+            <ResourceSectionCard
+              v-if="edge && (showHarnessPermissions || showAntigravityHostAuth)"
+              id="edge-harnesses"
+              eyebrow="Harnesses"
+              title="Coding harnesses"
+              description="Permission ceiling and host login for Claude Code, Codex, and Antigravity on this machine."
+            >
+              <template v-if="showHarnessPermissions" #actions>
+                <StatusBadge
+                  :status="permissionMode === 'bypassPermissions' ? 'Auto-approve allowed' : 'Ask before commands'"
+                  :tone="permissionMode === 'bypassPermissions' ? 'warning' : 'success'"
+                />
+              </template>
+
+              <div class="edge-connectivity-content">
+                <!-- Harness permissions: always-visible machine-wide ceiling (acceptEdits vs bypassPermissions). -->
+                <div v-if="showHarnessPermissions" class="edge-permission-section">
+                  <fieldset class="types" :aria-busy="permissionBusy ? 'true' : undefined">
+                    <legend class="lbl">Harness permission ceiling</legend>
+                    <button
+                      type="button"
+                      class="type"
+                      :class="{ sel: permissionMode === 'acceptEdits' }"
+                      :aria-pressed="permissionMode === 'acceptEdits'"
+                      :disabled="deleting || permissionBusy"
+                      @click="setPermissionMode('acceptEdits')"
+                    >
+                      <span>
+                        <b>Ask before commands (<span class="mono">acceptEdits</span>)</b>
+                        <small>Default ceiling. File edits in the workspace run automatically; commands and other tools prompt, even for agents in Auto mode.</small>
                       </span>
-                    </span>
-                    <ChevronDown class="k-resource-technical__chevron" :size="16" aria-hidden="true" />
-                  </summary>
-                  <div class="k-resource-technical__body edge-disclosure__body">
-                    <div class="edge-connect-actions">
-                      <StatusBadge
-                        :status="permissionMode === 'bypassPermissions' ? 'Bypass permissions' : 'Ask before commands'"
-                        :tone="permissionMode === 'bypassPermissions' ? 'warning' : 'success'"
-                      />
-                      <button
-                        type="button"
-                        class="k-btn k-btn--ghost"
-                        :disabled="deleting || permissionBusy"
-                        @click="setPermissionMode(permissionMode === 'bypassPermissions' ? 'acceptEdits' : 'bypassPermissions')"
-                      >
-                        <Loader2 v-if="permissionBusy" :size="14" class="k-spin" aria-hidden="true" />
-                        {{ permissionMode === 'bypassPermissions' ? 'Require approval (default)' : 'Auto-approve all tools' }}
-                      </button>
-                    </div>
-                    <InlineNotification v-if="permissionError" tone="error" :message="permissionError" />
-                    <InlineNotification
-                      v-if="permissionMode === 'bypassPermissions'"
-                      tone="warning"
-                      title="Auto-approve enabled"
-                      message="Harnesses on this edge execute commands and tools without prompting. Only the runner account and working directory isolate turns."
-                    />
-                    <p class="muted">
-                      Controls the maximum tool permissions for coding harnesses on this edge (Claude Code, Codex, and
-                      Antigravity). Changing it restarts active harness runners automatically.
-                    </p>
-                  </div>
-                </details>
+                    </button>
+                    <button
+                      type="button"
+                      class="type"
+                      :class="{ sel: permissionMode === 'bypassPermissions' }"
+                      :aria-pressed="permissionMode === 'bypassPermissions'"
+                      :disabled="deleting || permissionBusy"
+                      @click="setPermissionMode('bypassPermissions')"
+                    >
+                      <span>
+                        <b>Allow auto-approve (<span class="mono">bypassPermissions</span>)</b>
+                        <small>Raises the ceiling so agents in Auto mode run tools without prompting. Agents in Ask or Suggest mode still prompt.</small>
+                      </span>
+                    </button>
+                  </fieldset>
+                  <InlineNotification v-if="permissionError" tone="error" :message="permissionError" />
+                  <InlineNotification
+                    v-if="permissionMode === 'bypassPermissions'"
+                    tone="warning"
+                    title="Auto-approve ceiling enabled"
+                    message="Agents in Auto mode on this edge can run commands and tools without prompting (Ask and Suggest agents still prompt). Only the runner account and working directory isolate turns."
+                  />
+                  <p class="muted edge-permission-hint">
+                    <Loader2 v-if="permissionBusy" :size="14" class="k-spin" aria-hidden="true" />
+                    <span v-if="permissionBusy">Updating permission ceiling…</span>
+                    <span v-else>Changing the ceiling restarts active harness runners automatically.</span>
+                  </p>
+                </div>
 
                 <!-- Antigravity host login: opt-in per edge + CLI sign-in command. -->
                 <details v-if="showAntigravityHostAuth" class="k-resource-technical" :open="antigravityHostAuthEnabled">

@@ -1045,6 +1045,7 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 		ReasoningEffort: attempt.Start.ReasoningEffort,
 		Credential:      credential,
 		InputFiles:      inputFiles,
+		PermissionMode:  attempt.Start.PermissionMode,
 		RegisterProcessScope: func(reference string) error {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -1933,6 +1934,9 @@ func validateStartRequest(request runner.StartRequest) error {
 	}
 	if request.Limits.MaxDurationSeconds < 0 || request.Limits.MaxOutputBytes < 0 || request.Limits.MaxTurns < 0 {
 		return errors.New("execution limits cannot be negative")
+	}
+	if !harness.ValidPermissionMode(request.PermissionMode) {
+		return fmt.Errorf("permissionMode %q is invalid (use %s, %s, or %s)", request.PermissionMode, harness.PermissionModeDefault, harness.PermissionModeAcceptEdits, harness.PermissionModeBypass)
 	}
 	return nil
 }

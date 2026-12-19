@@ -153,7 +153,15 @@ func runFakeAgy(args []string) int {
 				sid = "foreign-sess-999"
 			}
 			sessionID = sid
-			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessionId": sessionID}})
+			result := map[string]any{"sessionId": sessionID}
+			if scenario == "accept-edits" {
+				result["configOptions"] = []map[string]any{{
+					"id":           "mode",
+					"currentValue": "accept-edits",
+					"options":      []map[string]any{{"value": "default"}, {"value": "accept-edits"}},
+				}}
+			}
+			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 		case "session/set_config_option":
 			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
 		case "session/prompt":
@@ -926,6 +934,63 @@ func TestIteration1RegressionFixes(t *testing.T) {
 		rawReqs, _ := os.ReadFile(filepath.Join(stateDir, "requests.json"))
 		if !strings.Contains(string(rawReqs), `"configId":"mode"`) || !strings.Contains(string(rawReqs), `"value":"accept-edits"`) {
 			t.Fatalf("requests missing accept-edits mode config option: %s", rawReqs)
+		}
+	})
+
+	t.Run("per-launch permission mode lowering and ceiling", func(t *testing.T) {
+		tests := []struct {
+			name          string
+			ceiling       PermissionMode
+			requested     string
+			sessionID     string
+			wantSkipFlag  bool
+			wantModeValue string
+		}{
+			{"bypass + empty keeps bypass", PermissionBypass, "", "", true, ""},
+			{"bypass + bypass keeps bypass", PermissionBypass, string(PermissionBypass), "", true, ""},
+			{"bypass + acceptEdits lowers to accept-edits", PermissionBypass, string(PermissionAcceptEdits), "", false, "accept-edits"},
+			{"bypass + default resets to default", PermissionBypass, string(PermissionDefault), "sess-1", false, "default"},
+			{"acceptEdits + bypass capped at accept-edits", PermissionAcceptEdits, string(PermissionBypass), "", false, "accept-edits"},
+			{"acceptEdits + default resets to default", PermissionAcceptEdits, string(PermissionDefault), "sess-1", false, "default"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				bin, stateDir := fakeAgyBinary(t, "accept-edits")
+				res, err := New(Config{Binary: bin, Home: t.TempDir(), PermissionMode: tc.ceiling}).Run(context.Background(), harness.Launch{
+					AttemptID:      "pm-1",
+					Workdir:        t.TempDir(),
+					SessionID:      tc.sessionID,
+					Instructions:   "hi",
+					Credential:     harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+					PermissionMode: tc.requested,
+				}, nil)
+				if err != nil || res.Phase != "completed" {
+					t.Fatalf("res=%+v err=%v", res, err)
+				}
+				rawArgs, _ := os.ReadFile(filepath.Join(stateDir, "args.json"))
+				if got := strings.Contains(string(rawArgs), `"--dangerously-skip-permissions"`); got != tc.wantSkipFlag {
+					t.Errorf("args %s skip flag = %v, want %v", rawArgs, got, tc.wantSkipFlag)
+				}
+				rawReqs, _ := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+				gotAccept := strings.Contains(string(rawReqs), `"configId":"mode"`) && strings.Contains(string(rawReqs), `"value":"accept-edits"`)
+				gotDefault := strings.Contains(string(rawReqs), `"configId":"mode"`) && strings.Contains(string(rawReqs), `"value":"default"`)
+				if gotAccept != (tc.wantModeValue == "accept-edits") {
+					t.Errorf("requests %s accept-edits = %v, want %v", rawReqs, gotAccept, tc.wantModeValue == "accept-edits")
+				}
+				if gotDefault != (tc.wantModeValue == "default") {
+					t.Errorf("requests %s default = %v, want %v", rawReqs, gotDefault, tc.wantModeValue == "default")
+				}
+			})
+		}
+		bin, _ := fakeAgyBinary(t, "accept-edits")
+		if _, err := New(Config{Binary: bin, Home: t.TempDir(), PermissionMode: PermissionBypass}).Run(context.Background(), harness.Launch{
+			AttemptID:      "pm-bad",
+			Workdir:        t.TempDir(),
+			Instructions:   "hi",
+			Credential:     harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
+			PermissionMode: "yolo",
+		}, nil); err == nil || !strings.Contains(err.Error(), "permission mode") {
+			t.Fatalf("expected invalid launch permission mode error, got %v", err)
 		}
 	})
 

@@ -91,14 +91,18 @@ var versionPattern = regexp.MustCompile(`(?:codex-cli\s+)?v?([0-9]+\.[0-9]+\.[0-
 type PermissionMode string
 
 const (
+	// PermissionDefault requests prompts for edits and commands/tools. Codex CLI
+	// only exposes "on-request" and "never" approval policies ("untrusted" was
+	// removed), so Codex maps both default and acceptEdits to "on-request".
+	PermissionDefault PermissionMode = harness.PermissionModeDefault
 	// PermissionAcceptEdits runs with Codex's on-request approval policy,
 	// forwarding approval prompts when Launch.Permissions is set or denying
 	// them when unattended.
-	PermissionAcceptEdits PermissionMode = "acceptEdits"
+	PermissionAcceptEdits PermissionMode = harness.PermissionModeAcceptEdits
 	// PermissionBypass runs with Codex's "never" approval policy so tool
 	// calls run without prompting. Suitable only when the edge owner opted
 	// into bypassPermissions.
-	PermissionBypass PermissionMode = "bypassPermissions"
+	PermissionBypass PermissionMode = harness.PermissionModeBypass
 )
 
 // Config selects the Codex executable and its isolated worker home.
@@ -268,7 +272,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err := validateLaunch(launch); err != nil {
 		return result, err
 	}
-	if _, err := a.permissionMode(); err != nil {
+	if _, err := a.effectivePermissionMode(launch); err != nil {
 		return result, err
 	}
 	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
@@ -526,18 +530,20 @@ func normalizeContextError(ctx context.Context, err error) error {
 }
 
 func (a *Adapter) permissionMode() (PermissionMode, error) {
-	switch a.cfg.PermissionMode {
-	case "", PermissionAcceptEdits:
-		return PermissionAcceptEdits, nil
-	case PermissionBypass:
-		return PermissionBypass, nil
-	default:
-		return "", fmt.Errorf("unsupported Codex permission mode %q (use %s or %s)", a.cfg.PermissionMode, PermissionAcceptEdits, PermissionBypass)
-	}
+	mode, err := harness.ResolvePermissionMode("Codex", string(a.cfg.PermissionMode), "")
+	return PermissionMode(mode), err
 }
 
-func (a *Adapter) approvalPolicy() string {
-	if mode, _ := a.permissionMode(); mode == PermissionBypass {
+func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode, error) {
+	mode, err := harness.ResolvePermissionMode("Codex", string(a.cfg.PermissionMode), launch.PermissionMode)
+	return PermissionMode(mode), err
+}
+
+// approvalPolicyFor returns Codex's approvalPolicy for launch. Codex CLI only
+// supports "on-request" and "never" ("untrusted" was removed), so default and
+// acceptEdits both use "on-request", the strictest policy Codex offers.
+func (a *Adapter) approvalPolicyFor(launch harness.Launch) string {
+	if mode, _ := a.effectivePermissionMode(launch); mode == PermissionBypass {
 		return "never"
 	}
 	return "on-request"
@@ -545,7 +551,7 @@ func (a *Adapter) approvalPolicy() string {
 
 func (a *Adapter) threadStartParams(launch harness.Launch) map[string]any {
 	params := map[string]any{
-		"approvalPolicy": a.approvalPolicy(),
+		"approvalPolicy": a.approvalPolicyFor(launch),
 		"cwd":            launch.Workdir,
 		"sandbox":        a.sandboxMode(),
 	}
@@ -557,7 +563,7 @@ func (a *Adapter) threadStartParams(launch harness.Launch) map[string]any {
 
 func (a *Adapter) threadResumeParams(launch harness.Launch) map[string]any {
 	params := map[string]any{
-		"approvalPolicy": a.approvalPolicy(),
+		"approvalPolicy": a.approvalPolicyFor(launch),
 		"cwd":            launch.Workdir,
 		"sandbox":        a.sandboxMode(),
 		"threadId":       launch.SessionID,
@@ -570,7 +576,7 @@ func (a *Adapter) threadResumeParams(launch harness.Launch) map[string]any {
 
 func (a *Adapter) turnStartParams(launch harness.Launch, sessionID string) map[string]any {
 	params := map[string]any{
-		"approvalPolicy": a.approvalPolicy(),
+		"approvalPolicy": a.approvalPolicyFor(launch),
 		"cwd":            launch.Workdir,
 		"input": []map[string]string{{
 			"type": "text",

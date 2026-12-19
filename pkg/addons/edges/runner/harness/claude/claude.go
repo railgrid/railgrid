@@ -189,24 +189,28 @@ type Config struct {
 type PermissionMode string
 
 const (
+	// PermissionDefault prompts on edits and commands/tools.
+	PermissionDefault PermissionMode = harness.PermissionModeDefault
 	// PermissionAcceptEdits auto-approves file edits within the working
 	// directory; anything else that would prompt is denied.
-	PermissionAcceptEdits PermissionMode = "acceptEdits"
+	PermissionAcceptEdits PermissionMode = harness.PermissionModeAcceptEdits
 	// PermissionBypass approves every tool call. The dedicated runner account
 	// and the worktree are then the only isolation; Claude Code documents it
 	// as suitable only for sandboxes.
-	PermissionBypass PermissionMode = "bypassPermissions"
+	PermissionBypass PermissionMode = harness.PermissionModeBypass
 )
 
 // permissionMode resolves the configured mode, validating it.
 func (a *Adapter) permissionMode() (PermissionMode, error) {
-	switch a.cfg.PermissionMode {
-	case "", PermissionAcceptEdits:
-		return PermissionAcceptEdits, nil
-	case PermissionBypass:
-		return PermissionBypass, nil
-	}
-	return "", fmt.Errorf("unsupported Claude Code permission mode %q (use %s or %s)", a.cfg.PermissionMode, PermissionAcceptEdits, PermissionBypass)
+	mode, err := harness.ResolvePermissionMode("Claude Code", string(a.cfg.PermissionMode), "")
+	return PermissionMode(mode), err
+}
+
+// effectivePermissionMode resolves the mode for launch, capped at the edge's
+// configured ceiling. An empty launch.PermissionMode keeps the ceiling.
+func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode, error) {
+	mode, err := harness.ResolvePermissionMode("Claude Code", string(a.cfg.PermissionMode), launch.PermissionMode)
+	return PermissionMode(mode), err
 }
 
 // Adapter is the Claude Code implementation of harness.Adapter.
@@ -295,7 +299,8 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err := a.validateWorkdir(launch.Workdir); err != nil {
 		return result, err
 	}
-	if _, err := a.permissionMode(); err != nil {
+	mode, err := a.effectivePermissionMode(launch)
+	if err != nil {
 		return result, err
 	}
 	credential, err := credentialFor(launch)
@@ -311,11 +316,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 
 	// The permission server exists only when there is somebody to ask AND the
-	// mode still has something to ask about. Under bypassPermissions nothing
-	// ever prompts, so hosting one would be a port and a secret for a question
-	// that is never asked.
+	// effective mode still has something to ask about. Under bypassPermissions
+	// nothing ever prompts, so hosting one would be a port and a secret for a
+	// question that is never asked.
 	var permissions *permissionServer
-	if mode, _ := a.permissionMode(); launch.Permissions != nil && mode != PermissionBypass {
+	if launch.Permissions != nil && mode != PermissionBypass {
 		permissions, err = startPermissionServer(launch.Permissions, launch.AttemptID)
 		if err != nil {
 			return result, err
@@ -390,7 +395,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 // it. mcpConfig is the document writeMCPConfig wrote, or "" when the launch has
 // no MCP server at all.
 func (a *Adapter) args(launch harness.Launch, permissions *permissionServer, mcpConfig string) []string {
-	mode, _ := a.permissionMode()
+	mode, _ := a.effectivePermissionMode(launch)
 	args := []string{
 		"--print",
 		"--output-format", "stream-json",
@@ -462,10 +467,14 @@ func (a *Adapter) args(launch harness.Launch, permissions *permissionServer, mcp
 		args = append(args, "--model", model)
 	}
 	// One flag per pattern: a pattern may contain spaces ("Bash(git *)"), and
-	// each argv element is passed through unchanged.
-	for _, tool := range a.cfg.AllowedTools {
-		if tool = strings.TrimSpace(tool); tool != "" {
-			args = append(args, "--allowedTools", tool)
+	// each argv element is passed through unchanged. Under default mode, the
+	// caller asked to prompt for every tool call, so edge-level pre-approvals
+	// are omitted.
+	if mode != PermissionDefault {
+		for _, tool := range a.cfg.AllowedTools {
+			if tool = strings.TrimSpace(tool); tool != "" {
+				args = append(args, "--allowedTools", tool)
+			}
 		}
 	}
 	// Only when the document exists: a pattern for a server the child was

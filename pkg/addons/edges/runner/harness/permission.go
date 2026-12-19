@@ -16,7 +16,10 @@ limitations under the License.
 
 package harness
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 // The permission round-trip: how a harness that wants to run something its
 // permission mode does not pre-approve ASKS a human, instead of being denied
@@ -79,4 +82,79 @@ type PermissionVerdict struct {
 // been torn down.
 type PermissionAsker interface {
 	AskPermission(ctx context.Context, request PermissionRequest) (PermissionVerdict, error)
+}
+
+// Ordered per-launch permission modes. An edge configures the machine's ceiling
+// (acceptEdits or bypassPermissions); a caller may request a lower mode for a
+// single launch, never escalate past the ceiling.
+const (
+	// PermissionModeDefault prompts on edits and commands/tools.
+	PermissionModeDefault = "default"
+	// PermissionModeAcceptEdits auto-approves edits inside the workdir and
+	// prompts on commands/tools.
+	PermissionModeAcceptEdits = "acceptEdits"
+	// PermissionModeBypass auto-approves every tool call without prompting.
+	PermissionModeBypass = "bypassPermissions"
+)
+
+// ValidPermissionMode reports whether mode is empty (use the edge ceiling) or
+// one of the supported per-launch permission modes.
+func ValidPermissionMode(mode string) bool {
+	switch mode {
+	case "", PermissionModeDefault, PermissionModeAcceptEdits, PermissionModeBypass:
+		return true
+	default:
+		return false
+	}
+}
+
+func permissionModeRank(mode string) int {
+	switch mode {
+	case PermissionModeBypass:
+		return 2
+	case PermissionModeAcceptEdits:
+		return 1
+	default:
+		// default and any unknown value fail closed to the strictest rank.
+		return 0
+	}
+}
+
+// ResolvePermissionMode validates the edge ceiling (empty, acceptEdits, or
+// bypassPermissions) and the per-launch requested mode (empty, default,
+// acceptEdits, or bypassPermissions), then caps requested at the ceiling.
+func ResolvePermissionMode(harnessName, ceiling, requested string) (string, error) {
+	switch ceiling {
+	case "", PermissionModeAcceptEdits:
+		ceiling = PermissionModeAcceptEdits
+	case PermissionModeBypass:
+	default:
+		return "", fmt.Errorf("unsupported %s permission mode %q (use %s or %s)", harnessName, ceiling, PermissionModeAcceptEdits, PermissionModeBypass)
+	}
+	if !ValidPermissionMode(requested) {
+		return "", fmt.Errorf("unsupported %s launch permission mode %q (use %s, %s, or %s)", harnessName, requested, PermissionModeDefault, PermissionModeAcceptEdits, PermissionModeBypass)
+	}
+	return EffectivePermissionMode(ceiling, requested), nil
+}
+
+// EffectivePermissionMode returns the permission mode a launch should run with,
+// capped by the edge's configured ceiling. An empty requested mode keeps the
+// ceiling; anything stricter than the ceiling lowers the launch to it.
+func EffectivePermissionMode(ceiling, requested string) string {
+	maxMode := PermissionModeAcceptEdits
+	if ceiling == PermissionModeBypass {
+		maxMode = PermissionModeBypass
+	}
+	if requested == "" {
+		return maxMode
+	}
+	if permissionModeRank(requested) < permissionModeRank(maxMode) {
+		switch requested {
+		case PermissionModeAcceptEdits:
+			return PermissionModeAcceptEdits
+		default:
+			return PermissionModeDefault
+		}
+	}
+	return maxMode
 }
