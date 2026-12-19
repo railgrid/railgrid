@@ -89,7 +89,7 @@ import ProviderUsageHint from '../components/ProviderUsageHint.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
 import WorkspaceActionsNav from '../components/WorkspaceActionsNav.vue'
-import { isSessionCreator } from '../threadActions'
+import { buildThreadHref, isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
@@ -109,7 +109,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // pageSkillTags are the skill tags that page wants, sent as the turn's
 // data.skillTags.
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -1604,6 +1604,11 @@ watch(
   },
 )
 
+const activeSessionShareUrl = computed(() => {
+  if (!sessionID.value || activeSessionVisibility.value !== 'shared') return ''
+  return buildThreadHref(props.api.ctx, props.name, sessionID.value)
+})
+
 const visibilityStatePayload = computed(() => ({
   visibility: activeSessionVisibility.value,
   persisted: Boolean(sessionID.value),
@@ -1614,6 +1619,7 @@ const visibilityStatePayload = computed(() => ({
   createdBy: activeSessionCreatedByLabel.value,
   hasAttachments: activeSessionHasAttachments.value,
   error: visibilitySaveError.value,
+  shareUrl: activeSessionShareUrl.value,
 }))
 watch(visibilityStatePayload, state => {
   emit('visibility-state', state)
@@ -2762,6 +2768,7 @@ onBeforeUnmount(() => {
           :side-question-count="sideQuestionCount"
           :has-attachments="activeSessionHasAttachments"
           :error="visibilitySaveError"
+          :share-url="activeSessionShareUrl"
           @select-draft="selectDraftVisibility"
           @share="shareActiveSession"
         />

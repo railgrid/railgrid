@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check, Lock, Share2, Users } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { AlertTriangle, Check, Copy, Lock, Share2, Users } from 'lucide-vue-next'
+import { middleTruncateUrl } from '@portal/portalkit/share'
+import { useClipboardFeedback } from '@portal/portalkit/useClipboardFeedback'
 
 const props = withDefaults(defineProps<{
   visibility: 'private' | 'shared'
@@ -12,6 +14,7 @@ const props = withDefaults(defineProps<{
   sideQuestionCount?: number
   hasAttachments?: boolean
   error?: string
+  shareUrl?: string
 }>(), {
   sessionKey: '',
   busy: false,
@@ -19,6 +22,7 @@ const props = withDefaults(defineProps<{
   sideQuestionCount: 0,
   hasAttachments: false,
   error: '',
+  shareUrl: '',
 })
 
 const emit = defineEmits<{
@@ -26,15 +30,31 @@ const emit = defineEmits<{
   share: []
 }>()
 
+const linkInputId = `agents-thread-share-url-${useId()}`
 const open = ref(false)
 const confirmingShare = ref(false)
+const linkInputFocused = ref(false)
 const rootRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const panelRef = ref<HTMLElement | null>(null)
 const panelStyle = ref<Record<string, string>>({})
 
+const {
+  copy,
+  copiedField,
+  pendingField,
+  errors: clipboardErrors,
+} = useClipboardFeedback(() => [props.shareUrl, props.sessionKey, open.value])
+
 const isShared = computed(() => props.visibility === 'shared')
 const triggerLabel = computed(() => isShared.value ? 'Shared' : 'Private')
+const copiedLink = computed(() => copiedField.value === 'thread-link')
+const copyLinkError = computed(() => clipboardErrors.value['thread-link'] || '')
+const displayShareUrl = computed(() => {
+  if (!props.shareUrl) return ''
+  if (linkInputFocused.value || copyLinkError.value) return props.shareUrl
+  return middleTruncateUrl(props.shareUrl, 24)
+})
 const triggerTitle = computed(() => {
   if (!props.persisted) {
     return isShared.value
@@ -51,7 +71,7 @@ function updatePanelPosition(): void {
   if (!trigger || typeof window === 'undefined') return
   const rect = trigger.getBoundingClientRect()
   const margin = 12
-  const width = Math.min(296, Math.max(220, window.innerWidth - margin * 2))
+  const width = Math.min(320, Math.max(220, window.innerWidth - margin * 2))
   const left = Math.max(margin, Math.min(rect.right - width, window.innerWidth - width - margin))
   const panelHeight = panelRef.value?.offsetHeight ?? 0
   const maxTop = panelHeight > 0 ? Math.max(margin, window.innerHeight - panelHeight - margin) : window.innerHeight - margin
@@ -67,6 +87,7 @@ function updatePanelPosition(): void {
 function close(): void {
   open.value = false
   confirmingShare.value = false
+  linkInputFocused.value = false
 }
 
 function toggle(): void {
@@ -75,6 +96,7 @@ function toggle(): void {
     return
   }
   confirmingShare.value = false
+  linkInputFocused.value = false
   open.value = true
 }
 
@@ -95,6 +117,27 @@ function startShareConfirm(): void {
 function confirmShare(): void {
   if (!props.persisted || isShared.value || !props.canShare || props.busy) return
   emit('share')
+}
+
+function onShareInputFocus(event: Event): void {
+  linkInputFocused.value = true
+  const target = event.target
+  if (typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement) {
+    void nextTick(() => target.select())
+  }
+}
+
+function onShareInputBlur(): void {
+  linkInputFocused.value = false
+}
+
+async function copyShareUrl(): Promise<void> {
+  if (!props.shareUrl || pendingField.value !== null) return
+  await copy(
+    props.shareUrl,
+    'thread-link',
+    'Automatic copy is unavailable. Select the link above and copy manually.',
+  )
 }
 
 function onDocPointerDown(event: PointerEvent): void {
@@ -143,6 +186,7 @@ watch(() => props.persisted, () => {
 })
 
 watch(() => props.sessionKey, () => {
+  linkInputFocused.value = false
   if (open.value) close()
 })
 
@@ -177,8 +221,8 @@ onBeforeUnmount(() => {
       data-testid="thread-visibility-trigger"
       @click="toggle"
     >
-      <Users v-if="isShared" :size="13" :stroke-width="1.85" aria-hidden="true" />
-      <Lock v-else :size="13" :stroke-width="1.85" aria-hidden="true" />
+      <Users v-if="isShared" :size="14" :stroke-width="1.75" aria-hidden="true" />
+      <Lock v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
       <span>{{ triggerLabel }}</span>
     </button>
 
@@ -205,12 +249,12 @@ onBeforeUnmount(() => {
                 data-testid="thread-visibility-option-private"
                 @click="chooseDraft('private')"
               >
-                <Lock :size="14" :stroke-width="1.8" class="agents-visibility-option__icon" aria-hidden="true" />
+                <Lock :size="16" :stroke-width="1.75" class="agents-visibility-option__icon" aria-hidden="true" />
                 <span class="agents-visibility-option__body">
                   <span class="agents-visibility-option__title">Private</span>
                   <span class="agents-visibility-option__desc">Only you can see this thread and its private memory.</span>
                 </span>
-                <Check v-if="!isShared" :size="14" :stroke-width="2" class="agents-visibility-option__check" aria-hidden="true" />
+                <Check v-if="!isShared" :size="15" :stroke-width="2" class="agents-visibility-option__check" aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -221,19 +265,19 @@ onBeforeUnmount(() => {
                 data-testid="thread-visibility-option-shared"
                 @click="chooseDraft('shared')"
               >
-                <Users :size="14" :stroke-width="1.8" class="agents-visibility-option__icon" aria-hidden="true" />
+                <Users :size="16" :stroke-width="1.75" class="agents-visibility-option__icon" aria-hidden="true" />
                 <span class="agents-visibility-option__body">
                   <span class="agents-visibility-option__title">Shared with workspace</span>
                   <span class="agents-visibility-option__desc">Everyone in this workspace can view and reply.</span>
                 </span>
-                <Check v-if="isShared" :size="14" :stroke-width="2" class="agents-visibility-option__check" aria-hidden="true" />
+                <Check v-if="isShared" :size="15" :stroke-width="2" class="agents-visibility-option__check" aria-hidden="true" />
               </button>
             </div>
           </template>
 
           <template v-else-if="!isShared">
             <div class="agents-visibility-popover__head">
-              <Lock :size="14" :stroke-width="1.85" aria-hidden="true" />
+              <Lock :size="16" :stroke-width="1.75" aria-hidden="true" />
               <span class="agents-visibility-popover__title">Private thread</span>
             </div>
             <p class="agents-visibility-popover__desc">
@@ -249,22 +293,23 @@ onBeforeUnmount(() => {
                   data-testid="thread-visibility-share-btn"
                   @click="startShareConfirm"
                 >
-                  <Share2 :size="13" :stroke-width="1.85" aria-hidden="true" />
+                  <Share2 :size="14" :stroke-width="1.75" aria-hidden="true" />
                   <span>Share with workspace</span>
                 </button>
               </div>
-              <div v-else class="agents-visibility-confirm" data-testid="thread-visibility-confirm">
-                <p class="agents-visibility-confirm__note">
-                  Everyone in this workspace will be able to read and reply. Sharing cannot be undone.
-                </p>
-                <p v-if="sideQuestionCount > 0" class="agents-visibility-confirm__extra">
+              <div v-else class="k-share-confirm" data-testid="thread-visibility-confirm">
+                <div class="k-share-confirm__text">
+                  <AlertTriangle :size="15" :stroke-width="1.75" aria-hidden="true" />
+                  <span>Everyone in this workspace will be able to read and reply. Sharing cannot be undone.</span>
+                </div>
+                <p v-if="sideQuestionCount > 0" class="k-share-confirm__extra">
                   {{ sideQuestionCount === 1 ? 'The attached Side Question will also be shared.' : `All ${sideQuestionCount} attached Side Questions will also be shared.` }}
                 </p>
-                <p v-if="hasAttachments" class="agents-visibility-confirm__extra">
+                <p v-if="hasAttachments" class="k-share-confirm__extra">
                   Uploaded file attachments remain accessible only to whoever uploaded them.
                 </p>
                 <p v-if="error" class="agents-visibility-popover__error" role="alert">{{ error }}</p>
-                <div class="agents-visibility-confirm__buttons">
+                <div class="k-share-confirm__actions">
                   <button
                     type="button"
                     class="k-btn k-btn--ghost k-btn--sm"
@@ -289,8 +334,11 @@ onBeforeUnmount(() => {
 
           <template v-else>
             <div class="agents-visibility-popover__head">
-              <Users :size="14" :stroke-width="1.85" aria-hidden="true" />
-              <span class="agents-visibility-popover__title">Shared with workspace</span>
+              <span class="agents-visibility-popover__head-main">
+                <Users :size="16" :stroke-width="1.75" aria-hidden="true" />
+                <span class="agents-visibility-popover__title">Workspace thread</span>
+              </span>
+              <span class="k-share-tag k-share-tag--accent">Shared</span>
             </div>
             <p class="agents-visibility-popover__desc">
               Everyone in this workspace can view and reply to this thread.
@@ -298,6 +346,45 @@ onBeforeUnmount(() => {
             <p v-if="createdBy" class="agents-visibility-popover__meta">
               Started by {{ createdBy }}
             </p>
+            <div v-if="shareUrl" class="k-share-section k-share-section--divided">
+              <div class="k-share-link">
+                <label :for="linkInputId" class="k-share-link__meta">
+                  <span class="k-share-link__name">Thread link</span>
+                </label>
+                <div class="k-share-well">
+                  <input
+                    :id="linkInputId"
+                    :name="linkInputId"
+                    type="text"
+                    readonly
+                    class="k-share-well__input"
+                    :value="displayShareUrl"
+                    :title="shareUrl"
+                    :aria-label="`Thread link: ${shareUrl}`"
+                    @focus="onShareInputFocus"
+                    @click="onShareInputFocus"
+                    @blur="onShareInputBlur"
+                  />
+                  <button
+                    type="button"
+                    class="k-share-well__copy"
+                    :class="{ 'is-copied': copiedLink }"
+                    :disabled="pendingField !== null"
+                    :aria-busy="pendingField === 'thread-link' || undefined"
+                    data-testid="thread-visibility-copy-btn"
+                    @click="copyShareUrl"
+                  >
+                    <Check v-if="copiedLink" :size="14" :stroke-width="2" aria-hidden="true" />
+                    <Copy v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
+                    <span>{{ copiedLink ? 'Copied' : 'Copy' }}</span>
+                  </button>
+                </div>
+                <p v-if="copyLinkError" class="k-share-link__error" role="alert">
+                  <AlertTriangle :size="14" :stroke-width="1.75" aria-hidden="true" />
+                  <span>{{ copyLinkError }}</span>
+                </p>
+              </div>
+            </div>
           </template>
         </div>
       </Transition>
