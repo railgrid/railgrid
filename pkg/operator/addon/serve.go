@@ -89,6 +89,9 @@ const (
 	defaultDataVolumeSize = "10Gi"
 
 	serverContainer = "server"
+	// defaultContainerAnnotation names the container kubectl logs and exec
+	// act on when a pod has several.
+	defaultContainerAnnotation = "kubectl.kubernetes.io/default-container"
 )
 
 // reconcileServer runs the add-on's server, a Deployment behind a Service,
@@ -525,6 +528,14 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 		annotations[k] = v
 	}
 	annotations[secretsHashAnnotation] = secretsHash
+	// With more than one container, the server is the one logs and exec
+	// mean when none is named. A pod of the server alone needs no saying,
+	// and is left as it is so that this does not roll it.
+	if len(addon.Spec.Sidecars) > 0 {
+		annotations[defaultContainerAnnotation] = serverContainer
+	} else {
+		delete(annotations, defaultContainerAnnotation)
+	}
 
 	return corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
@@ -541,7 +552,7 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 			// mistake this cluster for the one it should deploy to.
 			AutomountServiceAccountToken: ptr.To(false),
 			SecurityContext:              resources.RestrictedPodSecurityContext(addonUID),
-			Containers: []corev1.Container{{
+			Containers: append([]corev1.Container{{
 				Name:                     serverContainer,
 				Image:                    resources.AddonImage(p.platform, addon),
 				ImagePullPolicy:          corev1.PullIfNotPresent,
@@ -555,10 +566,41 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 				SecurityContext:          resources.RestrictedContainerSecurityContext(),
 				TerminationMessagePath:   corev1.TerminationMessagePathDefault,
 				TerminationMessagePolicy: corev1.TerminationMessageReadFile,
-			}},
+			}}, sidecarContainers(addon.Spec.Sidecars)...),
 			Volumes: volumes,
 		},
 	}
+}
+
+// sidecarContainers are the containers of spec.sidecars, after the server's.
+// A sidecar has the server's security profile and none of its files: no
+// volume is mounted in it, and its environment is the names and values the
+// spec gives, so nothing the operator hands the server (its kubeconfig, its
+// certificate, its database URL) is in a sidecar. It declares no port: the
+// server reaches it on localhost, and the Service routes to the server only.
+func sidecarContainers(sidecars []operatorv1alpha1.AddonSidecar) []corev1.Container {
+	containers := make([]corev1.Container, 0, len(sidecars))
+	for _, sidecar := range sidecars {
+		var env []corev1.EnvVar
+		for _, e := range sidecar.Env {
+			// The API refuses valueFrom; an object written before it did
+			// still gets no Secret here.
+			env = append(env, corev1.EnvVar{Name: e.Name, Value: e.Value})
+		}
+		containers = append(containers, corev1.Container{
+			Name:                     sidecar.Name,
+			Image:                    sidecar.Image,
+			ImagePullPolicy:          corev1.PullIfNotPresent,
+			Command:                  sidecar.Command,
+			Args:                     sidecar.Args,
+			Env:                      env,
+			Resources:                sidecar.Resources,
+			SecurityContext:          resources.RestrictedContainerSecurityContext(),
+			TerminationMessagePath:   corev1.TerminationMessagePathDefault,
+			TerminationMessagePolicy: corev1.TerminationMessageReadFile,
+		})
+	}
+	return containers
 }
 
 // The volumes of a server's files, by their names in a pod of the server's

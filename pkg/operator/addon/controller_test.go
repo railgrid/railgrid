@@ -1621,6 +1621,93 @@ func TestCustomAddon(t *testing.T) {
 	}
 }
 
+// TestSidecars checks that a sidecar runs beside the server with the
+// server's security profile and none of its files, and that a pod of the
+// server alone is what it was before there were sidecars.
+func TestSidecars(t *testing.T) {
+	limits := corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")}
+	h := newHarness(t,
+		testAddon("edges"),
+		testAddon("my-addon", func(a *operatorv1alpha1.PlatformAddon) {
+			a.Spec.Image = "example.com/my-addon:1"
+			a.Spec.Custom = &operatorv1alpha1.CustomAddon{Port: 9000}
+			a.Spec.Sidecars = []operatorv1alpha1.AddonSidecar{{
+				Name:    "browser",
+				Image:   "example.com/headless:1",
+				Command: []string{"/headless"},
+				Args:    []string{"--remote-debugging-port=9222"},
+				Env: []corev1.EnvVar{
+					{Name: "TZ", Value: "UTC"},
+					// Refused by the API; an object that has it gets no Secret.
+					{Name: "TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "some"}, Key: "token"}}},
+				},
+				Resources: corev1.ResourceRequirements{Limits: limits},
+			}}
+		}))
+
+	for _, name := range []string{"edges", "my-addon"} {
+		h.reconcile(name)
+		h.completeInit(name)
+		h.reconcile(name)
+	}
+
+	alone := &appsv1.Deployment{}
+	h.get("railgrid-addon-edges", alone)
+	if got := alone.Spec.Template; len(got.Spec.Containers) != 1 || got.Annotations[defaultContainerAnnotation] != "" {
+		t.Fatalf("an add-on without sidecars: %d containers, annotations %v", len(got.Spec.Containers), got.Annotations)
+	}
+
+	deployment := &appsv1.Deployment{}
+	h.get("railgrid-addon-my-addon", deployment)
+	pod := deployment.Spec.Template
+	if len(pod.Spec.Containers) != 2 || pod.Spec.Containers[0].Name != serverContainer || pod.Annotations[defaultContainerAnnotation] != serverContainer {
+		t.Fatalf("containers %+v, annotations %v", pod.Spec.Containers, pod.Annotations)
+	}
+	server, sidecar := pod.Spec.Containers[0], pod.Spec.Containers[1]
+	if sidecar.Name != "browser" || sidecar.Image != "example.com/headless:1" ||
+		!slices.Equal(sidecar.Command, []string{"/headless"}) || !slices.Equal(sidecar.Args, []string{"--remote-debugging-port=9222"}) ||
+		!sidecar.Resources.Limits.Memory().Equal(resource.MustParse("512Mi")) {
+		t.Fatalf("sidecar %+v", sidecar)
+	}
+	// None of the server's files, and none of its environment.
+	if len(sidecar.VolumeMounts) != 0 || len(sidecar.Ports) != 0 || len(server.VolumeMounts) == 0 {
+		t.Fatalf("sidecar mounts %+v ports %+v; server mounts %d", sidecar.VolumeMounts, sidecar.Ports, len(server.VolumeMounts))
+	}
+	env := envOf(sidecar)
+	if len(sidecar.Env) != 2 || env["TZ"].Value != "UTC" || env["TOKEN"].ValueFrom != nil {
+		t.Fatalf("sidecar env %+v", sidecar.Env)
+	}
+	if _, set := env[catalog.SDKKubeconfigEnv]; set {
+		t.Fatalf("the sidecar was given the server's environment: %+v", sidecar.Env)
+	}
+	if sc := sidecar.SecurityContext; sc == nil || ptr.Deref(sc.AllowPrivilegeEscalation, true) || sc.Capabilities == nil ||
+		!slices.Contains(sc.Capabilities.Drop, corev1.Capability("ALL")) {
+		t.Fatalf("sidecar security context %+v", sidecar.SecurityContext)
+	}
+
+	// Reconciling again changes nothing: the sidecar is written with the
+	// defaults the API server would give it.
+	before := deployment.ResourceVersion
+	h.reconcile("my-addon")
+	h.get("railgrid-addon-my-addon", deployment)
+	if deployment.ResourceVersion != before {
+		t.Fatalf("an unchanged spec rewrote the Deployment (%s to %s)", before, deployment.ResourceVersion)
+	}
+
+	// Taking the sidecar away leaves the server's pod as one without any.
+	addon := h.addon("my-addon")
+	addon.Spec.Sidecars = nil
+	if err := h.client.Update(t.Context(), addon); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile("my-addon")
+	h.get("railgrid-addon-my-addon", deployment)
+	if got := deployment.Spec.Template; len(got.Spec.Containers) != 1 || got.Annotations[defaultContainerAnnotation] != "" {
+		t.Fatalf("after removal: %d containers, annotations %v", len(got.Spec.Containers), got.Annotations)
+	}
+}
+
 // TestPublicRouteIsOwnedByTheAddon checks that an add-on's route is its own:
 // collected with it, and taken away again when the Platform's routes stop
 // being managed.

@@ -111,6 +111,7 @@ type PlatformAddonList struct {
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.custom) || has(self.image)",message="image is required with custom: the operator knows no image for an add-on outside its catalog"
 // +kubebuilder:validation:XValidation:rule="!has(self.custom) || !has(self.placement) || self.placement == 'Dedicated'",message="placement Hub is only for add-ons of the catalog: the hub carries no custom add-on's code"
+// +kubebuilder:validation:XValidation:rule="!has(self.sidecars) || size(self.sidecars) == 0 || !has(self.placement) || self.placement == 'Dedicated'",message="sidecars run in the add-on's own pod: with placement Hub it has none"
 type PlatformAddonSpec struct {
 	// PlatformRef names the Platform, in the same namespace, the add-on
 	// runs for.
@@ -163,6 +164,31 @@ type PlatformAddonSpec struct {
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=128
 	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// Sidecars are containers that run beside the add-on's server, in each
+	// of its pods: a helper the server uses that is a program of its own,
+	// such as a headless browser it renders with. A sidecar shares the
+	// pod's network, so the server reaches it on localhost at whatever
+	// port the sidecar listens on, and nothing outside the pod is routed
+	// to it: the add-on's Service carries the server's ports only.
+	//
+	// A sidecar is given none of the server's files: not its kubeconfig,
+	// its serving certificate, its database URL or its volume. It runs
+	// under the same restricted security profile and as the same
+	// unprivileged user as the server, so its image must run as a user it
+	// did not choose. Because it shares the pod's network it can open the
+	// connections the server can; what it must not reach is for the
+	// sidecar's own arguments to refuse.
+	//
+	// The pod is ready when every container is: a sidecar that does not
+	// start keeps the add-on from becoming Available. Changing a sidecar
+	// rolls the add-on's pods. Sidecars need placement Dedicated.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=4
+	Sidecars []AddonSidecar `json:"sidecars,omitempty"`
 
 	// RuntimeClusterRef names the RuntimeCluster, in the same namespace,
 	// the add-on deploys workloads to. The infrastructure add-on needs it.
@@ -228,6 +254,53 @@ type PlatformAddonSpec struct {
 	// +optional
 	// +kubebuilder:default=Retain
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
+}
+
+// AddonSidecar is one container that runs beside an add-on's server.
+type AddonSidecar struct {
+	// Name is the container's name. "server" is the add-on's own.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:XValidation:rule="self != 'server'",message="server is the name of the add-on's own container"
+	Name string `json:"name"`
+
+	// Image is the sidecar's image, as a full image reference.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	Image string `json:"image"`
+
+	// Command replaces the image's entrypoint. Unset, the image's is used.
+	//
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	Command []string `json:"command,omitempty"`
+
+	// Args are the arguments to the entrypoint. Unset, the image's are used.
+	//
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=128
+	Args []string `json:"args,omitempty"`
+
+	// Env is the sidecar's environment: names and values only. A sidecar
+	// is handed no Secret, so an entry may not take its value from one.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:XValidation:rule="self.all(e, !has(e.valueFrom))",message="a sidecar's env is names and values: valueFrom is not allowed"
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// Resources are the sidecar's resource requirements.
+	//
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // AddonStorage is the volume of an add-on's durable files.

@@ -343,12 +343,39 @@ for index, name in enumerate(repo_addons):
         allow_parallel = True,
         labels = ['addons'],
     )
+    # What an add-on's pod has beside its server (the PlatformAddon's
+    # spec.sidecars) it says for the dev loop in dev/tilt.json:
+    #
+    #   {"sidecars": [{"name": "browser", "image": "...", "args": [], "ports": ["9339:9222"]}],
+    #    "env": {"MY_BROWSER_URL": "http://127.0.0.1:9339"}}
+    #
+    # Each sidecar runs as a container of its own, `<name>-<sidecar>`, with its
+    # ports published on localhost only ("host:container"), and env is added to
+    # the server's environment: where in a pod the server finds its sidecar on
+    # localhost at the container's port, here it finds it at the published one.
+    dev = read_json(os.path.join(source, 'dev', 'tilt.json'), default = {})
+    sidecars = []
+    for sidecar in dev.get('sidecars', []):
+        resource = '%s-%s' % (name, sidecar['name'])
+        container = 'railgrid-dev-' + resource
+        publish = ' '.join(['-p 127.0.0.1:' + port for port in sidecar.get('ports', [])])
+        local_resource(
+            resource,
+            serve_cmd = 'docker rm -f %s >/dev/null 2>&1; exec docker run --rm --name %s %s %s %s' % (
+                container, container, publish, shlex.quote(sidecar['image']),
+                ' '.join([shlex.quote(arg) for arg in sidecar.get('args', [])])),
+            deps = [os.path.join(source, 'dev', 'tilt.json')],
+            allow_parallel = True,
+            labels = ['addons'],
+        )
+        sidecars.append(resource)
     local_resource(
         name,
         serve_cmd = 'make run-repo-addon ' + args,
+        serve_env = {k: str(v) for k, v in dev.get('env', {}).items()},
         deps = [source],
         ignore = [os.path.join(source, d) for d in ['bin', 'portal/dist', 'portal/node_modules']],
-        resource_deps = [name + '-init', 'postgres'] + requires,
+        resource_deps = [name + '-init', 'postgres'] + requires + sidecars,
         readiness_probe = ready('https://localhost:%d/readyz' % (8190 + index)),
         allow_parallel = True,
         labels = ['addons'],
