@@ -182,6 +182,37 @@ describe('AgentConfig Identity section', () => {
     expect(styleSource).toContain('railgrid-addon-agents .agents-access-setting')
   })
 
+  it('keeps permission and access table column widths balanced without crushing Access to 1%', async () => {
+    const fsSpec = ['node', 'fs'].join(':')
+    const { readFileSync } = await import(/* @vite-ignore */ fsSpec) as { readFileSync: (p: URL, enc: string) => string }
+    const styleSource = readFileSync(new URL('../style.css', import.meta.url), 'utf8')
+
+    // Tool connections (.agents-permission-table): reset primary width/max-width so
+    // fixed-layout columns do not exceed 100%.
+    expect(styleSource).toMatch(
+      /railgrid-addon-agents \.agents-permission-table thead th\.k-table__heading--primary,\s*railgrid-addon-agents \.agents-permission-table tbody td\.k-table__cell--primary\s*\{[^}]*width:\s*auto;[^}]*max-width:\s*none;/,
+    )
+
+    // Access table (.agents-access-table): apply fixed layout on .k-table__table with
+    // balanced 55% / 45% widths, do not crush :last-child to 1%, and prevent badges
+    // from wrapping character-by-character.
+    expect(styleSource).toMatch(
+      /railgrid-addon-agents \.agents-access-table \.k-table__table\s*\{[^}]*table-layout:\s*fixed;[^}]*width:\s*100%;/,
+    )
+    expect(styleSource).toMatch(
+      /railgrid-addon-agents \.agents-access-table thead th\.k-table__heading--primary,\s*railgrid-addon-agents \.agents-access-table tbody td\.k-table__cell--primary\s*\{[^}]*width:\s*55%;[^}]*max-width:\s*none;/,
+    )
+    expect(styleSource).toMatch(
+      /railgrid-addon-agents \.agents-access-table thead th:not\(:first-child\),\s*railgrid-addon-agents \.agents-access-table tbody td:not\(:first-child\)\s*\{[^}]*width:\s*45%;/,
+    )
+    expect(styleSource).not.toMatch(
+      /railgrid-addon-agents \.agents-access-table thead th:last-child,\s*railgrid-addon-agents \.agents-access-table tbody td:last-child\s*\{[^}]*width:\s*1%;/,
+    )
+    expect(styleSource).toMatch(
+      /railgrid-addon-agents \.agents-access-table \.k-badge\s*\{[^}]*white-space:\s*nowrap;/,
+    )
+  })
+
   it('formats managed-by labels and reflects workspaceAccessBadge states', async () => {
     const logic = mountIdentityLogic()
     await nextTick()
