@@ -294,6 +294,14 @@ func (s *stream) progress(event runner.Event) {
 		s.observeSubagent(ev)
 		return
 	}
+	if delta, ok := reasoningDelta(event.Data); ok {
+		if delta != "" {
+			if observer, ok := s.obs.(ReasoningObserver); ok {
+				observer.Reasoning(delta)
+			}
+		}
+		return
+	}
 	// Classify completed assistant messages without replaying Codex deltas.
 	if message, ok := completedMessage(event.Data); ok {
 		if message.ID != "" && s.messages[s.codexTurnID+"/"+message.ID] {
@@ -377,6 +385,22 @@ func permissionLifecycleMessage(message string) bool {
 	default:
 		return false
 	}
+}
+
+// reasoningDelta recognizes the normalized reasoning payload emitted by
+// adapters that forward model thinking separately from assistant prose.
+func reasoningDelta(data json.RawMessage) (string, bool) {
+	if len(data) == 0 {
+		return "", false
+	}
+	var rec struct {
+		Type  string  `json:"type"`
+		Delta *string `json:"delta"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.reasoning" || rec.Delta == nil {
+		return "", false
+	}
+	return *rec.Delta, true
 }
 
 // codexMessageDelta recognizes the data shape Codex's app-server emits for

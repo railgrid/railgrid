@@ -813,6 +813,19 @@ function projectTurn(
       case 'notice':
         if (item.content) segment.trace.push({ id: item.id, kind: 'commentary', content: item.content, createdAt: item.createdAt })
         break
+      case 'reasoning':
+        if (item.content?.trim()) {
+          segment.createdAt ??= item.createdAt
+          settleMessages(segment)
+          segment.trace.push({
+            id: item.id,
+            kind: 'reasoning',
+            content: item.content,
+            ...(item.status === 'in_progress' ? { pending: true } : {}),
+            createdAt: item.createdAt,
+          })
+        }
+        break
       case 'subagent': {
         segment.createdAt ??= item.createdAt
         settleMessages(segment)
@@ -892,7 +905,7 @@ function projectTurn(
         break
       }
       default:
-        // reasoning and compaction are the model's, not the conversation's.
+        // compaction is the model's, not the conversation's.
         break
     }
   }

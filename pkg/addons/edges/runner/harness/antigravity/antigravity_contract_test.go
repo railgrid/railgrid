@@ -1888,6 +1888,120 @@ func TestSubagentVisibilityAndCommentarySplitting(t *testing.T) {
 	})
 }
 
+func TestAntigravityThoughtChunks(t *testing.T) {
+	var events []harness.Event
+	secret := "super-secret-token-value-123"
+	emit := redactingEmit(func(e harness.Event) error {
+		events = append(events, e)
+		return nil
+	}, []string{secret})
+	s := &runState{
+		sessionID: "sess-thought",
+		attemptID: "att-thought",
+		emit:      emit,
+	}
+	mustHandle := func(update map[string]any) {
+		raw, _ := json.Marshal(map[string]any{
+			"sessionId": "sess-thought",
+			"update":    update,
+		})
+		if err := s.handle(wireMessage{Method: "session/update", Params: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustHandle(map[string]any{
+		"sessionUpdate": "agent_thought_chunk",
+		"content":       map[string]any{"type": "text", "text": "Checking " + harness.ClarificationOpen + "ignored" + harness.ClarificationClose + " "},
+	})
+	mustHandle(map[string]any{
+		"sessionUpdate": "agent_thought_chunk",
+		"content":       map[string]any{"type": "text", "text": "with " + secret},
+	})
+	mustHandle(map[string]any{
+		"sessionUpdate": "agent_thought_chunk",
+		"content":       map[string]any{"type": "text", "text": ""},
+	})
+	mustHandle(map[string]any{
+		"sessionUpdate": "tool_call",
+		"toolCallId":    "tc-1",
+		"title":         "read_file",
+		"status":        "in_progress",
+	})
+	mustHandle(map[string]any{
+		"sessionUpdate": "agent_thought_chunk",
+		"content":       map[string]any{"type": "text", "text": "After tool."},
+	})
+	mustHandle(map[string]any{
+		"sessionUpdate": "agent_message_chunk",
+		"content":       map[string]any{"type": "text", "text": "Final answer."},
+	})
+	mustHandle(map[string]any{
+		"sessionUpdate": "agent_thought_chunk",
+		"content":       map[string]any{"type": "text", "text": "After message."},
+	})
+
+	res, err := s.completePrompt(json.RawMessage(`{"stopReason":"end_turn"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Phase != "completed" || res.Clarification != nil {
+		t.Fatalf("completePrompt = %+v, want completed with no clarification", res)
+	}
+
+	type reasoningPayload struct {
+		Type     string `json:"type"`
+		Delta    string `json:"delta"`
+		ItemID   string `json:"itemId"`
+		ThreadID string `json:"threadId"`
+		TurnID   string `json:"turnId"`
+	}
+	var got []reasoningPayload
+	var finalResult string
+	for _, e := range events {
+		switch e.Type {
+		case "reasoning":
+			if e.Message != "" {
+				t.Fatalf("reasoning event.Message = %q, want empty", e.Message)
+			}
+			var p reasoningPayload
+			if err := json.Unmarshal(e.Data, &p); err != nil {
+				t.Fatalf("unmarshal reasoning data: %v", err)
+			}
+			if p.Type != "railgrid.reasoning" || p.ThreadID != "sess-thought" || p.TurnID != "att-thought" {
+				t.Fatalf("unexpected reasoning payload: %+v", p)
+			}
+			if strings.Contains(p.Delta, secret) {
+				t.Fatalf("secret leaked in reasoning delta: %q", p.Delta)
+			}
+			got = append(got, p)
+		case "result":
+			var r struct {
+				Result string `json:"result"`
+			}
+			if err := json.Unmarshal(e.Data, &r); err != nil {
+				t.Fatalf("unmarshal result data: %v", err)
+			}
+			finalResult = r.Result
+		}
+	}
+	if finalResult != "Final answer." {
+		t.Fatalf("final result = %q, want %q", finalResult, "Final answer.")
+	}
+	if len(got) != 4 {
+		t.Fatalf("reasoning events = %d (%+v), want 4", len(got), got)
+	}
+	wantIDs := []string{"agy-thought-1", "agy-thought-1", "agy-thought-2", "agy-thought-3"}
+	for i, wantID := range wantIDs {
+		if got[i].ItemID != wantID {
+			t.Fatalf("reasoning[%d].ItemID = %q, want %q", i, got[i].ItemID, wantID)
+		}
+	}
+	if !strings.Contains(got[1].Delta, "[redacted]") {
+		t.Fatalf("reasoning[1].Delta = %q, want redacted placeholder", got[1].Delta)
+	}
+}
+
 type permissionFunc func(context.Context, harness.PermissionRequest) (harness.PermissionVerdict, error)
 
 func (f permissionFunc) AskPermission(ctx context.Context, req harness.PermissionRequest) (harness.PermissionVerdict, error) {

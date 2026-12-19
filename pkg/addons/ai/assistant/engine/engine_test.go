@@ -1727,3 +1727,92 @@ func TestModelResolutionSkipsUnavailableFallbacksAndUsesReadyFallback(t *testing
 		}
 	})
 }
+
+func TestReasoningSettlesAcrossPhaseTransitionsAndPark(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+	st := h.store
+	scope := h.scope
+
+	sess, err := st.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, ID: "t-reason", SessionID: sess.ID, Actor: "alice",
+		Status: assistant.TurnRunning, Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := h.a.newRunner(sess, turn)
+
+	r.Reasoning("Inspecting files...")
+	if err := r.ToolStart(ctx, runtime.ToolCall{ID: "tc-1", Name: "read_file", Arguments: `{"path":"a.go"}`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ToolEnd(ctx, runtime.ToolResult{Call: runtime.ToolCall{ID: "tc-1", Name: "read_file"}, Result: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Reasoning("Summarizing findings...")
+	r.Delta("Here is the answer.")
+	if err := r.AssistantMessage(ctx, runtime.AssistantMessage{Content: "Here is the answer.", Phase: assistant.PhaseFinal}); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct {
+		typ     assistant.ItemType
+		status  assistant.ItemStatus
+		content string
+	}{
+		{assistant.ItemReasoning, assistant.ItemCompleted, "Inspecting files..."},
+		{assistant.ItemToolCall, assistant.ItemCompleted, "ok"},
+		{assistant.ItemReasoning, assistant.ItemCompleted, "Summarizing findings..."},
+		{assistant.ItemAgentMessage, assistant.ItemCompleted, "Here is the answer."},
+	}
+	if len(items) != len(want) {
+		t.Fatalf("items len = %d (%+v), want %d", len(items), items, len(want))
+	}
+	for i, w := range want {
+		if items[i].Type != w.typ || items[i].Status != w.status || items[i].Content != w.content {
+			t.Fatalf("items[%d] = (%s, %s, %q), want (%s, %s, %q)", i, items[i].Type, items[i].Status, items[i].Content, w.typ, w.status, w.content)
+		}
+	}
+
+	t.Run("parked turn settles open reasoning as completed", func(t *testing.T) {
+		sess2, err := st.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn2, _, err := st.CreateTurn(ctx, assistant.Turn{
+			Cluster: scope.Cluster, ID: "t-park", SessionID: sess2.ID, Actor: "alice",
+			Status: assistant.TurnRunning, Revision: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r2 := h.a.newRunner(sess2, turn2)
+		r2.Reasoning("Need clarification before continuing.")
+		r2.finish(ctx, runtime.Outcome{
+			Status: runtime.StatusParked,
+			Parked: &runtime.Parked{Kind: assistant.RequestInput, CallID: "q-1", Prompt: "Which file?"},
+		}, nil)
+		items2, err := st.ListItems(ctx, scope.Cluster, sess2.ID, store.ListOptions{Limit: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var foundReasoning *assistant.Item
+		for i := range items2 {
+			if items2[i].Type == assistant.ItemReasoning {
+				foundReasoning = &items2[i]
+			}
+		}
+		if foundReasoning == nil || foundReasoning.Status != assistant.ItemCompleted || foundReasoning.Content != "Need clarification before continuing." {
+			t.Fatalf("parked reasoning item = %+v, want completed", foundReasoning)
+		}
+	})
+}

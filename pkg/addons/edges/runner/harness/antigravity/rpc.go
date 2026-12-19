@@ -271,6 +271,8 @@ type runState struct {
 	pendingText          strings.Builder
 	msgSeq               int
 	activeMsgID          string
+	thoughtSeq           int
+	activeThoughtID      string
 	usage                usageCounts
 	toolNames            map[string]string
 	manageSubagentInputs map[string]json.RawMessage
@@ -341,6 +343,7 @@ func (s *runState) handleSessionUpdate(raw json.RawMessage) error {
 		if text == "" {
 			return nil
 		}
+		s.activeThoughtID = ""
 		if s.activeMsgID == "" {
 			s.msgSeq++
 			s.activeMsgID = fmt.Sprintf("agy-msg-%d", s.msgSeq)
@@ -362,6 +365,33 @@ func (s *runState) handleSessionUpdate(raw json.RawMessage) error {
 			TurnID:    s.attemptID,
 			Message:   text,
 			Data:      data,
+		})
+	case "agent_thought_chunk":
+		text := extractUpdateText(params.Update)
+		if text == "" {
+			return nil
+		}
+		if s.activeThoughtID == "" {
+			s.thoughtSeq++
+			s.activeThoughtID = fmt.Sprintf("agy-thought-%d", s.thoughtSeq)
+		}
+		data, err := json.Marshal(map[string]any{
+			"type":     "railgrid.reasoning",
+			"delta":    boundedText(text),
+			"itemId":   s.activeThoughtID,
+			"threadId": s.sessionID,
+			"turnId":   s.attemptID,
+		})
+		if err != nil {
+			return err
+		}
+		return s.emitEvent(harness.Event{
+			Type:      "reasoning",
+			SessionID: s.sessionID,
+			TurnID:    s.attemptID,
+			// Leave Message empty so older dispatchers that fall back to
+			// event.Message never mistake reasoning for assistant prose.
+			Data: boundedData(data),
 		})
 	case "tool_call", "tool_call_update":
 		return s.handleToolCallUpdate(kind, params.Update)
@@ -443,6 +473,7 @@ func (s *runState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		return nil
 	}
 	if kind == "tool_call" {
+		s.activeThoughtID = ""
 		if err := s.flushCommentary(); err != nil {
 			return err
 		}
