@@ -19,7 +19,7 @@ limitations under the License.
 // browser, each an infrastructure Instance the Studio owns and deletes
 // (with its finalizer) when it goes or the service is turned off; and
 // whether its default model names a Model of the ai add-on. Where the
-// operator provides the browser (apps/browser), the Studio runs none.
+// operator provides a service (apps/backend), the Studio runs none for it.
 //
 // Instances and Models are claimed kinds of other add-ons, read, written and
 // watched on the same client as the Studio, through the add-on's export's
@@ -47,7 +47,7 @@ import (
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/apps/browser"
+	"github.com/railgrid/railgrid/pkg/addons/apps/backend"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
@@ -76,8 +76,8 @@ type service struct {
 
 func (r *Reconciler) services(st *appsv1alpha1.Studio) []service {
 	return []service{
-		{name: "search", template: "searxng", instance: appsv1alpha1.SearchInstanceName, spec: st.Spec.Search, starting: "the search backend is starting"},
-		{name: "browser", template: "browser", instance: appsv1alpha1.BrowserInstanceName, spec: st.Spec.Browser, starting: "the preview browser is starting", provided: r.Browser.IsProvided()},
+		{name: "search", template: "searxng", instance: appsv1alpha1.SearchInstanceName, spec: st.Spec.Search, starting: "the search backend is starting", provided: r.Backends.Search.IsProvided()},
+		{name: "browser", template: "browser", instance: appsv1alpha1.BrowserInstanceName, spec: st.Spec.Browser, starting: "the preview browser is starting", provided: r.Backends.Browser.IsProvided()},
 	}
 }
 
@@ -86,9 +86,9 @@ type Reconciler struct {
 	// SkipInfraWatch omits the watch on infrastructure Instances when the
 	// infrastructure add-on is not installed on the platform.
 	SkipInfraWatch bool
-	// Browser is where the browser is: the Studio's own Instance, or one
-	// the operator provides, for which the Studio runs none.
-	Browser browser.Backend
+	// Backends are where the services are: the Studio's own Instances, or
+	// ones the operator provides, for which the Studio runs none.
+	Backends backend.Backends
 
 	clusters virtualworkspace.Clusters
 }

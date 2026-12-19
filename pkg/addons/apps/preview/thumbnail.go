@@ -27,7 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/apps/browser"
+	"github.com/railgrid/railgrid/pkg/addons/apps/backend"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
@@ -55,7 +55,7 @@ type PreviewResolver interface {
 // ThumbnailOptions configures CaptureThumbnail.
 type ThumbnailOptions struct {
 	// Browser is where the browser that takes the picture is.
-	Browser browser.Backend
+	Browser backend.Backend
 	Preview func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (Target, error)
 	Handoff func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, previewURL string) (string, error)
 }
@@ -110,10 +110,10 @@ func PreviewHandoff(ctx context.Context, sandbox PreviewResolver, call verbs.Cal
 }
 
 // NewThumbnailOptions builds ThumbnailOptions backed by sandbox, for the
-// browser at backend.
-func NewThumbnailOptions(sandbox PreviewResolver, backend browser.Backend) ThumbnailOptions {
+// given browser.
+func NewThumbnailOptions(sandbox PreviewResolver, browser backend.Backend) ThumbnailOptions {
 	return ThumbnailOptions{
-		Browser: backend,
+		Browser: browser,
 		Preview: func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (Target, error) {
 			return PreviewTarget(ctx, sandbox, call, p)
 		},

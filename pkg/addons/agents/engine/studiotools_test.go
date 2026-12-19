@@ -31,7 +31,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
-	appsbrowser "github.com/railgrid/railgrid/pkg/addons/apps/browser"
+	appsbackend "github.com/railgrid/railgrid/pkg/addons/apps/backend"
 )
 
 func studio(search, browser string) *appsv1alpha1.Studio {
@@ -63,7 +63,7 @@ func TestStudioToolsGating(t *testing.T) {
 			if tc.studio != nil {
 				b = b.WithObjects(tc.studio)
 			}
-			search, browser := studioTools(context.Background(), b.Build(), config, appsbrowser.Backend{})
+			search, browser := studioTools(context.Background(), b.Build(), config, appsbackend.Backends{})
 			if got := search != nil; got != tc.wantSearch {
 				t.Fatalf("search offered = %v, want %v", got, tc.wantSearch)
 			}
@@ -82,19 +82,46 @@ func TestStudioToolsGating(t *testing.T) {
 	}
 }
 
-// A browser the operator provides is reached at its own address.
-func TestStudioToolsProvidedBrowser(t *testing.T) {
-	backend, err := appsbrowser.Provided("http://browser.example:8931/mcp", "")
+// Services the operator provides are reached at their own addresses, and
+// never with the add-on's credential.
+func TestStudioToolsProvided(t *testing.T) {
+	var gotPath, gotAuth string
+	searxng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotAuth = r.URL.Path, r.Header.Get("Authorization")
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]string{{"title": "Railgrid", "url": "https://railgrid.ai", "content": "platform"}}})
+	}))
+	defer searxng.Close()
+	backends, err := appsbackend.FromEnv(func(name string) string {
+		return map[string]string{
+			appsbackend.EnvSearchURL:  searxng.URL,
+			appsbackend.EnvBrowserURL: "http://browser.example:8931/mcp",
+		}[name]
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme.NewScheme()).
-		WithObjects(studio("", appsv1alpha1.StudioServiceReady)).Build()
+		WithObjects(studio(appsv1alpha1.StudioServiceReady, appsv1alpha1.StudioServiceReady)).Build()
 	config := &rest.Config{Host: "https://hub.example/clusters/abc", BearerToken: "addon-token"}
-	_, browser := studioTools(context.Background(), c, config, backend)
+	shared, browser := studioTools(context.Background(), c, config, backends)
 	mcp, ok := browser.(tools.MCP)
 	if !ok || mcp.Endpoint != "http://browser.example:8931/mcp" || !mcp.NoRoots {
 		t.Fatalf("browser = %+v", browser)
+	}
+	set, err := tools.Web{Shared: shared}.Open(context.Background(), tools.TurnInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range set.Tools {
+		if set.Tools[i].Name != "web_search" {
+			continue
+		}
+		if _, err := set.Tools[i].Exec(context.Background(), json.RawMessage(`{"query":"railgrid"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if gotPath != "/search" || gotAuth != "" {
+		t.Fatalf("search path %q, Authorization %q", gotPath, gotAuth)
 	}
 }
 
@@ -110,7 +137,7 @@ func TestStudioSearchThroughProxy(t *testing.T) {
 	config := &rest.Config{Host: hub.URL + "/clusters/abc", BearerToken: "addon-token"}
 	c := fake.NewClientBuilder().WithScheme(scheme.NewScheme()).
 		WithObjects(studio(appsv1alpha1.StudioServiceReady, "")).Build()
-	shared, _ := studioTools(context.Background(), c, config, appsbrowser.Backend{})
+	shared, _ := studioTools(context.Background(), c, config, appsbackend.Backends{})
 	set, err := tools.Web{Shared: shared}.Open(context.Background(), tools.TurnInfo{})
 	if err != nil {
 		t.Fatal(err)

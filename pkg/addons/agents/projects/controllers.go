@@ -34,7 +34,7 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/apps/browser"
+	"github.com/railgrid/railgrid/pkg/addons/apps/backend"
 	developmentcontroller "github.com/railgrid/railgrid/pkg/addons/apps/controllers/development"
 	"github.com/railgrid/railgrid/pkg/addons/apps/controllers/project"
 	"github.com/railgrid/railgrid/pkg/addons/apps/controllers/studio"
@@ -56,7 +56,7 @@ type ControllerOptions struct {
 	ActionsCABundle    string
 	Development        developmentcontroller.Syncer
 	Thumbnails         thumbnailcontroller.Refresher
-	Browser            browser.Backend
+	Backends           backend.Backends
 	HasInfra           bool
 	HasCode            bool
 }
@@ -160,7 +160,7 @@ func SetupControllers(mgr mcmanager.Manager, opts ControllerOptions) error {
 		}).SetupWithManager,
 		"studio": (&studio.Reconciler{
 			SkipInfraWatch: !opts.HasInfra,
-			Browser:        opts.Browser,
+			Backends:       opts.Backends,
 		}).SetupWithManager,
 		"project-readiness": (&Readiness{
 			Permissions: identities,

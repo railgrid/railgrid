@@ -26,7 +26,7 @@ through their APIs:
 | `apis/v1alpha1/` | the API: `Project` and `Studio` |
 | `sdk/` | the Node SDKs (`@railgrid/auth-node`, `@railgrid/actions-node`) installed by generated apps |
 | `controllers/` | the reconcilers embedded by `agents`: `project/` (Instances, Repository, pull credentials, the actions token, teardown), `development/` (syncing working copies), `studio/` (shared services, default model), and `thumbnail/` (project card thumbnails) |
-| `browser/` | where the Studio's browser is: the workspace's Playwright MCP Instance (`apps-browser`), or an endpoint the operator provides (`RAILGRID_AGENTS_STUDIO_BROWSER_URL`) |
+| `backend/` | where the Studio's search and browser are: the workspace's Instances (`apps-search`, `apps-browser`), or endpoints the operator provides (`RAILGRID_AGENTS_STUDIO_SEARCH_URL`, `RAILGRID_AGENTS_STUDIO_BROWSER_URL`) |
 | `preview/` | headless browser thumbnail capture via the Studio's browser |
 | `virtual-workspaces/apps/verbs/` | what every verb is served through: the table, the workspace a verb acts in as the add-on, and the wire |
 | `virtual-workspaces/apps/development/` | the development sandbox and preview: `sync-development`, `restart-development`, `development-exec`, `development-logs`, `development-status`, `authorize-development-preview`, `preview` |

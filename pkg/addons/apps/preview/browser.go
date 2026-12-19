@@ -16,7 +16,7 @@ limitations under the License.
 
 // Package preview captures project card thumbnails from a project's running
 // development preview through the Studio's Playwright MCP browser
-// (apps/browser).
+// (apps/backend).
 package preview
 
 import (
@@ -29,7 +29,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/client-go/rest"
 
-	"github.com/railgrid/railgrid/pkg/addons/apps/browser"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/backend"
 )
 
 const (
@@ -43,11 +44,11 @@ type session struct {
 	mcp *mcp.ClientSession
 }
 
-func connect(ctx context.Context, backend browser.Backend, config *rest.Config) (*session, error) {
+func connect(ctx context.Context, browser backend.Backend, config *rest.Config) (*session, error) {
 	if config == nil {
 		return nil, errors.New("preview browser: no client config")
 	}
-	httpClient, err := backend.HTTPClient(config)
+	httpClient, err := browser.HTTPClient(config)
 	if err != nil {
 		return nil, fmt.Errorf("preview browser: %w", err)
 	}
@@ -58,7 +59,7 @@ func connect(ctx context.Context, backend browser.Backend, config *rest.Config) 
 		Capabilities: &mcp.ClientCapabilities{},
 	})
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint: backend.Endpoint(config), HTTPClient: httpClient, DisableStandaloneSSE: true,
+		Endpoint: browser.Endpoint(config, appsv1alpha1.BrowserInstanceName), HTTPClient: httpClient, DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errBrowserUnavailable, err)

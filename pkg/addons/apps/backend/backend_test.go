@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package browser
+package backend
 
 import (
 	"net/http"
@@ -26,26 +26,26 @@ import (
 
 func TestProvided(t *testing.T) {
 	for _, bad := range []string{"browser:8931", "ftp://browser/mcp", "http://user:pass@browser/mcp", "http://"} {
-		if _, err := Provided(bad, ""); err == nil {
+		if _, err := Provided(EnvBrowserURL, EnvBrowserToken, bad, ""); err == nil {
 			t.Errorf("Provided(%q) was accepted", bad)
 		}
 	}
-	if _, err := Provided("", "token"); err == nil {
+	if _, err := Provided(EnvBrowserURL, EnvBrowserToken, "", "token"); err == nil {
 		t.Error("a token without an endpoint was accepted")
 	}
-	none, err := Provided(" ", "")
+	none, err := Provided(EnvBrowserURL, EnvBrowserToken, " ", "")
 	if err != nil || none.IsProvided() {
 		t.Fatalf("Provided of nothing = %+v, %v", none, err)
 	}
 	config := &rest.Config{Host: "https://hub.example/clusters/abc/"}
-	if got, want := none.Endpoint(config), "https://hub.example/clusters/abc/apis/infrastructure.railgrid.ai/v1alpha1/instances/apps-browser/proxy"; got != want {
+	if got, want := none.Endpoint(config, "apps-browser"), "https://hub.example/clusters/abc/apis/infrastructure.railgrid.ai/v1alpha1/instances/apps-browser/proxy"; got != want {
 		t.Errorf("Instance endpoint = %q, want %q", got, want)
 	}
-	b, err := Provided("http://browser.example:8931/mcp/", "")
+	b, err := Provided(EnvBrowserURL, EnvBrowserToken, "http://browser.example:8931/mcp/", "")
 	if err != nil || !b.IsProvided() {
 		t.Fatalf("Provided = %+v, %v", b, err)
 	}
-	if got := b.Endpoint(config); got != "http://browser.example:8931/mcp" {
+	if got := b.Endpoint(config, "apps-browser"); got != "http://browser.example:8931/mcp" {
 		t.Errorf("provided endpoint = %q", got)
 	}
 }
@@ -68,7 +68,7 @@ func TestHTTPClientCredentials(t *testing.T) {
 		{name: "provided with a token", endpoint: srv.URL, token: "browser-token", want: "Bearer browser-token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b, err := Provided(tc.endpoint, tc.token)
+			b, err := Provided(EnvSearchURL, EnvSearchToken, tc.endpoint, tc.token)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -86,5 +86,20 @@ func TestHTTPClientCredentials(t *testing.T) {
 				t.Errorf("Authorization = %q, want %q", auth, tc.want)
 			}
 		})
+	}
+}
+
+func TestFromEnv(t *testing.T) {
+	env := map[string]string{EnvSearchURL: "http://search.example:8080", EnvBrowserURL: "http://browser.example:8931/mcp"}
+	got, err := FromEnv(func(name string) string { return env[name] })
+	if err != nil || !got.Search.IsProvided() || !got.Browser.IsProvided() {
+		t.Fatalf("FromEnv = %+v, %v", got, err)
+	}
+	got, err = FromEnv(func(string) string { return "" })
+	if err != nil || got != (Backends{}) {
+		t.Fatalf("FromEnv of nothing = %+v, %v", got, err)
+	}
+	if _, err := FromEnv(func(name string) string { return map[string]string{EnvSearchToken: "t"}[name] }); err == nil {
+		t.Error("a search token without an endpoint was accepted")
 	}
 }

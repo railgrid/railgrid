@@ -49,7 +49,7 @@ import (
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 	assistantpostgres "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres"
 	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
-	appsbrowser "github.com/railgrid/railgrid/pkg/addons/apps/browser"
+	appsbackend "github.com/railgrid/railgrid/pkg/addons/apps/backend"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/module"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
@@ -165,11 +165,11 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 	}
 	repos := &repository.Results{Identities: hooks.Identities, Config: agentConfigs, Blobs: blobStore}
 	hooks.Repositories = repos
-	studioBrowser, err := appsbrowser.Provided(opts.Env(appsbrowser.EnvURL), opts.Env(appsbrowser.EnvToken))
+	studioBackends, err := appsbackend.FromEnv(opts.Env)
 	if err != nil {
 		return mount, err
 	}
-	eng, err := newEngine(config, hooks, turns, studioBrowser, opts)
+	eng, err := newEngine(config, hooks, turns, studioBackends, opts)
 	if err != nil {
 		return mount, err
 	}
@@ -179,7 +179,7 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 	// Folded Project module (files, templates, sandbox, publishing, releases,
 	// project MCP tools): shares this add-on's manager, turn engine, and
 	// process without running any second assistant engine.
-	projMod, err := agentprojects.Open(ctx, log, config, clusters, studioBrowser)
+	projMod, err := agentprojects.Open(ctx, log, config, clusters, studioBackends)
 	if err != nil {
 		return mount, err
 	}
@@ -255,12 +255,12 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 // newEngine is the assistant turn engine, with the add-on's hooks, on the
 // assistant store. A turn reaches the other add-ons' mcp resources through
 // the kcp the add-on's kubeconfig names, with the Agent's own token.
-func newEngine(config *rest.Config, hooks *engine.Hooks, turns assistantstore.Store, studioBrowser appsbrowser.Backend, opts module.Options) (*engine.Adapter, error) {
+func newEngine(config *rest.Config, hooks *engine.Hooks, turns assistantstore.Store, studioBackends appsbackend.Backends, opts module.Options) (*engine.Adapter, error) {
 	return engine.New(engine.Options{
-		Hooks:   hooks,
-		Store:   turns,
-		KCP:     config,
-		Browser: studioBrowser,
+		Hooks:    hooks,
+		Store:    turns,
+		KCP:      config,
+		Backends: studioBackends,
 		// Where a harness on an edge reaches kcp: its self-configuration
 		// tools are the add-on's mcp resource there.
 		HubExternalURL: opts.Env("RAILGRID_HUB_EXTERNAL_URL"),

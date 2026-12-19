@@ -18,8 +18,6 @@ package engine
 
 import (
 	"context"
-	"net/url"
-	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -29,7 +27,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
-	appsbrowser "github.com/railgrid/railgrid/pkg/addons/apps/browser"
+	appsbackend "github.com/railgrid/railgrid/pkg/addons/apps/backend"
 )
 
 // The workspace's shared web search and browser, every agent's.
@@ -40,9 +38,8 @@ import (
 // export claims, the way the Studio's own thumbnails do (apps/preview): they
 // are the platform's tools, so the Agent is granted nothing and lists no
 // ToolConnection for them. A service that is off or not Ready yet is not
-// offered. The browser may instead be one the operator provides
-// (apps/browser), reached at its own address and never with the add-on's
-// credential.
+// offered. Either may instead be one the operator provides (apps/backend),
+// reached at its own address and never with the add-on's credential.
 
 const (
 	// studioBrowserPrefix names the browser's tools web__<tool>.
@@ -52,7 +49,7 @@ const (
 
 // studioTools is the shared search, nil when the turn has none, and the
 // shared browser's Source, nil likewise.
-func studioTools(ctx context.Context, reader client.Reader, config *rest.Config, backend appsbrowser.Backend) (*tools.SharedSearch, tools.Source) {
+func studioTools(ctx context.Context, reader client.Reader, config *rest.Config, backends appsbackend.Backends) (*tools.SharedSearch, tools.Source) {
 	if reader == nil || config == nil {
 		return nil, nil
 	}
@@ -72,32 +69,26 @@ func studioTools(ctx context.Context, reader client.Reader, config *rest.Config,
 	}
 	var search *tools.SharedSearch
 	if searchReady {
-		httpClient, err := rest.HTTPClientFor(config)
+		httpClient, err := backends.Search.HTTPClient(config)
 		if err != nil {
 			return nil, failing(err)
 		}
 		c := *httpClient
 		c.Timeout = studioSearchTimeout
-		search = &tools.SharedSearch{Endpoint: instanceProxy(config, appsv1alpha1.SearchInstanceName), Client: &c}
+		search = &tools.SharedSearch{Endpoint: backends.Search.Endpoint(config, appsv1alpha1.SearchInstanceName), Client: &c}
 	}
 	var browser tools.Source
 	if browserReady {
-		httpClient, err := backend.HTTPClient(config)
+		httpClient, err := backends.Browser.HTTPClient(config)
 		if err != nil {
 			return search, failing(err)
 		}
 		browser = tools.MCP{
 			Prefix:     studioBrowserPrefix,
-			Endpoint:   backend.Endpoint(config),
+			Endpoint:   backends.Browser.Endpoint(config, appsv1alpha1.BrowserInstanceName),
 			HTTPClient: httpClient,
 			NoRoots:    true,
 		}
 	}
 	return search, browser
-}
-
-// instanceProxy is the proxy of the workspace's infrastructure Instance.
-func instanceProxy(config *rest.Config, instance string) string {
-	return strings.TrimSuffix(config.Host, "/") + "/apis/infrastructure.railgrid.ai/v1alpha1/instances/" +
-		url.PathEscape(instance) + "/proxy"
 }

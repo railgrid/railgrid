@@ -33,7 +33,7 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/apps/browser"
+	"github.com/railgrid/railgrid/pkg/addons/apps/backend"
 	"github.com/railgrid/railgrid/pkg/addons/apps/preview"
 	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
@@ -73,7 +73,7 @@ type Module struct {
 	Workspaces         verbs.Workspaces
 	Development        development.Options
 	Thumbnails         *thumbnail.Server
-	Browser            browser.Backend
+	Backends           backend.Backends
 	Integrations       *integrations.Server
 	Callers            addonrequests.Callers
 	AddonFlow          *addonflow.Server
@@ -87,7 +87,7 @@ type Module struct {
 }
 
 // Open initializes the folded Project runtime components alongside agents.
-func Open(ctx context.Context, log logr.Logger, config *rest.Config, clusters workspaces.Clusters, studioBrowser browser.Backend) (*Module, error) {
+func Open(ctx context.Context, log logr.Logger, config *rest.Config, clusters workspaces.Clusters, studioBackends backend.Backends) (*Module, error) {
 	store, err := openStore(ctx, log)
 	if err != nil {
 		return nil, err
@@ -118,7 +118,7 @@ func Open(ctx context.Context, log logr.Logger, config *rest.Config, clusters wo
 	thumbs := thumbnail.New(thumbnail.Options{
 		Store:   store,
 		Files:   files,
-		Capture: preview.CaptureThumbnail(preview.NewThumbnailOptions(dev, studioBrowser)),
+		Capture: preview.CaptureThumbnail(preview.NewThumbnailOptions(dev, studioBackends.Browser)),
 		Serves:  dev.PreviewServes,
 	})
 	return &Module{
@@ -127,7 +127,7 @@ func Open(ctx context.Context, log logr.Logger, config *rest.Config, clusters wo
 		Workspaces:         verbs.FromClusters(clusters, appsscheme.NewScheme()),
 		Development:        devOpts,
 		Thumbnails:         thumbs,
-		Browser:            studioBrowser,
+		Backends:           studioBackends,
 		Integrations:       intServer,
 		Callers:            callers,
 		AddonFlow:          flow,
@@ -157,7 +157,7 @@ func (m *Module) ControllerOptions(hasInfra, hasCode bool) ControllerOptions {
 		ActionsCABundle:    m.ActionsCABundle,
 		Development:        development.NewSyncer(m.Development.SourceTree),
 		Thumbnails:         m.Thumbnails,
-		Browser:            m.Browser,
+		Backends:           m.Backends,
 		HasInfra:           hasInfra,
 		HasCode:            hasCode,
 	}
