@@ -71,6 +71,11 @@ func EffectiveSchema(tmpl *infrav1alpha1.Template) (*apiextensionsv1.JSONSchemaP
 			return nil, fmt.Errorf("spec.schema declares reserved property %q; the platform pins a sandbox's images", name)
 		}
 	}
+	// The storage class of an Instance's volume claims is the platform's
+	// too, pinned the same way.
+	if _, exists := spec.Properties[infrav1alpha1.RailgridStorageClassNameField]; exists {
+		return nil, fmt.Errorf("spec.schema declares reserved property %q; the platform pins an Instance's storage class", infrav1alpha1.RailgridStorageClassNameField)
+	}
 	return &spec, nil
 }
 

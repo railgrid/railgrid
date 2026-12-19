@@ -353,7 +353,7 @@ func TestSyncRuntimeRecordsTheRefBeforeCreating(t *testing.T) {
 	})
 	c := ownController(rt)
 
-	if _, err := c.syncRuntime(ctx, tenant, ownTenant, ownTemplate(), inst, map[string]any{}); err != nil {
+	if _, err := c.syncRuntime(ctx, tenant, ownTenant, ownTemplate(), inst, map[string]any{}, nil); err != nil {
 		t.Fatalf("syncRuntime() error = %v", err)
 	}
 	if !recorded {
@@ -376,7 +376,7 @@ func TestSyncRuntimeNeverAdoptsByName(t *testing.T) {
 	c := ownController(rt)
 	inst := ownInstanceObj(map[string]any{"template": "simple-webapp"})
 
-	_, err := c.syncRuntime(context.Background(), tenantClient(t, inst), ownTenant, ownTemplate(), inst, map[string]any{"replicas": int64(2)})
+	_, err := c.syncRuntime(context.Background(), tenantClient(t, inst), ownTenant, ownTemplate(), inst, map[string]any{"replicas": int64(2)}, nil)
 	var conflict *runtimeObjectConflict
 	if !errors.As(err, &conflict) {
 		t.Fatalf("syncRuntime() error = %v, want a runtimeObjectConflict", err)

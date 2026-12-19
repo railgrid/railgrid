@@ -296,6 +296,10 @@ func infrastructure() Entry {
 				Description: "RuntimeClass sandbox workloads run with on the runtime cluster.",
 			},
 			{
+				Name: "RAILGRID_DEFAULT_STORAGE_CLASS_NAME", Serve: true, Level: Optional, Source: FromUser,
+				Description: "StorageClass of the volume claims of Instances made from now on, where a Template names none. Unset, the runtime cluster's default. The runtime cluster's kro must run with the CELOmitFunction feature gate, which the operator sets on a kro it manages. Do not unset it while Instances made with it exist.",
+			},
+			{
 				Name: "RAILGRID_GATEWAY_BACKEND_HEALTH_CHECK", Serve: true, Level: Optional, Source: FromUser,
 				Description: "how the Gateway's load balancer health-checks route backends: gke-tcp, or nothing.",
 			},
