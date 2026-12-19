@@ -301,6 +301,25 @@ func (b *Bootstrapper) UsersConfig() *rest.Config {
 	return configForPath(b.config, systemTenantsPath)
 }
 
+// InstanceSeed returns the UID of the root:railgrid:system:controllers
+// Workspace, a value that is unique to this installation and stable across
+// restarts and replicas.
+func (b *Bootstrapper) InstanceSeed(ctx context.Context) (string, error) {
+	client, err := dynamic.NewForConfig(configForPath(b.config, systemPath))
+	if err != nil {
+		return "", fmt.Errorf("creating %s client: %w", systemPath, err)
+	}
+	ws, err := client.Resource(workspaceGVR).Get(ctx, "controllers", metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("reading %s Workspace: %w", systemControllersPath, err)
+	}
+	uid := string(ws.GetUID())
+	if uid == "" {
+		return "", fmt.Errorf("%s Workspace has an empty UID", systemControllersPath)
+	}
+	return uid, nil
+}
+
 // OrgsConfig returns a rest.Config targeting the root:railgrid:tenants parent
 // workspace. The Organization bootstrap controller uses this to create child
 // Workspaces of type `organization` — one per Organization CR — at

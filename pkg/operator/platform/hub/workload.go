@@ -249,6 +249,17 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 	if hub.DisableTokenLogin {
 		args = append(args, "--disable-token-login")
 	}
+	if t := hub.Telemetry; t != nil {
+		if t.Enabled != nil && !*t.Enabled {
+			args = append(args, "--telemetry=false")
+		}
+		if t.InstanceReport != nil && !*t.InstanceReport {
+			args = append(args, "--telemetry-instance-report=false")
+		}
+		if t.URL != "" {
+			args = append(args, "--telemetry-url="+t.URL, "--telemetry-website-id="+t.WebsiteID)
+		}
+	}
 	if managers := managementUsers(p); len(managers) > 0 {
 		args = append(args, "--management-users="+strings.Join(managers, ","))
 	}

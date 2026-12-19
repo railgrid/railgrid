@@ -19,6 +19,7 @@ package v1alpha1_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -138,6 +139,11 @@ func TestPlatformRules(t *testing.T) {
 		"gateway CA without routes":      {embedded + "  gateway: {manageRoutes: false, caSecretRef: {name: a, key: ca.crt}}\n", ""},
 		"dex with linked issuers":        {embedded + gateway + "  identity: {dex: {linkVerifiedEmailIssuers: ['https://old-idp']}}\n", ""},
 		"managers and frame sources":     {embedded + gateway + "  hub: {managementUsers: [a@example.com], portalFrameSources: ['https://*.preview.example.com']}\n", ""},
+		"telemetry disabled":             {embedded + gateway + "  hub: {telemetry: {enabled: false}}\n", ""},
+		"telemetry instance report off":  {embedded + gateway + "  hub: {telemetry: {instanceReport: false}}\n", ""},
+		"telemetry custom backend":       {embedded + gateway + "  hub: {telemetry: {url: 'https://telemetry.example.com', websiteID: 'site-1'}}\n", ""},
+		"telemetry url without id":       {embedded + gateway + "  hub: {telemetry: {url: 'https://telemetry.example.com'}}\n", "url and websiteID must be set together"},
+		"telemetry id without url":       {embedded + gateway + "  hub: {telemetry: {websiteID: 'site-1'}}\n", "url and websiteID must be set together"},
 		"managed database resources":     {embedded + gateway + "  database: {managed: {resources: {requests: {cpu: 500m}}}}\n", ""},
 	} {
 		expect(t, name, crd.validate(t, platform(tc.spec), ""), tc.want)
@@ -166,6 +172,28 @@ func TestPlatformDefaults(t *testing.T) {
 	}
 	if managed, ok := spec["database"].(map[string]any)["managed"].(map[string]any); !ok || managed["image"] != "postgres:17" {
 		t.Errorf("database defaults to %v, want managed with postgres:17", spec["database"])
+	}
+}
+
+func TestPlatformTelemetryURLPattern(t *testing.T) {
+	crd := loadCRD(t, "operator.railgrid.ai_platforms.yaml")
+	pattern := crd.schema.Properties["spec"].Properties["hub"].Properties["telemetry"].Properties["url"].ValueValidation.Pattern
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		t.Fatalf("compile pattern %q: %v", pattern, err)
+	}
+	for url, want := range map[string]bool{
+		"https://telemetry.example.com":           true,
+		"http://telemetry.local:3000":             true,
+		"https://user:pass@telemetry.example.com": false,
+		"https://telemetry.example.com/path":      false,
+		"https://telemetry.example.com?a=1":       false,
+		"https://telemetry.example.com#frag":      false,
+		"https://telemetry.example.com ":          false,
+	} {
+		if got := re.MatchString(url); got != want {
+			t.Errorf("pattern %q match(%q) = %v, want %v", pattern, url, got, want)
+		}
 	}
 }
 

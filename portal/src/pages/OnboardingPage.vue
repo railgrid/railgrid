@@ -27,6 +27,7 @@ import { readOrganizationWorkspace } from '@/router/landingPreference'
 import { preferredWorkspace } from '@/router/workspaceEntry'
 import { useAuthStore } from '@/stores/auth'
 import { isWorkspaceUsable, useTenantStore } from '@/stores/tenant'
+import { trackEvent } from '@/telemetry/track'
 
 const auth = useAuthStore()
 const tenant = useTenantStore()
@@ -117,30 +118,33 @@ function delay() {
   return new Promise<void>(resolve => setTimeout(resolve, 2_000))
 }
 
-async function openPersonalWorkspace() {
+async function openPersonalWorkspace(): Promise<boolean> {
   status.value = 'Preparing your personal workspace…'
   const deadline = Date.now() + 60_000
   while (current() && Date.now() < deadline) {
     const organizations = await readOnboardingList(organizationsURL(), 'Unable to load organizations. Try again.', organizationRow)
-    if (!current()) return
+    if (!current()) return false
     const personal = organizations.find(org => org.personal)
     if (personal) {
-      await openWorkspace(personal.uuid, deadline)
-      return
+      return await openWorkspace(personal.uuid, deadline)
     }
     await delay()
   }
   if (current()) throw new Error('Your personal workspace is still being prepared. Try again.')
+  return false
 }
 
 async function submit() {
   if (busy.value || !valid.value) return
   const organizationName = name.value.trim()
+  const start = startWith.value === 'personal' ? 'personal' : 'organization'
   busy.value = true
   error.value = ''
+  trackEvent('onboarding_started', { start })
   try {
     if (startWith.value === 'personal') {
-      await openPersonalWorkspace()
+      const opened = await openPersonalWorkspace()
+      if (opened && authSessionRevision() === session) trackEvent('onboarding_completed', { start })
       return
     }
     if (!createdOrg.value) {
@@ -157,9 +161,13 @@ async function submit() {
       saveDraft({ name: organizationName, requestId, org: org.uuid })
     }
     const opened = await openWorkspace(createdOrg.value)
-    if (opened && authSessionRevision() === session) saveDraft(null)
+    if (opened && authSessionRevision() === session) {
+      saveDraft(null)
+      trackEvent('onboarding_completed', { start })
+    }
   } catch (err) {
     if (!current()) return
+    trackEvent('onboarding_failed', { start })
     error.value = err instanceof Error ? err.message : 'Unable to continue. Try again.'
     if (createdOrg.value && !(await draftOrgUsable(createdOrg.value)) && current()) {
       startOver('That organization is no longer available. Start again to create a new one.')
@@ -232,7 +240,7 @@ onMounted(() => {
         <p role="status" class="sr-only">{{ status }}</p>
         <p v-if="error" role="alert" class="text-sm text-danger">{{ error }}</p>
         <div class="flex flex-wrap justify-end gap-2">
-          <button v-if="(createdOrg || draft) && error && !busy" type="button" class="k-btn k-btn--text min-h-11" @click="startOver()">Start over</button>
+          <button v-if="(createdOrg || draft) && error && !busy" type="button" class="k-btn k-btn--text min-h-11" data-track="onboarding_reset" @click="startOver()">Start over</button>
           <button type="submit" class="k-btn k-btn--primary min-h-11" :disabled="busy || !valid" :aria-busy="busy">
             <Loader2 v-if="busy" class="h-4 w-4 animate-spin" aria-hidden="true" />
             {{ status || submitLabel }}

@@ -782,7 +782,7 @@ func TestOperatorObjects(t *testing.T) {
 	}
 
 	mappings := []any{}
-	for _, prefix := range []string{"/services/authentication", "/services/tenancy", "/services/extensions", "/services/management", "/services/mcp", "/services/billing"} {
+	for _, prefix := range []string{"/services/authentication", "/services/tenancy", "/services/extensions", "/services/management", "/services/mcp", "/services/billing", "/services/telemetry"} {
 		mappings = append(mappings, map[string]any{
 			"path":              prefix,
 			"backend":           "https://" + hubHost + ":9443",
@@ -798,7 +798,7 @@ func TestOperatorObjects(t *testing.T) {
 		"additionalPathMappings": mappings,
 		"extraArgs": []any{
 			"--shard-peer-kubeconfig=/etc/kcp-front-proxy/kubeconfig/kubeconfig",
-			"--unauthenticated-paths=/services/authentication,/services/tenancy,/services/extensions,/services/management,/services/mcp,/services/billing",
+			"--unauthenticated-paths=/services/authentication,/services/tenancy,/services/extensions,/services/management,/services/mcp,/services/billing,/services/telemetry",
 			"--cors-allowed-origins=^https://console\\.example\\.com$",
 		},
 		"extraVolumes": []any{map[string]any{

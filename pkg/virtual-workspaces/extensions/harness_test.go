@@ -130,15 +130,16 @@ func (f *fakeKCP) AddonExportResources(_ context.Context, org, name, export stri
 	return f.exportResources[org+"/"+name][export], true, nil
 }
 
-func (f *fakeKCP) EnsureAddonBinding(_ context.Context, org, ws, addon, export string) error {
+func (f *fakeKCP) EnsureAddonBinding(_ context.Context, org, ws, addon, export string) (bool, error) {
 	key := org + "/" + ws
 	if f.bindings[key] == nil {
 		f.bindings[key] = map[string]string{}
 	}
 	if _, bound := f.bindings[key][addon]; !bound {
 		f.bindings[key][addon] = export
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
 func (f *fakeKCP) GetAddonBinding(_ context.Context, org, ws, addon string) (*kcp.AddonBinding, error) {

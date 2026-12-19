@@ -133,6 +133,9 @@ export interface AddonContext {
   // thread citation (`fromThread`), so the add-on's detail page may claim the
   // return link in its own back-link slot instead of the host's fallback bar.
   agentThreadReturn?: AgentThreadReturn
+  // track records a product telemetry event from a core add-on (no-op for
+  // organization add-ons and when telemetry is disabled).
+  track?: (name: string, props?: Record<string, string>) => void
 }
 
 // ConsolePage is a console page an add-on may link to: the workspace's home

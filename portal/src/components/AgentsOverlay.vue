@@ -55,6 +55,7 @@ import { useAddonsStore } from '@/stores/addons'
 import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
+import { addonTrack } from '@/telemetry/install'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useThemeStore } from '@/stores/theme'
 
@@ -329,6 +330,10 @@ function context(current: number): AddonContext {
     },
     openTerminal: () => {},
     downloadKubeconfig: async () => { throw new Error('Not available in the Agents panel.') },
+    track: (eventName, eventProps) => {
+      if (current !== epoch) return
+      addonTrack(AGENTS_ADDON)(eventName, eventProps)
+    },
     hrefFor: target => {
       if (current !== epoch) return null
       const location = resolveTarget(target)

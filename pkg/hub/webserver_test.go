@@ -28,7 +28,7 @@ import (
 func TestWebHandler(t *testing.T) {
 	t.Parallel()
 	console := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("console")) })
-	handler := webHandler("https://api.example.com/", "v1.2.3", console)
+	handler := webHandler("https://api.example.com/", "v1.2.3", false, console)
 
 	for path, want := range map[string]string{
 		"/":                                   "console",
@@ -75,7 +75,7 @@ func TestWebHandler(t *testing.T) {
 // answers health and its configuration; the console's paths are not found.
 func TestWebHandlerWithoutConsole(t *testing.T) {
 	t.Parallel()
-	handler := webHandler("https://api.example.com", "dev", nil)
+	handler := webHandler("https://api.example.com", "dev", false, nil)
 	for path, want := range map[string]int{"/": http.StatusNotFound, "/config.json": http.StatusOK, "/readyz": http.StatusOK} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://console.example"+path, nil))
@@ -91,10 +91,19 @@ func TestWebHandlerConfigWithoutRelease(t *testing.T) {
 	t.Parallel()
 	for _, release := range []string{"", "dev"} {
 		rec := httptest.NewRecorder()
-		webHandler("https://api.example.com", release, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://console.example/config.json", nil))
+		webHandler("https://api.example.com", release, false, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://console.example/config.json", nil))
 		if want := `{"apiUrl":"https://api.example.com"}`; rec.Body.String() != want {
 			t.Errorf("release %q: %q, want %q", release, rec.Body.String(), want)
 		}
+	}
+}
+
+func TestWebHandlerConfigTelemetry(t *testing.T) {
+	t.Parallel()
+	rec := httptest.NewRecorder()
+	webHandler("https://api.example.com", "v1.2.3", true, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://console.example/config.json", nil))
+	if want := `{"apiUrl":"https://api.example.com","release":"v1.2.3","telemetry":true}`; rec.Body.String() != want {
+		t.Errorf("telemetry enabled: %q, want %q", rec.Body.String(), want)
 	}
 }
 

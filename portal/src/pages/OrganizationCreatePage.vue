@@ -25,6 +25,7 @@ import {
 } from 'lucide-vue-next'
 import { useTenantStore } from '@/stores/tenant'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
+import { trackEvent } from '@/telemetry/track'
 
 const tenant = useTenantStore()
 const route = useRoute()
@@ -85,6 +86,7 @@ async function createOrganization() {
   try {
     const created = await tenant.createOrg(displayName)
     if (!created) {
+      trackEvent('organization_create_failed', { reason: 'error' })
       localError.value = tenant.error ?? 'Failed to create organization.'
       return
     }
@@ -95,6 +97,7 @@ async function createOrganization() {
       await router.replace(`/${created.uuid}/workspaces?preparing=1`)
     }
   } catch (error: unknown) {
+    trackEvent('organization_create_failed', { reason: 'error' })
     localError.value = error instanceof Error ? error.message : 'Failed to create organization.'
   } finally {
     creating.value = false
@@ -160,6 +163,7 @@ async function createOrganization() {
             <button
               type="submit"
               class="k-btn k-btn--primary"
+              data-track="create_organization"
               :disabled="creating || !organizationName.trim()"
             >
               <Loader2 v-if="creating" class="h-3.5 w-3.5 k-spin" :stroke-width="1.75" aria-hidden="true" />

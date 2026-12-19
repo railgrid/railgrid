@@ -36,6 +36,7 @@ import (
 
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -54,6 +55,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
 	"github.com/railgrid/railgrid/pkg/hub/leaderelection"
 	"github.com/railgrid/railgrid/pkg/hub/metering"
+	"github.com/railgrid/railgrid/pkg/hub/telemetry"
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 	"github.com/railgrid/railgrid/pkg/util/sharedstore"
@@ -78,6 +80,8 @@ type Server struct {
 	opts *Options
 	// billing is the seam to the metering platform service's billing.
 	billing *metering.Billing
+	// clientIP resolves the caller's address from trusted proxy headers.
+	clientIP func(*http.Request) string
 }
 
 // NewServer creates a new hub server.
@@ -121,6 +125,9 @@ func (s *Server) Run(ctx context.Context) error {
 	if err := s.opts.validateAdminKubeconfigOptions(); err != nil {
 		return err
 	}
+	if err := s.opts.Telemetry.Validate(); err != nil {
+		return err
+	}
 	// Reverse proxies whose X-Forwarded-For the pre-auth rate limiters may
 	// believe. Empty means every request is keyed on its connection peer; a
 	// hub behind a proxy then throttles all clients as one address, which is
@@ -138,6 +145,7 @@ func (s *Server) Run(ctx context.Context) error {
 	} else {
 		logger.Info("No --trusted-proxy-cidrs configured; rate limits key on the connection peer and ignore proxy headers")
 	}
+	s.clientIP = func(r *http.Request) string { return ratelimit.ClientIP(r, trustedProxies) }
 
 	// Prometheus metrics for every manager in this process, on their own
 	// cluster-internal listener (never the serving port).
@@ -324,6 +332,51 @@ func (s *Server) Run(ctx context.Context) error {
 		return fmt.Errorf("ensuring the hub's keys: %w", err)
 	}
 
+	// Telemetry: console relay (optional) and daily anonymous instance report
+	// (tagged releases only).
+	telemetryCfg := s.opts.Telemetry
+	telemetryCfg.Version = pkgversion.Version
+	if extURL, parseErr := url.Parse(s.opts.ExternalURL); parseErr == nil {
+		telemetryCfg.Hostname = extURL.Hostname()
+	}
+	consoleDest, consoleEnabled := telemetryCfg.Console()
+	instancesDest, instancesEnabled := telemetryCfg.Instances()
+	var instanceID string
+	if (consoleEnabled && consoleDest.Anonymous) || instancesEnabled {
+		var seed string
+		if seedErr := runStartupStepWithRetry(ctx, startupRetryPolicy{
+			Name:      "read installation seed for anonymous telemetry",
+			Interval:  2 * time.Second,
+			Timeout:   30 * time.Second,
+			Retryable: isRetriableKCPBootstrapError,
+		}, func(ctx context.Context) error {
+			var err error
+			seed, err = bootstrapper.InstanceSeed(ctx)
+			return err
+		}); seedErr != nil {
+			logger.Info("Could not read installation seed for anonymous telemetry", "err", seedErr.Error())
+		} else {
+			instanceID = telemetry.InstanceID(seed)
+			if consoleDest.Anonymous {
+				consoleDest.Hostname = instanceID
+			}
+			instancesDest.Hostname = instanceID
+		}
+	}
+	var (
+		telemetryRelay *telemetry.Relay
+		recorder       telemetry.Recorder
+	)
+	if consoleEnabled && (!consoleDest.Anonymous || instanceID != "") {
+		telemetryRelay = telemetry.NewRelay(telemetry.NewUmamiSink(consoleDest), s.clientIP)
+		if consoleDest.Anonymous {
+			telemetryRelay.Anonymous(instanceID)
+		}
+		go telemetryRelay.Run(ctx)
+		recorder = telemetryRelay
+		logger.Info("Console telemetry enabled", "url", consoleDest.URL, "anonymous", consoleDest.Anonymous)
+	}
+
 	// Authentication virtual workspace: login.
 	authVW, err := authentication.New(ctx, authentication.Options{
 		ExternalURL: s.opts.ExternalURL,
@@ -339,6 +392,7 @@ func (s *Server) Run(ctx context.Context) error {
 		TrustedProxies:    trustedProxies,
 		DevMode:           s.opts.DevMode,
 		DeviceStore:       authDeviceStore,
+		Telemetry:         recorder,
 		// A person signed in to the console signed in to a private app; the
 		// infrastructure add-on, which runs the apps, asks for its browser
 		// sign-ins.
@@ -372,6 +426,7 @@ func (s *Server) Run(ctx context.Context) error {
 		WithOrgsPerUser(s.opts.DefaultOrgsPerUser).
 		WithFreeOrganizations(s.opts.FreeOrgsPerUser, s.opts.MeteringDefaultPlan, meteringctrl.NewPlans(meteringClient)).
 		WithBilling(s.billing, s.opts.ExternalURL).
+		WithTelemetry(recorder).
 		WithKubeconfig(kubeconfig.Options{
 			ExternalURL:   s.opts.APIURL,
 			DevMode:       s.opts.DevMode,
@@ -382,7 +437,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 	// Extensions virtual workspace: add-on requests, the add-on catalog and
 	// binding an add-on into a workspace.
-	extensionsManager := extensions.NewManager(userClient, bootstrapper)
+	extensionsManager := extensions.NewManager(userClient, bootstrapper).WithTelemetry(recorder)
 	// Organizations' own add-ons' pages, when the platform allows them: the
 	// extensions virtual workspace decides who runs one and hands out the
 	// address, the portal virtual workspace serves it.
@@ -405,6 +460,10 @@ func (s *Server) Run(ctx context.Context) error {
 		tenancy.NamedVirtualWorkspace(tenancyManager),
 		extensions.NamedVirtualWorkspace(extensionsManager),
 		mcpVW,
+	}
+	if telemetryRelay != nil {
+		publicLimiter := ratelimit.NewIPRateLimiter(time.Second, 20)
+		virtualWorkspaces = append(virtualWorkspaces, telemetryRelay.NamedVirtualWorkspace(publicLimiter.Allow))
 	}
 	// Management virtual workspace: the platform-wide view, for the platform
 	// managers only.
@@ -548,6 +607,49 @@ func (s *Server) Run(ctx context.Context) error {
 			"management":                  managementMgr,
 		}
 		var wg sync.WaitGroup
+		if instancesEnabled && instanceID != "" {
+			logger.Info("Anonymous instance report enabled", "url", instancesDest.URL)
+			reporter := telemetry.NewReporter(telemetry.NewUmamiSink(instancesDest), instanceID, pkgversion.Version, func(ctx context.Context) telemetry.Report {
+				kcpMode := "external"
+				if s.opts.EmbeddedKCP {
+					kcpMode = "embedded"
+				}
+				authMode := ""
+				switch {
+				case s.opts.IDPIssuerURL != "" && len(s.opts.StaticAuthTokens) > 0:
+					authMode = "oidc+static"
+				case s.opts.IDPIssuerURL != "":
+					authMode = "oidc"
+				case len(s.opts.StaticAuthTokens) > 0:
+					authMode = "static"
+				}
+				orgsCount := -1
+				if orgs, listErr := userClient.Organizations().List(ctx, metav1.ListOptions{}); listErr == nil {
+					orgsCount = 0
+					for _, org := range orgs.Items {
+						if !org.Spec.Personal {
+							orgsCount++
+						}
+					}
+				}
+				usersCount := -1
+				if users, listErr := userClient.Users().List(ctx, metav1.ListOptions{}); listErr == nil {
+					usersCount = len(users.Items)
+				}
+				return telemetry.Report{
+					KCP:           kcpMode,
+					Auth:          authMode,
+					Organizations: orgsCount,
+					Users:         usersCount,
+					Addons:        s.opts.CoreAddons,
+				}
+			})
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				reporter.Run(ctx)
+			}()
+		}
 		if deviceStore != nil {
 			wg.Add(1)
 			go func() {
@@ -590,7 +692,7 @@ func (s *Server) Run(ctx context.Context) error {
 		serverErrCh <- nil
 	}()
 	go func() {
-		if err := s.runWebServer(ctx, webHandler(s.opts.APIURL, pkgversion.Version, web)); err != nil {
+		if err := s.runWebServer(ctx, webHandler(s.opts.APIURL, pkgversion.Version, telemetryRelay != nil, web)); err != nil {
 			serverErrCh <- fmt.Errorf("public listener: %w", err)
 			return
 		}

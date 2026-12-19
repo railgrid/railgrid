@@ -227,7 +227,11 @@ func (m *Manager) createOrganization(ctx context.Context, req *resource.Request,
 	if err != nil {
 		return nil, err
 	}
-	return m.awaitCreatedOrganization(ctx, created.Name, req.User, false)
+	out, err := m.awaitCreatedOrganization(ctx, created.Name, req.User, false)
+	if err == nil && m.telemetry != nil {
+		m.telemetry.Record(ctx, "organization_created", nil)
+	}
+	return out, err
 }
 
 // organizationNameForRequest is the organization a caller's request ID

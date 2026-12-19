@@ -27,6 +27,7 @@ import (
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
+	"github.com/railgrid/railgrid/pkg/hub/telemetry"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy"
@@ -47,7 +48,7 @@ type Ops interface {
 	AddonExportResources(ctx context.Context, orgUUID, name, export string) ([]schema.GroupResource, bool, error)
 
 	// A team workspace's bindings of add-ons.
-	EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, addon, export string) error
+	EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, addon, export string) (bool, error)
 	GetAddonBinding(ctx context.Context, orgUUID, wsUUID, addon string) (*kcp.AddonBinding, error)
 	ListAddonBindings(ctx context.Context, orgUUID, wsUUID string) ([]kcp.AddonBinding, error)
 	DeleteAddonBinding(ctx context.Context, orgUUID, wsUUID, addon string) error
@@ -87,6 +88,8 @@ type Manager struct {
 	// ui serves organizations' add-on micro-frontends; nil when the platform
 	// does not allow them.
 	ui AddonUI
+	// telemetry records hub-confirmed extension outcomes; nil records nothing.
+	telemetry telemetry.Recorder
 }
 
 // NewManager builds a Manager. client must target the workspace holding the
@@ -100,6 +103,12 @@ func NewManager(client tenancyclient.TenantsV1alpha1Interface, ops Ops) *Manager
 // (addonbindingui.go). Without it the platform allows none.
 func (m *Manager) WithAddonUI(ui AddonUI) *Manager {
 	m.ui = ui
+	return m
+}
+
+// WithTelemetry installs the recorder for hub-confirmed extension outcomes.
+func (m *Manager) WithTelemetry(r telemetry.Recorder) *Manager {
+	m.telemetry = r
 	return m
 }
 

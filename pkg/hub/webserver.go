@@ -46,6 +46,8 @@ type consoleConfig struct {
 	// Browser Cache TTL replaces the hub's no-cache), so a new release has
 	// to be a new address.
 	Release string `json:"release,omitempty"`
+	// Telemetry reports whether the hub's telemetry relay is active.
+	Telemetry bool `json:"telemetry,omitempty"`
 }
 
 // devRelease is pkg/version.Version of a build that is no release.
@@ -61,14 +63,14 @@ var apiPathPrefixes = []string{"/services", "/clusters", "/apis", "/api"}
 // kcp's address: the console calls it across origins. release is the hub's
 // version (pkg/version.Version). console is nil when the hub has no console
 // to serve, and its paths are not found.
-func webHandler(apiURL, release string, console http.Handler) http.Handler {
+func webHandler(apiURL, release string, telemetryEnabled bool, console http.Handler) http.Handler {
 	if console == nil {
 		console = http.NotFoundHandler()
 	}
 	if release == devRelease {
 		release = ""
 	}
-	config, err := json.Marshal(consoleConfig{APIURL: strings.TrimRight(apiURL, "/"), Release: release})
+	config, err := json.Marshal(consoleConfig{APIURL: strings.TrimRight(apiURL, "/"), Release: release, Telemetry: telemetryEnabled})
 	if err != nil {
 		panic(err) // a struct of two strings
 	}

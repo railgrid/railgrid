@@ -106,7 +106,7 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
     'gettingStartedFocused', 'useLayoutInsets', 'useScopedNavigation',
     'toastBottomOffsetPx', 'maxSidePanelWidth', 'resizeSidePanel',
     'portalRoutePath', 'InlineNotification', 'useAddonsStore',
-    'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAuthStore', 'useTenantStore',
+    'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAuthStore', 'useTenantStore', 'addonTrack',
     'useTerminalSessionsStore', 'useThemeStore', 'document', 'window', 'requestAnimationFrame', 'cancelAnimationFrame', 'mountElArg',
     `${compiled}
     mount.value = mountElArg
@@ -127,7 +127,7 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
     ref(false), () => insets, () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => 16, maxSidePanelWidth, resizeSidePanel,
     p => p, {}, () => addons,
-    'agents', () => overlay, () => auth, () => tenant,
+    'agents', () => overlay, () => auth, () => tenant, () => () => {},
     () => terminal, () => theme, createdDocument, { innerWidth: 1280, addEventListener() {}, removeEventListener() {} }, () => 1, () => {}, mountEl,
   )
 
@@ -141,6 +141,7 @@ test('AgentsOverlay keeps container mounted across offered transitions and uses 
   assert.match(style, /\.agents-overlay-panel \.agents-overlay-resize:focus-visible[\s\S]*outline:\s*2px solid var\(--color-accent\)/)
   assert.match(script, /if \(element && \(!element\.isConnected \|\| \(mountEl && element\.parentNode !== mountEl\)\)\)/)
   assert.match(script, /\[role="alertdialog"\]/)
+  assert.equal(typeof setup().context(0).track, 'function')
 })
 
 test('AgentsOverlay resize prevents text selection and restores body styles on finish', () => {

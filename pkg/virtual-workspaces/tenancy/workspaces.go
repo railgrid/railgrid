@@ -247,9 +247,14 @@ func NewWorkspace(org *tenancyv1alpha1.Organization, name, creator, displayName,
 // something else is a Conflict. mutate completes the Workspace's spec, for
 // what only one kind of workspace has.
 func StoreWorkspace(ctx context.Context, client tenancyclient.WorkspacesGetter, org *tenancyv1alpha1.Organization, creator, displayName, workspaceType, prefix, requestID string, mutate ...func(*tenancyv1alpha1.WorkspaceSpec)) (string, error) {
+	name, _, err := storeWorkspace(ctx, client, org, creator, displayName, workspaceType, prefix, requestID, mutate...)
+	return name, err
+}
+
+func storeWorkspace(ctx context.Context, client tenancyclient.WorkspacesGetter, org *tenancyv1alpha1.Organization, creator, displayName, workspaceType, prefix, requestID string, mutate ...func(*tenancyv1alpha1.WorkspaceSpec)) (string, bool, error) {
 	id, replayable, err := parseRequestID(requestID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	name := prefix + uuid.NewString()
 	if replayable {
@@ -261,19 +266,19 @@ func StoreWorkspace(ctx context.Context, client tenancyclient.WorkspacesGetter, 
 	}
 	_, err = client.Workspaces().Create(ctx, desired, metav1.CreateOptions{})
 	if err == nil {
-		return name, nil
+		return name, true, nil
 	}
 	if !apierrors.IsAlreadyExists(err) || !replayable {
-		return "", err
+		return "", false, err
 	}
 	existing, err := client.Workspaces().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) || existing.DeletionTimestamp != nil {
-		return "", apierrors.NewConflict(workspacesResource, name, errors.New("this request ID was already used for a different workspace"))
+		return "", false, apierrors.NewConflict(workspacesResource, name, errors.New("this request ID was already used for a different workspace"))
 	}
-	return name, nil
+	return name, false, nil
 }
 
 // Refused returns, for a stored Workspace kcp refused, the error its creator
@@ -337,7 +342,7 @@ func (m *Manager) createWorkspace(ctx context.Context, req *resource.Request, ob
 	if org.Spec.WorkspaceCreation == tenancyv1alpha1.WorkspaceCreationAdmin && orgRole != tenancyv1alpha1.MembershipRoleAdmin {
 		return nil, resource.Forbidden(workspacesResource, "", "this organization restricts workspace creation to admins")
 	}
-	name, err := StoreWorkspace(ctx, m.client, org, req.User, in.Spec.DisplayName, tenancyv1alpha1.WorkspaceTypeTeam, "", in.Annotations[tenancyv1alpha1.RequestIDAnnotation])
+	name, created, err := storeWorkspace(ctx, m.client, org, req.User, in.Spec.DisplayName, tenancyv1alpha1.WorkspaceTypeTeam, "", in.Annotations[tenancyv1alpha1.RequestIDAnnotation])
 	if err != nil {
 		return nil, err
 	}
@@ -350,6 +355,9 @@ func (m *Manager) createWorkspace(ctx context.Context, req *resource.Request, ob
 	}
 	if err := Refused(ctx, m.client, ws); err != nil {
 		return nil, err
+	}
+	if created && m.telemetry != nil {
+		m.telemetry.Record(ctx, "workspace_created", nil)
 	}
 	return servedWorkspace(ws, tenancyv1alpha1.MembershipRoleAdmin), nil
 }

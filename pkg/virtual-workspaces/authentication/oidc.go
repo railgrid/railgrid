@@ -39,6 +39,7 @@ import (
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/hub/telemetry"
 	"github.com/railgrid/railgrid/pkg/util/identity"
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
@@ -61,6 +62,12 @@ type Handler struct {
 	deviceLimiter            *ratelimit.IPRateLimiter
 	deviceStartLimiter       *ratelimit.IPRateLimiter
 	deviceGlobalStartLimiter *ratelimit.IPRateLimiter
+	telemetry                telemetry.Recorder
+}
+
+// SetTelemetry installs the recorder for hub-confirmed sign-up events.
+func (h *Handler) SetTelemetry(r telemetry.Recorder) {
+	h.telemetry = r
 }
 
 // NewHandler creates a new OIDC auth handler.
@@ -578,6 +585,9 @@ func (h *Handler) adoptInvitedUser(ctx context.Context, id oidcIdentity, subHash
 		if err != nil {
 			return nil, fmt.Errorf("adopting invited user %s: %w", user.Name, err)
 		}
+		if h.telemetry != nil {
+			h.telemetry.Record(ctx, "user_signed_up", map[string]string{"method": "oidc"})
+		}
 		return updated, nil
 	}
 	return nil, nil
@@ -775,6 +785,9 @@ func (h *Handler) seedUser(ctx context.Context, id oidcIdentity) (string, bool, 
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("creating user: %w", err)
+	}
+	if h.telemetry != nil {
+		h.telemetry.Record(ctx, "user_signed_up", map[string]string{"method": "oidc"})
 	}
 
 	// Update status.

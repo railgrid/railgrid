@@ -141,6 +141,8 @@ async function revealTokenForm() {
           v-if="oidcAvailable"
           type="button"
           class="k-btn k-btn--primary min-h-11 w-full"
+          data-track="sign_in"
+          data-track-method="oidc"
           @click="startOIDCLogin"
         >
           Sign in with SSO
@@ -179,6 +181,8 @@ async function revealTokenForm() {
             type="submit"
             class="k-btn min-h-11 w-full"
             :class="oidcAvailable ? 'k-btn--ghost' : 'k-btn--primary'"
+            data-track="sign_in"
+            data-track-method="token"
             :disabled="!tokenInput"
             :aria-disabled="auth.loading || undefined"
             :aria-busy="auth.loading || undefined"

@@ -8,6 +8,7 @@ import type { AuthConfigResponse, LoginResponse } from '@/auth/types'
 export interface ConsoleConfig {
   apiUrl?: string
   release?: string
+  telemetry?: boolean
 }
 
 export async function fetchConsoleConfig(): Promise<ConsoleConfig> {

@@ -52,6 +52,8 @@ var addonModules = []module.Module{
 func main() {
 	opts := hub.NewOptions()
 	opts.AddonModules = addonModules
+	telemetryEnabled := true
+	instanceReportEnabled := true
 
 	cmd := &cobra.Command{
 		Use:   "railgrid-hub",
@@ -59,6 +61,9 @@ func main() {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
+
+			opts.Telemetry.Disabled = !telemetryEnabled
+			opts.Telemetry.InstanceReportDisabled = !instanceReportEnabled
 
 			// Organizations' add-on pages follow --dev-mode unless set.
 			if !cmd.Flags().Changed("organization-addon-ui") {
@@ -106,6 +111,10 @@ func main() {
 	cmd.Flags().StringVar(&opts.PortalDevURL, "portal-dev-url", "", "Proxy the console to this URL (e.g. http://localhost:3000 for the Vite dev server); takes precedence over the embedded portal build")
 	cmd.Flags().StringSliceVar(&opts.PortalFrameSources, "portal-frame-source", nil, "Additional CSP frame-src source expressions allowed by the portal, e.g. https://*.preview.example.com")
 	cmd.Flags().BoolVar(&opts.OrganizationAddonUI, "organization-addon-ui", false, "Let the console open the pages of organizations' own add-ons, which run in the console's document with the signed-in person's access: for their authors, and for a workspace's members once an admin of it approved the exact build. A person in two organizations runs one organization's add-on with access that reaches the other. Default: on with --dev-mode, off otherwise")
+	cmd.Flags().BoolVar(&telemetryEnabled, "telemetry", true, "Enable product telemetry and anonymous instance reporting (default: true; tagged releases report anonymously to telemetry.railgrid.ai unless --telemetry-url is set)")
+	cmd.Flags().BoolVar(&instanceReportEnabled, "telemetry-instance-report", true, "Send an anonymous daily installation report on tagged releases (requires --telemetry)")
+	cmd.Flags().StringVar(&opts.Telemetry.URL, "telemetry-url", "", "URL of your own Umami analytics backend for console usage events (requires --telemetry-website-id)")
+	cmd.Flags().StringVar(&opts.Telemetry.WebsiteID, "telemetry-website-id", "", "Website ID in your own Umami analytics backend (requires --telemetry-url)")
 
 	// Embedded kcp flags
 	cmd.Flags().BoolVar(&opts.EmbeddedKCP, "embedded-kcp", opts.EmbeddedKCP, "Run kcp in-process. The hub needs kcp: set this or --external-kcp-kubeconfig")

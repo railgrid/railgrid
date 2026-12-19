@@ -405,6 +405,41 @@ spec:
                           More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                         type: object
                     type: object
+                  telemetry:
+                    description: |-
+                      Telemetry configures product telemetry and anonymous daily instance
+                      reporting for the hub. Unset, the hub's defaults apply: tagged releases
+                      report anonymously to telemetry.railgrid.ai.
+                    properties:
+                      enabled:
+                        description: |-
+                          Enabled turns product telemetry and instance reporting on or off. Unset,
+                          telemetry is enabled (--telemetry=true).
+                        type: boolean
+                      instanceReport:
+                        description: |-
+                          InstanceReport turns the anonymous daily instance report on or off on
+                          tagged releases. Unset, it is enabled (--telemetry-instance-report=true).
+                        type: boolean
+                      url:
+                        description: |-
+                          URL is the base URL of your own Umami backend for console usage events.
+                          Must be set together with WebsiteID.
+                        maxLength: 2048
+                        pattern: ^https?://[^/?#@\s]+$
+                        type: string
+                      websiteID:
+                        description: |-
+                          WebsiteID is the website ID in your own Umami backend. Must be set
+                          together with URL.
+                        maxLength: 128
+                        pattern: ^[^\s]+$
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: url and websiteID must be set together
+                      rule: (has(self.url) && size(self.url) > 0) == (has(self.websiteID)
+                        && size(self.websiteID) > 0)
                   trustedProxyCIDRs:
                     description: |-
                       TrustedProxyCIDRs are the address ranges of the reverse proxies

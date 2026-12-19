@@ -173,7 +173,8 @@ func (m *Manager) BindAddon(ctx context.Context, user, org, team, addon string) 
 		why, err := refusal(err)
 		return true, why, err
 	}
-	return true, "", m.ops.EnsureAddonBinding(ctx, org, team, addon, a.Spec.Export.Name)
+	_, err = m.ops.EnsureAddonBinding(ctx, org, team, addon, a.Spec.Export.Name)
+	return true, "", err
 }
 
 // AddonBinding reports whether the team workspace team binds addon, and

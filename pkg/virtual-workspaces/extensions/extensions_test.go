@@ -204,7 +204,7 @@ func TestDeleteRequest(t *testing.T) {
 	wantCode(t, remove(as("dev", "o1"), requests, name), http.StatusForbidden)
 
 	// An add-on in use stays until its users let go of it.
-	_ = e.kcp.EnsureAddonBinding(context.Background(), "o1", "team", name, "widgets")
+	_, _ = e.kcp.EnsureAddonBinding(context.Background(), "o1", "team", name, "widgets")
 	wantCode(t, remove(as("lead", "o1"), requests, name), http.StatusConflict)
 	if len(storedWorkspaces(t, e)) != 1 {
 		t.Fatal("a refused delete removed the add-on workspace")
@@ -246,7 +246,7 @@ func TestCatalogOffersPublishedAddons(t *testing.T) {
 	e.kcp.addons["o1/"+dangling].Spec.Export = &extensionsv1alpha1.AddonExport{Name: "missing"}
 	e.kcp.publish("o1", widgets, "widgets")
 	e.kcp.publish("o1", gears, "gears")
-	_ = e.kcp.EnsureAddonBinding(context.Background(), "o1", "team", gears, "gears")
+	_, _ = e.kcp.EnsureAddonBinding(context.Background(), "o1", "team", gears, "gears")
 
 	// Every member of the workspace is offered the same.
 	for _, who := range []string{"owner", "lead", "dev"} {

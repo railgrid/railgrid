@@ -169,7 +169,7 @@ func HostedPrefix(name string) string { return "/services/" + name }
 // ReservedNames are the hub's own virtual workspaces under /services. No
 // hosted add-on may take one of these names: its prefix would be one of the
 // hub's, which kcp's front proxy routes to the hub from anywhere.
-var ReservedNames = []string{"authentication", "tenancy", "extensions", "management", "mcp", "billing"}
+var ReservedNames = []string{"authentication", "tenancy", "extensions", "management", "mcp", "billing", "telemetry"}
 
 // ValidateHostedName reports whether name can be mounted at HostedPrefix.
 func ValidateHostedName(name string) error {

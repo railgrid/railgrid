@@ -12,6 +12,7 @@ import '@fontsource/ibm-plex-mono/500.css'
 import '@fontsource/ibm-plex-mono/600.css'
 import './assets/main.css'
 import { ensureTooltips } from './portalkit/tooltip'
+import { installTelemetry } from './telemetry/install'
 
 // Apply theme before mount to prevent flash
 initTheme()
@@ -20,4 +21,5 @@ ensureTooltips()
 const app = createApp(App)
 app.use(createPinia())
 app.use(router)
+installTelemetry(router)
 app.mount('#app')
