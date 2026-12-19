@@ -4,10 +4,11 @@ import ResourceDeleteFailure from '@portal/portalkit/ResourceDeleteFailure.vue'
 import { sameDeleteTarget, useTableDeletionFeedback } from '../vue/tableDeletion'
 import { vFocusOnRecovery } from '../vue/noticeFocus'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
+import ModalDialog from '@portal/portalkit/ModalDialog.vue'
 import { containModalTab } from '@portal/portalkit/modal-focus'
 
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { Loader2, Plus, X } from 'lucide-vue-next'
+import { CalendarClock, Loader2, Plus, X } from 'lucide-vue-next'
 import type { ApiClient } from '../api'
 import { mutate } from '../mutate'
 import { pathFor, type Route } from '../routes'
@@ -33,9 +34,11 @@ import { toast } from '@portal/portalkit/toast'
 import { followRun } from '../vue/followRun'
 import { useAgentDOMID, useAgentsRuntime, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import AgentsWorkbenchSection from './AgentsWorkbenchSection.vue'
+import ScheduleFormFields from '../components/ScheduleFormFields.vue'
 import TriggerFilterTester from './TriggerFilterTester.vue'
 import { deliveryOutcomeLabel } from './webhook-deliveries'
 import { knownTimeZone, validDigestCron } from '../agent-digest-cron'
+import { DEFAULT_SCHEDULE_CRON, detectLocalTimeZone, isIntlTimeZone, slugifyScheduleName } from '../schedule-builder'
 import { parseScheduleInstant } from '../schedule-time'
 import { agentReadiness } from '../readiness'
 
@@ -140,11 +143,13 @@ const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.s
 const deleteFeedback = useTableDeletionFeedback(() => props.store)
 const editing = ref<string | null>(null)
 const draft = reactive<Draft>({ ...EMPTY })
+const scheduleHydrationKey = ref(0)
+const scheduleFormID = domID('automation-schedule-form')
 const nameError = ref('')
 const timeZoneError = ref('')
 const runAtError = ref('')
 const cronError = ref('')
-watch(() => draft.type, () => { timeZoneError.value = ''; runAtError.value = ''; cronError.value = '' })
+watch(() => draft.type, () => { timeZoneError.value = ''; runAtError.value = ''; cronError.value = '' }, { flush: 'sync' })
 const filterError = ref('')
 const webhookError = ref('')
 const formError = ref('')
@@ -226,11 +231,6 @@ const channels = computed(() => {
   void revision.value
   return props.store.agent(props.agent)?.spec?.channels || []
 })
-const typeOptions = [
-  { value: 'cron', label: 'recurring (cron)' },
-  { value: 'wakeup', label: 'one-shot (runAt)' },
-  { value: 'heartbeat', label: 'heartbeat (checklist)' },
-]
 const SOURCE_LABEL: Record<string, string> = { webhook: 'generic', github: 'GitHub' }
 // The Webhook select names each webhook and its sender, since the sender is
 // what decides which filter fields the form offers. A webhookRef that names no
@@ -485,8 +485,29 @@ function followWebhookLink(event: MouseEvent, navigate: () => void): void {
   navigate()
 }
 
-function resetDraft(values: Draft = EMPTY): void {
-  Object.assign(draft, values, { ghEvents: [...values.ghEvents] })
+function clearScheduleFieldError(field: 'name' | 'timeZone' | 'runAt' | 'cron'): void {
+  if (field === 'name') nameError.value = ''
+  else if (field === 'timeZone') timeZoneError.value = ''
+  else if (field === 'runAt') runAtError.value = ''
+  else if (field === 'cron') cronError.value = ''
+}
+
+function resetDraft(values?: Draft): void {
+  if (values) {
+    Object.assign(draft, values, { ghEvents: [...values.ghEvents] })
+  } else if (props.kind === 'schedule') {
+    Object.assign(draft, EMPTY, {
+      ghEvents: [],
+      type: 'cron',
+      schedule: DEFAULT_SCHEDULE_CRON,
+      timeZone: detectLocalTimeZone(),
+      runAt: '',
+      suspend: false,
+    })
+  } else {
+    Object.assign(draft, EMPTY, { ghEvents: [...EMPTY.ghEvents] })
+  }
+  if (props.kind === 'schedule') scheduleHydrationKey.value++
 }
 
 function openCreate(): void {
@@ -505,12 +526,16 @@ function hydrateFilter(github: boolean, filter: Record<string, string> | undefin
 
 function hydrateEdit(row: Automation): void {
   const spec = automationSpec(row)
+  editing.value = row.metadata.name
+  const hydratedZone = props.kind === 'schedule'
+    ? (spec.timeZone || (spec.type === 'wakeup' && spec.runAt && !spec.runAt.trim().endsWith('Z') ? detectLocalTimeZone() : 'UTC'))
+    : (spec.timeZone || '')
   resetDraft({
     name: row.metadata.name,
     type: spec.type || 'cron',
-    schedule: spec.schedule || '',
+    schedule: spec.schedule || (props.kind === 'schedule' && spec.type !== 'wakeup' ? DEFAULT_SCHEDULE_CRON : ''),
     runAt: spec.runAt || '',
-    timeZone: spec.timeZone || '',
+    timeZone: hydratedZone,
     webhookRef: spec.webhookRef || '',
     ...hydrateFilter(props.store.webhooks.data.find(webhook => webhook.metadata.name === spec.webhookRef)?.spec.source === 'github', spec.filter),
     task: (spec.type === 'heartbeat' ? spec.checklist : spec.task) || '',
@@ -523,7 +548,6 @@ function hydrateEdit(row: Automation): void {
   cronError.value = ''
   filterError.value = ''
   webhookError.value = ''
-  editing.value = row.metadata.name
 }
 
 function returnToAutomation(): void {
@@ -531,6 +555,16 @@ function returnToAutomation(): void {
 }
 
 onMounted(() => {
+  if (showCreateModal.value && props.kind === 'schedule') {
+    const active = document.activeElement
+    if (active instanceof HTMLElement && active.matches(createButtonSelector.value) && runtime?.host.value?.contains(active)) {
+      modalOpener = active
+    }
+    void nextTick(() => nextTick(() => {
+      formSurface.value?.querySelector<HTMLInputElement>('input[name="name"]')?.focus()
+    }))
+    return
+  }
   if (!(formSurface.value instanceof HTMLDialogElement)) return
   const active = document.activeElement
   if (active instanceof HTMLElement && active.matches(createButtonSelector.value) && runtime?.host.value?.contains(active)) {
@@ -541,6 +575,16 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (showCreateModal.value && props.kind === 'schedule') {
+    const collectionHash = pathFor(automationRoute.value)
+    const selector = createButtonSelector.value
+    void nextTick(() => {
+      if (!runtime || pathFor(runtime.route.value) !== collectionHash) return
+      const trigger = modalOpener?.isConnected ? modalOpener : runtime.host.value?.querySelector<HTMLElement>(selector)
+      trigger?.focus({ preventScroll: true })
+    })
+    return
+  }
   if (!(formSurface.value instanceof HTMLDialogElement)) return
   formSurface.value.close()
   const collectionHash = pathFor(automationRoute.value)
@@ -565,11 +609,12 @@ function focusInvalidField(): void {
 // carried over from the object.
 function specOf(kind: AutomationKind, agent: string, base?: Automation): Schedule['spec'] | Trigger['spec'] {
   if (kind === 'schedule') {
+    const trimmedZone = draft.timeZone.trim()
     const spec: Schedule['spec'] = {
       ...(base?.spec as Schedule['spec'] | undefined),
       agentRef: agent,
       type: draft.type,
-      timeZone: draft.timeZone || undefined,
+      timeZone: draft.type !== 'wakeup' && trimmedZone && trimmedZone !== 'UTC' ? trimmedZone : undefined,
       suspend: draft.suspend || undefined,
       channelRef: draft.channelRef || undefined,
     }
@@ -605,23 +650,35 @@ async function save(): Promise<void> {
   const agent = props.agent
   const editingName = editing.value
   const one = META[kind].one
-  if (!editingName && !draft.name.trim()) {
-    nameError.value = 'A name is required.'
+  if (!editingName && (kind === 'schedule' ? !slugifyScheduleName(draft.name) : !draft.name.trim())) {
+    nameError.value = kind === 'schedule'
+      ? (draft.name.trim() ? 'Name must include at least one letter or number.' : 'Enter a name for this schedule.')
+      : 'A name is required.'
     focusInvalidField()
     return
+  }
+  if (kind === 'schedule') {
+    const zone = draft.timeZone.trim()
+    if (zone && zone !== 'UTC' && !knownTimeZone(zone)) {
+      timeZoneError.value = `Unrecognized IANA time zone “${zone}”. Pick one from the list or use UTC.`
+      focusInvalidField()
+      return
+    }
+    if (draft.type === 'wakeup' && zone && zone !== 'UTC' && !isIntlTimeZone(zone)) {
+      timeZoneError.value = 'Choose a specific IANA time zone or UTC for a one-time schedule.'
+      focusInvalidField()
+      return
+    }
   }
   if (kind === 'schedule' && draft.type === 'wakeup' && !parseScheduleInstant(draft.runAt)) {
-    runAtError.value = 'Enter a valid date and time with a UTC offset, such as 2026-07-13T09:00:00Z.'
-    focusInvalidField()
-    return
-  }
-  if (kind === 'schedule' && draft.type !== 'wakeup' && draft.timeZone.trim() && !knownTimeZone(draft.timeZone)) {
-    timeZoneError.value = 'Time zone not recognized. Enter an IANA name such as Europe/Vilnius, or leave blank for UTC.'
+    runAtError.value = 'Choose a valid date and time.'
     focusInvalidField()
     return
   }
   if (kind === 'schedule' && draft.type !== 'wakeup' && !validDigestCron(draft.schedule)) {
-    cronError.value = 'Enter a valid cron expression, such as 0 9 * * *.'
+    cronError.value = draft.schedule.trim()
+      ? 'Enter a valid 5-field cron expression, such as 0 9 * * 1-5.'
+      : 'Choose a time, or switch to Cron to enter an expression.'
     focusInvalidField()
     return
   }
@@ -643,7 +700,7 @@ async function save(): Promise<void> {
   const spec = specOf(kind, agent, base)
   formBusy.value = true
   try {
-    const name = draft.name.trim()
+    const name = kind === 'schedule' ? slugifyScheduleName(draft.name) : draft.name.trim()
     const result = editingName
       ? await mutate(authority.store, {
           run: (): Promise<Automation> => kind === 'schedule'
@@ -921,6 +978,86 @@ const cap = (value: string): string => value.charAt(0).toUpperCase() + value.sli
     </div>
   </component>
 
+  <ModalDialog
+    v-else-if="showCreateModal && kind === 'schedule'"
+    :open="true"
+    :teleport-to="false"
+    :restore-focus-on-close="false"
+    :busy="formBusy"
+    panel-class="agents-schedule-dialog"
+    title="New schedule"
+    :description="`Run ${agent} automatically in the background.`"
+    @close="returnToAutomation"
+  >
+    <template #icon>
+      <CalendarClock :size="18" :stroke-width="1.75" aria-hidden="true" />
+    </template>
+    <template #header-extra>
+      <button
+        class="k-icon-action k-icon-action--quiet"
+        type="button"
+        aria-label="Close schedule form"
+        :disabled="formBusy"
+        @click="returnToAutomation"
+      >
+        <X :size="16" :stroke-width="1.75" aria-hidden="true" />
+      </button>
+    </template>
+
+    <form
+      :id="scheduleFormID"
+      ref="formSurface"
+      class="agents-sched-form"
+      novalidate
+      :aria-busy="formBusy"
+      @submit.prevent="save"
+    >
+      <ScheduleFormFields
+        v-model:name="draft.name"
+        v-model:type="draft.type"
+        v-model:schedule="draft.schedule"
+        v-model:run-at="draft.runAt"
+        v-model:time-zone="draft.timeZone"
+        v-model:task="draft.task"
+        v-model:channel-ref="draft.channelRef"
+        v-model:suspend="draft.suspend"
+        :editing="false"
+        :disabled="formBusy"
+        autofocus-name
+        :hydration-key="scheduleHydrationKey"
+        :channel-options="channelOptions"
+        :name-error="nameError"
+        :time-zone-error="timeZoneError"
+        :run-at-error="runAtError"
+        :cron-error="cronError"
+        :dom-prefix="domID('automation-schedule-modal')"
+        @clear-error="clearScheduleFieldError"
+      />
+    </form>
+
+    <template #footer>
+      <InlineNotification v-if="formError" tone="error" class="agents-sched-dialog__error">
+        Could not create this schedule. {{ formError }}
+      </InlineNotification>
+      <div class="agents-sched-dialog__foot-row">
+        <span class="agents-sched-footer-agent">
+          <span class="agents-sched-live-dot" aria-hidden="true" />
+          <code>{{ agent }}</code>
+        </span>
+        <div class="agents-sched-dialog__foot-actions">
+          <button type="button" class="k-btn k-btn--ghost secondary" :disabled="formBusy" @click="returnToAutomation">Cancel</button>
+          <button
+            class="k-btn k-btn--primary"
+            type="submit"
+            :form="scheduleFormID"
+            :aria-disabled="formBusy || undefined"
+            :aria-busy="formBusy || undefined"
+          >{{ formBusy ? 'Creating…' : 'Create schedule' }}</button>
+        </div>
+      </div>
+    </template>
+  </ModalDialog>
+
   <component
     v-else
     :is="showCreateModal ? 'dialog' : 'div'"
@@ -964,13 +1101,47 @@ const cap = (value: string): string => value.charAt(0).toUpperCase() + value.sli
       <button v-if="slice.error" class="k-btn k-btn--ghost secondary" type="button" :disabled="slice.loading" @click="store.refresh(kind === 'schedule' ? 'schedules' : 'triggers')">{{ slice.loading ? 'Retrying…' : 'Retry' }}</button>
     </div>
 
+    <form
+      v-else-if="kind === 'schedule'"
+      class="agents-obj-form agents-guided-form agents-sched-form k-create-surface"
+      novalidate
+      :aria-busy="formBusy"
+      @submit.prevent="save"
+    >
+      <div class="k-create-body">
+        <ScheduleFormFields
+          v-model:name="draft.name"
+          v-model:type="draft.type"
+          v-model:schedule="draft.schedule"
+          v-model:run-at="draft.runAt"
+          v-model:time-zone="draft.timeZone"
+          v-model:task="draft.task"
+          v-model:channel-ref="draft.channelRef"
+          v-model:suspend="draft.suspend"
+          :editing="!!editing"
+          :disabled="formBusy"
+          :hydration-key="scheduleHydrationKey"
+          :channel-options="channelOptions"
+          :name-error="nameError"
+          :time-zone-error="timeZoneError"
+          :run-at-error="runAtError"
+          :cron-error="cronError"
+          :dom-prefix="domID('automation-schedule-page')"
+          @clear-error="clearScheduleFieldError"
+        />
+      </div>
+      <div class="k-create-actions">
+        <button type="button" class="k-btn k-btn--ghost secondary" :disabled="formBusy" @click="returnToAutomation">Cancel</button>
+        <button class="k-btn k-btn--primary" type="submit" :aria-disabled="formBusy || undefined" :aria-busy="formBusy || undefined">{{ formBusy ? (editing ? 'Saving…' : 'Creating…') : editing ? 'Save' : 'Create schedule' }}</button>
+      </div>
+    </form>
+
     <!-- The trigger form carries the GitHub event grid and the filter tester
-         with its delivery picker, so it takes the wide surface; a schedule is
-         a handful of fields and keeps the default width. -->
+         with its delivery picker, so it takes the wide surface. -->
     <form
       v-else
       class="agents-obj-form agents-guided-form"
-      :class="showCreateModal ? 'agents-automation-dialog__form' : ['k-create-surface', { 'k-create-surface--wide': kind === 'trigger' }]"
+      :class="showCreateModal ? 'agents-automation-dialog__form' : 'k-create-surface k-create-surface--wide'"
       novalidate
       :aria-busy="formBusy"
       @submit.prevent="save"
@@ -980,47 +1151,38 @@ const cap = (value: string): string => value.charAt(0).toUpperCase() + value.sli
           <input :id="`automation-${kind}-name`" v-model="draft.name" class="k-input" name="name" aria-label="Name" required aria-required="true" :placeholder="meta.namePlaceholder" autocomplete="off" :autofocus="showCreateModal" :disabled="formBusy" :aria-invalid="nameError ? 'true' : undefined" :aria-describedby="nameError ? `automation-${kind}-name-error` : undefined" @input="nameError = ''" />
           <span v-if="nameError" :id="`automation-${kind}-name-error`" class="agents-fielderr" role="alert">{{ nameError }}</span>
         </label>
-        <template v-if="kind === 'schedule'">
-          <div class="agents-grid2">
-            <label><span :id="`automation-${kind}-type-label`">Type</span><FormSelect v-model="draft.type" :options="typeOptions" :disabled="formBusy" :labelledby="`automation-${kind}-type-label`" /></label>
-            <label v-if="draft.type !== 'wakeup'">Time zone<input v-model="draft.timeZone" class="k-input" name="timeZone" aria-label="Time zone" placeholder="Europe/Vilnius" :disabled="formBusy" :aria-invalid="timeZoneError ? 'true' : undefined" :aria-describedby="timeZoneError ? `automation-${kind}-timezone-hint automation-${kind}-timezone-error` : `automation-${kind}-timezone-hint`" @input="timeZoneError = ''" /><span v-if="timeZoneError" :id="`automation-${kind}-timezone-error`" class="agents-fielderr" role="alert">{{ timeZoneError }}</span><span :id="`automation-${kind}-timezone-hint`" class="agents-hint">Use an IANA time zone. Blank defaults to UTC; a TZ= or CRON_TZ= prefix in the cron expression can override it.</span></label>
-          </div>
-          <label v-if="draft.type === 'wakeup'">Run at (RFC3339)<input v-model="draft.runAt" class="k-input mono" name="runAt" aria-label="Run at (RFC3339)" placeholder="2026-01-01T09:00:00Z" :disabled="formBusy" :aria-invalid="runAtError ? 'true' : undefined" :aria-describedby="runAtError ? `automation-${kind}-run-at-error` : `automation-${kind}-run-at-hint`" @input="runAtError = ''" /><span v-if="runAtError" :id="`automation-${kind}-run-at-error`" class="agents-fielderr" role="alert">{{ runAtError }}</span><span v-else :id="`automation-${kind}-run-at-hint`" class="agents-hint">Include Z for UTC or an offset, such as -05:00.</span></label>
-          <label v-else>Cron *<input v-model="draft.schedule" class="k-input mono" name="schedule" aria-label="Cron" required aria-required="true" :aria-invalid="cronError ? 'true' : undefined" :aria-describedby="cronError ? `automation-${kind}-cron-hint automation-${kind}-cron-error` : `automation-${kind}-cron-hint`" placeholder="0 9 * * *" :disabled="formBusy" @input="cronError = ''" /><span v-if="cronError" :id="`automation-${kind}-cron-error`" class="agents-fielderr" role="alert">{{ cronError }}</span><span :id="`automation-${kind}-cron-hint`" class="agents-hint">5-field cron · crontab.guru. Daylight saving changes can skip or repeat a local time.</span></label>
-        </template>
-        <template v-else>
-          <label v-if="webhooks.length || draft.webhookRef"><span :id="`automation-${kind}-webhook-label`">Webhook *</span><FormSelect v-model="draft.webhookRef" :options="webhookOptions" placeholder="Choose a webhook" :disabled="formBusy" required :invalid="!!webhookError" :labelledby="`automation-${kind}-webhook-label`" :describedby="webhookError ? `automation-${kind}-webhook-error` : `automation-${kind}-webhook-hint`" name="webhookRef" @update:model-value="webhookError = ''" /><span v-if="webhookError" :id="`automation-${kind}-webhook-error`" class="agents-fielderr" role="alert">{{ webhookError }}</span><span v-else :id="`automation-${kind}-webhook-hint`" class="agents-hint">{{ draft.github ? 'A GitHub webhook. Pick the events below; GitHub’s ping on setup is acknowledged and ignored.' : 'Deliveries to this webhook’s URL are offered to every trigger routing from it; this trigger fires on the ones its filter matches.' }}</span></label>
-          <p v-if="webhooks.length || draft.webhookRef" class="agents-webhook-links">
+        <template v-if="webhooks.length || draft.webhookRef">
+          <label><span :id="`automation-${kind}-webhook-label`">Webhook *</span><FormSelect v-model="draft.webhookRef" :options="webhookOptions" placeholder="Choose a webhook" :disabled="formBusy" required :invalid="!!webhookError" :labelledby="`automation-${kind}-webhook-label`" :describedby="webhookError ? `automation-${kind}-webhook-error` : `automation-${kind}-webhook-hint`" name="webhookRef" @update:model-value="webhookError = ''" /><span v-if="webhookError" :id="`automation-${kind}-webhook-error`" class="agents-fielderr" role="alert">{{ webhookError }}</span><span v-else :id="`automation-${kind}-webhook-hint`" class="agents-hint">{{ draft.github ? 'A GitHub webhook. Pick the events below; GitHub’s ping on setup is acknowledged and ignored.' : 'Deliveries to this webhook’s URL are offered to every trigger routing from it; this trigger fires on the ones its filter matches.' }}</span></label>
+          <p class="agents-webhook-links">
             <span v-if="selectedWebhook" class="agents-hint">The URL to give the sender and the delivery log live on the webhook.</span>
             <a v-if="selectedWebhook" class="k-dashboard-action" :href="formBusy ? undefined : hashFor({ kind: 'edit', resource: 'webhook', name: draft.webhookRef })" :aria-disabled="formBusy || undefined" :tabindex="formBusy ? -1 : undefined" @click="followWebhookLink($event, () => openWebhook(draft.webhookRef))">Open webhook {{ draft.webhookRef }}</a>
             <a class="k-dashboard-action" :href="formBusy ? undefined : hashFor({ kind: 'create', resource: 'webhook' })" :aria-disabled="formBusy || undefined" :tabindex="formBusy ? -1 : undefined" @click="followWebhookLink($event, createWebhook)">New webhook</a>
           </p>
-          <div v-else class="agents-webhook-empty" role="status">
-            <span id="automation-trigger-webhook-empty" class="agents-hint">{{ webhookSlice.hasSnapshot ? 'A trigger routes from a webhook, and this workspace has none yet. Create one — it gives you the URL to paste into GitHub or any sender — then come back.' : webhookSlice.error ? `Could not load webhooks. ${webhookSlice.error}` : 'Loading webhooks…' }}</span>
-            <span v-if="webhookError" :id="`automation-${kind}-webhook-error`" class="agents-fielderr" role="alert">{{ webhookError }}</span>
-            <button v-if="webhookSlice.hasSnapshot" type="button" class="k-btn k-btn--ghost secondary" :disabled="formBusy" aria-describedby="automation-trigger-webhook-empty" @click="createWebhook"><Plus :stroke-width="1.75" aria-hidden="true" /> Create a webhook</button>
-            <button v-else-if="webhookSlice.error" type="button" class="k-btn k-btn--ghost secondary" :disabled="webhookSlice.loading" @click="store.refresh('webhooks')">{{ webhookSlice.loading ? 'Retrying…' : 'Retry' }}</button>
-          </div>
-          <template v-if="draft.github">
-            <fieldset class="agents-fieldset" :aria-describedby="`automation-${kind}-events-hint`">
-              <legend class="agents-fieldset-legend">Events</legend>
-              <div class="agents-checkgrid">
-                <label v-for="event in GITHUB_EVENTS" :key="event.name" class="agents-check k-checkbox-hit"><input class="k-checkbox" v-model="draft.ghEvents" type="checkbox" name="ghEvents" :value="event.name" :disabled="formBusy" /><span class="agents-check-copy"><span>{{ event.label }}</span><span class="agents-hint">{{ event.hint }}</span></span></label>
-              </div>
-              <span :id="`automation-${kind}-events-hint`" class="agents-hint">The event names this trigger fires on. Nothing selected fires on every event the webhook sends.</span>
-            </fieldset>
-            <div class="agents-grid2">
-              <label>Other events<input v-model="draft.ghOtherEvents" class="k-input mono" name="ghOtherEvents" aria-label="Other events" placeholder="deployment_status, create" :aria-describedby="`automation-${kind}-other-events-hint`" :disabled="formBusy" /><span :id="`automation-${kind}-other-events-hint`" class="agents-hint">Comma-separated event names not listed above.</span></label>
-              <label>Actions<input v-model="draft.ghActions" class="k-input mono" name="ghActions" aria-label="Actions" placeholder="opened, synchronize, reopened" :aria-describedby="`automation-${kind}-actions-hint`" :disabled="formBusy" /><span :id="`automation-${kind}-actions-hint`" class="agents-hint">Comma-separated payload actions. Empty fires on every action.</span></label>
-            </div>
-            <label>Repositories<input v-model="draft.ghRepos" class="k-input mono" name="ghRepos" aria-label="Repositories" placeholder="octo-org/api, octo-org/web" :aria-describedby="`automation-${kind}-repos-hint`" :disabled="formBusy" /><span :id="`automation-${kind}-repos-hint`" class="agents-hint">Comma-separated owner/repo. Empty accepts every repository that delivers here — the usual choice for an organization webhook.</span></label>
-            <label>More filters<textarea v-model="draft.filter" class="k-input mono" name="filter" :aria-label="draft.github ? 'More filters' : 'Filter'" rows="2" :aria-describedby="filterError ? `automation-${kind}-filter-error` : `automation-${kind}-filter-hint`" :aria-invalid="filterError ? 'true' : undefined" placeholder="match=needs-review" :disabled="formBusy" @input="filterError = ''"></textarea><span v-if="filterError" :id="`automation-${kind}-filter-error`" class="agents-fielderr" role="alert">{{ filterError }}</span><span v-else :id="`automation-${kind}-filter-hint`" class="agents-hint">Optional, one key=value per line: match is a substring of the payload, header.&lt;name&gt; matches a request header.</span></label>
-          </template>
-          <label v-else>Filter<textarea v-model="draft.filter" class="k-input mono" name="filter" :aria-label="draft.github ? 'More filters' : 'Filter'" rows="2" :aria-describedby="filterError ? `automation-${kind}-filter-error` : `automation-${kind}-filter-hint`" :aria-invalid="filterError ? 'true' : undefined" placeholder="eventType=deployment.created" :disabled="formBusy" @input="filterError = ''"></textarea><span v-if="filterError" :id="`automation-${kind}-filter-error`" class="agents-fielderr" role="alert">{{ filterError }}</span><span v-else :id="`automation-${kind}-filter-hint`" class="agents-hint">One key=value per line. eventType matches the X-Event-Type header or the body’s type/action, action matches the body’s action, match is a substring of the payload, header.&lt;name&gt; matches a request header. eventType and action take a comma-separated list. Empty fires on every delivery.</span></label>
-          <TriggerFilterTester v-if="editing && currentEdit" :api="api" :store="store" :trigger="currentEdit as Trigger" :filter="liveFilter.filter" :filter-error="liveFilter.error || filterError" :draft-webhook="draft.webhookRef" @navigate="emit('navigate', $event)" />
         </template>
-        <label v-if="kind === 'schedule' && draft.type === 'heartbeat'">Checklist<textarea v-model="draft.task" class="k-input" name="checklist" rows="4" placeholder="- Any failed deploys since the last pulse?&#10;- Any PRs waiting on me for more than a day?" :disabled="formBusy" aria-describedby="automation-schedule-checklist-hint"></textarea><span id="automation-schedule-checklist-hint" class="agents-hint">The standing list the agent reviews on each pulse. It stays quiet unless something is actionable.</span></label>
-        <label v-else>Task{{ kind === 'trigger' ? ' on fire' : '' }}<textarea v-model="draft.task" class="k-input" name="task" rows="3" :placeholder="meta.taskPlaceholder" :disabled="formBusy"></textarea></label>
+        <div v-else class="agents-webhook-empty" role="status">
+          <span id="automation-trigger-webhook-empty" class="agents-hint">{{ webhookSlice.hasSnapshot ? 'A trigger routes from a webhook, and this workspace has none yet. Create one — it gives you the URL to paste into GitHub or any sender — then come back.' : webhookSlice.error ? `Could not load webhooks. ${webhookSlice.error}` : 'Loading webhooks…' }}</span>
+          <span v-if="webhookError" :id="`automation-${kind}-webhook-error`" class="agents-fielderr" role="alert">{{ webhookError }}</span>
+          <button v-if="webhookSlice.hasSnapshot" type="button" class="k-btn k-btn--ghost secondary" :disabled="formBusy" aria-describedby="automation-trigger-webhook-empty" @click="createWebhook"><Plus :stroke-width="1.75" aria-hidden="true" /> Create a webhook</button>
+          <button v-else-if="webhookSlice.error" type="button" class="k-btn k-btn--ghost secondary" :disabled="webhookSlice.loading" @click="store.refresh('webhooks')">{{ webhookSlice.loading ? 'Retrying…' : 'Retry' }}</button>
+        </div>
+        <template v-if="draft.github">
+          <fieldset class="agents-fieldset" :aria-describedby="`automation-${kind}-events-hint`">
+            <legend class="agents-fieldset-legend">Events</legend>
+            <div class="agents-checkgrid">
+              <label v-for="event in GITHUB_EVENTS" :key="event.name" class="agents-check k-checkbox-hit"><input class="k-checkbox" v-model="draft.ghEvents" type="checkbox" name="ghEvents" :value="event.name" :disabled="formBusy" /><span class="agents-check-copy"><span>{{ event.label }}</span><span class="agents-hint">{{ event.hint }}</span></span></label>
+            </div>
+            <span :id="`automation-${kind}-events-hint`" class="agents-hint">The event names this trigger fires on. Nothing selected fires on every event the webhook sends.</span>
+          </fieldset>
+          <div class="agents-grid2">
+            <label>Other events<input v-model="draft.ghOtherEvents" class="k-input mono" name="ghOtherEvents" aria-label="Other events" placeholder="deployment_status, create" :aria-describedby="`automation-${kind}-other-events-hint`" :disabled="formBusy" /><span :id="`automation-${kind}-other-events-hint`" class="agents-hint">Comma-separated event names not listed above.</span></label>
+            <label>Actions<input v-model="draft.ghActions" class="k-input mono" name="ghActions" aria-label="Actions" placeholder="opened, synchronize, reopened" :aria-describedby="`automation-${kind}-actions-hint`" :disabled="formBusy" /><span :id="`automation-${kind}-actions-hint`" class="agents-hint">Comma-separated payload actions. Empty fires on every action.</span></label>
+          </div>
+          <label>Repositories<input v-model="draft.ghRepos" class="k-input mono" name="ghRepos" aria-label="Repositories" placeholder="octo-org/api, octo-org/web" :aria-describedby="`automation-${kind}-repos-hint`" :disabled="formBusy" /><span :id="`automation-${kind}-repos-hint`" class="agents-hint">Comma-separated owner/repo. Empty accepts every repository that delivers here — the usual choice for an organization webhook.</span></label>
+          <label>More filters<textarea v-model="draft.filter" class="k-input mono" name="filter" :aria-label="draft.github ? 'More filters' : 'Filter'" rows="2" :aria-describedby="filterError ? `automation-${kind}-filter-error` : `automation-${kind}-filter-hint`" :aria-invalid="filterError ? 'true' : undefined" placeholder="match=needs-review" :disabled="formBusy" @input="filterError = ''"></textarea><span v-if="filterError" :id="`automation-${kind}-filter-error`" class="agents-fielderr" role="alert">{{ filterError }}</span><span v-else :id="`automation-${kind}-filter-hint`" class="agents-hint">Optional, one key=value per line: match is a substring of the payload, header.&lt;name&gt; matches a request header.</span></label>
+        </template>
+        <label v-else>Filter<textarea v-model="draft.filter" class="k-input mono" name="filter" :aria-label="draft.github ? 'More filters' : 'Filter'" rows="2" :aria-describedby="filterError ? `automation-${kind}-filter-error` : `automation-${kind}-filter-hint`" :aria-invalid="filterError ? 'true' : undefined" placeholder="eventType=deployment.created" :disabled="formBusy" @input="filterError = ''"></textarea><span v-if="filterError" :id="`automation-${kind}-filter-error`" class="agents-fielderr" role="alert">{{ filterError }}</span><span v-else :id="`automation-${kind}-filter-hint`" class="agents-hint">One key=value per line. eventType matches the X-Event-Type header or the body’s type/action, action matches the body’s action, match is a substring of the payload, header.&lt;name&gt; matches a request header. eventType and action take a comma-separated list. Empty fires on every delivery.</span></label>
+        <TriggerFilterTester v-if="editing && currentEdit" :api="api" :store="store" :trigger="currentEdit as Trigger" :filter="liveFilter.filter" :filter-error="liveFilter.error || filterError" :draft-webhook="draft.webhookRef" @navigate="emit('navigate', $event)" />
+        <label>Task on fire<textarea v-model="draft.task" class="k-input" name="task" rows="3" :placeholder="meta.taskPlaceholder" :disabled="formBusy"></textarea></label>
         <label><span :id="`automation-${kind}-channel-label`">Channel</span><FormSelect v-model="draft.channelRef" :options="channelOptions" :disabled="formBusy" :labelledby="`automation-${kind}-channel-label`" :describedby="`automation-${kind}-channel-hint`" /><span :id="`automation-${kind}-channel-hint`" class="agents-hint">Where output is delivered</span></label>
         <label class="agents-check k-checkbox-hit"><input class="k-checkbox" v-model="draft.suspend" type="checkbox" name="suspend" :disabled="formBusy" /> Paused</label>
       </div>
