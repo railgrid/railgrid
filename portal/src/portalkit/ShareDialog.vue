@@ -3,9 +3,10 @@
   Uses relative imports only so vendored add-on copies stay self-contained.
 -->
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { nextTick, ref, useId, watch } from 'vue'
 import { AlertTriangle, Check, Copy, ExternalLink, Globe, Info, Loader2, Lock, Users, X } from 'lucide-vue-next'
 import ModalDialog from './ModalDialog.vue'
+import { useClipboardFeedback } from './useClipboardFeedback'
 import {
   middleTruncateUrl,
   type ShareAccessOption,
@@ -44,7 +45,7 @@ const props = withDefaults(defineProps<{
   notice: null,
   footerStatus: null,
   doneLabel: 'Done',
-  maxUrlChars: 34,
+  maxUrlChars: 38,
   teleportTo: 'body',
 })
 
@@ -56,11 +57,16 @@ const emit = defineEmits<{
 
 const instanceId = useId()
 const pendingOptionValue = ref<string | null>(null)
-const copiedById = ref<Record<string, boolean>>({})
-const copyErrorsById = ref<Record<string, string>>({})
+const focusedLinkId = ref<string | null>(null)
 const liveAnnouncement = ref('')
 const radioGroupRef = ref<HTMLElement | null>(null)
-const timers = new Map<string, ReturnType<typeof setTimeout>>()
+
+const {
+  copy,
+  copiedField,
+  pendingField,
+  errors: clipboardErrors,
+} = useClipboardFeedback(() => [props.open, props.links.map(l => `${l.id}:${l.url}`).join('|')])
 
 function iconComponent(name?: ShareIconName) {
   if (name === 'globe') return Globe
@@ -68,40 +74,39 @@ function iconComponent(name?: ShareIconName) {
   return Lock
 }
 
-function clearTimers(): void {
-  for (const t of timers.values()) clearTimeout(t)
-  timers.clear()
-}
-
-function resetTransient(): void {
-  pendingOptionValue.value = null
-  copiedById.value = {}
-  copyErrorsById.value = {}
-  liveAnnouncement.value = ''
-  clearTimers()
-}
-
 watch(() => props.open, (isOpen) => {
-  if (!isOpen) resetTransient()
+  if (!isOpen) {
+    pendingOptionValue.value = null
+    focusedLinkId.value = null
+    liveAnnouncement.value = ''
+  }
 })
 
 watch(() => props.selectedAccess, () => {
   pendingOptionValue.value = null
 })
 
-onBeforeUnmount(clearTimers)
-
 function inputIdFor(linkId: string): string {
   return `k-share-url-${instanceId}-${linkId}`
 }
 
-function displayUrlFor(url: string): string {
-  return middleTruncateUrl(url, props.maxUrlChars)
+function displayUrlFor(link: ShareDialogLink): string {
+  if (link.copyDisabled || clipboardErrors.value[link.id] || focusedLinkId.value === link.id) {
+    return link.url
+  }
+  return middleTruncateUrl(link.url, props.maxUrlChars)
 }
 
-function selectInputAll(event: Event): void {
+function onInputFocus(linkId: string, event: Event): void {
+  focusedLinkId.value = linkId
   const target = event.target
-  if (target instanceof HTMLInputElement) target.select()
+  if (typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement) {
+    void nextTick(() => target.select())
+  }
+}
+
+function onInputBlur(linkId: string): void {
+  if (focusedLinkId.value === linkId) focusedLinkId.value = null
 }
 
 function announce(message: string): void {
@@ -112,37 +117,19 @@ function announce(message: string): void {
 }
 
 async function copyLink(link: ShareDialogLink): Promise<void> {
-  if (link.copyDisabled) return
-  delete copyErrorsById.value[link.id]
-  let ok = false
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(link.url)
-      ok = true
-    }
-  } catch {
-    ok = false
+  if (link.copyDisabled || pendingField.value !== null) return
+  const ok = await copy(
+    link.url,
+    link.id,
+    'Automatic copy is unavailable. Select the link above and copy manually.',
+  )
+  if (ok) {
+    announce(`${link.label} copied to clipboard.`)
+    emit('copied', link)
+  } else {
+    const errMsg = clipboardErrors.value[link.id]
+    if (errMsg) announce(errMsg)
   }
-
-  if (!ok) {
-    const errMsg = 'Automatic copy is unavailable. Select the link above and copy manually.'
-    copyErrorsById.value = { ...copyErrorsById.value, [link.id]: errMsg }
-    announce(errMsg)
-    return
-  }
-
-  const prev = timers.get(link.id)
-  if (prev) clearTimeout(prev)
-  copiedById.value = { ...copiedById.value, [link.id]: true }
-  announce(`${link.label} copied to clipboard.`)
-  emit('copied', link)
-  const timer = setTimeout(() => {
-    const next = { ...copiedById.value }
-    delete next[link.id]
-    copiedById.value = next
-    timers.delete(link.id)
-  }, 2000)
-  timers.set(link.id, timer)
 }
 
 function pendingOption(): ShareAccessOption | undefined {
@@ -244,10 +231,12 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
                 type="text"
                 readonly
                 class="k-share-well__input"
-                :value="displayUrlFor(link.url)"
+                :value="displayUrlFor(link)"
                 :title="link.url"
                 :aria-label="`${link.label}: ${link.url}`"
-                @click="selectInputAll"
+                @focus="onInputFocus(link.id, $event)"
+                @click="onInputFocus(link.id, $event)"
+                @blur="onInputBlur(link.id)"
               />
               <a
                 v-if="link.openable !== false"
@@ -263,20 +252,21 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
               <button
                 type="button"
                 class="k-share-well__copy"
-                :class="{ 'is-copied': copiedById[link.id] }"
-                :disabled="link.copyDisabled"
-                :title="link.copyDisabled ? 'Automatic copy unavailable' : undefined"
+                :class="{ 'is-copied': copiedField === link.id }"
+                :disabled="link.copyDisabled || pendingField !== null"
+                :aria-busy="pendingField === link.id || undefined"
+                :title="link.copyDisabled ? 'Copy unavailable' : undefined"
                 @click="copyLink(link)"
               >
-                <Check v-if="copiedById[link.id]" :size="14" :stroke-width="2" aria-hidden="true" />
+                <Check v-if="copiedField === link.id" :size="14" :stroke-width="2" aria-hidden="true" />
                 <Copy v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
-                <span>{{ copiedById[link.id] ? 'Copied' : 'Copy' }}</span>
+                <span>{{ copiedField === link.id ? 'Copied' : 'Copy' }}</span>
               </button>
             </div>
 
-            <p v-if="copyErrorsById[link.id]" class="k-share-link__error" role="alert">
+            <p v-if="clipboardErrors[link.id]" class="k-share-link__error" role="alert">
               <AlertTriangle :size="14" :stroke-width="1.75" aria-hidden="true" />
-              <span>{{ copyErrorsById[link.id] }}</span>
+              <span>{{ clipboardErrors[link.id] }}</span>
             </p>
           </div>
         </div>

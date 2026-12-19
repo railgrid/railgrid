@@ -29,13 +29,16 @@ const links = computed<ShareDialogLink[]>(() => {
       subtext: 'Managed in Publishing',
     })
   }
-  const previewURL = access.value?.previewURL || `https://${props.projectName}-dev.railgrid.local`
+  const realPreviewURL = access.value?.previewURL
+  const previewURL = realPreviewURL || `https://${props.projectName}-dev.railgrid.local`
   items.push({
     id: 'preview',
     label: access.value?.productionURL ? 'Preview' : 'Preview URL',
     url: previewURL,
     tag: access.value?.productionURL ? 'Dev' : undefined,
     tagTone: access.value?.productionURL ? 'warning' : undefined,
+    copyDisabled: !realPreviewURL,
+    openable: Boolean(realPreviewURL),
   })
   return items
 })

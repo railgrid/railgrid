@@ -5727,10 +5727,7 @@ railgrid-addon-agents .agents-project-header__action-btn:disabled {
   cursor: not-allowed;
 }
 @media (max-width: 560px) {
-  @media (max-width: 639px) {
-  railgrid-addon-agents .agents-project-header__share-label { display: none; }
-}
-railgrid-addon-agents .agents-project-header__action-btn {
+  railgrid-addon-agents .agents-project-header__action-btn {
     padding: 0 8px;
   }
   railgrid-addon-agents .agents-project-header__action-label {
@@ -7105,24 +7102,6 @@ railgrid-addon-agents .agents-visibility-pill:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-}
-.agents-visibility-confirm {
-  display: grid;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--color-border-subtle);
-}
-.agents-visibility-confirm__note,
-.agents-visibility-confirm__extra {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--color-text-secondary);
-}
-.agents-visibility-confirm__buttons {
-  display: flex;
-  justify-content: flex-end;
   gap: 6px;
 }
 .agents-visibility-popover__error {

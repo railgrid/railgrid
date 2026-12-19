@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { AlertTriangle, Check, Copy, Lock, Share2, Users } from 'lucide-vue-next'
 import { middleTruncateUrl } from '@portal/portalkit/share'
+import { useClipboardFeedback } from '@portal/portalkit/useClipboardFeedback'
 
 const props = withDefaults(defineProps<{
   visibility: 'private' | 'shared'
@@ -32,17 +33,28 @@ const emit = defineEmits<{
 const linkInputId = `agents-thread-share-url-${useId()}`
 const open = ref(false)
 const confirmingShare = ref(false)
-const copiedLink = ref(false)
-const copyLinkError = ref('')
-let copyResetTimer: ReturnType<typeof setTimeout> | null = null
+const linkInputFocused = ref(false)
 const rootRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const panelRef = ref<HTMLElement | null>(null)
 const panelStyle = ref<Record<string, string>>({})
 
+const {
+  copy,
+  copiedField,
+  pendingField,
+  errors: clipboardErrors,
+} = useClipboardFeedback(() => [props.shareUrl, props.sessionKey, open.value])
+
 const isShared = computed(() => props.visibility === 'shared')
 const triggerLabel = computed(() => isShared.value ? 'Shared' : 'Private')
-const displayShareUrl = computed(() => middleTruncateUrl(props.shareUrl, 24))
+const copiedLink = computed(() => copiedField.value === 'thread-link')
+const copyLinkError = computed(() => clipboardErrors.value['thread-link'] || '')
+const displayShareUrl = computed(() => {
+  if (!props.shareUrl) return ''
+  if (linkInputFocused.value || copyLinkError.value) return props.shareUrl
+  return middleTruncateUrl(props.shareUrl, 24)
+})
 const triggerTitle = computed(() => {
   if (!props.persisted) {
     return isShared.value
@@ -72,19 +84,10 @@ function updatePanelPosition(): void {
   }
 }
 
-function clearCopyState(): void {
-  copiedLink.value = false
-  copyLinkError.value = ''
-  if (copyResetTimer) {
-    clearTimeout(copyResetTimer)
-    copyResetTimer = null
-  }
-}
-
 function close(): void {
   open.value = false
   confirmingShare.value = false
-  clearCopyState()
+  linkInputFocused.value = false
 }
 
 function toggle(): void {
@@ -93,7 +96,7 @@ function toggle(): void {
     return
   }
   confirmingShare.value = false
-  clearCopyState()
+  linkInputFocused.value = false
   open.value = true
 }
 
@@ -116,34 +119,25 @@ function confirmShare(): void {
   emit('share')
 }
 
-function selectShareInput(event: Event): void {
+function onShareInputFocus(event: Event): void {
+  linkInputFocused.value = true
   const target = event.target
-  if (target instanceof HTMLInputElement) target.select()
+  if (typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement) {
+    void nextTick(() => target.select())
+  }
+}
+
+function onShareInputBlur(): void {
+  linkInputFocused.value = false
 }
 
 async function copyShareUrl(): Promise<void> {
-  if (!props.shareUrl) return
-  copyLinkError.value = ''
-  let ok = false
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(props.shareUrl)
-      ok = true
-    }
-  } catch {
-    ok = false
-  }
-  if (!ok) {
-    copiedLink.value = false
-    copyLinkError.value = 'Automatic copy is unavailable. Select the link above and copy manually.'
-    return
-  }
-  copiedLink.value = true
-  if (copyResetTimer) clearTimeout(copyResetTimer)
-  copyResetTimer = setTimeout(() => {
-    copiedLink.value = false
-    copyResetTimer = null
-  }, 2000)
+  if (!props.shareUrl || pendingField.value !== null) return
+  await copy(
+    props.shareUrl,
+    'thread-link',
+    'Automatic copy is unavailable. Select the link above and copy manually.',
+  )
 }
 
 function onDocPointerDown(event: PointerEvent): void {
@@ -192,12 +186,8 @@ watch(() => props.persisted, () => {
 })
 
 watch(() => props.sessionKey, () => {
-  clearCopyState()
+  linkInputFocused.value = false
   if (open.value) close()
-})
-
-watch(() => props.shareUrl, () => {
-  clearCopyState()
 })
 
 onMounted(() => {
@@ -209,7 +199,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  clearCopyState()
   document.removeEventListener('pointerdown', onDocPointerDown, { capture: true })
   document.removeEventListener('keydown', onDocKeydown, { capture: true })
   window.removeEventListener('blur', onWindowBlur)
@@ -372,12 +361,16 @@ onBeforeUnmount(() => {
                     :value="displayShareUrl"
                     :title="shareUrl"
                     :aria-label="`Thread link: ${shareUrl}`"
-                    @click="selectShareInput"
+                    @focus="onShareInputFocus"
+                    @click="onShareInputFocus"
+                    @blur="onShareInputBlur"
                   />
                   <button
                     type="button"
                     class="k-share-well__copy"
                     :class="{ 'is-copied': copiedLink }"
+                    :disabled="pendingField !== null"
+                    :aria-busy="pendingField === 'thread-link' || undefined"
                     data-testid="thread-visibility-copy-btn"
                     @click="copyShareUrl"
                   >
