@@ -137,7 +137,8 @@ export interface ManagementAddonRow {
   displayName: string
   description: string
   exportName: string
-  // The build the add-on runs (spec.release); '' when it is no release.
+  // The version of the build the add-on runs (spec.release); '' when the
+  // build carries none.
   release: string
   // The owning organization's UUID; '' for a platform add-on.
   organization: string

@@ -28,11 +28,13 @@ func TestRelease(t *testing.T) {
 
 	version.Version = "dev"
 	if got := (Addon{}).release(); got != "" {
-		t.Errorf("a build that is no release: got %q, want none", got)
+		t.Errorf("a build that stamped no version: got %q, want none", got)
 	}
-	version.Version = "v0.4.7"
-	if got := (Addon{}).release(); got != "v0.4.7" {
-		t.Errorf("a release build: got %q, want the binary's version", got)
+	for _, v := range []string{"v0.4.7", "v0.4.6-3-gabc123-dirty", "local"} {
+		version.Version = v
+		if got := (Addon{}).release(); got != v {
+			t.Errorf("a build stamped %q: got %q, want the binary's version", v, got)
+		}
 	}
 	named := Addon{Spec: extensionsv1alpha1.AddonSpec{Release: "v2.0.0"}}
 	if got := named.release(); got != "v2.0.0" {

@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261219-4d00b3cac.addons.extensions.railgrid.ai
+  name: v261219-c1d0b04c9.addons.extensions.railgrid.ai
 spec:
   group: extensions.railgrid.ai
   names:
@@ -91,9 +91,11 @@ spec:
               type: string
             release:
               description: |-
-                Release is the build of the add-on that published this spec, e.g.
-                "v0.4.6": the version the platform's managers see it run. The add-on
-                SDK writes its binary's version here; unset, the build is no release.
+                Release is the version of the add-on build that published this spec:
+                what the platform's managers see it run. The add-on SDK writes its
+                binary's version here as the build stamped it, a release tag
+                ("v0.4.6") or not ("v0.4.6-3-gabc123-dirty", "local"); unset, the
+                build carries no version (the SDK's default, "dev").
               maxLength: 128
               type: string
             requires:

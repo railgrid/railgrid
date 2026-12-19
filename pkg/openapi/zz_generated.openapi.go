@@ -866,7 +866,7 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonSpec(ref common.ReferenceCall
 					},
 					"release": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Release is the build of the add-on that published this spec, e.g. \"v0.4.6\": the version the platform's managers see it run. The add-on SDK writes its binary's version here; unset, the build is no release.",
+							Description: "Release is the version of the add-on build that published this spec: what the platform's managers see it run. The add-on SDK writes its binary's version here as the build stamped it, a release tag (\"v0.4.6\") or not (\"v0.4.6-3-gabc123-dirty\", \"local\"); unset, the build carries no version (the SDK's default, \"dev\").",
 							Type:        []string{"string"},
 							Format:      "",
 						},

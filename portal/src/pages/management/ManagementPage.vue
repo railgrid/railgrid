@@ -12,7 +12,7 @@ import { consumeManagementNavigation, rememberManagementNavigation } from './man
 import { managementSections } from './managementSections'
 
 const auth = useAuthStore()
-// The hub's release; a build that is no release says so.
+// The hub's version; a build that carries none says so.
 const platformVersion = computed(() => auth.release || 'dev build')
 const router = useRouter()
 const route = useRoute()

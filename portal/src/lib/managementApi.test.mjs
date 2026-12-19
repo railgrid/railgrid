@@ -115,7 +115,7 @@ test('an Addon becomes a row keyed by organization, workspace and name', () => {
   const platform = api.addonRow({ metadata: { name: 'reports', annotations: { 'management.railgrid.ai/workspace': 'ws-p' } }, spec: {} })
   assert.equal(platform.organization, '', 'no organization annotation means a platform add-on')
   assert.equal(platform.bindings, null, 'an absent count is not zero')
-  assert.equal(platform.release, '', 'a build that is no release reports none')
+  assert.equal(platform.release, '', 'a build that carries no version reports none')
   assert.equal(platform.displayName, 'reports', 'the name stands in for a missing display name')
   assert.notEqual(platform.key, owned.key, 'repeated names still key apart')
   assert.equal(api.addonRow({ metadata: { annotations: { 'management.railgrid.ai/bindings': '0' } } }).bindings, 0)

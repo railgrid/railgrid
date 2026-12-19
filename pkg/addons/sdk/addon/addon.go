@@ -123,8 +123,8 @@ type Addon struct {
 	CRDs fs.FS
 	// Spec is how a catalog shows the add-on. Its export is written by init;
 	// a display name left empty stays the one the add-on was asked for with,
-	// and a release left empty is the binary's (pkg/version.Version, which
-	// the add-on's build sets with -ldflags -X).
+	// and a release left empty is the binary's version (pkg/version.Version,
+	// which the add-on's build sets with -ldflags -X).
 	Spec extensionsv1alpha1.AddonSpec
 	// Claims is what the add-on needs in a workspace that binds it, beyond
 	// its own kinds. Binding the add-on accepts them. What it uses of
@@ -209,7 +209,8 @@ type Call struct {
 }
 
 // release is the Addon's spec.release: the one Spec names, or else the
-// binary's version when the build is a release.
+// binary's version, whatever the build stamped, as the hub's /config.json
+// does. Only a build that stamped none ("dev") reports none.
 func (a Addon) release() string {
 	if a.Spec.Release != "" {
 		return a.Spec.Release

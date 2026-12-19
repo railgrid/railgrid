@@ -75,10 +75,10 @@ onMounted(() => {
         <span v-if="value" class="text-text-secondary">{{ value }}</span>
         <span v-else class="text-text-muted">—</span>
       </template>
-      <!-- An add-on built from no release (a dev build) reports none. -->
+      <!-- A build that carries no version ("dev") reports none. -->
       <template #release="{ value }">
         <span v-if="value" class="k-cell-mono">{{ value }}</span>
-        <span v-else class="text-text-muted">—<span class="sr-only">No release</span></span>
+        <span v-else class="text-text-muted">—<span class="sr-only">No version</span></span>
       </template>
       <template #exportName="{ value }">
         <span v-if="value" class="k-cell-mono">{{ value }}</span>
