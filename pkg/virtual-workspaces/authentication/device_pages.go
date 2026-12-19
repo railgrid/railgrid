@@ -36,76 +36,14 @@ type deviceConfirmPageData struct {
 	CancelURL    string
 }
 
-const devicePageStyles = `
+const devicePageStyles = statuspage.BaseStyles + `
     :root {
-      color-scheme: light dark;
-      --color-surface: #f1f1f6;
-      --color-surface-raised: #ffffff;
-      --color-surface-overlay: #eaeaf2;
-      --color-surface-hover: #e3e3ee;
-      --color-border-subtle: #e7e6f1;
-      --color-border-default: #dfdeeb;
-      --color-accent: #6b48e8;
-      --color-accent-hover: #5a38d6;
-      --color-accent-subtle: rgba(107, 72, 232, 0.1);
-      --color-accent-glow: rgba(107, 72, 232, 0.18);
-      --color-text-primary: #14152a;
-      --color-text-secondary: #565975;
-      --color-text-muted: #60637b;
-      --color-on-accent: #ffffff;
-      --color-warning: #8f5500;
-      --color-warning-subtle: #fdf2e0;
-      --color-warning-border: rgba(143, 85, 0, 0.22);
-      --color-danger: #b22a32;
-      --color-danger-subtle: #fcebec;
-      --color-danger-border: rgba(178, 42, 50, 0.24);
-      --shadow-card: 0 1px 2px rgba(20, 21, 42, 0.05);
-      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+      --device-btn-glow: color-mix(in srgb, var(--railgrid-accent) 30%, transparent);
     }
-
-    @media (prefers-color-scheme: dark) {
+    @media (prefers-color-scheme: light) {
       :root {
-        --color-surface: #0a0b12;
-        --color-surface-raised: #111320;
-        --color-surface-overlay: #171927;
-        --color-surface-hover: #1e2033;
-        --color-border-subtle: rgba(255, 255, 255, 0.07);
-        --color-border-default: rgba(255, 255, 255, 0.11);
-        --color-accent: #8b6bff;
-        --color-accent-hover: #a18aff;
-        --color-accent-subtle: rgba(139, 107, 255, 0.14);
-        --color-accent-glow: rgba(139, 107, 255, 0.3);
-        --color-text-primary: #e9e9f2;
-        --color-text-secondary: #8a8ca6;
-        --color-text-muted: #8587a1;
-        --color-on-accent: #0a0b12;
-        --color-warning: #f0a63a;
-        --color-warning-subtle: rgba(240, 166, 58, 0.12);
-        --color-warning-border: rgba(240, 166, 58, 0.28);
-        --color-danger: #ff5d5d;
-        --color-danger-subtle: rgba(255, 93, 93, 0.12);
-        --color-danger-border: rgba(255, 93, 93, 0.28);
-        --shadow-card: 0 1px 2px rgba(10, 11, 18, 0.40);
+        --device-btn-glow: color-mix(in srgb, var(--railgrid-accent) 18%, transparent);
       }
-    }
-
-    *, *::before, *::after { box-sizing: border-box; }
-    html, body { min-height: 100%; }
-    body {
-      min-width: 320px;
-      margin: 0;
-      background: var(--color-surface);
-      color: var(--color-text-primary);
-      font-family: var(--font-sans);
-      font-size: 16px;
-      line-height: 1.5;
-      accent-color: var(--color-accent);
-      -webkit-font-smoothing: antialiased;
-    }
-    ::selection {
-      background: var(--color-accent-subtle);
-      color: var(--color-text-primary);
     }
 
     .page {
@@ -119,36 +57,8 @@ const devicePageStyles = `
       width: 100%;
       max-width: 25rem;
     }
-
-    .brand-block {
+    .shell .railgrid-brand-header {
       margin-bottom: 32px;
-      text-align: center;
-    }
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      color: var(--color-text-primary);
-    }
-    .brand-mark {
-      width: 28px;
-      height: 28px;
-      flex: 0 0 28px;
-      color: var(--color-accent);
-    }
-    .brand-wordmark {
-      font-size: 22px;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      line-height: 1;
-      text-transform: uppercase;
-    }
-    .brand-rails {
-      width: 64px;
-      height: 8px;
-      margin: 16px auto 0;
-      border-top: 1px solid var(--color-border-default);
-      border-bottom: 1px solid var(--color-border-default);
     }
 
     .intro {
@@ -160,14 +70,14 @@ const devicePageStyles = `
       font-weight: 600;
       letter-spacing: -0.02em;
       line-height: 1.25;
-      color: var(--color-text-primary);
+      color: var(--railgrid-text-primary);
     }
     .lead {
       margin: 8px auto 0;
       max-width: 34ch;
       font-size: 14px;
       line-height: 1.45;
-      color: var(--color-text-secondary);
+      color: var(--railgrid-text-secondary);
       text-wrap: balance;
     }
 
@@ -175,10 +85,10 @@ const devicePageStyles = `
       display: inline-block;
       padding: 1px 4px;
       border-radius: 3px;
-      background: var(--color-surface-overlay);
-      border: 1px solid var(--color-border-subtle);
-      color: var(--color-text-primary);
-      font-family: var(--font-mono);
+      background: var(--railgrid-surface-overlay);
+      border: 1px solid var(--railgrid-border-subtle);
+      color: var(--railgrid-text-primary);
+      font-family: var(--railgrid-font-mono);
       font-size: 0.875em;
       line-height: 1.35;
       white-space: nowrap;
@@ -210,24 +120,24 @@ const devicePageStyles = `
       margin-top: 2px;
     }
     .alert--danger {
-      background: var(--color-danger-subtle);
-      border-color: var(--color-danger-border);
-      color: var(--color-danger);
+      background: var(--railgrid-danger-subtle);
+      border-color: var(--railgrid-danger-border);
+      color: var(--railgrid-danger);
     }
     .notice {
-      background: var(--color-warning-subtle);
-      border-color: var(--color-warning-border);
-      color: var(--color-text-primary);
+      background: var(--railgrid-warning-subtle);
+      border-color: var(--railgrid-warning-border);
+      color: var(--railgrid-text-primary);
     }
     .notice svg {
-      color: var(--color-warning);
+      color: var(--railgrid-warning);
     }
     .notice p {
       margin: 0;
     }
     .notice code {
-      background: var(--color-surface-raised);
-      border-color: var(--color-warning-border);
+      background: var(--railgrid-surface-raised);
+      border-color: var(--railgrid-warning-border);
     }
 
     .form {
@@ -243,19 +153,19 @@ const devicePageStyles = `
     label {
       font-size: 13px;
       font-weight: 500;
-      color: var(--color-text-primary);
+      color: var(--railgrid-text-primary);
     }
     .code-input {
       width: 100%;
       min-height: 48px;
       padding: 10px 14px;
-      border: 1px solid var(--color-border-default);
+      border: 1px solid var(--railgrid-border-default);
       border-radius: 4px;
-      background: var(--color-surface-raised);
-      color: var(--color-text-primary);
-      caret-color: var(--color-accent);
-      box-shadow: var(--shadow-card);
-      font-family: var(--font-mono);
+      background: var(--railgrid-surface-raised);
+      color: var(--railgrid-text-primary);
+      caret-color: var(--railgrid-accent);
+      box-shadow: var(--railgrid-shadow-card);
+      font-family: var(--railgrid-font-mono);
       font-size: 20px;
       font-weight: 600;
       letter-spacing: 0.16em;
@@ -265,40 +175,40 @@ const devicePageStyles = `
       transition: border-color 150ms ease, background-color 150ms ease;
     }
     .code-input::placeholder {
-      color: var(--color-text-muted);
+      color: var(--railgrid-text-muted);
       font-weight: 400;
       opacity: 1;
     }
     .code-input:hover {
-      border-color: var(--color-text-muted);
+      border-color: var(--railgrid-text-muted);
     }
     .code-input:focus-visible {
-      outline: 2px solid var(--color-accent);
+      outline: 2px solid var(--railgrid-accent);
       outline-offset: -1px;
-      border-color: var(--color-accent);
+      border-color: var(--railgrid-accent);
     }
     .code-input[aria-invalid="true"] {
-      border-color: var(--color-danger);
+      border-color: var(--railgrid-danger);
     }
     .code-input[aria-invalid="true"]:focus-visible {
-      outline: 2px solid var(--color-danger);
+      outline: 2px solid var(--railgrid-danger);
       outline-offset: -1px;
-      border-color: var(--color-danger);
+      border-color: var(--railgrid-danger);
     }
     .field-hint {
       margin: 0;
       font-size: 12px;
-      color: var(--color-text-muted);
+      color: var(--railgrid-text-muted);
       text-align: center;
     }
 
     .details {
       margin: 0;
       overflow: hidden;
-      border: 1px solid var(--color-border-default);
+      border: 1px solid var(--railgrid-border-default);
       border-radius: 6px;
-      background: var(--color-surface-raised);
-      box-shadow: var(--shadow-card);
+      background: var(--railgrid-surface-raised);
+      box-shadow: var(--railgrid-shadow-card);
     }
     .detail-row {
       display: flex;
@@ -307,7 +217,7 @@ const devicePageStyles = `
       justify-content: space-between;
       gap: 4px 12px;
       padding: 12px 16px;
-      border-top: 1px solid var(--color-border-subtle);
+      border-top: 1px solid var(--railgrid-border-subtle);
     }
     .detail-row--code {
       flex-direction: column;
@@ -315,21 +225,21 @@ const devicePageStyles = `
       gap: 6px;
       padding: 18px 16px;
       border-top: 0;
-      background: var(--color-surface-overlay);
+      background: var(--railgrid-surface-overlay);
       text-align: center;
     }
     .details dt {
       font-size: 12px;
       font-weight: 500;
-      color: var(--color-text-secondary);
+      color: var(--railgrid-text-secondary);
     }
     .details dd {
       margin: 0;
-      color: var(--color-text-primary);
+      color: var(--railgrid-text-primary);
       overflow-wrap: anywhere;
     }
     .code-value {
-      font-family: var(--font-mono);
+      font-family: var(--railgrid-font-mono);
       font-size: 22px;
       font-weight: 700;
       letter-spacing: 0.14em;
@@ -337,7 +247,7 @@ const devicePageStyles = `
       font-variant-numeric: tabular-nums;
     }
     .mono-value {
-      font-family: var(--font-mono);
+      font-family: var(--railgrid-font-mono);
       font-size: 13px;
       font-variant-numeric: tabular-nums;
     }
@@ -357,7 +267,7 @@ const devicePageStyles = `
       padding: 10px 16px;
       border: 1px solid transparent;
       border-radius: 4px;
-      font-family: var(--font-sans);
+      font-family: var(--railgrid-font-sans);
       font-size: 14px;
       font-weight: 600;
       line-height: 1.2;
@@ -369,38 +279,34 @@ const devicePageStyles = `
       transform: translateY(1px);
     }
     .btn:focus-visible {
-      outline: 2px solid var(--color-accent);
+      outline: 2px solid var(--railgrid-accent);
       outline-offset: 2px;
     }
     .btn--primary {
-      background: var(--color-accent);
-      color: var(--color-on-accent);
-      box-shadow: 0 0 16px var(--color-accent-glow);
+      background: var(--railgrid-accent);
+      color: var(--railgrid-on-accent);
+      box-shadow: 0 0 16px var(--device-btn-glow);
     }
     .btn--primary:hover {
-      background: var(--color-accent-hover);
-      box-shadow: 0 0 22px var(--color-accent-glow);
+      background: var(--railgrid-accent-hover);
+      box-shadow: 0 0 22px var(--device-btn-glow);
     }
     .btn--ghost {
       background: transparent;
-      border-color: var(--color-border-default);
-      color: var(--color-text-primary);
+      border-color: var(--railgrid-border-default);
+      color: var(--railgrid-text-primary);
     }
     .btn--ghost:hover {
-      background: var(--color-surface-hover);
-      border-color: var(--color-border-default);
+      background: var(--railgrid-surface-hover);
+      border-color: var(--railgrid-border-default);
     }
 
     @media (max-width: 480px) {
       .page { padding: 32px 16px; }
-      .brand-block { margin-bottom: 24px; }
+      .shell .railgrid-brand-header { margin-bottom: 24px; }
       h1 { font-size: 22px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after {
-        animation-duration: 0.01ms !important;
-        transition-duration: 0.01ms !important;
-      }
       .btn:active {
         transform: none;
       }
@@ -430,15 +336,7 @@ var deviceCodePage = template.Must(template.New("device-code").Parse(`<!doctype 
 <body>
   <main class="page">
     <div class="shell">
-      <div class="brand-block">
-        <div class="brand" aria-label="Railgrid">
-          <svg class="brand-mark" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
-          </svg>
-          <span class="brand-wordmark">RAILGRID</span>
-        </div>
-        <div class="brand-rails" aria-hidden="true"></div>
-      </div>
+      ` + statuspage.BrandHeaderHTML + `
 
       <div class="intro">
         <h1>Sign in to Railgrid CLI</h1>
@@ -482,15 +380,7 @@ var deviceConfirmPage = template.Must(template.New("device-confirm").Parse(`<!do
 <body>
   <main class="page">
     <div class="shell">
-      <div class="brand-block">
-        <div class="brand" aria-label="Railgrid">
-          <svg class="brand-mark" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
-          </svg>
-          <span class="brand-wordmark">RAILGRID</span>
-        </div>
-        <div class="brand-rails" aria-hidden="true"></div>
-      </div>
+      ` + statuspage.BrandHeaderHTML + `
 
       <div class="intro">
         <h1>Confirm Railgrid CLI sign-in</h1>

@@ -894,11 +894,11 @@ func TestDevicePagesBrandingEscapingAndErrors(t *testing.T) {
 	}
 	getBody := getReply.Body.String()
 	for _, want := range []string{
-		`RAILGRID`,
-		`class="brand-mark"`,
-		`--color-surface: #f1f1f6`,
-		`@media (prefers-color-scheme: dark)`,
-		`--color-surface: #0a0b12`,
+		`<span>Railgrid</span>`,
+		`class="railgrid-brand__mark"`,
+		`--railgrid-surface: #0a0b12`,
+		`@media (prefers-color-scheme: light)`,
+		`--railgrid-surface: #f1f1f6`,
 		`name="user_code"`,
 		`aria-describedby="code-hint"`,
 	} {
