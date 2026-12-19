@@ -706,9 +706,30 @@ func (r *runner) notice(ctx context.Context, text string) error {
 
 // Sink.
 
-func (r *runner) Delta(text string) { r.streamText(&r.message, assistant.ItemAgentMessage, "m-", text) }
+func (r *runner) Delta(text string) {
+	r.mu.Lock()
+	if r.sinkErr != nil {
+		r.mu.Unlock()
+		return
+	}
+	if err := r.closeReasoningLocked(r.ctx); err != nil {
+		r.sinkErr = err
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Unlock()
+	r.streamText(&r.message, assistant.ItemAgentMessage, "m-", text)
+}
+
 func (r *runner) Reasoning(text string) {
 	r.streamText(&r.reasoning, assistant.ItemReasoning, "r-", text)
+}
+
+func (r *runner) closeReasoningLocked(ctx context.Context) error {
+	if r.reasoning == nil {
+		return nil
+	}
+	return r.closeStream(ctx, &r.reasoning, assistant.ItemCompleted, r.reasoning.text.String(), "", nil)
 }
 
 // streamText appends text to a streaming item, starting the item with its
@@ -848,6 +869,18 @@ func (r *runner) Compacted(ctx context.Context, summary string, retained []strin
 func toolItemID(turnID, callID string) string { return "t-" + turnID + "-" + callID }
 
 func (r *runner) ToolStart(ctx context.Context, call runtime.ToolCall) error {
+	r.mu.Lock()
+	if r.sinkErr != nil {
+		err := r.sinkErr
+		r.mu.Unlock()
+		return err
+	}
+	if err := r.closeReasoningLocked(ctx); err != nil {
+		r.sinkErr = err
+		r.mu.Unlock()
+		return err
+	}
+	r.mu.Unlock()
 	saved, err := r.item(ctx, assistant.Item{
 		ID: toolItemID(r.turnID, call.ID), Type: assistant.ItemToolCall, Status: assistant.ItemInProgress,
 		Data: mustJSON(toolData{CallID: call.ID, Name: call.Name, Arguments: redactToolCallArguments(call)}),
@@ -904,6 +937,18 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 	if strings.TrimSpace(sub.ID) == "" {
 		return nil
 	}
+	r.mu.Lock()
+	if r.sinkErr != nil {
+		err := r.sinkErr
+		r.mu.Unlock()
+		return err
+	}
+	if err := r.closeReasoningLocked(ctx); err != nil {
+		r.sinkErr = err
+		r.mu.Unlock()
+		return err
+	}
+	r.mu.Unlock()
 	itemID := subagentItemID(r.turnID, sub.ID)
 	status := assistant.ItemInProgress
 	content := sub.Final
@@ -1279,10 +1324,15 @@ func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) 
 	}
 	ctx = context.WithoutCancel(ctx)
 	r.mu.Lock()
-	for _, slot := range []**stream{&r.message, &r.reasoning} {
-		if *slot != nil {
-			_ = r.closeStream(ctx, slot, assistant.ItemFailed, (*slot).text.String(), "", nil)
+	if r.message != nil {
+		_ = r.closeStream(ctx, &r.message, assistant.ItemFailed, r.message.text.String(), "", nil)
+	}
+	if r.reasoning != nil {
+		reasoningStatus := assistant.ItemFailed
+		if (out.Status == runtime.StatusParked && out.Parked != nil && runErr == nil) || (out.Status == runtime.StatusCompleted && runErr == nil) {
+			reasoningStatus = assistant.ItemCompleted
 		}
+		_ = r.closeStream(ctx, &r.reasoning, reasoningStatus, r.reasoning.text.String(), "", nil)
 	}
 	r.mu.Unlock()
 	r.flushAllSubagents(ctx)

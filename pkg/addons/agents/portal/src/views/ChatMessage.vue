@@ -42,6 +42,7 @@ import { questionPresentation, skippedQuestionResponse } from '../question-prese
 import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
 import { attachCodeCopy, renderAssistantReply } from '../vue/chat'
+import { sanitizedMarkdown } from '@portal/agentkit/markdown'
 import AIResourceReferences from '@portal/agentkit/AIResourceReferences.vue'
 import { stripResourceCitations, type CitedResource, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
 import { followAddonTarget, isPlainClick } from '@portal/addons/addonLinks'
@@ -432,6 +433,14 @@ const commentaryRendered = computed(() => {
   }
   return { byID, refs }
 })
+const reasoningRendered = computed(() => {
+  const byID = new Map<string, string>()
+  for (const block of traceBlocks.value) {
+    if (block.kind !== 'reasoning') continue
+    byID.set(block.id, sanitizedMarkdown(block.content))
+  }
+  return byID
+})
 
 // A citation opens the add-on page that shows the object, through the
 // console's router; plain clicks on project citations open the workbench
@@ -543,6 +552,7 @@ function toggle(id: string): void {
 
 type TracePresentation =
   | { kind: 'commentary'; id: string; content: string }
+  | { kind: 'reasoning'; id: string; content: string; pending?: boolean }
   | { kind: 'tools'; id: string; tools: ToolCall[] }
   | Extract<ChatTraceBlock, { kind: 'permission' }>
   | Extract<ChatTraceBlock, { kind: 'delegation' }>
@@ -556,6 +566,12 @@ const traceBlocks = computed<TracePresentation[]>(() => {
   for (const block of progressTrace.value) {
     if (block.kind === 'commentary') {
       if (block.content.trim()) result.push({ kind: 'commentary', id: block.id, content: block.content })
+      continue
+    }
+    if (block.kind === 'reasoning') {
+      if (block.content.trim()) {
+        result.push({ kind: 'reasoning', id: block.id, content: block.content, ...(block.pending ? { pending: true } : {}) })
+      }
       continue
     }
     if (block.kind === 'permission') {
@@ -780,6 +796,13 @@ onBeforeUnmount(() => {
                 class="agents-body agents-trace-commentary k-ai-prose"
                 @click="onBodyClick"
                 v-html="commentaryRendered.byID.get(block.id) ?? ''"
+              ></div>
+              <div
+                v-else-if="block.kind === 'reasoning'"
+                class="agents-body agents-trace-commentary agents-trace-reasoning k-ai-prose"
+                :class="{ 'is-streaming': block.pending }"
+                data-testid="trace-reasoning"
+                v-html="reasoningRendered.get(block.id) ?? ''"
               ></div>
               <DelegatedCallRow v-else-if="block.kind === 'delegation'" :call="block.delegation" @view-run="emit('view-run', $event)" />
               <details v-else-if="block.kind === 'permission'" class="agents-approval-done">

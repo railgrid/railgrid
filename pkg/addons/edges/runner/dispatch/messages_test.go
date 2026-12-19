@@ -121,3 +121,39 @@ func TestUnclassifiedNativeMessagesKeepParagraphSeparators(t *testing.T) {
 		t.Fatalf("unclassified live text = %q", got)
 	}
 }
+
+type reasoningRecorder struct {
+	recorder
+	reasoning []string
+}
+
+func (r *reasoningRecorder) Reasoning(delta string) {
+	r.reasoning = append(r.reasoning, delta)
+}
+
+func TestReasoningEventsRouteSeparatelyFromProse(t *testing.T) {
+	rec := &reasoningRecorder{}
+	s := newStream(rec, 0)
+	s.observe(event(1, runner.EventProgress, "", `{"type":"railgrid.reasoning","delta":"First thought. ","itemId":"agy-thought-1"}`))
+	s.observe(event(2, runner.EventProgress, "ignored fallback", `{"type":"railgrid.reasoning","delta":"Second thought.","itemId":"agy-thought-1"}`))
+	s.observe(event(3, runner.EventProgress, "", `{"type":"railgrid.reasoning","delta":"","itemId":"agy-thought-1"}`))
+	s.observe(event(4, runner.EventProgress, "Answer.", `{"itemId":"agy-msg-1","delta":"Answer."}`))
+	s.observe(event(5, runner.EventProgress, "Answer.", `{"type":"result","result":"Answer."}`))
+
+	if got := strings.Join(rec.reasoning, ""); got != "First thought. Second thought." {
+		t.Fatalf("reasoning = %q, want %q", got, "First thought. Second thought.")
+	}
+	if got := strings.Join(rec.text, ""); got != "Answer." {
+		t.Fatalf("live text = %q, want %q", got, "Answer.")
+	}
+	if s.text.String() != "Answer." || s.final != "Answer." {
+		t.Fatalf("summary text/final = %q / %q, want Answer.", s.text.String(), s.final)
+	}
+
+	plain := &recorder{}
+	s2 := newStream(plain, 0)
+	s2.observe(event(1, runner.EventProgress, "should not leak", `{"type":"railgrid.reasoning","delta":"secret thought","itemId":"agy-thought-1"}`))
+	if len(plain.text) != 0 || s2.text.String() != "" || s2.final != "" {
+		t.Fatalf("plain observer received reasoning: text=%v saved=%q final=%q", plain.text, s2.text.String(), s2.final)
+	}
+}

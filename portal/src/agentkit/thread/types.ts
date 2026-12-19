@@ -215,6 +215,7 @@ export interface SubagentCall {
 
 export type ChatTraceBlock =
   | { readonly id: string; readonly kind: 'commentary'; readonly content: string; readonly createdAt?: string }
+  | { readonly id: string; readonly kind: 'reasoning'; readonly content: string; readonly pending?: boolean; readonly createdAt?: string }
   | { readonly id: string; readonly kind: 'tool'; readonly tool: ToolCall; readonly createdAt?: string }
   | { readonly id: string; readonly kind: 'permission'; readonly decision: 'approved' | 'denied'; readonly tool: string; readonly args: string }
   | { readonly id: string; readonly kind: 'delegation'; readonly delegation: DelegatedCall; readonly tool: ToolCall; readonly createdAt?: string }

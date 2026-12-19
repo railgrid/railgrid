@@ -290,6 +290,12 @@ func (o *observer) Text(delta string) {
 	o.pending.WriteString(delta)
 }
 
+func (o *observer) Reasoning(delta string) {
+	o.t.sink.Reasoning(delta)
+}
+
+var _ dispatch.ReasoningObserver = (*observer)(nil)
+
 func (o *observer) ToolStart(id, name, args string) {
 	if o.open != nil {
 		o.open[id] = dispatch.ToolResult{ID: id, Name: name, Args: args}

@@ -163,6 +163,7 @@ func (s *sliceStream) Close() error { return nil }
 type sink struct {
 	mu          sync.Mutex
 	deltas      []string
+	reasoning   []string
 	messages    []runtime.AssistantMessage
 	started     []string
 	ended       []runtime.ToolResult
@@ -173,8 +174,8 @@ type sink struct {
 	onAbort     func()
 }
 
-func (s *sink) Delta(text string) { s.mu.Lock(); s.deltas = append(s.deltas, text); s.mu.Unlock() }
-func (s *sink) Reasoning(string)  {}
+func (s *sink) Delta(text string)     { s.mu.Lock(); s.deltas = append(s.deltas, text); s.mu.Unlock() }
+func (s *sink) Reasoning(text string) { s.mu.Lock(); s.reasoning = append(s.reasoning, text); s.mu.Unlock() }
 func (s *sink) AssistantMessage(_ context.Context, m runtime.AssistantMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -865,5 +866,29 @@ func TestSubagentEventsReachSink(t *testing.T) {
 	last := s.subagents[2]
 	if last.ID != "sub-1" || last.Status != "completed" || last.Final != "All good" || len(last.Steps) != 1 || last.Steps[0].Result != "ok" {
 		t.Fatalf("final subagent = %+v", last)
+	}
+}
+
+func TestReasoningEventsReachSinkWithoutAlteringFinal(t *testing.T) {
+	f := &fakeRunner{
+		receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+		events: []runner.Event{
+			event(1, runner.EventProgress, "", `{"type":"railgrid.reasoning","delta":"Thinking... ","itemId":"agy-thought-1"}`),
+			event(2, runner.EventProgress, "", `{"type":"railgrid.reasoning","delta":"done.","itemId":"agy-thought-1"}`),
+			event(3, runner.EventProgress, "Final answer.", `{"itemId":"agy-msg-1","delta":"Final answer."}`),
+			event(4, runner.EventProgress, "Final answer.", `{"type":"result","result":"Final answer."}`),
+			event(5, runner.EventCompleted, "", ""),
+		},
+	}
+	s := &sink{}
+	out, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("hi", nil), s)
+	if err != nil || out.Status != runtime.StatusCompleted {
+		t.Fatalf("Start = %+v, %v", out, err)
+	}
+	if got := strings.Join(s.reasoning, ""); got != "Thinking... done." {
+		t.Fatalf("reasoning = %q, want %q", got, "Thinking... done.")
+	}
+	if out.Final != "Final answer." {
+		t.Fatalf("Final = %q, want %q", out.Final, "Final answer.")
 	}
 }

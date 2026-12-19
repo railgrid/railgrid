@@ -86,6 +86,13 @@ type AssistantObserver interface {
 	Assistant(AssistantResult)
 }
 
+// ReasoningObserver is an optional Observer extension receiving model reasoning
+// deltas separately from assistant prose. Reasoning is never accumulated into
+// Summary.Text or Summary.Final.
+type ReasoningObserver interface {
+	Reasoning(delta string)
+}
+
 // SubagentStatus names where a harness-spawned subagent stands.
 type SubagentStatus string
 
@@ -143,6 +150,7 @@ func (Noop) ToolEnd(ToolResult)               {}
 func (Noop) Checkpoint(Snapshot)              {}
 func (Noop) Aborted(context.Context) error    { return nil }
 func (Noop) Assistant(AssistantResult)        {}
+func (Noop) Reasoning(string)                 {}
 func (Noop) Subagent(SubagentState)           {}
 
 var _ Observer = Noop{}

@@ -658,4 +658,39 @@ describe('reducer', () => {
     const projected = project(state)
     expect(projected[1].stopReason).toBe('tool_limit')
   })
+
+  it('projects reasoning items into the trace in chronological order and omits blank reasoning', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('u1', 't1', 'user_message', 'completed', { content: 'Inspect the repo' }) }),
+      ev('item.started', { item: item('r1', 't1', 'reasoning', 'in_progress', { content: 'First ' }) }),
+      ev('item.delta', { delta: 'thought.' }, { turnID: 't1', itemID: 'r1' }),
+      ev('item.completed', { item: item('r1', 't1', 'reasoning', 'completed', { content: 'First thought.' }) }),
+      ev('item.completed', { item: item('r-empty', 't1', 'reasoning', 'completed', { content: '   \n  ' }) }),
+      ev('item.completed', { item: item('tc1', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c1', name: 'read_file' } }) }),
+      ev('item.started', { item: item('r2', 't1', 'reasoning', 'in_progress', { content: 'Second ' }) }),
+      ev('item.delta', { delta: 'thought.' }, { turnID: 't1', itemID: 'r2' }),
+    ])
+
+    let [, answer] = project(state)
+    expect(answer.progress?.trace.map(b => b.kind)).toEqual(['reasoning', 'tool', 'reasoning'])
+    expect(answer.progress?.trace[0]).toMatchObject({ id: 'r1', kind: 'reasoning', content: 'First thought.' })
+    expect((answer.progress?.trace[0] as { pending?: boolean }).pending).toBeUndefined()
+    expect(answer.progress?.trace[2]).toMatchObject({ id: 'r2', kind: 'reasoning', content: 'Second thought.', pending: true })
+
+    for (const e of [
+      ev('item.completed', { item: item('r2', 't1', 'reasoning', 'completed', { content: 'Second thought.' }) }),
+      ev('item.completed', { item: item('m1', 't1', 'agent_message', 'completed', { content: 'Done.', phase: 'final' }) }),
+      ev('turn.completed', { turn: turn('t1', 'completed') }, { turnID: 't1' }),
+    ]) {
+      applyEvent(state, e)
+    }
+
+    ;[, answer] = project(state)
+    expect(answer.content).toBe('Done.')
+    expect(answer.progress?.trace.map(b => b.kind)).toEqual(['reasoning', 'tool', 'reasoning'])
+    expect((answer.progress?.trace[2] as { pending?: boolean }).pending).toBeUndefined()
+  })
 })
