@@ -444,6 +444,14 @@ func agents() Entry {
 			Name: "RAILGRID_AGENTS_PREVIEW_INSECURE_SKIP_TLS_VERIFY", Serve: true, Level: Optional, Source: FromConfig, Default: "false",
 			Description: "true lets the preview probe accept a certificate it cannot verify: a runtime Gateway with a self-signed one. Otherwise a preview there is never reported ready.",
 		},
+		{
+			Name: "RAILGRID_AGENTS_STUDIO_BROWSER_URL", Serve: true, Level: Optional, Source: FromConfig,
+			Description: "the MCP endpoint of a Playwright MCP browser the operator runs, for previews and agents' browsing. Unset, every Studio runs a browser Instance of its own in its workspace.",
+		},
+		{
+			Name: "RAILGRID_AGENTS_STUDIO_BROWSER_TOKEN", Serve: true, Level: Optional, Source: FromUser,
+			Description: "a bearer token sent with every request to RAILGRID_AGENTS_STUDIO_BROWSER_URL, when that endpoint asks for one.",
+		},
 	}
 	return Entry{
 		Name:      "agents",
@@ -478,6 +486,7 @@ func agents() Entry {
 			{Key: "publicURL", Env: "AGENTS_PUBLIC_URL", Type: String},
 			{Key: "blobStore", Env: "AGENTS_BLOB_STORE", Type: String, Enum: storeKinds},
 			{Key: "previewInsecureSkipTLSVerify", Env: "RAILGRID_AGENTS_PREVIEW_INSECURE_SKIP_TLS_VERIFY", Type: Bool},
+			{Key: "studioBrowserURL", Env: "RAILGRID_AGENTS_STUDIO_BROWSER_URL", Type: String},
 		}, s3Config("AGENTS")...),
 	}
 }

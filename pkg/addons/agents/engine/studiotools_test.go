@@ -31,6 +31,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	appsbrowser "github.com/railgrid/railgrid/pkg/addons/apps/browser"
 )
 
 func studio(search, browser string) *appsv1alpha1.Studio {
@@ -62,7 +63,7 @@ func TestStudioToolsGating(t *testing.T) {
 			if tc.studio != nil {
 				b = b.WithObjects(tc.studio)
 			}
-			search, browser := studioTools(context.Background(), b.Build(), config)
+			search, browser := studioTools(context.Background(), b.Build(), config, appsbrowser.Backend{})
 			if got := search != nil; got != tc.wantSearch {
 				t.Fatalf("search offered = %v, want %v", got, tc.wantSearch)
 			}
@@ -81,6 +82,22 @@ func TestStudioToolsGating(t *testing.T) {
 	}
 }
 
+// A browser the operator provides is reached at its own address.
+func TestStudioToolsProvidedBrowser(t *testing.T) {
+	backend, err := appsbrowser.Provided("http://browser.example:8931/mcp", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme.NewScheme()).
+		WithObjects(studio("", appsv1alpha1.StudioServiceReady)).Build()
+	config := &rest.Config{Host: "https://hub.example/clusters/abc", BearerToken: "addon-token"}
+	_, browser := studioTools(context.Background(), c, config, backend)
+	mcp, ok := browser.(tools.MCP)
+	if !ok || mcp.Endpoint != "http://browser.example:8931/mcp" || !mcp.NoRoots {
+		t.Fatalf("browser = %+v", browser)
+	}
+}
+
 // The shared search goes through the instance proxy as the add-on: the
 // add-on's credential, not the agent's, and no connection named.
 func TestStudioSearchThroughProxy(t *testing.T) {
@@ -93,7 +110,7 @@ func TestStudioSearchThroughProxy(t *testing.T) {
 	config := &rest.Config{Host: hub.URL + "/clusters/abc", BearerToken: "addon-token"}
 	c := fake.NewClientBuilder().WithScheme(scheme.NewScheme()).
 		WithObjects(studio(appsv1alpha1.StudioServiceReady, "")).Build()
-	shared, _ := studioTools(context.Background(), c, config)
+	shared, _ := studioTools(context.Background(), c, config, appsbrowser.Backend{})
 	set, err := tools.Web{Shared: shared}.Open(context.Background(), tools.TurnInfo{})
 	if err != nil {
 		t.Fatal(err)

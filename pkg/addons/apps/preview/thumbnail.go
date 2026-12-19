@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/browser"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
@@ -53,6 +54,8 @@ type PreviewResolver interface {
 
 // ThumbnailOptions configures CaptureThumbnail.
 type ThumbnailOptions struct {
+	// Browser is where the browser that takes the picture is.
+	Browser browser.Backend
 	Preview func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (Target, error)
 	Handoff func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, previewURL string) (string, error)
 }
@@ -106,9 +109,11 @@ func PreviewHandoff(ctx context.Context, sandbox PreviewResolver, call verbs.Cal
 	return result.URL, nil
 }
 
-// NewThumbnailOptions builds ThumbnailOptions backed by sandbox.
-func NewThumbnailOptions(sandbox PreviewResolver) ThumbnailOptions {
+// NewThumbnailOptions builds ThumbnailOptions backed by sandbox, for the
+// browser at backend.
+func NewThumbnailOptions(sandbox PreviewResolver, backend browser.Backend) ThumbnailOptions {
 	return ThumbnailOptions{
+		Browser: backend,
 		Preview: func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (Target, error) {
 			return PreviewTarget(ctx, sandbox, call, p)
 		},
@@ -119,7 +124,7 @@ func NewThumbnailOptions(sandbox PreviewResolver) ThumbnailOptions {
 }
 
 // CaptureThumbnail returns a thumbnail.Capturer that opens the project's
-// preview root in the workspace's shared browser and captures a PNG screenshot.
+// preview root in the Studio's browser and captures a PNG screenshot.
 func CaptureThumbnail(o ThumbnailOptions) thumbnail.Capturer {
 	return func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, _ uint64) ([]byte, error) {
 		if o.Preview == nil {
@@ -148,7 +153,7 @@ func CaptureThumbnail(o ThumbnailOptions) thumbnail.Capturer {
 			return nil, err
 		}
 		defer unlock()
-		s, err := connect(ctx, call.Workspace.Config)
+		s, err := connect(ctx, o.Browser, call.Workspace.Config)
 		if err != nil {
 			return nil, fmt.Errorf("preview screenshot was not captured: %w", err)
 		}
