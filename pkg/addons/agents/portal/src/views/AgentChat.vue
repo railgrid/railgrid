@@ -89,6 +89,7 @@ import ProviderUsageHint from '../components/ProviderUsageHint.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
 import WorkspaceActionsNav from '../components/WorkspaceActionsNav.vue'
+import ThreadDockButtons from '../components/ThreadDockButtons.vue'
 import { buildThreadHref, isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
@@ -2772,6 +2773,7 @@ onBeforeUnmount(() => {
           @select-draft="selectDraftVisibility"
           @share="shareActiveSession"
         />
+        <ThreadDockButtons v-if="!sideQuestion && sessionID" :ctx="liveCtx" />
         <slot name="actions" :has-draft="!!draft.trim()" :streaming="composerHasActiveRun" />
       </div>
     </AIConversationHeader>
