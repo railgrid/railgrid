@@ -31,6 +31,9 @@ export const useAuthStore = defineStore('auth', () => {
   const error = ref<string | null>(null)
   const initialized = ref(false)
   const telemetryEnabled = ref(false)
+  // The hub's release as /config.json names it; '' for a build that is no
+  // release, and until the configuration is read.
+  const release = ref('')
   let initializationPromise: Promise<void> | null = null
   let authConfigPromise: Promise<void> | null = null
 
@@ -113,6 +116,7 @@ export const useAuthStore = defineStore('auth', () => {
         const config = await fetchConsoleConfigWithRetries()
         setApiOrigin(config.apiUrl)
         setAddonsRelease(config.release)
+        release.value = (config.release ?? '').trim()
         telemetryEnabled.value = config.telemetry === true
       } catch (e) {
         if (!import.meta.env.DEV) {
@@ -285,6 +289,7 @@ export const useAuthStore = defineStore('auth', () => {
     error,
     initialized,
     telemetryEnabled,
+    release,
     isAuthenticated,
     detectAuthMode,
     ensureAuthConfig,

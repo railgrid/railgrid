@@ -864,6 +864,13 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonSpec(ref common.ReferenceCall
 							Format:      "",
 						},
 					},
+					"release": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Release is the build of the add-on that published this spec, e.g. \"v0.4.6\": the version the platform's managers see it run. The add-on SDK writes its binary's version here; unset, the build is no release.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"export": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Export is the APIExport a workspace binds to use the add-on. It must be in the same workspace as the Addon. Unset, the add-on is a draft and is not offered.",

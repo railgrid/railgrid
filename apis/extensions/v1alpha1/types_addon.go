@@ -91,6 +91,14 @@ type AddonSpec struct {
 	// +kubebuilder:validation:Pattern=`^https://`
 	DocsURL string `json:"docsURL,omitempty"`
 
+	// Release is the build of the add-on that published this spec, e.g.
+	// "v0.4.6": the version the platform's managers see it run. The add-on
+	// SDK writes its binary's version here; unset, the build is no release.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	Release string `json:"release,omitempty"`
+
 	// Export is the APIExport a workspace binds to use the add-on. It must
 	// be in the same workspace as the Addon. Unset, the add-on is a draft
 	// and is not offered.

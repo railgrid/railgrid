@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Hexagon, PanelLeftClose, PanelLeftOpen } from 'lucide-vue-next'
+import { ArrowLeft, Hexagon, PanelLeftClose, PanelLeftOpen, Tag } from 'lucide-vue-next'
 
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import { claimLayoutInsets } from '@/composables/useLayoutInsets'
@@ -12,6 +12,8 @@ import { consumeManagementNavigation, rememberManagementNavigation } from './man
 import { managementSections } from './managementSections'
 
 const auth = useAuthStore()
+// The hub's release; a build that is no release says so.
+const platformVersion = computed(() => auth.release || 'dev build')
 const router = useRouter()
 const route = useRoute()
 const { sidebarExpanded, sidebarHovered, narrow, toggleSidebar, closeNarrowSidebar } = useSidebarExpansion()
@@ -162,6 +164,18 @@ function handleLogout() {
       </nav>
 
       <div class="mt-1 shrink-0 space-y-1 border-t border-border-default/60 pt-2">
+        <div
+          class="flex h-8 shrink-0 items-center text-[11px] text-text-muted"
+          :title="effectiveSidebarExpanded ? undefined : `Platform ${platformVersion}`"
+          data-testid="platform-version"
+        >
+          <span class="flex h-8 w-10 shrink-0 items-center justify-center">
+            <Tag class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
+          </span>
+          <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'sr-only'">
+            Platform <span class="font-mono">{{ platformVersion }}</span>
+          </span>
+        </div>
         <router-link
           to="/"
           class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium text-text-secondary transition-colors hover:bg-surface-overlay/50 hover:text-text-primary"

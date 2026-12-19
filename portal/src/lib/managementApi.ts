@@ -67,6 +67,7 @@ export interface ManagementObject {
     rbacIdentity?: string
     quota?: { organizations?: number | null } | null
     export?: { name?: string } | null
+    release?: string
     bindings?: Array<{
       name?: string
       export?: ExportReference
@@ -136,6 +137,8 @@ export interface ManagementAddonRow {
   displayName: string
   description: string
   exportName: string
+  // The build the add-on runs (spec.release); '' when it is no release.
+  release: string
   // The owning organization's UUID; '' for a platform add-on.
   organization: string
   workspace: string
@@ -378,6 +381,7 @@ export function addonRow(object: ManagementObject): ManagementAddonRow {
     displayName: object.spec?.displayName || name,
     description: object.spec?.description ?? '',
     exportName: object.spec?.export?.name ?? '',
+    release: (object.spec?.release ?? '').trim(),
     organization,
     workspace,
     bindings: bindingsCount(annotations[BINDINGS_ANNOTATION]),

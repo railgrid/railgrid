@@ -204,6 +204,7 @@ func (h *Handler) addons() *resource.Storage {
 				}
 				return ""
 			}},
+			{Name: "Release", Value: func(o runtime.Object) string { return o.(*extensionsv1alpha1.Addon).Spec.Release }},
 			{Name: "Organization", Value: func(o runtime.Object) string {
 				return o.(*extensionsv1alpha1.Addon).Annotations[OrganizationAnnotation]
 			}},

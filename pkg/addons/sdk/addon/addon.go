@@ -85,6 +85,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workspaces"
+	"github.com/railgrid/railgrid/pkg/version"
 )
 
 // The environment an add-on's binary reads.
@@ -121,7 +122,9 @@ type Addon struct {
 	// each, as controller-gen writes them: usually an embed.FS.
 	CRDs fs.FS
 	// Spec is how a catalog shows the add-on. Its export is written by init;
-	// a display name left empty stays the one the add-on was asked for with.
+	// a display name left empty stays the one the add-on was asked for with,
+	// and a release left empty is the binary's (pkg/version.Version, which
+	// the add-on's build sets with -ldflags -X).
 	Spec extensionsv1alpha1.AddonSpec
 	// Claims is what the add-on needs in a workspace that binds it, beyond
 	// its own kinds. Binding the add-on accepts them. What it uses of
@@ -203,6 +206,18 @@ type Call struct {
 	Config *rest.Config
 	// reviewer asks kcp about the caller (Allowed).
 	reviewer *virtualworkspace.Reviewer
+}
+
+// release is the Addon's spec.release: the one Spec names, or else the
+// binary's version when the build is a release.
+func (a Addon) release() string {
+	if a.Spec.Release != "" {
+		return a.Spec.Release
+	}
+	if v := strings.TrimSpace(version.Version); v != "dev" {
+		return v
+	}
+	return ""
 }
 
 func (a Addon) exportName() string {
@@ -415,6 +430,7 @@ func (a Addon) Init(ctx context.Context, config *rest.Config, url string) error 
 	}
 	spec := a.Spec
 	spec.Requires = a.requires()
+	spec.Release = a.release()
 	spec.Export = &extensionsv1alpha1.AddonExport{Name: a.exportName()}
 	spec.UI = ui
 	if err := install.PublishAddon(ctx, client, spec); err != nil {

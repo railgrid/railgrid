@@ -68,7 +68,7 @@ test('missing optional fields do not break the rows', () => {
     organizationQuota: null, personalOrg: '', createdAt: '',
   })
   assert.deepEqual(api.addonRow({}), {
-    key: '//', name: '', displayName: '', description: '', exportName: '', organization: '', workspace: '', bindings: null,
+    key: '//', name: '', displayName: '', description: '', exportName: '', release: '', organization: '', workspace: '', bindings: null,
   })
   assert.equal(api.organizationRow({ status: { conditions: null } }).readiness, 'Unknown')
 })
@@ -106,15 +106,16 @@ test('an Addon becomes a row keyed by organization, workspace and name', () => {
         'management.railgrid.ai/bindings': '3',
       },
     },
-    spec: { displayName: 'Reports', description: 'Weekly reports', export: { name: 'reports.example.test' } },
+    spec: { displayName: 'Reports', description: 'Weekly reports', release: 'v1.2.3', export: { name: 'reports.example.test' } },
   })
   assert.deepEqual(owned, {
     key: 'org-a/ws-addon/reports', name: 'reports', displayName: 'Reports', description: 'Weekly reports',
-    exportName: 'reports.example.test', organization: 'org-a', workspace: 'ws-addon', bindings: 3,
+    exportName: 'reports.example.test', release: 'v1.2.3', organization: 'org-a', workspace: 'ws-addon', bindings: 3,
   })
   const platform = api.addonRow({ metadata: { name: 'reports', annotations: { 'management.railgrid.ai/workspace': 'ws-p' } }, spec: {} })
   assert.equal(platform.organization, '', 'no organization annotation means a platform add-on')
   assert.equal(platform.bindings, null, 'an absent count is not zero')
+  assert.equal(platform.release, '', 'a build that is no release reports none')
   assert.equal(platform.displayName, 'reports', 'the name stands in for a missing display name')
   assert.notEqual(platform.key, owned.key, 'repeated names still key apart')
   assert.equal(api.addonRow({ metadata: { annotations: { 'management.railgrid.ai/bindings': '0' } } }).bindings, 0)

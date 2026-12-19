@@ -93,6 +93,13 @@ spec:
                 maxLength: 131072
                 pattern: ^data:image/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$
                 type: string
+              release:
+                description: |-
+                  Release is the build of the add-on that published this spec, e.g.
+                  "v0.4.6": the version the platform's managers see it run. The add-on
+                  SDK writes its binary's version here; unset, the build is no release.
+                maxLength: 128
+                type: string
               requires:
                 description: |-
                   Requires names the add-ons this one builds on: it reads or calls
