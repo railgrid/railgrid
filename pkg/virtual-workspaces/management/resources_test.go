@@ -453,7 +453,9 @@ func TestTables(t *testing.T) {
 	wantCode(t, err, 0)
 	table, err := p.h.addons().ConvertToTable(context.Background(), list, nil)
 	wantCode(t, err, 0)
-	if len(table.Rows) != 4 || table.Rows[1].Cells[3] != "o1" {
+	// Name, display name, export, release (none: no fixture is a release
+	// build), organization.
+	if len(table.Rows) != 4 || table.Rows[1].Cells[3] != "" || table.Rows[1].Cells[4] != "o1" {
 		t.Errorf("add-on table: %+v", table.Rows)
 	}
 }

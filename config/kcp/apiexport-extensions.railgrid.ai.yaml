@@ -6,7 +6,7 @@ spec:
   resources:
   - group: extensions.railgrid.ai
     name: addons
-    schema: v261211-02e956f40.addons.extensions.railgrid.ai
+    schema: v261219-c1d0b04c9.addons.extensions.railgrid.ai
     storage:
       crd: {}
 status: {}
