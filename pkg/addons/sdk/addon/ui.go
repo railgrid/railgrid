@@ -60,6 +60,11 @@ type UI struct {
 	// ResourceRoutes say which page shows one object of a resource of the
 	// add-on's API: where an object an assistant cites in a reply links.
 	ResourceRoutes []extensionsv1alpha1.AddonResourceRoute
+	// Dock mounts the add-on's element over every console page of a
+	// workspace that binds it, as well as on its own pages: the element sees
+	// the dock field of its context set there, and draws a launcher and
+	// floating windows instead of a page.
+	Dock bool
 }
 
 func (u *UI) validate() error {
@@ -116,5 +121,6 @@ func (a Addon) uiSpec() (*extensionsv1alpha1.AddonUI, error) {
 		Section:        a.UI.Section,
 		Pages:          a.UI.Pages,
 		ResourceRoutes: a.UI.ResourceRoutes,
+		Dock:           a.UI.Dock,
 	}, nil
 }

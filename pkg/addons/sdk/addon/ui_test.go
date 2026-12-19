@@ -117,16 +117,16 @@ func TestTheUIRoutesNameAnExportedKind(t *testing.T) {
 	}
 }
 
-// spec.ui names the add-on's API, its pages and its routes, and only once
+// spec.ui names the add-on's API, its pages, its routes and its dock, and only once
 // there is a main.js the console can load.
 func TestTheUISpec(t *testing.T) {
 	pages := []extensionsv1alpha1.AddonPage{{DisplayName: "Widgets", Path: "widgets"}}
 	routes := []extensionsv1alpha1.AddonResourceRoute{{Resource: "widgets"}}
-	spec, err := widgetsAddon(&UI{Files: bundle, Section: extensionsv1alpha1.AddonUISectionWork, Pages: pages, ResourceRoutes: routes}).uiSpec()
+	spec, err := widgetsAddon(&UI{Files: bundle, Section: extensionsv1alpha1.AddonUISectionWork, Pages: pages, ResourceRoutes: routes, Dock: true}).uiSpec()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec == nil || spec.Group != "example.dev" || spec.Version != "v1" || spec.Section != extensionsv1alpha1.AddonUISectionWork || len(spec.Pages) != 1 || len(spec.ResourceRoutes) != 1 {
+	if spec == nil || spec.Group != "example.dev" || spec.Version != "v1" || spec.Section != extensionsv1alpha1.AddonUISectionWork || len(spec.Pages) != 1 || len(spec.ResourceRoutes) != 1 || !spec.Dock {
 		t.Fatalf("spec.ui is %+v", spec)
 	}
 	// A fresh checkout's embedded portal/dist holds only its placeholder.

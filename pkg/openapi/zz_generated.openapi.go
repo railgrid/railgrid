@@ -985,6 +985,13 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonUI(ref common.ReferenceCallba
 							},
 						},
 					},
+					"dock": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Dock says the add-on has a dock: the console mounts its element over every page of a workspace that has bound it, outside the page it shows, so the element stays across navigation (a launcher, floating windows). The element tells the two apart by the dock field of its context.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 				},
 				Required: []string{"group", "version"},
 			},
