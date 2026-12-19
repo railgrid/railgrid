@@ -241,6 +241,15 @@ func TestDeviceLoginAcrossHubReplicas(t *testing.T) {
 		if redirect.Code != http.StatusSeeOther {
 			t.Fatalf("authorize redirect = HTTP %d, want 303: %s", redirect.Code, redirect.Body.String())
 		}
+		if got := redirect.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("authorize redirect Cache-Control = %q, want no-store", got)
+		}
+		if got := redirect.Header().Get("Referrer-Policy"); got != "no-referrer" {
+			t.Fatalf("authorize redirect Referrer-Policy = %q, want no-referrer", got)
+		}
+		if got := redirect.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("authorize redirect X-Content-Type-Options = %q, want nosniff", got)
+		}
 		authURL, err := url.Parse(redirect.Header().Get("Location"))
 		if err != nil {
 			t.Fatal(err)
@@ -834,5 +843,194 @@ func TestDeviceApproveExpiredRequestDoesNotEmitSessionCookie(t *testing.T) {
 	}
 	if !cleared {
 		t.Fatalf("expired confirm must clear confirmation cookie, got %+v", confirmReply.Result().Cookies())
+	}
+	assertBrandedStatusError(t, confirmReply, "CLI sign-in expired")
+}
+
+func assertBrandedStatusError(t *testing.T, reply *httptest.ResponseRecorder, wantHeading string) {
+	t.Helper()
+	if got := reply.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want text/html; charset=utf-8", got)
+	}
+	if got := reply.Header().Get("Content-Security-Policy"); !strings.Contains(got, "frame-ancestors 'none'") || !strings.Contains(got, "default-src 'none'") {
+		t.Fatalf("unexpected CSP header: %q", got)
+	}
+	if got := reply.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+	body := reply.Body.String()
+	for _, want := range []string{`class="railgrid-status railgrid-status--error"`, wantHeading, `role="alert"`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("status error page missing %q: %s", want, body)
+		}
+	}
+}
+
+func TestDevicePagesBrandingEscapingAndErrors(t *testing.T) {
+	const code = "ABCD2345"
+	requestPayload, err := json.Marshal(deviceRequest{
+		PollKey:   "poll",
+		StartedAt: time.Date(2026, 12, 19, 1, 2, 3, 0, time.UTC),
+		ExpiresAt: time.Now().Add(10 * time.Minute),
+		Network:   `<script>alert(1)</script>`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &stubDeviceStore{entries: map[string][]byte{"user:" + code: requestPayload}}
+	h := &Handler{apiURL: "https://api.example.test", deviceStore: store}
+
+	// Code entry page branding, theme tokens, and strict CSP.
+	getReply := httptest.NewRecorder()
+	h.showDeviceCodePage(getReply, httptest.NewRequest(http.MethodGet, PathDeviceVerify, nil))
+	if getReply.Code != http.StatusOK {
+		t.Fatalf("GET device page = HTTP %d, want 200", getReply.Code)
+	}
+	if got := getReply.Header().Get("Content-Security-Policy"); got != "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" {
+		t.Fatalf("unexpected CSP: %q", got)
+	}
+	if got := getReply.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("code page X-Content-Type-Options = %q, want nosniff", got)
+	}
+	getBody := getReply.Body.String()
+	for _, want := range []string{
+		`<span>Railgrid</span>`,
+		`class="railgrid-brand__mark"`,
+		`--railgrid-surface: #0a0b12`,
+		`@media (prefers-color-scheme: light)`,
+		`--railgrid-surface: #f1f1f6`,
+		`name="user_code"`,
+		`aria-describedby="code-hint"`,
+	} {
+		if !strings.Contains(getBody, want) {
+			t.Fatalf("code page missing %q: %s", want, getBody)
+		}
+	}
+	for _, forbid := range []string{`<script`, `url(`, `fonts.googleapis.com`} {
+		if strings.Contains(getBody, forbid) {
+			t.Fatalf("code page contains forbidden token %q", forbid)
+		}
+	}
+
+	// Invalid code renders accessible error state.
+	errReq := httptest.NewRequest(http.MethodPost, PathDeviceVerify, strings.NewReader(url.Values{"user_code": {"INVALID1"}}.Encode()))
+	errReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	errReply := httptest.NewRecorder()
+	h.approveDeviceLogin(errReply, errReq)
+	if errReply.Code != http.StatusBadRequest {
+		t.Fatalf("invalid code = HTTP %d, want 400", errReply.Code)
+	}
+	errBody := errReply.Body.String()
+	for _, want := range []string{
+		`role="alert" aria-live="assertive"`,
+		`aria-invalid="true"`,
+		`aria-describedby="code-error code-hint"`,
+		`That code is invalid, expired, or already used.`,
+	} {
+		if !strings.Contains(errBody, want) {
+			t.Fatalf("code error page missing %q: %s", want, errBody)
+		}
+	}
+
+	// Confirm page renders escaped metadata, security notice, and approve/cancel controls.
+	confirmReq := httptest.NewRequest(http.MethodPost, PathDeviceVerify, strings.NewReader(url.Values{"user_code": {code}}.Encode()))
+	confirmReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	confirmReply := httptest.NewRecorder()
+	h.approveDeviceLogin(confirmReply, confirmReq)
+	if confirmReply.Code != http.StatusOK {
+		t.Fatalf("confirm preview = HTTP %d, want 200", confirmReply.Code)
+	}
+	if got := confirmReply.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("confirm page X-Content-Type-Options = %q, want nosniff", got)
+	}
+	confirmBody := confirmReply.Body.String()
+	if strings.Contains(confirmBody, `<script>alert(1)</script>`) {
+		t.Fatalf("confirm page did not escape network: %s", confirmBody)
+	}
+	for _, want := range []string{
+		`&lt;script&gt;alert(1)&lt;/script&gt;`,
+		`ABCD-2345`,
+		`2026-12-19 01:02:03 UTC`,
+		`class="notice"`,
+		`name="confirm" value="1"`,
+		`Approve CLI sign-in`,
+		`href="/services/authentication/device"`,
+	} {
+		if !strings.Contains(confirmBody, want) {
+			t.Fatalf("confirm page missing %q: %s", want, confirmBody)
+		}
+	}
+
+	// Malformed form body returns branded 400 status error.
+	badFormReq := httptest.NewRequest(http.MethodPost, PathDeviceVerify, strings.NewReader("%zz"))
+	badFormReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badFormReply := httptest.NewRecorder()
+	h.approveDeviceLogin(badFormReply, badFormReq)
+	if badFormReply.Code != http.StatusBadRequest {
+		t.Fatalf("bad form = HTTP %d, want 400", badFormReply.Code)
+	}
+	assertBrandedStatusError(t, badFormReply, "Invalid sign-in request")
+
+	// Missing/invalid browser cookie on callback returns branded 400 status error.
+	badStateReply := httptest.NewRecorder()
+	_, ok := h.takeDeviceBrowserState(badStateReply, httptest.NewRequest(http.MethodGet, PathCallback+"?state=device.invalid", nil), "device.invalid")
+	if ok || badStateReply.Code != http.StatusBadRequest {
+		t.Fatalf("bad callback state = ok:%v HTTP %d, want false/400", ok, badStateReply.Code)
+	}
+	assertBrandedStatusError(t, badStateReply, "Invalid or expired sign-in")
+
+	// Missing OIDC authorization code on device callback returns branded 400 status error.
+	validState := deviceStatePrefix + oauth2.GenerateVerifier()
+	browserSecret := oauth2.GenerateVerifier()
+	recordPayload, err := json.Marshal(deviceBrowserState{
+		deviceRequest: deviceRequest{
+			PollKey:   "poll2",
+			StartedAt: time.Now(),
+			ExpiresAt: time.Now().Add(5 * time.Minute),
+		},
+		Verifier:    oauth2.GenerateVerifier(),
+		BrowserHash: deviceDigest(browserSecret),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.entries["oidc:"+validState] = recordPayload
+	cbReq := httptest.NewRequest(http.MethodGet, PathCallback+"?state="+validState, nil)
+	cbReq.AddCookie(deviceBrowserCookie(validState, browserSecret, 300))
+	cbReply := httptest.NewRecorder()
+	h.HandleCallback(cbReply, cbReq)
+	if cbReply.Code != http.StatusBadRequest {
+		t.Fatalf("missing code callback = HTTP %d, want 400", cbReply.Code)
+	}
+	assertBrandedStatusError(t, cbReply, "CLI sign-in failed")
+
+	// Space-separated, padded, and lowercase user codes normalize cleanly.
+	for _, rawCode := range []string{"abcd 2345", "  abcd - 2345  ", "abcd2345"} {
+		req := httptest.NewRequest(http.MethodPost, PathDeviceVerify, strings.NewReader(url.Values{"user_code": {rawCode}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		reply := httptest.NewRecorder()
+		h.approveDeviceLogin(reply, req)
+		if reply.Code != http.StatusOK || !strings.Contains(reply.Body.String(), "ABCD-2345") {
+			t.Fatalf("normalized code %q = HTTP %d, body missing ABCD-2345", rawCode, reply.Code)
+		}
+	}
+
+	// Empty requester network renders "Unavailable" rather than a blank field.
+	emptyNetPayload, err := json.Marshal(deviceRequest{
+		PollKey:   "poll3",
+		StartedAt: time.Date(2026, 12, 19, 1, 2, 3, 0, time.UTC),
+		ExpiresAt: time.Now().Add(10 * time.Minute),
+		Network:   "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.entries["user:EFGH6789"] = emptyNetPayload
+	emptyNetReq := httptest.NewRequest(http.MethodPost, PathDeviceVerify, strings.NewReader(url.Values{"user_code": {"EFGH-6789"}}.Encode()))
+	emptyNetReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	emptyNetReply := httptest.NewRecorder()
+	h.approveDeviceLogin(emptyNetReply, emptyNetReq)
+	if emptyNetReply.Code != http.StatusOK || !strings.Contains(emptyNetReply.Body.String(), `<dd class="mono-value">Unavailable</dd>`) {
+		t.Fatalf("empty network confirm = HTTP %d, missing Unavailable: %s", emptyNetReply.Code, emptyNetReply.Body.String())
 	}
 }

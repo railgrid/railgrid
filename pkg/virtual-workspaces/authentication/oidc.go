@@ -297,8 +297,15 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	callbackError := func(status int, plain, heading, message string) {
+		if isDevice {
+			renderDeviceStatusError(w, status, heading, message)
+			return
+		}
+		http.Error(w, plain, status)
+	}
 	if code == "" {
-		http.Error(w, "missing authorization code", http.StatusBadRequest)
+		callbackError(http.StatusBadRequest, "missing authorization code", "CLI sign-in failed", "The sign-in response was missing an authorization code. Start a new sign-in from the terminal.")
 		return
 	}
 
@@ -315,13 +322,13 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	token, err := h.oauth2Config.Exchange(exchangeCtx, code, oauth2.VerifierOption(authCode.CodeVerifier))
 	if err != nil {
 		h.logger.Error(err, "failed to exchange code for token")
-		http.Error(w, "token exchange failed", http.StatusInternalServerError)
+		callbackError(http.StatusInternalServerError, "token exchange failed", "CLI sign-in failed", "Railgrid could not complete sign-in with your identity provider. Start a new sign-in from the terminal.")
 		return
 	}
 
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok {
-		http.Error(w, "missing id_token", http.StatusInternalServerError)
+		callbackError(http.StatusInternalServerError, "missing id_token", "CLI sign-in failed", "Your identity provider did not return an ID token. Start a new sign-in from the terminal.")
 		return
 	}
 
@@ -329,7 +336,7 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	idToken, err := verifier.Verify(ctx, rawIDToken)
 	if err != nil {
 		h.logger.Error(err, "failed to verify ID token")
-		http.Error(w, "token verification failed", http.StatusInternalServerError)
+		callbackError(http.StatusInternalServerError, "token verification failed", "CLI sign-in failed", "Railgrid could not verify your sign-in token. Start a new sign-in from the terminal.")
 		return
 	}
 
@@ -342,7 +349,7 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := idToken.Claims(&claims); err != nil {
 		h.logger.Error(err, "failed to parse ID token claims")
-		http.Error(w, "failed to parse claims", http.StatusInternalServerError)
+		callbackError(http.StatusInternalServerError, "failed to parse claims", "CLI sign-in failed", "Railgrid could not read your account details from the identity provider. Start a new sign-in from the terminal.")
 		return
 	}
 
@@ -358,12 +365,12 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// the personal workspace and fills in its default cluster asynchronously.
 	userID, firstLogin, err := h.seedUser(ctx, identity)
 	if errors.Is(err, errAccountBeingDeleted) {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		callbackError(http.StatusServiceUnavailable, err.Error(), "CLI sign-in unavailable", "Your account is being deleted and cannot sign in right now.")
 		return
 	}
 	if err != nil {
 		h.logger.Error(err, "failed to seed user")
-		http.Error(w, "failed to create user", http.StatusInternalServerError)
+		callbackError(http.StatusInternalServerError, "failed to create user", "CLI sign-in failed", "Railgrid could not prepare your account for sign-in. Start a new sign-in from the terminal.")
 		return
 	}
 
@@ -381,7 +388,7 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	kubeconfigBytes, err := h.generateKubeconfig(clusterName)
 	if err != nil {
 		h.logger.Error(err, "failed to generate kubeconfig")
-		http.Error(w, "failed to generate kubeconfig", http.StatusInternalServerError)
+		callbackError(http.StatusInternalServerError, "failed to generate kubeconfig", "CLI sign-in failed", "Railgrid could not generate CLI credentials. Start a new sign-in from the terminal.")
 		return
 	}
 

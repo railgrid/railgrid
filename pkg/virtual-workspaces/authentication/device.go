@@ -29,13 +29,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"golang.org/x/oauth2"
 
@@ -256,74 +256,41 @@ func (h *Handler) startDeviceLogin(w http.ResponseWriter, r *http.Request) {
 	h.deviceUnavailable(w, nil)
 }
 
-var deviceCodePage = template.Must(template.New("device-code").Parse(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sign in to Railgrid CLI</title>
-</head>
-<body>
-  <main>
-    <h1>Sign in to Railgrid CLI</h1>
-    <p>Enter the code shown in the terminal where you ran <code>railgrid login --device</code>.</p>
-    {{if .}}<p role="alert">{{.}}</p>{{end}}
-    <form method="post">
-      <label for="user_code">Device code</label>
-      <input id="user_code" name="user_code" type="text" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="off" maxlength="9" required>
-      <button type="submit">Continue</button>
-    </form>
-  </main>
-</body>
-</html>`))
-
-var deviceConfirmPage = template.Must(template.New("device-confirm").Parse(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Confirm Railgrid CLI sign-in</title>
-</head>
-<body>
-  <main>
-    <h1>Confirm Railgrid CLI sign-in</h1>
-    <dl>
-      <dt>Request network</dt><dd>{{.Network}}</dd>
-      <dt>Requested at</dt><dd>{{.StartedAt}}</dd>
-      <dt>Device code</dt><dd>{{.DisplayCode}}</dd>
-    </dl>
-    <p>Approving gives the CLI that requested this code access to Railgrid as you.</p>
-    <p>Continue only if you ran <code>railgrid login --device</code> yourself and the code matches your terminal. If someone sent you the code, cancel.</p>
-    <form method="post">
-      <input type="hidden" name="user_code" value="{{.Code}}">
-      <input type="hidden" name="confirmation" value="{{.Confirmation}}">
-      <button type="submit" name="confirm" value="1">Approve CLI sign-in</button>
-      <a href="{{.CancelURL}}">Cancel</a>
-    </form>
-  </main>
-</body>
-</html>`))
-
-func deviceBrowserHeaders(w http.ResponseWriter) {
+func deviceBrowserSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+}
+
+func deviceBrowserHeaders(w http.ResponseWriter) {
+	deviceBrowserSecurityHeaders(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 }
 
+func normalizeDeviceUserCode(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if r == '-' || unicode.IsSpace(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.ToUpper(b.String())
+}
+
 func (h *Handler) showDeviceCodePage(w http.ResponseWriter, _ *http.Request) {
-	deviceBrowserHeaders(w)
-	_ = deviceCodePage.Execute(w, "")
+	renderDeviceCodePage(w, http.StatusOK, "")
 }
 
 func (h *Handler) approveDeviceLogin(w http.ResponseWriter, r *http.Request) {
-	deviceBrowserHeaders(w)
 	r.Body = http.MaxBytesReader(w, r.Body, 1024)
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid device sign-in request.", http.StatusBadRequest)
+		renderDeviceStatusError(w, http.StatusBadRequest, "Invalid sign-in request", "The device sign-in request could not be read. Start a new sign-in from the terminal.")
 		return
 	}
-	code := strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(r.PostForm.Get("user_code"))), "-", "")
+	code := normalizeDeviceUserCode(r.PostForm.Get("user_code"))
 	if len(code) == 8 {
 		confirm := r.PostForm.Get("confirm") == "1"
 		load := h.deviceStore.Get
@@ -331,8 +298,7 @@ func (h *Handler) approveDeviceLogin(w http.ResponseWriter, r *http.Request) {
 			cookie, err := r.Cookie(deviceBrowserCookie("confirm:"+code, "", 0).Name)
 			confirmation := r.PostForm.Get("confirmation")
 			if err != nil || len(confirmation) != 43 || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(confirmation)) != 1 {
-				w.WriteHeader(http.StatusBadRequest)
-				_ = deviceCodePage.Execute(w, "Enter the code again to review the sign-in request.")
+				renderDeviceCodePage(w, http.StatusBadRequest, "Enter the code again to review the sign-in request.")
 				return
 			}
 			load = h.deviceStore.Take
@@ -342,18 +308,17 @@ func (h *Handler) approveDeviceLogin(w http.ResponseWriter, r *http.Request) {
 		case err == nil:
 			var request deviceRequest
 			if err := json.Unmarshal(payload, &request); err != nil {
-				h.deviceUnavailable(w, err)
+				h.deviceBrowserUnavailable(w, err)
 				return
 			}
 			remaining := time.Until(request.ExpiresAt)
 			if remaining <= 0 {
 				if confirm {
 					http.SetCookie(w, deviceBrowserCookie("confirm:"+code, "", -1))
-					http.Error(w, "Device sign-in expired. Start a new sign-in from the terminal.", http.StatusGone)
+					renderDeviceStatusError(w, http.StatusGone, "CLI sign-in expired", "This device code has expired. Start a new sign-in from the terminal.")
 					return
 				}
-				w.WriteHeader(http.StatusBadRequest)
-				_ = deviceCodePage.Execute(w, "That code is invalid, expired, or already used. Check your terminal or start a new sign-in.")
+				renderDeviceCodePage(w, http.StatusBadRequest, "That code is invalid, expired, or already used. Check your terminal or start a new sign-in.")
 				return
 			}
 			maxAge := int(remaining.Seconds()) + 1
@@ -364,13 +329,18 @@ func (h *Handler) approveDeviceLogin(w http.ResponseWriter, r *http.Request) {
 				}
 			} else {
 				confirmation := oauth2.GenerateVerifier()
+				network := request.Network
+				if network == "" {
+					network = "Unavailable"
+				}
 				http.SetCookie(w, deviceBrowserCookie("confirm:"+code, confirmation, maxAge))
-				_ = deviceConfirmPage.Execute(w, struct {
-					Code, DisplayCode, Network, StartedAt, Confirmation, CancelURL string
-				}{
-					Code: code, DisplayCode: code[:4] + "-" + code[4:], Network: request.Network,
-					StartedAt: request.StartedAt.UTC().Format("2006-01-02 15:04:05 UTC"), Confirmation: confirmation,
-					CancelURL: PathDeviceVerify,
+				renderDeviceConfirmPage(w, deviceConfirmPageData{
+					Code:         code,
+					DisplayCode:  code[:4] + "-" + code[4:],
+					Network:      network,
+					StartedAt:    request.StartedAt.UTC().Format("2006-01-02 15:04:05 UTC"),
+					Confirmation: confirmation,
+					CancelURL:    PathDeviceVerify,
 				})
 			}
 			return
@@ -379,18 +349,17 @@ func (h *Handler) approveDeviceLogin(w http.ResponseWriter, r *http.Request) {
 				http.SetCookie(w, deviceBrowserCookie("confirm:"+code, "", -1))
 			}
 		default:
-			h.deviceUnavailable(w, err)
+			h.deviceBrowserUnavailable(w, err)
 			return
 		}
 	}
-	w.WriteHeader(http.StatusBadRequest)
-	_ = deviceCodePage.Execute(w, "That code is invalid, expired, or already used. Check your terminal or start a new sign-in.")
+	renderDeviceCodePage(w, http.StatusBadRequest, "That code is invalid, expired, or already used. Check your terminal or start a new sign-in.")
 }
 
 func (h *Handler) authorizeDeviceBrowser(w http.ResponseWriter, r *http.Request, request deviceRequest) bool {
 	remaining := time.Until(request.ExpiresAt)
 	if remaining <= 0 {
-		http.Error(w, "Device sign-in expired. Start a new sign-in from the terminal.", http.StatusGone)
+		renderDeviceStatusError(w, http.StatusGone, "CLI sign-in expired", "This device code has expired. Start a new sign-in from the terminal.")
 		return false
 	}
 	state := deviceStatePrefix + oauth2.GenerateVerifier()
@@ -402,14 +371,15 @@ func (h *Handler) authorizeDeviceBrowser(w http.ResponseWriter, r *http.Request,
 	}
 	value, err := json.Marshal(record)
 	if err != nil {
-		h.deviceUnavailable(w, err)
+		h.deviceBrowserUnavailable(w, err)
 		return false
 	}
 	ok, err := h.deviceStore.CreateIfAbsent(r.Context(), "oidc:"+state, value, request.ExpiresAt)
 	if err != nil || !ok {
-		h.deviceUnavailable(w, err)
+		h.deviceBrowserUnavailable(w, err)
 		return false
 	}
+	deviceBrowserSecurityHeaders(w)
 	http.SetCookie(w, deviceBrowserCookie(state, browserSecret, int(remaining.Seconds())+1))
 	http.Redirect(w, r, h.oauth2Config.AuthCodeURL(state, oauth2.S256ChallengeOption(record.Verifier)), http.StatusSeeOther)
 	return true
@@ -430,11 +400,10 @@ func deviceBrowserCookie(state, value string, maxAge int) *http.Cookie {
 // takeDeviceBrowserState checks browser binding before consuming state, so a
 // callback from another browser cannot invalidate the legitimate sign-in.
 func (h *Handler) takeDeviceBrowserState(w http.ResponseWriter, r *http.Request, state string) (deviceBrowserState, bool) {
-	deviceBrowserHeaders(w)
 	var record deviceBrowserState
 	cookie, err := r.Cookie(deviceBrowserCookie(state, "", 0).Name)
 	if err != nil || h.deviceStore == nil || len(state) != len(deviceStatePrefix)+43 {
-		http.Error(w, "Invalid or expired device sign-in.", http.StatusBadRequest)
+		renderDeviceStatusError(w, http.StatusBadRequest, "Invalid or expired sign-in", "This sign-in link is invalid or has expired. Start a new sign-in from the terminal.")
 		return record, false
 	}
 	key := "oidc:" + state
@@ -443,35 +412,37 @@ func (h *Handler) takeDeviceBrowserState(w http.ResponseWriter, r *http.Request,
 		err = json.Unmarshal(payload, &record)
 	}
 	if errors.Is(err, sharedstore.ErrNotFound) || (err == nil && subtle.ConstantTimeCompare([]byte(record.BrowserHash), []byte(deviceDigest(cookie.Value))) != 1) {
-		http.Error(w, "Invalid or expired device sign-in.", http.StatusBadRequest)
+		renderDeviceStatusError(w, http.StatusBadRequest, "Invalid or expired sign-in", "This sign-in link is invalid or has expired. Start a new sign-in from the terminal.")
 		return record, false
 	}
 	if err != nil {
-		h.deviceUnavailable(w, err)
+		h.deviceBrowserUnavailable(w, err)
 		return record, false
 	}
 	if _, err := h.deviceStore.Take(r.Context(), key); err != nil {
 		if errors.Is(err, sharedstore.ErrNotFound) {
-			http.Error(w, "Invalid or expired device sign-in.", http.StatusBadRequest)
+			renderDeviceStatusError(w, http.StatusBadRequest, "Invalid or expired sign-in", "This sign-in link is invalid or has expired. Start a new sign-in from the terminal.")
 		} else {
-			h.deviceUnavailable(w, err)
+			h.deviceBrowserUnavailable(w, err)
 		}
 		return record, false
 	}
 	http.SetCookie(w, deviceBrowserCookie(state, "", -1))
+	deviceBrowserSecurityHeaders(w)
 	return record, true
 }
 
 func (h *Handler) completeDeviceLogin(w http.ResponseWriter, r *http.Request, request deviceRequest, result deviceResult) bool {
 	err := h.storeDeviceResult(r.Context(), request, result)
 	if errors.Is(err, sharedstore.ErrNotFound) {
-		http.Error(w, "Device sign-in expired. Start a new sign-in from the terminal.", http.StatusGone)
+		renderDeviceStatusError(w, http.StatusGone, "CLI sign-in expired", "This device code has expired. Start a new sign-in from the terminal.")
 		return true
 	}
 	if err != nil {
-		h.deviceUnavailable(w, err)
+		h.deviceBrowserUnavailable(w, err)
 		return false
 	}
+	deviceBrowserHeaders(w)
 	page := statuspage.Page{
 		Title:   "CLI sign-in approved",
 		Heading: "CLI sign-in approved",
@@ -621,4 +592,11 @@ func (h *Handler) deviceUnavailable(w http.ResponseWriter, err error) {
 		h.logger.Error(err, "device sign-in store operation failed")
 	}
 	http.Error(w, "Device sign-in unavailable. Start a new sign-in from the terminal.", http.StatusServiceUnavailable)
+}
+
+func (h *Handler) deviceBrowserUnavailable(w http.ResponseWriter, err error) {
+	if err != nil {
+		h.logger.Error(err, "device sign-in store operation failed")
+	}
+	renderDeviceStatusError(w, http.StatusServiceUnavailable, "CLI sign-in unavailable", "Device sign-in is temporarily unavailable. Start a new sign-in from the terminal.")
 }
