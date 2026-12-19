@@ -153,7 +153,15 @@ func runFakeAgy(args []string) int {
 				sid = "foreign-sess-999"
 			}
 			sessionID = sid
-			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessionId": sessionID}})
+			result := map[string]any{"sessionId": sessionID}
+			if scenario == "accept-edits" {
+				result["configOptions"] = []map[string]any{{
+					"id":           "mode",
+					"currentValue": "accept-edits",
+					"options":      []map[string]any{{"value": "default"}, {"value": "accept-edits"}},
+				}}
+			}
+			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 		case "session/set_config_option":
 			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
 		case "session/prompt":
@@ -934,15 +942,16 @@ func TestIteration1RegressionFixes(t *testing.T) {
 			name            string
 			ceiling         PermissionMode
 			requested       string
+			sessionID       string
 			wantSkipFlag    bool
-			wantAcceptEdits bool
+			wantModeValue   string
 		}{
-			{"bypass + empty keeps bypass", PermissionBypass, "", true, false},
-			{"bypass + bypass keeps bypass", PermissionBypass, string(PermissionBypass), true, false},
-			{"bypass + acceptEdits lowers to accept-edits", PermissionBypass, string(PermissionAcceptEdits), false, true},
-			{"bypass + default lowers to default", PermissionBypass, string(PermissionDefault), false, false},
-			{"acceptEdits + bypass capped at accept-edits", PermissionAcceptEdits, string(PermissionBypass), false, true},
-			{"acceptEdits + default lowers to default", PermissionAcceptEdits, string(PermissionDefault), false, false},
+			{"bypass + empty keeps bypass", PermissionBypass, "", "", true, ""},
+			{"bypass + bypass keeps bypass", PermissionBypass, string(PermissionBypass), "", true, ""},
+			{"bypass + acceptEdits lowers to accept-edits", PermissionBypass, string(PermissionAcceptEdits), "", false, "accept-edits"},
+			{"bypass + default resets to default", PermissionBypass, string(PermissionDefault), "sess-1", false, "default"},
+			{"acceptEdits + bypass capped at accept-edits", PermissionAcceptEdits, string(PermissionBypass), "", false, "accept-edits"},
+			{"acceptEdits + default resets to default", PermissionAcceptEdits, string(PermissionDefault), "sess-1", false, "default"},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
@@ -950,6 +959,7 @@ func TestIteration1RegressionFixes(t *testing.T) {
 				res, err := New(Config{Binary: bin, Home: t.TempDir(), PermissionMode: tc.ceiling}).Run(context.Background(), harness.Launch{
 					AttemptID:      "pm-1",
 					Workdir:        t.TempDir(),
+					SessionID:      tc.sessionID,
 					Instructions:   "hi",
 					Credential:     harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "AIzaTestApiKey12345"},
 					PermissionMode: tc.requested,
@@ -963,8 +973,12 @@ func TestIteration1RegressionFixes(t *testing.T) {
 				}
 				rawReqs, _ := os.ReadFile(filepath.Join(stateDir, "requests.json"))
 				gotAccept := strings.Contains(string(rawReqs), `"configId":"mode"`) && strings.Contains(string(rawReqs), `"value":"accept-edits"`)
-				if gotAccept != tc.wantAcceptEdits {
-					t.Errorf("requests %s accept-edits = %v, want %v", rawReqs, gotAccept, tc.wantAcceptEdits)
+				gotDefault := strings.Contains(string(rawReqs), `"configId":"mode"`) && strings.Contains(string(rawReqs), `"value":"default"`)
+				if gotAccept != (tc.wantModeValue == "accept-edits") {
+					t.Errorf("requests %s accept-edits = %v, want %v", rawReqs, gotAccept, tc.wantModeValue == "accept-edits")
+				}
+				if gotDefault != (tc.wantModeValue == "default") {
+					t.Errorf("requests %s default = %v, want %v", rawReqs, gotDefault, tc.wantModeValue == "default")
 				}
 			})
 		}

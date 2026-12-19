@@ -330,7 +330,6 @@ type StartRequest struct {
 	// PermissionMode optionally requests a per-attempt permission mode (default,
 	// acceptEdits, or bypassPermissions). Empty keeps the edge's configured
 	// ceiling; requests more permissive than the ceiling are capped to it.
-	// Callers must check PermissionModeCapability before setting this field.
 	PermissionMode  string `json:"permissionMode,omitempty"`
 	ExportGitResult bool   `json:"exportGitResult,omitempty"`
 	// CommitMessage is the subject the exported git result's snapshot commit

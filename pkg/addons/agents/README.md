@@ -263,11 +263,9 @@ ServiceAccount, which the add-on grants `get` on the edge and `get`,
 none of the above are offered. For conversational turns, the Agent's
 `spec.autonomy` maps to the harness's requested permission mode
 (`suggest` → `default`, `ask` or unset → `acceptEdits`,
-`auto` → `bypassPermissions`), sent to runners that advertise
-`permission-mode-v1` and always capped by the edge's
+`auto` → `bypassPermissions`), always capped by the edge's
 `spec.harness.permissionMode` ceiling (`acceptEdits` by default, or
-`bypassPermissions`); older runners without `permission-mode-v1` fall back to
-the edge ceiling alone. Repository runs leave the permission mode unset so the
+`bypassPermissions`). Repository runs leave the permission mode unset so the
 edge ceiling applies directly. Any permission prompts that remain park the
 turn as approvals, answered with `respond`. `BackendReady` is False
 (`HarnessNotReady`) while the edge's `status.harnesses` does not report that

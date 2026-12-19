@@ -168,44 +168,35 @@ func TestToolScopedMCPServersNeedARunnerThatScopesThem(t *testing.T) {
 	}
 }
 
-func TestPermissionModeRequiresCapabilityAndSkipsRepositoryRuns(t *testing.T) {
+func TestPermissionModeSentForConversationalTurnsOnly(t *testing.T) {
 	completed := func() *fakeRunner {
 		return &fakeRunner{receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
 			events: []runner.Event{event(1, runner.EventCompleted, "", "")}}
 	}
 
-	// Runner without permission-mode-v1: omitted so older runners do not reject unknown fields.
-	old := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}}
+	// Sent unconditionally on conversational turns (with Capabilities interface).
+	withCaps := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}}
 	in := input("fix it", nil)
 	cfg := config()
-	cfg.PermissionMode = runner.PermissionModeBypass
+	cfg.PermissionMode = runner.PermissionModeDefault
 	in.Config = cfg
-	if _, err := fullRuntime(old).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil {
-		t.Fatalf("old runner failed: %v", err)
+	if _, err := fullRuntime(withCaps).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil {
+		t.Fatalf("runner with capabilities failed: %v", err)
 	}
-	if len(old.starts) != 1 || old.starts[0].PermissionMode != "" || !old.starts[0].AskPermission {
-		t.Fatalf("old runner start = %+v, want empty PermissionMode and AskPermission=true", old.starts)
+	if len(withCaps.starts) != 1 || withCaps.starts[0].PermissionMode != runner.PermissionModeDefault || !withCaps.starts[0].AskPermission {
+		t.Fatalf("runner start = %+v, want PermissionMode=%q and AskPermission=true", withCaps.starts, runner.PermissionModeDefault)
 	}
 
-	// Runner without Capabilities interface: also omitted.
+	// Sent unconditionally even when the runner connection does not implement Capabilities.
 	plain := completed()
 	if _, err := newRuntime(plain).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil {
 		t.Fatalf("plain runner failed: %v", err)
 	}
-	if len(plain.starts) != 1 || plain.starts[0].PermissionMode != "" || !plain.starts[0].AskPermission {
-		t.Fatalf("plain runner start = %+v, want empty PermissionMode and AskPermission=true", plain.starts)
+	if len(plain.starts) != 1 || plain.starts[0].PermissionMode != runner.PermissionModeDefault || !plain.starts[0].AskPermission {
+		t.Fatalf("plain runner start = %+v, want PermissionMode=%q and AskPermission=true", plain.starts, runner.PermissionModeDefault)
 	}
 
-	// Runner advertising permission-mode-v1: forwarded alongside AskPermission=true.
-	current := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}, caps: runner.Capabilities{Verification: []string{runner.PermissionModeCapability}}}
-	if _, err := fullRuntime(current).Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil {
-		t.Fatalf("current runner failed: %v", err)
-	}
-	if len(current.starts) != 1 || current.starts[0].PermissionMode != runner.PermissionModeBypass || !current.starts[0].AskPermission {
-		t.Fatalf("current runner start = %+v, want PermissionMode=%q and AskPermission=true", current.starts, runner.PermissionModeBypass)
-	}
-
-	// Repository run: always leaves PermissionMode empty even when configured and supported.
+	// Repository run: always leaves PermissionMode empty even when configured.
 	repoRunner := &fullRunner{fakeRunner: &fakeRunner{
 		inspectErr: &runner.Error{Code: runner.ErrorUnavailable, Message: "attempt not found"},
 		receipt:    runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted},
@@ -227,7 +218,7 @@ func TestPermissionModeRequiresCapabilityAndSkipsRepositoryRuns(t *testing.T) {
 	badCfg.PermissionMode = "yolo"
 	badIn := input("fix it", nil)
 	badIn.Config = badCfg
-	badRunner := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}, caps: runner.Capabilities{Verification: []string{runner.PermissionModeCapability}}}
+	badRunner := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}}
 	if _, err := fullRuntime(badRunner).Start(context.Background(), turnOf("t1"), badIn, &sink{}); err == nil || len(badRunner.starts) != 0 {
 		t.Fatalf("invalid permissionMode = %v, starts = %d", err, len(badRunner.starts))
 	}

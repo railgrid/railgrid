@@ -331,10 +331,10 @@ const toolTableRows = computed(() => toolConnections.value.map(connection => ({ 
       </summary>
       <div class="agents-setting-disclosure__body">
         <p class="agents-setting-disclosure__description">How freely this agent acts, what it remembers, and how long one turn may run.</p>
-        <fieldset class="agents-cap-fs" :aria-describedby="backendType === 'harness' ? domID('agent-harness-permission-policy') : undefined">
+        <fieldset class="agents-cap-fs" :aria-describedby="backendType === 'harness' ? [domID('agent-harness-permission-policy'), harnessAutoCapped ? domID('agent-harness-auto-capped') : ''].filter(Boolean).join(' ') : undefined">
           <legend>Autonomy</legend>
           <p v-if="backendType === 'harness'" :id="domID('agent-harness-permission-policy')" class="agents-hint" role="status">
-            Applies to workspace MCP tools and sets the coding harness’s requested permission mode (Suggest → default, Ask → acceptEdits, Auto → bypassPermissions). The edge’s harness permission ceiling<template v-if="selectedEdge"> (currently <code>{{ selectedEdgePermissionMode }}</code> on {{ selectedEdge.spec?.displayName || selectedEdge.metadata.name }})</template> still caps what the harness may run without asking.
+            Applies to workspace MCP tools and controls how freely the coding harness acts, up to the edge’s harness permission ceiling<template v-if="selectedEdge"> (currently <code>{{ selectedEdgePermissionMode }}</code> on {{ selectedEdge.spec?.displayName || selectedEdge.metadata.name }})</template>.
           </p>
           <InlineNotification
             v-if="harnessAutoCapped"

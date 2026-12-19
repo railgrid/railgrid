@@ -502,7 +502,7 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 		req.WorkspaceID = t.workspaceID()
 		req.SessionID = t.session.SessionID
 		req.AskPermission = true
-		if t.cfg.PermissionMode != "" && t.hasVerificationCapability(ctx, runner.PermissionModeCapability) {
+		if t.cfg.PermissionMode != "" {
 			req.PermissionMode = t.cfg.PermissionMode
 		}
 	}
@@ -753,16 +753,21 @@ const RemoteMCPToolsCapability = "remote-mcp-tools-v1"
 // that, and to no other: an older runner refuses the field, and would
 // pre-approve every tool of the server if it did not. The turn runs without
 // the server rather than fail.
-func (t *run) hasVerificationCapability(ctx context.Context, capability string) bool {
-	if !t.capsChecked {
-		if caps, ok := t.runner.(Capabilities); ok {
-			if got, err := caps.Capabilities(ctx); err == nil {
-				t.caps = &got
-			}
-		}
-		t.capsChecked = true
+func (t *run) capabilities(ctx context.Context) (runner.Capabilities, bool, error) {
+	if t.capsChecked {
+		return *t.caps, true, nil
 	}
-	return t.caps != nil && slices.Contains(t.caps.Verification, capability)
+	caps, ok := t.runner.(Capabilities)
+	if !ok {
+		return runner.Capabilities{}, false, nil
+	}
+	got, err := caps.Capabilities(ctx)
+	if err != nil {
+		return runner.Capabilities{}, true, err
+	}
+	t.caps = &got
+	t.capsChecked = true
+	return got, true, nil
 }
 
 func (t *run) mcpServers(ctx context.Context) []runner.MCPServer {
@@ -773,7 +778,8 @@ func (t *run) mcpServers(ctx context.Context) []runner.MCPServer {
 	if !scoped {
 		return append([]runner.MCPServer(nil), t.cfg.MCPServers...)
 	}
-	honoured := t.hasVerificationCapability(ctx, RemoteMCPToolsCapability)
+	got, ok, err := t.capabilities(ctx)
+	honoured := ok && err == nil && slices.Contains(got.Verification, RemoteMCPToolsCapability)
 	out := make([]runner.MCPServer, 0, len(t.cfg.MCPServers))
 	for _, server := range t.cfg.MCPServers {
 		if len(server.AllowedTools) > 0 && !honoured {

@@ -103,11 +103,10 @@ var (
 // with files has them staged under its attempt and named in req.
 func (t *run) preflight(ctx context.Context, req *runner.StartRequest) error {
 	if repo := t.cfg.Repository; repo != nil && len(repo.Artifacts) > 0 {
-		caps, ok := t.runner.(Capabilities)
+		got, ok, err := t.capabilities(ctx)
 		if !ok {
 			return errors.New("this runner connection cannot say whether the runner collects artifacts; the repository attempt declares some")
 		}
-		got, err := caps.Capabilities(ctx)
 		if err != nil {
 			return dispatch.Describe("asking the runner whether it collects artifacts", err)
 		}

@@ -111,7 +111,7 @@ async function setPermissionMode(next: HarnessPermissionMode) {
     toast(
       'info',
       next === 'bypassPermissions'
-        ? 'Harness auto-approve enabled on this edge. Runners will restart.'
+        ? 'Harness auto-approve ceiling enabled on this edge. Runners will restart.'
         : 'Harness approvals restored to default (acceptEdits) on this edge.',
     )
     await read.refresh()
@@ -416,7 +416,7 @@ const yaml = computed(() => {
                   </div>
                 </details>
 
-                <p v-else-if="isServer(kind) && edge.connected" class="muted" style="margin: 0;">
+                <p v-else-if="kind === 'mac' && edge.connected" class="muted" style="margin: 0;">
                   Connected over the outbound tunnel. Enable Remote Login on this Mac to open a terminal here.
                 </p>
               </div>
