@@ -48,7 +48,12 @@ railgrid-addon-agents .agents-offline {
   color: var(--color-text-muted, #5d5f78);
 }
 /* --- shared chrome --- */
-railgrid-addon-agents :focus-visible { outline: 2px solid var(--color-accent, #8b6bff); outline-offset: 2px; }
+/* Keep the fallback focus ring in @layer base so shared PortalKit/AgentKit
+ * recipes (imported by the console in @layer components) and unlayered
+ * element rules retain their own focus treatments. */
+@layer base {
+  railgrid-addon-agents :focus-visible { outline: 2px solid var(--color-accent, #8b6bff); outline-offset: 2px; }
+}
 
 /* --- agent card grid --- */
 railgrid-addon-agents .agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); gap: 18px; }
