@@ -17,6 +17,7 @@ import type { EdgeFolderCatalog, LocalProjectEntry } from '../agent-config'
 import type { ApiClient } from '../api'
 import type { AppStore } from '../store'
 import type { EdgeWorkspaceSetting, FolderBranchesResponse, WorktreeSummary } from '../types'
+import ConfigureBranchesModal from './ConfigureBranchesModal.vue'
 import LocalProjectModal from './LocalProjectModal.vue'
 
 const props = defineProps<{
@@ -33,7 +34,8 @@ const emit = defineEmits<{
 }>()
 
 const trayEl = ref<HTMLElement | null>(null)
-const openMenu = ref<'project' | 'worktree' | 'branches' | null>(null)
+const openMenu = ref<'project' | 'worktree' | null>(null)
+const branchesModalOpen = ref(false)
 const modalOpen = ref(false)
 const worktreeQuery = ref('')
 
@@ -108,23 +110,13 @@ const customBranchCount = computed(() => {
   return n
 })
 
-const branchLabel = computed(() => {
-  const gitList = selectedGitFolders.value
-  if (gitList.length === 1) {
-    const f = gitList[0]
-    return props.modelValue?.baseRefs?.[f.id] || props.modelValue?.baseRef || f.currentBranch || 'HEAD'
-  }
-  const n = customBranchCount.value
-  return n ? `${n} custom branch${n === 1 ? '' : 'es'}` : 'Configure Branches'
-})
-
 const filteredWorktrees = computed(() => {
   const q = worktreeQuery.value.trim().toLowerCase()
   if (!q) return worktrees.value
   return worktrees.value.filter(w => w.name.toLowerCase().includes(q) || (w.branch ?? '').toLowerCase().includes(q))
 })
 
-function toggleMenu(name: 'project' | 'worktree' | 'branches') {
+function toggleMenu(name: 'project' | 'worktree') {
   if (props.disabled) return
   if (openMenu.value === name) {
     openMenu.value = null
@@ -132,7 +124,13 @@ function toggleMenu(name: 'project' | 'worktree' | 'branches') {
   }
   openMenu.value = name
   if (name === 'worktree') void loadWorktrees()
-  if (name === 'branches') void loadBranches()
+}
+
+function openBranchesModal() {
+  if (props.disabled) return
+  openMenu.value = null
+  branchesModalOpen.value = true
+  void loadBranches()
 }
 
 function pickProject(project: LocalProjectEntry) {
@@ -253,15 +251,22 @@ function onDocClick(e: MouseEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && openMenu.value && !modalOpen.value) {
+  if (e.key === 'Escape' && openMenu.value && !modalOpen.value && !branchesModalOpen.value) {
     openMenu.value = null
   }
 }
 
-watch(() => props.modelValue?.primaryFolderId, () => {
-  worktrees.value = []
-  branchesByFolder.value = {}
-})
+watch(
+  () => [
+    props.modelValue?.primaryFolderId,
+    props.modelValue?.folderSetId,
+    (props.modelValue?.additionalFolderIds ?? []).join(','),
+  ],
+  () => {
+    worktrees.value = []
+    branchesByFolder.value = {}
+  },
+)
 
 onMounted(() => {
   document.addEventListener('mousedown', onDocClick)
@@ -434,51 +439,22 @@ onBeforeUnmount(() => {
       </div>
       <span v-else-if="activeProject && !selectedGitFolders.length" class="ew-tray__static">Local folder (non-git)</span>
 
-      <!-- 3. Branches selector -->
+      <!-- 3. Branches modal trigger -->
       <div v-if="showBranchControl" class="ew-tray__slot">
         <button
           type="button"
           class="ew-tray__btn"
-          :class="{ 'is-open': openMenu === 'branches' }"
+          :class="{ 'is-open': branchesModalOpen }"
           :disabled="disabled"
-          :aria-expanded="openMenu === 'branches' ? 'true' : 'false'"
+          aria-haspopup="dialog"
+          :aria-expanded="branchesModalOpen ? 'true' : 'false'"
           data-edge-branches-trigger
-          @click="toggleMenu('branches')"
+          @click="openBranchesModal"
         >
           <GitBranch :size="13" aria-hidden="true" />
-          <span>{{ branchLabel }}</span>
+          <span>Configure Branches</span>
+          <span v-if="customBranchCount" class="ew-tray__count">{{ customBranchCount }}</span>
         </button>
-
-        <div v-if="openMenu === 'branches'" class="ew-tray__menu ew-tray__menu--wide ew-tray__branches" role="dialog" aria-label="Configure base branches">
-          <div class="ew-tray__branches-head">
-            <strong>Configure Branches</strong>
-            <span>Base ref for new worktree</span>
-          </div>
-          <div v-if="branchesError" class="ew-tray__empty">{{ branchesError }}</div>
-          <label v-for="f in selectedGitFolders" :key="f.id" class="ew-tray__branch-row">
-            <span class="ew-tray__branch-meta mono">
-              <span>{{ f.id }}/</span>
-              <span v-if="branchesLoading[f.id]"><Loader2 :size="11" class="k-spin" aria-hidden="true" /></span>
-            </span>
-            <select
-              class="k-input mono ew-tray__select"
-              :value="modelValue?.baseRefs?.[f.id] || f.currentBranch || ''"
-              @change="pickBranch(f.id, ($event.target as HTMLSelectElement).value)"
-            >
-              <option v-if="f.currentBranch" :value="f.currentBranch">{{ f.currentBranch }} (HEAD)</option>
-              <option
-                v-for="b in (branchesByFolder[f.id]?.branches ?? []).filter(x => x.name !== f.currentBranch)"
-                :key="b.name"
-                :value="b.name"
-              >
-                {{ b.name }}
-              </option>
-            </select>
-          </label>
-          <div class="ew-tray__branches-foot">
-            <button type="button" class="k-btn k-btn--primary k-btn--sm" @click="openMenu = null">Done</button>
-          </div>
-        </div>
       </div>
     </div>
 
@@ -487,6 +463,18 @@ onBeforeUnmount(() => {
       <span class="ew-tray__dot" aria-hidden="true" />
       <span>{{ catalog.edgeName }}</span>
     </span>
+
+    <ConfigureBranchesModal
+      :open="branchesModalOpen"
+      :folders="selectedGitFolders"
+      :base-refs="modelValue?.baseRefs"
+      :base-ref="modelValue?.baseRef"
+      :branches-by-folder="branchesByFolder"
+      :branches-loading="branchesLoading"
+      :error="branchesError"
+      @select="pickBranch"
+      @close="branchesModalOpen = false"
+    />
 
     <LocalProjectModal
       :open="modalOpen"
@@ -528,11 +516,6 @@ onBeforeUnmount(() => {
 .ew-tray__empty { padding: 10px 8px; font-size: 12px; color: var(--color-text-muted); text-align: center; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .ew-tray__tag { font-size: 10px; font-weight: 600; text-transform: uppercase; padding: 1px 5px; border-radius: 3px; background: var(--color-surface-hover); color: var(--color-text-muted); }
 .ew-tray__tag--ext { color: var(--color-warning); background: color-mix(in srgb, var(--color-warning) 14%, transparent); }
-.ew-tray__branches { padding: 12px; gap: 10px; }
-.ew-tray__branches-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--color-text-secondary); }
-.ew-tray__branch-row { display: flex; flex-direction: column; gap: 3px; }
-.ew-tray__branch-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--color-text-muted); }
-.ew-tray__select { height: auto; min-height: 32px; padding: 5px 10px; font-size: 12px; line-height: 1.4; }
-.ew-tray__branches-foot { display: flex; justify-content: flex-end; }
+.ew-tray__count { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 5px; border-radius: 999px; font-size: 10px; font-weight: 600; background: var(--color-accent-subtle); color: var(--color-accent); }
 .mono { font-family: var(--font-mono, ui-monospace, monospace); }
 </style>
