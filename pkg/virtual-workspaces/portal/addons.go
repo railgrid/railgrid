@@ -186,10 +186,22 @@ func addonsHandler(resolve AddonUI, shareLimiter func(string) bool, clientIP fun
 					resp.ContentLength = -1
 					return nil
 				}
+				// Let WithSecurityHeaders own these headers so ReverseProxy does
+				// not duplicate upstream values onto the response.
+				resp.Header.Del("X-Content-Type-Options")
+				resp.Header.Del("Content-Security-Policy")
+				resp.Header.Del("Referrer-Policy")
 				// A rebuilt bundle keeps its name; the browser asks each time.
 				// An answer the add-on says not to store (the sign-in's
 				// result) is not stored.
-				if !hasCacheDirective(resp.Header.Values("Cache-Control"), "no-store") {
+				if hasShareToken {
+					if !hasCacheDirective(resp.Header.Values("Cache-Control"), "no-store") {
+						resp.Header.Set("Cache-Control", "no-store")
+					}
+					if resp.Header.Get("X-Robots-Tag") == "" {
+						resp.Header.Set("X-Robots-Tag", "noindex, nofollow")
+					}
+				} else if !hasCacheDirective(resp.Header.Values("Cache-Control"), "no-store") {
 					resp.Header.Set("Cache-Control", "no-cache")
 				}
 				return nil

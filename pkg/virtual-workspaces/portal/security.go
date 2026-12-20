@@ -38,6 +38,17 @@ import (
 //
 // Applied to both the embedded build and the dev-server proxy so the dev
 // experience matches production.
+const shareDataCSP = "default-src 'none'; frame-ancestors 'none'"
+
+func isPublicSharePath(rawPath string) bool {
+	cleanedPath := strings.ToLower(path.Clean("/" + rawPath))
+	return cleanedPath == "/s" || strings.HasPrefix(cleanedPath, "/s/")
+}
+
+func isShareTokenAddonRequest(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, AddonsPrefix) && r.Header.Get(ShareTokenHeader) != ""
+}
+
 func WithSecurityHeaders(next http.Handler, apiURL string, frameSources ...string) http.Handler {
 	connectSources := apiConnectSources(apiURL)
 	if len(connectSources) > 0 {
@@ -45,14 +56,19 @@ func WithSecurityHeaders(next http.Handler, apiURL string, frameSources ...strin
 	}
 	csp := portalContentSecurityPolicy(connectSources, frameSources)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		cleanedPath := strings.ToLower(path.Clean("/" + r.URL.Path))
-		if cleanedPath == "/s" || strings.HasPrefix(cleanedPath, "/s/") {
+		if isShareTokenAddonRequest(r) {
+			w.Header().Set("Content-Security-Policy", shareDataCSP)
 			w.Header().Set("Referrer-Policy", "no-referrer")
-			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 		} else {
-			w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+			w.Header().Set("Content-Security-Policy", csp)
+			if isPublicSharePath(r.URL.Path) {
+				w.Header().Set("Referrer-Policy", "no-referrer")
+				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+				w.Header().Set("Cache-Control", "no-store")
+			} else {
+				w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
