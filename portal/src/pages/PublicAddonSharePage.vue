@@ -8,16 +8,20 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, Loader2 } from 'lucide-vue-next'
-import type { AddonContext } from '@/addons/addonContext'
+import type { AddonContext, PublicShareViewerAuth } from '@/addons/addonContext'
 import { coreAddonScript, isOrganizationAddon, loadAddonScript, setAddonsRelease } from '@/addons/addonScript'
 import { createPublicAddonFetch } from '@/addons/publicAddonFetch'
-import { loadConsoleRelease } from '@/lib/api'
+import { buildPublicShareAuthUrls, resolveMemberShareTarget } from '@/addons/publicShareResolve'
+import { loadConsoleConfig } from '@/lib/api'
+import { setApiOrigin } from '@/lib/apiOrigin'
+import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
 
 type AddonElement = HTMLElement & { railgridContext: AddonContext | null }
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 const theme = useThemeStore()
 
 const addonName = computed(() => String(route.params.addon ?? '').trim())
@@ -28,9 +32,15 @@ const mountRef = ref<HTMLElement | null>(null)
 const loading = ref(true)
 const errorMessage = ref('')
 const canRetry = ref(false)
+const configuredSignupUrl = ref<string | undefined>(undefined)
+const viewerAuth = ref<PublicShareViewerAuth>({
+  signedIn: false,
+  ...buildPublicShareAuthUrls(route.fullPath || '/'),
+})
 
 let element: AddonElement | null = null
 let activeAbort: AbortController | null = null
+let resolveAbort: AbortController | null = null
 let mountSeq = 0
 
 function currentSuffix(): string {
@@ -74,11 +84,19 @@ function buildContext(abort: AbortController): AddonContext {
     publicShare: {
       token,
       endpointBase,
+      viewer: {
+        ...viewerAuth.value,
+        ...buildPublicShareAuthUrls(route.fullPath || '/', configuredSignupUrl.value),
+      },
     },
   }
 }
 
 function teardown(): void {
+  if (resolveAbort) {
+    resolveAbort.abort()
+    resolveAbort = null
+  }
   if (activeAbort) {
     activeAbort.abort()
     activeAbort = null
@@ -106,9 +124,35 @@ async function mountViewer(): Promise<void> {
 
   loading.value = true
   try {
-    const release = await loadConsoleRelease()
+    const cfg = await loadConsoleConfig()
     if (seq !== mountSeq) return
-    setAddonsRelease(release)
+    setAddonsRelease(typeof cfg.release === 'string' && cfg.release.trim() ? cfg.release.trim() : undefined)
+    setApiOrigin(cfg.apiUrl)
+    configuredSignupUrl.value = cfg.signupUrl
+
+    const resolverController = new AbortController()
+    resolveAbort = resolverController
+    const resolved = await resolveMemberShareTarget({
+      addon,
+      token,
+      suffix: currentSuffix(),
+      signal: resolverController.signal,
+    })
+    if (resolveAbort === resolverController) resolveAbort = null
+    if (seq !== mountSeq) return
+
+    if (resolved.redirectPath) {
+      await auth.detectAuthMode()
+      if (seq !== mountSeq) return
+      await router.replace(resolved.redirectPath)
+      return
+    }
+
+    viewerAuth.value = {
+      ...resolved.viewer,
+      ...buildPublicShareAuthUrls(route.fullPath || '/', configuredSignupUrl.value),
+    }
+
     const script = coreAddonScript(addon)
     await loadAddonScript(script)
     if (seq !== mountSeq) return
@@ -138,6 +182,10 @@ watch([addonName, shareToken], () => {
 })
 
 watch([() => theme.resolved, () => route.fullPath], () => {
+  viewerAuth.value = {
+    ...viewerAuth.value,
+    ...buildPublicShareAuthUrls(route.fullPath || '/', configuredSignupUrl.value),
+  }
   if (element && activeAbort) {
     element.railgridContext = buildContext(activeAbort)
   }

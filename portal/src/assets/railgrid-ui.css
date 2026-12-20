@@ -4234,6 +4234,7 @@ html.light .k-table__primary-tooltip {
   gap: 7px;
   font-weight: 500;
   color: var(--color-text-primary, #e9e9f2);
+  white-space: nowrap;
 }
 .k-share-link__meta-right {
   display: inline-flex;
@@ -4252,8 +4253,15 @@ html.light .k-table__primary-tooltip {
   font-family: var(--font-sans, "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: color 0.12s ease, background-color 0.12s ease;
+}
+.k-share-link__subtext {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-text-secondary, #8a8ca6);
 }
 .k-share-link__action:hover:not(:disabled) {
   color: var(--color-text-primary, #e9e9f2);

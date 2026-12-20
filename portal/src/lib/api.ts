@@ -9,6 +9,7 @@ export interface ConsoleConfig {
   apiUrl?: string
   release?: string
   telemetry?: boolean
+  signupUrl?: string
 }
 
 export async function fetchConsoleConfig(): Promise<ConsoleConfig> {
@@ -17,18 +18,23 @@ export async function fetchConsoleConfig(): Promise<ConsoleConfig> {
   return res.json()
 }
 
-let releasePromise: Promise<string | undefined> | null = null
+let configPromise: Promise<ConsoleConfig> | null = null
 
-export function loadConsoleRelease(): Promise<string | undefined> {
-  if (!releasePromise) {
-    releasePromise = fetchConsoleConfig()
-      .then(cfg => (typeof cfg.release === 'string' && cfg.release.trim() ? cfg.release.trim() : undefined))
+export function loadConsoleConfig(): Promise<ConsoleConfig> {
+  if (!configPromise) {
+    configPromise = fetchConsoleConfig()
       .catch(() => {
-        releasePromise = null
-        return undefined
+        configPromise = null
+        return {}
       })
   }
-  return releasePromise
+  return configPromise
+}
+
+export function loadConsoleRelease(): Promise<string | undefined> {
+  return loadConsoleConfig().then(cfg =>
+    typeof cfg.release === 'string' && cfg.release.trim() ? cfg.release.trim() : undefined,
+  )
 }
 
 // The sign-in API is kcp's address, like every /services path.
