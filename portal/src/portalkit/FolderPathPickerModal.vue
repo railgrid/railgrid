@@ -48,6 +48,7 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let clickOpenTimer: ReturnType<typeof setTimeout> | null = null
 let suppressInputWatch = false
 let userEditedInput = false
+let previousFocus: HTMLElement | null = null
 const gitRepoByPath = new Map<string, boolean>()
 
 function normalizeDir(raw: string): string {
@@ -156,9 +157,7 @@ async function loadDirectory(targetPath?: string, syncInput = false) {
     parentDir.value = normalizeDir(res.parent || '')
     entries.value = res.entries ?? []
     for (const e of entries.value) {
-      if (typeof e.isGitRepo === 'boolean') {
-        gitRepoByPath.set(normalizeDir(e.path), e.isGitRepo)
-      }
+      gitRepoByPath.set(normalizeDir(e.path), Boolean(e.isGitRepo))
     }
     activeIndex.value = 0
     if (syncInput && !userEditedInput) {
@@ -282,6 +281,7 @@ watch(inputPath, (next) => {
   userEditedInput = true
   activeIndex.value = 0
   clearDebounce()
+  clearClickOpenTimer()
   const { dirPart } = splitPathInput(next)
   if (!dirPart.startsWith('/')) return
   const normDir = normalizeDir(dirPart)
@@ -296,7 +296,16 @@ watch(() => props.open, (isOpen) => {
   clearDebounce()
   clearClickOpenTimer()
   browseSeq++
-  if (!isOpen) return
+  if (!isOpen) {
+    if (previousFocus && typeof previousFocus.focus === 'function') {
+      previousFocus.focus()
+    }
+    previousFocus = null
+    return
+  }
+  previousFocus = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+    ? document.activeElement
+    : null
   userEditedInput = false
   error.value = ''
   entries.value = []
@@ -412,7 +421,7 @@ onBeforeUnmount(() => {
 .fp-backdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--k-layer-modal, 2147483000);
+  z-index: calc(var(--k-layer-modal, 2147483000) + 1);
   display: flex;
   align-items: flex-start;
   justify-content: center;

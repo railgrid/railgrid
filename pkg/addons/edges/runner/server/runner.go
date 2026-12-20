@@ -100,8 +100,9 @@ type Runner struct {
 	closed             bool
 	closeDone          chan struct{}
 	closeErr           error
-	shutdown           map[string]struct{}
-	deletingWorkspaces map[string]struct{}
+	shutdown            map[string]struct{}
+	deletingWorkspaces  map[string]struct{}
+	preparingWorkspaces map[string]struct{}
 	capabilities       runner.Capabilities
 	hostAuthCtx        context.Context
 	hostAuthCancel     context.CancelFunc
@@ -575,12 +576,46 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 			wsKey = request.TaskID
 		}
 		_, deleting := r.deletingWorkspaces[wsKey]
-		if wsKey != "" && (r.isWorkspaceBusyLocked(wsKey) || deleting) {
+		_, preparing := r.preparingWorkspaces[wsKey]
+		if wsKey != "" && (r.isWorkspaceBusyLocked(wsKey) || deleting || preparing) {
 			err = protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently busy with an active attempt or deletion", wsKey), nil)
 		} else {
-			folderWorkspace, err = prepareFolderWorkspace(ctx, r.cfg, request)
+			if r.preparingWorkspaces == nil {
+				r.preparingWorkspaces = map[string]struct{}{}
+			}
+			if wsKey != "" {
+				r.preparingWorkspaces[wsKey] = struct{}{}
+			}
+			cfgSnap := r.cfg
+			r.mu.Unlock()
+			folderWorkspace, err = prepareFolderWorkspace(ctx, cfgSnap, request)
+			r.mu.Lock()
+			if wsKey != "" {
+				delete(r.preparingWorkspaces, wsKey)
+			}
 			if err == nil && folderWorkspace != nil {
 				workdir = folderWorkspace.Workdir
+			}
+			// Re-verify runner state/idempotency/epoch after re-acquiring r.mu.
+			if err == nil {
+				if r.closed {
+					err = protocolError(runner.ErrorUnavailable, true, "runner is closed", nil)
+				} else if prior, ok := r.state.Operations[opKey]; ok {
+					r.releaseResourcesLocked(request.AttemptID, request.Resources)
+					if prior.Fingerprint != fingerprint {
+						priorReceipt, _ := r.receiptForAttemptLocked(prior.AttemptID)
+						return runner.Receipt{}, protocolError(runner.ErrorIdempotencyConflict, false, "request ID was already used with different content", &priorReceipt)
+					}
+					return r.receiptForAttemptLocked(prior.AttemptID)
+				} else if epochErr := r.checkEpochLocked(request.TaskID, request.AttemptID, request.AttemptEpoch); epochErr != nil {
+					err = epochErr
+				} else if existing, ok := r.state.Attempts[request.AttemptID]; ok {
+					r.releaseResourcesLocked(request.AttemptID, request.Resources)
+					if existing.Fingerprint != fingerprint || existing.Receipt.TaskID != request.TaskID || existing.Receipt.AttemptEpoch != request.AttemptEpoch {
+						return runner.Receipt{}, protocolError(runner.ErrorIdempotencyConflict, false, "attempt ID is already bound to different content", &existing.Receipt)
+					}
+					return existing.Receipt, nil
+				}
 			}
 		}
 	} else {
@@ -821,8 +856,58 @@ func (r *Runner) Resume(ctx context.Context, request runner.ResumeRequest) (runn
 	if attempt.Receipt.SessionID == "" {
 		return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, "attempt has no recoverable session", &attempt.Receipt)
 	}
-	if err := verifyWorkspace(ctx, r.cfg, attempt.Start, attempt.Receipt.Workdir); err != nil {
-		return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, err.Error(), &attempt.Receipt)
+	// Re-verify workspace outside r.mu so blocking git/fs calls do not stall other RPCs.
+	cfgSnap := r.cfg
+	startSnap := cloneStartRequest(attempt.Start)
+	workdirSnap := attempt.Receipt.Workdir
+	var fwReceiptSnap *runner.FolderWorkspaceReceipt
+	var fwWSKey string
+	if attempt.Receipt.FolderWorkspace != nil {
+		cp := *attempt.Receipt.FolderWorkspace
+		cp.AdditionalFolders = append([]runner.ResolvedFolderRef(nil), attempt.Receipt.FolderWorkspace.AdditionalFolders...)
+		fwReceiptSnap = &cp
+		fwWSKey = cp.WorkspaceKey
+		if r.preparingWorkspaces == nil {
+			r.preparingWorkspaces = map[string]struct{}{}
+		}
+		if fwWSKey != "" {
+			if _, deleting := r.deletingWorkspaces[fwWSKey]; deleting {
+				return runner.Receipt{}, protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently being deleted", fwWSKey), &attempt.Receipt)
+			}
+			r.preparingWorkspaces[fwWSKey] = struct{}{}
+		}
+	}
+	r.mu.Unlock()
+	verifyErr := verifyWorkspace(ctx, cfgSnap, startSnap, workdirSnap, fwReceiptSnap)
+	r.mu.Lock()
+	if fwWSKey != "" {
+		delete(r.preparingWorkspaces, fwWSKey)
+	}
+	if r.closed {
+		return runner.Receipt{}, protocolError(runner.ErrorUnavailable, true, "runner is closed", nil)
+	}
+	if prior, ok := r.state.Operations[opKey]; ok {
+		if prior.Fingerprint != fingerprint {
+			priorReceipt, _ := r.receiptForAttemptLocked(prior.AttemptID)
+			return runner.Receipt{}, protocolError(runner.ErrorIdempotencyConflict, false, "request ID was already used with different content", &priorReceipt)
+		}
+		return r.receiptForAttemptLocked(prior.AttemptID)
+	}
+	attempt, err = r.attemptForMutationLocked(request.TaskID, request.AttemptID, request.AttemptEpoch)
+	if err != nil {
+		return runner.Receipt{}, err
+	}
+	if attempt.Receipt.Phase != runner.PhaseNeedsInput {
+		if attempt.Receipt.Phase.IsTerminal() {
+			return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, "attempt is not resumable", &attempt.Receipt)
+		}
+		return runner.Receipt{}, protocolError(runner.ErrorBusy, true, "attempt is still executing", &attempt.Receipt)
+	}
+	if attempt.Receipt.SessionID == "" || request.SessionID != attempt.Receipt.SessionID {
+		return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, "resume session does not match the attempt", &attempt.Receipt)
+	}
+	if verifyErr != nil {
+		return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, verifyErr.Error(), &attempt.Receipt)
 	}
 	if err := r.checkStartRequirementsLocked(attempt.Start); err != nil {
 		return runner.Receipt{}, err

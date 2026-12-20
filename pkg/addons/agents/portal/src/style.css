@@ -5489,7 +5489,11 @@ railgrid-addon-agents .agents-code-diff-line.is-meta {
 }
 railgrid-addon-agents .agents-code-scroller.is-wrapped .agents-code-diff-line {
   display: grid;
-  grid-template-columns: 46px 46px 18px minmax(0, 1fr);
+  grid-template-columns: 52px 52px 18px minmax(0, 1fr);
+}
+railgrid-addon-agents .agents-code-scroller.is-wrapped .agents-code-diff-num {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 railgrid-addon-agents .agents-code-scroller.is-wrapped .agents-code-diff-sign {
   display: block;

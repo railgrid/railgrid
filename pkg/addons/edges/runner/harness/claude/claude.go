@@ -427,12 +427,14 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	if len(models) == 0 {
 		return nil, errors.New("claude ACP model probe returned no models")
 	}
-	if ctx.Err() == nil && hostAuthFileSignature(a.cfg.Home) == sig {
+	if ctx.Err() == nil {
 		sigAfter := hostAuthFileSignature(a.cfg.Home)
 		a.hostAuthMu.Lock()
-		a.hostAuthCacheModels = harness.CloneModels(models)
-		a.hostAuthCacheModelsSig = sigAfter
-		a.hostAuthCacheModelsAt = time.Now()
+		if a.hostAuthCacheState == hostAuthReady {
+			a.hostAuthCacheModels = harness.CloneModels(models)
+			a.hostAuthCacheModelsSig = sigAfter
+			a.hostAuthCacheModelsAt = time.Now()
+		}
 		a.hostAuthMu.Unlock()
 	}
 	return models, nil

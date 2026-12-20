@@ -341,9 +341,9 @@ func credentialFor(source runner.RepositorySource) *gitCredential {
 	return &gitCredential{Username: username, Token: source.Token}
 }
 
-func verifyWorkspace(ctx context.Context, cfg Config, request runner.StartRequest, workdir string) error {
+func verifyWorkspace(ctx context.Context, cfg Config, request runner.StartRequest, workdir string, folderReceipt *runner.FolderWorkspaceReceipt) error {
 	if request.FolderWorkspace != nil {
-		return verifyFolderWorkspace(ctx, cfg, request.FolderWorkspace, workdir)
+		return verifyFolderWorkspace(ctx, cfg, request.FolderWorkspace, workdir, folderReceipt)
 	}
 	if err := verifyTaskPath(cfg.StateDir, workdir); err != nil {
 		return err
@@ -382,20 +382,19 @@ func verifyWorkspace(ctx context.Context, cfg Config, request runner.StartReques
 	return nil
 }
 
-func verifyFolderWorkspace(ctx context.Context, cfg Config, req *runner.FolderWorkspaceRequest, workdir string) error {
-	primaryEnrolled, ok := cfg.findEnrolledFolder(strings.TrimSpace(req.PrimaryFolderID))
+func verifyOneFolderWorkdir(ctx context.Context, cfg Config, folderID, mode, extPath, workdir string) error {
+	enrolled, ok := cfg.findEnrolledFolder(strings.TrimSpace(folderID))
 	if !ok {
-		return fmt.Errorf("folder %q is no longer enrolled on this runner", req.PrimaryFolderID)
+		return fmt.Errorf("folder %q is no longer enrolled on this runner", folderID)
 	}
-	mode := strings.TrimSpace(req.Mode)
+	mode = strings.TrimSpace(mode)
 	if mode == "" {
-		mode = primaryEnrolled.DefaultMode
+		mode = enrolled.DefaultMode
 		if mode == "" {
 			mode = "worktree"
 		}
 	}
-	extPath := strings.TrimSpace(req.ExternalWorktreePaths[primaryEnrolled.ID])
-	if mode == "direct" || extPath != "" {
+	if mode == "direct" || strings.TrimSpace(extPath) != "" {
 		resolved, err := filepath.EvalSymlinks(workdir)
 		if err != nil {
 			return fmt.Errorf("folder workspace is unavailable: %w", err)
@@ -408,24 +407,32 @@ func verifyFolderWorkspace(ctx context.Context, cfg Config, req *runner.FolderWo
 			return errors.New("folder workspace is not a directory")
 		}
 		if mode == "direct" {
-			if !primaryEnrolled.AllowDirect {
-				return fmt.Errorf("folder %q no longer allows direct mode", primaryEnrolled.ID)
+			if !enrolled.AllowDirect {
+				return fmt.Errorf("folder %q no longer allows direct mode", enrolled.ID)
 			}
-			if resolved != filepath.Clean(primaryEnrolled.Path) {
-				return fmt.Errorf("folder %q path changed since start", primaryEnrolled.ID)
+			efResolved, efErr := filepath.EvalSymlinks(enrolled.Path)
+			if efErr != nil || efResolved != filepath.Clean(enrolled.Path) || resolved != efResolved {
+				return fmt.Errorf("folder %q path changed since start", enrolled.ID)
 			}
 			return nil
 		}
+		if !enrolled.IsGitRepo {
+			return fmt.Errorf("folder %q is no longer a git repository", enrolled.ID)
+		}
+		efResolved, efErr := filepath.EvalSymlinks(enrolled.Path)
+		if efErr != nil || efResolved != filepath.Clean(enrolled.Path) {
+			return fmt.Errorf("enrolled folder %q path changed since start", enrolled.ID)
+		}
 		managedRoot := folderManagedWorktreesRoot(cfg.StateDir)
-		if resolved == filepath.Clean(primaryEnrolled.Path) || isPathWithinOrEqual(resolved, managedRoot) {
+		if resolved == efResolved || isPathWithinOrEqual(resolved, managedRoot) {
 			return errors.New("external worktree path is no longer allowed")
 		}
-		wts, err := listGitWorktrees(ctx, primaryEnrolled.Path)
+		wts, err := listGitWorktrees(ctx, efResolved)
 		if err != nil {
 			return fmt.Errorf("verify external worktree: %w", err)
 		}
 		for _, wt := range wts {
-			if wtResolved, wErr := filepath.EvalSymlinks(wt.Path); wErr == nil && wtResolved == resolved {
+			if wtResolved, wErr := filepath.EvalSymlinks(wt.Path); wErr == nil && wtResolved == resolved && wtResolved != efResolved && !isPathWithinOrEqual(wtResolved, managedRoot) {
 				return nil
 			}
 		}
@@ -440,6 +447,29 @@ func verifyFolderWorkspace(ctx context.Context, cfg Config, req *runner.FolderWo
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return errors.New("folder worktree is not a private directory")
+	}
+	return nil
+}
+
+func verifyFolderWorkspace(ctx context.Context, cfg Config, req *runner.FolderWorkspaceRequest, workdir string, folderReceipt *runner.FolderWorkspaceReceipt) error {
+	primaryID := strings.TrimSpace(req.PrimaryFolderID)
+	primaryMode := strings.TrimSpace(req.Mode)
+	primaryExt := strings.TrimSpace(req.ExternalWorktreePaths[primaryID])
+	if err := verifyOneFolderWorkdir(ctx, cfg, primaryID, primaryMode, primaryExt, workdir); err != nil {
+		return err
+	}
+	if folderReceipt != nil {
+		for _, add := range folderReceipt.AdditionalFolders {
+			addExt := ""
+			if add.External {
+				addExt = add.Path
+			} else if req.ExternalWorktreePaths != nil {
+				addExt = strings.TrimSpace(req.ExternalWorktreePaths[add.ID])
+			}
+			if err := verifyOneFolderWorkdir(ctx, cfg, add.ID, add.Mode, addExt, add.Path); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

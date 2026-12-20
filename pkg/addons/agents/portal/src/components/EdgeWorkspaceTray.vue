@@ -78,7 +78,7 @@ const activeProject = computed<LocalProjectEntry | null>(() => {
   if (!cat || !mv) return null
   if (mv.folderSetId) {
     const setMatch = cat.projects.find(p => p.kind === 'set' && p.id === mv.folderSetId)
-    if (setMatch) return setMatch
+    return setMatch ?? null
   }
   const singleMatch = cat.projects.find(
     p => p.kind === 'folder' && p.primaryFolderId === mv.primaryFolderId && !(mv.additionalFolderIds?.length),
@@ -101,7 +101,7 @@ const activeProject = computed<LocalProjectEntry | null>(() => {
     isGitProject,
     allowDirectAll: !blocker,
     ...(blocker ? { directBlockerName: blocker.displayName?.trim() || blocker.id } : {}),
-    defaultMode: !isGitProject ? 'direct' : (!blocker && primary.defaultMode === 'direct' ? 'direct' : 'worktree'),
+    defaultMode: !blocker && (!isGitProject || primary.defaultMode === 'direct') ? 'direct' : 'worktree',
   }
 })
 
@@ -203,7 +203,7 @@ function pickProject(project: LocalProjectEntry) {
     ...(project.kind === 'set' ? { folderSetId: project.id } : {}),
     primaryFolderId: project.primaryFolderId,
     ...(project.additionalFolderIds.length ? { additionalFolderIds: [...project.additionalFolderIds] } : {}),
-    mode: project.isGitProject ? project.defaultMode : 'direct',
+    mode: project.isGitProject ? project.defaultMode : (project.allowDirectAll ? 'direct' : 'worktree'),
   })
   openMenu.value = null
 }
@@ -343,6 +343,7 @@ function onRemoved(payload: RemovedLocalProjectEvent) {
   const mv = props.modelValue
   const active = activeProject.value
   const hitActive = active && active.kind === payload.kind && active.id === payload.id
+  const hitUnreadySet = Boolean(payload.kind === 'set' && mv?.folderSetId === payload.id)
   const hitCascade = Boolean(mv?.folderSetId && payload.cascadeRemovedSetIds?.includes(mv.folderSetId))
   const hitMember = Boolean(
     payload.kind === 'folder' && mv && (
@@ -350,7 +351,7 @@ function onRemoved(payload: RemovedLocalProjectEvent) {
       || (mv.additionalFolderIds ?? []).includes(payload.id)
     ),
   )
-  if (hitActive || hitCascade || hitMember) {
+  if (hitActive || hitUnreadySet || hitCascade || hitMember) {
     emit('update:modelValue', null)
   }
   editingProject.value = null
@@ -382,8 +383,17 @@ watch(
     branchesByFolder.value = {}
     branchesError.value = ''
     openMenu.value = null
+    modalOpen.value = false
+    editingProject.value = null
+    branchesModalOpen.value = false
   },
 )
+
+watch(showBranchControl, (show) => {
+  if (!show && branchesModalOpen.value) {
+    branchesModalOpen.value = false
+  }
+})
 
 watch(
   () => [
@@ -400,6 +410,7 @@ watch(
     branchesLoading.value = {}
     branchesByFolder.value = {}
     branchesError.value = ''
+    branchesModalOpen.value = false
   },
 )
 
@@ -419,7 +430,7 @@ onBeforeUnmount(() => {
       <!-- 1. Unified Project selector (Hosted + Local) -->
       <div class="ew-tray__slot">
         <button
-          v-if="catalog && !catalog.projects.length && !showHostedProjects"
+          v-if="catalog && !catalog.projects.length && !showHostedProjects && !activeHostedProject"
           type="button"
           class="ew-tray__btn ew-tray__btn--connect"
           :disabled="disabled"

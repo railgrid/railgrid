@@ -140,15 +140,15 @@ func folderWorkspaceBranchName(workspaceKey string) string {
 		}
 	}, workspaceKey)
 	safe = strings.Trim(safe, "-_")
-	if len(safe) > 20 {
-		sum := sha256.Sum256([]byte(workspaceKey))
-		safe = safe[:12] + "-" + hex.EncodeToString(sum[:])[:6]
+	sum := sha256.Sum256([]byte(workspaceKey))
+	hash := hex.EncodeToString(sum[:])[:10]
+	if len(safe) > 16 {
+		safe = strings.TrimRight(safe[:16], "-_")
 	}
 	if safe == "" {
-		sum := sha256.Sum256([]byte(workspaceKey))
-		safe = "ws-" + hex.EncodeToString(sum[:])[:8]
+		return "railgrid/ws-" + hash
 	}
-	return "railgrid/" + safe
+	return "railgrid/" + safe + "-" + hash
 }
 
 func folderWorkspaceBaseDir(stateDir, workspaceKey string) string {
@@ -283,9 +283,10 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 	allExternal := true
 	reusing := strings.TrimSpace(req.ReuseWorkspaceKey) != ""
 	var createdWorktrees []struct {
-		ef    EnrolledFolder
-		wtDir string
-		fresh bool
+		ef     EnrolledFolder
+		wtDir  string
+		branch string
+		fresh  bool
 	}
 	rollbackCreated := func() {
 		for _, c := range createdWorktrees {
@@ -294,6 +295,12 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 			}
 			_, _ = runFolderGit(ctx, c.ef.Path, "worktree", "remove", "--force", c.wtDir)
 			_, _ = runFolderGit(ctx, c.ef.Path, "worktree", "prune")
+			if c.branch != "" && c.branch == branchName {
+				_, _ = runFolderGit(ctx, c.ef.Path, "branch", "-D", c.branch)
+			}
+		}
+		if len(createdWorktrees) > 0 {
+			_ = os.Remove(folderWorkspaceBaseDir(cfg.StateDir, workspaceKey))
 		}
 	}
 
@@ -395,10 +402,11 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 					return nil, err
 				}
 				createdWorktrees = append(createdWorktrees, struct {
-					ef    EnrolledFolder
-					wtDir string
-					fresh bool
-				}{ef: ef, wtDir: workdir, fresh: fresh})
+					ef     EnrolledFolder
+					wtDir  string
+					branch string
+					fresh  bool
+				}{ef: ef, wtDir: workdir, branch: branch, fresh: fresh})
 			}
 		}
 		if !folderExternal {
@@ -554,19 +562,51 @@ func currentGitHead(ctx context.Context, dir string) (branch, sha string) {
 	return branch, sha
 }
 
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	if b.limit <= 0 {
+		_, _ = b.buf.Write(p)
+		return origLen, nil
+	}
+	rem := b.limit - b.buf.Len()
+	if rem <= 0 {
+		b.truncated = true
+		return origLen, nil
+	}
+	if len(p) > rem {
+		_, _ = b.buf.Write(p[:rem])
+		b.truncated = true
+		return origLen, nil
+	}
+	_, _ = b.buf.Write(p)
+	return origLen, nil
+}
+
+const (
+	maxFolderGitStdoutBytes = 2 << 20
+	maxFolderGitStderrBytes = 64 << 10
+)
+
 func runFolderGit(ctx context.Context, dir string, args ...string) (string, error) {
 	gCtx, cancel := context.WithTimeout(ctx, folderGitTimeout)
 	defer cancel()
 	cmdArgs := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", dir}, args...)
 	cmd := exec.CommandContext(gCtx, "git", cmdArgs...) //nolint:gosec // fixed git binary, validated dir
 	cmd.Env = cleanGitEnv()
-	var stdout, stderr bytes.Buffer
+	stdout := limitedBuffer{limit: maxFolderGitStdoutBytes}
+	stderr := limitedBuffer{limit: maxFolderGitStderrBytes}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return stderr.String(), err
+		return stderr.buf.String(), err
 	}
-	return stdout.String(), nil
+	return stdout.buf.String(), nil
 }
 
 // DeleteFolderWorkspace removes managed git worktrees for workspaceKey and prunes
@@ -579,6 +619,10 @@ func (r *Runner) DeleteFolderWorkspace(ctx context.Context, workspaceKey string)
 	if r.isWorkspaceBusyLocked(workspaceKey) {
 		r.mu.Unlock()
 		return protocolError(runner.ErrorBusy, true, fmt.Sprintf("an attempt is still active in workspace %q; cancel it first", workspaceKey), nil)
+	}
+	if _, preparing := r.preparingWorkspaces[workspaceKey]; preparing {
+		r.mu.Unlock()
+		return protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently being prepared", workspaceKey), nil)
 	}
 	if r.deletingWorkspaces == nil {
 		r.deletingWorkspaces = map[string]struct{}{}
@@ -618,12 +662,17 @@ func (r *Runner) DeleteFolderWorkspace(ctx context.Context, workspaceKey string)
 			break
 		}
 	}
-	if meta.External && !hasManaged {
-		return protocolError(runner.ErrorInvalidRequest, false, "cannot delete an external git worktree", nil)
+	if !hasManaged {
+		return protocolError(runner.ErrorInvalidRequest, false, "cannot delete a workspace with no runner-managed git worktrees", nil)
 	}
+	expectedBranch := folderWorkspaceBranchName(workspaceKey)
 	var errs []error
 	for _, f := range meta.Folders {
 		if f.Mode != "worktree" || f.External {
+			continue
+		}
+		if !identifierPattern.MatchString(f.ID) {
+			errs = append(errs, fmt.Errorf("refusing to remove worktree with invalid folder id %q", f.ID))
 			continue
 		}
 		expectedDir := filepath.Join(baseDir, f.ID)
@@ -644,17 +693,23 @@ func (r *Runner) DeleteFolderWorkspace(ctx context.Context, workspaceKey string)
 					}
 				}
 				_, _ = runFolderGit(ctx, resolved, "worktree", "prune")
-				if strings.HasPrefix(f.Branch, "railgrid/") && isSafeGitRef(f.Branch) {
+				if f.Branch != "" && f.Branch == expectedBranch && isSafeGitRef(f.Branch) {
 					_, _ = runFolderGit(ctx, resolved, "branch", "-D", f.Branch)
 				}
 			}
 		}
 	}
-	if err := os.RemoveAll(baseDir); err != nil {
-		errs = append(errs, err)
+	if len(errs) == 0 {
+		if err := verifyTaskPath(stateDir, baseDir); err != nil {
+			errs = append(errs, err)
+		} else if err := os.RemoveAll(baseDir); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	if err := os.Remove(metaPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		errs = append(errs, err)
+	if len(errs) == 0 {
+		if err := os.Remove(metaPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return protocolError(runner.ErrorUnavailable, false, err.Error(), nil)

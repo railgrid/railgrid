@@ -150,27 +150,59 @@ async function save() {
 
   saving.value = true
   formError.value = ''
+  const dirsSnapshot = dirs.value.map(d => ({ ...d }))
+  const projectNameSnapshot = projectName.value.trim()
+  const editingSnapshot = props.editingProject
+  const existingSpecIDs = new Set(props.catalog.allSpecFolders.map(f => f.id))
+  if (dirsSnapshot[0]?.isGitRepo === false && !dirsSnapshot.every(d => d.isGitRepo === false || d.allowDirect)) {
+    formError.value = 'Non-git primary projects require "Allow direct checkout editing" on every member folder.'
+    saving.value = false
+    return
+  }
   try {
     let createdSetting!: EdgeWorkspaceSetting
     await props.api.updateEdgeLocalProjects(props.catalog.edgeKind, props.catalog.edgeName, ({ folders, folderSets }) => {
       const nextFolders: EdgeFolderSpec[] = [...(folders ?? [])]
+      let nextSets: EdgeFolderSetSpec[] = [...(folderSets ?? [])]
+      if (editingSnapshot) {
+        const stillExists = editingSnapshot.kind === 'set'
+          ? nextSets.some(s => s.id === editingSnapshot.id)
+          : nextFolders.some(f => f.id === editingSnapshot.id)
+        if (!stillExists) {
+          const conflict = new Error('This project was modified or removed elsewhere. Close and reopen to reload.') as Error & { status?: number }
+          conflict.status = 409
+          throw conflict
+        }
+      }
       const resolvedIDs: string[] = []
-      for (let i = 0; i < dirs.value.length; i++) {
-        const d = dirs.value[i]
+      for (let i = 0; i < dirsSnapshot.length; i++) {
+        const d = dirsSnapshot[i]
         const id = d.id.trim()
+        const normPath = normalizePath(d.path)
         const idx = nextFolders.findIndex(f => f.id === id)
-        const singleRename = dirs.value.length === 1 && props.editingProject?.kind === 'folder' && projectName.value.trim()
-          ? projectName.value.trim()
+        if (idx >= 0 && normalizePath(nextFolders[idx].path) !== normPath && !existingSpecIDs.has(id)) {
+          const conflict = new Error(`Folder ID "${id}" was created elsewhere for a different path. Close and reopen to reload.`) as Error & { status?: number }
+          conflict.status = 409
+          throw conflict
+        }
+        if (idx < 0 && nextSets.some(s => s.id === id)) {
+          const conflict = new Error(`Folder ID "${id}" conflicts with an existing project set. Close and reopen to reload.`) as Error & { status?: number }
+          conflict.status = 409
+          throw conflict
+        }
+        const singleRename = dirsSnapshot.length === 1 && editingSnapshot?.kind === 'folder' && projectNameSnapshot
+          ? projectNameSnapshot
           : ''
         const displayName = singleRename || d.displayName.trim()
+        const allowDirect = d.isGitRepo === false ? true : d.allowDirect
         const defaultMode = d.isGitRepo === false
           ? 'direct'
-          : (idx >= 0 && nextFolders[idx].defaultMode === 'direct' && d.allowDirect ? 'direct' : 'worktree')
+          : (idx >= 0 && nextFolders[idx].defaultMode === 'direct' && allowDirect ? 'direct' : 'worktree')
         const entry: EdgeFolderSpec = {
           id,
-          path: normalizePath(d.path),
+          path: normPath,
           defaultMode,
-          allowDirect: d.allowDirect,
+          allowDirect,
           ...(displayName ? { displayName } : {}),
           ...(d.description?.trim() ? { description: d.description.trim() } : idx >= 0 && nextFolders[idx].description ? { description: nextFolders[idx].description } : {}),
         }
@@ -179,20 +211,19 @@ async function save() {
         resolvedIDs.push(id)
       }
 
-      let nextSets: EdgeFolderSetSpec[] = [...(folderSets ?? [])]
-      const primaryDraft = dirs.value[0]
-      const allDirect = dirs.value.every(d => d.allowDirect)
+      const primaryDraft = dirsSnapshot[0]
+      const allDirect = dirsSnapshot.every(d => d.isGitRepo === false || d.allowDirect)
       const primaryFolderSpec = nextFolders.find(f => f.id === resolvedIDs[0])
-      const resolvedMode: 'direct' | 'worktree' = primaryDraft.isGitRepo === false
+      const resolvedMode: 'direct' | 'worktree' = allDirect && (primaryDraft.isGitRepo === false || primaryFolderSpec?.defaultMode === 'direct')
         ? 'direct'
-        : (allDirect && primaryFolderSpec?.defaultMode === 'direct' ? 'direct' : 'worktree')
+        : 'worktree'
 
       if (resolvedIDs.length > 1) {
-        const displayName = projectName.value.trim() || dirs.value.map(d => d.displayName || d.id).join(' + ')
-        let setID = props.editingProject?.kind === 'set'
-          ? props.editingProject.id
+        const displayName = projectNameSnapshot || dirsSnapshot.map(d => d.displayName || d.id).join(' + ')
+        let setID = editingSnapshot?.kind === 'set'
+          ? editingSnapshot.id
           : (deriveProjectSlug(displayName) || `${resolvedIDs[0]}-set`)
-        if (props.editingProject?.kind !== 'set') {
+        if (editingSnapshot?.kind !== 'set') {
           const usedIDs = new Set([
             ...nextSets.map(s => s.id),
             ...nextFolders.map(f => f.id),
@@ -213,8 +244,8 @@ async function save() {
           mode: resolvedMode,
         }
       } else {
-        if (props.editingProject?.kind === 'set') {
-          nextSets = nextSets.filter(s => s.id !== props.editingProject!.id)
+        if (editingSnapshot?.kind === 'set') {
+          nextSets = nextSets.filter(s => s.id !== editingSnapshot.id)
         }
         createdSetting = {
           primaryFolderId: resolvedIDs[0],
@@ -365,6 +396,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
               v-model="projectName"
               type="text"
               class="k-input lp-name-input"
+              :disabled="busy"
               placeholder="e.g. Railgrid + Providers"
             />
           </label>
@@ -385,6 +417,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                   type="button"
                   class="lp-row__remove"
                   aria-label="Remove folder"
+                  :disabled="busy"
                   @click="removeDir(d.path)"
                 >
                   <X :size="13" aria-hidden="true" />
@@ -397,6 +430,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
               type="button"
               class="lp-add-btn"
               data-add-folder-trigger
+              :disabled="busy"
               @click="openPicker"
             >
               <Plus :size="15" aria-hidden="true" />
@@ -412,9 +446,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
             </summary>
             <div class="lp-options__body">
               <label v-for="d in dirs" :key="d.path" class="lp-check">
-                <input v-model="d.allowDirect" type="checkbox" class="k-checkbox" />
+                <input
+                  :checked="d.isGitRepo === false ? true : d.allowDirect"
+                  type="checkbox"
+                  class="k-checkbox"
+                  :disabled="busy || d.isGitRepo === false"
+                  @change="d.allowDirect = ($event.target as HTMLInputElement).checked"
+                />
                 <span>
                   Allow direct checkout editing for <span class="mono">{{ d.id }}/</span>
+                  <template v-if="d.isGitRepo === false"> (required for non-git folder)</template>
                 </span>
               </label>
             </div>

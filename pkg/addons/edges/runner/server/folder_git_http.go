@@ -132,19 +132,26 @@ func (r *Runner) resolveFolderGitDir(ctx context.Context, workspaceKey, folderID
 					return resolved, "", false, ef, nil
 				}
 				if f.External {
+					if !ef.IsGitRepo {
+						return "", "", true, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("folder %q is not a git repository", folderID), nil)
+					}
+					efResolved, efErr := filepath.EvalSymlinks(ef.Path)
+					if efErr != nil || efResolved != filepath.Clean(ef.Path) {
+						return "", "", true, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("enrolled folder %q path changed or is unreadable", folderID), nil)
+					}
 					managedRoot := folderManagedWorktreesRoot(cfg.StateDir)
 					resolved, rErr := filepath.EvalSymlinks(f.Workdir)
-					if rErr != nil || IsBlockedHostPath(resolved) || resolved == filepath.Clean(ef.Path) || isPathWithinOrEqual(resolved, managedRoot) {
+					if rErr != nil || IsBlockedHostPath(resolved) || resolved == efResolved || isPathWithinOrEqual(resolved, managedRoot) {
 						return "", "", true, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree for folder %q is inaccessible or blocked", folderID), nil)
 					}
-					wtEntries, lErr := listGitWorktrees(ctx, ef.Path)
+					wtEntries, lErr := listGitWorktrees(ctx, efResolved)
 					if lErr != nil {
 						return "", "", true, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree for folder %q could not be verified", folderID), nil)
 					}
 					matched := false
 					for _, wt := range wtEntries {
 						wtResolved, wErr := filepath.EvalSymlinks(wt.Path)
-						if wErr == nil && wtResolved == resolved && wtResolved != filepath.Clean(ef.Path) && !isPathWithinOrEqual(wtResolved, managedRoot) {
+						if wErr == nil && wtResolved == resolved && wtResolved != efResolved && !isPathWithinOrEqual(wtResolved, managedRoot) {
 							matched = true
 							break
 						}
@@ -165,7 +172,13 @@ func (r *Runner) resolveFolderGitDir(ctx context.Context, workspaceKey, folderID
 		return "", "", false, ef, protocolError(runner.ErrorForbidden, false, "worktree path escaped runner state directory", nil)
 	}
 	info, statErr := os.Lstat(wtDir)
-	if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return "", "", false, ef, protocolError(runner.ErrorNotFound, false, fmt.Sprintf("worktree for folder %q was not found", folderID), nil)
+		}
+		return "", "", false, ef, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("worktree for folder %q is not available", folderID), nil)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return "", "", false, ef, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("worktree for folder %q is not available", folderID), nil)
 	}
 	return wtDir, baseCommit, false, ef, nil
@@ -191,17 +204,14 @@ func runGitReadOnly(ctx context.Context, dir string, limit int, args ...string) 
 	cmdArgs := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-C", dir}, args...)
 	cmd := exec.CommandContext(gCtx, "git", cmdArgs...) //nolint:gosec // fixed git binary, validated dir
 	cmd.Env = cleanGitEnv("GIT_LITERAL_PATHSPECS=1", "GIT_CEILING_DIRECTORIES="+filepath.Dir(filepath.Clean(dir)))
-	var stdout, stderr bytes.Buffer
+	stdout := limitedBuffer{limit: limit}
+	stderr := limitedBuffer{limit: maxFolderGitStderrBytes}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return stderr.Bytes(), false, err
+		return stderr.buf.Bytes(), false, err
 	}
-	raw := stdout.Bytes()
-	if limit > 0 && len(raw) > limit {
-		return raw[:limit], true, nil
-	}
-	return raw, false, nil
+	return stdout.buf.Bytes(), stdout.truncated, nil
 }
 
 func inspectFolderGitStatus(ctx context.Context, folderID, mode, dir, baseCommit string) (runner.WorkspaceGitStatus, error) {

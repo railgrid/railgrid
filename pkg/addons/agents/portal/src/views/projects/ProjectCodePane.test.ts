@@ -240,10 +240,11 @@ describe('parseUnifiedDiff', () => {
       '+const b = 2',
     ].join('\n')
     const rows = parseUnifiedDiff(raw, 'diff.txt')
-    expect(rows.map(r => r.kind)).toEqual(['hunk', 'del', 'add', 'meta', 'hunk', 'del', 'add'])
-    expect(rows[3].raw).toBe('diff --git a/b.ts b/b.ts')
-    expect(rows[5]).toMatchObject({ oldLine: 5, newLine: null, sign: '-' })
-    expect(rows[6]).toMatchObject({ oldLine: null, newLine: 5, sign: '+' })
+    expect(rows.map(r => r.kind)).toEqual(['meta', 'hunk', 'del', 'add', 'meta', 'hunk', 'del', 'add'])
+    expect(rows[0].raw).toBe('diff --git a/a.ts b/a.ts')
+    expect(rows[4].raw).toBe('diff --git a/b.ts b/b.ts')
+    expect(rows[6]).toMatchObject({ oldLine: 5, newLine: null, sign: '-' })
+    expect(rows[7]).toMatchObject({ oldLine: null, newLine: 5, sign: '+' })
   })
 
   it('returns empty array for empty diff', () => {

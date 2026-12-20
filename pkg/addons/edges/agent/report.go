@@ -175,8 +175,8 @@ func (a *agent) writeHarnesses(ctx context.Context, client *http.Client, credent
 }
 
 func dedupeFolderStatuses(folders []harnessplane.FolderStatus) []harnessplane.FolderStatus {
-	if len(folders) <= 1 {
-		return folders
+	if len(folders) == 0 {
+		return nil
 	}
 	seen := make(map[string]bool, len(folders))
 	out := make([]harnessplane.FolderStatus, 0, len(folders))

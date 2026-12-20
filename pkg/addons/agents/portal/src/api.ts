@@ -566,10 +566,14 @@ export class ApiClient {
       folders: spec.folders ? [...spec.folders] : [],
       folderSets: spec.folderSets ? [...spec.folderSets] : [],
     })
-    if (patch.folders && patch.folders.length) spec.folders = patch.folders
-    else delete spec.folders
-    if (patch.folderSets && patch.folderSets.length) spec.folderSets = patch.folderSets
-    else delete spec.folderSets
+    if ('folders' in patch && patch.folders !== undefined) {
+      if (patch.folders && patch.folders.length) spec.folders = patch.folders
+      else delete spec.folders
+    }
+    if ('folderSets' in patch && patch.folderSets !== undefined) {
+      if (patch.folderSets && patch.folderSets.length) spec.folderSets = patch.folderSets
+      else delete spec.folderSets
+    }
     await this.kube.update(ref, { ...current, spec })
   }
   // snapshot fetches an atomic session snapshot (the newest `limit` items when

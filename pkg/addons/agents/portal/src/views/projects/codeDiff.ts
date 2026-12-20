@@ -48,13 +48,12 @@ export function parseUnifiedDiff(unifiedDiff: string, filePath: string): CodeDif
   let oldLine = 0
   let newLine = 0
   let inHunk = false
-  let fileSectionCount = 0
+  const isMultiFile = rawLines.filter(l => l.startsWith('diff --git ')).length > 1
 
   for (const line of rawLines) {
     if (line.startsWith('diff --git ')) {
       inHunk = false
-      fileSectionCount++
-      if (fileSectionCount > 1) {
+      if (isMultiFile) {
         intermediate.push({
           kind: 'meta',
           oldLine: null,

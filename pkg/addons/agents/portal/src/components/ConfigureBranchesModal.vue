@@ -75,7 +75,7 @@ function toggleDropdown(folderId: string) {
   activeFolderId.value = folderId
   branchQuery.value = ''
   void nextTick(() => {
-    const el = Array.isArray(searchInputRef.value) ? searchInputRef.value[0] : searchInputRef.value
+    const el = Array.isArray(searchInputRef.value) ? searchInputRef.value.find(Boolean) : searchInputRef.value
     el?.focus()
   })
 }
@@ -240,7 +240,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
   inset: 0;
   z-index: var(--k-layer-modal, 2147483000);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   padding: 24px 16px;
   overflow-y: auto;
@@ -248,6 +248,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
   backdrop-filter: blur(2px);
 }
 .ew-bmodal {
+  margin: auto;
   width: 100%;
   max-width: 440px;
   border-radius: 16px;

@@ -56,9 +56,7 @@ export function loadEdgeWorkspaceDefault(
     if (parsed.folderSetId) {
       const set = catalog.projects.find(p => p.kind === 'set' && p.id === parsed.folderSetId)
       if (!set) return null
-      const mode = !set.isGitProject
-        ? 'direct'
-        : (parsed.mode === 'direct' && set.allowDirectAll ? 'direct' : 'worktree')
+      const mode = set.allowDirectAll && (!set.isGitProject || parsed.mode === 'direct') ? 'direct' : 'worktree'
       return {
         folderSetId: set.id,
         primaryFolderId: set.primaryFolderId,
@@ -76,9 +74,7 @@ export function loadEdgeWorkspaceDefault(
       ? Array.from(new Set(parsed.additionalFolderIds.filter(id => id !== primaryId && readyByID.has(id))))
       : []
     const allDirectOK = [primaryId, ...addIDs].every(id => readyByID.get(id)?.allowDirect)
-    const mode = !primaryFolder.isGitRepo
-      ? 'direct'
-      : (parsed.mode === 'direct' && allDirectOK ? 'direct' : 'worktree')
+    const mode = allDirectOK && (!primaryFolder.isGitRepo || parsed.mode === 'direct') ? 'direct' : 'worktree'
     return {
       primaryFolderId: primaryId,
       ...(addIDs.length ? { additionalFolderIds: addIDs } : {}),
