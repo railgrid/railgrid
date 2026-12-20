@@ -270,6 +270,7 @@ onMounted(() => { void discover() })
         :rows="tableRows"
         :aria-label="`${resource.resource} in the workspace of ${service}`"
         row-key="key"
+        sort-preference-key="railgrid:portal:management:service-objects:sort"
         :interactive="false"
         :loaded="loaded"
         :loading="loading"

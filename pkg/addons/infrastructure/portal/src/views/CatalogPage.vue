@@ -6,6 +6,7 @@ import DeploymentTarget from '../components/DeploymentTarget.vue'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import { addonHref } from '../links'
 import { sortTableRows, type TableSort } from '@portal/portalkit/table'
+import { readSortPreference, writeSortPreference } from '@portal/portalkit/sortPreference'
 import type { Template } from '../types'
 
 const props = defineProps<{ userId?: string }>()
@@ -20,7 +21,6 @@ const loaded = ref(false)
 const error = ref<string | null>(null)
 const templates = ref<Template[]>([])
 const query = ref('')
-const sort = ref<TableSort | null>({ key: 'category', direction: 'asc' })
 const search = ref<HTMLInputElement | null>(null)
 const catalog = ref<HTMLElement | null>(null)
 const narrow = ref(false)
@@ -49,6 +49,11 @@ const tableColumns = [
   { key: 'exposure', label: 'Exposure' },
   { key: 'destination', label: 'Deploys\u00a0to', ariaLabel: 'Deploys to', align: 'center' as const },
 ]
+const SORT_PREFERENCE_KEY = 'railgrid:infrastructure:catalog:sort'
+const DEFAULT_SORT: TableSort = { key: 'category', direction: 'asc' }
+const sortableColumnKeys = tableColumns.filter(column => column.sortable).map(column => column.key)
+const sort = ref<TableSort | null>(readSortPreference(SORT_PREFERENCE_KEY, DEFAULT_SORT, { allowedKeys: sortableColumnKeys }))
+watch(sort, value => writeSortPreference(SORT_PREFERENCE_KEY, value))
 const visibleColumns = computed(() => narrow.value ? tableColumns.slice(0, 1) : tableColumns)
 
 const deploymentTargets: Record<string, string> = {

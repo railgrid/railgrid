@@ -139,6 +139,7 @@ async function remove(provider: ModelProvider) {
       empty-text="No provider connections or harness identities yet."
       search-empty-text="No provider connections or harness identities match your search."
       paginated
+      sort-preference-key="railgrid:ai:provider-connections:sort"
       :interactive="false"
       @retry="providers.reload"
     >

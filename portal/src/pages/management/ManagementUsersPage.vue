@@ -69,6 +69,7 @@ onMounted(() => {
       :search-keys="searchKeys"
       paginated
       :page-size="25"
+      sort-preference-key="railgrid:portal:management:users:sort"
       empty-text="No users on this platform yet."
       search-empty-text="No users match your search."
       @retry="store.loadUsers()"

@@ -120,3 +120,37 @@ it('shows cloud and Kubernetes templates together and searches by destination', 
     vi.clearAllMocks()
   }
 })
+
+it('remembers template catalog sort preference across remounts', async () => {
+  localStorage.clear()
+  vi.mocked(api.listTemplates).mockResolvedValue({ items: [
+    { name: 'zebra', displayName: 'Zebra', description: '', category: 'Apps', kind: 'App', inputsSchema: {} },
+    { name: 'alpha', displayName: 'Alpha', description: '', category: 'Databases', kind: 'Database', inputsSchema: {} },
+  ] })
+  const host = document.createElement('div')
+  document.body.append(host)
+  let app = createApp(CatalogPage)
+  try {
+    app.mount(host)
+    await vi.waitFor(() => expect(host.querySelector('tbody')?.textContent).toContain('Alpha'))
+    const rows = () => Array.from(host.querySelectorAll('tbody a')).map(link => link.textContent?.trim())
+    expect(rows()).toEqual(['Zebra', 'Alpha'])
+    expect(host.querySelector('th[aria-label="Category"]')?.getAttribute('aria-sort')).toBe('ascending')
+
+    host.querySelector<HTMLButtonElement>('th[aria-label="Template"] button')!.click()
+    await vi.waitFor(() => expect(rows()).toEqual(['Alpha', 'Zebra']))
+    expect(host.querySelector('th[aria-label="Template"]')?.getAttribute('aria-sort')).toBe('ascending')
+
+    app.unmount()
+    app = createApp(CatalogPage)
+    app.mount(host)
+    await vi.waitFor(() => expect(host.querySelector('tbody')?.textContent).toContain('Alpha'))
+    expect(rows()).toEqual(['Alpha', 'Zebra'])
+    expect(host.querySelector('th[aria-label="Template"]')?.getAttribute('aria-sort')).toBe('ascending')
+  } finally {
+    app.unmount()
+    host.remove()
+    localStorage.clear()
+    vi.clearAllMocks()
+  }
+})

@@ -109,6 +109,7 @@ onMounted(() => { void store.loadOrganizations() })
       paginated
       :page-size="25"
       :default-sort="{ key: 'displayName', direction: 'asc' }"
+      sort-preference-key="railgrid:portal:management:organizations:sort"
       empty-text="No organizations on this platform yet."
       search-empty-text="No organizations match your search."
       @retry="store.loadOrganizations()"

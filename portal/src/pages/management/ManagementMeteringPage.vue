@@ -272,6 +272,7 @@ onMounted(refresh)
           paginated
           :page-size="25"
           :default-sort="{ key: 'displayName', direction: 'asc' }"
+          sort-preference-key="railgrid:portal:management:metering-organizations:sort"
           empty-text="Metering has no accounts yet. The hub gives every organization one."
           search-empty-text="No organizations match your search."
           @retry="store.loadMetering()"
@@ -351,6 +352,7 @@ onMounted(refresh)
             search-placeholder="Search plans…"
             :search-keys="planSearchKeys"
             :default-sort="{ key: 'displayName', direction: 'asc' }"
+            sort-preference-key="railgrid:portal:management:metering-plans:sort"
             empty-text="No plans yet. Without a plan, no organization has limits."
             search-empty-text="No plans match your search."
             @retry="store.loadMetering()"

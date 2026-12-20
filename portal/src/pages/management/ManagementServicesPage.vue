@@ -220,6 +220,7 @@ onMounted(refresh)
       search-placeholder="Search services…"
       :search-keys="searchKeys"
       :default-sort="{ key: 'name', direction: 'asc' }"
+      sort-preference-key="railgrid:portal:management:services:sort"
       empty-text="No platform services yet. Create one to give a service that is not an add-on a workspace of its own."
       search-empty-text="No services match your search."
       @retry="store.loadServices()"

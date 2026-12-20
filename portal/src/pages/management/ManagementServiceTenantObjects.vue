@@ -188,6 +188,9 @@ const columns = computed(() => [
   ...printerColumns.value.map(c => ({ key: c.key, label: c.label, sortable: true })),
   { key: 'actions', label: '', ariaLabel: 'Actions' },
 ])
+const sortPreferenceKey = computed(() => selected.value
+  ? `railgrid:portal:management:service-tenant-objects:${encodeURIComponent(selected.value)}:sort`
+  : undefined)
 const tableData = computed(() => rows.value.map(row => ({
   ...row.cells,
   key: row.key,
@@ -350,6 +353,7 @@ onMounted(() => {
         :rows="tableData"
         :aria-label="`${resource.resource} in the team workspaces`"
         row-key="key"
+        :sort-preference-key="sortPreferenceKey"
         :interactive="false"
         :loaded="loaded"
         :loading="loading"
