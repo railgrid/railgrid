@@ -40,6 +40,8 @@ export interface AddonSpec {
     resourceRoutes?: { group?: string; version?: string; resource?: string; pathTemplate?: string }[] | null
     // pages are the add-on's sections, as the navigation lists them.
     pages?: { displayName?: string; path?: string }[] | null
+    // dock says the console mounts the add-on's element over every page.
+    dock?: boolean
   } | null
   // requires names the add-ons a workspace must have bound to bind this one.
   requires?: { name?: string; optional?: boolean }[] | null
@@ -77,6 +79,9 @@ export interface AddonRow {
   // pages are the add-on's sections the navigation lists below it: a name
   // and a path below the add-on's own page.
   pages: { displayName: string; path: string }[]
+  // dock says the add-on's element is also mounted over every page of a
+  // workspace that bound it (components/AddonDocks.vue), not only on its own.
+  dock: boolean
 }
 
 // ===== paths =====
@@ -182,6 +187,7 @@ export function addonRow(object: AddonObject): AddonRow {
     pages: (object.spec?.ui?.pages ?? [])
       .map(page => ({ displayName: (page.displayName ?? '').trim(), path: page.path ?? '' }))
       .filter(page => !!page.displayName && PAGE_PATH.test(page.path)),
+    dock: object.spec?.ui?.dock === true,
   }
 }
 

@@ -149,6 +149,13 @@ spec:
                   --organization-addon-ui), for its authors, and for the members of a
                   workspace whose admin approved the build (AddonBinding spec.ui).
                 properties:
+                  dock:
+                    description: |-
+                      Dock says the add-on has a dock: the console mounts its element over
+                      every page of a workspace that has bound it, outside the page it shows,
+                      so the element stays across navigation (a launcher, floating windows).
+                      The element tells the two apart by the dock field of its context.
+                    type: boolean
                   group:
                     description: Group is the API group the export serves "ui" in.
                     maxLength: 253

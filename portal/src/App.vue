@@ -17,6 +17,7 @@ import InlineNotification from '@/portalkit/InlineNotification.vue'
 import ToastHost from '@/portalkit/ToastHost.vue'
 import TerminalDock from '@/components/TerminalDock.vue'
 import AgentsOverlay from '@/components/AgentsOverlay.vue'
+import AddonDocks from '@/components/AddonDocks.vue'
 
 const routeContext = useRouteContextStore()
 
@@ -179,6 +180,9 @@ watch(
   <!-- The Agents panel opens over any page of a workspace with the agents
        add-on, and stays open while the user moves on. -->
   <AgentsOverlay v-if="hasPortalSession && !scopeBlocked && !showProvisioning" />
+  <!-- Add-ons with a dock (spec.ui.dock) draw over every page of a workspace
+       that bound them, and stay while the user moves on. -->
+  <AddonDocks v-if="hasPortalSession && !scopeBlocked && !showProvisioning" />
   <PkConfirmDialog />
   <ToastHost owner="primary" />
 </template>

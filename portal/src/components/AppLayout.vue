@@ -10,6 +10,11 @@ import { useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useSidebarExpansion, useSidebarHoverOverlay } from '@/composables/useSidebarExpansion'
 import { useNavigationDock } from '@/composables/useNavigationDock'
+import { useDockInsets } from '@/composables/useDockInsets'
+import { NAV_RAIL_COLLAPSED_PX, NAV_RAIL_EXPANDED_PX } from '@/composables/useLayoutInsets'
+import { pageMargins } from '@/lib/dockLayout'
+import { AGENTS_LAUNCHER_RESERVE_PX } from '@/lib/overlayResize'
+import { useAddonDocksStore } from '@/stores/addonDocks'
 import { normalizeNavFilterQuery, shouldHandleQuickSearchShortcut } from '@/composables/navFilter'
 import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
@@ -126,20 +131,36 @@ onUnmounted(() => {
 })
 
 // The terminal dock sits over the bottom of the page; the page ends above it,
-// and the Agents side panel reserves the right edge of the main canvas.
+// and the Agents side panel reserves the right edge of the main canvas. The
+// panels add-on docks attach to the sides (dock.reserve) take room beside the
+// page too, full-bleed pages included, so the page is laid out beside them
+// rather than under them (lib/dockLayout.ts).
 const agentsOverlay = useAgentsOverlayStore()
 const terminalStore = useTerminalSessionsStore()
+const addonDocks = useAddonDocksStore()
+const dockLayout = useDockInsets()
+const margins = computed(() => pageMargins({
+  reserved: addonDocks.reserved,
+  insets: dockLayout.insets.value,
+  navigation: { left: dockLayout.navigation.value.left, right: dockLayout.navigation.value.right },
+  agentsPanelWidth: agentsOverlay.sidePanelWidth,
+  viewportWidth: dockLayout.viewportWidth.value,
+}))
 const mainStyle = computed(() => {
   if (gettingStartedFocused.value) return undefined
   const terminalVisible = terminalStore.isVisible && terminalStore.sessions.length > 0 && !terminalStore.panelState.isFullscreen
   const terminalHeight = terminalVisible ? (terminalStore.panelState.isMinimized ? 44 : terminalStore.panelState.height) + 16 : 0
-  const launcherReserve = !layoutProps.fullBleed && agentsOverlay.chatLauncherVisible ? 64 : 0
+  const launcherReserve = !layoutProps.fullBleed && agentsOverlay.chatLauncherVisible ? AGENTS_LAUNCHER_RESERVE_PX : 0
   const paddingBottom = terminalHeight + launcherReserve
   return {
-    ...(agentsOverlay.sidePanelWidth ? { marginRight: `${agentsOverlay.sidePanelWidth}px` } : {}),
+    ...(margins.value.left ? { marginLeft: `${margins.value.left}px` } : {}),
+    ...(margins.value.right ? { marginRight: `${margins.value.right}px` } : {}),
     ...(paddingBottom > 0 ? { paddingBottom: `${paddingBottom}px` } : {}),
   }
 })
+
+// The rail's width, from the one place the docks read it too.
+const railWidth = (expanded: boolean) => `${expanded ? NAV_RAIL_EXPANDED_PX : NAV_RAIL_COLLAPSED_PX}px`
 
 const mainClass = computed(() => [
   'relative z-10 min-h-0 min-w-0 flex-1',
@@ -445,10 +466,10 @@ const contextStatus = computed<ContextStatus>(() => {
     <span :id="dockHintId" class="sr-only">{{ dockHintText }}</span>
     <!-- Edge snap hint overlays -->
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && nearEdge === 'left'" :class="sidebarExpanded ? 'w-60' : 'w-14'" class="absolute inset-y-0 left-0 z-[999] rounded-r-xl bg-accent/10 border-r border-accent/40" />
+      <div v-if="!gettingStartedFocused && nearEdge === 'left'" :style="{ width: railWidth(sidebarExpanded) }" class="absolute inset-y-0 left-0 z-[999] rounded-r-xl bg-accent/10 border-r border-accent/40" />
     </Transition>
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && nearEdge === 'right'" :class="sidebarExpanded ? 'w-60' : 'w-14'" class="absolute inset-y-0 right-0 z-[999] rounded-l-xl bg-accent/10 border-l border-accent/40" />
+      <div v-if="!gettingStartedFocused && nearEdge === 'right'" :style="{ width: railWidth(sidebarExpanded) }" class="absolute inset-y-0 right-0 z-[999] rounded-l-xl bg-accent/10 border-l border-accent/40" />
     </Transition>
     <Transition name="fade">
       <div v-if="!gettingStartedFocused && nearEdge === 'top'" class="absolute inset-x-0 top-0 z-[999] h-11 rounded-b-xl bg-accent/10 border-b border-accent/40" />
@@ -462,14 +483,13 @@ const contextStatus = computed<ContextStatus>(() => {
          in flex flow and keep <aside> permanently out-of-flow (!absolute) so
          both hover-enter AND the 200ms mouseleave width collapse never alter
          <main> width. -->
-    <div v-if="!gettingStartedFocused && isVerticalDock && !isPinnedDesktopSidebar" aria-hidden="true" class="w-14 flex-shrink-0" :class="dockState.mode === 'left' ? 'order-first' : 'order-last'" />
+    <div v-if="!gettingStartedFocused && isVerticalDock && !isPinnedDesktopSidebar" aria-hidden="true" class="flex-shrink-0" :style="{ width: railWidth(false) }" :class="dockState.mode === 'left' ? 'order-first' : 'order-last'" />
     <aside
       v-if="!gettingStartedFocused && isVerticalDock"
       ref="dockedRef"
       class="railgrid-shell-aside z-50 flex h-full flex-shrink-0 flex-col overflow-hidden border-border-default bg-surface-raised py-3 px-2 transition-[width,box-shadow] duration-200 ease-out"
       :class="[
         dockState.mode === 'left' ? 'order-first border-r' : 'order-last border-l',
-        effectiveSidebarExpanded ? 'w-60' : 'w-14',
         !isPinnedDesktopSidebar
           ? (dockState.mode === 'left' ? 'absolute inset-y-0 left-0' : 'absolute inset-y-0 right-0')
           : 'relative',
@@ -477,6 +497,7 @@ const contextStatus = computed<ContextStatus>(() => {
           ? (dockState.mode === 'left' ? 'shell-sidebar-overlay--left' : 'shell-sidebar-overlay--right')
           : '',
       ]"
+      :style="{ width: railWidth(effectiveSidebarExpanded) }"
       @mouseenter="onSidebarMouseEnter"
       @mouseleave="onSidebarMouseLeave"
       @focusin="onSidebarFocusIn"

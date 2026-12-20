@@ -16,6 +16,12 @@ limitations under the License.
 
 import { reactive, readonly } from 'vue'
 
+// The navigation rail's width, collapsed to icons and pinned open. Every
+// layout that draws the rail, and everything that keeps clear of it, reads
+// these rather than restating them.
+export const NAV_RAIL_COLLAPSED_PX = 56
+export const NAV_RAIL_EXPANDED_PX = 240
+
 // Shared, app-lifetime insets describing how much room the nav chrome
 // (side/bottom docks) occupies. AppLayout is the single writer; app-root
 // chrome mounted *outside* AppLayout's DOM subtree (the toast host) is a
@@ -29,6 +35,7 @@ export interface LayoutInsets {
   /** Navigation-only edges, excluding reserved chat width. */
   navigationWidth?: number
   navigationTop?: string
+  navigationLeft?: string
   navigationRight?: string
 }
 
@@ -39,7 +46,7 @@ export interface LayoutInsetsClaim {
   release(): void
 }
 
-const ZERO: LayoutInsets = { left: '0px', right: '0px', bottom: '0px', navigationTop: '0px', navigationRight: '0px', navigationWidth: 0 }
+const ZERO: LayoutInsets = { left: '0px', right: '0px', bottom: '0px', navigationTop: '0px', navigationLeft: '0px', navigationRight: '0px', navigationWidth: 0 }
 
 const state = reactive<LayoutInsets>({ ...ZERO })
 
@@ -49,6 +56,7 @@ function assign(next: LayoutInsets) {
   state.bottom = next.bottom
   state.navigationWidth = next.navigationWidth ?? 0
   state.navigationTop = next.navigationTop ?? '0px'
+  state.navigationLeft = next.navigationLeft ?? '0px'
   state.navigationRight = next.navigationRight ?? '0px'
 }
 

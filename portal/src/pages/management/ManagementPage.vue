@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Hexagon, PanelLeftClose, PanelLeftOpen, Tag } from 'lucide-vue-next'
 
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
-import { claimLayoutInsets } from '@/composables/useLayoutInsets'
+import { claimLayoutInsets, NAV_RAIL_COLLAPSED_PX, NAV_RAIL_EXPANDED_PX } from '@/composables/useLayoutInsets'
 import { useSidebarExpansion, useSidebarHoverOverlay } from '@/composables/useSidebarExpansion'
 import { useAuthStore } from '@/stores/auth'
 import { managementIcons } from './managementIcons'
@@ -38,14 +38,19 @@ const {
   narrow,
 })
 
+// The rail is sized from the constants its insets are published from, as
+// AppLayout's is, so the two agree at any root font size.
+const railWidth = (expanded: boolean) => `${expanded ? NAV_RAIL_EXPANDED_PX : NAV_RAIL_COLLAPSED_PX}px`
+
 const layoutInsets = claimLayoutInsets()
 watchEffect(() => {
-  const width = isPinnedDesktopSidebar.value ? 240 : 56
+  const width = isPinnedDesktopSidebar.value ? NAV_RAIL_EXPANDED_PX : NAV_RAIL_COLLAPSED_PX
   layoutInsets.set({
-    left: isPinnedDesktopSidebar.value ? '15rem' : '3.5rem',
+    left: `${width}px`,
     right: '0px',
     bottom: '0px',
     navigationTop: '0px',
+    navigationLeft: `${width}px`,
     navigationRight: '0px',
     navigationWidth: width,
   })
@@ -98,12 +103,12 @@ function handleLogout() {
   <!-- Platform-wide pages mirror AppLayout's rail geometry, hover-to-expand,
        AccountAccessMenu, and bottom collapse toggle. -->
   <div class="relative flex h-screen bg-surface text-text-primary">
-    <div v-if="!isPinnedDesktopSidebar" aria-hidden="true" class="w-14 flex-shrink-0" />
+    <div v-if="!isPinnedDesktopSidebar" aria-hidden="true" class="flex-shrink-0" :style="{ width: railWidth(false) }" />
     <aside
       ref="sidebar"
       class="management-sidebar railgrid-shell-aside z-50 flex h-full flex-shrink-0 flex-col overflow-hidden border-r border-border-default bg-surface-raised py-3 px-2 transition-[width,box-shadow] duration-200 ease-out"
+      :style="{ width: railWidth(effectiveSidebarExpanded) }"
       :class="[
-        effectiveSidebarExpanded ? 'w-60' : 'w-14',
         !isPinnedDesktopSidebar ? 'absolute inset-y-0 left-0' : 'relative',
         (narrow && sidebarExpanded) || isHoverOverlay ? 'shell-sidebar-overlay--left' : '',
       ]"

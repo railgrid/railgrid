@@ -213,6 +213,14 @@ type AddonUI struct {
 	// +listMapKey=path
 	// +kubebuilder:validation:MaxItems=12
 	Pages []AddonPage `json:"pages,omitempty"`
+
+	// Dock says the add-on has a dock: the console mounts its element over
+	// every page of a workspace that has bound it, outside the page it shows,
+	// so the element stays across navigation (a launcher, floating windows).
+	// The element tells the two apart by the dock field of its context.
+	//
+	// +optional
+	Dock bool `json:"dock,omitempty"`
 }
 
 // AddonUISection selects which section of the workspace navigation shows an add-on.

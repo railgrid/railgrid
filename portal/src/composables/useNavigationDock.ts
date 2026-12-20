@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect, type ComputedRef, type Ref, type StyleValue } from 'vue'
-import { claimLayoutInsets } from '@/composables/useLayoutInsets'
+import { claimLayoutInsets, NAV_RAIL_COLLAPSED_PX, NAV_RAIL_EXPANDED_PX } from '@/composables/useLayoutInsets'
 
 export type DockMode = 'float' | 'left' | 'right' | 'top' | 'bottom'
 
@@ -414,7 +414,7 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
   })
 
   const layoutInsetsStyle = computed<Record<string, string>>(() => {
-    const railWidth = sidebarExpanded.value ? '15rem' : '3.5rem'
+    const railWidth = `${sidebarExpanded.value ? NAV_RAIL_EXPANDED_PX : NAV_RAIL_COLLAPSED_PX}px`
     const left = isVerticalDock.value && dockState.value.mode === 'left' ? railWidth : '0px'
     const right = isVerticalDock.value && dockState.value.mode === 'right' ? railWidth : '0px'
     const bottom = isHorizontalDock.value && dockState.value.mode === 'bottom' ? `${dockHeight.value}px` : '0px'
@@ -433,8 +433,9 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
       right: reservedRight.value ? `calc(${layoutInsetsStyle.value['--app-inset-right']} + ${reservedRight.value}px)` : layoutInsetsStyle.value['--app-inset-right'],
       bottom: layoutInsetsStyle.value['--app-inset-bottom'],
       navigationTop: isHorizontalDock.value && dockState.value.mode === 'top' ? `${dockHeight.value}px` : '0px',
+      navigationLeft: layoutInsetsStyle.value['--app-inset-left'],
       navigationRight: layoutInsetsStyle.value['--app-inset-right'],
-      navigationWidth: isVerticalDock.value ? (sidebarExpanded.value ? 240 : 56) : 0,
+      navigationWidth: isVerticalDock.value ? (sidebarExpanded.value ? NAV_RAIL_EXPANDED_PX : NAV_RAIL_COLLAPSED_PX) : 0,
     })
   })
 

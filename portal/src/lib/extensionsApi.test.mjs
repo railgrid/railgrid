@@ -58,7 +58,7 @@ test('an Addon becomes a catalog row', () => {
   }), {
     name: 'addon-1', displayName: 'Widgets', description: 'As a service', logo: png,
     docsURL: 'https://docs.example.dev', exportName: 'widgets', bound: true, hasUI: false, section: '', requires: [], optionalRequires: [],
-    api: { group: '', version: '' }, resourceRoutes: [], pages: [],
+    api: { group: '', version: '' }, resourceRoutes: [], pages: [], dock: false,
   })
   // Spec ui.section is normalized to 'work', 'workspace', or ''.
   assert.equal(api.addonRow({ metadata: { name: 'a' }, spec: { ui: { group: 'a.dev', version: 'v1', section: 'work' } } }).section, 'work')
@@ -110,6 +110,10 @@ test('an Addon becomes a catalog row', () => {
     { displayName: '', path: 'skills' }, { path: 'skills' }, { displayName: 'None' },
   ] } } })
   assert.deepEqual(paged.pages, [{ displayName: 'Models', path: 'models' }, { displayName: 'Tools', path: 'tools/all' }])
+  // A dock is mounted over every page only when the Addon says so, as a boolean.
+  assert.equal(api.addonRow({ metadata: { name: 'chat' }, spec: { ui: { group: 'chat.railgrid.ai', version: 'v1alpha1', dock: true } } }).dock, true)
+  assert.equal(api.addonRow({ metadata: { name: 'chat' }, spec: { ui: { group: 'chat.railgrid.ai', version: 'v1alpha1', dock: 'true' } } }).dock, false)
+  assert.equal(paged.dock, false)
 })
 
 test('only an inline image is rendered as a logo, and only https as a link', () => {

@@ -57,6 +57,7 @@ import { confirmDialog } from '@/portalkit/confirm'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import ResourceBackLink from '@/portalkit/ResourceBackLink.vue'
 import { toast } from '@/portalkit/toast'
+import { useAddonDocksStore } from '@/stores/addonDocks'
 import { useAddonsStore } from '@/stores/addons'
 import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { missingAddonNotice, PROJECTS_PATH } from '@/addons/missingAddon'
@@ -78,6 +79,7 @@ const tenant = useTenantStore()
 const theme = useThemeStore()
 const addons = useAddonsStore()
 const overlay = useAgentsOverlayStore()
+const docks = useAddonDocksStore()
 const terminals = useTerminalSessionsStore()
 const { scopePath } = useScopedNavigation()
 
@@ -386,6 +388,10 @@ function context(current: number): AddonContext {
       overlayMode.value = mode === 'hidden' ? 'hidden' : 'default'
     },
     agentThreadReturn: buildAgentThreadReturn(current, addonName, subPath.value),
+    dockAvailable: addon => current === epoch && docks.available(addon),
+    openDock: (addon, payload) => { if (current === epoch) docks.open(addon, payload) },
+    docks: () => (current === epoch ? docks.mountedDocks() : []),
+    members: () => (current === epoch ? docks.listMembers() : Promise.reject(new DOMException('The page has closed', 'AbortError'))),
   }
 }
 
@@ -535,6 +541,7 @@ watch([
   () => contextUser.value?.id,
   () => contextUser.value?.email,
   () => contextUser.value?.displayName,
+  () => docks.mounted,
 ], () => {
   if (element?.railgridContext && attachedForCurrentAddon.value && element.railgridContext.addon === name.value) {
     element.railgridContext = {

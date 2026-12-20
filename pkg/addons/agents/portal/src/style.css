@@ -3847,7 +3847,8 @@ railgrid-addon-agents .agents-overview-toggle:focus-visible {
     transition: none;
   }
 }
-railgrid-addon-agents .agents-share-btn { display: inline-flex; align-items: center; gap: 5px; }
+railgrid-addon-agents .agents-share-btn,
+railgrid-addon-agents .agents-dock-btn { display: inline-flex; align-items: center; gap: 5px; }
 
 railgrid-addon-agents .agents-projects-page { display: grid; gap: 16px; }
 railgrid-addon-agents .agents-projects-toolbar { align-items: center; }
