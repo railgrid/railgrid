@@ -85,7 +85,8 @@ import AgentRichComposer from '../components/AgentRichComposer.vue'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
 import AgentBlockedState from '../components/AgentBlockedState.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
-import EdgeWorkspacePicker from '../components/EdgeWorkspacePicker.vue'
+import EdgeWorkspaceTray from '../components/EdgeWorkspaceTray.vue'
+import { loadEdgeWorkspaceDefault, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields } from '../edgeWorkspaceStorage'
 import ProviderUsageHint from '../components/ProviderUsageHint.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
@@ -1440,32 +1441,6 @@ const agentReady = computed(() => readiness.value.ready)
 const setupSteps = computed(() => agentSetupSteps(agent.value))
 const modelsHref = computed(() => aiPageHref(props.api.ctx, 'models'))
 
-// ---- local edge folder workspaces ----------------------------------------------
-const edgeFolderCatalog = computed(() => (harnessBacked.value ? edgeFolderCatalogForAgent(props.store, agent.value) : null))
-const pendingEdgeWorkspace = ref<EdgeWorkspaceSetting | null>(null)
-const activeEdgeWorkspace = computed<EdgeWorkspaceSetting | null>(() => {
-  const raw = (chat.value?.session?.settings as Record<string, unknown> | undefined)?.edgeWorkspace
-  if (!raw || typeof raw !== 'object') return null
-  const ew = raw as Partial<EdgeWorkspaceSetting>
-  if (!ew.primaryFolderId && !ew.folderSetId) return null
-  return {
-    primaryFolderId: ew.primaryFolderId ?? '',
-    ...(Array.isArray(ew.additionalFolderIds) && ew.additionalFolderIds.length ? { additionalFolderIds: ew.additionalFolderIds } : {}),
-    ...(ew.folderSetId ? { folderSetId: ew.folderSetId } : {}),
-    ...(ew.mode === 'direct' || ew.mode === 'worktree' ? { mode: ew.mode } : {}),
-    ...(ew.baseRef ? { baseRef: ew.baseRef } : {}),
-  }
-})
-const edgeWorkspaceBadgeLabel = computed(() => {
-  const ew = activeEdgeWorkspace.value
-  if (!ew) return ''
-  const extra = ew.additionalFolderIds?.length ? ` (+${ew.additionalFolderIds.length})` : ''
-  const mode = ew.mode === 'direct' ? 'direct' : 'worktree'
-  return `${ew.primaryFolderId || ew.folderSetId}${extra} · ${mode}`
-})
-watch(() => props.name, () => {
-  if (!sessionID.value) pendingEdgeWorkspace.value = null
-})
 const blockedRecovery = computed<BlockedAgentRecovery | null>(() => {
   revision.value
   return classifyBlockedAgent({
@@ -1562,6 +1537,57 @@ function navigateForFailure(_target: FailureRecoveryTarget): void {
   // Models and their connections are the ai add-on's; the agent's choice of
   // one is its configuration.
   emit('navigate', { kind: 'agent', name: props.name, tab: 'config' })
+}
+
+// ---- local edge folder workspaces ----------------------------------------------
+const edgeFolderCatalog = computed(() => (harnessBacked.value ? edgeFolderCatalogForAgent(props.store, agent.value) : null))
+const pendingEdgeWorkspace = ref<EdgeWorkspaceSetting | null>(null)
+const edgeWorkspaceInitializedKey = ref('')
+const activeEdgeWorkspace = computed<EdgeWorkspaceSetting | null>(() => {
+  const raw = (chat.value?.session?.settings as Record<string, unknown> | undefined)?.edgeWorkspace
+  if (!raw || typeof raw !== 'object') return null
+  const ew = raw as Partial<EdgeWorkspaceSetting>
+  if (!ew.primaryFolderId && !ew.folderSetId) return null
+  return {
+    primaryFolderId: ew.primaryFolderId ?? '',
+    ...(Array.isArray(ew.additionalFolderIds) && ew.additionalFolderIds.length ? { additionalFolderIds: ew.additionalFolderIds } : {}),
+    ...(ew.folderSetId ? { folderSetId: ew.folderSetId } : {}),
+    ...(ew.mode === 'direct' || ew.mode === 'worktree' ? { mode: ew.mode } : {}),
+    ...(ew.baseRef ? { baseRef: ew.baseRef } : {}),
+    ...(ew.baseRefs && typeof ew.baseRefs === 'object' ? { baseRefs: ew.baseRefs } : {}),
+    ...(ew.reuseWorkspaceKey ? { reuseWorkspaceKey: ew.reuseWorkspaceKey } : {}),
+    ...(ew.externalWorktreePaths && typeof ew.externalWorktreePaths === 'object' ? { externalWorktreePaths: ew.externalWorktreePaths } : {}),
+    ...(ew.worktreeLabel ? { worktreeLabel: ew.worktreeLabel } : {}),
+  }
+})
+const edgeWorkspaceBadgeLabel = computed(() => {
+  const ew = activeEdgeWorkspace.value
+  if (!ew) return ''
+  const setMatch = ew.folderSetId
+    ? edgeFolderCatalog.value?.projects.find(p => p.kind === 'set' && p.id === ew.folderSetId)
+    : undefined
+  const name = setMatch?.displayName || ew.primaryFolderId || ew.folderSetId
+  const extra = !setMatch && ew.additionalFolderIds?.length ? ` (+${ew.additionalFolderIds.length})` : ''
+  const isExt = Boolean(ew.externalWorktreePaths && Object.keys(ew.externalWorktreePaths).length)
+  const mode = isExt ? 'external' : (ew.mode === 'direct' ? 'direct' : 'worktree')
+  return `${name}${extra} · ${mode}`
+})
+const showEdgeWorkspaceTray = computed(() => Boolean(
+  !sessionID.value && !props.sideQuestion && !props.pendingProject && harnessBacked.value && edgeFolderCatalog.value,
+))
+watch([() => props.name, () => sessionID.value, () => props.pendingProject, edgeFolderCatalog], ([agentName, sessID, proj, cat]) => {
+  if (sessID || proj || !cat) return
+  const key = `${props.api.ctx.cluster}:${cat.edgeName}:${agentName}`
+  if (edgeWorkspaceInitializedKey.value === key) return
+  edgeWorkspaceInitializedKey.value = key
+  pendingEdgeWorkspace.value = loadEdgeWorkspaceDefault(props.api.ctx.cluster, cat)
+}, { immediate: true })
+function updatePendingEdgeWorkspace(next: EdgeWorkspaceSetting | null): void {
+  pendingEdgeWorkspace.value = next
+  const cat = edgeFolderCatalog.value
+  if (cat) {
+    saveEdgeWorkspaceDefault(props.api.ctx.cluster, cat.edgeName, next)
+  }
 }
 
 // ---- per-thread visibility ---------------------------------------------------
@@ -2054,7 +2080,10 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       const initialSettings: Record<string, unknown> = {}
       if (props.pendingProject) initialSettings.project = props.pendingProject
       if (props.pendingFolder) initialSettings.folder = props.pendingFolder
-      if (pendingEdgeWorkspace.value) initialSettings.edgeWorkspace = pendingEdgeWorkspace.value
+      if (!props.pendingProject && pendingEdgeWorkspace.value) {
+        initialSettings.edgeWorkspace = pendingEdgeWorkspace.value
+        pendingEdgeWorkspace.value = stripTransientWorkspaceFields(pendingEdgeWorkspace.value)
+      }
       if (props.sideQuestion) {
         initialSettings.kind = 'side-question'
         initialSettings.parentSessionId = props.sideQuestion.parentSessionId
@@ -3222,6 +3251,17 @@ onBeforeUnmount(() => {
                 :class="{ 'k-ai-composer--adaptive': !hasComposerActions }"
                 :disabled="!sessionInputReady || !agentReady"
               >
+                <template v-if="showEdgeWorkspaceTray && edgeFolderCatalog" #tray>
+                  <EdgeWorkspaceTray
+                    :api="api"
+                    :store="store"
+                    :agent-name="name"
+                    :catalog="edgeFolderCatalog"
+                    :model-value="pendingEdgeWorkspace"
+                    :disabled="sending || composerHasActiveRun"
+                    @update:model-value="updatePendingEdgeWorkspace"
+                  />
+                </template>
                 <template #editor>
                   <AgentRichComposer
                     ref="composer"
@@ -3255,12 +3295,6 @@ onBeforeUnmount(() => {
                   >
                     <template v-if="hasComposerActions" #actions>
                       <slot name="composer-actions" />
-                      <EdgeWorkspacePicker
-                        v-if="!sessionID && !sideQuestion && edgeFolderCatalog?.folders.length"
-                        v-model="pendingEdgeWorkspace"
-                        :catalog="edgeFolderCatalog"
-                        :disabled="sending || composerHasActiveRun"
-                      />
                       <AIAgentModelMenu
                         v-if="showUnifiedModelMenu"
                         :agents="agentChoices"

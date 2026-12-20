@@ -18,6 +18,9 @@ package agents
 
 // Local folder workspace inspection and cleanup verbs on an Agent:
 //
+//	GET    agents/{name}/workspace/_edge/browse?path=...
+//	GET    agents/{name}/workspace/_edge/branches?folderId=...
+//	GET    agents/{name}/workspace/_edge/worktrees?primaryFolderId=...&additionalFolderIds=...
 //	GET    agents/{name}/workspace/{sessionId}/git/status
 //	GET    agents/{name}/workspace/{sessionId}/git/diff?folderId=...&path=...&scope=...
 //	DELETE agents/{name}/workspace/{sessionId}
@@ -41,6 +44,9 @@ type EdgeWorkspaces interface {
 	SessionWorkspaceGitStatus(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) (engine.SessionWorkspaceGitStatusResponse, error)
 	SessionWorkspaceGitDiff(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath, diffScope string) (runner.WorkspaceGitDiff, error)
 	DiscardSessionWorkspace(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) error
+	BrowseEdgeFolders(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, dirPath string) (runner.FolderBrowseResponse, error)
+	ListEdgeFolderBranches(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, folderID string) (runner.FolderBranchesResponse, error)
+	ListEdgeFolderWorkspaces(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, primaryFolderID string, additionalFolderIDs []string) (runner.FolderWorktreesResponse, error)
 }
 
 func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) {
@@ -56,15 +62,68 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 	tail := strings.Trim(strings.TrimPrefix(c.Tail, "/"), "/")
 	parts := strings.Split(tail, "/")
 	if len(parts) < 1 || parts[0] == "" {
-		writeStatus(w, http.StatusBadRequest, "BadRequest", "session ID is required")
+		writeStatus(w, http.StatusBadRequest, "BadRequest", "workspace path is required")
 		return
 	}
-	sessionID := parts[0]
 
 	var agent agentsv1alpha1.Agent
 	if !read(r.Context(), w, c, &agent) {
 		return
 	}
+
+	if parts[0] == "_edge" {
+		if r.Method != http.MethodGet || len(parts) != 2 {
+			writeStatus(w, http.StatusNotFound, "NotFound", "unknown _edge workspace route")
+			return
+		}
+		q := r.URL.Query()
+		switch parts[1] {
+		case "browse":
+			res, err := s.opts.EdgeWorkspaces.BrowseEdgeFolders(r.Context(), c.Cluster, &agent, q.Get("path"))
+			if err != nil {
+				writeEdgeWorkspaceErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+		case "branches":
+			folderID := strings.TrimSpace(q.Get("folderId"))
+			if folderID == "" {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "folderId is required")
+				return
+			}
+			res, err := s.opts.EdgeWorkspaces.ListEdgeFolderBranches(r.Context(), c.Cluster, &agent, folderID)
+			if err != nil {
+				writeEdgeWorkspaceErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+		case "worktrees":
+			primaryID := strings.TrimSpace(q.Get("primaryFolderId"))
+			if primaryID == "" {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "primaryFolderId is required")
+				return
+			}
+			var addIDs []string
+			if raw := strings.TrimSpace(q.Get("additionalFolderIds")); raw != "" {
+				for _, p := range strings.Split(raw, ",") {
+					if tp := strings.TrimSpace(p); tp != "" {
+						addIDs = append(addIDs, tp)
+					}
+				}
+			}
+			res, err := s.opts.EdgeWorkspaces.ListEdgeFolderWorkspaces(r.Context(), c.Cluster, &agent, primaryID, addIDs)
+			if err != nil {
+				writeEdgeWorkspaceErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+		default:
+			writeStatus(w, http.StatusNotFound, "NotFound", "unknown _edge workspace route")
+		}
+		return
+	}
+
+	sessionID := parts[0]
 	scope := assistant.Scope{Cluster: c.Cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
 	viewer := assistant.Viewer{User: who.GetName(), Groups: who.GetGroups()}
 
@@ -99,7 +158,7 @@ func writeEdgeWorkspaceErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, assistantstore.ErrNotFound):
 		writeStatus(w, http.StatusNotFound, "NotFound", err.Error())
-	case errors.Is(err, engine.ErrWorkspaceNotBound), errors.Is(err, engine.ErrWorkspaceDirectMode):
+	case errors.Is(err, engine.ErrWorkspaceNotBound), errors.Is(err, engine.ErrWorkspaceDirectMode), errors.Is(err, engine.ErrWorkspaceExternal):
 		writeStatus(w, http.StatusBadRequest, "BadRequest", err.Error())
 	default:
 		writeStatus(w, http.StatusBadGateway, "BadGateway", err.Error())

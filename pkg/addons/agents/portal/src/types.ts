@@ -407,6 +407,52 @@ export interface EdgeWorkspaceSetting {
   folderSetId?: string
   mode?: EdgeFolderMode
   baseRef?: string
+  baseRefs?: Record<string, string>
+  reuseWorkspaceKey?: string
+  externalWorktreePaths?: Record<string, string>
+  worktreeLabel?: string
+}
+
+export interface BrowseEntry {
+  name: string
+  path: string
+  isGitRepo?: boolean
+}
+
+export interface FolderBrowseResponse {
+  roots: string[]
+  path: string
+  parent?: string
+  entries: BrowseEntry[]
+}
+
+export interface FolderBranch {
+  name: string
+  current?: boolean
+  remote?: boolean
+}
+
+export interface FolderBranchesResponse {
+  folderId: string
+  currentBranch?: string
+  defaultBranch?: string
+  branches: FolderBranch[]
+}
+
+export interface WorktreeSummary {
+  name: string
+  branch?: string
+  path: string
+  managed: boolean
+  external: boolean
+  busy?: boolean
+  workspaceKey?: string
+  externalPaths?: Record<string, string>
+  updatedAt?: string
+}
+
+export interface FolderWorktreesResponse {
+  worktrees: WorktreeSummary[]
 }
 
 export interface WorkspaceGitFile {
@@ -422,6 +468,7 @@ export interface WorkspaceGitStatus {
   folderId: string
   path: string
   mode: string
+  external?: boolean
   branch?: string
   baseCommit?: string
   headCommit?: string
@@ -435,6 +482,7 @@ export interface WorkspaceGitStatus {
 export interface SessionWorkspaceGitStatus {
   workspaceKey: string
   mode: string
+  external?: boolean
   primaryFolderId: string
   folders: WorkspaceGitStatus[]
 }

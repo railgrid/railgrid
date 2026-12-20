@@ -26,7 +26,7 @@ import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import type { AgentTemplate } from './agent-template'
 import type {
-  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
+  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, FolderBranchesResponse, FolderBrowseResponse, FolderWorktreesResponse, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
   Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, ToolConnection, Trigger,
   TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, WorkspaceGitDiff, RailgridContext,
 } from './types'
@@ -499,6 +499,40 @@ export class ApiClient {
   discardSessionWorkspace = async (agent: string, sessionID: string): Promise<void> => {
     const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}`
     const response = await this.ctx.fetch(path, { method: 'DELETE' })
+    if (!response.ok) throw await failure(response)
+  }
+  browseAgentEdgeFolders = async (agent: string, dirPath?: string): Promise<FolderBrowseResponse> => {
+    const query = new URLSearchParams()
+    if (dirPath && dirPath.trim()) query.set('path', dirPath.trim())
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/_edge/browse${suffix}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as FolderBrowseResponse
+  }
+  listAgentEdgeBranches = async (agent: string, folderId: string): Promise<FolderBranchesResponse> => {
+    const query = new URLSearchParams({ folderId })
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/_edge/branches?${query.toString()}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as FolderBranchesResponse
+  }
+  listAgentEdgeWorktrees = async (agent: string, primaryFolderId: string, additionalFolderIds: readonly string[] = []): Promise<FolderWorktreesResponse> => {
+    const query = new URLSearchParams({ primaryFolderId })
+    if (additionalFolderIds.length) query.set('additionalFolderIds', additionalFolderIds.join(','))
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/_edge/worktrees?${query.toString()}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as FolderWorktreesResponse
+  }
+  patchEdgeLocalProjects = async (kind: string, edgeName: string, specPatch: Record<string, unknown>): Promise<void> => {
+    const ref = kind === 'MacOSServer' ? R.macosservers : R.linuxservers
+    const path = kubeResourcePath(this.ctx.cluster, ref, { name: edgeName })
+    const response = await this.ctx.fetch(path, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },
+      body: JSON.stringify({ spec: specPatch }),
+    })
     if (!response.ok) throw await failure(response)
   }
   // snapshot fetches an atomic session snapshot (the newest `limit` items when

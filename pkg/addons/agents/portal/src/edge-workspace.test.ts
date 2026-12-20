@@ -1,15 +1,67 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createDefaultAgentWorkbenchState,
   isEdgeWorkspaceTab,
   openAgentWorkbenchTab,
   stripEdgeWorkspaceTabs,
 } from './agent-workbench'
-import { edgeFolderCatalogForAgent } from './agent-config'
+import { deriveFolderSlug, edgeFolderCatalogForAgent } from './agent-config'
+import { loadEdgeWorkspaceDefault, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields } from './edgeWorkspaceStorage'
 import type { AppStore } from './store'
 import type { Agent, EdgeServer } from './types'
 
+function makeFixture() {
+  const edge: EdgeServer = {
+    kind: 'LinuxServer',
+    metadata: { name: 'dev-server' },
+    spec: {
+      folders: [
+        { id: 'railgrid', displayName: 'Railgrid', path: '/repos/railgrid', allowDirect: true, defaultMode: 'direct' },
+        { id: 'providers', displayName: 'Providers', path: '/repos/providers' },
+        { id: 'blocked', path: '/etc' },
+      ],
+      folderSets: [
+        { id: 'valid-set', displayName: 'Railgrid + Providers', primaryFolderId: 'railgrid', additionalFolderIds: ['providers'] },
+        { id: 'invalid-set', primaryFolderId: 'railgrid', additionalFolderIds: ['blocked'] },
+      ],
+    },
+    status: {
+      allowedFolderRootsConfigured: true,
+      folders: [
+        { id: 'railgrid', path: '/repos/railgrid', ready: true, isGitRepo: true, currentBranch: 'main', allowDirect: true, defaultMode: 'direct' },
+        { id: 'providers', path: '/repos/providers', ready: true, isGitRepo: true, currentBranch: 'dev', allowDirect: false },
+        { id: 'blocked', path: '/etc', ready: false, reason: 'outside allowed roots' },
+      ],
+    },
+  }
+  const agent = {
+    metadata: { name: 'codex' },
+    spec: {
+      displayName: 'Codex',
+      runtime: {
+        type: 'Harness',
+        harness: { edgeRef: { kind: 'LinuxServer', name: 'dev-server' }, modelRef: { name: 'gpt' } },
+      },
+    },
+  } as Agent
+  const store = { edges: { data: [edge] } } as unknown as AppStore
+  return { edge, agent, store }
+}
+
 describe('edge workspace workbench tab', () => {
+  beforeEach(() => {
+    const map = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => { map.set(k, String(v)) },
+      removeItem: (k: string) => { map.delete(k) },
+      clear: () => { map.clear() },
+    })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   it('opens and strips changes tab cleanly', () => {
     const base = createDefaultAgentWorkbenchState()
     const opened = openAgentWorkbenchTab(base, 'changes')
@@ -20,43 +72,59 @@ describe('edge workspace workbench tab', () => {
     expect(stripped.tabs.some(t => isEdgeWorkspaceTab(t.kind))).toBe(false)
   })
 
-  it('builds folder catalog with only ready folders and valid folder sets', () => {
-    const edge: EdgeServer = {
-      kind: 'LinuxServer',
-      metadata: { name: 'dev-server' },
-      spec: {
-        folders: [
-          { id: 'railgrid', displayName: 'Railgrid', path: '/repos/railgrid', allowDirect: true },
-          { id: 'providers', displayName: 'Providers', path: '/repos/providers' },
-          { id: 'blocked', path: '/etc' },
-        ],
-        folderSets: [
-          { id: 'valid-set', displayName: 'Valid', primaryFolderId: 'railgrid', additionalFolderIds: ['providers'] },
-          { id: 'invalid-set', primaryFolderId: 'railgrid', additionalFolderIds: ['blocked'] },
-        ],
-      },
-      status: {
-        folders: [
-          { id: 'railgrid', path: '/repos/railgrid', ready: true, isGitRepo: true, currentBranch: 'main', allowDirect: true },
-          { id: 'providers', path: '/repos/providers', ready: true, isGitRepo: true, currentBranch: 'dev' },
-          { id: 'blocked', path: '/etc', ready: false, reason: 'outside allowed roots' },
-        ],
-      },
-    }
-    const agent = {
-      metadata: { name: 'codex' },
-      spec: {
-        displayName: 'Codex',
-        runtime: {
-          type: 'Harness',
-          harness: { edgeRef: { kind: 'LinuxServer', name: 'dev-server' }, modelRef: { name: 'gpt' } },
-        },
-      },
-    } as Agent
-    const store = { edges: { data: [edge] } } as unknown as AppStore
-    const catalog = edgeFolderCatalogForAgent(store, agent)
-    expect(catalog?.folders.map(f => f.id)).toEqual(['railgrid', 'providers'])
-    expect(catalog?.folders[0].displayName).toBe('Railgrid')
-    expect(catalog?.folderSets.map(s => s.id)).toEqual(['valid-set'])
+  it('builds unified Local Projects and enforces all-member allowDirect on sets', () => {
+    const { store, agent } = makeFixture()
+    const catalog = edgeFolderCatalogForAgent(store, agent)!
+    expect(catalog.allowedFolderRootsConfigured).toBe(true)
+    expect(catalog.folders.map(f => f.id)).toEqual(['railgrid', 'providers'])
+    expect(catalog.folderSets.map(s => s.id)).toEqual(['valid-set'])
+
+    expect(catalog.projects.map(p => `${p.kind}:${p.id}`)).toEqual(['set:valid-set', 'folder:railgrid', 'folder:providers'])
+    const setProj = catalog.projects[0]
+    // Even though primary railgrid has defaultMode=direct and allowDirect=true,
+    // sibling providers has allowDirect=false so setProj must default to worktree.
+    expect(setProj.allowDirectAll).toBe(false)
+    expect(setProj.defaultMode).toBe('worktree')
+    expect(setProj.directBlockerName).toBe('Providers')
+
+    const railgridProj = catalog.projects[1]
+    expect(railgridProj.allowDirectAll).toBe(true)
+    expect(railgridProj.defaultMode).toBe('direct')
+  })
+
+  it('derives folder slugs from host paths', () => {
+    expect(deriveFolderSlug('/home/user/My_Repo/')).toBe('my_repo')
+    expect(deriveFolderSlug('/repos/railgrid')).toBe('railgrid')
+  })
+
+  it('persists last-used Local Project while stripping transient worktree/branch fields', () => {
+    const { store, agent } = makeFixture()
+    const catalog = edgeFolderCatalogForAgent(store, agent)!
+    saveEdgeWorkspaceDefault('c1', 'dev-server', {
+      folderSetId: 'valid-set',
+      primaryFolderId: 'railgrid',
+      additionalFolderIds: ['providers'],
+      mode: 'direct', // Disallowed by providers sibling; load must clamp to worktree.
+      reuseWorkspaceKey: 'ws-old',
+      externalWorktreePaths: { railgrid: '/repos/ext' },
+      baseRefs: { railgrid: 'feat-x' },
+      worktreeLabel: 'ext',
+    })
+    const loaded = loadEdgeWorkspaceDefault('c1', catalog)
+    expect(loaded).toEqual({
+      folderSetId: 'valid-set',
+      primaryFolderId: 'railgrid',
+      additionalFolderIds: ['providers'],
+      mode: 'worktree',
+    })
+
+    const stripped = stripTransientWorkspaceFields({
+      primaryFolderId: 'railgrid',
+      mode: 'worktree',
+      reuseWorkspaceKey: 'ws-old',
+      baseRefs: { railgrid: 'feat-x' },
+      worktreeLabel: 'old',
+    })
+    expect(stripped).toEqual({ primaryFolderId: 'railgrid', mode: 'worktree' })
   })
 })

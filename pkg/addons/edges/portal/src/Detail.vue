@@ -24,8 +24,9 @@ import { toast } from '@portal/portalkit/toast'
 import { deleteEdge, edgeWatch, getEdge, isStale, patchEdge } from './api'
 import { MASKED, agentCommand, agentCredential, helmCommand, verbPath } from './config'
 import { href } from './links'
+import LocalProjectModal from './LocalProjectModal.vue'
 import Snippet from './Snippet.vue'
-import { EDGE_DELETE_MESSAGE, KINDS, KIND_ICONS, edgeStatus, isServer, offersSSH, statusTone, type EdgeFolderMode, type EdgeFolderSetSpec, type EdgeFolderSpec, type EdgeKind, type EdgesContext, type HarnessPermissionMode, type HarnessStatus } from './types'
+import { EDGE_DELETE_MESSAGE, KINDS, KIND_ICONS, edgeStatus, isServer, offersSSH, statusTone, type EdgeFolderSetSpec, type EdgeFolderSpec, type EdgeKind, type EdgesContext, type HarnessPermissionMode, type HarnessStatus } from './types'
 import { usePolled } from './useEdges'
 import { toYaml } from './yaml'
 
@@ -173,190 +174,98 @@ async function toggleHostAuth(harnessName: string, label: string) {
   }
 }
 
-// ─── Workspace folders & folder sets ─────────────────────────────────
+// ─── Local projects (unified folders & folder sets) ──────────────────
 const showWorkspaceFolders = computed(() => isServer(props.kind) && !!edge.value && edge.value.object.spec?.harness?.mode !== 'none')
 const allowedFolderRootsConfigured = computed(() => !!edge.value?.object.status?.allowedFolderRootsConfigured)
-const folderRows = computed(() => {
-  const specs = edge.value?.object.spec?.folders ?? []
+const readyHarnessForBrowse = computed(() => edge.value?.object.status?.harnesses?.find(h => h.ready)?.name ?? '')
+const existingFolders = computed<EdgeFolderSpec[]>(() => edge.value?.object.spec?.folders ?? [])
+const existingFolderSets = computed<EdgeFolderSetSpec[]>(() => edge.value?.object.spec?.folderSets ?? [])
+const localProjects = computed(() => {
+  const specs = existingFolders.value
+  const sets = existingFolderSets.value
   const statuses = edge.value?.object.status?.folders ?? []
+  const specByID = new Map(specs.map(s => [s.id, s]))
   const statusByID = new Map(statuses.map(s => [s.id, s]))
-  return specs.map(spec => ({ spec, status: statusByID.get(spec.id) }))
+  const out: Array<{
+    kind: 'set' | 'folder'
+    id: string
+    displayName: string
+    folders: Array<{ spec: EdgeFolderSpec; status?: typeof statuses[number] }>
+  }> = []
+  for (const set of sets) {
+    const ids = [set.primaryFolderId, ...(set.additionalFolderIds ?? []).filter(id => id !== set.primaryFolderId)]
+    const members = ids
+      .map(id => specByID.get(id))
+      .filter((s): s is EdgeFolderSpec => Boolean(s))
+      .map(spec => ({ spec, status: statusByID.get(spec.id) }))
+    if (members.length) {
+      out.push({ kind: 'set', id: set.id, displayName: set.displayName || set.id, folders: members })
+    }
+  }
+  for (const spec of specs) {
+    out.push({ kind: 'folder', id: spec.id, displayName: spec.displayName || spec.id, folders: [{ spec, status: statusByID.get(spec.id) }] })
+  }
+  return out
 })
-const folderSets = computed(() => edge.value?.object.spec?.folderSets ?? [])
 const folderBusy = ref(false)
 const folderError = ref('')
-const folderFormOpen = ref(false)
-const editingFolderID = ref<string | null>(null)
-const folderDraft = ref<{ id: string; displayName: string; path: string; defaultMode: EdgeFolderMode; allowDirect: boolean; description: string }>({
-  id: '',
-  displayName: '',
-  path: '',
-  defaultMode: 'worktree',
-  allowDirect: false,
-  description: '',
-})
-function openAddFolder() {
-  editingFolderID.value = null
-  folderDraft.value = { id: '', displayName: '', path: '', defaultMode: 'worktree', allowDirect: false, description: '' }
+const projectModalOpen = ref(false)
+const editingProject = ref<{ kind: 'set' | 'folder'; id: string; displayName: string; folderIds: string[] } | null>(null)
+function openNewProject() {
+  editingProject.value = null
   folderError.value = ''
-  folderFormOpen.value = true
+  projectModalOpen.value = true
 }
-function openEditFolder(spec: EdgeFolderSpec) {
-  editingFolderID.value = spec.id
-  folderDraft.value = {
-    id: spec.id,
-    displayName: spec.displayName ?? '',
-    path: spec.path,
-    defaultMode: spec.defaultMode === 'direct' ? 'direct' : 'worktree',
-    allowDirect: !!spec.allowDirect,
-    description: spec.description ?? '',
+function openEditProject(proj: { kind: 'set' | 'folder'; id: string; displayName: string; folders: Array<{ spec: EdgeFolderSpec }> }) {
+  editingProject.value = {
+    kind: proj.kind,
+    id: proj.id,
+    displayName: proj.displayName,
+    folderIds: proj.folders.map(f => f.spec.id),
   }
   folderError.value = ''
-  folderFormOpen.value = true
+  projectModalOpen.value = true
 }
-async function saveFolder() {
-  const current = edge.value
-  if (!current || deleting.value || folderBusy.value) return
-  const id = folderDraft.value.id.trim()
-  const path = folderDraft.value.path.trim()
-  if (!/^[a-z0-9][a-z0-9._-]{0,62}$/.test(id)) {
-    folderError.value = 'Folder ID must start with a lowercase letter or digit and contain only a-z, 0-9, ., _, or -.'
-    return
-  }
-  if (!path.startsWith('/')) {
-    folderError.value = 'Folder path must be an absolute path on the edge host.'
-    return
-  }
-  if (folderDraft.value.defaultMode === 'direct' && !folderDraft.value.allowDirect) {
-    folderError.value = 'Enable "Allow direct in-place editing" when default mode is direct.'
-    return
-  }
-  const existing = [...(current.object.spec?.folders ?? [])]
-  if (!editingFolderID.value && existing.some(f => f.id === id)) {
-    folderError.value = `A folder with ID "${id}" already exists.`
-    return
-  }
-  const entry: EdgeFolderSpec = {
-    id,
-    path,
-    defaultMode: folderDraft.value.defaultMode,
-    allowDirect: folderDraft.value.allowDirect,
-    ...(folderDraft.value.displayName.trim() ? { displayName: folderDraft.value.displayName.trim() } : {}),
-    ...(folderDraft.value.description.trim() ? { description: folderDraft.value.description.trim() } : {}),
-  }
-  const next = editingFolderID.value
-    ? existing.map(f => (f.id === editingFolderID.value ? entry : f))
-    : [...existing, entry]
-  folderBusy.value = true
-  folderError.value = ''
-  try {
-    await patchEdge(props.ctx, props.kind, props.name, { spec: { folders: next } })
-    folderFormOpen.value = false
-    editingFolderID.value = null
-    toast('info', `Folder "${id}" saved. Edge agent will validate it shortly.`)
-    await read.refresh()
-  } catch (e) {
-    if (!isStale(e)) folderError.value = e instanceof Error ? e.message : 'Could not save folder.'
-  } finally {
-    folderBusy.value = false
-  }
+async function onProjectSaved() {
+  toast('info', 'Local project saved. Edge agent will validate directories shortly.')
+  await read.refresh()
 }
-async function removeFolder(spec: EdgeFolderSpec) {
+async function removeProject(proj: { kind: 'set' | 'folder'; id: string; displayName: string }) {
   const current = edge.value
   if (!current || deleting.value || folderBusy.value) return
   const ok = await confirmDialog({
-    title: `Remove folder "${spec.id}"?`,
-    message: 'Unenrolls this folder from the edge. Nothing on the host filesystem is deleted.',
+    title: `Remove local project "${proj.displayName}"?`,
+    message: proj.kind === 'set'
+      ? 'Removes this multi-folder Local Project preset. Individual directories remain untouched on the host filesystem.'
+      : 'Unenrolls this directory from the edge. Nothing on the host filesystem is deleted.',
     danger: true,
-    confirmLabel: 'Remove folder',
+    confirmLabel: 'Remove',
   })
   if (!ok || deleting.value || folderBusy.value) return
-  const nextFolders = (current.object.spec?.folders ?? []).filter(f => f.id !== spec.id)
-  const nextSets = (current.object.spec?.folderSets ?? [])
-    .filter(s => s.primaryFolderId !== spec.id)
-    .map(s => ({ ...s, additionalFolderIds: (s.additionalFolderIds ?? []).filter(id => id !== spec.id) }))
   folderBusy.value = true
   folderError.value = ''
   try {
-    await patchEdge(props.ctx, props.kind, props.name, {
-      spec: {
-        folders: nextFolders.length ? nextFolders : null,
-        folderSets: nextSets.length ? nextSets : null,
-      },
-    })
-    toast('info', `Folder "${spec.id}" removed.`)
+    if (proj.kind === 'set') {
+      const nextSets = existingFolderSets.value.filter(s => s.id !== proj.id)
+      await patchEdge(props.ctx, props.kind, props.name, {
+        spec: { folderSets: nextSets.length ? nextSets : null },
+      })
+    } else {
+      const nextFolders = existingFolders.value.filter(f => f.id !== proj.id)
+      const nextSets = existingFolderSets.value
+        .filter(s => s.primaryFolderId !== proj.id)
+        .map(s => ({ ...s, additionalFolderIds: (s.additionalFolderIds ?? []).filter(id => id !== proj.id) }))
+      await patchEdge(props.ctx, props.kind, props.name, {
+        spec: {
+          folders: nextFolders.length ? nextFolders : null,
+          folderSets: nextSets.length ? nextSets : null,
+        },
+      })
+    }
+    toast('info', `Removed "${proj.displayName}".`)
     await read.refresh()
   } catch (e) {
-    if (!isStale(e)) folderError.value = e instanceof Error ? e.message : 'Could not remove folder.'
-  } finally {
-    folderBusy.value = false
-  }
-}
-
-const folderSetFormOpen = ref(false)
-const folderSetDraft = ref<{ id: string; displayName: string; primaryFolderId: string; additionalFolderIds: string[] }>({
-  id: '',
-  displayName: '',
-  primaryFolderId: '',
-  additionalFolderIds: [],
-})
-function openAddFolderSet() {
-  const firstID = folderRows.value[0]?.spec.id ?? ''
-  folderSetDraft.value = { id: '', displayName: '', primaryFolderId: firstID, additionalFolderIds: [] }
-  folderError.value = ''
-  folderSetFormOpen.value = true
-}
-function toggleFolderSetSibling(id: string) {
-  const cur = folderSetDraft.value.additionalFolderIds
-  folderSetDraft.value.additionalFolderIds = cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]
-}
-async function saveFolderSet() {
-  const current = edge.value
-  if (!current || deleting.value || folderBusy.value) return
-  const id = folderSetDraft.value.id.trim()
-  const primary = folderSetDraft.value.primaryFolderId.trim()
-  if (!/^[a-z0-9][a-z0-9._-]{0,62}$/.test(id)) {
-    folderError.value = 'Folder set ID must start with a lowercase letter or digit and contain only a-z, 0-9, ., _, or -.'
-    return
-  }
-  if (!primary) {
-    folderError.value = 'Choose a primary folder for the set.'
-    return
-  }
-  const siblings = folderSetDraft.value.additionalFolderIds.filter(x => x !== primary)
-  const existing = [...(current.object.spec?.folderSets ?? [])]
-  const entry: EdgeFolderSetSpec = {
-    id,
-    primaryFolderId: primary,
-    ...(folderSetDraft.value.displayName.trim() ? { displayName: folderSetDraft.value.displayName.trim() } : {}),
-    ...(siblings.length ? { additionalFolderIds: siblings } : {}),
-  }
-  const next = [...existing.filter(s => s.id !== id), entry]
-  folderBusy.value = true
-  folderError.value = ''
-  try {
-    await patchEdge(props.ctx, props.kind, props.name, { spec: { folderSets: next } })
-    folderSetFormOpen.value = false
-    toast('info', `Folder set "${id}" saved.`)
-    await read.refresh()
-  } catch (e) {
-    if (!isStale(e)) folderError.value = e instanceof Error ? e.message : 'Could not save folder set.'
-  } finally {
-    folderBusy.value = false
-  }
-}
-async function removeFolderSet(set: EdgeFolderSetSpec) {
-  const current = edge.value
-  if (!current || deleting.value || folderBusy.value) return
-  const next = (current.object.spec?.folderSets ?? []).filter(s => s.id !== set.id)
-  folderBusy.value = true
-  folderError.value = ''
-  try {
-    await patchEdge(props.ctx, props.kind, props.name, { spec: { folderSets: next.length ? next : null } })
-    toast('info', `Folder set "${set.id}" removed.`)
-    await read.refresh()
-  } catch (e) {
-    if (!isStale(e)) folderError.value = e instanceof Error ? e.message : 'Could not remove folder set.'
+    if (!isStale(e)) folderError.value = e instanceof Error ? e.message : 'Could not remove local project.'
   } finally {
     folderBusy.value = false
   }
@@ -747,16 +656,13 @@ const yaml = computed(() => {
               v-if="showWorkspaceFolders"
               id="edge-workspace-folders"
               eyebrow="Local repositories"
-              title="Workspace folders"
-              description="Enroll local folders or git repositories that ACP harness threads may work in (isolated git worktree by default, or opt-in direct editing)."
+              title="Local projects"
+              description="Enroll 1 or more local folders or git repositories that ACP harness threads may work in together (isolated git worktree by default, or opt-in direct editing)."
             >
               <template #actions>
                 <div class="edge-connect-actions">
-                  <button type="button" class="k-btn k-btn--ghost" :disabled="deleting || folderBusy" @click="openAddFolder">
-                    Add folder
-                  </button>
-                  <button v-if="folderRows.length" type="button" class="k-btn k-btn--ghost" :disabled="deleting || folderBusy" @click="openAddFolderSet">
-                    Add folder set
+                  <button type="button" class="k-btn k-btn--ghost" :disabled="deleting || folderBusy" @click="openNewProject">
+                    New local project
                   </button>
                 </div>
               </template>
@@ -767,85 +673,50 @@ const yaml = computed(() => {
                   v-if="!allowedFolderRootsConfigured"
                   tone="warning"
                   title="Local folders disabled on this agent"
-                  message="Start railgrid-agent with --allowed-folder-roots=/path/to/repos to admit local folders (fail-closed when unset)."
+                  message="Start railgrid-agent with --allowed-folder-roots=/path/to/repos to admit local directories (fail-closed when unset)."
                 />
 
-                <div v-if="folderRows.length" class="edge-disclosure__body">
-                  <div v-for="row in folderRows" :key="row.spec.id" class="edge-folder-row">
+                <div v-if="localProjects.length" class="edge-disclosure__body">
+                  <div v-for="proj in localProjects" :key="`${proj.kind}-${proj.id}`" class="edge-folder-row">
                     <div class="edge-connect-actions">
-                      <strong>{{ row.spec.displayName || row.spec.id }}</strong>
-                      <span v-if="row.spec.displayName" class="muted mono">{{ row.spec.id }}</span>
-                      <StatusBadge
-                        :status="row.status?.ready ? 'Ready' : row.status ? 'Rejected' : 'Pending'"
-                        :tone="row.status?.ready ? 'success' : row.status ? 'danger' : 'muted'"
-                      />
-                      <span class="muted">{{ row.spec.defaultMode === 'direct' ? 'direct default' : 'worktree default' }}</span>
-                      <span v-if="row.spec.allowDirect" class="muted">· direct allowed</span>
-                      <span v-if="row.status?.isGitRepo && row.status.currentBranch" class="muted mono">· {{ row.status.currentBranch }}</span>
-                      <span v-else-if="row.status && !row.status.isGitRepo" class="muted">· non-git</span>
-                      <button type="button" class="k-btn k-btn--ghost" :disabled="deleting || folderBusy" @click="openEditFolder(row.spec)">Edit</button>
-                      <button type="button" class="k-btn k-btn--ghost" :disabled="deleting || folderBusy" @click="removeFolder(row.spec)">Remove</button>
+                      <strong>{{ proj.displayName }}</strong>
+                      <span v-if="proj.kind === 'set'" class="muted mono">{{ proj.folders.length }} folders</span>
+                      <span v-else class="muted mono">{{ proj.id }}</span>
+                      <button type="button" class="k-btn k-btn--ghost" :disabled="deleting || folderBusy" @click="openEditProject(proj)">Edit</button>
+                      <button type="button" class="k-btn k-btn--ghost" :disabled="deleting || folderBusy" @click="removeProject(proj)">Remove</button>
                     </div>
-                    <div class="muted mono">{{ row.status?.path || row.spec.path }}</div>
-                    <div v-if="row.spec.description" class="muted">{{ row.spec.description }}</div>
-                    <InlineNotification v-if="row.status && !row.status.ready && row.status.reason" tone="warning" :message="row.status.reason" />
+                    <div v-for="row in proj.folders" :key="`${proj.kind}-${proj.id}-${row.spec.id}`" class="edge-folder-member">
+                      <div class="edge-connect-actions">
+                        <span v-if="proj.kind === 'set'" class="mono">{{ row.spec.displayName || row.spec.id }}</span>
+                        <StatusBadge
+                          :status="row.status?.ready ? 'Ready' : row.status ? 'Rejected' : 'Pending'"
+                          :tone="row.status?.ready ? 'success' : row.status ? 'danger' : 'muted'"
+                        />
+                        <span v-if="row.spec.allowDirect" class="muted">direct allowed</span>
+                        <span v-if="row.status?.isGitRepo && row.status.currentBranch" class="muted mono">· {{ row.status.currentBranch }}</span>
+                        <span v-else-if="row.status && !row.status.isGitRepo" class="muted">· non-git</span>
+                      </div>
+                      <div class="muted mono">{{ row.status?.path || row.spec.path }}</div>
+                      <InlineNotification v-if="row.status && !row.status.ready && row.status.reason" tone="warning" :message="row.status.reason" />
+                    </div>
                   </div>
                 </div>
-                <p v-else class="muted">No local folders enrolled yet. Threads will use Railgrid scratch workspaces or App Studio Projects.</p>
-
-                <form v-if="folderFormOpen" class="edge-folder-form" @submit.prevent="saveFolder">
-                  <div class="edge-folder-form__grid">
-                    <label><span>ID</span><input v-model="folderDraft.id" class="k-input mono" :disabled="!!editingFolderID" placeholder="railgrid" required /></label>
-                    <label><span>Display name</span><input v-model="folderDraft.displayName" class="k-input" placeholder="Railgrid" /></label>
-                    <label><span>Host path</span><input v-model="folderDraft.path" class="k-input mono" placeholder="/home/user/repos/railgrid" required /></label>
-                    <label>
-                      <span>Default mode</span>
-                      <select v-model="folderDraft.defaultMode" class="k-input">
-                        <option value="worktree">worktree (isolated per thread)</option>
-                        <option value="direct">direct (in-place)</option>
-                      </select>
-                    </label>
-                    <label><span>Description</span><input v-model="folderDraft.description" class="k-input" placeholder="Optional hint for agents and picker" /></label>
-                    <label class="edge-folder-form__check"><input v-model="folderDraft.allowDirect" type="checkbox" /> <span>Allow direct in-place editing</span></label>
-                  </div>
-                  <div class="edge-connect-actions">
-                    <button type="submit" class="k-btn k-btn--primary" :disabled="folderBusy">{{ editingFolderID ? 'Update folder' : 'Save folder' }}</button>
-                    <button type="button" class="k-btn k-btn--ghost" :disabled="folderBusy" @click="folderFormOpen = false">Cancel</button>
-                  </div>
-                </form>
-
-                <div v-if="folderSets.length || folderSetFormOpen" class="edge-disclosure__body" style="margin-top: 12px;">
-                  <strong>Folder sets</strong>
-                  <div v-for="set in folderSets" :key="set.id" class="edge-connect-actions">
-                    <strong>{{ set.displayName || set.id }}</strong>
-                    <span class="muted mono">{{ set.primaryFolderId }}<template v-if="set.additionalFolderIds?.length"> + {{ set.additionalFolderIds.join(', ') }}</template></span>
-                    <button type="button" class="k-btn k-btn--ghost" :disabled="deleting || folderBusy" @click="removeFolderSet(set)">Remove</button>
-                  </div>
-                  <form v-if="folderSetFormOpen" class="edge-folder-form" @submit.prevent="saveFolderSet">
-                    <div class="edge-folder-form__grid">
-                      <label><span>Set ID</span><input v-model="folderSetDraft.id" class="k-input mono" placeholder="railgrid-full" required /></label>
-                      <label><span>Display name</span><input v-model="folderSetDraft.displayName" class="k-input" placeholder="Railgrid + Providers" /></label>
-                      <label>
-                        <span>Primary folder</span>
-                        <select v-model="folderSetDraft.primaryFolderId" class="k-input">
-                          <option v-for="row in folderRows" :key="row.spec.id" :value="row.spec.id">{{ row.spec.displayName || row.spec.id }}</option>
-                        </select>
-                      </label>
-                    </div>
-                    <div class="edge-connect-actions">
-                      <span class="muted">Sibling folders:</span>
-                      <label v-for="row in folderRows.filter(r => r.spec.id !== folderSetDraft.primaryFolderId)" :key="row.spec.id" class="edge-folder-form__check">
-                        <input type="checkbox" :checked="folderSetDraft.additionalFolderIds.includes(row.spec.id)" @change="toggleFolderSetSibling(row.spec.id)" />
-                        <span>{{ row.spec.displayName || row.spec.id }}</span>
-                      </label>
-                    </div>
-                    <div class="edge-connect-actions">
-                      <button type="submit" class="k-btn k-btn--primary" :disabled="folderBusy">Save folder set</button>
-                      <button type="button" class="k-btn k-btn--ghost" :disabled="folderBusy" @click="folderSetFormOpen = false">Cancel</button>
-                    </div>
-                  </form>
-                </div>
+                <p v-else class="muted">No local projects enrolled yet. Threads will use Railgrid scratch workspaces or App Studio Projects.</p>
               </div>
+
+              <LocalProjectModal
+                :open="projectModalOpen"
+                :ctx="ctx"
+                :kind="kind"
+                :edge-name="name"
+                :ready-harness="readyHarnessForBrowse"
+                :allowed-folder-roots-configured="allowedFolderRootsConfigured"
+                :existing-folders="existingFolders"
+                :existing-folder-sets="existingFolderSets"
+                :editing-project="editingProject"
+                @close="projectModalOpen = false"
+                @saved="onProjectSaved"
+              />
             </ResourceSectionCard>
 
             <ResourceSectionCard id="edge-technical" eyebrow="Diagnostics" title="Technical details" description="Configuration, health, metadata, and the read-only object snapshot.">

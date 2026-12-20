@@ -116,11 +116,28 @@ export interface ReadyEdgeFolder extends EdgeFolderStatus {
   description?: string
 }
 
+export interface LocalProjectEntry {
+  id: string
+  kind: 'set' | 'folder'
+  displayName: string
+  primaryFolderId: string
+  additionalFolderIds: string[]
+  folders: ReadyEdgeFolder[]
+  isGitProject: boolean
+  allowDirectAll: boolean
+  directBlockerName?: string
+  defaultMode: 'worktree' | 'direct'
+}
+
 export interface EdgeFolderCatalog {
   edgeName: string
   edgeKind: string
+  allowedFolderRootsConfigured: boolean
   folders: ReadyEdgeFolder[]
   folderSets: EdgeFolderSetSpec[]
+  projects: LocalProjectEntry[]
+  allSpecFolders: EdgeFolderSpec[]
+  allSpecFolderSets: EdgeFolderSetSpec[]
 }
 
 export function edgeFolderCatalogForAgent(store: AppStore, agent: Agent | undefined): EdgeFolderCatalog | null {
@@ -129,7 +146,9 @@ export function edgeFolderCatalogForAgent(store: AppStore, agent: Agent | undefi
   const kind = h.edgeRef.kind || 'LinuxServer'
   const edge = store.edges.data.find(e => e.metadata.name === h.edgeRef.name && (e.kind || 'LinuxServer') === kind)
   if (!edge) return null
-  const specByID = new Map<string, EdgeFolderSpec>((edge.spec.folders ?? []).map(f => [f.id, f]))
+  const allSpecFolders = edge.spec.folders ?? []
+  const allSpecFolderSets = edge.spec.folderSets ?? []
+  const specByID = new Map<string, EdgeFolderSpec>(allSpecFolders.map(f => [f.id, f]))
   const readyFolders: ReadyEdgeFolder[] = (edge.status?.folders ?? [])
     .filter(f => f.ready)
     .map(f => {
@@ -140,16 +159,67 @@ export function edgeFolderCatalogForAgent(store: AppStore, agent: Agent | undefi
         description: sp?.description,
       }
     })
-  const readyIDs = new Set(readyFolders.map(f => f.id))
-  const validSets = (edge.spec.folderSets ?? []).filter(
-    s => readyIDs.has(s.primaryFolderId) && (s.additionalFolderIds ?? []).every(id => readyIDs.has(id)),
+  const readyByID = new Map(readyFolders.map(f => [f.id, f]))
+  const validSets = allSpecFolderSets.filter(
+    s => readyByID.has(s.primaryFolderId) && (s.additionalFolderIds ?? []).every(id => readyByID.has(id)),
   )
+
+  const projects: LocalProjectEntry[] = []
+  for (const s of validSets) {
+    const ids = [s.primaryFolderId, ...(s.additionalFolderIds ?? []).filter(id => id !== s.primaryFolderId)]
+    const memberFolders = ids.map(id => readyByID.get(id)!).filter(Boolean)
+    const blocker = memberFolders.find(f => !f.allowDirect)
+    const primary = readyByID.get(s.primaryFolderId)
+    const allowDirectAll = !blocker
+    projects.push({
+      id: s.id,
+      kind: 'set',
+      displayName: s.displayName?.trim() || s.id,
+      primaryFolderId: s.primaryFolderId,
+      additionalFolderIds: ids.slice(1),
+      folders: memberFolders,
+      isGitProject: memberFolders.some(f => f.isGitRepo),
+      allowDirectAll,
+      ...(blocker ? { directBlockerName: blocker.displayName?.trim() || blocker.id } : {}),
+      defaultMode: allowDirectAll && primary?.defaultMode === 'direct' ? 'direct' : 'worktree',
+    })
+  }
+  for (const f of readyFolders) {
+    const allowDirectAll = Boolean(f.allowDirect)
+    projects.push({
+      id: f.id,
+      kind: 'folder',
+      displayName: f.displayName?.trim() || f.id,
+      primaryFolderId: f.id,
+      additionalFolderIds: [],
+      folders: [f],
+      isGitProject: Boolean(f.isGitRepo),
+      allowDirectAll,
+      ...(!allowDirectAll ? { directBlockerName: f.displayName?.trim() || f.id } : {}),
+      defaultMode: allowDirectAll && f.defaultMode === 'direct' ? 'direct' : 'worktree',
+    })
+  }
+
   return {
     edgeName: edge.metadata.name,
     edgeKind: kind,
+    allowedFolderRootsConfigured: Boolean(edge.status?.allowedFolderRootsConfigured),
     folders: readyFolders,
     folderSets: validSets,
+    projects,
+    allSpecFolders,
+    allSpecFolderSets,
   }
+}
+
+export function deriveFolderSlug(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/\/+$/, '')
+  const base = trimmed.split('/').pop() ?? ''
+  return base
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[^a-z0-9]+|[-_.]+$/g, '')
+    .slice(0, 62)
 }
 
 // edgeHarnessSummary is what an edge offers, for its option label.

@@ -203,6 +203,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.InputFilesCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.EnrolledFoldersCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.WorkspaceGitCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, runner.FolderCatalogCapability)
 	if adapterSupportsSteer(adapter) {
 		verificationCapabilities = appendUnique(verificationCapabilities, runner.SteerCapability)
 	}
@@ -541,9 +542,13 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		folderWorkspace *runner.FolderWorkspaceReceipt
 	)
 	if request.FolderWorkspace != nil {
-		folderWorkspace, err = prepareFolderWorkspace(ctx, r.cfg, request)
-		if err == nil && folderWorkspace != nil {
-			workdir = folderWorkspace.Workdir
+		if key := strings.TrimSpace(request.FolderWorkspace.ReuseWorkspaceKey); key != "" && r.isWorkspaceBusyLocked(key) {
+			err = protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently busy with an active attempt", key), nil)
+		} else {
+			folderWorkspace, err = prepareFolderWorkspace(ctx, r.cfg, request)
+			if err == nil && folderWorkspace != nil {
+				workdir = folderWorkspace.Workdir
+			}
 		}
 	} else {
 		workdir, err = r.prepareEnvironmentLocked(ctx, request, dispatched)

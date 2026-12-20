@@ -114,14 +114,22 @@ const EnrolledFoldersCapability = "enrolled-folders-v1"
 // status and diff endpoints under /runner/v1/folder-workspaces/{key}/git/.
 const WorkspaceGitCapability = "workspace-git-v1"
 
+// FolderCatalogCapability advertises host directory browsing (scoped strictly
+// under allowedFolderRoots), branch listing, and managed + external worktree
+// discovery/reuse endpoints.
+const FolderCatalogCapability = "folder-catalog-v1"
+
 // FolderWorkspaceRequest binds a conversational turn to one or more host-enrolled
 // local folders (in isolated git worktree mode by default, or direct in-place mode).
 type FolderWorkspaceRequest struct {
-	PrimaryFolderID     string   `json:"primaryFolderId"`
-	AdditionalFolderIDs []string `json:"additionalFolderIds,omitempty"`
-	Mode                string   `json:"mode,omitempty"`
-	BaseRef             string   `json:"baseRef,omitempty"`
-	WorkspaceKey        string   `json:"workspaceKey,omitempty"`
+	PrimaryFolderID       string            `json:"primaryFolderId"`
+	AdditionalFolderIDs   []string          `json:"additionalFolderIds,omitempty"`
+	Mode                  string            `json:"mode,omitempty"`
+	BaseRef               string            `json:"baseRef,omitempty"`
+	BaseRefs              map[string]string `json:"baseRefs,omitempty"`
+	WorkspaceKey          string            `json:"workspaceKey,omitempty"`
+	ReuseWorkspaceKey     string            `json:"reuseWorkspaceKey,omitempty"`
+	ExternalWorktreePaths map[string]string `json:"externalWorktreePaths,omitempty"`
 }
 
 // ResolvedFolderRef describes one resolved folder attached to a folder-bound attempt.
@@ -131,6 +139,7 @@ type ResolvedFolderRef struct {
 	Branch     string `json:"branch,omitempty"`
 	BaseCommit string `json:"baseCommit,omitempty"`
 	Mode       string `json:"mode"`
+	External   bool   `json:"external,omitempty"`
 }
 
 // FolderWorkspaceReceipt reports the resolved working directory, mode, branch,
@@ -142,6 +151,7 @@ type FolderWorkspaceReceipt struct {
 	Branch            string              `json:"branch,omitempty"`
 	BaseCommit        string              `json:"baseCommit,omitempty"`
 	WorkspaceKey      string              `json:"workspaceKey,omitempty"`
+	External          bool                `json:"external,omitempty"`
 	AdditionalFolders []ResolvedFolderRef `json:"additionalFolders,omitempty"`
 }
 
@@ -160,6 +170,7 @@ type WorkspaceGitStatus struct {
 	FolderID   string             `json:"folderId"`
 	Path       string             `json:"path"`
 	Mode       string             `json:"mode"`
+	External   bool               `json:"external,omitempty"`
 	Branch     string             `json:"branch,omitempty"`
 	BaseCommit string             `json:"baseCommit,omitempty"`
 	HeadCommit string             `json:"headCommit,omitempty"`
@@ -168,6 +179,54 @@ type WorkspaceGitStatus struct {
 	Clean      bool               `json:"clean"`
 	Files      []WorkspaceGitFile `json:"files,omitempty"`
 	Truncated  bool               `json:"truncated,omitempty"`
+}
+
+// BrowseEntry describes one subdirectory visible inside --allowed-folder-roots.
+type BrowseEntry struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	IsGitRepo bool   `json:"isGitRepo,omitempty"`
+}
+
+// FolderBrowseResponse is returned by GET /runner/v1/folders/browse.
+type FolderBrowseResponse struct {
+	Roots   []string      `json:"roots"`
+	Path    string        `json:"path"`
+	Parent  string        `json:"parent,omitempty"`
+	Entries []BrowseEntry `json:"entries"`
+}
+
+// FolderBranch describes one local or remote git branch in an enrolled folder.
+type FolderBranch struct {
+	Name    string `json:"name"`
+	Current bool   `json:"current,omitempty"`
+	Remote  bool   `json:"remote,omitempty"`
+}
+
+// FolderBranchesResponse is returned by GET /runner/v1/folders/{folderId}/branches.
+type FolderBranchesResponse struct {
+	FolderID      string         `json:"folderId"`
+	CurrentBranch string         `json:"currentBranch,omitempty"`
+	DefaultBranch string         `json:"defaultBranch,omitempty"`
+	Branches      []FolderBranch `json:"branches"`
+}
+
+// WorktreeSummary describes one managed or external git worktree eligible for reuse.
+type WorktreeSummary struct {
+	Name          string            `json:"name"`
+	Branch        string            `json:"branch,omitempty"`
+	Path          string            `json:"path"`
+	Managed       bool              `json:"managed"`
+	External      bool              `json:"external"`
+	Busy          bool              `json:"busy,omitempty"`
+	WorkspaceKey  string            `json:"workspaceKey,omitempty"`
+	ExternalPaths map[string]string `json:"externalPaths,omitempty"`
+	UpdatedAt     string            `json:"updatedAt,omitempty"`
+}
+
+// FolderWorktreesResponse is returned by GET /runner/v1/folder-workspaces.
+type FolderWorktreesResponse struct {
+	Worktrees []WorktreeSummary `json:"worktrees"`
 }
 
 // WorkspaceGitDiff is a bounded unified diff for one folder or file in a session workspace.

@@ -62,6 +62,12 @@ func (r *Runner) serveHTTP(w http.ResponseWriter, request *http.Request) {
 		r.serveAttemptGet(w, request, path)
 	case request.Method == http.MethodPost && strings.HasPrefix(path, "/runner/v1/attempts/"):
 		r.serveAttemptMutation(w, request, path)
+	case request.Method == http.MethodGet && path == "/runner/v1/folders/browse":
+		r.serveFolderBrowse(w, request)
+	case request.Method == http.MethodGet && strings.HasPrefix(path, "/runner/v1/folders/") && strings.HasSuffix(path, "/branches"):
+		r.serveFolderBranches(w, request, path)
+	case request.Method == http.MethodGet && path == "/runner/v1/folder-workspaces":
+		r.serveListFolderWorkspaces(w, request)
 	case strings.HasPrefix(path, "/runner/v1/folder-workspaces/"):
 		r.serveFolderWorkspace(w, request, path)
 	default:
