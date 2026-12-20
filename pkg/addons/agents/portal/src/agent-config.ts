@@ -7,7 +7,7 @@
 import { harnessNameForProvider, isHarnessProviderType } from '@portal/agentkit/modelBrand'
 import { modelUnreadyMessage } from '@portal/agentkit/modelReadiness'
 import type { AppStore } from './store'
-import { condition, type Agent, type Condition, type EdgeFolderSetSpec, type EdgeFolderSpec, type EdgeFolderStatus, type EdgeServer, type HarnessModel, type HarnessStatus, type Model, type ModelProvider } from './types'
+import { condition, type Agent, type Condition, type EdgeFolderSetSpec, type EdgeFolderSpec, type EdgeFolderStatus, type EdgeServer, type EdgeWorkspaceSetting, type HarnessModel, type HarnessStatus, type Model, type ModelProvider, type Session } from './types'
 
 export const MODEL_PROVIDER_CLAUDE_CODE = 'claude-code'
 export const MODEL_PROVIDER_CODEX = 'codex'
@@ -140,12 +140,31 @@ export interface EdgeFolderCatalog {
   allSpecFolderSets: EdgeFolderSetSpec[]
 }
 
-export function edgeFolderCatalogForAgent(store: AppStore, agent: Agent | undefined): EdgeFolderCatalog | null {
-  const h = agent?.spec.runtime?.harness
-  if (!agent || !isHarnessAgent(agent) || !h?.edgeRef?.name) return null
-  const kind = h.edgeRef.kind || 'LinuxServer'
-  const edge = store.edges.data.find(e => e.metadata.name === h.edgeRef.name && (e.kind || 'LinuxServer') === kind)
-  if (!edge) return null
+export interface WorkspaceLocalProject extends LocalProjectEntry {
+  edgeName: string
+  edgeKind: string
+  key: string
+}
+
+export interface ResolvedSessionLocalProject {
+  key: string
+  projectId: string
+  displayName: string
+  edgeName: string
+  isSet: boolean
+}
+
+export function localProjectGroupKey(edgeName: string, projectId: string): string {
+  return `lp:${edgeName}:${projectId}`
+}
+
+export function edgeNameForAgent(agent: Agent | undefined): string {
+  if (!agent || !isHarnessAgent(agent)) return ''
+  return agent.spec.runtime?.harness?.edgeRef?.name ?? ''
+}
+
+export function edgeFolderCatalogForEdge(edge: EdgeServer): EdgeFolderCatalog {
+  const kind = edge.kind || 'LinuxServer'
   const allSpecFolders = edge.spec.folders ?? []
   const allSpecFolderSets = edge.spec.folderSets ?? []
   const specByID = new Map<string, EdgeFolderSpec>(allSpecFolders.map(f => [f.id, f]))
@@ -209,6 +228,80 @@ export function edgeFolderCatalogForAgent(store: AppStore, agent: Agent | undefi
     projects,
     allSpecFolders,
     allSpecFolderSets,
+  }
+}
+
+export function edgeFolderCatalogForAgent(store: AppStore, agent: Agent | undefined): EdgeFolderCatalog | null {
+  const h = agent?.spec.runtime?.harness
+  if (!agent || !isHarnessAgent(agent) || !h?.edgeRef?.name) return null
+  const kind = h.edgeRef.kind || 'LinuxServer'
+  const edge = store.edges.data.find(e => e.metadata.name === h.edgeRef.name && (e.kind || 'LinuxServer') === kind)
+  if (!edge) return null
+  return edgeFolderCatalogForEdge(edge)
+}
+
+export function localProjectCatalogForEdges(edges: readonly EdgeServer[]): WorkspaceLocalProject[] {
+  const out: WorkspaceLocalProject[] = []
+  for (const edge of edges) {
+    const cat = edgeFolderCatalogForEdge(edge)
+    for (const proj of cat.projects) {
+      out.push({
+        ...proj,
+        edgeName: cat.edgeName,
+        edgeKind: cat.edgeKind,
+        key: localProjectGroupKey(cat.edgeName, proj.id),
+      })
+    }
+  }
+  return out
+}
+
+export function edgeWorkspaceFromSession(session?: Pick<Session, 'settings'> | null): EdgeWorkspaceSetting | null {
+  const raw = (session?.settings as Record<string, unknown> | undefined)?.edgeWorkspace
+  if (!raw || typeof raw !== 'object') return null
+  const ew = raw as Partial<EdgeWorkspaceSetting>
+  const primaryFolderId = typeof ew.primaryFolderId === 'string' ? ew.primaryFolderId.trim() : ''
+  const folderSetId = typeof ew.folderSetId === 'string' ? ew.folderSetId.trim() : ''
+  if (!primaryFolderId && !folderSetId) return null
+  return {
+    primaryFolderId,
+    ...(Array.isArray(ew.additionalFolderIds) && ew.additionalFolderIds.length ? { additionalFolderIds: ew.additionalFolderIds } : {}),
+    ...(folderSetId ? { folderSetId } : {}),
+    ...(ew.mode === 'direct' || ew.mode === 'worktree' ? { mode: ew.mode } : {}),
+    ...(ew.baseRef ? { baseRef: ew.baseRef } : {}),
+    ...(ew.baseRefs && typeof ew.baseRefs === 'object' ? { baseRefs: ew.baseRefs } : {}),
+    ...(ew.reuseWorkspaceKey ? { reuseWorkspaceKey: ew.reuseWorkspaceKey } : {}),
+    ...(ew.externalWorktreePaths && typeof ew.externalWorktreePaths === 'object' ? { externalWorktreePaths: ew.externalWorktreePaths } : {}),
+    ...(ew.worktreeLabel ? { worktreeLabel: ew.worktreeLabel } : {}),
+  }
+}
+
+export function localProjectIdentityForSession(
+  entry: { agentName: string; session: Pick<Session, 'settings'> },
+  agents: readonly Agent[],
+  localProjects: readonly WorkspaceLocalProject[],
+): ResolvedSessionLocalProject | null {
+  const ew = edgeWorkspaceFromSession(entry.session)
+  if (!ew) return null
+  const agentEdge = edgeNameForAgent(agents.find(a => a.metadata.name === entry.agentName))
+  const projectId = ew.folderSetId || ew.primaryFolderId
+  const matchPredicate = (p: WorkspaceLocalProject) =>
+    ew.folderSetId
+      ? p.kind === 'set' && p.id === ew.folderSetId
+      : p.kind === 'folder' && p.primaryFolderId === ew.primaryFolderId
+  const matched = (agentEdge
+    ? localProjects.find(p => p.edgeName === agentEdge && matchPredicate(p))
+    : undefined)
+    ?? localProjects.find(p => matchPredicate(p))
+    ?? localProjects.find(p => p.id === projectId)
+  const resolvedEdge = matched?.edgeName || agentEdge
+  const displayName = matched?.displayName || (ew.folderSetId ? ew.folderSetId : ew.primaryFolderId)
+  return {
+    key: localProjectGroupKey(resolvedEdge, projectId),
+    projectId,
+    displayName,
+    edgeName: resolvedEdge,
+    isSet: Boolean(ew.folderSetId || matched?.kind === 'set'),
   }
 }
 
