@@ -168,7 +168,8 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	// The payment provider's webhook is relayed to metering, which verifies
 	// the provider's signature: there is no caller for kcp to authenticate.
 	server.GenericAPIServer.Handler.FullHandlerChain = metering.WithWebhook(s.billing,
-		withoutAnonymousHTTP2Close(telemetry.WithRequest(s.clientIP, mcp.WithBearer(authentication.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain)))))
+		withoutAnonymousHTTP2Close(telemetry.WithRequest(s.clientIP, mcp.WithBearer(authentication.WithBearer(
+			hosted.withoutOrigin(server.GenericAPIServer.Handler.FullHandlerChain))))))
 	return server.GenericAPIServer.PrepareRun().RunWithContext(ctx)
 }
 

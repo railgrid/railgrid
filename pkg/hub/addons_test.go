@@ -97,6 +97,28 @@ func TestHostedAddonPathsAreLongRunning(t *testing.T) {
 	}
 }
 
+// A hosted add-on's request reaches the chain without the browser's Origin,
+// so that the chain's CORS filter does not mark a response kcp marks too; the
+// hub's own paths keep it.
+func TestHostedAddonRequestsLoseTheOrigin(t *testing.T) {
+	hosted := hostedAddons{prefixes: []string{"/services/ai"}}
+	for path, want := range map[string]string{
+		"/services/ai/clusters/x/apis/ai.railgrid.ai/v1alpha1/modelproviders/openai/test": "",
+		"/services/authentication/config":                                                 "https://console.example",
+	} {
+		var got string
+		handler := hosted.withoutOrigin(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			got = r.Header.Get("Origin")
+		}))
+		r := httptest.NewRequest("POST", path, nil)
+		r.Header.Set("Origin", "https://console.example")
+		handler.ServeHTTP(httptest.NewRecorder(), r)
+		if got != want {
+			t.Errorf("%s: Origin %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestEmbeddedKCPLoopback(t *testing.T) {
 	for _, tc := range []struct {
 		embedded bool

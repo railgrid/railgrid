@@ -174,6 +174,26 @@ func (h hostedAddons) servesHostedAddon(r *http.Request) bool {
 	return false
 }
 
+// withoutOrigin drops the Origin header of a request for a hosted add-on
+// before the handler chain sees it. Such a request is kcp's: a browser asks
+// kcp for the add-on's resource or verb, kcp answers the cross-origin request
+// and forwards it here with the browser's Origin still on it. With embedded
+// kcp this server allows the console's origin too (runRootAPIServer), and
+// would mark the response a second time; a response that carries
+// Access-Control-Allow-Origin twice is refused by the browser. The add-on's
+// own server, where it is not hosted, marks nothing either.
+func (h hostedAddons) withoutOrigin(next http.Handler) http.Handler {
+	if len(h.prefixes) == 0 {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.servesHostedAddon(r) {
+			r.Header.Del("Origin")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // isUnderPath reports whether p is prefix or a path below it, segment by
 // segment, as kcp's front proxy matches its mappings.
 func isUnderPath(p, prefix string) bool {
