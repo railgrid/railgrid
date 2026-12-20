@@ -4,9 +4,19 @@
   add-on element with a strictly scoped publicShare context (no user
   session, no workspace credentials, GET-only /addons/<addon>/* fetch).
 -->
+<script lang="ts">
+const failedRedirectTargets = new Set<string>()
+function markRedirectFailed(key: string): void {
+  if (failedRedirectTargets.size >= 64) {
+    const oldest = failedRedirectTargets.values().next().value
+    if (oldest !== undefined) failedRedirectTargets.delete(oldest)
+  }
+  failedRedirectTargets.add(key)
+}
+</script>
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, Loader2 } from 'lucide-vue-next'
 import type { AddonContext, PublicShareViewerAuth } from '@/addons/addonContext'
 import { coreAddonScript, isOrganizationAddon, loadAddonScript, setAddonsRelease } from '@/addons/addonScript'
@@ -115,6 +125,7 @@ async function mountViewer(): Promise<void> {
   teardown()
   errorMessage.value = ''
   canRetry.value = false
+  forceSwitch.value = false
 
   const addon = addonName.value
   const token = shareToken.value
@@ -148,21 +159,49 @@ async function mountViewer(): Promise<void> {
     if (resolveAbort === resolverController) resolveAbort = null
     if (seq !== mountSeq) return
 
+    auth.syncFromStorage()
+    if (!auth.token) {
+      resolved.viewer.signedIn = false
+    }
     forceSwitch.value = Boolean(resolved.viewer.forceSwitch)
 
     if (resolved.redirectPath) {
-      auth.syncFromStorage()
       await auth.detectAuthMode()
       if (seq !== mountSeq) return
-      const failure = await router.replace(resolved.redirectPath)
-      if (!failure) return
-      if (seq !== mountSeq) return
+      if (!auth.token) {
+        resolved.viewer.signedIn = false
+        forceSwitch.value = true
+      } else {
+        const redirectKey = `${addon}:${token}:${resolved.redirectPath}`
+        if (!failedRedirectTargets.has(redirectKey)) {
+          let redirectFailed = false
+          try {
+            const failure = await router.replace(resolved.redirectPath)
+            if (!failure || isNavigationFailure(failure, NavigationFailureType.cancelled) || router.currentRoute.value.name !== 'public-addon-share') {
+              failedRedirectTargets.delete(redirectKey)
+              return
+            }
+            redirectFailed = true
+          } catch {
+            redirectFailed = true
+          }
+          if (redirectFailed) {
+            markRedirectFailed(redirectKey)
+          }
+          if (seq !== mountSeq) return
+          if (!auth.token) {
+            resolved.viewer.signedIn = false
+            forceSwitch.value = true
+          }
+        }
+      }
     }
 
     viewerAuth.value = {
       signedIn: resolved.viewer.signedIn,
-      displayName: resolved.viewer.displayName,
-      email: resolved.viewer.email,
+      ...(resolved.viewer.signedIn
+        ? { displayName: resolved.viewer.displayName, email: resolved.viewer.email }
+        : {}),
       ...buildPublicShareAuthUrls(route.fullPath || '/', configuredSignupUrl.value, { forceSwitch: forceSwitch.value }),
     }
 
@@ -177,7 +216,6 @@ async function mountViewer(): Promise<void> {
     const el = document.createElement(script.tag) as AddonElement
     el.style.display = 'block'
     el.style.width = '100%'
-    el.style.minHeight = '100vh'
     el.railgridContext = buildContext(abort)
     host.appendChild(el)
     element = el
@@ -238,13 +276,19 @@ onBeforeUnmount(() => {
 <style scoped>
 .public-share-shell {
   min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
   background: var(--color-surface-base, #0a0b12);
   color: var(--color-text-primary, #e9e9f2);
 }
 .public-share-mount {
   min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
+}
+.public-share-mount :deep(> *) {
+  min-height: 100vh;
+  min-height: 100dvh;
 }
 .public-share-state {
   position: fixed;

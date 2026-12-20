@@ -8,7 +8,7 @@ import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import { useRoute, useRouter } from 'vue-router'
-import { SESSION_EXPIRED_EVENT } from '@/auth/session'
+import { SESSION_EXPIRED_EVENT, resetSessionExpired } from '@/auth/session'
 import { setAddonsRelease } from '@/addons/addonScript'
 import { loadConsoleRelease } from '@/lib/api'
 import { useLayoutInsets } from '@/composables/useLayoutInsets'
@@ -90,8 +90,11 @@ watchEffect(() => {
 // `replace`, not `push`, so Back doesn't return to the page that just
 // failed to authenticate.
 function onSessionExpired() {
-  if (isPublicShareRoute.value) return
   const destination = routeContext.destination || route.fullPath
+  if (isPublicShareRoute.value && (!destination || destination.startsWith('/s/'))) {
+    resetSessionExpired()
+    return
+  }
   rememberPortalNext(destination)
   routeContext.invalidate()
   auth.logout()
@@ -150,6 +153,7 @@ watch(
   (cluster) => {
     auth.setClusterName(cluster ?? null)
   },
+  { flush: 'sync' },
 )
 
 // A persisted organization-only selection starts with no activeWorkspace, so

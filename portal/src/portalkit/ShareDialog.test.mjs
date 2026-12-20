@@ -253,6 +253,56 @@ test('loading keeps dialog dismissible while locking selection controls', async 
   }
 })
 
+test('access and reset confirmation panels are mutually exclusive and re-announce', async () => {
+  const vm = await mountShareDialog({
+    selectedAccess: 'public',
+    links: [{
+      id: 'public',
+      label: 'Public link',
+      url: 'https://console.example.com/s/worksuite/tok',
+      resettable: true,
+      resetConfirmMessage: 'Reset this link?',
+    }],
+    accessOptions: [
+      { value: 'public', label: 'Anyone with the link' },
+      {
+        value: 'workspace',
+        label: 'Workspace members',
+        confirm: { title: 'Restrict link', message: 'Revoke public link?', confirmLabel: 'Restrict' },
+      },
+    ],
+  })
+  try {
+    vm.requestResetLink(vm.props.links[0])
+    assert.equal(vm.pendingResetLinkId.value, 'public')
+    await Promise.resolve()
+    assert.equal(vm.liveAnnouncement.value, 'Reset this link? Confirmation required.')
+
+    vm.onSelectOption(vm.props.accessOptions[1])
+    assert.equal(vm.pendingResetLinkId.value, null, 'selecting an access option must clear pending reset confirmation')
+    assert.equal(vm.pendingOptionValue.value, 'workspace')
+    await Promise.resolve()
+    assert.equal(vm.liveAnnouncement.value, 'Revoke public link? Confirmation required.')
+
+    vm.requestResetLink(vm.props.links[0])
+    assert.equal(vm.pendingOptionValue.value, null, 'requesting reset must clear pending access confirmation')
+    assert.equal(vm.pendingResetLinkId.value, 'public')
+    assert.equal(vm.liveAnnouncement.value, '', 'announce() clears before nextTick so repeat opens re-announce')
+    await Promise.resolve()
+    assert.equal(vm.liveAnnouncement.value, 'Reset this link? Confirmation required.')
+
+    // Closing before nextTick flushes must cancel the queued live announcement.
+    vm.requestResetLink(vm.props.links[0]) // toggle off
+    vm.requestResetLink(vm.props.links[0]) // queue announcement
+    vm.props.open = false
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.equal(vm.liveAnnouncement.value, '', 'closing dialog must cancel stale pending live announcement')
+  } finally {
+    vm.stop()
+  }
+})
+
 test('Precision Flat tokens and core version 75 are defined in stylesheets', async () => {
   const [mainCSS, uiCSS] = await Promise.all([
     readFile(path.join(here, '../assets/main.css'), 'utf8'),

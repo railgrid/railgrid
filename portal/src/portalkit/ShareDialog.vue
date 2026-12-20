@@ -70,6 +70,7 @@ const pendingOptionValue = ref<string | null>(null)
 const pendingResetLinkId = ref<string | null>(null)
 const focusedLinkId = ref<string | null>(null)
 const liveAnnouncement = ref('')
+let announceSeq = 0
 const radioGroupRef = ref<HTMLElement | null>(null)
 
 const {
@@ -90,6 +91,7 @@ watch(() => props.open, (isOpen) => {
     pendingOptionValue.value = null
     pendingResetLinkId.value = null
     focusedLinkId.value = null
+    announceSeq++
     liveAnnouncement.value = ''
   }
 })
@@ -127,9 +129,12 @@ function onInputBlur(linkId: string): void {
 }
 
 function announce(message: string): void {
+  const seq = ++announceSeq
   liveAnnouncement.value = ''
   void nextTick(() => {
-    liveAnnouncement.value = message
+    if (seq === announceSeq && props.open) {
+      liveAnnouncement.value = message
+    }
   })
 }
 
@@ -159,13 +164,14 @@ const controlsLocked = computed(() => isBusy.value || props.loading)
 
 function onSelectOption(option: ShareAccessOption): void {
   if (controlsLocked.value) return
+  pendingResetLinkId.value = null
   if (option.value === props.selectedAccess) {
     pendingOptionValue.value = null
     return
   }
   if (option.confirm) {
     pendingOptionValue.value = option.value
-    liveAnnouncement.value = `${option.confirm.message} Confirmation required.`
+    announce(`${option.confirm.message} Confirmation required.`)
     return
   }
   pendingOptionValue.value = null
@@ -186,7 +192,8 @@ function requestResetLink(link: ShareDialogLink): void {
   const next = pendingResetLinkId.value === link.id ? null : link.id
   pendingResetLinkId.value = next
   if (next) {
-    liveAnnouncement.value = `${link.resetConfirmMessage || 'Reset this link?'} Confirmation required.`
+    pendingOptionValue.value = null
+    announce(`${link.resetConfirmMessage || 'Reset this link?'} Confirmation required.`)
   }
 }
 

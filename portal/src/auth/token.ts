@@ -10,6 +10,10 @@ export function authSessionRevision(): number {
   return sessionRevision
 }
 
+export function advanceAuthSessionRevision(): void {
+  sessionRevision++
+}
+
 export function assertAuthSession(revision: number): void {
   if (revision !== sessionRevision) throw new DOMException('The account has changed', 'AbortError')
 }
