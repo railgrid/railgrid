@@ -1539,57 +1539,6 @@ function navigateForFailure(_target: FailureRecoveryTarget): void {
   emit('navigate', { kind: 'agent', name: props.name, tab: 'config' })
 }
 
-// ---- local edge folder workspaces ----------------------------------------------
-const edgeFolderCatalog = computed(() => (harnessBacked.value ? edgeFolderCatalogForAgent(props.store, agent.value) : null))
-const pendingEdgeWorkspace = ref<EdgeWorkspaceSetting | null>(null)
-const edgeWorkspaceInitializedKey = ref('')
-const activeEdgeWorkspace = computed<EdgeWorkspaceSetting | null>(() => {
-  const raw = (chat.value?.session?.settings as Record<string, unknown> | undefined)?.edgeWorkspace
-  if (!raw || typeof raw !== 'object') return null
-  const ew = raw as Partial<EdgeWorkspaceSetting>
-  if (!ew.primaryFolderId && !ew.folderSetId) return null
-  return {
-    primaryFolderId: ew.primaryFolderId ?? '',
-    ...(Array.isArray(ew.additionalFolderIds) && ew.additionalFolderIds.length ? { additionalFolderIds: ew.additionalFolderIds } : {}),
-    ...(ew.folderSetId ? { folderSetId: ew.folderSetId } : {}),
-    ...(ew.mode === 'direct' || ew.mode === 'worktree' ? { mode: ew.mode } : {}),
-    ...(ew.baseRef ? { baseRef: ew.baseRef } : {}),
-    ...(ew.baseRefs && typeof ew.baseRefs === 'object' ? { baseRefs: ew.baseRefs } : {}),
-    ...(ew.reuseWorkspaceKey ? { reuseWorkspaceKey: ew.reuseWorkspaceKey } : {}),
-    ...(ew.externalWorktreePaths && typeof ew.externalWorktreePaths === 'object' ? { externalWorktreePaths: ew.externalWorktreePaths } : {}),
-    ...(ew.worktreeLabel ? { worktreeLabel: ew.worktreeLabel } : {}),
-  }
-})
-const edgeWorkspaceBadgeLabel = computed(() => {
-  const ew = activeEdgeWorkspace.value
-  if (!ew) return ''
-  const setMatch = ew.folderSetId
-    ? edgeFolderCatalog.value?.projects.find(p => p.kind === 'set' && p.id === ew.folderSetId)
-    : undefined
-  const name = setMatch?.displayName || ew.primaryFolderId || ew.folderSetId
-  const extra = !setMatch && ew.additionalFolderIds?.length ? ` (+${ew.additionalFolderIds.length})` : ''
-  const isExt = Boolean(ew.externalWorktreePaths && Object.keys(ew.externalWorktreePaths).length)
-  const mode = isExt ? 'external' : (ew.mode === 'direct' ? 'direct' : 'worktree')
-  return `${name}${extra} · ${mode}`
-})
-const showEdgeWorkspaceTray = computed(() => Boolean(
-  !sessionID.value && !props.sideQuestion && !props.pendingProject && harnessBacked.value && edgeFolderCatalog.value,
-))
-watch([() => props.name, () => sessionID.value, () => props.pendingProject, edgeFolderCatalog], ([agentName, sessID, proj, cat]) => {
-  if (sessID || proj || !cat) return
-  const key = `${props.api.ctx.cluster}:${cat.edgeName}:${agentName}`
-  if (edgeWorkspaceInitializedKey.value === key) return
-  edgeWorkspaceInitializedKey.value = key
-  pendingEdgeWorkspace.value = loadEdgeWorkspaceDefault(props.api.ctx.cluster, cat)
-}, { immediate: true })
-function updatePendingEdgeWorkspace(next: EdgeWorkspaceSetting | null): void {
-  pendingEdgeWorkspace.value = next
-  const cat = edgeFolderCatalog.value
-  if (cat) {
-    saveEdgeWorkspaceDefault(props.api.ctx.cluster, cat.edgeName, next)
-  }
-}
-
 // ---- per-thread visibility ---------------------------------------------------
 
 const defaultDraftVisibility = computed<'private' | 'shared'>(() =>
@@ -2003,6 +1952,57 @@ function handleSideQuestionSelection(quoteText: string): void {
   const clean = quoteText.trim()
   if (!clean || !props.allowBtw || props.sideQuestion || !sessionID.value) return
   emit('side-question-quote', clean)
+}
+
+// ---- local edge folder workspaces ----------------------------------------------
+const edgeFolderCatalog = computed(() => (harnessBacked.value ? edgeFolderCatalogForAgent(props.store, agent.value) : null))
+const pendingEdgeWorkspace = ref<EdgeWorkspaceSetting | null>(null)
+const edgeWorkspaceInitializedKey = ref('')
+const activeEdgeWorkspace = computed<EdgeWorkspaceSetting | null>(() => {
+  const raw = (chat.value?.session?.settings as Record<string, unknown> | undefined)?.edgeWorkspace
+  if (!raw || typeof raw !== 'object') return null
+  const ew = raw as Partial<EdgeWorkspaceSetting>
+  if (!ew.primaryFolderId && !ew.folderSetId) return null
+  return {
+    primaryFolderId: ew.primaryFolderId ?? '',
+    ...(Array.isArray(ew.additionalFolderIds) && ew.additionalFolderIds.length ? { additionalFolderIds: ew.additionalFolderIds } : {}),
+    ...(ew.folderSetId ? { folderSetId: ew.folderSetId } : {}),
+    ...(ew.mode === 'direct' || ew.mode === 'worktree' ? { mode: ew.mode } : {}),
+    ...(ew.baseRef ? { baseRef: ew.baseRef } : {}),
+    ...(ew.baseRefs && typeof ew.baseRefs === 'object' ? { baseRefs: ew.baseRefs } : {}),
+    ...(ew.reuseWorkspaceKey ? { reuseWorkspaceKey: ew.reuseWorkspaceKey } : {}),
+    ...(ew.externalWorktreePaths && typeof ew.externalWorktreePaths === 'object' ? { externalWorktreePaths: ew.externalWorktreePaths } : {}),
+    ...(ew.worktreeLabel ? { worktreeLabel: ew.worktreeLabel } : {}),
+  }
+})
+const edgeWorkspaceBadgeLabel = computed(() => {
+  const ew = activeEdgeWorkspace.value
+  if (!ew) return ''
+  const setMatch = ew.folderSetId
+    ? edgeFolderCatalog.value?.projects.find(p => p.kind === 'set' && p.id === ew.folderSetId)
+    : undefined
+  const name = setMatch?.displayName || ew.primaryFolderId || ew.folderSetId
+  const extra = !setMatch && ew.additionalFolderIds?.length ? ` (+${ew.additionalFolderIds.length})` : ''
+  const isExt = Boolean(ew.externalWorktreePaths && Object.keys(ew.externalWorktreePaths).length)
+  const mode = isExt ? 'external' : (ew.mode === 'direct' ? 'direct' : 'worktree')
+  return `${name}${extra} · ${mode}`
+})
+const showEdgeWorkspaceTray = computed(() => Boolean(
+  !sessionID.value && !props.sideQuestion && !props.pendingProject && harnessBacked.value && edgeFolderCatalog.value,
+))
+watch([() => props.name, () => sessionID.value, () => props.pendingProject, edgeFolderCatalog], ([agentName, sessID, proj, cat]) => {
+  if (sessID || proj || !cat) return
+  const key = `${props.api.ctx.cluster}:${cat.edgeName}:${agentName}`
+  if (edgeWorkspaceInitializedKey.value === key) return
+  edgeWorkspaceInitializedKey.value = key
+  pendingEdgeWorkspace.value = loadEdgeWorkspaceDefault(props.api.ctx.cluster, cat)
+}, { immediate: true })
+function updatePendingEdgeWorkspace(next: EdgeWorkspaceSetting | null): void {
+  pendingEdgeWorkspace.value = next
+  const cat = edgeFolderCatalog.value
+  if (cat) {
+    saveEdgeWorkspaceDefault(props.api.ctx.cluster, cat.edgeName, next)
+  }
 }
 
 async function submitMessage(handoff?: PendingHandoff): Promise<void> {
