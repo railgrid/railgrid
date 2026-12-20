@@ -520,10 +520,11 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 			continue
 		}
 		if err := c.ensure(ctx, binary, permissionLimits{
-			mode:            setting.ResolvePermissionMode(),
-			allowedTools:    setting.AllowedTools,
-			hostAuth:        slices.Contains(setting.HostAuthHarnesses, name),
-			enrolledFolders: enrolledFolders,
+			mode:               setting.ResolvePermissionMode(),
+			allowedTools:       setting.AllowedTools,
+			hostAuth:           slices.Contains(setting.HostAuthHarnesses, name),
+			enrolledFolders:    enrolledFolders,
+			allowedFolderRoots: m.opts.AllowedFolderRoots,
 		}); err != nil {
 			errs = append(errs, fmt.Errorf("harness %s: %w", name, err))
 			reasons[name] = []string{err.Error()}

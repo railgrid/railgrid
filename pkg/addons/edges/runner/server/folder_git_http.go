@@ -58,7 +58,7 @@ func (r *Runner) serveFolderGit(w http.ResponseWriter, request *http.Request, wo
 		writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, "mode must be worktree or direct", nil))
 		return
 	}
-	targetDir, baseCommit, err := r.resolveFolderGitDir(workspaceKey, folderID, mode)
+	targetDir, baseCommit, external, err := r.resolveFolderGitDir(workspaceKey, folderID, mode)
 	if err != nil {
 		writeRunnerError(w, err)
 		return
@@ -70,6 +70,7 @@ func (r *Runner) serveFolderGit(w http.ResponseWriter, request *http.Request, wo
 			writeRunnerError(w, err)
 			return
 		}
+		st.External = external
 		writeJSON(w, http.StatusOK, st)
 	case "diff":
 		relPath := strings.TrimSpace(q.Get("path"))
@@ -88,7 +89,7 @@ func (r *Runner) serveFolderGit(w http.ResponseWriter, request *http.Request, wo
 	}
 }
 
-func (r *Runner) resolveFolderGitDir(workspaceKey, folderID, mode string) (targetDir, baseCommit string, err error) {
+func (r *Runner) resolveFolderGitDir(workspaceKey, folderID, mode string) (targetDir, baseCommit string, external bool, err error) {
 	r.mu.Lock()
 	cfg := r.cfg
 	r.mu.Unlock()
@@ -96,33 +97,45 @@ func (r *Runner) resolveFolderGitDir(workspaceKey, folderID, mode string) (targe
 	if mode == "direct" {
 		ef, ok := cfg.findEnrolledFolder(folderID)
 		if !ok {
-			return "", "", protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("folder %q is not enrolled", folderID), nil)
+			return "", "", false, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("folder %q is not enrolled", folderID), nil)
 		}
 		resolved, err := filepath.EvalSymlinks(ef.Path)
 		if err != nil || resolved != filepath.Clean(ef.Path) {
-			return "", "", protocolError(runner.ErrorForbidden, false, fmt.Sprintf("enrolled folder %q path changed or is unreadable", folderID), nil)
+			return "", "", false, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("enrolled folder %q path changed or is unreadable", folderID), nil)
 		}
-		return resolved, "", nil
+		return resolved, "", false, nil
+	}
+
+	if meta, mErr := readFolderWorkspaceMeta(cfg.StateDir, workspaceKey); mErr == nil {
+		for _, f := range meta.Folders {
+			if f.ID == folderID {
+				baseCommit = f.BaseCommit
+				if f.External {
+					allowedRoots := canonicalAllowedRoots(cfg.AllowedFolderRoots)
+					if len(allowedRoots) == 0 {
+						return "", "", true, protocolError(runner.ErrorForbidden, false, "external git worktrees require --allowed-folder-roots", nil)
+					}
+					resolved, rErr := filepath.EvalSymlinks(f.Workdir)
+					if rErr != nil || !isWithinAllowedRoots(resolved, allowedRoots) {
+						return "", "", true, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree for folder %q is inaccessible or outside allowed roots", folderID), nil)
+					}
+					return resolved, baseCommit, true, nil
+				}
+				break
+			}
+		}
 	}
 
 	// Worktree mode: resolve strictly inside <stateDir>/worktrees/.folder-worktrees/<workspaceKey>/<folderID>.
 	wtDir := filepath.Join(folderWorkspaceBaseDir(cfg.StateDir, workspaceKey), folderID)
 	if err := verifyTaskPath(cfg.StateDir, wtDir); err != nil {
-		return "", "", protocolError(runner.ErrorForbidden, false, "worktree path escaped runner state directory", nil)
+		return "", "", false, protocolError(runner.ErrorForbidden, false, "worktree path escaped runner state directory", nil)
 	}
 	info, statErr := os.Lstat(wtDir)
 	if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return "", "", protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("worktree for folder %q is not available", folderID), nil)
+		return "", "", false, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("worktree for folder %q is not available", folderID), nil)
 	}
-	if meta, mErr := readFolderWorkspaceMeta(cfg.StateDir, workspaceKey); mErr == nil {
-		for _, f := range meta.Folders {
-			if f.ID == folderID {
-				baseCommit = f.BaseCommit
-				break
-			}
-		}
-	}
-	return wtDir, baseCommit, nil
+	return wtDir, baseCommit, false, nil
 }
 
 func validateSafeRelPath(rel string) error {

@@ -1,0 +1,538 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  Check,
+  ChevronDown,
+  Folder,
+  FolderMinus,
+  FolderPlus,
+  GitBranch,
+  GitFork,
+  Layers,
+  Loader2,
+  Monitor,
+  Search,
+} from 'lucide-vue-next'
+import type { EdgeFolderCatalog, LocalProjectEntry } from '../agent-config'
+import type { ApiClient } from '../api'
+import type { AppStore } from '../store'
+import type { EdgeWorkspaceSetting, FolderBranchesResponse, WorktreeSummary } from '../types'
+import LocalProjectModal from './LocalProjectModal.vue'
+
+const props = defineProps<{
+  api: ApiClient
+  store: AppStore
+  agentName: string
+  catalog: EdgeFolderCatalog
+  modelValue: EdgeWorkspaceSetting | null
+  disabled?: boolean
+}>()
+
+const emit = defineEmits<{
+  'update:modelValue': [value: EdgeWorkspaceSetting | null]
+}>()
+
+const trayEl = ref<HTMLElement | null>(null)
+const openMenu = ref<'project' | 'worktree' | 'branches' | null>(null)
+const modalOpen = ref(false)
+const worktreeQuery = ref('')
+
+const worktreesLoading = ref(false)
+const worktreesError = ref('')
+const worktrees = ref<WorktreeSummary[]>([])
+
+const branchesLoading = ref<Record<string, boolean>>({})
+const branchesByFolder = ref<Record<string, FolderBranchesResponse>>({})
+const branchesError = ref('')
+
+const activeProject = computed<LocalProjectEntry | null>(() => {
+  const mv = props.modelValue
+  if (!mv) return null
+  if (mv.folderSetId) {
+    const setMatch = props.catalog.projects.find(p => p.kind === 'set' && p.id === mv.folderSetId)
+    if (setMatch) return setMatch
+  }
+  const singleMatch = props.catalog.projects.find(
+    p => p.kind === 'folder' && p.primaryFolderId === mv.primaryFolderId && !(mv.additionalFolderIds?.length),
+  )
+  if (singleMatch) return singleMatch
+  // Ad-hoc fallback for legacy/direct multi-folder binding
+  const ids = [mv.primaryFolderId, ...(mv.additionalFolderIds ?? [])]
+  const memberFolders = ids.map(id => props.catalog.folders.find(f => f.id === id)).filter((f): f is NonNullable<typeof f> => Boolean(f))
+  if (!memberFolders.length) return null
+  const blocker = memberFolders.find(f => !f.allowDirect)
+  return {
+    id: mv.primaryFolderId,
+    kind: 'folder',
+    displayName: memberFolders[0].displayName?.trim() || mv.primaryFolderId,
+    primaryFolderId: mv.primaryFolderId,
+    additionalFolderIds: mv.additionalFolderIds ?? [],
+    folders: memberFolders,
+    isGitProject: memberFolders.some(f => f.isGitRepo),
+    allowDirectAll: !blocker,
+    ...(blocker ? { directBlockerName: blocker.displayName?.trim() || blocker.id } : {}),
+    defaultMode: !blocker && memberFolders[0].defaultMode === 'direct' ? 'direct' : 'worktree',
+  }
+})
+
+const selectedGitFolders = computed(() => activeProject.value?.folders.filter(f => f.isGitRepo) ?? [])
+
+const isReusingWorktree = computed(() =>
+  Boolean(props.modelValue?.reuseWorkspaceKey || (props.modelValue?.externalWorktreePaths && Object.keys(props.modelValue.externalWorktreePaths).length)),
+)
+
+const showWorktreeControl = computed(() => Boolean(activeProject.value && selectedGitFolders.value.length > 0))
+const showBranchControl = computed(() => showWorktreeControl.value && props.modelValue?.mode !== 'direct' && !isReusingWorktree.value)
+
+const projectLabel = computed(() => {
+  if (!props.catalog.projects.length) return `Connect a local project on ${props.catalog.edgeName}`
+  if (!props.modelValue || !activeProject.value) return 'No Local Project'
+  const extra = props.modelValue.folderSetId ? 0 : (props.modelValue.additionalFolderIds?.length ?? 0)
+  return extra ? `${activeProject.value.displayName} +${extra}` : activeProject.value.displayName
+})
+
+const worktreeLabel = computed(() => {
+  const mv = props.modelValue
+  if (!mv) return 'New Worktree'
+  if (mv.mode === 'direct') return 'Local Checkout'
+  if (isReusingWorktree.value) return mv.worktreeLabel || mv.reuseWorkspaceKey || 'Reused Worktree'
+  return 'New Worktree'
+})
+
+const customBranchCount = computed(() => {
+  let n = 0
+  for (const f of selectedGitFolders.value) {
+    const picked = props.modelValue?.baseRefs?.[f.id] ?? (selectedGitFolders.value.length === 1 ? props.modelValue?.baseRef : undefined)
+    if (picked && picked !== f.currentBranch) n++
+  }
+  return n
+})
+
+const branchLabel = computed(() => {
+  const gitList = selectedGitFolders.value
+  if (gitList.length === 1) {
+    const f = gitList[0]
+    return props.modelValue?.baseRefs?.[f.id] || props.modelValue?.baseRef || f.currentBranch || 'HEAD'
+  }
+  const n = customBranchCount.value
+  return n ? `${n} custom branch${n === 1 ? '' : 'es'}` : 'Configure Branches'
+})
+
+const filteredWorktrees = computed(() => {
+  const q = worktreeQuery.value.trim().toLowerCase()
+  if (!q) return worktrees.value
+  return worktrees.value.filter(w => w.name.toLowerCase().includes(q) || (w.branch ?? '').toLowerCase().includes(q))
+})
+
+function toggleMenu(name: 'project' | 'worktree' | 'branches') {
+  if (props.disabled) return
+  if (openMenu.value === name) {
+    openMenu.value = null
+    return
+  }
+  openMenu.value = name
+  if (name === 'worktree') void loadWorktrees()
+  if (name === 'branches') void loadBranches()
+}
+
+function pickProject(project: LocalProjectEntry) {
+  emit('update:modelValue', {
+    ...(project.kind === 'set' ? { folderSetId: project.id } : {}),
+    primaryFolderId: project.primaryFolderId,
+    ...(project.additionalFolderIds.length ? { additionalFolderIds: [...project.additionalFolderIds] } : {}),
+    mode: project.isGitProject ? project.defaultMode : 'direct',
+  })
+  openMenu.value = null
+}
+
+function clearProject() {
+  emit('update:modelValue', null)
+  openMenu.value = null
+}
+
+function pickMode(mode: 'worktree' | 'direct') {
+  const mv = props.modelValue
+  const proj = activeProject.value
+  if (!mv || !proj) return
+  if (mode === 'direct' && !proj.allowDirectAll) return
+  emit('update:modelValue', {
+    primaryFolderId: mv.primaryFolderId,
+    ...(mv.folderSetId ? { folderSetId: mv.folderSetId } : {}),
+    ...(mv.additionalFolderIds?.length ? { additionalFolderIds: [...mv.additionalFolderIds] } : {}),
+    mode,
+  })
+  openMenu.value = null
+}
+
+function pickWorktree(wt: WorktreeSummary) {
+  const mv = props.modelValue
+  if (!mv || wt.busy) return
+  if (wt.external && wt.externalPaths) {
+    emit('update:modelValue', {
+      primaryFolderId: mv.primaryFolderId,
+      ...(mv.folderSetId ? { folderSetId: mv.folderSetId } : {}),
+      ...(mv.additionalFolderIds?.length ? { additionalFolderIds: [...mv.additionalFolderIds] } : {}),
+      mode: 'worktree',
+      externalWorktreePaths: { ...wt.externalPaths },
+      worktreeLabel: wt.name,
+    })
+  } else if (wt.workspaceKey) {
+    emit('update:modelValue', {
+      primaryFolderId: mv.primaryFolderId,
+      ...(mv.folderSetId ? { folderSetId: mv.folderSetId } : {}),
+      ...(mv.additionalFolderIds?.length ? { additionalFolderIds: [...mv.additionalFolderIds] } : {}),
+      mode: 'worktree',
+      reuseWorkspaceKey: wt.workspaceKey,
+      worktreeLabel: wt.name,
+    })
+  }
+  openMenu.value = null
+}
+
+function pickBranch(folderId: string, branch: string) {
+  const mv = props.modelValue
+  if (!mv) return
+  const nextRefs: Record<string, string> = { ...(mv.baseRefs ?? {}) }
+  const folder = selectedGitFolders.value.find(f => f.id === folderId)
+  if (!branch || (folder && branch === folder.currentBranch)) {
+    delete nextRefs[folderId]
+  } else {
+    nextRefs[folderId] = branch
+  }
+  const hasRefs = Object.keys(nextRefs).length > 0
+  emit('update:modelValue', {
+    primaryFolderId: mv.primaryFolderId,
+    ...(mv.folderSetId ? { folderSetId: mv.folderSetId } : {}),
+    ...(mv.additionalFolderIds?.length ? { additionalFolderIds: [...mv.additionalFolderIds] } : {}),
+    mode: 'worktree',
+    ...(hasRefs ? { baseRefs: nextRefs } : {}),
+  })
+}
+
+async function loadWorktrees() {
+  const mv = props.modelValue
+  if (!mv) return
+  worktreesLoading.value = true
+  worktreesError.value = ''
+  try {
+    const res = await props.api.listAgentEdgeWorktrees(props.agentName, mv.primaryFolderId, mv.additionalFolderIds ?? [])
+    worktrees.value = res.worktrees ?? []
+  } catch (e) {
+    worktreesError.value = e instanceof Error ? e.message : 'Could not list past worktrees.'
+    worktrees.value = []
+  } finally {
+    worktreesLoading.value = false
+  }
+}
+
+async function loadBranches() {
+  branchesError.value = ''
+  await Promise.all(selectedGitFolders.value.map(async f => {
+    if (branchesByFolder.value[f.id]) return
+    branchesLoading.value = { ...branchesLoading.value, [f.id]: true }
+    try {
+      const res = await props.api.listAgentEdgeBranches(props.agentName, f.id)
+      branchesByFolder.value = { ...branchesByFolder.value, [f.id]: res }
+    } catch (e) {
+      branchesError.value = e instanceof Error ? e.message : `Could not load branches for ${f.id}.`
+    } finally {
+      branchesLoading.value = { ...branchesLoading.value, [f.id]: false }
+    }
+  }))
+}
+
+function onCreated(setting: EdgeWorkspaceSetting) {
+  emit('update:modelValue', setting)
+  branchesByFolder.value = {}
+}
+
+function onDocClick(e: MouseEvent) {
+  if (openMenu.value && trayEl.value && !trayEl.value.contains(e.target as Node)) {
+    openMenu.value = null
+  }
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && openMenu.value && !modalOpen.value) {
+    openMenu.value = null
+  }
+}
+
+watch(() => props.modelValue?.primaryFolderId, () => {
+  worktrees.value = []
+  branchesByFolder.value = {}
+})
+
+onMounted(() => {
+  document.addEventListener('mousedown', onDocClick)
+  window.addEventListener('keydown', onKeydown)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', onDocClick)
+  window.removeEventListener('keydown', onKeydown)
+})
+</script>
+
+<template>
+  <div ref="trayEl" class="ew-tray" data-edge-workspace-tray>
+    <div class="ew-tray__controls">
+      <!-- 1. Local Project selector (or 0-projects empty state) -->
+      <div class="ew-tray__slot">
+        <button
+          v-if="!catalog.projects.length"
+          type="button"
+          class="ew-tray__btn ew-tray__btn--connect"
+          :disabled="disabled"
+          @click="modalOpen = true"
+        >
+          <FolderPlus :size="13" aria-hidden="true" />
+          <span>{{ projectLabel }}</span>
+        </button>
+
+        <template v-else>
+          <button
+            type="button"
+            class="ew-tray__btn"
+            :class="{ 'is-open': openMenu === 'project' }"
+            :disabled="disabled"
+            :aria-expanded="openMenu === 'project' ? 'true' : 'false'"
+            data-edge-project-trigger
+            @click="toggleMenu('project')"
+          >
+            <Folder v-if="modelValue" :size="13" aria-hidden="true" />
+            <FolderMinus v-else :size="13" aria-hidden="true" />
+            <span>{{ projectLabel }}</span>
+            <ChevronDown :size="12" aria-hidden="true" />
+          </button>
+
+          <div v-if="openMenu === 'project'" class="ew-tray__menu" role="dialog" aria-label="Choose Local Project">
+            <button
+              v-for="proj in catalog.projects"
+              :key="`${proj.kind}-${proj.id}`"
+              type="button"
+              class="ew-tray__item"
+              :class="{ 'is-selected': activeProject?.kind === proj.kind && activeProject?.id === proj.id }"
+              @click="pickProject(proj)"
+            >
+              <Layers v-if="proj.kind === 'set'" :size="14" class="ew-tray__icon" aria-hidden="true" />
+              <Folder v-else :size="14" class="ew-tray__icon" aria-hidden="true" />
+              <span class="ew-tray__item-text">
+                <span class="ew-tray__item-title">{{ proj.displayName }}</span>
+                <span class="ew-tray__item-sub mono">
+                  {{ proj.folders.map(f => f.id).join(', ') }}
+                  <template v-if="!proj.isGitProject"> · non-git</template>
+                </span>
+              </span>
+              <Check v-if="activeProject?.kind === proj.kind && activeProject?.id === proj.id" :size="14" aria-hidden="true" />
+            </button>
+
+            <div class="ew-tray__divider" />
+            <button type="button" class="ew-tray__item" @click="openMenu = null; modalOpen = true">
+              <FolderPlus :size="14" class="ew-tray__icon" aria-hidden="true" />
+              <span class="ew-tray__item-title">New Local Project…</span>
+            </button>
+
+            <div class="ew-tray__divider" />
+            <button
+              type="button"
+              class="ew-tray__item"
+              :class="{ 'is-selected': !modelValue }"
+              @click="clearProject"
+            >
+              <FolderMinus :size="14" class="ew-tray__icon" aria-hidden="true" />
+              <span class="ew-tray__item-text">
+                <span class="ew-tray__item-title">No Local Project</span>
+                <span class="ew-tray__item-sub">Scratch / App Studio Projects</span>
+              </span>
+              <Check v-if="!modelValue" :size="14" aria-hidden="true" />
+            </button>
+          </div>
+        </template>
+      </div>
+
+      <!-- 2. Checkout / Worktree selector -->
+      <div v-if="showWorktreeControl" class="ew-tray__slot">
+        <button
+          type="button"
+          class="ew-tray__btn"
+          :class="{ 'is-open': openMenu === 'worktree' }"
+          :disabled="disabled"
+          :aria-expanded="openMenu === 'worktree' ? 'true' : 'false'"
+          data-edge-worktree-trigger
+          @click="toggleMenu('worktree')"
+        >
+          <Monitor v-if="modelValue?.mode === 'direct'" :size="13" aria-hidden="true" />
+          <GitFork v-else :size="13" aria-hidden="true" />
+          <span>{{ worktreeLabel }}</span>
+          <ChevronDown :size="12" aria-hidden="true" />
+        </button>
+
+        <div v-if="openMenu === 'worktree'" class="ew-tray__menu ew-tray__menu--wide" role="dialog" aria-label="Choose checkout or worktree">
+          <button
+            type="button"
+            class="ew-tray__item"
+            :class="{ 'is-selected': modelValue?.mode === 'direct' }"
+            :disabled="!activeProject?.allowDirectAll"
+            @click="pickMode('direct')"
+          >
+            <Monitor :size="14" class="ew-tray__icon" aria-hidden="true" />
+            <span class="ew-tray__item-text">
+              <span class="ew-tray__item-title">Local Checkout</span>
+              <span class="ew-tray__item-sub">
+                {{ activeProject?.allowDirectAll
+                  ? `Work directly in ${selectedGitFolders.map(f => `${f.id}/`).join(', ')}`
+                  : `Disabled — ${activeProject?.directBlockerName}/ disallows direct editing` }}
+              </span>
+            </span>
+            <Check v-if="modelValue?.mode === 'direct'" :size="14" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            class="ew-tray__item"
+            :class="{ 'is-selected': modelValue?.mode !== 'direct' && !isReusingWorktree }"
+            @click="pickMode('worktree')"
+          >
+            <GitFork :size="14" class="ew-tray__icon" aria-hidden="true" />
+            <span class="ew-tray__item-text">
+              <span class="ew-tray__item-title">New Worktree</span>
+              <span class="ew-tray__item-sub">Worktree from {{ selectedGitFolders.map(f => `${f.id}/`).join(', ') }}</span>
+            </span>
+            <Check v-if="modelValue?.mode !== 'direct' && !isReusingWorktree" :size="14" aria-hidden="true" />
+          </button>
+
+          <div class="ew-tray__divider" />
+          <div class="ew-tray__search">
+            <Search :size="12" aria-hidden="true" />
+            <input v-model="worktreeQuery" type="text" placeholder="Search past worktrees…" />
+          </div>
+
+          <div v-if="worktreesLoading" class="ew-tray__empty">
+            <Loader2 :size="13" class="k-spin" aria-hidden="true" /> Loading worktrees…
+          </div>
+          <div v-else-if="worktreesError" class="ew-tray__empty">{{ worktreesError }}</div>
+          <div v-else-if="!filteredWorktrees.length" class="ew-tray__empty">No past worktrees found</div>
+          <div v-else class="ew-tray__scroll">
+            <button
+              v-for="wt in filteredWorktrees"
+              :key="wt.path"
+              type="button"
+              class="ew-tray__item ew-tray__item--compact"
+              :class="{ 'is-selected': (wt.workspaceKey && modelValue?.reuseWorkspaceKey === wt.workspaceKey) || (wt.external && modelValue?.externalWorktreePaths?.[activeProject?.primaryFolderId ?? ''] === wt.path) }"
+              :disabled="wt.busy"
+              @click="pickWorktree(wt)"
+            >
+              <span class="ew-tray__item-text">
+                <span class="ew-tray__item-title mono">{{ wt.name }}</span>
+                <span v-if="wt.branch && wt.branch !== wt.name" class="ew-tray__item-sub mono">{{ wt.branch }}</span>
+              </span>
+              <span v-if="wt.busy" class="ew-tray__tag">busy</span>
+              <span v-else-if="wt.external" class="ew-tray__tag ew-tray__tag--ext">external</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <span v-else-if="activeProject && !selectedGitFolders.length" class="ew-tray__static">Local folder (non-git)</span>
+
+      <!-- 3. Branches selector -->
+      <div v-if="showBranchControl" class="ew-tray__slot">
+        <button
+          type="button"
+          class="ew-tray__btn"
+          :class="{ 'is-open': openMenu === 'branches' }"
+          :disabled="disabled"
+          :aria-expanded="openMenu === 'branches' ? 'true' : 'false'"
+          data-edge-branches-trigger
+          @click="toggleMenu('branches')"
+        >
+          <GitBranch :size="13" aria-hidden="true" />
+          <span>{{ branchLabel }}</span>
+        </button>
+
+        <div v-if="openMenu === 'branches'" class="ew-tray__menu ew-tray__menu--wide ew-tray__branches" role="dialog" aria-label="Configure base branches">
+          <div class="ew-tray__branches-head">
+            <strong>Configure Branches</strong>
+            <span>Base ref for new worktree</span>
+          </div>
+          <div v-if="branchesError" class="ew-tray__empty">{{ branchesError }}</div>
+          <label v-for="f in selectedGitFolders" :key="f.id" class="ew-tray__branch-row">
+            <span class="ew-tray__branch-meta mono">
+              <span>{{ f.id }}/</span>
+              <span v-if="branchesLoading[f.id]"><Loader2 :size="11" class="k-spin" aria-hidden="true" /></span>
+            </span>
+            <select
+              class="k-input mono ew-tray__select"
+              :value="modelValue?.baseRefs?.[f.id] || f.currentBranch || ''"
+              @change="pickBranch(f.id, ($event.target as HTMLSelectElement).value)"
+            >
+              <option v-if="f.currentBranch" :value="f.currentBranch">{{ f.currentBranch }} (HEAD)</option>
+              <option
+                v-for="b in (branchesByFolder[f.id]?.branches ?? []).filter(x => x.name !== f.currentBranch)"
+                :key="b.name"
+                :value="b.name"
+              >
+                {{ b.name }}
+              </option>
+            </select>
+          </label>
+          <div class="ew-tray__branches-foot">
+            <button type="button" class="k-btn k-btn--primary" @click="openMenu = null">Done</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Ambient Edge indicator (informational, NOT a switcher) -->
+    <span class="ew-tray__edge mono" :title="`Bound to ${catalog.edgeKind}/${catalog.edgeName}`">
+      <span class="ew-tray__dot" aria-hidden="true" />
+      <span>{{ catalog.edgeName }}</span>
+    </span>
+
+    <LocalProjectModal
+      :open="modalOpen"
+      :api="api"
+      :store="store"
+      :agent-name="agentName"
+      :catalog="catalog"
+      @close="modalOpen = false"
+      @created="onCreated"
+    />
+  </div>
+</template>
+
+<style scoped>
+.ew-tray { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.ew-tray__controls { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; }
+.ew-tray__slot { position: relative; display: inline-flex; align-items: center; }
+.ew-tray__btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 0; border-radius: 999px; background: transparent; color: var(--color-text-secondary); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; max-width: 240px; overflow: hidden; text-overflow: ellipsis; transition: background 120ms ease, color 120ms ease; }
+.ew-tray__btn:hover:not(:disabled), .ew-tray__btn.is-open { background: var(--color-surface-hover); color: var(--color-text-primary); }
+.ew-tray__btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ew-tray__btn--connect { color: var(--color-accent); background: var(--color-accent-subtle); }
+.ew-tray__static { font-size: 12px; color: var(--color-text-muted); padding: 0 8px; }
+.ew-tray__edge { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11px; color: var(--color-text-muted); background: var(--color-surface); border: 1px solid var(--color-border-subtle); white-space: nowrap; }
+.ew-tray__dot { width: 6px; height: 6px; border-radius: 999px; background: var(--color-success); }
+.ew-tray__menu { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 60; min-width: 256px; max-width: min(340px, calc(100vw - 32px)); padding: 5px; border: 1px solid var(--color-border-default); border-radius: 10px; background: var(--color-surface-raised); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28); display: flex; flex-direction: column; gap: 2px; }
+.ew-tray__menu--wide { min-width: 310px; }
+.ew-tray__item { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--color-text-primary); font-size: 12px; text-align: left; cursor: pointer; }
+.ew-tray__item:hover:not(:disabled), .ew-tray__item.is-selected { background: var(--color-surface-hover); }
+.ew-tray__item:disabled { opacity: 0.45; cursor: not-allowed; }
+.ew-tray__item--compact { padding: 5px 8px; }
+.ew-tray__icon { color: var(--color-text-muted); flex: none; }
+.ew-tray__item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ew-tray__item-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ew-tray__item-sub { font-size: 11px; color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ew-tray__divider { height: 1px; background: var(--color-border-subtle); margin: 4px 2px; }
+.ew-tray__search { display: flex; align-items: center; gap: 6px; padding: 0 8px; height: 28px; border: 1px solid var(--color-border-subtle); border-radius: 6px; background: var(--color-surface); margin: 0 2px 2px; color: var(--color-text-muted); }
+.ew-tray__search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--color-text-primary); font-size: 12px; }
+.ew-tray__scroll { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.ew-tray__empty { padding: 10px 8px; font-size: 12px; color: var(--color-text-muted); text-align: center; display: flex; align-items: center; justify-content: center; gap: 6px; }
+.ew-tray__tag { font-size: 10px; font-weight: 600; text-transform: uppercase; padding: 1px 5px; border-radius: 3px; background: var(--color-surface-hover); color: var(--color-text-muted); }
+.ew-tray__tag--ext { color: var(--color-warning); background: color-mix(in srgb, var(--color-warning) 14%, transparent); }
+.ew-tray__branches { padding: 10px; gap: 8px; }
+.ew-tray__branches-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--color-text-secondary); }
+.ew-tray__branch-row { display: flex; flex-direction: column; gap: 3px; }
+.ew-tray__branch-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--color-text-muted); }
+.ew-tray__select { height: 28px; font-size: 12px; }
+.ew-tray__branches-foot { display: flex; justify-content: flex-end; }
+.mono { font-family: var(--font-mono, ui-monospace, monospace); }
+</style>

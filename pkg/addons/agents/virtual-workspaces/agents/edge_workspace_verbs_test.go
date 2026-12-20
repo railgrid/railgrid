@@ -38,11 +38,17 @@ import (
 )
 
 type fakeEdgeWorkspaces struct {
-	statusRes engine.SessionWorkspaceGitStatusResponse
-	statusErr error
-	diffRes   runner.WorkspaceGitDiff
-	diffErr   error
-	deleteErr error
+	statusRes    engine.SessionWorkspaceGitStatusResponse
+	statusErr    error
+	diffRes      runner.WorkspaceGitDiff
+	diffErr      error
+	deleteErr    error
+	browseRes    runner.FolderBrowseResponse
+	browseErr    error
+	branchesRes  runner.FolderBranchesResponse
+	branchesErr  error
+	worktreesRes runner.FolderWorktreesResponse
+	worktreesErr error
 }
 
 func (f *fakeEdgeWorkspaces) SessionWorkspaceGitStatus(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string) (engine.SessionWorkspaceGitStatusResponse, error) {
@@ -55,6 +61,18 @@ func (f *fakeEdgeWorkspaces) SessionWorkspaceGitDiff(context.Context, assistant.
 
 func (f *fakeEdgeWorkspaces) DiscardSessionWorkspace(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string) error {
 	return f.deleteErr
+}
+
+func (f *fakeEdgeWorkspaces) BrowseEdgeFolders(context.Context, string, *agentsv1alpha1.Agent, string) (runner.FolderBrowseResponse, error) {
+	return f.browseRes, f.browseErr
+}
+
+func (f *fakeEdgeWorkspaces) ListEdgeFolderBranches(context.Context, string, *agentsv1alpha1.Agent, string) (runner.FolderBranchesResponse, error) {
+	return f.branchesRes, f.branchesErr
+}
+
+func (f *fakeEdgeWorkspaces) ListEdgeFolderWorkspaces(context.Context, string, *agentsv1alpha1.Agent, string, []string) (runner.FolderWorktreesResponse, error) {
+	return f.worktreesRes, f.worktreesErr
 }
 
 func callEdgeWorkspaceVerb(t *testing.T, svc EdgeWorkspaces, method, tail string) *httptest.ResponseRecorder {
@@ -138,6 +156,57 @@ func TestEdgeWorkspaceVerbs(t *testing.T) {
 		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{statusErr: assistantstore.ErrNotFound}, http.MethodGet, "sess-1/git/status")
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("missing = %d %s, want 404", w.Code, w.Body)
+		}
+	})
+
+	t.Run("discard external refused 400", func(t *testing.T) {
+		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{deleteErr: engine.ErrWorkspaceExternal}, http.MethodDelete, "sess-1")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("delete external = %d %s, want 400", w.Code, w.Body)
+		}
+	})
+
+	t.Run("edge browse", func(t *testing.T) {
+		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{
+			browseRes: runner.FolderBrowseResponse{
+				Roots:   []string{"/repos"},
+				Path:    "/repos",
+				Entries: []runner.BrowseEntry{{Name: "railgrid", Path: "/repos/railgrid", IsGitRepo: true}},
+			},
+		}, http.MethodGet, "_edge/browse?path=/repos")
+		if w.Code != http.StatusOK {
+			t.Fatalf("browse = %d %s", w.Code, w.Body)
+		}
+		var got runner.FolderBrowseResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Entries) != 1 || got.Entries[0].Name != "railgrid" {
+			t.Fatalf("unexpected browse response: %+v", got)
+		}
+	})
+
+	t.Run("edge branches", func(t *testing.T) {
+		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{
+			branchesRes: runner.FolderBranchesResponse{
+				FolderID:      "railgrid",
+				CurrentBranch: "main",
+				Branches:      []runner.FolderBranch{{Name: "main", Current: true}},
+			},
+		}, http.MethodGet, "_edge/branches?folderId=railgrid")
+		if w.Code != http.StatusOK {
+			t.Fatalf("branches = %d %s", w.Code, w.Body)
+		}
+	})
+
+	t.Run("edge worktrees", func(t *testing.T) {
+		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{
+			worktreesRes: runner.FolderWorktreesResponse{
+				Worktrees: []runner.WorktreeSummary{{Name: "ext-wt", Path: "/repos/ext-wt", External: true}},
+			},
+		}, http.MethodGet, "_edge/worktrees?primaryFolderId=railgrid")
+		if w.Code != http.StatusOK {
+			t.Fatalf("worktrees = %d %s", w.Code, w.Body)
 		}
 	})
 }

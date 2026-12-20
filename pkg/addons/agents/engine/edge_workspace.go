@@ -42,11 +42,14 @@ const EdgeWorkspaceSettingKey = "edgeWorkspace"
 
 // EdgeWorkspaceSetting describes the local folder(s) bound to a harness thread.
 type EdgeWorkspaceSetting struct {
-	PrimaryFolderID     string   `json:"primaryFolderId"`
-	AdditionalFolderIDs []string `json:"additionalFolderIds,omitempty"`
-	FolderSetID         string   `json:"folderSetId,omitempty"`
-	Mode                string   `json:"mode,omitempty"` // "worktree" | "direct"
-	BaseRef             string   `json:"baseRef,omitempty"`
+	PrimaryFolderID       string            `json:"primaryFolderId"`
+	AdditionalFolderIDs   []string          `json:"additionalFolderIds,omitempty"`
+	FolderSetID           string            `json:"folderSetId,omitempty"`
+	Mode                  string            `json:"mode,omitempty"` // "worktree" | "direct"
+	BaseRef               string            `json:"baseRef,omitempty"`
+	BaseRefs              map[string]string `json:"baseRefs,omitempty"`
+	ReuseWorkspaceKey     string            `json:"reuseWorkspaceKey,omitempty"`
+	ExternalWorktreePaths map[string]string `json:"externalWorktreePaths,omitempty"`
 }
 
 // EdgeWorkspaceFromSettings extracts session.settings.edgeWorkspace when present and non-empty.
@@ -192,7 +195,8 @@ func resolveEdgeFolderWorkspaceFromObject(edgeName string, obj *unstructured.Uns
 	if mode != string(edgesv1alpha1.EdgeFolderModeWorktree) && mode != string(edgesv1alpha1.EdgeFolderModeDirect) {
 		return nil, "", fmt.Errorf("unsupported folder workspace mode %q (use worktree or direct)", mode)
 	}
-	if mode == string(edgesv1alpha1.EdgeFolderModeDirect) && !primaryStatus.AllowDirect {
+	hasExternal := len(setting.ExternalWorktreePaths) > 0
+	if mode == string(edgesv1alpha1.EdgeFolderModeDirect) && !hasExternal && !primaryStatus.AllowDirect {
 		return nil, "", fmt.Errorf("folder %q on edge %s does not allow direct in-place mode", primaryID, edgeName)
 	}
 
@@ -213,17 +217,39 @@ func resolveEdgeFolderWorkspaceFromObject(edgeName string, obj *unstructured.Uns
 			}
 			return nil, "", fmt.Errorf("additional folder %q is not ready on edge %s: %s", addID, edgeName, reason)
 		}
-		if mode == string(edgesv1alpha1.EdgeFolderModeDirect) && !st.AllowDirect {
+		if mode == string(edgesv1alpha1.EdgeFolderModeDirect) && !hasExternal && !st.AllowDirect {
 			return nil, "", fmt.Errorf("additional folder %q on edge %s does not allow direct in-place mode", addID, edgeName)
 		}
 		cleanAdditional = append(cleanAdditional, addID)
 	}
 
+	var baseRefs map[string]string
+	if len(setting.BaseRefs) > 0 {
+		baseRefs = make(map[string]string, len(setting.BaseRefs))
+		for k, v := range setting.BaseRefs {
+			if tk, tv := strings.TrimSpace(k), strings.TrimSpace(v); tk != "" && tv != "" {
+				baseRefs[tk] = tv
+			}
+		}
+	}
+	var extPaths map[string]string
+	if len(setting.ExternalWorktreePaths) > 0 {
+		extPaths = make(map[string]string, len(setting.ExternalWorktreePaths))
+		for k, v := range setting.ExternalWorktreePaths {
+			if tk, tv := strings.TrimSpace(k), strings.TrimSpace(v); tk != "" && tv != "" {
+				extPaths[tk] = tv
+			}
+		}
+	}
+
 	req := &runner.FolderWorkspaceRequest{
-		PrimaryFolderID:     primaryID,
-		AdditionalFolderIDs: cleanAdditional,
-		Mode:                mode,
-		BaseRef:             strings.TrimSpace(setting.BaseRef),
+		PrimaryFolderID:       primaryID,
+		AdditionalFolderIDs:   cleanAdditional,
+		Mode:                  mode,
+		BaseRef:               strings.TrimSpace(setting.BaseRef),
+		BaseRefs:              baseRefs,
+		ReuseWorkspaceKey:     strings.TrimSpace(setting.ReuseWorkspaceKey),
+		ExternalWorktreePaths: extPaths,
 	}
 
 	label := primaryID
@@ -232,7 +258,11 @@ func resolveEdgeFolderWorkspaceFromObject(edgeName string, obj *unstructured.Uns
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are working directly in local repository workspace(s) on edge %q.\n", edgeName)
-	if mode == string(edgesv1alpha1.EdgeFolderModeWorktree) {
+	if hasExternal {
+		fmt.Fprintf(&b, "- Primary working directory: %s (attached pre-existing external git worktree; treat carefully and do not delete the worktree).\n", label)
+	} else if setting.ReuseWorkspaceKey != "" {
+		fmt.Fprintf(&b, "- Primary working directory: %s (reused managed git worktree %q).\n", label, setting.ReuseWorkspaceKey)
+	} else if mode == string(edgesv1alpha1.EdgeFolderModeWorktree) {
 		fmt.Fprintf(&b, "- Primary working directory: %s (isolated per-thread git worktree; changes stay on a dedicated railgrid/* branch).\n", label)
 	} else {
 		fmt.Fprintf(&b, "- Primary working directory: %s (direct in-place mode; edits modify the live local checkout directly).\n", label)
@@ -255,6 +285,7 @@ func resolveEdgeFolderWorkspaceFromObject(edgeName string, obj *unstructured.Uns
 type SessionWorkspaceGitStatusResponse struct {
 	WorkspaceKey    string                      `json:"workspaceKey"`
 	Mode            string                      `json:"mode"`
+	External        bool                        `json:"external,omitempty"`
 	PrimaryFolderID string                      `json:"primaryFolderId"`
 	Folders         []runner.WorkspaceGitStatus `json:"folders"`
 }
@@ -264,6 +295,9 @@ var ErrWorkspaceNotBound = fmt.Errorf("session is not bound to a local edge fold
 
 // ErrWorkspaceDirectMode refuses destructive worktree removal on direct checkouts.
 var ErrWorkspaceDirectMode = fmt.Errorf("cannot discard a direct in-place folder workspace")
+
+// ErrWorkspaceExternal refuses destructive worktree removal on external git worktrees.
+var ErrWorkspaceExternal = fmt.Errorf("cannot discard an external git worktree")
 
 func (a *Adapter) sessionRunnerClient(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (*runnerclient.Client, agentsv1alpha1.HarnessEdgeRef, error) {
 	if agent == nil || agent.Spec.Runtime.Harness == nil {
@@ -315,18 +349,19 @@ func (a *Adapter) sessionRunnerClient(ctx context.Context, cluster string, agent
 	return rc, h.EdgeRef, nil
 }
 
-func (a *Adapter) sessionWorkspaceCoords(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string) (workspaceKey, mode string, primaryID string, folderIDs []string, err error) {
+func (a *Adapter) sessionWorkspaceCoords(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string) (workspaceKey, mode string, external bool, primaryID string, folderIDs []string, err error) {
 	session, err := a.store.GetSession(ctx, scope, viewer, sessionID)
 	if err != nil {
-		return "", "", "", nil, err
+		return "", "", false, "", nil, err
 	}
 	ew, ok := EdgeWorkspaceFromSettings(session.Settings)
 	if !ok {
-		return "", "", "", nil, ErrWorkspaceNotBound
+		return "", "", false, "", nil, ErrWorkspaceNotBound
 	}
 	if rec, hasRec := EdgeWorkspaceReceiptFromState(session.RuntimeState); hasRec {
 		workspaceKey = rec.WorkspaceKey
 		mode = rec.Mode
+		external = rec.External
 		primaryID = rec.PrimaryFolderID
 		folderIDs = append(folderIDs, rec.PrimaryFolderID)
 		for _, f := range rec.AdditionalFolders {
@@ -335,11 +370,12 @@ func (a *Adapter) sessionWorkspaceCoords(ctx context.Context, scope assistant.Sc
 			}
 		}
 	} else {
-		workspaceKey = ""
+		workspaceKey = ew.ReuseWorkspaceKey
 		mode = ew.Mode
 		if mode == "" {
 			mode = "worktree"
 		}
+		external = len(ew.ExternalWorktreePaths) > 0
 		primaryID = ew.PrimaryFolderID
 		if primaryID != "" {
 			folderIDs = append(folderIDs, primaryID)
@@ -360,12 +396,12 @@ func (a *Adapter) sessionWorkspaceCoords(ctx context.Context, scope assistant.Sc
 			workspaceKey = outer.Harness.TaskID
 		}
 	}
-	return workspaceKey, mode, primaryID, folderIDs, nil
+	return workspaceKey, mode, external, primaryID, folderIDs, nil
 }
 
 // SessionWorkspaceGitStatus reads live git status across all folders bound to sessionID.
 func (a *Adapter) SessionWorkspaceGitStatus(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) (SessionWorkspaceGitStatusResponse, error) {
-	workspaceKey, mode, primaryID, folderIDs, err := a.sessionWorkspaceCoords(ctx, scope, viewer, sessionID)
+	workspaceKey, mode, external, primaryID, folderIDs, err := a.sessionWorkspaceCoords(ctx, scope, viewer, sessionID)
 	if err != nil {
 		return SessionWorkspaceGitStatusResponse{}, err
 	}
@@ -387,6 +423,7 @@ func (a *Adapter) SessionWorkspaceGitStatus(ctx context.Context, scope assistant
 	out := SessionWorkspaceGitStatusResponse{
 		WorkspaceKey:    workspaceKey,
 		Mode:            mode,
+		External:        external,
 		PrimaryFolderID: primaryID,
 		Folders:         make([]runner.WorkspaceGitStatus, 0, len(folderIDs)),
 	}
@@ -405,6 +442,9 @@ func (a *Adapter) SessionWorkspaceGitStatus(ctx context.Context, scope assistant
 		if sErr != nil {
 			return out, sErr
 		}
+		if st.External {
+			out.External = true
+		}
 		out.Folders = append(out.Folders, st)
 	}
 	return out, nil
@@ -412,7 +452,7 @@ func (a *Adapter) SessionWorkspaceGitStatus(ctx context.Context, scope assistant
 
 // SessionWorkspaceGitDiff reads a bounded unified diff for one folder/file of sessionID.
 func (a *Adapter) SessionWorkspaceGitDiff(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath, diffScope string) (runner.WorkspaceGitDiff, error) {
-	workspaceKey, mode, primaryID, folderIDs, err := a.sessionWorkspaceCoords(ctx, scope, viewer, sessionID)
+	workspaceKey, mode, _, primaryID, folderIDs, err := a.sessionWorkspaceCoords(ctx, scope, viewer, sessionID)
 	if err != nil {
 		return runner.WorkspaceGitDiff{}, err
 	}
@@ -439,14 +479,17 @@ func (a *Adapter) SessionWorkspaceGitDiff(ctx context.Context, scope assistant.S
 }
 
 // DiscardSessionWorkspace deletes the managed git worktree(s) for sessionID.
-// Direct in-place workspaces are always refused.
+// Direct in-place workspaces and external git worktrees are always refused.
 func (a *Adapter) DiscardSessionWorkspace(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) error {
-	workspaceKey, mode, _, _, err := a.sessionWorkspaceCoords(ctx, scope, viewer, sessionID)
+	workspaceKey, mode, external, _, _, err := a.sessionWorkspaceCoords(ctx, scope, viewer, sessionID)
 	if err != nil {
 		return err
 	}
 	if mode == "direct" {
 		return ErrWorkspaceDirectMode
+	}
+	if external {
+		return ErrWorkspaceExternal
 	}
 	if workspaceKey == "" {
 		return nil
@@ -456,4 +499,31 @@ func (a *Adapter) DiscardSessionWorkspace(ctx context.Context, scope assistant.S
 		return err
 	}
 	return rc.DeleteFolderWorkspace(ctx, workspaceKey)
+}
+
+// BrowseEdgeFolders lists subdirectories inside --allowed-folder-roots on the agent's edge.
+func (a *Adapter) BrowseEdgeFolders(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, dirPath string) (runner.FolderBrowseResponse, error) {
+	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
+	if err != nil {
+		return runner.FolderBrowseResponse{}, err
+	}
+	return rc.BrowseFolders(ctx, dirPath)
+}
+
+// ListEdgeFolderBranches lists local and remote branches for an enrolled git folder on the agent's edge.
+func (a *Adapter) ListEdgeFolderBranches(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, folderID string) (runner.FolderBranchesResponse, error) {
+	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
+	if err != nil {
+		return runner.FolderBranchesResponse{}, err
+	}
+	return rc.ListFolderBranches(ctx, folderID)
+}
+
+// ListEdgeFolderWorkspaces lists managed and external git worktrees eligible for reuse on the agent's edge.
+func (a *Adapter) ListEdgeFolderWorkspaces(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, primaryFolderID string, additionalFolderIDs []string) (runner.FolderWorktreesResponse, error) {
+	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
+	if err != nil {
+		return runner.FolderWorktreesResponse{}, err
+	}
+	return rc.ListFolderWorkspaces(ctx, primaryFolderID, additionalFolderIDs)
 }

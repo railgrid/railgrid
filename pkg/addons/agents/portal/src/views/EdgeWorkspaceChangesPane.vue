@@ -118,7 +118,7 @@ async function copyText(label: string, value: string | undefined) {
 }
 
 async function discardWorktree() {
-  if (!status.value || status.value.mode === 'direct' || discarding.value) return
+  if (!status.value || status.value.mode === 'direct' || status.value.external || discarding.value) return
   const ok = await confirmDialog({
     title: 'Discard managed git worktree?',
     message: 'Removes this thread’s isolated worktree checkout(s) and discards uncommitted changes inside them. Your main repository checkout is untouched.',
@@ -149,7 +149,7 @@ watch(() => [props.agent, props.sessionId, props.refreshToken], () => {
   <div class="ew-changes" data-edge-workspace-changes>
     <div class="ew-changes__header">
       <div class="ew-changes__meta">
-        <span class="ew-changes__mode">{{ status?.mode || 'worktree' }}</span>
+        <span class="ew-changes__mode">{{ status?.external ? 'external' : (status?.mode || 'worktree') }}</span>
         <span v-if="activeFolder?.branch" class="ew-changes__branch mono">
           <GitBranch :size="12" aria-hidden="true" />
           {{ activeFolder.branch }}
@@ -166,7 +166,7 @@ watch(() => [props.agent, props.sessionId, props.refreshToken], () => {
           <RefreshCw :size="12" :class="{ 'k-spin': loading }" aria-hidden="true" /> Refresh
         </button>
         <button
-          v-if="status && status.mode !== 'direct' && status.workspaceKey"
+          v-if="status && status.mode !== 'direct' && !status.external && status.workspaceKey"
           type="button"
           class="k-btn k-btn--ghost ew-changes__danger"
           :disabled="discarding"

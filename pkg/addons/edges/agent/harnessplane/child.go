@@ -118,18 +118,20 @@ type child struct {
 	// reconcile. They are on the child rather than in childConfig because
 	// spec.harness can change them while the machine runs, and the restart hash
 	// covers them so a change actually takes effect.
-	permissionMode  string
-	allowedTools    []string
-	hostAuth        bool
-	enrolledFolders []server.EnrolledFolder
+	permissionMode     string
+	allowedTools       []string
+	hostAuth           bool
+	enrolledFolders    []server.EnrolledFolder
+	allowedFolderRoots []string
 }
 
 // permissionLimits is the machine's ceiling, passed to each reconcile.
 type permissionLimits struct {
-	mode            string
-	allowedTools    []string
-	hostAuth        bool
-	enrolledFolders []server.EnrolledFolder
+	mode               string
+	allowedTools       []string
+	hostAuth           bool
+	enrolledFolders    []server.EnrolledFolder
+	allowedFolderRoots []string
 }
 
 // observation is the readable part of a capabilities response.
@@ -169,7 +171,7 @@ func (c *child) runnerID() string { return c.cfg.EdgeName + "-" + c.harness }
 // binary is the detected executable, or empty when the harness is enabled but
 // not installed; the caller refuses that case before calling ensure.
 func (c *child) ensure(ctx context.Context, binary string, limits permissionLimits) error {
-	c.permissionMode, c.allowedTools, c.hostAuth, c.enrolledFolders = limits.mode, limits.allowedTools, limits.hostAuth, limits.enrolledFolders
+	c.permissionMode, c.allowedTools, c.hostAuth, c.enrolledFolders, c.allowedFolderRoots = limits.mode, limits.allowedTools, limits.hostAuth, limits.enrolledFolders, limits.allowedFolderRoots
 	uid, gid := c.cfg.Account.chown()
 	for _, dir := range []string{c.stateDir(), c.harnessHome(), c.runnerState()} {
 		if err := safeio.EnsureDir(dir, 0700, uid, gid); err != nil {
@@ -305,8 +307,9 @@ func (c *child) renderConfig() ([]byte, error) {
 		// What this machine has, detected rather than declared: nobody writes
 		// a supervised runner's config, and a caller matching a job to a
 		// machine reads these (see knownToolchains).
-		Toolchains:      detectToolchains(),
-		EnrolledFolders: append([]server.EnrolledFolder(nil), c.enrolledFolders...),
+		Toolchains:         detectToolchains(),
+		EnrolledFolders:    append([]server.EnrolledFolder(nil), c.enrolledFolders...),
+		AllowedFolderRoots: append([]string(nil), c.allowedFolderRoots...),
 		// No repositories: the caller names a clone URL with each attempt and
 		// the runner keeps its own clone under its state directory, so nothing
 		// has to be staged on this host.

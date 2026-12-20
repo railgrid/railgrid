@@ -121,8 +121,12 @@ type Config struct {
 	// by the edge agent against --allowed-folder-roots. Only folders listed
 	// here may be opened via StartRequest.FolderWorkspace.
 	EnrolledFolders []EnrolledFolder `json:"enrolledFolders,omitempty"`
-	Repositories    map[string]RepositoryConfig `json:"repositories,omitempty"`
-	Resources       map[string]ResourceConfig   `json:"resources,omitempty"`
+	// AllowedFolderRoots is the canonicalized fail-closed ceiling propagated
+	// from the edge agent's --allowed-folder-roots flag. It bounds directory
+	// browsing and external git worktree discovery/attachment.
+	AllowedFolderRoots []string                    `json:"allowedFolderRoots,omitempty"`
+	Repositories       map[string]RepositoryConfig `json:"repositories,omitempty"`
+	Resources          map[string]ResourceConfig   `json:"resources,omitempty"`
 }
 
 // EnrolledFolder is one host-validated local directory or git repository

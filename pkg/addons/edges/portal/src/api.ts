@@ -100,3 +100,32 @@ export async function deleteEdge(ctx: EdgesContext, kind: EdgeKind, name: string
 export function isStale(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError'
 }
+
+export interface BrowseEntry {
+  name: string
+  path: string
+  isGitRepo?: boolean
+}
+
+export interface FolderBrowseResponse {
+  roots: string[]
+  path: string
+  parent?: string
+  entries: BrowseEntry[]
+}
+
+export async function browseEdgeFolders(
+  ctx: EdgesContext,
+  kind: EdgeKind,
+  name: string,
+  harnessName: string,
+  dirPath?: string,
+): Promise<FolderBrowseResponse> {
+  const query = new URLSearchParams()
+  if (dirPath && dirPath.trim()) query.set('path', dirPath.trim())
+  const suffix = query.toString() ? `?${query.toString()}` : ''
+  const path = `/clusters/${encodeURIComponent(ctx.cluster)}/${API}/${KINDS[kind].resource}/${encodeURIComponent(name)}/harness/${encodeURIComponent(harnessName)}/runner/v1/folders/browse${suffix}`
+  const response = await ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+  if (!response.ok) throw await failure(response, 'Browsing host folders')
+  return (await response.json()) as FolderBrowseResponse
+}

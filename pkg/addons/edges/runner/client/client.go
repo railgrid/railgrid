@@ -812,3 +812,68 @@ func (c *Client) DeleteFolderWorkspace(ctx context.Context, workspaceKey string)
 	_ = resp.Body.Close()
 	return nil
 }
+
+// BrowseFolders lists subdirectories inside the edge agent's --allowed-folder-roots.
+func (c *Client) BrowseFolders(ctx context.Context, dirPath string) (runner.FolderBrowseResponse, error) {
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.FolderBrowseResponse{}, err
+	}
+	u := base + "/runner/v1/folders/browse"
+	if strings.TrimSpace(dirPath) != "" {
+		u += "?" + url.Values{"path": {strings.TrimSpace(dirPath)}}.Encode()
+	}
+	resp, err := c.do(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return runner.FolderBrowseResponse{}, err
+	}
+	var out runner.FolderBrowseResponse
+	if err := readJSON(resp, &out); err != nil {
+		return runner.FolderBrowseResponse{}, err
+	}
+	return out, nil
+}
+
+// ListFolderBranches lists local and remote git branches for an enrolled folder.
+func (c *Client) ListFolderBranches(ctx context.Context, folderID string) (runner.FolderBranchesResponse, error) {
+	if !identifier.MatchString(folderID) {
+		return runner.FolderBranchesResponse{}, errors.New("runner client: folderID must be a valid identifier")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.FolderBranchesResponse{}, err
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/folders/"+url.PathEscape(folderID)+"/branches", nil)
+	if err != nil {
+		return runner.FolderBranchesResponse{}, err
+	}
+	var out runner.FolderBranchesResponse
+	if err := readJSON(resp, &out); err != nil {
+		return runner.FolderBranchesResponse{}, err
+	}
+	return out, nil
+}
+
+// ListFolderWorkspaces lists managed and external git worktrees eligible for reuse.
+func (c *Client) ListFolderWorkspaces(ctx context.Context, primaryFolderID string, additionalFolderIDs []string) (runner.FolderWorktreesResponse, error) {
+	if !identifier.MatchString(primaryFolderID) {
+		return runner.FolderWorktreesResponse{}, errors.New("runner client: primaryFolderID must be a valid identifier")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.FolderWorktreesResponse{}, err
+	}
+	q := url.Values{"primaryFolderId": {primaryFolderID}}
+	if len(additionalFolderIDs) > 0 {
+		q.Set("additionalFolderIds", strings.Join(additionalFolderIDs, ","))
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/folder-workspaces?"+q.Encode(), nil)
+	if err != nil {
+		return runner.FolderWorktreesResponse{}, err
+	}
+	var out runner.FolderWorktreesResponse
+	if err := readJSON(resp, &out); err != nil {
+		return runner.FolderWorktreesResponse{}, err
+	}
+	return out, nil
+}
