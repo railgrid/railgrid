@@ -1191,9 +1191,8 @@ DEV_EDGE_KIND_CLUSTER ?= railgrid-edge
 DEV_EDGE_KUBECONFIG ?= $(KCP_DATA_DIR)/edge-kind.kubeconfig
 DEV_EDGE_SSHD ?= railgrid-edge-sshd
 DEV_EDGE_SSH_PORT ?= 2222
-DEV_ALLOWED_FOLDER_ROOTS ?= $(shell sed -n 's/^DEV_ALLOWED_FOLDER_ROOTS=//p' .env 2>/dev/null | tail -n1)
 DEV_AGENT = set -a; . ./$(DEV_EDGE_ENV); set +a; exec $(BINDIR)/railgrid-agent \
-	--state-dir=$(KCP_DATA_DIR) --insecure-skip-tls-verify$(if $(DEV_ALLOWED_FOLDER_ROOTS), --allowed-folder-roots=$(DEV_ALLOWED_FOLDER_ROOTS))
+	--state-dir=$(KCP_DATA_DIR) --insecure-skip-tls-verify
 
 .PHONY: dev-edge-create dev-edge-run dev-edge-down
 dev-edge-create: ## Dev loop: create the EDGE (kubernetes, server or macos) as the dev user and write what its agent needs

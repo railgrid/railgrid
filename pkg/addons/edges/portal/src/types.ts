@@ -91,7 +91,6 @@ export interface EdgeObject {
     sshCredentials?: { username?: string }
     harnesses?: HarnessStatus[]
     folders?: EdgeFolderStatus[]
-    allowedFolderRootsConfigured?: boolean
     conditions?: Condition[]
   }
 }

@@ -209,15 +209,8 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 		}
 	}
 	hasExternal := len(req.ExternalWorktreePaths) > 0
-	var allowedRoots []string
-	if hasExternal {
-		allowedRoots = canonicalAllowedRoots(cfg.AllowedFolderRoots)
-		if len(allowedRoots) == 0 {
-			return nil, protocolError(runner.ErrorForbidden, false, "external git worktrees require --allowed-folder-roots to be configured on this agent", nil)
-		}
-		if mode == "direct" {
-			mode = "worktree"
-		}
+	if hasExternal && mode == "direct" {
+		mode = "worktree"
 	}
 	if mode == "worktree" && !hasExternal && !primaryEnrolled.IsGitRepo {
 		return nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("folder %q is not a git repository; worktree mode requires git", primaryEnrolled.ID), nil)
@@ -262,8 +255,8 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 			if rErr != nil {
 				return nil, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("external worktree path for %q is inaccessible: %v", ef.ID, rErr), nil)
 			}
-			if !isWithinAllowedRoots(resolvedExt, allowedRoots) {
-				return nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree path for %q is outside --allowed-folder-roots", ef.ID), nil)
+			if IsBlockedHostPath(resolvedExt) {
+				return nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree path for %q is a system or sensitive directory", ef.ID), nil)
 			}
 			info, stErr := os.Stat(resolvedExt)
 			if stErr != nil || !info.IsDir() {

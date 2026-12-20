@@ -83,9 +83,6 @@ type Options struct {
 	// harness, which connects to kcp itself for its MCP servers. Empty means
 	// the system pool is enough.
 	HubCA []byte
-	// AllowedFolderRoots is the host-side fail-closed ceiling under which
-	// spec.folders entries may be admitted. Empty disables all local folders.
-	AllowedFolderRoots []string
 	// CachePath is where the last OBSERVED setting is remembered, under the
 	// agent's own home. See CachePath.
 	CachePath string
@@ -444,7 +441,7 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	folderSpecs := append([]FolderSpec(nil), m.folderSpecs...)
 	m.mu.Unlock()
 
-	folderStatuses, enrolledFolders := EvaluateFolders(ctx, m.opts.AllowedFolderRoots, m.opts.Account, folderSpecs)
+	folderStatuses, enrolledFolders := EvaluateFolders(ctx, m.opts.Account, folderSpecs)
 	m.mu.Lock()
 	m.folderStatuses = folderStatuses
 	m.enrolledFolders = enrolledFolders
@@ -520,11 +517,10 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 			continue
 		}
 		if err := c.ensure(ctx, binary, permissionLimits{
-			mode:               setting.ResolvePermissionMode(),
-			allowedTools:       setting.AllowedTools,
-			hostAuth:           slices.Contains(setting.HostAuthHarnesses, name),
-			enrolledFolders:    enrolledFolders,
-			allowedFolderRoots: m.opts.AllowedFolderRoots,
+			mode:            setting.ResolvePermissionMode(),
+			allowedTools:    setting.AllowedTools,
+			hostAuth:        slices.Contains(setting.HostAuthHarnesses, name),
+			enrolledFolders: enrolledFolders,
 		}); err != nil {
 			errs = append(errs, fmt.Errorf("harness %s: %w", name, err))
 			reasons[name] = []string{err.Error()}
@@ -669,12 +665,6 @@ func (m *Manager) FolderStatuses() []FolderStatus {
 		return nil
 	}
 	return append([]FolderStatus(nil), m.folderStatuses...)
-}
-
-// AllowedFolderRootsConfigured reports whether this agent has at least one
-// valid --allowed-folder-roots ceiling directory.
-func (m *Manager) AllowedFolderRootsConfigured() bool {
-	return len(m.opts.AllowedFolderRoots) > 0
 }
 
 // Runner returns the loopback port and the bearer of a harness's runner, for

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import folderPickerSource from '@portal/portalkit/FolderPathPickerModal.vue?raw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import appSource from './App.vue?raw'
 import branchesModalSource from './components/ConfigureBranchesModal.vue?raw'
@@ -37,7 +37,6 @@ function makeFixture() {
       ],
     },
     status: {
-      allowedFolderRootsConfigured: true,
       folders: [
         { id: 'railgrid', path: '/repos/railgrid', ready: true, isGitRepo: true, currentBranch: 'main', allowDirect: true, defaultMode: 'direct' },
         { id: 'providers', path: '/repos/providers', ready: true, isGitRepo: true, currentBranch: 'dev', allowDirect: false },
@@ -86,7 +85,6 @@ describe('edge workspace workbench tab', () => {
   it('builds unified Local Projects and enforces all-member allowDirect on sets', () => {
     const { store, agent } = makeFixture()
     const catalog = edgeFolderCatalogForAgent(store, agent)!
-    expect(catalog.allowedFolderRootsConfigured).toBe(true)
     expect(catalog.folders.map(f => f.id)).toEqual(['railgrid', 'providers'])
     expect(catalog.folderSets.map(s => s.id)).toEqual(['valid-set'])
 
@@ -216,7 +214,6 @@ describe('edge workspace workbench tab', () => {
   })
 
   it('uses progressive-disclosure Create/Edit Project flow in LocalProjectModal', () => {
-    const folderPickerSource = readFileSync(new URL('../../../../../portal/src/portalkit/FolderPathPickerModal.vue', import.meta.url), 'utf8')
     expect(localProjectModalSource).toContain('Create Project')
     expect(localProjectModalSource).toContain('Select Folder(s)')
     expect(localProjectModalSource).toContain('Add Folder')

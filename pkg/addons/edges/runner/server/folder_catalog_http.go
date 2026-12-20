@@ -34,43 +34,72 @@ const (
 	maxBranchEntries = 100
 )
 
-func canonicalAllowedRoots(roots []string) []string {
-	var out []string
-	seen := make(map[string]bool, len(roots))
-	for _, root := range roots {
-		root = strings.TrimSpace(root)
-		if root == "" {
-			continue
-		}
-		abs, err := filepath.Abs(root)
-		if err != nil {
-			continue
-		}
-		resolved, err := filepath.EvalSymlinks(abs)
-		if err != nil || resolved == string(filepath.Separator) {
-			continue
-		}
-		info, err := os.Stat(resolved)
-		if err != nil || !info.IsDir() {
-			continue
-		}
-		if !seen[resolved] {
-			seen[resolved] = true
-			out = append(out, resolved)
-		}
-	}
-	return out
+var blockedSystemDirs = []string{ //nolint:gochecknoglobals // immutable host-path policy
+	"/etc",
+	"/proc",
+	"/sys",
+	"/dev",
+	"/boot",
+	"/sbin",
+	"/usr/sbin",
+	"/private/etc",
 }
 
-func isWithinAllowedRoots(resolved string, roots []string) bool {
+var blockedSensitiveComponents = map[string]bool{ //nolint:gochecknoglobals // immutable host-path policy
+	".ssh":   true,
+	".aws":   true,
+	".gnupg": true,
+	".kube":  true,
+}
+
+// IsBlockedHostPath reports whether a canonical host directory path is the
+// filesystem root, a system directory, or inside a sensitive credential
+// directory (.ssh, .aws, .gnupg, .kube).
+func IsBlockedHostPath(resolved string) bool {
 	clean := filepath.Clean(resolved)
 	sep := string(os.PathSeparator)
-	for _, root := range roots {
-		if clean == root || strings.HasPrefix(clean, root+sep) {
+	if clean == sep || clean == "." {
+		return true
+	}
+	for _, sys := range blockedSystemDirs {
+		if clean == sys || strings.HasPrefix(clean, sys+sep) {
+			return true
+		}
+	}
+	for _, part := range strings.Split(clean, sep) {
+		if blockedSensitiveComponents[part] {
 			return true
 		}
 	}
 	return false
+}
+
+func isHiddenBrowseDir(name string) bool {
+	return name == ".git" || blockedSensitiveComponents[name]
+}
+
+func (r *Runner) defaultBrowseRoot() string {
+	candidates := []string{}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		candidates = append(candidates, home)
+	}
+	if strings.TrimSpace(r.cfg.StateDir) != "" {
+		candidates = append(candidates, r.cfg.StateDir)
+	}
+	for _, cand := range candidates {
+		abs, err := filepath.Abs(cand)
+		if err != nil {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err != nil || IsBlockedHostPath(resolved) {
+			continue
+		}
+		if info, sErr := os.Stat(resolved); sErr == nil && info.IsDir() {
+			return resolved
+		}
+	}
+	return ""
 }
 
 func (r *Runner) isWorkspaceBusyLocked(workspaceKey string) bool {
@@ -98,40 +127,15 @@ func (r *Runner) isWorkspaceBusyLocked(workspaceKey string) bool {
 }
 
 func (r *Runner) serveFolderBrowse(w http.ResponseWriter, request *http.Request) {
-	r.mu.Lock()
-	rawRoots := append([]string(nil), r.cfg.AllowedFolderRoots...)
-	r.mu.Unlock()
-
-	roots := canonicalAllowedRoots(rawRoots)
-	if len(roots) == 0 {
-		writeHTTPError(w, http.StatusForbidden, protocolError(runner.ErrorForbidden, false, "local folders are disabled; start railgrid-agent with --allowed-folder-roots", nil))
-		return
-	}
-
+	defaultRoot := r.defaultBrowseRoot()
 	requested := strings.TrimSpace(request.URL.Query().Get("path"))
-	if requested == "" && len(roots) > 1 {
-		entries := make([]runner.BrowseEntry, 0, len(roots))
-		for _, root := range roots {
-			_, gitErr := os.Stat(filepath.Join(root, ".git"))
-			entries = append(entries, runner.BrowseEntry{
-				Name:      filepath.Base(root),
-				Path:      root,
-				IsGitRepo: gitErr == nil,
-			})
-		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
-		writeJSON(w, http.StatusOK, runner.FolderBrowseResponse{
-			Roots:   roots,
-			Path:    "",
-			Parent:  "",
-			Entries: entries,
-		})
-		return
-	}
-
 	target := requested
 	if target == "" {
-		target = roots[0]
+		target = defaultRoot
+	}
+	if target == "" {
+		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorUnavailable, false, "could not determine default home directory to browse", nil))
+		return
 	}
 	abs, err := filepath.Abs(target)
 	if err != nil {
@@ -143,8 +147,8 @@ func (r *Runner) serveFolderBrowse(w http.ResponseWriter, request *http.Request)
 		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("path %q is inaccessible", requested), nil))
 		return
 	}
-	if !isWithinAllowedRoots(resolved, roots) {
-		writeHTTPError(w, http.StatusForbidden, protocolError(runner.ErrorForbidden, false, "path is outside configured --allowed-folder-roots", nil))
+	if IsBlockedHostPath(resolved) {
+		writeHTTPError(w, http.StatusForbidden, protocolError(runner.ErrorForbidden, false, "system and sensitive credential directories cannot be browsed", nil))
 		return
 	}
 	info, err := os.Stat(resolved)
@@ -161,12 +165,12 @@ func (r *Runner) serveFolderBrowse(w http.ResponseWriter, request *http.Request)
 	entries := make([]runner.BrowseEntry, 0, len(dirEntries))
 	for _, de := range dirEntries {
 		name := de.Name()
-		if strings.HasPrefix(name, ".") {
+		if isHiddenBrowseDir(name) {
 			continue
 		}
 		full := filepath.Join(resolved, name)
 		childResolved, rErr := filepath.EvalSymlinks(full)
-		if rErr != nil || !isWithinAllowedRoots(childResolved, roots) {
+		if rErr != nil || IsBlockedHostPath(childResolved) {
 			continue
 		}
 		childInfo, sErr := os.Stat(childResolved)
@@ -186,22 +190,15 @@ func (r *Runner) serveFolderBrowse(w http.ResponseWriter, request *http.Request)
 	sort.Slice(entries, func(i, j int) bool { return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name) })
 
 	parent := ""
-	atRoot := false
-	for _, root := range roots {
-		if resolved == root {
-			atRoot = true
-			break
-		}
-	}
-	if !atRoot {
-		cand := filepath.Dir(resolved)
-		if cand != resolved && isWithinAllowedRoots(cand, roots) {
-			parent = cand
-		}
-	} else if len(roots) > 1 {
-		parent = ""
+	cand := filepath.Dir(resolved)
+	if cand != resolved && !IsBlockedHostPath(cand) {
+		parent = cand
 	}
 
+	var roots []string
+	if defaultRoot != "" {
+		roots = []string{defaultRoot}
+	}
 	writeJSON(w, http.StatusOK, runner.FolderBrowseResponse{
 		Roots:   roots,
 		Path:    resolved,
@@ -427,15 +424,14 @@ func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.
 	sort.Slice(managed, func(i, j int) bool { return managed[i].UpdatedAt > managed[j].UpdatedAt })
 
 	var external []runner.WorktreeSummary
-	allowedRoots := canonicalAllowedRoots(cfg.AllowedFolderRoots)
-	if primaryEnrolled.IsGitRepo && len(allowedRoots) > 0 {
+	if primaryEnrolled.IsGitRepo {
 		primaryClean, _ := filepath.EvalSymlinks(primaryEnrolled.Path)
 		managedRootClean, _ := filepath.EvalSymlinks(wtRoot)
 		if managedRootClean == "" {
 			managedRootClean = filepath.Clean(wtRoot)
 		}
 
-		// Pre-fetch sibling external worktrees inside allowed roots for multi-folder matching.
+		// Pre-fetch sibling external worktrees for multi-folder matching.
 		siblingWorktrees := make(map[string][]gitWorktreeEntry)
 		for _, sid := range additionalIDs {
 			sef, found := cfg.findEnrolledFolder(sid)
@@ -449,7 +445,7 @@ func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.
 			}
 			for _, wt := range wts {
 				wtResolved, rErr := filepath.EvalSymlinks(wt.Path)
-				if rErr != nil || wtResolved == sClean || !isWithinAllowedRoots(wtResolved, allowedRoots) {
+				if rErr != nil || wtResolved == sClean || IsBlockedHostPath(wtResolved) {
 					continue
 				}
 				if strings.HasPrefix(wtResolved, managedRootClean+string(os.PathSeparator)) {
@@ -462,7 +458,7 @@ func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.
 		if primaryWTs, err := listGitWorktrees(request.Context(), primaryEnrolled.Path); err == nil {
 			for _, wt := range primaryWTs {
 				wtResolved, rErr := filepath.EvalSymlinks(wt.Path)
-				if rErr != nil || wtResolved == primaryClean || !isWithinAllowedRoots(wtResolved, allowedRoots) {
+				if rErr != nil || wtResolved == primaryClean || IsBlockedHostPath(wtResolved) {
 					continue
 				}
 				if strings.HasPrefix(wtResolved, managedRootClean+string(os.PathSeparator)) {

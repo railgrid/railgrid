@@ -70,35 +70,27 @@ func callRunnerGET(r *Runner, target string) *httptest.ResponseRecorder {
 
 func TestFolderCatalogBrowseSecurityAndGitDetection(t *testing.T) {
 	tmp := t.TempDir()
-	allowed := filepath.Join(tmp, "allowed")
-	outside := filepath.Join(tmp, "outside")
-	repo := filepath.Join(allowed, "my-repo")
-	plain := filepath.Join(allowed, "plain-dir")
+	home := filepath.Join(tmp, "home")
+	repo := filepath.Join(home, "my-repo")
+	plain := filepath.Join(home, "plain-dir")
+	t.Setenv("HOME", home)
 	initTestRepoWithBranch(t, repo, "main")
 	if err := os.MkdirAll(plain, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(allowed, ".hidden"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(outside, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Symlink escaping allowed root must be filtered out and direct browse denied.
-	if err := os.Symlink(outside, filepath.Join(allowed, "escape")); err != nil {
+	if err := os.Symlink(filepath.Join(home, ".ssh"), filepath.Join(home, "ssh-link")); err != nil {
 		t.Fatal(err)
-	}
-
-	// Fail-closed when AllowedFolderRoots is unset.
-	rClosed := newTestCatalogRunner(Config{Token: "tok", StateDir: filepath.Join(tmp, "s1")})
-	if rec := callRunnerGET(rClosed, "/runner/v1/folders/browse"); rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 fail-closed browse, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	r := newTestCatalogRunner(Config{
-		Token:              "tok",
-		StateDir:           filepath.Join(tmp, "s2"),
-		AllowedFolderRoots: []string{allowed},
+		Token:    "tok",
+		StateDir: filepath.Join(tmp, "s2"),
 	})
 	rec := callRunnerGET(r, "/runner/v1/folders/browse")
 	if rec.Code != http.StatusOK {
@@ -108,22 +100,25 @@ func TestFolderCatalogBrowseSecurityAndGitDetection(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Entries) != 2 {
-		t.Fatalf("expected 2 visible entries (my-repo, plain-dir), got %+v", resp.Entries)
+	// .gemini is visible; .ssh and ssh-link pointing to .ssh are excluded.
+	if len(resp.Entries) != 3 {
+		t.Fatalf("expected 3 visible entries (.gemini, my-repo, plain-dir), got %+v", resp.Entries)
 	}
-	if resp.Entries[0].Name != "my-repo" || !resp.Entries[0].IsGitRepo {
-		t.Fatalf("expected my-repo git entry, got %+v", resp.Entries[0])
+	if resp.Entries[0].Name != ".gemini" {
+		t.Fatalf("expected .gemini entry, got %+v", resp.Entries[0])
 	}
-	if resp.Entries[1].Name != "plain-dir" || resp.Entries[1].IsGitRepo {
-		t.Fatalf("expected plain-dir non-git entry, got %+v", resp.Entries[1])
+	if resp.Entries[1].Name != "my-repo" || !resp.Entries[1].IsGitRepo {
+		t.Fatalf("expected my-repo git entry, got %+v", resp.Entries[1])
+	}
+	if resp.Entries[2].Name != "plain-dir" || resp.Entries[2].IsGitRepo {
+		t.Fatalf("expected plain-dir non-git entry, got %+v", resp.Entries[2])
 	}
 
-	// Direct browse outside root and via symlink escape must be 403.
-	if rec := callRunnerGET(r, "/runner/v1/folders/browse?path="+url.QueryEscape(outside)); rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 outside root, got %d", rec.Code)
-	}
-	if rec := callRunnerGET(r, "/runner/v1/folders/browse?path="+url.QueryEscape(filepath.Join(allowed, "escape"))); rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 symlink escape, got %d", rec.Code)
+	// Direct browse of system or sensitive credential directories must be 403.
+	for _, blocked := range []string{"/", "/etc", filepath.Join(home, ".ssh"), filepath.Join(home, "ssh-link")} {
+		if rec := callRunnerGET(r, "/runner/v1/folders/browse?path="+url.QueryEscape(blocked)); rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for blocked path %q, got %d: %s", blocked, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -155,9 +150,8 @@ func TestFolderBranchesAndBaseRefs(t *testing.T) {
 	_, _ = runFolderGit(t.Context(), repo2, "checkout", "main")
 
 	cfg := Config{
-		Token:              "tok",
-		StateDir:           filepath.Join(tmp, "state"),
-		AllowedFolderRoots: []string{allowed},
+		Token:    "tok",
+		StateDir: filepath.Join(tmp, "state"),
 		EnrolledFolders: []EnrolledFolder{
 			{ID: "repo1", Path: repo1, AllowDirect: false, DefaultMode: "worktree", IsGitRepo: true},
 			{ID: "repo2", Path: repo2, AllowDirect: false, DefaultMode: "worktree", IsGitRepo: true},
@@ -233,9 +227,8 @@ func TestExternalAndManagedWorktreesLifecycle(t *testing.T) {
 	}
 
 	cfg := Config{
-		Token:              "tok",
-		StateDir:           filepath.Join(tmp, "state"),
-		AllowedFolderRoots: []string{allowed},
+		Token:    "tok",
+		StateDir: filepath.Join(tmp, "state"),
 		EnrolledFolders: []EnrolledFolder{
 			// allowDirect=false to confirm external worktrees are still attachable!
 			{ID: "railgrid", Path: repo, AllowDirect: false, DefaultMode: "worktree", IsGitRepo: true},
@@ -266,7 +259,7 @@ func TestExternalAndManagedWorktreesLifecycle(t *testing.T) {
 		},
 	}
 
-	// Listing must include managed (busy=true) + ext-wt (external=true), excluding ext-out outside allowed roots.
+	// Listing must include managed (busy=true) + both external worktrees (ext-wt and ext-out).
 	rec := callRunnerGET(r, "/runner/v1/folder-workspaces?primaryFolderId=railgrid")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list workspaces failed: %d: %s", rec.Code, rec.Body.String())
@@ -275,14 +268,14 @@ func TestExternalAndManagedWorktreesLifecycle(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Worktrees) != 2 {
-		t.Fatalf("expected 2 worktrees (managed + ext-wt), got %+v", list.Worktrees)
+	if len(list.Worktrees) != 3 {
+		t.Fatalf("expected 3 worktrees (managed + 2 external), got %+v", list.Worktrees)
 	}
 	if !list.Worktrees[0].Managed || !list.Worktrees[0].Busy {
 		t.Fatalf("expected busy managed worktree first, got %+v", list.Worktrees[0])
 	}
-	if !list.Worktrees[1].External || list.Worktrees[1].Name != "ext-wt" {
-		t.Fatalf("expected external ext-wt second, got %+v", list.Worktrees[1])
+	if !list.Worktrees[1].External || !list.Worktrees[2].External {
+		t.Fatalf("expected external worktrees after managed, got %+v", list.Worktrees)
 	}
 
 	// Reject fake directory that is not a registered git worktree.

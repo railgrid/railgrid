@@ -241,8 +241,7 @@ const (
 )
 
 // EdgeFolderSpec enrolls a local host folder or git repository on a server edge
-// for ACP harness sessions. Every path is still validated by the edge agent
-// against its host-side --allowed-folder-roots ceiling (fail-closed when unset).
+// for ACP harness sessions. System and sensitive credential directories are rejected.
 type EdgeFolderSpec struct {
 	// ID is the stable identifier for this folder (used in folder sets and thread bindings).
 	// +kubebuilder:validation:MinLength=1

@@ -118,14 +118,10 @@ type Config struct {
 	ParkedAttemptRetentionHours int                         `json:"parkedAttemptRetentionHours,omitempty"`
 	MaxRetainedAttempts         int                         `json:"maxRetainedAttempts,omitempty"`
 	// EnrolledFolders lists local host folders or git repositories validated
-	// by the edge agent against --allowed-folder-roots. Only folders listed
-	// here may be opened via StartRequest.FolderWorkspace.
-	EnrolledFolders []EnrolledFolder `json:"enrolledFolders,omitempty"`
-	// AllowedFolderRoots is the canonicalized fail-closed ceiling propagated
-	// from the edge agent's --allowed-folder-roots flag. It bounds directory
-	// browsing and external git worktree discovery/attachment.
-	AllowedFolderRoots []string                    `json:"allowedFolderRoots,omitempty"`
-	Repositories       map[string]RepositoryConfig `json:"repositories,omitempty"`
+	// by the edge agent. Only folders listed here may be opened via
+	// StartRequest.FolderWorkspace.
+	EnrolledFolders []EnrolledFolder            `json:"enrolledFolders,omitempty"`
+	Repositories    map[string]RepositoryConfig `json:"repositories,omitempty"`
 	Resources          map[string]ResourceConfig   `json:"resources,omitempty"`
 }
 

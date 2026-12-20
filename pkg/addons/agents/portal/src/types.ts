@@ -506,7 +506,6 @@ export type LinuxServer = KObject<
   {
     harnesses?: HarnessStatus[]
     folders?: EdgeFolderStatus[]
-    allowedFolderRootsConfigured?: boolean
     conditions?: Condition[]
   }
 >

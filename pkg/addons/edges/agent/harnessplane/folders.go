@@ -61,34 +61,17 @@ type FolderStatus struct {
 	Reason        string `json:"reason,omitempty"`
 }
 
-// EvaluateFolders validates each requested folder against allowedRoots (the
-// host-side fail-closed ceiling) and probes git metadata for admitted folders.
-// Only folders with Ready==true are returned in the enrolled slice handed to
-// runner.json.
-func EvaluateFolders(ctx context.Context, allowedRoots []string, account RunAsAccount, specs []FolderSpec) ([]FolderStatus, []server.EnrolledFolder) {
+// EvaluateFolders validates each requested folder (rejecting filesystem roots,
+// system directories, and sensitive credential directories) and probes git
+// metadata for admitted folders. Only folders with Ready==true are returned in
+// the enrolled slice handed to runner.json.
+func EvaluateFolders(ctx context.Context, account RunAsAccount, specs []FolderSpec) ([]FolderStatus, []server.EnrolledFolder) {
 	if len(specs) == 0 {
 		return nil, nil
 	}
 	checkUID, checkGID := account.chown()
 	if account.Inherited() {
 		checkUID, checkGID = os.Geteuid(), os.Getegid()
-	}
-
-	// Canonicalize allowed roots once.
-	canonicalRoots := make([]string, 0, len(allowedRoots))
-	for _, root := range allowedRoots {
-		if root = strings.TrimSpace(root); root == "" {
-			continue
-		}
-		abs, err := filepath.Abs(root)
-		if err != nil {
-			continue
-		}
-		resolved, err := filepath.EvalSymlinks(abs)
-		if err != nil || resolved == string(filepath.Separator) {
-			continue
-		}
-		canonicalRoots = append(canonicalRoots, resolved)
 	}
 
 	statuses := make([]FolderStatus, 0, len(specs))
@@ -128,11 +111,6 @@ func EvaluateFolders(ctx context.Context, allowedRoots []string, account RunAsAc
 			statuses = append(statuses, st)
 			continue
 		}
-		if len(canonicalRoots) == 0 {
-			st.Reason = "local folders disabled on this edge: start railgrid-agent with --allowed-folder-roots"
-			statuses = append(statuses, st)
-			continue
-		}
 		if st.Path == "" || !filepath.IsAbs(st.Path) || strings.ContainsRune(st.Path, 0) {
 			st.Reason = "folder path must be an absolute path"
 			statuses = append(statuses, st)
@@ -144,8 +122,8 @@ func EvaluateFolders(ctx context.Context, allowedRoots []string, account RunAsAc
 			statuses = append(statuses, st)
 			continue
 		}
-		if !withinAnyRoot(resolved, canonicalRoots) {
-			st.Reason = "path is outside the edge agent's --allowed-folder-roots"
+		if server.IsBlockedHostPath(resolved) {
+			st.Reason = "path is a system or sensitive credential directory and cannot be enrolled"
 			statuses = append(statuses, st)
 			continue
 		}
@@ -189,23 +167,6 @@ func EvaluateFolders(ctx context.Context, allowedRoots []string, account RunAsAc
 		})
 	}
 	return statuses, enrolled
-}
-
-// withinAnyRoot reports whether canonical target equals or lies strictly under
-// at least one canonical root without prefix-matching siblings (/repo vs /repo2).
-func withinAnyRoot(target string, roots []string) bool {
-	cleanTarget := filepath.Clean(target)
-	for _, root := range roots {
-		cleanRoot := filepath.Clean(root)
-		rel, err := filepath.Rel(cleanRoot, cleanTarget)
-		if err != nil {
-			continue
-		}
-		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)) {
-			return true
-		}
-	}
-	return false
 }
 
 func probeGitMetadata(ctx context.Context, dir string) (isGit bool, currentBranch, defaultBranch string) {

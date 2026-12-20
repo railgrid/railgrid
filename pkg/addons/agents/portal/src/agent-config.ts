@@ -132,7 +132,6 @@ export interface LocalProjectEntry {
 export interface EdgeFolderCatalog {
   edgeName: string
   edgeKind: string
-  allowedFolderRootsConfigured: boolean
   folders: ReadyEdgeFolder[]
   folderSets: EdgeFolderSetSpec[]
   projects: LocalProjectEntry[]
@@ -222,7 +221,6 @@ export function edgeFolderCatalogForEdge(edge: EdgeServer): EdgeFolderCatalog {
   return {
     edgeName: edge.metadata.name,
     edgeKind: kind,
-    allowedFolderRootsConfigured: Boolean(edge.status?.allowedFolderRootsConfigured),
     folders: readyFolders,
     folderSets: validSets,
     projects,
