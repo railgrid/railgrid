@@ -476,7 +476,7 @@ onBeforeUnmount(() => {
             </select>
           </label>
           <div class="ew-tray__branches-foot">
-            <button type="button" class="k-btn k-btn--primary" @click="openMenu = null">Done</button>
+            <button type="button" class="k-btn k-btn--primary k-btn--sm" @click="openMenu = null">Done</button>
           </div>
         </div>
       </div>
@@ -528,11 +528,11 @@ onBeforeUnmount(() => {
 .ew-tray__empty { padding: 10px 8px; font-size: 12px; color: var(--color-text-muted); text-align: center; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .ew-tray__tag { font-size: 10px; font-weight: 600; text-transform: uppercase; padding: 1px 5px; border-radius: 3px; background: var(--color-surface-hover); color: var(--color-text-muted); }
 .ew-tray__tag--ext { color: var(--color-warning); background: color-mix(in srgb, var(--color-warning) 14%, transparent); }
-.ew-tray__branches { padding: 10px; gap: 8px; }
-.ew-tray__branches-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--color-text-secondary); }
+.ew-tray__branches { padding: 12px; gap: 10px; }
+.ew-tray__branches-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--color-text-secondary); }
 .ew-tray__branch-row { display: flex; flex-direction: column; gap: 3px; }
 .ew-tray__branch-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--color-text-muted); }
-.ew-tray__select { height: 28px; font-size: 12px; }
+.ew-tray__select { height: auto; min-height: 32px; padding: 5px 10px; font-size: 12px; line-height: 1.4; }
 .ew-tray__branches-foot { display: flex; justify-content: flex-end; }
 .mono { font-family: var(--font-mono, ui-monospace, monospace); }
 </style>

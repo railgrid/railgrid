@@ -365,7 +365,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .lp-browser__bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--color-border-subtle); background: var(--color-surface-overlay, var(--color-surface-hover)); }
 .lp-browser__up { height: 26px; width: 26px; padding: 0; flex: none; }
 .lp-browser__path { flex: 1; min-width: 0; font-size: 12px; color: var(--color-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lp-browser__use { height: 26px; font-size: 12px; flex: none; }
+.lp-browser__use { height: 26px; padding: 0 8px; font-size: 12px; flex: none; }
 .lp-browser__list { list-style: none; margin: 0; padding: 4px; max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .lp-browser__row { display: flex; align-items: center; gap: 6px; }
 .lp-browser__nav { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; padding: 6px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--color-text-primary); font-size: 12px; cursor: pointer; text-align: left; }
@@ -373,7 +373,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .lp-browser__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lp-git-icon { color: var(--color-accent); flex: none; }
 .lp-tag { font-size: 11px; padding: 1px 5px; border-radius: 3px; background: var(--color-accent-subtle); color: var(--color-accent); font-family: var(--font-mono, ui-monospace, monospace); }
-.lp-browser__add { height: 26px; font-size: 12px; flex: none; }
+.lp-browser__add { height: 26px; padding: 0 8px; font-size: 12px; flex: none; }
 .lp-browser__empty { padding: 16px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; color: var(--color-text-muted); }
 .lp-manual { display: flex; gap: 6px; align-items: center; }
 .lp-manual__input { flex: 1; min-width: 0; }
@@ -382,7 +382,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .lp-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--color-text-muted); }
 .lp-dir-card { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--color-border-subtle); border-radius: 6px; background: var(--color-surface); }
 .lp-dir-card__head { display: flex; align-items: center; gap: 8px; }
-.lp-dir-card__name { flex: 1; min-width: 0; height: 28px; }
+.lp-dir-card__name { flex: 1; min-width: 0; height: auto; min-height: 30px; padding: 4px 8px; font-size: 12px; line-height: 1.4; }
 .lp-dir-card__slug { font-size: 11px; color: var(--color-text-muted); flex: none; }
 .lp-dir-card__path { font-size: 11px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
 .lp-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--color-text-primary); cursor: pointer; }
