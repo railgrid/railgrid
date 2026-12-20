@@ -20,10 +20,12 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,6 +46,9 @@ const (
 	// ReasonInitRunning and ReasonInitFailed: the init Job.
 	ReasonInitRunning = "InitRunning"
 	ReasonInitFailed  = "InitFailed"
+	// ReasonWaitingForHub: init has to run, or to run again, and the hub's
+	// workload is rolling out or not ready. No Job is started until it is.
+	ReasonWaitingForHub = "WaitingForHub"
 	// ReasonKubeconfigNotWritten: the init Job succeeded and the server's
 	// kubeconfig Secret is empty all the same; init is run again.
 	ReasonKubeconfigNotWritten = "KubeconfigNotWritten"
@@ -59,6 +64,17 @@ const (
 	adminKubeconfigDir = "/etc/railgrid/admin"
 	// kubeconfigFile is the file a kubeconfig Secret's key is mounted as.
 	kubeconfigFile = "kubeconfig"
+
+	// initRetryInterval is how long a failed init Job is left to be read
+	// before it is run again. The Job itself makes one attempt, so this is
+	// the only pace init is retried at.
+	initRetryInterval = time.Minute
+	// initDeadline ends an init that does not: a pod that never starts, an
+	// init that waits for something that never comes. It fails the Job, and
+	// the Job is run again like any failed one. An init that does not end
+	// would also keep the hub from taking in the add-ons that wait to be
+	// hosted (package hub).
+	initDeadline = 10 * time.Minute
 )
 
 // serviceURL is where kcp reaches the add-on's server: spec.url when the
@@ -82,6 +98,17 @@ func serviceURL(addon *operatorv1alpha1.PlatformAddon, entry catalog.Entry) stri
 // status.initHash and the kubeconfig is there, nothing runs. A changed hash
 // runs a new Job, and until that succeeds the step is not satisfied, which
 // keeps the server's Deployment as it is.
+//
+// A Job is started only against a hub that is rolled out and ready
+// (placement.hubWaiting), the first time and after a failure alike. The hub
+// is what creates the add-on's workspace and serves what init reads there,
+// and with embedded kcp it is kcp: a restart takes kcp away and gives its
+// admin a new token, so an init started during one fails on a refused
+// connection or, with the token it mounted, on Unauthorized. That is also
+// why the Job makes one attempt and the retries are made here: the Job
+// controller would start the next pod whatever the hub is doing. A Job that
+// is running when the hub goes is left to end; if it fails, it is run again
+// once the hub is back.
 func (r *Reconciler) reconcileInit(ctx context.Context, p *pass) (step, error) {
 	const condition = operatorv1alpha1.PlatformAddonConditionInitialized
 	addon, entry := p.addon, p.entry
@@ -130,6 +157,21 @@ func (r *Reconciler) reconcileInit(ctx context.Context, p *pass) (step, error) {
 		return step{}, err
 	}
 
+	// An init that is to run is given the admin kubeconfig the API server
+	// has now: the one of the hub's last start would be refused, and the
+	// cache may still hold it when the hub is first seen ready.
+	if addon.Status.InitHash != hash {
+		fresh, err := readAdminKubeconfig(ctx, r.apiReader, p.platform)
+		if err != nil {
+			return step{}, err
+		}
+		if len(fresh) == 0 {
+			return p.unsatisfied(condition, ReasonPlatformNotReady, noAdminKubeconfig(p.platform)), nil
+		}
+		if adminKubeconfig, _, _, err = workspaceKubeconfig(fresh, entry.Workspace()); err != nil {
+			return p.unsatisfied(condition, ReasonAdminKubeconfigInvalid, err.Error()), nil
+		}
+	}
 	if err := r.applyInitPrerequisites(ctx, addon, adminKubeconfig); err != nil {
 		return step{}, err
 	}
@@ -158,7 +200,10 @@ func (r *Reconciler) reconcileInit(ctx context.Context, p *pass) (step, error) {
 		return initialized(), nil
 	}
 
-	outcome, err := r.jobs().Run(ctx, addon, jobLabels(addon, componentInit), job, true)
+	runner := r.jobs()
+	runner.RetryInterval = initRetryInterval
+	runner.Hold = p.placement.hubWaiting != ""
+	outcome, err := runner.Run(ctx, addon, jobLabels(addon, componentInit), job, true)
 	if err != nil {
 		return step{}, err
 	}
@@ -182,9 +227,38 @@ func (r *Reconciler) reconcileInit(ctx context.Context, p *pass) (step, error) {
 		s := p.unsatisfied(condition, ReasonInitFailed, outcome.Message+rerun)
 		s.after = outcome.After
 		return s, nil
+	case jobrunner.Held:
+		// The hub's workload is watched: its rollout ending makes the pass
+		// that starts the Job.
+		message := fmt.Sprintf("init runs once the hub of Platform %s is rolled out and ready: %s", p.platform.Name, p.placement.hubWaiting)
+		if outcome.Message != "" {
+			message = fmt.Sprintf("%s. It is run again once the hub of Platform %s is rolled out and ready: %s", outcome.Message, p.platform.Name, p.placement.hubWaiting)
+		}
+		return p.unsatisfied(condition, ReasonWaitingForHub, message+rerun), nil
 	default:
 		return p.unsatisfied(condition, ReasonInitRunning, outcome.Message+rerun), nil
 	}
+}
+
+// readAdminKubeconfig is kcp's admin kubeconfig, read through reader from the
+// Secret the Platform names. Empty, with no error, when the Secret or its
+// key is not there yet. The requirements step reads it from the cache; init
+// reads it from the API server, because with embedded kcp the hub writes it
+// on every start with the token kcp made for that start, and the cache may
+// still hold the one before.
+func readAdminKubeconfig(ctx context.Context, reader client.Reader, platform *operatorv1alpha1.Platform) ([]byte, error) {
+	ref := platform.Status.KCP.AdminKubeconfigSecretRef
+	secret := &corev1.Secret{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: ref.Name}, secret); err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("reading kcp's admin kubeconfig from Secret %s: %w", ref.Name, err)
+	}
+	return secret.Data[ref.Key], nil
+}
+
+// noAdminKubeconfig is the message of a step that has no admin kubeconfig.
+func noAdminKubeconfig(platform *operatorv1alpha1.Platform) string {
+	ref := platform.Status.KCP.AdminKubeconfigSecretRef
+	return fmt.Sprintf("Secret %s has no kcp admin kubeconfig under %q yet", ref.Name, ref.Key)
 }
 
 // applyInitPrerequisites keeps what the init Job's pod needs before it
@@ -267,7 +341,10 @@ func initJob(addon *operatorv1alpha1.PlatformAddon, hash, image string, args []s
 			Labels:    labels,
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit: ptr.To[int32](jobrunner.BackoffLimit),
+			// One attempt: the controller makes the next one, and only
+			// against a hub that is ready (reconcileInit).
+			BackoffLimit:          ptr.To[int32](0),
+			ActiveDeadlineSeconds: ptr.To(int64(initDeadline / time.Second)),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{

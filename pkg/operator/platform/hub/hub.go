@@ -26,7 +26,8 @@ limitations under the License.
 // workload it writes is a function of the Platform, the Secrets it mounts and
 // the PlatformAddons that name the Platform, with the Gateways of the
 // RuntimeClusters they run on, and of nothing else: the same inputs give the
-// same pod, and a changed one rolls it.
+// same pod, and a changed one rolls it. When it takes in an add-on it is to
+// host also depends on the add-ons' init Jobs (Hosted add-ons, below).
 //
 // The console frames the applications those Gateways serve (an App Studio
 // preview), so each RuntimeCluster's spec.gateway.appBaseDomain becomes a
@@ -98,6 +99,18 @@ limitations under the License.
 // those of the PlatformAddons whose spec.platformRef is this Platform, so
 // creating or deleting one restarts the hub.
 //
+// # Hosted add-ons
+//
+// The hub runs the add-ons that are placed in it (spec.placement Hub of a
+// PlatformAddon) from the HostedAddon ConfigMap each one's controller writes
+// once the add-on is initialized, and every one it takes in or whose
+// ConfigMap changes rolls the hub. An add-on that is new to the hub is taken
+// in only while no init of the Platform's add-ons is in flight
+// (initsInFlight): a rollout under an init that runs would fail it, with
+// embedded kcp by taking kcp away, and the add-ons that initialize together
+// are rolled out together, once. The Ready message names the ones that
+// wait. A hosted add-on whose ConfigMap changes, or goes, is not held back.
+//
 // # The console
 //
 // The hub has two listeners. resources.HubPort is the virtual workspaces,
@@ -133,6 +146,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -186,20 +200,28 @@ const (
 // reconciler is the hub sub-reconciler.
 type reconciler struct {
 	deps platform.Dependencies
+	// now is the clock initSettle is timed with.
+	now func() time.Time
 }
 
 // New returns the hub sub-reconciler.
 func New(deps platform.Dependencies) platform.SubReconciler {
-	return &reconciler{deps: deps}
+	return &reconciler{deps: deps, now: time.Now}
 }
 
 // Setup has a PlatformAddon reconcile the Platform it names: the hub's
 // --core-addons is the list of them. Only a PlatformAddon that appears,
-// goes, or has its spec changed matters; its status does not.
+// goes, or has its spec changed matters, and of its status only the init it
+// records.
 func (r *reconciler) Setup(mgr ctrl.Manager, b *builder.Builder) error {
 	b.Watches(&operatorv1alpha1.PlatformAddon{},
 		handler.EnqueueRequestsFromMapFunc(platformOfAddon),
-		builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+		builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, initRecorded)))
+	// The hub takes in a newly hosted add-on once no init of the Platform's
+	// add-ons is in flight: an init Job that ends reconciles the Platform.
+	b.Watches(&batchv1.Job{},
+		handler.EnqueueRequestsFromMapFunc(platformOfInitJob),
+		builder.WithPredicates(initJobs))
 	// An add-on the hub hosts describes what it needs of the hub's pod in a
 	// ConfigMap the add-on controller keeps.
 	b.Watches(&corev1.ConfigMap{},
@@ -459,6 +481,24 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 	if err != nil {
 		return platform.Result{}, err
 	}
+	// One that is new to the hub waits while an add-on's init is in flight.
+	var settle time.Duration
+	if len(requested) > 0 {
+		inFlight, recheck, err := r.initsInFlight(ctx, p)
+		if err != nil {
+			return platform.Result{}, err
+		}
+		if len(inFlight) > 0 {
+			hostedNow, err := r.hostedNow(ctx, p)
+			if err != nil {
+				return platform.Result{}, err
+			}
+			var held string
+			if requested, held = holdNew(requested, hostedNow, inFlight); held != "" {
+				hostedNotes, settle = append(hostedNotes, held), recheck
+			}
+		}
+	}
 	if len(requested) > 0 {
 		base := podTemplate(p, in, nil, corev1.PodTemplateSpec{})
 		var notes []string
@@ -505,7 +545,7 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 		waiting = deploymentWaiting(deployment)
 	}
 	if waiting != "" {
-		return platform.NotReady(ReasonHubNotAvailable, waiting), nil
+		return platform.NotReady(ReasonHubNotAvailable, waiting).After(settle), nil
 	}
 
 	if in.embedded {
@@ -522,7 +562,13 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 	ready.Message = strings.Join(slices.DeleteFunc(append([]string{message}, hostedNotes...), func(s string) bool { return s == "" }), "; ")
 	// A certificate is issued again by the first pass after it is due, and
 	// nothing in the cluster changes at that moment to cause one.
-	return ready.After(max(time.Until(renewAt), time.Minute)), nil
+	after := max(time.Until(renewAt), time.Minute)
+	// An init that its add-on does not record stops holding add-ons back
+	// when initSettle has passed, and nothing in the cluster changes then.
+	if settle > 0 {
+		after = min(after, settle)
+	}
+	return ready.After(after), nil
 }
 
 // hostOf is the host of a public address of the spec, without its port.

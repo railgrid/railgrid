@@ -21,10 +21,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
+	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -149,5 +156,233 @@ func TestHubWithoutHostedAddons(t *testing.T) {
 	assertNoArg(t, hubArgs(t, template), "--hosted-addons", "--hosted-addon-kubeconfig", "--addon-kcp-client-ca-file")
 	if _, ok := template.Annotations[resources.AnnotationHostedAddons]; ok {
 		t.Error("the template names hosted add-ons")
+	}
+}
+
+// hostedPlatformAddon is a PlatformAddon placed in the hub. initHash, when
+// set, is the init its controller recorded.
+func hostedPlatformAddon(addonName, initHash string) *operatorv1alpha1.PlatformAddon {
+	a := addon(addonName, name)
+	a.UID = types.UID(addonName + "-uid")
+	a.Spec.Placement = operatorv1alpha1.PlacementHub
+	a.Status.InitHash = initHash
+	return a
+}
+
+// initJob is the init Job the add-on controller made for the add-on's
+// inputs that hash to hash, running.
+func initJob(a *operatorv1alpha1.PlatformAddon, hash string) *batchv1.Job {
+	return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Namespace: namespace, Name: resources.AddonInitJobName(a, hash),
+		Labels: map[string]string{
+			resources.LabelComponent: resources.ComponentAddonInit,
+			resources.LabelPlatform:  name,
+			resources.LabelAddon:     a.Name,
+		},
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: operatorv1alpha1.SchemeGroupVersion.String(), Kind: "PlatformAddon", Name: a.Name, UID: a.UID, Controller: ptr.To(true),
+		}},
+	}}
+}
+
+// ended is the status of a Job that ended at at, as the Job controller
+// writes it.
+func ended(conditionType batchv1.JobConditionType, at time.Time) batchv1.JobStatus {
+	return batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: conditionType, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(at)}}}
+}
+
+// end ends a Job of the cluster.
+func (h *harness) end(job *batchv1.Job, conditionType batchv1.JobConditionType, at time.Time) {
+	h.t.Helper()
+	h.get(job.Name, job)
+	job.Status = ended(conditionType, at)
+	if err := h.client.Status().Update(context.Background(), job); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// hosts is what the hub's template says it hosts.
+func (h *harness) hosts() string {
+	h.t.Helper()
+	return h.deployment().Spec.Template.Annotations[resources.AnnotationHostedAddons]
+}
+
+// The add-ons that initialize together are taken into the hub together: one
+// that is initialized waits while the init of another is in flight, which is
+// until that one's Job has ended and its controller has recorded it, the
+// pass in which its own HostedAddon is written. So the hub rolls once, and
+// not under an init that runs.
+func TestNewlyHostedAddonsWaitForTheInitsInFlight(t *testing.T) {
+	now := time.Date(2026, 12, 20, 17, 14, 0, 0, time.UTC)
+	ai := resources.HostedAddon{Name: "ai", KubeconfigPath: resources.HostedAddonDir("ai") + "/kubeconfig/kubeconfig", Hash: "a1"}
+	edges := resources.HostedAddon{Name: "edges", KubeconfigPath: resources.HostedAddonDir("edges") + "/kubeconfig/kubeconfig", Hash: "e1"}
+	aiAddon, edgesAddon := hostedPlatformAddon("ai", "aaaaaaaaaaaaaaaa"), hostedPlatformAddon("edges", "")
+	aiJob, edgesJob := initJob(aiAddon, "aaaaaaaaaaaaaaaa"), initJob(edgesAddon, "eeeeeeeeeeeeeeee")
+	aiJob.Status = ended(batchv1.JobComplete, now)
+
+	p := newPlatform(operatorKCP())
+	h := newHarness(t, adminSecret("a kubeconfig"), aiAddon, edgesAddon, aiJob, edgesJob, hostedAddonMap(t, ai))
+	h.sub.(*reconciler).now = func() time.Time { return now }
+
+	// ai is initialized and recorded; the init of edges runs.
+	h.reconcile(p)
+	h.deploymentAvailable()
+	result := h.reconcile(p)
+	if got := h.hosts(); got != "" {
+		t.Fatalf("the hub was rolled out with %q under the init of edges", got)
+	}
+	if !result.Ready || !strings.Contains(result.Message, "takes in the add-on(s) ai once the init of edges has ended") {
+		t.Fatalf("the Ready message does not say what ai waits for: %+v", result)
+	}
+
+	// The Job of edges has ended; its controller has not made its pass yet.
+	h.end(edgesJob, batchv1.JobComplete, now)
+	result = h.reconcile(p)
+	if got := h.hosts(); got != "" {
+		t.Fatalf("the hub was rolled out with %q before edges wrote its HostedAddon", got)
+	}
+	if result.RequeueAfter != initSettle {
+		t.Fatalf("the wait for the add-on controller ends after %s at the latest, got %s", initSettle, result.RequeueAfter)
+	}
+
+	// That pass writes the HostedAddon and records the init.
+	if err := h.client.Create(context.Background(), hostedAddonMap(t, edges)); err != nil {
+		t.Fatal(err)
+	}
+	h.get("edges", edgesAddon)
+	edgesAddon.Status.InitHash = "eeeeeeeeeeeeeeee"
+	if err := h.client.Update(context.Background(), edgesAddon); err != nil {
+		t.Fatal(err)
+	}
+	result = h.reconcile(p)
+	if got := h.hosts(); got != "ai=a1,edges=e1" {
+		t.Fatalf("the hub hosts %q, want both at once", got)
+	}
+	if strings.Contains(result.Message, "takes in") {
+		t.Fatalf("nothing waits any more: %q", result.Message)
+	}
+}
+
+func TestInitsInFlight(t *testing.T) {
+	now := time.Date(2026, 12, 20, 17, 14, 0, 0, time.UTC)
+	ai := resources.HostedAddon{Name: "ai", KubeconfigPath: resources.HostedAddonDir("ai") + "/kubeconfig/kubeconfig", Hash: "a1"}
+	for _, tc := range []struct {
+		name string
+		// job changes the init Job of the edges add-on, nil for a Job that
+		// runs.
+		job func(*batchv1.Job)
+		// recorded is the status.initHash of the edges add-on.
+		recorded string
+		wantHeld bool
+	}{{
+		name: "running", wantHeld: true,
+	}, {
+		name: "failed: an init that keeps failing holds nothing up",
+		job:  func(j *batchv1.Job) { j.Status = ended(batchv1.JobFailed, now) },
+	}, {
+		name: "succeeded, not recorded", wantHeld: true,
+		job: func(j *batchv1.Job) { j.Status = ended(batchv1.JobComplete, now.Add(-initSettle/2)) },
+	}, {
+		name: "succeeded, never recorded: the wait ends",
+		job:  func(j *batchv1.Job) { j.Status = ended(batchv1.JobComplete, now.Add(-initSettle)) },
+	}, {
+		name: "succeeded and recorded", recorded: "eeeeeeeeeeeeeeee",
+		job: func(j *batchv1.Job) { j.Status = ended(batchv1.JobComplete, now) },
+	}, {
+		name: "of another Platform's add-on",
+		job:  func(j *batchv1.Job) { j.Labels[resources.LabelPlatform] = "another" },
+	}, {
+		name: "being deleted to run again",
+		job: func(j *batchv1.Job) {
+			j.DeletionTimestamp, j.Finalizers = ptr.To(metav1.NewTime(now)), []string{"foregroundDeletion"}
+		},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			edgesAddon := hostedPlatformAddon("edges", tc.recorded)
+			job := initJob(edgesAddon, "eeeeeeeeeeeeeeee")
+			if tc.job != nil {
+				tc.job(job)
+			}
+			p := newPlatform(operatorKCP())
+			h := newHarness(t, adminSecret("a kubeconfig"), hostedPlatformAddon("ai", "aaaaaaaaaaaaaaaa"), edgesAddon, job, hostedAddonMap(t, ai))
+			h.sub.(*reconciler).now = func() time.Time { return now }
+			h.reconcile(p)
+			if held := h.hosts() == ""; held != tc.wantHeld {
+				t.Fatalf("the hub hosts %q; held back: want %v", h.hosts(), tc.wantHeld)
+			}
+		})
+	}
+}
+
+// What the hub hosts already is not held back by an init: only taking in a
+// new add-on is a rollout that can wait.
+func TestHostedAddonsStayWhileAnInitIsInFlight(t *testing.T) {
+	ai := resources.HostedAddon{Name: "ai", KubeconfigPath: resources.HostedAddonDir("ai") + "/kubeconfig/kubeconfig", Hash: "a1"}
+	edges := resources.HostedAddon{Name: "edges", KubeconfigPath: resources.HostedAddonDir("edges") + "/kubeconfig/kubeconfig", Hash: "e1"}
+	p := newPlatform(operatorKCP())
+	h := newHarness(t, adminSecret("a kubeconfig"), hostedPlatformAddon("ai", "aaaaaaaaaaaaaaaa"), hostedAddonMap(t, ai))
+	h.reconcile(p)
+	if got := h.hosts(); got != "ai=a1" {
+		t.Fatalf("the hub hosts %q", got)
+	}
+
+	// code initializes; ai's HostedAddon changes and edges asks to be hosted.
+	codeAddon := addon("code", name)
+	codeAddon.UID = "code-uid"
+	for _, obj := range []client.Object{codeAddon, initJob(codeAddon, "cccccccccccccccc"), hostedAddonMap(t, edges)} {
+		if err := h.client.Create(context.Background(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ai.Hash = "a2"
+	changed := hostedAddonMap(t, ai)
+	if err := h.client.Update(context.Background(), changed); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile(p)
+	if got := h.hosts(); got != "ai=a2" {
+		t.Fatalf("the hub hosts %q, want ai as it is now and edges not yet", got)
+	}
+}
+
+// With embedded kcp the hub is a StatefulSet, and a rollout of it is kcp
+// restarting: the same wait.
+func TestEmbeddedHubWaitsForTheInitsInFlight(t *testing.T) {
+	ai := resources.HostedAddon{Name: "ai", KubeconfigPath: resources.HostedAddonDir("ai") + "/kubeconfig/kubeconfig", Hash: "a1"}
+	edgesAddon := hostedPlatformAddon("edges", "")
+	edgesJob := initJob(edgesAddon, "eeeeeeeeeeeeeeee")
+	p := newPlatform(embedded())
+	h := newHarness(t, adminSecret(""), hostedPlatformAddon("ai", "aaaaaaaaaaaaaaaa"), edgesAddon, edgesJob, hostedAddonMap(t, ai))
+	h.reconcile(p)
+	if got := h.statefulSet().Spec.Template.Annotations[resources.AnnotationHostedAddons]; got != "" {
+		t.Fatalf("embedded kcp was restarted with %q under the init of edges", got)
+	}
+	h.end(edgesJob, batchv1.JobFailed, time.Now())
+	h.reconcile(p)
+	if got := h.statefulSet().Spec.Template.Annotations[resources.AnnotationHostedAddons]; got != "ai=a1" {
+		t.Fatalf("the hub hosts %q once the init of edges has failed", got)
+	}
+}
+
+// The Platform is reconciled when an add-on records an init, and by an
+// add-on's init Job.
+func TestInitWatches(t *testing.T) {
+	before, after := hostedPlatformAddon("edges", ""), hostedPlatformAddon("edges", "eeeeeeeeeeeeeeee")
+	if !initRecorded.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}) {
+		t.Error("an add-on that records its init does not reconcile the Platform")
+	}
+	if initRecorded.Update(event.UpdateEvent{ObjectOld: after, ObjectNew: after}) {
+		t.Error("every status write of an add-on reconciles the Platform")
+	}
+	job := initJob(before, "eeeeeeeeeeeeeeee")
+	if !initJobs.Create(event.CreateEvent{Object: job}) {
+		t.Error("an init Job is not watched")
+	}
+	requests := platformOfInitJob(context.Background(), job)
+	if len(requests) != 1 || requests[0].NamespacedName != (types.NamespacedName{Namespace: namespace, Name: name}) {
+		t.Errorf("an init Job reconciles %v", requests)
+	}
+	if initJobs.Create(event.CreateEvent{Object: &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{resources.LabelComponent: "addon-database"}}}}) {
+		t.Error("a database Job is watched")
 	}
 }

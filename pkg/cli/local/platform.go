@@ -18,12 +18,15 @@ package local
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
@@ -41,6 +44,19 @@ const (
 	gatewayCAKey       = "ca.crt"
 )
 
+// mockConnector is the one connector of the local railgrid's Dex: Dex's own
+// mockCallback, which asks nothing and signs every browser in as the same
+// person. Nobody has to prove who they are, and that is acceptable here only
+// because the local railgrid listens on 127.0.0.1: whoever reaches it is
+// already on this machine. With a connector configured the operator gives Dex
+// no local user, and with one connector Dex shows no page of its own.
+const mockConnector = `{"type":"mockCallback","id":"mock","name":"Local"}`
+
+// mockUserEmail is the email of the person mockCallback signs in, fixed in
+// Dex (connector/mock). The Platform names them as its manager: without the
+// local user, the operator has nobody to make one.
+const mockUserEmail = "kilgore@kilgore.trout"
+
 // runtimeClusterAddons are the add-ons of the catalog that act on a runtime
 // cluster (catalog Entry.RuntimeCluster): local up points them at this one.
 var runtimeClusterAddons = map[string]bool{"infrastructure": true}
@@ -49,6 +65,71 @@ var runtimeClusterAddons = map[string]bool{"infrastructure": true}
 // durable files (agents' blob store), which in the hub have to go to an
 // object store, and the local railgrid has none.
 var dedicatedAddons = map[string]bool{"agents": true}
+
+// worksuiteImage is the Worksuite release local up runs. Worksuite is built
+// and released from another repository (railgrid/providers, tags
+// addons/worksuite/vX.Y.Z), so its version is not --version, and no railgrid
+// release says which Worksuite goes with it: the pin is here, and is moved
+// by hand.
+// The package is public, which it has to be: a PlatformAddon has no pull
+// secret.
+const worksuiteImage = "ghcr.io/railgrid/railgrid-worksuite-addon:v0.0.9"
+
+// customAddon is what local up knows of an add-on outside the operator's
+// catalog, which the catalog would have said: its PlatformAddon's spec.image
+// and spec.custom.
+type customAddon struct {
+	// image is a full reference of a published release. It is pulled by
+	// the cluster even with --load-images: this checkout does not build it.
+	image string
+	// port is the port the image's server listens on.
+	port int32
+	// database says the add-on keeps its state in Postgres: the operator
+	// gives it a database of its own in the Platform's managed one.
+	database bool
+	// requires are the add-ons this one builds on. The operator holds its
+	// init until they are Available, and never is one that is not
+	// installed, so local up refuses the list up front (checkAddons).
+	requires []string
+}
+
+// customAddons are the add-ons local up installs that are not of the
+// catalog. They run in a pod of their own: the hub carries none of their
+// code.
+//
+// Worksuite (Documents, Sheets, Slides) keeps everything in its database,
+// uploaded images too, and runs the agents of the agents add-on. Two of its
+// features take a service of their own and are off here: the browser html
+// slides are drawn in to measure them (WORKSUITE_SLIDES_BROWSER_URL, a
+// sidecar), without which they are saved unmeasured, and slide image
+// generation (WORKSUITE_SLIDES_IMAGE_*).
+var customAddons = map[string]customAddon{
+	"worksuite": {image: worksuiteImage, port: 8086, database: true, requires: []string{"agents"}},
+}
+
+// checkAddons refuses a list of add-ons that names a custom one without an
+// add-on it requires. The operator would say the same in the add-on's
+// status, but only after local up had waited for it in vain.
+func checkAddons(addons []string) error {
+	installed := map[string]bool{}
+	for _, name := range addons {
+		installed[name] = true
+	}
+	for _, name := range addons {
+		for _, required := range customAddons[name].requires {
+			if !installed[required] {
+				return fmt.Errorf("the %s add-on requires %s: add %s to --addons, or leave %s out", name, required, required, name)
+			}
+		}
+	}
+	return nil
+}
+
+// needsRuntimeCluster says whether an add-on to install acts on a runtime
+// cluster, and so whether local up makes the RuntimeCluster.
+func (e *environment) needsRuntimeCluster() bool {
+	return slices.ContainsFunc(e.Addons, func(name string) bool { return runtimeClusterAddons[name] })
+}
 
 // platformManifests are the objects local up applies for the operator, as a
 // multi-document YAML stream.
@@ -77,8 +158,11 @@ func (e *environment) platformManifests() ([]byte, error) {
 				ExternalURL: e.url(),
 				APIURL:      e.apiURL(),
 				KCP:         operatorv1alpha1.PlatformKCP{Embedded: &operatorv1alpha1.EmbeddedKCP{Storage: resource.MustParse("5Gi")}},
-				Identity:    operatorv1alpha1.PlatformIdentity{Dex: &operatorv1alpha1.DexIdentity{}},
-				Database:    operatorv1alpha1.PlatformDatabase{Managed: &operatorv1alpha1.ManagedDatabase{Storage: resource.MustParse("2Gi")}},
+				Identity: operatorv1alpha1.PlatformIdentity{Dex: &operatorv1alpha1.DexIdentity{
+					Connectors: []operatorv1alpha1.DexConnector{{RawExtension: runtime.RawExtension{Raw: []byte(mockConnector)}}},
+				}},
+				Hub:      &operatorv1alpha1.PlatformHub{ManagementUsers: []string{mockUserEmail}},
+				Database: operatorv1alpha1.PlatformDatabase{Managed: &operatorv1alpha1.ManagedDatabase{Storage: resource.MustParse("2Gi")}},
 				Gateway: operatorv1alpha1.PlatformGateway{
 					ParentRef:   &operatorv1alpha1.GatewayParentReference{Name: gatewayName, Namespace: gatewayNamespace},
 					CASecretRef: &operatorv1alpha1.SecretKeyReference{Name: gatewayCASecret, Key: gatewayCAKey},
@@ -87,11 +171,7 @@ func (e *environment) platformManifests() ([]byte, error) {
 		},
 	}
 
-	needsRuntimeCluster := false
-	for _, name := range e.Addons {
-		needsRuntimeCluster = needsRuntimeCluster || runtimeClusterAddons[name]
-	}
-	if needsRuntimeCluster {
+	if e.needsRuntimeCluster() {
 		objects = append(objects, &operatorv1alpha1.RuntimeCluster{
 			TypeMeta:   metav1.TypeMeta{APIVersion: gvk.String(), Kind: "RuntimeCluster"},
 			ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: runtimeClusterName},
@@ -121,6 +201,21 @@ func (e *environment) platformManifests() ([]byte, error) {
 		}
 		if runtimeClusterAddons[name] {
 			addon.Spec.RuntimeClusterRef = &operatorv1alpha1.LocalObjectReference{Name: runtimeClusterName}
+		}
+		if name == "agents" {
+			config, err := agentsConfig()
+			if err != nil {
+				return nil, err
+			}
+			addon.Spec.Config = &runtime.RawExtension{Raw: config}
+		}
+		if custom, ok := customAddons[name]; ok {
+			addon.Spec.Image = custom.image
+			addon.Spec.Placement = operatorv1alpha1.PlacementDedicated
+			addon.Spec.Custom = &operatorv1alpha1.CustomAddon{Port: custom.port, Database: custom.database}
+			for _, required := range custom.requires {
+				addon.Spec.Custom.Requires = append(addon.Spec.Custom.Requires, operatorv1alpha1.AddonRequirement{Name: required})
+			}
 		}
 		objects = append(objects, addon)
 	}

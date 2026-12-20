@@ -22,16 +22,164 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/jobrunner"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
+
+// initSettle is how long an init Job that succeeded counts as in flight
+// while its add-on has not recorded it in status.initHash. The add-on
+// controller records it in the pass that writes the add-on's HostedAddon, so
+// the wait normally ends with that pass; initSettle ends it for an add-on
+// whose pass does not get there (its requirements went away meanwhile).
+const initSettle = time.Minute
+
+// initsInFlight are the add-ons of the Platform whose init is in flight,
+// sorted: its Job runs, or it succeeded and the add-on controller has not
+// recorded it yet, which is when a hosted add-on's HostedAddon is still to
+// come. A Job that failed is not in flight, so an add-on whose init keeps
+// failing holds nothing up, and a Job ends within the deadline the add-on
+// controller gives it. recheck, when set, is when initSettle ends the wait
+// for a Job that nothing else will.
+func (r *reconciler) initsInFlight(ctx context.Context, p *operatorv1alpha1.Platform) (names []string, recheck time.Duration, err error) {
+	var jobs batchv1.JobList
+	if err := r.deps.Client.List(ctx, &jobs, client.InNamespace(p.Namespace), client.MatchingLabels{
+		resources.LabelPlatform:  p.Name,
+		resources.LabelComponent: resources.ComponentAddonInit,
+	}); err != nil {
+		return nil, 0, fmt.Errorf("listing the init Jobs of Platform %s/%s's add-ons: %w", p.Namespace, p.Name, err)
+	}
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		name := job.Labels[resources.LabelAddon]
+		if !job.DeletionTimestamp.IsZero() || slices.Contains(names, name) {
+			continue
+		}
+		finished := jobrunner.Finished(job)
+		switch {
+		case finished == nil:
+			names = append(names, name)
+		case finished.Type == batchv1.JobComplete:
+			left := initSettle - r.now().Sub(finished.LastTransitionTime.Time)
+			if left <= 0 {
+				continue
+			}
+			addon := &operatorv1alpha1.PlatformAddon{}
+			if err := r.deps.Client.Get(ctx, client.ObjectKey{Namespace: p.Namespace, Name: name}, addon); err != nil {
+				if apierrors.IsNotFound(err) {
+					continue
+				}
+				return nil, 0, fmt.Errorf("getting PlatformAddon %s/%s: %w", p.Namespace, name, err)
+			}
+			if !addon.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(job, addon) {
+				continue
+			}
+			if addon.Status.InitHash != "" && resources.AddonInitJobName(addon, addon.Status.InitHash) == job.Name {
+				continue
+			}
+			names = append(names, name)
+			if recheck == 0 || left < recheck {
+				recheck = left
+			}
+		}
+	}
+	sort.Strings(names)
+	return names, recheck, nil
+}
+
+// hostedNow are the add-ons the hub's workload hosts as the cluster has it,
+// with their hashes; none when there is no workload yet.
+func (r *reconciler) hostedNow(ctx context.Context, p *operatorv1alpha1.Platform) (map[string]string, error) {
+	key := client.ObjectKey{Namespace: p.Namespace, Name: resources.HubWorkloadName(p)}
+	var (
+		template *corev1.PodTemplateSpec
+		err      error
+	)
+	if p.Spec.KCP.Embedded != nil {
+		sts := &appsv1.StatefulSet{}
+		err, template = r.deps.Client.Get(ctx, key, sts), &sts.Spec.Template
+	} else {
+		deployment := &appsv1.Deployment{}
+		err, template = r.deps.Client.Get(ctx, key, deployment), &deployment.Spec.Template
+	}
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the hub's workload %s: %w", key, err)
+	}
+	return resources.ParseHostedAddons(template.Annotations[resources.AnnotationHostedAddons]), nil
+}
+
+// holdNew takes out of requested the add-ons the hub does not host yet
+// (hostedNow) while an add-on's init is in flight, and says so. Taking one
+// in rolls the hub, and with embedded kcp that takes kcp from under the init
+// that runs; and the add-ons that initialize together are then rolled out
+// together, once, instead of one rollout each. An add-on the hub hosts
+// already stays as its HostedAddon has it.
+func holdNew(requested []resources.HostedAddon, hostedNow map[string]string, inFlight []string) ([]resources.HostedAddon, string) {
+	if len(inFlight) == 0 {
+		return requested, ""
+	}
+	var (
+		kept []resources.HostedAddon
+		held []string
+	)
+	for _, h := range requested {
+		if _, hosts := hostedNow[h.Name]; !hosts {
+			held = append(held, h.Name)
+			continue
+		}
+		kept = append(kept, h)
+	}
+	if len(held) == 0 {
+		return kept, ""
+	}
+	return kept, fmt.Sprintf("the hub takes in the add-on(s) %s once the init of %s has ended: it is rolled out once for the add-ons that initialize together, and not under an init that runs",
+		strings.Join(held, ", "), strings.Join(inFlight, ", "))
+}
+
+// initJobs selects the init Jobs of add-ons.
+var initJobs = predicate.NewPredicateFuncs(func(obj client.Object) bool {
+	return obj.GetLabels()[resources.LabelComponent] == resources.ComponentAddonInit
+})
+
+// platformOfInitJob maps an add-on's init Job to the Platform the add-on
+// runs for.
+func platformOfInitJob(_ context.Context, obj client.Object) []reconcile.Request {
+	name := obj.GetLabels()[resources.LabelPlatform]
+	if name == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: name}}}
+}
+
+// initRecorded passes the update in which an add-on's status.initHash
+// changes: the add-on controller recorded an init.
+var initRecorded = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		before, ok := e.ObjectOld.(*operatorv1alpha1.PlatformAddon)
+		after, ok2 := e.ObjectNew.(*operatorv1alpha1.PlatformAddon)
+		return ok && ok2 && before.Status.InitHash != after.Status.InitHash
+	},
+}
 
 // hostedAddons are the add-ons the Platform's add-on controller asked the
 // hub to host (their HostedAddon ConfigMaps), sorted by name. A ConfigMap

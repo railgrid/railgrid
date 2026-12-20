@@ -28,7 +28,7 @@ const (
 	// one of the server's.
 	// componentAddon labels the server's serving certificate.
 	componentAddon    = "addon"
-	componentInit     = "addon-init"
+	componentInit     = resources.ComponentAddonInit
 	componentDatabase = "addon-database"
 
 	// secretsHashAnnotation, on the server's pod template, is a hash of the

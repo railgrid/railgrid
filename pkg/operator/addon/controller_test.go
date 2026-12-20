@@ -148,11 +148,38 @@ func platform() *operatorv1alpha1.Platform {
 	}
 }
 
+// hubDeployment is the hub's workload of a Platform with a kcp of its own,
+// rolled out or in the middle of a rollout.
+func hubDeployment(rolledOut bool) *appsv1.Deployment {
+	p := platform()
+	hub := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: resources.HubWorkloadName(p), Generation: 1, Labels: resources.Labels(p, resources.ComponentHub)},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: ptr.To[int32](1),
+			Selector: &metav1.LabelSelector{MatchLabels: resources.SelectorLabels(p, resources.ComponentHub)},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: resources.SelectorLabels(p, resources.ComponentHub)},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "hub", Image: "hub"}}},
+			},
+		},
+		Status: appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
+	}
+	if !rolledOut {
+		hub.Status.UpdatedReplicas, hub.Status.ReadyReplicas, hub.Status.AvailableReplicas = 0, 0, 0
+	}
+	return hub
+}
+
 func adminKubeconfig(t *testing.T) []byte {
+	t.Helper()
+	return adminKubeconfigWithToken(t, "admin-token")
+}
+
+func adminKubeconfigWithToken(t *testing.T, token string) []byte {
 	t.Helper()
 	config := clientcmdapi.NewConfig()
 	config.Clusters["root"] = &clientcmdapi.Cluster{Server: "https://railgrid-hub.railgrid-system.svc:6443/clusters/root", CertificateAuthorityData: []byte("the-ca")}
-	config.AuthInfos["admin"] = &clientcmdapi.AuthInfo{Token: "admin-token"}
+	config.AuthInfos["admin"] = &clientcmdapi.AuthInfo{Token: token}
 	config.Contexts["root"] = &clientcmdapi.Context{Cluster: "root", AuthInfo: "admin"}
 	config.CurrentContext = "root"
 	data, err := clientcmd.Write(*config)
@@ -198,7 +225,7 @@ func availableAddon(name string) *operatorv1alpha1.PlatformAddon {
 }
 
 // newHarness builds the harness. An object given replaces the default one of
-// its kind and name (the Platform, its two Secrets).
+// its kind and name (the Platform, its two Secrets, its hub rolled out).
 func newHarness(t *testing.T, objects ...client.Object) *harness {
 	t.Helper()
 	scheme := testScheme(t)
@@ -206,6 +233,7 @@ func newHarness(t *testing.T, objects ...client.Object) *harness {
 
 	defaults := []client.Object{
 		platform(),
+		hubDeployment(true),
 		&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "railgrid-kcp-admin-kubeconfig"},
 			Data:       map[string][]byte{resources.KubeconfigKey: adminKubeconfig(t)},
@@ -1031,8 +1059,8 @@ func TestInitFailureIsReportedAndRetried(t *testing.T) {
 	}
 	h.finish(job, batchv1.JobFailed)
 
-	if result := h.reconcile("edges"); result.RequeueAfter != jobrunner.RetryInterval {
-		t.Fatalf("a failed Job is run again after %s, got %v", jobrunner.RetryInterval, result)
+	if result := h.reconcile("edges"); result.RequeueAfter != initRetryInterval {
+		t.Fatalf("a failed Job is run again after %s, got %v", initRetryInterval, result)
 	}
 	condition := h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonInitFailed)
 	for _, want := range []string{job.Name, "BackoffLimitExceeded", `this workspace has no Addon "edges"`} {
@@ -1045,7 +1073,7 @@ func TestInitFailureIsReportedAndRetried(t *testing.T) {
 	}
 
 	// Later the failed Job is deleted, and the pass after that makes it anew.
-	h.now = h.now.Add(jobrunner.RetryInterval + time.Second)
+	h.now = h.now.Add(initRetryInterval + time.Second)
 	h.reconcile("edges")
 	if len(h.jobs(componentInit)) != 0 {
 		t.Fatal("the failed Job was not deleted for its retry")
@@ -1055,6 +1083,193 @@ func TestInitFailureIsReportedAndRetried(t *testing.T) {
 		t.Fatalf("the retry is Job %s", again.Name)
 	}
 	h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonInitRunning)
+}
+
+// setHub brings the hub's workload to the status given.
+func (h *harness) setHub(hub client.Object) {
+	h.t.Helper()
+	hub.SetResourceVersion("")
+	if err := h.client.Status().Update(h.t.Context(), hub); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// hubStatefulSet is the hub's workload of a Platform with embedded kcp.
+func hubStatefulSet(mutate func(*appsv1.StatefulSetStatus)) *appsv1.StatefulSet {
+	p := platform()
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: resources.HubWorkloadName(p), Generation: 3, Labels: resources.Labels(p, resources.ComponentHub)},
+		Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To[int32](1)},
+		Status: appsv1.StatefulSetStatus{
+			ObservedGeneration: 3, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, CurrentRevision: "hub-2", UpdateRevision: "hub-2",
+		},
+	}
+	if mutate != nil {
+		mutate(&sts.Status)
+	}
+	return sts
+}
+
+// init is not started against a hub that is not there, is rolling out or is
+// not ready, in either kind of workload, and the condition says what of the
+// hub it waits for. It starts in the pass that finds the hub ready.
+func TestInitWaitsForTheHub(t *testing.T) {
+	embedded := func() *operatorv1alpha1.Platform {
+		p := platform()
+		p.Spec.KCP.Embedded = &operatorv1alpha1.EmbeddedKCP{}
+		return p
+	}
+	for _, tc := range []struct {
+		name     string
+		platform *operatorv1alpha1.Platform
+		// hub is the workload init waits for, nil for none, and ready the
+		// one it runs against.
+		hub, ready client.Object
+		want       string
+	}{{
+		name: "no Deployment yet", platform: platform(), ready: hubDeployment(true),
+		want: "Deployment railgrid-hub does not exist yet",
+	}, {
+		name: "Deployment rolling out", platform: platform(), hub: hubDeployment(false), ready: hubDeployment(true),
+		want: "Deployment railgrid-hub is rolling out",
+	}, {
+		name: "no StatefulSet yet", platform: embedded(), ready: hubStatefulSet(nil),
+		want: "StatefulSet railgrid-hub does not exist yet",
+	}, {
+		name: "StatefulSet not observed", platform: embedded(), ready: hubStatefulSet(nil),
+		hub:  hubStatefulSet(func(s *appsv1.StatefulSetStatus) { s.ObservedGeneration = 2 }),
+		want: "has not been observed at its current generation",
+	}, {
+		name: "StatefulSet on an earlier revision", platform: embedded(), ready: hubStatefulSet(nil),
+		hub:  hubStatefulSet(func(s *appsv1.StatefulSetStatus) { s.UpdateRevision = "hub-3" }),
+		want: "StatefulSet railgrid-hub is rolling out",
+	}, {
+		name: "StatefulSet's pod not ready: kcp is starting", platform: embedded(), ready: hubStatefulSet(nil),
+		hub:  hubStatefulSet(func(s *appsv1.StatefulSetStatus) { s.ReadyReplicas = 0 }),
+		want: "StatefulSet railgrid-hub has 0 of 1 replica(s) ready",
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.platform, testAddon("edges"))
+			// The harness's default hub is a Deployment that is rolled out.
+			if err := h.client.Delete(t.Context(), hubDeployment(true)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.hub != nil {
+				if err := h.client.Create(t.Context(), tc.hub); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.reconcile("edges")
+			condition := h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonWaitingForHub)
+			if !strings.Contains(condition.Message, tc.want) || !strings.Contains(condition.Message, "Platform "+testPlatform) {
+				t.Fatalf("the message should say %q of Platform %s: %s", tc.want, testPlatform, condition.Message)
+			}
+			if jobs := h.jobs(componentInit); len(jobs) != 0 {
+				t.Fatalf("init was started against a hub that is not ready: %s", jobs[0].Name)
+			}
+
+			if tc.hub != nil {
+				h.setHub(tc.ready)
+			} else if err := h.client.Create(t.Context(), tc.ready); err != nil {
+				t.Fatal(err)
+			}
+			h.reconcile("edges")
+			h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonInitRunning)
+			h.oneJob(componentInit)
+		})
+	}
+}
+
+// The Job makes one attempt, and ends: the next attempt is the controller's
+// to start, against a hub that is ready.
+func TestInitJobMakesOneAttempt(t *testing.T) {
+	h := newHarness(t, testAddon("edges"))
+	h.reconcile("edges")
+	spec := h.oneJob(componentInit).Spec
+	if ptr.Deref(spec.BackoffLimit, -1) != 0 {
+		t.Fatalf("backoffLimit %v: the Job controller would start pods whatever the hub is doing", spec.BackoffLimit)
+	}
+	if ptr.Deref(spec.ActiveDeadlineSeconds, 0) != int64(initDeadline/time.Second) {
+		t.Fatalf("activeDeadlineSeconds %v, want %s", spec.ActiveDeadlineSeconds, initDeadline)
+	}
+}
+
+// A hub that restarts under an init leaves the Job that runs alone. Once it
+// has failed it is not run again while the hub is away, however long that
+// takes, and is as soon as the hub is back.
+func TestFailedInitIsRunAgainOnlyAgainstAReadyHub(t *testing.T) {
+	h := newHarness(t, testAddon("edges"))
+	h.reconcile("edges")
+	job := h.oneJob(componentInit)
+
+	h.setHub(hubDeployment(false))
+	h.reconcile("edges")
+	h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonInitRunning)
+	if running := h.oneJob(componentInit); running.UID != job.UID || !running.DeletionTimestamp.IsZero() {
+		t.Fatal("the Job that runs was not left to end")
+	}
+
+	h.finish(job, batchv1.JobFailed)
+	h.now = h.now.Add(10 * initRetryInterval)
+	if result := h.reconcile("edges"); result.RequeueAfter != workspaceRecheck {
+		t.Fatalf("the hub's rollout is watched, not polled: %v", result)
+	}
+	condition := h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonWaitingForHub)
+	for _, want := range []string{job.Name + " failed", "run again once the hub of Platform " + testPlatform, "Deployment railgrid-hub is rolling out"} {
+		if !strings.Contains(condition.Message, want) {
+			t.Fatalf("the message should contain %q: %s", want, condition.Message)
+		}
+	}
+	if failed := h.oneJob(componentInit); jobrunner.Finished(failed) == nil {
+		t.Fatal("the failed Job was replaced while the hub was rolling out")
+	}
+
+	h.setHub(hubDeployment(true))
+	h.reconcile("edges")
+	if len(h.jobs(componentInit)) != 0 {
+		t.Fatal("the failed Job was not deleted for its retry once the hub was ready")
+	}
+	h.reconcile("edges")
+	if again := h.oneJob(componentInit); jobrunner.Finished(again) != nil {
+		t.Fatal("init was not run again")
+	}
+	h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonInitRunning)
+}
+
+// adminReader is an API server whose admin kubeconfig Secret is ahead of the
+// cache.
+type adminReader struct {
+	client.Reader
+	kubeconfig []byte
+}
+
+func (r adminReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := r.Reader.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if s, ok := obj.(*corev1.Secret); ok && key.Name == "railgrid-kcp-admin-kubeconfig" {
+		s.Data = map[string][]byte{resources.KubeconfigKey: r.kubeconfig}
+	}
+	return nil
+}
+
+// Embedded kcp gives its admin a new token on every start. The init that is
+// started is given the one the API server has, not the cache's.
+func TestInitRunsWithTheAdminTokenOfTheHubsLastStart(t *testing.T) {
+	h := newHarness(t, testAddon("edges"))
+	h.reconciler.apiReader = adminReader{Reader: h.client, kubeconfig: adminKubeconfigWithToken(t, "token-of-this-start")}
+	h.reconcile("edges")
+	h.oneJob(componentInit)
+
+	admin := &corev1.Secret{}
+	h.get("railgrid-addon-edges-admin-kubeconfig", admin)
+	config, err := clientcmd.Load(admin.Data[resources.KubeconfigKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token := config.AuthInfos[config.Contexts[config.CurrentContext].AuthInfo].Token; token != "token-of-this-start" {
+		t.Fatalf("init is given the token %q", token)
+	}
 }
 
 func TestInitThatLeftNoKubeconfigIsRunAgain(t *testing.T) {

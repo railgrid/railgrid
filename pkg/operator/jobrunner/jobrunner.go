@@ -43,7 +43,8 @@ import (
 const (
 	// BackoffLimit is how often a Job's pod is retried before the Job
 	// fails: with the Job controller's doubling delay, about ten minutes of
-	// a kcp or a Postgres that is not answering yet.
+	// a Postgres that is not answering yet. An add-on's init Job has no
+	// such retries (package addon says why).
 	BackoffLimit = 6
 
 	// RetryInterval is how long a failed Job is left to be read before it
@@ -67,12 +68,16 @@ const (
 	Running Phase = iota
 	Succeeded
 	Failed
+	// Held: Runner.Hold kept a Job from being started.
+	Held
 )
 
 // Outcome is where a Job keyed by its inputs stands.
 type Outcome struct {
 	Phase Phase
-	// Message describes a Job that has not succeeded.
+	// Message describes a Job that has not succeeded; of a Job that is
+	// held, it is empty when there is none and says how the last one failed
+	// otherwise.
 	Message string
 	// After, for a failed Job, is when it is run again.
 	After time.Duration
@@ -90,6 +95,14 @@ type Runner struct {
 	// Now is the clock a failed Job's retry is timed with; nil is
 	// time.Now.
 	Now func() time.Time
+	// RetryInterval is how long a failed Job is left before it is run
+	// again; zero is the package's RetryInterval.
+	RetryInterval time.Duration
+	// Hold says no Job is to be started now: what the Job needs is not
+	// there. One that is missing is not created and one that failed is not
+	// deleted to run again, and Run reports Held. A Job that runs is left
+	// to end, and one that succeeded has succeeded.
+	Hold bool
 }
 
 // HashOf is a hash of v's JSON form: the key of a Job by its inputs.
@@ -107,7 +120,8 @@ func HashOf(v any) (string, error) {
 // same labels under another name ran for other inputs and is deleted, a Job
 // under this name is left as it is, and one that is missing is created. A
 // failed Job is deleted, to be created again, once it is RetryInterval old.
-// labels select owner's Jobs of this kind; desired carries them.
+// With Hold set, no Job is started: neither the first nor one after a
+// failure. labels select owner's Jobs of this kind; desired carries them.
 //
 // podMessages says whether a failed pod's termination message may be shown in
 // a condition: not when the pod handles a password.
@@ -119,6 +133,9 @@ func (r Runner) Run(ctx context.Context, owner client.Object, labels map[string]
 	job := &batchv1.Job{}
 	err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), job)
 	if apierrors.IsNotFound(err) {
+		if r.Hold {
+			return Outcome{Phase: Held}, nil
+		}
 		if err := resources.SetOwner(owner, desired, r.Scheme); err != nil {
 			return Outcome{}, err
 		}
@@ -162,7 +179,10 @@ func (r Runner) Run(ctx context.Context, owner client.Object, labels map[string]
 		} else {
 			message += fmt.Sprintf(". Its pod's logs say why (kubectl logs job/%s)", job.Name)
 		}
-		left := RetryInterval - r.now().Sub(finished.LastTransitionTime.Time)
+		if r.Hold {
+			return Outcome{Phase: Held, Message: message}, nil
+		}
+		left := r.retryInterval() - r.now().Sub(finished.LastTransitionTime.Time)
 		if left > 0 {
 			return Outcome{Phase: Failed, Message: message, After: left}, nil
 		}
@@ -173,6 +193,13 @@ func (r Runner) Run(ctx context.Context, owner client.Object, labels map[string]
 		// pass, which creates it again, needs no timer.
 		return Outcome{Phase: Failed, Message: message + ". It is being run again"}, nil
 	}
+}
+
+func (r Runner) retryInterval() time.Duration {
+	if r.RetryInterval > 0 {
+		return r.RetryInterval
+	}
+	return RetryInterval
 }
 
 func (r Runner) now() time.Time {

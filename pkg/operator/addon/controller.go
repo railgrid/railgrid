@@ -29,7 +29,8 @@ limitations under the License.
 //     for. The database step runs while only the workspace is missing.
 //   - DatabaseReady (database.go): spec.databaseSecretRef, or a role and a
 //     database of the add-on's own on the Platform's Postgres.
-//   - Initialized (init.go): the init Job. status.initHash records the inputs
+//   - Initialized (init.go): the init Job, which is started only against a
+//     hub that is rolled out and ready. status.initHash records the inputs
 //     of the last one that succeeded.
 //   - Available (serve.go, route.go): the Service, the Deployment, a volume
 //     claim for an add-on with durable files and, for a public listener, an
@@ -45,8 +46,29 @@ limitations under the License.
 // recheck is also what brings back, within its interval, what the controller
 // applies and cannot watch: the init Job's ServiceAccount, Role and
 // RoleBinding, the volume claim, and an HTTPRoute when Gateway API was
-// installed after the operator started. A failed Job is run again after
-// jobrunner.RetryInterval.
+// installed after the operator started. A failed database Job is run again
+// after jobrunner.RetryInterval.
+//
+// # Init and the hub
+//
+// init talks to kcp as its admin, in a workspace the hub creates, and with
+// embedded kcp the hub is kcp. So an init Job is started, the first time and
+// after every failure, only while the Platform is Ready (the requirements
+// step) and the hub's workload is rolled out with every pod ready (the init
+// step, which reads the workload itself: the Platform's condition follows it
+// a pass later). Until then Initialized is False with reason WaitingForHub
+// and no pod exists. The Job makes a single attempt and ends after
+// initDeadline at the latest; one that failed is run again
+// initRetryInterval later, or as soon after that as the hub is ready.
+//
+// A hosted add-on that is initialized rolls the hub, which would take kcp
+// from under the inits of the others. The hub sub-reconciler prevents that
+// (package hub): it takes in an add-on that is new to it only once no init
+// Job of the Platform's add-ons runs, so add-ons that initialize together
+// are rolled out together. What is left is a hub that restarts for another
+// reason while an init runs (a certificate that is issued again, a changed
+// hosted add-on, a PlatformAddon that is added): that init may fail, and is
+// then run again when the hub is back.
 //
 // It reads the Platform's status (see package platform for what each part
 // means) and never writes to the Platform. Everything it creates is in the

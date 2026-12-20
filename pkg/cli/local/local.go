@@ -22,11 +22,13 @@ limitations under the License.
 // chart, and applies a Platform with embedded kcp, the managed Dex and the
 // managed Postgres, the cluster itself as the runtime cluster, and the
 // add-ons, served by the hub (agents, which keeps files, in a pod of its own).
+// Worksuite is installed too, as a custom add-on: it is not of the operator's
+// catalog and has releases of its own, so its image is pinned here
+// (worksuiteImage) and does not follow the railgrid version.
 package local
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,9 +40,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 	"github.com/railgrid/railgrid/pkg/version"
 )
@@ -63,15 +63,11 @@ const (
 	consoleHost = "railgrid.127.0.0.1.sslip.io"
 	apiHost     = "api.127.0.0.1.sslip.io"
 	appsDomain  = "apps.127.0.0.1.sslip.io"
-
-	// The keys of the managed Dex's local user Secret
-	// (pkg/operator/platform/identity).
-	dexUserEmailKey    = "email"
-	dexUserPasswordKey = "password"
 )
 
-// defaultAddons are the add-ons of the catalog the hub carries.
-var defaultAddons = []string{"edges", "code", "infrastructure", "ai", "agents"}
+// defaultAddons are the add-ons of the catalog the hub carries, and
+// Worksuite (customAddons), the tool most of the work is done in.
+var defaultAddons = []string{"edges", "code", "infrastructure", "ai", "agents", "worksuite"}
 
 // environment is one local railgrid: its kind cluster and its state
 // directory, ~/.railgrid/local/<cluster>.
@@ -90,6 +86,10 @@ type environment struct {
 	chart                     string
 	loadImages                bool
 	wait                      time.Duration
+
+	// fresh says this run made the cluster: what it installs after that
+	// is installed, and on a cluster that was there, updated.
+	fresh bool
 }
 
 // settings are what local up was run with, kept for status.
@@ -118,8 +118,24 @@ func newEnvironment(out io.Writer, cluster string) (*environment, error) {
 	}, nil
 }
 
-func (e *environment) logf(format string, args ...any) {
-	_, _ = fmt.Fprintf(e.out, "• "+format+"\n", args...)
+// stepf writes one line of what the command is doing, under the name of the
+// thing it does it to: the cluster, the gateway, the operator, the platform.
+func (e *environment) stepf(thing, format string, args ...any) {
+	_, _ = fmt.Fprintf(e.out, "  %-8s  %s\n", thing, fmt.Sprintf(format, args...))
+}
+
+// installing is the verb of a step that installs on a cluster made by this
+// run what it updates on one that was there.
+func (e *environment) installing() string {
+	if e.fresh {
+		return "installing"
+	}
+	return "updating"
+}
+
+// headline is the first line of up and of status: what runs, and where.
+func (e *environment) headline() {
+	_, _ = fmt.Fprintf(e.out, "railgrid %s on kind cluster %s\n\n", e.Version, e.cluster)
 }
 
 func (e *environment) url() string    { return fmt.Sprintf("https://%s:%d", e.host, e.Port) }
@@ -131,9 +147,11 @@ func NewCommand() *cobra.Command {
 		Use:   "local",
 		Short: "Run a whole railgrid on a kind cluster of this machine",
 		Long: `Run a whole railgrid on a kind cluster of this machine, made by
-railgrid-operator: embedded kcp, Dex with a local user, Postgres, and the
+railgrid-operator: embedded kcp, Dex that signs the browser in without
+asking (as one fixed user, the platform's manager), Postgres, and the
 add-ons, served by the one hub (agents in a pod of its own), behind a
-Gateway on 127.0.0.1.
+Gateway on 127.0.0.1. Worksuite (Documents, Sheets, Slides) is installed with
+them, in a pod of its own.
 
   railgrid local up        make or update it, and wait until it is Ready
   railgrid local status    where it is, how to sign in, what is not Ready
@@ -163,6 +181,11 @@ build the images under one tag and load them into the cluster:
   make local-up                          does both, with the tag "local"
   railgrid local up --version local --load-images --chart deploy/charts/railgrid-operator
 
+The add-ons are those of --addons: edges, code, infrastructure, ai and agents
+of the release, and worksuite, which has releases of its own. Its image is
+the one this command was built to run, whatever --version is, and is always
+pulled from ghcr.io, with --load-images too. It requires agents.
+
 Running it again applies what changed and waits again.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -182,13 +205,16 @@ Running it again applies what changed and waits again.`,
 			if e.Port < 30000 || e.Port > 32767 {
 				return fmt.Errorf("--port %d is not a NodePort: pick one of 30000-32767", e.Port)
 			}
+			if err := checkAddons(e.Addons); err != nil {
+				return err
+			}
 			return e.up(cmd.Context())
 		},
 	}
 	cmd.Flags().StringVar(&cluster, "name", defaultCluster, "the kind cluster's name")
 	cmd.Flags().IntVar(&opts.Port, "port", defaultPort, "the host port of 127.0.0.1 railgrid is reached on (30000-32767)")
 	cmd.Flags().StringVar(&opts.Version, "version", "", "the railgrid release to run, the images' tag (default: this command's version)")
-	cmd.Flags().StringSliceVar(&opts.Addons, "addons", defaultAddons, "the add-ons of the catalog to install")
+	cmd.Flags().StringSliceVar(&opts.Addons, "addons", defaultAddons, "the add-ons to install: those of the catalog, and worksuite")
 	cmd.Flags().StringVar(&opts.chart, "chart", defaultChart, "the operator chart: an OCI reference, or a directory of a checkout")
 	cmd.Flags().BoolVar(&opts.loadImages, "load-images", false, "load the images this machine's Docker has under --version into the cluster instead of pulling them")
 	cmd.Flags().DurationVar(&opts.wait, "wait", 20*time.Minute, "how long to wait for the Platform and the add-ons to be Ready (0: do not wait)")
@@ -216,13 +242,18 @@ func newStatusCommand() *cobra.Command {
 			if !exists {
 				return fmt.Errorf("there is no kind cluster %s: run `railgrid local up`", cluster)
 			}
-			out, err := e.kubectl(cmd.Context(), nil, "-n", platformNamespace, "get",
-				"platforms.operator.railgrid.ai,runtimeclusters.operator.railgrid.ai,platformaddons.operator.railgrid.ai", "-o", "wide")
+			objects, err := e.objects(cmd.Context())
 			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(e.out, "%s\n", out)
-			e.printAccess(cmd.Context())
+			rs := rows(objects, e.Addons, e.needsRuntimeCluster())
+			e.headline()
+			writeRows(e.out, rs)
+			if allReady(rs) {
+				e.printAccess("railgrid is ready")
+			} else {
+				e.printAccess("railgrid is not ready: waiting for " + rowNames(notReady(rs)))
+			}
 			return nil
 		},
 	}
@@ -255,20 +286,30 @@ kept, so that a browser that trusts it keeps trusting the next local railgrid;
 				return err
 			}
 			if exists {
-				e.logf("deleting kind cluster %s", cluster)
+				e.stepf("cluster", "deleting kind cluster %s", cluster)
 				if _, err := e.run(cmd.Context(), nil, "kind", "delete", "cluster", "--name", cluster); err != nil {
 					return err
 				}
+			} else {
+				e.stepf("cluster", "there is no kind cluster %s", cluster)
+			}
+			if _, err := os.Stat(e.state); err == nil {
+				e.stepf("state", "deleting %s", e.state)
 			}
 			if err := os.RemoveAll(e.state); err != nil {
 				return err
 			}
-			if purge {
-				if err := os.RemoveAll(e.caDir); err != nil {
-					return err
-				}
-				e.logf("deleted the local CA; remove it from the trust store you added it to (%s)", "railgrid local CA")
+			if _, err := os.Stat(e.caDir); err != nil {
+				return nil //nolint:nilerr // no CA to keep or delete
 			}
+			if !purge {
+				e.stepf("CA", "keeping %s, which browsers may already trust (--purge deletes it)", e.caDir)
+				return nil
+			}
+			if err := os.RemoveAll(e.caDir); err != nil {
+				return err
+			}
+			e.stepf("CA", "deleted %s; remove \"railgrid local CA\" from the trust store you added it to", e.caDir)
 			return nil
 		},
 	}
@@ -298,11 +339,12 @@ func (e *environment) up(ctx context.Context) error {
 	if err := os.MkdirAll(e.state, 0o700); err != nil {
 		return err
 	}
+	e.headline()
 	// The port, and so the URLs, are the cluster's: kind maps one port at
 	// creation. Running up again keeps the one it was made with.
 	if previous, err := readSettings(e.state); err == nil && previous.Port != 0 && previous.Port != e.Port {
 		if exists, _ := e.kindClusterExists(ctx); exists {
-			e.logf("keeping port %d, the one kind cluster %s was made with", previous.Port, e.cluster)
+			e.stepf("cluster", "keeping port %d, the one the cluster was made with, not %d", previous.Port, e.Port)
 			e.Port = previous.Port
 		}
 	}
@@ -323,28 +365,49 @@ func (e *environment) up(ctx context.Context) error {
 	if err := e.installOperator(ctx); err != nil {
 		return err
 	}
+	if e.needsStudioTools() {
+		e.stepf("studio", "running the shared web search and browser")
+		if err := e.apply(ctx, []byte(studioManifests())); err != nil {
+			return err
+		}
+	}
 	manifests, err := e.platformManifests()
 	if err != nil {
 		return err
 	}
-	e.logf("applying Platform %s/%s (%s) with add-ons %s", platformNamespace, platformName, e.Version, strings.Join(e.Addons, ", "))
+	addons := "no add-ons"
+	if len(e.Addons) > 0 {
+		addons = "add-ons " + strings.Join(e.Addons, ", ")
+	}
+	e.stepf("platform", "applying with %s", addons)
 	if err := e.apply(ctx, manifests); err != nil {
 		return err
 	}
-	if e.wait > 0 {
-		if err := e.waitReady(ctx); err != nil {
-			return err
-		}
+	if e.wait <= 0 {
+		e.printAccess("railgrid is starting: `railgrid local status` shows how far it is")
+		return nil
 	}
-	e.printAccess(ctx)
+	_, _ = fmt.Fprintln(e.out)
+	start := time.Now()
+	if err := e.waitReady(ctx); err != nil {
+		return err
+	}
+	e.printAccess(fmt.Sprintf("railgrid is ready (%s)", short(time.Since(start))))
 	return nil
 }
 
 // images are the images of the release the Platform runs: the operator's,
 // the hub's, Dex's, and each add-on's, whose init the operator runs from it
-// even when the hub serves the add-on.
+// even when the hub serves the add-on. A custom add-on's image is not one
+// of them: it is of a release of its own, not built under --version, so
+// --load-images has nothing to load and the cluster pulls it.
 func (e *environment) images() []string {
-	names := append([]string{"operator", resources.ComponentHub, resources.ComponentDex}, e.Addons...)
+	names := []string{"operator", resources.ComponentHub, resources.ComponentDex}
+	for _, name := range e.Addons {
+		if _, custom := customAddons[name]; !custom {
+			names = append(names, name)
+		}
+	}
 	images := make([]string, 0, len(names))
 	for _, name := range names {
 		images = append(images, imageRegistry+"/railgrid-"+name+":"+e.Version)
@@ -354,7 +417,7 @@ func (e *environment) images() []string {
 
 func (e *environment) loadLocalImages(ctx context.Context) error {
 	for _, image := range e.images() {
-		e.logf("loading %s", image)
+		e.stepf("images", "loading %s", image)
 		if _, err := e.run(ctx, nil, "kind", "load", "docker-image", "--name", e.cluster, image); err != nil {
 			return fmt.Errorf("%w (build it first: make docker-build-<name> VERSION=%s)", err, e.Version)
 		}
@@ -363,7 +426,12 @@ func (e *environment) loadLocalImages(ctx context.Context) error {
 }
 
 func (e *environment) installOperator(ctx context.Context) error {
-	e.logf("installing railgrid-operator from %s", e.chart)
+	// Which chart matters only when it is not the release's.
+	from := ""
+	if e.chart != defaultChart {
+		from = " from " + e.chart
+	}
+	e.stepf("operator", "%s railgrid-operator%s", e.installing(), from)
 	args := []string{"upgrade", "--install", "railgrid-operator", e.chart,
 		"--namespace", operatorNamespace, "--create-namespace",
 		"--set", "image.tag=" + e.Version, "--wait", "--timeout", "5m"}
@@ -374,70 +442,66 @@ func (e *environment) installOperator(ctx context.Context) error {
 	return err
 }
 
-func (e *environment) waitReady(ctx context.Context) error {
-	deadline := time.Now().Add(e.wait)
-	timeout := func() string { return fmt.Sprintf("--timeout=%ds", max(1, int(time.Until(deadline).Seconds()))) }
-	e.logf("waiting up to %s for Platform %s to be Ready", e.wait, platformName)
-	if _, err := e.kubectl(ctx, nil, "-n", platformNamespace, "wait", "platforms.operator.railgrid.ai/"+platformName,
-		"--for=condition="+operatorv1alpha1.ConditionReady, timeout()); err != nil {
-		return fmt.Errorf("the Platform is not Ready (see `railgrid local status`): %w", err)
-	}
-	if len(e.Addons) == 0 {
-		return nil
-	}
-	e.logf("waiting for the add-ons to be Ready")
-	if _, err := e.kubectl(ctx, nil, "-n", platformNamespace, "wait", "platformaddons.operator.railgrid.ai", "--all",
-		"--for=condition="+operatorv1alpha1.ConditionReady, timeout()); err != nil {
-		return fmt.Errorf("not every add-on is Ready (see `railgrid local status`): %w", err)
-	}
-	return nil
-}
+// pollInterval is how often waitReady reads the cluster.
+const pollInterval = 2 * time.Second
 
-// printAccess says where railgrid is and how to sign in to it.
-func (e *environment) printAccess(ctx context.Context) {
-	ca := filepath.Join(e.caDir, caCertFile)
-	_, _ = fmt.Fprintf(e.out, "\nrailgrid is at %s\n", e.url())
-	platform := &operatorv1alpha1.Platform{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: platformName}}
-	if email, password, err := e.localUser(ctx, resources.DexLocalUserSecretName(platform)); err == nil {
-		_, _ = fmt.Fprintf(e.out, "  sign in as %s, password %s\n", email, password)
-	}
-	_, _ = fmt.Fprintf(e.out, "\nIts certificate is of a CA of this machine, %s. Trust it once:\n", ca)
-	switch runtime.GOOS {
-	case "darwin":
-		_, _ = fmt.Fprintf(e.out, "  security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db %s\n", ca)
-	case "linux":
-		_, _ = fmt.Fprintf(e.out, "  sudo cp %s /usr/local/share/ca-certificates/railgrid-local.crt && sudo update-ca-certificates\n", ca)
-		_, _ = fmt.Fprintf(e.out, "  (Chrome and Firefox keep their own store: import it under their certificate settings)\n")
-	default:
-		_, _ = fmt.Fprintf(e.out, "  add it to the system's trusted root certificates\n")
-	}
-	_, _ = fmt.Fprintf(e.out, "\nThen:\n  railgrid login --server %s\n", e.apiURL())
-	_, _ = fmt.Fprintf(e.out, "\nThe cluster itself: export KUBECONFIG=%s\n", e.kubeconfig)
-}
-
-func (e *environment) localUser(ctx context.Context, secret string) (email, password string, err error) {
-	out, err := e.kubectl(ctx, nil, "-n", platformNamespace, "get", "secret", secret, "-o", "jsonpath={.data}")
+// objects reads the Platform, its runtime cluster and its add-ons.
+func (e *environment) objects(ctx context.Context) ([]object, error) {
+	out, err := e.kubectl(ctx, nil, "-n", platformNamespace, "get", "--request-timeout=10s",
+		"platforms.operator.railgrid.ai,runtimeclusters.operator.railgrid.ai,platformaddons.operator.railgrid.ai", "-o", "json")
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	var data map[string]string
-	if err := json.Unmarshal(out, &data); err != nil {
-		return "", "", err
-	}
-	decode := func(key string) (string, error) {
-		v, err := base64.StdEncoding.DecodeString(data[key])
-		if err == nil && len(v) == 0 {
-			err = fmt.Errorf("the Secret %s has no %s", secret, key)
+	return parseObjects(out)
+}
+
+// waitReady waits until the Platform, the runtime cluster and the add-ons
+// are Ready, showing how far each is. The operator is not given up on for
+// what it reports on the way: an init Job that failed is run again, and
+// only the time decides. When it runs out, what is still waited for is
+// written with the operator's reason for each.
+func (e *environment) waitReady(ctx context.Context) error {
+	start := time.Now()
+	p := newProgress(e.out, e.wait)
+	rs := rows(nil, e.Addons, e.needsRuntimeCluster())
+	for {
+		// A read that fails (the API server restarting) keeps what was
+		// read last on the screen, and is retried.
+		objects, err := e.objects(ctx)
+		if err == nil {
+			rs = rows(objects, e.Addons, e.needsRuntimeCluster())
 		}
-		return string(v), err
+		p.show(time.Since(start), rs)
+		if err == nil && allReady(rs) {
+			return nil
+		}
+		if time.Since(start) >= e.wait {
+			writeNotReady(e.out, e.wait, rs, e.kubeconfig)
+			if err != nil {
+				return fmt.Errorf("railgrid is not ready (see `railgrid local status`): %w", err)
+			}
+			return fmt.Errorf("railgrid is not ready after %s: still waiting for %s (see `railgrid local status`)",
+				short(e.wait), rowNames(notReady(rs)))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pollInterval):
+		}
 	}
-	if email, err = decode(dexUserEmailKey); err != nil {
-		return "", "", err
-	}
-	if password, err = decode(dexUserPasswordKey); err != nil {
-		return "", "", err
-	}
-	return email, password, nil
+}
+
+// printAccess writes, under a line that says how railgrid is, where it is
+// and how to sign in to it.
+func (e *environment) printAccess(state string) {
+	_, _ = fmt.Fprintf(e.out, "\n%s\n\n", state)
+	writeAccess(e.out, runtime.GOOS, access{
+		console:    e.url(),
+		api:        e.apiURL(),
+		kubeconfig: e.kubeconfig,
+		ca:         filepath.Join(e.caDir, caCertFile),
+		trusted:    certificateTrusted(e.caDir, filepath.Join(e.state, "gateway"), e.host),
+	})
 }
 
 const settingsFile = "settings.json"
