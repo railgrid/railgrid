@@ -449,9 +449,11 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	if ctx.Err() == nil {
 		sigAfter := hostAuthFileSignature(a.cfg.Home)
 		a.hostAuthMu.Lock()
-		a.hostAuthCacheModels = harness.CloneModels(models)
-		a.hostAuthCacheModelsSig = sigAfter
-		a.hostAuthCacheModelsAt = time.Now()
+		if a.hostAuthCacheState == hostAuthReady {
+			a.hostAuthCacheModels = harness.CloneModels(models)
+			a.hostAuthCacheModelsSig = sigAfter
+			a.hostAuthCacheModelsAt = time.Now()
+		}
 		a.hostAuthMu.Unlock()
 	}
 	return models, nil

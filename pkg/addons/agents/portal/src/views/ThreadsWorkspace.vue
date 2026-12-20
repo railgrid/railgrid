@@ -1794,7 +1794,7 @@ function startNewLocalProjectThread(lp: WorkspaceLocalProject): void {
   if (narrowViewport.value) railOpen.value = false
   if (props.threadId) {
     preservePendingOnNextNav = true
-    emit('navigate', { kind: 'threads', agent: targetAgent.metadata.name })
+    emit('navigate', agentFilter.value ? { kind: 'threads', agent: targetAgent.metadata.name } : { kind: 'threads' })
   } else {
     chatRef.value?.startNewChat()
   }

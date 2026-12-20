@@ -87,9 +87,11 @@ let statusSerial = 0
 let diffSerial = 0
 let readSerial = 0
 let sessionGeneration = 0
+let nextDirSerial = 0
 const dirSerials = new Map<string, number>()
 let prevRefreshToken: number | undefined
 let prevActiveProp: boolean | undefined
+let pendingBackgroundRefresh = false
 let copyResetTimer: ReturnType<typeof setTimeout> | undefined
 
 function dirKey(folderId: string, relPath: string): string {
@@ -108,6 +110,10 @@ const activeFolder = computed<WorkspaceGitStatus | null>(() => {
   if (!list.length) return null
   return list.find(f => f.folderId === selectedFolderID.value) ?? list[0]
 })
+
+const totalWorkingChangedCount = computed(() =>
+  folders.value.reduce((sum, folder) => sum + (folder.files?.length ?? 0), 0),
+)
 
 const totalChangedCount = computed(() =>
   folders.value.reduce((sum, folder) => sum + visibleFilesForFolder(folder).length, 0),
@@ -279,7 +285,7 @@ async function ensureDirLoaded(folderId: string, relPath: string, force = false)
   const key = dirKey(folderId, relPath)
   if (!force && (dirEntries.value[key] || dirLoading.value[key])) return
   const gen = sessionGeneration
-  const serial = (dirSerials.get(key) ?? 0) + 1
+  const serial = ++nextDirSerial
   dirSerials.set(key, serial)
   dirLoading.value = { ...dirLoading.value, [key]: true }
   try {
@@ -362,9 +368,15 @@ async function loadStatus(opts: { resetDirs?: boolean } = {}): Promise<void> {
         if (selectedPath.value || scope.value === 'branch') {
           await loadDiff()
         } else {
+          diffSerial++
+          diffLoading.value = false
+          diffError.value = ''
           diff.value = null
         }
       } else {
+        diffSerial++
+        diffLoading.value = false
+        diffError.value = ''
         diff.value = null
       }
     }
@@ -396,6 +408,9 @@ async function refreshVisibleFileDirs(list: WorkspaceGitStatus[] = folders.value
 async function loadDiff(): Promise<void> {
   const folder = activeFolder.value
   if (!folder || !props.agent || !props.sessionId || (scope.value !== 'branch' && !selectedPath.value)) {
+    diffSerial++
+    diffLoading.value = false
+    diffError.value = ''
     diff.value = null
     return
   }
@@ -405,7 +420,7 @@ async function loadDiff(): Promise<void> {
   try {
     const res = await props.api.sessionWorkspaceGitDiff(props.agent, props.sessionId, {
       folderId: folder.folderId,
-      path: selectedPath.value || undefined,
+      path: scope.value === 'branch' ? undefined : (selectedPath.value || undefined),
       scope: scope.value,
     })
     if (serial !== diffSerial) return
@@ -479,7 +494,12 @@ function setSidebarMode(next: 'changes' | 'files', explicit = true): void {
         selectedPath.value = files[0]?.path ?? ''
       }
       if (selectedPath.value || scope.value === 'branch') void loadDiff()
-      else diff.value = null
+      else {
+        diffSerial++
+        diffLoading.value = false
+        diffError.value = ''
+        diff.value = null
+      }
     }
   }
 }
@@ -487,6 +507,11 @@ function setSidebarMode(next: 'changes' | 'files', explicit = true): void {
 function setScope(next: 'working' | 'staged' | 'branch'): void {
   if (scope.value === next) return
   scope.value = next
+  if (next === 'branch') {
+    selectedPath.value = ''
+    void loadDiff()
+    return
+  }
   let folder = activeFolder.value
   if (next === 'staged' && folder && visibleFilesForFolder(folder).length === 0) {
     const firstStaged = folders.value.find(f => visibleFilesForFolder(f).length > 0)
@@ -496,13 +521,19 @@ function setScope(next: 'working' | 'staged' | 'branch'): void {
     }
   }
   const files = folder ? visibleFilesForFolder(folder) : []
-  if (next === 'staged' && selectedPath.value && !files.some(f => f.path === selectedPath.value)) {
+  if (selectedPath.value && !files.some(f => f.path === selectedPath.value)) {
     selectedPath.value = files[0]?.path ?? ''
-  } else if (!selectedPath.value && files.length && next !== 'branch') {
+  } else if (!selectedPath.value && files.length) {
     selectedPath.value = files[0].path
   }
-  if (selectedPath.value || next === 'branch') void loadDiff()
-  else diff.value = null
+  if (selectedPath.value) {
+    void loadDiff()
+  } else {
+    diffSerial++
+    diffLoading.value = false
+    diffError.value = ''
+    diff.value = null
+  }
 }
 
 function toggleRoot(folderId: string): void {
@@ -607,12 +638,23 @@ async function discardWorktree(): Promise<void> {
     await props.api.discardSessionWorkspace(targetAgent, targetSession)
     if (gen !== sessionGeneration) return
     toast('info', 'Worktree discarded.')
+    statusSerial++
+    diffSerial++
+    readSerial++
     status.value = null
+    userPickedMode.value = false
+    scope.value = 'working'
     selectedFolderID.value = ''
     selectedPath.value = ''
     diff.value = null
+    diffError.value = ''
+    diffLoading.value = false
     fileContent.value = ''
+    fileBinary.value = false
+    fileTruncated.value = false
+    fileError.value = ''
     fileSize.value = undefined
+    fileLoading.value = false
     dirSerials.clear()
     dirEntries.value = {}
     dirLoading.value = {}
@@ -658,6 +700,8 @@ watch(() => [props.agent, props.sessionId], () => {
   loading.value = false
   diffLoading.value = false
   fileLoading.value = false
+  discarding.value = false
+  pendingBackgroundRefresh = false
   status.value = null
   userPickedMode.value = false
   sidebarMode.value = 'changes'
@@ -687,8 +731,14 @@ watch([() => props.active, () => props.refreshToken], ([rawActive, token]) => {
   const becameActive = active && prevActiveProp !== true
   prevActiveProp = active
   prevRefreshToken = token
-  if (active && props.agent && props.sessionId && (becameActive || tokenChanged)) {
-    void loadStatus({ resetDirs: tokenChanged && Boolean(token) })
+  if (!active) {
+    if (tokenChanged && token) pendingBackgroundRefresh = true
+    return
+  }
+  if (props.agent && props.sessionId && (becameActive || tokenChanged)) {
+    const resetDirs = pendingBackgroundRefresh || (tokenChanged && Boolean(token))
+    pendingBackgroundRefresh = false
+    void loadStatus({ resetDirs })
   }
 }, { immediate: true })
 
@@ -919,7 +969,7 @@ onBeforeUnmount(() => {
                 @action="loadDiff"
               />
             </div>
-            <div v-else-if="diff?.binary && !diffLoading" class="agents-code-binary">
+            <div v-else-if="diff?.binary && !diffLoading && selectedPath" class="agents-code-binary">
               <CodeFileIcon :name="leafName" :size="24" />
               <div class="agents-code-binary__path">{{ selectedPath }}</div>
               <div class="agents-code-binary__meta">Binary file — diff preview unavailable.</div>
@@ -1014,7 +1064,7 @@ onBeforeUnmount(() => {
                 @click="setSidebarMode('changes')"
               >
                 <span>Changes</span>
-                <span v-if="totalChangedCount > 0" class="agents-code-sidebar__count">{{ totalChangedCount }}</span>
+                <span v-if="totalWorkingChangedCount > 0" class="agents-code-sidebar__count">{{ totalWorkingChangedCount }}</span>
               </button>
               <button
                 type="button"

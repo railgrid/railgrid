@@ -350,17 +350,35 @@ var ErrWorkspaceBusy = fmt.Errorf("folder workspace is busy with an active turn"
 // ErrWorkspaceInvalid marks an invalid local folder workspace request.
 var ErrWorkspaceInvalid = fmt.Errorf("invalid folder workspace request")
 
-func ownWorkspaceKey(state json.RawMessage) string {
+func receiptWorkspaceKey(state json.RawMessage) string {
 	if rec, ok := EdgeWorkspaceReceiptFromState(state); ok && rec.WorkspaceKey != "" {
 		return rec.WorkspaceKey
 	}
+	return ""
+}
+
+func ownedSessionTaskID(state json.RawMessage) string {
+	if len(state) == 0 {
+		return ""
+	}
 	var outer struct {
 		Harness struct {
-			TaskID string `json:"taskID"`
+			TaskID                   string `json:"taskID"`
+			FolderWorkspaceDiscarded bool   `json:"folderWorkspaceDiscarded"`
 		} `json:"harness"`
 	}
-	if err := json.Unmarshal(state, &outer); err == nil {
-		return strings.TrimSpace(outer.Harness.TaskID)
+	if err := json.Unmarshal(state, &outer); err != nil {
+		return ""
+	}
+	if outer.Harness.FolderWorkspaceDiscarded && receiptWorkspaceKey(state) == "" {
+		return ""
+	}
+	return strings.TrimSpace(outer.Harness.TaskID)
+}
+
+func ownWorkspaceKey(state json.RawMessage) string {
+	if k := ownedSessionTaskID(state); k != "" {
+		return k
 	}
 	return ""
 }
@@ -369,6 +387,7 @@ func (a *Adapter) viewerVisibleWorkspaceKeys(ctx context.Context, scope assistan
 	keys := make(map[string]bool)
 	for _, archived := range []bool{false, true} {
 		cursor := ""
+		truncated := false
 		for pages := 0; pages < 20; pages++ {
 			page, err := a.store.ListSessions(ctx, scope, viewer, assistantstore.ListSessionsOptions{
 				Archived: archived,
@@ -384,9 +403,14 @@ func (a *Adapter) viewerVisibleWorkspaceKeys(ctx context.Context, scope assistan
 				}
 			}
 			if page.Continue == "" {
+				truncated = false
 				break
 			}
+			truncated = true
 			cursor = page.Continue
+		}
+		if truncated {
+			return nil, fmt.Errorf("too many sessions to verify workspace ownership (archived=%v)", archived)
 		}
 	}
 	return keys, nil
@@ -400,7 +424,7 @@ func (a *Adapter) verifyReuseWorkspaceAccess(ctx context.Context, scope assistan
 	if !workspaceIdentifierPattern.MatchString(reuseKey) {
 		return fmt.Errorf("%w: invalid reuseWorkspaceKey %q", ErrWorkspaceInvalid, reuseKey)
 	}
-	if own := ownWorkspaceKey(session.RuntimeState); own != "" && own == reuseKey {
+	if own := ownedSessionTaskID(session.RuntimeState); own != "" && own == reuseKey {
 		return nil
 	}
 	visible, err := a.viewerVisibleWorkspaceKeys(ctx, scope, viewer)
@@ -486,11 +510,21 @@ func (a *Adapter) resolveSessionFolderCoords(ctx context.Context, scope assistan
 	}
 	out := resolvedFolderCoords{
 		session:     session,
-		ownedKey:    ownWorkspaceKey(session.RuntimeState),
+		ownedKey:    ownedSessionTaskID(session.RuntimeState),
 		folderModes: make(map[string]string),
 		isGit:       make(map[string]bool),
 	}
-	if rec, hasRec := EdgeWorkspaceReceiptFromState(session.RuntimeState); hasRec {
+	rec, hasRec := EdgeWorkspaceReceiptFromState(session.RuntimeState)
+	if hasRec {
+		if strings.TrimSpace(ew.ReuseWorkspaceKey) != "" {
+			if err := a.verifyReuseWorkspaceAccess(ctx, scope, viewer, session, ew.ReuseWorkspaceKey); err != nil {
+				return resolvedFolderCoords{}, err
+			}
+		} else if rec.WorkspaceKey != "" && rec.WorkspaceKey != out.ownedKey {
+			if err := a.verifyReuseWorkspaceAccess(ctx, scope, viewer, session, rec.WorkspaceKey); err != nil {
+				return resolvedFolderCoords{}, err
+			}
+		}
 		out.workspaceKey = rec.WorkspaceKey
 		out.mode = rec.Mode
 		out.external = rec.External
@@ -586,6 +620,17 @@ func (a *Adapter) resolveSessionFolderCoords(ctx context.Context, scope assistan
 		for _, s := range decoded.Status.Folders {
 			out.isGit[s.ID] = s.IsGitRepo
 		}
+		if !hasRec && ew.Mode == "" {
+			if sp, ok := specByID[out.primaryID]; ok && sp.DefaultMode != "" {
+				prevDefault := out.mode
+				out.mode = string(sp.DefaultMode)
+				for _, id := range out.folderIDs {
+					if out.folderModes[id] == "" || out.folderModes[id] == prevDefault {
+						out.folderModes[id] = out.mode
+					}
+				}
+			}
+		}
 		for _, id := range out.folderIDs {
 			sp, ok := specByID[id]
 			if !ok {
@@ -632,7 +677,7 @@ func (a *Adapter) SessionWorkspaceGitStatus(ctx context.Context, scope assistant
 		if fm == "" {
 			fm = coords.mode
 		}
-		if len(coords.isGit) > 0 && !coords.isGit[id] {
+		if isGit, known := coords.isGit[id]; known && !isGit {
 			out.Folders = append(out.Folders, runner.WorkspaceGitStatus{
 				FolderID: id,
 				Mode:     fm,
@@ -647,7 +692,7 @@ func (a *Adapter) SessionWorkspaceGitStatus(ctx context.Context, scope assistant
 		st, sErr := rc.FolderGitStatus(ctx, fKey, id, fm)
 		if sErr != nil {
 			var protoErr *runner.Error
-			if errors.As(sErr, &protoErr) && protoErr.Code == runner.ErrorInvalidRequest {
+			if errors.As(sErr, &protoErr) && protoErr.Code == runner.ErrorInvalidRequest && strings.Contains(strings.ToLower(protoErr.Message), "not a git repository") {
 				out.Folders = append(out.Folders, runner.WorkspaceGitStatus{
 					FolderID: id,
 					Mode:     fm,
@@ -769,12 +814,18 @@ func (a *Adapter) DiscardSessionWorkspace(ctx context.Context, scope assistant.S
 	if err != nil {
 		return err
 	}
+	if !viewer.System && (viewer.User == "" || viewer.User != session.CreatedBy) {
+		return fmt.Errorf("%w: only the session creator may discard its workspace", ErrWorkspaceForbidden)
+	}
 	ew, ok := EdgeWorkspaceFromSettings(session.Settings)
 	if !ok {
 		return ErrWorkspaceNotBound
 	}
 	if session.ActiveTurnID != "" {
 		return ErrWorkspaceBusy
+	}
+	if strings.TrimSpace(ew.ReuseWorkspaceKey) != "" {
+		return fmt.Errorf("%w: cannot discard a reused workspace owned by another session", ErrWorkspaceForbidden)
 	}
 	rec, hasRec := EdgeWorkspaceReceiptFromState(session.RuntimeState)
 	if hasRec {
@@ -792,12 +843,12 @@ func (a *Adapter) DiscardSessionWorkspace(ctx context.Context, scope assistant.S
 			return ErrWorkspaceExternal
 		}
 	}
-	ownedKey := ownWorkspaceKey(session.RuntimeState)
+	ownedKey := ownedSessionTaskID(session.RuntimeState)
 	if ownedKey == "" {
-		if strings.TrimSpace(ew.ReuseWorkspaceKey) != "" {
-			return fmt.Errorf("%w: cannot discard a reused workspace owned by another session", ErrWorkspaceForbidden)
-		}
 		return nil
+	}
+	if hasRec && rec.WorkspaceKey != "" && rec.WorkspaceKey != ownedKey {
+		return fmt.Errorf("%w: cannot discard a workspace owned by another session", ErrWorkspaceForbidden)
 	}
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
@@ -807,18 +858,26 @@ func (a *Adapter) DiscardSessionWorkspace(ctx context.Context, scope assistant.S
 		return err
 	}
 	// Clear cached folderWorkspace receipt and harness sessionID so subsequent
-	// status/file reads do not target the deleted worktree.
+	// status/file reads do not target the deleted worktree. Keep harness.taskID
+	// intact so the runner attempt epoch stays monotonic across future turns.
 	var stateMap map[string]any
-	if len(session.RuntimeState) > 0 && json.Unmarshal(session.RuntimeState, &stateMap) == nil {
+	if len(session.RuntimeState) > 0 {
+		if err := json.Unmarshal(session.RuntimeState, &stateMap); err != nil {
+			return fmt.Errorf("decoding session runtime state after discard: %w", err)
+		}
 		if hMap, ok := stateMap["harness"].(map[string]any); ok {
 			delete(hMap, "folderWorkspace")
 			delete(hMap, "sessionID")
-			delete(hMap, "taskID")
+			hMap["folderWorkspaceDiscarded"] = true
 			stateMap["harness"] = hMap
-			if updated, mErr := json.Marshal(stateMap); mErr == nil {
-				_, _ = a.store.UpdateSession(ctx, scope, sessionID, assistantstore.SessionUpdate{
-					RuntimeState: updated,
-				})
+			updated, mErr := json.Marshal(stateMap)
+			if mErr != nil {
+				return fmt.Errorf("encoding session runtime state after discard: %w", mErr)
+			}
+			if _, uErr := a.store.UpdateSession(ctx, scope, sessionID, assistantstore.SessionUpdate{
+				RuntimeState: updated,
+			}); uErr != nil {
+				return fmt.Errorf("updating session runtime state after discard: %w", uErr)
 			}
 		}
 	}

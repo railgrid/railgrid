@@ -1984,7 +1984,7 @@ watch([() => props.pendingEdgeWorkspacePreset, () => sessionID.value], ([preset,
   emit('edge-workspace-preset-consumed')
 }, { immediate: true })
 watch([() => props.name, () => sessionID.value, harnessBacked, edgeFolderCatalog], ([agentName, sessID, isHarness, cat]) => {
-  if (sessID) return
+  if (sessID || props.sideQuestion) return
   if (isHarness && props.store.edges && !props.store.edges.loaded && !props.store.edges.loading) {
     void props.store.ensure?.(['edges'])
   }
@@ -2082,10 +2082,9 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       if (props.pendingProject) initialSettings.project = props.pendingProject
       if (props.pendingFolder) initialSettings.folder = props.pendingFolder
       let submittedEdgeWorkspace: EdgeWorkspaceSetting | undefined
-      if (!props.pendingProject && harnessBacked.value && edgeFolderCatalog.value && pendingEdgeWorkspace.value) {
+      if (!props.sideQuestion && !props.pendingProject && harnessBacked.value && edgeFolderCatalog.value && pendingEdgeWorkspace.value) {
         submittedEdgeWorkspace = pendingEdgeWorkspace.value
         initialSettings.edgeWorkspace = submittedEdgeWorkspace
-        pendingEdgeWorkspace.value = stripTransientWorkspaceFields(pendingEdgeWorkspace.value)
       }
       if (props.sideQuestion) {
         initialSettings.kind = 'side-question'
@@ -2116,6 +2115,9 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       // The draft's id is spent: the next new chat mints its own.
       if (pendingSessionID.value === scope || pendingSessionID.value === created.id) pendingSessionID.value = newSessionID()
       if (!authorityIsCurrent(authority)) return
+      if (submittedEdgeWorkspace && pendingEdgeWorkspace.value === submittedEdgeWorkspace) {
+        pendingEdgeWorkspace.value = stripTransientWorkspaceFields(submittedEdgeWorkspace)
+      }
       draftModel.value = ''
       draftReasoningEffortByModel.value = {}
       draftVisibilityCustomized.value = false

@@ -214,7 +214,7 @@ export function edgeFolderCatalogForEdge(edge: EdgeServer): EdgeFolderCatalog {
       isGitProject,
       allowDirectAll,
       ...(blocker ? { directBlockerName: blocker.displayName?.trim() || blocker.id } : {}),
-      defaultMode: !isGitProject ? 'direct' : (allowDirectAll && primary?.defaultMode === 'direct' ? 'direct' : 'worktree'),
+      defaultMode: allowDirectAll && (!isGitProject || primary?.defaultMode === 'direct') ? 'direct' : 'worktree',
     })
   }
   for (const f of readyFolders) {
@@ -230,7 +230,7 @@ export function edgeFolderCatalogForEdge(edge: EdgeServer): EdgeFolderCatalog {
       isGitProject,
       allowDirectAll,
       ...(!allowDirectAll ? { directBlockerName: f.displayName?.trim() || f.id } : {}),
-      defaultMode: !isGitProject ? 'direct' : (allowDirectAll && f.defaultMode === 'direct' ? 'direct' : 'worktree'),
+      defaultMode: allowDirectAll && (!isGitProject || f.defaultMode === 'direct') ? 'direct' : 'worktree',
     })
   }
 
@@ -313,20 +313,23 @@ export function localProjectIdentityForSession(
     ew.folderSetId
       ? p.kind === 'set' && p.id === ew.folderSetId
       : p.kind === 'folder' && p.primaryFolderId === ew.primaryFolderId
-  const matched = agentEdge
-    ? localProjects.find(p => p.edgeName === agentEdge && p.edgeKind === agentEdgeKind && matchPredicate(p))
-    : (localProjects.find(p => matchPredicate(p))
-      ?? localProjects.find(p => p.id === projectId))
+  let matched: WorkspaceLocalProject | undefined
+  if (agentEdge) {
+    matched = localProjects.find(p => p.edgeName === agentEdge && p.edgeKind === agentEdgeKind && matchPredicate(p))
+  } else {
+    const matches = localProjects.filter(matchPredicate)
+    if (matches.length === 1) matched = matches[0]
+  }
   const resolvedEdge = matched?.edgeName || agentEdge
-  const resolvedEdgeKind = matched?.edgeKind || agentEdgeKind || 'LinuxServer'
+  const resolvedEdgeKind = matched?.edgeKind || agentEdgeKind || (matched ? matched.edgeKind : '')
   const isSet = Boolean(ew.folderSetId || matched?.kind === 'set')
   const displayName = matched?.displayName || (ew.folderSetId ? ew.folderSetId : ew.primaryFolderId)
   return {
-    key: localProjectGroupKey(resolvedEdge, projectId, isSet ? 'set' : 'folder', resolvedEdgeKind),
+    key: localProjectGroupKey(resolvedEdge, projectId, isSet ? 'set' : 'folder', resolvedEdgeKind || 'LinuxServer'),
     projectId,
     displayName,
     edgeName: resolvedEdge,
-    edgeKind: resolvedEdgeKind,
+    edgeKind: resolvedEdgeKind || 'LinuxServer',
     isSet,
   }
 }

@@ -311,6 +311,37 @@ describe('edge workspace workbench tab', () => {
     expect(loadEdgeWorkspaceDefault('c1', mixedCat)).toBeNull()
     saveEdgeWorkspaceDefault('c1', 'mixed', { primaryFolderId: 'notes', mode: 'worktree' }, 'LinuxServer')
     expect(loadEdgeWorkspaceDefault('c1', mixedCat)).toEqual({ primaryFolderId: 'notes', mode: 'direct' })
+
+    // Mixed set where non-git primary has a sibling with allowDirect=false must NOT default to disabled 'direct'.
+    const blockedMixedEdge: EdgeServer = {
+      kind: 'LinuxServer',
+      metadata: { name: 'mixed-blocked' },
+      spec: {
+        folders: [
+          { id: 'notes', path: '/notes', allowDirect: true },
+          { id: 'repo', path: '/repo', allowDirect: false },
+        ],
+        folderSets: [
+          { id: 'notes-repo', primaryFolderId: 'notes', additionalFolderIds: ['repo'] },
+        ],
+      },
+      status: {
+        folders: [
+          { id: 'notes', path: '/notes', ready: true, isGitRepo: false, allowDirect: true },
+          { id: 'repo', path: '/repo', ready: true, isGitRepo: true, allowDirect: false },
+        ],
+      },
+    }
+    const blockedCat = edgeFolderCatalogForAgent(
+      { edges: { data: [blockedMixedEdge] } } as unknown as AppStore,
+      {
+        metadata: { name: 'a' },
+        spec: { runtime: { type: 'Harness', harness: { edgeRef: { kind: 'LinuxServer', name: 'mixed-blocked' }, modelRef: { name: 'gpt' } } } },
+      } as Agent,
+    )!
+    const blockedSet = blockedCat.projects.find(p => p.kind === 'set')!
+    expect(blockedSet.allowDirectAll).toBe(false)
+    expect(blockedSet.defaultMode).toBe('worktree')
   })
 
   it('supports unified Hosted and Local Projects in EdgeWorkspaceTray', () => {

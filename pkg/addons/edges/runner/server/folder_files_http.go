@@ -97,7 +97,8 @@ func writeFolderFilesError(w http.ResponseWriter, err error) {
 }
 
 func isGitInternalRelPath(cleanRel string) bool {
-	return cleanRel == ".git" || strings.HasPrefix(cleanRel, ".git/") || strings.Contains(cleanRel, "/.git/") || strings.HasSuffix(cleanRel, "/.git")
+	lower := strings.ToLower(cleanRel)
+	return lower == ".git" || strings.HasPrefix(lower, ".git/") || strings.Contains(lower, "/.git/") || strings.HasSuffix(lower, "/.git")
 }
 
 func resolveConfinedWorkspacePath(targetDir, relPath string) (rootReal, resolved, cleanRel string, err error) {
@@ -152,7 +153,7 @@ func openConfinedRegularFile(rootReal, resolved string) (*os.File, os.FileInfo, 
 	if err != nil {
 		return nil, nil, protocolError(runner.ErrorUnavailable, false, "failed to open workspace root", nil)
 	}
-	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	closeErr := root.Close()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

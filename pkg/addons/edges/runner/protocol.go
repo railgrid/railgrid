@@ -191,7 +191,7 @@ type WorkspaceGitStatus struct {
 type BrowseEntry struct {
 	Name      string `json:"name"`
 	Path      string `json:"path"`
-	IsGitRepo bool   `json:"isGitRepo,omitempty"`
+	IsGitRepo bool   `json:"isGitRepo"`
 }
 
 // FolderBrowseResponse is returned by GET /runner/v1/folders/browse.
