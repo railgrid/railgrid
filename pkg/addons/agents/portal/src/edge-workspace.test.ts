@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import appSource from './App.vue?raw'
 import chatSource from './views/AgentChat.vue?raw'
 import {
   createDefaultAgentWorkbenchState,
@@ -136,5 +137,12 @@ describe('edge workspace workbench tab', () => {
     expect(harnessIdx).toBeGreaterThan(-1)
     expect(catalogIdx).toBeGreaterThan(harnessIdx)
     expect(watchIdx).toBeGreaterThan(catalogIdx)
+  })
+
+  it('loads the edges slice on /threads and tracks store revision in edgeFolderCatalog', () => {
+    const threadsCase = appSource.match(/case 'threads':\s*return \[[^\]]+\]/)?.[0] ?? ''
+    expect(threadsCase).toContain("'edges'")
+    const catalogBlock = chatSource.match(/const edgeFolderCatalog = computed\(\(\) => \{[\s\S]*?\}\)/)?.[0] ?? ''
+    expect(catalogBlock).toContain('revision.value')
   })
 })

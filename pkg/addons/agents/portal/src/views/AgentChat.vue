@@ -1955,7 +1955,10 @@ function handleSideQuestionSelection(quoteText: string): void {
 }
 
 // ---- local edge folder workspaces ----------------------------------------------
-const edgeFolderCatalog = computed(() => (harnessBacked.value ? edgeFolderCatalogForAgent(props.store, agent.value) : null))
+const edgeFolderCatalog = computed(() => {
+  revision.value
+  return harnessBacked.value ? edgeFolderCatalogForAgent(props.store, agent.value) : null
+})
 const pendingEdgeWorkspace = ref<EdgeWorkspaceSetting | null>(null)
 const edgeWorkspaceInitializedKey = ref('')
 const activeEdgeWorkspace = computed<EdgeWorkspaceSetting | null>(() => {
@@ -1990,8 +1993,12 @@ const edgeWorkspaceBadgeLabel = computed(() => {
 const showEdgeWorkspaceTray = computed(() => Boolean(
   !sessionID.value && !props.sideQuestion && !props.pendingProject && harnessBacked.value && edgeFolderCatalog.value,
 ))
-watch([() => props.name, () => sessionID.value, () => props.pendingProject, edgeFolderCatalog], ([agentName, sessID, proj, cat]) => {
-  if (sessID || proj || !cat) return
+watch([() => props.name, () => sessionID.value, () => props.pendingProject, harnessBacked, edgeFolderCatalog], ([agentName, sessID, proj, isHarness, cat]) => {
+  if (sessID || proj) return
+  if (isHarness && props.store.edges && !props.store.edges.loaded && !props.store.edges.loading) {
+    void props.store.ensure?.(['edges'])
+  }
+  if (!cat) return
   const key = `${props.api.ctx.cluster}:${cat.edgeName}:${agentName}`
   if (edgeWorkspaceInitializedKey.value === key) return
   edgeWorkspaceInitializedKey.value = key
