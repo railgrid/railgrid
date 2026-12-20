@@ -66,8 +66,7 @@ case "$arch" in
     x86_64|amd64)  arch=x86_64 ;;
     aarch64|arm64)
         if [ "$os" = "Linux" ]; then arch=aarch64; else arch=arm64; fi ;;
-    ppc64le)       arch=ppc64le ;;
-    *)             err "unsupported architecture: $arch" ;;
+    *)             err "unsupported architecture: $arch (x86_64, arm64 only)" ;;
 esac
 
 if [ -z "$VERSION" ]; then

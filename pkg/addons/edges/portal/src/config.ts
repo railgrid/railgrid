@@ -13,12 +13,14 @@ export const INSTALLER = 'https://downloads.railgrid.ai/install.sh'
 
 // agentCommand connects a Linux server or a Mac: install railgrid-agent, at
 // the add-on's own release when it is one, then start it. The credential says
-// where kcp is and which edge the agent is.
+// where kcp is and which edge the agent is. The agent is started by the path
+// the installer puts it at: ~/.local/bin is often not on PATH (never on a
+// fresh Mac), and the command is pasted right after the install.
 export function agentCommand(credential: string, release: string): string {
   const pin = release ? `RAILGRID_VERSION=${release} ` : ''
   return [
     `curl -fsSL ${INSTALLER} | ${pin}sh`,
-    `railgrid-agent --credential ${credential}`,
+    `~/.local/bin/railgrid-agent --credential ${credential}`,
   ].join('\n')
 }
 

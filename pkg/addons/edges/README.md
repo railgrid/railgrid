@@ -127,7 +127,8 @@ so the page asks it and never holds a token:
 The agent command installs the agent with the installer
 (`curl -fsSL https://downloads.railgrid.ai/install.sh | RAILGRID_VERSION=<release> sh`,
 which puts `railgrid` and `railgrid-agent` in `~/.local/bin`) and runs
-`railgrid-agent --credential <credential>`; for a Kubernetes edge the page
+`~/.local/bin/railgrid-agent --credential <credential>`, by path since that
+directory is often not on `PATH`; for a Kubernetes edge the page
 also shows the chart's `helm upgrade --install`. The page reads
 the credential from the edge's `agent-credential` verb when the command is
 shown, and keeps it only while it is.
