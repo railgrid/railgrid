@@ -104,8 +104,7 @@ type LinuxServerSpec struct {
 	Harness *EdgeHarnessSpec `json:"harness,omitempty"`
 
 	// Folders enrolls local directories or git repositories on this machine for
-	// ACP harness threads. Each path is validated against the agent's
-	// --allowed-folder-roots ceiling (fail-closed when unset).
+	// ACP harness threads. System and sensitive credential directories are rejected.
 	// +kubebuilder:validation:MaxItems=32
 	// +listType=map
 	// +listMapKey=id
@@ -152,9 +151,4 @@ type LinuxServerStatus struct {
 	// +listMapKey=id
 	// +optional
 	Folders []EdgeFolderStatus `json:"folders,omitempty"`
-
-	// AllowedFolderRootsConfigured reports whether the edge agent was started
-	// with at least one valid --allowed-folder-roots entry.
-	// +optional
-	AllowedFolderRootsConfigured bool `json:"allowedFolderRootsConfigured,omitempty"`
 }

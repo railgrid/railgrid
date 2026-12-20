@@ -24,9 +24,8 @@ import { toast } from '@portal/portalkit/toast'
 import { deleteEdge, edgeWatch, getEdge, isStale, patchEdge } from './api'
 import { MASKED, agentCommand, agentCredential, helmCommand, verbPath } from './config'
 import { href } from './links'
-import LocalProjectModal from './LocalProjectModal.vue'
 import Snippet from './Snippet.vue'
-import { EDGE_DELETE_MESSAGE, KINDS, KIND_ICONS, edgeStatus, isServer, offersSSH, statusTone, type EdgeFolderSetSpec, type EdgeFolderSpec, type EdgeKind, type EdgesContext, type HarnessPermissionMode, type HarnessStatus } from './types'
+import { EDGE_DELETE_MESSAGE, KINDS, KIND_ICONS, edgeStatus, isServer, offersSSH, statusTone, type EdgeKind, type EdgesContext, type HarnessPermissionMode, type HarnessStatus } from './types'
 import { usePolled } from './useEdges'
 import { toYaml } from './yaml'
 
@@ -171,103 +170,6 @@ async function toggleHostAuth(harnessName: string, label: string) {
     if (!isStale(e)) hostAuthError.value = e instanceof Error ? e.message : `Could not update ${label} host login setting.`
   } finally {
     hostAuthBusy.value = { ...hostAuthBusy.value, [harnessName]: false }
-  }
-}
-
-// ─── Local projects (unified folders & folder sets) ──────────────────
-const showWorkspaceFolders = computed(() => isServer(props.kind) && !!edge.value && edge.value.object.spec?.harness?.mode !== 'none')
-const allowedFolderRootsConfigured = computed(() => !!edge.value?.object.status?.allowedFolderRootsConfigured)
-const readyHarnessForBrowse = computed(() => edge.value?.object.status?.harnesses?.find(h => h.ready)?.name ?? '')
-const existingFolders = computed<EdgeFolderSpec[]>(() => edge.value?.object.spec?.folders ?? [])
-const existingFolderSets = computed<EdgeFolderSetSpec[]>(() => edge.value?.object.spec?.folderSets ?? [])
-const localProjects = computed(() => {
-  const specs = existingFolders.value
-  const sets = existingFolderSets.value
-  const statuses = edge.value?.object.status?.folders ?? []
-  const specByID = new Map(specs.map(s => [s.id, s]))
-  const statusByID = new Map(statuses.map(s => [s.id, s]))
-  const out: Array<{
-    kind: 'set' | 'folder'
-    id: string
-    displayName: string
-    folders: Array<{ spec: EdgeFolderSpec; status?: typeof statuses[number] }>
-  }> = []
-  for (const set of sets) {
-    const ids = [set.primaryFolderId, ...(set.additionalFolderIds ?? []).filter(id => id !== set.primaryFolderId)]
-    const members = ids
-      .map(id => specByID.get(id))
-      .filter((s): s is EdgeFolderSpec => Boolean(s))
-      .map(spec => ({ spec, status: statusByID.get(spec.id) }))
-    if (members.length) {
-      out.push({ kind: 'set', id: set.id, displayName: set.displayName || set.id, folders: members })
-    }
-  }
-  for (const spec of specs) {
-    out.push({ kind: 'folder', id: spec.id, displayName: spec.displayName || spec.id, folders: [{ spec, status: statusByID.get(spec.id) }] })
-  }
-  return out
-})
-const folderBusy = ref(false)
-const folderError = ref('')
-const projectModalOpen = ref(false)
-const editingProject = ref<{ kind: 'set' | 'folder'; id: string; displayName: string; folderIds: string[] } | null>(null)
-function openNewProject() {
-  editingProject.value = null
-  folderError.value = ''
-  projectModalOpen.value = true
-}
-function openEditProject(proj: { kind: 'set' | 'folder'; id: string; displayName: string; folders: Array<{ spec: EdgeFolderSpec }> }) {
-  editingProject.value = {
-    kind: proj.kind,
-    id: proj.id,
-    displayName: proj.displayName,
-    folderIds: proj.folders.map(f => f.spec.id),
-  }
-  folderError.value = ''
-  projectModalOpen.value = true
-}
-async function onProjectSaved() {
-  toast('info', 'Local project saved. Edge agent will validate directories shortly.')
-  await read.refresh()
-}
-async function removeProject(proj: { kind: 'set' | 'folder'; id: string; displayName: string }) {
-  const current = edge.value
-  if (!current || deleting.value || folderBusy.value) return
-  const ok = await confirmDialog({
-    title: `Remove local project "${proj.displayName}"?`,
-    message: proj.kind === 'set'
-      ? 'Removes this multi-folder Local Project preset. Individual directories remain untouched on the host filesystem.'
-      : 'Unenrolls this directory from the edge. Nothing on the host filesystem is deleted.',
-    danger: true,
-    confirmLabel: 'Remove',
-  })
-  if (!ok || deleting.value || folderBusy.value) return
-  folderBusy.value = true
-  folderError.value = ''
-  try {
-    if (proj.kind === 'set') {
-      const nextSets = existingFolderSets.value.filter(s => s.id !== proj.id)
-      await patchEdge(props.ctx, props.kind, props.name, {
-        spec: { folderSets: nextSets.length ? nextSets : null },
-      })
-    } else {
-      const nextFolders = existingFolders.value.filter(f => f.id !== proj.id)
-      const nextSets = existingFolderSets.value
-        .filter(s => s.primaryFolderId !== proj.id)
-        .map(s => ({ ...s, additionalFolderIds: (s.additionalFolderIds ?? []).filter(id => id !== proj.id) }))
-      await patchEdge(props.ctx, props.kind, props.name, {
-        spec: {
-          folders: nextFolders.length ? nextFolders : null,
-          folderSets: nextSets.length ? nextSets : null,
-        },
-      })
-    }
-    toast('info', `Removed "${proj.displayName}".`)
-    await read.refresh()
-  } catch (e) {
-    if (!isStale(e)) folderError.value = e instanceof Error ? e.message : 'Could not remove local project.'
-  } finally {
-    folderBusy.value = false
   }
 }
 
@@ -650,77 +552,6 @@ const yaml = computed(() => {
                   </div>
                 </details>
               </div>
-            </ResourceSectionCard>
-
-            <ResourceSectionCard
-              v-if="showWorkspaceFolders"
-              id="edge-workspace-folders"
-              eyebrow="Local repositories"
-              title="Local projects"
-              description="Enroll 1 or more local folders or git repositories that ACP harness threads may work in together (isolated git worktree by default, or opt-in direct editing)."
-            >
-              <template #actions>
-                <div class="edge-connect-actions">
-                  <button type="button" class="k-btn k-btn--ghost" :disabled="deleting || folderBusy" @click="openNewProject">
-                    New local project
-                  </button>
-                </div>
-              </template>
-
-              <div class="edge-disclosure__body">
-                <InlineNotification v-if="folderError" tone="error" :message="folderError" />
-                <InlineNotification
-                  v-if="!allowedFolderRootsConfigured"
-                  tone="warning"
-                  title="Local folders disabled on this agent"
-                  message="Start railgrid-agent with --allowed-folder-roots=/path/to/repos to admit local directories (fail-closed when unset)."
-                />
-
-                <div v-if="localProjects.length" class="edge-disclosure__body">
-                  <div v-for="proj in localProjects" :key="`${proj.kind}-${proj.id}`" class="edge-folder-row">
-                    <div class="edge-folder-row__head">
-                      <div class="edge-connect-actions">
-                        <strong>{{ proj.displayName }}</strong>
-                        <span v-if="proj.kind === 'set'" class="muted mono">{{ proj.folders.length }} folders</span>
-                        <span v-else class="muted mono">{{ proj.id }}</span>
-                      </div>
-                      <div class="edge-connect-actions">
-                        <button type="button" class="k-btn k-btn--ghost k-btn--sm" :disabled="deleting || folderBusy" @click="openEditProject(proj)">Edit</button>
-                        <button type="button" class="k-btn k-btn--ghost k-btn--sm" :disabled="deleting || folderBusy" @click="removeProject(proj)">Remove</button>
-                      </div>
-                    </div>
-                    <div v-for="row in proj.folders" :key="`${proj.kind}-${proj.id}-${row.spec.id}`" class="edge-folder-member">
-                      <div class="edge-connect-actions">
-                        <span v-if="proj.kind === 'set'" class="mono">{{ row.spec.displayName || row.spec.id }}</span>
-                        <StatusBadge
-                          :status="row.status?.ready ? 'Ready' : row.status ? 'Rejected' : 'Pending'"
-                          :tone="row.status?.ready ? 'success' : row.status ? 'danger' : 'muted'"
-                        />
-                        <span v-if="row.spec.allowDirect" class="muted">direct allowed</span>
-                        <span v-if="row.status?.isGitRepo && row.status.currentBranch" class="muted mono">· {{ row.status.currentBranch }}</span>
-                        <span v-else-if="row.status && !row.status.isGitRepo" class="muted">· non-git</span>
-                      </div>
-                      <div class="muted mono">{{ row.status?.path || row.spec.path }}</div>
-                      <InlineNotification v-if="row.status && !row.status.ready && row.status.reason" tone="warning" :message="row.status.reason" />
-                    </div>
-                  </div>
-                </div>
-                <p v-else class="muted">No local projects enrolled yet. Threads will use Railgrid scratch workspaces or App Studio Projects.</p>
-              </div>
-
-              <LocalProjectModal
-                :open="projectModalOpen"
-                :ctx="ctx"
-                :kind="kind"
-                :edge-name="name"
-                :ready-harness="readyHarnessForBrowse"
-                :allowed-folder-roots-configured="allowedFolderRootsConfigured"
-                :existing-folders="existingFolders"
-                :existing-folder-sets="existingFolderSets"
-                :editing-project="editingProject"
-                @close="projectModalOpen = false"
-                @saved="onProjectSaved"
-              />
             </ResourceSectionCard>
 
             <ResourceSectionCard id="edge-technical" eyebrow="Diagnostics" title="Technical details" description="Configuration, health, metadata, and the read-only object snapshot.">

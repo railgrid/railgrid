@@ -39,7 +39,6 @@ const saving = ref(false)
 const removing = ref(false)
 const formError = ref('')
 
-const browseSupported = computed(() => props.catalog.allowedFolderRootsConfigured)
 const isEditing = computed(() => Boolean(props.editingProject))
 const showNameInput = computed(() => dirs.value.length > 1 || isEditing.value)
 const busy = computed(() => saving.value || removing.value)
@@ -381,10 +380,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
     <FolderPathPickerModal
       :open="pickerOpen"
-      :browse-supported="browseSupported"
+      :browse-supported="true"
       :browse="(path) => api.browseAgentEdgeFolders(agentName, path)"
       :existing-paths="dirs.map(d => d.path)"
-      disabled-hint="Start railgrid-agent with --allowed-folder-roots=/path/to/repos to browse host directories, or type an absolute path above and click OK."
       @select="onPickFolder"
       @close="pickerOpen = false"
     />

@@ -136,27 +136,22 @@ const harnessVerifyInterval = time.Minute
 func (a *agent) reportHarnesses(ctx context.Context, client *http.Client, credential agentapi.Credential) {
 	var reported []harnessplane.HarnessStatus
 	var reportedFolders []harnessplane.FolderStatus
-	var reportedRootsSet *bool
 	var verified time.Time
 	ticker := time.NewTicker(harnessReportInterval)
 	defer ticker.Stop()
 	for {
 		current := a.harness.Statuses()
 		currentFolders := a.harness.FolderStatuses()
-		currentRootsSet := a.harness.AllowedFolderRootsConfigured()
 		changed := reported == nil ||
 			!equality.Semantic.DeepEqual(current, reported) ||
-			!equality.Semantic.DeepEqual(currentFolders, reportedFolders) ||
-			reportedRootsSet == nil ||
-			*reportedRootsSet != currentRootsSet
+			!equality.Semantic.DeepEqual(currentFolders, reportedFolders)
 		if changed || time.Since(verified) >= harnessVerifyInterval {
 			attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
-			err := a.writeHarnessAndFolderStatus(attempt, client, credential, current, currentFolders, currentRootsSet)
+			err := a.writeHarnessAndFolderStatus(attempt, client, credential, current, currentFolders)
 			cancel()
 			switch {
 			case err == nil:
-				rootsCopy := currentRootsSet
-				reported, reportedFolders, reportedRootsSet, verified = current, currentFolders, &rootsCopy, time.Now()
+				reported, reportedFolders, verified = current, currentFolders, time.Now()
 			case ctx.Err() == nil:
 				a.log.Error(err, "Could not report the edge's harnesses; trying again")
 			}
@@ -173,10 +168,10 @@ func (a *agent) reportHarnesses(ctx context.Context, client *http.Client, creden
 // add up to. It reads the edge first and writes only when it says something
 // else.
 func (a *agent) writeHarnesses(ctx context.Context, client *http.Client, credential agentapi.Credential, statuses []harnessplane.HarnessStatus) error {
-	return a.writeHarnessAndFolderStatus(ctx, client, credential, statuses, nil, false)
+	return a.writeHarnessAndFolderStatus(ctx, client, credential, statuses, nil)
 }
 
-func (a *agent) writeHarnessAndFolderStatus(ctx context.Context, client *http.Client, credential agentapi.Credential, statuses []harnessplane.HarnessStatus, folders []harnessplane.FolderStatus, rootsConfigured bool) error {
+func (a *agent) writeHarnessAndFolderStatus(ctx context.Context, client *http.Client, credential agentapi.Credential, statuses []harnessplane.HarnessStatus, folders []harnessplane.FolderStatus) error {
 	path := fmt.Sprintf(apiPath, credential.ClusterID, credential.Resource, credential.Name) + "/status"
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		edge, err := a.get(ctx, client, credential, path)
@@ -192,10 +187,10 @@ func (a *agent) writeHarnessAndFolderStatus(ctx context.Context, client *http.Cl
 			_ = json.Unmarshal(raw, &conditions)
 		}
 		want := harnessCondition(statuses)
-		storedRoots, _ := status["allowedFolderRootsConfigured"].(bool)
+		_, hasLegacyRoots := status["allowedFolderRootsConfigured"]
 		if harnessesSay(status["harnesses"], statuses) &&
 			foldersSay(status["folders"], folders) &&
-			storedRoots == rootsConfigured &&
+			!hasLegacyRoots &&
 			conditionSays(conditions, want) {
 			return nil
 		}
@@ -206,11 +201,7 @@ func (a *agent) writeHarnessAndFolderStatus(ctx context.Context, client *http.Cl
 		} else {
 			delete(status, "folders")
 		}
-		if rootsConfigured {
-			status["allowedFolderRootsConfigured"] = true
-		} else {
-			delete(status, "allowedFolderRootsConfigured")
-		}
+		delete(status, "allowedFolderRootsConfigured")
 		edge["status"] = status
 		body, err := json.Marshal(edge)
 		if err != nil {

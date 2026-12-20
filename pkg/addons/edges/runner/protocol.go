@@ -114,9 +114,9 @@ const EnrolledFoldersCapability = "enrolled-folders-v1"
 // status and diff endpoints under /runner/v1/folder-workspaces/{key}/git/.
 const WorkspaceGitCapability = "workspace-git-v1"
 
-// FolderCatalogCapability advertises host directory browsing (scoped strictly
-// under allowedFolderRoots), branch listing, and managed + external worktree
-// discovery/reuse endpoints.
+// FolderCatalogCapability advertises host directory browsing (defaulting to
+// $HOME), branch listing, and managed + external worktree discovery/reuse
+// endpoints.
 const FolderCatalogCapability = "folder-catalog-v1"
 
 // FolderWorkspaceRequest binds a conversational turn to one or more host-enrolled
@@ -181,7 +181,7 @@ type WorkspaceGitStatus struct {
 	Truncated  bool               `json:"truncated,omitempty"`
 }
 
-// BrowseEntry describes one subdirectory visible inside --allowed-folder-roots.
+// BrowseEntry describes one subdirectory visible in the host folder browser.
 type BrowseEntry struct {
 	Name      string `json:"name"`
 	Path      string `json:"path"`

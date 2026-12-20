@@ -501,7 +501,7 @@ func (a *Adapter) DiscardSessionWorkspace(ctx context.Context, scope assistant.S
 	return rc.DeleteFolderWorkspace(ctx, workspaceKey)
 }
 
-// BrowseEdgeFolders lists subdirectories inside --allowed-folder-roots on the agent's edge.
+// BrowseEdgeFolders lists subdirectories on the agent's edge (defaulting to $HOME).
 func (a *Adapter) BrowseEdgeFolders(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, dirPath string) (runner.FolderBrowseResponse, error) {
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {

@@ -813,7 +813,7 @@ func (c *Client) DeleteFolderWorkspace(ctx context.Context, workspaceKey string)
 	return nil
 }
 
-// BrowseFolders lists subdirectories inside the edge agent's --allowed-folder-roots.
+// BrowseFolders lists subdirectories on the edge host (defaulting to $HOME).
 func (c *Client) BrowseFolders(ctx context.Context, dirPath string) (runner.FolderBrowseResponse, error) {
 	base, err := c.discover(ctx)
 	if err != nil {

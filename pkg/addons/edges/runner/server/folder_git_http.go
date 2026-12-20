@@ -111,13 +111,9 @@ func (r *Runner) resolveFolderGitDir(workspaceKey, folderID, mode string) (targe
 			if f.ID == folderID {
 				baseCommit = f.BaseCommit
 				if f.External {
-					allowedRoots := canonicalAllowedRoots(cfg.AllowedFolderRoots)
-					if len(allowedRoots) == 0 {
-						return "", "", true, protocolError(runner.ErrorForbidden, false, "external git worktrees require --allowed-folder-roots", nil)
-					}
 					resolved, rErr := filepath.EvalSymlinks(f.Workdir)
-					if rErr != nil || !isWithinAllowedRoots(resolved, allowedRoots) {
-						return "", "", true, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree for folder %q is inaccessible or outside allowed roots", folderID), nil)
+					if rErr != nil || IsBlockedHostPath(resolved) {
+						return "", "", true, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree for folder %q is inaccessible or blocked", folderID), nil)
 					}
 					return resolved, baseCommit, true, nil
 				}

@@ -70,58 +70,48 @@ func TestEvaluateFoldersSecurityAndGit(t *testing.T) {
 
 	acct := RunAsAccount{Home: base, UID: InheritUID, GID: InheritUID}
 
-	t.Run("fail-closed when allowed roots empty", func(t *testing.T) {
-		statuses, enrolled := EvaluateFolders(t.Context(), nil, acct, []FolderSpec{
-			{ID: "railgrid", Path: repoDir},
-		})
-		if len(enrolled) != 0 {
-			t.Fatalf("expected no enrolled folders, got %+v", enrolled)
+	t.Run("admits normal directories without allowedRoots and rejects blocked paths", func(t *testing.T) {
+		sshDir := filepath.Join(base, ".ssh")
+		if err := os.MkdirAll(sshDir, 0o700); err != nil {
+			t.Fatal(err)
 		}
-		if len(statuses) != 1 || statuses[0].Ready || !strings.Contains(statuses[0].Reason, "--allowed-folder-roots") {
-			t.Fatalf("unexpected statuses: %+v", statuses)
-		}
-	})
-
-	t.Run("admits git repo, rejects symlink and prefix escape, handles non-git mode", func(t *testing.T) {
 		specs := []FolderSpec{
 			{ID: "railgrid", Path: repoDir, AllowDirect: true},
-			{ID: "escape", Path: symlinkEscape},
-			{ID: "prefix-attack", Path: secretDir},
+			{ID: "ssh-dir", Path: sshDir, DefaultMode: FolderModeDirect, AllowDirect: true},
+			{ID: "root-dir", Path: "/", DefaultMode: FolderModeDirect, AllowDirect: true},
+			{ID: "etc-dir", Path: "/etc", DefaultMode: FolderModeDirect, AllowDirect: true},
 			{ID: "notes-wt", Path: nonGitDir, DefaultMode: FolderModeWorktree},
 			{ID: "notes-direct", Path: nonGitDir, DefaultMode: FolderModeDirect, AllowDirect: true},
 			{ID: "direct-denied", Path: repoDir, DefaultMode: FolderModeDirect, AllowDirect: false},
 			{ID: "railgrid", Path: repoDir}, // duplicate ID
 		}
-		statuses, enrolled := EvaluateFolders(t.Context(), []string{allowedRoot}, acct, specs)
+		statuses, enrolled := EvaluateFolders(t.Context(), acct, specs)
 		if len(statuses) != len(specs) {
 			t.Fatalf("got %d statuses, want %d", len(statuses), len(specs))
-		}
-		byID := map[string]FolderStatus{}
-		for i, st := range statuses {
-			if i == 0 || !byID[st.ID].Ready {
-				byID[st.ID] = st
-			}
 		}
 		if !statuses[0].Ready || !statuses[0].IsGitRepo || statuses[0].CurrentBranch != "main" || statuses[0].DefaultBranch != "main" {
 			t.Fatalf("railgrid status unexpected: %+v", statuses[0])
 		}
-		if statuses[1].Ready || !strings.Contains(statuses[1].Reason, "outside") {
-			t.Fatalf("expected symlink escape rejected: %+v", statuses[1])
+		if statuses[1].Ready || !strings.Contains(statuses[1].Reason, "sensitive") {
+			t.Fatalf("expected .ssh rejected: %+v", statuses[1])
 		}
-		if statuses[2].Ready || !strings.Contains(statuses[2].Reason, "outside") {
-			t.Fatalf("expected prefix attack rejected: %+v", statuses[2])
+		if statuses[2].Ready || !strings.Contains(statuses[2].Reason, "sensitive") {
+			t.Fatalf("expected / rejected: %+v", statuses[2])
 		}
-		if statuses[3].Ready || !strings.Contains(statuses[3].Reason, "git repository") {
-			t.Fatalf("expected non-git worktree rejected: %+v", statuses[3])
+		if statuses[3].Ready || !strings.Contains(statuses[3].Reason, "sensitive") {
+			t.Fatalf("expected /etc rejected: %+v", statuses[3])
 		}
-		if !statuses[4].Ready || statuses[4].IsGitRepo || statuses[4].DefaultMode != FolderModeDirect {
-			t.Fatalf("expected non-git direct allowed: %+v", statuses[4])
+		if statuses[4].Ready || !strings.Contains(statuses[4].Reason, "git repository") {
+			t.Fatalf("expected non-git worktree rejected: %+v", statuses[4])
 		}
-		if statuses[5].Ready || !strings.Contains(statuses[5].Reason, "allowDirect") {
-			t.Fatalf("expected direct without allowDirect rejected: %+v", statuses[5])
+		if !statuses[5].Ready || statuses[5].IsGitRepo || statuses[5].DefaultMode != FolderModeDirect {
+			t.Fatalf("expected non-git direct allowed: %+v", statuses[5])
 		}
-		if statuses[6].Ready || !strings.Contains(statuses[6].Reason, "duplicate") {
-			t.Fatalf("expected duplicate rejected: %+v", statuses[6])
+		if statuses[6].Ready || !strings.Contains(statuses[6].Reason, "allowDirect") {
+			t.Fatalf("expected direct without allowDirect rejected: %+v", statuses[6])
+		}
+		if statuses[7].Ready || !strings.Contains(statuses[7].Reason, "duplicate") {
+			t.Fatalf("expected duplicate rejected: %+v", statuses[7])
 		}
 		if len(enrolled) != 2 || enrolled[0].ID != "railgrid" || enrolled[1].ID != "notes-direct" {
 			t.Fatalf("unexpected enrolled folders: %+v", enrolled)
