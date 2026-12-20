@@ -452,7 +452,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 
 	state := newRunState(emit, launch.SessionID, launch.AttemptID, launch.Permissions, ctx, procHandle.Conn, launch.Credential.Kind == harness.CredentialAntigravityHost)
 
-	initResp, callErr := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(nil), state.handle)
+	initResp, callErr := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), state.handle)
 	if callErr != nil {
 		if ctx.Err() != nil {
 			return harness.Result{Phase: "cancelled", SessionID: state.sessionID}, nil
@@ -606,6 +606,14 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 
 	return state.completePrompt(promptResp.Result)
+}
+
+func clientCapabilities() map[string]any {
+	return map[string]any{
+		"elicitation": map[string]any{
+			"form": map[string]any{},
+		},
+	}
 }
 
 func (a *Adapter) acpArgs(mode PermissionMode, logPath string) []string {

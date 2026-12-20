@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -855,5 +856,161 @@ func TestACPV2ToolCallUpdateFlushesAndCombinesStderr(t *testing.T) {
 	}
 	if got := ExtractToolOutput(json.RawMessage(`{"output":"out line\nerr line","stderr":"err line","exit_code":1}`), nil); got != "out line\nerr line" {
 		t.Fatalf("deduped output+stderr = %q, want %q", got, "out line\nerr line")
+	}
+}
+
+func TestExtractSchemaQuestionsAndCompanionFiltering(t *testing.T) {
+	// 1. codex-acp schema: oneOf titled choices + synthetic question_0_note companion field.
+	codexSchema := json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"question_0": {
+				"type": "string",
+				"description": "What would you like to get out of this food interview?",
+				"oneOf": [
+					{"const": "tastes", "title": "(Recommended) Understand my tastes"},
+					{"const": "dishes", "title": "Find new dishes to try"}
+				]
+			},
+			"question_0_note": {
+				"type": "string",
+				"description": "Additional answer or note"
+			}
+		}
+	}`)
+	gotCodex := extractSchemaQuestions(codexSchema, "What would you like to get out of this food interview?")
+	if len(gotCodex) != 1 {
+		t.Fatalf("codex questions = %+v, want 1 (note filtered)", gotCodex)
+	}
+	if len(gotCodex[0].Options) != 2 || gotCodex[0].Options[0].Label != "(Recommended) Understand my tastes" || gotCodex[0].Options[1].Label != "Find new dishes to try" {
+		t.Fatalf("codex options = %+v", gotCodex[0].Options)
+	}
+
+	// 2. claude-agent-acp single-question schema: prompt in topMessage, oneOf with description, Other filtered out.
+	claudeSingle := json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"q0": {
+				"type": "string",
+				"title": "Purpose",
+				"oneOf": [
+					{"const": "Personal", "title": "Personal", "description": "Creative writing"},
+					{"const": "Work", "title": "Work", "description": "Docs or taglines"}
+				]
+			},
+			"q0_other": {
+				"type": "string",
+				"title": "Other",
+				"description": "Type your own answer, or add a note to the option you chose above (optional)."
+			}
+		}
+	}`)
+	gotClaude := extractSchemaQuestions(claudeSingle, "What is the poetry for?")
+	if len(gotClaude) != 1 {
+		t.Fatalf("claude single questions = %+v, want 1", gotClaude)
+	}
+	if gotClaude[0].Prompt != "What is the poetry for?" {
+		t.Fatalf("claude single prompt = %q, want topMessage", gotClaude[0].Prompt)
+	}
+	if len(gotClaude[0].Options) != 2 || gotClaude[0].Options[0].Description != "Creative writing" {
+		t.Fatalf("claude single options = %+v", gotClaude[0].Options)
+	}
+
+	// 3. Multi-question schema: preserve JSON key order + array items.anyOf multi-select.
+	multi := json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"z_first": {
+				"type": "string",
+				"description": "First question?",
+				"enum": ["a", "b"],
+				"enumNames": ["Alpha", "Beta"]
+			},
+			"a_second": {
+				"type": "array",
+				"description": "Second question?",
+				"items": {
+					"anyOf": [
+						{"const": "x", "title": "X ray"},
+						{"const": "y", "title": "Yankee"}
+					]
+				}
+			},
+			"a_second_custom": {
+				"type": "string",
+				"title": "Other",
+				"description": "Type your own answer to add to your selection above (optional)."
+			}
+		}
+	}`)
+	gotMulti := extractSchemaQuestions(multi, "Please answer the following questions.")
+	if len(gotMulti) != 2 || gotMulti[0].ID != "z_first" || gotMulti[1].ID != "a_second" {
+		t.Fatalf("multi order = %+v, want [z_first a_second]", gotMulti)
+	}
+	if gotMulti[0].Options[0].Label != "Alpha" || gotMulti[1].Options[1].Label != "Yankee" {
+		t.Fatalf("multi options = %+v / %+v", gotMulti[0].Options, gotMulti[1].Options)
+	}
+
+	// 4. Generic topMessage ("The agent has a question.") does NOT override property title.
+	agySchema := json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"q1": {
+				"type": "string",
+				"title": "What is your poetry goal?",
+				"oneOf": [{"const": "write", "title": "Write a poem"}]
+			}
+		}
+	}`)
+	gotAgy := extractSchemaQuestions(agySchema, "The agent has a question.")
+	if len(gotAgy) != 1 || gotAgy[0].Prompt != "What is your poetry goal?" {
+		t.Fatalf("agy generic topMessage overrode title: %+v", gotAgy)
+	}
+
+	// 5. ClarificationPreamble prefers native interactive question tool over markers.
+	if idxTool, idxMarker := strings.Index(ClarificationPreamble, "AskUserQuestion"), strings.Index(ClarificationPreamble, "Only if you have no interactive question tool"); idxTool < 0 || idxMarker < idxTool {
+		t.Fatalf("ClarificationPreamble should prefer interactive tools before marker fallback: %q", ClarificationPreamble)
+	}
+}
+
+func TestMCPOutputUnwrapAndToolTitleNormalization(t *testing.T) {
+	// Nested MCP result.content[].text unwrap.
+	got := ExtractToolOutput(json.RawMessage(`{"result":{"content":[{"type":"text","text":"{\"skills\":[]}"}]}}`), nil)
+	if got != `{"skills":[]}` {
+		t.Fatalf("unwrapped MCP output = %q, want %q", got, `{"skills":[]}`)
+	}
+
+	// Multiline heredoc title is normalized to a single bounded line while command stays intact.
+	var events []harness.Event
+	rs := &RunState{
+		SessionID: "sess-title",
+		ShortName: "codex",
+		Emit: func(ev harness.Event) error {
+			events = append(events, ev)
+			return nil
+		},
+	}
+	longBody := "cat > mock.html <<'EOF'\n<!doctype html>\n<html><body>hello</body></html>\nEOF"
+	raw := fmt.Sprintf(`{"sessionId":"sess-title","update":{"sessionUpdate":"tool_call","toolCallId":"tc-heredoc","title":%q,"status":"in_progress","rawInput":{"command":%q}}}`, longBody, longBody)
+	if err := rs.HandleSessionUpdate(json.RawMessage(raw)); err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Item map[string]any `json:"item"`
+	}
+	if err := json.Unmarshal(events[len(events)-1].Data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := payload.Item["name"].(string); name != "cat > mock.html <<'EOF'" {
+		t.Fatalf("normalized tool name = %q, want %q", name, "cat > mock.html <<'EOF'")
+	}
+	if cmd, _ := payload.Item["command"].(string); !strings.Contains(cmd, "<!doctype html>") {
+		t.Fatalf("expected rawInput command preserved, got %q", cmd)
+	}
+
+	// Long single-line title is capped at maxToolDisplayNameRunes with ellipsis.
+	huge := strings.Repeat("a", 200)
+	if norm := normalizeToolName(huge); len([]rune(norm)) != maxToolDisplayNameRunes+1 || !strings.HasSuffix(norm, "…") {
+		t.Fatalf("long normalizeToolName len=%d val=%q", len([]rune(norm)), norm)
 	}
 }

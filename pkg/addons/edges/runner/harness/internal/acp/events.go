@@ -369,7 +369,7 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 			return err
 		}
 	}
-	name := FirstNonEmpty(tc.Title, s.ToolNames[id], tc.Kind, "tool")
+	name := normalizeToolName(FirstNonEmpty(tc.Title, s.ToolNames[id], tc.Kind, "tool"))
 	if tc.Title != "" || (tc.Kind != "" && s.ToolNames[id] == "") {
 		s.ToolNames[id] = name
 	} else if !known {
@@ -917,7 +917,7 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 			sub.PendingDirty = false
 			sub.LastDeltaEmit = time.Time{}
 		}
-		name := FirstNonEmpty(tc.Title, sub.ToolNames[toolID], tc.Kind, "tool")
+		name := normalizeToolName(FirstNonEmpty(tc.Title, sub.ToolNames[toolID], tc.Kind, "tool"))
 		if tc.Title != "" || (tc.Kind != "" && sub.ToolNames[toolID] == "") {
 			sub.ToolNames[toolID] = name
 		} else if !known {
@@ -1444,6 +1444,39 @@ func extractToolResultEnvelope(raw json.RawMessage) (string, bool) {
 			}
 		}
 	}
+	if resultRaw, hasResult := fields["result"]; hasResult {
+		allResultKeys := true
+		for k := range fields {
+			switch k {
+			case "result", "error", "isError", "_meta":
+			default:
+				allResultKeys = false
+			}
+		}
+		if allResultKeys {
+			if inner, ok := extractToolResultEnvelope(resultRaw); ok {
+				return inner, true
+			}
+			if text := extractContentBlockText(resultRaw, 0, false); text != "" {
+				return text, true
+			}
+		}
+	}
+	if contentRaw, hasContent := fields["content"]; hasContent {
+		allContentKeys := true
+		for k := range fields {
+			switch k {
+			case "content", "isError", "structuredContent", "_meta":
+			default:
+				allContentKeys = false
+			}
+		}
+		if allContentKeys {
+			if text := extractContentBlockText(contentRaw, 0, false); text != "" {
+				return text, true
+			}
+		}
+	}
 	for k := range fields {
 		switch k {
 		case "output", "stdout", "stderr", "exit_code", "exitCode", "error", "status", "message":
@@ -1498,6 +1531,27 @@ func extractToolResultEnvelope(raw json.RawMessage) (string, bool) {
 		return "", true
 	}
 	return "", false
+}
+
+const maxToolDisplayNameRunes = 120
+
+func normalizeToolName(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "tool"
+	}
+	firstLine := trimmed
+	for _, line := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if line = strings.TrimSpace(line); line != "" {
+			firstLine = line
+			break
+		}
+	}
+	runes := []rune(firstLine)
+	if len(runes) > maxToolDisplayNameRunes {
+		return strings.TrimSpace(string(runes[:maxToolDisplayNameRunes])) + "…"
+	}
+	return firstLine
 }
 
 func extractContentBlockText(raw json.RawMessage, depth int, preserveWS bool) string {

@@ -382,3 +382,73 @@ func TestGatewaysOpenOnceAndCloseWhenOld(t *testing.T) {
 		t.Error("a failed opening was kept")
 	}
 }
+
+type uiWorkspace struct{}
+
+func (uiWorkspace) HarnessWorkspaceTools(context.Context, assistant.Scope, assistant.Turn) (tools.Set, tools.Approver, error) {
+	src := tools.GenerativeUI(nil)
+	set, err := src.Open(context.Background(), tools.TurnInfo{})
+	if err != nil {
+		return tools.Set{}, nil, err
+	}
+	return set, engine.Approver(agentsv1alpha1.AutonomySuggest, []string{"*"}), nil
+}
+
+func TestGatewayPersistsRenderUIReceipt(t *testing.T) {
+	ctx := context.Background()
+	c, turns, _, turn := harnessFixture(t)
+	cs := connect(t, workspaceURL(gatewayServer(t, c, turns, uiWorkspace{}, coderIdentity), turn.ID))
+
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: tools.RenderUIName,
+		Arguments: map[string]any{
+			"id":        "counter",
+			"title":     "Counter Widget",
+			"placement": "inline",
+			"html":      "<div>42</div>",
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("render_ui call: err=%v isError=%v text=%s", err, res.IsError, resultText(res))
+	}
+	items, err := turns.ListItems(ctx, turn.Cluster, turn.SessionID, assistantstore.ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *assistant.Item
+	for i := range items {
+		if items[i].Type == assistant.ItemToolCall {
+			found = &items[i]
+		}
+	}
+	if found == nil || found.Status != assistant.ItemCompleted {
+		t.Fatalf("expected completed ItemToolCall persisted, got %+v", items)
+	}
+	var data struct {
+		Name      string           `json:"name"`
+		Arguments string           `json:"arguments"`
+		UI        *tools.UIReceipt `json:"ui"`
+	}
+	if err := json.Unmarshal(found.Data, &data); err != nil {
+		t.Fatalf("unmarshal data: %v", err)
+	}
+	if data.Name != tools.RenderUIName || data.UI == nil || data.UI.ID != "counter" || data.UI.HTML != "<div>42</div>" {
+		t.Fatalf("persisted ui data = %+v", data)
+	}
+	if strings.Contains(data.Arguments, "<div>42</div>") {
+		t.Fatalf("expected HTML redacted from persisted arguments, got %q", data.Arguments)
+	}
+	events, err := turns.ListEvents(ctx, turn.Cluster, turn.SessionID, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawCompleted bool
+	for _, ev := range events {
+		if ev.Type == assistant.EventItemCompleted && ev.ItemID == found.ID {
+			sawCompleted = true
+		}
+	}
+	if !sawCompleted {
+		t.Fatalf("expected EventItemCompleted for %s, got %+v", found.ID, events)
+	}
+}

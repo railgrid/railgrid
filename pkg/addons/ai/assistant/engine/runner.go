@@ -816,8 +816,12 @@ func (r *runner) closeStream(ctx context.Context, slot **stream, status assistan
 	return r.settle(ctx, it)
 }
 
+func isToolNamed(callName, target string) bool {
+	return callName == target || strings.HasSuffix(callName, "__"+target) || strings.HasSuffix(callName, ": "+target)
+}
+
 func redactToolCallArguments(call runtime.ToolCall) string {
-	if call.Name == tools.RenderUIName {
+	if isToolNamed(call.Name, tools.RenderUIName) {
 		return tools.RedactRenderUIArguments(call.Arguments)
 	}
 	return call.Arguments
@@ -826,7 +830,7 @@ func redactToolCallArguments(call runtime.ToolCall) string {
 func redactToolCalls(calls []runtime.ToolCall) []runtime.ToolCall {
 	var cloned []runtime.ToolCall
 	for i, call := range calls {
-		if call.Name != tools.RenderUIName {
+		if !isToolNamed(call.Name, tools.RenderUIName) {
 			continue
 		}
 		if cloned == nil {
@@ -931,11 +935,11 @@ func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
 		receipt = tools.Receipt{}
 	}
 	args := res.Call.Arguments
-	if receipt.UI != nil || res.Call.Name == tools.RenderUIName {
+	if receipt.UI != nil || isToolNamed(res.Call.Name, tools.RenderUIName) {
 		args = tools.RedactRenderUIArguments(args)
 	}
 	content := res.Result
-	if res.Call.Name == tools.ReadUIName {
+	if isToolNamed(res.Call.Name, tools.ReadUIName) {
 		content = tools.RedactReadUIResult(content)
 	}
 	return r.settle(ctx, assistant.Item{

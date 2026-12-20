@@ -32,6 +32,7 @@ import (
 // everything else) would leave the agent unable even to ask.
 var exempt = map[string]bool{
 	tools.AskUserName: true, skills.SearchToolName: true, skills.ReadToolName: true,
+	tools.RenderUIName: true, tools.ReadUIName: true,
 	memorySave: true, memoryList: true, memoryForget: true,
 	attachments.ReadToolName: true,
 	// join only waits for tasks already handed over, and the reads of the

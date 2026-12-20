@@ -145,10 +145,18 @@ func TestAHarnessTurnReachesItsWorkspacesTools(t *testing.T) {
 	for _, tool := range set.Tools {
 		byName[tool.Name] = tool
 	}
-	for _, want := range []string{"shop__list_orders", "shop__create_order", skills.SearchToolName, skills.ReadToolName} {
+	for _, want := range []string{"shop__list_orders", "shop__create_order", skills.SearchToolName, skills.ReadToolName, tools.RenderUIName, tools.ReadUIName} {
 		if _, ok := byName[want]; !ok {
 			t.Fatalf("tools = %v, want %s among them", toolNames(set.Tools), want)
 		}
+	}
+	for _, auto := range []string{tools.RenderUIName, tools.ReadUIName} {
+		if v, _ := approver.Approve(ctx, tools.Call{}, byName[auto]); v != tools.Allow {
+			t.Errorf("%s under ask: %s, want Allow", auto, v)
+		}
+	}
+	if v, _ := Approver(agentsv1alpha1.AutonomySuggest, []string{"*"}).Approve(ctx, tools.Call{}, byName[tools.RenderUIName]); v != tools.Allow {
+		t.Errorf("render_ui under suggest: %s, want Allow", v)
 	}
 	if byName["shop__list_orders"].Effect != assistant.ToolRead || byName["shop__create_order"].Effect != assistant.ToolWrite {
 		t.Errorf("effects: list %q create %q", byName["shop__list_orders"].Effect, byName["shop__create_order"].Effect)

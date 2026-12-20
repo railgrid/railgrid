@@ -24,6 +24,7 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
@@ -86,7 +87,7 @@ func (a *Adapter) harnessWorkspaceMCP(tp *TurnPlan, cluster string, turn assista
 // harnessWorkspacePrompt tells a harness what the server is: it has no other
 // way to know its tools act on the platform it runs for.
 const harnessWorkspacePrompt = "You are connected to the railgrid workspace this agent belongs to, as the MCP server \"" + HarnessWorkspaceMCPName + "\". " +
-	"Its tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, and skills_search and skills_read, which find and load the workspace's skills. " +
+	"Its tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, skills_search and skills_read (which find and load the workspace's skills), and render_ui and read_ui (which render and inspect interactive HTML widgets and prototype mocks in Railgrid's Workbench or inline in chat). " +
 	"They act as this agent, with what its identity is allowed. A call the agent's autonomy holds for a person is refused with a message saying so: do not retry it, say what you wanted to do."
 
 // HarnessWorkspaceTools opens what a harness turn of scope's Agent reaches
@@ -124,10 +125,13 @@ func (a *Adapter) HarnessWorkspaceTools(ctx context.Context, scope assistant.Sco
 			return tools.Set{}, nil, err
 		}
 	}
-	sources := []tools.Source{agentSkillsSource{
-		reader: skillReader, addons: a.addons, cluster: scope.Cluster, token: token,
-		pinned: tp.Skills, tags: tp.SkillTags,
-	}}
+	sources := []tools.Source{
+		agentSkillsSource{
+			reader: skillReader, addons: a.addons, cluster: scope.Cluster, token: token,
+			pinned: tp.Skills, tags: tp.SkillTags,
+		},
+		a.generativeUITools(assistantengine.TurnContext{Session: session, Turn: turn}),
+	}
 	sources = append(sources, a.addons.sources(ctx, scope.Cluster, true, token)...)
 
 	info := tools.TurnInfo{Scope: scope, SessionID: turn.SessionID, TurnID: turn.ID, Actor: turn.Actor}
