@@ -24,14 +24,11 @@ import (
 	"syscall"
 )
 
-func lockInstallDir(dir string, uid, gid int) (func(), error) {
+func lockInstallDir(dir string, _, _ int) (func(), error) {
 	path := dir + "/.install.lock"
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // runner-state lockfile
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // runner-state lockfile opened without following symlinks
 	if err != nil {
 		return nil, err
-	}
-	if os.Geteuid() == 0 && (uid > 0 || gid > 0) {
-		_ = os.Chown(path, uid, gid)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		_ = f.Close()

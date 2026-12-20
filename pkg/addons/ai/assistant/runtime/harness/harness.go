@@ -289,6 +289,9 @@ type run struct {
 	// pendingSteers mirrors undelivered steers for intermediate checkpoints.
 	pendingSteersMu sync.Mutex
 	pendingSteers   []pendingSteer
+	// steerCkptMu serializes DrainSteering+setPendingSteers with snapshotPendingSteers+Checkpoint
+	// so SteeredThrough never advances past a steer that has not yet been recorded in PendingSteers.
+	steerCkptMu sync.Mutex
 }
 
 func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Input, sink runtime.Sink) (*run, context.Context, func(), error) {

@@ -704,10 +704,19 @@ func (b *LimitedBuffer) String() string {
 
 // WithStderr appends bounded stderr output to err when present and not redundant.
 func WithStderr(err error, stderr *LimitedBuffer) error {
+	return WithRedactedStderr(err, stderr, nil)
+}
+
+// WithRedactedStderr redacts secrets before truncating diagnostic stderr output.
+func WithRedactedStderr(err error, stderr *LimitedBuffer, secrets []string) error {
 	if err == nil || stderr == nil {
 		return err
 	}
-	text := TrimOutput([]byte(stderr.String()))
+	raw := stderr.String()
+	if len(secrets) > 0 {
+		raw = RedactSecrets(raw, secrets)
+	}
+	text := TrimOutput([]byte(raw))
 	if text == "" || strings.Contains(err.Error(), text) {
 		return err
 	}

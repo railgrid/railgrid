@@ -2182,6 +2182,7 @@ function send(): Promise<void> {
 async function steer(content: string): Promise<void> {
   if (steerUnsupported.value) return
   const authority = captureAuthority()
+  const name = props.name
   const session = sessionID.value
   const draftAtSend = currentDraftKey.value
   const prevDraft = draft.value
@@ -2190,11 +2191,11 @@ async function steer(content: string): Promise<void> {
   draft.value = ''
   contentParts.value = []
   try {
-    const item = await authority.api.steer(props.name, { sessionID: session, content, turnID: turn.value?.id, clientRequestID: newRequestID() })
-    if (!authorityIsCurrent(authority) || sessionID.value !== session) return
-    if (!draft.value && !contentParts.value.length) {
+    const item = await authority.api.steer(name, { sessionID: session, content, turnID: turn.value?.id, clientRequestID: newRequestID() })
+    if (currentDraftKey.value !== draftAtSend || (!draft.value && !contentParts.value.length)) {
       writeChatDraft(draftAtSend, { content: '', contentParts: [] })
     }
+    if (!authorityIsCurrent(authority) || props.name !== name || sessionID.value !== session) return
     if (chat.value && item) {
       applyItems(chat.value, [item])
       chatVersion.value++
@@ -2202,7 +2203,7 @@ async function steer(content: string): Promise<void> {
     atBottom.value = true
     scrollToBottom()
   } catch (error) {
-    if (!authorityIsCurrent(authority) || sessionID.value !== session) return
+    if (!authorityIsCurrent(authority) || props.name !== name || sessionID.value !== session) return
     if (!draft.value && !contentParts.value.length) {
       draft.value = prevDraft
       contentParts.value = prevParts
@@ -2214,8 +2215,15 @@ async function steer(content: string): Promise<void> {
     toast('error', `Could not send: ${(error as Error).message}`)
   } finally {
     sending.value = false
-    if (sessionID.value === session) {
+    if (authorityIsCurrent(authority) && props.name === name && sessionID.value === session && currentDraftKey.value === draftAtSend) {
       writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
+    } else if (currentDraftKey.value !== draftAtSend && !draft.value && !contentParts.value.length) {
+      draftLoading = true
+      const saved = readChatDraft(currentDraftKey.value)
+      draft.value = saved.content
+      contentParts.value = saved.contentParts
+      attachmentsPending.value = false
+      draftLoading = false
     }
   }
 }

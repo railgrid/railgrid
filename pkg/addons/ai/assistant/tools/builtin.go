@@ -388,6 +388,9 @@ func shortlist(snap aiskills.Snapshot, tags []string, skip map[string]struct{}) 
 func (s Skills) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 	selected := cleanRefs(s.Selected)
 	pinned := cleanRefs(s.Pinned)
+	if s.WithoutTools && len(pinned) == 0 && len(selected) == 0 {
+		return Set{}, nil
+	}
 	if s.Reader == nil {
 		if len(pinned)+len(selected) > 0 {
 			return Set{}, errors.New("skills need a reader of the workspace")
@@ -412,7 +415,11 @@ func (s Skills) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 			return Set{}, ctx.Err()
 		}
 		all = aiskills.Snapshot{}
-		notes = append(notes, "The workspace's skill catalog is unavailable for this turn: skills_search finds nothing, and only the skills loaded below can be read.")
+		if s.WithoutTools {
+			notes = append(notes, "The workspace's skill catalog is unavailable for this turn; only the skills loaded below are included.")
+		} else {
+			notes = append(notes, "The workspace's skill catalog is unavailable for this turn: skills_search finds nothing, and only the skills loaded below can be read.")
+		}
 	}
 	snap := all.EnabledOnly()
 

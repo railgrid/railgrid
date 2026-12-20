@@ -144,7 +144,7 @@ func trimSubagentField(s string, maxBytes int) string {
 		}
 		return s[:cut]
 	}
-	cut := maxBytes
+	cut := maxBytes - len(suffix)
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}

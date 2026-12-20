@@ -929,9 +929,28 @@ function settleMessages(segment: Segment): void {
   segment.messages = []
 }
 
+function isRenderUIToolName(name: string): boolean {
+  const trimmed = name.trim()
+  return trimmed === 'render_ui'
+    || trimmed === 'Run render_ui'
+    || trimmed.endsWith('__render_ui')
+    || trimmed.endsWith(': render_ui')
+    || trimmed.endsWith(':render_ui')
+    || trimmed.endsWith('/render_ui')
+    || trimmed.endsWith('.render_ui')
+}
+
+function dedupeRenderUI(segment: Segment): void {
+  if (!segment.tools.some(t => Boolean(t.ui))) return
+  const redundant = (t: ToolCall) => !t.ui && !t.pending && !t.error && isRenderUIToolName(t.name)
+  segment.tools = segment.tools.filter(t => !redundant(t))
+  segment.trace = segment.trace.filter(entry => entry.kind !== 'tool' || !redundant(entry.tool))
+}
+
 function flush(segments: Segment[], turn: Turn | undefined, turnID: string, runID: string | undefined, last: boolean): ChatMessage[] {
   const out: ChatMessage[] = []
   segments.forEach((segment, index) => {
+    dedupeRenderUI(segment)
     const final = last && index === segments.length - 1
     // Of the messages still in the segment, commentary-phase ones are trace;
     // the last of the rest is the answer.

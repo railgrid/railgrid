@@ -145,6 +145,9 @@ func OpenSession(
 			if handle != nil {
 				return handle(msg)
 			}
+			if HasID(msg.ID) {
+				return conn.RespondError(msg.ID, -32601, "method not supported during session/load")
+			}
 			return nil
 		}
 		return conn.Call(ctx, "session/load", wire, suppressReplay)

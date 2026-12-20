@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -83,15 +84,37 @@ func NewMCPToolPolicy(servers []harness.MCPServer) *MCPToolPolicy {
 	return p
 }
 
+var (
+	mcpServerIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	mcpToolIDPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
+
+const maxPermissionToolBytes = 128
+
+func normalizePermissionToolName(raw string) string {
+	name := normalizeToolName(raw)
+	if len(name) <= maxPermissionToolBytes {
+		return name
+	}
+	const ellipsis = "…"
+	limit := maxPermissionToolBytes - len(ellipsis)
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(name[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(name[:cut]) + ellipsis
+}
+
 // Allows reports whether authoritative tool metadata (_meta.claudeCode.toolName
 // or _meta.toolName) matches a pre-approved remote MCP tool. Free-form
 // toolCall.title is model-controlled and is never trusted for auto-approval.
-// Recognizes "mcp__<server>__<tool>" (Claude) and "mcp:<server>:<tool>".
-func (p *MCPToolPolicy) Allows(title string, meta map[string]any) bool {
+// Recognizes "mcp__<server>__<tool>" (Claude) and "mcp:<server>:<tool>",
+// and parsed server/tool names must be strict identifiers.
+func (p *MCPToolPolicy) Allows(kind, title string, meta map[string]any) bool {
 	if p == nil {
 		return false
 	}
-	server, tool, ok := extractMCPToolIdentity(title, meta)
+	server, tool, ok := extractMCPToolIdentity(kind, title, meta)
 	if !ok {
 		return false
 	}
@@ -104,7 +127,7 @@ func (p *MCPToolPolicy) Allows(title string, meta map[string]any) bool {
 	return false
 }
 
-func extractMCPToolIdentity(title string, meta map[string]any) (server, tool string, ok bool) {
+func extractMCPToolIdentity(kind, title string, meta map[string]any) (server, tool string, ok bool) {
 	// If authoritative metadata names the tool, inspect only that name and
 	// never fall back to model-controlled title.
 	var metaName string
@@ -132,17 +155,26 @@ func extractMCPToolIdentity(title string, meta map[string]any) (server, tool str
 	if candidate == "" {
 		return "", "", false
 	}
+	var s, t string
 	if rest, found := strings.CutPrefix(candidate, "mcp__"); found {
-		if s, t, split := strings.Cut(rest, "__"); split && s != "" && t != "" {
-			return s, t, true
+		var split bool
+		s, t, split = strings.Cut(rest, "__")
+		if !split {
+			return "", "", false
 		}
-	}
-	if rest, found := strings.CutPrefix(candidate, "mcp:"); found {
-		if s, t, split := strings.Cut(rest, ":"); split && s != "" && t != "" {
-			return s, t, true
+	} else if rest, found := strings.CutPrefix(candidate, "mcp:"); found {
+		var split bool
+		s, t, split = strings.Cut(rest, ":")
+		if !split {
+			return "", "", false
 		}
+	} else {
+		return "", "", false
 	}
-	return "", "", false
+	if !mcpServerIDPattern.MatchString(s) || !mcpToolIDPattern.MatchString(t) {
+		return "", "", false
+	}
+	return s, t, true
 }
 
 func (s *RunState) handlePermissionRequest(msg WireMessage) error {
@@ -165,7 +197,7 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 	denyOption := PickPermissionOption(params.Options, false)
 
 	// Pre-approved remote MCP tools run without asking a human.
-	if allowOption != "" && s.MCPPolicy.Allows(params.ToolCall.Title, params.ToolCall.Meta) {
+	if allowOption != "" && s.MCPPolicy.Allows(params.ToolCall.Kind, params.ToolCall.Title, params.ToolCall.Meta) {
 		return s.respondPermission(msg.ID, true, allowOption, denyOption)
 	}
 
@@ -173,8 +205,8 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 		return s.respondPermission(msg.ID, false, allowOption, denyOption)
 	}
 
-	tool := FirstNonEmpty(params.ToolCall.Title, params.ToolCall.Kind, "Tool")
-	input := BoundedPermissionInput(params.ToolCall.RawInput)
+	tool := normalizePermissionToolName(s.redactText(FirstNonEmpty(params.ToolCall.Title, params.ToolCall.Kind, "Tool")))
+	input := BoundedPermissionInput(json.RawMessage(s.redactText(string(params.ToolCall.RawInput))))
 	permSessionID := FirstNonEmpty(params.SessionID, s.SessionID)
 	req := harness.PermissionRequest{
 		ID:    StablePermissionID(s.AttemptID, permSessionID, params.ToolCall.ToolCallID, tool),
@@ -280,11 +312,16 @@ func BoundedPermissionInput(raw json.RawMessage) string {
 	if len(text) <= harness.MaxPermissionInputBytes {
 		return text
 	}
-	cut := harness.MaxPermissionInputBytes
+	const suffix = "…[truncated]"
+	limit := harness.MaxPermissionInputBytes - len(suffix)
+	if limit < 0 {
+		limit = 0
+	}
+	cut := limit
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
-	return text[:cut] + "…[truncated]"
+	return text[:cut] + suffix
 }
 
 // StablePermissionID returns a deterministic permission request ID for one tool call.

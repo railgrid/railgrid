@@ -104,6 +104,9 @@ type RunState struct {
 	Ctx         context.Context
 	Conn        *Conn
 	HostAuth    bool
+	// Secrets holds expanded secret values so text is redacted before chunking
+	// or truncation (defense-in-depth alongside RedactingEmit).
+	Secrets []string
 
 	// Optional provider hooks for harness-specific subagent correlation.
 	OnToolCall    func(s *RunState, tc ToolCallUpdate) (handled bool, err error)
@@ -129,6 +132,13 @@ func (s *RunState) shortName() string {
 		return s.ShortName
 	}
 	return "acp"
+}
+
+func (s *RunState) redactText(text string) string {
+	if s == nil || len(s.Secrets) == 0 || text == "" {
+		return text
+	}
+	return RedactSecrets(text, s.Secrets)
 }
 
 func (s *RunState) displayName() string {
@@ -204,7 +214,7 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 	switch kind {
 	case "agent_message_chunk":
 		s.ActiveReasoningID = ""
-		text := ExtractUpdateText(params.Update)
+		text := s.redactText(ExtractUpdateText(params.Update))
 		if text == "" {
 			return nil
 		}
@@ -248,7 +258,12 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 		}
 		return nil
 	case "agent_thought_chunk":
-		text := ExtractUpdateText(params.Update)
+		if s.PendingText.Len() > 0 {
+			if err := s.FlushCommentary(); err != nil {
+				return err
+			}
+		}
+		text := s.redactText(ExtractUpdateText(params.Update))
 		if text == "" {
 			return nil
 		}
@@ -324,7 +339,7 @@ func (s *RunState) FlushCommentary() error {
 			"type":   "agentMessage",
 			"phase":  "commentary",
 			"status": "completed",
-			"text":   BoundedText(text),
+			"text":   BoundedText(s.redactText(text)),
 		},
 	})
 	if err != nil {
@@ -380,9 +395,9 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		status = "in_progress"
 	}
 	if delta, ok := extractMetaToolOutputDelta(tc.Meta); ok {
-		appendToolOutput(&s.ToolOutputs, id, delta)
+		appendToolOutput(&s.ToolOutputs, id, s.redactText(delta))
 	}
-	output := ExtractToolOutput(tc.RawOutput, tc.Content)
+	output := s.redactText(ExtractToolOutput(tc.RawOutput, tc.Content))
 	if isNonTerminalToolStatus(status) && isJSONEmptyOrNull(tc.RawOutput) && output != "" {
 		if desc := rawInputDescription(tc.RawInput); desc != "" && strings.TrimSpace(output) == desc {
 			output = ""
@@ -934,9 +949,9 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 			args = BoundedText(strings.TrimSpace(string(tc.RawInput)))
 		}
 		if delta, ok := extractMetaToolOutputDelta(tc.Meta); ok {
-			appendToolOutput(&sub.ToolOutputs, toolID, delta)
+			appendToolOutput(&sub.ToolOutputs, toolID, s.redactText(delta))
 		}
-		output := ExtractToolOutput(tc.RawOutput, tc.Content)
+		output := s.redactText(ExtractToolOutput(tc.RawOutput, tc.Content))
 		if isNonTerminalToolStatus(status) && isJSONEmptyOrNull(tc.RawOutput) && output != "" {
 			if desc := rawInputDescription(tc.RawInput); desc != "" && strings.TrimSpace(output) == desc {
 				output = ""
@@ -1086,6 +1101,7 @@ func (s *RunState) CompletePrompt(raw json.RawMessage) (harness.Result, error) {
 	if final == "" {
 		final = strings.TrimSpace(s.Text.String())
 	}
+	final = s.redactText(final)
 	clarification := ParseClarificationMarker(s.SessionID, final)
 
 	phase := "completed"
@@ -1093,15 +1109,6 @@ func (s *RunState) CompletePrompt(raw json.RawMessage) (harness.Result, error) {
 	if clarification != nil {
 		phase = "needs_input"
 		blocker = s.displayName() + " asked a product question"
-		if err := s.EmitEvent(harness.Event{
-			Type:          "needs_input",
-			SessionID:     s.SessionID,
-			TurnID:        s.AttemptID,
-			Message:       blocker,
-			Clarification: clarification,
-		}); err != nil {
-			return s.ErrorResult(err), err
-		}
 	} else {
 		switch strings.ToLower(strings.TrimSpace(resp.StopReason)) {
 		case "cancelled":
@@ -1137,6 +1144,19 @@ func (s *RunState) CompletePrompt(raw json.RawMessage) (harness.Result, error) {
 		Data:      BoundedData(data),
 	}); err != nil {
 		return s.ErrorResult(err), err
+	}
+	// Emit needs_input after result so dispatch.Follow reads token usage before
+	// stopping on the pause event and finishLocked sees needs_input as the last event.
+	if clarification != nil {
+		if err := s.EmitEvent(harness.Event{
+			Type:          "needs_input",
+			SessionID:     s.SessionID,
+			TurnID:        s.AttemptID,
+			Message:       blocker,
+			Clarification: clarification,
+		}); err != nil {
+			return s.ErrorResult(err), err
+		}
 	}
 	return harness.Result{
 		Phase:         phase,
@@ -1654,16 +1674,21 @@ func BoundedData(data json.RawMessage) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"truncated":true,"bytes":%d}`, len(data)))
 }
 
-// BoundedText truncates text to MaxMessageText on a rune boundary.
+// BoundedText truncates text to at most MaxMessageText bytes on a rune boundary.
 func BoundedText(text string) string {
 	if len(text) <= MaxMessageText {
 		return text
 	}
-	cut := MaxMessageText
+	const suffix = "…[truncated]"
+	limit := MaxMessageText - len(suffix)
+	if limit < 0 {
+		limit = 0
+	}
+	cut := limit
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
-	return text[:cut] + "…[truncated]"
+	return text[:cut] + suffix
 }
 
 // FirstNonEmpty returns the first trimmed non-empty string.

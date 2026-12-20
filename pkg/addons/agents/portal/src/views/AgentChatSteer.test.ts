@@ -135,4 +135,16 @@ describe('AgentChat capability-gated steering', () => {
     expect(serverDisabled.steerSupported.value).toBe(false)
     expect(serverDisabled.steerUnsupported.value).toBe(true)
   })
+
+  it('guards steer() draft persistence against session/agent switches in flight', () => {
+    const steerMatch = agentChatSource.match(/async function steer\(content: string\): Promise<void> \{[\s\S]*?\n\}/)
+    expect(steerMatch).not.toBeNull()
+    const body = steerMatch![0]
+    expect(body).toContain('const name = props.name')
+    expect(body).toContain('authority.api.steer(name,')
+    expect(body).toContain('writeChatDraft(draftAtSend, { content: \'\', contentParts: [] })')
+    expect(body).toContain('props.name !== name || sessionID.value !== session')
+    expect(body).toContain('authorityIsCurrent(authority) && props.name === name && sessionID.value === session && currentDraftKey.value === draftAtSend')
+    expect(body).toContain('readChatDraft(currentDraftKey.value)')
+  })
 })

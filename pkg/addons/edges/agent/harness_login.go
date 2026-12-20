@@ -307,21 +307,28 @@ func resolveAntigravityBinary(explicit string, account harnessplane.RunAsAccount
 	return ""
 }
 
+func accessibleForAccount(account harnessplane.RunAsAccount, path string) bool {
+	if !isExecutableFile(path) {
+		return false
+	}
+	return account.Inherited() || harnessplane.AccessibleBy(path, account.UID, account.GID)
+}
+
 func resolveAccountBinary(account harnessplane.RunAsAccount, name string) string {
 	if home := strings.TrimSpace(account.Home); home != "" {
 		for _, cand := range []string{
 			filepath.Join(home, ".local", "bin", name),
 			filepath.Join(home, "bin", name),
 		} {
-			if isExecutableFile(cand) {
+			if accessibleForAccount(account, cand) {
 				return cand
 			}
 		}
 	}
-	if resolved := harness.ResolveBinary(name); resolved != name && isExecutableFile(resolved) {
+	if resolved := harness.ResolveBinary(name); resolved != name && accessibleForAccount(account, resolved) {
 		return resolved
 	}
-	if path, err := exec.LookPath(name); err == nil && isExecutableFile(path) {
+	if path, err := exec.LookPath(name); err == nil && accessibleForAccount(account, path) {
 		return path
 	}
 	return ""
@@ -333,7 +340,7 @@ func resolveClaudeCLIBinary(explicit, edgeRoot string, account harnessplane.RunA
 	}
 	if acpBin := acpinstall.FindInstalled(edgeRoot, harnessplane.HarnessClaude); acpBin != "" {
 		sibling := filepath.Join(filepath.Dir(acpBin), "claude")
-		if isExecutableFile(sibling) {
+		if accessibleForAccount(account, sibling) {
 			return sibling
 		}
 	}
@@ -346,7 +353,7 @@ func resolveCodexCLIBinary(explicit, edgeRoot string, account harnessplane.RunAs
 	}
 	if dir := acpinstall.InstallDir(edgeRoot, harnessplane.HarnessCodex); dir != "" {
 		bundled := filepath.Join(dir, "node_modules", ".bin", "codex")
-		if isExecutableFile(bundled) {
+		if accessibleForAccount(account, bundled) {
 			return bundled
 		}
 	}
@@ -369,15 +376,17 @@ func harnessLoginEnv(home string) []string {
 			continue
 		}
 		upper := strings.ToUpper(key)
-		if upper == "HOME" || strings.HasPrefix(upper, "XDG_") ||
-			strings.HasPrefix(upper, "GEMINI_") || strings.HasPrefix(upper, "GOOGLE_") ||
-			strings.HasPrefix(upper, "AGY_") || strings.HasPrefix(upper, "ANTIGRAVITY_") ||
-			strings.HasPrefix(upper, "VERTEX_") || strings.HasPrefix(upper, "ANTHROPIC_") ||
-			strings.HasPrefix(upper, "OPENAI_") || strings.HasPrefix(upper, "CLAUDE_") ||
-			strings.HasPrefix(upper, "CODEX_") || strings.HasPrefix(upper, "RAILGRID_") {
-			continue
+		switch upper {
+		case "PATH", "TERM", "COLORTERM", "LANG", "DISPLAY", "BROWSER",
+			"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+			"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+			"TMPDIR":
+			env = append(env, item)
+		default:
+			if strings.HasPrefix(upper, "LC_") {
+				env = append(env, item)
+			}
 		}
-		env = append(env, item)
 	}
 	return append(env,
 		"HOME="+home,

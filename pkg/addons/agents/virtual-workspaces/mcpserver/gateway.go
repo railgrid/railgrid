@@ -277,9 +277,19 @@ func (o SelfConfigOptions) admit(r *http.Request, kept *gateways) (*gateway, fun
 
 // server is the MCP server of one admitted request.
 func (g *gateway) server() *mcp.Server {
+	hasUI := false
+	for _, t := range g.tools.set.Tools {
+		if t.Name == tools.RenderUIName || t.Name == tools.ReadUIName {
+			hasUI = true
+			break
+		}
+	}
+	toolsDesc := "The tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, and skills_search and skills_read (which find and load the workspace's skills). "
+	if hasUI {
+		toolsDesc = "The tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, skills_search and skills_read (which find and load the workspace's skills), and render_ui and read_ui (which render and inspect interactive HTML widgets and prototype mocks in Railgrid). "
+	}
 	instructions := []string{
-		"The railgrid workspace this agent belongs to. The tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, " +
-			"skills_search and skills_read (which find and load the workspace's skills), and render_ui and read_ui (which render and inspect interactive HTML widgets and prototype mocks in Railgrid). " +
+		"The railgrid workspace this agent belongs to. " + toolsDesc +
 			"They act as this agent, with what its identity is allowed.",
 	}
 	instructions = append(instructions, g.tools.set.Instructions...)
@@ -376,17 +386,20 @@ func (g *gateway) persistUIReceipt(ctx context.Context, id string, args json.Raw
 	}
 	evData, err := json.Marshal(map[string]any{"item": saved})
 	if err != nil {
-		return err
+		klog.V(2).ErrorS(err, "marshaling render_ui completion event after item append", "turnID", g.turn.ID, "itemID", saved.ID)
+		return nil
 	}
-	_, err = g.opts.Turns.AppendEvent(ctx, assistant.Event{
+	if _, err := g.opts.Turns.AppendEvent(ctx, assistant.Event{
 		Cluster:   g.turn.Cluster,
 		SessionID: g.turn.SessionID,
 		TurnID:    g.turn.ID,
 		ItemID:    saved.ID,
 		Type:      assistant.EventItemCompleted,
 		Data:      evData,
-	})
-	return err
+	}); err != nil {
+		klog.V(2).ErrorS(err, "appending render_ui completion event after item append", "turnID", g.turn.ID, "itemID", saved.ID)
+	}
+	return nil
 }
 
 func autonomyOf(agent *agentsv1alpha1.Agent) string {

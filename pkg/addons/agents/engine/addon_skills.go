@@ -58,6 +58,9 @@ func (a *Adapter) AddonSkillsForAgent(ctx context.Context, cluster string, agent
 	if a == nil || a.addons == nil || a.hooks == nil || a.hooks.Identities == nil || agent == nil {
 		return nil, nil
 	}
+	if agent.Spec.Runtime.Type == agentsv1alpha1.RuntimeHarness && agent.Spec.EffectiveWorkspaceAccess() == agentsv1alpha1.WorkspaceAccessNone {
+		return nil, nil
+	}
 	if agent.Status.ServiceAccount == nil || strings.TrimSpace(agent.Status.ServiceAccount.Name) == "" {
 		return nil, nil
 	}

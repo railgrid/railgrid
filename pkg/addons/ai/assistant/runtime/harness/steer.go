@@ -72,10 +72,29 @@ func (t *run) startSteering(ctx context.Context, pos dispatch.Position, initial 
 			done <- pending
 		}()
 
+		ensureCap := func() (ready, stop bool) {
+			if capErr == nil {
+				return true, false
+			}
+			sup, err := t.supportsSteer(steerCtx)
+			if err != nil {
+				return false, false
+			}
+			capErr = nil
+			if !sup {
+				pending = nil
+				t.setPendingSteers(nil)
+				return false, true
+			}
+			return true, false
+		}
+
 		drain := func() {
 			if capErr != nil {
 				return
 			}
+			t.steerCkptMu.Lock()
+			defer t.steerCkptMu.Unlock()
 			msgs, err := t.sink.DrainSteering(steerCtx)
 			if err != nil {
 				return
@@ -85,8 +104,12 @@ func (t *run) startSteering(ctx context.Context, pos dispatch.Position, initial 
 				if text == "" {
 					continue
 				}
+				reqID := newID()
+				if strings.TrimSpace(msg.ID) != "" {
+					reqID = identifier("steer-"+msg.ID, msg.ID)
+				}
 				pending = append(pending, pendingSteer{
-					RequestID:    newID(),
+					RequestID:    reqID,
 					Instructions: text,
 				})
 			}
@@ -96,16 +119,6 @@ func (t *run) startSteering(ctx context.Context, pos dispatch.Position, initial 
 		// flush delivers queued steers in order. It returns stop=true when the
 		// runner permanently refuses steering for this attempt.
 		flush := func() (stop bool) {
-			if capErr != nil {
-				sup, err := t.supportsSteer(steerCtx)
-				if err != nil {
-					return false
-				}
-				capErr = nil
-				if !sup {
-					return true
-				}
-			}
 			for len(pending) > 0 {
 				if steerCtx.Err() != nil {
 					return true
@@ -143,8 +156,19 @@ func (t *run) startSteering(ctx context.Context, pos dispatch.Position, initial 
 			return false
 		}
 
-		drain()
-		if flush() {
+		step := func() (stop bool) {
+			ready, stop := ensureCap()
+			if stop {
+				return true
+			}
+			if !ready {
+				return false
+			}
+			drain()
+			return flush()
+		}
+
+		if step() {
 			return
 		}
 
@@ -189,21 +213,18 @@ func (t *run) startSteering(ctx context.Context, pos dispatch.Position, initial 
 			case <-steerCtx.Done():
 				return
 			case <-readyCh:
-				drain()
-				if flush() {
+				if step() {
 					return
 				}
 				scheduleRetry()
 			case <-pollTicker.C:
-				drain()
-				if flush() {
+				if step() {
 					return
 				}
 				scheduleRetry()
 			case <-retryCh:
 				retryCh = nil
-				drain()
-				if flush() {
+				if step() {
 					return
 				}
 				scheduleRetry()

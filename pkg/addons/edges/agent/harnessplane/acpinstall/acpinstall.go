@@ -180,6 +180,103 @@ func FindInstalled(stateRoot, harnessName string) string {
 	return ""
 }
 
+func managedDirOwner() (int, int) {
+	if os.Geteuid() == 0 {
+		return 0, 0
+	}
+	return -1, -1
+}
+
+func existingAccessible(opts Options, harnessName string) string {
+	existing := FindInstalled(opts.StateRoot, harnessName)
+	if existing == "" {
+		return ""
+	}
+	if opts.Accessible != nil && !opts.Accessible(existing) {
+		return ""
+	}
+	return existing
+}
+
+func npmInstallEnv(npmDir, npmHome, npmCache, tmpDir string) []string {
+	pathVal := npmDir
+	if cur := os.Getenv("PATH"); cur != "" {
+		pathVal = npmDir + string(os.PathListSeparator) + cur
+	}
+	env := []string{
+		"PATH=" + pathVal,
+		"HOME=" + npmHome,
+		"npm_config_cache=" + npmCache,
+		"TMPDIR=" + tmpDir,
+	}
+	for _, key := range []string{
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+		"http_proxy", "https_proxy", "no_proxy",
+		"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+	} {
+		if val, ok := os.LookupEnv(key); ok && val != "" {
+			env = append(env, key+"="+val)
+		}
+	}
+	return env
+}
+
+func verifyNoEscapingSymlinks(root string) error {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	cleanRoot := filepath.Clean(absRoot)
+	return filepath.Walk(cleanRoot, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return nil
+		}
+		linkTarget, err := os.Readlink(path)
+		if err != nil {
+			return err
+		}
+		resolved := linkTarget
+		if !filepath.IsAbs(resolved) {
+			resolved = filepath.Join(filepath.Dir(path), linkTarget)
+		}
+		resolved = filepath.Clean(resolved)
+		rel, err := filepath.Rel(cleanRoot, resolved)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return fmt.Errorf("symlink %q escapes staging dir (%q)", path, linkTarget)
+		}
+		return nil
+	})
+}
+
+func chmodReadableTree(root string) error {
+	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		perm := info.Mode().Perm()
+		if info.IsDir() {
+			if perm&0o755 != 0o755 {
+				return os.Chmod(path, perm|0o755)
+			}
+			return nil
+		}
+		want := perm | 0o644
+		if perm&0o111 != 0 {
+			want |= 0o755
+		}
+		if perm != want {
+			return os.Chmod(path, want)
+		}
+		return nil
+	})
+}
+
 // Ensure guarantees that the pinned ACP adapter binary for harnessName is
 // installed and ready to run, returning its absolute path.
 // Antigravity ships ACP natively inside `agy` and is not managed here.
@@ -191,7 +288,7 @@ func Ensure(ctx context.Context, opts Options, harnessName string) (string, erro
 		return "", errors.New("acpinstall: StateRoot is required")
 	}
 	if !opts.Force {
-		if existing := FindInstalled(opts.StateRoot, harnessName); existing != "" {
+		if existing := existingAccessible(opts, harnessName); existing != "" {
 			return existing, nil
 		}
 	}
@@ -203,11 +300,12 @@ func Ensure(ctx context.Context, opts Options, harnessName string) (string, erro
 		return "", fmt.Errorf("acpinstall: %s ACP adapter is not installed and offline mode is enabled", harnessName)
 	}
 
+	dirUID, dirGID := managedDirOwner()
 	rootDir := filepath.Join(opts.StateRoot, InstallRootDir)
-	if err := safeio.EnsureDir(rootDir, 0o755, opts.UID, opts.GID); err != nil {
+	if err := safeio.EnsureDir(rootDir, 0o755, dirUID, dirGID); err != nil {
 		return "", err
 	}
-	unlock, err := lockInstallDir(rootDir, opts.UID, opts.GID)
+	unlock, err := lockInstallDir(rootDir, dirUID, dirGID)
 	if err != nil {
 		return "", fmt.Errorf("acpinstall: locking %s: %w", rootDir, err)
 	}
@@ -215,7 +313,7 @@ func Ensure(ctx context.Context, opts Options, harnessName string) (string, erro
 
 	// Re-check after acquiring the install lock in case another process installed it.
 	if !opts.Force {
-		if existing := FindInstalled(opts.StateRoot, harnessName); existing != "" {
+		if existing := existingAccessible(opts, harnessName); existing != "" {
 			return existing, nil
 		}
 	}
@@ -251,12 +349,13 @@ func installClaudeACP(ctx context.Context, opts Options) (string, error) {
 	}
 	downloadURL := baseURL + "/" + asset.filename
 
+	dirUID, dirGID := managedDirOwner()
 	destDir := InstallDir(opts.StateRoot, "claude")
 	parentDir := filepath.Dir(destDir)
-	if err := safeio.EnsureDir(filepath.Join(opts.StateRoot, InstallRootDir), 0o755, opts.UID, opts.GID); err != nil {
+	if err := safeio.EnsureDir(filepath.Join(opts.StateRoot, InstallRootDir), 0o755, dirUID, dirGID); err != nil {
 		return "", err
 	}
-	if err := safeio.EnsureDir(parentDir, 0o755, opts.UID, opts.GID); err != nil {
+	if err := safeio.EnsureDir(parentDir, 0o755, dirUID, dirGID); err != nil {
 		return "", err
 	}
 
@@ -300,7 +399,10 @@ func installClaudeACP(ctx context.Context, opts Options) (string, error) {
 		return "", errors.New("acpinstall: claude-agent-acp archive exceeded maximum size")
 	}
 	gotSum := hex.EncodeToString(hasher.Sum(nil))
-	if asset.sha256 != "" && !strings.EqualFold(gotSum, asset.sha256) {
+	if strings.TrimSpace(asset.sha256) == "" {
+		return "", fmt.Errorf("acpinstall: missing pinned sha256 checksum for %s", asset.filename)
+	}
+	if !strings.EqualFold(gotSum, asset.sha256) {
 		return "", fmt.Errorf("acpinstall: checksum mismatch for %s: got %s, want %s", asset.filename, gotSum, asset.sha256)
 	}
 
@@ -316,8 +418,13 @@ func installClaudeACP(ctx context.Context, opts Options) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("acpinstall: extracting %s: %w", asset.filename, err)
 	}
-	if err := chownTree(stageDir, opts.UID, opts.GID); err != nil {
-		return "", fmt.Errorf("acpinstall: setting ownership on claude-agent-acp: %w", err)
+	if err := chmodReadableTree(stageDir); err != nil {
+		return "", fmt.Errorf("acpinstall: setting permissions on claude-agent-acp: %w", err)
+	}
+	if os.Geteuid() == 0 {
+		if err := chownTree(stageDir, 0, 0); err != nil {
+			return "", fmt.Errorf("acpinstall: setting ownership on claude-agent-acp: %w", err)
+		}
 	}
 
 	binPath := filepath.Join(stageDir, BinaryName("claude"))
@@ -335,12 +442,13 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 	if npmBin == "" {
 		return "", errors.New("acpinstall: npm is required to install @agentclientprotocol/codex-acp@" + CodexACPVersion)
 	}
+	dirUID, dirGID := managedDirOwner()
 	destDir := InstallDir(opts.StateRoot, "codex")
 	parentDir := filepath.Dir(destDir)
-	if err := safeio.EnsureDir(filepath.Join(opts.StateRoot, InstallRootDir), 0o755, opts.UID, opts.GID); err != nil {
+	if err := safeio.EnsureDir(filepath.Join(opts.StateRoot, InstallRootDir), 0o755, dirUID, dirGID); err != nil {
 		return "", err
 	}
-	if err := safeio.EnsureDir(parentDir, 0o755, opts.UID, opts.GID); err != nil {
+	if err := safeio.EnsureDir(parentDir, 0o755, dirUID, dirGID); err != nil {
 		return "", err
 	}
 
@@ -352,16 +460,20 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 	if err := os.Chmod(tmpDir, 0o755); err != nil {
 		return "", err
 	}
-	if err := chownTree(tmpDir, opts.UID, opts.GID); err != nil {
-		return "", fmt.Errorf("acpinstall: preparing staging dir ownership: %w", err)
+	if os.Geteuid() == 0 && (opts.UID > 0 || opts.GID > 0) {
+		if err := chownTree(tmpDir, opts.UID, opts.GID); err != nil {
+			return "", fmt.Errorf("acpinstall: preparing staging dir ownership: %w", err)
+		}
 	}
 
 	npmHome := filepath.Join(tmpDir, ".npm-home")
 	npmCache := filepath.Join(tmpDir, ".npm-cache")
 	_ = os.MkdirAll(npmHome, 0o700)
 	_ = os.MkdirAll(npmCache, 0o700)
-	_ = chownTree(npmHome, opts.UID, opts.GID)
-	_ = chownTree(npmCache, opts.UID, opts.GID)
+	if os.Geteuid() == 0 && (opts.UID > 0 || opts.GID > 0) {
+		_ = chownTree(npmHome, opts.UID, opts.GID)
+		_ = chownTree(npmCache, opts.UID, opts.GID)
+	}
 
 	for _, f := range []struct {
 		name string
@@ -385,39 +497,23 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 	cmd := exec.CommandContext(installCtx, npmBin, "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=dev") //nolint:gosec // pinned lockfile install
 	cmd.Dir = tmpDir
 	configureInstallCmd(cmd, opts.UID, opts.GID)
-	// Ensure node is on PATH when npm is found outside default PATH, and keep
-	// npm home/cache isolated inside tmpDir.
-	npmDir := filepath.Dir(npmBin)
-	env := os.Environ()
-	filtered := make([]string, 0, len(env)+3)
-	foundPath := false
-	for _, item := range env {
-		switch {
-		case strings.HasPrefix(item, "PATH="):
-			filtered = append(filtered, "PATH="+npmDir+string(os.PathListSeparator)+strings.TrimPrefix(item, "PATH="))
-			foundPath = true
-		case strings.HasPrefix(item, "HOME="), strings.HasPrefix(item, "npm_config_cache="):
-			continue
-		default:
-			filtered = append(filtered, item)
-		}
-	}
-	if !foundPath {
-		filtered = append(filtered, "PATH="+npmDir)
-	}
-	filtered = append(filtered, "HOME="+npmHome, "npm_config_cache="+npmCache)
-	cmd.Env = filtered
+	cmd.Env = npmInstallEnv(filepath.Dir(npmBin), npmHome, npmCache, tmpDir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("acpinstall: npm install %s failed: %w: %s", pkg, err, trimMsg(out))
 	}
 	_ = os.RemoveAll(npmHome)
 	_ = os.RemoveAll(npmCache)
-	if err := os.Chmod(tmpDir, 0o755); err != nil {
-		return "", err
+	if err := verifyNoEscapingSymlinks(tmpDir); err != nil {
+		return "", fmt.Errorf("acpinstall: validating codex-acp tree: %w", err)
 	}
-	if err := chownTree(tmpDir, opts.UID, opts.GID); err != nil {
-		return "", fmt.Errorf("acpinstall: setting ownership on codex-acp: %w", err)
+	if os.Geteuid() == 0 {
+		if err := chownTree(tmpDir, 0, 0); err != nil {
+			return "", fmt.Errorf("acpinstall: reclaiming ownership on codex-acp: %w", err)
+		}
+	}
+	if err := chmodReadableTree(tmpDir); err != nil {
+		return "", fmt.Errorf("acpinstall: setting permissions on codex-acp: %w", err)
 	}
 	binPath := filepath.Join(tmpDir, "node_modules", ".bin", BinaryName("codex"))
 	if !isExecutable(binPath) {
@@ -488,9 +584,9 @@ func safeArchiveTarget(destDir, rawName string) (string, bool) {
 }
 
 func safeArchiveMode(mode os.FileMode) os.FileMode {
-	perm := mode.Perm() & 0o755
-	if perm&0o600 != 0o600 {
-		perm |= 0o600
+	perm := (mode.Perm() & 0o755) | 0o644
+	if mode.Perm()&0o111 != 0 {
+		perm |= 0o755
 	}
 	return perm
 }

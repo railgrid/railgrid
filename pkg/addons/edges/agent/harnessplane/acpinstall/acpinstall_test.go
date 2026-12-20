@@ -189,3 +189,57 @@ chmod 0755 node_modules/.bin/codex-acp
 		t.Fatalf("npm args = %q, want %q", got, want)
 	}
 }
+
+func TestPass1InstallSecurityChecks(t *testing.T) {
+	// 1. Empty sha256 must be refused.
+	data, _ := buildTestTarGz(t, map[string]string{"claude-agent-acp": "#!/bin/sh\necho ok\n"})
+	prev := claudeACPAssets["linux/amd64"]
+	claudeACPAssets["linux/amd64"] = releaseAsset{filename: "claude-agent-acp-linux-x64.tar.gz", sha256: ""}
+	defer func() { claudeACPAssets["linux/amd64"] = prev }()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(data) }))
+	defer srv.Close()
+	if _, err := Ensure(context.Background(), Options{
+		StateRoot:     t.TempDir(),
+		ClaudeBaseURL: srv.URL,
+		Platform:      "linux/amd64",
+		HTTPClient:    srv.Client(),
+	}, "claude"); err == nil {
+		t.Fatal("expected empty sha256 asset to be refused")
+	}
+
+	// 2. existingAccessible honors opts.Accessible.
+	stateRoot := t.TempDir()
+	binDir := filepath.Join(stateRoot, InstallRootDir, "claude-agent-acp", ClaudeACPVersion)
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(binDir, "claude-agent-acp")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := existingAccessible(Options{StateRoot: stateRoot, Accessible: func(string) bool { return false }}, "claude"); got != "" {
+		t.Fatalf("existingAccessible should reject inaccessible binary, got %q", got)
+	}
+	if got := existingAccessible(Options{StateRoot: stateRoot, Accessible: func(string) bool { return true }}, "claude"); got != bin {
+		t.Fatalf("existingAccessible = %q, want %q", got, bin)
+	}
+
+	// 3. npmInstallEnv allow-list drops arbitrary host secrets.
+	t.Setenv("RAILGRID_SUPER_SECRET", "must-not-leak")
+	env := npmInstallEnv("/tmp/npm", "/tmp/home", "/tmp/cache", "/tmp/tmp")
+	for _, kv := range env {
+		if len(kv) >= len("RAILGRID_SUPER_SECRET") && kv[:len("RAILGRID_SUPER_SECRET")] == "RAILGRID_SUPER_SECRET" {
+			t.Fatalf("npmInstallEnv leaked secret env var: %q", kv)
+		}
+	}
+
+	// 4. verifyNoEscapingSymlinks rejects escaping symlink.
+	root := t.TempDir()
+	escape := filepath.Join(root, "escape")
+	if err := os.Symlink("/etc/passwd", escape); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyNoEscapingSymlinks(root); err == nil {
+		t.Fatal("expected escaping symlink to be rejected")
+	}
+}

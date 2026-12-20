@@ -133,7 +133,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	hasWorkspaceMCP := len(wsServers) > 0
 	if hasWorkspaceMCP {
 		config.MCPServers = append(config.MCPServers, wsServers...)
-		system = append(system, harnessWorkspacePrompt)
+		system = append(system, harnessWorkspacePrompt(chat(turn.Trigger)))
 	}
 	// Resolve pinned, /slash-selected, and tag-shortlisted skills into the
 	// harness prompt. Without Workspace MCP, omit tool hints and skip add-on

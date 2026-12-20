@@ -440,6 +440,13 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 					if binary != "" && filepath.Base(binary) == acpinstall.BinaryName(name) {
 						logger.Error(err, "managed ACP install failed; keeping accessible preinstalled adapter", "harness", name, "binary", binary)
 					} else {
+						if c, ok := children[name]; ok {
+							stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+							if stopErr := c.stop(stopCtx); stopErr != nil {
+								logger.Error(stopErr, "stopping a runner after ACP install failure", "harness", name)
+							}
+							cancel()
+						}
 						errs = append(errs, fmt.Errorf("harness %s: %w", name, err))
 						reasons[name] = []string{err.Error()}
 						continue

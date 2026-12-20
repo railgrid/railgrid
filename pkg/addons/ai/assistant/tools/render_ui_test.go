@@ -192,5 +192,15 @@ func TestGenerativeUITools(t *testing.T) {
 		if nestedParsed.Server != "platform" || nestedParsed.Tool != "render_ui" || nestedParsed.Arguments["id"] != "demo" || nestedParsed.Arguments["title"] != "Demo" {
 			t.Fatalf("expected nested MCP metadata preserved, got %+v", nestedParsed)
 		}
+
+		// Stringified JSON inside nested arguments must also redact HTML while preserving metadata.
+		stringifiedNested := `{"server":"platform","tool":"render_ui","arguments":"{\"id\":\"str\",\"title\":\"Str\",\"html\":\"<div>secret-str</div>\"}"}`
+		redactedStringified := RedactRenderUIArguments(stringifiedNested)
+		if strings.Contains(redactedStringified, "secret-str") {
+			t.Fatalf("expected stringified nested arguments.html redacted, got %s", redactedStringified)
+		}
+		if !strings.Contains(redactedStringified, `"id":"str"`) && !strings.Contains(redactedStringified, `\"id\":\"str\"`) {
+			t.Fatalf("expected metadata preserved in stringified nested arguments, got %s", redactedStringified)
+		}
 	})
 }

@@ -157,3 +157,27 @@ func TestReasoningEventsRouteSeparatelyFromProse(t *testing.T) {
 		t.Fatalf("plain observer received reasoning: text=%v saved=%q final=%q", plain.text, s2.text.String(), s2.final)
 	}
 }
+
+func TestTurnSteeredFilteredAndCancelledToolStatusFails(t *testing.T) {
+	rec := &recorder{}
+	s := newStream(rec, 0)
+	s.observe(event(1, runner.EventProgress, "turn steered", ""))
+	if len(rec.text) != 0 || s.text.Len() != 0 {
+		t.Fatalf("expected 'turn steered' lifecycle message filtered, got live=%q saved=%q", strings.Join(rec.text, ""), s.text.String())
+	}
+
+	for i, status := range []string{"cancelled", "canceled", "stopped"} {
+		callID := "tc-" + status
+		s.observe(event(uint64(10+i*2), runner.EventProgress, "", `{"item":{"id":"`+callID+`","type":"commandExecution","command":"bash","status":"inProgress"}}`))
+		s.observe(event(uint64(11+i*2), runner.EventProgress, "", `{"item":{"id":"`+callID+`","type":"commandExecution","command":"bash","status":"`+status+`","output":"aborted"}}`))
+		var found *ToolResult
+		for idx := range rec.toolEnds {
+			if rec.toolEnds[idx].ID == callID {
+				found = &rec.toolEnds[idx]
+			}
+		}
+		if found == nil || !found.Failed {
+			t.Fatalf("status %q expected recorded ToolResult with Failed=true, got %+v", status, found)
+		}
+	}
+}

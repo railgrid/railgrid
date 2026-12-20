@@ -157,7 +157,9 @@ func StartProcess(ctx context.Context, spec ProcessSpec) (*Process, error) {
 	p.Conn = NewConn(label, stdin, stdoutR)
 	go func() { p.done <- cmd.Wait() }()
 	if ctx.Err() != nil {
-		_ = p.Stop()
+		if stopErr := p.Stop(); stopErr != nil {
+			return nil, errors.Join(ctx.Err(), stopErr)
+		}
 		return nil, ctx.Err()
 	}
 	return p, nil

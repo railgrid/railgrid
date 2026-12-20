@@ -448,4 +448,26 @@ func TestSkillsWithoutTools(t *testing.T) {
 	if len(empty.Tools) != 0 || len(empty.Instructions) != 0 {
 		t.Fatalf("expected empty Set with WithoutTools and no pinned/selected skills, got %+v", empty)
 	}
+
+	// Catalog error with WithoutTools omits skills_search guidance.
+	brokenReader := failingListReader{Reader: reader}
+	degraded, err := Skills{
+		Reader:       brokenReader,
+		Pinned:       []string{"deploy"},
+		WithoutTools: true,
+	}.Open(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatalf("Open degraded: %v", err)
+	}
+	if strings.Contains(strings.Join(degraded.Instructions, "\n"), "skills_search") {
+		t.Fatalf("degraded WithoutTools instructions should not mention skills_search: %v", degraded.Instructions)
+	}
+}
+
+type failingListReader struct {
+	client.Reader
+}
+
+func (failingListReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return errors.New("catalog unavailable")
 }

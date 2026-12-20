@@ -483,3 +483,41 @@ func TestGatewayReportsErrorWhenPersistUIReceiptFails(t *testing.T) {
 		t.Fatalf("expected IsError with persistence failure message, got isError=%v text=%q", res.IsError, resultText(res))
 	}
 }
+
+type failingEventStore struct {
+	assistantstore.Store
+	err error
+}
+
+func (f failingEventStore) AppendEvent(context.Context, assistant.Event) (assistant.Event, error) {
+	return assistant.Event{}, f.err
+}
+
+func TestGatewaySucceedsWhenAppendEventFailsAfterAppendItem(t *testing.T) {
+	ctx := context.Background()
+	c, turns, _, turn := harnessFixture(t)
+	brokenEvents := failingEventStore{Store: turns, err: errors.New("event stream failed")}
+	cs := connect(t, workspaceURL(gatewayServer(t, c, brokenEvents, uiWorkspace{}, coderIdentity), turn.ID))
+
+	// Instructions must omit render_ui/read_ui when those tools aren't registered.
+	wsNoUI := &workspace{autonomy: agentsv1alpha1.AutonomyAuto}
+	csNoUI := connect(t, workspaceURL(gatewayServer(t, c, turns, wsNoUI, coderIdentity), turn.ID))
+	if strings.Contains(csNoUI.InitializeResult().Instructions, "render_ui") {
+		t.Fatalf("expected instructions without UI tools to omit render_ui: %q", csNoUI.InitializeResult().Instructions)
+	}
+
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: tools.RenderUIName,
+		Arguments: map[string]any{
+			"id":    "counter",
+			"title": "Counter Widget",
+			"html":  "<div>42</div>",
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected RPC error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("expected success once AppendItem committed even when AppendEvent fails, got %q", resultText(res))
+	}
+}

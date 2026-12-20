@@ -750,12 +750,6 @@ func (r *runner) streamText(slot **stream, typ assistant.ItemType, prefix, text 
 			return
 		}
 	}
-	if typ == assistant.ItemReasoning && r.message != nil {
-		if err := r.closeStream(r.ctx, &r.message, assistant.ItemCompleted, r.message.text.String(), assistant.PhaseCommentary, nil); err != nil {
-			r.sinkErr = err
-			return
-		}
-	}
 	if s == nil {
 		item, err := r.item(r.ctx, assistant.Item{
 			ID: prefix + r.turnID + "-" + rand.Text()[:10], Type: typ,
@@ -1299,7 +1293,7 @@ func (r *runner) DrainSteering(ctx context.Context) ([]runtime.Message, error) {
 			through = it.Seq
 			var d steerData
 			if it.TurnID == r.turnID && it.Type == assistant.ItemUserMessage && json.Unmarshal(it.Data, &d) == nil && d.Steer {
-				out = append(out, runtime.Message{Role: runtime.RoleUser, Content: it.Content})
+				out = append(out, runtime.Message{ID: it.ID, Role: runtime.RoleUser, Content: it.Content})
 			}
 		}
 		if len(page) < store.MaxLimit {
@@ -1364,15 +1358,27 @@ func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) 
 	}
 	ctx = context.WithoutCancel(ctx)
 	r.mu.Lock()
-	if r.message != nil {
-		_ = r.closeStream(ctx, &r.message, assistant.ItemFailed, r.message.text.String(), "", nil)
+	if runErr == nil && r.sinkErr != nil {
+		runErr = r.sinkErr
 	}
-	if r.reasoning != nil {
-		reasoningStatus := assistant.ItemFailed
-		if (out.Status == runtime.StatusParked && out.Parked != nil && runErr == nil) || (out.Status == runtime.StatusCompleted && runErr == nil) {
-			reasoningStatus = assistant.ItemCompleted
+	if out.Status == runtime.StatusParked && out.Parked != nil && runErr == nil {
+		if r.reasoning != nil {
+			_ = r.closeStream(ctx, &r.reasoning, assistant.ItemCompleted, r.reasoning.text.String(), "", nil)
 		}
-		_ = r.closeStream(ctx, &r.reasoning, reasoningStatus, r.reasoning.text.String(), "", nil)
+		if r.message != nil {
+			_ = r.closeStream(ctx, &r.message, assistant.ItemCompleted, r.message.text.String(), assistant.PhaseCommentary, nil)
+		}
+	} else {
+		if r.message != nil {
+			_ = r.closeStream(ctx, &r.message, assistant.ItemFailed, r.message.text.String(), "", nil)
+		}
+		if r.reasoning != nil {
+			reasoningStatus := assistant.ItemFailed
+			if out.Status == runtime.StatusCompleted && runErr == nil {
+				reasoningStatus = assistant.ItemCompleted
+			}
+			_ = r.closeStream(ctx, &r.reasoning, reasoningStatus, r.reasoning.text.String(), "", nil)
+		}
 	}
 	r.mu.Unlock()
 	r.flushAllSubagents(ctx)

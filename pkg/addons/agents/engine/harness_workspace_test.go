@@ -298,6 +298,68 @@ func TestHarnessPlanInjectsSelectedAndPinnedSkills(t *testing.T) {
 	}
 }
 
+func TestHarnessWorkspaceNonChatOmitsUIAndSkillsInstructionsNotDuplicated(t *testing.T) {
+	ctx := context.Background()
+	const cluster = "ws1"
+	var called []string
+	kcp := workspaceWithOneAddon(t, cluster, &called)
+
+	agent := harnessAgent("coder")
+	agent.Spec.Skills = []agentsv1alpha1.LocalObjectReference{{Name: "house-style"}}
+	skill := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "house-style"},
+		Spec:       aiv1alpha1.SkillSpec{Document: "---\nname: house-style\ndescription: Style guide.\n---\nUNIQUE_PINNED_SKILL_SENTINEL\n"},
+	}
+	c := fakes.Client(agent, skill)
+	turns := assistantmemory.New()
+	adapter, err := New(Options{
+		Hooks:          &Hooks{Clusters: fakes.Manager{C: c}, Identities: allowAllIdentities{}, Store: storememory.New()},
+		Store:          turns,
+		KCP:            &rest.Config{Host: kcp.URL + "/clusters/root"},
+		HubExternalURL: "https://hub.example.test",
+		Runtimes:       map[string]runtime.Runtime{harnessruntime.Name: modelruntime.New(modelruntime.Options{})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(adapter.Close)
+	scope := assistant.Scope{Cluster: cluster, OwnerKind: OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+	session, err := turns.CreateSession(ctx, assistant.Session{Scope: scope, ID: "s-nonchat", CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonChatTurn := assistant.Turn{ID: "t-cron", Cluster: cluster, SessionID: session.ID, Trigger: "schedule", Status: assistant.TurnRunning, Actor: "alice"}
+
+	set, _, err := adapter.HarnessWorkspaceTools(ctx, scope, nonChatTurn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = set.Close() })
+	for _, tool := range set.Tools {
+		if tool.Name == tools.RenderUIName || tool.Name == tools.ReadUIName {
+			t.Fatalf("non-chat trigger should omit %s, got tools=%v", tool.Name, toolNames(set.Tools))
+		}
+	}
+	if strings.Contains(strings.Join(set.Instructions, "\n"), "UNIQUE_PINNED_SKILL_SENTINEL") {
+		t.Fatalf("MCP instructions should not duplicate agentSkillsSource instructions: %v", set.Instructions)
+	}
+	if strings.Contains(harnessWorkspacePrompt(false), "render_ui") {
+		t.Fatalf("harnessWorkspacePrompt(false) should not mention render_ui")
+	}
+	if !strings.Contains(harnessWorkspacePrompt(true), "render_ui") {
+		t.Fatalf("harnessWorkspacePrompt(true) should mention render_ui")
+	}
+
+	// AddonSkillsForAgent returns nil, nil for RuntimeHarness + WorkspaceAccessNone.
+	agentNoWS := agent.DeepCopy()
+	agentNoWS.Spec.WorkspacePermissions = agentsv1alpha1.WorkspaceAccessNone
+	agentNoWS.Status.ServiceAccount = &agentsv1alpha1.ServiceAccountReference{Name: "agent-sa"}
+	srcs, err := adapter.AddonSkillsForAgent(ctx, cluster, agentNoWS, nil)
+	if err != nil || srcs != nil {
+		t.Fatalf("AddonSkillsForAgent(harness, None) = (%v, %v), want (nil, nil)", srcs, err)
+	}
+}
+
 func toolNames(list []tools.Tool) []string {
 	out := make([]string, 0, len(list))
 	for _, t := range list {

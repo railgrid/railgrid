@@ -110,6 +110,11 @@ func redactUIHTMLJSON(raw string) string {
 			nested["html"] = renderUIRedactedNote
 			redacted = true
 		}
+	} else if argStr, ok := payload["arguments"].(string); ok && strings.TrimSpace(argStr) != "" {
+		if redactedStr := redactUIHTMLJSON(argStr); redactedStr != argStr {
+			payload["arguments"] = redactedStr
+			redacted = true
+		}
 	}
 	if !redacted {
 		return raw
