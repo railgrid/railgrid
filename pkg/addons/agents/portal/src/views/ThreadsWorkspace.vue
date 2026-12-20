@@ -1778,8 +1778,10 @@ function startNewLocalProjectThread(lp: WorkspaceLocalProject): void {
   sessionProjectName.value = ''
   sessionProjects.value = []
   const switchedAgent = targetAgent.metadata.name !== activeAgent.value
-  if (switchedAgent) {
+  if (switchedAgent || composeAgent.value !== targetAgent.metadata.name) {
     selectComposeAgent(targetAgent.metadata.name)
+  }
+  if (switchedAgent) {
     if (agentFilter.value && agentFilter.value !== targetAgent.metadata.name) {
       agentFilter.value = ''
     }

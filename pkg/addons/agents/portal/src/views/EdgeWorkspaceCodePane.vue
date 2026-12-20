@@ -359,19 +359,24 @@ async function loadStatus(opts: { resetDirs?: boolean } = {}): Promise<void> {
         }
       }
       if (folder) {
-        const files = visibleFilesForFolder(folder)
-        if (selectedPath.value && !files.some(f => f.path === selectedPath.value)) {
-          selectedPath.value = files[0]?.path ?? ''
-        } else if (!selectedPath.value && files.length) {
-          selectedPath.value = files[0].path
-        }
-        if (selectedPath.value || scope.value === 'branch') {
+        if (scope.value === 'branch') {
+          selectedPath.value = ''
           await loadDiff()
         } else {
-          diffSerial++
-          diffLoading.value = false
-          diffError.value = ''
-          diff.value = null
+          const files = visibleFilesForFolder(folder)
+          if (selectedPath.value && !files.some(f => f.path === selectedPath.value)) {
+            selectedPath.value = files[0]?.path ?? ''
+          } else if (!selectedPath.value && files.length) {
+            selectedPath.value = files[0].path
+          }
+          if (selectedPath.value) {
+            await loadDiff()
+          } else {
+            diffSerial++
+            diffLoading.value = false
+            diffError.value = ''
+            diff.value = null
+          }
         }
       } else {
         diffSerial++
@@ -489,16 +494,21 @@ function setSidebarMode(next: 'changes' | 'files', explicit = true): void {
       }
     }
     if (folder) {
-      const files = visibleFilesForFolder(folder)
-      if (!files.some(f => f.path === selectedPath.value)) {
-        selectedPath.value = files[0]?.path ?? ''
-      }
-      if (selectedPath.value || scope.value === 'branch') void loadDiff()
-      else {
-        diffSerial++
-        diffLoading.value = false
-        diffError.value = ''
-        diff.value = null
+      if (scope.value === 'branch') {
+        selectedPath.value = ''
+        void loadDiff()
+      } else {
+        const files = visibleFilesForFolder(folder)
+        if (!files.some(f => f.path === selectedPath.value)) {
+          selectedPath.value = files[0]?.path ?? ''
+        }
+        if (selectedPath.value) void loadDiff()
+        else {
+          diffSerial++
+          diffLoading.value = false
+          diffError.value = ''
+          diff.value = null
+        }
       }
     }
   }
@@ -570,6 +580,7 @@ function toggleFileDir(folderId: string, dirPath: string): void {
 }
 
 function selectChangedFile(folderId: string, file: WorkspaceGitFile): void {
+  if (scope.value === 'branch') scope.value = 'working'
   selectedFolderID.value = folderId
   selectedPath.value = file.path
   void loadDiff()
@@ -987,7 +998,7 @@ onBeforeUnmount(() => {
                 <InlineNotification tone="warning" message="Diff output was truncated to keep the preview responsive." />
               </div>
               <div class="agents-code-scroller" :class="{ 'is-wrapped': wordWrap }">
-                <div class="agents-code-lines agents-code-diff-lines" role="region" :aria-label="`Diff of ${selectedPath}`">
+                <div class="agents-code-lines agents-code-diff-lines" role="region" :aria-label="scope === 'branch' && !selectedPath ? 'Branch diff' : `Diff of ${selectedPath}`">
                   <div
                     v-for="(row, idx) in diffRows"
                     :key="idx"

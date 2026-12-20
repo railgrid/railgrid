@@ -516,11 +516,13 @@ func (a *Adapter) resolveSessionFolderCoords(ctx context.Context, scope assistan
 	}
 	rec, hasRec := EdgeWorkspaceReceiptFromState(session.RuntimeState)
 	if hasRec {
-		if strings.TrimSpace(ew.ReuseWorkspaceKey) != "" {
-			if err := a.verifyReuseWorkspaceAccess(ctx, scope, viewer, session, ew.ReuseWorkspaceKey); err != nil {
+		reuseKey := strings.TrimSpace(ew.ReuseWorkspaceKey)
+		if reuseKey != "" {
+			if err := a.verifyReuseWorkspaceAccess(ctx, scope, viewer, session, reuseKey); err != nil {
 				return resolvedFolderCoords{}, err
 			}
-		} else if rec.WorkspaceKey != "" && rec.WorkspaceKey != out.ownedKey {
+		}
+		if rec.WorkspaceKey != "" && rec.WorkspaceKey != out.ownedKey && rec.WorkspaceKey != reuseKey {
 			if err := a.verifyReuseWorkspaceAccess(ctx, scope, viewer, session, rec.WorkspaceKey); err != nil {
 				return resolvedFolderCoords{}, err
 			}

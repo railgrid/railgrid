@@ -169,6 +169,9 @@ func (r *Runner) resolveFolderGitDir(ctx context.Context, workspaceKey, folderID
 	// Worktree mode: resolve strictly inside <stateDir>/worktrees/.folder-worktrees/<workspaceKey>/<folderID>.
 	wtDir := filepath.Join(folderWorkspaceBaseDir(cfg.StateDir, workspaceKey), folderID)
 	if err := verifyTaskPath(cfg.StateDir, wtDir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", "", false, ef, protocolError(runner.ErrorNotFound, false, fmt.Sprintf("worktree for folder %q was not found", folderID), nil)
+		}
 		return "", "", false, ef, protocolError(runner.ErrorForbidden, false, "worktree path escaped runner state directory", nil)
 	}
 	info, statErr := os.Lstat(wtDir)
