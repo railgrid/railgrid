@@ -44,6 +44,9 @@ func isRootOwnedDir(info os.FileInfo) bool {
 	if info == nil || !info.IsDir() {
 		return false
 	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return false
+	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	return ok && st.Uid == 0
 }

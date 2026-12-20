@@ -78,24 +78,26 @@ func Detect(account RunAsAccount) (Detection, Blocked) {
 // AdapterStateRoot returns the directory under which managed ACP adapters live.
 // When running as root for an unprivileged runner account, it isolates managed
 // adapters under <real /var/lib>/railgrid-acp-adapters when /var/lib is
-// root-owned and traversable by the runner account (and any existing adapter
-// root is likewise root-owned and traversable), keeping adapters outside the
-// runner-owned StateRoot and avoiding collision with RAILGRID_AGENT_STATE_DIR.
+// root-owned, non-group/world-writable, and traversable by the runner account
+// (and any existing adapter root passes the same checks), failing closed by
+// returning "" rather than falling back to a runner-owned StateRoot.
 func AdapterStateRoot(account RunAsAccount, stateRoot string) string {
 	if os.Geteuid() == 0 && !account.Inherited() {
 		realVarLib, err := filepath.EvalSymlinks("/var/lib")
 		if err != nil {
-			return stateRoot
+			return ""
 		}
-		if info, err := os.Stat(realVarLib); err == nil && isRootOwnedDir(info) && accessibleBy(realVarLib, account.UID, account.GID) {
-			isolatedRoot := filepath.Join(realVarLib, "railgrid-acp-adapters")
-			if isoInfo, err := os.Lstat(isolatedRoot); err == nil {
-				if !isRootOwnedDir(isoInfo) || !accessibleBy(isolatedRoot, account.UID, account.GID) {
-					return stateRoot
-				}
+		info, err := os.Stat(realVarLib)
+		if err != nil || !isRootOwnedDir(info) || !accessibleBy(realVarLib, account.UID, account.GID) {
+			return ""
+		}
+		isolatedRoot := filepath.Join(realVarLib, "railgrid-acp-adapters")
+		if isoInfo, err := os.Lstat(isolatedRoot); err == nil {
+			if !isRootOwnedDir(isoInfo) || !accessibleBy(isolatedRoot, account.UID, account.GID) {
+				return ""
 			}
-			return isolatedRoot
 		}
+		return isolatedRoot
 	}
 	return stateRoot
 }

@@ -350,4 +350,45 @@ func TestPass1InstallSecurityChecks(t *testing.T) {
 	}, "claude"); err == nil {
 		t.Fatal("expected Ensure to fail when newly installed binary is not accessible")
 	}
+
+	// 11. copyVerifiedTree skips .npm-home/.npm-cache and rejects exit-and-reenter or absolute symlinks.
+	npmSkipSrc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(npmSkipSrc, ".npm-home"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(npmSkipSrc, ".npm-home", "cfg"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(npmSkipSrc, "ok.js"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	npmSkipDst := filepath.Join(t.TempDir(), "dst")
+	if err := copyVerifiedTree(npmSkipSrc, npmSkipDst); err != nil {
+		t.Fatalf("copyVerifiedTree skip .npm-home: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(npmSkipDst, ".npm-home")); !os.IsNotExist(err) {
+		t.Fatalf("expected .npm-home skipped, err=%v", err)
+	}
+	// Exit-and-reenter symlink (../<basename>/ok.js) must be rejected.
+	reenterSrc := filepath.Join(t.TempDir(), "clean")
+	if err := os.MkdirAll(reenterSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reenterSrc, "ok.js"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../clean/ok.js", filepath.Join(reenterSrc, "escape.js")); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyVerifiedTree(reenterSrc, filepath.Join(t.TempDir(), "dst2")); err == nil {
+		t.Fatal("expected exit-and-reenter symlink to be rejected by copyVerifiedTree")
+	}
+	// Absolute symlink must be rejected.
+	absSrc := t.TempDir()
+	if err := os.Symlink("/etc/passwd", filepath.Join(absSrc, "abs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyVerifiedTree(absSrc, filepath.Join(t.TempDir(), "dst3")); err == nil {
+		t.Fatal("expected absolute symlink to be rejected by copyVerifiedTree")
+	}
 }

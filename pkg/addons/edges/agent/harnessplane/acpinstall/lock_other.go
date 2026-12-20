@@ -18,10 +18,21 @@ limitations under the License.
 
 package acpinstall
 
-import "os/exec"
+import (
+	"os"
+	"os/exec"
+)
 
 func lockInstallDir(string, int, int) (func(), error) {
 	return func() {}, nil
 }
 
 func configureInstallCmd(*exec.Cmd, int, int) {}
+
+func openRootDir(root *os.Root, name string) (*os.File, error) {
+	return root.Open(name)
+}
+
+func openRootRegular(root *os.Root, name string) (*os.File, error) {
+	return root.Open(name)
+}

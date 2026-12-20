@@ -41,13 +41,24 @@ func lockInstallDir(dir string, _, _ int) (func(), error) {
 }
 
 func configureInstallCmd(cmd *exec.Cmd, uid, gid int) {
-	if os.Geteuid() == 0 && (uid > 0 || gid > 0) {
+	if os.Geteuid() == 0 && uid > 0 && gid > 0 {
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			Credential: &syscall.Credential{
-				Uid:    uint32(uid),             //nolint:gosec // validated OS uid
-				Gid:    uint32(gid),             //nolint:gosec // validated OS gid
-				Groups: []uint32{uint32(gid)},   //nolint:gosec // drop root supplementary groups
+				Uid:    uint32(uid),           //nolint:gosec // validated OS uid
+				Gid:    uint32(gid),           //nolint:gosec // validated OS gid
+				Groups: []uint32{uint32(gid)}, //nolint:gosec // drop root supplementary groups
 			},
 		}
 	}
+}
+
+func openRootDir(root *os.Root, name string) (*os.File, error) {
+	if name == "." {
+		return root.OpenFile(".", os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	}
+	return root.OpenFile(name, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+}
+
+func openRootRegular(root *os.Root, name string) (*os.File, error) {
+	return root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }
