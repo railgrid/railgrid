@@ -1,4 +1,4 @@
-import { isExpired, loadAuth, refreshToken } from '@/auth/token'
+import { clearAuth, isExpired, loadAuth, refreshToken } from '@/auth/token'
 import type { StoredAuth } from '@/auth/types'
 import { apiUrl, setApiOrigin } from '@/lib/apiOrigin'
 import { loadConsoleConfig, type ConsoleConfig } from '@/lib/api'
@@ -27,6 +27,7 @@ export interface PassiveViewerIdentity {
   signedIn: boolean
   displayName?: string
   email?: string
+  forceSwitch?: boolean
 }
 
 export interface ResolveMemberShareResult {
@@ -37,7 +38,8 @@ export interface ResolveMemberShareResult {
 export interface PassiveSessionDeps {
   loadAuth?: () => StoredAuth | null
   isExpired?: (auth: StoredAuth) => boolean
-  refreshToken?: (auth: StoredAuth) => Promise<StoredAuth | null>
+  refreshToken?: (auth: StoredAuth, options?: { signal?: AbortSignal }) => Promise<StoredAuth | null>
+  signal?: AbortSignal
 }
 
 export interface ResolveMemberShareOptions {
@@ -48,8 +50,10 @@ export interface ResolveMemberShareOptions {
   timeoutMs?: number
   concurrency?: number
   fetchImpl?: typeof fetch
-  getSession?: () => Promise<StoredAuth | null>
+  getSession?: (signal?: AbortSignal) => Promise<StoredAuth | null>
+  clearDeadSession?: () => void
   getConsoleConfig?: () => Promise<ConsoleConfig>
+  consoleConfig?: ConsoleConfig
 }
 
 /**
@@ -68,8 +72,15 @@ export function isSafeAddonSubPath(path: string): boolean {
 function isSafeSignupUrl(raw: string | undefined): raw is string {
   if (typeof raw !== 'string') return false
   const trimmed = raw.trim()
-  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return false
-  if (trimmed.startsWith('/')) return !trimmed.startsWith('//')
+  if (!trimmed || /[\\\x00-\x1f\x7f]/.test(trimmed)) return false
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) return false
+    try {
+      return new URL(trimmed, 'https://railgrid.invalid').origin === 'https://railgrid.invalid'
+    } catch {
+      return false
+    }
+  }
   try {
     const parsed = new URL(trimmed)
     return parsed.protocol === 'https:'
@@ -78,15 +89,21 @@ function isSafeSignupUrl(raw: string | undefined): raw is string {
   }
 }
 
-export function buildPublicShareAuthUrls(currentFullPath: string, signupUrl?: string): PublicShareAuthUrls {
+export function buildPublicShareAuthUrls(
+  currentFullPath: string,
+  signupUrl?: string,
+  options?: { forceSwitch?: boolean },
+): PublicShareAuthUrls {
   const consoleUrl = '/'
+  const switchParam = options?.forceSwitch ? '&switch=1' : ''
   const loginUrl = currentFullPath.startsWith('/s/')
-    ? `/login?returnTo=${encodeURIComponent(currentFullPath)}`
-    : '/login'
+    ? `/login?returnTo=${encodeURIComponent(currentFullPath)}${switchParam}`
+    : (options?.forceSwitch ? '/login?switch=1' : '/login')
+  const safeSignup = isSafeSignupUrl(signupUrl) ? signupUrl.trim() : ''
   return {
     consoleUrl,
     loginUrl,
-    signupUrl: isSafeSignupUrl(signupUrl) ? signupUrl.trim() : loginUrl,
+    signupUrl: safeSignup && safeSignup !== loginUrl ? safeSignup : loginUrl,
   }
 }
 
@@ -99,11 +116,12 @@ export async function getPassiveSession(deps: PassiveSessionDeps = {}): Promise<
   const expired = deps.isExpired ?? isExpired
   const refresh = deps.refreshToken ?? refreshToken
 
+  if (deps.signal?.aborted) return null
   const stored = read()
   if (!stored?.idToken) return null
   if (!expired(stored)) return stored
   try {
-    const refreshed = await refresh(stored)
+    const refreshed = await refresh(stored, { signal: deps.signal })
     return refreshed?.idToken ? refreshed : null
   } catch {
     return null
@@ -112,13 +130,13 @@ export async function getPassiveSession(deps: PassiveSessionDeps = {}): Promise<
 
 function combineSignals(timeoutMs: number, external?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
   const controller = new AbortController()
+  if (external?.aborted) {
+    controller.abort(external.reason)
+    return { signal: controller.signal, dispose: () => {} }
+  }
   const onExternalAbort = () => controller.abort(external?.reason)
   if (external) {
-    if (external.aborted) {
-      controller.abort(external.reason)
-    } else {
-      external.addEventListener('abort', onExternalAbort, { once: true })
-    }
+    external.addEventListener('abort', onExternalAbort, { once: true })
   }
   const timer = setTimeout(() => {
     controller.abort(new DOMException('Share resolve timed out', 'TimeoutError'))
@@ -130,6 +148,11 @@ function combineSignals(timeoutMs: number, external?: AbortSignal): { signal: Ab
       external?.removeEventListener('abort', onExternalAbort)
     },
   }
+}
+
+function safeSuffix(raw: string | undefined): string {
+  if (!raw) return ''
+  return raw.startsWith('?') || raw.startsWith('#') ? raw : ''
 }
 
 async function runWithConcurrency<T>(
@@ -159,48 +182,63 @@ async function runWithConcurrency<T>(
 export async function resolveMemberShareTarget(options: ResolveMemberShareOptions): Promise<ResolveMemberShareResult> {
   const addon = options.addon.trim()
   const token = options.token.trim()
-  if (!addon || !token) {
+  if (!addon || !token || options.signal?.aborted) {
     return { redirectPath: null, viewer: { signedIn: false } }
   }
 
-  const session = await (options.getSession ?? (() => getPassiveSession()))()
-  if (!session?.idToken) {
-    return { redirectPath: null, viewer: { signedIn: false } }
-  }
-
-  const cfg = await (options.getConsoleConfig ?? loadConsoleConfig)()
-  if (cfg.apiUrl !== undefined) {
-    setApiOrigin(cfg.apiUrl)
-  }
-
-  const doFetch = options.fetchImpl ?? fetch
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${session.idToken}`,
-    Accept: 'application/json',
-  }
   const { signal, dispose } = combineSignals(options.timeoutMs ?? DEFAULT_RESOLVE_TIMEOUT_MS, options.signal)
   const localAbort = new AbortController()
   const onParentAbort = () => localAbort.abort(signal.reason)
-  signal.addEventListener('abort', onParentAbort, { once: true })
+  if (signal.aborted) {
+    localAbort.abort(signal.reason)
+  } else {
+    signal.addEventListener('abort', onParentAbort, { once: true })
+  }
   const probeSignal = localAbort.signal
 
-  const fallbackEmail = session.email?.trim() || undefined
-  let displayName: string | undefined
-  let email = fallbackEmail
-
-  const jsonGet = async (path: string): Promise<Response | null> => {
-    try {
-      return await doFetch(apiUrl(path), { method: 'GET', headers, signal: probeSignal })
-    } catch {
-      return null
-    }
-  }
-
   try {
+    const session = await (options.getSession ?? (sig => getPassiveSession({ signal: sig })))(signal)
+    if (!session?.idToken || signal.aborted) {
+      return { redirectPath: null, viewer: { signedIn: false } }
+    }
+
+    const cfg = options.consoleConfig ?? await (options.getConsoleConfig ?? loadConsoleConfig)()
+    if (signal.aborted) {
+      return { redirectPath: null, viewer: { signedIn: false } }
+    }
+    if (cfg.apiUrl !== undefined) {
+      setApiOrigin(cfg.apiUrl)
+    }
+
+    const doFetch = options.fetchImpl ?? fetch
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${session.idToken}`,
+      Accept: 'application/json',
+    }
+    const clearDead = options.clearDeadSession ?? clearAuth
+
+    const fallbackEmail = session.email?.trim() || undefined
+    let displayName: string | undefined
+    let email = fallbackEmail
+
+    const jsonGet = async (path: string): Promise<Response | null> => {
+      if (probeSignal.aborted) return null
+      try {
+        return await doFetch(apiUrl(path), { method: 'GET', headers, signal: probeSignal })
+      } catch {
+        return null
+      }
+    }
+
     const [selfResp, orgsResp] = await Promise.all([
       jsonGet(selfURL()),
       jsonGet(organizationsURL()),
     ])
+
+    if (selfResp?.status === 401 || orgsResp?.status === 401) {
+      clearDead()
+      return { redirectPath: null, viewer: { signedIn: false, forceSwitch: true } }
+    }
 
     if (selfResp?.ok) {
       try {
@@ -215,8 +253,11 @@ export async function resolveMemberShareTarget(options: ResolveMemberShareOption
     if (!orgsResp) {
       return { redirectPath: null, viewer: { signedIn: true, displayName, email } }
     }
-    if (orgsResp.status === 401 || orgsResp.status === 403) {
-      return { redirectPath: null, viewer: { signedIn: false } }
+    if (orgsResp.status === 403) {
+      if (selfResp?.ok) {
+        return { redirectPath: null, viewer: { signedIn: true, displayName, email } }
+      }
+      return { redirectPath: null, viewer: { signedIn: false, forceSwitch: true } }
     }
     if (!orgsResp.ok) {
       return { redirectPath: null, viewer: { signedIn: true, displayName, email } }
@@ -249,7 +290,7 @@ export async function resolveMemberShareTarget(options: ResolveMemberShareOption
       }
     })
 
-    const suffix = options.suffix ?? ''
+    const suffix = safeSuffix(options.suffix)
     let redirectPath: string | null = null
 
     await runWithConcurrency(candidates, concurrency, probeSignal, async (ws) => {

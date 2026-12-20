@@ -278,6 +278,20 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  function syncFromStorage() {
+    const latest = loadAuth()
+    if (latest?.idToken) {
+      token.value = latest.idToken
+      user.value = { email: latest.email, userId: latest.userId }
+      clusterName.value = latest.clusterName || null
+      return
+    }
+    token.value = null
+    user.value = null
+    self.value = null
+    clusterName.value = null
+  }
+
   return {
     token,
     user,
@@ -299,5 +313,6 @@ export const useAuthStore = defineStore('auth', () => {
     getValidToken,
     logout,
     setClusterName,
+    syncFromStorage,
   }
 })

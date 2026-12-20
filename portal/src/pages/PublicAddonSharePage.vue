@@ -33,10 +33,12 @@ const loading = ref(true)
 const errorMessage = ref('')
 const canRetry = ref(false)
 const configuredSignupUrl = ref<string | undefined>(undefined)
+const forceSwitch = ref(false)
 const viewerAuth = ref<PublicShareViewerAuth>({
   signedIn: false,
   ...buildPublicShareAuthUrls(route.fullPath || '/'),
 })
+const loginRecoveryUrl = computed(() => buildPublicShareAuthUrls(route.fullPath || '/', configuredSignupUrl.value, { forceSwitch: forceSwitch.value }).loginUrl)
 
 let element: AddonElement | null = null
 let activeAbort: AbortController | null = null
@@ -86,7 +88,7 @@ function buildContext(abort: AbortController): AddonContext {
       endpointBase,
       viewer: {
         ...viewerAuth.value,
-        ...buildPublicShareAuthUrls(route.fullPath || '/', configuredSignupUrl.value),
+        ...buildPublicShareAuthUrls(route.fullPath || '/', configuredSignupUrl.value, { forceSwitch: forceSwitch.value }),
       },
     },
   }
@@ -126,8 +128,12 @@ async function mountViewer(): Promise<void> {
   try {
     const cfg = await loadConsoleConfig()
     if (seq !== mountSeq) return
-    setAddonsRelease(typeof cfg.release === 'string' && cfg.release.trim() ? cfg.release.trim() : undefined)
-    setApiOrigin(cfg.apiUrl)
+    if (typeof cfg.release === 'string' && cfg.release.trim()) {
+      setAddonsRelease(cfg.release.trim())
+    }
+    if (cfg.apiUrl !== undefined) {
+      setApiOrigin(cfg.apiUrl)
+    }
     configuredSignupUrl.value = cfg.signupUrl
 
     const resolverController = new AbortController()
@@ -137,20 +143,27 @@ async function mountViewer(): Promise<void> {
       token,
       suffix: currentSuffix(),
       signal: resolverController.signal,
+      consoleConfig: cfg,
     })
     if (resolveAbort === resolverController) resolveAbort = null
     if (seq !== mountSeq) return
 
+    forceSwitch.value = Boolean(resolved.viewer.forceSwitch)
+
     if (resolved.redirectPath) {
+      auth.syncFromStorage()
       await auth.detectAuthMode()
       if (seq !== mountSeq) return
-      await router.replace(resolved.redirectPath)
-      return
+      const failure = await router.replace(resolved.redirectPath)
+      if (!failure) return
+      if (seq !== mountSeq) return
     }
 
     viewerAuth.value = {
-      ...resolved.viewer,
-      ...buildPublicShareAuthUrls(route.fullPath || '/', configuredSignupUrl.value),
+      signedIn: resolved.viewer.signedIn,
+      displayName: resolved.viewer.displayName,
+      email: resolved.viewer.email,
+      ...buildPublicShareAuthUrls(route.fullPath || '/', configuredSignupUrl.value, { forceSwitch: forceSwitch.value }),
     }
 
     const script = coreAddonScript(addon)
@@ -184,7 +197,7 @@ watch([addonName, shareToken], () => {
 watch([() => theme.resolved, () => route.fullPath], () => {
   viewerAuth.value = {
     ...viewerAuth.value,
-    ...buildPublicShareAuthUrls(route.fullPath || '/', configuredSignupUrl.value),
+    ...buildPublicShareAuthUrls(route.fullPath || '/', configuredSignupUrl.value, { forceSwitch: forceSwitch.value }),
   }
   if (element && activeAbort) {
     element.railgridContext = buildContext(activeAbort)
@@ -208,11 +221,14 @@ onBeforeUnmount(() => {
       <span>Loading shared view…</span>
     </div>
     <div v-else-if="errorMessage" class="public-share-state" role="alert">
-      <div class="public-share-error-card">
+      <div class="k-card public-share-error-card">
         <AlertTriangle :size="20" :stroke-width="1.75" aria-hidden="true" />
         <h1>Link unavailable</h1>
         <p>{{ errorMessage }}</p>
-        <button v-if="canRetry" type="button" class="k-btn k-btn--ghost" @click="mountViewer()">Try again</button>
+        <div class="public-share-error-actions">
+          <button v-if="canRetry" type="button" class="k-btn k-btn--sm k-btn--ghost" @click="mountViewer()">Try again</button>
+          <a v-else :href="loginRecoveryUrl" class="k-btn k-btn--sm k-btn--primary">Workspace member? Sign in</a>
+        </div>
       </div>
     </div>
     <div ref="mountRef" class="public-share-mount" />
@@ -223,7 +239,7 @@ onBeforeUnmount(() => {
 .public-share-shell {
   min-height: 100vh;
   width: 100%;
-  background: var(--color-surface-base, #0b0c15);
+  background: var(--color-surface-base, #0a0b12);
   color: var(--color-text-primary, #e9e9f2);
 }
 .public-share-mount {
@@ -248,10 +264,13 @@ onBeforeUnmount(() => {
   gap: 8px;
   max-width: 380px;
   padding: 24px 28px;
-  border-radius: 6px;
-  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
-  background: var(--color-surface-raised, #111320);
   text-align: center;
+}
+.public-share-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
 }
 .public-share-error-card h1 {
   margin: 0;

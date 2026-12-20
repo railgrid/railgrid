@@ -38,6 +38,7 @@ const resolveMod = await loadTS(path.join(here, 'publicShareResolve.ts'), {
     loadAuth: () => null,
     isExpired: () => false,
     refreshToken: async () => null,
+    clearAuth: () => {},
   },
   '@/lib/apiOrigin': apiOriginMod,
   '@/lib/api': { loadConsoleConfig: async () => ({ apiUrl: 'https://api.example' }) },
@@ -79,6 +80,12 @@ test('buildPublicShareAuthUrls preserves /s returnTo and validates custom signup
 
   const unsafeProtoRel = buildPublicShareAuthUrls('/s/worksuite/abc123', '//evil.example/signup')
   assert.equal(unsafeProtoRel.signupUrl, unsafeProtoRel.loginUrl)
+
+  const unsafeBackslash = buildPublicShareAuthUrls('/s/worksuite/abc123', '/\\evil.example/signup')
+  assert.equal(unsafeBackslash.signupUrl, unsafeBackslash.loginUrl)
+
+  const forceSwitch = buildPublicShareAuthUrls('/s/worksuite/abc123', undefined, { forceSwitch: true })
+  assert.equal(forceSwitch.loginUrl, '/login?returnTo=%2Fs%2Fworksuite%2Fabc123&switch=1')
 })
 
 test('getPassiveSession handles anonymous, valid, expired+refreshed, and failed refresh quietly', async () => {
@@ -113,11 +120,13 @@ test('resolveMemberShareTarget performs zero fetches for anonymous visitors', as
   assert.deepEqual(result, { redirectPath: null, viewer: { signedIn: false } })
 })
 
-test('resolveMemberShareTarget treats 401/403 from organizations as anonymous', async () => {
-  const result = await resolveMemberShareTarget({
+test('resolveMemberShareTarget clears dead session on 401 and keeps signedIn on 403 when /users/me succeeds', async () => {
+  let cleared = 0
+  const result401 = await resolveMemberShareTarget({
     addon: 'worksuite',
     token: 'tok-1234567890abcdef',
     getSession: async () => ({ idToken: 'expired-tok', email: 'u@example.com', userId: 'u1', clusterName: '', expiresAt: 0 }),
+    clearDeadSession: () => { cleared++ },
     getConsoleConfig: async () => ({ apiUrl: 'https://api.example' }),
     fetchImpl: async (url) => {
       if (url.endsWith('/users/me')) return new Response('{}', { status: 401 })
@@ -125,7 +134,72 @@ test('resolveMemberShareTarget treats 401/403 from organizations as anonymous', 
       return new Response('{}', { status: 404 })
     },
   })
-  assert.deepEqual(result, { redirectPath: null, viewer: { signedIn: false } })
+  assert.equal(cleared, 1)
+  assert.deepEqual(result401, { redirectPath: null, viewer: { signedIn: false, forceSwitch: true } })
+
+  const result403 = await resolveMemberShareTarget({
+    addon: 'worksuite',
+    token: 'tok-1234567890abcdef',
+    getSession: async () => ({ idToken: 'live-tok', email: 'u@example.com', userId: 'u1', clusterName: '', expiresAt: 0 }),
+    clearDeadSession: () => { cleared++ },
+    getConsoleConfig: async () => ({ apiUrl: 'https://api.example' }),
+    fetchImpl: async (url) => {
+      if (url.endsWith('/users/me')) return new Response(JSON.stringify({ spec: { name: 'Scoped User' } }), { status: 200 })
+      if (url.endsWith('/organizations')) return new Response('{}', { status: 403 })
+      return new Response('{}', { status: 404 })
+    },
+  })
+  assert.equal(cleared, 1, '403 with valid /users/me must not clear auth')
+  assert.deepEqual(result403, { redirectPath: null, viewer: { signedIn: true, displayName: 'Scoped User', email: 'u@example.com' } })
+})
+
+test('resolveMemberShareTarget honors pre-aborted signal, timeout during refresh, and strips unsafe suffix', async () => {
+  const preAborted = new AbortController()
+  preAborted.abort()
+  let fetched = 0
+  const abortedResult = await resolveMemberShareTarget({
+    addon: 'worksuite',
+    token: 'tok-1234567890abcdef',
+    signal: preAborted.signal,
+    getSession: async () => { fetched++; return { idToken: 'live-tok', email: 'u@example.com', userId: 'u1', clusterName: '', expiresAt: 0 } },
+    fetchImpl: async () => { fetched++; return new Response('{}') },
+  })
+  assert.equal(fetched, 0)
+  assert.deepEqual(abortedResult, { redirectPath: null, viewer: { signedIn: false } })
+
+  let sawRefreshAbort = false
+  const timedOut = await resolveMemberShareTarget({
+    addon: 'worksuite',
+    token: 'tok-1234567890abcdef',
+    timeoutMs: 25,
+    getSession: async (sig) => await new Promise((resolve) => {
+      sig?.addEventListener('abort', () => { sawRefreshAbort = true; resolve(null) }, { once: true })
+    }),
+    fetchImpl: async () => new Response('{}'),
+  })
+  assert.equal(sawRefreshAbort, true)
+  assert.deepEqual(timedOut, { redirectPath: null, viewer: { signedIn: false } })
+
+  const badSuffix = await resolveMemberShareTarget({
+    addon: 'worksuite',
+    token: 'tok-1234567890abcdef',
+    suffix: '/evil',
+    getSession: async () => ({ idToken: 'live-tok', email: 'u@example.com', userId: 'u1', clusterName: '', expiresAt: 0 }),
+    consoleConfig: { apiUrl: 'https://api.example' },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/users/me')) return new Response('{}', { status: 200 })
+      if (url.endsWith('/organizations')) return new Response(JSON.stringify({ items: [{ metadata: { name: 'org-1' } }] }), { status: 200 })
+      if (url.includes('/workspaces')) return new Response(JSON.stringify({ items: [{ metadata: { name: 'ws-1' }, status: { clusterName: 'c1' } }] }), { status: 200 })
+      if (url.includes('/addons')) {
+        return new Response(JSON.stringify({
+          items: [{ metadata: { name: 'worksuite', annotations: { 'extensions.railgrid.ai/bound': 'true' } }, spec: { ui: { group: 'worksuite.railgrid.ai', version: 'v1alpha1' } } }],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/public-share-resolve')) return new Response(JSON.stringify({ result: { path: 'documents/documents/doc-1' } }), { status: 200 })
+      return new Response('{}', { status: 404 })
+    },
+  })
+  assert.equal(badSuffix.redirectPath, '/org-1/ws-1/addons/worksuite/documents/documents/doc-1')
 })
 
 test('resolveMemberShareTarget redirects workspace members with suffix preserved', async () => {

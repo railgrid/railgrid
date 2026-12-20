@@ -40,51 +40,88 @@ export function isExpired(auth: StoredAuth): boolean {
   return now > auth.expiresAt - EXPIRY_BUFFER_SECONDS
 }
 
-export async function refreshToken(auth: StoredAuth): Promise<StoredAuth | null> {
+let inFlightRefresh: { key: string; promise: Promise<StoredAuth | null> } | null = null
+
+export async function refreshToken(
+  auth: StoredAuth,
+  options?: { signal?: AbortSignal },
+): Promise<StoredAuth | null> {
   const revision = sessionRevision
   if (!auth.refreshToken || !auth.issuerUrl || !auth.clientId) return null
+  if (options?.signal?.aborted) return null
 
-  try {
-    // Discover token endpoint from OIDC provider
-    const discoveryRes = await fetch(`${auth.issuerUrl}/.well-known/openid-configuration`)
-    if (!discoveryRes.ok) return null
-    const discovery = await discoveryRes.json()
-    assertAuthSession(revision)
-    const tokenEndpoint = discovery.token_endpoint as string
+  const key = `${revision}:${auth.refreshToken}`
+  let shared: Promise<StoredAuth | null>
+  if (inFlightRefresh && inFlightRefresh.key === key) {
+    shared = inFlightRefresh.promise
+  } else {
+    // Run the underlying IdP refresh without tying it to one caller's signal so
+    // an aborted route probe cannot cancel another active caller's refresh, and
+    // concurrent callers on rotating-refresh-token IdPs never double-spend.
+    const promise = (async (): Promise<StoredAuth | null> => {
+      try {
+        const discoveryRes = await fetch(`${auth.issuerUrl}/.well-known/openid-configuration`)
+        if (!discoveryRes.ok) return null
+        const discovery = await discoveryRes.json()
+        assertAuthSession(revision)
+        const tokenEndpoint = discovery.token_endpoint as string
 
-    // Refresh using public client (no client_secret, matches PKCE pattern)
-    const body = new URLSearchParams({
-      grant_type: 'refresh_token',
-      refresh_token: auth.refreshToken,
-      client_id: auth.clientId,
-      scope: 'openid profile email offline_access',
-    })
+        const body = new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: auth.refreshToken!,
+          client_id: auth.clientId!,
+          scope: 'openid profile email offline_access',
+        })
 
-    const res = await fetch(tokenEndpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
-    })
-    if (!res.ok) return null
+        const res = await fetch(tokenEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body,
+        })
+        if (!res.ok) return null
 
-    const data = await res.json()
-    assertAuthSession(revision)
-    const idToken = data.id_token as string
-    const refreshTokenNew = (data.refresh_token as string) || auth.refreshToken
-    const expiresIn = data.expires_in as number
+        const data = await res.json()
+        assertAuthSession(revision)
+        const idToken = data.id_token as string
+        const refreshTokenNew = (data.refresh_token as string) || auth.refreshToken
+        const expiresIn = data.expires_in as number
 
-    const updated: StoredAuth = {
-      ...auth,
-      idToken,
-      refreshToken: refreshTokenNew,
-      expiresAt: Math.floor(Date.now() / 1000) + expiresIn,
-    }
-    localStorage.setItem(STORAGE_KEYS.auth, JSON.stringify(updated))
-    return updated
-  } catch {
-    assertAuthSession(revision)
-    return null
+        const updated: StoredAuth = {
+          ...auth,
+          idToken,
+          refreshToken: refreshTokenNew,
+          expiresAt: Math.floor(Date.now() / 1000) + expiresIn,
+        }
+        localStorage.setItem(STORAGE_KEYS.auth, JSON.stringify(updated))
+        return updated
+      } catch {
+        assertAuthSession(revision)
+        return null
+      } finally {
+        if (inFlightRefresh?.key === key) inFlightRefresh = null
+      }
+    })()
+    inFlightRefresh = { key, promise }
+    shared = promise
   }
+
+  if (!options?.signal) return shared
+
+  return await new Promise<StoredAuth | null>((resolve, reject) => {
+    const signal = options.signal!
+    const onAbort = () => resolve(null)
+    signal.addEventListener('abort', onAbort, { once: true })
+    shared.then(
+      (result) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(result)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
 }
 
 /** Extract cluster name from kubeconfig server URL (e.g. /clusters/{name}) */

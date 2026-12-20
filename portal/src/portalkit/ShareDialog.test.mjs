@@ -253,15 +253,16 @@ test('loading keeps dialog dismissible while locking selection controls', async 
   }
 })
 
-test('Precision Flat tokens and core version 74 are defined in stylesheets', async () => {
+test('Precision Flat tokens and core version 75 are defined in stylesheets', async () => {
   const [mainCSS, uiCSS] = await Promise.all([
     readFile(path.join(here, '../assets/main.css'), 'utf8'),
     readFile(path.join(here, '../assets/railgrid-ui.css'), 'utf8'),
   ])
   assert.match(mainCSS, /--color-accent-ink:\s*#c2b2ff/)
   assert.match(mainCSS, /--color-accent-ink:\s*#4d2ec0/)
-  assert.match(uiCSS, /--railgrid-ui-core-version:\s*74;/)
+  assert.match(uiCSS, /--railgrid-ui-core-version:\s*75;/)
   assert.match(uiCSS, /\.k-share-well\s*\{/)
   assert.match(uiCSS, /\.k-share-link__action\s*\{/)
+  assert.match(uiCSS, /\.k-share-link__subtext\s*\{/)
   assert.match(uiCSS, /\.k-share-tag\s*\{[\s\S]*?font-size:\s*11px;/)
 })

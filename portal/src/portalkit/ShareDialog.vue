@@ -31,6 +31,7 @@ const props = withDefaults(defineProps<{
   accessBusyLabel?: string
   resetBusy?: boolean
   accessError?: string
+  retryable?: boolean
   notice?: ShareNotice | null
   footerStatus?: ShareFooterStatus | null
   doneLabel?: string
@@ -48,6 +49,7 @@ const props = withDefaults(defineProps<{
   accessBusyLabel: 'Saving…',
   resetBusy: false,
   accessError: '',
+  retryable: false,
   notice: null,
   footerStatus: null,
   doneLabel: 'Done',
@@ -60,6 +62,7 @@ const emit = defineEmits<{
   'select-access': [value: string]
   'reset-link': [link: ShareDialogLink]
   copied: [link: ShareDialogLink]
+  retry: []
 }>()
 
 const instanceId = useId()
@@ -162,6 +165,7 @@ function onSelectOption(option: ShareAccessOption): void {
   }
   if (option.confirm) {
     pendingOptionValue.value = option.value
+    liveAnnouncement.value = `${option.confirm.message} Confirmation required.`
     return
   }
   pendingOptionValue.value = null
@@ -179,7 +183,11 @@ function confirmPending(): void {
 
 function requestResetLink(link: ShareDialogLink): void {
   if (controlsLocked.value || !link.resettable) return
-  pendingResetLinkId.value = pendingResetLinkId.value === link.id ? null : link.id
+  const next = pendingResetLinkId.value === link.id ? null : link.id
+  pendingResetLinkId.value = next
+  if (next) {
+    liveAnnouncement.value = `${link.resetConfirmMessage || 'Reset this link?'} Confirmation required.`
+  }
 }
 
 function cancelResetLink(): void {
@@ -400,6 +408,15 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
       <div v-if="accessError" class="k-share-notice k-share-notice--danger" role="alert">
         <AlertTriangle :size="15" :stroke-width="1.75" aria-hidden="true" />
         <span>{{ accessError }}</span>
+        <button
+          v-if="retryable"
+          type="button"
+          class="k-btn k-btn--sm k-btn--ghost k-share-notice__action"
+          :disabled="controlsLocked"
+          @click="emit('retry')"
+        >
+          Retry
+        </button>
       </div>
 
       <span class="k-share-sr-only" role="status" aria-live="polite">{{ liveAnnouncement }}</span>
