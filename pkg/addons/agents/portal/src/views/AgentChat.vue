@@ -1669,10 +1669,12 @@ const composerOwnerKey = computed(() => JSON.stringify([props.api.cluster, userK
 const currentDraftKey = computed(() => draftKey(props.api.cluster, userKey.value, props.name, sessionID.value || props.draftScopeSuffix || ''))
 let draftLoading = false
 let skipNextDraftKeyLoad = false
+let creatingSession = false
+let sendingDraftKey = ''
 watch(currentDraftKey, key => {
-  // A send in flight keeps what it is sending: the new session it created
-  // has no draft of its own yet.
-  if (sending.value) return
+  // A send creating a new session keeps what it is sending: the new session
+  // it created has no draft of its own yet.
+  if (creatingSession) return
   if (skipNextDraftKeyLoad) {
     skipNextDraftKeyLoad = false
     return
@@ -1685,7 +1687,7 @@ watch(currentDraftKey, key => {
   draftLoading = false
 }, { immediate: true })
 watch([draft, contentParts], () => {
-  if (draftLoading || sending.value) return
+  if (draftLoading || creatingSession || (sending.value && currentDraftKey.value === sendingDraftKey)) return
   writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
 }, { deep: true })
 
@@ -2015,6 +2017,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
   const owner = composerOwnerKey.value
   const draftAtSend = currentDraftKey.value
   const requestComposer = composer.value
+  sendingDraftKey = draftAtSend
   sending.value = true
   handoffSending.value = isHandoff
   if (!isHandoff) draft.value = ''
@@ -2024,6 +2027,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
   let turnContent = outgoing
   try {
     if (!session) {
+      creatingSession = true
       const initialSettings: Record<string, unknown> = {}
       if (props.pendingProject) initialSettings.project = props.pendingProject
       if (props.pendingFolder) initialSettings.folder = props.pendingFolder
@@ -2061,6 +2065,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       draftVisibilityCustomized.value = false
       session = created.id
       newlyCreatedSession = true
+      creatingSession = false
       const previewTitle = firstLineTitlePreview(content)
       if (created.title?.trim()) {
         clearPendingTitle(session)
@@ -2167,6 +2172,8 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       ? 'The agent is already working in this chat. Your message is back in the composer.'
       : `Could not send: ${(error as Error).message}`)
   } finally {
+    creatingSession = false
+    sendingDraftKey = ''
     sending.value = false
     handoffSending.value = false
     // The new session's draft key now holds what is left in the composer.
@@ -2187,6 +2194,7 @@ async function steer(content: string): Promise<void> {
   const draftAtSend = currentDraftKey.value
   const prevDraft = draft.value
   const prevParts = contentParts.value
+  sendingDraftKey = draftAtSend
   sending.value = true
   draft.value = ''
   contentParts.value = []
@@ -2214,16 +2222,10 @@ async function steer(content: string): Promise<void> {
     }
     toast('error', `Could not send: ${(error as Error).message}`)
   } finally {
+    sendingDraftKey = ''
     sending.value = false
     if (authorityIsCurrent(authority) && props.name === name && sessionID.value === session && currentDraftKey.value === draftAtSend) {
       writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
-    } else if (currentDraftKey.value !== draftAtSend && !draft.value && !contentParts.value.length) {
-      draftLoading = true
-      const saved = readChatDraft(currentDraftKey.value)
-      draft.value = saved.content
-      contentParts.value = saved.contentParts
-      attachmentsPending.value = false
-      draftLoading = false
     }
   }
 }

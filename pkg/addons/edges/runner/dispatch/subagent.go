@@ -503,14 +503,18 @@ func trimUTF8Bytes(s string, maxBytes int) string {
 }
 
 func boundSubagentText(text string) string {
+	const suffix = "…[truncated]"
 	if len(text) <= maxSubagentFieldBytes {
 		return text
 	}
-	cut := maxSubagentFieldBytes
+	if maxSubagentFieldBytes <= len(suffix) {
+		return text[:maxSubagentFieldBytes]
+	}
+	cut := maxSubagentFieldBytes - len(suffix)
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
-	return text[:cut] + "…[truncated]"
+	return text[:cut] + suffix
 }
 
 func itoa(n int) string {

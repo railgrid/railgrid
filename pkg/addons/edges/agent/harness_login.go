@@ -95,7 +95,7 @@ func runHarnessInstall(target string, args []string) error {
 		checkUID, checkGID = uid, gid
 	}
 	opts := acpinstall.Options{
-		StateRoot:   edgeRoot,
+		StateRoot:   harnessplane.AdapterStateRoot(account, edgeRoot),
 		UID:         uid,
 		GID:         gid,
 		AccountHome: account.Home,
@@ -298,10 +298,10 @@ func resolveAntigravityBinary(explicit string, account harnessplane.RunAsAccount
 	if bin := detected[harnessplane.HarnessAntigravity]; bin != "" {
 		return bin
 	}
-	if resolved := harness.ResolveBinary("agy"); resolved != "agy" {
+	if resolved := harness.ResolveBinary("agy"); resolved != "agy" && accessibleForAccount(account, resolved) {
 		return resolved
 	}
-	if path, err := exec.LookPath("agy"); err == nil {
+	if path, err := exec.LookPath("agy"); err == nil && accessibleForAccount(account, path) {
 		return path
 	}
 	return ""
@@ -338,7 +338,8 @@ func resolveClaudeCLIBinary(explicit, edgeRoot string, account harnessplane.RunA
 	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
 		return harness.ResolveBinary(trimmed)
 	}
-	if acpBin := acpinstall.FindInstalled(edgeRoot, harnessplane.HarnessClaude); acpBin != "" {
+	adapterRoot := harnessplane.AdapterStateRoot(account, edgeRoot)
+	if acpBin := acpinstall.FindInstalled(adapterRoot, harnessplane.HarnessClaude); acpBin != "" {
 		sibling := filepath.Join(filepath.Dir(acpBin), "claude")
 		if accessibleForAccount(account, sibling) {
 			return sibling
@@ -351,7 +352,8 @@ func resolveCodexCLIBinary(explicit, edgeRoot string, account harnessplane.RunAs
 	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
 		return harness.ResolveBinary(trimmed)
 	}
-	if dir := acpinstall.InstallDir(edgeRoot, harnessplane.HarnessCodex); dir != "" {
+	adapterRoot := harnessplane.AdapterStateRoot(account, edgeRoot)
+	if dir := acpinstall.InstallDir(adapterRoot, harnessplane.HarnessCodex); dir != "" {
 		bundled := filepath.Join(dir, "node_modules", ".bin", "codex")
 		if accessibleForAccount(account, bundled) {
 			return bundled

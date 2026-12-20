@@ -91,7 +91,8 @@ func redactUIHTMLJSON(raw string) string {
 	}
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil || payload == nil {
-		if len(trimmed) > maxUnparsedRenderUIArgBytes || strings.Contains(trimmed, `"html"`) {
+		lower := strings.ToLower(trimmed)
+		if len(trimmed) > maxUnparsedRenderUIArgBytes || strings.Contains(lower, `"html"`) || strings.Contains(lower, `\"html\"`) {
 			stub, marshalErr := json.Marshal(map[string]string{"html": renderUIRedactedNote})
 			if marshalErr == nil {
 				return string(stub)
@@ -100,23 +101,7 @@ func redactUIHTMLJSON(raw string) string {
 		}
 		return raw
 	}
-	redacted := false
-	if htmlVal, ok := payload["html"].(string); ok && strings.TrimSpace(htmlVal) != "" {
-		payload["html"] = renderUIRedactedNote
-		redacted = true
-	}
-	if nested, ok := payload["arguments"].(map[string]any); ok {
-		if htmlVal, ok := nested["html"].(string); ok && strings.TrimSpace(htmlVal) != "" {
-			nested["html"] = renderUIRedactedNote
-			redacted = true
-		}
-	} else if argStr, ok := payload["arguments"].(string); ok && strings.TrimSpace(argStr) != "" {
-		if redactedStr := redactUIHTMLJSON(argStr); redactedStr != argStr {
-			payload["arguments"] = redactedStr
-			redacted = true
-		}
-	}
-	if !redacted {
+	if !redactUIHTMLMap(payload) {
 		return raw
 	}
 	out, err := json.Marshal(payload)
@@ -124,6 +109,35 @@ func redactUIHTMLJSON(raw string) string {
 		return raw
 	}
 	return string(out)
+}
+
+func redactUIHTMLMap(m map[string]any) bool {
+	redacted := false
+	for k, v := range m {
+		if strings.EqualFold(k, "html") {
+			if htmlVal, ok := v.(string); ok && strings.TrimSpace(htmlVal) != "" {
+				m[k] = renderUIRedactedNote
+				redacted = true
+			}
+			continue
+		}
+		if strings.EqualFold(k, "arguments") {
+			switch typed := v.(type) {
+			case map[string]any:
+				if redactUIHTMLMap(typed) {
+					redacted = true
+				}
+			case string:
+				if strings.TrimSpace(typed) != "" {
+					if redactedStr := redactUIHTMLJSON(typed); redactedStr != typed {
+						m[k] = redactedStr
+						redacted = true
+					}
+				}
+			}
+		}
+	}
+	return redacted
 }
 
 // RedactRenderUIArguments removes bulky raw HTML from render_ui arguments so

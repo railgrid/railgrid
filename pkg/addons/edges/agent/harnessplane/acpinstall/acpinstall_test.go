@@ -242,4 +242,45 @@ func TestPass1InstallSecurityChecks(t *testing.T) {
 	if err := verifyNoEscapingSymlinks(root); err == nil {
 		t.Fatal("expected escaping symlink to be rejected")
 	}
+
+	// 5. Two-symlink chain bypass (d1/d2/x -> ../.., d1/d2/y -> x/../secret) must also be rejected.
+	chainRoot := t.TempDir()
+	nested := filepath.Join(chainRoot, "d1", "d2")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../..", filepath.Join(nested, "x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("x/../secret", filepath.Join(nested, "y")); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyNoEscapingSymlinks(chainRoot); err == nil {
+		t.Fatal("expected two-symlink chain escape to be rejected")
+	}
+
+	// 6. chmodReadableTree clears special bits (setuid/setgid/sticky).
+	permRoot := t.TempDir()
+	file := filepath.Join(permRoot, "tool")
+	if err := os.WriteFile(file, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o755|os.ModeSetgid|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	if err := chmodReadableTree(permRoot); err != nil {
+		t.Fatalf("chmodReadableTree: %v", err)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+		t.Fatalf("expected special mode bits cleared, got mode %v", info.Mode())
+	}
+
+	// 7. chownTree skips negative ids without error.
+	if err := chownTree(permRoot, -1, -1); err != nil {
+		t.Fatalf("chownTree(-1,-1) = %v, want nil", err)
+	}
 }

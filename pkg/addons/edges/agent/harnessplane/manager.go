@@ -181,8 +181,8 @@ func NewManager(hub dynamic.Interface, opts Options) (*Manager, error) {
 	}
 	if opts.Detect == nil {
 		account := opts.Account
-		stateRoot := opts.StateRoot
-		opts.Detect = func() (Detection, Blocked) { return DetectInStateRoot(account, stateRoot) }
+		adapterRoot := AdapterStateRoot(account, opts.StateRoot)
+		opts.Detect = func() (Detection, Blocked) { return DetectInStateRoot(account, adapterRoot) }
 		if opts.EnsureACP == nil {
 			uid, gid := account.chown()
 			checkUID, checkGID := uid, gid
@@ -191,7 +191,7 @@ func NewManager(hub dynamic.Interface, opts Options) (*Manager, error) {
 			}
 			opts.EnsureACP = func(ctx context.Context, name string) (string, error) {
 				return acpinstall.Ensure(ctx, acpinstall.Options{
-					StateRoot:   stateRoot,
+					StateRoot:   adapterRoot,
 					UID:         uid,
 					GID:         gid,
 					AccountHome: account.Home,

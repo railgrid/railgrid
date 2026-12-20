@@ -400,10 +400,10 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []strin
 		cmd.Stderr = &stderr
 		cliErr := cmd.Run()
 		var parsed struct {
-			LoggedIn bool `json:"loggedIn"`
+			LoggedIn *bool `json:"loggedIn"`
 		}
-		if json.Unmarshal(stdout.Bytes(), &parsed) == nil {
-			if parsed.LoggedIn {
+		if json.Unmarshal(stdout.Bytes(), &parsed) == nil && parsed.LoggedIn != nil {
+			if *parsed.LoggedIn {
 				return hostAuthReady, true
 			}
 			return hostAuthLoginRequired, true
@@ -951,7 +951,23 @@ func validateLaunch(launch harness.Launch) error {
 
 func isAuthOutput(out []byte) bool {
 	msg := strings.ToLower(string(out))
-	return strings.Contains(msg, "auth") || strings.Contains(msg, "sign in") || strings.Contains(msg, "login") || strings.Contains(msg, "not logged in")
+	for _, phrase := range []string{
+		"not logged in",
+		"unauthenticated",
+		"unauthorized",
+		"authentication required",
+		"authentication failed",
+		"login required",
+		"please sign in",
+		"sign in",
+		"expired token",
+		"invalid api key",
+	} {
+		if strings.Contains(msg, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 func hostAuthFileSignature(home string) string {

@@ -479,3 +479,12 @@ func TestAdapterSupportsSteer(t *testing.T) {
 		t.Fatal("claude adapter must advertise SupportsSteer() == true")
 	}
 }
+
+func TestIsAuthOutputIgnoresCertificateAuthorityErrors(t *testing.T) {
+	if isAuthOutput([]byte("x509: certificate signed by unknown authority")) {
+		t.Fatal("certificate authority error must not be treated as login required")
+	}
+	if !isAuthOutput([]byte("Error: Not logged in. Please sign in.")) {
+		t.Fatal("expected real not-logged-in error to match isAuthOutput")
+	}
+}

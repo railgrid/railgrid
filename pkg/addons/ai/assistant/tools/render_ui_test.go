@@ -202,5 +202,23 @@ func TestGenerativeUITools(t *testing.T) {
 		if !strings.Contains(redactedStringified, `"id":"str"`) && !strings.Contains(redactedStringified, `\"id\":\"str\"`) {
 			t.Fatalf("expected metadata preserved in stringified nested arguments, got %s", redactedStringified)
 		}
+
+		// Uppercase HTML key bypass.
+		upperHTML := `{"id":"u","title":"Upper","HTML":"<div>secret-upper</div>"}`
+		if got := RedactRenderUIArguments(upperHTML); strings.Contains(got, "secret-upper") {
+			t.Fatalf("expected uppercase HTML key redacted, got %s", got)
+		}
+
+		// Double-nested arguments map bypass.
+		doubleNested := `{"arguments":{"arguments":{"id":"dn","html":"<div>secret-dn</div>"}}}`
+		if got := RedactRenderUIArguments(doubleNested); strings.Contains(got, "secret-dn") {
+			t.Fatalf("expected double-nested arguments.arguments.html redacted, got %s", got)
+		}
+
+		// Small escaped double-encoded JSON string bypass.
+		smallEscaped := `"{\"id\":\"esc\",\"html\":\"<div>secret-esc</div>\"}"`
+		if got := RedactRenderUIArguments(smallEscaped); strings.Contains(got, "secret-esc") {
+			t.Fatalf("expected small escaped html JSON redacted, got %s", got)
+		}
 	})
 }

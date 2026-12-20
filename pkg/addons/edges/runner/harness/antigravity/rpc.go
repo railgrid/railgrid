@@ -377,7 +377,23 @@ func handleManageSubagents(s *acp.RunState, id, status string, rawInput json.Raw
 
 func isAuthOutput(out []byte) bool {
 	msg := strings.ToLower(string(out))
-	return strings.Contains(msg, "auth") || strings.Contains(msg, "sign in") || strings.Contains(msg, "login")
+	for _, phrase := range []string{
+		"not logged in",
+		"unauthenticated",
+		"unauthorized",
+		"authentication required",
+		"authentication failed",
+		"login required",
+		"please sign in",
+		"sign in",
+		"expired token",
+		"invalid api key",
+	} {
+		if strings.Contains(msg, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeToolToken(name string) string {

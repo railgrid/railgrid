@@ -1152,3 +1152,101 @@ func TestPass1RedactionBoundsOrderingAndPermissionName(t *testing.T) {
 		t.Fatalf("expected result before needs_input, got resultIdx=%d needsInputIdx=%d events=%+v", resultIdx, needsInputIdx, emitted)
 	}
 }
+
+func TestPass2RedactionBeforeTruncationAndElicitationUsage(t *testing.T) {
+	secret := "sk-pass2-secret-token-9876543210"
+	var emitted []harness.Event
+	state := &RunState{
+		ShortName:   "codex",
+		DisplayName: "Codex",
+		MsgIDPrefix: "codex",
+		SessionID:   "sess-p2",
+		AttemptID:   "att-p2",
+		Secrets:     []string{secret},
+		Emit: func(ev harness.Event) error {
+			emitted = append(emitted, ev)
+			return nil
+		},
+	}
+
+	// 1. Secret straddling 8192-byte ExtractToolOutput boundary is redacted before truncation.
+	rawOut := fmt.Sprintf("%q", strings.Repeat("o", 8185)+secret+"after")
+	gotOut := state.extractToolOutput(json.RawMessage(rawOut), nil)
+	if strings.Contains(gotOut, "sk-pass2-secret") {
+		t.Fatalf("extractToolOutput leaked secret fragment: %q", gotOut)
+	}
+
+	// 2. Secret straddling 120-rune tool title and 8192-byte RawInput is redacted before truncation.
+	longTitle := strings.Repeat("t", 110) + secret + "end"
+	longInput := fmt.Sprintf(`{"cmd":%q}`, strings.Repeat("i", 8180)+secret+"end")
+	upd := fmt.Sprintf(`{"sessionId":"sess-p2","update":{"sessionUpdate":"tool_call","toolCallId":"tc-p2","title":%q,"status":"in_progress","rawInput":%s}}`, longTitle, longInput)
+	if err := state.HandleSessionUpdate(json.RawMessage(upd)); err != nil {
+		t.Fatalf("HandleSessionUpdate tool_call: %v", err)
+	}
+	for _, ev := range emitted {
+		if strings.Contains(string(ev.Data), "sk-pass2-secret") || strings.Contains(ev.Message, "sk-pass2-secret") {
+			t.Fatalf("tool_call event leaked secret fragment: msg=%q data=%s", ev.Message, string(ev.Data))
+		}
+	}
+
+	// 3. EmitSubagentEvent redacts before MarshalSubagentEvent trims metadata/text (and does not mutate caller Tool).
+	emitted = nil
+	origTool := &harness.SubagentToolEvent{
+		ID:     "st1",
+		Name:   strings.Repeat("n", 500) + secret,
+		Args:   strings.Repeat("a", 8185) + secret,
+		Result: strings.Repeat("r", 8185) + secret,
+	}
+	if err := state.EmitSubagentEvent(harness.SubagentEvent{
+		Action:     harness.SubagentActionTool,
+		SubagentID: "sub-p2",
+		Role:       strings.Repeat("R", 500) + secret,
+		Tool:       origTool,
+	}); err != nil {
+		t.Fatalf("EmitSubagentEvent: %v", err)
+	}
+	if !strings.Contains(origTool.Name, secret) {
+		t.Fatalf("EmitSubagentEvent mutated caller Tool struct")
+	}
+	for _, ev := range emitted {
+		if strings.Contains(string(ev.Data), "sk-pass2-secret") {
+			t.Fatalf("EmitSubagentEvent leaked secret fragment: %s", string(ev.Data))
+		}
+	}
+
+	// 4. handleClarificationRequest redacts before BoundedText and flushes commentary + usage before needs_input.
+	emitted = nil
+	state.PendingText.Reset()
+	state.ActiveMsgID = ""
+	state.PendingText.WriteString("Pre-question commentary")
+	state.Usage = UsageCounts{InputTokens: 21, OutputTokens: 9}
+	msgText := strings.Repeat("q", 8185) + secret + "tail"
+	reqMsg := WireMessage{
+		ID:     json.RawMessage(`42`),
+		Method: "elicitation/create",
+		Params: json.RawMessage(fmt.Sprintf(`{"message":%q}`, msgText)),
+	}
+	err := state.handleClarificationRequest(reqMsg)
+	var needsErr *NeedsInputError
+	if !errors.As(err, &needsErr) {
+		t.Fatalf("expected NeedsInputError, got %v", err)
+	}
+	if strings.Contains(needsErr.Clarification.Text, "sk-pass2-secret") {
+		t.Fatalf("elicitation text leaked secret fragment: %q", needsErr.Clarification.Text)
+	}
+	msgIdx, resultIdx, needsIdx := -1, -1, -1
+	for i, ev := range emitted {
+		if ev.Type == "message" && strings.Contains(string(ev.Data), "Pre-question commentary") {
+			msgIdx = i
+		}
+		if ev.Type == "result" && strings.Contains(string(ev.Data), `"input_tokens":21`) {
+			resultIdx = i
+		}
+		if ev.Type == "needs_input" {
+			needsIdx = i
+		}
+	}
+	if msgIdx < 0 || resultIdx < 0 || needsIdx < 0 || !(msgIdx < resultIdx && resultIdx < needsIdx) {
+		t.Fatalf("expected message < result(usage) < needs_input, got msgIdx=%d resultIdx=%d needsIdx=%d events=%+v", msgIdx, resultIdx, needsIdx, emitted)
+	}
+}

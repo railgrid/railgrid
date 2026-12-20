@@ -384,7 +384,7 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 			return err
 		}
 	}
-	name := normalizeToolName(FirstNonEmpty(tc.Title, s.ToolNames[id], tc.Kind, "tool"))
+	name := normalizeToolName(s.redactText(FirstNonEmpty(tc.Title, s.ToolNames[id], tc.Kind, "tool")))
 	if tc.Title != "" || (tc.Kind != "" && s.ToolNames[id] == "") {
 		s.ToolNames[id] = name
 	} else if !known {
@@ -397,9 +397,9 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 	if delta, ok := extractMetaToolOutputDelta(tc.Meta); ok {
 		appendToolOutput(&s.ToolOutputs, id, s.redactText(delta))
 	}
-	output := s.redactText(ExtractToolOutput(tc.RawOutput, tc.Content))
+	output := s.extractToolOutput(tc.RawOutput, tc.Content)
 	if isNonTerminalToolStatus(status) && isJSONEmptyOrNull(tc.RawOutput) && output != "" {
-		if desc := rawInputDescription(tc.RawInput); desc != "" && strings.TrimSpace(output) == desc {
+		if desc := s.redactText(rawInputDescription(tc.RawInput)); desc != "" && strings.TrimSpace(output) == desc {
 			output = ""
 		}
 	}
@@ -435,7 +435,7 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		"status": status,
 	}
 	if len(bytes.TrimSpace(tc.RawInput)) > 0 && string(bytes.TrimSpace(tc.RawInput)) != "null" {
-		item["command"] = BoundedText(strings.TrimSpace(string(tc.RawInput)))
+		item["command"] = BoundedText(s.redactText(strings.TrimSpace(string(tc.RawInput))))
 	}
 	if output != "" {
 		item["output"] = output
@@ -643,6 +643,18 @@ func (s *RunState) EnsureSubagent(id string) *Subagent {
 
 // EmitSubagentEvent emits a normalized bounded harness.SubagentEvent.
 func (s *RunState) EmitSubagentEvent(ev harness.SubagentEvent) error {
+	ev.Role = s.redactText(ev.Role)
+	ev.AgentType = s.redactText(ev.AgentType)
+	ev.Model = s.redactText(ev.Model)
+	ev.Prompt = s.redactText(ev.Prompt)
+	ev.Text = s.redactText(ev.Text)
+	if ev.Tool != nil {
+		tc := *ev.Tool
+		tc.Name = s.redactText(tc.Name)
+		tc.Args = s.redactText(tc.Args)
+		tc.Result = s.redactText(tc.Result)
+		ev.Tool = &tc
+	}
 	data, err := harness.MarshalSubagentEvent(ev, MaxEventData)
 	if err != nil {
 		return err
@@ -837,9 +849,18 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 	}
 	switch kind {
 	case "agent_thought_chunk":
-		text := ExtractUpdateText(raw)
+		text := s.redactText(ExtractUpdateText(raw))
 		if text == "" {
 			return nil
+		}
+		if sub.PendingText.Len() > 0 {
+			if err := s.FlushSubagentMessage(sub); err != nil {
+				return err
+			}
+			sub.PendingText.Reset()
+			sub.ActiveMsgID = ""
+			sub.PendingDirty = false
+			sub.LastDeltaEmit = time.Time{}
 		}
 		if sub.ActiveReasoningID == "" {
 			sub.ReasoningSeq++
@@ -869,7 +890,7 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 		sub.ActiveReasoningID = ""
 		sub.PendingReasoningDirty = false
 		sub.LastReasoningEmit = time.Time{}
-		text := ExtractUpdateText(raw)
+		text := s.redactText(ExtractUpdateText(raw))
 		if text == "" {
 			return nil
 		}
@@ -932,7 +953,7 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 			sub.PendingDirty = false
 			sub.LastDeltaEmit = time.Time{}
 		}
-		name := normalizeToolName(FirstNonEmpty(tc.Title, sub.ToolNames[toolID], tc.Kind, "tool"))
+		name := normalizeToolName(s.redactText(FirstNonEmpty(tc.Title, sub.ToolNames[toolID], tc.Kind, "tool")))
 		if tc.Title != "" || (tc.Kind != "" && sub.ToolNames[toolID] == "") {
 			sub.ToolNames[toolID] = name
 		} else if !known {
@@ -946,14 +967,14 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 		failed := status == "failed" || status == "error" || status == "aborted"
 		var args string
 		if len(bytes.TrimSpace(tc.RawInput)) > 0 && string(bytes.TrimSpace(tc.RawInput)) != "null" {
-			args = BoundedText(strings.TrimSpace(string(tc.RawInput)))
+			args = BoundedText(s.redactText(strings.TrimSpace(string(tc.RawInput))))
 		}
 		if delta, ok := extractMetaToolOutputDelta(tc.Meta); ok {
 			appendToolOutput(&sub.ToolOutputs, toolID, s.redactText(delta))
 		}
-		output := s.redactText(ExtractToolOutput(tc.RawOutput, tc.Content))
+		output := s.extractToolOutput(tc.RawOutput, tc.Content)
 		if isNonTerminalToolStatus(status) && isJSONEmptyOrNull(tc.RawOutput) && output != "" {
-			if desc := rawInputDescription(tc.RawInput); desc != "" && strings.TrimSpace(output) == desc {
+			if desc := s.redactText(rawInputDescription(tc.RawInput)); desc != "" && strings.TrimSpace(output) == desc {
 				output = ""
 			}
 		}
@@ -1000,9 +1021,9 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 		if t := strings.TrimSpace(ExtractUpdateText(raw)); t != "" {
 			final = t
 		}
-		return s.CloseSubagentWithLinked(sub, harness.SubagentActionCompleted, final, false)
+		return s.CloseSubagentWithLinked(sub, harness.SubagentActionCompleted, s.redactText(final), false)
 	case "session_failed", "turn_failed", "failed":
-		return s.CloseSubagentWithLinked(sub, harness.SubagentActionFailed, FirstNonEmpty(parseRFDError(base.Error), ExtractUpdateText(raw), "Subagent failed"), false)
+		return s.CloseSubagentWithLinked(sub, harness.SubagentActionFailed, s.redactText(FirstNonEmpty(parseRFDError(base.Error), ExtractUpdateText(raw), "Subagent failed")), false)
 	case "session_cancelled", "turn_cancelled", "cancelled":
 		return s.CloseSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false)
 	}
@@ -1269,12 +1290,27 @@ func ExtractUpdateText(raw json.RawMessage) string {
 	return u.Text
 }
 
-// ExtractToolOutput extracts bounded plain text from tool rawOutput or content.
-func ExtractToolOutput(rawOutput, content json.RawMessage) string {
+func extractToolOutputRaw(rawOutput, content json.RawMessage) string {
 	if text := extractJSONTextValue(rawOutput, false); text != "" {
-		return BoundedText(text)
+		return text
 	}
 	if text := extractJSONTextValue(content, false); text != "" {
+		return text
+	}
+	return ""
+}
+
+func (s *RunState) extractToolOutput(rawOutput, content json.RawMessage) string {
+	text := extractToolOutputRaw(rawOutput, content)
+	if text == "" {
+		return ""
+	}
+	return BoundedText(s.redactText(text))
+}
+
+// ExtractToolOutput extracts bounded plain text from tool rawOutput or content.
+func ExtractToolOutput(rawOutput, content json.RawMessage) string {
+	if text := extractToolOutputRaw(rawOutput, content); text != "" {
 		return BoundedText(text)
 	}
 	return ""

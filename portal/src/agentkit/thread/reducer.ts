@@ -702,12 +702,13 @@ interface Segment {
   trace: ChatTraceBlock[]
   tools: ToolCall[]
   messages: Item[]
+  cancelledToolIDs: Set<string>
   approval?: PendingApproval
   createdAt?: string
 }
 
 function newSegment(id: string): Segment {
-  return { id, trace: [], tools: [], messages: [] }
+  return { id, trace: [], tools: [], messages: [], cancelledToolIDs: new Set() }
 }
 
 export interface ProjectOptions {
@@ -804,6 +805,10 @@ function projectTurn(
         segment.createdAt ??= item.createdAt
         settleMessages(segment)
         const tool = toolOf(item)
+        if (item.status === 'cancelled') {
+          segment.cancelledToolIDs.add(item.id)
+          segment.cancelledToolIDs.add(tool.id)
+        }
         segment.tools.push(tool)
         const delegation = delegationOf(tool)
         if (delegation) segment.trace.push({ id: item.id, kind: 'delegation', delegation, tool, createdAt: item.createdAt })
@@ -929,22 +934,73 @@ function settleMessages(segment: Segment): void {
   segment.messages = []
 }
 
-function isRenderUIToolName(name: string): boolean {
+function isPlatformRenderUIToolName(name: string): boolean {
   const trimmed = name.trim()
   return trimmed === 'render_ui'
     || trimmed === 'Run render_ui'
-    || trimmed.endsWith('__render_ui')
-    || trimmed.endsWith(': render_ui')
-    || trimmed.endsWith(':render_ui')
-    || trimmed.endsWith('/render_ui')
-    || trimmed.endsWith('.render_ui')
+    || trimmed === 'mcp__platform__render_ui'
+    || trimmed === 'platform: render_ui'
+    || trimmed === 'platform:render_ui'
+    || trimmed === 'platform/render_ui'
+    || trimmed === 'platform.render_ui'
+    || trimmed === 'platform__render_ui'
+}
+
+function parseRenderUIArgID(args?: string): string {
+  if (!args) return ''
+  try {
+    let parsed: unknown = JSON.parse(args)
+    for (let depth = 0; depth < 3 && parsed && typeof parsed === 'object'; depth++) {
+      const obj = parsed as Record<string, unknown>
+      if (typeof obj.id === 'string' && obj.id.trim()) return obj.id.trim()
+      if (typeof obj.arguments === 'string') {
+        parsed = JSON.parse(obj.arguments)
+      } else if (obj.arguments && typeof obj.arguments === 'object') {
+        parsed = obj.arguments
+      } else {
+        break
+      }
+    }
+  } catch {
+    return ''
+  }
+  return ''
 }
 
 function dedupeRenderUI(segment: Segment): void {
-  if (!segment.tools.some(t => Boolean(t.ui))) return
-  const redundant = (t: ToolCall) => !t.ui && !t.pending && !t.error && isRenderUIToolName(t.name)
-  segment.tools = segment.tools.filter(t => !redundant(t))
-  segment.trace = segment.trace.filter(entry => entry.kind !== 'tool' || !redundant(entry.tool))
+  const uiIDCounts = new Map<string, number>()
+  let unmatchedReceipts = 0
+  for (const t of segment.tools) {
+    if (!t.ui) continue
+    unmatchedReceipts++
+    const id = t.ui.id.trim()
+    if (id) uiIDCounts.set(id, (uiIDCounts.get(id) ?? 0) + 1)
+  }
+  if (unmatchedReceipts === 0) return
+  const drop = new Set<ToolCall>()
+  const unparsed: ToolCall[] = []
+  for (const t of segment.tools) {
+    if (t.ui || t.pending || t.error || segment.cancelledToolIDs.has(t.id) || !isPlatformRenderUIToolName(t.name)) continue
+    const argID = parseRenderUIArgID(t.args)
+    if (argID) {
+      const count = uiIDCounts.get(argID) ?? 0
+      if (count > 0) {
+        uiIDCounts.set(argID, count - 1)
+        unmatchedReceipts--
+        drop.add(t)
+      }
+    } else {
+      unparsed.push(t)
+    }
+  }
+  for (const t of unparsed) {
+    if (unmatchedReceipts <= 0) break
+    unmatchedReceipts--
+    drop.add(t)
+  }
+  if (drop.size === 0) return
+  segment.tools = segment.tools.filter(t => !drop.has(t))
+  segment.trace = segment.trace.filter(entry => entry.kind !== 'tool' || !drop.has(entry.tool))
 }
 
 function flush(segments: Segment[], turn: Turn | undefined, turnID: string, runID: string | undefined, last: boolean): ChatMessage[] {

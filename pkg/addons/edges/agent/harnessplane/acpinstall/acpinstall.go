@@ -221,31 +221,44 @@ func npmInstallEnv(npmDir, npmHome, npmCache, tmpDir string) []string {
 	return env
 }
 
+func ensureManagedDir(path string, dirUID, dirGID int) error {
+	if err := safeio.EnsureDir(path, 0o755, dirUID, dirGID); err != nil {
+		return err
+	}
+	if os.Geteuid() == 0 {
+		if err := os.Lchown(path, 0, 0); err != nil {
+			return err
+		}
+		if err := os.Chmod(path, 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func verifyNoEscapingSymlinks(root string) error {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return err
 	}
-	cleanRoot := filepath.Clean(absRoot)
-	return filepath.Walk(cleanRoot, func(path string, info os.FileInfo, err error) error {
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return err
+	}
+	return filepath.Walk(realRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink == 0 {
 			return nil
 		}
-		linkTarget, err := os.Readlink(path)
+		realTarget, err := filepath.EvalSymlinks(path)
 		if err != nil {
-			return err
+			return fmt.Errorf("symlink %q cannot be resolved: %w", path, err)
 		}
-		resolved := linkTarget
-		if !filepath.IsAbs(resolved) {
-			resolved = filepath.Join(filepath.Dir(path), linkTarget)
-		}
-		resolved = filepath.Clean(resolved)
-		rel, err := filepath.Rel(cleanRoot, resolved)
+		rel, err := filepath.Rel(realRoot, realTarget)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return fmt.Errorf("symlink %q escapes staging dir (%q)", path, linkTarget)
+			return fmt.Errorf("symlink %q escapes staging dir (%q)", path, realTarget)
 		}
 		return nil
 	})
@@ -260,8 +273,9 @@ func chmodReadableTree(root string) error {
 			return nil
 		}
 		perm := info.Mode().Perm()
+		hasSpecial := info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0
 		if info.IsDir() {
-			if perm&0o755 != 0o755 {
+			if hasSpecial || perm&0o755 != 0o755 {
 				return os.Chmod(path, perm|0o755)
 			}
 			return nil
@@ -270,7 +284,7 @@ func chmodReadableTree(root string) error {
 		if perm&0o111 != 0 {
 			want |= 0o755
 		}
-		if perm != want {
+		if hasSpecial || perm != want {
 			return os.Chmod(path, want)
 		}
 		return nil
@@ -302,7 +316,7 @@ func Ensure(ctx context.Context, opts Options, harnessName string) (string, erro
 
 	dirUID, dirGID := managedDirOwner()
 	rootDir := filepath.Join(opts.StateRoot, InstallRootDir)
-	if err := safeio.EnsureDir(rootDir, 0o755, dirUID, dirGID); err != nil {
+	if err := ensureManagedDir(rootDir, dirUID, dirGID); err != nil {
 		return "", err
 	}
 	unlock, err := lockInstallDir(rootDir, dirUID, dirGID)
@@ -352,10 +366,10 @@ func installClaudeACP(ctx context.Context, opts Options) (string, error) {
 	dirUID, dirGID := managedDirOwner()
 	destDir := InstallDir(opts.StateRoot, "claude")
 	parentDir := filepath.Dir(destDir)
-	if err := safeio.EnsureDir(filepath.Join(opts.StateRoot, InstallRootDir), 0o755, dirUID, dirGID); err != nil {
+	if err := ensureManagedDir(filepath.Join(opts.StateRoot, InstallRootDir), dirUID, dirGID); err != nil {
 		return "", err
 	}
-	if err := safeio.EnsureDir(parentDir, 0o755, dirUID, dirGID); err != nil {
+	if err := ensureManagedDir(parentDir, dirUID, dirGID); err != nil {
 		return "", err
 	}
 
@@ -445,10 +459,10 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 	dirUID, dirGID := managedDirOwner()
 	destDir := InstallDir(opts.StateRoot, "codex")
 	parentDir := filepath.Dir(destDir)
-	if err := safeio.EnsureDir(filepath.Join(opts.StateRoot, InstallRootDir), 0o755, dirUID, dirGID); err != nil {
+	if err := ensureManagedDir(filepath.Join(opts.StateRoot, InstallRootDir), dirUID, dirGID); err != nil {
 		return "", err
 	}
-	if err := safeio.EnsureDir(parentDir, 0o755, dirUID, dirGID); err != nil {
+	if err := ensureManagedDir(parentDir, dirUID, dirGID); err != nil {
 		return "", err
 	}
 
@@ -468,11 +482,19 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 
 	npmHome := filepath.Join(tmpDir, ".npm-home")
 	npmCache := filepath.Join(tmpDir, ".npm-cache")
-	_ = os.MkdirAll(npmHome, 0o700)
-	_ = os.MkdirAll(npmCache, 0o700)
+	if err := os.MkdirAll(npmHome, 0o700); err != nil {
+		return "", fmt.Errorf("acpinstall: creating npm home: %w", err)
+	}
+	if err := os.MkdirAll(npmCache, 0o700); err != nil {
+		return "", fmt.Errorf("acpinstall: creating npm cache: %w", err)
+	}
 	if os.Geteuid() == 0 && (opts.UID > 0 || opts.GID > 0) {
-		_ = chownTree(npmHome, opts.UID, opts.GID)
-		_ = chownTree(npmCache, opts.UID, opts.GID)
+		if err := chownTree(npmHome, opts.UID, opts.GID); err != nil {
+			return "", fmt.Errorf("acpinstall: setting npm home ownership: %w", err)
+		}
+		if err := chownTree(npmCache, opts.UID, opts.GID); err != nil {
+			return "", fmt.Errorf("acpinstall: setting npm cache ownership: %w", err)
+		}
 	}
 
 	for _, f := range []struct {
@@ -504,22 +526,40 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 	}
 	_ = os.RemoveAll(npmHome)
 	_ = os.RemoveAll(npmCache)
-	if err := verifyNoEscapingSymlinks(tmpDir); err != nil {
-		return "", fmt.Errorf("acpinstall: validating codex-acp tree: %w", err)
-	}
+	treeDir := tmpDir
 	if os.Geteuid() == 0 {
-		if err := chownTree(tmpDir, 0, 0); err != nil {
+		// Move into a 0700 root-owned quarantine directory before reclaiming
+		// ownership and validating symlinks to prevent TOCTOU tampering.
+		quarantineDir, err := os.MkdirTemp(parentDir, ".reclaim-codex-acp-*")
+		if err != nil {
+			return "", fmt.Errorf("acpinstall: creating reclaim quarantine dir: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(quarantineDir) }()
+		if err := os.Lchown(quarantineDir, 0, 0); err != nil {
+			return "", fmt.Errorf("acpinstall: setting quarantine ownership: %w", err)
+		}
+		if err := os.Chmod(quarantineDir, 0o700); err != nil {
+			return "", fmt.Errorf("acpinstall: setting quarantine permissions: %w", err)
+		}
+		treeDir = filepath.Join(quarantineDir, "tree")
+		if err := os.Rename(tmpDir, treeDir); err != nil {
+			return "", fmt.Errorf("acpinstall: quarantining codex-acp tree: %w", err)
+		}
+		if err := chownTree(treeDir, 0, 0); err != nil {
 			return "", fmt.Errorf("acpinstall: reclaiming ownership on codex-acp: %w", err)
 		}
 	}
-	if err := chmodReadableTree(tmpDir); err != nil {
+	if err := verifyNoEscapingSymlinks(treeDir); err != nil {
+		return "", fmt.Errorf("acpinstall: validating codex-acp tree: %w", err)
+	}
+	if err := chmodReadableTree(treeDir); err != nil {
 		return "", fmt.Errorf("acpinstall: setting permissions on codex-acp: %w", err)
 	}
-	binPath := filepath.Join(tmpDir, "node_modules", ".bin", BinaryName("codex"))
+	binPath := filepath.Join(treeDir, "node_modules", ".bin", BinaryName("codex"))
 	if !isExecutable(binPath) {
 		return "", fmt.Errorf("acpinstall: installed %s did not contain executable %s", pkg, BinaryName("codex"))
 	}
-	if err := replaceDir(tmpDir, destDir); err != nil {
+	if err := replaceDir(treeDir, destDir); err != nil {
 		return "", fmt.Errorf("acpinstall: activating codex-acp %s: %w", CodexACPVersion, err)
 	}
 	return ManagedBinaryPath(opts.StateRoot, "codex"), nil
@@ -706,7 +746,7 @@ func replaceDir(src, dst string) error {
 }
 
 func chownTree(root string, uid, gid int) error {
-	if uid == 0 && gid == 0 {
+	if uid < 0 || gid < 0 {
 		return nil
 	}
 	var paths []string

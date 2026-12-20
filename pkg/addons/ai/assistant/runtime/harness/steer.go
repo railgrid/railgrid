@@ -53,7 +53,8 @@ func (t *run) startSteering(ctx context.Context, pos dispatch.Position, initial 
 	}
 	supported, capErr := t.supportsSteer(ctx)
 	if capErr == nil && !supported {
-		return noop
+		t.setPendingSteers(nil)
+		return func() []pendingSteer { return nil }
 	}
 
 	var readyCh <-chan struct{}

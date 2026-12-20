@@ -2108,3 +2108,12 @@ func TestAntigravityMCPPolicyAutoApproveAndDeny(t *testing.T) {
 		t.Fatalf("expected MCPPolicy to auto-approve self-gated rg and prompt once for non-self-gated other, called=%d", called)
 	}
 }
+
+func TestIsAuthOutputIgnoresCertificateAuthorityErrors(t *testing.T) {
+	if isAuthOutput([]byte("x509: certificate signed by unknown authority")) {
+		t.Fatal("certificate authority error must not be treated as login required")
+	}
+	if !isAuthOutput([]byte("unauthenticated: please sign in")) {
+		t.Fatal("expected real unauthenticated error to match isAuthOutput")
+	}
+}

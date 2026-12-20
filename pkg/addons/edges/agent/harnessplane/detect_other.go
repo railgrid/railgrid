@@ -18,9 +18,13 @@ limitations under the License.
 
 package harnessplane
 
+import "os"
+
 // accessibleBy has no POSIX ownership to evaluate here; the runner runs as the
 // agent's own account on these platforms, so an executable file is usable.
 // AccessibleBy reports whether uid/gid can traverse and execute path.
 func AccessibleBy(path string, uid, gid int) bool { return accessibleBy(path, uid, gid) }
 
 func accessibleBy(string, int, int) bool { return true }
+
+func isRootOwnedDir(os.FileInfo) bool { return false }

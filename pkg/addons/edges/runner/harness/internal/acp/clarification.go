@@ -348,10 +348,40 @@ func (s *RunState) handleClarificationRequest(msg WireMessage) error {
 	if text == "" {
 		text = s.displayName() + " requested user input"
 	}
+	text = s.redactText(text)
+	for i := range questions {
+		questions[i].Prompt = s.redactText(questions[i].Prompt)
+		for j := range questions[i].Options {
+			questions[i].Options[j].Label = s.redactText(questions[i].Options[j].Label)
+			questions[i].Options[j].Description = s.redactText(questions[i].Options[j].Description)
+		}
+	}
 	clarification := &harness.Clarification{
 		ID:        StableClarificationID(s.SessionID, s.AttemptID, text),
 		Text:      BoundedText(text),
 		Questions: questions,
+	}
+	if s.PendingText.Len() > 0 {
+		if err := s.FlushCommentary(); err != nil {
+			return err
+		}
+	}
+	if s.Usage.InputTokens > 0 || s.Usage.OutputTokens > 0 {
+		resultPayload, err := json.Marshal(map[string]any{
+			"type":  "result",
+			"usage": s.Usage,
+		})
+		if err != nil {
+			return err
+		}
+		if err := s.EmitEvent(harness.Event{
+			Type:      "result",
+			SessionID: s.SessionID,
+			TurnID:    s.AttemptID,
+			Data:      BoundedData(resultPayload),
+		}); err != nil {
+			return err
+		}
 	}
 	if err := s.EmitEvent(harness.Event{
 		Type:          "needs_input",
