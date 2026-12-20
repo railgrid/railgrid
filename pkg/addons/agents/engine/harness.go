@@ -114,6 +114,17 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		ReasoningEffort: effort,
 		Workspace:       harness.Workspace(h.Workspace),
 	}
+	var folderWorkspacePrompt string
+	if repositoryRun == nil {
+		if ew, ok := EdgeWorkspaceFromSettings(tc.Session.Settings); ok {
+			fwReq, fwPrompt, fwErr := resolveEdgeFolderWorkspace(ctx, tp.Workspace, h.EdgeRef, ew)
+			if fwErr != nil {
+				return assistantengine.Plan{}, fwErr
+			}
+			config.FolderWorkspace = fwReq
+			folderWorkspacePrompt = fwPrompt
+		}
+	}
 	if ref := h.GitHubConnectionRef; ref != nil {
 		resolved, err := ws.ResolveConnection(ctx, ref.Name, aiv1alpha1.ToolConnectionGitHub, turn.Actor)
 		if err != nil {
@@ -127,6 +138,9 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	// The workspace's add-on tools and its skills reach a harness over MCP
 	// too (harness_workspace.go).
 	system := append(systemPrompt(tp, turn.Trigger), a.sideQuestionSystemPrompts(ctx, tc)...)
+	if folderWorkspacePrompt != "" {
+		system = append(system, folderWorkspacePrompt)
+	}
 	wsServers := a.harnessWorkspaceMCP(tp, cluster, turn, token)
 	hasWorkspaceMCP := len(wsServers) > 0
 	if hasWorkspaceMCP {

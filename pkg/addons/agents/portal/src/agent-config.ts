@@ -7,7 +7,7 @@
 import { harnessNameForProvider, isHarnessProviderType } from '@portal/agentkit/modelBrand'
 import { modelUnreadyMessage } from '@portal/agentkit/modelReadiness'
 import type { AppStore } from './store'
-import { condition, type Agent, type Condition, type EdgeServer, type HarnessModel, type HarnessStatus, type Model, type ModelProvider } from './types'
+import { condition, type Agent, type Condition, type EdgeFolderSetSpec, type EdgeFolderSpec, type EdgeFolderStatus, type EdgeServer, type HarnessModel, type HarnessStatus, type Model, type ModelProvider } from './types'
 
 export const MODEL_PROVIDER_CLAUDE_CODE = 'claude-code'
 export const MODEL_PROVIDER_CODEX = 'codex'
@@ -109,6 +109,47 @@ export function edgeHarnessModelsForAgent(store: AppStore, agent: Agent | undefi
   const wantHarness = harnessName(providerTypeOf(store, primaryModel))
   if (!wantHarness) return []
   return edgeHarness(edge, wantHarness)?.models ?? []
+}
+
+export interface ReadyEdgeFolder extends EdgeFolderStatus {
+  displayName?: string
+  description?: string
+}
+
+export interface EdgeFolderCatalog {
+  edgeName: string
+  edgeKind: string
+  folders: ReadyEdgeFolder[]
+  folderSets: EdgeFolderSetSpec[]
+}
+
+export function edgeFolderCatalogForAgent(store: AppStore, agent: Agent | undefined): EdgeFolderCatalog | null {
+  const h = agent?.spec.runtime?.harness
+  if (!agent || !isHarnessAgent(agent) || !h?.edgeRef?.name) return null
+  const kind = h.edgeRef.kind || 'LinuxServer'
+  const edge = store.edges.data.find(e => e.metadata.name === h.edgeRef.name && (e.kind || 'LinuxServer') === kind)
+  if (!edge) return null
+  const specByID = new Map<string, EdgeFolderSpec>((edge.spec.folders ?? []).map(f => [f.id, f]))
+  const readyFolders: ReadyEdgeFolder[] = (edge.status?.folders ?? [])
+    .filter(f => f.ready)
+    .map(f => {
+      const sp = specByID.get(f.id)
+      return {
+        ...f,
+        displayName: sp?.displayName,
+        description: sp?.description,
+      }
+    })
+  const readyIDs = new Set(readyFolders.map(f => f.id))
+  const validSets = (edge.spec.folderSets ?? []).filter(
+    s => readyIDs.has(s.primaryFolderId) && (s.additionalFolderIds ?? []).every(id => readyIDs.has(id)),
+  )
+  return {
+    edgeName: edge.metadata.name,
+    edgeKind: kind,
+    folders: readyFolders,
+    folderSets: validSets,
+  }
 }
 
 // edgeHarnessSummary is what an edge offers, for its option label.

@@ -23,6 +23,7 @@ import (
 	"net/url"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
@@ -140,7 +141,11 @@ func (a *Adapter) HarnessWorkspaceTools(ctx context.Context, scope assistant.Sco
 	if chat(turn.Trigger) {
 		sources = append(sources, a.generativeUITools(assistantengine.TurnContext{Session: session, Turn: turn}))
 	}
-	sources = append(sources, a.addons.sources(ctx, scope.Cluster, true, token)...)
+	var skipGroups []string
+	if HasEdgeWorkspace(session) {
+		skipGroups = append(skipGroups, appsv1alpha1.GroupName)
+	}
+	sources = append(sources, a.addons.sources(ctx, scope.Cluster, true, token, skipGroups...)...)
 
 	info := tools.TurnInfo{Scope: scope, SessionID: turn.SessionID, TurnID: turn.ID, Actor: turn.Actor}
 	claimed := map[string]bool{}

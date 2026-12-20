@@ -57,11 +57,12 @@ func main() {
 		return
 	}
 	opts := agent.Options{
-		Credential: os.Getenv("RAILGRID_AGENT_CREDENTIAL"),
-		StateDir:   os.Getenv("RAILGRID_AGENT_STATE_DIR"),
-		Version:    version.Version,
-		Harness:    os.Getenv("RAILGRID_AGENT_HARNESS"),
-		RunnerUser: os.Getenv("RAILGRID_AGENT_RUNNER_USER"),
+		Credential:         os.Getenv("RAILGRID_AGENT_CREDENTIAL"),
+		StateDir:           os.Getenv("RAILGRID_AGENT_STATE_DIR"),
+		Version:            version.Version,
+		Harness:            os.Getenv("RAILGRID_AGENT_HARNESS"),
+		RunnerUser:         os.Getenv("RAILGRID_AGENT_RUNNER_USER"),
+		AllowedFolderRoots: splitCommaEnv(os.Getenv("RAILGRID_AGENT_ALLOWED_FOLDER_ROOTS")),
 	}
 	fs := flag.NewFlagSet("railgrid-agent", flag.ExitOnError)
 	klog.InitFlags(fs)
@@ -77,7 +78,13 @@ func main() {
 		strings.Join(harnessplane.Names, ",")+"; only SEEDS spec.harness, which wins (env RAILGRID_AGENT_HARNESS)")
 	fs.StringVar(&opts.RunnerUser, "runner-user", opts.RunnerUser, "server or Mac: the non-root account harness runners run as (default: a root agent creates "+agent.DefaultRunnerUser+
 		" on Linux and needs an existing account named on a Mac, any other runs them as itself; env RAILGRID_AGENT_RUNNER_USER)")
+	var allowedFolderRoots stringListFlag
+	if len(opts.AllowedFolderRoots) > 0 {
+		allowedFolderRoots.values = append([]string(nil), opts.AllowedFolderRoots...)
+	}
+	fs.Var(&allowedFolderRoots, "allowed-folder-roots", "server or Mac: comma-separated or repeatable host directory root(s) under which spec.folders entries may be admitted (fail-closed when empty; env RAILGRID_AGENT_ALLOWED_FOLDER_ROOTS)")
 	_ = fs.Parse(os.Args[1:])
+	opts.AllowedFolderRoots = allowedFolderRoots.values
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -86,4 +93,36 @@ func main() {
 		stop()
 		os.Exit(1)
 	}
+}
+
+type stringListFlag struct {
+	values []string
+	set    bool
+}
+
+func (f *stringListFlag) String() string {
+	return strings.Join(f.values, ",")
+}
+
+func (f *stringListFlag) Set(value string) error {
+	if !f.set {
+		f.values = nil
+		f.set = true
+	}
+	for _, part := range strings.Split(value, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			f.values = append(f.values, trimmed)
+		}
+	}
+	return nil
+}
+
+func splitCommaEnv(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }

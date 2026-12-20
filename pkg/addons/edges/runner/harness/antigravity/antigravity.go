@@ -104,8 +104,11 @@ type Config struct {
 	// It must be absolute, non-symlink, and 0700.
 	Home string
 	// WorktreeRoot is the managed checkout root; Launch.Workdir must sit under it
-	// when configured.
+	// (or under AllowedWorkdirs) when configured.
 	WorktreeRoot string
+	// AllowedWorkdirs are additional host-validated enrolled directories allowed
+	// for direct folder-workspace launches and sibling folders.
+	AllowedWorkdirs []string
 	// Model is selected via session/set_config_option when Launch.Model is empty.
 	Model           string
 	ExpectedVersion string
@@ -390,6 +393,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err := a.validateWorkdir(launch.Workdir); err != nil {
 		return result, err
 	}
+	for _, dir := range launch.AdditionalDirs {
+		if err := a.validateWorkdir(dir); err != nil {
+			return result, fmt.Errorf("additional directory %q rejected: %w", dir, err)
+		}
+	}
 	mode, err := a.effectivePermissionMode(launch)
 	if err != nil {
 		return result, err
@@ -425,6 +433,9 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}()
 
 	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
+	if len(launch.AdditionalDirs) > 0 {
+		launch.Instructions += "\n\nAdditional workspace folders attached to this session:\n- " + strings.Join(launch.AdditionalDirs, "\n- ")
+	}
 
 	args := a.acpArgs(mode, prep.logPath)
 	env := a.cfg.Environment.Apply(safeEnv(prep.home))
@@ -971,8 +982,14 @@ func isAllowedAgyLogSymlink(dir, rel, name string) bool {
 }
 
 func (a *Adapter) validateWorkdir(workdir string) error {
-	if strings.TrimSpace(a.cfg.WorktreeRoot) == "" {
+	if strings.TrimSpace(a.cfg.WorktreeRoot) == "" && len(a.cfg.AllowedWorkdirs) == 0 {
 		return nil
+	}
+	if _, ok := acp.MatchAllowedWorkdir(workdir, a.cfg.AllowedWorkdirs); ok {
+		return nil
+	}
+	if strings.TrimSpace(a.cfg.WorktreeRoot) == "" {
+		return errWorkdirRejected
 	}
 	root, err := filepath.Abs(a.cfg.WorktreeRoot)
 	if err != nil {
@@ -990,7 +1007,9 @@ func (a *Adapter) validateWorkdir(workdir string) error {
 		return errWorkdirRejected
 	}
 	parts := strings.FieldsFunc(rel, func(r rune) bool { return r == filepath.Separator })
-	validLayout := (len(parts) == 2 && parts[0] != ".environments") || (len(parts) == 3 && parts[0] == ".environments" && isSHA256Hex(parts[1]))
+	validLayout := (len(parts) == 2 && parts[0] != ".environments" && parts[0] != ".folder-worktrees") ||
+		(len(parts) == 3 && parts[0] == ".environments" && isSHA256Hex(parts[1])) ||
+		(len(parts) == 3 && parts[0] == ".folder-worktrees")
 	if !validLayout {
 		return errWorkdirRejected
 	}

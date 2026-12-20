@@ -7,6 +7,7 @@ const domID = useAgentDOMID()
 const props = defineProps<{
   active: AgentWorkbenchTabID
   hasProject?: boolean
+  hasEdgeWorkspace?: boolean
   sideQuestionTabs?: readonly AgentWorkbenchTabDescriptor[]
   uiMockTabs?: readonly AgentWorkbenchTabDescriptor[]
   subagentTabs?: readonly AgentWorkbenchTabDescriptor[]
@@ -87,6 +88,19 @@ function isActive(tab: AgentWorkbenchTabID): boolean {
         <slot name="project-settings" />
       </section>
     </template>
+
+    <section
+      v-if="hasEdgeWorkspace"
+      :id="domID('agents-workbench-panel-changes')"
+      class="agents-workbench-panel"
+      role="tabpanel"
+      :aria-labelledby="domID('agents-workbench-tab-changes')"
+      :class="{ 'is-active': isActive('changes') }"
+      :aria-hidden="!isActive('changes') ? 'true' : undefined"
+      v-show="isActive('changes')"
+    >
+      <slot name="changes" />
+    </section>
 
     <section
       :id="domID('agents-workbench-panel-config')"

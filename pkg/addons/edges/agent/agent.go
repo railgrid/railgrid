@@ -91,6 +91,10 @@ type Options struct {
 	// agent creates DefaultRunnerUser when it is empty; a non-root agent runs
 	// them as itself.
 	RunnerUser string
+	// AllowedFolderRoots is the host-side fail-closed ceiling of directories
+	// under which spec.folders entries may be admitted. Empty disables all
+	// local folders.
+	AllowedFolderRoots []string
 }
 
 // complete reads the credential and fills in the defaults.

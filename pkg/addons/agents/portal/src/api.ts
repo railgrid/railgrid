@@ -27,8 +27,8 @@ import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import type { AgentTemplate } from './agent-template'
 import type {
   Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
-  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, Skill, SkillResourceRange, ToolConnection, Trigger,
-  TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, RailgridContext,
+  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, ToolConnection, Trigger,
+  TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, WorkspaceGitDiff, RailgridContext,
 } from './types'
 import { readSSE } from './chat/sse'
 import { fetchMcpAppView } from './mcp-apps/attended'
@@ -475,6 +475,32 @@ export class ApiClient {
   editSession = (agent: string, input: { sessionID: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown>; archived?: boolean }) =>
     this.chat<Session>(agent, 'edit-session', input)
   discardSession = (agent: string, sessionID: string) => this.chat<Record<string, never>>(agent, 'discard-session', { sessionID })
+  sessionWorkspaceGitStatus = async (agent: string, sessionID: string): Promise<SessionWorkspaceGitStatus> => {
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}/git/status`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as SessionWorkspaceGitStatus
+  }
+  sessionWorkspaceGitDiff = async (
+    agent: string,
+    sessionID: string,
+    params: { folderId?: string; path?: string; scope?: 'working' | 'staged' | 'branch' } = {},
+  ): Promise<WorkspaceGitDiff> => {
+    const query = new URLSearchParams()
+    if (params.folderId) query.set('folderId', params.folderId)
+    if (params.path) query.set('path', params.path)
+    if (params.scope) query.set('scope', params.scope)
+    const qs = query.toString()
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}/git/diff${qs ? `?${qs}` : ''}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as WorkspaceGitDiff
+  }
+  discardSessionWorkspace = async (agent: string, sessionID: string): Promise<void> => {
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}`
+    const response = await this.ctx.fetch(path, { method: 'DELETE' })
+    if (!response.ok) throw await failure(response)
+  }
   // snapshot fetches an atomic session snapshot (the newest `limit` items when
   // neither `after` nor `before` is set, or cursor-paged in ascending order).
   snapshot = async (agent: string, input: { sessionID: string; after?: number; before?: number; limit?: number }, signal?: AbortSignal): Promise<SessionSnapshot> => {

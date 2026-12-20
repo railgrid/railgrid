@@ -28,6 +28,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
 )
 
 const (
@@ -137,6 +138,10 @@ func validateTrustProjectPath(root, projectPath string) error {
 		if len(parts) != 3 || !validWarmEnvironmentKey(parts[1]) {
 			return errCodexConfigRejected
 		}
+	} else if len(parts) > 0 && parts[0] == ".folder-worktrees" {
+		if len(parts) != 3 {
+			return errCodexConfigRejected
+		}
 	} else if len(parts) != 2 {
 		return errCodexConfigRejected
 	}
@@ -204,6 +209,9 @@ func (a *Adapter) validateLaunchConfiguration(workdir string) error {
 	present, err := validateCodexConfig(a.cfg.Home, a.cfg.WorktreeRoot)
 	if err != nil {
 		return err
+	}
+	if matchedRoot, ok := acp.MatchAllowedWorkdir(workdir, a.cfg.AllowedWorkdirs); ok {
+		return rejectLocalCodexConfiguration(matchedRoot, workdir)
 	}
 	if !present && strings.TrimSpace(a.cfg.WorktreeRoot) == "" {
 		return nil

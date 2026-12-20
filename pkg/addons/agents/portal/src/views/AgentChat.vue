@@ -67,7 +67,7 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
-import { edgeHarnessModelsForAgent, isHarnessProviderType, modelUnreadyMessage } from '../agent-config'
+import { edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, isHarnessProviderType, modelUnreadyMessage } from '../agent-config'
 import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
@@ -85,6 +85,7 @@ import AgentRichComposer from '../components/AgentRichComposer.vue'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
 import AgentBlockedState from '../components/AgentBlockedState.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
+import EdgeWorkspacePicker from '../components/EdgeWorkspacePicker.vue'
 import ProviderUsageHint from '../components/ProviderUsageHint.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
@@ -94,7 +95,7 @@ import { buildThreadHref, isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
-import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type InputCapabilities, type QuestionReply, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type EdgeWorkspaceSetting, type InputCapabilities, type QuestionReply, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
 import { useAgentDOMID, useAgentsRuntime, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
@@ -110,7 +111,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // pageSkillTags are the skill tags that page wants, sent as the turn's
 // data.skillTags.
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'open-changes': []; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -1438,6 +1439,33 @@ const readiness = computed<AgentReadiness>(() => props.readiness ?? agentReadine
 const agentReady = computed(() => readiness.value.ready)
 const setupSteps = computed(() => agentSetupSteps(agent.value))
 const modelsHref = computed(() => aiPageHref(props.api.ctx, 'models'))
+
+// ---- local edge folder workspaces ----------------------------------------------
+const edgeFolderCatalog = computed(() => (harnessBacked.value ? edgeFolderCatalogForAgent(props.store, agent.value) : null))
+const pendingEdgeWorkspace = ref<EdgeWorkspaceSetting | null>(null)
+const activeEdgeWorkspace = computed<EdgeWorkspaceSetting | null>(() => {
+  const raw = (chat.value?.session?.settings as Record<string, unknown> | undefined)?.edgeWorkspace
+  if (!raw || typeof raw !== 'object') return null
+  const ew = raw as Partial<EdgeWorkspaceSetting>
+  if (!ew.primaryFolderId && !ew.folderSetId) return null
+  return {
+    primaryFolderId: ew.primaryFolderId ?? '',
+    ...(Array.isArray(ew.additionalFolderIds) && ew.additionalFolderIds.length ? { additionalFolderIds: ew.additionalFolderIds } : {}),
+    ...(ew.folderSetId ? { folderSetId: ew.folderSetId } : {}),
+    ...(ew.mode === 'direct' || ew.mode === 'worktree' ? { mode: ew.mode } : {}),
+    ...(ew.baseRef ? { baseRef: ew.baseRef } : {}),
+  }
+})
+const edgeWorkspaceBadgeLabel = computed(() => {
+  const ew = activeEdgeWorkspace.value
+  if (!ew) return ''
+  const extra = ew.additionalFolderIds?.length ? ` (+${ew.additionalFolderIds.length})` : ''
+  const mode = ew.mode === 'direct' ? 'direct' : 'worktree'
+  return `${ew.primaryFolderId || ew.folderSetId}${extra} · ${mode}`
+})
+watch(() => props.name, () => {
+  if (!sessionID.value) pendingEdgeWorkspace.value = null
+})
 const blockedRecovery = computed<BlockedAgentRecovery | null>(() => {
   revision.value
   return classifyBlockedAgent({
@@ -2026,6 +2054,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       const initialSettings: Record<string, unknown> = {}
       if (props.pendingProject) initialSettings.project = props.pendingProject
       if (props.pendingFolder) initialSettings.folder = props.pendingFolder
+      if (pendingEdgeWorkspace.value) initialSettings.edgeWorkspace = pendingEdgeWorkspace.value
       if (props.sideQuestion) {
         initialSettings.kind = 'side-question'
         initialSettings.parentSessionId = props.sideQuestion.parentSessionId
@@ -2788,6 +2817,16 @@ onBeforeUnmount(() => {
         <TriangleAlert :size="12" :stroke-width="2" aria-hidden="true" />
         <span>{{ blockedHeaderBadge.label }}</span>
       </span>
+      <button
+        v-if="activeEdgeWorkspace && !sideQuestion"
+        type="button"
+        class="k-btn k-btn--ghost agents-edge-ws-badge"
+        data-edge-workspace-badge
+        title="Open local repository changes in Workbench"
+        @click="emit('open-changes')"
+      >
+        <span>{{ edgeWorkspaceBadgeLabel }}</span>
+      </button>
       <div v-if="!sideQuestion || $slots.actions" class="agents-chat-actions agents-detail-actions" role="group" aria-label="Agent workspace actions">
         <ThreadVisibilityControl
           v-if="!sideQuestion && activeSessionKnown"
@@ -3216,6 +3255,12 @@ onBeforeUnmount(() => {
                   >
                     <template v-if="hasComposerActions" #actions>
                       <slot name="composer-actions" />
+                      <EdgeWorkspacePicker
+                        v-if="!sessionID && !sideQuestion && edgeFolderCatalog?.folders.length"
+                        v-model="pendingEdgeWorkspace"
+                        :catalog="edgeFolderCatalog"
+                        :disabled="sending || composerHasActiveRun"
+                      />
                       <AIAgentModelMenu
                         v-if="showUnifiedModelMenu"
                         :agents="agentChoices"

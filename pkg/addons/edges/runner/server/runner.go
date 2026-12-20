@@ -201,6 +201,8 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, "cancel-unseen-v1")
 	verificationCapabilities = appendUnique(verificationCapabilities, "warm-environments-v1")
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.InputFilesCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, runner.EnrolledFoldersCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, runner.WorkspaceGitCapability)
 	if adapterSupportsSteer(adapter) {
 		verificationCapabilities = appendUnique(verificationCapabilities, runner.SteerCapability)
 	}
@@ -534,7 +536,18 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		prev := *env
 		previousEnvironment = &prev
 	}
-	workdir, err := r.prepareEnvironmentLocked(ctx, request, dispatched)
+	var (
+		workdir         string
+		folderWorkspace *runner.FolderWorkspaceReceipt
+	)
+	if request.FolderWorkspace != nil {
+		folderWorkspace, err = prepareFolderWorkspace(ctx, r.cfg, request)
+		if err == nil && folderWorkspace != nil {
+			workdir = folderWorkspace.Workdir
+		}
+	} else {
+		workdir, err = r.prepareEnvironmentLocked(ctx, request, dispatched)
+	}
 	if err != nil {
 		r.releaseResourcesLocked(request.AttemptID, request.Resources)
 		var protocolErr *runner.Error
@@ -559,6 +572,7 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		AttemptEpoch:    request.AttemptEpoch,
 		Phase:           runner.PhaseAccepted,
 		Workdir:         workdir,
+		FolderWorkspace: folderWorkspace,
 		Resources:       resourceNames(request.Resources),
 		AcceptedAt:      now,
 		UpdatedAt:       now,
@@ -1047,6 +1061,7 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 	launch := harness.Launch{
 		AttemptID:       attemptID,
 		Workdir:         attempt.Receipt.Workdir,
+		AdditionalDirs:  additionalDirsOf(attempt.Receipt.FolderWorkspace),
 		SessionID:       sessionID,
 		Instructions:    instructions,
 		Model:           model,
@@ -1863,7 +1878,30 @@ func validateStartRequest(request runner.StartRequest) error {
 	// meant to guarantee.
 	workspaceID := strings.TrimSpace(request.WorkspaceID)
 	repositoryID := strings.TrimSpace(request.RepositoryID)
+	hasFolderWorkspace := request.FolderWorkspace != nil
 	switch {
+	case hasFolderWorkspace:
+		if repositoryID != "" {
+			return errors.New("folderWorkspace and repositoryID are mutually exclusive")
+		}
+		if workspaceID != "" {
+			return errors.New("folderWorkspace and workspaceID are mutually exclusive")
+		}
+		if strings.TrimSpace(request.BaseCommit) != "" {
+			return errors.New("a folderWorkspace attempt cannot pin a base commit")
+		}
+		if request.Repository != nil {
+			return errors.New("a folderWorkspace attempt cannot name a repository source")
+		}
+		if request.ExportGitResult {
+			return errors.New("a folderWorkspace attempt cannot export a Git result")
+		}
+		if request.EnvironmentID != "" {
+			return errors.New("a folderWorkspace attempt cannot use a warm environmentID")
+		}
+		if err := validateFolderWorkspaceRequest(request.FolderWorkspace); err != nil {
+			return err
+		}
 	case workspaceID != "" && repositoryID != "":
 		return errors.New("workspaceID and repositoryID are mutually exclusive")
 	case workspaceID != "":
@@ -1881,7 +1919,7 @@ func validateStartRequest(request runner.StartRequest) error {
 		}
 	default:
 		if repositoryID == "" || strings.TrimSpace(request.BaseCommit) == "" {
-			return errors.New("repositoryID and baseCommit are required unless workspaceID is set")
+			return errors.New("repositoryID and baseCommit are required unless workspaceID or folderWorkspace is set")
 		}
 		if !identifierPattern.MatchString(repositoryID) {
 			return errors.New("repositoryID is not a valid identifier")
@@ -1892,7 +1930,7 @@ func validateStartRequest(request runner.StartRequest) error {
 			}
 		}
 	}
-	if len(request.InputFiles) > 0 && workspaceID == "" {
+	if len(request.InputFiles) > 0 && workspaceID == "" && !hasFolderWorkspace {
 		return errors.New("inputFiles require a persistent workspace attempt")
 	}
 	if err := validateCommitMessage(request.CommitMessage); err != nil {
@@ -2277,6 +2315,11 @@ func cloneStartRequest(request runner.StartRequest) runner.StartRequest {
 	request.Resources = append([]runner.ResourceRequest(nil), request.Resources...)
 	request.Artifacts = append([]runner.ArtifactSpec(nil), request.Artifacts...)
 	request.InputFiles = append([]runner.InputFile(nil), request.InputFiles...)
+	if request.FolderWorkspace != nil {
+		fw := *request.FolderWorkspace
+		fw.AdditionalFolderIDs = append([]string(nil), fw.AdditionalFolderIDs...)
+		request.FolderWorkspace = &fw
+	}
 	return request
 }
 
@@ -2285,6 +2328,11 @@ func receiptForResponse(receipt runner.Receipt) runner.Receipt {
 	receipt.Resources = append([]string(nil), receipt.Resources...)
 	receipt.Clarification = cloneClarification(receipt.Clarification)
 	receipt.Permission = clonePermission(receipt.Permission)
+	if receipt.FolderWorkspace != nil {
+		fw := *receipt.FolderWorkspace
+		fw.AdditionalFolders = append([]runner.ResolvedFolderRef(nil), fw.AdditionalFolders...)
+		receipt.FolderWorkspace = &fw
+	}
 	if receipt.LastError != nil {
 		lastErr := *receipt.LastError
 		receipt.LastError = &lastErr

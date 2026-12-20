@@ -741,3 +741,74 @@ func validateMutation(requestID, taskID, attemptID string, epoch uint64) error {
 	}
 	return nil
 }
+
+// FolderGitStatus reads the bounded git status of one folder in a session workspace.
+func (c *Client) FolderGitStatus(ctx context.Context, workspaceKey, folderID, mode string) (runner.WorkspaceGitStatus, error) {
+	if !identifier.MatchString(workspaceKey) || !identifier.MatchString(folderID) {
+		return runner.WorkspaceGitStatus{}, errors.New("runner client: workspaceKey and folderID must be valid identifiers")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.WorkspaceGitStatus{}, err
+	}
+	q := url.Values{"folderId": {folderID}}
+	if mode != "" {
+		q.Set("mode", mode)
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/folder-workspaces/"+workspaceKey+"/git/status?"+q.Encode(), nil)
+	if err != nil {
+		return runner.WorkspaceGitStatus{}, err
+	}
+	var out runner.WorkspaceGitStatus
+	if err := readJSON(resp, &out); err != nil {
+		return runner.WorkspaceGitStatus{}, err
+	}
+	return out, nil
+}
+
+// FolderGitDiff reads a bounded unified diff for one folder (or file) in a session workspace.
+func (c *Client) FolderGitDiff(ctx context.Context, workspaceKey, folderID, mode, relPath, scope string) (runner.WorkspaceGitDiff, error) {
+	if !identifier.MatchString(workspaceKey) || !identifier.MatchString(folderID) {
+		return runner.WorkspaceGitDiff{}, errors.New("runner client: workspaceKey and folderID must be valid identifiers")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.WorkspaceGitDiff{}, err
+	}
+	q := url.Values{"folderId": {folderID}}
+	if mode != "" {
+		q.Set("mode", mode)
+	}
+	if relPath != "" {
+		q.Set("path", relPath)
+	}
+	if scope != "" {
+		q.Set("scope", scope)
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/folder-workspaces/"+workspaceKey+"/git/diff?"+q.Encode(), nil)
+	if err != nil {
+		return runner.WorkspaceGitDiff{}, err
+	}
+	var out runner.WorkspaceGitDiff
+	if err := readJSON(resp, &out); err != nil {
+		return runner.WorkspaceGitDiff{}, err
+	}
+	return out, nil
+}
+
+// DeleteFolderWorkspace removes managed git worktree(s) for workspaceKey on the runner.
+func (c *Client) DeleteFolderWorkspace(ctx context.Context, workspaceKey string) error {
+	if !identifier.MatchString(workspaceKey) {
+		return errors.New("runner client: workspaceKey must be a valid identifier")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return err
+	}
+	resp, err := c.do(ctx, http.MethodDelete, base+"/runner/v1/folder-workspaces/"+workspaceKey, nil)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
