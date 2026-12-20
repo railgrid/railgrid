@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import appSource from './App.vue?raw'
 import branchesModalSource from './components/ConfigureBranchesModal.vue?raw'
@@ -215,10 +216,14 @@ describe('edge workspace workbench tab', () => {
   })
 
   it('uses progressive-disclosure Create/Edit Project flow in LocalProjectModal', () => {
+    const folderPickerSource = readFileSync(new URL('../../../../../portal/src/portalkit/FolderPathPickerModal.vue', import.meta.url), 'utf8')
     expect(localProjectModalSource).toContain('Create Project')
     expect(localProjectModalSource).toContain('Select Folder(s)')
     expect(localProjectModalSource).toContain('Add Folder')
     expect(localProjectModalSource).toContain('editingProject')
     expect(localProjectModalSource).toContain('removeProject')
+    expect(localProjectModalSource).toContain('<FolderPathPickerModal')
+    expect(folderPickerSource).toContain('data-folder-picker-ok')
+    expect(folderPickerSource).not.toContain('>Add<')
   })
 })
