@@ -23,6 +23,8 @@ package agents
 //	GET    agents/{name}/workspace/_edge/worktrees?primaryFolderId=...&additionalFolderIds=...
 //	GET    agents/{name}/workspace/{sessionId}/git/status
 //	GET    agents/{name}/workspace/{sessionId}/git/diff?folderId=...&path=...&scope=...
+//	GET    agents/{name}/workspace/{sessionId}/files/list?folderId=...&path=...
+//	GET    agents/{name}/workspace/{sessionId}/files/read?folderId=...&path=...
 //	DELETE agents/{name}/workspace/{sessionId}
 
 import (
@@ -43,6 +45,8 @@ import (
 type EdgeWorkspaces interface {
 	SessionWorkspaceGitStatus(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) (engine.SessionWorkspaceGitStatusResponse, error)
 	SessionWorkspaceGitDiff(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath, diffScope string) (runner.WorkspaceGitDiff, error)
+	SessionWorkspaceFilesList(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath string) (runner.WorkspaceFileList, error)
+	SessionWorkspaceFileRead(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath string) (runner.WorkspaceFileContent, error)
 	DiscardSessionWorkspace(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) error
 	BrowseEdgeFolders(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, dirPath string) (runner.FolderBrowseResponse, error)
 	ListEdgeFolderBranches(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, folderID string) (runner.FolderBranchesResponse, error)
@@ -138,6 +142,27 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 	case len(parts) == 3 && parts[1] == "git" && parts[2] == "diff" && r.Method == http.MethodGet:
 		q := r.URL.Query()
 		res, err := s.opts.EdgeWorkspaces.SessionWorkspaceGitDiff(r.Context(), scope, viewer, c.Cluster, &agent, sessionID, q.Get("folderId"), q.Get("path"), q.Get("scope"))
+		if err != nil {
+			writeEdgeWorkspaceErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	case len(parts) == 3 && parts[1] == "files" && parts[2] == "list" && r.Method == http.MethodGet:
+		q := r.URL.Query()
+		res, err := s.opts.EdgeWorkspaces.SessionWorkspaceFilesList(r.Context(), scope, viewer, c.Cluster, &agent, sessionID, q.Get("folderId"), q.Get("path"))
+		if err != nil {
+			writeEdgeWorkspaceErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	case len(parts) == 3 && parts[1] == "files" && parts[2] == "read" && r.Method == http.MethodGet:
+		q := r.URL.Query()
+		relPath := strings.TrimSpace(q.Get("path"))
+		if relPath == "" {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", "path is required")
+			return
+		}
+		res, err := s.opts.EdgeWorkspaces.SessionWorkspaceFileRead(r.Context(), scope, viewer, c.Cluster, &agent, sessionID, q.Get("folderId"), relPath)
 		if err != nil {
 			writeEdgeWorkspaceErr(w, err)
 			return

@@ -5,7 +5,6 @@ import {
   CalendarClock,
   Code2,
   Gauge,
-  GitCompareArrows,
   History,
   Link2,
   MessageSquarePlus,
@@ -23,7 +22,7 @@ import type { AgentKitComposerPart } from '@portal/agentkit/composer'
 // History, Integrations, Project Settings).
 export type AgentBuiltInTab = 'config' | 'tools' | 'automation' | 'runs' | 'skills'
 export type ProjectBuiltInTab = 'preview' | 'code' | 'publishing' | 'history' | 'integrations' | 'project-settings'
-export type EdgeWorkspaceBuiltInTab = 'changes'
+export type EdgeWorkspaceBuiltInTab = 'code'
 export type AgentWorkbenchBuiltInTab = AgentBuiltInTab | ProjectBuiltInTab | EdgeWorkspaceBuiltInTab
 export type AgentWorkbenchTabKind = AgentWorkbenchBuiltInTab | 'side-question' | 'ui-mock' | 'subagent' | 'launcher'
 export type AgentWorkbenchTabID = string
@@ -40,7 +39,6 @@ export const agentWorkbenchIcons: Record<AgentWorkbenchTabKind, typeof AppWindow
   automation: CalendarClock,
   runs: Gauge,
   skills: BookOpen,
-  changes: GitCompareArrows,
   'side-question': MessageSquarePlus,
   'ui-mock': Code2,
   subagent: Bot,
@@ -77,7 +75,6 @@ export interface AgentWorkbenchTabDescriptor {
   subtitle?: string
   closeable: boolean
   projectOnly?: boolean
-  edgeWorkspaceOnly?: boolean
   sideQuestion?: AgentWorkbenchSideQuestion
   uiMock?: AgentWorkbenchUIMock
   subagent?: AgentWorkbenchSubagent
@@ -103,6 +100,14 @@ export const DEFAULT_ENRICHED_PROJECT_TABS: readonly ProjectBuiltInTab[] = [
   'preview',
 ]
 
+export const EDGE_WORKSPACE_WORKBENCH_ORDER: readonly EdgeWorkspaceBuiltInTab[] = [
+  'code',
+]
+
+export const DEFAULT_ENRICHED_EDGE_WORKSPACE_TABS: readonly EdgeWorkspaceBuiltInTab[] = [
+  'code',
+]
+
 export const AGENT_WORKBENCH_ORDER: readonly AgentBuiltInTab[] = [
   'config',
   'tools',
@@ -116,7 +121,7 @@ const builtInTabs: Record<AgentWorkbenchBuiltInTab, AgentWorkbenchTabDescriptor>
     id: 'preview', kind: 'preview', title: 'Preview', subtitle: 'Live dev runtime & interactive preview', closeable: true, projectOnly: true,
   },
   code: {
-    id: 'code', kind: 'code', title: 'Code', subtitle: 'Browse workspace source files', closeable: true, projectOnly: true,
+    id: 'code', kind: 'code', title: 'Code', subtitle: 'Browse workspace files & changes', closeable: true, projectOnly: true,
   },
   publishing: {
     id: 'publishing', kind: 'publishing', title: 'Publishing', subtitle: 'Deploy this app to production', closeable: true, projectOnly: true,
@@ -145,9 +150,6 @@ const builtInTabs: Record<AgentWorkbenchBuiltInTab, AgentWorkbenchTabDescriptor>
   skills: {
     id: 'skills', kind: 'skills', title: 'Skills', subtitle: 'Choose the skills the agent uses', closeable: true,
   },
-  changes: {
-    id: 'changes', kind: 'changes', title: 'Changes', subtitle: 'Local repository status & unified diff', closeable: true, edgeWorkspaceOnly: true,
-  },
 }
 
 const launcherTab: AgentWorkbenchTabDescriptor = {
@@ -163,10 +165,36 @@ export function isProjectWorkbenchTab(kind: string): kind is ProjectBuiltInTab {
 }
 
 export function isEdgeWorkspaceTab(kind: string): kind is EdgeWorkspaceBuiltInTab {
-  return kind === 'changes'
+  return kind === 'code'
 }
 
-export function stripEdgeWorkspaceTabs(state: AgentWorkbenchState): AgentWorkbenchState {
+export function enrichWorkbenchForEdgeWorkspace(
+  state: AgentWorkbenchState,
+  activeTab: EdgeWorkspaceBuiltInTab | AgentBuiltInTab = 'code',
+): AgentWorkbenchState {
+  const retainedTabs = state.tabs.filter(
+    tab => tab.kind !== 'launcher' && !isEdgeWorkspaceTab(tab.kind),
+  )
+  const tabs: AgentWorkbenchTabDescriptor[] = DEFAULT_ENRICHED_EDGE_WORKSPACE_TABS.map(kind => cloneTab(builtInTabs[kind]))
+  if (!tabs.some(tab => tab.id === activeTab)) {
+    tabs.push(cloneTab(builtInTabs[activeTab]))
+  }
+  for (const existingTab of retainedTabs) {
+    if (!tabs.some(tab => tab.id === existingTab.id) && (existingTab.kind === 'automation' || existingTab.kind === 'side-question' || existingTab.kind === 'ui-mock' || existingTab.kind === 'subagent')) {
+      tabs.push(cloneTab(existingTab))
+    }
+  }
+  const nextActive = tabs.some(tab => tab.id === state.activeTabID && (tab.kind === 'side-question' || tab.kind === 'ui-mock' || tab.kind === 'subagent'))
+    ? state.activeTabID
+    : activeTab
+  return normalizeAgentWorkbenchState({ tabs, activeTabID: nextActive })
+}
+
+export function stripEdgeWorkspaceTabs(
+  state: AgentWorkbenchState,
+  opts: { keepProjectTabs?: boolean } = {},
+): AgentWorkbenchState {
+  if (opts.keepProjectTabs) return state
   const remaining = state.tabs.filter(tab => !isEdgeWorkspaceTab(tab.kind))
   if (!remaining.some(tab => tab.kind !== 'launcher')) return createDefaultAgentWorkbenchState()
   const activeTabID = remaining.some(tab => tab.id === state.activeTabID)
@@ -226,8 +254,14 @@ export function enrichWorkbenchForProject(
   return normalizeAgentWorkbenchState({ tabs, activeTabID: nextActive })
 }
 
-export function stripProjectWorkbenchTabs(state: AgentWorkbenchState): AgentWorkbenchState {
-  const remaining = state.tabs.filter(tab => !isProjectWorkbenchTab(tab.kind))
+export function stripProjectWorkbenchTabs(
+  state: AgentWorkbenchState,
+  opts: { keepEdgeWorkspaceTabs?: boolean } = {},
+): AgentWorkbenchState {
+  const remaining = state.tabs.filter(tab => {
+    if (!isProjectWorkbenchTab(tab.kind)) return true
+    return Boolean(opts.keepEdgeWorkspaceTabs && isEdgeWorkspaceTab(tab.kind))
+  })
   const hasContentTab = remaining.some(tab => tab.kind !== 'launcher')
   if (!hasContentTab) return createDefaultAgentWorkbenchState()
   const activeTabID = remaining.some(tab => tab.id === state.activeTabID)

@@ -28,7 +28,7 @@ import type { AgentTemplate } from './agent-template'
 import type {
   Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, FolderBranchesResponse, FolderBrowseResponse, FolderWorktreesResponse, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
   Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, ToolConnection, Trigger,
-  TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, WorkspaceGitDiff, RailgridContext,
+  TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, WorkspaceFileContent, WorkspaceFileList, WorkspaceGitDiff, RailgridContext,
 } from './types'
 import { readSSE } from './chat/sse'
 import { fetchMcpAppView } from './mcp-apps/attended'
@@ -495,6 +495,32 @@ export class ApiClient {
     const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
     if (!response.ok) throw await failure(response)
     return (await response.json()) as WorkspaceGitDiff
+  }
+  sessionWorkspaceFilesList = async (
+    agent: string,
+    sessionID: string,
+    params: { folderId?: string; path?: string } = {},
+  ): Promise<WorkspaceFileList> => {
+    const query = new URLSearchParams()
+    if (params.folderId) query.set('folderId', params.folderId)
+    if (params.path) query.set('path', params.path)
+    const qs = query.toString()
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}/files/list${qs ? `?${qs}` : ''}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as WorkspaceFileList
+  }
+  sessionWorkspaceFileRead = async (
+    agent: string,
+    sessionID: string,
+    params: { folderId?: string; path: string },
+  ): Promise<WorkspaceFileContent> => {
+    const query = new URLSearchParams({ path: params.path })
+    if (params.folderId) query.set('folderId', params.folderId)
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}/files/read?${query.toString()}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as WorkspaceFileContent
   }
   discardSessionWorkspace = async (agent: string, sessionID: string): Promise<void> => {
     const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}`

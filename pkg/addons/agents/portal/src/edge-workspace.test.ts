@@ -5,11 +5,16 @@ import branchesModalSource from './components/ConfigureBranchesModal.vue?raw'
 import localProjectModalSource from './components/LocalProjectModal.vue?raw'
 import traySource from './components/EdgeWorkspaceTray.vue?raw'
 import chatSource from './views/AgentChat.vue?raw'
+import launcherSource from './views/AgentWorkbenchLauncher.vue?raw'
+import threadsSource from './views/ThreadsWorkspace.vue?raw'
 import {
   createDefaultAgentWorkbenchState,
+  EDGE_WORKSPACE_WORKBENCH_ORDER,
+  enrichWorkbenchForEdgeWorkspace,
   isEdgeWorkspaceTab,
   openAgentWorkbenchTab,
   stripEdgeWorkspaceTabs,
+  stripProjectWorkbenchTabs,
 } from './agent-workbench'
 import {
   deriveFolderSlug,
@@ -72,14 +77,36 @@ describe('edge workspace workbench tab', () => {
     vi.unstubAllGlobals()
   })
 
-  it('opens and strips changes tab cleanly', () => {
+  it('enriches, opens, and strips unified code tab cleanly for local projects', () => {
     const base = createDefaultAgentWorkbenchState()
-    const opened = openAgentWorkbenchTab(base, 'changes')
-    expect(opened.activeTabID).toBe('changes')
+    const enriched = enrichWorkbenchForEdgeWorkspace(base, 'code')
+    expect(enriched.activeTabID).toBe('code')
+    expect(enriched.tabs.some(t => isEdgeWorkspaceTab(t.kind))).toBe(true)
+
+    const opened = openAgentWorkbenchTab(base, 'code')
+    expect(opened.activeTabID).toBe('code')
     expect(opened.tabs.some(t => isEdgeWorkspaceTab(t.kind))).toBe(true)
+
+    // Preserves code tab when leaving a hosted project if an edge workspace is active.
+    const kept = stripProjectWorkbenchTabs(opened, { keepEdgeWorkspaceTabs: true })
+    expect(kept.tabs.some(t => t.kind === 'code')).toBe(true)
 
     const stripped = stripEdgeWorkspaceTabs(opened)
     expect(stripped.tabs.some(t => isEdgeWorkspaceTab(t.kind))).toBe(false)
+
+    // Preserves code tab when hosted project is still active.
+    const keptForProject = stripEdgeWorkspaceTabs(opened, { keepProjectTabs: true })
+    expect(keptForProject.tabs.some(t => t.kind === 'code')).toBe(true)
+    expect(EDGE_WORKSPACE_WORKBENCH_ORDER).toEqual(['code'])
+  })
+
+  it('removes legacy header badge and wires LocalProjectOverviewPopover + EdgeWorkspaceCodePane', () => {
+    expect(chatSource).not.toContain('data-edge-workspace-badge')
+    expect(chatSource).not.toContain('open-changes')
+    expect(threadsSource).toContain('<LocalProjectOverviewPopover')
+    expect(threadsSource).toContain('<EdgeWorkspaceCodePane')
+    expect(launcherSource).toContain('EDGE_WORKSPACE_WORKBENCH_ORDER')
+    expect(launcherSource).toContain('Local Project (')
   })
 
   it('builds unified Local Projects and enforces all-member allowDirect on sets', () => {

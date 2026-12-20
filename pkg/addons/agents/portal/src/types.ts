@@ -496,6 +496,29 @@ export interface WorkspaceGitDiff {
   truncated?: boolean
 }
 
+export interface WorkspaceFileEntry {
+  name: string
+  path: string
+  dir?: boolean
+  size?: number
+}
+
+export interface WorkspaceFileList {
+  folderId: string
+  path: string
+  entries: WorkspaceFileEntry[]
+  truncated?: boolean
+}
+
+export interface WorkspaceFileContent {
+  folderId: string
+  path: string
+  content?: string
+  size: number
+  binary?: boolean
+  truncated?: boolean
+}
+
 export type LinuxServer = KObject<
   {
     displayName?: string

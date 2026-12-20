@@ -49,6 +49,7 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { toast } from '@portal/portalkit/toast'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
+import LocalProjectOverviewPopover from '../components/LocalProjectOverviewPopover.vue'
 import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
 import ThreadHoverCard from '../components/ThreadHoverCard.vue'
 import ThreadNewFolderDialog from '../components/ThreadNewFolderDialog.vue'
@@ -64,6 +65,7 @@ import {
   buildPromoteSideQuestionSettings,
   closeAgentWorkbenchTab,
   createDefaultAgentWorkbenchState,
+  enrichWorkbenchForEdgeWorkspace,
   enrichWorkbenchForProject,
   formatSideQuestionHeading,
   isProjectWorkbenchTab,
@@ -175,7 +177,7 @@ import SubagentWorkbenchView from '../components/SubagentWorkbenchView.vue'
 import AgentWorkbench from './AgentWorkbench.vue'
 import AgentWorkbenchHeader from './AgentWorkbenchHeader.vue'
 import AgentWorkbenchLauncher from './AgentWorkbenchLauncher.vue'
-import EdgeWorkspaceChangesPane from './EdgeWorkspaceChangesPane.vue'
+import EdgeWorkspaceCodePane from './EdgeWorkspaceCodePane.vue'
 import ProjectCodePane from './projects/ProjectCodePane.vue'
 import ProjectHistoryPane from './projects/ProjectHistoryPane.vue'
 import ProjectIntegrationsPane from './projects/ProjectIntegrationsPane.vue'
@@ -2349,26 +2351,70 @@ watch([workbenchVisible, workbenchTab], ([visible, tab]) => {
   }
 }, { immediate: true })
 
-const activeSessionHasEdgeWorkspace = computed(() => {
+const activeSessionEdgeWorkspace = computed<EdgeWorkspaceSetting | null>(() => {
   const raw = (selectedEntry.value?.session.settings as Record<string, unknown> | undefined)?.edgeWorkspace
-  if (!raw || typeof raw !== 'object') return false
-  const ew = raw as { primaryFolderId?: string; folderSetId?: string }
-  return Boolean(ew.primaryFolderId || ew.folderSetId)
+  if (!raw || typeof raw !== 'object') return null
+  const ew = raw as EdgeWorkspaceSetting
+  if (!ew.primaryFolderId && !ew.folderSetId) return null
+  return ew
+})
+const activeSessionHasEdgeWorkspace = computed(() => Boolean(activeSessionEdgeWorkspace.value))
+const activeLocalProjectOverview = computed(() => {
+  const entry = selectedEntry.value
+  const ew = activeSessionEdgeWorkspace.value
+  if (!entry || !ew) return null
+  const identity = localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value)
+  const lp = identity
+    ? workspaceLocalProjects.value.find(p => p.key === identity.key) ?? null
+    : null
+  const agentObj = agentsList.value.find(a => a.metadata.name === entry.agentName)
+  const edgeKind = lp?.edgeKind || agentObj?.spec.runtime?.harness?.edgeRef?.kind || 'LinuxServer'
+  const edgeName = identity?.edgeName || edgeNameForAgent(agentObj) || ''
+  const isExternal = Boolean(ew.externalWorktreePaths && Object.keys(ew.externalWorktreePaths).length)
+  const mode: 'worktree' | 'direct' | 'external' = isExternal
+    ? 'external'
+    : (ew.mode === 'direct' ? 'direct' : 'worktree')
+  const folderIds = [ew.primaryFolderId, ...(ew.additionalFolderIds ?? [])].filter((id): id is string => Boolean(id))
+  const edgeObj = edgesList.value.find(e => e.metadata.name === edgeName)
+  const folders = folderIds.map(id => {
+    const spec = edgeObj?.spec?.folders?.find(f => f.id === id)
+    const status = edgeObj?.status?.folders?.find(f => f.id === id)
+    return {
+      id,
+      label: spec?.displayName?.trim() || id,
+      branch: ew.baseRefs?.[id] || status?.currentBranch,
+    }
+  })
+  const primaryBranch = ew.baseRef || (ew.primaryFolderId ? folders.find(f => f.id === ew.primaryFolderId)?.branch : undefined)
+  return {
+    displayName: identity?.displayName || ew.primaryFolderId || ew.folderSetId || 'Local project',
+    edgeName,
+    edgeKind,
+    mode,
+    branch: primaryBranch,
+    folders,
+    localProject: lp,
+  }
 })
 const changesRefreshToken = ref(0)
 
 watch(activeSessionHasEdgeWorkspace, (has, prev) => {
-  if (!has && prev) {
-    workbench.value = stripEdgeWorkspaceTabs(workbench.value)
+  if (has && !prev && !activeProjectName.value) {
+    workbench.value = enrichWorkbenchForEdgeWorkspace(workbench.value, 'code')
+  } else if (!has && prev) {
+    workbench.value = stripEdgeWorkspaceTabs(workbench.value, { keepProjectTabs: Boolean(activeProjectName.value) })
   }
-})
+}, { immediate: true })
 
 watch(activeProjectName, (next, prev) => {
   if (next && next !== prev) {
     const targetTab = (isProjectWorkbenchTab(workbench.value.activeTabID) ? workbench.value.activeTabID : 'preview') as ProjectBuiltInTab
     workbench.value = enrichWorkbenchForProject(workbench.value, targetTab)
   } else if (!next && prev) {
-    workbench.value = stripProjectWorkbenchTabs(workbench.value)
+    workbench.value = stripProjectWorkbenchTabs(workbench.value, { keepEdgeWorkspaceTabs: activeSessionHasEdgeWorkspace.value })
+    if (activeSessionHasEdgeWorkspace.value) {
+      workbench.value = enrichWorkbenchForEdgeWorkspace(workbench.value, 'code')
+    }
   }
 }, { immediate: true })
 
@@ -2615,11 +2661,31 @@ function openSkillsTab(skillID?: string): void {
   ensureWorkbenchSurfaceMounted('skills')
 }
 
-function openChangesTab(): void {
+function openLocalCodeTab(): void {
   if (!activeSessionHasEdgeWorkspace.value) return
-  workbench.value = openAgentWorkbenchTab(workbench.value, 'changes')
+  workbench.value = openAgentWorkbenchTab(workbench.value, 'code')
   workspaceOpen.value = true
-  ensureWorkbenchSurfaceMounted('changes')
+  ensureWorkbenchSurfaceMounted('code')
+}
+
+function edgeKindPathSegment(kind: string): string {
+  if (kind === 'MacOSServer') return 'mac'
+  if (kind === 'KubernetesCluster') return 'kubernetes'
+  return 'server'
+}
+
+function openActiveEdgeDetail(event: MouseEvent): void {
+  const info = activeLocalProjectOverview.value
+  if (!info?.edgeName) return
+  followAddonTarget(props.api.ctx, {
+    addon: 'edges',
+    path: `${edgeKindPathSegment(info.edgeKind)}/${encodeURIComponent(info.edgeName)}`,
+  }, event)
+}
+
+function startThreadInActiveLocalProject(): void {
+  const lp = activeLocalProjectOverview.value?.localProject
+  if (lp) startNewLocalProjectThread(lp)
 }
 
 function openProjectInWorkbench(projectName: string): void {
@@ -3152,7 +3218,6 @@ function isGroupExpanded(key: string): boolean {
           @side-question-quote="openSideQuestionWithQuote"
           @open-ui="openUIMock"
           @open-project="openProjectInWorkbench"
-          @open-changes="openChangesTab"
           @ui-artifacts-change="onUIArtifactsChange"
           @open-subagent="openSubagentByID"
           @subagents-change="onSubagentsChange"
@@ -3554,6 +3619,21 @@ function isGroupExpanded(key: string): boolean {
               @share="shareDialogOpen = true"
               @unlink="unlinkActiveProject"
             />
+            <LocalProjectOverviewPopover
+              v-else-if="activeLocalProjectOverview"
+              :display-name="activeLocalProjectOverview.displayName"
+              :edge-name="activeLocalProjectOverview.edgeName"
+              :edge-kind="activeLocalProjectOverview.edgeKind"
+              :mode="activeLocalProjectOverview.mode"
+              :branch="activeLocalProjectOverview.branch"
+              :folders="activeLocalProjectOverview.folders"
+              :can-open-code="Boolean(activeSessionID)"
+              :allow-new-thread="Boolean(activeLocalProjectOverview.localProject)"
+              :can-manage-on-edge="Boolean(activeLocalProjectOverview.edgeName)"
+              @open-code="openLocalCodeTab"
+              @new-thread="startThreadInActiveLocalProject"
+              @manage-edge="openActiveEdgeDetail"
+            />
 
             <button
               v-if="!workbenchVisible"
@@ -3720,14 +3800,6 @@ function isGroupExpanded(key: string): boolean {
           :ui-mock-tabs="openUIMockTabs"
           :subagent-tabs="openSubagentTabs"
         >
-          <template v-if="activeSessionHasEdgeWorkspace && activeSessionID" #changes>
-            <EdgeWorkspaceChangesPane
-              :api="api"
-              :agent="selectedEntry?.agentName || activeAgent"
-              :session-id="activeSessionID"
-              :refresh-token="changesRefreshToken"
-            />
-          </template>
           <template v-if="activeProjectName" #preview>
             <ProjectPreviewPane
               :api="api"
@@ -3737,12 +3809,23 @@ function isGroupExpanded(key: string): boolean {
               @open-tab="selectWorkbenchTab($event as WorkbenchTab)"
             />
           </template>
-          <template v-if="activeProjectName" #code>
+          <template v-if="activeProjectName || (activeSessionHasEdgeWorkspace && activeSessionID)" #code>
             <ProjectCodePane
+              v-if="activeProjectName"
               :api="api"
               :project-name="activeProjectName"
               :active="workbenchVisible && workbenchTab === 'code'"
               :refresh-tick="projectRefreshTick"
+            />
+            <EdgeWorkspaceCodePane
+              v-else-if="activeSessionHasEdgeWorkspace && activeSessionID"
+              :api="api"
+              :agent="selectedEntry?.agentName || activeAgent"
+              :session-id="activeSessionID"
+              :active="workbenchVisible && workbenchTab === 'code'"
+              :refresh-token="changesRefreshToken"
+              :project-title="activeLocalProjectOverview?.displayName"
+              :edge-name="activeLocalProjectOverview?.edgeName"
             />
           </template>
           <template v-if="activeProjectName" #publishing>
@@ -3890,6 +3973,8 @@ function isGroupExpanded(key: string): boolean {
               :tabs="workbench.tabs"
               :active="workbenchTab === 'launcher'"
               :project-name="activeProjectName || undefined"
+              :has-edge-workspace="activeSessionHasEdgeWorkspace"
+              :local-project-name="activeLocalProjectOverview?.displayName"
               :agent-name="activeAgentDisplayName"
               :can-create-side-question="Boolean(activeSessionID && activeAgent)"
               :side-questions="activeThreadSideQuestions.map(entry => ({

@@ -112,7 +112,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // pageSkillTags are the skill tags that page wants, sent as the turn's
 // data.skillTags.
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'open-changes': []; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -1961,35 +1961,6 @@ const edgeFolderCatalog = computed(() => {
 })
 const pendingEdgeWorkspace = ref<EdgeWorkspaceSetting | null>(null)
 const edgeWorkspaceInitializedKey = ref('')
-const activeEdgeWorkspace = computed<EdgeWorkspaceSetting | null>(() => {
-  const raw = (chat.value?.session?.settings as Record<string, unknown> | undefined)?.edgeWorkspace
-  if (!raw || typeof raw !== 'object') return null
-  const ew = raw as Partial<EdgeWorkspaceSetting>
-  if (!ew.primaryFolderId && !ew.folderSetId) return null
-  return {
-    primaryFolderId: ew.primaryFolderId ?? '',
-    ...(Array.isArray(ew.additionalFolderIds) && ew.additionalFolderIds.length ? { additionalFolderIds: ew.additionalFolderIds } : {}),
-    ...(ew.folderSetId ? { folderSetId: ew.folderSetId } : {}),
-    ...(ew.mode === 'direct' || ew.mode === 'worktree' ? { mode: ew.mode } : {}),
-    ...(ew.baseRef ? { baseRef: ew.baseRef } : {}),
-    ...(ew.baseRefs && typeof ew.baseRefs === 'object' ? { baseRefs: ew.baseRefs } : {}),
-    ...(ew.reuseWorkspaceKey ? { reuseWorkspaceKey: ew.reuseWorkspaceKey } : {}),
-    ...(ew.externalWorktreePaths && typeof ew.externalWorktreePaths === 'object' ? { externalWorktreePaths: ew.externalWorktreePaths } : {}),
-    ...(ew.worktreeLabel ? { worktreeLabel: ew.worktreeLabel } : {}),
-  }
-})
-const edgeWorkspaceBadgeLabel = computed(() => {
-  const ew = activeEdgeWorkspace.value
-  if (!ew) return ''
-  const setMatch = ew.folderSetId
-    ? edgeFolderCatalog.value?.projects.find(p => p.kind === 'set' && p.id === ew.folderSetId)
-    : undefined
-  const name = setMatch?.displayName || ew.primaryFolderId || ew.folderSetId
-  const extra = !setMatch && ew.additionalFolderIds?.length ? ` (+${ew.additionalFolderIds.length})` : ''
-  const isExt = Boolean(ew.externalWorktreePaths && Object.keys(ew.externalWorktreePaths).length)
-  const mode = isExt ? 'external' : (ew.mode === 'direct' ? 'direct' : 'worktree')
-  return `${name}${extra} · ${mode}`
-})
 const workspaceLocalProjects = computed(() => {
   revision.value
   return localProjectCatalogForEdges(props.store.edges?.data ?? [])
@@ -2871,16 +2842,6 @@ onBeforeUnmount(() => {
         <TriangleAlert :size="12" :stroke-width="2" aria-hidden="true" />
         <span>{{ blockedHeaderBadge.label }}</span>
       </span>
-      <button
-        v-if="activeEdgeWorkspace && !sideQuestion"
-        type="button"
-        class="k-btn k-btn--ghost agents-edge-ws-badge"
-        data-edge-workspace-badge
-        title="Open local repository changes in Workbench"
-        @click="emit('open-changes')"
-      >
-        <span>{{ edgeWorkspaceBadgeLabel }}</span>
-      </button>
       <div v-if="!sideQuestion || $slots.actions" class="agents-chat-actions agents-detail-actions" role="group" aria-label="Agent workspace actions">
         <ThreadVisibilityControl
           v-if="!sideQuestion && activeSessionKnown"

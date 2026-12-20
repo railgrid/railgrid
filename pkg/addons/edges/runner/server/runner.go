@@ -203,6 +203,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.InputFilesCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.EnrolledFoldersCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.WorkspaceGitCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, runner.WorkspaceFilesCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.FolderCatalogCapability)
 	if adapterSupportsSteer(adapter) {
 		verificationCapabilities = appendUnique(verificationCapabilities, runner.SteerCapability)

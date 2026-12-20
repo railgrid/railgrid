@@ -796,6 +796,60 @@ func (c *Client) FolderGitDiff(ctx context.Context, workspaceKey, folderID, mode
 	return out, nil
 }
 
+// FolderFilesList reads a bounded single-directory listing inside one folder of a session workspace.
+func (c *Client) FolderFilesList(ctx context.Context, workspaceKey, folderID, mode, relPath string) (runner.WorkspaceFileList, error) {
+	if !identifier.MatchString(workspaceKey) || !identifier.MatchString(folderID) {
+		return runner.WorkspaceFileList{}, errors.New("runner client: workspaceKey and folderID must be valid identifiers")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.WorkspaceFileList{}, err
+	}
+	q := url.Values{"folderId": {folderID}}
+	if mode != "" {
+		q.Set("mode", mode)
+	}
+	if relPath != "" {
+		q.Set("path", relPath)
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/folder-workspaces/"+workspaceKey+"/files/list?"+q.Encode(), nil)
+	if err != nil {
+		return runner.WorkspaceFileList{}, err
+	}
+	var out runner.WorkspaceFileList
+	if err := readJSON(resp, &out); err != nil {
+		return runner.WorkspaceFileList{}, err
+	}
+	return out, nil
+}
+
+// FolderFileRead reads a bounded preview of one file inside a folder of a session workspace.
+func (c *Client) FolderFileRead(ctx context.Context, workspaceKey, folderID, mode, relPath string) (runner.WorkspaceFileContent, error) {
+	if !identifier.MatchString(workspaceKey) || !identifier.MatchString(folderID) {
+		return runner.WorkspaceFileContent{}, errors.New("runner client: workspaceKey and folderID must be valid identifiers")
+	}
+	if strings.TrimSpace(relPath) == "" {
+		return runner.WorkspaceFileContent{}, errors.New("runner client: relPath is required")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.WorkspaceFileContent{}, err
+	}
+	q := url.Values{"folderId": {folderID}, "path": {relPath}}
+	if mode != "" {
+		q.Set("mode", mode)
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/folder-workspaces/"+workspaceKey+"/files/read?"+q.Encode(), nil)
+	if err != nil {
+		return runner.WorkspaceFileContent{}, err
+	}
+	var out runner.WorkspaceFileContent
+	if err := readJSON(resp, &out); err != nil {
+		return runner.WorkspaceFileContent{}, err
+	}
+	return out, nil
+}
+
 // DeleteFolderWorkspace removes managed git worktree(s) for workspaceKey on the runner.
 func (c *Client) DeleteFolderWorkspace(ctx context.Context, workspaceKey string) error {
 	if !identifier.MatchString(workspaceKey) {
