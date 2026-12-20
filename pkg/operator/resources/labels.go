@@ -74,6 +74,10 @@ func AddonSelectorLabels(addon *operatorv1alpha1.PlatformAddon) map[string]strin
 	}
 }
 
+// ComponentAddonInit labels an add-on's init Job and its pods. The hub
+// sub-reconciler finds the inits of a Platform's add-ons by it.
+const ComponentAddonInit = "addon-init"
+
 // AddonLabels are the labels of every object of an add-on.
 func AddonLabels(addon *operatorv1alpha1.PlatformAddon) map[string]string {
 	labels := AddonSelectorLabels(addon)

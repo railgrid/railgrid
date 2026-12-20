@@ -73,6 +73,10 @@ type placement struct {
 	hubRunsAt string
 	// hubReplicas is how many pods the hub runs.
 	hubReplicas int32
+	// hubWaiting says what the hub's workload waits for; empty when every
+	// pod of it runs the current template and is ready. The init step
+	// starts no Job until then.
+	hubWaiting string
 	// deployment is the add-on's own server, nil when there is none, and
 	// dedicatedAvailable whether it has every replica ready.
 	deployment         *appsv1.Deployment
@@ -80,7 +84,8 @@ type placement struct {
 }
 
 // observePlacement reads where the add-on is served: the hub's workload and
-// the add-on's Deployment.
+// the add-on's Deployment. The hub's workload is read for an add-on with a
+// server of its own as well: its init waits for the hub like any other.
 func (r *Reconciler) observePlacement(ctx context.Context, p *pass) error {
 	addon, platform := p.addon, p.platform
 	p.placement = placement{
@@ -90,24 +95,28 @@ func (r *Reconciler) observePlacement(ctx context.Context, p *pass) error {
 	}
 
 	key := client.ObjectKey{Namespace: addon.Namespace, Name: resources.HubWorkloadName(platform)}
-	var (
-		template   *corev1.PodTemplateSpec
-		rolledOut  bool
-		hubPresent = true
-	)
+	var template *corev1.PodTemplateSpec
 	if platform.Spec.KCP.Embedded != nil {
 		sts := &appsv1.StatefulSet{}
 		if err := r.client.Get(ctx, key, sts); err != nil {
 			if !apierrors.IsNotFound(err) {
 				return err
 			}
-			hubPresent = false
+			p.placement.hubWaiting = fmt.Sprintf("StatefulSet %s does not exist yet", key.Name)
 		} else {
 			want := ptr.Deref(sts.Spec.Replicas, 1)
 			template, p.placement.hubReplicas = &sts.Spec.Template, want
 			s := sts.Status
-			rolledOut = s.ObservedGeneration >= sts.Generation && s.UpdatedReplicas == want && s.ReadyReplicas >= want &&
-				(s.UpdateRevision == "" || s.CurrentRevision == s.UpdateRevision)
+			switch {
+			case s.ObservedGeneration < sts.Generation:
+				p.placement.hubWaiting = fmt.Sprintf("StatefulSet %s has not been observed at its current generation yet", sts.Name)
+			case s.UpdatedReplicas != want:
+				p.placement.hubWaiting = fmt.Sprintf("StatefulSet %s is rolling out: %d of %d replica(s) are updated", sts.Name, s.UpdatedReplicas, want)
+			case s.UpdateRevision != "" && s.CurrentRevision != s.UpdateRevision:
+				p.placement.hubWaiting = fmt.Sprintf("StatefulSet %s is rolling out: pods of an earlier revision are still there", sts.Name)
+			case s.ReadyReplicas < want:
+				p.placement.hubWaiting = fmt.Sprintf("StatefulSet %s has %d of %d replica(s) ready", sts.Name, s.ReadyReplicas, want)
+			}
 		}
 	} else {
 		deployment := &appsv1.Deployment{}
@@ -115,13 +124,13 @@ func (r *Reconciler) observePlacement(ctx context.Context, p *pass) error {
 			if !apierrors.IsNotFound(err) {
 				return err
 			}
-			hubPresent = false
+			p.placement.hubWaiting = fmt.Sprintf("Deployment %s does not exist yet", key.Name)
 		} else {
 			template, p.placement.hubReplicas = &deployment.Spec.Template, ptr.Deref(deployment.Spec.Replicas, 1)
-			_, _, rolledOut = deploymentAvailable(deployment)
+			_, p.placement.hubWaiting, _ = deploymentAvailable(deployment)
 		}
 	}
-	if hubPresent && rolledOut {
+	if p.placement.hubWaiting == "" {
 		p.placement.hubRunsAt = resources.ParseHostedAddons(template.Annotations[resources.AnnotationHostedAddons])[addon.Name]
 	}
 
