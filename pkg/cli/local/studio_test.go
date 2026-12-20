@@ -69,7 +69,7 @@ func TestAgentsUseTheStudioTools(t *testing.T) {
 		host: consoleHost, apiHost: apiHost, appsDomain: appsDomain,
 		settings: settings{Port: 30443, Version: "local", Addons: []string{"agents"}},
 	}
-	if err := gatewayCertificate(e.caDir, filepath.Join(e.state, "gateway"), []string{consoleHost}); err != nil {
+	if _, err := gatewayCertificate(e.caDir, filepath.Join(e.state, "gateway"), []string{consoleHost}); err != nil {
 		t.Fatal(err)
 	}
 	manifests, err := e.platformManifests()

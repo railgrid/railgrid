@@ -154,14 +154,14 @@ func TestRowsBeforeAndAfter(t *testing.T) {
 // reason changes, and there is no escape sequence.
 func TestProgressNotATerminal(t *testing.T) {
 	var out bytes.Buffer
-	p := newProgress(&out, 20*time.Minute)
+	p := newProgress(&out, "  [5/5] Starting Railgrid", 20*time.Minute)
 	if p.tty {
 		t.Fatal("a buffer counts as a terminal")
 	}
 	addons := []string{"edges", "ai", "agents", "worksuite"}
 
 	p.show(0, rows(nil, addons, true))
-	if got, want := out.String(), "Waiting for railgrid to be ready, up to 20m\n\n"; got != want {
+	if got, want := out.String(), "  [5/5] Starting Railgrid, up to 20m\n\n"; got != want {
 		t.Fatalf("with nothing reported:\n%q\nwant\n%q", got, want)
 	}
 
@@ -212,7 +212,8 @@ func TestProgressNotATerminal(t *testing.T) {
 // what was drawn, and no line is longer than the terminal is wide.
 func TestProgressTerminal(t *testing.T) {
 	var out bytes.Buffer
-	p := &progress{out: &out, wait: 20 * time.Minute, tty: true, width: 60}
+	p := &progress{out: &out, header: "  [5/5] Starting Railgrid", wait: 20 * time.Minute, tty: true, width: 60,
+		said: map[string]string{}, readyAt: map[string]time.Duration{}}
 	rs := rows(startingObjects(t), []string{"edges", "agents"}, false)
 
 	p.show(0, rs)
@@ -220,7 +221,7 @@ func TestProgressTerminal(t *testing.T) {
 	if !strings.HasPrefix(first, "\r\x1b[2K") {
 		t.Errorf("the first block moves the cursor up:\n%q", first)
 	}
-	if !strings.Contains(first, "Waiting for railgrid to be ready, up to 20m (0s so far)") {
+	if !strings.Contains(first, "  [5/5] Starting Railgrid, up to 20m (0s so far)") {
 		t.Errorf("the block lacks its header:\n%q", first)
 	}
 	lines := strings.Count(first, "\n")
@@ -260,9 +261,9 @@ func TestShort(t *testing.T) {
 
 func TestWriteNotReady(t *testing.T) {
 	var out bytes.Buffer
-	writeNotReady(&out, 20*time.Minute, rows(startingObjects(t), []string{"edges", "ai", "agents", "worksuite"}, false), "/state/kubeconfig")
+	writeNotReady(&out, 20*time.Minute, rows(startingObjects(t), []string{"edges", "ai", "agents", "worksuite"}, false), "export KUBECONFIG=/state/kubeconfig")
 	want := `
-railgrid is not ready after 20m. Still waiting for:
+Railgrid did not finish starting within 20m. Still starting:
 
   hub        waiting  RollingOut: Deployment railgrid-hub has 0 of 1 replica(s) ready
   metering   waiting  Blocked: Waiting for HubReady
@@ -270,8 +271,8 @@ railgrid is not ready after 20m. Still waiting for:
   agents     waiting  InitFailed: Job railgrid-addon-agents-init failed: connection refused. It is run again
   worksuite  waiting  RequiredAddonsNotAvailable: The worksuite add-on requires agents: agents is not Available
 
-The operator keeps working on it: ` + "`railgrid local status`" + ` shows where it is.
-To look at the cluster itself:
+It may only need more time: it keeps starting, and ` + "`railgrid local status`" + ` shows how far it is.
+To look at the cluster with kubectl:
 
   export KUBECONFIG=/state/kubeconfig
 
@@ -283,40 +284,40 @@ To look at the cluster itself:
 
 func TestWriteAccess(t *testing.T) {
 	a := access{
-		console: "https://railgrid.127.0.0.1.sslip.io:30443", api: "https://api.127.0.0.1.sslip.io:30443",
-		kubeconfig: "/state/kubeconfig", ca: "/ca/ca.crt",
+		console: "https://railgrid.127.0.0.1.sslip.io:30443/login?switch=1", api: "https://api.127.0.0.1.sslip.io:30443",
+		kubeconfig: "export KUBECONFIG=/state/kubeconfig", cluster: defaultCluster, trusted: true, opened: true,
 	}
-	const block = `  Console      https://railgrid.127.0.0.1.sslip.io:30443/login?switch=1
-  CLI          railgrid login --server https://api.127.0.0.1.sslip.io:30443
-  Cluster      export KUBECONFIG=/state/kubeconfig
+	const want = `  Open      https://railgrid.127.0.0.1.sslip.io:30443/login?switch=1   (opened in your browser)
+  Sign in   automatic, as the local administrator: there is no password
+
+  Status    railgrid local status
+  Stop      railgrid local stop   (frees memory, keeps everything)
+  Delete    railgrid local down
+
+For developers:
+  CLI       railgrid login --server https://api.127.0.0.1.sslip.io:30443
+  kubectl   export KUBECONFIG=/state/kubeconfig
 `
-	const untrusted = block + `  Certificate  signed by a local CA this machine does not trust yet (see below)
+	var out bytes.Buffer
+	writeAccess(&out, a)
+	if got := out.String(); got != want {
+		t.Errorf("trusted: got\n%s\nwant\n%s", got, want)
+	}
 
-Trust the CA before you open the console or log in. Once is enough: it is
-kept for every local railgrid of this machine.
-
-`
-	const trusted = block + "  Certificate  signed by the local CA, which this machine trusts\n"
-
-	for _, tc := range []struct {
-		goos    string
-		trusted bool
-		want    string
-	}{
-		{"darwin", false, untrusted + "  security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db /ca/ca.crt\n"},
-		{"linux", false, untrusted + "  sudo cp /ca/ca.crt /usr/local/share/ca-certificates/railgrid-local.crt && sudo update-ca-certificates\n" +
-			"\nChrome and Firefox keep their own store: import it under their certificate settings.\n"},
-		{"windows", false, untrusted + "  add /ca/ca.crt to the system's trusted root certificates\n"},
-		// Trusted: no step. On Linux the browsers may still refuse it.
-		{"darwin", true, trusted},
-		{"linux", true, trusted + "\nThe CA is /ca/ca.crt.\nChrome and Firefox keep their own store: import it under their certificate settings,\n" +
-			"if they refuse the console's certificate.\n"},
+	// Not trusted, and another cluster: the trust step, and every command
+	// names the cluster.
+	a.trusted, a.opened, a.cluster = false, false, "second"
+	out.Reset()
+	writeAccess(&out, a)
+	got := out.String()
+	for _, line := range []string{
+		"  Open      https://railgrid.127.0.0.1.sslip.io:30443/login?switch=1\n",
+		"  Status    railgrid local status --name second\n",
+		"One more step: this computer does not trust your local Railgrid yet",
+		"  railgrid local trust\n",
 	} {
-		var out bytes.Buffer
-		a.trusted = tc.trusted
-		writeAccess(&out, tc.goos, a)
-		if got := out.String(); got != tc.want {
-			t.Errorf("%s, trusted %v: got\n%s\nwant\n%s", tc.goos, tc.trusted, got, tc.want)
+		if !strings.Contains(got, line) {
+			t.Errorf("untrusted: lacks %q:\n%s", line, got)
 		}
 	}
 }
@@ -328,7 +329,7 @@ func TestCertificateTrusted(t *testing.T) {
 	if certificateTrusted(caDir, dir, consoleHost) {
 		t.Error("a certificate that is not there counts as trusted")
 	}
-	if err := gatewayCertificate(caDir, dir, []string{consoleHost}); err != nil {
+	if _, err := gatewayCertificate(caDir, dir, []string{consoleHost}); err != nil {
 		t.Fatal(err)
 	}
 	if certificateTrusted(caDir, dir, consoleHost) {
@@ -336,21 +337,56 @@ func TestCertificateTrusted(t *testing.T) {
 	}
 }
 
-// The lines of the steps, of a cluster made by this run and of one that was
-// there.
-func TestSteps(t *testing.T) {
+// Off a terminal a step is a line when it starts and one when it is done;
+// on one, a spinner line that ends as the step's mark and its time.
+func TestUISteps(t *testing.T) {
 	var out bytes.Buffer
-	e := &environment{out: &out, cluster: "railgrid-local", settings: settings{Version: "v0.4.15"}, fresh: true}
-	e.headline()
-	e.stepf("gateway", "%s Envoy Gateway", e.installing())
-	e.fresh = false
-	e.stepf("operator", "%s railgrid-operator", e.installing())
-	want := `railgrid v0.4.15 on kind cluster railgrid-local
-
-  gateway   installing Envoy Gateway
-  operator  updating railgrid-operator
+	u := &ui{out: &out, steps: 2}
+	if err := u.step("Checking this computer", func() error {
+		u.note("Docker has 8 CPUs")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	failed := u.step("Creating the local cluster", func() error { return fmt.Errorf("no") })
+	if failed == nil || failed.Error() != "no" {
+		t.Errorf("a failed step returned %v", failed)
+	}
+	want := `  [1/2] Checking this computer
+        Docker has 8 CPUs
+  [1/2] done in 0s
+  [2/2] Creating the local cluster
 `
 	if got := out.String(); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	if len(u.timings) != 2 || u.timings[0].name != "Checking this computer" {
+		t.Errorf("timings = %v", u.timings)
+	}
+
+	out.Reset()
+	tty := &ui{out: &out, tty: true, steps: 1}
+	if err := tty.step("Applying", func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasSuffix(got, "\r\x1b[2K  [1/1] "+mark()+" Applying  0s\n") {
+		t.Errorf("on a terminal the step ends as\n%q", got)
+	}
+}
+
+func mark() string {
+	_, done, _ := glyphs()
+	return done
+}
+
+// A row's time is when it was first seen ready.
+func TestProgressTimings(t *testing.T) {
+	var out bytes.Buffer
+	p := newProgress(&out, "  [1/1] Starting", time.Minute)
+	p.show(time.Second, []row{{name: "hub", state: stateWaiting}})
+	p.show(5*time.Second, []row{{name: "hub", state: stateReady}})
+	p.show(9*time.Second, []row{{name: "hub", state: stateReady}})
+	if got := p.timings(); len(got) != 1 || got[0].took != 5*time.Second {
+		t.Errorf("timings = %v", got)
 	}
 }

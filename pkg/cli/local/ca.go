@@ -32,43 +32,71 @@ import (
 	"time"
 )
 
-// The files of the Gateway's certificate in the state directory. ca.crt is
-// what the browser and the railgrid command line are told to trust.
+// The files of the local CA, in the CA directory, and of the Gateway's
+// serving certificate, in the state directory. ca.crt is what the browser
+// and the railgrid command line are told to trust.
 const (
 	caCertFile  = "ca.crt"
 	caKeyFile   = "ca.key"
 	tlsCertFile = "tls.crt"
 	tlsKeyFile  = "tls.key"
+	// caCommonName names the CA in trust stores, where people look for it.
+	caCommonName = "railgrid local CA"
 )
+
+// renewal says what gatewayCertificate made anew.
+type renewal struct {
+	// ca says the CA was made anew: whatever trusted the old one has to
+	// be told to trust this one.
+	ca bool
+}
+
+// ensureCA makes the CA of caDir when there is none, or none that is good for
+// another month.
+func ensureCA(caDir string) (made bool, err error) {
+	if err := os.MkdirAll(caDir, 0o700); err != nil {
+		return false, err
+	}
+	caCert, _, err := loadCA(caDir)
+	if err != nil || caCert != nil {
+		return false, err
+	}
+	if _, _, err := newCA(caDir); err != nil {
+		return false, err
+	}
+	return true, nil
+}
 
 // gatewayCertificate makes a serving certificate for names in dir, signed by
 // the CA of caDir, which it makes when there is none. A certificate already
-// there is kept while it chains to that CA, is good for another day and
-// covers every name. The CA outlives the clusters (local down keeps it), so
-// that trusting it once is enough.
-func gatewayCertificate(caDir, dir string, names []string) error {
+// there is kept while it chains to that CA, is good for another day, covers
+// every name and has its key. The CA outlives the clusters (local down keeps
+// it), so that trusting it once is enough.
+func gatewayCertificate(caDir, dir string, names []string) (renewal, error) {
+	var r renewal
 	for _, d := range []string{caDir, dir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
-			return err
+			return r, err
 		}
 	}
 	if certificateCovers(caDir, dir, names) {
-		return nil
+		return r, nil
 	}
 
 	caCert, caKey, err := loadCA(caDir)
 	if err != nil {
-		return err
+		return r, err
 	}
 	if caCert == nil {
 		if caCert, caKey, err = newCA(caDir); err != nil {
-			return err
+			return r, err
 		}
+		r.ca = true
 	}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return err
+		return r, err
 	}
 	now := time.Now()
 	template := &x509.Certificate{
@@ -82,12 +110,15 @@ func gatewayCertificate(caDir, dir string, names []string) error {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, caCert, &key.PublicKey, caKey)
 	if err != nil {
-		return err
+		return r, err
 	}
+	// The key first: a certificate whose key is not there yet does not
+	// count (certificateCovers), so a run stopped between the two writes
+	// makes both again.
 	if err := writeKey(filepath.Join(dir, tlsKeyFile), key); err != nil {
-		return err
+		return r, err
 	}
-	return writePEM(filepath.Join(dir, tlsCertFile), "CERTIFICATE", der, 0o644)
+	return r, writePEM(filepath.Join(dir, tlsCertFile), "CERTIFICATE", der, 0o644)
 }
 
 func newCA(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
@@ -98,7 +129,7 @@ func newCA(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	now := time.Now()
 	template := &x509.Certificate{
 		SerialNumber:          serial(),
-		Subject:               pkix.Name{CommonName: "railgrid local CA", Organization: []string{"railgrid local"}},
+		Subject:               pkix.Name{CommonName: caCommonName, Organization: []string{"railgrid local"}},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.AddDate(5, 0, 0),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
@@ -123,54 +154,78 @@ func newCA(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	return cert, key, nil
 }
 
-// loadCA reads the CA of dir; nil when there is none, or it expires within
-// a month.
+// loadCA reads the CA of dir; nil when there is none, when it expires within
+// a month, or when its key is not the certificate's (a run stopped between
+// writing the two).
 func loadCA(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
-	certPEM, err := os.ReadFile(filepath.Join(dir, caCertFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil
-	} else if err != nil {
+	cert, err := readCertificate(filepath.Join(dir, caCertFile))
+	if err != nil || cert == nil {
 		return nil, nil, err
 	}
-	keyPEM, err := os.ReadFile(filepath.Join(dir, caKeyFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil
-	} else if err != nil {
+	key, err := readKey(filepath.Join(dir, caKeyFile))
+	if err != nil || key == nil {
 		return nil, nil, err
 	}
-	certBlock, _ := pem.Decode(certPEM)
-	keyBlock, _ := pem.Decode(keyPEM)
-	if certBlock == nil || keyBlock == nil {
+	if time.Now().AddDate(0, 1, 0).After(cert.NotAfter) || !key.PublicKey.Equal(cert.PublicKey) {
 		return nil, nil, nil
-	}
-	cert, err := x509.ParseCertificate(certBlock.Bytes)
-	if err != nil || time.Now().AddDate(0, 1, 0).After(cert.NotAfter) {
-		return nil, nil, nil //nolint:nilerr // an unusable CA is replaced
-	}
-	key, err := x509.ParseECPrivateKey(keyBlock.Bytes)
-	if err != nil {
-		return nil, nil, nil //nolint:nilerr // an unusable CA is replaced
 	}
 	return cert, key, nil
 }
 
+// readCertificate reads a PEM certificate; nil when the file is not there or
+// does not parse.
+func readCertificate(path string) (*x509.Certificate, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, nil
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, nil //nolint:nilerr // an unusable certificate is replaced
+	}
+	return cert, nil
+}
+
+// readKey reads a PEM EC key; nil when the file is not there or does not
+// parse.
+func readKey(path string) (*ecdsa.PrivateKey, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, nil
+	}
+	key, err := x509.ParseECPrivateKey(block.Bytes)
+	if err != nil {
+		return nil, nil //nolint:nilerr // an unusable key is replaced
+	}
+	return key, nil
+}
+
 // servingCertificate is the CA of caDir and the serving certificate of dir;
-// ok is false when either is missing or does not parse.
+// ok is false when either is missing, does not parse, or the serving
+// certificate's key is not there.
 func servingCertificate(caDir, dir string) (ca, cert *x509.Certificate, ok bool) {
 	ca, _, err := loadCA(caDir)
 	if err != nil || ca == nil {
 		return nil, nil, false
 	}
-	data, err := os.ReadFile(filepath.Join(dir, tlsCertFile))
-	if err != nil {
+	cert, err = readCertificate(filepath.Join(dir, tlsCertFile))
+	if err != nil || cert == nil {
 		return nil, nil, false
 	}
-	block, _ := pem.Decode(data)
-	if block == nil {
-		return nil, nil, false
-	}
-	cert, err = x509.ParseCertificate(block.Bytes)
-	if err != nil {
+	key, err := readKey(filepath.Join(dir, tlsKeyFile))
+	if err != nil || key == nil || !key.PublicKey.Equal(cert.PublicKey) {
 		return nil, nil, false
 	}
 	return ca, cert, true
@@ -216,6 +271,16 @@ func certificateTrusted(caDir, dir, host string) bool {
 	return err == nil
 }
 
+// caTrusted says whether this machine's trust store has the CA of caDir.
+func caTrusted(caDir string) bool {
+	ca, _, err := loadCA(caDir)
+	if err != nil || ca == nil {
+		return false
+	}
+	_, err = ca.Verify(x509.VerifyOptions{})
+	return err == nil
+}
+
 func serial() *big.Int {
 	n, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
 	if err != nil {
@@ -233,5 +298,5 @@ func writeKey(path string, key *ecdsa.PrivateKey) error {
 }
 
 func writePEM(path, typ string, der []byte, mode os.FileMode) error {
-	return os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}), mode)
+	return writeFileAtomic(path, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}), mode)
 }
