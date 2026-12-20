@@ -448,6 +448,16 @@ func prepareFolderWorkspaceWithRollback(ctx context.Context, cfg Config, request
 	meta.External = allExternal
 	receipt.External = allExternal
 
+	metaPath := folderWorkspaceMetaPath(cfg.StateDir, workspaceKey)
+	_, metaStatErr := os.Stat(metaPath)
+	metaExisted := metaStatErr == nil
+	anyFresh := false
+	for _, c := range createdWorktrees {
+		if c.fresh {
+			anyFresh = true
+			break
+		}
+	}
 	if mode == "worktree" {
 		if err := writeFolderWorkspaceMeta(cfg.StateDir, workspaceKey, meta); err != nil {
 			rollbackCreated()
@@ -456,8 +466,8 @@ func prepareFolderWorkspaceWithRollback(ctx context.Context, cfg Config, request
 	}
 	rollbackAll := func() {
 		rollbackCreated()
-		if !reusing && mode == "worktree" && len(createdWorktrees) > 0 {
-			_ = os.Remove(folderWorkspaceMetaPath(cfg.StateDir, workspaceKey))
+		if !reusing && mode == "worktree" && !metaExisted && anyFresh {
+			_ = os.Remove(metaPath)
 		}
 	}
 	return receipt, rollbackAll, nil

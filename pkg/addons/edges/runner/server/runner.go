@@ -556,6 +556,9 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 	if err := r.checkStartRequirementsLocked(request); err != nil {
 		return runner.Receipt{}, err
 	}
+	if _, preparingAttempt := r.preparingAttempts[request.AttemptID]; preparingAttempt {
+		return runner.Receipt{}, protocolError(runner.ErrorBusy, true, fmt.Sprintf("attempt %q is already being prepared", request.AttemptID), nil)
+	}
 	if err := r.reserveResourcesLocked(request.AttemptID, request.Resources); err != nil {
 		return runner.Receipt{}, err
 	}
@@ -579,11 +582,8 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		}
 		_, deleting := r.deletingWorkspaces[wsKey]
 		_, preparing := r.preparingWorkspaces[wsKey]
-		_, preparingAttempt := r.preparingAttempts[request.AttemptID]
 		if wsKey != "" && (r.isWorkspaceBusyLocked(wsKey) || deleting || preparing) {
 			err = protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently busy with an active attempt or deletion", wsKey), nil)
-		} else if preparingAttempt {
-			err = protocolError(runner.ErrorBusy, true, fmt.Sprintf("attempt %q is already being prepared", request.AttemptID), nil)
 		} else {
 			if r.preparingWorkspaces == nil {
 				r.preparingWorkspaces = map[string]struct{}{}
