@@ -174,5 +174,23 @@ func TestGenerativeUITools(t *testing.T) {
 		if readMeta["id"] != "checkout" || readMeta["title"] != "Checkout Flow" || readMeta["placement"] != "workbench" || readMeta["summary"] != "Payment mock" {
 			t.Fatalf("expected read_ui metadata preserved, got %+v", readMeta)
 		}
+
+		// Nested MCP envelope (Codex) redacts arguments.html while preserving envelope metadata.
+		nestedJSON := `{"server":"platform","tool":"render_ui","arguments":{"id":"demo","title":"Demo","html":"<div>secret</div>"}}`
+		redactedNested := RedactRenderUIArguments(nestedJSON)
+		if strings.Contains(redactedNested, "<div>secret</div>") {
+			t.Fatalf("expected nested MCP html redacted, got %s", redactedNested)
+		}
+		var nestedParsed struct {
+			Server    string            `json:"server"`
+			Tool      string            `json:"tool"`
+			Arguments map[string]string `json:"arguments"`
+		}
+		if err := json.Unmarshal([]byte(redactedNested), &nestedParsed); err != nil {
+			t.Fatalf("unmarshal nested redacted args: %v", err)
+		}
+		if nestedParsed.Server != "platform" || nestedParsed.Tool != "render_ui" || nestedParsed.Arguments["id"] != "demo" || nestedParsed.Arguments["title"] != "Demo" {
+			t.Fatalf("expected nested MCP metadata preserved, got %+v", nestedParsed)
+		}
 	})
 }

@@ -817,7 +817,11 @@ func (r *runner) closeStream(ctx context.Context, slot **stream, status assistan
 }
 
 func isToolNamed(callName, target string) bool {
-	return callName == target || strings.HasSuffix(callName, "__"+target) || strings.HasSuffix(callName, ": "+target)
+	return callName == target ||
+		strings.HasSuffix(callName, "__"+target) ||
+		strings.HasSuffix(callName, ": "+target) ||
+		strings.HasSuffix(callName, "/"+target) ||
+		callName == "Run "+target
 }
 
 func redactToolCallArguments(call runtime.ToolCall) string {

@@ -100,11 +100,20 @@ func redactUIHTMLJSON(raw string) string {
 		}
 		return raw
 	}
-	htmlVal, ok := payload["html"].(string)
-	if !ok || strings.TrimSpace(htmlVal) == "" {
+	redacted := false
+	if htmlVal, ok := payload["html"].(string); ok && strings.TrimSpace(htmlVal) != "" {
+		payload["html"] = renderUIRedactedNote
+		redacted = true
+	}
+	if nested, ok := payload["arguments"].(map[string]any); ok {
+		if htmlVal, ok := nested["html"].(string); ok && strings.TrimSpace(htmlVal) != "" {
+			nested["html"] = renderUIRedactedNote
+			redacted = true
+		}
+	}
+	if !redacted {
 		return raw
 	}
-	payload["html"] = renderUIRedactedNote
 	out, err := json.Marshal(payload)
 	if err != nil {
 		return raw

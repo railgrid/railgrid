@@ -452,3 +452,34 @@ func TestGatewayPersistsRenderUIReceipt(t *testing.T) {
 		t.Fatalf("expected EventItemCompleted for %s, got %+v", found.ID, events)
 	}
 }
+
+type failingAppendStore struct {
+	assistantstore.Store
+	err error
+}
+
+func (f failingAppendStore) AppendItem(context.Context, assistant.Item) (assistant.Item, error) {
+	return assistant.Item{}, f.err
+}
+
+func TestGatewayReportsErrorWhenPersistUIReceiptFails(t *testing.T) {
+	ctx := context.Background()
+	c, turns, _, turn := harnessFixture(t)
+	broken := failingAppendStore{Store: turns, err: errors.New("db write failed")}
+	cs := connect(t, workspaceURL(gatewayServer(t, c, broken, uiWorkspace{}, coderIdentity), turn.ID))
+
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: tools.RenderUIName,
+		Arguments: map[string]any{
+			"id":    "counter",
+			"title": "Counter Widget",
+			"html":  "<div>42</div>",
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected RPC error: %v", err)
+	}
+	if !res.IsError || !strings.Contains(resultText(res), "failed to persist UI artifact") {
+		t.Fatalf("expected IsError with persistence failure message, got isError=%v text=%q", res.IsError, resultText(res))
+	}
+}

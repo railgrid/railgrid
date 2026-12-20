@@ -339,6 +339,7 @@ func (g *gateway) call(ctx context.Context, tool tools.Tool, args json.RawMessag
 	if receipt, ok := receipts.Take(call.ID); ok && receipt.UI != nil && g.opts.Turns != nil {
 		if persistErr := g.persistUIReceipt(ctx, call.ID, args, out, receipt.UI); persistErr != nil {
 			klog.V(2).ErrorS(persistErr, "persisting render_ui receipt from harness MCP gateway", "turnID", g.turn.ID, "callID", call.ID)
+			return textResult("render_ui failed to persist UI artifact: "+persistErr.Error(), true)
 		}
 	}
 	return textResult(out, false)

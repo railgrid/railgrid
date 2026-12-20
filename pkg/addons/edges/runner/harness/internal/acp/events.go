@@ -1428,7 +1428,16 @@ func isSyntheticExitCodeOutput(output string, meta map[string]any, rawOutput jso
 	return code != nil && *code != 0 && output == fmt.Sprintf("Command exited with code %d", *code)
 }
 
+const maxToolResultEnvelopeDepth = 4
+
 func extractToolResultEnvelope(raw json.RawMessage) (string, bool) {
+	return extractToolResultEnvelopeDepth(raw, 0)
+}
+
+func extractToolResultEnvelopeDepth(raw json.RawMessage, depth int) (string, bool) {
+	if depth > maxToolResultEnvelopeDepth {
+		return "", false
+	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || len(fields) == 0 {
 		return "", false
@@ -1454,11 +1463,19 @@ func extractToolResultEnvelope(raw json.RawMessage) (string, bool) {
 			}
 		}
 		if allResultKeys {
-			if inner, ok := extractToolResultEnvelope(resultRaw); ok {
+			if inner, ok := extractToolResultEnvelopeDepth(resultRaw, depth+1); ok {
 				return inner, true
 			}
 			if text := extractContentBlockText(resultRaw, 0, false); text != "" {
 				return text, true
+			}
+			if errRaw, hasErr := fields["error"]; hasErr {
+				if inner, ok := extractToolResultEnvelopeDepth(errRaw, depth+1); ok {
+					return inner, true
+				}
+				if text := extractContentBlockText(errRaw, 0, false); text != "" {
+					return text, true
+				}
 			}
 		}
 	}

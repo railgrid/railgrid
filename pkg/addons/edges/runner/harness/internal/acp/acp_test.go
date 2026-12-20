@@ -860,16 +860,19 @@ func TestACPV2ToolCallUpdateFlushesAndCombinesStderr(t *testing.T) {
 }
 
 func TestExtractSchemaQuestionsAndCompanionFiltering(t *testing.T) {
-	// 1. codex-acp schema: oneOf titled choices + synthetic question_0_note companion field.
+	// 1. codex-acp schema: full question in title, short header in description,
+	// synthetic "None of the above" note-field option and question_0_note companion field.
 	codexSchema := json.RawMessage(`{
 		"type": "object",
 		"properties": {
 			"question_0": {
 				"type": "string",
-				"description": "What would you like to get out of this food interview?",
+				"title": "What aspect of poetry would you like to explore?",
+				"description": "Poetry",
 				"oneOf": [
 					{"const": "tastes", "title": "(Recommended) Understand my tastes"},
-					{"const": "dishes", "title": "Find new dishes to try"}
+					{"const": "dishes", "title": "Find new dishes to try"},
+					{"const": "None of the above", "title": "None of the above", "description": "Provide a different answer in the note field."}
 				]
 			},
 			"question_0_note": {
@@ -878,12 +881,37 @@ func TestExtractSchemaQuestionsAndCompanionFiltering(t *testing.T) {
 			}
 		}
 	}`)
-	gotCodex := extractSchemaQuestions(codexSchema, "What would you like to get out of this food interview?")
+	gotCodex := extractSchemaQuestions(codexSchema, "Codex needs your input to continue.")
 	if len(gotCodex) != 1 {
 		t.Fatalf("codex questions = %+v, want 1 (note filtered)", gotCodex)
 	}
+	if gotCodex[0].Prompt != "What aspect of poetry would you like to explore?" {
+		t.Fatalf("codex prompt = %q, want full question from title", gotCodex[0].Prompt)
+	}
 	if len(gotCodex[0].Options) != 2 || gotCodex[0].Options[0].Label != "(Recommended) Understand my tastes" || gotCodex[0].Options[1].Label != "Find new dishes to try" {
 		t.Fatalf("codex options = %+v", gotCodex[0].Options)
+	}
+
+	// Non-string scalar enum/const values must not drop the question.
+	scalarSchema := json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"count": {
+				"description": "How many?",
+				"enum": [1, 2, true]
+			},
+			"flag": {
+				"description": "Choose flag",
+				"oneOf": [{"const": 10}, {"const": false}]
+			}
+		}
+	}`)
+	gotScalar := extractSchemaQuestions(scalarSchema, "")
+	if len(gotScalar) != 2 || len(gotScalar[0].Options) != 3 || gotScalar[0].Options[0].Label != "1" || gotScalar[0].Options[2].Label != "true" {
+		t.Fatalf("scalar enum questions = %+v", gotScalar)
+	}
+	if len(gotScalar[1].Options) != 2 || gotScalar[1].Options[0].Label != "10" || gotScalar[1].Options[1].Label != "false" {
+		t.Fatalf("scalar const questions = %+v", gotScalar[1].Options)
 	}
 
 	// 2. claude-agent-acp single-question schema: prompt in topMessage, oneOf with description, Other filtered out.
@@ -978,6 +1006,15 @@ func TestMCPOutputUnwrapAndToolTitleNormalization(t *testing.T) {
 	got := ExtractToolOutput(json.RawMessage(`{"result":{"content":[{"type":"text","text":"{\"skills\":[]}"}]}}`), nil)
 	if got != `{"skills":[]}` {
 		t.Fatalf("unwrapped MCP output = %q, want %q", got, `{"skills":[]}`)
+	}
+	// Error field surfaced when result is null.
+	if gotErr := ExtractToolOutput(json.RawMessage(`{"result":null,"error":{"message":"tool failed"}}`), nil); gotErr != "tool failed" {
+		t.Fatalf("result=null error envelope = %q, want %q", gotErr, "tool failed")
+	}
+	// Deeply nested result envelopes terminate cleanly under maxToolResultEnvelopeDepth.
+	deep := `{"result":{"result":{"result":{"result":{"result":{"result":{"content":[{"type":"text","text":"deep"}]}}}}}}}`
+	if _, ok := extractToolResultEnvelope(json.RawMessage(deep)); ok {
+		t.Fatalf("expected overly nested result envelope to stop at depth cap")
 	}
 
 	// Multiline heredoc title is normalized to a single bounded line while command stays intact.

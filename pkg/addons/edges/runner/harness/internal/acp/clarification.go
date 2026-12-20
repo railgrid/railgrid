@@ -73,21 +73,38 @@ type elicitationParams struct {
 	} `json:"questions"`
 }
 
+func jsonScalarString(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return s
+	}
+	switch trimmed[0] {
+	case '{', '[':
+		return ""
+	default:
+		return string(trimmed)
+	}
+}
+
 type schemaChoice struct {
-	Const       string `json:"const"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
+	Const       json.RawMessage `json:"const"`
+	Title       string          `json:"title"`
+	Description string          `json:"description"`
 }
 
 type schemaProperty struct {
-	Type        string          `json:"type"`
-	Title       string          `json:"title"`
-	Description string          `json:"description"`
-	Enum        []string        `json:"enum"`
-	EnumNames   []string        `json:"enumNames"`
-	OneOf       []schemaChoice  `json:"oneOf"`
-	AnyOf       []schemaChoice  `json:"anyOf"`
-	Items       *schemaProperty `json:"items"`
+	Type        string            `json:"type"`
+	Title       string            `json:"title"`
+	Description string            `json:"description"`
+	Enum        []json.RawMessage `json:"enum"`
+	EnumNames   []string          `json:"enumNames"`
+	OneOf       []schemaChoice    `json:"oneOf"`
+	AnyOf       []schemaChoice    `json:"anyOf"`
+	Items       *schemaProperty   `json:"items"`
 }
 
 type orderedSchemaEntry struct {
@@ -134,25 +151,29 @@ func optionsFromChoices(choices []schemaChoice) []harness.QuestionOption {
 	}
 	out := make([]harness.QuestionOption, 0, len(choices))
 	for _, ch := range choices {
-		label := strings.TrimSpace(FirstNonEmpty(ch.Title, ch.Const))
+		label := strings.TrimSpace(FirstNonEmpty(ch.Title, jsonScalarString(ch.Const)))
+		desc := strings.TrimSpace(ch.Description)
 		if label == "" {
+			continue
+		}
+		if strings.EqualFold(label, "None of the above") && strings.Contains(strings.ToLower(desc), "note field") {
 			continue
 		}
 		out = append(out, harness.QuestionOption{
 			Label:       label,
-			Description: strings.TrimSpace(ch.Description),
+			Description: desc,
 		})
 	}
 	return out
 }
 
-func optionsFromEnum(values, names []string) []harness.QuestionOption {
+func optionsFromEnum(values []json.RawMessage, names []string) []harness.QuestionOption {
 	if len(values) == 0 {
 		return nil
 	}
 	out := make([]harness.QuestionOption, 0, len(values))
 	for i, val := range values {
-		label := val
+		label := jsonScalarString(val)
 		if i < len(names) && strings.TrimSpace(names[i]) != "" {
 			label = names[i]
 		}
@@ -197,7 +218,7 @@ func isCompanionNoteField(id string, prop schemaProperty, choiceIDs map[string]b
 		}
 	}
 	return strings.EqualFold(strings.TrimSpace(prop.Title), "Other") &&
-		strings.HasPrefix(strings.TrimSpace(prop.Description), "Type your own answer")
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(prop.Description)), "type your own answer")
 }
 
 func isAllDigits(s string) bool {
@@ -217,6 +238,22 @@ func isGenericElicitationMessage(msg string) bool {
 		low == "codex needs your input to continue." ||
 		low == "please answer the following questions." ||
 		strings.HasSuffix(low, "requested user input")
+}
+
+func selectPropertyPrompt(prop schemaProperty, top string, single bool, id string) string {
+	title := strings.TrimSpace(prop.Title)
+	desc := strings.TrimSpace(prop.Description)
+	top = strings.TrimSpace(top)
+	if single && !isGenericElicitationMessage(top) && desc == "" {
+		return top
+	}
+	if title != "" && desc != "" {
+		if strings.HasSuffix(title, "?") || (len(title) > len(desc) && !strings.HasSuffix(desc, "?")) {
+			return title
+		}
+		return desc
+	}
+	return FirstNonEmpty(desc, title, top, id)
 }
 
 func extractSchemaQuestions(raw json.RawMessage, topMessage string) []harness.Question {
@@ -257,12 +294,7 @@ func extractSchemaQuestions(raw json.RawMessage, topMessage string) []harness.Qu
 	out := make([]harness.Question, 0, len(kept))
 	for _, entry := range kept {
 		prop := entry.prop
-		var prompt string
-		if single && !isGenericElicitationMessage(top) && strings.TrimSpace(prop.Description) == "" {
-			prompt = top
-		} else {
-			prompt = FirstNonEmpty(prop.Description, prop.Title, top, entry.id)
-		}
+		prompt := selectPropertyPrompt(prop, top, single, entry.id)
 		out = append(out, harness.Question{
 			ID:      entry.id,
 			Prompt:  prompt,

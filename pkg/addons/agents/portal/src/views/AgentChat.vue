@@ -1871,7 +1871,7 @@ const selectedComposerSkills = computed<AgentKitSkill[]>(() => {
   })
 })
 
-watch([() => props.name, skillCatalogAgent, skillCatalog, skillsAvailable, harnessBacked, contentParts], () => {
+watch([() => props.name, skillCatalogAgent, skillCatalog, skillsAvailable, contentParts], () => {
   if (draftLoading || sending.value) return
   const ids = draftSkillIDs(contentParts.value)
   if (!ids.length) return
