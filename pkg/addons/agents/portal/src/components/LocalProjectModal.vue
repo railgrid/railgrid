@@ -153,7 +153,7 @@ async function save() {
   const dirsSnapshot = dirs.value.map(d => ({ ...d }))
   const projectNameSnapshot = projectName.value.trim()
   const editingSnapshot = props.editingProject
-  const existingSpecIDs = new Set(props.catalog.allSpecFolders.map(f => f.id))
+  const existingSpecPathByID = new Map(props.catalog.allSpecFolders.map(f => [f.id, normalizePath(f.path)]))
   if (dirsSnapshot[0]?.isGitRepo === false && !dirsSnapshot.every(d => d.isGitRepo === false || d.allowDirect)) {
     formError.value = 'Non-git primary projects require "Allow direct checkout editing" on every member folder.'
     saving.value = false
@@ -180,8 +180,9 @@ async function save() {
         const id = d.id.trim()
         const normPath = normalizePath(d.path)
         const idx = nextFolders.findIndex(f => f.id === id)
-        if (idx >= 0 && normalizePath(nextFolders[idx].path) !== normPath && !existingSpecIDs.has(id)) {
-          const conflict = new Error(`Folder ID "${id}" was created elsewhere for a different path. Close and reopen to reload.`) as Error & { status?: number }
+        const prevSpecPath = existingSpecPathByID.get(id)
+        if (idx >= 0 && normalizePath(nextFolders[idx].path) !== (prevSpecPath ?? normPath)) {
+          const conflict = new Error(`Folder ID "${id}" was modified elsewhere for a different path. Close and reopen to reload.`) as Error & { status?: number }
           conflict.status = 409
           throw conflict
         }
@@ -261,10 +262,14 @@ async function save() {
     emit('created', createdSetting)
     emit('close')
   } catch (e) {
-    const status = (e as { status?: number } | null)?.status
-    formError.value = status === 409
-      ? 'This edge was modified elsewhere. Close and reopen to reload, then try again.'
-      : (e instanceof Error ? e.message : 'Could not save project.')
+    const err = e as (Error & { status?: number; name?: string }) | null
+    if (err?.status === 409) {
+      formError.value = err.name === 'Error' && err.message && err.message.includes('Close and reopen')
+        ? err.message
+        : 'This edge was modified elsewhere. Close and reopen to reload, then try again.'
+    } else {
+      formError.value = e instanceof Error ? e.message : 'Could not save project.'
+    }
   } finally {
     saving.value = false
   }

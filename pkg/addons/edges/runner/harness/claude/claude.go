@@ -366,6 +366,9 @@ func (a *Adapter) fallbackHostAuthState(sig string) string {
 		a.hostAuthCacheState = ""
 		a.hostAuthCacheSig = ""
 		a.hostAuthCacheAt = time.Time{}
+		a.hostAuthCacheModels = nil
+		a.hostAuthCacheModelsSig = ""
+		a.hostAuthCacheModelsAt = time.Time{}
 	}
 	a.hostAuthMu.Unlock()
 	if cached != "" {
@@ -379,7 +382,7 @@ func (a *Adapter) fallbackHostAuthState(sig string) string {
 func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	sig := hostAuthFileSignature(a.cfg.Home)
 	a.hostAuthMu.Lock()
-	if a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && len(a.hostAuthCacheModels) > 0 {
+	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && len(a.hostAuthCacheModels) > 0 {
 		cached := harness.CloneModels(a.hostAuthCacheModels)
 		a.hostAuthMu.Unlock()
 		return cached, nil
@@ -396,7 +399,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 		// Re-check cache after acquiring the lock (double-checked locking).
 		sig = hostAuthFileSignature(a.cfg.Home)
 		a.hostAuthMu.Lock()
-		if a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && len(a.hostAuthCacheModels) > 0 {
+		if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && len(a.hostAuthCacheModels) > 0 {
 			cached := harness.CloneModels(a.hostAuthCacheModels)
 			a.hostAuthMu.Unlock()
 			return cached, nil

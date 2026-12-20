@@ -193,12 +193,17 @@ func isPathWithinOrEqual(path, root string) bool {
 }
 
 func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.StartRequest) (*runner.FolderWorkspaceReceipt, error) {
+	receipt, _, err := prepareFolderWorkspaceWithRollback(ctx, cfg, request)
+	return receipt, err
+}
+
+func prepareFolderWorkspaceWithRollback(ctx context.Context, cfg Config, request runner.StartRequest) (*runner.FolderWorkspaceReceipt, func(), error) {
 	req := request.FolderWorkspace
 	if req == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err := validateFolderWorkspaceRequest(req); err != nil {
-		return nil, protocolError(runner.ErrorInvalidRequest, false, err.Error(), nil)
+		return nil, nil, protocolError(runner.ErrorInvalidRequest, false, err.Error(), nil)
 	}
 	workspaceKey := strings.TrimSpace(req.ReuseWorkspaceKey)
 	if workspaceKey == "" {
@@ -209,7 +214,7 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 	}
 	primaryEnrolled, ok := cfg.findEnrolledFolder(strings.TrimSpace(req.PrimaryFolderID))
 	if !ok {
-		return nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("folder %q is not enrolled on this runner", req.PrimaryFolderID), nil)
+		return nil, nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("folder %q is not enrolled on this runner", req.PrimaryFolderID), nil)
 	}
 	mode := strings.TrimSpace(req.Mode)
 	if mode == "" {
@@ -221,7 +226,7 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 
 	hasExternal := len(req.ExternalWorktreePaths) > 0
 	if mode == "direct" && hasExternal {
-		return nil, protocolError(runner.ErrorInvalidRequest, false, "mode direct cannot be combined with externalWorktreePaths", nil)
+		return nil, nil, protocolError(runner.ErrorInvalidRequest, false, "mode direct cannot be combined with externalWorktreePaths", nil)
 	}
 
 	// Re-verify enrolled paths resolve cleanly and match canonical enrollment (TOCTOU symlink defense).
@@ -230,36 +235,36 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 	for _, addID := range req.AdditionalFolderIDs {
 		ef, found := cfg.findEnrolledFolder(strings.TrimSpace(addID))
 		if !found {
-			return nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("additional folder %q is not enrolled on this runner", addID), nil)
+			return nil, nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("additional folder %q is not enrolled on this runner", addID), nil)
 		}
 		allEnrolled = append(allEnrolled, ef)
 		selectedIDs[ef.ID] = struct{}{}
 	}
 	for fid := range req.ExternalWorktreePaths {
 		if _, ok := selectedIDs[fid]; !ok {
-			return nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("externalWorktreePaths references unselected folder %q", fid), nil)
+			return nil, nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("externalWorktreePaths references unselected folder %q", fid), nil)
 		}
 	}
 	for _, ef := range allEnrolled {
 		resolved, err := filepath.EvalSymlinks(ef.Path)
 		if err != nil {
-			return nil, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("enrolled folder %q is inaccessible: %v", ef.ID, err), nil)
+			return nil, nil, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("enrolled folder %q is inaccessible: %v", ef.ID, err), nil)
 		}
 		cleanExpected := filepath.Clean(ef.Path)
 		if resolved != cleanExpected {
-			return nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("enrolled folder %q path changed via symlink", ef.ID), nil)
+			return nil, nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("enrolled folder %q path changed via symlink", ef.ID), nil)
 		}
 		info, err := os.Stat(resolved)
 		if err != nil || !info.IsDir() {
-			return nil, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("enrolled folder %q is not a directory", ef.ID), nil)
+			return nil, nil, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("enrolled folder %q is not a directory", ef.ID), nil)
 		}
 		extPathRaw := strings.TrimSpace(req.ExternalWorktreePaths[ef.ID])
 		if mode == "direct" && extPathRaw == "" && !ef.AllowDirect {
-			return nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("folder %q does not allow direct in-place mode (allowDirect is false)", ef.ID), nil)
+			return nil, nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("folder %q does not allow direct in-place mode (allowDirect is false)", ef.ID), nil)
 		}
 	}
 	if mode == "worktree" && strings.TrimSpace(req.ExternalWorktreePaths[primaryEnrolled.ID]) == "" && !primaryEnrolled.IsGitRepo {
-		return nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("folder %q is not a git repository; worktree mode requires git", primaryEnrolled.ID), nil)
+		return nil, nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("folder %q is not a git repository; worktree mode requires git", primaryEnrolled.ID), nil)
 	}
 
 	meta := folderWorkspaceMeta{
@@ -283,20 +288,22 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 	allExternal := true
 	reusing := strings.TrimSpace(req.ReuseWorkspaceKey) != ""
 	var createdWorktrees []struct {
-		ef     EnrolledFolder
-		wtDir  string
-		branch string
-		fresh  bool
+		ef            EnrolledFolder
+		wtDir         string
+		branch        string
+		fresh         bool
+		branchCreated bool
 	}
 	rollbackCreated := func() {
+		rbCtx := context.WithoutCancel(ctx)
 		for _, c := range createdWorktrees {
 			if !c.fresh {
 				continue
 			}
-			_, _ = runFolderGit(ctx, c.ef.Path, "worktree", "remove", "--force", c.wtDir)
-			_, _ = runFolderGit(ctx, c.ef.Path, "worktree", "prune")
-			if c.branch != "" && c.branch == branchName {
-				_, _ = runFolderGit(ctx, c.ef.Path, "branch", "-D", c.branch)
+			_, _ = runFolderGit(rbCtx, c.ef.Path, "worktree", "remove", "--force", c.wtDir)
+			_, _ = runFolderGit(rbCtx, c.ef.Path, "worktree", "prune")
+			if c.branchCreated && c.branch != "" && c.branch == branchName {
+				_, _ = runFolderGit(rbCtx, c.ef.Path, "branch", "-D", c.branch)
 			}
 		}
 		if len(createdWorktrees) > 0 {
@@ -318,34 +325,34 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 		if extPathRaw != "" {
 			if !ef.IsGitRepo {
 				rollbackCreated()
-				return nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("folder %q is not a git repository and cannot attach an external worktree", ef.ID), nil)
+				return nil, nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("folder %q is not a git repository and cannot attach an external worktree", ef.ID), nil)
 			}
 			resolvedExt, rErr := filepath.EvalSymlinks(extPathRaw)
 			if rErr != nil {
 				rollbackCreated()
-				return nil, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("external worktree path for %q is inaccessible: %v", ef.ID, rErr), nil)
+				return nil, nil, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("external worktree path for %q is inaccessible: %v", ef.ID, rErr), nil)
 			}
 			if IsBlockedHostPath(resolvedExt) {
 				rollbackCreated()
-				return nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree path for %q is a system or sensitive directory", ef.ID), nil)
+				return nil, nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree path for %q is a system or sensitive directory", ef.ID), nil)
 			}
 			if resolvedExt == filepath.Clean(ef.Path) {
 				rollbackCreated()
-				return nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree path for %q cannot be the main repository checkout", ef.ID), nil)
+				return nil, nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree path for %q cannot be the main repository checkout", ef.ID), nil)
 			}
 			if isPathWithinOrEqual(resolvedExt, managedRoot) {
 				rollbackCreated()
-				return nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree path for %q cannot reference a runner-managed worktree", ef.ID), nil)
+				return nil, nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree path for %q cannot reference a runner-managed worktree", ef.ID), nil)
 			}
 			info, stErr := os.Stat(resolvedExt)
 			if stErr != nil || !info.IsDir() {
 				rollbackCreated()
-				return nil, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("external worktree path for %q is not a directory", ef.ID), nil)
+				return nil, nil, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("external worktree path for %q is not a directory", ef.ID), nil)
 			}
 			wtEntries, listErr := listGitWorktrees(ctx, ef.Path)
 			if listErr != nil {
 				rollbackCreated()
-				return nil, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("could not verify external worktree for %q: %v", ef.ID, listErr), nil)
+				return nil, nil, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("could not verify external worktree for %q: %v", ef.ID, listErr), nil)
 			}
 			matchedWT := false
 			for _, wt := range wtEntries {
@@ -360,7 +367,7 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 			}
 			if !matchedWT {
 				rollbackCreated()
-				return nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("path %q is not a registered external git worktree of %q", resolvedExt, ef.ID), nil)
+				return nil, nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("path %q is not a registered external git worktree of %q", resolvedExt, ef.ID), nil)
 			}
 			workdir = resolvedExt
 			folderExternal = true
@@ -372,13 +379,13 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 					folderMode = "direct"
 				} else {
 					rollbackCreated()
-					return nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("additional folder %q is not a git repository and does not allow direct mode", ef.ID), nil)
+					return nil, nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("additional folder %q is not a git repository and does not allow direct mode", ef.ID), nil)
 				}
 			}
 			if folderMode == "direct" {
 				if !ef.AllowDirect {
 					rollbackCreated()
-					return nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("folder %q does not allow direct in-place mode (allowDirect is false)", ef.ID), nil)
+					return nil, nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("folder %q does not allow direct in-place mode (allowDirect is false)", ef.ID), nil)
 				}
 				workdir = filepath.Clean(ef.Path)
 				if ef.IsGitRepo {
@@ -395,18 +402,19 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 						}
 					}
 				}
-				var fresh bool
-				workdir, branch, baseCommit, fresh, err = ensureManagedGitWorktree(ctx, cfg.StateDir, workspaceKey, ef, branchName, useBaseRef, reusing)
+				var fresh, branchCreated bool
+				workdir, branch, baseCommit, fresh, branchCreated, err = ensureManagedGitWorktree(ctx, cfg.StateDir, workspaceKey, ef, branchName, useBaseRef, reusing)
 				if err != nil {
 					rollbackCreated()
-					return nil, err
+					return nil, nil, err
 				}
 				createdWorktrees = append(createdWorktrees, struct {
-					ef     EnrolledFolder
-					wtDir  string
-					branch string
-					fresh  bool
-				}{ef: ef, wtDir: workdir, branch: branch, fresh: fresh})
+					ef            EnrolledFolder
+					wtDir         string
+					branch        string
+					fresh         bool
+					branchCreated bool
+				}{ef: ef, wtDir: workdir, branch: branch, fresh: fresh, branchCreated: branchCreated})
 			}
 		}
 		if !folderExternal {
@@ -443,26 +451,32 @@ func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.Star
 	if mode == "worktree" {
 		if err := writeFolderWorkspaceMeta(cfg.StateDir, workspaceKey, meta); err != nil {
 			rollbackCreated()
-			return nil, protocolError(runner.ErrorUnavailable, true, "persist folder workspace metadata: "+err.Error(), nil)
+			return nil, nil, protocolError(runner.ErrorUnavailable, true, "persist folder workspace metadata: "+err.Error(), nil)
 		}
 	}
-	return receipt, nil
+	rollbackAll := func() {
+		rollbackCreated()
+		if !reusing && mode == "worktree" && len(createdWorktrees) > 0 {
+			_ = os.Remove(folderWorkspaceMetaPath(cfg.StateDir, workspaceKey))
+		}
+	}
+	return receipt, rollbackAll, nil
 }
 
-func ensureManagedGitWorktree(ctx context.Context, stateDir, workspaceKey string, ef EnrolledFolder, branchName, baseRef string, reusing bool) (workdir, branch, baseCommit string, fresh bool, err error) {
+func ensureManagedGitWorktree(ctx context.Context, stateDir, workspaceKey string, ef EnrolledFolder, branchName, baseRef string, reusing bool) (workdir, branch, baseCommit string, fresh, branchCreated bool, err error) {
 	wtBase := folderWorkspaceBaseDir(stateDir, workspaceKey)
 	if err := os.MkdirAll(wtBase, 0o700); err != nil {
-		return "", "", "", false, fmt.Errorf("create folder worktree base: %w", err)
+		return "", "", "", false, false, fmt.Errorf("create folder worktree base: %w", err)
 	}
 	wtDir := filepath.Join(wtBase, ef.ID)
 	if err := verifyTaskPath(stateDir, wtDir); err != nil {
-		return "", "", "", false, err
+		return "", "", "", false, false, err
 	}
 
 	// Reuse existing worktree for this session if it already belongs to the enrolled repo.
 	if info, statErr := os.Lstat(wtDir); statErr == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return "", "", "", false, fmt.Errorf("worktree path %s is not a directory", wtDir)
+			return "", "", "", false, false, fmt.Errorf("worktree path %s is not a directory", wtDir)
 		}
 		repoCommon, err1 := runFolderGit(ctx, ef.Path, "rev-parse", "--path-format=absolute", "--git-common-dir")
 		wtCommon, err2 := runFolderGit(ctx, wtDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -478,11 +492,11 @@ func ensureManagedGitWorktree(ctx context.Context, stateDir, workspaceKey string
 					}
 				}
 			}
-			return wtDir, curBranch, baseCommit, false, nil
+			return wtDir, curBranch, baseCommit, false, false, nil
 		}
-		return "", "", "", false, fmt.Errorf("existing directory at %s does not belong to enrolled repository %q", wtDir, ef.ID)
+		return "", "", "", false, false, fmt.Errorf("existing directory at %s does not belong to enrolled repository %q", wtDir, ef.ID)
 	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return "", "", "", false, fmt.Errorf("inspect worktree path: %w", statErr)
+		return "", "", "", false, false, fmt.Errorf("inspect worktree path: %w", statErr)
 	}
 
 	// Prune stale registrations before creating.
@@ -490,7 +504,7 @@ func ensureManagedGitWorktree(ctx context.Context, stateDir, workspaceKey string
 
 	resolvedCommit, err := runFolderGit(ctx, ef.Path, "rev-parse", "--verify", baseRef+"^{commit}")
 	if err != nil {
-		return "", "", "", false, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("base ref %q not found in %q", baseRef, ef.ID), nil)
+		return "", "", "", false, false, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("base ref %q not found in %q", baseRef, ef.ID), nil)
 	}
 	baseCommit = strings.TrimSpace(resolvedCommit)
 
@@ -498,25 +512,28 @@ func ensureManagedGitWorktree(ctx context.Context, stateDir, workspaceKey string
 	_, branchErr := runFolderGit(ctx, ef.Path, "show-ref", "--verify", "--quiet", "refs/heads/"+branchName)
 	var addOut string
 	if branchErr != nil {
+		branchCreated = true
 		addOut, err = runFolderGit(ctx, ef.Path, "worktree", "add", "-b", branchName, wtDir, baseCommit)
 	} else if !reusing {
 		// Reset stale branch ref from a previously deleted workspace with the same key.
+		branchCreated = true
 		addOut, err = runFolderGit(ctx, ef.Path, "worktree", "add", "-B", branchName, wtDir, baseCommit)
 	} else {
+		branchCreated = false
 		addOut, err = runFolderGit(ctx, ef.Path, "worktree", "add", wtDir, branchName)
 	}
 	if err != nil {
-		return "", "", "", false, fmt.Errorf("git worktree add failed for %q (branch %s): %w: %s", ef.ID, branchName, err, strings.TrimSpace(addOut))
+		return "", "", "", false, false, fmt.Errorf("git worktree add failed for %q (branch %s): %w: %s", ef.ID, branchName, err, strings.TrimSpace(addOut))
 	}
 	if err := verifyTaskPath(stateDir, wtDir); err != nil {
-		_, _ = runFolderGit(ctx, ef.Path, "worktree", "remove", "--force", wtDir)
-		return "", "", "", false, err
+		_, _ = runFolderGit(context.WithoutCancel(ctx), ef.Path, "worktree", "remove", "--force", wtDir)
+		return "", "", "", false, false, err
 	}
 	curBranch, _ := currentGitHead(ctx, wtDir)
 	if curBranch == "" {
 		curBranch = branchName
 	}
-	return wtDir, curBranch, baseCommit, true, nil
+	return wtDir, curBranch, baseCommit, true, branchCreated, nil
 }
 
 func writeFolderWorkspaceMeta(stateDir, workspaceKey string, meta folderWorkspaceMeta) error {
