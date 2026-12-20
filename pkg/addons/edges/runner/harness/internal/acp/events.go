@@ -1235,7 +1235,9 @@ func (s *RunState) AuthResult(err error) harness.Result {
 		blocker = s.HostAuthHint
 	}
 	if err != nil {
-		blocker = blocker + ": " + err.Error()
+		if msg := strings.TrimSpace(err.Error()); msg != "" {
+			blocker = blocker + ": " + msg
+		}
 	}
 	_ = s.EmitEvent(harness.Event{
 		Type:      "auth_failure",

@@ -153,6 +153,8 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
+	hostHomeLockOnce sync.Once
+	hostHomeLock     *acp.HostHomeLock
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -160,6 +162,19 @@ type Adapter struct {
 	hostAuthCacheModels    []harness.Model
 	hostAuthCacheModelsSig string
 	hostAuthCacheModelsAt  time.Time
+}
+
+func (a *Adapter) ensureHostHomeLock() *acp.HostHomeLock {
+	a.hostHomeLockOnce.Do(func() {
+		if a.hostHomeLock == nil {
+			a.hostHomeLock = &acp.HostHomeLock{}
+		}
+	})
+	return a.hostHomeLock
+}
+
+func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
+	return a.ensureHostHomeLock().Acquire(ctx)
 }
 
 var (
@@ -183,7 +198,7 @@ func New(cfg Config) harness.Adapter {
 		cfg.CLIBinary = harness.ResolveBinary(trimmed)
 	}
 	cfg.ExpectedVersion = strings.TrimSpace(cfg.ExpectedVersion)
-	return &Adapter{cfg: cfg}
+	return &Adapter{cfg: cfg, hostHomeLock: &acp.HostHomeLock{}}
 }
 
 // RecoverProcessCleanup retries cleanup of a previously saved systemd scope.
@@ -229,6 +244,11 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	}
 	homeForProbe := probeHome
 	if a.cfg.AllowHostAuth {
+		releaseHostHome, lockErr := a.acquireHostHome(ctx)
+		if lockErr != nil {
+			return info, lockErr
+		}
+		defer releaseHostHome()
 		homeForProbe = a.cfg.Home
 	}
 	env := a.baseEnv(homeForProbe, "")
@@ -295,6 +315,22 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	}
 	a.hostAuthMu.Unlock()
 
+	releaseHostHome, lockErr := a.acquireHostHome(ctx)
+	if lockErr != nil {
+		return a.fallbackHostAuthState(sig)
+	}
+	defer releaseHostHome()
+
+	// Re-check cache after acquiring the lock (double-checked locking).
+	sig = hostAuthFileSignature(a.cfg.Home)
+	a.hostAuthMu.Lock()
+	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
+		cached := a.hostAuthCacheState
+		a.hostAuthMu.Unlock()
+		return cached
+	}
+	a.hostAuthMu.Unlock()
+
 	state, definitive := "", false
 	if err := a.ensureHome(a.cfg.Home); err == nil {
 		probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
@@ -312,12 +348,13 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	}
 
 	if definitive && ctx.Err() == nil {
+		sigAfter := hostAuthFileSignature(a.cfg.Home)
 		a.hostAuthMu.Lock()
 		prevSig := a.hostAuthCacheSig
 		a.hostAuthCacheState = state
-		a.hostAuthCacheSig = sig
+		a.hostAuthCacheSig = sigAfter
 		a.hostAuthCacheAt = time.Now()
-		if state != hostAuthReady || sig != prevSig {
+		if state != hostAuthReady || sigAfter != prevSig {
 			a.hostAuthCacheModels = nil
 			a.hostAuthCacheModelsSig = ""
 			a.hostAuthCacheModelsAt = time.Time{}
@@ -325,6 +362,10 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 		a.hostAuthMu.Unlock()
 		return state
 	}
+	return a.fallbackHostAuthState(sig)
+}
+
+func (a *Adapter) fallbackHostAuthState(sig string) string {
 	a.hostAuthMu.Lock()
 	cached := ""
 	if a.hostAuthCacheSig == sig {
@@ -351,6 +392,24 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 		return cached, nil
 	}
 	a.hostAuthMu.Unlock()
+
+	if a.cfg.AllowHostAuth {
+		releaseHostHome, lockErr := a.acquireHostHome(ctx)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+		defer releaseHostHome()
+
+		// Re-check cache after acquiring the lock (double-checked locking).
+		sig = hostAuthFileSignature(a.cfg.Home)
+		a.hostAuthMu.Lock()
+		if a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && len(a.hostAuthCacheModels) > 0 {
+			cached := harness.CloneModels(a.hostAuthCacheModels)
+			a.hostAuthMu.Unlock()
+			return cached, nil
+		}
+		a.hostAuthMu.Unlock()
+	}
 
 	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
 	if err := a.ensureHome(probeHome); err != nil {
@@ -479,7 +538,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err != nil {
 		return result, err
 	}
-	local := Adapter{cfg: a.cfg}
+	local := Adapter{cfg: a.cfg, hostHomeLock: a.ensureHostHomeLock()}
 	if policy != nil && policy.SandboxWorkspaceWrite != nil {
 		local.cfg.networkAccess = policy.SandboxWorkspaceWrite.NetworkAccess
 	}
@@ -539,6 +598,18 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		env = append(env, "INITIAL_AGENT_MODE="+mode)
 	}
 
+	releaseHostHome := func() {}
+	if launch.Credential.Kind == harness.CredentialCodexHost {
+		var lockErr error
+		releaseHostHome, lockErr = a.acquireHostHome(ctx)
+		if lockErr != nil {
+			if ctx.Err() != nil {
+				return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
+			}
+			return result, lockErr
+		}
+		defer releaseHostHome()
+	}
 	procHandle, err := a.startServer(ctx, launch.Workdir, env, launch.RegisterProcessScope)
 	if err != nil {
 		if ctx.Err() != nil && !errors.Is(err, harness.ErrProcessCleanupUnconfirmed) {
@@ -620,6 +691,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return state.ErrorResult(fmt.Errorf("codex ACP session response referenced foreign session %q", responseSessionID)), nil
 	}
 	state.SessionID = responseSessionID
+	releaseHostHome()
 
 	if err := state.EmitEvent(harness.Event{
 		Type:      "session",
