@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -115,7 +116,7 @@ func TestPlatformManifests(t *testing.T) {
 	e := &environment{
 		state: t.TempDir(), caDir: t.TempDir(),
 		host: consoleHost, apiHost: apiHost, appsDomain: appsDomain,
-		settings: settings{Port: 30443, Version: "local", Addons: []string{"edges", "infrastructure", "agents"}},
+		settings: settings{Port: 30443, Version: "local", Addons: []string{"edges", "infrastructure", "agents", "worksuite"}},
 	}
 	if err := gatewayCertificate(e.caDir, filepath.Join(e.state, "gateway"), []string{consoleHost}); err != nil {
 		t.Fatal(err)
@@ -146,10 +147,25 @@ func TestPlatformManifests(t *testing.T) {
 			if spec["version"] != "local" {
 				t.Errorf("Platform version = %v", spec["version"])
 			}
+			// Signing in asks nothing: Dex's mock connector alone, and
+			// the person it signs in as the platform's manager.
+			identity, _ := spec["identity"].(map[string]any)
+			dex, _ := identity["dex"].(map[string]any)
+			connectors, _ := dex["connectors"].([]any)
+			if len(connectors) != 1 {
+				t.Fatalf("Platform Dex connectors = %v, want the mock one alone", dex["connectors"])
+			}
+			if connector, _ := connectors[0].(map[string]any); connector["type"] != "mockCallback" || connector["id"] == "" || connector["name"] == "" {
+				t.Errorf("Platform Dex connector = %v", connectors[0])
+			}
+			hub, _ := spec["hub"].(map[string]any)
+			if managers, _ := hub["managementUsers"].([]any); len(managers) != 1 || managers[0] != mockUserEmail {
+				t.Errorf("Platform managementUsers = %v, want %s", hub["managementUsers"], mockUserEmail)
+			}
 		case "PlatformAddon":
 			name := obj["metadata"].(map[string]any)["name"]
 			want := operatorv1alpha1.PlacementHub
-			if name == "agents" {
+			if name == "agents" || name == "worksuite" {
 				want = operatorv1alpha1.PlacementDedicated
 			}
 			if spec["placement"] != string(want) {
@@ -159,6 +175,29 @@ func TestPlatformManifests(t *testing.T) {
 			if hasRuntime != (name == "infrastructure") {
 				t.Errorf("PlatformAddon %s runtimeClusterRef set = %v", name, hasRuntime)
 			}
+			// Only Worksuite is outside the catalog: it alone names an
+			// image, its own release and not the Platform's version, and
+			// says what the catalog would have.
+			custom, isCustom := spec["custom"].(map[string]any)
+			if isCustom != (name == "worksuite") {
+				t.Errorf("PlatformAddon %s custom set = %v", name, isCustom)
+			}
+			if !isCustom {
+				if image, has := spec["image"]; has {
+					t.Errorf("PlatformAddon %s image = %v, want the catalog's", name, image)
+				}
+				break
+			}
+			if spec["image"] != "ghcr.io/railgrid/railgrid-worksuite-addon:v0.0.9" {
+				t.Errorf("PlatformAddon %s image = %v", name, spec["image"])
+			}
+			if custom["port"] != float64(8086) || custom["database"] != true {
+				t.Errorf("PlatformAddon %s custom = %v", name, custom)
+			}
+			requires, _ := custom["requires"].([]any)
+			if len(requires) != 1 || requires[0].(map[string]any)["name"] != "agents" {
+				t.Errorf("PlatformAddon %s requires = %v", name, custom["requires"])
+			}
 		case "RuntimeCluster":
 			gateway, _ := spec["gateway"].(map[string]any)
 			if gateway["appBaseDomain"] != appsDomain {
@@ -166,7 +205,7 @@ func TestPlatformManifests(t *testing.T) {
 			}
 		}
 	}
-	for kind, want := range map[string]int{"Namespace": 1, "Secret": 1, "Platform": 1, "RuntimeCluster": 1, "PlatformAddon": 3} {
+	for kind, want := range map[string]int{"Namespace": 1, "Secret": 1, "Platform": 1, "RuntimeCluster": 1, "PlatformAddon": 4} {
 		if kinds[kind] != want {
 			t.Errorf("%d %s, want %d (all: %v)", kinds[kind], kind, want, kinds)
 		}
@@ -179,6 +218,44 @@ func TestPlatformManifests(t *testing.T) {
 	}
 	if bytes.Contains(data, []byte("kind: RuntimeCluster")) {
 		t.Error("a RuntimeCluster without an add-on that acts on one")
+	}
+}
+
+func TestDefaultAddons(t *testing.T) {
+	if !slices.Contains(defaultAddons, "worksuite") {
+		t.Errorf("the default add-ons lack worksuite: %v", defaultAddons)
+	}
+	if err := checkAddons(defaultAddons); err != nil {
+		t.Errorf("the default add-ons are refused: %v", err)
+	}
+}
+
+func TestCheckAddons(t *testing.T) {
+	for _, addons := range [][]string{nil, {"edges"}, {"ai", "agents"}, {"worksuite", "ai", "agents"}} {
+		if err := checkAddons(addons); err != nil {
+			t.Errorf("checkAddons(%v) = %v", addons, err)
+		}
+	}
+	// Worksuite without the agents it runs.
+	err := checkAddons([]string{"edges", "worksuite"})
+	if err == nil || !strings.Contains(err.Error(), "worksuite add-on requires agents") {
+		t.Errorf("checkAddons without agents = %v", err)
+	}
+}
+
+// --load-images loads what this checkout builds under --version. A custom
+// add-on's image is a release of another repository: it is not among them.
+func TestImages(t *testing.T) {
+	e := &environment{settings: settings{Version: "local", Addons: []string{"edges", "agents", "worksuite"}}}
+	want := []string{
+		"ghcr.io/railgrid/railgrid-operator:local",
+		"ghcr.io/railgrid/railgrid-hub:local",
+		"ghcr.io/railgrid/railgrid-dex:local",
+		"ghcr.io/railgrid/railgrid-edges:local",
+		"ghcr.io/railgrid/railgrid-agents:local",
+	}
+	if got := e.images(); !slices.Equal(got, want) {
+		t.Errorf("images() = %v, want %v", got, want)
 	}
 }
 

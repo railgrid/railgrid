@@ -59,7 +59,8 @@ func (e *environment) ensureCluster(ctx context.Context) error {
 		if err := portFree(e.Port); err != nil {
 			return err
 		}
-		e.logf("creating kind cluster %s (https on 127.0.0.1:%d)", e.cluster, e.Port)
+		e.fresh = true
+		e.stepf("cluster", "creating kind cluster %s, https on 127.0.0.1:%d", e.cluster, e.Port)
 		config := fmt.Sprintf(`kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
@@ -74,6 +75,8 @@ nodes:
 			"--kubeconfig", e.kubeconfig, "--wait", "120s", "--config", "-"); err != nil {
 			return err
 		}
+	} else {
+		e.stepf("cluster", "using kind cluster %s, https on 127.0.0.1:%d", e.cluster, e.Port)
 	}
 	out, err := e.run(ctx, nil, "kind", "get", "kubeconfig", "--name", e.cluster)
 	if err != nil {
@@ -94,7 +97,7 @@ func portFree(port int) error {
 // Gateway: one HTTPS listener per public name, all on the one port, with the
 // certificate of the local CA.
 func (e *environment) ensureGateway(ctx context.Context) error {
-	e.logf("installing Gateway API %s and Envoy Gateway %s", gatewayAPIVersion, envoyGatewayVersion)
+	e.stepf("gateway", "%s Envoy Gateway %s and Gateway API %s", e.installing(), envoyGatewayVersion, gatewayAPIVersion)
 	if _, err := e.kubectl(ctx, nil, "apply", "--server-side", "-f",
 		"https://github.com/kubernetes-sigs/gateway-api/releases/download/"+gatewayAPIVersion+"/standard-install.yaml"); err != nil {
 		return err
@@ -255,11 +258,8 @@ func (e *environment) ensureCoreDNS(ctx context.Context, target string) error {
 	if _, err := e.kubectl(ctx, nil, "-n", "kube-system", "rollout", "restart", "deployment", "coredns"); err != nil {
 		return err
 	}
-	if _, err := e.kubectl(ctx, nil, "-n", "kube-system", "rollout", "status", "deployment", "coredns", "--timeout", "2m"); err != nil {
-		return err
-	}
-	e.logf("CoreDNS answers %s with %s", strings.Join([]string{e.host, e.apiHost}, " and "), target)
-	return nil
+	_, err = e.kubectl(ctx, nil, "-n", "kube-system", "rollout", "status", "deployment", "coredns", "--timeout", "2m")
+	return err
 }
 
 // corefileWithRewrites is corefile with its railgrid-local block, if any,

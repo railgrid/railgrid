@@ -187,6 +187,37 @@ func certificateCovers(caDir, dir string, names []string) bool {
 	return true
 }
 
+// certificateTrusted says whether this machine's trust store accepts the
+// serving certificate of dir for host: whether the CA of caDir was added to
+// it. The verification is the system's (the keychain's trust settings on
+// macOS, the certificate bundle on Linux), so a yes is the system's yes; a
+// no may also be a file that is missing, and then the trust step is shown to
+// someone who does not need it, which costs them nothing.
+func certificateTrusted(caDir, dir, host string) bool {
+	ca, _, err := loadCA(caDir)
+	if err != nil || ca == nil {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(dir, tlsCertFile))
+	if err != nil {
+		return false
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false
+	}
+	// The CA is offered for building the chain only. No Roots: the
+	// system's.
+	chain := x509.NewCertPool()
+	chain.AddCert(ca)
+	_, err = cert.Verify(x509.VerifyOptions{DNSName: host, Intermediates: chain})
+	return err == nil
+}
+
 func serial() *big.Int {
 	n, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
 	if err != nil {
