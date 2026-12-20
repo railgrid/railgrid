@@ -24,6 +24,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"text/template"
@@ -238,13 +239,14 @@ const (
 // ensureCoreDNS has the cluster's DNS answer the public names with the
 // Gateway's Service. A public resolver answers 127.0.0.1 for them, which
 // inside a pod is the pod itself; the hub and kcp have to reach the issuer
-// under the very URL the tokens name.
+// under the very URL the tokens name, and the Studio's browser the apps'
+// previews under theirs.
 func (e *environment) ensureCoreDNS(ctx context.Context, target string) error {
 	corefile, err := e.kubectl(ctx, nil, "-n", "kube-system", "get", "configmap", "coredns", "-o", "jsonpath={.data.Corefile}")
 	if err != nil {
 		return err
 	}
-	updated := corefileWithRewrites(string(corefile), target, []string{e.host, e.apiHost})
+	updated := corefileWithRewrites(string(corefile), target, []string{e.host, e.apiHost, "*." + e.appsDomain})
 	if strings.TrimRight(updated, "\n") == strings.TrimRight(string(corefile), "\n") {
 		return nil
 	}
@@ -283,6 +285,12 @@ func corefileWithRewrites(corefile, target string, hosts []string) string {
 	}
 	block := []string{corednsBlockStart}
 	for _, host := range hosts {
+		// A wildcard is the apps' domain: every preview, one label below
+		// it. The answer is renamed back to the name asked for.
+		if domain, ok := strings.CutPrefix(host, "*."); ok {
+			block = append(block, "    rewrite name regex ^[^.]+\\."+regexp.QuoteMeta(domain)+"\\.?$ "+target+" answer auto")
+			continue
+		}
 		block = append(block, "    rewrite name exact "+host+" "+target)
 	}
 	block = append(block, corednsBlockEnd)

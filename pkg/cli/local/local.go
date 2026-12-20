@@ -365,6 +365,12 @@ func (e *environment) up(ctx context.Context) error {
 	if err := e.installOperator(ctx); err != nil {
 		return err
 	}
+	if e.needsStudioTools() {
+		e.stepf("studio", "running the shared web search and browser")
+		if err := e.apply(ctx, []byte(studioManifests())); err != nil {
+			return err
+		}
+	}
 	manifests, err := e.platformManifests()
 	if err != nil {
 		return err

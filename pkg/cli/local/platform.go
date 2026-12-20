@@ -202,6 +202,13 @@ func (e *environment) platformManifests() ([]byte, error) {
 		if runtimeClusterAddons[name] {
 			addon.Spec.RuntimeClusterRef = &operatorv1alpha1.LocalObjectReference{Name: runtimeClusterName}
 		}
+		if name == "agents" {
+			config, err := agentsConfig()
+			if err != nil {
+				return nil, err
+			}
+			addon.Spec.Config = &runtime.RawExtension{Raw: config}
+		}
 		if custom, ok := customAddons[name]; ok {
 			addon.Spec.Image = custom.image
 			addon.Spec.Placement = operatorv1alpha1.PlacementDedicated
