@@ -7,10 +7,21 @@ import type { EdgesContext } from './types'
 // a credential, and only the copy carries it.
 export const MASKED = '••••••••••••'
 
-// agentCommand is the command that starts an edge's agent on the edge. The
-// credential says where kcp is and which edge the agent is.
-export function agentCommand(credential: string): string {
-  return `railgrid-agent --credential ${credential}`
+// INSTALLER installs the railgrid CLI and the edge agent, railgrid-agent
+// (install.sh at the repository root, published with every release).
+export const INSTALLER = 'https://downloads.railgrid.ai/install.sh'
+
+// agentCommand connects a Linux server or a Mac: install railgrid-agent, at
+// the add-on's own release when it is one, then start it. The credential says
+// where kcp is and which edge the agent is. The agent is started by the path
+// the installer puts it at: ~/.local/bin is often not on PATH (never on a
+// fresh Mac), and the command is pasted right after the install.
+export function agentCommand(credential: string, release: string): string {
+  const pin = release ? `RAILGRID_VERSION=${release} ` : ''
+  return [
+    `curl -fsSL ${INSTALLER} | ${pin}sh`,
+    `~/.local/bin/railgrid-agent --credential ${credential}`,
+  ].join('\n')
 }
 
 // agentCredential asks kcp for what an edge's agent runs with: the edge's

@@ -145,3 +145,6 @@ __pycache__/
 # pkg/addons now. What is left there is build output: portal dist/ trees
 # and example binaries.
 /providers/
+
+# goreleaser output
+/dist/

@@ -69,8 +69,8 @@ watch(step, async current => {
   if (active) document.getElementById('edge-wizard-step-heading')?.focus()
 })
 
-const shown = computed(() => agentCommand(MASKED))
-const copied = computed(() => agentCommand(credential.value))
+const shown = computed(() => agentCommand(MASKED, release.value))
+const copied = computed(() => agentCommand(credential.value, release.value))
 const helmShown = computed(() => helmCommand(MASKED, release.value))
 const helmCopied = computed(() => helmCommand(credential.value, release.value))
 
