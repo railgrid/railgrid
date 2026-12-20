@@ -1800,7 +1800,7 @@ const skillInputCapabilities = computed(() =>
   skillCatalogAgent.value === props.name ? skillCatalog.value?.inputCapabilities : undefined,
 )
 const skillsAvailable = computed(() =>
-  !harnessBacked.value && skillInputCapabilities.value?.skills !== false,
+  skillInputCapabilities.value?.skills !== false,
 )
 const skillsUnavailableReason = computed(() =>
   (!skillsAvailable.value ? skillInputCapabilities.value?.reason : '') || '',
@@ -1875,7 +1875,7 @@ watch([() => props.name, skillCatalogAgent, skillCatalog, skillsAvailable, harne
   if (draftLoading || sending.value) return
   const ids = draftSkillIDs(contentParts.value)
   if (!ids.length) return
-  if (harnessBacked.value || skillInputCapabilities.value?.skills === false) {
+  if (skillInputCapabilities.value?.skills === false) {
     contentParts.value = contentParts.value.filter(part => part.type !== 'skill')
     toast('info', skillsUnavailableReason.value || 'Selected skills were removed because this agent does not support inline skill selection.')
     return

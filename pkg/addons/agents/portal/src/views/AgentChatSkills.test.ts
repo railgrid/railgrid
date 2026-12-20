@@ -151,7 +151,7 @@ describe('AgentChat /skill command palette integration', () => {
     })
   })
 
-  it('disables /skill commands and strips selected skills for Harness agents', async () => {
+  it('disables /skill commands and strips selected skills when inputCapabilities.skills is false', async () => {
     const s = setupAgentChatSkills({
       runtimeType: 'Harness',
       supported: false,
@@ -166,6 +166,24 @@ describe('AgentChat /skill command palette integration', () => {
     expect(s.composerCommands.value).toEqual([])
     expect(s.contentParts.value).toEqual([])
     expect(s.toasts[0]?.kind).toBe('info')
+  })
+
+  it('enables /skill commands for Harness agents when inputCapabilities.skills is true', async () => {
+    const s = setupAgentChatSkills({
+      runtimeType: 'Harness',
+      supported: true,
+    })
+    s.contentParts.value = [{ type: 'skill', skillID: 'workspace:deploy' }]
+    await nextTick()
+    await Promise.resolve()
+
+    expect(s.skillsAvailable.value).toBe(true)
+    expect(s.composerCommands.value).toEqual([
+      { id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' },
+    ])
+    expect(s.composerAttachmentsUnavailableLabel.value).toBe('Files')
+    expect(s.contentParts.value).toEqual([{ type: 'skill', skillID: 'workspace:deploy' }])
+    expect(s.toasts).toEqual([])
   })
 
   it('wires AgentRichComposer, Manage skills action, ChatMessage inline skill tokens, and removes #before skill pills', () => {

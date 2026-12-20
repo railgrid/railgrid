@@ -467,6 +467,8 @@ type agentSkillsSource struct {
 	selected []string
 	// tags is the turn's data.skillTags and the Agent's spec.skillTags.
 	tags []string
+	// withoutTools omits skills_search/skills_read tools, hints, and shortlist.
+	withoutTools bool
 }
 
 func (s agentSkillsSource) discoverAddonSources(ctx context.Context) []skills.Source {
@@ -491,5 +493,6 @@ func (s agentSkillsSource) Open(ctx context.Context, info tools.TurnInfo) (tools
 		Pinned:       s.pinned,
 		Selected:     s.selected,
 		Tags:         s.tags,
+		WithoutTools: s.withoutTools,
 	}.Open(ctx, info)
 }
