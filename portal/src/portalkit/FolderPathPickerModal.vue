@@ -35,6 +35,7 @@ const listRef = ref<HTMLElement | null>(null)
 
 const inputPath = ref('')
 const loadedDir = ref('')
+const loadedDirIsGitRepo = ref<boolean | undefined>(undefined)
 const parentDir = ref('')
 const roots = ref<string[]>([])
 const entries = ref<FolderPickerEntry[]>([])
@@ -44,7 +45,10 @@ const activeIndex = ref(0)
 
 let browseSeq = 0
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let clickOpenTimer: ReturnType<typeof setTimeout> | null = null
 let suppressInputWatch = false
+let userEditedInput = false
+const gitRepoByPath = new Map<string, boolean>()
 
 function normalizeDir(raw: string): string {
   const trimmed = raw.trim()
@@ -131,6 +135,13 @@ function clearDebounce() {
   }
 }
 
+function clearClickOpenTimer() {
+  if (clickOpenTimer !== null) {
+    clearTimeout(clickOpenTimer)
+    clickOpenTimer = null
+  }
+}
+
 async function loadDirectory(targetPath?: string, syncInput = false) {
   if (!props.browseSupported) return
   const seq = ++browseSeq
@@ -141,10 +152,16 @@ async function loadDirectory(targetPath?: string, syncInput = false) {
     if (seq !== browseSeq) return
     roots.value = res.roots ?? []
     loadedDir.value = normalizeDir(res.path || '')
+    loadedDirIsGitRepo.value = loadedDir.value ? gitRepoByPath.get(loadedDir.value) : undefined
     parentDir.value = normalizeDir(res.parent || '')
     entries.value = res.entries ?? []
+    for (const e of entries.value) {
+      if (typeof e.isGitRepo === 'boolean') {
+        gitRepoByPath.set(normalizeDir(e.path), e.isGitRepo)
+      }
+    }
     activeIndex.value = 0
-    if (syncInput) {
+    if (syncInput && !userEditedInput) {
       suppressInputWatch = true
       inputPath.value = formatInputForDir(loadedDir.value)
       void nextTick(() => { suppressInputWatch = false })
@@ -152,15 +169,22 @@ async function loadDirectory(targetPath?: string, syncInput = false) {
   } catch (e) {
     if (seq !== browseSeq) return
     error.value = e instanceof Error ? e.message : 'Could not browse that directory.'
+    loadedDir.value = ''
+    loadedDirIsGitRepo.value = undefined
     entries.value = []
   } finally {
     if (seq === browseSeq) loading.value = false
   }
 }
 
-function openDirectory(path: string) {
+function openDirectory(path: string, knownIsGitRepo?: boolean) {
   clearDebounce()
+  clearClickOpenTimer()
   const norm = normalizeDir(path)
+  if (typeof knownIsGitRepo === 'boolean') {
+    gitRepoByPath.set(norm, knownIsGitRepo)
+  }
+  loadedDirIsGitRepo.value = gitRepoByPath.get(norm)
   suppressInputWatch = true
   inputPath.value = formatInputForDir(norm)
   void nextTick(() => {
@@ -170,11 +194,30 @@ function openDirectory(path: string) {
   void loadDirectory(norm, false)
 }
 
+function onRowClick(row: PickerRow, event: MouseEvent) {
+  clearClickOpenTimer()
+  if (event.detail >= 2) return
+  clickOpenTimer = setTimeout(() => {
+    clickOpenTimer = null
+    openDirectory(row.path, row.isParent ? undefined : row.isGitRepo)
+  }, 180)
+}
+
+function onRowDblClick(row: PickerRow) {
+  clearClickOpenTimer()
+  if (!row.isParent) confirmPath(row.path, row.isGitRepo)
+}
+
 function confirmPath(path: string, isGitRepo?: boolean) {
+  clearClickOpenTimer()
   const norm = normalizeDir(path)
   if (!norm.startsWith('/')) return
   const matched = entries.value.find(e => normalizeDir(e.path) === norm)
-  emit('select', norm, isGitRepo ?? matched?.isGitRepo)
+  const resolvedGit = isGitRepo
+    ?? matched?.isGitRepo
+    ?? gitRepoByPath.get(norm)
+    ?? (norm === loadedDir.value ? loadedDirIsGitRepo.value : undefined)
+  emit('select', norm, resolvedGit)
 }
 
 function confirmCurrentInput() {
@@ -236,12 +279,13 @@ function onGlobalKeydown(e: KeyboardEvent) {
 
 watch(inputPath, (next) => {
   if (!props.open || !props.browseSupported || suppressInputWatch) return
+  userEditedInput = true
   activeIndex.value = 0
   clearDebounce()
   const { dirPart } = splitPathInput(next)
   if (!dirPart.startsWith('/')) return
   const normDir = normalizeDir(dirPart)
-  if (normDir === loadedDir.value) return
+  if (!error.value && normDir === loadedDir.value) return
   const delay = next.endsWith('/') ? 0 : 150
   debounceTimer = setTimeout(() => {
     void loadDirectory(normDir, false)
@@ -250,14 +294,18 @@ watch(inputPath, (next) => {
 
 watch(() => props.open, (isOpen) => {
   clearDebounce()
-  if (!isOpen) return
+  clearClickOpenTimer()
   browseSeq++
+  if (!isOpen) return
+  userEditedInput = false
   error.value = ''
   entries.value = []
   roots.value = []
   loadedDir.value = ''
+  loadedDirIsGitRepo.value = undefined
   parentDir.value = ''
   activeIndex.value = 0
+  gitRepoByPath.clear()
   suppressInputWatch = true
   inputPath.value = ''
   void nextTick(() => {
@@ -272,6 +320,7 @@ watch(() => props.open, (isOpen) => {
 onMounted(() => window.addEventListener('keydown', onGlobalKeydown, true))
 onBeforeUnmount(() => {
   clearDebounce()
+  clearClickOpenTimer()
   window.removeEventListener('keydown', onGlobalKeydown, true)
 })
 </script>
@@ -336,8 +385,8 @@ onBeforeUnmount(() => {
             role="option"
             :aria-selected="idx === activeIndex ? 'true' : 'false'"
             @mouseenter="activeIndex = idx"
-            @click="openDirectory(row.path)"
-            @dblclick.stop="!row.isParent && confirmPath(row.path, row.isGitRepo)"
+            @click="onRowClick(row, $event)"
+            @dblclick.stop="onRowDblClick(row)"
           >
             <FolderGit2 v-if="row.isGitRepo" :size="15" class="fp-row__icon fp-row__icon--git" aria-hidden="true" />
             <Folder v-else :size="15" class="fp-row__icon" aria-hidden="true" />
@@ -363,7 +412,7 @@ onBeforeUnmount(() => {
 .fp-backdrop {
   position: fixed;
   inset: 0;
-  z-index: calc(var(--k-layer-modal, 2147483000) + 1);
+  z-index: var(--k-layer-modal, 2147483000);
   display: flex;
   align-items: flex-start;
   justify-content: center;

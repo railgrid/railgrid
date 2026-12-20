@@ -1606,6 +1606,7 @@ function selectThread(entry: AggregateThread, projectContext = ''): void {
 const chatRef = ref<InstanceType<typeof AgentChat> | null>(null)
 let preservePendingOnNextNav = false
 function startNewThread(presetFolder = ''): void {
+  pendingEdgePreset.value = null
   pendingProject.value = ''
   pendingFolder.value = presetFolder
   anchoredProjectName.value = ''
@@ -1696,6 +1697,7 @@ watch(
 
 function startNewAgentThread(agentName: string): void {
   if (!agentName) return
+  pendingEdgePreset.value = null
   pendingProject.value = ''
   pendingFolder.value = ''
   anchoredProjectName.value = ''
@@ -1713,6 +1715,7 @@ function startNewAgentThread(agentName: string): void {
 }
 
 function startNewProjectThread(projectName: string): void {
+  pendingEdgePreset.value = null
   pendingProject.value = projectName
   pendingFolder.value = ''
   anchoredProjectName.value = projectName
@@ -1752,6 +1755,7 @@ function selectComposeAgent(next: string): void {
       }
     }
   }
+  pendingEdgePreset.value = null
   userPickedComposeAgent.value = true
   composeAgent.value = next
   try { localStorage.setItem(lastUsedAgentKey.value, next) } catch { /* ignore */ }
@@ -1773,20 +1777,24 @@ function startNewLocalProjectThread(lp: WorkspaceLocalProject): void {
   anchoredProjectName.value = ''
   sessionProjectName.value = ''
   sessionProjects.value = []
+  const switchedAgent = targetAgent.metadata.name !== activeAgent.value
+  if (switchedAgent) {
+    selectComposeAgent(targetAgent.metadata.name)
+    if (agentFilter.value && agentFilter.value !== targetAgent.metadata.name) {
+      agentFilter.value = ''
+    }
+    toast('info', `Switched to ${targetAgent.spec.displayName?.trim() || targetAgent.metadata.name} on ${lp.edgeName}.`)
+  }
   pendingEdgePreset.value = {
     primaryFolderId: lp.primaryFolderId,
     ...(lp.kind === 'set' ? { folderSetId: lp.id } : {}),
     ...(lp.additionalFolderIds.length ? { additionalFolderIds: [...lp.additionalFolderIds] } : {}),
-    mode: lp.isGitProject ? lp.defaultMode : 'worktree',
-  }
-  if (targetAgent.metadata.name !== activeAgent.value) {
-    selectComposeAgent(targetAgent.metadata.name)
-    toast('info', `Switched to ${targetAgent.spec.displayName?.trim() || targetAgent.metadata.name} on ${lp.edgeName}.`)
+    mode: lp.isGitProject ? lp.defaultMode : 'direct',
   }
   if (narrowViewport.value) railOpen.value = false
   if (props.threadId) {
     preservePendingOnNextNav = true
-    emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
+    emit('navigate', { kind: 'threads', agent: targetAgent.metadata.name })
   } else {
     chatRef.value?.startNewChat()
   }
@@ -2398,22 +2406,29 @@ const activeLocalProjectOverview = computed(() => {
 })
 const changesRefreshToken = ref(0)
 
-watch(activeSessionHasEdgeWorkspace, (has, prev) => {
-  if (has && !prev && !activeProjectName.value) {
-    workbench.value = enrichWorkbenchForEdgeWorkspace(workbench.value, 'code')
-  } else if (!has && prev) {
-    workbench.value = stripEdgeWorkspaceTabs(workbench.value, { keepProjectTabs: Boolean(activeProjectName.value) })
-  }
-}, { immediate: true })
-
-watch(activeProjectName, (next, prev) => {
-  if (next && next !== prev) {
-    const targetTab = (isProjectWorkbenchTab(workbench.value.activeTabID) ? workbench.value.activeTabID : 'preview') as ProjectBuiltInTab
-    workbench.value = enrichWorkbenchForProject(workbench.value, targetTab)
-  } else if (!next && prev) {
-    workbench.value = stripProjectWorkbenchTabs(workbench.value, { keepEdgeWorkspaceTabs: activeSessionHasEdgeWorkspace.value })
-    if (activeSessionHasEdgeWorkspace.value) {
+watch([activeProjectName, activeSessionHasEdgeWorkspace], ([nextProj, hasEdge], prev) => {
+  const [prevProj, prevHasEdge] = prev ?? ['', false]
+  if (nextProj) {
+    if (nextProj !== prevProj || (prevHasEdge && !prevProj && workbench.value.activeTabID === 'code')) {
+      const targetTab = (
+        !(prevHasEdge && !prevProj) && isProjectWorkbenchTab(workbench.value.activeTabID)
+          ? workbench.value.activeTabID
+          : 'preview'
+      ) as ProjectBuiltInTab
+      workbench.value = enrichWorkbenchForProject(workbench.value, targetTab)
+    }
+  } else if (hasEdge) {
+    if (!prevHasEdge || prevProj) {
+      if (prevProj) {
+        workbench.value = stripProjectWorkbenchTabs(workbench.value, { keepEdgeWorkspaceTabs: true })
+      }
       workbench.value = enrichWorkbenchForEdgeWorkspace(workbench.value, 'code')
+    }
+  } else {
+    if (prevProj) {
+      workbench.value = stripProjectWorkbenchTabs(workbench.value, { keepEdgeWorkspaceTabs: false })
+    } else if (prevHasEdge) {
+      workbench.value = stripEdgeWorkspaceTabs(workbench.value, { keepProjectTabs: false })
     }
   }
 }, { immediate: true })
@@ -2858,8 +2873,8 @@ function onAgentTurnStatus(info: { agent: string; sessionId: string; turnId?: st
   if (isTurnStatusActive(info.status) && info.status) {
     trackedInFlightTurns.set(key, { turnId: info.turnId || '', status: info.status })
   } else {
-    trackedInFlightTurns.delete(key)
-    if (info.sessionId === activeSessionID.value && activeSessionHasEdgeWorkspace.value) {
+    const hadInFlight = trackedInFlightTurns.delete(key)
+    if (hadInFlight && info.sessionId === activeSessionID.value && activeSessionHasEdgeWorkspace.value) {
       changesRefreshToken.value++
     }
   }
@@ -3203,6 +3218,7 @@ function isGroupExpanded(key: string): boolean {
           @select-agent="selectComposeAgent"
           @select-pending-project="onSelectPendingProject"
           @select-local-project-on-edge="startNewLocalProjectThread"
+          @edge-workspace-preset-consumed="pendingEdgePreset = null"
           @session-change="onSessionChange"
           @session-turn-change="onSessionTurnChange"
           @session-created="onSessionCreated"
@@ -3507,7 +3523,7 @@ function isGroupExpanded(key: string): boolean {
                         <AppWindow :size="13" :stroke-width="1.75" aria-hidden="true" />
                       </button>
                       <button
-                        v-if="group.kind === 'project' || group.kind === 'local-project' || group.kind === 'folder' || group.kind === 'agent'"
+                        v-if="group.kind === 'project' || (group.kind === 'local-project' && workspaceLocalProjects.some(p => p.key === group.key)) || group.kind === 'folder' || group.kind === 'agent'"
                         type="button"
                         class="k-ai-conversation-rail__project-add"
                         :title="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.kind === 'project' ? projectDisplayTitle(group.label) : group.label}`"

@@ -18,8 +18,11 @@ import {
 } from './agent-workbench'
 import {
   deriveFolderSlug,
+  deriveProjectSlug,
   edgeFolderCatalogForAgent,
+  edgeWorkspaceFromSession,
   localProjectCatalogForEdges,
+  localProjectGroupKey,
   localProjectIdentityForSession,
 } from './agent-config'
 import { loadEdgeWorkspaceDefault, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields } from './edgeWorkspaceStorage'
@@ -192,9 +195,9 @@ describe('edge workspace workbench tab', () => {
     const { edge, agent } = makeFixture()
     const localProjects = localProjectCatalogForEdges([edge])
     expect(localProjects.map(p => p.key)).toEqual([
-      'lp:dev-server:valid-set',
-      'lp:dev-server:railgrid',
-      'lp:dev-server:providers',
+      'lp:LinuxServer:dev-server:set:valid-set',
+      'lp:LinuxServer:dev-server:folder:railgrid',
+      'lp:LinuxServer:dev-server:folder:providers',
     ])
 
     const single = localProjectIdentityForSession(
@@ -203,10 +206,11 @@ describe('edge workspace workbench tab', () => {
       localProjects,
     )
     expect(single).toEqual({
-      key: 'lp:dev-server:railgrid',
+      key: 'lp:LinuxServer:dev-server:folder:railgrid',
       projectId: 'railgrid',
       displayName: 'Railgrid',
       edgeName: 'dev-server',
+      edgeKind: 'LinuxServer',
       isSet: false,
     })
 
@@ -216,10 +220,11 @@ describe('edge workspace workbench tab', () => {
       localProjects,
     )
     expect(setMatch).toEqual({
-      key: 'lp:dev-server:valid-set',
+      key: 'lp:LinuxServer:dev-server:set:valid-set',
       projectId: 'valid-set',
       displayName: 'Railgrid + Providers',
       edgeName: 'dev-server',
+      edgeKind: 'LinuxServer',
       isSet: true,
     })
 
@@ -228,6 +233,84 @@ describe('edge workspace workbench tab', () => {
       [agent],
       localProjects,
     )).toBeNull()
+  })
+
+  it('prevents set/folder and cross-edge key collisions and enforces non-git direct defaults', () => {
+    expect(localProjectGroupKey('dev-server', 'app', 'folder', 'LinuxServer'))
+      .not.toBe(localProjectGroupKey('dev-server', 'app', 'set', 'LinuxServer'))
+    expect(localProjectGroupKey('dev-server', 'app', 'folder', 'LinuxServer'))
+      .not.toBe(localProjectGroupKey('dev-server', 'app', 'folder', 'MacOSServer'))
+    expect(deriveProjectSlug('Platform / API')).toBe('platform-api')
+
+    const parsed = edgeWorkspaceFromSession({
+      settings: {
+        edgeWorkspace: {
+          primaryFolderId: 'railgrid',
+          additionalFolderIds: ['providers', 'railgrid', 'providers', '  '],
+          baseRefs: ['not-an-object'],
+          externalWorktreePaths: ['not-an-object'],
+        },
+      },
+    })
+    expect(parsed).toEqual({
+      primaryFolderId: 'railgrid',
+      additionalFolderIds: ['providers'],
+    })
+
+    // Cross-edge isolation: an agent bound to edge-b must NOT match a project on edge-a.
+    const { edge, agent } = makeFixture()
+    const agentOnEdgeB = {
+      ...agent,
+      metadata: { name: 'codex-b' },
+      spec: {
+        ...agent.spec,
+        runtime: {
+          type: 'Harness',
+          harness: { edgeRef: { kind: 'LinuxServer', name: 'edge-b' }, modelRef: { name: 'gpt' } },
+        },
+      },
+    } as Agent
+    const resolved = localProjectIdentityForSession(
+      { agentName: 'codex-b', session: { settings: { edgeWorkspace: { primaryFolderId: 'railgrid', mode: 'worktree' } } } },
+      [agentOnEdgeB],
+      localProjectCatalogForEdges([edge]),
+    )
+    expect(resolved?.edgeName).toBe('edge-b')
+    expect(resolved?.key).toBe('lp:LinuxServer:edge-b:folder:railgrid')
+
+    // Non-git primary folder (even with a git sibling) defaults to 'direct' and isGitProject=false.
+    const mixedEdge: EdgeServer = {
+      kind: 'LinuxServer',
+      metadata: { name: 'mixed' },
+      spec: {
+        folders: [
+          { id: 'notes', path: '/notes', allowDirect: true },
+          { id: 'repo', path: '/repo', allowDirect: true },
+        ],
+        folderSets: [
+          { id: 'notes-and-repo', primaryFolderId: 'notes', additionalFolderIds: ['repo'] },
+        ],
+      },
+      status: {
+        folders: [
+          { id: 'notes', path: '/notes', ready: true, isGitRepo: false, allowDirect: true },
+          { id: 'repo', path: '/repo', ready: true, isGitRepo: true, allowDirect: true },
+        ],
+      },
+    }
+    const mixedCat = edgeFolderCatalogForAgent(
+      { edges: { data: [mixedEdge] } } as unknown as AppStore,
+      {
+        metadata: { name: 'a' },
+        spec: { runtime: { type: 'Harness', harness: { edgeRef: { kind: 'LinuxServer', name: 'mixed' }, modelRef: { name: 'gpt' } } } },
+      } as Agent,
+    )!
+    const mixedSet = mixedCat.projects.find(p => p.kind === 'set')!
+    expect(mixedSet.isGitProject).toBe(false)
+    expect(mixedSet.defaultMode).toBe('direct')
+    expect(loadEdgeWorkspaceDefault('c1', mixedCat)).toBeNull()
+    saveEdgeWorkspaceDefault('c1', 'mixed', { primaryFolderId: 'notes', mode: 'worktree' }, 'LinuxServer')
+    expect(loadEdgeWorkspaceDefault('c1', mixedCat)).toEqual({ primaryFolderId: 'notes', mode: 'direct' })
   })
 
   it('supports unified Hosted and Local Projects in EdgeWorkspaceTray', () => {

@@ -222,6 +222,30 @@ describe('parseUnifiedDiff', () => {
     expect(rows[4].raw).toBe('\\ No newline at end of file')
   })
 
+  it('resets hunk state between files in multi-file diffs', () => {
+    const raw = [
+      'diff --git a/a.ts b/a.ts',
+      'index 111..222 100644',
+      '--- a/a.ts',
+      '+++ b/a.ts',
+      '@@ -1,1 +1,1 @@',
+      '-const a = 1',
+      '+const a = 2',
+      'diff --git a/b.ts b/b.ts',
+      'index 333..444 100644',
+      '--- a/b.ts',
+      '+++ b/b.ts',
+      '@@ -5,1 +5,1 @@',
+      '-const b = 1',
+      '+const b = 2',
+    ].join('\n')
+    const rows = parseUnifiedDiff(raw, 'diff.txt')
+    expect(rows.map(r => r.kind)).toEqual(['hunk', 'del', 'add', 'meta', 'hunk', 'del', 'add'])
+    expect(rows[3].raw).toBe('diff --git a/b.ts b/b.ts')
+    expect(rows[5]).toMatchObject({ oldLine: 5, newLine: null, sign: '-' })
+    expect(rows[6]).toMatchObject({ oldLine: null, newLine: 5, sign: '+' })
+  })
+
   it('returns empty array for empty diff', () => {
     expect(parseUnifiedDiff('', 'a.go')).toEqual([])
   })
