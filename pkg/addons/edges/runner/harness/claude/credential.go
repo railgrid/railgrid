@@ -113,24 +113,36 @@ func (a *Adapter) baseEnv(home string) []string {
 	env := make([]string, 0, len(os.Environ())+16)
 	for _, item := range os.Environ() {
 		key, _, ok := strings.Cut(item, "=")
-		if !ok || blockedEnvKey(strings.ToUpper(key)) {
+		if !ok {
+			continue
+		}
+		upper := strings.ToUpper(key)
+		if a.cfg.HostEnvironment {
+			if blockedHostEnvKey(upper) {
+				continue
+			}
+		} else if blockedEnvKey(upper) {
 			continue
 		}
 		env = append(env, item)
 	}
 	if home != "" {
-		cacheHome := filepath.Join(home, "cache")
-		env = append(env,
-			"HOME="+home,
-			"CLAUDE_CONFIG_DIR="+home,
-			"XDG_CONFIG_HOME="+home,
-			"XDG_DATA_HOME="+home,
-			"XDG_STATE_HOME="+home,
-			"XDG_CACHE_HOME="+cacheHome,
-			"GIT_CONFIG_GLOBAL="+os.DevNull,
-			"GIT_CONFIG_SYSTEM="+os.DevNull,
-			"GIT_CONFIG_NOSYSTEM=1",
-		)
+		if a.cfg.HostEnvironment {
+			env = append(env, "CLAUDE_CONFIG_DIR="+home)
+		} else {
+			cacheHome := filepath.Join(home, "cache")
+			env = append(env,
+				"HOME="+home,
+				"CLAUDE_CONFIG_DIR="+home,
+				"XDG_CONFIG_HOME="+home,
+				"XDG_DATA_HOME="+home,
+				"XDG_STATE_HOME="+home,
+				"XDG_CACHE_HOME="+cacheHome,
+				"GIT_CONFIG_GLOBAL="+os.DevNull,
+				"GIT_CONFIG_SYSTEM="+os.DevNull,
+				"GIT_CONFIG_NOSYSTEM=1",
+			)
+		}
 	}
 	env = append(env,
 		"DISABLE_AUTOUPDATER=1",
@@ -148,7 +160,23 @@ func (a *Adapter) baseEnv(home string) []string {
 	return a.cfg.Environment.Apply(env)
 }
 
+func blockedHostEnvKey(key string) bool {
+	if acp.IsRailgridInternalEnvKey(key) {
+		return true
+	}
+	if strings.HasPrefix(key, "ANTHROPIC_") || strings.HasPrefix(key, "CLAUDE_") {
+		return true
+	}
+	if key == "CODEX_HOME" || key == "CODEX_API_KEY" || key == "OPENAI_API_KEY" || key == "CHATGPT_API_KEY" {
+		return true
+	}
+	return strings.HasPrefix(key, "DISABLE_")
+}
+
 func blockedEnvKey(key string) bool {
+	if acp.IsRailgridInternalEnvKey(key) {
+		return true
+	}
 	if strings.HasPrefix(key, "ANTHROPIC_") || strings.HasPrefix(key, "CLAUDE_") {
 		return true
 	}

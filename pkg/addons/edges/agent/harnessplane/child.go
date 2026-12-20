@@ -120,6 +120,7 @@ type child struct {
 	// covers them so a change actually takes effect.
 	permissionMode  string
 	allowedTools    []string
+	environmentMode string
 	hostAuth        bool
 	enrolledFolders []server.EnrolledFolder
 }
@@ -128,6 +129,7 @@ type child struct {
 type permissionLimits struct {
 	mode            string
 	allowedTools    []string
+	environmentMode string
 	hostAuth        bool
 	enrolledFolders []server.EnrolledFolder
 }
@@ -169,7 +171,7 @@ func (c *child) runnerID() string { return c.cfg.EdgeName + "-" + c.harness }
 // binary is the detected executable, or empty when the harness is enabled but
 // not installed; the caller refuses that case before calling ensure.
 func (c *child) ensure(ctx context.Context, binary string, limits permissionLimits) error {
-	c.permissionMode, c.allowedTools, c.hostAuth, c.enrolledFolders = limits.mode, limits.allowedTools, limits.hostAuth, limits.enrolledFolders
+	c.permissionMode, c.allowedTools, c.environmentMode, c.hostAuth, c.enrolledFolders = limits.mode, limits.allowedTools, limits.environmentMode, limits.hostAuth, limits.enrolledFolders
 	uid, gid := c.cfg.Account.chown()
 	for _, dir := range []string{c.stateDir(), c.harnessHome(), c.runnerState()} {
 		if err := safeio.EnsureDir(dir, 0700, uid, gid); err != nil {
@@ -205,7 +207,31 @@ func (c *child) ensure(ctx context.Context, binary string, limits permissionLimi
 // Code reads NODE_EXTRA_CA_CERTS, which adds to the system pool rather than
 // replacing it.
 func (c *child) childEnv() []string {
-	env := supervisor.ChildEnv(c.cfg.Account.Home, "")
+	var env []string
+	if c.environmentMode == EnvironmentHost {
+		overrideHome := ""
+		if !c.cfg.Account.Inherited() {
+			overrideHome = c.cfg.Account.Home
+		}
+		env = supervisor.HostEnv(os.Environ(), overrideHome, c.cfg.StateRoot, filepath.Dir(c.cfg.StateRoot))
+		if c.cfg.Account.Inherited() {
+			hasHome := false
+			for i, item := range env {
+				if strings.HasPrefix(item, "HOME=") {
+					if strings.TrimPrefix(item, "HOME=") == "/" {
+						env[i] = "HOME=" + c.cfg.Account.Home
+					}
+					hasHome = true
+					break
+				}
+			}
+			if !hasHome {
+				env = append(env, "HOME="+c.cfg.Account.Home)
+			}
+		}
+	} else {
+		env = supervisor.ChildEnv(c.cfg.Account.Home, "")
+	}
 	if c.harness == HarnessCodex {
 		uid, gid := c.cfg.Account.chown()
 		if c.cfg.Account.Inherited() {
@@ -225,7 +251,14 @@ func (c *child) childEnv() []string {
 		}
 	}
 	if len(c.cfg.HubCA) > 0 {
-		env = append(env, "NODE_EXTRA_CA_CERTS="+c.hubCAPath())
+		filtered := make([]string, 0, len(env)+1)
+		for _, item := range env {
+			if strings.HasPrefix(strings.ToUpper(item), "NODE_EXTRA_CA_CERTS=") {
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		env = append(filtered, "NODE_EXTRA_CA_CERTS="+c.hubCAPath())
 	}
 	return env
 }
@@ -373,6 +406,9 @@ func (c *child) childArgs(binary string) []string {
 			args = append(args, "--antigravity-host-auth")
 		}
 	}
+	if c.environmentMode == EnvironmentHost {
+		args = append(args, "--environment-mode", EnvironmentHost)
+	}
 	return args
 }
 
@@ -387,6 +423,8 @@ func (c *child) ensureSupervisor(ctx context.Context, args []string, config []by
 	}
 	sum.Write(config)
 	sum.Write(c.cfg.HubCA)
+	sum.Write([]byte{0})
+	sum.Write([]byte(c.environmentMode))
 	hash := hex.EncodeToString(sum.Sum(nil))
 
 	c.mu.Lock()

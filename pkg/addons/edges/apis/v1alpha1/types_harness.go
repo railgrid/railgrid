@@ -83,6 +83,19 @@ type EdgeHarnessSpec struct {
 	// +optional
 	HostAuthHarnesses []string `json:"hostAuthHarnesses,omitempty"`
 
+	// EnvironmentMode controls whether harness turns run in a sanitized,
+	// isolated environment (default) or inherit the host user's real HOME,
+	// git identity, gh auth, SSH agent, private module configs, kubectl/aws,
+	// and toolchains ("personal workstation" mode).
+	//
+	// Harness config/auth directories (CLAUDE_CONFIG_DIR, CODEX_HOME,
+	// Antigravity's --gemini-dir), LLM provider credentials, and Railgrid's
+	// own internal secrets remain isolated in both modes.
+	// +kubebuilder:validation:Enum=isolated;host
+	// +kubebuilder:default=isolated
+	// +optional
+	EnvironmentMode HarnessEnvironmentMode `json:"environmentMode,omitempty"`
+
 	// PermissionMode is the most a harness on this machine may do without
 	// asking. Defaults to acceptEdits.
 	//
@@ -119,6 +132,29 @@ const (
 	// it is set HERE, by whoever owns the edge, and not by a caller.
 	HarnessPermissionBypass HarnessPermissionMode = "bypassPermissions"
 )
+
+// HarnessEnvironmentMode controls what host environment harness turns inherit.
+type HarnessEnvironmentMode string
+
+const (
+	// HarnessEnvironmentIsolated builds a minimal, sanitized environment with an
+	// isolated HOME, XDG dirs, and disabled git config (default).
+	HarnessEnvironmentIsolated HarnessEnvironmentMode = "isolated"
+	// HarnessEnvironmentHost preserves the host user's real HOME and ambient
+	// environment (git identity, gh auth, SSH agent, private module configs,
+	// kubectl/aws, toolchains) while keeping harness auth/config dirs, LLM
+	// provider keys, and Railgrid internal secrets isolated.
+	HarnessEnvironmentHost HarnessEnvironmentMode = "host"
+)
+
+// ResolveEnvironmentMode returns the effective environment mode.
+// A nil spec, or one that names nothing, is isolated.
+func (s *EdgeHarnessSpec) ResolveEnvironmentMode() HarnessEnvironmentMode {
+	if s == nil || s.EnvironmentMode == "" {
+		return HarnessEnvironmentIsolated
+	}
+	return s.EnvironmentMode
+}
 
 // ResolvePermissionMode is the mode a runner on this machine is started with.
 // A nil spec, or one that names nothing, is acceptEdits.
