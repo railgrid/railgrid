@@ -626,3 +626,24 @@ test('dedupeRenderUI unwraps outer envelope arguments.id and normalizes widget i
   assert.ok(assistant)
   assert.deepEqual(assistant.tools.map(t => t.id), ['tc-env-receipt'])
 })
+
+test('dedupeRenderUI handles Antigravity MCP Tool render_ui envelope and ignores other servers', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-ui-dedupe-agy')
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-agy', seq: 1, turnID: 't1', itemID: 'tc-agy-platform', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-agy', seq: 1, id: 'tc-agy-platform', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { name: 'MCP Tool render_ui', arguments: JSON.stringify({ ServerName: 'platform', ToolName: 'render_ui', Arguments: { id: 'smoke-antigravity' } }) } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-agy', seq: 2, turnID: 't1', itemID: 'tc-agy-other', type: 'item.completed', createdAt: '2026-12-20T01:00:02Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-agy', seq: 2, id: 'tc-agy-other', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { name: 'MCP Tool render_ui', arguments: JSON.stringify({ ServerName: 'other', ToolName: 'render_ui', Arguments: { id: 'smoke-antigravity' } }) } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-agy', seq: 3, turnID: 't1', itemID: 'tc-agy-receipt', type: 'item.completed', createdAt: '2026-12-20T01:00:03Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-agy', seq: 3, id: 'tc-agy-receipt', turnID: 't1', type: 'tool_call', status: 'completed', content: 'rendered', data: { name: 'render_ui', arguments: '{}', ui: { id: 'smoke-antigravity', title: 'Smoke antigravity', html: '<div>ok</div>', placement: 'inline' } } } },
+  })
+  const messages = reducer.project(state)
+  const assistant = messages.find(m => m.role === 'assistant')
+  assert.ok(assistant)
+  assert.deepEqual(assistant.tools.map(t => t.id), ['tc-agy-other', 'tc-agy-receipt'])
+})

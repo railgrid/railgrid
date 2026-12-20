@@ -933,9 +933,10 @@ function settleMessages(segment: Segment): void {
   segment.messages = []
 }
 
-function isPlatformRenderUIToolName(name: string): boolean {
+function isPlatformRenderUIToolName(name: string, args?: string): boolean {
   const trimmed = name.trim()
-  return trimmed === 'render_ui'
+  if (
+    trimmed === 'render_ui'
     || trimmed === 'Run render_ui'
     || trimmed === 'mcp__platform__render_ui'
     || trimmed === 'platform: render_ui'
@@ -943,6 +944,19 @@ function isPlatformRenderUIToolName(name: string): boolean {
     || trimmed === 'platform/render_ui'
     || trimmed === 'platform.render_ui'
     || trimmed === 'platform__render_ui'
+  ) {
+    return true
+  }
+  if (trimmed === 'MCP Tool render_ui' && args) {
+    try {
+      const parsed = JSON.parse(args) as Record<string, unknown> | null
+      const server = parsed && (parsed.ServerName ?? parsed.serverName)
+      return server === 'platform'
+    } catch {
+      return false
+    }
+  }
+  return false
 }
 
 function normalizeRenderUIID(raw: string): string {
@@ -955,12 +969,13 @@ function parseRenderUIArgID(args?: string): string {
     let parsed: unknown = JSON.parse(args)
     for (let depth = 0; depth < 3 && parsed && typeof parsed === 'object'; depth++) {
       const obj = parsed as Record<string, unknown>
-      if (typeof obj.arguments === 'string') {
-        parsed = JSON.parse(obj.arguments)
+      const nestedArgs = obj.arguments ?? obj.Arguments
+      if (typeof nestedArgs === 'string') {
+        parsed = JSON.parse(nestedArgs)
         continue
       }
-      if (obj.arguments && typeof obj.arguments === 'object') {
-        parsed = obj.arguments
+      if (nestedArgs && typeof nestedArgs === 'object') {
+        parsed = nestedArgs
         continue
       }
       if (typeof obj.id === 'string' && obj.id.trim()) return normalizeRenderUIID(obj.id)
@@ -985,7 +1000,7 @@ function dedupeRenderUI(segment: Segment): void {
   const drop = new Set<ToolCall>()
   const unparsed: ToolCall[] = []
   for (const t of segment.tools) {
-    if (t.ui || t.pending || t.error || segment.cancelledTools.has(t) || !isPlatformRenderUIToolName(t.name)) continue
+    if (t.ui || t.pending || t.error || segment.cancelledTools.has(t) || !isPlatformRenderUIToolName(t.name, t.args)) continue
     const argID = parseRenderUIArgID(t.args)
     if (argID) {
       const count = uiIDCounts.get(argID) ?? 0

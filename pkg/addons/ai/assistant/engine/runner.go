@@ -815,7 +815,8 @@ func isToolNamed(callName, target string) bool {
 		strings.HasSuffix(callName, "__"+target) ||
 		strings.HasSuffix(callName, ": "+target) ||
 		strings.HasSuffix(callName, "/"+target) ||
-		callName == "Run "+target
+		callName == "Run "+target ||
+		callName == "MCP Tool "+target
 }
 
 func redactToolCallArguments(call runtime.ToolCall) string {

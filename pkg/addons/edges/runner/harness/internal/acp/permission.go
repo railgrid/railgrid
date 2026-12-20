@@ -106,15 +106,16 @@ func normalizePermissionToolName(raw string) string {
 }
 
 // Allows reports whether authoritative tool metadata (_meta.claudeCode.toolName
-// or _meta.toolName) matches a pre-approved remote MCP tool. Free-form
-// toolCall.title is model-controlled and is never trusted for auto-approval.
+// or _meta.toolName), or Antigravity's strict call_mcp_tool / "MCP Tool <tool>"
+// rawInput envelope, matches a pre-approved remote MCP tool. Free-form
+// toolCall.title alone is model-controlled and is never trusted for auto-approval.
 // Recognizes "mcp__<server>__<tool>" (Claude) and "mcp:<server>:<tool>",
 // and parsed server/tool names must be strict identifiers.
-func (p *MCPToolPolicy) Allows(kind, title string, meta map[string]any) bool {
+func (p *MCPToolPolicy) Allows(kind, title string, meta map[string]any, rawInput json.RawMessage) bool {
 	if p == nil {
 		return false
 	}
-	server, tool, ok := extractMCPToolIdentity(kind, title, meta)
+	server, tool, ok := extractMCPToolIdentity(kind, title, meta, rawInput)
 	if !ok {
 		return false
 	}
@@ -127,7 +128,36 @@ func (p *MCPToolPolicy) Allows(kind, title string, meta map[string]any) bool {
 	return false
 }
 
-func extractMCPToolIdentity(kind, title string, meta map[string]any) (server, tool string, ok bool) {
+func extractAntigravityMCPIdentity(title, metaName string, rawInput json.RawMessage) (server, tool string, ok bool) {
+	if len(rawInput) == 0 {
+		return "", "", false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(rawInput, &obj); err != nil || obj == nil {
+		return "", "", false
+	}
+	for k := range obj {
+		if k != "ServerName" && k != "ToolName" && k != "Arguments" {
+			return "", "", false
+		}
+	}
+	rawServer, hasServer := obj["ServerName"].(string)
+	rawTool, hasTool := obj["ToolName"].(string)
+	if !hasServer || !hasTool {
+		return "", "", false
+	}
+	s := strings.TrimSpace(rawServer)
+	t := strings.TrimSpace(rawTool)
+	if !mcpServerIDPattern.MatchString(s) || !mcpToolIDPattern.MatchString(t) {
+		return "", "", false
+	}
+	if metaName == "" && strings.TrimSpace(title) != "MCP Tool "+t {
+		return "", "", false
+	}
+	return s, t, true
+}
+
+func extractMCPToolIdentity(kind, title string, meta map[string]any, rawInput json.RawMessage) (server, tool string, ok bool) {
 	// If authoritative metadata names the tool, inspect only that name and
 	// never fall back to model-controlled title.
 	var metaName string
@@ -151,8 +181,18 @@ func extractMCPToolIdentity(kind, title string, meta map[string]any) (server, to
 			}
 		}
 	}
+	if metaName == "call_mcp_tool" {
+		return extractAntigravityMCPIdentity(title, metaName, rawInput)
+	}
 	candidate := metaName
 	if candidate == "" {
+		normKind := strings.ToLower(strings.TrimSpace(kind))
+		titleTrimmed := strings.TrimSpace(title)
+		// Antigravity emits remote MCP calls as kind="execute", title="MCP Tool <tool>",
+		// meta={}, and rawInput strictly containing {"ServerName","ToolName","Arguments"}.
+		if (normKind == "" || normKind == "other" || normKind == "execute") && strings.HasPrefix(titleTrimmed, "MCP Tool ") {
+			return extractAntigravityMCPIdentity(titleTrimmed, "", rawInput)
+		}
 		return "", "", false
 	}
 	var s, t string
@@ -197,7 +237,7 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 	denyOption := PickPermissionOption(params.Options, false)
 
 	// Pre-approved remote MCP tools run without asking a human.
-	if allowOption != "" && s.MCPPolicy.Allows(params.ToolCall.Kind, params.ToolCall.Title, params.ToolCall.Meta) {
+	if allowOption != "" && s.MCPPolicy.Allows(params.ToolCall.Kind, params.ToolCall.Title, params.ToolCall.Meta, params.ToolCall.RawInput) {
 		return s.respondPermission(msg.ID, true, allowOption, denyOption)
 	}
 

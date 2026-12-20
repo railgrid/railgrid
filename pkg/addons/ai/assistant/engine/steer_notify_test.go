@@ -18,6 +18,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,4 +147,15 @@ func TestFinishClosesOpenReasoningWhenParked(t *testing.T) {
 		t.Fatalf("expected completed reasoning item on park, got %+v", items)
 	}
 	close(h.gate)
+}
+
+func TestRedactToolCallArgumentsMatchesAntigravityMCPTitle(t *testing.T) {
+	raw := `{"ServerName":"platform","ToolName":"render_ui","Arguments":{"id":"a","html":"<div>secret</div>"}}`
+	got := redactToolCallArguments(runtime.ToolCall{Name: "MCP Tool render_ui", Arguments: raw})
+	if strings.Contains(got, "<div>secret</div>") {
+		t.Fatalf("expected raw HTML redacted for MCP Tool render_ui, got %s", got)
+	}
+	if !strings.Contains(got, `"ServerName":"platform"`) || !strings.Contains(got, `"ToolName":"render_ui"`) || !strings.Contains(got, `"id":"a"`) {
+		t.Fatalf("expected envelope metadata preserved, got %s", got)
+	}
 }
