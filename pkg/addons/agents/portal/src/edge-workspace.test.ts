@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import appSource from './App.vue?raw'
 import branchesModalSource from './components/ConfigureBranchesModal.vue?raw'
+import localProjectModalSource from './components/LocalProjectModal.vue?raw'
 import traySource from './components/EdgeWorkspaceTray.vue?raw'
 import chatSource from './views/AgentChat.vue?raw'
 import {
@@ -210,5 +211,14 @@ describe('edge workspace workbench tab', () => {
     expect(traySource).toContain('Hosted Projects')
     expect(traySource).toContain('Local Projects')
     expect(traySource).toContain('Railgrid App')
+    expect(traySource).toContain('ew-tray__gear')
+  })
+
+  it('uses progressive-disclosure Create/Edit Project flow in LocalProjectModal', () => {
+    expect(localProjectModalSource).toContain('Create Project')
+    expect(localProjectModalSource).toContain('Select Folder(s)')
+    expect(localProjectModalSource).toContain('Add Folder')
+    expect(localProjectModalSource).toContain('editingProject')
+    expect(localProjectModalSource).toContain('removeProject')
   })
 })

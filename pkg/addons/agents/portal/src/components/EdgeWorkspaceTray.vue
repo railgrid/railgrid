@@ -13,6 +13,7 @@ import {
   Loader2,
   Monitor,
   Search,
+  Settings,
 } from 'lucide-vue-next'
 import type { EdgeFolderCatalog, LocalProjectEntry, WorkspaceLocalProject } from '../agent-config'
 import type { ApiClient } from '../api'
@@ -45,6 +46,7 @@ const trayEl = ref<HTMLElement | null>(null)
 const openMenu = ref<'project' | 'worktree' | null>(null)
 const branchesModalOpen = ref(false)
 const modalOpen = ref(false)
+const editingProject = ref<LocalProjectEntry | null>(null)
 const worktreeQuery = ref('')
 
 const worktreesLoading = ref(false)
@@ -280,6 +282,25 @@ function onCreated(setting: EdgeWorkspaceSetting) {
   branchesByFolder.value = {}
 }
 
+function openCreateProject() {
+  editingProject.value = null
+  openMenu.value = null
+  modalOpen.value = true
+}
+
+function openEditProject(project: LocalProjectEntry) {
+  editingProject.value = project
+  openMenu.value = null
+  modalOpen.value = true
+}
+
+function onRemoved(projectId: string) {
+  if (activeProject.value?.id === projectId) {
+    emit('update:modelValue', null)
+  }
+  editingProject.value = null
+}
+
 function onDocClick(e: MouseEvent) {
   if (openMenu.value && trayEl.value && !trayEl.value.contains(e.target as Node)) {
     openMenu.value = null
@@ -324,7 +345,7 @@ onBeforeUnmount(() => {
           type="button"
           class="ew-tray__btn ew-tray__btn--connect"
           :disabled="disabled"
-          @click="modalOpen = true"
+          @click="openCreateProject"
         >
           <FolderPlus :size="13" aria-hidden="true" />
           <span>{{ projectLabel }}</span>
@@ -373,27 +394,40 @@ onBeforeUnmount(() => {
               <div class="ew-tray__section-head">
                 <span>Local Projects · <span class="mono">{{ catalog.edgeName }}</span></span>
               </div>
-              <button
+              <div
                 v-for="proj in catalog.projects"
                 :key="`${proj.kind}-${proj.id}`"
-                type="button"
-                class="ew-tray__item"
+                class="ew-tray__item-row"
                 :class="{ 'is-selected': !selectedHostedProject && activeProject?.kind === proj.kind && activeProject?.id === proj.id }"
-                @click="pickProject(proj)"
               >
-                <Layers v-if="proj.kind === 'set'" :size="14" class="ew-tray__icon ew-tray__icon--local" aria-hidden="true" />
-                <FolderGit2 v-else :size="14" class="ew-tray__icon ew-tray__icon--local" aria-hidden="true" />
-                <span class="ew-tray__item-text">
-                  <span class="ew-tray__item-title">{{ proj.displayName }}</span>
-                  <span class="ew-tray__item-sub mono">
-                    {{ proj.folders.map(f => f.id).join(', ') }}
-                    <template v-if="!proj.isGitProject"> · non-git</template>
+                <button
+                  type="button"
+                  class="ew-tray__item ew-tray__item--grow"
+                  @click="pickProject(proj)"
+                >
+                  <Layers v-if="proj.kind === 'set'" :size="14" class="ew-tray__icon ew-tray__icon--local" aria-hidden="true" />
+                  <FolderGit2 v-else :size="14" class="ew-tray__icon ew-tray__icon--local" aria-hidden="true" />
+                  <span class="ew-tray__item-text">
+                    <span class="ew-tray__item-title">{{ proj.displayName }}</span>
+                    <span class="ew-tray__item-sub mono">
+                      {{ proj.folders.map(f => f.id).join(', ') }}
+                      <template v-if="!proj.isGitProject"> · non-git</template>
+                    </span>
                   </span>
-                </span>
-                <Check v-if="!selectedHostedProject && activeProject?.kind === proj.kind && activeProject?.id === proj.id" :size="14" aria-hidden="true" />
-              </button>
+                </button>
+                <button
+                  type="button"
+                  class="ew-tray__gear"
+                  :title="`Edit ${proj.displayName}`"
+                  :aria-label="`Edit ${proj.displayName}`"
+                  @click.stop="openEditProject(proj)"
+                >
+                  <Settings :size="13" aria-hidden="true" />
+                </button>
+                <Check v-if="!selectedHostedProject && activeProject?.kind === proj.kind && activeProject?.id === proj.id" :size="14" class="ew-tray__row-check" aria-hidden="true" />
+              </div>
 
-              <button type="button" class="ew-tray__item" @click="openMenu = null; modalOpen = true">
+              <button type="button" class="ew-tray__item" @click="openCreateProject">
                 <FolderPlus :size="14" class="ew-tray__icon" aria-hidden="true" />
                 <span class="ew-tray__item-title">New Local Project…</span>
               </button>
@@ -570,8 +604,10 @@ onBeforeUnmount(() => {
       :store="store"
       :agent-name="agentName"
       :catalog="catalog"
-      @close="modalOpen = false"
+      :editing-project="editingProject"
+      @close="modalOpen = false; editingProject = null"
       @created="onCreated"
+      @removed="onRemoved"
     />
   </div>
 </template>
@@ -598,6 +634,13 @@ onBeforeUnmount(() => {
 .ew-tray__item:hover:not(:disabled), .ew-tray__item.is-selected { background: var(--color-surface-hover); }
 .ew-tray__item:disabled { opacity: 0.45; cursor: not-allowed; }
 .ew-tray__item--compact { padding: 5px 8px; }
+.ew-tray__item-row { display: flex; align-items: center; border-radius: 6px; padding-right: 6px; }
+.ew-tray__item-row:hover, .ew-tray__item-row.is-selected { background: var(--color-surface-hover); }
+.ew-tray__item--grow { flex: 1; min-width: 0; background: transparent !important; }
+.ew-tray__gear { width: 24px; height: 24px; border: 0; border-radius: 5px; background: transparent; color: var(--color-text-muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0; flex: none; transition: opacity 120ms ease, background 120ms ease, color 120ms ease; }
+.ew-tray__item-row:hover .ew-tray__gear, .ew-tray__item-row:focus-within .ew-tray__gear { opacity: 1; }
+.ew-tray__gear:hover { background: var(--color-surface); color: var(--color-text-primary); }
+.ew-tray__row-check { color: var(--color-text-primary); flex: none; margin-left: 2px; }
 .ew-tray__icon { color: var(--color-text-muted); flex: none; }
 .ew-tray__item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .ew-tray__item-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
