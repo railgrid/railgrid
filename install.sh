@@ -1,5 +1,5 @@
 #!/bin/sh
-# railgrid CLI installer.
+# railgrid installer: the CLI (railgrid) and the edge agent (railgrid-agent).
 #
 # Usage:
 #   curl -fsSL https://downloads.railgrid.ai/install.sh | sh
@@ -77,25 +77,19 @@ if [ -z "$VERSION" ]; then
     [ -n "$VERSION" ] || err "could not resolve latest release tag from GitHub"
 fi
 
-archive="kubectl-railgrid_${os}_${arch}.tar.gz"
-url="${BASE_URL}/${VERSION}/${archive}"
-
 tmp="$(mktemp -d 2>/dev/null || mktemp -d -t railgrid-install)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-printf 'Downloading railgrid %s for %s/%s...\n' "$VERSION" "$os" "$arch"
-if ! curl -fsSL -o "${tmp}/${archive}" "$url"; then
-    # Fallback: GitHub release asset.
-    url="https://github.com/${REPO}/releases/download/${VERSION}/${archive}"
-    printf 'Retrying via GitHub releases...\n'
-    curl -fsSL -o "${tmp}/${archive}" "$url" \
-        || err "failed to download ${archive} (${VERSION})"
-fi
+# fetch <binary>: download and unpack <binary>_<OS>_<arch>.tar.gz of VERSION
+# into $tmp, from BASE_URL or else the GitHub release.
+fetch() {
+    archive="${1}_${os}_${arch}.tar.gz"
+    curl -fsSL -o "${tmp}/${archive}" "${BASE_URL}/${VERSION}/${archive}" \
+        || curl -fsSL -o "${tmp}/${archive}" "https://github.com/${REPO}/releases/download/${VERSION}/${archive}" \
+        || return 1
+    tar -xz -C "$tmp" -f "${tmp}/${archive}" "$1"
+}
 
-tar -xz -C "$tmp" -f "${tmp}/${archive}" kubectl-railgrid \
-    || err "failed to extract ${archive}"
-
-target="${INSTALL_DIR}/railgrid"
 if ! mkdir -p "$INSTALL_DIR" 2>/dev/null; then
     err "cannot create ${INSTALL_DIR} — pick a writable INSTALL_DIR or rerun with sudo"
 fi
@@ -103,14 +97,28 @@ if [ ! -w "$INSTALL_DIR" ]; then
     err "${INSTALL_DIR} is not writable — pick a writable INSTALL_DIR (e.g. \$HOME/.local/bin) or rerun with sudo"
 fi
 
+printf 'Downloading railgrid %s for %s/%s...\n' "$VERSION" "$os" "$arch"
+fetch kubectl-railgrid || err "failed to download the railgrid CLI (${VERSION})"
+target="${INSTALL_DIR}/railgrid"
 mv "${tmp}/kubectl-railgrid" "$target"
 chmod +x "$target"
+
+# The edge agent a Linux server or a Mac runs to connect as an edge. Releases
+# before v0.4 have none.
+agent="${INSTALL_DIR}/railgrid-agent"
+if fetch railgrid-agent 2>/dev/null; then
+    mv "${tmp}/railgrid-agent" "$agent"
+    chmod +x "$agent"
+else
+    agent=""
+fi
 
 cat <<EOF
 
 Installed railgrid ${VERSION} → ${target}
-
 EOF
+[ -z "$agent" ] || printf 'Installed railgrid-agent %s → %s\n' "$VERSION" "$agent"
+echo
 
 # A railgrid earlier on PATH shadows the one just installed, so `railgrid
 # version` keeps reporting the old build and the install looks ineffective. The
@@ -152,5 +160,10 @@ Next:
     railgrid use                                      # your workspaces; railgrid use <workspace> switches
     kubectl get ...                                   # the workspace, as you
     railgrid --help                                   # everything else
+
+To connect this machine as an edge, add a Linux server or Mac edge in the
+console and run the command its page shows:
+
+    railgrid-agent --credential <the edge's agent credential>
 
 EOF

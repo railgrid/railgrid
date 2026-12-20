@@ -124,8 +124,11 @@ so the page asks it and never holds a token:
   edge's `ssh` verb, in the console's terminal dock, where it stays open while
   the user moves around.
 
-The agent command is `railgrid-agent --credential <credential>`; for a
-Kubernetes edge the page also shows the chart's `helm upgrade --install`. The page reads
+The agent command installs the agent with the installer
+(`curl -fsSL https://downloads.railgrid.ai/install.sh | RAILGRID_VERSION=<release> sh`,
+which puts `railgrid` and `railgrid-agent` in `~/.local/bin`) and runs
+`railgrid-agent --credential <credential>`; for a Kubernetes edge the page
+also shows the chart's `helm upgrade --install`. The page reads
 the credential from the edge's `agent-credential` verb when the command is
 shown, and keeps it only while it is.
 The shared components are the console's (`portal/src/portalkit`), imported from
