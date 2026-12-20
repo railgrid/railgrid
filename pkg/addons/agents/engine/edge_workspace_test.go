@@ -80,6 +80,9 @@ func TestResolveEdgeFolderWorkspaceFromObject(t *testing.T) {
 	if !strings.Contains(prompt, "Do NOT scaffold") || !strings.Contains(prompt, "Railgrid (railgrid)") || !strings.Contains(prompt, "Providers (providers)") {
 		t.Fatalf("unexpected prompt: %s", prompt)
 	}
+	if !strings.Contains(prompt, "repository-relative paths") || !strings.Contains(prompt, "file:// URLs") {
+		t.Fatalf("expected repo-relative path guidance in prompt: %s", prompt)
+	}
 
 	// Direct mode refused when sibling disallows direct.
 	if _, _, err := resolveEdgeFolderWorkspaceFromObject("dev-server", edge, &EdgeWorkspaceSetting{

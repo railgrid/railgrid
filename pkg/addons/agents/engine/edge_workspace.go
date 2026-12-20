@@ -279,6 +279,7 @@ func resolveEdgeFolderWorkspaceFromObject(edgeName string, obj *unstructured.Uns
 		}
 	}
 	b.WriteString("Edit files, run tests, and use git directly in these local folder(s). Do NOT scaffold or create a Railgrid App Studio Project unless the user explicitly asks to switch to one.")
+	b.WriteString(" Always refer to files by repository-relative paths (for example, README.md or pkg/foo.go) rather than absolute worktree paths or file:// URLs.")
 	return req, b.String(), nil
 }
 

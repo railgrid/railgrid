@@ -38,6 +38,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	runnerclient "github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -186,6 +187,36 @@ func writeEdgeWorkspaceErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, engine.ErrWorkspaceNotBound), errors.Is(err, engine.ErrWorkspaceDirectMode), errors.Is(err, engine.ErrWorkspaceExternal):
 		writeStatus(w, http.StatusBadRequest, "BadRequest", err.Error())
 	default:
+		var httpErr *runnerclient.HTTPError
+		if errors.As(err, &httpErr) {
+			switch httpErr.StatusCode {
+			case http.StatusForbidden:
+				if pe, ok := httpErr.ProtocolError(); ok && pe.Code == runner.ErrorForbidden && strings.TrimSpace(pe.Message) != "" {
+					writeStatus(w, http.StatusForbidden, "Forbidden", strings.TrimSpace(pe.Message))
+					return
+				}
+			case http.StatusNotFound:
+				writeStatus(w, http.StatusNotFound, "NotFound", httpErr.Error())
+				return
+			case http.StatusBadRequest:
+				writeStatus(w, http.StatusBadRequest, "BadRequest", httpErr.Error())
+				return
+			}
+		}
+		var protoErr *runner.Error
+		if errors.As(err, &protoErr) {
+			switch protoErr.Code {
+			case runner.ErrorNotFound:
+				writeStatus(w, http.StatusNotFound, "NotFound", protoErr.Message)
+				return
+			case runner.ErrorForbidden:
+				writeStatus(w, http.StatusForbidden, "Forbidden", protoErr.Message)
+				return
+			case runner.ErrorInvalidRequest:
+				writeStatus(w, http.StatusBadRequest, "BadRequest", protoErr.Message)
+				return
+			}
+		}
 		writeStatus(w, http.StatusBadGateway, "BadGateway", err.Error())
 	}
 }

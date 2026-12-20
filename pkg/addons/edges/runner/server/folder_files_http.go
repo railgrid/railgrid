@@ -89,7 +89,7 @@ func (r *Runner) serveFolderFiles(w http.ResponseWriter, request *http.Request, 
 
 func writeFolderFilesError(w http.ResponseWriter, err error) {
 	if errors.Is(err, errWorkspacePathNotFound) {
-		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorUnavailable, false, "path not found in workspace", nil))
+		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorNotFound, false, "path not found in workspace", nil))
 		return
 	}
 	writeRunnerError(w, err)

@@ -19,6 +19,7 @@ package client
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
@@ -65,5 +66,35 @@ func TestAnAuthorizationVerdictIsNeverAProtocolAnswer(t *testing.T) {
 	}
 	if protocolErr.Code != runner.ErrorStaleAttempt {
 		t.Errorf("Code = %q, want %q", protocolErr.Code, runner.ErrorStaleAttempt)
+	}
+}
+
+func TestPolicyForbiddenHTTPError(t *testing.T) {
+	body := []byte(`{"code":"forbidden","retryable":false,"message":".git directory cannot be accessed"}`)
+	err := responseError(http.StatusForbidden, body)
+
+	var protocolErr *runner.Error
+	if errors.As(err, &protocolErr) {
+		t.Fatalf("HTTP 403 must never unwrap as *runner.Error via errors.As")
+	}
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("HTTP 403 produced %T, want *HTTPError", err)
+	}
+	pe, ok := httpErr.ProtocolError()
+	if !ok || pe.Code != runner.ErrorForbidden {
+		t.Fatalf("ProtocolError() = (%+v, %v), want forbidden", pe, ok)
+	}
+	msg := httpErr.Error()
+	if msg != "runner forbidden (HTTP 403): .git directory cannot be accessed" {
+		t.Fatalf("Error() = %q, want policy forbidden message", msg)
+	}
+	if strings.Contains(msg, "tenant credential") {
+		t.Fatalf("policy 403 message should not blame tenant credential: %q", msg)
+	}
+
+	nonPolicy := responseError(http.StatusForbidden, []byte(`<html>proxy denied</html>`))
+	if !strings.Contains(nonPolicy.Error(), "tenant credential") {
+		t.Fatalf("non-policy 403 message should keep tenant credential hint: %q", nonPolicy.Error())
 	}
 }
