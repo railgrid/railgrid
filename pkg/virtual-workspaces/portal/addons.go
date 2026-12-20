@@ -95,7 +95,7 @@ func addonsHandler(resolve AddonUI, shareLimiter func(string) bool, clientIP fun
 			return
 		}
 		hasShareToken := r.Header.Get(ShareTokenHeader) != ""
-		if shareLimiter != nil && (hasShareToken || !strings.Contains(file, ".")) {
+		if shareLimiter != nil && hasShareToken {
 			ip := ""
 			if clientIP != nil {
 				ip = clientIP(r)
@@ -104,9 +104,7 @@ func addonsHandler(resolve AddonUI, shareLimiter func(string) bool, clientIP fun
 			}
 			if !shareLimiter(ip) {
 				w.Header().Set("Cache-Control", "no-store")
-				if hasShareToken {
-					w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-				}
+				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 				w.Header().Set("Retry-After", "1")
 				http.Error(w, "too many requests", http.StatusTooManyRequests)
 				return

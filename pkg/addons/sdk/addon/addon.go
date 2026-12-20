@@ -59,7 +59,6 @@ import (
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -555,7 +554,7 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 	var ownCluster string
 	if a.UI != nil && len(a.UI.Handlers) > 0 {
 		var err error
-		ownCluster, err = ownClusterName(ctx, config)
+		ownCluster, err = virtualworkspace.OwnCluster(ctx, config)
 		if err != nil {
 			return err
 		}
@@ -599,24 +598,6 @@ func (a Addon) workspacesOptions(clients *workspaces.Dynamic, reviewer *virtualw
 		Reviewer:   reviewer,
 		Ready:      ready,
 	}
-}
-
-var logicalClustersGVR = schema.GroupVersionResource{Group: "core.kcp.io", Version: "v1alpha1", Resource: "logicalclusters"}
-
-func ownClusterName(ctx context.Context, config *rest.Config) (string, error) {
-	client, err := dynamic.NewForConfig(config)
-	if err != nil {
-		return "", err
-	}
-	lc, err := client.Resource(logicalClustersGVR).Get(ctx, "cluster", metav1.GetOptions{})
-	if err != nil {
-		return "", fmt.Errorf("reading the add-on workspace's logical cluster: %w", err)
-	}
-	own := lc.GetAnnotations()["kcp.io/cluster"]
-	if own == "" {
-		return "", fmt.Errorf("the add-on workspace's LogicalCluster does not say which cluster it is in")
-	}
-	return own, nil
 }
 
 func (a Addon) uiHandlers(clients *workspaces.Dynamic, ownCluster string) map[string]http.Handler {

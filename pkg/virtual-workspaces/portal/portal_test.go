@@ -267,22 +267,23 @@ func TestAddonUIShareTokenForwardingAndRateLimit(t *testing.T) {
 		t.Fatalf("upstream 503: code=%d retry-after=%q cache-control=%q robots=%q", busyRec.Code, busyRec.Header().Get("Retry-After"), busyRec.Header().Get("Cache-Control"), busyRec.Header().Get("X-Robots-Tag"))
 	}
 
-	// Headerless request to extensionless handler is still rate-limited.
+	// Non-share extensionless UI handlers (such as OAuth callbacks) must not be
+	// throttled by the share-token rate limiter.
 	allow = false
 	seenIP = ""
-	noHeaderReq := httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/public-share", nil)
+	noHeaderReq := httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/oauth-callback", nil)
 	noHeaderRec := httptest.NewRecorder()
 	handler.ServeHTTP(noHeaderRec, noHeaderReq)
-	if noHeaderRec.Code != http.StatusTooManyRequests || noHeaderRec.Header().Get("Retry-After") != "1" || noHeaderRec.Header().Get("Cache-Control") != "no-store" || seenIP != "203.0.113.10" {
-		t.Fatalf("rate-limited headerless dynamic request: code=%d retry-after=%q cache-control=%q ip=%q", noHeaderRec.Code, noHeaderRec.Header().Get("Retry-After"), noHeaderRec.Header().Get("Cache-Control"), seenIP)
+	if noHeaderRec.Code != http.StatusOK || seenIP != "" {
+		t.Fatalf("non-share extensionless handler: code=%d ip=%q, want 200 and limiter not called", noHeaderRec.Code, seenIP)
 	}
 
 	req2 := httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/public-share", nil)
 	req2.Header.Set(ShareTokenHeader, "secret-token-value")
 	rec2 := httptest.NewRecorder()
 	handler.ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusTooManyRequests || rec2.Header().Get("Retry-After") != "1" || rec2.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("rate-limited share request: code=%d retry-after=%q cache-control=%q", rec2.Code, rec2.Header().Get("Retry-After"), rec2.Header().Get("Cache-Control"))
+	if rec2.Code != http.StatusTooManyRequests || rec2.Header().Get("Retry-After") != "1" || rec2.Header().Get("Cache-Control") != "no-store" || rec2.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+		t.Fatalf("rate-limited share request: code=%d retry-after=%q cache-control=%q robots=%q", rec2.Code, rec2.Header().Get("Retry-After"), rec2.Header().Get("Cache-Control"), rec2.Header().Get("X-Robots-Tag"))
 	}
 
 	// Default ClientIP fallback strips port when ClientIP is nil.

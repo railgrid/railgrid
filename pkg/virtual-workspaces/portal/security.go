@@ -23,6 +23,17 @@ import (
 	"strings"
 )
 
+const shareDataCSP = "default-src 'none'; frame-ancestors 'none'"
+
+func isPublicSharePath(rawPath string) bool {
+	cleanedPath := strings.ToLower(path.Clean("/" + rawPath))
+	return cleanedPath == "/s" || strings.HasPrefix(cleanedPath, "/s/")
+}
+
+func isShareTokenAddonRequest(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, AddonsPrefix) && r.Header.Get(ShareTokenHeader) != ""
+}
+
 // WithSecurityHeaders sets the console's Content-Security-Policy and related
 // headers. There is no 'unsafe-inline' for scripts: the console ships no
 // inline script (the theme pre-paint bootstrap is a static file), so an
@@ -38,17 +49,6 @@ import (
 //
 // Applied to both the embedded build and the dev-server proxy so the dev
 // experience matches production.
-const shareDataCSP = "default-src 'none'; frame-ancestors 'none'"
-
-func isPublicSharePath(rawPath string) bool {
-	cleanedPath := strings.ToLower(path.Clean("/" + rawPath))
-	return cleanedPath == "/s" || strings.HasPrefix(cleanedPath, "/s/")
-}
-
-func isShareTokenAddonRequest(r *http.Request) bool {
-	return strings.HasPrefix(r.URL.Path, AddonsPrefix) && r.Header.Get(ShareTokenHeader) != ""
-}
-
 func WithSecurityHeaders(next http.Handler, apiURL string, frameSources ...string) http.Handler {
 	connectSources := apiConnectSources(apiURL)
 	if len(connectSources) > 0 {
