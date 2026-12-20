@@ -66,6 +66,7 @@ onMounted(() => {
       paginated
       :page-size="25"
       :default-sort="{ key: 'displayName', direction: 'asc' }"
+      sort-preference-key="railgrid:portal:management:addons:sort"
       empty-text="No add-ons on this platform yet."
       search-empty-text="No add-ons match your search."
       @retry="store.loadAddons()"

@@ -236,6 +236,7 @@ onMounted(() => {
       search-placeholder="Search seeds…"
       :search-keys="searchKeys"
       :default-sort="{ key: 'name', direction: 'asc' }"
+      sort-preference-key="railgrid:portal:management:seeds:sort"
       empty-text="No seeds yet. Team workspaces hold only what their members bind."
       search-empty-text="No seeds match your search."
       @retry="store.loadSeeds()"
