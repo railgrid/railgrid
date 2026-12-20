@@ -513,7 +513,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .lp-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 95;
+  z-index: var(--k-layer-modal, 2147483000);
   display: flex;
   align-items: center;
   justify-content: center;

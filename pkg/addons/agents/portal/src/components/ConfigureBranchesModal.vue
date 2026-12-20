@@ -219,7 +219,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .ew-bmodal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: var(--k-layer-modal, 2147483000);
   display: flex;
   align-items: center;
   justify-content: center;
