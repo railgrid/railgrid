@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowUp, ChevronRight, Folder, FolderGit2, Loader2, Plus, X } from 'lucide-vue-next'
+import { ChevronRight, Folder, FolderGit2, Loader2, Plus, X } from 'lucide-vue-next'
+import FolderPathPickerModal from '@portal/portalkit/FolderPathPickerModal.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { deriveFolderSlug, type EdgeFolderCatalog, type LocalProjectEntry } from '../agent-config'
 import type { ApiClient } from '../api'
 import type { AppStore } from '../store'
-import type { BrowseEntry, EdgeFolderSetSpec, EdgeFolderSpec, EdgeWorkspaceSetting, FolderBrowseResponse } from '../types'
+import type { EdgeFolderSetSpec, EdgeFolderSpec, EdgeWorkspaceSetting } from '../types'
 
 interface DraftDirectory {
   id: string
@@ -33,42 +34,19 @@ const emit = defineEmits<{
 
 const projectName = ref('')
 const dirs = ref<DraftDirectory[]>([])
-const manualPath = ref('')
 const pickerOpen = ref(false)
 const saving = ref(false)
 const removing = ref(false)
 const formError = ref('')
-
-// Remote directory browser state
-const browseLoading = ref(false)
-const browseError = ref('')
-const browseState = ref<FolderBrowseResponse | null>(null)
 
 const browseSupported = computed(() => props.catalog.allowedFolderRootsConfigured)
 const isEditing = computed(() => Boolean(props.editingProject))
 const showNameInput = computed(() => dirs.value.length > 1 || isEditing.value)
 const busy = computed(() => saving.value || removing.value)
 
-async function loadBrowse(targetPath?: string) {
-  if (!props.open) return
-  browseLoading.value = true
-  browseError.value = ''
-  try {
-    browseState.value = await props.api.browseAgentEdgeFolders(props.agentName, targetPath)
-  } catch (e) {
-    browseError.value = e instanceof Error ? e.message : 'Host directory browser is unavailable. You can enter an absolute path below.'
-    browseState.value = null
-  } finally {
-    browseLoading.value = false
-  }
-}
-
 function openPicker() {
-  pickerOpen.value = true
   formError.value = ''
-  if (browseSupported.value && !browseState.value && !browseLoading.value) {
-    void loadBrowse()
-  }
+  pickerOpen.value = true
 }
 
 function addDirectory(rawPath: string, isGitRepo?: boolean): boolean {
@@ -107,39 +85,21 @@ function addDirectory(rawPath: string, isGitRepo?: boolean): boolean {
   if (dirs.value.length > 1 && !projectName.value.trim()) {
     projectName.value = dirs.value.map(d => d.displayName || d.id).join(' + ')
   }
-  manualPath.value = ''
   formError.value = ''
   pickerOpen.value = false
   return true
 }
 
-function addEntry(entry: BrowseEntry) {
-  addDirectory(entry.path, entry.isGitRepo)
-}
-
-function addManualPath() {
-  if (!manualPath.value.trim()) return
-  addDirectory(manualPath.value)
+function onPickFolder(path: string, isGitRepo?: boolean) {
+  addDirectory(path, isGitRepo)
 }
 
 function removeDir(path: string) {
   dirs.value = dirs.value.filter(d => d.path !== path)
 }
 
-function browseUp() {
-  if (!browseState.value) return
-  if (browseState.value.parent) {
-    void loadBrowse(browseState.value.parent)
-  } else if (browseState.value.roots.length > 1 && browseState.value.path) {
-    void loadBrowse('')
-  }
-}
-
 async function save() {
   if (busy.value) return
-  if (manualPath.value.trim()) {
-    if (!addDirectory(manualPath.value)) return
-  }
   if (!dirs.value.length) {
     formError.value = 'Add at least one folder to create a project.'
     return
@@ -266,22 +226,18 @@ async function removeProject() {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (!props.open || e.key !== 'Escape') return
+  if (!props.open || pickerOpen.value || e.key !== 'Escape') return
   e.stopPropagation()
-  if (pickerOpen.value) {
-    pickerOpen.value = false
-    return
-  }
   emit('close')
 }
 
 watch(() => props.open, (isOpen) => {
-  if (!isOpen) return
+  if (!isOpen) {
+    pickerOpen.value = false
+    return
+  }
   pickerOpen.value = false
-  manualPath.value = ''
   formError.value = ''
-  browseState.value = null
-  browseError.value = ''
   const editing = props.editingProject
   if (editing) {
     projectName.value = editing.displayName
@@ -367,7 +323,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
             <!-- Progressive-disclosure "+ Add Folder" button -->
             <button
-              v-if="!pickerOpen"
               type="button"
               class="lp-add-btn"
               data-add-folder-trigger
@@ -376,89 +331,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               <Plus :size="15" aria-hidden="true" />
               <span>Add Folder</span>
             </button>
-
-            <!-- Inline folder picker -->
-            <div v-else class="lp-picker">
-              <InlineNotification
-                v-if="!browseSupported"
-                tone="warning"
-                title="Directory browsing is disabled on this agent"
-                message="Start railgrid-agent with --allowed-folder-roots=/path/to/repos to browse host directories, or enter an absolute path below."
-              />
-
-              <template v-else>
-                <div class="lp-picker__bar">
-                  <button
-                    type="button"
-                    class="lp-picker__icon-btn"
-                    :disabled="browseLoading || (!browseState?.parent && !((browseState?.roots.length ?? 0) > 1 && browseState?.path))"
-                    title="Up one directory"
-                    aria-label="Up one directory"
-                    @click="browseUp"
-                  >
-                    <ArrowUp :size="13" aria-hidden="true" />
-                  </button>
-                  <span class="lp-picker__path mono">{{ browseState?.path || 'Allowed roots' }}</span>
-                  <button
-                    v-if="browseState?.path"
-                    type="button"
-                    class="lp-picker__action"
-                    @click="addDirectory(browseState.path)"
-                  >
-                    Add this
-                  </button>
-                  <button
-                    type="button"
-                    class="lp-picker__icon-btn"
-                    aria-label="Close folder browser"
-                    @click="pickerOpen = false"
-                  >
-                    <X :size="13" aria-hidden="true" />
-                  </button>
-                </div>
-
-                <div v-if="browseError" class="lp-picker__empty">{{ browseError }}</div>
-                <div v-else-if="browseLoading" class="lp-picker__empty">
-                  <Loader2 :size="13" class="k-spin" aria-hidden="true" />
-                  <span>Loading directories…</span>
-                </div>
-                <div v-else-if="!browseState?.entries.length" class="lp-picker__empty">
-                  No subdirectories found here.
-                </div>
-                <ul v-else class="lp-picker__list">
-                  <li v-for="entry in browseState.entries" :key="entry.path" class="lp-picker__row">
-                    <button type="button" class="lp-picker__nav" @click="loadBrowse(entry.path)">
-                      <FolderGit2 v-if="entry.isGitRepo" :size="14" class="lp-row__icon lp-row__icon--git" aria-hidden="true" />
-                      <Folder v-else :size="14" class="lp-row__icon" aria-hidden="true" />
-                      <span class="lp-picker__name">{{ entry.name }}</span>
-                      <span v-if="entry.isGitRepo" class="lp-tag">git</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="lp-picker__action"
-                      :disabled="dirs.some(d => d.path === entry.path)"
-                      @click="addEntry(entry)"
-                    >
-                      {{ dirs.some(d => d.path === entry.path) ? 'Added' : 'Add' }}
-                    </button>
-                  </li>
-                </ul>
-              </template>
-
-              <div class="lp-manual">
-                <input
-                  v-model="manualPath"
-                  type="text"
-                  class="k-input mono lp-manual__input"
-                  placeholder="/path/to/repo (absolute path)"
-                  @keydown.enter.prevent="addManualPath"
-                />
-                <button type="button" class="lp-picker__action" @click="addManualPath">Add</button>
-                <button v-if="!browseSupported" type="button" class="lp-picker__icon-btn" aria-label="Close" @click="pickerOpen = false">
-                  <X :size="13" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
           </div>
 
           <!-- Collapsed advanced options -->
@@ -506,6 +378,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         </footer>
       </div>
     </div>
+
+    <FolderPathPickerModal
+      :open="pickerOpen"
+      :browse-supported="browseSupported"
+      :browse="(path) => api.browseAgentEdgeFolders(agentName, path)"
+      :existing-paths="dirs.map(d => d.path)"
+      disabled-hint="Start railgrid-agent with --allowed-folder-roots=/path/to/repos to browse host directories, or type an absolute path above and click OK."
+      @select="onPickFolder"
+      @close="pickerOpen = false"
+    />
   </Teleport>
 </template>
 
@@ -685,145 +567,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .lp-add-btn:hover {
   background: color-mix(in srgb, var(--color-text-primary) 7%, var(--color-surface-hover));
   border-color: var(--color-border-default);
-}
-.lp-picker {
-  border: 1px solid var(--color-border-default);
-  border-radius: 10px;
-  background: var(--color-surface);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-.lp-picker__bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--color-border-subtle);
-  background: var(--color-surface-overlay, var(--color-surface-hover));
-}
-.lp-picker__icon-btn {
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-text-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex: none;
-}
-.lp-picker__icon-btn:hover:not(:disabled) {
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
-}
-.lp-picker__icon-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-.lp-picker__path {
-  flex: 1;
-  min-width: 0;
-  font-size: 11.5px;
-  color: var(--color-text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.lp-picker__list {
-  list-style: none;
-  margin: 0;
-  padding: 4px;
-  max-height: 200px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.lp-picker__row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.lp-picker__nav {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--color-text-primary);
-  font-size: 12.5px;
-  cursor: pointer;
-  text-align: left;
-}
-.lp-picker__nav:hover {
-  background: var(--color-surface-hover);
-}
-.lp-picker__name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.lp-picker__action {
-  height: 25px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--color-border-default);
-  background: var(--color-surface-raised);
-  color: var(--color-text-primary);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  flex: none;
-}
-.lp-picker__action:hover:not(:disabled) {
-  background: var(--color-surface-hover);
-}
-.lp-picker__action:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.lp-picker__empty {
-  padding: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--color-text-muted);
-  text-align: center;
-}
-.lp-tag {
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: var(--color-accent-subtle);
-  color: var(--color-accent);
-  font-family: var(--font-mono, ui-monospace, monospace);
-  flex: none;
-}
-.lp-manual {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 8px;
-  border-top: 1px solid var(--color-border-subtle);
-  background: var(--color-surface-overlay, var(--color-surface));
-}
-.lp-manual__input {
-  flex: 1;
-  min-width: 0;
-  height: auto;
-  min-height: 28px;
-  padding: 4px 8px;
-  font-size: 11.5px;
-  line-height: 1.4;
 }
 .lp-options {
   font-size: 12px;
