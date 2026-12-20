@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -31,11 +32,13 @@ import (
 	"sigs.k8s.io/yaml"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/catalog"
 )
 
 // What local up makes in the cluster for the operator: one Platform, the
 // cluster itself as its runtime cluster, and the add-ons, all in one
-// namespace and every add-on served by the hub.
+// namespace. The hub serves the add-ons of the catalog, except those of
+// dedicatedAddons; a custom add-on runs in a pod of its own.
 const (
 	platformNamespace  = "railgrid"
 	platformName       = "railgrid"
@@ -57,9 +60,12 @@ const mockConnector = `{"type":"mockCallback","id":"mock","name":"Local"}`
 // local user, the operator has nobody to make one.
 const mockUserEmail = "kilgore@kilgore.trout"
 
-// runtimeClusterAddons are the add-ons of the catalog that act on a runtime
-// cluster (catalog Entry.RuntimeCluster): local up points them at this one.
-var runtimeClusterAddons = map[string]bool{"infrastructure": true}
+// actsOnRuntimeCluster says whether the add-on of the catalog called name
+// acts on a runtime cluster: local up points it at this one.
+func actsOnRuntimeCluster(name string) bool {
+	entry, ok := catalog.Get(name)
+	return ok && entry.RuntimeCluster
+}
 
 // dedicatedAddons run in a pod of their own rather than in the hub: they keep
 // durable files (agents' blob store), which in the hub have to go to an
@@ -107,16 +113,25 @@ var customAddons = map[string]customAddon{
 	"worksuite": {image: worksuiteImage, port: 8086, database: true, requires: []string{"agents"}},
 }
 
-// checkAddons refuses a list of add-ons that names a custom one without an
-// add-on it requires. The operator would say the same in the add-on's
-// status, but only after local up had waited for it in vain.
+// checkAddons refuses a list of add-ons that names one neither the catalog
+// nor customAddons knows, or one without an add-on it requires. The operator
+// would say the same in the add-on's status, but only after local up had
+// waited for it in vain.
 func checkAddons(addons []string) error {
 	installed := map[string]bool{}
 	for _, name := range addons {
 		installed[name] = true
 	}
 	for _, name := range addons {
-		for _, required := range customAddons[name].requires {
+		var requires []string
+		if entry, ok := catalog.Get(name); ok {
+			requires = entry.Requires
+		} else if custom, ok := customAddons[name]; ok {
+			requires = custom.requires
+		} else {
+			return fmt.Errorf("there is no add-on called %q: --addons takes %s", name, strings.Join(knownAddons(), ", "))
+		}
+		for _, required := range requires {
 			if !installed[required] {
 				return fmt.Errorf("the %s add-on requires %s: add %s to --addons, or leave %s out", name, required, required, name)
 			}
@@ -125,10 +140,20 @@ func checkAddons(addons []string) error {
 	return nil
 }
 
+// knownAddons are the names --addons takes.
+func knownAddons() []string {
+	names := catalog.Names()
+	for name := range customAddons {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
 // needsRuntimeCluster says whether an add-on to install acts on a runtime
 // cluster, and so whether local up makes the RuntimeCluster.
 func (e *environment) needsRuntimeCluster() bool {
-	return slices.ContainsFunc(e.Addons, func(name string) bool { return runtimeClusterAddons[name] })
+	return slices.ContainsFunc(e.Addons, actsOnRuntimeCluster)
 }
 
 // platformManifests are the objects local up applies for the operator, as a
@@ -199,7 +224,7 @@ func (e *environment) platformManifests() ([]byte, error) {
 		if dedicatedAddons[name] {
 			addon.Spec.Placement = operatorv1alpha1.PlacementDedicated
 		}
-		if runtimeClusterAddons[name] {
+		if actsOnRuntimeCluster(name) {
 			addon.Spec.RuntimeClusterRef = &operatorv1alpha1.LocalObjectReference{Name: runtimeClusterName}
 		}
 		if name == "agents" {
