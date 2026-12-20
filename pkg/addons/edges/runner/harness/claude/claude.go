@@ -145,6 +145,11 @@ type Config struct {
 	// AllowHostAuth permits CredentialClaudeHost launches using cached
 	// credentials in Home. False (default) refuses host-auth launches.
 	AllowHostAuth bool
+	// HostEnvironment preserves the host user's real HOME, git identity,
+	// gh auth, SSH agent, private module configs, cloud/kubectl credentials,
+	// and ambient environment while keeping CLAUDE_CONFIG_DIR, LLM provider
+	// credentials, and Railgrid internal secrets isolated.
+	HostEnvironment bool
 }
 
 // Adapter is the Claude Code ACP implementation of harness.Adapter.
@@ -618,7 +623,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 	allowedTools := buildAllowedTools(configuredTools, attachedMCP)
 
-	env := append(a.baseEnv(prep.home), prep.env...)
+	env := acp.OverrideEnv(a.baseEnv(prep.home), prep.env)
 	releaseHostHome := func() {}
 	if launch.Credential.Kind == harness.CredentialClaudeHost {
 		var lockErr error

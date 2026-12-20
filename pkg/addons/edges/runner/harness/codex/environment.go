@@ -116,6 +116,9 @@ func (a *Adapter) launchEnv() []string {
 }
 
 func (a *Adapter) launchEnvForHome(home string) []string {
+	if a.cfg.HostEnvironment {
+		return a.cfg.Environment.Apply(safeHostEnv(home))
+	}
 	env := a.cfg.Environment.Apply(safeEnv(home))
 	if a.cfg.cacheDir == "" {
 		return env

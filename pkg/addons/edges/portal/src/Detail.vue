@@ -25,7 +25,7 @@ import { deleteEdge, edgeWatch, getEdge, isStale, patchEdge } from './api'
 import { MASKED, agentCommand, agentCredential, helmCommand, verbPath } from './config'
 import { href } from './links'
 import Snippet from './Snippet.vue'
-import { EDGE_DELETE_MESSAGE, KINDS, KIND_ICONS, edgeStatus, isServer, offersSSH, statusTone, type EdgeKind, type EdgesContext, type HarnessPermissionMode, type HarnessStatus } from './types'
+import { EDGE_DELETE_MESSAGE, KINDS, KIND_ICONS, edgeStatus, isServer, offersSSH, statusTone, type EdgeKind, type EdgesContext, type HarnessEnvironmentMode, type HarnessPermissionMode, type HarnessStatus } from './types'
 import { usePolled } from './useEdges'
 import { toYaml } from './yaml'
 
@@ -119,6 +119,47 @@ async function setPermissionMode(next: HarnessPermissionMode) {
     if (!isStale(e)) permissionError.value = e instanceof Error ? e.message : 'Could not update harness permission mode.'
   } finally {
     permissionBusy.value = false
+  }
+}
+
+const environmentMode = computed<HarnessEnvironmentMode>(() =>
+  edge.value?.object.spec?.harness?.environmentMode === 'host' ? 'host' : 'isolated',
+)
+const environmentBusy = ref(false)
+const environmentError = ref('')
+async function setEnvironmentMode(next: HarnessEnvironmentMode) {
+  const current = edge.value
+  if (!current || deleting.value || environmentBusy.value || environmentMode.value === next) return
+  if (next === 'host') {
+    const confirmed = await confirmDialog({
+      title: 'Enable host workstation environment on this edge?',
+      message: 'Harness turns on this machine will inherit the host user\'s real HOME, git identity, gh auth, SSH agent, private module configs, kubectl/aws credentials, and ambient environment. Ambient host secrets are accessible to turns on this edge and cannot be redacted by Railgrid — especially when combined with bypassPermissions. Harness config/auth dirs and Railgrid internal secrets remain isolated. Running harness runners will restart to apply the change.',
+      danger: true,
+      confirmLabel: 'Enable host environment',
+    })
+    if (!confirmed || deleting.value || environmentBusy.value || edge.value?.uid !== current.uid) return
+  }
+  environmentBusy.value = true
+  environmentError.value = ''
+  try {
+    await patchEdge(props.ctx, props.kind, props.name, {
+      spec: {
+        harness: {
+          environmentMode: next,
+        },
+      },
+    })
+    toast(
+      'info',
+      next === 'host'
+        ? 'Host workstation environment enabled on this edge. Runners will restart.'
+        : 'Harness environment restored to isolated default on this edge.',
+    )
+    await read.refresh()
+  } catch (e) {
+    if (!isStale(e)) environmentError.value = e instanceof Error ? e.message : 'Could not update harness environment mode.'
+  } finally {
+    environmentBusy.value = false
   }
 }
 
@@ -248,6 +289,7 @@ const configuration = computed(() => {
       { label: 'SSH credentials', value: object.spec?.sshCredentialsRef?.name || (object.status?.sshCredentials ? 'Agent-managed' : 'Not reported yet'), mono: false },
       { label: 'Host key', value: object.spec?.sshHostKey ? 'Pinned in the spec' : object.status?.sshHostKey ? 'Reported by the agent' : `Unknown (policy: ${object.spec?.sshHostKeyPolicy || 'strict'})`, mono: false },
       { label: 'Harness mode', value: object.spec?.harness?.mode || 'auto', mono: false },
+      { label: 'Harness environment mode', value: object.spec?.harness?.environmentMode || 'isolated', mono: true },
       { label: 'Harness permission mode', value: object.spec?.harness?.permissionMode || 'acceptEdits', mono: true },
       ...(object.spec?.harness?.allowedTools?.length
         ? [{ label: 'Allowed tools', value: object.spec.harness.allowedTools.join(', '), mono: true }]
@@ -447,7 +489,7 @@ const yaml = computed(() => {
               id="edge-harnesses"
               eyebrow="Harnesses"
               title="Coding harnesses"
-              description="Permission ceiling and host login for Claude Code, Codex, and Antigravity on this machine."
+              description="Permission ceiling, environment mode, and host login for Claude Code, Codex, and Antigravity on this machine."
             >
               <template v-if="showHarnessPermissions" #actions>
                 <StatusBadge
@@ -499,6 +541,53 @@ const yaml = computed(() => {
                     <Loader2 v-if="permissionBusy" :size="14" class="k-spin" aria-hidden="true" />
                     <span v-if="permissionBusy">Updating permission ceiling…</span>
                     <span v-else>Changing the ceiling restarts active harness runners automatically.</span>
+                  </p>
+                </div>
+
+                <!-- Harness environment mode: explicit opt-in workstation mode (isolated vs host). -->
+                <div v-if="showHarnessPermissions" class="edge-permission-section">
+                  <fieldset class="types" :aria-busy="environmentBusy ? 'true' : undefined">
+                    <legend class="lbl">Harness environment mode</legend>
+                    <button
+                      type="button"
+                      class="type"
+                      :class="{ sel: environmentMode === 'isolated' }"
+                      :aria-pressed="environmentMode === 'isolated'"
+                      :disabled="deleting || environmentBusy"
+                      @click="setEnvironmentMode('isolated')"
+                    >
+                      <span>
+                        <b>Isolated (<span class="mono">isolated</span>)</b>
+                        <small>Default. Sanitized environment, isolated <span class="mono">HOME</span>, git config disabled, no SSH agent or ambient host credentials.</small>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      class="type"
+                      :class="{ sel: environmentMode === 'host' }"
+                      :aria-pressed="environmentMode === 'host'"
+                      :disabled="deleting || environmentBusy"
+                      @click="setEnvironmentMode('host')"
+                    >
+                      <span>
+                        <b>Host workstation (<span class="mono">host</span>)</b>
+                        <small>Inherits the host user's real <span class="mono">HOME</span>, git identity, <span class="mono">gh</span> auth, SSH agent, private module configs, <span class="mono">kubectl</span>/<span class="mono">aws</span>, and toolchains. Harness auth/config directories and Railgrid secrets stay isolated.</small>
+                      </span>
+                    </button>
+                  </fieldset>
+                  <InlineNotification v-if="environmentError" tone="error" :message="environmentError" />
+                  <InlineNotification
+                    v-if="environmentMode === 'host'"
+                    tone="warning"
+                    title="Host workstation environment enabled"
+                    :message="permissionMode === 'bypassPermissions'
+                      ? 'Ambient host secrets (SSH agent, gh auth, cloud/kubectl credentials, env vars) are accessible to turns on this edge and cannot be redacted by Railgrid. Combined with bypassPermissions, Auto-mode agents can use them without prompting.'
+                      : 'Ambient host secrets (SSH agent, gh auth, cloud/kubectl credentials, env vars) are accessible to turns on this edge and cannot be redacted by Railgrid.'"
+                  />
+                  <p class="muted edge-permission-hint">
+                    <Loader2 v-if="environmentBusy" :size="14" class="k-spin" aria-hidden="true" />
+                    <span v-if="environmentBusy">Updating environment mode…</span>
+                    <span v-else>Changing the environment mode restarts active harness runners automatically.</span>
                   </p>
                 </div>
 

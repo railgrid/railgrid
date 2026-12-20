@@ -73,6 +73,7 @@ export interface EdgeObject {
       mode?: string
       enabled?: string[]
       hostAuthHarnesses?: string[]
+      environmentMode?: HarnessEnvironmentMode | string
       permissionMode?: HarnessPermissionMode | string
       allowedTools?: string[]
     }
@@ -124,6 +125,8 @@ export interface EdgeFolderStatus {
   defaultMode?: EdgeFolderMode | ''
   reason?: string
 }
+
+export type HarnessEnvironmentMode = 'isolated' | 'host'
 
 export type HarnessPermissionMode = 'acceptEdits' | 'bypassPermissions'
 

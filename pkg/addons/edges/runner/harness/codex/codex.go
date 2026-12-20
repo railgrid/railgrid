@@ -140,6 +140,11 @@ type Config struct {
 	// AllowHostAuth permits CredentialCodexHost launches using cached
 	// credentials in Home. False (default) refuses host-auth launches.
 	AllowHostAuth bool
+	// HostEnvironment preserves the host user's real HOME, git identity,
+	// gh auth, SSH agent, private module configs, cloud/kubectl credentials,
+	// and ambient environment while keeping CODEX_HOME, LLM provider
+	// credentials, and Railgrid internal secrets isolated.
+	HostEnvironment bool
 
 	networkAccess bool
 	sandboxMode   string
@@ -605,11 +610,13 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err != nil {
 		return result, err
 	}
-	env := append(append([]string(nil), baseEnv...), githubEnv...)
-	env = append(env, "CODEX_CONFIG="+codexConfigJSON)
+	overrides := make([]string, 0, len(githubEnv)+2)
+	overrides = append(overrides, githubEnv...)
+	overrides = append(overrides, "CODEX_CONFIG="+codexConfigJSON)
 	if mode := a.acpAgentModeFor(effectiveMode); mode != "" {
-		env = append(env, "INITIAL_AGENT_MODE="+mode)
+		overrides = append(overrides, "INITIAL_AGENT_MODE="+mode)
 	}
+	env := acp.OverrideEnv(baseEnv, overrides)
 
 	releaseHostHome := func() {}
 	if launch.Credential.Kind == harness.CredentialCodexHost {
@@ -852,11 +859,16 @@ func (a *Adapter) buildCodexConfigJSON(workdir string, additionalDirs []string, 
 		writableRoots = append(writableRoots, additionalDirs...)
 		writableRoots = append(writableRoots, a.cacheRoots()...)
 		cfg["sandbox_workspace_write"] = map[string]any{
-			"network_access": a.cfg.networkAccess,
+			"network_access": a.cfg.networkAccess || a.cfg.HostEnvironment,
 			"writable_roots": writableRoots,
 		}
 	}
-	if len(githubEnv) > 0 {
+	if a.cfg.HostEnvironment {
+		cfg["shell_environment_policy"] = map[string]any{
+			"inherit":                 "all",
+			"ignore_default_excludes": true,
+		}
+	} else if len(githubEnv) > 0 {
 		cfg["shell_environment_policy"] = map[string]any{
 			"ignore_default_excludes": true,
 			"include_only":            shellEnvIncludeOnly(inheritedEnv, githubEnv),
@@ -956,7 +968,7 @@ func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode
 }
 
 func (a *Adapter) sandboxMode() string {
-	if a.cfg.sandboxMode == "danger-full-access" {
+	if a.cfg.HostEnvironment || a.cfg.sandboxMode == "danger-full-access" {
 		return "danger-full-access"
 	}
 	return "workspace-write"
@@ -1091,6 +1103,37 @@ func (a *Adapter) baseEnv(home, logDir string) []string {
 	return env
 }
 
+func safeHostEnv(home string) []string {
+	env := make([]string, 0, len(os.Environ())+4)
+	for _, item := range os.Environ() {
+		key, _, ok := strings.Cut(item, "=")
+		if !ok {
+			continue
+		}
+		if blockedHostEnvKey(strings.ToUpper(key)) {
+			continue
+		}
+		env = append(env, item)
+	}
+	if strings.TrimSpace(home) != "" {
+		env = append(env, "CODEX_HOME="+home)
+	}
+	return env
+}
+
+func blockedHostEnvKey(key string) bool {
+	if acp.IsRailgridInternalEnvKey(key) {
+		return true
+	}
+	if key == "CODEX_HOME" || strings.HasPrefix(key, "CODEX_") || strings.HasPrefix(key, "OPENAI_") || key == "CHATGPT_API_KEY" {
+		return true
+	}
+	if strings.HasPrefix(key, "ANTHROPIC_") || strings.HasPrefix(key, "CLAUDE_") {
+		return true
+	}
+	return key == "INITIAL_AGENT_MODE" || key == "APP_SERVER_LOGS"
+}
+
 func safeEnv(home string) []string {
 	env := make([]string, 0, len(os.Environ())+10)
 	for _, item := range os.Environ() {
@@ -1120,6 +1163,9 @@ func safeEnv(home string) []string {
 }
 
 func blockedEnvKey(key string) bool {
+	if acp.IsRailgridInternalEnvKey(key) {
+		return true
+	}
 	if key == "HOME" || key == "CODEX_HOME" || strings.HasPrefix(key, "XDG_") {
 		return true
 	}

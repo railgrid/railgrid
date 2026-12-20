@@ -43,6 +43,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -104,6 +106,125 @@ func ChildEnv(home, path string) []string {
 		path = DefaultPath
 	}
 	return []string{"HOME=" + home, "PATH=" + path}
+}
+
+// HostEnv builds an opt-in "host workstation" environment for a runner child.
+// It preserves the host user's ambient environment (git identity, gh auth, SSH
+// agent, private module configs, personal kubeconfig, cloud CLIs, toolchains)
+// while stripping Railgrid's own internal secrets and any kubeconfig/token/
+// credential paths pointing inside blockedPaths (or Railgrid agent state dirs)
+// so harness turns cannot impersonate railgrid-agent.
+//
+// When overrideHome is non-empty (e.g. root agent dropping privileges to a
+// non-root runner account), HOME is set to overrideHome; otherwise the real
+// HOME from environ is preserved.
+func HostEnv(environ []string, overrideHome string, blockedPaths ...string) []string {
+	cleanedBlocked := make([]string, 0, len(blockedPaths))
+	for _, p := range blockedPaths {
+		if p = strings.TrimSpace(p); p != "" {
+			cleanedBlocked = append(cleanedBlocked, filepath.Clean(p))
+		}
+	}
+	out := make([]string, 0, len(environ)+2)
+	hasHome := false
+	hasPath := false
+	for _, item := range environ {
+		key, val, ok := strings.Cut(item, "=")
+		if !ok {
+			continue
+		}
+		upper := strings.ToUpper(key)
+		if isRailgridInternalEnvKey(upper) {
+			continue
+		}
+		if upper == "HOME" {
+			if overrideHome != "" {
+				continue
+			}
+			hasHome = true
+		}
+		if upper == "PATH" {
+			hasPath = true
+		}
+		if upper == "KUBECONFIG" || strings.Contains(upper, "_KUBECONFIG") {
+			filtered := filterKubeconfigEnv(val, cleanedBlocked)
+			if filtered == "" {
+				continue
+			}
+			out = append(out, key+"="+filtered)
+			continue
+		}
+		if (strings.HasSuffix(upper, "_TOKEN_FILE") || strings.Contains(upper, "CREDENTIAL")) && valueHitsBlockedPath(val, cleanedBlocked) {
+			continue
+		}
+		out = append(out, item)
+	}
+	if overrideHome != "" {
+		out = append(out, "HOME="+overrideHome)
+	} else if !hasHome {
+		out = append(out, "HOME=/")
+	}
+	if !hasPath {
+		out = append(out, "PATH="+DefaultPath)
+	}
+	return out
+}
+
+func isRailgridInternalEnvKey(upper string) bool {
+	if strings.HasPrefix(upper, "RAILGRID_") {
+		return true
+	}
+	switch upper {
+	case "RUNNER_TOKEN", "RUNNER_TOKEN_FILE", "AGENT_TOKEN", "AGENT_CREDENTIAL", "HUB_TOKEN":
+		return true
+	}
+	return false
+}
+
+func filterKubeconfigEnv(val string, blockedPaths []string) string {
+	parts := filepath.SplitList(val)
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		if pathHitsBlocked(trimmed, blockedPaths) || isRailgridKubeconfigPath(trimmed) {
+			continue
+		}
+		kept = append(kept, trimmed)
+	}
+	return strings.Join(kept, string(os.PathListSeparator))
+}
+
+func isRailgridKubeconfigPath(p string) bool {
+	cleaned := filepath.ToSlash(filepath.Clean(p))
+	return strings.Contains(cleaned, "/.railgrid/") ||
+		strings.Contains(cleaned, "/railgrid-agent/") ||
+		strings.HasPrefix(cleaned, ".railgrid/") ||
+		strings.HasPrefix(cleaned, "railgrid-agent/")
+}
+
+func valueHitsBlockedPath(val string, blockedPaths []string) bool {
+	for _, part := range filepath.SplitList(val) {
+		if pathHitsBlocked(strings.TrimSpace(part), blockedPaths) {
+			return true
+		}
+	}
+	return false
+}
+
+func pathHitsBlocked(p string, blockedPaths []string) bool {
+	if p == "" {
+		return false
+	}
+	cleaned := filepath.Clean(p)
+	for _, root := range blockedPaths {
+		if cleaned == root || strings.HasPrefix(cleaned, root+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultPath is the search path handed to runner children, with Homebrew's

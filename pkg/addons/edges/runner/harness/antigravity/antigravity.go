@@ -117,6 +117,12 @@ type Config struct {
 	// AllowHostAuth permits CredentialAntigravityHost launches using cached
 	// credentials in Home. False (default) refuses host-auth launches.
 	AllowHostAuth bool
+	// HostEnvironment preserves the host user's real HOME, git identity,
+	// gh auth, SSH agent, private module configs, cloud/kubectl credentials,
+	// and ambient environment while keeping Antigravity's config/auth dir
+	// (--gemini-dir), LLM provider credentials, and Railgrid internal secrets
+	// isolated.
+	HostEnvironment bool
 }
 
 // Adapter is the Antigravity ACP implementation of harness.Adapter.
@@ -504,9 +510,12 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		launch.Instructions += "\n\nAdditional workspace folders attached to this session:\n- " + strings.Join(launch.AdditionalDirs, "\n- ")
 	}
 
-	args := a.acpArgs(mode, prep.logPath)
-	env := a.cfg.Environment.Apply(safeEnv(prep.home))
-	env = append(env, prep.env...)
+	args := a.acpArgs(mode, prep.logPath, prep.home)
+	baseEnv := safeEnv(prep.home)
+	if a.cfg.HostEnvironment {
+		baseEnv = safeHostEnv()
+	}
+	env := acp.OverrideEnv(a.cfg.Environment.Apply(baseEnv), prep.env)
 
 	releaseHostHome := func() {}
 	if launch.Credential.Kind == harness.CredentialAntigravityHost {
@@ -708,12 +717,19 @@ func clientCapabilities() map[string]any {
 	}
 }
 
-func (a *Adapter) acpArgs(mode PermissionMode, logPath string) []string {
+func (a *Adapter) acpArgs(mode PermissionMode, logPath, home string) []string {
 	args := []string{
 		"acp",
 		"--process-per-session",
 		"--disable-telemetry",
-		"--sandbox",
+	}
+	if a.cfg.HostEnvironment {
+		if strings.TrimSpace(home) != "" {
+			args = append(args, "--gemini-dir", filepath.Join(home, ".gemini"))
+		}
+		args = append(args, "--include-default-customizations=false")
+	} else {
+		args = append(args, "--sandbox")
 	}
 	if mode == PermissionBypass {
 		args = append(args, "--dangerously-skip-permissions")
@@ -1165,6 +1181,33 @@ func hostAuthFileSignature(home string) string {
 	return b.String()
 }
 
+func safeHostEnv() []string {
+	env := make([]string, 0, len(os.Environ())+4)
+	for _, item := range os.Environ() {
+		key, _, ok := strings.Cut(item, "=")
+		if !ok {
+			continue
+		}
+		if blockedHostEnvKey(strings.ToUpper(key)) {
+			continue
+		}
+		env = append(env, item)
+	}
+	return append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+}
+
+func blockedHostEnvKey(key string) bool {
+	if acp.IsRailgridInternalEnvKey(key) {
+		return true
+	}
+	if strings.HasPrefix(key, "GEMINI_") || strings.HasPrefix(key, "GOOGLE_") || strings.HasPrefix(key, "AGY_") ||
+		strings.HasPrefix(key, "ANTIGRAVITY_") || strings.HasPrefix(key, "VERTEX_") || strings.HasPrefix(key, "CLOUDSDK_") {
+		return true
+	}
+	return strings.HasPrefix(key, "ANTHROPIC_") || strings.HasPrefix(key, "OPENAI_") ||
+		strings.HasPrefix(key, "CLAUDE_") || strings.HasPrefix(key, "CODEX_")
+}
+
 func safeEnv(home string) []string {
 	env := make([]string, 0, len(os.Environ())+12)
 	for _, item := range os.Environ() {
@@ -1196,6 +1239,9 @@ func safeEnv(home string) []string {
 }
 
 func blockedEnvKey(key string) bool {
+	if acp.IsRailgridInternalEnvKey(key) {
+		return true
+	}
 	if key == "HOME" || strings.HasPrefix(key, "XDG_") {
 		return true
 	}

@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261220-60af536d5.linuxservers.edges.railgrid.ai
+  name: v261220-bbd072ad9.linuxservers.edges.railgrid.ai
 spec:
   group: edges.railgrid.ai
   names:
@@ -186,6 +186,21 @@ spec:
                     type: string
                   maxItems: 8
                   type: array
+                environmentMode:
+                  default: isolated
+                  description: |-
+                    EnvironmentMode controls whether harness turns run in a sanitized,
+                    isolated environment (default) or inherit the host user's real HOME,
+                    git identity, gh auth, SSH agent, private module configs, kubectl/aws,
+                    and toolchains ("personal workstation" mode).
+
+                    Harness config/auth directories (CLAUDE_CONFIG_DIR, CODEX_HOME,
+                    Antigravity's --gemini-dir), LLM provider credentials, and Railgrid's
+                    own internal secrets remain isolated in both modes.
+                  enum:
+                  - isolated
+                  - host
+                  type: string
                 hostAuthHarnesses:
                   description: |-
                     HostAuthHarnesses lists harnesses on this machine that are allowed to use
