@@ -265,7 +265,7 @@ railgrid-addon-edges .edge-technical pre { overflow: auto; }
 /* A copy that failed, or just succeeded, said next to the command. */
 railgrid-addon-edges .edge-copy-feedback { margin: 6px 0 0; font-size: 11px; color: var(--color-text-secondary); }
 railgrid-addon-edges .edge-copy-feedback--error { color: var(--color-danger); }
-railgrid-addon-edges .edge-connect-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+railgrid-addon-edges .edge-connect-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 railgrid-addon-edges .edge-permission-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 railgrid-addon-edges .edge-permission-section .types legend { margin-bottom: 4px; }
 railgrid-addon-edges .edge-permission-section .type { align-items: flex-start; }
@@ -274,6 +274,7 @@ railgrid-addon-edges .edge-permission-hint { display: flex; align-items: center;
 
 /* ── Workspace folders ── */
 railgrid-addon-edges .edge-folder-row { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--color-border-subtle); border-radius: 6px; background: var(--color-surface-overlay, var(--color-surface-hover)); }
+railgrid-addon-edges .edge-folder-row__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 railgrid-addon-edges .edge-folder-member { display: flex; flex-direction: column; gap: 3px; padding-top: 4px; border-top: 1px solid var(--color-border-subtle); }
 railgrid-addon-edges .edge-folder-form { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--color-border-subtle); border-radius: 6px; background: var(--color-surface); }
 railgrid-addon-edges .edge-folder-form__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }

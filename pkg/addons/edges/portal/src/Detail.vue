@@ -678,12 +678,16 @@ const yaml = computed(() => {
 
                 <div v-if="localProjects.length" class="edge-disclosure__body">
                   <div v-for="proj in localProjects" :key="`${proj.kind}-${proj.id}`" class="edge-folder-row">
-                    <div class="edge-connect-actions">
-                      <strong>{{ proj.displayName }}</strong>
-                      <span v-if="proj.kind === 'set'" class="muted mono">{{ proj.folders.length }} folders</span>
-                      <span v-else class="muted mono">{{ proj.id }}</span>
-                      <button type="button" class="k-btn k-btn--ghost" :disabled="deleting || folderBusy" @click="openEditProject(proj)">Edit</button>
-                      <button type="button" class="k-btn k-btn--ghost" :disabled="deleting || folderBusy" @click="removeProject(proj)">Remove</button>
+                    <div class="edge-folder-row__head">
+                      <div class="edge-connect-actions">
+                        <strong>{{ proj.displayName }}</strong>
+                        <span v-if="proj.kind === 'set'" class="muted mono">{{ proj.folders.length }} folders</span>
+                        <span v-else class="muted mono">{{ proj.id }}</span>
+                      </div>
+                      <div class="edge-connect-actions">
+                        <button type="button" class="k-btn k-btn--ghost k-btn--sm" :disabled="deleting || folderBusy" @click="openEditProject(proj)">Edit</button>
+                        <button type="button" class="k-btn k-btn--ghost k-btn--sm" :disabled="deleting || folderBusy" @click="removeProject(proj)">Remove</button>
+                      </div>
                     </div>
                     <div v-for="row in proj.folders" :key="`${proj.kind}-${proj.id}-${row.spec.id}`" class="edge-folder-member">
                       <div class="edge-connect-actions">

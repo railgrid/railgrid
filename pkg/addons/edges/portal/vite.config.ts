@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
 
@@ -13,8 +13,28 @@ import { resolve } from 'path'
 // Vues in one bundle do not share reactivity.
 const portal = resolve(__dirname, '../../../../portal/src')
 
+// The components' own <style> blocks come out of a library build as a separate
+// .css file, which the console never loads: it loads main.js only. Inject that
+// CSS into main.js once when the script runs.
+function injectComponentCSS(): Plugin {
+  return {
+    name: 'railgrid-inject-component-css',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle(_options, bundle) {
+      const assets = Object.values(bundle).filter(file => file.type === 'asset' && file.fileName.endsWith('.css'))
+      const entry = Object.values(bundle).find(file => file.type === 'chunk' && file.isEntry)
+      if (!assets.length || !entry || entry.type !== 'chunk') return
+      const css = assets.map(asset => (asset.type === 'asset' ? String(asset.source) : '')).join('\n')
+      for (const asset of assets) delete bundle[asset.fileName]
+      const id = 'railgrid-addon-edges-components-css'
+      entry.code = `(function(){if(typeof document==="undefined"||document.getElementById(${JSON.stringify(id)}))return;var s=document.createElement("style");s.id=${JSON.stringify(id)};s.textContent=${JSON.stringify(css)};document.head.appendChild(s)})();\n` + entry.code
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), injectComponentCSS()],
   resolve: {
     alias: { '@portal': portal },
     dedupe: ['vue', 'lucide-vue-next'],
