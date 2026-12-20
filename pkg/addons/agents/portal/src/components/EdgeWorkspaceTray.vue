@@ -21,7 +21,7 @@ import type { ProjectSummary } from '../projectsApi'
 import type { AppStore } from '../store'
 import type { EdgeWorkspaceSetting, FolderBranchesResponse, WorktreeSummary } from '../types'
 import ConfigureBranchesModal from './ConfigureBranchesModal.vue'
-import LocalProjectModal from './LocalProjectModal.vue'
+import LocalProjectModal, { type RemovedLocalProjectEvent } from './LocalProjectModal.vue'
 
 const props = defineProps<{
   api: ApiClient
@@ -30,6 +30,7 @@ const props = defineProps<{
   catalog?: EdgeFolderCatalog | null
   hostedProjects?: readonly ProjectSummary[]
   selectedHostedProject?: string
+  allowHostedProjectSwitch?: boolean
   allLocalProjects?: readonly WorkspaceLocalProject[]
   canSwitchAgent?: boolean
   modelValue: EdgeWorkspaceSetting | null
@@ -57,6 +58,13 @@ const branchesLoading = ref<Record<string, boolean>>({})
 const branchesByFolder = ref<Record<string, FolderBranchesResponse>>({})
 const branchesError = ref('')
 
+let worktreesSeq = 0
+let branchesSeq = 0
+
+const showHostedProjects = computed(() =>
+  props.allowHostedProjectSwitch !== false && Boolean(props.hostedProjects?.length),
+)
+
 const activeHostedProject = computed<ProjectSummary | null>(() => {
   const name = props.selectedHostedProject?.trim()
   if (!name) return null
@@ -76,23 +84,39 @@ const activeProject = computed<LocalProjectEntry | null>(() => {
     p => p.kind === 'folder' && p.primaryFolderId === mv.primaryFolderId && !(mv.additionalFolderIds?.length),
   )
   if (singleMatch) return singleMatch
-  // Ad-hoc fallback for legacy/direct multi-folder binding
+  // Ad-hoc fallback for legacy/direct multi-folder binding (require primary folder ready)
+  const primary = cat.folders.find(f => f.id === mv.primaryFolderId)
+  if (!primary) return null
   const ids = [mv.primaryFolderId, ...(mv.additionalFolderIds ?? [])]
   const memberFolders = ids.map(id => cat.folders.find(f => f.id === id)).filter((f): f is NonNullable<typeof f> => Boolean(f))
-  if (!memberFolders.length) return null
   const blocker = memberFolders.find(f => !f.allowDirect)
+  const isGitProject = Boolean(primary.isGitRepo)
   return {
     id: mv.primaryFolderId,
     kind: 'folder',
-    displayName: memberFolders[0].displayName?.trim() || mv.primaryFolderId,
+    displayName: primary.displayName?.trim() || mv.primaryFolderId,
     primaryFolderId: mv.primaryFolderId,
     additionalFolderIds: mv.additionalFolderIds ?? [],
     folders: memberFolders,
-    isGitProject: memberFolders.some(f => f.isGitRepo),
+    isGitProject,
     allowDirectAll: !blocker,
     ...(blocker ? { directBlockerName: blocker.displayName?.trim() || blocker.id } : {}),
-    defaultMode: !blocker && memberFolders[0].defaultMode === 'direct' ? 'direct' : 'worktree',
+    defaultMode: !isGitProject ? 'direct' : (!blocker && primary.defaultMode === 'direct' ? 'direct' : 'worktree'),
   }
+})
+
+const pendingSpecProjectLabel = computed(() => {
+  if (props.selectedHostedProject || activeProject.value) return ''
+  const cat = props.catalog
+  const mv = props.modelValue
+  if (!cat || !mv) return ''
+  if (mv.folderSetId) {
+    const sp = cat.allSpecFolderSets.find(s => s.id === mv.folderSetId)
+    if (sp) return `${sp.displayName?.trim() || sp.id} (not ready)`
+  }
+  const spFolder = cat.allSpecFolders.find(f => f.id === mv.primaryFolderId)
+  if (spFolder) return `${spFolder.displayName?.trim() || spFolder.id} (not ready)`
+  return ''
 })
 
 const selectedGitFolders = computed(() => activeProject.value?.folders.filter(f => f.isGitRepo) ?? [])
@@ -111,10 +135,13 @@ const projectLabel = computed(() => {
     return activeHostedProject.value.displayName?.trim() || activeHostedProject.value.name
   }
   const cat = props.catalog
-  if (cat && !cat.projects.length && !(props.hostedProjects?.length)) {
+  if (cat && !cat.projects.length && !showHostedProjects.value) {
     return `Connect a local project on ${cat.edgeName}`
   }
-  if (!cat || !props.modelValue || !activeProject.value) return 'No Project'
+  if (!cat || !props.modelValue) return 'No Project'
+  if (!activeProject.value) {
+    return pendingSpecProjectLabel.value || 'No Project'
+  }
   const extra = props.modelValue.folderSetId ? 0 : (props.modelValue.additionalFolderIds?.length ?? 0)
   return extra ? `${activeProject.value.displayName} +${extra}` : activeProject.value.displayName
 })
@@ -130,8 +157,9 @@ const worktreeLabel = computed(() => {
 const customBranchCount = computed(() => {
   let n = 0
   for (const f of selectedGitFolders.value) {
-    const picked = props.modelValue?.baseRefs?.[f.id] ?? (selectedGitFolders.value.length === 1 ? props.modelValue?.baseRef : undefined)
-    if (picked && picked !== f.currentBranch) n++
+    const picked = props.modelValue?.baseRefs?.[f.id] ?? props.modelValue?.baseRef
+    const head = branchesByFolder.value[f.id]?.currentBranch || f.currentBranch
+    if (picked && picked !== head) n++
   }
   return n
 })
@@ -156,7 +184,7 @@ function openBranchesModal() {
   if (props.disabled) return
   openMenu.value = null
   branchesModalOpen.value = true
-  void loadBranches()
+  void loadBranches(true)
 }
 
 function pickHostedProject(projectName: string) {
@@ -228,9 +256,16 @@ function pickWorktree(wt: WorktreeSummary) {
 function pickBranch(folderId: string, branch: string) {
   const mv = props.modelValue
   if (!mv) return
-  const nextRefs: Record<string, string> = { ...(mv.baseRefs ?? {}) }
+  const nextRefs: Record<string, string> = {}
+  if (mv.baseRef) {
+    for (const f of selectedGitFolders.value) {
+      nextRefs[f.id] = mv.baseRef
+    }
+  }
+  Object.assign(nextRefs, mv.baseRefs ?? {})
   const folder = selectedGitFolders.value.find(f => f.id === folderId)
-  if (!branch || (folder && branch === folder.currentBranch)) {
+  const head = branchesByFolder.value[folderId]?.currentBranch || folder?.currentBranch
+  if (!branch || (head && branch === head)) {
     delete nextRefs[folderId]
   } else {
     nextRefs[folderId] = branch
@@ -248,37 +283,47 @@ function pickBranch(folderId: string, branch: string) {
 async function loadWorktrees() {
   const mv = props.modelValue
   if (!mv) return
+  const seq = ++worktreesSeq
   worktreesLoading.value = true
   worktreesError.value = ''
   try {
     const res = await props.api.listAgentEdgeWorktrees(props.agentName, mv.primaryFolderId, mv.additionalFolderIds ?? [])
+    if (seq !== worktreesSeq) return
     worktrees.value = res.worktrees ?? []
   } catch (e) {
+    if (seq !== worktreesSeq) return
     worktreesError.value = e instanceof Error ? e.message : 'Could not list past worktrees.'
     worktrees.value = []
   } finally {
-    worktreesLoading.value = false
+    if (seq === worktreesSeq) worktreesLoading.value = false
   }
 }
 
-async function loadBranches() {
+async function loadBranches(force = false) {
+  const seq = ++branchesSeq
   branchesError.value = ''
   await Promise.all(selectedGitFolders.value.map(async f => {
-    if (branchesByFolder.value[f.id]) return
+    if (!force && branchesByFolder.value[f.id]) return
     branchesLoading.value = { ...branchesLoading.value, [f.id]: true }
     try {
       const res = await props.api.listAgentEdgeBranches(props.agentName, f.id)
+      if (seq !== branchesSeq) return
       branchesByFolder.value = { ...branchesByFolder.value, [f.id]: res }
     } catch (e) {
+      if (seq !== branchesSeq) return
       branchesError.value = e instanceof Error ? e.message : `Could not load branches for ${f.id}.`
     } finally {
-      branchesLoading.value = { ...branchesLoading.value, [f.id]: false }
+      if (seq === branchesSeq) {
+        branchesLoading.value = { ...branchesLoading.value, [f.id]: false }
+      }
     }
   }))
 }
 
 function onCreated(setting: EdgeWorkspaceSetting) {
+  emit('select-hosted-project', '')
   emit('update:modelValue', setting)
+  branchesSeq++
   branchesByFolder.value = {}
 }
 
@@ -294,8 +339,18 @@ function openEditProject(project: LocalProjectEntry) {
   modalOpen.value = true
 }
 
-function onRemoved(projectId: string) {
-  if (activeProject.value?.id === projectId) {
+function onRemoved(payload: RemovedLocalProjectEvent) {
+  const mv = props.modelValue
+  const active = activeProject.value
+  const hitActive = active && active.kind === payload.kind && active.id === payload.id
+  const hitCascade = Boolean(mv?.folderSetId && payload.cascadeRemovedSetIds?.includes(mv.folderSetId))
+  const hitMember = Boolean(
+    payload.kind === 'folder' && mv && (
+      mv.primaryFolderId === payload.id
+      || (mv.additionalFolderIds ?? []).includes(payload.id)
+    ),
+  )
+  if (hitActive || hitCascade || hitMember) {
     emit('update:modelValue', null)
   }
   editingProject.value = null
@@ -309,9 +364,26 @@ function onDocClick(e: MouseEvent) {
 
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape' && openMenu.value && !modalOpen.value && !branchesModalOpen.value) {
+    e.preventDefault()
+    e.stopPropagation()
     openMenu.value = null
   }
 }
+
+watch(
+  () => [props.agentName, props.catalog?.edgeKind, props.catalog?.edgeName],
+  () => {
+    worktreesSeq++
+    branchesSeq++
+    worktreesLoading.value = false
+    worktreesError.value = ''
+    worktrees.value = []
+    branchesLoading.value = {}
+    branchesByFolder.value = {}
+    branchesError.value = ''
+    openMenu.value = null
+  },
+)
 
 watch(
   () => [
@@ -320,18 +392,24 @@ watch(
     (props.modelValue?.additionalFolderIds ?? []).join(','),
   ],
   () => {
+    worktreesSeq++
+    branchesSeq++
+    worktreesLoading.value = false
+    worktreesError.value = ''
     worktrees.value = []
+    branchesLoading.value = {}
     branchesByFolder.value = {}
+    branchesError.value = ''
   },
 )
 
 onMounted(() => {
   document.addEventListener('mousedown', onDocClick)
-  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('keydown', onKeydown, true)
 })
 onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onDocClick)
-  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('keydown', onKeydown, true)
 })
 </script>
 
@@ -341,7 +419,7 @@ onBeforeUnmount(() => {
       <!-- 1. Unified Project selector (Hosted + Local) -->
       <div class="ew-tray__slot">
         <button
-          v-if="catalog && !catalog.projects.length && !(hostedProjects?.length)"
+          v-if="catalog && !catalog.projects.length && !showHostedProjects"
           type="button"
           class="ew-tray__btn ew-tray__btn--connect"
           :disabled="disabled"
@@ -370,7 +448,7 @@ onBeforeUnmount(() => {
           </button>
 
           <div v-if="openMenu === 'project'" class="ew-tray__menu ew-tray__menu--wide" role="dialog" aria-label="Choose Project">
-            <template v-if="hostedProjects?.length">
+            <template v-if="showHostedProjects">
               <div class="ew-tray__section-head">Hosted Projects</div>
               <button
                 v-for="hp in hostedProjects"
@@ -628,7 +706,7 @@ onBeforeUnmount(() => {
 .ew-tray__icon--local { color: var(--color-success); }
 .ew-tray__section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px 2px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-text-muted); }
 .ew-tray__section-hint { font-size: 9.5px; color: var(--color-accent); }
-.ew-tray__menu { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 60; min-width: 256px; max-width: min(340px, calc(100vw - 32px)); padding: 5px; border: 1px solid var(--color-border-default); border-radius: 10px; background: var(--color-surface-raised); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28); display: flex; flex-direction: column; gap: 2px; }
+.ew-tray__menu { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 60; min-width: 256px; max-width: min(340px, calc(100vw - 32px)); max-height: min(420px, 65vh); overflow-y: auto; padding: 5px; border: 1px solid var(--color-border-default); border-radius: 10px; background: var(--color-surface-raised); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28); display: flex; flex-direction: column; gap: 2px; }
 .ew-tray__menu--wide { min-width: 310px; }
 .ew-tray__item { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--color-text-primary); font-size: 12px; text-align: left; cursor: pointer; }
 .ew-tray__item:hover:not(:disabled), .ew-tray__item.is-selected { background: var(--color-surface-hover); }

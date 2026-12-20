@@ -100,6 +100,7 @@ export interface ThreadFolderGroup {
   agentName?: string
   visibility?: 'private' | 'shared'
   edgeName?: string
+  edgeKind?: string
   localProjectId?: string
   localProjectIsSet?: boolean
   items: AggregateThread[]
@@ -276,6 +277,7 @@ export interface LocalProjectGroupSeed {
   id: string
   displayName: string
   edgeName: string
+  edgeKind?: string
   isSet?: boolean
 }
 
@@ -284,6 +286,7 @@ export interface LocalProjectGroupResolution {
   projectId: string
   displayName: string
   edgeName: string
+  edgeKind?: string
   isSet?: boolean
 }
 
@@ -378,13 +381,14 @@ export function groupAggregateThreads(
       if (clean && !projectMap.has(clean)) projectMap.set(clean, [])
     }
   }
-  const localProjectMap = new Map<string, { label: string; edgeName: string; localProjectId: string; isSet: boolean; items: AggregateThread[] }>()
+  const localProjectMap = new Map<string, { label: string; edgeName: string; edgeKind: string; localProjectId: string; isSet: boolean; items: AggregateThread[] }>()
   if (options.includeEmptyFolders && options.localProjects?.length) {
     for (const lp of options.localProjects) {
       if (!lp.key || localProjectMap.has(lp.key)) continue
       localProjectMap.set(lp.key, {
         label: lp.displayName || lp.id,
         edgeName: lp.edgeName,
+        edgeKind: lp.edgeKind || 'LinuxServer',
         localProjectId: lp.id,
         isSet: Boolean(lp.isSet),
         items: [],
@@ -417,6 +421,7 @@ export function groupAggregateThreads(
         localProjectMap.set(localProj.key, {
           label: localProj.displayName || localProj.projectId,
           edgeName: localProj.edgeName,
+          edgeKind: localProj.edgeKind || 'LinuxServer',
           localProjectId: localProj.projectId,
           isSet: Boolean(localProj.isSet),
           items: [entry],
@@ -439,7 +444,7 @@ export function groupAggregateThreads(
     out.push({ key: `p:${project}`, kind: 'project', label: project, items })
   }
   const sortedLocalProjects = Array.from(localProjectMap.entries()).sort(([, a], [, b]) =>
-    a.label.localeCompare(b.label) || a.edgeName.localeCompare(b.edgeName),
+    a.label.localeCompare(b.label) || a.edgeName.localeCompare(b.edgeName) || a.edgeKind.localeCompare(b.edgeKind),
   )
   for (const [key, data] of sortedLocalProjects) {
     if (!options.includeEmptyFolders && data.items.length === 0) continue
@@ -448,6 +453,7 @@ export function groupAggregateThreads(
       kind: 'local-project',
       label: data.label,
       edgeName: data.edgeName,
+      edgeKind: data.edgeKind,
       localProjectId: data.localProjectId,
       localProjectIsSet: data.isSet,
       items: data.items,

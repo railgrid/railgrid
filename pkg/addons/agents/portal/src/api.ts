@@ -551,15 +551,26 @@ export class ApiClient {
     if (!response.ok) throw await failure(response)
     return (await response.json()) as FolderWorktreesResponse
   }
-  patchEdgeLocalProjects = async (kind: string, edgeName: string, specPatch: Record<string, unknown>): Promise<void> => {
+  updateEdgeLocalProjects = async (
+    kind: string,
+    edgeName: string,
+    mutate: (spec: { folders: NonNullable<EdgeServer['spec']>['folders']; folderSets: NonNullable<EdgeServer['spec']>['folderSets'] }) => {
+      folders?: NonNullable<EdgeServer['spec']>['folders'] | null
+      folderSets?: NonNullable<EdgeServer['spec']>['folderSets'] | null
+    },
+  ): Promise<void> => {
     const ref = kind === 'MacOSServer' ? R.macosservers : R.linuxservers
-    const path = kubeResourcePath(this.ctx.cluster, ref, { name: edgeName })
-    const response = await this.ctx.fetch(path, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },
-      body: JSON.stringify({ spec: specPatch }),
+    const current = await this.kube.get(ref, edgeName) as unknown as EdgeServer & { metadata: Record<string, unknown> & { name: string } }
+    const spec = { ...(current.spec ?? {}) }
+    const patch = mutate({
+      folders: spec.folders ? [...spec.folders] : [],
+      folderSets: spec.folderSets ? [...spec.folderSets] : [],
     })
-    if (!response.ok) throw await failure(response)
+    if (patch.folders && patch.folders.length) spec.folders = patch.folders
+    else delete spec.folders
+    if (patch.folderSets && patch.folderSets.length) spec.folderSets = patch.folderSets
+    else delete spec.folderSets
+    await this.kube.update(ref, { ...current, spec })
   }
   // snapshot fetches an atomic session snapshot (the newest `limit` items when
   // neither `after` nor `before` is set, or cursor-paged in ascending order).

@@ -710,6 +710,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       :name="agent"
       :thread-id="threadID"
       :pending-project="activeProject || undefined"
+      :allow-hosted-project-switch="false"
       :projects="projectsList"
       :readiness="readiness"
       compact

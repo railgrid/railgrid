@@ -150,11 +150,17 @@ export interface ResolvedSessionLocalProject {
   projectId: string
   displayName: string
   edgeName: string
+  edgeKind: string
   isSet: boolean
 }
 
-export function localProjectGroupKey(edgeName: string, projectId: string): string {
-  return `lp:${edgeName}:${projectId}`
+export function localProjectGroupKey(
+  edgeName: string,
+  projectId: string,
+  kind: 'set' | 'folder' = 'folder',
+  edgeKind = 'LinuxServer',
+): string {
+  return `lp:${edgeKind}:${edgeName}:${kind}:${projectId}`
 }
 
 export function edgeNameForAgent(agent: Agent | undefined): string {
@@ -184,26 +190,36 @@ export function edgeFolderCatalogForEdge(edge: EdgeServer): EdgeFolderCatalog {
 
   const projects: LocalProjectEntry[] = []
   for (const s of validSets) {
-    const ids = [s.primaryFolderId, ...(s.additionalFolderIds ?? []).filter(id => id !== s.primaryFolderId)]
+    const seen = new Set<string>([s.primaryFolderId])
+    const additionalIds: string[] = []
+    for (const rawId of s.additionalFolderIds ?? []) {
+      const id = rawId.trim()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      additionalIds.push(id)
+    }
+    const ids = [s.primaryFolderId, ...additionalIds]
     const memberFolders = ids.map(id => readyByID.get(id)!).filter(Boolean)
     const blocker = memberFolders.find(f => !f.allowDirect)
     const primary = readyByID.get(s.primaryFolderId)
     const allowDirectAll = !blocker
+    const isGitProject = Boolean(primary?.isGitRepo)
     projects.push({
       id: s.id,
       kind: 'set',
       displayName: s.displayName?.trim() || s.id,
       primaryFolderId: s.primaryFolderId,
-      additionalFolderIds: ids.slice(1),
+      additionalFolderIds: additionalIds,
       folders: memberFolders,
-      isGitProject: memberFolders.some(f => f.isGitRepo),
+      isGitProject,
       allowDirectAll,
       ...(blocker ? { directBlockerName: blocker.displayName?.trim() || blocker.id } : {}),
-      defaultMode: allowDirectAll && primary?.defaultMode === 'direct' ? 'direct' : 'worktree',
+      defaultMode: !isGitProject ? 'direct' : (allowDirectAll && primary?.defaultMode === 'direct' ? 'direct' : 'worktree'),
     })
   }
   for (const f of readyFolders) {
     const allowDirectAll = Boolean(f.allowDirect)
+    const isGitProject = Boolean(f.isGitRepo)
     projects.push({
       id: f.id,
       kind: 'folder',
@@ -211,10 +227,10 @@ export function edgeFolderCatalogForEdge(edge: EdgeServer): EdgeFolderCatalog {
       primaryFolderId: f.id,
       additionalFolderIds: [],
       folders: [f],
-      isGitProject: Boolean(f.isGitRepo),
+      isGitProject,
       allowDirectAll,
       ...(!allowDirectAll ? { directBlockerName: f.displayName?.trim() || f.id } : {}),
-      defaultMode: allowDirectAll && f.defaultMode === 'direct' ? 'direct' : 'worktree',
+      defaultMode: !isGitProject ? 'direct' : (allowDirectAll && f.defaultMode === 'direct' ? 'direct' : 'worktree'),
     })
   }
 
@@ -247,7 +263,7 @@ export function localProjectCatalogForEdges(edges: readonly EdgeServer[]): Works
         ...proj,
         edgeName: cat.edgeName,
         edgeKind: cat.edgeKind,
-        key: localProjectGroupKey(cat.edgeName, proj.id),
+        key: localProjectGroupKey(cat.edgeName, proj.id, proj.kind, cat.edgeKind),
       })
     }
   }
@@ -261,15 +277,23 @@ export function edgeWorkspaceFromSession(session?: Pick<Session, 'settings'> | n
   const primaryFolderId = typeof ew.primaryFolderId === 'string' ? ew.primaryFolderId.trim() : ''
   const folderSetId = typeof ew.folderSetId === 'string' ? ew.folderSetId.trim() : ''
   if (!primaryFolderId && !folderSetId) return null
+  const additionalFolderIds = Array.isArray(ew.additionalFolderIds)
+    ? Array.from(new Set(
+        ew.additionalFolderIds
+          .filter((id): id is string => typeof id === 'string')
+          .map(id => id.trim())
+          .filter(id => id && id !== primaryFolderId),
+      ))
+    : []
   return {
     primaryFolderId,
-    ...(Array.isArray(ew.additionalFolderIds) && ew.additionalFolderIds.length ? { additionalFolderIds: ew.additionalFolderIds } : {}),
+    ...(additionalFolderIds.length ? { additionalFolderIds } : {}),
     ...(folderSetId ? { folderSetId } : {}),
     ...(ew.mode === 'direct' || ew.mode === 'worktree' ? { mode: ew.mode } : {}),
     ...(ew.baseRef ? { baseRef: ew.baseRef } : {}),
-    ...(ew.baseRefs && typeof ew.baseRefs === 'object' ? { baseRefs: ew.baseRefs } : {}),
+    ...(ew.baseRefs && typeof ew.baseRefs === 'object' && !Array.isArray(ew.baseRefs) ? { baseRefs: ew.baseRefs } : {}),
     ...(ew.reuseWorkspaceKey ? { reuseWorkspaceKey: ew.reuseWorkspaceKey } : {}),
-    ...(ew.externalWorktreePaths && typeof ew.externalWorktreePaths === 'object' ? { externalWorktreePaths: ew.externalWorktreePaths } : {}),
+    ...(ew.externalWorktreePaths && typeof ew.externalWorktreePaths === 'object' && !Array.isArray(ew.externalWorktreePaths) ? { externalWorktreePaths: ew.externalWorktreePaths } : {}),
     ...(ew.worktreeLabel ? { worktreeLabel: ew.worktreeLabel } : {}),
   }
 }
@@ -281,25 +305,29 @@ export function localProjectIdentityForSession(
 ): ResolvedSessionLocalProject | null {
   const ew = edgeWorkspaceFromSession(entry.session)
   if (!ew) return null
-  const agentEdge = edgeNameForAgent(agents.find(a => a.metadata.name === entry.agentName))
+  const agent = agents.find(a => a.metadata.name === entry.agentName)
+  const agentEdge = edgeNameForAgent(agent)
+  const agentEdgeKind = agentEdge ? (agent?.spec.runtime?.harness?.edgeRef?.kind || 'LinuxServer') : ''
   const projectId = ew.folderSetId || ew.primaryFolderId
   const matchPredicate = (p: WorkspaceLocalProject) =>
     ew.folderSetId
       ? p.kind === 'set' && p.id === ew.folderSetId
       : p.kind === 'folder' && p.primaryFolderId === ew.primaryFolderId
-  const matched = (agentEdge
-    ? localProjects.find(p => p.edgeName === agentEdge && matchPredicate(p))
-    : undefined)
-    ?? localProjects.find(p => matchPredicate(p))
-    ?? localProjects.find(p => p.id === projectId)
+  const matched = agentEdge
+    ? localProjects.find(p => p.edgeName === agentEdge && p.edgeKind === agentEdgeKind && matchPredicate(p))
+    : (localProjects.find(p => matchPredicate(p))
+      ?? localProjects.find(p => p.id === projectId))
   const resolvedEdge = matched?.edgeName || agentEdge
+  const resolvedEdgeKind = matched?.edgeKind || agentEdgeKind || 'LinuxServer'
+  const isSet = Boolean(ew.folderSetId || matched?.kind === 'set')
   const displayName = matched?.displayName || (ew.folderSetId ? ew.folderSetId : ew.primaryFolderId)
   return {
-    key: localProjectGroupKey(resolvedEdge, projectId),
+    key: localProjectGroupKey(resolvedEdge, projectId, isSet ? 'set' : 'folder', resolvedEdgeKind),
     projectId,
     displayName,
     edgeName: resolvedEdge,
-    isSet: Boolean(ew.folderSetId || matched?.kind === 'set'),
+    edgeKind: resolvedEdgeKind,
+    isSet,
   }
 }
 
@@ -307,6 +335,15 @@ export function deriveFolderSlug(rawPath: string): string {
   const trimmed = rawPath.trim().replace(/\/+$/, '')
   const base = trimmed.split('/').pop() ?? ''
   return base
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[^a-z0-9]+|[-_.]+$/g, '')
+    .slice(0, 62)
+}
+
+export function deriveProjectSlug(rawName: string): string {
+  return rawName
+    .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^[^a-z0-9]+|[-_.]+$/g, '')

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronRight, Folder, FolderGit2, Loader2, Plus, X } from 'lucide-vue-next'
 import FolderPathPickerModal from '@portal/portalkit/FolderPathPickerModal.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
-import { deriveFolderSlug, type EdgeFolderCatalog, type LocalProjectEntry } from '../agent-config'
+import { deriveFolderSlug, deriveProjectSlug, type EdgeFolderCatalog, type LocalProjectEntry } from '../agent-config'
 import type { ApiClient } from '../api'
 import type { AppStore } from '../store'
 import type { EdgeFolderSetSpec, EdgeFolderSpec, EdgeWorkspaceSetting } from '../types'
@@ -26,22 +26,55 @@ const props = defineProps<{
   editingProject?: LocalProjectEntry | null
 }>()
 
+export interface RemovedLocalProjectEvent {
+  kind: 'set' | 'folder'
+  id: string
+  cascadeRemovedSetIds?: string[]
+}
+
 const emit = defineEmits<{
   close: []
   created: [setting: EdgeWorkspaceSetting]
-  removed: [projectId: string]
+  removed: [payload: RemovedLocalProjectEvent]
 }>()
 
+const cardRef = ref<HTMLElement | null>(null)
 const projectName = ref('')
 const dirs = ref<DraftDirectory[]>([])
 const pickerOpen = ref(false)
 const saving = ref(false)
 const removing = ref(false)
 const formError = ref('')
+let previousFocus: HTMLElement | null = null
 
 const isEditing = computed(() => Boolean(props.editingProject))
 const showNameInput = computed(() => dirs.value.length > 1 || isEditing.value)
 const busy = computed(() => saving.value || removing.value)
+
+function normalizePath(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (trimmed === '/') return '/'
+  return trimmed.replace(/\/+$/, '')
+}
+
+function uniqueClampedId(baseSlug: string, used: ReadonlySet<string>): string {
+  const cleanBase = baseSlug || 'project'
+  const initial = cleanBase.slice(0, 63)
+  if (!used.has(initial)) return initial
+  let n = 2
+  for (;;) {
+    const suffix = `-${n}`
+    const candidate = `${cleanBase.slice(0, Math.max(1, 63 - suffix.length))}${suffix}`
+    if (!used.has(candidate)) return candidate
+    n++
+  }
+}
+
+function requestClose() {
+  if (busy.value) return
+  emit('close')
+}
 
 function openPicker() {
   formError.value = ''
@@ -49,34 +82,35 @@ function openPicker() {
 }
 
 function addDirectory(rawPath: string, isGitRepo?: boolean): boolean {
-  const path = rawPath.trim()
+  const path = normalizePath(rawPath)
   if (!path.startsWith('/')) {
     formError.value = 'Directory path must be an absolute path on the edge host.'
     return false
   }
-  if (dirs.value.some(d => d.path === path)) {
+  if (dirs.value.some(d => normalizePath(d.path) === path)) {
     formError.value = ''
     pickerOpen.value = false
     return true
   }
-  const existingSpec = props.catalog.allSpecFolders.find(f => f.path === path)
+  const existingSpec = props.catalog.allSpecFolders.find(f => normalizePath(f.path) === path)
   const baseSlug = deriveFolderSlug(path) || 'project'
   let id = existingSpec?.id ?? baseSlug
   if (!existingSpec) {
-    const used = new Set([...props.catalog.allSpecFolders.map(f => f.id), ...dirs.value.map(d => d.id)])
-    if (used.has(id)) {
-      let n = 2
-      while (used.has(`${baseSlug}-${n}`)) n++
-      id = `${baseSlug}-${n}`
-    }
+    const used = new Set([
+      ...props.catalog.allSpecFolders.map(f => f.id),
+      ...props.catalog.allSpecFolderSets.map(s => s.id),
+      ...dirs.value.map(d => d.id),
+    ])
+    id = uniqueClampedId(baseSlug, used)
   }
+  const nonGit = isGitRepo === false
   dirs.value = [
     ...dirs.value,
     {
       id,
       displayName: existingSpec?.displayName || deriveFolderSlug(path) || id,
       path,
-      allowDirect: Boolean(existingSpec?.allowDirect),
+      allowDirect: existingSpec ? Boolean(existingSpec.allowDirect) : nonGit,
       isGitRepo,
       ...(existingSpec?.description ? { description: existingSpec.description } : {}),
     },
@@ -117,78 +151,89 @@ async function save() {
   saving.value = true
   formError.value = ''
   try {
-    const nextFolders: EdgeFolderSpec[] = [...props.catalog.allSpecFolders]
-    const resolvedIDs: string[] = []
-    for (let i = 0; i < dirs.value.length; i++) {
-      const d = dirs.value[i]
-      const id = d.id.trim()
-      const idx = nextFolders.findIndex(f => f.id === id)
-      const singleRename = dirs.value.length === 1 && isEditing.value && projectName.value.trim()
-        ? projectName.value.trim()
-        : ''
-      const displayName = singleRename || d.displayName.trim()
-      const entry: EdgeFolderSpec = {
-        id,
-        path: d.path.trim(),
-        defaultMode: idx >= 0 && nextFolders[idx].defaultMode === 'direct' && d.allowDirect ? 'direct' : 'worktree',
-        allowDirect: d.allowDirect,
-        ...(displayName ? { displayName } : {}),
-        ...(d.description?.trim() ? { description: d.description.trim() } : idx >= 0 && nextFolders[idx].description ? { description: nextFolders[idx].description } : {}),
+    let createdSetting!: EdgeWorkspaceSetting
+    await props.api.updateEdgeLocalProjects(props.catalog.edgeKind, props.catalog.edgeName, ({ folders, folderSets }) => {
+      const nextFolders: EdgeFolderSpec[] = [...(folders ?? [])]
+      const resolvedIDs: string[] = []
+      for (let i = 0; i < dirs.value.length; i++) {
+        const d = dirs.value[i]
+        const id = d.id.trim()
+        const idx = nextFolders.findIndex(f => f.id === id)
+        const singleRename = dirs.value.length === 1 && props.editingProject?.kind === 'folder' && projectName.value.trim()
+          ? projectName.value.trim()
+          : ''
+        const displayName = singleRename || d.displayName.trim()
+        const defaultMode = d.isGitRepo === false
+          ? 'direct'
+          : (idx >= 0 && nextFolders[idx].defaultMode === 'direct' && d.allowDirect ? 'direct' : 'worktree')
+        const entry: EdgeFolderSpec = {
+          id,
+          path: normalizePath(d.path),
+          defaultMode,
+          allowDirect: d.allowDirect,
+          ...(displayName ? { displayName } : {}),
+          ...(d.description?.trim() ? { description: d.description.trim() } : idx >= 0 && nextFolders[idx].description ? { description: nextFolders[idx].description } : {}),
+        }
+        if (idx >= 0) nextFolders[idx] = entry
+        else nextFolders.push(entry)
+        resolvedIDs.push(id)
       }
-      if (idx >= 0) nextFolders[idx] = entry
-      else nextFolders.push(entry)
-      resolvedIDs.push(id)
-    }
 
-    let nextSets: EdgeFolderSetSpec[] = [...props.catalog.allSpecFolderSets]
-    let createdSetting: EdgeWorkspaceSetting
+      let nextSets: EdgeFolderSetSpec[] = [...(folderSets ?? [])]
+      const primaryDraft = dirs.value[0]
+      const allDirect = dirs.value.every(d => d.allowDirect)
+      const primaryFolderSpec = nextFolders.find(f => f.id === resolvedIDs[0])
+      const resolvedMode: 'direct' | 'worktree' = primaryDraft.isGitRepo === false
+        ? 'direct'
+        : (allDirect && primaryFolderSpec?.defaultMode === 'direct' ? 'direct' : 'worktree')
 
-    if (resolvedIDs.length > 1) {
-      const displayName = projectName.value.trim() || dirs.value.map(d => d.displayName || d.id).join(' + ')
-      let setID = props.editingProject?.kind === 'set'
-        ? props.editingProject.id
-        : (deriveFolderSlug(displayName) || `${resolvedIDs[0]}-set`)
-      if (props.editingProject?.kind !== 'set') {
-        const usedSetIDs = new Set(nextSets.map(s => s.id))
-        if (usedSetIDs.has(setID)) {
-          const base = setID
-          let n = 2
-          while (usedSetIDs.has(`${base}-${n}`)) n++
-          setID = `${base}-${n}`
+      if (resolvedIDs.length > 1) {
+        const displayName = projectName.value.trim() || dirs.value.map(d => d.displayName || d.id).join(' + ')
+        let setID = props.editingProject?.kind === 'set'
+          ? props.editingProject.id
+          : (deriveProjectSlug(displayName) || `${resolvedIDs[0]}-set`)
+        if (props.editingProject?.kind !== 'set') {
+          const usedIDs = new Set([
+            ...nextSets.map(s => s.id),
+            ...nextFolders.map(f => f.id),
+          ])
+          setID = uniqueClampedId(setID, usedIDs)
+        }
+        const newSet: EdgeFolderSetSpec = {
+          id: setID,
+          displayName,
+          primaryFolderId: resolvedIDs[0],
+          additionalFolderIds: resolvedIDs.slice(1),
+        }
+        nextSets = [...nextSets.filter(s => s.id !== setID), newSet]
+        createdSetting = {
+          folderSetId: setID,
+          primaryFolderId: resolvedIDs[0],
+          additionalFolderIds: resolvedIDs.slice(1),
+          mode: resolvedMode,
+        }
+      } else {
+        if (props.editingProject?.kind === 'set') {
+          nextSets = nextSets.filter(s => s.id !== props.editingProject!.id)
+        }
+        createdSetting = {
+          primaryFolderId: resolvedIDs[0],
+          mode: resolvedMode,
         }
       }
-      const newSet: EdgeFolderSetSpec = {
-        id: setID,
-        displayName,
-        primaryFolderId: resolvedIDs[0],
-        additionalFolderIds: resolvedIDs.slice(1),
+      return {
+        folders: nextFolders,
+        folderSets: nextSets,
       }
-      nextSets = [...nextSets.filter(s => s.id !== setID), newSet]
-      createdSetting = {
-        folderSetId: setID,
-        primaryFolderId: resolvedIDs[0],
-        additionalFolderIds: resolvedIDs.slice(1),
-        mode: 'worktree',
-      }
-    } else {
-      if (props.editingProject?.kind === 'set') {
-        nextSets = nextSets.filter(s => s.id !== props.editingProject!.id)
-      }
-      createdSetting = {
-        primaryFolderId: resolvedIDs[0],
-        mode: 'worktree',
-      }
-    }
-
-    await props.api.patchEdgeLocalProjects(props.catalog.edgeKind, props.catalog.edgeName, {
-      folders: nextFolders.length ? nextFolders : null,
-      folderSets: nextSets.length ? nextSets : null,
     })
     await props.store.refresh('edges')
     emit('created', createdSetting)
     emit('close')
   } catch (e) {
-    formError.value = e instanceof Error ? e.message : 'Could not save project.'
+    const status = (e as { status?: number } | null)?.status
+    formError.value = status === 409
+      ? 'This edge was modified elsewhere. Close and reopen to reload, then try again.'
+      : (e instanceof Error ? e.message : 'Could not save project.')
   } finally {
     saving.value = false
   }
@@ -200,25 +245,41 @@ async function removeProject() {
   removing.value = true
   formError.value = ''
   try {
-    let nextFolders = [...props.catalog.allSpecFolders]
-    let nextSets = [...props.catalog.allSpecFolderSets]
-    if (editing.kind === 'set') {
-      nextSets = nextSets.filter(s => s.id !== editing.id)
-    } else {
-      nextFolders = nextFolders.filter(f => f.id !== editing.id)
-      nextSets = nextSets.filter(
-        s => s.primaryFolderId !== editing.id && !(s.additionalFolderIds ?? []).includes(editing.id),
-      )
-    }
-    await props.api.patchEdgeLocalProjects(props.catalog.edgeKind, props.catalog.edgeName, {
-      folders: nextFolders.length ? nextFolders : null,
-      folderSets: nextSets.length ? nextSets : null,
+    const cascadeRemovedSetIds: string[] = []
+    await props.api.updateEdgeLocalProjects(props.catalog.edgeKind, props.catalog.edgeName, ({ folders, folderSets }) => {
+      let nextFolders = [...(folders ?? [])]
+      let nextSets = [...(folderSets ?? [])]
+      if (editing.kind === 'set') {
+        nextSets = nextSets.filter(s => s.id !== editing.id)
+      } else {
+        nextFolders = nextFolders.filter(f => f.id !== editing.id)
+        const keptSets: EdgeFolderSetSpec[] = []
+        for (const s of nextSets) {
+          if (s.primaryFolderId === editing.id || (s.additionalFolderIds ?? []).includes(editing.id)) {
+            cascadeRemovedSetIds.push(s.id)
+          } else {
+            keptSets.push(s)
+          }
+        }
+        nextSets = keptSets
+      }
+      return {
+        folders: nextFolders,
+        folderSets: nextSets,
+      }
     })
     await props.store.refresh('edges')
-    emit('removed', editing.id)
+    emit('removed', {
+      kind: editing.kind,
+      id: editing.id,
+      ...(cascadeRemovedSetIds.length ? { cascadeRemovedSetIds } : {}),
+    })
     emit('close')
   } catch (e) {
-    formError.value = e instanceof Error ? e.message : 'Could not remove project.'
+    const status = (e as { status?: number } | null)?.status
+    formError.value = status === 409
+      ? 'This edge was modified elsewhere. Close and reopen to reload, then try again.'
+      : (e instanceof Error ? e.message : 'Could not remove project.')
   } finally {
     removing.value = false
   }
@@ -226,15 +287,23 @@ async function removeProject() {
 
 function onKeydown(e: KeyboardEvent) {
   if (!props.open || pickerOpen.value || e.key !== 'Escape') return
+  e.preventDefault()
   e.stopPropagation()
-  emit('close')
+  requestClose()
 }
 
 watch(() => props.open, (isOpen) => {
   if (!isOpen) {
     pickerOpen.value = false
+    if (previousFocus && typeof previousFocus.focus === 'function') {
+      previousFocus.focus()
+    }
+    previousFocus = null
     return
   }
+  previousFocus = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+    ? document.activeElement
+    : null
   pickerOpen.value = false
   formError.value = ''
   const editing = props.editingProject
@@ -255,10 +324,13 @@ watch(() => props.open, (isOpen) => {
     projectName.value = ''
     dirs.value = []
   }
+  void nextTick(() => {
+    cardRef.value?.focus()
+  })
 }, { immediate: true })
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onMounted(() => window.addEventListener('keydown', onKeydown, true))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
 </script>
 
 <template>
@@ -270,15 +342,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       aria-modal="true"
       :aria-label="isEditing ? 'Edit Project' : 'Create Project'"
       data-local-project-modal
-      @click.self="emit('close')"
+      @click.self="requestClose"
     >
-      <div class="lp-card">
+      <div ref="cardRef" class="lp-card" tabindex="-1">
         <header class="lp-head">
           <div class="lp-head__title-row">
             <h2 class="lp-title">{{ isEditing ? 'Edit Project' : 'Create Project' }}</h2>
             <span class="lp-edge-pill mono">{{ catalog.edgeName }}</span>
           </div>
-          <button type="button" class="lp-close" aria-label="Close" @click="emit('close')">
+          <button type="button" class="lp-close" aria-label="Close" :disabled="busy" @click="requestClose">
             <X :size="15" aria-hidden="true" />
           </button>
         </header>
@@ -360,7 +432,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             {{ removing ? 'Removing…' : 'Remove' }}
           </button>
           <div class="lp-foot__right">
-            <button type="button" class="lp-pill" :disabled="busy" @click="emit('close')">
+            <button type="button" class="lp-pill" :disabled="busy" @click="requestClose">
               Cancel
             </button>
             <button

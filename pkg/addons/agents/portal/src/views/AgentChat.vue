@@ -111,8 +111,8 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 // pageSkillTags are the skill tags that page wants, sent as the turn's
 // data.skillTags.
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -1972,29 +1972,37 @@ const showEdgeWorkspaceTray = computed(() => Boolean(
     || (props.canSwitchAgent && workspaceLocalProjects.value.length > 0)
   ),
 ))
-watch([() => props.pendingEdgeWorkspacePreset, () => sessionID.value, edgeFolderCatalog], ([preset, sessID, cat]) => {
-  if (sessID || !preset) return
+let lastAppliedEdgePreset: EdgeWorkspaceSetting | null = null
+watch([() => props.pendingEdgeWorkspacePreset, () => sessionID.value], ([preset, sessID]) => {
+  if (sessID || !preset || preset === lastAppliedEdgePreset) return
+  lastAppliedEdgePreset = preset
   pendingEdgeWorkspace.value = preset
+  const cat = edgeFolderCatalog.value
   if (cat) {
-    edgeWorkspaceInitializedKey.value = `${props.api.ctx.cluster}:${cat.edgeName}:${props.name}`
+    edgeWorkspaceInitializedKey.value = `${props.api.ctx.cluster}:${cat.edgeKind}:${cat.edgeName}:${props.name}`
   }
+  emit('edge-workspace-preset-consumed')
 }, { immediate: true })
 watch([() => props.name, () => sessionID.value, harnessBacked, edgeFolderCatalog], ([agentName, sessID, isHarness, cat]) => {
   if (sessID) return
   if (isHarness && props.store.edges && !props.store.edges.loaded && !props.store.edges.loading) {
     void props.store.ensure?.(['edges'])
   }
-  if (!cat || props.pendingEdgeWorkspacePreset) return
-  const key = `${props.api.ctx.cluster}:${cat.edgeName}:${agentName}`
+  if (!cat || props.pendingEdgeWorkspacePreset || lastAppliedEdgePreset) return
+  const key = `${props.api.ctx.cluster}:${cat.edgeKind}:${cat.edgeName}:${agentName}`
   if (edgeWorkspaceInitializedKey.value === key) return
   edgeWorkspaceInitializedKey.value = key
   pendingEdgeWorkspace.value = loadEdgeWorkspaceDefault(props.api.ctx.cluster, cat)
 }, { immediate: true })
+watch(() => props.name, () => {
+  lastAppliedEdgePreset = null
+})
 function updatePendingEdgeWorkspace(next: EdgeWorkspaceSetting | null): void {
   pendingEdgeWorkspace.value = next
+  emit('edge-workspace-preset-consumed')
   const cat = edgeFolderCatalog.value
   if (cat) {
-    saveEdgeWorkspaceDefault(props.api.ctx.cluster, cat.edgeName, next)
+    saveEdgeWorkspaceDefault(props.api.ctx.cluster, cat.edgeName, next, cat.edgeKind)
   }
 }
 
@@ -2074,7 +2082,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       if (props.pendingProject) initialSettings.project = props.pendingProject
       if (props.pendingFolder) initialSettings.folder = props.pendingFolder
       let submittedEdgeWorkspace: EdgeWorkspaceSetting | undefined
-      if (!props.pendingProject && pendingEdgeWorkspace.value) {
+      if (!props.pendingProject && harnessBacked.value && edgeFolderCatalog.value && pendingEdgeWorkspace.value) {
         submittedEdgeWorkspace = pendingEdgeWorkspace.value
         initialSettings.edgeWorkspace = submittedEdgeWorkspace
         pendingEdgeWorkspace.value = stripTransientWorkspaceFields(pendingEdgeWorkspace.value)
@@ -3245,6 +3253,7 @@ onBeforeUnmount(() => {
                     :catalog="edgeFolderCatalog"
                     :hosted-projects="projects"
                     :selected-hosted-project="pendingProject || ''"
+                    :allow-hosted-project-switch="allowHostedProjectSwitch"
                     :all-local-projects="workspaceLocalProjects"
                     :can-switch-agent="canSwitchAgent"
                     :model-value="pendingEdgeWorkspace"

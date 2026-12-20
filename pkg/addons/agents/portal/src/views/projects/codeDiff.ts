@@ -48,8 +48,25 @@ export function parseUnifiedDiff(unifiedDiff: string, filePath: string): CodeDif
   let oldLine = 0
   let newLine = 0
   let inHunk = false
+  let fileSectionCount = 0
 
   for (const line of rawLines) {
+    if (line.startsWith('diff --git ')) {
+      inHunk = false
+      fileSectionCount++
+      if (fileSectionCount > 1) {
+        intermediate.push({
+          kind: 'meta',
+          oldLine: null,
+          newLine: null,
+          sign: '',
+          codeIndex: null,
+          raw: line,
+        })
+      }
+      continue
+    }
+
     const hunkMatch = HUNK_HEADER_RE.exec(line)
     if (hunkMatch) {
       oldLine = Number.parseInt(hunkMatch[1], 10)

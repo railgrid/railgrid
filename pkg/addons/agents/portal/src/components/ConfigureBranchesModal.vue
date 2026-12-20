@@ -26,12 +26,18 @@ const emit = defineEmits<{
   'close': []
 }>()
 
+const cardRef = ref<HTMLElement | null>(null)
 const activeFolderId = ref<string | null>(null)
 const branchQuery = ref('')
 const searchInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
+let previousFocus: HTMLElement | null = null
+
+function currentBranchFor(f: EdgeFolderStatus): string {
+  return props.branchesByFolder[f.id]?.currentBranch || f.currentBranch || ''
+}
 
 function selectedBranchFor(f: EdgeFolderStatus): string {
-  return props.baseRefs?.[f.id] || (props.folders.length === 1 ? props.baseRef : undefined) || f.currentBranch || 'HEAD'
+  return props.baseRefs?.[f.id] || props.baseRef || currentBranchFor(f) || 'HEAD'
 }
 
 interface BranchOption {
@@ -43,10 +49,11 @@ function filteredBranches(f: EdgeFolderStatus): BranchOption[] {
   const q = branchQuery.value.trim().toLowerCase()
   const items: BranchOption[] = []
   const seen = new Set<string>()
-  if (f.currentBranch) {
-    seen.add(f.currentBranch)
-    if (!q || f.currentBranch.toLowerCase().includes(q)) {
-      items.push({ name: f.currentBranch, isHead: true })
+  const head = currentBranchFor(f)
+  if (head) {
+    seen.add(head)
+    if (!q || head.toLowerCase().includes(q)) {
+      items.push({ name: head, isHead: true })
     }
   }
   const list = props.branchesByFolder[f.id]?.branches ?? []
@@ -95,6 +102,7 @@ function onModalClick(e: MouseEvent) {
 
 function onKeydown(e: KeyboardEvent) {
   if (!props.open || e.key !== 'Escape') return
+  e.preventDefault()
   e.stopPropagation()
   if (activeFolderId.value) {
     activeFolderId.value = null
@@ -107,11 +115,22 @@ watch(() => props.open, (isOpen) => {
   if (!isOpen) {
     activeFolderId.value = null
     branchQuery.value = ''
+    if (previousFocus && typeof previousFocus.focus === 'function') {
+      previousFocus.focus()
+    }
+    previousFocus = null
+    return
   }
+  previousFocus = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+    ? document.activeElement
+    : null
+  void nextTick(() => {
+    cardRef.value?.focus()
+  })
 })
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onMounted(() => window.addEventListener('keydown', onKeydown, true))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
 </script>
 
 <template>
@@ -125,7 +144,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       data-configure-branches-modal
       @click.self="closeModal"
     >
-      <div class="ew-bmodal" @click="onModalClick">
+      <div ref="cardRef" class="ew-bmodal" tabindex="-1" @click="onModalClick">
         <header class="ew-bmodal__head">
           <h2 class="ew-bmodal__title">Configure Branches</h2>
           <button
@@ -223,7 +242,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 24px 16px;
+  overflow-y: auto;
   background: color-mix(in srgb, var(--color-surface, #000) 58%, transparent);
   backdrop-filter: blur(2px);
 }
