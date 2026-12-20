@@ -209,15 +209,17 @@ func (a *agent) startHarness(ctx context.Context) *harnessplane.Manager {
 		log.Error(err, "No harnesses: cannot build a client for the edge")
 		return nil
 	}
+	allowedFolderRoots := resolveAllowedFolderRoots(a.opts.AllowedFolderRoots, log)
 	manager, err := harnessplane.NewManager(edges, harnessplane.Options{
-		EdgeName:   a.credential.Name,
-		EdgeGVR:    schema.GroupVersionResource{Group: agentapi.Group, Version: agentapi.Version, Resource: a.credential.Resource},
-		Executable: executable,
-		Account:    account,
-		StateRoot:  stateRoot,
-		HubCA:      a.credential.CACertData,
-		CachePath:  harnessplane.CachePath(stateDir, edge),
-		Seed:       setting,
+		EdgeName:           a.credential.Name,
+		EdgeGVR:            schema.GroupVersionResource{Group: agentapi.Group, Version: agentapi.Version, Resource: a.credential.Resource},
+		Executable:         executable,
+		Account:            account,
+		StateRoot:          stateRoot,
+		HubCA:              a.credential.CACertData,
+		CachePath:          harnessplane.CachePath(stateDir, edge),
+		Seed:               setting,
+		AllowedFolderRoots: allowedFolderRoots,
 	})
 	if err != nil {
 		log.Error(err, "No harnesses: cannot build the harness plane")
@@ -231,6 +233,49 @@ func (a *agent) startHarness(ctx context.Context) *harnessplane.Manager {
 		}
 	}()
 	return manager
+}
+
+func resolveAllowedFolderRoots(raw []string, log klog.Logger) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, entry := range raw {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		abs, err := filepath.Abs(entry)
+		if err != nil {
+			log.Error(err, "Ignoring invalid --allowed-folder-roots entry", "path", entry)
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			log.Error(err, "Ignoring unreadable --allowed-folder-roots entry", "path", abs)
+			continue
+		}
+		if resolved == string(filepath.Separator) {
+			log.Info("Refusing filesystem root in --allowed-folder-roots", "path", resolved)
+			continue
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || !info.IsDir() {
+			log.Info("Ignoring non-directory --allowed-folder-roots entry", "path", resolved, "err", err)
+			continue
+		}
+		if !seen[resolved] {
+			seen[resolved] = true
+			out = append(out, resolved)
+		}
+	}
+	if len(out) > 0 {
+		log.Info("Local folder workspaces enabled under allowed roots", "roots", out)
+	} else {
+		log.Info("No valid --allowed-folder-roots entries; local folder workspaces remain disabled")
+	}
+	return out
 }
 
 // restConfig is the edge's workspace in kcp, as the edge's identity.

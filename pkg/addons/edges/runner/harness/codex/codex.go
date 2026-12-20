@@ -130,7 +130,10 @@ type Config struct {
 	// interactive user's Codex home.
 	Home string
 	// WorktreeRoot permits trust-only configuration for managed task checkouts.
-	WorktreeRoot    string
+	WorktreeRoot string
+	// AllowedWorkdirs are additional host-validated enrolled directories allowed
+	// for direct folder-workspace launches and sibling folders.
+	AllowedWorkdirs []string
 	Model           string
 	ExpectedVersion string
 	PermissionMode  PermissionMode
@@ -448,6 +451,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err := a.validateLaunchConfiguration(launch.Workdir); err != nil {
 		return result, err
 	}
+	for _, dir := range launch.AdditionalDirs {
+		if err := a.validateLaunchConfiguration(dir); err != nil {
+			return result, fmt.Errorf("additional directory %q rejected: %w", dir, err)
+		}
+	}
 
 	targetHome, writeEphemeralAuth, blocker, err := a.resolveLaunchAuth(launch.Credential)
 	if err != nil {
@@ -521,7 +529,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 	baseEnv := a.baseEnv(targetHome, scratchDir)
-	codexConfigJSON, err := a.buildCodexConfigJSON(launch.Workdir, effectiveMode, policy, baseEnv, githubEnv)
+	codexConfigJSON, err := a.buildCodexConfigJSON(launch.Workdir, launch.AdditionalDirs, effectiveMode, policy, baseEnv, githubEnv)
 	if err != nil {
 		return result, err
 	}
@@ -737,7 +745,7 @@ func (a *Adapter) resolveLaunchAuth(cred harness.Credential) (home string, write
 	}
 }
 
-func (a *Adapter) buildCodexConfigJSON(workdir string, mode PermissionMode, policy *codexConfig, inheritedEnv, githubEnv []string) (string, error) {
+func (a *Adapter) buildCodexConfigJSON(workdir string, additionalDirs []string, mode PermissionMode, policy *codexConfig, inheritedEnv, githubEnv []string) (string, error) {
 	approvalPolicy := "on-request"
 	if mode == PermissionBypass {
 		approvalPolicy = "never"
@@ -754,9 +762,13 @@ func (a *Adapter) buildCodexConfigJSON(workdir string, mode PermissionMode, poli
 		"sandbox_mode":                       a.sandboxMode(),
 	}
 	if a.sandboxMode() == "workspace-write" {
+		writableRoots := make([]string, 0, 1+len(additionalDirs)+len(a.cacheRoots()))
+		writableRoots = append(writableRoots, workdir)
+		writableRoots = append(writableRoots, additionalDirs...)
+		writableRoots = append(writableRoots, a.cacheRoots()...)
 		cfg["sandbox_workspace_write"] = map[string]any{
 			"network_access": a.cfg.networkAccess,
-			"writable_roots": append([]string{workdir}, a.cacheRoots()...),
+			"writable_roots": writableRoots,
 		}
 	}
 	if len(githubEnv) > 0 {

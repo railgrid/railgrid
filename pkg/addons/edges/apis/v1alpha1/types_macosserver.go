@@ -103,6 +103,22 @@ type MacOSServerSpec struct {
 	// agent applies the change without a restart.
 	// +optional
 	Harness *EdgeHarnessSpec `json:"harness,omitempty"`
+
+	// Folders enrolls local directories or git repositories on this Mac for
+	// ACP harness threads. Each path is validated against the agent's
+	// --allowed-folder-roots ceiling (fail-closed when unset).
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=map
+	// +listMapKey=id
+	// +optional
+	Folders []EdgeFolderSpec `json:"folders,omitempty"`
+
+	// FolderSets defines named multi-folder presets referencing spec.folders.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=map
+	// +listMapKey=id
+	// +optional
+	FolderSets []EdgeFolderSetSpec `json:"folderSets,omitempty"`
 }
 
 // MacOSServerStatus defines the observed state of a MacOSServer.
@@ -131,4 +147,16 @@ type MacOSServerStatus struct {
 	// +listMapKey=name
 	// +optional
 	Harnesses []HarnessStatus `json:"harnesses,omitempty"`
+
+	// Folders reports host-side validation and git metadata for each entry in spec.folders.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=map
+	// +listMapKey=id
+	// +optional
+	Folders []EdgeFolderStatus `json:"folders,omitempty"`
+
+	// AllowedFolderRootsConfigured reports whether the edge agent was started
+	// with at least one valid --allowed-folder-roots entry.
+	// +optional
+	AllowedFolderRootsConfigured bool `json:"allowedFolderRootsConfigured,omitempty"`
 }

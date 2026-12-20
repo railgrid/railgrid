@@ -87,6 +87,8 @@ type session struct {
 	SessionID string `json:"sessionID,omitempty"`
 	// Address is the runner SessionID belongs to.
 	Address string `json:"address,omitempty"`
+	// FolderWorkspace records the resolved local folder binding (branch, workdir, mode).
+	FolderWorkspace *runner.FolderWorkspaceReceipt `json:"folderWorkspace,omitempty"`
 }
 
 // sessionKey is this runtime's key in the session state, which other
@@ -133,6 +135,21 @@ func (t *run) observeSession(ctx context.Context, pos dispatch.Position) {
 		return
 	}
 	t.session.SessionID, t.session.Address = pos.SessionID, t.address
+	_ = t.saveSession(ctx)
+}
+
+func (t *run) observeFolderWorkspace(ctx context.Context, fw *runner.FolderWorkspaceReceipt) {
+	if fw == nil || t.cfg.Repository != nil {
+		return
+	}
+	cur, _ := json.Marshal(t.session.FolderWorkspace)
+	next, err := json.Marshal(fw)
+	if err != nil || string(cur) == string(next) {
+		return
+	}
+	copy := *fw
+	copy.AdditionalFolders = append([]runner.ResolvedFolderRef(nil), fw.AdditionalFolders...)
+	t.session.FolderWorkspace = &copy
 	_ = t.saveSession(ctx)
 }
 

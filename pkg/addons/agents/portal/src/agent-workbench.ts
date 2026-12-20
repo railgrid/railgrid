@@ -5,6 +5,7 @@ import {
   CalendarClock,
   Code2,
   Gauge,
+  GitCompareArrows,
   History,
   Link2,
   MessageSquarePlus,
@@ -22,7 +23,8 @@ import type { AgentKitComposerPart } from '@portal/agentkit/composer'
 // History, Integrations, Project Settings).
 export type AgentBuiltInTab = 'config' | 'tools' | 'automation' | 'runs' | 'skills'
 export type ProjectBuiltInTab = 'preview' | 'code' | 'publishing' | 'history' | 'integrations' | 'project-settings'
-export type AgentWorkbenchBuiltInTab = AgentBuiltInTab | ProjectBuiltInTab
+export type EdgeWorkspaceBuiltInTab = 'changes'
+export type AgentWorkbenchBuiltInTab = AgentBuiltInTab | ProjectBuiltInTab | EdgeWorkspaceBuiltInTab
 export type AgentWorkbenchTabKind = AgentWorkbenchBuiltInTab | 'side-question' | 'ui-mock' | 'subagent' | 'launcher'
 export type AgentWorkbenchTabID = string
 
@@ -38,6 +40,7 @@ export const agentWorkbenchIcons: Record<AgentWorkbenchTabKind, typeof AppWindow
   automation: CalendarClock,
   runs: Gauge,
   skills: BookOpen,
+  changes: GitCompareArrows,
   'side-question': MessageSquarePlus,
   'ui-mock': Code2,
   subagent: Bot,
@@ -74,6 +77,7 @@ export interface AgentWorkbenchTabDescriptor {
   subtitle?: string
   closeable: boolean
   projectOnly?: boolean
+  edgeWorkspaceOnly?: boolean
   sideQuestion?: AgentWorkbenchSideQuestion
   uiMock?: AgentWorkbenchUIMock
   subagent?: AgentWorkbenchSubagent
@@ -141,6 +145,9 @@ const builtInTabs: Record<AgentWorkbenchBuiltInTab, AgentWorkbenchTabDescriptor>
   skills: {
     id: 'skills', kind: 'skills', title: 'Skills', subtitle: 'Choose the skills the agent uses', closeable: true,
   },
+  changes: {
+    id: 'changes', kind: 'changes', title: 'Changes', subtitle: 'Local repository status & unified diff', closeable: true, edgeWorkspaceOnly: true,
+  },
 }
 
 const launcherTab: AgentWorkbenchTabDescriptor = {
@@ -153,6 +160,19 @@ const launcherTab: AgentWorkbenchTabDescriptor = {
 
 export function isProjectWorkbenchTab(kind: string): kind is ProjectBuiltInTab {
   return (PROJECT_WORKBENCH_ORDER as readonly string[]).includes(kind)
+}
+
+export function isEdgeWorkspaceTab(kind: string): kind is EdgeWorkspaceBuiltInTab {
+  return kind === 'changes'
+}
+
+export function stripEdgeWorkspaceTabs(state: AgentWorkbenchState): AgentWorkbenchState {
+  const remaining = state.tabs.filter(tab => !isEdgeWorkspaceTab(tab.kind))
+  if (!remaining.some(tab => tab.kind !== 'launcher')) return createDefaultAgentWorkbenchState()
+  const activeTabID = remaining.some(tab => tab.id === state.activeTabID)
+    ? state.activeTabID
+    : remaining[0].id
+  return normalizeAgentWorkbenchState({ tabs: remaining, activeTabID })
 }
 
 export function isSideQuestionTab(tab: AgentWorkbenchTabDescriptor): boolean {

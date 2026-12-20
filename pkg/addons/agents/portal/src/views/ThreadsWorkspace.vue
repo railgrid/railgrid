@@ -75,6 +75,7 @@ import {
   openUIMockTab,
   reorderAgentWorkbenchTab,
   selectAgentWorkbenchLauncherTab,
+  stripEdgeWorkspaceTabs,
   stripProjectWorkbenchTabs,
   stripSideQuestionTabs,
   stripSubagentTabs,
@@ -166,6 +167,7 @@ import SubagentWorkbenchView from '../components/SubagentWorkbenchView.vue'
 import AgentWorkbench from './AgentWorkbench.vue'
 import AgentWorkbenchHeader from './AgentWorkbenchHeader.vue'
 import AgentWorkbenchLauncher from './AgentWorkbenchLauncher.vue'
+import EdgeWorkspaceChangesPane from './EdgeWorkspaceChangesPane.vue'
 import ProjectCodePane from './projects/ProjectCodePane.vue'
 import ProjectHistoryPane from './projects/ProjectHistoryPane.vue'
 import ProjectIntegrationsPane from './projects/ProjectIntegrationsPane.vue'
@@ -2265,6 +2267,20 @@ watch([workbenchVisible, workbenchTab], ([visible, tab]) => {
   }
 }, { immediate: true })
 
+const activeSessionHasEdgeWorkspace = computed(() => {
+  const raw = (selectedEntry.value?.session.settings as Record<string, unknown> | undefined)?.edgeWorkspace
+  if (!raw || typeof raw !== 'object') return false
+  const ew = raw as { primaryFolderId?: string; folderSetId?: string }
+  return Boolean(ew.primaryFolderId || ew.folderSetId)
+})
+const changesRefreshToken = ref(0)
+
+watch(activeSessionHasEdgeWorkspace, (has, prev) => {
+  if (!has && prev) {
+    workbench.value = stripEdgeWorkspaceTabs(workbench.value)
+  }
+})
+
 watch(activeProjectName, (next, prev) => {
   if (next && next !== prev) {
     const targetTab = (isProjectWorkbenchTab(workbench.value.activeTabID) ? workbench.value.activeTabID : 'preview') as ProjectBuiltInTab
@@ -2516,6 +2532,13 @@ function openSkillsTab(skillID?: string): void {
   ensureWorkbenchSurfaceMounted('skills')
 }
 
+function openChangesTab(): void {
+  if (!activeSessionHasEdgeWorkspace.value) return
+  workbench.value = openAgentWorkbenchTab(workbench.value, 'changes')
+  workspaceOpen.value = true
+  ensureWorkbenchSurfaceMounted('changes')
+}
+
 function openProjectInWorkbench(projectName: string): void {
   const clean = projectName.trim()
   if (!clean) return
@@ -2687,6 +2710,9 @@ function onAgentTurnStatus(info: { agent: string; sessionId: string; turnId?: st
     trackedInFlightTurns.set(key, { turnId: info.turnId || '', status: info.status })
   } else {
     trackedInFlightTurns.delete(key)
+    if (info.sessionId === activeSessionID.value && activeSessionHasEdgeWorkspace.value) {
+      changesRefreshToken.value++
+    }
   }
 }
 
@@ -3040,6 +3066,7 @@ function isGroupExpanded(key: string): boolean {
           @side-question-quote="openSideQuestionWithQuote"
           @open-ui="openUIMock"
           @open-project="openProjectInWorkbench"
+          @open-changes="openChangesTab"
           @ui-artifacts-change="onUIArtifactsChange"
           @open-subagent="openSubagentByID"
           @subagents-change="onSubagentsChange"
@@ -3599,10 +3626,19 @@ function isGroupExpanded(key: string): boolean {
         <AgentWorkbench
           :active="workbenchTab"
           :has-project="!!activeProjectName"
+          :has-edge-workspace="activeSessionHasEdgeWorkspace"
           :side-question-tabs="openSideQuestionTabs"
           :ui-mock-tabs="openUIMockTabs"
           :subagent-tabs="openSubagentTabs"
         >
+          <template v-if="activeSessionHasEdgeWorkspace && activeSessionID" #changes>
+            <EdgeWorkspaceChangesPane
+              :api="api"
+              :agent="selectedEntry?.agentName || activeAgent"
+              :session-id="activeSessionID"
+              :refresh-token="changesRefreshToken"
+            />
+          </template>
           <template v-if="activeProjectName" #preview>
             <ProjectPreviewPane
               :api="api"

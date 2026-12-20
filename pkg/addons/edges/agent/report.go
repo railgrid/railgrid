@@ -135,18 +135,28 @@ const harnessVerifyInterval = time.Minute
 // with its resourceVersion, never patched over.
 func (a *agent) reportHarnesses(ctx context.Context, client *http.Client, credential agentapi.Credential) {
 	var reported []harnessplane.HarnessStatus
+	var reportedFolders []harnessplane.FolderStatus
+	var reportedRootsSet *bool
 	var verified time.Time
 	ticker := time.NewTicker(harnessReportInterval)
 	defer ticker.Stop()
 	for {
 		current := a.harness.Statuses()
-		if reported == nil || !equality.Semantic.DeepEqual(current, reported) || time.Since(verified) >= harnessVerifyInterval {
+		currentFolders := a.harness.FolderStatuses()
+		currentRootsSet := a.harness.AllowedFolderRootsConfigured()
+		changed := reported == nil ||
+			!equality.Semantic.DeepEqual(current, reported) ||
+			!equality.Semantic.DeepEqual(currentFolders, reportedFolders) ||
+			reportedRootsSet == nil ||
+			*reportedRootsSet != currentRootsSet
+		if changed || time.Since(verified) >= harnessVerifyInterval {
 			attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
-			err := a.writeHarnesses(attempt, client, credential, current)
+			err := a.writeHarnessAndFolderStatus(attempt, client, credential, current, currentFolders, currentRootsSet)
 			cancel()
 			switch {
 			case err == nil:
-				reported, verified = current, time.Now()
+				rootsCopy := currentRootsSet
+				reported, reportedFolders, reportedRootsSet, verified = current, currentFolders, &rootsCopy, time.Now()
 			case ctx.Err() == nil:
 				a.log.Error(err, "Could not report the edge's harnesses; trying again")
 			}
@@ -163,6 +173,10 @@ func (a *agent) reportHarnesses(ctx context.Context, client *http.Client, creden
 // add up to. It reads the edge first and writes only when it says something
 // else.
 func (a *agent) writeHarnesses(ctx context.Context, client *http.Client, credential agentapi.Credential, statuses []harnessplane.HarnessStatus) error {
+	return a.writeHarnessAndFolderStatus(ctx, client, credential, statuses, nil, false)
+}
+
+func (a *agent) writeHarnessAndFolderStatus(ctx context.Context, client *http.Client, credential agentapi.Credential, statuses []harnessplane.HarnessStatus, folders []harnessplane.FolderStatus, rootsConfigured bool) error {
 	path := fmt.Sprintf(apiPath, credential.ClusterID, credential.Resource, credential.Name) + "/status"
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		edge, err := a.get(ctx, client, credential, path)
@@ -178,11 +192,25 @@ func (a *agent) writeHarnesses(ctx context.Context, client *http.Client, credent
 			_ = json.Unmarshal(raw, &conditions)
 		}
 		want := harnessCondition(statuses)
-		if harnessesSay(status["harnesses"], statuses) && conditionSays(conditions, want) {
+		storedRoots, _ := status["allowedFolderRootsConfigured"].(bool)
+		if harnessesSay(status["harnesses"], statuses) &&
+			foldersSay(status["folders"], folders) &&
+			storedRoots == rootsConfigured &&
+			conditionSays(conditions, want) {
 			return nil
 		}
 		meta.SetStatusCondition(&conditions, want)
 		status["harnesses"], status["conditions"] = statuses, conditions
+		if len(folders) > 0 {
+			status["folders"] = folders
+		} else {
+			delete(status, "folders")
+		}
+		if rootsConfigured {
+			status["allowedFolderRootsConfigured"] = true
+		} else {
+			delete(status, "allowedFolderRootsConfigured")
+		}
 		edge["status"] = status
 		body, err := json.Marshal(edge)
 		if err != nil {
@@ -190,6 +218,22 @@ func (a *agent) writeHarnesses(ctx context.Context, client *http.Client, credent
 		}
 		return a.call(ctx, client, credential, http.MethodPut, path, "application/json", body)
 	})
+}
+
+func foldersSay(stored any, folders []harnessplane.FolderStatus) bool {
+	var want, got any
+	raw, err := json.Marshal(folders)
+	if err != nil || json.Unmarshal(raw, &want) != nil {
+		return false
+	}
+	if raw, err = json.Marshal(stored); err != nil || json.Unmarshal(raw, &got) != nil {
+		return false
+	}
+	if len(folders) == 0 {
+		list, _ := got.([]any)
+		return len(list) == 0
+	}
+	return equality.Semantic.DeepEqual(want, got)
 }
 
 // harnessesSay reports whether the harnesses read back from the edge are

@@ -126,8 +126,11 @@ type Config struct {
 	// worker and is created 0700.
 	Home string
 	// WorktreeRoot is the managed checkout root; Launch.Workdir must sit under it
-	// when configured.
+	// (or under AllowedWorkdirs) when configured.
 	WorktreeRoot string
+	// AllowedWorkdirs are additional host-validated enrolled directories allowed
+	// for direct folder-workspace launches and sibling folders.
+	AllowedWorkdirs []string
 	// Model is selected via session/set_config_option when Launch.Model is empty.
 	Model string
 	// ExpectedVersion, when set, produces a readiness Reason on mismatch.
@@ -417,7 +420,7 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []strin
 }
 
 func (a *Adapter) probeModelsFromConn(ctx context.Context, conn *acp.Conn, cwd string) []harness.Model {
-	meta := sessionMeta(PermissionAcceptEdits, nil)
+	meta := sessionMeta(PermissionAcceptEdits, nil, nil)
 	raw, err := acp.ProbeSessionOptions(ctx, conn, cwd, meta)
 	if err != nil {
 		return nil
@@ -439,6 +442,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 	if err := a.validateWorkdir(launch.Workdir); err != nil {
 		return result, err
+	}
+	for _, dir := range launch.AdditionalDirs {
+		if err := a.validateWorkdir(dir); err != nil {
+			return result, fmt.Errorf("additional directory %q rejected: %w", dir, err)
+		}
 	}
 	mode, err := a.effectivePermissionMode(launch)
 	if err != nil {
@@ -527,7 +535,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		SessionID:  launch.SessionID,
 		Cwd:        launch.Workdir,
 		MCPServers: mcpServers,
-		Meta:       sessionMeta(mode, allowedTools),
+		Meta:       sessionMeta(mode, allowedTools, launch.AdditionalDirs),
 	}, state.Handle)
 	if callErr != nil {
 		if ctx.Err() != nil {
@@ -689,7 +697,7 @@ func clientCapabilities() map[string]any {
 	}
 }
 
-func sessionMeta(mode PermissionMode, allowedTools []string) map[string]any {
+func sessionMeta(mode PermissionMode, allowedTools, additionalDirs []string) map[string]any {
 	opts := map[string]any{
 		// Block repo-controlled .claude/settings.json hooks, skills, and rules.
 		"settingSources":                  []string{},
@@ -703,6 +711,9 @@ func sessionMeta(mode PermissionMode, allowedTools []string) map[string]any {
 	}
 	if len(allowedTools) > 0 {
 		opts["allowedTools"] = allowedTools
+	}
+	if len(additionalDirs) > 0 {
+		opts["additionalDirectories"] = append([]string(nil), additionalDirs...)
 	}
 	return map[string]any{
 		"claudeCode": map[string]any{
@@ -890,8 +901,14 @@ func flatScalarJSONFile(path string) bool {
 }
 
 func (a *Adapter) validateWorkdir(workdir string) error {
-	if strings.TrimSpace(a.cfg.WorktreeRoot) == "" {
+	if strings.TrimSpace(a.cfg.WorktreeRoot) == "" && len(a.cfg.AllowedWorkdirs) == 0 {
 		return nil
+	}
+	if _, ok := acp.MatchAllowedWorkdir(workdir, a.cfg.AllowedWorkdirs); ok {
+		return nil
+	}
+	if strings.TrimSpace(a.cfg.WorktreeRoot) == "" {
+		return errWorkdirRejected
 	}
 	root, err := filepath.Abs(a.cfg.WorktreeRoot)
 	if err != nil {
@@ -909,7 +926,9 @@ func (a *Adapter) validateWorkdir(workdir string) error {
 		return errWorkdirRejected
 	}
 	parts := strings.FieldsFunc(rel, func(r rune) bool { return r == filepath.Separator })
-	validLayout := (len(parts) == 2 && parts[0] != ".environments") || (len(parts) == 3 && parts[0] == ".environments" && isSHA256Hex(parts[1]))
+	validLayout := (len(parts) == 2 && parts[0] != ".environments" && parts[0] != ".folder-worktrees") ||
+		(len(parts) == 3 && parts[0] == ".environments" && isSHA256Hex(parts[1])) ||
+		(len(parts) == 3 && parts[0] == ".folder-worktrees")
 	if !validLayout {
 		return errWorkdirRejected
 	}

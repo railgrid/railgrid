@@ -62,6 +62,8 @@ func (r *Runner) serveHTTP(w http.ResponseWriter, request *http.Request) {
 		r.serveAttemptGet(w, request, path)
 	case request.Method == http.MethodPost && strings.HasPrefix(path, "/runner/v1/attempts/"):
 		r.serveAttemptMutation(w, request, path)
+	case strings.HasPrefix(path, "/runner/v1/folder-workspaces/"):
+		r.serveFolderWorkspace(w, request, path)
 	default:
 		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorUnavailable, false, "runner route not found", nil))
 	}

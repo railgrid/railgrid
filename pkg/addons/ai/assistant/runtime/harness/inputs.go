@@ -119,6 +119,19 @@ func (t *run) preflight(ctx context.Context, req *runner.StartRequest) error {
 			return fmt.Errorf("the runner on %s does not collect artifacts on completion (%s); update it, or ask for none", t.address, CompletionArtifactsCapability)
 		}
 	}
+	if t.cfg.FolderWorkspace != nil {
+		caps, ok := t.runner.(Capabilities)
+		if !ok {
+			return errors.New("this runner connection cannot verify local folder workspace support")
+		}
+		got, err := caps.Capabilities(ctx)
+		if err != nil {
+			return dispatch.Describe("asking the runner whether it supports local folder workspaces", err)
+		}
+		if !slices.Contains(got.Verification, runner.EnrolledFoldersCapability) {
+			return fmt.Errorf("the runner on %s does not support local folder workspaces (%s); upgrade railgrid-agent on this edge", t.address, runner.EnrolledFoldersCapability)
+		}
+	}
 	if len(t.cfg.InputFiles) == 0 {
 		return nil
 	}

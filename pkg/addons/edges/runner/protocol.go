@@ -106,6 +106,80 @@ const (
 // requests on POST /runner/v1/attempts/{id}/steer.
 const SteerCapability = "steer-v1"
 
+// EnrolledFoldersCapability advertises that this runner accepts
+// StartRequest.FolderWorkspace and DELETE /runner/v1/folder-workspaces/{key}.
+const EnrolledFoldersCapability = "enrolled-folders-v1"
+
+// WorkspaceGitCapability advertises that this runner serves read-only git
+// status and diff endpoints under /runner/v1/folder-workspaces/{key}/git/.
+const WorkspaceGitCapability = "workspace-git-v1"
+
+// FolderWorkspaceRequest binds a conversational turn to one or more host-enrolled
+// local folders (in isolated git worktree mode by default, or direct in-place mode).
+type FolderWorkspaceRequest struct {
+	PrimaryFolderID     string   `json:"primaryFolderId"`
+	AdditionalFolderIDs []string `json:"additionalFolderIds,omitempty"`
+	Mode                string   `json:"mode,omitempty"`
+	BaseRef             string   `json:"baseRef,omitempty"`
+	WorkspaceKey        string   `json:"workspaceKey,omitempty"`
+}
+
+// ResolvedFolderRef describes one resolved folder attached to a folder-bound attempt.
+type ResolvedFolderRef struct {
+	ID         string `json:"id"`
+	Path       string `json:"path"`
+	Branch     string `json:"branch,omitempty"`
+	BaseCommit string `json:"baseCommit,omitempty"`
+	Mode       string `json:"mode"`
+}
+
+// FolderWorkspaceReceipt reports the resolved working directory, mode, branch,
+// and attached sibling folders for a folder-bound attempt.
+type FolderWorkspaceReceipt struct {
+	PrimaryFolderID   string              `json:"primaryFolderId"`
+	Mode              string              `json:"mode"`
+	Workdir           string              `json:"workdir"`
+	Branch            string              `json:"branch,omitempty"`
+	BaseCommit        string              `json:"baseCommit,omitempty"`
+	WorkspaceKey      string              `json:"workspaceKey,omitempty"`
+	AdditionalFolders []ResolvedFolderRef `json:"additionalFolders,omitempty"`
+}
+
+// WorkspaceGitFile describes one changed or untracked file in a folder workspace.
+type WorkspaceGitFile struct {
+	Path      string `json:"path"`
+	Status    string `json:"status"`
+	Staged    bool   `json:"staged,omitempty"`
+	Additions int    `json:"additions,omitempty"`
+	Deletions int    `json:"deletions,omitempty"`
+	Binary    bool   `json:"binary,omitempty"`
+}
+
+// WorkspaceGitStatus is the bounded read-only git status of one folder in a session workspace.
+type WorkspaceGitStatus struct {
+	FolderID   string             `json:"folderId"`
+	Path       string             `json:"path"`
+	Mode       string             `json:"mode"`
+	Branch     string             `json:"branch,omitempty"`
+	BaseCommit string             `json:"baseCommit,omitempty"`
+	HeadCommit string             `json:"headCommit,omitempty"`
+	Ahead      int                `json:"ahead,omitempty"`
+	Behind     int                `json:"behind,omitempty"`
+	Clean      bool               `json:"clean"`
+	Files      []WorkspaceGitFile `json:"files,omitempty"`
+	Truncated  bool               `json:"truncated,omitempty"`
+}
+
+// WorkspaceGitDiff is a bounded unified diff for one folder or file in a session workspace.
+type WorkspaceGitDiff struct {
+	FolderID    string `json:"folderId"`
+	Path        string `json:"path,omitempty"`
+	Scope       string `json:"scope"`
+	UnifiedDiff string `json:"unifiedDiff"`
+	Binary      bool   `json:"binary,omitempty"`
+	Truncated   bool   `json:"truncated,omitempty"`
+}
+
 // HarnessCapability describes an installed harness and its readiness.
 type HarnessCapability struct {
 	Name     string          `json:"name"`
@@ -343,8 +417,9 @@ type StartRequest struct {
 	Verification  VerificationRequirements `json:"verification,omitempty"`
 	Resources     []ResourceRequest        `json:"resources,omitempty"`
 	Artifacts     []ArtifactSpec           `json:"artifacts,omitempty"`
-	InputFiles    []InputFile              `json:"inputFiles,omitempty"`
-	Repository    *RepositorySource        `json:"repository,omitempty"`
+	InputFiles      []InputFile             `json:"inputFiles,omitempty"`
+	Repository      *RepositorySource       `json:"repository,omitempty"`
+	FolderWorkspace *FolderWorkspaceRequest `json:"folderWorkspace,omitempty"`
 }
 
 // CancelRequest requests cancellation of an active attempt.
@@ -468,8 +543,9 @@ type Receipt struct {
 	AttemptEpoch    uint64         `json:"attemptEpoch"`
 	Phase           Phase          `json:"phase"`
 	SessionID       string         `json:"sessionID,omitempty"`
-	Workdir         string         `json:"workdir,omitempty"`
-	Cursor          uint64         `json:"cursor"`
+	Workdir         string                  `json:"workdir,omitempty"`
+	FolderWorkspace *FolderWorkspaceReceipt `json:"folderWorkspace,omitempty"`
+	Cursor          uint64                  `json:"cursor"`
 	Blocker         string         `json:"blocker,omitempty"`
 	Clarification   *Clarification `json:"clarification,omitempty"`
 	// Permission is set when the attempt is parked on a permission prompt

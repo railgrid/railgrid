@@ -79,12 +79,12 @@ spec:
       crd: {}
   - group: edges.railgrid.ai
     name: linuxservers
-    schema: v261219-607fa8965.linuxservers.edges.railgrid.ai
+    schema: v261220-9686cc1f9.linuxservers.edges.railgrid.ai
     storage:
       crd: {}
   - group: edges.railgrid.ai
     name: macosservers
-    schema: v261219-607fa8965.macosservers.edges.railgrid.ai
+    schema: v261220-9686cc1f9.macosservers.edges.railgrid.ai
     storage:
       crd: {}
   - group: edges.railgrid.ai
