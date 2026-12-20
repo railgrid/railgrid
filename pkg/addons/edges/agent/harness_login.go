@@ -91,6 +91,9 @@ func runHarnessInstall(target string, args []string) error {
 	uid, gid := 0, 0
 	checkUID, checkGID := os.Geteuid(), os.Getegid()
 	if !account.Inherited() {
+		if account.UID <= 0 || account.GID <= 0 {
+			return fmt.Errorf("refusing to install harness adapters for invalid runner account uid=%d gid=%d", account.UID, account.GID)
+		}
 		uid, gid = account.UID, account.GID
 		checkUID, checkGID = uid, gid
 	}

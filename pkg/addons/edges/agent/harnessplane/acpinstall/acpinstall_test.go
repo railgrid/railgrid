@@ -391,4 +391,22 @@ func TestPass1InstallSecurityChecks(t *testing.T) {
 	if err := copyVerifiedTree(absSrc, filepath.Join(t.TempDir(), "dst3")); err == nil {
 		t.Fatal("expected absolute symlink to be rejected by copyVerifiedTree")
 	}
+
+	// 12. Empty stateRoot never produces CWD-relative paths.
+	if got := InstallDir("", "claude"); got != "" {
+		t.Fatalf("InstallDir empty stateRoot = %q, want empty", got)
+	}
+	if got := ManagedBinaryPath("", "codex"); got != "" {
+		t.Fatalf("ManagedBinaryPath empty stateRoot = %q, want empty", got)
+	}
+	if got := FindInstalled("", "claude"); got != "" {
+		t.Fatalf("FindInstalled empty stateRoot = %q, want empty", got)
+	}
+
+	// 13. installCodexACP rejects partial or negative uid/gid pairs.
+	for _, tc := range [][2]int{{1000, 0}, {0, 1000}, {-1, 1000}, {1000, -1}} {
+		if _, err := installCodexACP(context.Background(), Options{StateRoot: t.TempDir(), UID: tc[0], GID: tc[1]}); err == nil {
+			t.Fatalf("expected installCodexACP to reject uid=%d gid=%d", tc[0], tc[1])
+		}
+	}
 }

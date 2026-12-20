@@ -96,6 +96,8 @@ func AdapterStateRoot(account RunAsAccount, stateRoot string) string {
 			if !isRootOwnedDir(isoInfo) || !accessibleBy(isolatedRoot, account.UID, account.GID) {
 				return ""
 			}
+		} else if !os.IsNotExist(err) {
+			return ""
 		}
 		return isolatedRoot
 	}

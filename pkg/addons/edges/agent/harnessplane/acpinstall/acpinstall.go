@@ -144,6 +144,9 @@ func BinaryName(harnessName string) string {
 
 // InstallDir returns the version-pinned directory for harnessName under stateRoot.
 func InstallDir(stateRoot, harnessName string) string {
+	if strings.TrimSpace(stateRoot) == "" {
+		return ""
+	}
 	switch harnessName {
 	case "claude":
 		return filepath.Join(stateRoot, InstallRootDir, "claude-agent-acp", ClaudeACPVersion)
@@ -314,6 +317,10 @@ func relativeLinkStaysInsideRoot(childRel, linkTarget string) bool {
 	return true
 }
 
+// copyVerifiedTree copies regular files and syntactically bounded relative
+// symlinks into fresh inodes inside dstRoot. Callers must still run
+// verifyNoEscapingSymlinks(dstRoot) before activating dstRoot to reject
+// multi-hop symlink chains.
 func copyVerifiedTree(srcRoot, dstRoot string) error {
 	src, err := os.OpenRoot(srcRoot)
 	if err != nil {
@@ -597,6 +604,9 @@ func installClaudeACP(ctx context.Context, opts Options) (string, error) {
 }
 
 func installCodexACP(ctx context.Context, opts Options) (string, error) {
+	if opts.UID < 0 || opts.GID < 0 || ((opts.UID > 0) != (opts.GID > 0)) {
+		return "", fmt.Errorf("acpinstall: invalid install uid/gid (%d/%d): both must be 0 or both positive", opts.UID, opts.GID)
+	}
 	npmBin := resolveNPM()
 	if npmBin == "" {
 		return "", errors.New("acpinstall: npm is required to install @agentclientprotocol/codex-acp@" + CodexACPVersion)
@@ -619,7 +629,7 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 	if err := os.Chmod(tmpDir, 0o755); err != nil {
 		return "", err
 	}
-	if os.Geteuid() == 0 && (opts.UID > 0 || opts.GID > 0) {
+	if os.Geteuid() == 0 && opts.UID > 0 && opts.GID > 0 {
 		if err := chownTree(tmpDir, opts.UID, opts.GID); err != nil {
 			return "", fmt.Errorf("acpinstall: preparing staging dir ownership: %w", err)
 		}
@@ -633,7 +643,7 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 	if err := os.MkdirAll(npmCache, 0o700); err != nil {
 		return "", fmt.Errorf("acpinstall: creating npm cache: %w", err)
 	}
-	if os.Geteuid() == 0 && (opts.UID > 0 || opts.GID > 0) {
+	if os.Geteuid() == 0 && opts.UID > 0 && opts.GID > 0 {
 		if err := chownTree(npmHome, opts.UID, opts.GID); err != nil {
 			return "", fmt.Errorf("acpinstall: setting npm home ownership: %w", err)
 		}
