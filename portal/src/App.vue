@@ -4,11 +4,13 @@ import RouteContextState from '@/components/RouteContextState.vue'
 import { useRouteContextStore } from '@/stores/routeContext'
 import { rememberPortalNext } from '@/auth/portalNext'
 import { portalRoutePath } from '@/portalkit/navigation'
-import { computed, onMounted, onUnmounted, watch, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import { useRoute, useRouter } from 'vue-router'
-import { SESSION_EXPIRED_EVENT } from '@/auth/session'
+import { SESSION_EXPIRED_EVENT, resetSessionExpired } from '@/auth/session'
+import { setAddonsRelease } from '@/addons/addonScript'
+import { loadConsoleRelease } from '@/lib/api'
 import { useLayoutInsets } from '@/composables/useLayoutInsets'
 import { toastRightOffsetCss, toastTopOffsetPx } from '@/composables/useToastBottomOffset'
 import ControlPlaneProvisioning from '@/components/ControlPlaneProvisioning.vue'
@@ -25,9 +27,12 @@ const auth = useAuthStore()
 const tenant = useTenantStore()
 const layoutInsets = useLayoutInsets()
 const route = useRoute()
-const scopeBlocked = computed(() => routeContext.blocksRoute(route.path, !!route.meta.public))
+const isPublicRoute = computed(() => Boolean(route.meta.public))
+const isPublicShareRoute = computed(() => Boolean(route.meta.publicShare))
+const scopeBlocked = computed(() => routeContext.blocksRoute(route.path, isPublicRoute.value))
 const scopeKey = computed(() => `${route.params.orgID ?? ''}:${route.params.workspaceID ?? ''}`)
 const router = useRouter()
+const routerReady = ref(false)
 
 // A portal bearer authenticates the caller; auth.clusterName is only the
 // current workspace's kcp cluster target. Organization-only screens therefore
@@ -48,7 +53,7 @@ const mountedChooserPath = computed<string | null>((previous) => {
 // plane" screen. Returning users (cached selection) flip straight to
 // 'ready' inside bootstrap(), so this never flashes for them.
 const showProvisioning = computed(
-  () => hasPortalSession.value && tenant.bootstrapState === 'provisioning',
+  () => !isPublicRoute.value && hasPortalSession.value && tenant.bootstrapState === 'provisioning',
 )
 
 // TenantSettingsPage and the organization chooser own their contextual error
@@ -56,7 +61,7 @@ const showProvisioning = computed(
 // operation failure, so keep one inline notification as the cross-route
 // fallback rather than turning store errors into duplicate toasts.
 const showTenantErrorInline = computed(() => {
-  if (!hasPortalSession.value || !tenant.error) return false
+  if (isPublicRoute.value || !hasPortalSession.value || !tenant.error) return false
   const path = portalRoutePath(route.path)
   return route.name !== 'onboarding' && path !== '/workspaces' && !path.startsWith('/settings') && !path.startsWith('/organizations')
 })
@@ -65,7 +70,7 @@ const showTenantErrorInline = computed(() => {
 // subtree. Publish the shell clearance at the document root so top-right
 // notifications clear a top- or right-docked navigation bar and the
 // expanded desktop AgentsOverlay panel.
-const suppressShellChromeOffsets = computed(() => gettingStartedFocused.value || scopeBlocked.value || showProvisioning.value)
+const suppressShellChromeOffsets = computed(() => isPublicRoute.value || gettingStartedFocused.value || scopeBlocked.value || showProvisioning.value)
 const toastTopOffset = computed(() => `${toastTopOffsetPx(
   suppressShellChromeOffsets.value ? '0px' : (layoutInsets.navigationTop ?? '0px'),
 )}px`)
@@ -86,6 +91,10 @@ watchEffect(() => {
 // failed to authenticate.
 function onSessionExpired() {
   const destination = routeContext.destination || route.fullPath
+  if (isPublicShareRoute.value && (!destination || destination.startsWith('/s/'))) {
+    resetSessionExpired()
+    return
+  }
   rememberPortalNext(destination)
   routeContext.invalidate()
   auth.logout()
@@ -101,7 +110,13 @@ onMounted(async () => {
   syncDocumentVisibility()
   document.addEventListener('visibilitychange', syncDocumentVisibility)
   window.addEventListener(SESSION_EXPIRED_EVENT, onSessionExpired)
-  await auth.detectAuthMode()
+  await router.isReady()
+  routerReady.value = true
+  if (!isPublicShareRoute.value) {
+    await auth.detectAuthMode()
+  } else {
+    void loadConsoleRelease().then(setAddonsRelease)
+  }
 })
 
 onUnmounted(() => {
@@ -138,6 +153,7 @@ watch(
   (cluster) => {
     auth.setClusterName(cluster ?? null)
   },
+  { flush: 'sync' },
 )
 
 // A persisted organization-only selection starts with no activeWorkspace, so
@@ -176,13 +192,13 @@ watch(
   <ControlPlaneProvisioning v-if="showProvisioning" :attempts="tenant.bootstrapAttempts" />
   <!-- One dock for the whole portal, outside the routed page: a terminal an
        add-on's page opened stays open while the user moves on. -->
-  <TerminalDock v-if="hasPortalSession" v-show="!scopeBlocked && !showProvisioning" />
+  <TerminalDock v-if="routerReady && hasPortalSession && !isPublicRoute" v-show="!scopeBlocked && !showProvisioning" />
   <!-- The Agents panel opens over any page of a workspace with the agents
        add-on, and stays open while the user moves on. -->
-  <AgentsOverlay v-if="hasPortalSession && !scopeBlocked && !showProvisioning" />
+  <AgentsOverlay v-if="routerReady && hasPortalSession && !isPublicRoute && !scopeBlocked && !showProvisioning" />
   <!-- Add-ons with a dock (spec.ui.dock) draw over every page of a workspace
        that bound them, and stay while the user moves on. -->
-  <AddonDocks v-if="hasPortalSession && !scopeBlocked && !showProvisioning" />
+  <AddonDocks v-if="routerReady && hasPortalSession && !isPublicRoute && !isPublicShareRoute && !scopeBlocked && !showProvisioning" />
   <PkConfirmDialog />
   <ToastHost owner="primary" />
 </template>

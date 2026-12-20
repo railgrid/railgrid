@@ -172,6 +172,145 @@ func TestAddonUI(t *testing.T) {
 	}
 }
 
+func TestAddonUIShareTokenForwardingAndRateLimit(t *testing.T) {
+	t.Parallel()
+	var seenToken string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenToken = r.Header.Get(ShareTokenHeader)
+		if r.URL.Query().Get("missing") == "1" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if r.URL.Query().Get("busy") == "1" {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "service busy", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "private, NO-STORE")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(upstream.Close)
+	base, err := url.Parse(upstream.URL + "/clusters/root:addons:worksuite/apis/worksuite.railgrid.ai/v1alpha1/ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow := true
+	var seenIP string
+	handler, err := New(Options{
+		DevURL: "http://127.0.0.1:1",
+		AddonUI: func(_ context.Context, name string) (*AddonUIFiles, error) {
+			if name != "worksuite" {
+				return nil, nil
+			}
+			return &AddonUIFiles{URL: base, Transport: http.DefaultTransport}, nil
+		},
+		ShareTokenLimiter: func(ip string) bool {
+			seenIP = ip
+			return allow
+		},
+		ClientIP: func(*http.Request) string { return "203.0.113.10" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/public-share", nil)
+	req.Header.Set(ShareTokenHeader, "secret-token-value")
+	req.Header.Set("Authorization", "Bearer user-should-be-stripped")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || seenToken != "secret-token-value" || seenIP != "203.0.113.10" {
+		t.Fatalf("allowed share request: code=%d token=%q ip=%q", rec.Code, seenToken, seenIP)
+	}
+	if rec.Header().Get("Cache-Control") != "private, NO-STORE" {
+		t.Fatalf("Cache-Control = %q, want private, NO-STORE preserved", rec.Header().Get("Cache-Control"))
+	}
+	if got := rec.Result().Header.Values("X-Content-Type-Options"); len(got) != 1 || got[0] != "nosniff" {
+		t.Fatalf("X-Content-Type-Options values = %v, want [nosniff]", got)
+	}
+	if got := rec.Result().Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("Referrer-Policy = %q, want no-referrer", got)
+	}
+	if got := rec.Result().Header.Get("Content-Security-Policy"); got != "default-src 'none'; frame-ancestors 'none'" {
+		t.Fatalf("Content-Security-Policy = %q, want default-src 'none'; frame-ancestors 'none'", got)
+	}
+	if got := rec.Result().Header.Get("X-Robots-Tag"); got != "noindex, nofollow" {
+		t.Fatalf("X-Robots-Tag = %q, want noindex, nofollow", got)
+	}
+
+	// Token-bearing 404 rewrite must keep Cache-Control: no-store and X-Robots-Tag.
+	missingReq := httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/public-share?missing=1", nil)
+	missingReq.Header.Set(ShareTokenHeader, "secret-token-value")
+	missingRec := httptest.NewRecorder()
+	handler.ServeHTTP(missingRec, missingReq)
+	if missingRec.Code != http.StatusNotFound || missingRec.Header().Get("Cache-Control") != "no-store" || missingRec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+		t.Fatalf("token-bearing 404: code=%d cache-control=%q robots=%q", missingRec.Code, missingRec.Header().Get("Cache-Control"), missingRec.Header().Get("X-Robots-Tag"))
+	}
+	if got := missingRec.Result().Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("token-bearing 404 Referrer-Policy = %q, want no-referrer", got)
+	}
+	if got := missingRec.Result().Header.Get("Content-Security-Policy"); got != "default-src 'none'; frame-ancestors 'none'" {
+		t.Fatalf("token-bearing 404 Content-Security-Policy = %q, want default-src 'none'; frame-ancestors 'none'", got)
+	}
+
+	// Upstream 503 preserves status, Retry-After, X-Robots-Tag, and Cache-Control: no-store even without token header.
+	busyReq := httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/public-share?busy=1", nil)
+	busyRec := httptest.NewRecorder()
+	handler.ServeHTTP(busyRec, busyReq)
+	if busyRec.Code != http.StatusServiceUnavailable || busyRec.Header().Get("Retry-After") != "1" || busyRec.Header().Get("Cache-Control") != "no-store" || busyRec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+		t.Fatalf("upstream 503: code=%d retry-after=%q cache-control=%q robots=%q", busyRec.Code, busyRec.Header().Get("Retry-After"), busyRec.Header().Get("Cache-Control"), busyRec.Header().Get("X-Robots-Tag"))
+	}
+
+	// Non-share extensionless UI handlers (such as OAuth callbacks) must not be
+	// throttled by the share-token rate limiter.
+	allow = false
+	seenIP = ""
+	noHeaderReq := httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/oauth-callback", nil)
+	noHeaderRec := httptest.NewRecorder()
+	handler.ServeHTTP(noHeaderRec, noHeaderReq)
+	if noHeaderRec.Code != http.StatusOK || seenIP != "" {
+		t.Fatalf("non-share extensionless handler: code=%d ip=%q, want 200 and limiter not called", noHeaderRec.Code, seenIP)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/public-share", nil)
+	req2.Header.Set(ShareTokenHeader, "secret-token-value")
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusTooManyRequests || rec2.Header().Get("Retry-After") != "1" || rec2.Header().Get("Cache-Control") != "no-store" || rec2.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+		t.Fatalf("rate-limited share request: code=%d retry-after=%q cache-control=%q robots=%q", rec2.Code, rec2.Header().Get("Retry-After"), rec2.Header().Get("Cache-Control"), rec2.Header().Get("X-Robots-Tag"))
+	}
+
+	// Default ClientIP fallback strips port when ClientIP is nil.
+	defaultIP := ""
+	defaultHandler, err := New(Options{
+		DevURL: "http://127.0.0.1:1",
+		AddonUI: func(_ context.Context, name string) (*AddonUIFiles, error) {
+			return &AddonUIFiles{URL: base, Transport: http.DefaultTransport}, nil
+		},
+		ShareTokenLimiter: func(ip string) bool {
+			defaultIP = ip
+			return true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fallbackReq := httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/public-share", nil)
+	fallbackReq.RemoteAddr = "198.51.100.7:54321"
+	fallbackReq.Header.Set(ShareTokenHeader, "tok")
+	fallbackRec := httptest.NewRecorder()
+	defaultHandler.ServeHTTP(fallbackRec, fallbackReq)
+	if defaultIP != "198.51.100.7" {
+		t.Fatalf("default ClientIP fallback = %q, want 198.51.100.7", defaultIP)
+	}
+}
+
 func TestDevURLZeroLengthBody(t *testing.T) {
 	t.Parallel()
 	var seenBody string
@@ -208,6 +347,37 @@ func TestDevURLZeroLengthBody(t *testing.T) {
 	handler.ServeHTTP(postRec, postReq)
 	if postRec.Code != http.StatusOK || seenBody != "hello" {
 		t.Fatalf("POST = %d body=%q, want 200 hello", postRec.Code, seenBody)
+	}
+}
+
+func TestDevProxyPublicShareCacheControlNoStore(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<!doctype html>"))
+	}))
+	t.Cleanup(upstream.Close)
+
+	handler, err := New(Options{DevURL: upstream.URL})
+	if err != nil {
+		t.Fatalf("New(DevURL): %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "https://console/s/worksuite/abc1234567890123", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /s/worksuite/abc = %d, want 200", rec.Code)
+	}
+	if got := rec.Result().Header.Values("Cache-Control"); len(got) != 1 || got[0] != "no-store" {
+		t.Fatalf("Cache-Control values = %v, want [no-store]", got)
+	}
+	if got := rec.Result().Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("Referrer-Policy = %q, want no-referrer", got)
+	}
+	if got := rec.Result().Header.Get("X-Robots-Tag"); got != "noindex, nofollow" {
+		t.Fatalf("X-Robots-Tag = %q, want noindex, nofollow", got)
 	}
 }
 

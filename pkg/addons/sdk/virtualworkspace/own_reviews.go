@@ -43,23 +43,32 @@ type ownWorkspaceReviews struct {
 
 var logicalClustersGVR = schema.GroupVersionResource{Group: "core.kcp.io", Version: "v1alpha1", Resource: "logicalclusters"}
 
-// OwnWorkspaceReviews reviews callers in the workspace config addresses, the
-// add-on's own, directly, and in every other one through clusters. It is for
-// an add-on whose own binding of its export never becomes Ready.
-func OwnWorkspaceReviews(ctx context.Context, config *rest.Config, clusters Clusters) (Reviews, error) {
+// OwnCluster returns the logical cluster name of the workspace config addresses.
+func OwnCluster(ctx context.Context, config *rest.Config) (string, error) {
 	client, err := dynamic.NewForConfig(config)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	// The workspace's LogicalCluster is named "cluster"; the logical cluster
 	// it is in is its own name.
 	lc, err := client.Resource(logicalClustersGVR).Get(ctx, "cluster", metav1.GetOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("reading the add-on workspace's logical cluster: %w", err)
+		return "", fmt.Errorf("reading the add-on workspace's logical cluster: %w", err)
 	}
 	own := lc.GetAnnotations()["kcp.io/cluster"]
 	if own == "" {
-		return nil, fmt.Errorf("the add-on workspace's LogicalCluster does not say which cluster it is in")
+		return "", fmt.Errorf("the add-on workspace's LogicalCluster does not say which cluster it is in")
+	}
+	return own, nil
+}
+
+// OwnWorkspaceReviews reviews callers in the workspace config addresses, the
+// add-on's own, directly, and in every other one through clusters. It is for
+// an add-on whose own binding of its export never becomes Ready.
+func OwnWorkspaceReviews(ctx context.Context, config *rest.Config, clusters Clusters) (Reviews, error) {
+	own, err := OwnCluster(ctx, config)
+	if err != nil {
+		return nil, err
 	}
 	direct, err := kubernetes.NewForConfig(config)
 	if err != nil {

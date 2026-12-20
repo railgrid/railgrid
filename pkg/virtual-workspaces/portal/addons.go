@@ -29,6 +29,8 @@ import (
 	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
+
+	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 )
 
 // AddonsPrefix is where the console loads the core add-ons'
@@ -38,6 +40,11 @@ import (
 // and path, so the console's Content-Security-Policy ('self') covers it and
 // no other address ever has to be allowed to run script there.
 const AddonsPrefix = "/addons/"
+
+// ShareTokenHeader carries an opaque public-share capability token from a
+// public viewer page to an add-on's ui handler without exposing the token in
+// request URLs or reverse-proxy access logs.
+const ShareTokenHeader = "X-Railgrid-Share-Token"
 
 // AddonUIFiles is where an add-on's micro-frontend is read from: each file
 // is URL joined with its name, read with Transport. For an add-on it is the
@@ -58,7 +65,7 @@ const addonUITTL = 30 * time.Second
 // addonsHandler serves AddonsPrefix: the static files of each add-on's
 // micro-frontend, read from kcp. The files are public, like the console's
 // own, so nothing about the caller goes upstream: they are read as the hub.
-func addonsHandler(resolve AddonUI) http.Handler {
+func addonsHandler(resolve AddonUI, shareLimiter func(string) bool, clientIP func(*http.Request) string) http.Handler {
 	type target struct {
 		files *AddonUIFiles
 	}
@@ -87,13 +94,37 @@ func addonsHandler(resolve AddonUI) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		hasShareToken := r.Header.Get(ShareTokenHeader) != ""
+		if shareLimiter != nil && hasShareToken {
+			ip := ""
+			if clientIP != nil {
+				ip = clientIP(r)
+			} else {
+				ip = ratelimit.ClientIP(r, nil)
+			}
+			if !shareLimiter(ip) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				return
+			}
+		}
 		upstream, err := lookup(r.Context(), name)
 		if err != nil {
+			if hasShareToken {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			}
 			klog.FromContext(r.Context()).Error(err, "Resolving an add-on's UI", "addon", name)
 			http.Error(w, "the add-on's UI is unavailable", http.StatusBadGateway)
 			return
 		}
 		if upstream == nil {
+			if hasShareToken {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			}
 			http.NotFound(w, r)
 			return
 		}
@@ -109,7 +140,7 @@ func addonsHandler(resolve AddonUI) http.Handler {
 					p.Out.Body = http.NoBody
 				}
 				p.Out.Header = http.Header{}
-				for _, header := range []string{"Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range"} {
+				for _, header := range []string{"Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range", ShareTokenHeader} {
 					if value := p.In.Header.Get(header); value != "" {
 						p.Out.Header.Set(header, value)
 					}
@@ -126,30 +157,73 @@ func addonsHandler(resolve AddonUI) http.Handler {
 				// the browser's to read.
 				if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotModified && resp.StatusCode != http.StatusPartialContent {
 					status := http.StatusNotFound
-					if resp.StatusCode >= http.StatusInternalServerError {
+					if resp.StatusCode == http.StatusServiceUnavailable {
+						status = http.StatusServiceUnavailable
+					} else if resp.StatusCode >= http.StatusInternalServerError {
 						status = http.StatusBadGateway
 					}
+					prevCache := resp.Header.Values("Cache-Control")
+					prevRobots := resp.Header.Get("X-Robots-Tag")
+					prevRetryAfter := resp.Header.Get("Retry-After")
 					_ = resp.Body.Close()
 					resp.StatusCode = status
 					resp.Status = http.StatusText(status)
 					resp.Header = http.Header{"Content-Type": {"text/plain; charset=utf-8"}}
+					if hasShareToken || hasCacheDirective(prevCache, "no-store") {
+						resp.Header.Set("Cache-Control", "no-store")
+					}
+					if prevRobots != "" {
+						resp.Header.Set("X-Robots-Tag", prevRobots)
+					} else if hasShareToken {
+						resp.Header.Set("X-Robots-Tag", "noindex, nofollow")
+					}
+					if status == http.StatusServiceUnavailable && prevRetryAfter != "" {
+						resp.Header.Set("Retry-After", prevRetryAfter)
+					}
 					resp.Body = io.NopCloser(strings.NewReader(http.StatusText(status) + "\n"))
 					resp.ContentLength = -1
 					return nil
 				}
+				// Let WithSecurityHeaders own these headers so ReverseProxy does
+				// not duplicate upstream values onto the response.
+				resp.Header.Del("X-Content-Type-Options")
+				resp.Header.Del("Content-Security-Policy")
+				resp.Header.Del("Referrer-Policy")
 				// A rebuilt bundle keeps its name; the browser asks each time.
 				// An answer the add-on says not to store (the sign-in's
 				// result) is not stored.
-				if resp.Header.Get("Cache-Control") != "no-store" {
+				if hasShareToken {
+					if !hasCacheDirective(resp.Header.Values("Cache-Control"), "no-store") {
+						resp.Header.Set("Cache-Control", "no-store")
+					}
+					if resp.Header.Get("X-Robots-Tag") == "" {
+						resp.Header.Set("X-Robots-Tag", "noindex, nofollow")
+					}
+				} else if !hasCacheDirective(resp.Header.Values("Cache-Control"), "no-store") {
 					resp.Header.Set("Cache-Control", "no-cache")
 				}
 				return nil
 			},
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+				if hasShareToken {
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+				}
 				klog.FromContext(r.Context()).Error(err, "Fetching an add-on's UI", "addon", name)
 				http.Error(w, "the add-on's UI is unavailable", http.StatusBadGateway)
 			},
 		}
 		proxy.ServeHTTP(w, r)
 	})
+}
+
+func hasCacheDirective(values []string, directive string) bool {
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), directive) {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { AuthMode, StoredAuth } from '@/auth/types'
-import { loadAuth, saveAuth, clearAuth, parseClusterName, authSessionRevision, assertAuthSession } from '@/auth/token'
+import { loadAuth, saveAuth, clearAuth, parseClusterName, authSessionRevision, advanceAuthSessionRevision, assertAuthSession } from '@/auth/token'
 import { authFetch, getBearerToken, resetSessionExpired } from '@/auth/session'
 import { fetchAuthConfig, fetchConsoleConfig, loginWithToken } from '@/lib/api'
 import { apiOrigin, setApiOrigin } from '@/lib/apiOrigin'
@@ -278,6 +278,40 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  function syncFromStorage() {
+    const latest = loadAuth()
+    if (latest?.idToken) {
+      const accountChanged = token.value === null
+        || latest.userId !== user.value?.userId
+        || latest.email !== user.value?.email
+        || (latest.idToken !== token.value && !latest.userId && !latest.email)
+      if (accountChanged) {
+        self.value = null
+        selfRequest = null
+        clusterName.value = null
+        advanceAuthSessionRevision()
+        resetSessionExpired()
+        user.value = null
+      }
+      token.value = latest.idToken
+      user.value = { email: latest.email, userId: latest.userId }
+      clusterName.value = latest.clusterName || null
+      return
+    }
+    const hadSession = token.value !== null
+      || user.value !== null
+      || self.value !== null
+      || clusterName.value !== null
+    self.value = null
+    selfRequest = null
+    clusterName.value = null
+    if (hadSession) {
+      advanceAuthSessionRevision()
+    }
+    token.value = null
+    user.value = null
+  }
+
   return {
     token,
     user,
@@ -299,5 +333,6 @@ export const useAuthStore = defineStore('auth', () => {
     getValidToken,
     logout,
     setClusterName,
+    syncFromStorage,
   }
 })

@@ -32,6 +32,14 @@ export const routes = [
     meta: { public: true },
   },
   {
+    // Anonymous public share link served by a core add-on's micro-frontend.
+    path: '/s/:addon([a-z0-9-]+)/:token([A-Za-z0-9_-]{16,128})',
+    name: 'public-addon-share',
+    sensitive: true,
+    component: () => import('@/pages/PublicAddonSharePage.vue'),
+    meta: { public: true, publicShare: true },
+  },
+  {
     // A private app's sign-in: the hub sends the browser here, where the
     // person's session is (the guard signs them in first).
     path: '/app-access',

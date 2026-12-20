@@ -47,6 +47,11 @@ type Options struct {
 	// micro-frontends, to the holders of a grant (orgaddons.go). Unset, it
 	// serves none: the platform does not allow them.
 	OrganizationAddons *OrganizationAddons
+	// ShareTokenLimiter, when set, rate-limits requests to /addons/<name>/*
+	// carrying X-Railgrid-Share-Token by client IP.
+	ShareTokenLimiter func(ip string) bool
+	// ClientIP resolves the caller's IP for ShareTokenLimiter.
+	ClientIP func(*http.Request) string
 }
 
 // New returns the handler serving the console. It answers every path it is
@@ -72,6 +77,12 @@ func New(opts Options) (http.Handler, error) {
 					r.Out.Body = http.NoBody
 				}
 			},
+			ModifyResponse: func(resp *http.Response) error {
+				if resp.Request != nil && isPublicSharePath(resp.Request.URL.Path) {
+					resp.Header.Del("Cache-Control")
+				}
+				return nil
+			},
 		}
 	} else {
 		dist, err := embeddedDist()
@@ -88,7 +99,7 @@ func New(opts Options) (http.Handler, error) {
 		}
 	}
 	if opts.AddonUI != nil {
-		console, addons := handler, addonsHandler(opts.AddonUI)
+		console, addons := handler, addonsHandler(opts.AddonUI, opts.ShareTokenLimiter, opts.ClientIP)
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, AddonsPrefix) {
 				addons.ServeHTTP(w, r)

@@ -551,12 +551,21 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 	if dir := strings.TrimSpace(os.Getenv(EnvUIDir)); dir != "" && a.UI != nil {
 		log.Info("Serving the micro-frontend from disk, read again on every request", "dir", dir)
 	}
+	var ownCluster string
+	if a.UI != nil && len(a.UI.Handlers) > 0 {
+		var err error
+		ownCluster, err = virtualworkspace.OwnCluster(ctx, config)
+		if err != nil {
+			return err
+		}
+	}
 	reviewer := virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters))
+	clients := workspaces.NewDynamic(clusters)
 	server, err := virtualworkspace.New(virtualworkspace.Options{
 		Name: a.Name,
 		Addr: ":" + port,
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
-			virtualworkspace.Workspaces(a.Name, a.handler(workspaces.NewDynamic(clusters), reviewer), a.workspacesOptions(reviewer, ready.Check)),
+			virtualworkspace.Workspaces(a.Name, a.handler(clients, reviewer), a.workspacesOptions(clients, reviewer, ready.Check, ownCluster)),
 		},
 		CertFile:     certFile,
 		KeyFile:      keyFile,
@@ -571,7 +580,7 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 // workspacesOptions is what the add-on's virtual workspace serves besides
 // its verbs: the backend endpoints, the MCP endpoint and the
 // micro-frontend.
-func (a Addon) workspacesOptions(reviewer *virtualworkspace.Reviewer, ready func() error) virtualworkspace.WorkspacesOptions {
+func (a Addon) workspacesOptions(clients *workspaces.Dynamic, reviewer *virtualworkspace.Reviewer, ready func() error, ownCluster string) virtualworkspace.WorkspacesOptions {
 	var resources []string
 	if mcp, err := a.servesMCP(); err == nil && mcp {
 		resources = []string{install.MCPResource}
@@ -581,13 +590,39 @@ func (a Addon) workspacesOptions(reviewer *virtualworkspace.Reviewer, ready func
 		endpoints = append(endpoints, endpoint.Name)
 	}
 	return virtualworkspace.WorkspacesOptions{
-		Group:     a.Group,
-		Resources: resources,
-		Endpoints: endpoints,
-		UI:        a.uiFiles(),
-		Reviewer:  reviewer,
-		Ready:     ready,
+		Group:      a.Group,
+		Resources:  resources,
+		Endpoints:  endpoints,
+		UI:         a.uiFiles(),
+		UIHandlers: a.uiHandlers(clients, ownCluster),
+		Reviewer:   reviewer,
+		Ready:      ready,
 	}
+}
+
+func (a Addon) uiHandlers(clients *workspaces.Dynamic, ownCluster string) map[string]http.Handler {
+	if a.UI == nil || len(a.UI.Handlers) == 0 {
+		return nil
+	}
+	workspaceFor := func(ctx context.Context, cluster string) (dynamic.Interface, error) {
+		if clients == nil {
+			return nil, fmt.Errorf("add-on %s: workspace client is not configured", a.Name)
+		}
+		return clients.For(ctx, cluster)
+	}
+	out := make(map[string]http.Handler, len(a.UI.Handlers))
+	for name, fn := range a.UI.Handlers {
+		handler := fn
+		out[name] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			req, ok := virtualworkspace.RequestFrom(r.Context())
+			if !ok || ownCluster == "" || req.Cluster != ownCluster {
+				http.NotFound(w, r)
+				return
+			}
+			handler(w, r, PublicCall{WorkspaceFor: workspaceFor})
+		})
+	}
+	return out
 }
 
 // handler hands a call to its verb, its endpoint, or to the MCP endpoint.

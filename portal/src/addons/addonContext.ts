@@ -27,6 +27,21 @@ export interface AgentThreadReturn {
   claim: () => (() => void) | void
 }
 
+export interface PublicShareViewerAuth {
+  signedIn: boolean
+  displayName?: string
+  email?: string
+  consoleUrl: string
+  loginUrl: string
+  signupUrl: string
+}
+
+export interface PublicShareContext {
+  token: string
+  endpointBase: string
+  viewer?: PublicShareViewerAuth
+}
+
 export interface AddonContext {
   // addon is the add-on's name, as the workspace bound it.
   addon: string
@@ -37,6 +52,11 @@ export interface AddonContext {
   orgUUID: string
   workspaceUUID: string
   theme: 'light' | 'dark'
+  // setTheme lets a public-share viewer switch the host console's light/dark theme.
+  setTheme?: (theme: 'light' | 'dark') => void
+  // publicShare is set when the add-on is mounted on a chromeless /s/<addon>/<token>
+  // public share route instead of an authenticated workspace page.
+  publicShare?: PublicShareContext
   // basePath is the add-on's own page in the portal, as an href.
   basePath: string
   // subPath is what follows basePath in the address bar: the add-on's own
