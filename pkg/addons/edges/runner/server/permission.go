@@ -244,6 +244,11 @@ func (r *Runner) parkOnPermission(attemptID string, request harness.PermissionRe
 	}
 	answer := gate.open(request.ID)
 	gate.clock.pause()
+	prevPhase := attempt.Receipt.Phase
+	prevBlocker := attempt.Receipt.Blocker
+	prevClarification := attempt.Receipt.Clarification
+	prevPermission := attempt.Receipt.Permission
+	prevUpdatedAt := attempt.Receipt.UpdatedAt
 	attempt.Receipt.Phase = runner.PhaseNeedsInput
 	attempt.Receipt.Blocker = permissionBlocker(request)
 	// Exactly one of the two is ever set: a caller branches on which, and a
@@ -255,12 +260,25 @@ func (r *Runner) parkOnPermission(attemptID string, request harness.PermissionRe
 	if _, err := r.appendEventLocked(attemptID, runner.EventNeedsInput, attempt.Receipt.Blocker, nil); err != nil {
 		gate.close()
 		gate.clock.unpause()
+		attempt.Receipt.Phase = prevPhase
+		attempt.Receipt.Blocker = prevBlocker
+		attempt.Receipt.Clarification = prevClarification
+		attempt.Receipt.Permission = prevPermission
+		attempt.Receipt.UpdatedAt = prevUpdatedAt
 		return nil, err
 	}
 	if err := r.persistLocked(); err != nil {
 		gate.close()
 		gate.clock.unpause()
+		attempt.Receipt.Phase = prevPhase
+		attempt.Receipt.Blocker = prevBlocker
+		attempt.Receipt.Clarification = prevClarification
+		attempt.Receipt.Permission = prevPermission
+		attempt.Receipt.UpdatedAt = prevUpdatedAt
 		return nil, err
+	}
+	if sg := r.steers[attemptID]; sg != nil {
+		sg.setParked(true)
 	}
 	return answer, nil
 }
@@ -271,19 +289,23 @@ func (r *Runner) parkOnPermission(attemptID string, request harness.PermissionRe
 func (r *Runner) abandonPermission(attemptID, requestID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if gate := r.permissions[attemptID]; gate != nil {
-		gate.close()
-		gate.clock.unpause()
-	}
 	attempt, ok := r.state.Attempts[attemptID]
 	if !ok {
 		return
 	}
-	if attempt.Receipt.Permission != nil && attempt.Receipt.Permission.ID == requestID {
-		attempt.Receipt.Permission = nil
-		attempt.Receipt.UpdatedAt = eventNow()
-		_ = r.persistLocked()
+	if attempt.Receipt.Permission == nil || attempt.Receipt.Permission.ID != requestID {
+		return
 	}
+	if gate := r.permissions[attemptID]; gate != nil {
+		gate.close()
+		gate.clock.unpause()
+	}
+	if sg := r.steers[attemptID]; sg != nil {
+		sg.setParked(false)
+	}
+	attempt.Receipt.Permission = nil
+	attempt.Receipt.UpdatedAt = eventNow()
+	_ = r.persistLocked()
 }
 
 // answerPermissionLocked delivers a verdict to the blocked tool call and puts
@@ -298,6 +320,9 @@ func (r *Runner) answerPermissionLocked(attempt *attemptRecord, requestID string
 		return errors.New("the harness is no longer waiting on that permission request")
 	}
 	gate.clock.unpause()
+	if sg := r.steers[attemptID]; sg != nil {
+		sg.setParked(false)
+	}
 	attempt.Receipt.Permission = nil
 	attempt.Receipt.Phase = runner.PhaseRunning
 	attempt.Receipt.Blocker = ""

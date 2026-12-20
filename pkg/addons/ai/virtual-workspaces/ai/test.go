@@ -196,15 +196,21 @@ func (s *Server) test(ctx context.Context, r *http.Request, req virtualworkspace
 	switch in.AuthMode {
 	case "", aiv1alpha1.ModelProviderAuthSecret:
 	case aiv1alpha1.ModelProviderAuthHost:
-		if in.Type != aiv1alpha1.ModelProviderAntigravity {
-			return nil, &verbError{Code: "invalid_input", Message: `authMode "host" is only supported for antigravity`}
+		if !in.Type.Harness() {
+			return nil, &verbError{Code: "invalid_input", Message: `authMode "host" is only supported for harness providers (claude-code, codex, antigravity)`}
 		}
 		if in.APIKey != "" || in.SecretKey != "" || strings.TrimSpace(in.BaseURL) != "" {
 			return nil, &verbError{Code: "invalid_input", Message: `authMode "host" takes no baseURL, secretKey, or apiKey`}
 		}
+		models := []string{}
+		if in.Type == aiv1alpha1.ModelProviderClaudeCode {
+			if got, err := probe.Models(ctx, nil, aiv1alpha1.ModelProviderSpec{Type: in.Type, AuthMode: aiv1alpha1.ModelProviderAuthHost}, ""); err == nil && got != nil {
+				models = got
+			}
+		}
 		return &TestResult{
-			Models:  []string{},
-			Message: "uses host-managed Antigravity login on the target edge; verify host auth status on the edge",
+			Models:  models,
+			Message: fmt.Sprintf("uses host-managed %s login on the target edge; verify host auth status on the edge", in.Type),
 		}, nil
 	default:
 		return nil, &verbError{Code: "invalid_input", Message: `authMode must be "secret" or "host"`}
@@ -224,9 +230,15 @@ func (s *Server) test(ctx context.Context, r *http.Request, req virtualworkspace
 			return nil, verr
 		}
 		if spec.HostAuth() {
+			models := []string{}
+			if spec.Type == aiv1alpha1.ModelProviderClaudeCode {
+				if got, err := probe.Models(ctx, nil, spec, ""); err == nil && got != nil {
+					models = got
+				}
+			}
 			return &TestResult{
-				Models:  []string{},
-				Message: "uses host-managed Antigravity login on the target edge; verify host auth status on the edge",
+				Models:  models,
+				Message: fmt.Sprintf("uses host-managed %s login on the target edge; verify host auth status on the edge", spec.Type),
 			}, nil
 		}
 		what = fmt.Sprintf("the key in secret %q", spec.SecretRef.Name)

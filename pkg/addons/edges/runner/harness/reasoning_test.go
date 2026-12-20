@@ -24,10 +24,12 @@ func TestValidateReasoningEffort(t *testing.T) {
 		valid        bool
 	}{
 		{"codex", "max", true}, {"codex", "", true}, {"claude-code", "", true},
+		{"claude-code", "low", true}, {"claude-code", "medium", true}, {"claude-code", "high", true},
+		{"claude-code", "xhigh", true}, {"claude-code", "max", true}, {"claude-code", "MAX", false},
 		{"antigravity", "", true}, {"antigravity", "low", true}, {"antigravity", "medium", true},
 		{"antigravity", "high", true}, {"antigravity", "xhigh", true}, {"antigravity", "max", true},
-		{"antigravity", "MAX", false}, {"antigravity", "minimal", false},
-		{"claude-code", "max", false}, {"other", "max", false}, {"codex", "MAX", false}, {"codex", " max", false},
+		{"antigravity", "MAX", false}, {"antigravity", "minimal", true}, {"antigravity", "unknown", false},
+		{"other", "max", false}, {"codex", "MAX", false}, {"codex", " max", false},
 	} {
 		if err := ValidateReasoningEffort(tc.name, tc.effort); (err == nil) != tc.valid {
 			t.Errorf("%s/%q: %v", tc.name, tc.effort, err)

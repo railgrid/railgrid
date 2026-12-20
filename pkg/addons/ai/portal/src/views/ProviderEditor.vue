@@ -14,7 +14,7 @@ import { api, errorMessage, type ProviderDraft } from '../api'
 import ModelPickerList from '../components/ModelPickerList.vue'
 import ModelSettingsFields from '../components/ModelSettingsFields.vue'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
-import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, PROVIDER_PRESETS, providerPreset, type ProviderFamily } from '../conn-defs'
+import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, CODEX_CREDENTIAL_OPTIONS, PROVIDER_PRESETS, harnessAuthCommandTarget, providerPreset, type ProviderFamily } from '../conn-defs'
 import { endpointInputError, isValidEndpoint } from '../endpoint'
 import { addonHref } from '../links'
 import { failedProbe, presentModelProbeResult } from '../model-probe-result'
@@ -46,6 +46,7 @@ const baseURL = ref(current.value.baseURL)
 const credential = ref('')
 const showKey = ref(false)
 const secretKey = ref<string>(CLAUDE_CODE_KEYS[0].value)
+const codexCredential = ref<string>(CODEX_CREDENTIAL_OPTIONS[0].value)
 const antigravityCredential = ref<string>(ANTIGRAVITY_CREDENTIAL_OPTIONS[0].value)
 const name = ref('')
 const nameTouched = ref(false)
@@ -76,6 +77,7 @@ watch(preset, () => {
   credential.value = ''
   showKey.value = false
   secretKey.value = CLAUDE_CODE_KEYS[0].value
+  codexCredential.value = CODEX_CREDENTIAL_OPTIONS[0].value
   antigravityCredential.value = ANTIGRAVITY_CREDENTIAL_OPTIONS[0].value
   baseURL.value = current.value.baseURL
   result.value = null
@@ -98,13 +100,24 @@ watch(baseURL, () => {
 onBeforeUnmount(() => { credential.value = '' })
 
 const endpointError = computed(() => current.value.editableURL ? endpointInputError(baseURL.value) : '')
-const isAntigravityHost = computed(() => current.value.type === 'antigravity' && antigravityCredential.value === 'host')
+const isHostAuth = computed(() =>
+  (current.value.type === 'claude-code' && secretKey.value === 'host') ||
+  (current.value.type === 'codex' && codexCredential.value === 'host') ||
+  (current.value.type === 'antigravity' && antigravityCredential.value === 'host'),
+)
+const hostAuthCommand = computed(() => `railgrid-agent harness login ${harnessAuthCommandTarget(current.value.type)}`)
 const draft = computed<ProviderDraft>(() => ({
   type: current.value.type,
-  authMode: current.value.type === 'antigravity' ? (isAntigravityHost.value ? 'host' : 'secret') : undefined,
+  authMode: harness.value ? (isHostAuth.value ? 'host' : 'secret') : undefined,
   baseURL: harness.value ? undefined : baseURL.value.trim() || undefined,
-  secretKey: current.value.type === 'claude-code' ? secretKey.value : current.value.type === 'antigravity' && !isAntigravityHost.value ? antigravityCredential.value : undefined,
-  credential: isAntigravityHost.value ? undefined : credential.value.trim(),
+  secretKey: isHostAuth.value
+    ? undefined
+    : current.value.type === 'claude-code'
+      ? secretKey.value
+      : current.value.type === 'antigravity'
+        ? antigravityCredential.value
+        : undefined,
+  credential: isHostAuth.value ? undefined : credential.value.trim(),
 }))
 const fingerprint = computed(() => JSON.stringify([draft.value.type, draft.value.authMode, draft.value.baseURL, draft.value.secretKey, draft.value.credential]))
 const verified = computed(() => verifiedFingerprint.value === fingerprint.value && !!result.value?.ok)
@@ -113,6 +126,9 @@ watch(fingerprint, () => {
   createdModelNames.value = []
   createdDefault.value = false
   if (verifiedFingerprint.value !== fingerprint.value) {
+    result.value = null
+    verifiedFingerprint.value = ''
+    saveError.value = ''
     fieldError.value = ''
     fieldErrorTarget.value = null
     selectedModels.value = []
@@ -140,10 +156,10 @@ watch(selectedModels, ids => {
 
 const locked = computed(() => busy.value || discovering.value)
 const credentialLabel = computed(() => {
+  if (isHostAuth.value) return 'Host login (edge-managed)'
   if (current.value.type === 'codex') return 'auth.json'
   if (current.value.type === 'claude-code') return secretKey.value === 'apiKey' ? 'Anthropic API key' : 'Claude Code token'
   if (current.value.type === 'antigravity') {
-    if (antigravityCredential.value === 'host') return 'Host login (edge-managed)'
     return antigravityCredential.value === 'adc.json' ? 'GCP ADC JSON' : 'Gemini API key'
   }
   return 'API key'
@@ -156,9 +172,10 @@ const credentialPlaceholder = computed(() => {
 })
 
 const effectiveSecretKey = computed(() => {
+  if (isHostAuth.value) return ''
   if (current.value.type === 'claude-code') return secretKey.value
   if (current.value.type === 'codex') return 'auth.json'
-  if (current.value.type === 'antigravity') return antigravityCredential.value === 'host' ? '' : antigravityCredential.value
+  if (current.value.type === 'antigravity') return antigravityCredential.value
   return 'apiKey'
 })
 
@@ -173,7 +190,7 @@ const verificationBadge = computed<{ label: string; tone: 'success' | 'warning' 
   if (discovering.value) return { label: 'Checking…', tone: 'warning' }
   if (verified.value && result.value) {
     return {
-      label: harness.value ? 'Credential checked' : `Verified · ${result.value.models.length} models`,
+      label: isHostAuth.value ? 'Host login configured' : harness.value ? 'Credential checked' : `Verified · ${result.value.models.length} models`,
       tone: 'success',
     }
   }
@@ -206,7 +223,7 @@ function valid(): boolean {
       return false
     }
   }
-  if (isAntigravityHost.value) return true
+  if (isHostAuth.value) return true
   const value = credential.value.trim()
   if (!value) {
     fieldErrorTarget.value = 'key'
@@ -464,8 +481,8 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
                   <Server v-else :size="18" :stroke-width="1.75" class="ai-provider-tile__icon" aria-hidden="true" />
                   <span v-if="preset === item.id" class="ai-active-dot" aria-hidden="true" />
                 </span>
-                <span class="ai-provider-tile__label">{{ item.id === 'claude-code' ? 'Claude Code' : item.id === 'codex' ? 'Codex' : item.label }}</span>
-                <span v-if="harness && item.origin" class="k-model-form-hint">{{ item.id === 'claude-code' ? 'OAuth token or API key' : 'JSON from auth.json' }}</span>
+                <span class="ai-provider-tile__label">{{ item.id === 'claude-code' ? 'Claude Code' : item.id === 'codex' ? 'Codex' : item.id === 'antigravity' ? 'Antigravity' : item.label }}</span>
+                <span v-if="harness && item.origin" class="k-model-form-hint">{{ item.id === 'claude-code' ? 'Host login, OAuth token, or API key' : item.id === 'codex' ? 'Host login or auth.json' : 'Host login, Gemini API key, or GCP ADC' }}</span>
               </button>
             </div>
 
@@ -483,10 +500,10 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
           <section class="k-model-form-section" aria-labelledby="provider-key-heading">
             <div class="k-model-form-row">
               <h2 id="provider-key-heading" class="k-model-form-heading">{{ harness ? 'Credential' : 'API key' }}</h2>
-              <span class="k-model-form-hint">{{ isAntigravityHost ? 'Edge-managed host session · no workspace Secret' : 'Stored as a workspace Secret · never returned to the browser' }}</span>
+              <span class="k-model-form-hint">{{ isHostAuth ? 'Edge-managed host session · no workspace Secret' : 'Stored as a workspace Secret · never returned to the browser' }}</span>
             </div>
 
-            <div v-if="current.type === 'claude-code'" class="ai-choice-list" role="group" aria-label="Credential type">
+            <div v-if="current.type === 'claude-code'" class="ai-choice-list" role="group" aria-label="Authentication mode">
               <button
                 v-for="opt in CLAUDE_CODE_KEYS"
                 :key="opt.value"
@@ -495,6 +512,17 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
                 :aria-pressed="secretKey === opt.value"
                 :disabled="locked"
                 @click="secretKey = opt.value; credential = ''"
+              >{{ opt.label }}</button>
+            </div>
+            <div v-else-if="current.type === 'codex'" class="ai-choice-list" role="group" aria-label="Authentication mode">
+              <button
+                v-for="opt in CODEX_CREDENTIAL_OPTIONS"
+                :key="opt.value"
+                type="button"
+                class="ai-choice-pill"
+                :aria-pressed="codexCredential === opt.value"
+                :disabled="locked"
+                @click="codexCredential = opt.value; credential = ''"
               >{{ opt.label }}</button>
             </div>
             <div v-else-if="current.type === 'antigravity'" class="ai-choice-list" role="group" aria-label="Authentication mode">
@@ -509,8 +537,8 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
               >{{ opt.label }}</button>
             </div>
 
-            <div v-if="isAntigravityHost" class="k-model-form-field">
-              <p class="k-model-form-hint">No secret is stored in the workspace. Opt each Linux or macOS edge into Antigravity host login on its Edges page and sign in once with <code>railgrid-agent harness login antigravity</code>.</p>
+            <div v-if="isHostAuth" class="k-model-form-field">
+              <p class="k-model-form-hint">No secret is stored in the workspace. Opt each Linux or macOS edge into host login on its Edges page and sign in once with <code>{{ hostAuthCommand }}</code>.</p>
               <div class="ai-form-actions ai-self-start">
                 <button type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="discover">
                   <Loader2 v-if="discovering" :size="14" class="k-spin" aria-hidden="true" />
@@ -568,8 +596,8 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
             <InlineNotification
               v-if="verified && result"
               tone="success"
-              :title="harness ? 'Credential checked' : 'Provider access verified'"
-              :message="harness ? 'The login format passed validation.' : `${result.models.length} model${result.models.length === 1 ? '' : 's'} listed by ${current.label}.`"
+              :title="isHostAuth ? 'Host login configured' : harness ? 'Credential checked' : 'Provider access verified'"
+              :message="isHostAuth ? (result.message || 'Host login is configured for this harness.') : harness ? 'The login format passed validation.' : `${result.models.length} model${result.models.length === 1 ? '' : 's'} listed by ${current.label}.`"
             />
             <template v-else-if="result && !result.ok">
               <InlineNotification tone="error" :message="result.error" />
@@ -607,11 +635,11 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
             { label: harness ? 'Target' : 'Endpoint', value: summaryEndpoint, technical: true },
             { label: 'Resource name', value: summaryName, technical: true },
             {
-              label: isAntigravityHost ? 'Authentication' : 'Secret',
-              value: isAntigravityHost
+              label: isHostAuth ? 'Authentication' : 'Secret',
+              value: isHostAuth
                 ? 'Host login (edge-managed, no workspace secret)'
                 : (resolvedName ? `${resolvedName}-key · ${effectiveSecretKey}` : 'Not set'),
-              technical: !isAntigravityHost,
+              technical: !isHostAuth,
             },
           ]"
         />
@@ -629,8 +657,8 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
             </div>
             <div><dt>Resource name</dt><dd><code>{{ summaryName }}</code></dd></div>
             <div>
-              <dt>{{ isAntigravityHost ? 'Authentication' : 'Secret' }}</dt>
-              <dd v-if="isAntigravityHost">Host login (edge-managed, no workspace secret)</dd>
+              <dt>{{ isHostAuth ? 'Authentication' : 'Secret' }}</dt>
+              <dd v-if="isHostAuth">Host login (edge-managed, no workspace secret)</dd>
               <dd v-else><code>{{ resolvedName ? `${resolvedName}-key · ${effectiveSecretKey}` : 'Not set' }}</code></dd>
             </div>
           </dl>
@@ -693,7 +721,7 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
         </div>
         <div class="ai-create-actions__right">
           <button type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="cancel">Cancel</button>
-          <button type="submit" class="k-btn k-btn--primary" :disabled="locked || (!isAntigravityHost && !credential.trim())" :aria-busy="locked || undefined">
+          <button type="submit" class="k-btn k-btn--primary" :disabled="locked || (!isHostAuth && !credential.trim())" :aria-busy="locked || undefined">
             <Loader2 v-if="locked" :size="14" class="k-spin" aria-hidden="true" />
             {{ primaryLabel }}
           </button>

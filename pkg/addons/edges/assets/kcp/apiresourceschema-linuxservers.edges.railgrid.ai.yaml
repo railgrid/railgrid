@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261213-41b430acb.linuxservers.edges.railgrid.ai
+  name: v261219-607fa8965.linuxservers.edges.railgrid.ai
 spec:
   group: edges.railgrid.ai
   names:
@@ -97,6 +97,8 @@ spec:
                     per-launch caller credential. Empty (default) forbids host auth everywhere.
                   items:
                     enum:
+                    - claude
+                    - codex
                     - antigravity
                     type: string
                   maxItems: 4

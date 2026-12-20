@@ -32,6 +32,9 @@ import (
 // ProtocolVersion is the wire protocol implemented by the local runner.
 const ProtocolVersion = "runner/v1"
 
+// MaxSteerInstructionsBytes bounds SteerRequest.Instructions accepted by runner/v1.
+const MaxSteerInstructionsBytes = 64 << 10
+
 // Phase describes the durable lifecycle of an attempt.
 type Phase string
 
@@ -98,6 +101,10 @@ const (
 	PermissionModeAcceptEdits = harness.PermissionModeAcceptEdits
 	PermissionModeBypass      = harness.PermissionModeBypass
 )
+
+// SteerCapability advertises that this runner accepts mid-turn steering
+// requests on POST /runner/v1/attempts/{id}/steer.
+const SteerCapability = "steer-v1"
 
 // HarnessCapability describes an installed harness and its readiness.
 type HarnessCapability struct {
@@ -347,6 +354,16 @@ type CancelRequest struct {
 	TaskID          string `json:"taskID"`
 	AttemptID       string `json:"attemptID"`
 	AttemptEpoch    uint64 `json:"attemptEpoch"`
+}
+
+// SteerRequest injects a mid-turn user steering message into an active attempt.
+type SteerRequest struct {
+	ProtocolVersion string `json:"protocolVersion,omitempty"`
+	TaskID          string `json:"taskID"`
+	AttemptID       string `json:"attemptID"`
+	AttemptEpoch    uint64 `json:"attemptEpoch"`
+	RequestID       string `json:"requestID"`
+	Instructions    string `json:"instructions"`
 }
 
 // ResumeRequest continues a needs-input attempt in its existing session.

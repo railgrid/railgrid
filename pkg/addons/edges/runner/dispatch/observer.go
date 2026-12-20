@@ -145,12 +145,12 @@ type SubagentObserver interface {
 type Noop struct{}
 
 func (Noop) Text(string)                      {}
+func (Noop) Reasoning(string)                 {}
 func (Noop) ToolStart(string, string, string) {}
 func (Noop) ToolEnd(ToolResult)               {}
 func (Noop) Checkpoint(Snapshot)              {}
 func (Noop) Aborted(context.Context) error    { return nil }
 func (Noop) Assistant(AssistantResult)        {}
-func (Noop) Reasoning(string)                 {}
 func (Noop) Subagent(SubagentState)           {}
 
 var _ Observer = Noop{}

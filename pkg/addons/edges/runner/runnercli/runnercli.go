@@ -54,9 +54,13 @@ const (
 	// HarnessAntigravity runs the Antigravity CLI ACP server (`agy acp`).
 	HarnessAntigravity = "antigravity"
 
-	// DefaultCodexBinary is the Codex executable looked up on PATH.
+	// DefaultCodexACPBinary is the Codex ACP adapter executable looked up on PATH.
+	DefaultCodexACPBinary = "codex-acp"
+	// DefaultCodexBinary is the optional Codex CLI executable override.
 	DefaultCodexBinary = "codex"
-	// DefaultClaudeBinary is the Claude Code executable looked up on PATH.
+	// DefaultClaudeACPBinary is the Claude Code ACP adapter executable looked up on PATH.
+	DefaultClaudeACPBinary = "claude-agent-acp"
+	// DefaultClaudeBinary is the optional Claude Code CLI executable override.
 	DefaultClaudeBinary = "claude"
 	// DefaultAntigravityBinary is the Antigravity CLI executable looked up on PATH.
 	DefaultAntigravityBinary = "agy"
@@ -87,17 +91,21 @@ type Options struct {
 	VersionPin string
 
 	CodexHome           string
+	CodexACPBinary      string
 	CodexBinary         string
 	CodexPermissionMode string
 	CodexRegistryURLs   []string
+	CodexHostAuth       bool
 
-	ClaudeHome   string
-	ClaudeBinary string
-	ClaudeModel  string
+	ClaudeHome      string
+	ClaudeACPBinary string
+	ClaudeBinary    string
+	ClaudeModel     string
 	// ClaudePermissionMode is acceptEdits (default) or bypassPermissions.
 	ClaudePermissionMode string
 	// ClaudeAllowedTools are tool patterns granted up front, e.g. "Bash(git *)".
 	ClaudeAllowedTools []string
+	ClaudeHostAuth     bool
 
 	AntigravityHome           string
 	AntigravityBinary         string
@@ -111,8 +119,8 @@ type Options struct {
 func DefaultOptions() Options {
 	return Options{
 		Harness:           HarnessCodex,
-		CodexBinary:       DefaultCodexBinary,
-		ClaudeBinary:      DefaultClaudeBinary,
+		CodexACPBinary:    DefaultCodexACPBinary,
+		ClaudeACPBinary:   DefaultClaudeACPBinary,
 		AntigravityBinary: DefaultAntigravityBinary,
 	}
 }
@@ -142,8 +150,8 @@ func (o *Options) Validate() error {
 
 	switch harnessName {
 	case HarnessCodex:
-		if o.CodexBinary == "" {
-			o.CodexBinary = DefaultCodexBinary
+		if o.CodexACPBinary == "" {
+			o.CodexACPBinary = DefaultCodexACPBinary
 		}
 		switch mode := codex.PermissionMode(strings.TrimSpace(o.CodexPermissionMode)); mode {
 		case "", codex.PermissionAcceptEdits, codex.PermissionBypass:
@@ -152,8 +160,8 @@ func (o *Options) Validate() error {
 			return fmt.Errorf("--codex-permission-mode must be %s or %s", codex.PermissionAcceptEdits, codex.PermissionBypass)
 		}
 	case HarnessClaude:
-		if o.ClaudeBinary == "" {
-			o.ClaudeBinary = DefaultClaudeBinary
+		if o.ClaudeACPBinary == "" {
+			o.ClaudeACPBinary = DefaultClaudeACPBinary
 		}
 		// No credential flag: the coordinator sends the identity with each
 		// attempt, so there is nothing about authentication to configure here.
@@ -258,7 +266,8 @@ func (o Options) adapter(stateRoot string) (harness.Adapter, error) {
 			home = filepath.Join(stateRoot, "claude-home")
 		}
 		return claude.New(claude.Config{
-			Binary:          o.ClaudeBinary,
+			Binary:          o.ClaudeACPBinary,
+			CLIBinary:       o.ClaudeBinary,
 			Environment:     environment,
 			Home:            home,
 			WorktreeRoot:    worktreeRoot,
@@ -266,6 +275,7 @@ func (o Options) adapter(stateRoot string) (harness.Adapter, error) {
 			ExpectedVersion: o.VersionPin,
 			PermissionMode:  claude.PermissionMode(o.ClaudePermissionMode),
 			AllowedTools:    o.ClaudeAllowedTools,
+			AllowHostAuth:   o.ClaudeHostAuth,
 		}), nil
 	case HarnessCodex:
 		home := o.CodexHome
@@ -273,13 +283,15 @@ func (o Options) adapter(stateRoot string) (harness.Adapter, error) {
 			home = filepath.Join(stateRoot, "codex-home")
 		}
 		return codex.New(codex.Config{
-			Binary:          o.CodexBinary,
+			Binary:          o.CodexACPBinary,
+			CLIBinary:       o.CodexBinary,
 			Environment:     environment,
 			RegistryURLs:    o.CodexRegistryURLs,
 			Home:            home,
 			WorktreeRoot:    worktreeRoot,
 			ExpectedVersion: o.VersionPin,
 			PermissionMode:  codex.PermissionMode(o.CodexPermissionMode),
+			AllowHostAuth:   o.CodexHostAuth,
 		}), nil
 	case HarnessAntigravity:
 		home := o.AntigravityHome
@@ -318,20 +330,24 @@ func Command(args []string) error {
 	fs.StringVar(&opts.Harness, "harness", HarnessCodex, "coding harness to serve: "+strings.Join(Harnesses, " or ")+" (one per runner process)")
 	fs.StringVar(&opts.VersionPin, "version-pin", "", "expected harness version; empty accepts any version")
 	fs.StringVar(&opts.CodexHome, "codex-home", "", "runner-owned CODEX_HOME directory")
-	fs.StringVar(&opts.CodexBinary, "codex-binary", DefaultCodexBinary, "Codex executable")
+	fs.StringVar(&opts.CodexACPBinary, "codex-acp-binary", DefaultCodexACPBinary, "Codex ACP adapter (codex-acp) executable")
+	fs.StringVar(&opts.CodexBinary, "codex-binary", "", "optional Codex CLI executable override (empty uses adapter-bundled CLI)")
 	fs.StringVar(&opts.CodexPermissionMode, "codex-permission-mode", "", "acceptEdits (default) or bypassPermissions")
 	fs.Func("codex-registry-url", "opt-in HTTPS registry preflight on the host (repeatable; disabled by default; requires network access)", func(v string) error {
 		opts.CodexRegistryURLs = append(opts.CodexRegistryURLs, v)
 		return nil
 	})
+	fs.BoolVar(&opts.CodexHostAuth, "codex-host-auth", false, "allow host-authenticated Codex turns using the runner home login")
 	fs.StringVar(&opts.ClaudeHome, "claude-home", "", "runner-owned CLAUDE_CONFIG_DIR directory")
-	fs.StringVar(&opts.ClaudeBinary, "claude-binary", DefaultClaudeBinary, "Claude Code executable")
+	fs.StringVar(&opts.ClaudeACPBinary, "claude-acp-binary", DefaultClaudeACPBinary, "Claude Code ACP adapter (claude-agent-acp) executable")
+	fs.StringVar(&opts.ClaudeBinary, "claude-binary", "", "optional Claude Code CLI executable override (empty uses adapter-bundled CLI)")
 	fs.StringVar(&opts.ClaudeModel, "claude-model", "", "model for Claude Code turns (empty uses the account default)")
 	fs.StringVar(&opts.ClaudePermissionMode, "claude-permission-mode", "", "acceptEdits (default) or bypassPermissions")
 	fs.Func("claude-allowed-tool", "Claude Code tool pattern granted for every turn (repeatable)", func(v string) error {
 		opts.ClaudeAllowedTools = append(opts.ClaudeAllowedTools, v)
 		return nil
 	})
+	fs.BoolVar(&opts.ClaudeHostAuth, "claude-host-auth", false, "allow host-authenticated Claude Code turns using the runner home login")
 	fs.StringVar(&opts.AntigravityHome, "antigravity-home", "", "runner-owned Antigravity HOME directory")
 	fs.StringVar(&opts.AntigravityBinary, "antigravity-binary", DefaultAntigravityBinary, "Antigravity CLI (agy) executable")
 	fs.StringVar(&opts.AntigravityModel, "antigravity-model", "", "model for Antigravity turns (empty uses the account default)")

@@ -163,7 +163,7 @@ export type SubagentStatus = 'running' | 'completed' | 'failed' | 'cancelled'
 
 export interface SubagentStep {
   readonly id: string
-  readonly kind: 'tool' | 'message'
+  readonly kind: 'tool' | 'message' | 'reasoning'
   readonly phase?: string
   readonly text?: string
   readonly name?: string
@@ -214,6 +214,7 @@ export interface SubagentCall {
 }
 
 export type ChatTraceBlock =
+  | { readonly id: string; readonly kind: 'reasoning'; readonly content: string; readonly createdAt?: string }
   | { readonly id: string; readonly kind: 'commentary'; readonly content: string; readonly createdAt?: string }
   | { readonly id: string; readonly kind: 'reasoning'; readonly content: string; readonly pending?: boolean; readonly createdAt?: string }
   | { readonly id: string; readonly kind: 'tool'; readonly tool: ToolCall; readonly createdAt?: string }

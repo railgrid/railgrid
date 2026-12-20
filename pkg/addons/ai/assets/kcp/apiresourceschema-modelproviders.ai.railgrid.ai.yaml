@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261212-c63f720e1.modelproviders.ai.railgrid.ai
+  name: v261219-607fa8965.modelproviders.ai.railgrid.ai
 spec:
   group: ai.railgrid.ai
   names:
@@ -60,7 +60,8 @@ spec:
               description: |-
                 AuthMode selects how a harness ModelProvider authenticates. Empty
                 ("secret") reads credentials from secretRef; "host" uses an edge-managed
-                login on edges that opted into hostAuthHarnesses (antigravity only).
+                login on edges that opted into hostAuthHarnesses (claude-code, codex, or
+                antigravity).
               enum:
               - secret
               - host
@@ -115,9 +116,10 @@ spec:
           - message: a coding-harness credential has no baseURL
             rule: '!(self.type in [''claude-code'', ''codex'', ''antigravity'']) ||
               !has(self.baseURL) || size(self.baseURL) == 0'
-          - message: authMode 'host' is only supported for antigravity
-            rule: '!has(self.authMode) || self.authMode != ''host'' || self.type ==
-              ''antigravity'''
+          - message: authMode 'host' is only supported for harness providers (claude-code,
+              codex, antigravity)
+            rule: '!has(self.authMode) || self.authMode != ''host'' || self.type in
+              [''claude-code'', ''codex'', ''antigravity'']'
           - message: spec.secretRef is required unless authMode is 'host', and forbidden
               when authMode is 'host'
             rule: '(has(self.authMode) && self.authMode == ''host'') ? !has(self.secretRef)

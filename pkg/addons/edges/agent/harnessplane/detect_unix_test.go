@@ -21,6 +21,7 @@ package harnessplane
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 )
@@ -179,14 +180,24 @@ func TestCandidatesLookInTheRunnerAccountsHomeFirst(t *testing.T) {
 	home := t.TempDir()
 	account := RunAsAccount{Home: home, UID: os.Getuid() + 1, GID: os.Getgid() + 1}
 	got := candidates(HarnessClaude, account)
-	if len(got) == 0 || got[0] != filepath.Join(home, ".local", "bin", HarnessClaude) {
-		t.Fatalf("candidates = %v; want the runner's ~/.local/bin first", got)
+	if len(got) == 0 || got[0] != filepath.Join(home, ".local", "bin", "claude-agent-acp") {
+		t.Fatalf("candidates = %v; want the runner's ~/.local/bin/claude-agent-acp first", got)
+	}
+	if !slices.Contains(got, filepath.Join(home, ".local", "bin", HarnessClaude)) {
+		t.Fatalf("candidates = %v; want fallback to runner's ~/.local/bin/claude", got)
 	}
 	own := RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID}
 	for _, candidate := range candidates(HarnessClaude, own) {
 		if filepath.Dir(filepath.Dir(filepath.Dir(candidate))) == home {
 			t.Fatalf("an inherited account searched a separate runner home: %s", candidate)
 		}
+	}
+	codex := candidates(HarnessCodex, account)
+	if len(codex) == 0 || codex[0] != filepath.Join(home, ".local", "bin", "codex-acp") {
+		t.Fatalf("codex candidates = %v; want codex-acp under ~/.local/bin first", codex)
+	}
+	if !slices.Contains(codex, filepath.Join(home, ".local", "bin", HarnessCodex)) {
+		t.Fatalf("codex candidates = %v; want fallback to codex under ~/.local/bin", codex)
 	}
 	agy := candidates(HarnessAntigravity, account)
 	if len(agy) == 0 || agy[0] != filepath.Join(home, ".local", "bin", "agy") {

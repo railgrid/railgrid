@@ -148,6 +148,85 @@ func TestAttachmentsWithoutStorage(t *testing.T) {
 	}
 }
 
+func TestHarnessInputCapabilities(t *testing.T) {
+	// Model agent supports steering.
+	modelAgent := agent()
+	fModel := newFixture(modelAgent)
+	fModel.server.opts.Attachments = &policy.Service{Turns: fModel.turns, Blobs: objectstore.NewMemory()}
+	wModel := fModel.as(t, "alice", http.MethodGet, "agents", "helper", "attachments", "", "sessionID=s1", nil, "")
+	if wModel.Code != http.StatusOK {
+		t.Fatalf("model list: %d %s", wModel.Code, wModel.Body)
+	}
+	var modelList attachmentList
+	if err := json.Unmarshal(wModel.Body.Bytes(), &modelList); err != nil {
+		t.Fatalf("decode model: %v", err)
+	}
+	if caps := modelList.InputCapabilities; caps == nil || !caps.Attachments || !caps.Skills || !caps.Resources || !caps.Steer {
+		t.Fatalf("model InputCapabilities = %+v, want all true", caps)
+	}
+
+	// All ACP harness agents (claude-code, codex, antigravity) enable steering.
+	for _, tc := range []struct {
+		name         string
+		providerType aiv1alpha1.ModelProviderType
+	}{
+		{"claude-code", aiv1alpha1.ModelProviderClaudeCode},
+		{"codex", aiv1alpha1.ModelProviderCodex},
+		{"antigravity", aiv1alpha1.ModelProviderAntigravity},
+	} {
+		hAgent := agent()
+		hAgent.Spec.Runtime = agentsv1alpha1.AgentRuntime{
+			Type: agentsv1alpha1.RuntimeHarness,
+			Harness: &agentsv1alpha1.AgentHarnessRuntime{
+				ModelRef: agentsv1alpha1.LocalObjectReference{Name: tc.name + "-model"},
+			},
+		}
+		f := newFixture(
+			hAgent,
+			&aiv1alpha1.Model{
+				ObjectMeta: metav1.ObjectMeta{Name: tc.name + "-model"},
+				Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: tc.name + "-prov"}},
+			},
+			&aiv1alpha1.ModelProvider{
+				ObjectMeta: metav1.ObjectMeta{Name: tc.name + "-prov"},
+				Spec:       aiv1alpha1.ModelProviderSpec{Type: tc.providerType},
+			},
+		)
+		f.server.opts.Attachments = &policy.Service{Turns: f.turns, Blobs: objectstore.NewMemory()}
+		w := f.as(t, "alice", http.MethodGet, "agents", "helper", "attachments", "", "sessionID=s1", nil, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s list: %d %s", tc.name, w.Code, w.Body)
+		}
+		var list attachmentList
+		if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+			t.Fatalf("decode %s: %v", tc.name, err)
+		}
+		if caps := list.InputCapabilities; caps == nil || caps.Attachments || caps.Skills || !caps.Resources || !caps.Steer || caps.Reason == "" {
+			t.Fatalf("%s harness InputCapabilities = %+v, want attachments=false skills=false resources=true steer=true reason!=\"\"", tc.name, caps)
+		}
+	}
+
+	// Harness agent without a resolvable harness provider fails closed.
+	missingAgent := agent()
+	missingAgent.Spec.Runtime = agentsv1alpha1.AgentRuntime{
+		Type:    agentsv1alpha1.RuntimeHarness,
+		Harness: &agentsv1alpha1.AgentHarnessRuntime{},
+	}
+	fMissing := newFixture(missingAgent)
+	fMissing.server.opts.Attachments = &policy.Service{Turns: fMissing.turns, Blobs: objectstore.NewMemory()}
+	wMissing := fMissing.as(t, "alice", http.MethodGet, "agents", "helper", "attachments", "", "sessionID=s1", nil, "")
+	if wMissing.Code != http.StatusOK {
+		t.Fatalf("missing list: %d %s", wMissing.Code, wMissing.Body)
+	}
+	var missingList attachmentList
+	if err := json.Unmarshal(wMissing.Body.Bytes(), &missingList); err != nil {
+		t.Fatalf("decode missing: %v", err)
+	}
+	if caps := missingList.InputCapabilities; caps == nil || caps.Attachments || caps.Skills || !caps.Resources || caps.Steer {
+		t.Fatalf("missing-provider harness InputCapabilities = %+v, want attachments=false skills=false resources=true steer=false", caps)
+	}
+}
+
 func TestSkillCatalog(t *testing.T) {
 	helper := agent()
 	helper.Spec.Skills = []agentsv1alpha1.LocalObjectReference{{Name: "deploy"}}

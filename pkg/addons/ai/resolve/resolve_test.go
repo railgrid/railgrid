@@ -102,22 +102,32 @@ func TestModelHarness(t *testing.T) {
 		t.Fatalf("Model = %#v, %v, want the API key, said to be one, and no endpoint or wire", got, err)
 	}
 
-	agyHost := &aiv1alpha1.ModelProvider{
-		ObjectMeta: metav1.ObjectMeta{Name: "agy-host"},
-		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost},
-	}
-	cHost := workspace(agyHost, model("neon", "agy-host", "gemini-4-neon"))
-	gotHost, err := Model(context.Background(), cHost, "neon")
-	if err != nil || gotHost.AuthMode != aiv1alpha1.ModelProviderAuthHost || gotHost.APIKey != "" || gotHost.SecretKey != "" {
-		t.Fatalf("Model(host) = %#v, %v, want host auth with empty secret/key", gotHost, err)
+	for _, tc := range []struct {
+		name  string
+		ptype aiv1alpha1.ModelProviderType
+		model string
+	}{
+		{"claude-host", aiv1alpha1.ModelProviderClaudeCode, "sonnet"},
+		{"codex-host", aiv1alpha1.ModelProviderCodex, "gpt-5"},
+		{"agy-host", aiv1alpha1.ModelProviderAntigravity, "gemini-4-neon"},
+	} {
+		hp := &aiv1alpha1.ModelProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: tc.name},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: tc.ptype, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+		}
+		cHost := workspace(hp, model("m", tc.name, tc.model))
+		gotHost, err := Model(context.Background(), cHost, "m")
+		if err != nil || gotHost.AuthMode != aiv1alpha1.ModelProviderAuthHost || gotHost.APIKey != "" || gotHost.SecretKey != "" {
+			t.Fatalf("Model(%s host) = %#v, %v, want host auth with empty secret/key", tc.ptype, gotHost, err)
+		}
 	}
 
-	nonAgyHost := &aiv1alpha1.ModelProvider{
+	nonHarnessHost := &aiv1alpha1.ModelProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "bad-host"},
-		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderCodex, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAI, AuthMode: aiv1alpha1.ModelProviderAuthHost},
 	}
-	if _, err := Model(context.Background(), workspace(nonAgyHost, model("codex-bad", "bad-host", "gpt-5")), "codex-bad"); !errors.Is(err, ErrNotReady) {
-		t.Fatalf("Model(non-antigravity host) = %v, want ErrNotReady", err)
+	if _, err := Model(context.Background(), workspace(nonHarnessHost, model("openai-bad", "bad-host", "gpt-5")), "openai-bad"); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("Model(non-harness host) = %v, want ErrNotReady", err)
 	}
 }
 

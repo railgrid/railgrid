@@ -1,0 +1,312 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package acp
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+)
+
+type permissionRequestParams struct {
+	SessionID string `json:"sessionId"`
+	ToolCall  struct {
+		ToolCallID string          `json:"toolCallId"`
+		Title      string          `json:"title"`
+		Kind       string          `json:"kind"`
+		RawInput   json.RawMessage `json:"rawInput"`
+		Meta       map[string]any  `json:"_meta"`
+	} `json:"toolCall"`
+	Options []PermissionOption `json:"options"`
+}
+
+// PermissionOption is one choice presented in ACP session/request_permission.
+type PermissionOption struct {
+	OptionID string `json:"optionId"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+}
+
+// MCPToolPolicy governs auto-approval of remote MCP tool calls when an ACP
+// adapter forwards them through session/request_permission.
+type MCPToolPolicy struct {
+	// SelfGatedServers are server names whose AllowedTools list is empty;
+	// every tool on them is pre-approved.
+	SelfGatedServers map[string]struct{}
+	// AllowedTools maps a server name to the exact tool names pre-approved on it.
+	AllowedTools map[string][]string
+}
+
+// NewMCPToolPolicy builds a policy from the launch's remote MCP servers.
+func NewMCPToolPolicy(servers []harness.MCPServer) *MCPToolPolicy {
+	if len(servers) == 0 {
+		return nil
+	}
+	p := &MCPToolPolicy{
+		SelfGatedServers: map[string]struct{}{},
+		AllowedTools:     map[string][]string{},
+	}
+	for _, s := range servers {
+		if len(s.AllowedTools) == 0 {
+			p.SelfGatedServers[s.Name] = struct{}{}
+			continue
+		}
+		allowed := make([]string, 0, len(s.AllowedTools))
+		for _, tool := range s.AllowedTools {
+			if trimmed := strings.TrimSpace(tool); trimmed != "" {
+				allowed = append(allowed, trimmed)
+			}
+		}
+		p.AllowedTools[s.Name] = allowed
+	}
+	return p
+}
+
+// Allows reports whether toolName matches a pre-approved remote MCP tool.
+// Recognizes "mcp__<server>__<tool>" (Claude), "mcp:<server>:<tool>", and
+// "_meta.claudeCode.toolName" style identifiers.
+func (p *MCPToolPolicy) Allows(title string, meta map[string]any) bool {
+	if p == nil {
+		return false
+	}
+	server, tool, ok := extractMCPToolIdentity(title, meta)
+	if !ok {
+		return false
+	}
+	if _, selfGated := p.SelfGatedServers[server]; selfGated {
+		return true
+	}
+	if allowed, exists := p.AllowedTools[server]; exists {
+		return slices.Contains(allowed, tool)
+	}
+	return false
+}
+
+func extractMCPToolIdentity(title string, meta map[string]any) (server, tool string, ok bool) {
+	// If authoritative metadata names the tool, inspect only that name and
+	// never fall back to model-controlled title.
+	var metaName string
+	if meta != nil {
+		if cc, isMap := meta["claudeCode"].(map[string]any); isMap {
+			if rawName, exists := cc["toolName"]; exists {
+				name, isStr := rawName.(string)
+				if !isStr || strings.TrimSpace(name) == "" {
+					return "", "", false
+				}
+				metaName = strings.TrimSpace(name)
+			}
+		}
+		if metaName == "" {
+			if rawName, exists := meta["toolName"]; exists {
+				name, isStr := rawName.(string)
+				if !isStr || strings.TrimSpace(name) == "" {
+					return "", "", false
+				}
+				metaName = strings.TrimSpace(name)
+			}
+		}
+	}
+	candidate := metaName
+	if candidate == "" {
+		candidate = strings.TrimSpace(title)
+	}
+	if rest, found := strings.CutPrefix(candidate, "mcp__"); found {
+		if s, t, split := strings.Cut(rest, "__"); split && s != "" && t != "" {
+			return s, t, true
+		}
+	}
+	if rest, found := strings.CutPrefix(candidate, "mcp:"); found {
+		if s, t, split := strings.Cut(rest, ":"); split && s != "" && t != "" {
+			return s, t, true
+		}
+	}
+	return "", "", false
+}
+
+func (s *RunState) handlePermissionRequest(msg WireMessage) error {
+	if s.Conn == nil {
+		return fmt.Errorf("%s permission request has no ACP connection", s.shortName())
+	}
+	if !HasID(msg.ID) {
+		return fmt.Errorf("%s permission request has no JSON-RPC id", s.shortName())
+	}
+	var params permissionRequestParams
+	if err := json.Unmarshal(msg.Params, &params); err != nil {
+		return s.Conn.RespondError(msg.ID, -32602, "malformed permission request")
+	}
+	if params.SessionID != "" && s.SessionID != "" && params.SessionID != s.SessionID && !s.IsKnownChildSession(params.SessionID) {
+		_ = s.Conn.Respond(msg.ID, CancelledPermissionOutcome())
+		return fmt.Errorf("%s permission request referenced foreign session %q", s.shortName(), params.SessionID)
+	}
+
+	allowOption := PickPermissionOption(params.Options, true)
+	denyOption := PickPermissionOption(params.Options, false)
+
+	// Pre-approved remote MCP tools run without asking a human.
+	if allowOption != "" && s.MCPPolicy.Allows(params.ToolCall.Title, params.ToolCall.Meta) {
+		return s.respondPermission(msg.ID, true, allowOption, denyOption)
+	}
+
+	if s.Permissions == nil || allowOption == "" {
+		return s.respondPermission(msg.ID, false, allowOption, denyOption)
+	}
+
+	tool := FirstNonEmpty(params.ToolCall.Title, params.ToolCall.Kind, "Tool")
+	input := BoundedPermissionInput(params.ToolCall.RawInput)
+	permSessionID := FirstNonEmpty(params.SessionID, s.SessionID)
+	req := harness.PermissionRequest{
+		ID:    StablePermissionID(s.AttemptID, permSessionID, params.ToolCall.ToolCallID, tool),
+		Tool:  tool,
+		Input: input,
+	}
+
+	ctx := s.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	permCtx, cancelPerm := context.WithCancel(ctx)
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	if s.Conn != nil {
+		connDone := s.Conn.Done()
+		go func() {
+			select {
+			case <-connDone:
+				cancelPerm()
+			case <-stopWatch:
+			}
+		}()
+	}
+	verdict, err := s.Permissions.AskPermission(permCtx, req)
+	permErr := permCtx.Err()
+	cancelPerm()
+	if permErr != nil {
+		_ = s.Conn.Respond(msg.ID, CancelledPermissionOutcome())
+		return permErr
+	}
+	allow := err == nil && verdict.Allow
+	return s.respondPermission(msg.ID, allow, allowOption, denyOption)
+}
+
+func (s *RunState) respondPermission(id json.RawMessage, allow bool, allowOption, denyOption string) error {
+	optionID := denyOption
+	if allow {
+		optionID = allowOption
+	}
+	if optionID == "" {
+		return s.Conn.Respond(id, CancelledPermissionOutcome())
+	}
+	return s.Conn.Respond(id, map[string]any{
+		"outcome": map[string]any{
+			"outcome":  "selected",
+			"optionId": optionID,
+		},
+	})
+}
+
+// CancelledPermissionOutcome encodes the ACP cancelled permission outcome.
+func CancelledPermissionOutcome() map[string]any {
+	return map[string]any{
+		"outcome": map[string]any{
+			"outcome": "cancelled",
+		},
+	}
+}
+
+// IsAutoApprovedPermission reports whether msg is a session/request_permission
+// request that s.MCPPolicy will auto-approve without blocking on a human.
+func (s *RunState) IsAutoApprovedPermission(msg WireMessage) bool {
+	if s == nil || s.MCPPolicy == nil || msg.Method != "session/request_permission" {
+		return false
+	}
+	var params permissionRequestParams
+	if json.Unmarshal(msg.Params, &params) != nil {
+		return false
+	}
+	if params.SessionID != "" && s.SessionID != "" && params.SessionID != s.SessionID && !s.IsKnownChildSession(params.SessionID) {
+		return false
+	}
+	if PickPermissionOption(params.Options, true) == "" {
+		return false
+	}
+	return s.MCPPolicy.Allows(params.ToolCall.Title, params.ToolCall.Meta)
+}
+
+// PickPermissionOption picks the best allow or deny option from ACP options,
+// preferring single-use (_once) options over persistent (_always) options.
+func PickPermissionOption(options []PermissionOption, wantAllow bool) string {
+	// Pass 1: prefer one-time options.
+	for _, opt := range options {
+		kind := strings.ToLower(strings.TrimSpace(opt.Kind))
+		if wantAllow && kind == "allow_once" {
+			return opt.OptionID
+		}
+		if !wantAllow && (kind == "reject_once" || kind == "deny_once") {
+			return opt.OptionID
+		}
+	}
+	// Pass 2: fall back to any matching kind.
+	for _, opt := range options {
+		kind := strings.ToLower(strings.TrimSpace(opt.Kind))
+		if wantAllow && (kind == "allow_always" || strings.HasPrefix(kind, "allow")) {
+			return opt.OptionID
+		}
+		if !wantAllow && (kind == "reject_always" || strings.HasPrefix(kind, "reject") || strings.HasPrefix(kind, "deny")) {
+			return opt.OptionID
+		}
+	}
+	// Pass 3: fall back to option display name.
+	for _, opt := range options {
+		name := strings.ToLower(strings.TrimSpace(opt.Name))
+		if wantAllow && strings.Contains(name, "allow") {
+			return opt.OptionID
+		}
+		if !wantAllow && (strings.Contains(name, "deny") || strings.Contains(name, "reject")) {
+			return opt.OptionID
+		}
+	}
+	return ""
+}
+
+// BoundedPermissionInput trims tool rawInput to harness.MaxPermissionInputBytes on a rune boundary.
+func BoundedPermissionInput(raw json.RawMessage) string {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		return ""
+	}
+	if len(text) <= harness.MaxPermissionInputBytes {
+		return text
+	}
+	cut := harness.MaxPermissionInputBytes
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "…[truncated]"
+}
+
+// StablePermissionID returns a deterministic permission request ID for one tool call.
+func StablePermissionID(attemptID, sessionID, toolCallID, tool string) string {
+	digest := sha256.Sum256([]byte(attemptID + "\x00" + sessionID + "\x00" + toolCallID + "\x00" + tool))
+	return "permission-" + hex.EncodeToString(digest[:])
+}

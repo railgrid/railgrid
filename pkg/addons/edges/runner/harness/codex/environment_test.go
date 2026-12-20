@@ -18,6 +18,7 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -93,8 +94,8 @@ func TestLaunchScratchIsIsolatedAndPackageCachesAreReused(t *testing.T) {
 }
 
 func TestNetworkOptInAndCacheReachAppServer(t *testing.T) {
-	envFile := filepath.Join(t.TempDir(), "env.json")
-	binary := fakeCodexBinaryWithEnvFile(t, "success", envFile)
+	stateDir := t.TempDir()
+	binary := makeFakeCodexScript(t, stateDir, "host-ready")
 	home, root, work := trustFixture(t)
 	writeTrustConfig(t, home, "[sandbox_workspace_write]\nnetwork_access = true\n")
 	tools := t.TempDir()
@@ -102,28 +103,34 @@ func TestNetworkOptInAndCacheReachAppServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := New(Config{Binary: binary, Home: home, WorktreeRoot: root, RegistryURLs: []string{}, Environment: harness.EnvironmentConfig{PathPrepend: []string{tools}, Variables: map[string]string{"PLAYWRIGHT_BROWSERS_PATH": "/opt/browser-cache"}}})
-	_, err := a.Run(context.Background(), harness.Launch{AttemptID: "cache-test", Workdir: work, Instructions: "hello", Credential: testCredential()}, func(harness.Event) error { return nil })
+	_, err := a.Run(context.Background(), harness.Launch{AttemptID: "cache-test", Workdir: work, Instructions: "hello", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`}}, func(harness.Event) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	requests := readJSONLines(t, filepath.Join(filepath.Dir(binary), "requests"))
-	params := requests[len(requests)-1]["params"].(map[string]any)
-	policy := params["sandboxPolicy"].(map[string]any)
-	if policy["networkAccess"] != true {
+	rawCfg, err := os.ReadFile(filepath.Join(stateDir, "codex_config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	policy := cfg["sandbox_workspace_write"].(map[string]any)
+	if policy["network_access"] != true {
 		t.Fatal("network opt-in lost")
 	}
-	roots := policy["writableRoots"].([]any)
+	roots := policy["writable_roots"].([]any)
 	if len(roots) != 5 {
 		t.Fatalf("roots: %v", roots)
 	}
-	env := readJSONFile(t, envFile)
-	if !strings.HasPrefix(env["PATH"].(string), tools+":") || env["PLAYWRIGHT_BROWSERS_PATH"] != "/opt/browser-cache" {
-		t.Fatal("operator environment did not reach app-server")
+	env := readEnvMap(t, filepath.Join(stateDir, "env.json"))
+	if !strings.HasPrefix(env["PATH"], tools+":") || env["PLAYWRIGHT_BROWSERS_PATH"] != "/opt/browser-cache" {
+		t.Fatal("operator environment did not reach codex-acp")
 	}
 	for _, key := range []string{"GOPATH", "GOBIN", "GOCACHE", "GOMODCACHE", "npm_config_cache", "TMPDIR"} {
-		value, _ := env[key].(string)
+		value := env[key]
 		if !strings.HasPrefix(value, filepath.Clean(home)+".build-cache"+string(os.PathSeparator)) {
-			t.Fatalf("app-server %s outside sandbox writable root: %q", key, value)
+			t.Fatalf("codex-acp %s outside sandbox writable root: %q", key, value)
 		}
 	}
 	if _, err := os.Stat(roots[1].(string)); !os.IsNotExist(err) {
@@ -206,8 +213,8 @@ func TestCacheScopeFollowsCheckoutAndPolicy(t *testing.T) {
 		return nil, errors.New("no host registry network")
 	})
 	defer func() { http.DefaultTransport = previous }()
-	envFile := filepath.Join(t.TempDir(), "env.json")
-	binary := fakeCodexBinaryWithEnvFile(t, "success", envFile)
+	stateDir := t.TempDir()
+	binary := makeFakeCodexScript(t, stateDir, "host-ready")
 	home, root, work := trustFixture(t)
 	other := filepath.Join(root, "other", "checkout")
 	if err := os.MkdirAll(other, 0700); err != nil {
@@ -215,10 +222,10 @@ func TestCacheScopeFollowsCheckoutAndPolicy(t *testing.T) {
 	}
 	a := New(Config{Binary: binary, Home: home, WorktreeRoot: root})
 	run := func(workdir string) string {
-		if _, err := a.Run(t.Context(), harness.Launch{AttemptID: "cache-scope", Workdir: workdir, Instructions: "check", Credential: testCredential()}, func(harness.Event) error { return nil }); err != nil {
+		if _, err := a.Run(t.Context(), harness.Launch{AttemptID: "cache-scope", Workdir: workdir, Instructions: "check", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`}}, func(harness.Event) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-		return readJSONFile(t, envFile)["GOCACHE"].(string)
+		return readEnvMap(t, filepath.Join(stateDir, "env.json"))["GOCACHE"]
 	}
 	first := run(work)
 	if again := run(work); again != first {
@@ -239,6 +246,26 @@ func TestCacheScopeFollowsCheckoutAndPolicy(t *testing.T) {
 	if calls != 0 {
 		t.Fatalf("unconfigured registry preflight made %d calls", calls)
 	}
+}
+
+func readEnvMap(t *testing.T, path string) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read env file: %v", err)
+	}
+	var items []string
+	if err := json.Unmarshal(data, &items); err != nil {
+		t.Fatalf("unmarshal env file: %v", err)
+	}
+	out := make(map[string]string, len(items))
+	for _, item := range items {
+		k, v, ok := strings.Cut(item, "=")
+		if ok {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func TestLaunchEnvironmentIsDeterministic(t *testing.T) {

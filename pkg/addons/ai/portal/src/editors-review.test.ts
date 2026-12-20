@@ -5,7 +5,7 @@ import pickerSource from './components/ModelPickerList.vue?raw'
 import modelEditorSource from './views/ModelEditor.vue?raw'
 import providerDetailSource from './views/ProviderDetail.vue?raw'
 import providerEditorSource from './views/ProviderEditor.vue?raw'
-import { presetFor, ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, PROVIDER_PRESETS, providerPreset } from './conn-defs'
+import { presetFor, ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, CODEX_CREDENTIAL_OPTIONS, harnessAuthCommandTarget, PROVIDER_PRESETS, providerPreset } from './conn-defs'
 import { endpointInputError, isValidEndpoint } from './endpoint'
 import { failedProbe, presentModelProbeResult } from './model-probe-result'
 import { mayReportUsage, presentProviderUsage } from './provider-usage'
@@ -273,6 +273,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'errorMessage',
       'ANTIGRAVITY_CREDENTIAL_OPTIONS',
       'CLAUDE_CODE_KEYS',
+      'CODEX_CREDENTIAL_OPTIONS',
+      'harnessAuthCommandTarget',
       'PROVIDER_PRESETS',
       'providerPreset',
       'endpointInputError',
@@ -309,6 +311,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
       ANTIGRAVITY_CREDENTIAL_OPTIONS,
       CLAUDE_CODE_KEYS,
+      CODEX_CREDENTIAL_OPTIONS,
+      harnessAuthCommandTarget,
       PROVIDER_PRESETS,
       providerPreset,
       endpointInputError,
@@ -445,6 +449,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'errorMessage',
       'ANTIGRAVITY_CREDENTIAL_OPTIONS',
       'CLAUDE_CODE_KEYS',
+      'CODEX_CREDENTIAL_OPTIONS',
+      'harnessAuthCommandTarget',
       'PROVIDER_PRESETS',
       'providerPreset',
       'endpointInputError',
@@ -481,6 +487,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
       ANTIGRAVITY_CREDENTIAL_OPTIONS,
       CLAUDE_CODE_KEYS,
+      CODEX_CREDENTIAL_OPTIONS,
+      harnessAuthCommandTarget,
       PROVIDER_PRESETS,
       providerPreset,
       endpointInputError,
@@ -546,6 +554,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'errorMessage',
       'ANTIGRAVITY_CREDENTIAL_OPTIONS',
       'CLAUDE_CODE_KEYS',
+      'CODEX_CREDENTIAL_OPTIONS',
+      'harnessAuthCommandTarget',
       'presetFor',
       'endpointInputError',
       'isValidEndpoint',
@@ -563,7 +573,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'presentProviderUsage',
       'mayReportUsage',
       `${compiledProviderDetail}
-      return { antigravityMode, credential, saveError, save }`,
+      return { harnessMode, credential, saveError, save }`,
     )(
       computed,
       ref,
@@ -581,6 +591,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
       ANTIGRAVITY_CREDENTIAL_OPTIONS,
       CLAUDE_CODE_KEYS,
+      CODEX_CREDENTIAL_OPTIONS,
+      harnessAuthCommandTarget,
       presetFor,
       endpointInputError,
       isValidEndpoint,
@@ -600,8 +612,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
     )
 
     await nextTick()
-    expect(pd.antigravityMode.value).toBe('apiKey')
-    pd.antigravityMode.value = 'adc.json'
+    expect(pd.harnessMode.value).toBe('apiKey')
+    pd.harnessMode.value = 'adc.json'
     await pd.save()
 
     expect(pd.saveError.value).toContain('Enter the new credential')

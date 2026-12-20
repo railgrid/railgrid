@@ -205,7 +205,7 @@ func (a *Adapter) validateLaunchConfiguration(workdir string) error {
 	if err != nil {
 		return err
 	}
-	if !present {
+	if !present && strings.TrimSpace(a.cfg.WorktreeRoot) == "" {
 		return nil
 	}
 	root, err := normalizeWorktreeRoot(a.cfg.WorktreeRoot)

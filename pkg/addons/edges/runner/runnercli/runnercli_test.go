@@ -36,8 +36,14 @@ func TestDefaultsAreTheCodexPath(t *testing.T) {
 	if opts.VersionPin != "" {
 		t.Errorf("version pin = %q, want unpinned", opts.VersionPin)
 	}
-	if opts.CodexBinary != DefaultCodexBinary {
-		t.Errorf("codex binary = %q", opts.CodexBinary)
+	if opts.CodexACPBinary != DefaultCodexACPBinary {
+		t.Errorf("codex ACP binary = %q, want %q", opts.CodexACPBinary, DefaultCodexACPBinary)
+	}
+	if opts.CodexBinary != "" {
+		t.Errorf("codex CLI binary override = %q, want empty (use adapter-bundled CLI)", opts.CodexBinary)
+	}
+	if opts.CodexHostAuth {
+		t.Error("CodexHostAuth must default to false")
 	}
 
 	// An empty harness is the same as "codex": an Addon or a script written
@@ -59,8 +65,14 @@ func TestHarnessVersionPinsAreOptional(t *testing.T) {
 	if claudeOpts.VersionPin != "" {
 		t.Errorf("claude version pin = %q, want unpinned", claudeOpts.VersionPin)
 	}
-	if claudeOpts.ClaudeBinary != DefaultClaudeBinary {
-		t.Errorf("claude binary = %q", claudeOpts.ClaudeBinary)
+	if claudeOpts.ClaudeACPBinary != DefaultClaudeACPBinary {
+		t.Errorf("claude ACP binary = %q, want %q", claudeOpts.ClaudeACPBinary, DefaultClaudeACPBinary)
+	}
+	if claudeOpts.ClaudeBinary != "" {
+		t.Errorf("claude CLI binary override = %q, want empty (use adapter-bundled CLI)", claudeOpts.ClaudeBinary)
+	}
+	if claudeOpts.ClaudeHostAuth {
+		t.Error("ClaudeHostAuth must default to false")
 	}
 
 	// An explicit pin is honoured for either harness.

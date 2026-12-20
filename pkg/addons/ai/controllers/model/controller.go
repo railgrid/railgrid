@@ -174,7 +174,7 @@ func (r *Reconciler) verdict(ctx context.Context, c client.Client, model *aiv1al
 		}
 		return aiv1alpha1.ReasonProviderNotReady, fmt.Sprintf("model provider %q is not ready: %s", provider.Name, why)
 	}
-	if provider.Spec.Type == aiv1alpha1.ModelProviderCodex || provider.Spec.Type == aiv1alpha1.ModelProviderAntigravity {
+	if provider.Spec.Type.Harness() {
 		return "", fmt.Sprintf("model provider %q is ready; a %s credential takes any model id", provider.Name, provider.Spec.Type)
 	}
 	if !slices.Contains(provider.Status.Models, model.Spec.Model) {

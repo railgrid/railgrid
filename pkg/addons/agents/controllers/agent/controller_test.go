@@ -310,50 +310,61 @@ func TestAHarnessAgentWaitsForItsHarness(t *testing.T) {
 	}
 }
 
-func TestAntigravityHostAuthBackendReadiness(t *testing.T) {
-	agent := &agentsv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"},
-		Spec: agentsv1alpha1.AgentSpec{DisplayName: "Coder", Runtime: agentsv1alpha1.AgentRuntime{
-			Type: agentsv1alpha1.RuntimeHarness,
-			Harness: &agentsv1alpha1.AgentHarnessRuntime{
-				EdgeRef:  agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
-				ModelRef: agentsv1alpha1.LocalObjectReference{Name: "neon"},
-			},
-		}},
-		Status: agentsv1alpha1.AgentStatus{ServiceAccount: &agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "sa"}},
-	}
-	provider := &aiv1alpha1.ModelProvider{
-		ObjectMeta: metav1.ObjectMeta{Name: "agy-host"},
-		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost},
-	}
-	makeEdge := func(hostAuth string) *unstructured.Unstructured {
-		entry := map[string]any{"name": "antigravity", "ready": true}
-		if hostAuth != "" {
-			entry["hostAuth"] = hostAuth
-		}
-		u := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "box"},
-			"status":   map[string]any{"harnesses": []any{entry}},
-		}}
-		u.SetGroupVersionKind(LinuxServerGVK)
-		return u
-	}
-	for _, tc := range []struct {
-		hostAuth string
-		want     metav1.ConditionStatus
-		reason   string
+func TestHarnessHostAuthBackendReadiness(t *testing.T) {
+	for _, hcase := range []struct {
+		harnessName  string
+		providerType aiv1alpha1.ModelProviderType
 	}{
-		{"disabled", metav1.ConditionFalse, agentsv1alpha1.ReasonHarnessHostAuthDisabled},
-		{"", metav1.ConditionFalse, agentsv1alpha1.ReasonHarnessHostAuthDisabled},
-		{"login_required", metav1.ConditionFalse, agentsv1alpha1.ReasonHarnessHostAuthRequired},
-		{"ready", metav1.ConditionTrue, ""},
+		{"claude", aiv1alpha1.ModelProviderClaudeCode},
+		{"codex", aiv1alpha1.ModelProviderCodex},
+		{"antigravity", aiv1alpha1.ModelProviderAntigravity},
 	} {
-		c := fakes.Client(agent.DeepCopy(), readyModel("neon", "agy-host"), provider.DeepCopy(), makeEdge(tc.hostAuth))
-		got, _ := reconcileAgent(t, c)
-		cond := condition(got, agentsv1alpha1.ConditionBackendReady)
-		if cond.Status != tc.want || (tc.reason != "" && cond.Reason != tc.reason) {
-			t.Errorf("hostAuth=%q: BackendReady = %+v, want status=%s reason=%q", tc.hostAuth, cond, tc.want, tc.reason)
-		}
+		t.Run(hcase.harnessName, func(t *testing.T) {
+			agent := &agentsv1alpha1.Agent{
+				ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"},
+				Spec: agentsv1alpha1.AgentSpec{DisplayName: "Coder", Runtime: agentsv1alpha1.AgentRuntime{
+					Type: agentsv1alpha1.RuntimeHarness,
+					Harness: &agentsv1alpha1.AgentHarnessRuntime{
+						EdgeRef:  agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+						ModelRef: agentsv1alpha1.LocalObjectReference{Name: "m"},
+					},
+				}},
+				Status: agentsv1alpha1.AgentStatus{ServiceAccount: &agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "sa"}},
+			}
+			provider := &aiv1alpha1.ModelProvider{
+				ObjectMeta: metav1.ObjectMeta{Name: "host-prov"},
+				Spec:       aiv1alpha1.ModelProviderSpec{Type: hcase.providerType, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+			}
+			makeEdge := func(hostAuth string) *unstructured.Unstructured {
+				entry := map[string]any{"name": hcase.harnessName, "ready": true}
+				if hostAuth != "" {
+					entry["hostAuth"] = hostAuth
+				}
+				u := &unstructured.Unstructured{Object: map[string]any{
+					"metadata": map[string]any{"name": "box"},
+					"status":   map[string]any{"harnesses": []any{entry}},
+				}}
+				u.SetGroupVersionKind(LinuxServerGVK)
+				return u
+			}
+			for _, tc := range []struct {
+				hostAuth string
+				want     metav1.ConditionStatus
+				reason   string
+			}{
+				{"disabled", metav1.ConditionFalse, agentsv1alpha1.ReasonHarnessHostAuthDisabled},
+				{"", metav1.ConditionFalse, agentsv1alpha1.ReasonHarnessHostAuthDisabled},
+				{"login_required", metav1.ConditionFalse, agentsv1alpha1.ReasonHarnessHostAuthRequired},
+				{"ready", metav1.ConditionTrue, ""},
+			} {
+				c := fakes.Client(agent.DeepCopy(), readyModel("m", "host-prov"), provider.DeepCopy(), makeEdge(tc.hostAuth))
+				got, _ := reconcileAgent(t, c)
+				cond := condition(got, agentsv1alpha1.ConditionBackendReady)
+				if cond.Status != tc.want || (tc.reason != "" && cond.Reason != tc.reason) {
+					t.Errorf("hostAuth=%q: BackendReady = %+v, want status=%s reason=%q", tc.hostAuth, cond, tc.want, tc.reason)
+				}
+			}
+		})
 	}
 }
 

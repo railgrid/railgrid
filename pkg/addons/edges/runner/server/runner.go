@@ -93,6 +93,7 @@ type Runner struct {
 	// Like credentials it is in-process only: it is the waiting state of a
 	// running child, and a restart takes the child with it.
 	permissions        map[string]*permissionGate
+	steers             map[string]*steerGate
 	wg                 sync.WaitGroup
 	listener           net.Listener
 	closed             bool
@@ -200,6 +201,9 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, "cancel-unseen-v1")
 	verificationCapabilities = appendUnique(verificationCapabilities, "warm-environments-v1")
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.InputFilesCapability)
+	if adapterSupportsSteer(adapter) {
+		verificationCapabilities = appendUnique(verificationCapabilities, runner.SteerCapability)
+	}
 	// The runner fetches for itself now: it either refreshes the enrolled
 	// checkout or maintains its own clone of a remote it is given, so the
 	// capability no longer depends on an enrollment naming a remote.
@@ -236,6 +240,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		subscribers:     map[string]map[chan runner.Event]struct{}{},
 		credentials:     map[string]harness.Credential{},
 		permissions:     map[string]*permissionGate{},
+		steers:          map[string]*steerGate{},
 		closeDone:       make(chan struct{}),
 		shutdown:        map[string]struct{}{},
 		capabilities:    capabilities,
@@ -431,6 +436,9 @@ func (r *Runner) Close() error {
 	for attemptID, cancel := range r.running {
 		r.shutdown[attemptID] = struct{}{}
 		cancel()
+	}
+	for _, sg := range r.steers {
+		sg.close()
 	}
 	listener := r.listener
 	r.mu.Unlock()
@@ -1069,6 +1077,11 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 		// its harness from prompting at all.
 		launch.Permissions = &attemptPermissions{runner: r, attemptID: attemptID}
 	}
+	if adapterSupportsSteer(r.adapter) && attempt.Start.RepositoryID == "" && !attempt.Start.ExportGitResult {
+		sg := newSteerGate()
+		r.steers[attemptID] = sg
+		launch.Steer = sg.ch
+	}
 	r.wg.Add(1)
 	go r.execute(execCtx, launch, attemptID)
 	return nil
@@ -1102,6 +1115,10 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 		permissions.clock.stop()
 		permissions.close()
 		delete(r.permissions, attemptID)
+	}
+	if sg := r.steers[attemptID]; sg != nil {
+		sg.close()
+		delete(r.steers, attemptID)
 	}
 	attempt, ok := r.state.Attempts[attemptID]
 	if !ok {
@@ -1342,12 +1359,15 @@ func (r *Runner) handleHarnessEvent(attemptID string, event harness.Event) error
 	}
 	switch protocolType {
 	case runner.EventStarted, runner.EventProgress, runner.EventCheckpoint:
-		if attempt.Receipt.Phase != runner.PhaseCancelling {
+		if attempt.Receipt.Phase != runner.PhaseCancelling && attempt.Receipt.Permission == nil {
 			attempt.Receipt.Phase = runner.PhaseRunning
 		}
 	case runner.EventNeedsInput:
 		attempt.Receipt.Phase = runner.PhaseNeedsInput
 		attempt.Receipt.Blocker = event.Message
+		if sg := r.steers[attemptID]; sg != nil {
+			sg.setParked(true)
+		}
 	case runner.EventCompleted, runner.EventFailed:
 		// The adapter's terminal result is authoritative. Recording the event
 		// before Run returns must not make cancellation look complete.
@@ -1958,15 +1978,16 @@ func harnessCredentialOf(value *runner.HarnessCredential) (harness.Credential, e
 	}
 	kind := harness.CredentialKind(strings.TrimSpace(value.Kind))
 	switch kind {
-	case harness.CredentialClaudeOAuth, harness.CredentialClaudeAPIKey, harness.CredentialCodexAuth,
+	case harness.CredentialClaudeOAuth, harness.CredentialClaudeAPIKey, harness.CredentialClaudeHost,
+		harness.CredentialCodexAuth, harness.CredentialCodexHost,
 		harness.CredentialAntigravityAPIKey, harness.CredentialAntigravityADC, harness.CredentialAntigravityHost:
 	default:
 		return harness.Credential{}, fmt.Errorf("harnessCredential kind %q is not supported", value.Kind)
 	}
 	raw := strings.TrimSpace(value.Value)
-	if kind == harness.CredentialAntigravityHost {
+	if kind.IsHostAuth() {
 		if raw != "" {
-			return harness.Credential{}, errors.New("antigravity-host credential must not carry a secret value")
+			return harness.Credential{}, fmt.Errorf("%s credential must not carry a secret value", kind)
 		}
 	} else {
 		if raw == "" {

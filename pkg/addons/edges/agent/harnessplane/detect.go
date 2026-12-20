@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/railgrid/railgrid/pkg/addons/edges/agent/harnessplane/acpinstall"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
@@ -71,9 +72,16 @@ type Blocked map[string]string
 // never chose. Such an install is skipped and reported in Blocked, so the
 // machine's harness status says what to move where.
 func Detect(account RunAsAccount) (Detection, Blocked) {
+	return DetectInStateRoot(account, "")
+}
+
+// DetectInStateRoot behaves like Detect, and when stateRoot is non-empty checks
+// for managed pinned ACP adapters under stateRoot before searching PATH and
+// well-known bin directories.
+func DetectInStateRoot(account RunAsAccount, stateRoot string) (Detection, Blocked) {
 	found, blocked := Detection{}, Blocked{}
 	for _, name := range Names {
-		path, unusable := detectFrom(account, candidates(name, account))
+		path, unusable := detectFrom(account, candidatesInStateRoot(name, account, stateRoot))
 		switch {
 		case path != "":
 			found[name] = path
@@ -102,46 +110,64 @@ func detectFrom(account RunAsAccount, candidates []string) (path, unusable strin
 	return "", unusable
 }
 
-// binaryName returns the executable name on disk for a harness selector.
-// Antigravity's selector is "antigravity" while its CLI binary is "agy".
-func binaryName(harnessName string) string {
-	if harnessName == HarnessAntigravity {
-		return "agy"
+// binaryNames returns the executable names to probe for a harness selector,
+// in preference order: ACP adapter first, then the underlying CLI so machines
+// that already have claude/codex installed still auto-detect them and let
+// acpinstall provision the pinned adapter.
+func binaryNames(harnessName string) []string {
+	switch harnessName {
+	case HarnessClaude:
+		return []string{acpinstall.BinaryName(HarnessClaude), HarnessClaude}
+	case HarnessCodex:
+		return []string{acpinstall.BinaryName(HarnessCodex), HarnessCodex}
+	case HarnessAntigravity:
+		return []string{"agy"}
+	default:
+		return []string{harnessName}
 	}
-	return harnessName
 }
 
 // candidates lists where name may be installed, in the order Detect documents.
 // An entry may repeat (a runner home that is the agent's own); a repeat costs a
 // stat and nothing else.
 func candidates(name string, account RunAsAccount) []string {
-	bin := binaryName(name)
+	return candidatesInStateRoot(name, account, "")
+}
+
+func candidatesInStateRoot(name string, account RunAsAccount, stateRoot string) []string {
 	var out []string
-	perUser := func(home string) {
-		if home == "" {
-			return
+	if stateRoot != "" && (name == HarnessClaude || name == HarnessCodex) {
+		if managed := acpinstall.FindInstalled(stateRoot, name); managed != "" {
+			out = append(out, managed)
+		}
+	}
+	agentHome, _ := os.UserHomeDir()
+	for _, bin := range binaryNames(name) {
+		perUser := func(home string) {
+			if home == "" {
+				return
+			}
+			for _, dir := range harness.WellKnownBinDirs {
+				if after, ok := strings.CutPrefix(dir, "~/"); ok {
+					out = append(out, filepath.Join(home, after, bin))
+				}
+			}
+		}
+		if !account.Inherited() {
+			perUser(account.Home)
+		}
+		if resolved, err := exec.LookPath(bin); err == nil {
+			out = append(out, resolved)
 		}
 		for _, dir := range harness.WellKnownBinDirs {
 			if after, ok := strings.CutPrefix(dir, "~/"); ok {
-				out = append(out, filepath.Join(home, after, bin))
+				if agentHome != "" {
+					out = append(out, filepath.Join(agentHome, after, bin))
+				}
+				continue
 			}
+			out = append(out, filepath.Join(dir, bin))
 		}
-	}
-	if !account.Inherited() {
-		perUser(account.Home)
-	}
-	if resolved, err := exec.LookPath(bin); err == nil {
-		out = append(out, resolved)
-	}
-	agentHome, _ := os.UserHomeDir()
-	for _, dir := range harness.WellKnownBinDirs {
-		if after, ok := strings.CutPrefix(dir, "~/"); ok {
-			if agentHome != "" {
-				out = append(out, filepath.Join(agentHome, after, bin))
-			}
-			continue
-		}
-		out = append(out, filepath.Join(dir, bin))
 	}
 	return out
 }

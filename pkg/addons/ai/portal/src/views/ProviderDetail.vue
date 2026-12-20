@@ -19,7 +19,7 @@ import { useReactiveTimestampNow } from '@portal/portalkit/timestampClock'
 import { Check, Loader2, Play, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { api, errorMessage } from '../api'
-import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, presetFor } from '../conn-defs'
+import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, CODEX_CREDENTIAL_OPTIONS, harnessAuthCommandTarget, presetFor } from '../conn-defs'
 import { endpointInputError, isValidEndpoint } from '../endpoint'
 import { failedProbe, presentModelProbeResult } from '../model-probe-result'
 import { mayReportUsage, presentProviderUsage } from '../provider-usage'
@@ -46,33 +46,43 @@ const notFound = computed(() => !!provider.error.value && /not found/i.test(prov
 
 const testing = ref(false)
 const tested = ref<ProbeResult | null>(null)
+let testCall = 0
 const deleting = ref(false)
 const saving = ref(false)
 const saveError = ref('')
 const baseURL = ref('')
 const credential = ref('')
 const secretKey = ref('')
-const antigravityMode = ref<string>(ANTIGRAVITY_CREDENTIAL_OPTIONS[0].value)
+const harnessMode = ref<string>(ANTIGRAVITY_CREDENTIAL_OPTIONS[0].value)
 const hydratedFor = ref('')
-function savedAntigravityMode(value: ModelProvider): string {
-  return value.authMode === 'host' ? 'host' : (value.secretKey || 'apiKey')
+function savedHarnessMode(value: ModelProvider): string {
+  if (value.authMode === 'host') return 'host'
+  if (value.type === 'codex') return 'auth.json'
+  if (value.type === 'claude-code') return value.secretKey || 'oauthToken'
+  return value.secretKey || 'apiKey'
 }
 watch(p, value => {
   if (!value || hydratedFor.value === (value.uid ?? value.name)) return
   hydratedFor.value = value.uid ?? value.name
   baseURL.value = value.baseURL ?? ''
   secretKey.value = value.secretKey
-  if (value.type === 'antigravity') antigravityMode.value = savedAntigravityMode(value)
+  if (isHarness(value.type)) harnessMode.value = savedHarnessMode(value)
 }, { immediate: true })
 
 const editableURL = computed(() => !harness.value && (p.value?.type === 'openai-compatible' || !!p.value?.baseURL))
 const endpointError = computed(() => editableURL.value ? endpointInputError(baseURL.value) : '')
-const isAntigravityHost = computed(() => p.value?.type === 'antigravity' && antigravityMode.value === 'host')
+const isHostAuth = computed(() => harness.value && harnessMode.value === 'host')
+const needsNewCredential = computed(() => {
+  const value = p.value
+  if (!value || !isHarness(value.type) || isHostAuth.value) return false
+  return value.authMode === 'host' || !value.secretName || harnessMode.value !== value.secretKey
+})
+const hostAuthCommand = computed(() => `railgrid-agent harness login ${harnessAuthCommandTarget(p.value?.type)}`)
 const changed = computed(() => {
   const value = p.value
   if (!value) return false
   if (credential.value.trim() !== '') return true
-  if (value.type === 'antigravity') return antigravityMode.value !== savedAntigravityMode(value)
+  if (isHarness(value.type)) return harnessMode.value !== savedHarnessMode(value)
   return baseURL.value.trim() !== (value.baseURL ?? '') || secretKey.value !== value.secretKey
 })
 
@@ -150,19 +160,23 @@ function follow(event: MouseEvent, subPath: string) {
 }
 
 async function test() {
+  if (saving.value) return
+  const call = ++testCall
   testing.value = true
   tested.value = null
   try {
     const result = await api.testProvider(props.name)
+    if (call !== testCall) return
     tested.value = presentModelProbeResult(result, 'test')
     if (result.ok) {
       toast('info', `${props.name}: ${result.message}`)
       void loadUsage()
     }
   } catch (e) {
+    if (call !== testCall) return
     tested.value = presentModelProbeResult(failedProbe(e), 'test')
   } finally {
-    testing.value = false
+    if (call === testCall) testing.value = false
   }
 }
 
@@ -181,14 +195,14 @@ async function save() {
     return
   }
   const enteredCredential = credential.value.trim()
-  if (value.type === 'antigravity') {
-    const authMode: ProviderAuthMode = antigravityMode.value === 'host' ? 'host' : 'secret'
-    const targetSecretKey = authMode === 'host' ? undefined : antigravityMode.value
+  if (isHarness(value.type)) {
+    const authMode: ProviderAuthMode = harnessMode.value === 'host' ? 'host' : 'secret'
+    const targetSecretKey = authMode === 'host' ? undefined : harnessMode.value
     if (authMode === 'secret' && !enteredCredential && (value.authMode === 'host' || !value.secretName || targetSecretKey !== value.secretKey)) {
       saveError.value = 'Enter the new credential when switching authentication mode.'
       return
     }
-    if (antigravityMode.value === 'adc.json' && enteredCredential) {
+    if (value.type === 'antigravity' && harnessMode.value === 'adc.json' && enteredCredential) {
       try {
         const parsed = JSON.parse(enteredCredential) as Record<string, unknown>
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.type !== 'string' || !parsed.type.trim()) throw new Error()
@@ -197,6 +211,9 @@ async function save() {
         return
       }
     }
+    testCall++
+    tested.value = null
+    testing.value = false
     saving.value = true
     try {
       if (enteredCredential) {
@@ -226,6 +243,9 @@ async function save() {
     }
     return
   }
+  testCall++
+  tested.value = null
+  testing.value = false
   saving.value = true
   try {
     if (enteredCredential) {
@@ -287,7 +307,7 @@ async function remove(value: ModelProvider) {
     >
       <template v-if="p" #status><StatusBadge :status="statusLabel" :tone="statusTone" /></template>
       <template v-if="p" #actions>
-        <button type="button" class="k-btn k-btn--ghost" :disabled="testing" @click="test"><Loader2 v-if="testing" :size="14" class="k-spin" aria-hidden="true" /><Play v-else :size="14" :stroke-width="1.75" aria-hidden="true" /> {{ testing ? 'Testing…' : 'Test connection' }}</button>
+        <button type="button" class="k-btn k-btn--ghost" :disabled="testing || saving" @click="test"><Loader2 v-if="testing" :size="14" class="k-spin" aria-hidden="true" /><Play v-else :size="14" :stroke-width="1.75" aria-hidden="true" /> {{ testing ? 'Testing…' : 'Test connection' }}</button>
         <a class="k-btn k-btn--primary" :href="addonHref(`create/model/${encodeURIComponent(name)}`)" @click="follow($event, `create/model/${encodeURIComponent(name)}`)"><Plus :size="14" :stroke-width="1.75" aria-hidden="true" /> Add model</a>
         <button type="button" class="k-icon-action ai-danger" :disabled="deleting" :aria-label="`Delete ${name}`" :title="`Delete ${name}`" @click="remove(p)"><Loader2 v-if="deleting" class="k-spin" aria-hidden="true" /><Trash2 v-else :stroke-width="1.75" aria-hidden="true" /></button>
       </template>
@@ -317,16 +337,19 @@ async function remove(value: ModelProvider) {
                 <span v-if="endpointError" class="k-model-form-hint" role="alert">{{ endpointError }}</span>
                 <span v-else class="k-model-form-hint">Changing the endpoint needs the key again only if the key belongs to the old one.</span>
               </label>
-              <label v-if="p.type === 'claude-code'" class="k-model-form-field"><span id="ai-detail-key-label">Credential type</span>
-                <FormSelect id="ai-detail-key" v-model="secretKey" labelledby="ai-detail-key-label" :options="CLAUDE_CODE_KEYS.map(k => ({ value: k.value, label: k.label }))" :disabled="saving" />
+              <label v-if="p.type === 'claude-code'" class="k-model-form-field"><span id="ai-detail-key-label">Authentication mode</span>
+                <FormSelect id="ai-detail-key" v-model="harnessMode" labelledby="ai-detail-key-label" :options="CLAUDE_CODE_KEYS.map(k => ({ value: k.value, label: k.label }))" :disabled="saving" @update:model-value="credential = ''; saveError = ''" />
+              </label>
+              <label v-else-if="p.type === 'codex'" class="k-model-form-field"><span id="ai-detail-key-label">Authentication mode</span>
+                <FormSelect id="ai-detail-key" v-model="harnessMode" labelledby="ai-detail-key-label" :options="CODEX_CREDENTIAL_OPTIONS.map(k => ({ value: k.value, label: k.label }))" :disabled="saving" @update:model-value="credential = ''; saveError = ''" />
               </label>
               <label v-else-if="p.type === 'antigravity'" class="k-model-form-field"><span id="ai-detail-key-label">Authentication mode</span>
-                <FormSelect id="ai-detail-key" v-model="antigravityMode" labelledby="ai-detail-key-label" :options="ANTIGRAVITY_CREDENTIAL_OPTIONS.map(k => ({ value: k.value, label: k.label }))" :disabled="saving" @update:model-value="credential = ''" />
+                <FormSelect id="ai-detail-key" v-model="harnessMode" labelledby="ai-detail-key-label" :options="ANTIGRAVITY_CREDENTIAL_OPTIONS.map(k => ({ value: k.value, label: k.label }))" :disabled="saving" @update:model-value="credential = ''; saveError = ''" />
               </label>
-              <p v-if="isAntigravityHost" class="k-model-form-hint">Uses the cached <code>agy acp --login</code> session on each opted-in edge. Run <code>railgrid-agent harness login antigravity</code> on the edge machine.</p>
+              <p v-if="isHostAuth" class="k-model-form-hint">Uses the cached host session on each opted-in edge. Run <code>{{ hostAuthCommand }}</code> on the edge machine.</p>
               <label v-else class="k-model-form-field">{{ harness ? 'New credential' : 'New API key' }}
-                <textarea v-if="p.type === 'codex' || (p.type === 'antigravity' && antigravityMode === 'adc.json')" v-model="credential" class="k-input ai-mono" rows="5" spellcheck="false" :placeholder="p.type === 'antigravity' ? 'Leave blank to keep the current ADC JSON (or paste application_default_credentials.json)' : 'Leave blank to keep the current login'" :disabled="saving" />
-                <input v-else v-model="credential" class="k-input" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved key" :disabled="saving">
+                <textarea v-if="p.type === 'codex' || (p.type === 'antigravity' && harnessMode === 'adc.json')" v-model="credential" class="k-input ai-mono" rows="5" spellcheck="false" :placeholder="needsNewCredential ? (p.type === 'antigravity' ? 'Paste application_default_credentials.json (required)' : 'Paste Codex auth.json (required)') : (p.type === 'antigravity' ? 'Leave blank to keep the current ADC JSON (or paste application_default_credentials.json)' : 'Leave blank to keep the current login')" :disabled="saving" />
+                <input v-else v-model="credential" class="k-input" type="password" autocomplete="new-password" :placeholder="needsNewCredential ? 'Enter the new credential (required)' : 'Leave blank to keep the saved key'" :disabled="saving">
                 <span class="k-model-form-hint">Stored in this workspace and never returned to the browser.</span>
               </label>
               <InlineNotification v-if="saveError" tone="error" :message="saveError" />

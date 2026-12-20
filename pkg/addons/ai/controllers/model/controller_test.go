@@ -93,15 +93,17 @@ func TestReady(t *testing.T) {
 		provider("broken", aiv1alpha1.ModelProviderOpenAI, false),
 		provider("codex", aiv1alpha1.ModelProviderCodex, true),
 		provider("agy", aiv1alpha1.ModelProviderAntigravity, true),
+		provider("claude", aiv1alpha1.ModelProviderClaudeCode, true),
 		model("ok", "openai", "gpt-5", time.Hour, false),
 		model("unserved", "openai", "gpt-9", time.Hour, false),
 		model("orphan", "nobody", "gpt-5", time.Hour, false),
 		model("down", "broken", "gpt-5", time.Hour, false),
 		model("any", "codex", "gpt-5-codex", time.Hour, false),
 		model("any-agy", "agy", "gemini-4-neon", time.Hour, false),
+		model("any-claude", "claude", "fable", time.Hour, false),
 	).Build()
 	for name, want := range map[string]string{
-		"ok": "", "any": "", "any-agy": "",
+		"ok": "", "any": "", "any-agy": "", "any-claude": "",
 		"unserved": aiv1alpha1.ReasonModelNotServed,
 		"orphan":   aiv1alpha1.ReasonProviderNotFound,
 		"down":     aiv1alpha1.ReasonProviderNotReady,

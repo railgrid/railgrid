@@ -62,7 +62,7 @@ type ModelProviderAuthMode string
 const (
 	// ModelProviderAuthSecret reads credentials from spec.secretRef (default).
 	ModelProviderAuthSecret ModelProviderAuthMode = "secret"
-	// ModelProviderAuthHost uses an edge-managed Antigravity login on edges
+	// ModelProviderAuthHost uses an edge-managed harness login on edges
 	// that explicitly opted into hostAuthHarnesses.
 	ModelProviderAuthHost ModelProviderAuthMode = "host"
 )
@@ -126,7 +126,7 @@ type ModelProvider struct {
 //
 // +kubebuilder:validation:XValidation:rule="self.type != 'openai-compatible' || (has(self.baseURL) && size(self.baseURL) > 0)",message="spec.baseURL is required for an openai-compatible provider"
 // +kubebuilder:validation:XValidation:rule="!(self.type in ['claude-code', 'codex', 'antigravity']) || !has(self.baseURL) || size(self.baseURL) == 0",message="a coding-harness credential has no baseURL"
-// +kubebuilder:validation:XValidation:rule="!has(self.authMode) || self.authMode != 'host' || self.type == 'antigravity'",message="authMode 'host' is only supported for antigravity"
+// +kubebuilder:validation:XValidation:rule="!has(self.authMode) || self.authMode != 'host' || self.type in ['claude-code', 'codex', 'antigravity']",message="authMode 'host' is only supported for harness providers (claude-code, codex, antigravity)"
 // +kubebuilder:validation:XValidation:rule="(has(self.authMode) && self.authMode == 'host') ? !has(self.secretRef) : has(self.secretRef)",message="spec.secretRef is required unless authMode is 'host', and forbidden when authMode is 'host'"
 // +kubebuilder:validation:XValidation:rule="self.type != 'claude-code' || !has(self.secretRef) || !has(self.secretRef.key) || self.secretRef.key in ['oauthToken', 'apiKey']",message="a claude-code credential is the Secret entry oauthToken or apiKey"
 // +kubebuilder:validation:XValidation:rule="self.type != 'codex' || !has(self.secretRef) || !has(self.secretRef.key) || self.secretRef.key == 'auth.json'",message="a codex credential is the Secret entry auth.json"
@@ -138,7 +138,8 @@ type ModelProviderSpec struct {
 
 	// AuthMode selects how a harness ModelProvider authenticates. Empty
 	// ("secret") reads credentials from secretRef; "host" uses an edge-managed
-	// login on edges that opted into hostAuthHarnesses (antigravity only).
+	// login on edges that opted into hostAuthHarnesses (claude-code, codex, or
+	// antigravity).
 	// +optional
 	AuthMode ModelProviderAuthMode `json:"authMode,omitempty"`
 
@@ -160,7 +161,7 @@ type ModelProviderSpec struct {
 
 // HostAuth reports whether the provider uses an edge-managed host login.
 func (s ModelProviderSpec) HostAuth() bool {
-	return s.Type == ModelProviderAntigravity && s.AuthMode == ModelProviderAuthHost
+	return s.Type.Harness() && s.AuthMode == ModelProviderAuthHost
 }
 
 // SecretKey is the Secret entry the credential is read from, or "" for host auth.

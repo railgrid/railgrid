@@ -341,6 +341,14 @@ func (s *stream) progress(event runner.Event) {
 	if codexSessionStarted(event.Data) || claudeSessionStarted(event.Data) || strings.TrimSpace(event.Message) == "Codex session ready" {
 		return
 	}
+	if delta, ok := reasoningDelta(event.Data); ok {
+		if delta != "" {
+			if ro, ok := s.obs.(ReasoningObserver); ok {
+				ro.Reasoning(delta)
+			}
+		}
+		return
+	}
 	// Codex sends the same text in Message and in Data.delta. The JSON-RPC
 	// payload identifies this as an app-server text delta, so concatenate it
 	// byte-for-byte instead of applying the line-oriented behavior used for
@@ -397,7 +405,7 @@ func reasoningDelta(data json.RawMessage) (string, bool) {
 		Type  string  `json:"type"`
 		Delta *string `json:"delta"`
 	}
-	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.reasoning" || rec.Delta == nil {
+	if json.Unmarshal(data, &rec) != nil || (rec.Type != "railgrid.reasoning" && rec.Type != "railgrid.reasoning_delta") || rec.Delta == nil {
 		return "", false
 	}
 	return *rec.Delta, true

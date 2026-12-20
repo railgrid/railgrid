@@ -10,6 +10,7 @@ const PRESET_BRANDS: Record<string, AIProviderBrand> = {
   anthropic: 'anthropic',
   'claude-code': 'anthropic',
   google: 'google',
+  antigravity: 'google',
   openrouter: 'openrouter',
 }
 

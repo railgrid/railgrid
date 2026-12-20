@@ -31,7 +31,7 @@ func configureLoginCommand(cmd *exec.Cmd, account harnessplane.RunAsAccount) err
 		return nil
 	}
 	if account.UID <= 0 || account.GID <= 0 {
-		return fmt.Errorf("refusing to run antigravity login as uid %d gid %d", account.UID, account.GID)
+		return fmt.Errorf("refusing to run harness login as uid %d gid %d", account.UID, account.GID)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Credential: &syscall.Credential{

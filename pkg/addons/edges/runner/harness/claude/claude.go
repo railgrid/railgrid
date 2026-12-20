@@ -14,94 +14,28 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package claude adapts headless Claude Code to the runner harness.
+// Package claude adapts Claude Code's official ACP adapter (`claude-agent-acp`)
+// to the runner harness.
 //
-// One Run is one `claude --print` invocation: one turn, one process, one
-// session. The process speaks `--output-format stream-json`, which this
-// adapter parses line by line into bounded harness.Events and one terminal
-// harness.Result. There is no long-lived server as there is for Codex.
+// Each Run launches an isolated `claude-agent-acp` process speaking ACP v1
+// JSON-RPC 2.0 over stdin/stdout and stops the process group when the turn
+// ends. Three authentication modes are supported:
 //
-// # Credentials
+//   - claude-oauth: injects CLAUDE_CODE_OAUTH_TOKEN inside a separate stateless
+//     home so it can never fall back to host auth.
+//   - claude-apikey: injects ANTHROPIC_API_KEY inside a separate stateless home
+//     so it can never fall back to host auth.
+//   - claude-host: explicitly opted-in host-managed login cached inside
+//     Config.Home via `railgrid-agent harness login claude`. Refused unless
+//     Config.AllowHostAuth is true.
 //
-// Headless Claude Code authenticates through ONE environment variable, and
-// this adapter is the only thing that ever sets it. The value is read from a
-// runner-owned 0600 file named by Config.CredentialFile — never from the
-// runner's own environment, which is why blockedEnvKey strips every inherited
-// ANTHROPIC_*/CLAUDE_* variable before the child is started. Two kinds are
-// supported:
+// Project isolation is enforced via `_meta.claudeCode.options`:
 //
-//	oauth-token -> CLAUDE_CODE_OAUTH_TOKEN (produced by `claude setup-token`)
-//	api-key     -> ANTHROPIC_API_KEY
-//
-// The value never appears in an event, a blocker, a log line, an error or the
-// capabilities response: every string that leaves this package goes through
-// redact() first.
-//
-// # Isolation: what is enforced by a flag, and what is not
-//
-// Enforced by flags (verified against `claude --help`, 2.1.273):
-//
-//	--print                       non-interactive; the workspace trust dialog is skipped
-//	--output-format stream-json   machine-readable events instead of prose
-//	--verbose                     required for stream-json to emit per-turn records
-//	--permission-mode <mode>      Config.PermissionMode: acceptEdits (default) lets the
-//	                              model edit files inside the worktree without asking;
-//	                              bypassPermissions additionally allows every tool,
-//	                              including arbitrary shell, and is for sandboxed hosts
-//	--permission-prompts none     nobody to ask: anything that would still prompt is
-//	                              DENIED. Used when Launch.Permissions is nil.
-//	--permission-prompts host     somebody CAN be asked, and the request goes to the
-//	                              --permission-prompt-tool below. The permission mode
-//	                              still decides everything else; this widens nothing,
-//	                              it only replaces a silent denial with a question.
-//	--permission-prompt-tool      the one-tool MCP server this adapter hosts on
-//	                              loopback for the child; see permission.go
-//	--allowedTools <list>         Config.AllowedTools: tool patterns granted up front
-//	                              (e.g. "Bash(git *)") so acceptEdits can run tests
-//	--safe-mode                   disables CLAUDE.md, skills, plugins, hooks, MCP servers,
-//	                              custom commands/agents, output styles, workflows — i.e.
-//	                              every project-controlled code and config path. Auth,
-//	                              model selection, built-in tools and permissions still work.
-//	                              It is passed ONLY when the launch has no MCP server at
-//	                              all: measured against 2.1.281, --safe-mode disables
-//	                              --mcp-config servers too, so it cannot coexist with a
-//	                              permission prompt tool or a remote server. See the
-//	                              trade documented on args().
-//	--mcp-config <file>           the launch's one MCP document: the permission prompt
-//	                              server and any remote server the identity brought
-//	                              (Credential.MCPServers), each with its secret in a
-//	                              0600 file, never on argv; see mcp.go
-//	--strict-mcp-config           no MCP server but the ones in that document, and with
-//	                              no --mcp-config at all, none whatsoever
-//	--disable-slash-commands      no skills
-//	--no-chrome                   no browser integration
-//	--setting-sources ""          no user, project or local settings files
-//	--session-id / --resume       the session identity is ours, never discovered
-//
-// Enforced by environment (variable names verified present in the 2.1.273
-// binary): CLAUDE_CONFIG_DIR pins the config directory to the runner-owned
-// home; DISABLE_AUTOUPDATER, DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING,
-// DISABLE_BUG_COMMAND, DISABLE_COST_WARNINGS and
-// CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC turn off self-update and
-// non-essential network traffic. The IDE integration is opt-in (--ide), so not
-// passing it is the disabled state.
-//
-// NOT available, and therefore NOT enforced:
-//
-//   - No max-turns flag exists in this release, so a turn is bounded by the
-//     runner's own execution limits and by context cancellation, not by the
-//     harness.
-//   - No network sandbox. Unlike the Codex adapter's workspace-write sandbox,
-//     Claude Code has no flag that disables network access for the turn. Tools
-//     that reach the network are reachable unless removed with --restricted,
-//     which also removes Bash and would make a coding runner useless.
-//   - No filesystem sandbox beyond the working directory: file tools are
-//     confined to the cwd and --add-dir entries (we pass none), but Bash can
-//     still reach anything the runner account can.
-//
-// The privilege boundary for an add-on-managed runner is therefore the
-// dedicated non-root account the agent supervises it under, not this adapter.
-// See docs/edge-harness.md.
+//   - settingSources: [] suppresses project .claude/settings.json hooks/rules.
+//   - extraArgs passes --strict-mcp-config, --disable-slash-commands, and
+//     --no-chrome so only runner-attached MCP servers can be reached.
+//   - mode is explicitly set to acceptEdits or bypassPermissions via
+//     session/set_config_option so Claude never stays on its default "auto".
 package claude
 
 import (
@@ -110,38 +44,43 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
-	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/proc"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
 )
 
 const (
 	// HarnessName is what the runner advertises in its capabilities response.
 	HarnessName = "claude-code"
 
-	defaultBinary = "claude"
-	// There is deliberately no default version pin: unlike Codex, Claude Code
-	// self-updates on a fast cadence and an operator who has not chosen a pin
-	// is better served by "whatever is installed" than by a stale constant.
-	maxEventData       = 64 << 10
-	maxWireLine        = 2 << 20
-	maxStreamBytes     = 64 << 20
-	maxCredentialBytes = 64 << 10
-	maxMessageText     = 8 << 10
-	processStopGrace   = 750 * time.Millisecond
-	processStopTimeout = 2 * time.Second
+	defaultBinary        = "claude-agent-acp"
+	droppedMCPServerName = "workspace"
+
+	maxCredentialBytes   = 64 << 10
+	processStopGrace     = 750 * time.Millisecond
+	processStopTimeout   = 2 * time.Second
+	hostAuthCacheTTL     = 60 * time.Second
+	modelCatalogCacheTTL = 5 * time.Minute
 )
 
-// A Claude Code home may hold session state and the config the adapter itself
-// pins, but never anything that would execute project-controlled code. These
-// entries are refused outright rather than ignored: their presence means the
-// home is not dedicated to the runner.
+// Host-managed auth states reported on harness.Info.HostAuth.
+const (
+	hostAuthDisabled      = "disabled"
+	hostAuthLoginRequired = "login_required"
+	hostAuthReady         = "ready"
+)
+
+// A Claude Code home may hold session state and auth credentials managed by
+// Claude Code, but never anything that would execute project-controlled code.
 var unsafeHomeEntries = map[string]struct{}{ //nolint:gochecknoglobals // immutable worker-home policy
 	".claude":          {},
 	".mcp.json":        {},
@@ -159,48 +98,86 @@ var unsafeHomeEntries = map[string]struct{}{ //nolint:gochecknoglobals // immuta
 
 var versionPattern = regexp.MustCompile(`([0-9]+\.[0-9]+\.[0-9]+)`) //nolint:gochecknoglobals
 
-// Config selects the Claude Code executable and its isolated home. The
-// credential is NOT configuration: it arrives with each launch.
-type Config struct {
-	Environment harness.EnvironmentConfig
-	Binary      string
-	// Home is a runner-owned CLAUDE_CONFIG_DIR. It must be dedicated to the
-	// worker and is created 0700.
-	Home string
-	// WorktreeRoot is the managed checkout root; Launch.Workdir must be a task
-	// directory beneath it. Shares the Codex adapter's rule.
-	WorktreeRoot string
-	// Model is passed as --model when set; empty leaves the account default.
-	Model string
-	// ExpectedVersion, when set, produces a readiness Reason on mismatch.
-	ExpectedVersion string
-	// PermissionMode is what the model may do without asking. Empty means
-	// PermissionAcceptEdits. A coding runner cannot work under "dontAsk": with
-	// prompts denied, every file edit is refused and each turn ends with no
-	// changes.
-	PermissionMode PermissionMode
-	// AllowedTools are Claude Code tool patterns granted for the session, e.g.
-	// "Bash(git *)" or "Bash(npm test)". They matter under PermissionAcceptEdits,
-	// where shell commands are otherwise denied.
-	AllowedTools []string
-}
-
-// PermissionMode names a Claude Code --permission-mode value the runner supports.
+// PermissionMode names a Claude Code permission mode supported by the runner.
 type PermissionMode string
 
 const (
 	// PermissionDefault prompts on edits and commands/tools.
 	PermissionDefault PermissionMode = harness.PermissionModeDefault
 	// PermissionAcceptEdits auto-approves file edits within the working
-	// directory; anything else that would prompt is denied.
+	// directory; anything else prompts via ACP session/request_permission or is
+	// denied when unattended.
 	PermissionAcceptEdits PermissionMode = harness.PermissionModeAcceptEdits
-	// PermissionBypass approves every tool call. The dedicated runner account
-	// and the worktree are then the only isolation; Claude Code documents it
-	// as suitable only for sandboxes.
+	// PermissionBypass approves every tool call. Suitable only when the edge
+	// owner opted into bypassPermissions.
 	PermissionBypass PermissionMode = harness.PermissionModeBypass
 )
 
-// permissionMode resolves the configured mode, validating it.
+// Config selects the Claude Code ACP adapter executable and its isolated home.
+type Config struct {
+	Environment harness.EnvironmentConfig
+	// Binary is the `claude-agent-acp` executable.
+	Binary string
+	// CLIBinary optionally overrides the underlying `claude` CLI via
+	// CLAUDE_CODE_EXECUTABLE. Empty uses the CLI bundled beside claude-agent-acp.
+	CLIBinary string
+	// Home is a runner-owned CLAUDE_CONFIG_DIR. It must be dedicated to the
+	// worker and is created 0700.
+	Home string
+	// WorktreeRoot is the managed checkout root; Launch.Workdir must sit under it
+	// when configured.
+	WorktreeRoot string
+	// Model is selected via session/set_config_option when Launch.Model is empty.
+	Model string
+	// ExpectedVersion, when set, produces a readiness Reason on mismatch.
+	ExpectedVersion string
+	// PermissionMode is acceptEdits (default) or bypassPermissions.
+	PermissionMode PermissionMode
+	// AllowedTools are Claude Code tool patterns granted for the session, e.g.
+	// "Bash(git *)".
+	AllowedTools []string
+	// AllowHostAuth permits CredentialClaudeHost launches using cached
+	// credentials in Home. False (default) refuses host-auth launches.
+	AllowHostAuth bool
+}
+
+// Adapter is the Claude Code ACP implementation of harness.Adapter.
+type Adapter struct {
+	cfg Config
+
+	hostAuthMu            sync.Mutex
+	hostAuthCacheState    string
+	hostAuthCacheSig      string
+	hostAuthCacheAt        time.Time
+	hostAuthCacheModels    []harness.Model
+	hostAuthCacheModelsSig string
+	hostAuthCacheModelsAt  time.Time
+}
+
+var (
+	_ harness.Adapter            = (*Adapter)(nil)
+	_ harness.HostAuthProber     = (*Adapter)(nil)
+	_ harness.ModelCatalogProber = (*Adapter)(nil)
+	_ harness.SteerCapable       = (*Adapter)(nil)
+)
+
+// SupportsSteer reports that Claude Code ACP accepts mid-turn steering via
+// the _session/steering extension.
+func (*Adapter) SupportsSteer() bool { return true }
+
+// New constructs a Claude Code ACP harness adapter without starting a process.
+func New(cfg Config) harness.Adapter {
+	if strings.TrimSpace(cfg.Binary) == "" {
+		cfg.Binary = defaultBinary
+	}
+	cfg.Binary = harness.ResolveBinary(cfg.Binary)
+	if trimmed := strings.TrimSpace(cfg.CLIBinary); trimmed != "" {
+		cfg.CLIBinary = harness.ResolveBinary(trimmed)
+	}
+	cfg.ExpectedVersion = strings.TrimSpace(cfg.ExpectedVersion)
+	return &Adapter{cfg: cfg}
+}
+
 func (a *Adapter) permissionMode() (PermissionMode, error) {
 	mode, err := harness.ResolvePermissionMode("Claude Code", string(a.cfg.PermissionMode), "")
 	return PermissionMode(mode), err
@@ -213,35 +190,15 @@ func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode
 	return PermissionMode(mode), err
 }
 
-// Adapter is the Claude Code implementation of harness.Adapter.
-type Adapter struct {
-	cfg Config
-}
-
-var _ harness.Adapter = (*Adapter)(nil)
-
-// New constructs a Claude Code harness adapter. The returned adapter starts no
-// process and reads no credential until Probe or Run is called.
-func New(cfg Config) harness.Adapter {
-	if strings.TrimSpace(cfg.Binary) == "" {
-		cfg.Binary = defaultBinary
-	}
-	// A managed runner's PATH is the service account's, not a login shell's;
-	// resolve the usual install locations so a normal install just works.
-	cfg.Binary = harness.ResolveBinary(cfg.Binary)
-	return &Adapter{cfg: cfg}
-}
-
-// Probe checks the executable and its version without making a model call.
-//
-// It deliberately does NOT check authentication: the credential arrives with
-// each launch, so there is nothing to check here, and a runner that reported
-// itself unready until one showed up would never accept the attempt that
-// carries it. An unusable credential is a per-attempt needs_input outcome.
+// Probe checks the claude-agent-acp binary, its version, ACP initialize
+// handshake, model catalog (via session/options), and host-auth status when enabled.
 func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
-	info := harness.Info{Name: HarnessName}
-	if err := a.ensureHome(); err != nil {
+	info := harness.Info{Name: HarnessName, HostAuth: hostAuthDisabled}
+	if err := a.ensureHome(a.cfg.Home); err != nil {
 		return info, err
+	}
+	if _, err := a.permissionMode(); err != nil {
+		info.Reasons = append(info.Reasons, err.Error())
 	}
 	version, err := a.probeVersion(ctx)
 	if err != nil {
@@ -251,51 +208,230 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	if a.cfg.ExpectedVersion != "" && version != a.cfg.ExpectedVersion {
 		info.Reasons = append(info.Reasons, fmt.Sprintf("expected Claude Code %s, found %s", a.cfg.ExpectedVersion, version))
 	}
-	if _, err := a.permissionMode(); err != nil {
-		info.Reasons = append(info.Reasons, err.Error())
+
+	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
+	if err := a.ensureHome(probeHome); err != nil {
+		return info, err
 	}
-	info.Models = []harness.Model{
-		{ID: "opus", DisplayName: "Claude Opus"},
-		{ID: "sonnet", DisplayName: "Claude Sonnet"},
-		{ID: "haiku", DisplayName: "Claude Haiku"},
+	homeForProbe := probeHome
+	if a.cfg.AllowHostAuth {
+		homeForProbe = a.cfg.Home
+	}
+	env := a.baseEnv(homeForProbe)
+	procHandle, err := a.startServer(ctx, probeHome, env)
+	if err != nil {
+		return info, err
+	}
+	defer func() { _ = procHandle.Stop() }()
+
+	if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil); err != nil {
+		return info, fmt.Errorf("probing Claude Code ACP handshake: %w", acp.WithStderr(err, procHandle.Stderr))
+	}
+
+	models := a.probeModelsFromConn(ctx, procHandle.Conn, probeHome)
+	probedLiveModels := len(models) > 0
+	if !probedLiveModels {
+		models = defaultClaudeModels()
+	}
+	info.Models = harness.CloneModels(models)
+
+	if a.cfg.AllowHostAuth {
+		sig := hostAuthFileSignature(a.cfg.Home)
+		if state, definitive := a.probeHostAuth(ctx, procHandle.Conn, env); definitive {
+			info.HostAuth = state
+			a.hostAuthMu.Lock()
+			a.hostAuthCacheState = state
+			a.hostAuthCacheSig = sig
+			a.hostAuthCacheAt = time.Now()
+			if probedLiveModels {
+				a.hostAuthCacheModels = harness.CloneModels(models)
+				a.hostAuthCacheModelsSig = sig
+				a.hostAuthCacheModelsAt = time.Now()
+			}
+			a.hostAuthMu.Unlock()
+		} else {
+			info.HostAuth = hostAuthLoginRequired
+		}
 	}
 	info.Ready = len(info.Reasons) == 0
 	return info, nil
 }
 
 func (a *Adapter) probeVersion(ctx context.Context) (string, error) {
-	// No credential: --version makes no model call, and the probe must work on
-	// a runner that has not been given one yet.
-	var credential credential
-	cmd := exec.CommandContext(ctx, a.cfg.Binary, "--version")
-	cmd.Env = a.childEnv(credential)
+	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
+	cmd := exec.CommandContext(ctx, a.cfg.Binary, "--version") //nolint:gosec // operator-configured binary
+	cmd.Env = a.baseEnv(probeHome)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("running Claude Code version probe: %w: %s", credential.redactError(err), redact(trimOutput(output), credential))
+		return "", fmt.Errorf("running Claude Code ACP version probe: %w: %s", err, acp.TrimOutput(output))
 	}
 	match := versionPattern.FindSubmatch(output)
 	if len(match) != 2 {
-		return "", fmt.Errorf("parsing Claude Code version from %q", redact(trimOutput(output), credential))
+		return "", fmt.Errorf("parsing Claude Code ACP version from %q", acp.TrimOutput(output))
 	}
 	return string(match[1]), nil
 }
 
-// Run executes exactly one headless turn. A Launch that carries a SessionID
-// resumes that session; one that does not starts a new one. The session id is
-// returned in every outcome — including failures — so a caller can always
-// resume rather than silently starting a second conversation.
-func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.Emit) (harness.Result, error) {
-	if err := harness.ValidateReasoningEffort(HarnessName, launch.ReasoningEffort); err != nil {
-		return harness.Result{}, err
+// ProbeHostAuth refreshes the host-managed authentication state without making
+// a model call.
+func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
+	if !a.cfg.AllowHostAuth {
+		return hostAuthDisabled
 	}
-	var result harness.Result
-	if err := a.ensureHome(); err != nil {
+	sig := hostAuthFileSignature(a.cfg.Home)
+	a.hostAuthMu.Lock()
+	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
+		cached := a.hostAuthCacheState
+		a.hostAuthMu.Unlock()
+		return cached
+	}
+	a.hostAuthMu.Unlock()
+
+	state, definitive := "", false
+	if err := a.ensureHome(a.cfg.Home); err == nil {
+		probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
+		if err := a.ensureHome(probeHome); err == nil {
+			env := a.baseEnv(a.cfg.Home)
+			if procHandle, err := a.startServer(ctx, probeHome, env); err == nil {
+				func() {
+					defer func() { _ = procHandle.Stop() }()
+					if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil); err == nil {
+						state, definitive = a.probeHostAuth(ctx, procHandle.Conn, env)
+					}
+				}()
+			}
+		}
+	}
+
+	if definitive && ctx.Err() == nil {
+		a.hostAuthMu.Lock()
+		prevSig := a.hostAuthCacheSig
+		a.hostAuthCacheState = state
+		a.hostAuthCacheSig = sig
+		a.hostAuthCacheAt = time.Now()
+		if state != hostAuthReady || sig != prevSig {
+			a.hostAuthCacheModels = nil
+			a.hostAuthCacheModelsSig = ""
+			a.hostAuthCacheModelsAt = time.Time{}
+		}
+		a.hostAuthMu.Unlock()
+		return state
+	}
+	a.hostAuthMu.Lock()
+	cached := ""
+	if a.hostAuthCacheSig == sig {
+		cached = a.hostAuthCacheState
+	} else {
+		a.hostAuthCacheState = ""
+		a.hostAuthCacheSig = ""
+		a.hostAuthCacheAt = time.Time{}
+	}
+	a.hostAuthMu.Unlock()
+	if cached != "" {
+		return cached
+	}
+	return hostAuthLoginRequired
+}
+
+// ProbeModels returns the normalized model families available from Claude Code ACP.
+func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
+	sig := hostAuthFileSignature(a.cfg.Home)
+	a.hostAuthMu.Lock()
+	if a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && len(a.hostAuthCacheModels) > 0 {
+		cached := harness.CloneModels(a.hostAuthCacheModels)
+		a.hostAuthMu.Unlock()
+		return cached, nil
+	}
+	a.hostAuthMu.Unlock()
+
+	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
+	if err := a.ensureHome(probeHome); err != nil {
+		return nil, err
+	}
+	homeForProbe := probeHome
+	if a.cfg.AllowHostAuth {
+		if err := a.ensureHome(a.cfg.Home); err == nil {
+			homeForProbe = a.cfg.Home
+		}
+	}
+	env := a.baseEnv(homeForProbe)
+	procHandle, err := a.startServer(ctx, probeHome, env)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = procHandle.Stop() }()
+	if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil); err != nil {
+		return nil, err
+	}
+	models := a.probeModelsFromConn(ctx, procHandle.Conn, probeHome)
+	if len(models) == 0 {
+		return nil, errors.New("claude ACP model probe returned no models")
+	}
+	if ctx.Err() == nil && hostAuthFileSignature(a.cfg.Home) == sig {
+		a.hostAuthMu.Lock()
+		if hostAuthFileSignature(a.cfg.Home) == sig {
+			a.hostAuthCacheModels = harness.CloneModels(models)
+			a.hostAuthCacheModelsSig = sig
+			a.hostAuthCacheModelsAt = time.Now()
+		}
+		a.hostAuthMu.Unlock()
+	}
+	return models, nil
+}
+
+func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []string) (string, bool) {
+	state, definitive, err := acp.ProbeAuthStatus(ctx, conn)
+	if definitive {
+		if state == acp.AuthStateAuthenticated {
+			return hostAuthReady, true
+		}
+		return hostAuthLoginRequired, true
+	}
+	if acp.IsRPCMethodNotFound(err) {
+		cliBin := a.resolveClaudeCLIBinary()
+		if cliBin == "" {
+			return "", false
+		}
+		cmd := exec.CommandContext(ctx, cliBin, "auth", "status", "--json") //nolint:gosec // operator-configured binary
+		cmd.Env = env
+		out, cliErr := cmd.CombinedOutput()
+		var parsed struct {
+			LoggedIn bool `json:"loggedIn"`
+		}
+		if json.Unmarshal(out, &parsed) == nil {
+			if parsed.LoggedIn {
+				return hostAuthReady, true
+			}
+			return hostAuthLoginRequired, true
+		}
+		if cliErr != nil && isAuthOutput(out) {
+			return hostAuthLoginRequired, true
+		}
+	}
+	return "", false
+}
+
+func (a *Adapter) probeModelsFromConn(ctx context.Context, conn *acp.Conn, cwd string) []harness.Model {
+	meta := sessionMeta(PermissionAcceptEdits, nil)
+	raw, err := acp.ProbeSessionOptions(ctx, conn, cwd, meta)
+	if err != nil {
+		return nil
+	}
+	return parseClaudeModels(raw)
+}
+
+// Run executes one ACP turn (`session/new` or `session/resume`/`session/load`
+// followed by `session/prompt`).
+func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.Emit) (result harness.Result, err error) {
+	if err := harness.ValidateReasoningEffort(HarnessName, launch.ReasoningEffort); err != nil {
+		return result, err
+	}
+	if err := a.ensureHome(a.cfg.Home); err != nil {
 		return result, err
 	}
 	if err := validateLaunch(launch); err != nil {
 		return result, err
 	}
-	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
 	if err := a.validateWorkdir(launch.Workdir); err != nil {
 		return result, err
 	}
@@ -303,194 +439,223 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err != nil {
 		return result, err
 	}
-	credential, err := credentialFor(launch)
+
+	prep, blocker, err := a.prepareLaunchCredential(launch)
 	if err != nil {
+		return result, err
+	}
+	if blocker != "" {
 		if emit != nil {
-			_ = emit(harness.Event{Type: "auth_failure", Message: "Claude Code authentication is not usable"})
+			_ = emit(harness.Event{Type: "auth_failure", SessionID: launch.SessionID, Message: blocker})
 		}
-		return harness.Result{
-			Phase:     "needs_input",
-			SessionID: launch.SessionID,
-			Blocker:   "Claude Code authentication is not usable: " + err.Error(),
-		}, nil
-	}
-
-	// The permission server exists only when there is somebody to ask AND the
-	// effective mode still has something to ask about. Under bypassPermissions
-	// nothing ever prompts, so hosting one would be a port and a secret for a
-	// question that is never asked.
-	var permissions *permissionServer
-	if launch.Permissions != nil && mode != PermissionBypass {
-		permissions, err = startPermissionServer(launch.Permissions, launch.AttemptID)
-		if err != nil {
-			return result, err
+		phase := "needs_input"
+		if launch.Credential.Kind == harness.CredentialClaudeHost && !a.cfg.AllowHostAuth {
+			phase = "failed"
 		}
-		defer func() { _ = permissions.Close() }()
+		return harness.Result{Phase: phase, SessionID: launch.SessionID, Blocker: blocker}, nil
 	}
-	mcpConfig, err := writeMCPConfig(a.cfg.Home, permissions, attachable(launch.Credential.MCPServers))
+	if len(prep.secrets) > 0 {
+		emit = acp.RedactingEmit(emit, prep.secrets)
+		launch.Permissions = acp.RedactingPermissionAsker(launch.Permissions, prep.secrets)
+		defer func() { result, err = acp.RedactResult(result, err, prep.secrets) }()
+	}
+
+	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
+
+	attachedMCP := attachable(launch.Credential.MCPServers)
+	mcpServers, err := acp.EncodeMCPServers(attachedMCP)
 	if err != nil {
-		return result, credential.redactError(err)
+		return result, err
 	}
-	if mcpConfig != "" {
-		// The document holds the permission secret and every remote bearer;
-		// it lives exactly as long as the launch it was written for.
-		defer func() { _ = os.Remove(mcpConfig) }()
+	configuredTools := a.cfg.AllowedTools
+	if mode == PermissionDefault {
+		configuredTools = nil
 	}
+	allowedTools := buildAllowedTools(configuredTools, attachedMCP)
 
-	cmd := exec.Command(a.cfg.Binary, a.args(launch, permissions, mcpConfig)...) //nolint:gosec // the binary is operator-configured enrollment, never request data
-	cmd.Env = a.childEnv(credential)
-	cmd.Dir = launch.Workdir
-	proc.Configure(cmd)
-
-	stdout, err := cmd.StdoutPipe()
+	env := append(a.baseEnv(prep.home), prep.env...)
+	procHandle, err := a.startServer(ctx, launch.Workdir, env)
 	if err != nil {
-		return result, fmt.Errorf("opening Claude Code stdout: %w", err)
-	}
-	stderr := &limitedBuffer{limit: 32 << 10}
-	cmd.Stderr = stderr
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return result, fmt.Errorf("opening Claude Code stdin: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		return result, fmt.Errorf("starting Claude Code: %w", err)
-	}
-
-	// The instructions go over stdin as the prompt, never as an argv element
-	// and never through a shell: a prompt is caller-influenced text and must
-	// not be able to become part of a command line.
-	writeErr := writePrompt(stdin, promptPreamble+launch.Instructions)
-
-	state := &runState{emit: emit, sessionID: launch.SessionID, credential: credential}
-	parseErr := a.consume(ctx, stdout, state, cmd)
-
-	// Wait only after the stream has been drained: cmd.Wait closes the stdout
-	// pipe as soon as the process exits, and a reader still draining buffered
-	// records would then fail with "file already closed".
-	waited := make(chan error, 1)
-	go func() { waited <- cmd.Wait() }()
-	stopErr := stopProcess(cmd, waited)
-	if ctx.Err() != nil {
-		return harness.Result{Phase: "cancelled", SessionID: state.sessionID}, nil
-	}
-	if writeErr != nil && state.result == nil {
-		return failed(state, fmt.Errorf("writing the Claude Code prompt: %w", writeErr)), nil
-	}
-	if parseErr != nil {
-		return failed(state, parseErr), nil
-	}
-	if state.result == nil {
-		detail := redact(strings.TrimSpace(stderr.String()), credential)
-		if detail == "" {
-			detail = "no result record was produced"
+		if ctx.Err() != nil {
+			return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
 		}
-		return failed(state, errors.New("the Claude Code process exited without a result: "+detail)), errors.Join(stopErr)
+		return result, err
 	}
-	return state.terminalResult(), nil
-}
+	defer func() {
+		stopErr := procHandle.Stop()
+		if stopErr != nil && err != nil {
+			err = errors.Join(err, stopErr)
+		}
+		if ctx.Err() != nil && err == nil {
+			result.Phase = "cancelled"
+		}
+	}()
 
-// args builds the headless command line. See the package comment for what each
-// flag is protecting against; the ordering is stable so contract tests can pin
-// it. mcpConfig is the document writeMCPConfig wrote, or "" when the launch has
-// no MCP server at all.
-func (a *Adapter) args(launch harness.Launch, permissions *permissionServer, mcpConfig string) []string {
-	mode, _ := a.effectivePermissionMode(launch)
-	args := []string{
-		"--print",
-		"--output-format", "stream-json",
-		"--verbose",
-		"--permission-mode", string(mode),
+	state := &acp.RunState{
+		ShortName:    "claude",
+		DisplayName:  "Claude Code",
+		MsgIDPrefix:  "claude",
+		HostAuthHint: "Claude Code host login expired or missing; run `railgrid-agent harness login claude` on this edge",
+		Emit:         emit,
+		SessionID:    launch.SessionID,
+		AttemptID:    launch.AttemptID,
+		Permissions:  launch.Permissions,
+		MCPPolicy:    acp.NewMCPToolPolicy(attachedMCP),
+		Ctx:          ctx,
+		Conn:         procHandle.Conn,
+		HostAuth:     launch.Credential.Kind == harness.CredentialClaudeHost,
 	}
-	if permissions == nil {
-		// Nothing may prompt: the mode decides what is pre-approved, and "none"
-		// means a request that would still have prompted is denied outright
-		// rather than parked.
-		args = append(args, "--permission-prompts", "none")
-	} else {
-		// Somebody can be asked, so ask: "host" routes anything the mode does
-		// not pre-approve to the permission prompt tool instead of denying it.
-		// The mode still decides everything else — this widens nothing.
-		args = append(args,
-			"--permission-prompts", "host",
-			"--permission-prompt-tool", permissionToolRef,
-		)
+	if state.MCPPolicy != nil {
+		procHandle.Conn.SetPermissionAutoApprover(state.IsAutoApprovedPermission)
 	}
-	if mcpConfig == "" {
-		// Every project-controlled execution path off.
-		args = append(args, "--safe-mode", "--strict-mcp-config")
-	} else {
-		// --safe-mode is NOT passed here, and it is not an oversight.
-		// Measured against 2.1.281: --safe-mode disables MCP servers including
-		// ones given with --mcp-config, so neither the permission prompt tool
-		// nor a remote server the identity brought would be found, and a launch
-		// that needs either would fail outright or run without it. That holds
-		// whichever of the two put a server in the document. The flags that
-		// remain were measured to still cover the execution paths that matter:
-		// with --setting-sources "" a project .claude/settings.json hook does
-		// not run, and with --strict-mcp-config a project .mcp.json server is
-		// not started. What --safe-mode ALSO removed and these do not is
-		// project-supplied PROMPT text — ./CLAUDE.md and .claude/agents — which
-		// the model now reads. That is text, not code: it can steer the model,
-		// but with a permission server every action it steers the model into
-		// that the mode does not pre-approve stops at a human, and without one
-		// it is denied as before. The remote servers' tools are the exception,
-		// pre-approved below, which is why they are only ever servers the
-		// identity brought and never ones a project names.
-		//
-		// --strict-mcp-config still applies and now carries more weight: it is
-		// what keeps the document's servers the ONLY ones the child can reach,
-		// rather than some of however many a project asked for.
-		args = append(args, "--mcp-config", mcpConfig, "--strict-mcp-config")
+
+	initResp, callErr := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), state.Handle)
+	if callErr != nil {
+		if ctx.Err() != nil {
+			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
+		}
+		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		return state.ErrorResult(detailed), detailed
 	}
-	args = append(args,
-		"--disable-slash-commands",
-		"--no-chrome",
-		// An empty source list means "load no user, project or local settings
-		// file". The flag and its three accepted values are documented; that an
-		// EMPTY value is accepted has not been verified against a real binary,
-		// because doing so needs a live invocation. If a Claude Code release
-		// ever rejects it, every turn fails immediately and visibly rather than
-		// silently loading settings — which is the safe direction for a flag
-		// whose job is to remove a project-controlled input.
-		"--setting-sources", "",
-	)
-	if launch.SessionID != "" {
-		args = append(args, "--resume", launch.SessionID)
-	} else if launch.AttemptID != "" && isUUID(launch.AttemptID) {
-		// A caller whose attempt id is already a UUID gets a session id it
-		// chose; otherwise Claude Code mints one and we learn it from the
-		// stream's init record.
-		args = append(args, "--session-id", launch.AttemptID)
+	caps := acp.ParseCapabilities(initResp.Result)
+
+	sessionResp, callErr := acp.OpenSession(ctx, procHandle.Conn, caps, acp.OpenSessionParams{
+		SessionID:  launch.SessionID,
+		Cwd:        launch.Workdir,
+		MCPServers: mcpServers,
+		Meta:       sessionMeta(mode, allowedTools),
+	}, state.Handle)
+	if callErr != nil {
+		if ctx.Err() != nil {
+			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
+		}
+		if acp.NeedsInput(callErr) {
+			return acp.NeedsInputResult(state, callErr), nil
+		}
+		if acp.IsAuthRPCError(callErr) {
+			return state.AuthResult(callErr), nil
+		}
+		if launch.SessionID != "" && acp.IsMissingSessionError(callErr) {
+			return state.MissingSessionResult(callErr), nil
+		}
+		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		return state.ErrorResult(detailed), detailed
 	}
+
+	responseSessionID := acp.ExtractSessionID(sessionResp.Result)
+	if launch.SessionID != "" && responseSessionID == "" {
+		responseSessionID = launch.SessionID
+	}
+	if responseSessionID == "" {
+		return state.ErrorResult(errors.New("claude ACP session response did not include a sessionId")), nil
+	}
+	if state.SessionID != "" && state.SessionID != responseSessionID {
+		return state.ErrorResult(fmt.Errorf("claude ACP session response referenced foreign session %q", responseSessionID)), nil
+	}
+	state.SessionID = responseSessionID
+
+	if err := state.EmitEvent(harness.Event{
+		Type:      "session",
+		SessionID: state.SessionID,
+		Message:   "Claude Code session ready",
+		Data:      acp.JSONSystemInitPayload(),
+	}); err != nil {
+		return result, err
+	}
+
+	setConfigOption := func(configID, value string) (json.RawMessage, harness.Result, bool, error) {
+		resp, callErr := acp.SetConfigOption(ctx, procHandle.Conn, state.SessionID, configID, value, state.Handle)
+		if callErr == nil {
+			return resp.Result, harness.Result{}, false, nil
+		}
+		if ctx.Err() != nil {
+			return nil, harness.Result{Phase: "cancelled", SessionID: state.SessionID}, true, nil
+		}
+		if acp.NeedsInput(callErr) {
+			return nil, acp.NeedsInputResult(state, callErr), true, nil
+		}
+		if acp.IsAuthRPCError(callErr) {
+			return nil, state.AuthResult(callErr), true, nil
+		}
+		if configID == "mode" && acp.IsRPCMethodNotFound(callErr) {
+			if _, modeErr := procHandle.Conn.Call(ctx, "session/set_mode", map[string]any{"sessionId": state.SessionID, "modeId": value}, state.Handle); modeErr == nil || acp.IsRPCMethodNotFound(modeErr) {
+				return nil, harness.Result{}, false, nil
+			} else if ctx.Err() != nil {
+				return nil, harness.Result{Phase: "cancelled", SessionID: state.SessionID}, true, nil
+			} else if acp.IsAuthRPCError(modeErr) {
+				return nil, state.AuthResult(modeErr), true, nil
+			} else {
+				detailed := acp.WithStderr(modeErr, procHandle.Stderr)
+				return nil, state.ErrorResult(detailed), true, detailed
+			}
+		}
+		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		return nil, state.ErrorResult(detailed), true, detailed
+	}
+
+	// Always set the explicit permission mode so Claude never remains on its
+	// default "auto" mode when the edge requested acceptEdits or bypassPermissions.
+	configOptionsRaw := sessionResp.Result
+	if respRaw, res, stop, err := setConfigOption("mode", string(mode)); stop {
+		return res, err
+	} else if len(acp.ExtractConfigOptions(respRaw)) > 0 {
+		configOptionsRaw = respRaw
+	}
+
 	if model := a.model(launch); model != "" {
-		args = append(args, "--model", model)
-	}
-	// One flag per pattern: a pattern may contain spaces ("Bash(git *)"), and
-	// each argv element is passed through unchanged. Under default mode, the
-	// caller asked to prompt for every tool call, so edge-level pre-approvals
-	// are omitted.
-	if mode != PermissionDefault {
-		for _, tool := range a.cfg.AllowedTools {
-			if tool = strings.TrimSpace(tool); tool != "" {
-				args = append(args, "--allowedTools", tool)
-			}
+		if respRaw, res, stop, err := setConfigOption("model", model); stop {
+			return res, err
+		} else if len(acp.ExtractConfigOptions(respRaw)) > 0 {
+			configOptionsRaw = respRaw
 		}
 	}
-	// Only when the document exists: a pattern for a server the child was
-	// never given is harmless, but it would be a line in the contract that
-	// describes nothing.
-	if mcpConfig != "" {
-		for _, server := range launch.Credential.MCPServers {
-			if server.Name == droppedMCPServerName {
-				continue
-			}
-			for _, pattern := range remoteToolPatterns(server) {
-				args = append(args, "--allowedTools", pattern)
-			}
+
+	if effort := strings.TrimSpace(launch.ReasoningEffort); effort != "" {
+		effortOptionID, err := validateEffortOption(configOptionsRaw, effort)
+		if err != nil {
+			return state.ErrorResult(err), err
+		}
+		if _, res, stop, err := setConfigOption(effortOptionID, effort); stop {
+			return res, err
 		}
 	}
-	return args
+
+	promptParams := map[string]any{
+		"sessionId": state.SessionID,
+		"prompt": []map[string]any{{
+			"type": "text",
+			"text": acp.ClarificationPreamble + launch.Instructions,
+		}},
+	}
+	promptResp, callErr := procHandle.Conn.PromptWithExtSteer(
+		ctx,
+		promptParams,
+		launch.Steer,
+		acp.SteerExtMethod,
+		func(instructions string) map[string]any {
+			return acp.ExtSteerParams(state.SessionID, instructions)
+		},
+		state.OnSteerAccepted,
+		state.Handle,
+		func() {
+			_ = procHandle.Conn.Notify("session/cancel", map[string]any{"sessionId": state.SessionID})
+		},
+	)
+	if callErr != nil {
+		if ctx.Err() != nil {
+			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
+		}
+		if acp.NeedsInput(callErr) {
+			return acp.NeedsInputResult(state, callErr), nil
+		}
+		if acp.IsAuthRPCError(callErr) {
+			return state.AuthResult(callErr), nil
+		}
+		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		return state.ErrorResult(detailed), detailed
+	}
+
+	return state.CompletePrompt(promptResp.Result)
 }
 
 func (a *Adapter) model(launch harness.Launch) string {
@@ -500,57 +665,134 @@ func (a *Adapter) model(launch harness.Launch) string {
 	return strings.TrimSpace(a.cfg.Model)
 }
 
-// consume reads the stream-json output until the process ends, the stream is
-// exhausted, or the context is cancelled. Cancellation kills the whole process
-// group: Claude Code starts compilers, test runners and git.
-func (a *Adapter) consume(ctx context.Context, stdout io.Reader, state *runState, cmd *exec.Cmd) error {
-	done := make(chan error, 1)
-	go func() { done <- state.consume(stdout) }()
+func (a *Adapter) startServer(ctx context.Context, workdir string, env []string) (*acp.Process, error) {
+	return acp.StartProcess(ctx, acp.ProcessSpec{
+		Label:       "claude ACP",
+		Binary:      a.cfg.Binary,
+		Env:         env,
+		Workdir:     workdir,
+		StopGrace:   processStopGrace,
+		StopTimeout: processStopTimeout,
+	})
+}
 
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		// Killing the group ends the stream; the reader then reaches EOF and
-		// the caller's Wait reaps the process.
-		_ = proc.KillGroup(cmd)
-		select {
-		case <-done:
-		case <-time.After(processStopTimeout):
+func clientCapabilities() map[string]any {
+	return map[string]any{
+		"elicitation": map[string]any{
+			"form": map[string]any{},
+		},
+		"subagents": map[string]any{},
+	}
+}
+
+func sessionMeta(mode PermissionMode, allowedTools []string) map[string]any {
+	opts := map[string]any{
+		// Block repo-controlled .claude/settings.json hooks, skills, and rules.
+		"settingSources":                  []string{},
+		"permissionMode":                  string(mode),
+		"allowDangerouslySkipPermissions": mode == PermissionBypass,
+		"extraArgs": map[string]any{
+			"strict-mcp-config":      nil,
+			"disable-slash-commands": nil,
+			"no-chrome":              nil,
+		},
+	}
+	if len(allowedTools) > 0 {
+		opts["allowedTools"] = allowedTools
+	}
+	return map[string]any{
+		"claudeCode": map[string]any{
+			"options": opts,
+		},
+	}
+}
+
+func attachable(servers []harness.MCPServer) []harness.MCPServer {
+	out := make([]harness.MCPServer, 0, len(servers))
+	for _, server := range servers {
+		if server.Name == droppedMCPServerName {
+			log.Printf("claude: remote MCP server %q is left out of the launch: Claude Code reserves the name and would not load it", server.Name)
+			continue
 		}
-		return nil
+		out = append(out, server)
 	}
+	return out
 }
 
-func stopProcess(cmd *exec.Cmd, waited <-chan error) error {
-	select {
-	case err := <-waited:
-		return err
-	case <-time.After(processStopGrace):
+func buildAllowedTools(configured []string, remote []harness.MCPServer) []string {
+	var out []string
+	for _, tool := range configured {
+		if trimmed := strings.TrimSpace(tool); trimmed != "" {
+			out = append(out, trimmed)
+		}
 	}
-	killErr := proc.KillGroup(cmd)
-	select {
-	case <-waited:
-		return killErr
-	case <-time.After(processStopTimeout):
-		return errors.Join(killErr, errors.New("timed out stopping the Claude Code process"))
+	for _, server := range remote {
+		if len(server.AllowedTools) == 0 {
+			out = append(out, "mcp__"+server.Name)
+			continue
+		}
+		for _, tool := range server.AllowedTools {
+			if trimmed := strings.TrimSpace(tool); trimmed != "" {
+				out = append(out, "mcp__"+server.Name+"__"+trimmed)
+			}
+		}
 	}
+	return out
 }
 
-func writePrompt(stdin io.WriteCloser, prompt string) error {
-	_, writeErr := io.WriteString(stdin, prompt)
-	closeErr := stdin.Close()
-	return errors.Join(writeErr, closeErr)
+func (a *Adapter) resolveClaudeCLIBinary() string {
+	if cli := strings.TrimSpace(a.cfg.CLIBinary); cli != "" {
+		return cli
+	}
+	if a.cfg.Binary != "" {
+		sibling := filepath.Join(filepath.Dir(a.cfg.Binary), "claude")
+		if info, err := os.Stat(sibling); err == nil && !info.IsDir() {
+			return sibling
+		}
+	}
+	if resolved := harness.ResolveBinary("claude"); resolved != "claude" {
+		return resolved
+	}
+	if p, err := exec.LookPath("claude"); err == nil {
+		return p
+	}
+	return ""
 }
 
-// ensureHome creates and validates the runner-owned CLAUDE_CONFIG_DIR. The
-// rules mirror the Codex adapter's worker home: absolute, not a symlink, 0700,
-// and free of anything that would load project-controlled code.
-func (a *Adapter) ensureHome() error {
+func validateEffortOption(raw json.RawMessage, effort string) (string, error) {
+	opts := acp.ExtractConfigOptions(raw)
+	effortOpt, found := acp.FindConfigOption(opts, "effort", "thought_level")
+	if !found {
+		return "effort", nil
+	}
+	optionID := effortOpt.ID
+	if optionID == "" {
+		optionID = "effort"
+	}
+	if len(effortOpt.Options) == 0 {
+		return optionID, nil
+	}
+	supported := make([]string, 0, len(effortOpt.Options))
+	for _, o := range effortOpt.Options {
+		if o.Value == effort {
+			return optionID, nil
+		}
+		if o.Value != "default" && o.Value != "" {
+			supported = append(supported, o.Value)
+		}
+	}
+	if len(supported) == 0 || slices.Contains(supported, effort) {
+		return optionID, nil
+	}
+	return optionID, fmt.Errorf("claude reasoningEffort %q is not supported (supported: %s)", effort, strings.Join(supported, ", "))
+}
+
+// ensureHome creates and validates a runner-owned CLAUDE_CONFIG_DIR.
+func (a *Adapter) ensureHome(home string) error {
 	if err := a.cfg.Environment.ValidateForWorktreeRoot(a.cfg.WorktreeRoot); err != nil {
 		return err
 	}
-	home := strings.TrimSpace(a.cfg.Home)
+	home = strings.TrimSpace(home)
 	if home == "" {
 		return errors.New("claude runner home is required and must be dedicated to the worker")
 	}
@@ -586,14 +828,6 @@ func (a *Adapter) ensureHome() error {
 	return nil
 }
 
-// builtinPluginBookkeepingOnly reports whether a home's plugins directory holds
-// nothing but the state Claude Code writes for its own built-in plugins during
-// a session: plugins/store/<name>_builtin-<hash>.json, regular files only, each
-// a small flat JSON object of scalar values (observed: a usage-queue marker).
-// No installed or marketplace plugin can live there, so the home stays
-// dedicated to the runner; anything else under plugins (a cache, a
-// marketplace, a symlink, another file, or a store file shaped like a manifest
-// with nested hooks, commands or servers) is still refused by the caller.
 func builtinPluginBookkeepingOnly(dir string) bool {
 	top, err := os.ReadDir(dir)
 	if err != nil {
@@ -621,13 +855,8 @@ func builtinPluginBookkeepingOnly(dir string) bool {
 
 var builtinPluginStatePattern = regexp.MustCompile(`^[a-z0-9-]+_builtin-[0-9a-f]+\.json$`) //nolint:gochecknoglobals // immutable worker-home policy
 
-// maxBuiltinPluginStateBytes bounds a built-in bookkeeping file; the real ones
-// are under a hundred bytes.
 const maxBuiltinPluginStateBytes = 64 << 10
 
-// flatScalarJSONFile reports whether path holds a bounded JSON object whose
-// values are all strings, numbers, booleans or null — the bookkeeping shape —
-// rather than anything nested that could describe plugin behaviour.
 func flatScalarJSONFile(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -656,9 +885,6 @@ func flatScalarJSONFile(path string) bool {
 	return true
 }
 
-// validateWorkdir requires the launch directory to be a managed task checkout
-// under WorktreeRoot when a root is configured. Library callers that leave the
-// root empty opt out, exactly as the Codex adapter allows.
 func (a *Adapter) validateWorkdir(workdir string) error {
 	if strings.TrimSpace(a.cfg.WorktreeRoot) == "" {
 		return nil
@@ -675,12 +901,13 @@ func (a *Adapter) validateWorkdir(workdir string) error {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return errWorkdirRejected
 	}
-	// <root>/<taskID>/<attemptID>, the shape the runner's workspace builds.
-	if len(strings.FieldsFunc(rel, func(r rune) bool { return r == filepath.Separator })) != 2 {
+	parts := strings.FieldsFunc(rel, func(r rune) bool { return r == filepath.Separator })
+	validLayout := len(parts) == 2 || (len(parts) == 3 && parts[0] == ".environments" && isSHA256Hex(parts[1]))
+	if !validLayout {
 		return errWorkdirRejected
 	}
 	current := root
-	for _, part := range strings.FieldsFunc(rel, func(r rune) bool { return r == filepath.Separator }) {
+	for _, part := range parts {
 		current = filepath.Join(current, part)
 		info, lerr := os.Lstat(current)
 		if lerr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
@@ -688,6 +915,19 @@ func (a *Adapter) validateWorkdir(workdir string) error {
 		}
 	}
 	return nil
+}
+
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 var errWorkdirRejected = errors.New("claude launch workdir is not a managed task checkout")
@@ -702,45 +942,25 @@ func validateLaunch(launch harness.Launch) error {
 	return nil
 }
 
-func isUUID(value string) bool {
-	if len(value) != 36 {
-		return false
+func isAuthOutput(out []byte) bool {
+	msg := strings.ToLower(string(out))
+	return strings.Contains(msg, "auth") || strings.Contains(msg, "sign in") || strings.Contains(msg, "login") || strings.Contains(msg, "not logged in")
+}
+
+func hostAuthFileSignature(home string) string {
+	paths := []string{
+		filepath.Join(home, ".credentials.json"),
+		filepath.Join(home, "credentials.json"),
+		filepath.Join(home, ".claude.json"),
 	}
-	for i, r := range value {
-		switch i {
-		case 8, 13, 18, 23:
-			if r != '-' {
-				return false
-			}
-		default:
-			isHex := (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
-			if !isHex {
-				return false
-			}
+	var b strings.Builder
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			b.WriteString("0;")
+			continue
 		}
+		fmt.Fprintf(&b, "1:%d:%d;", info.Size(), info.ModTime().UnixNano())
 	}
-	return true
-}
-
-type limitedBuffer struct {
-	buf   strings.Builder
-	limit int
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	remaining := b.limit - b.buf.Len()
-	if remaining > 0 {
-		b.buf.Write(p[:min(len(p), remaining)])
-	}
-	return len(p), nil
-}
-
-func (b *limitedBuffer) String() string { return b.buf.String() }
-
-func trimOutput(data []byte) string {
-	text := strings.TrimSpace(string(data))
-	if len(text) > 512 {
-		return text[:512]
-	}
-	return text
+	return b.String()
 }

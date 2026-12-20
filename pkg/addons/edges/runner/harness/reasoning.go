@@ -24,8 +24,7 @@ import (
 var effortPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 // ValidateReasoningEffort validates the transport value. Model-specific support
-// is checked against the installed Codex app-server catalog before a turn starts,
-// and Antigravity accepts its five documented thinking levels.
+// is checked against the installed harness catalog before a turn starts.
 func ValidateReasoningEffort(name, effort string) error {
 	if effort == "" {
 		return nil
@@ -36,14 +35,21 @@ func ValidateReasoningEffort(name, effort string) error {
 			return fmt.Errorf("reasoningEffort must be a lowercase Codex effort name of at most 32 characters")
 		}
 		return nil
-	case "antigravity":
+	case "claude-code", "claude":
 		switch effort {
 		case "low", "medium", "high", "xhigh", "max":
 			return nil
 		default:
-			return fmt.Errorf("reasoningEffort %q is not supported by Antigravity (use low, medium, high, xhigh, or max)", effort)
+			return fmt.Errorf("reasoningEffort %q is not supported by Claude Code (use low, medium, high, xhigh, or max)", effort)
+		}
+	case "antigravity":
+		switch effort {
+		case "minimal", "low", "medium", "high", "xhigh", "max":
+			return nil
+		default:
+			return fmt.Errorf("reasoningEffort %q is not supported by Antigravity (use minimal, low, medium, high, xhigh, or max)", effort)
 		}
 	default:
-		return fmt.Errorf("reasoningEffort is supported only by Codex and Antigravity; harness %q does not support it", name)
+		return fmt.Errorf("reasoningEffort is supported only by Codex, Claude Code, and Antigravity; harness %q does not support it", name)
 	}
 }

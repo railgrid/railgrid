@@ -1,0 +1,1606 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package acp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+)
+
+const maxTrackedSubagents = 256
+
+// SubagentDeltaInterval throttles streamed subagent text updates.
+var SubagentDeltaInterval = 250 * time.Millisecond
+
+// Subagent tracks one child subagent session/tool call for normalized progress events.
+type Subagent struct {
+	ID               string
+	ParentSubagentID string
+	CallID           string
+	ConversationID   string
+	AliasID          string
+	Role             string
+	AgentType        string
+	Model            string
+	Prompt           string
+	StartedAt        time.Time
+	Closed           bool
+	EverActive       bool
+	ClosedAction     string
+	ClosedText       string
+	ToolNames             map[string]string
+	ToolOutputs           map[string]*strings.Builder
+	PendingText           strings.Builder
+	PendingDirty          bool
+	LastDeltaEmit         time.Time
+	ActiveMsgID           string
+	MsgSeq                int
+	PendingReasoning      strings.Builder
+	PendingReasoningDirty bool
+	LastReasoningEmit     time.Time
+	ActiveReasoningID     string
+	ReasoningSeq          int
+}
+
+// ToolCallUpdate holds parsed fields of an ACP tool_call / tool_call_update event.
+type ToolCallUpdate struct {
+	Kind      string
+	ID        string
+	Name      string
+	ToolKind  string
+	Status    string
+	RawInput  json.RawMessage
+	RawOutput json.RawMessage
+	Content   json.RawMessage
+	Output    string
+	Meta      map[string]any
+}
+
+// UsageCounts holds token usage reported over ACP.
+type UsageCounts struct {
+	InputTokens  int64 `json:"input_tokens,omitempty"`
+	OutputTokens int64 `json:"output_tokens,omitempty"`
+}
+
+// RunState translates ACP session/update, permission, and elicitation traffic
+// into Railgrid's bounded harness.Event stream.
+type RunState struct {
+	// ShortName identifies the harness in error messages (e.g. "antigravity", "claude", "codex").
+	ShortName string
+	// DisplayName is used in user-facing messages (e.g. "Antigravity", "Claude Code", "Codex").
+	DisplayName string
+	// MsgIDPrefix prefixes synthetic message IDs (e.g. "agy", "claude", "codex").
+	MsgIDPrefix string
+	// HostAuthHint is shown on auth_failure when HostAuth is true.
+	HostAuthHint string
+
+	Emit        harness.Emit
+	SessionID   string
+	AttemptID   string
+	Permissions harness.PermissionAsker
+	MCPPolicy   *MCPToolPolicy
+	Ctx         context.Context
+	Conn        *Conn
+	HostAuth    bool
+
+	// Optional provider hooks for harness-specific subagent correlation.
+	OnToolCall    func(s *RunState, tc ToolCallUpdate) (handled bool, err error)
+	OnChildUpdate func(s *RunState, sub *Subagent, update json.RawMessage) error
+
+	Text                 strings.Builder
+	PendingText          strings.Builder
+	MsgSeq               int
+	ActiveMsgID          string
+	ReasoningSeq         int
+	ActiveReasoningID    string
+	Usage                UsageCounts
+	ToolNames            map[string]string
+	ToolOutputs          map[string]*strings.Builder
+	ManageSubagentInputs map[string]json.RawMessage
+	Subagents            map[string]*Subagent
+	SubagentOrder        []string
+	SubagentByConv       map[string]string
+}
+
+func (s *RunState) shortName() string {
+	if s.ShortName != "" {
+		return s.ShortName
+	}
+	return "acp"
+}
+
+func (s *RunState) displayName() string {
+	if s.DisplayName != "" {
+		return s.DisplayName
+	}
+	return "Agent"
+}
+
+func (s *RunState) msgPrefix() string {
+	if s.MsgIDPrefix != "" {
+		return s.MsgIDPrefix
+	}
+	return "acp"
+}
+
+// Handle routes one server-initiated ACP JSON-RPC request or notification.
+func (s *RunState) Handle(msg WireMessage) error {
+	if msg.Method == "" {
+		return nil
+	}
+	switch msg.Method {
+	case "session/request_permission":
+		return s.handlePermissionRequest(msg)
+	case "elicitation/create", "session/request_input":
+		return s.handleClarificationRequest(msg)
+	case "session/update":
+		return s.HandleSessionUpdate(msg.Params)
+	default:
+		if HasID(msg.ID) && s.Conn != nil {
+			_ = s.Conn.RespondError(msg.ID, -32601, fmt.Sprintf("method %q is not supported by this ACP client", msg.Method))
+		}
+		return nil
+	}
+}
+
+// HandleSessionUpdate processes an ACP session/update notification payload.
+func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
+	var params struct {
+		SessionID string          `json:"sessionId"`
+		Update    json.RawMessage `json:"update"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return nil
+	}
+	if params.SessionID != "" && s.SessionID != "" && params.SessionID != s.SessionID {
+		sub, knownChild, err := s.ResolveChildSession(params.SessionID, params.Update)
+		if err != nil {
+			return err
+		}
+		if !knownChild {
+			return fmt.Errorf("%s ACP update referenced foreign session %q", s.shortName(), params.SessionID)
+		}
+		if sub == nil {
+			return nil
+		}
+		if s.OnChildUpdate != nil {
+			return s.OnChildUpdate(s, sub, params.Update)
+		}
+		return s.HandleChildSessionUpdate(sub, params.Update)
+	}
+	if len(params.Update) == 0 {
+		return nil
+	}
+	var base struct {
+		SessionUpdate string `json:"sessionUpdate"`
+		Type          string `json:"type"`
+	}
+	if err := json.Unmarshal(params.Update, &base); err != nil {
+		return nil
+	}
+	kind := FirstNonEmpty(base.SessionUpdate, base.Type)
+	switch kind {
+	case "agent_message_chunk":
+		s.ActiveReasoningID = ""
+		text := ExtractUpdateText(params.Update)
+		if text == "" {
+			return nil
+		}
+		if s.ActiveMsgID == "" {
+			s.MsgSeq++
+			s.ActiveMsgID = fmt.Sprintf("%s-msg-%d", s.msgPrefix(), s.MsgSeq)
+		}
+		s.Text.WriteString(text)
+		s.PendingText.WriteString(text)
+		for len(text) > 0 {
+			chunk := text
+			if len(chunk) > MaxMessageText {
+				cut := MaxMessageText
+				for cut > 0 && !utf8.RuneStart(chunk[cut]) {
+					cut--
+				}
+				if cut == 0 {
+					cut = len(chunk)
+				}
+				chunk = chunk[:cut]
+			}
+			text = text[len(chunk):]
+			data, err := json.Marshal(map[string]any{
+				"delta":    chunk,
+				"itemId":   s.ActiveMsgID,
+				"threadId": s.SessionID,
+				"turnId":   s.AttemptID,
+			})
+			if err != nil {
+				return err
+			}
+			if err := s.EmitEvent(harness.Event{
+				Type:      "message",
+				SessionID: s.SessionID,
+				TurnID:    s.AttemptID,
+				Message:   chunk,
+				Data:      data,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "agent_thought_chunk":
+		text := ExtractUpdateText(params.Update)
+		if text == "" {
+			return nil
+		}
+		if s.ActiveReasoningID == "" {
+			s.ReasoningSeq++
+			s.ActiveReasoningID = fmt.Sprintf("%s-reasoning-%d", s.msgPrefix(), s.ReasoningSeq)
+		}
+		for len(text) > 0 {
+			chunk := text
+			if len(chunk) > MaxMessageText {
+				cut := MaxMessageText
+				for cut > 0 && !utf8.RuneStart(chunk[cut]) {
+					cut--
+				}
+				if cut == 0 {
+					cut = len(chunk)
+				}
+				chunk = chunk[:cut]
+			}
+			text = text[len(chunk):]
+			data, err := json.Marshal(map[string]any{
+				"type":     "railgrid.reasoning_delta",
+				"itemId":   s.ActiveReasoningID,
+				"delta":    chunk,
+				"threadId": s.SessionID,
+				"turnId":   s.AttemptID,
+			})
+			if err != nil {
+				return err
+			}
+			if err := s.EmitEvent(harness.Event{
+				Type:      "progress",
+				SessionID: s.SessionID,
+				TurnID:    s.AttemptID,
+				Data:      BoundedData(data),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "tool_call", "tool_call_update":
+		return s.handleToolCallUpdate(kind, params.Update)
+	case "subagent_update":
+		return s.handleRFDSubagentUpdate("", params.Update)
+	case "usage_update", "token_usage":
+		s.recordUsageRaw(params.Update)
+		return nil
+	default:
+		return nil
+	}
+}
+
+// FlushCommentary emits any buffered assistant prose as a completed commentary item.
+func (s *RunState) FlushCommentary() error {
+	s.ActiveReasoningID = ""
+	text := strings.TrimSpace(s.PendingText.String())
+	if text == "" {
+		s.PendingText.Reset()
+		s.ActiveMsgID = ""
+		return nil
+	}
+	id := s.ActiveMsgID
+	if id == "" {
+		s.MsgSeq++
+		id = fmt.Sprintf("%s-msg-%d", s.msgPrefix(), s.MsgSeq)
+	}
+	s.PendingText.Reset()
+	s.ActiveMsgID = ""
+	payload, err := json.Marshal(map[string]any{
+		"_railgridEvent": "item/completed",
+		"item": map[string]any{
+			"id":     id,
+			"type":   "agentMessage",
+			"phase":  "commentary",
+			"status": "completed",
+			"text":   BoundedText(text),
+		},
+	})
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "message",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      BoundedData(payload),
+	})
+}
+
+func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error {
+	var tc struct {
+		ToolCallID string          `json:"toolCallId"`
+		Title      string          `json:"title"`
+		Kind       string          `json:"kind"`
+		Status     string          `json:"status"`
+		RawInput   json.RawMessage `json:"rawInput"`
+		RawOutput  json.RawMessage `json:"rawOutput"`
+		Content    json.RawMessage `json:"content"`
+		Meta       map[string]any  `json:"_meta"`
+	}
+	if err := json.Unmarshal(raw, &tc); err != nil {
+		return nil
+	}
+	id := strings.TrimSpace(tc.ToolCallID)
+	if id == "" {
+		return nil
+	}
+	if s.ToolNames == nil {
+		s.ToolNames = map[string]string{}
+	}
+	if s.ToolOutputs == nil {
+		s.ToolOutputs = map[string]*strings.Builder{}
+	}
+	_, known := s.ToolNames[id]
+	if kind == "tool_call" || !known {
+		s.ActiveReasoningID = ""
+		if err := s.FlushCommentary(); err != nil {
+			return err
+		}
+	}
+	name := FirstNonEmpty(tc.Title, s.ToolNames[id], tc.Kind, "tool")
+	if tc.Title != "" || (tc.Kind != "" && s.ToolNames[id] == "") {
+		s.ToolNames[id] = name
+	} else if !known {
+		s.ToolNames[id] = ""
+	}
+	status := strings.ToLower(strings.TrimSpace(tc.Status))
+	if status == "" {
+		status = "in_progress"
+	}
+	if delta, ok := extractMetaToolOutputDelta(tc.Meta); ok {
+		appendToolOutput(&s.ToolOutputs, id, delta)
+	}
+	output := ExtractToolOutput(tc.RawOutput, tc.Content)
+	if isNonTerminalToolStatus(status) && isJSONEmptyOrNull(tc.RawOutput) && output != "" {
+		if desc := rawInputDescription(tc.RawInput); desc != "" && strings.TrimSpace(output) == desc {
+			output = ""
+		}
+	}
+	if isTerminalToolStatus(status) {
+		if buf := s.ToolOutputs[id]; buf != nil && buf.Len() > 0 {
+			if output == "" || isSyntheticExitCodeOutput(output, tc.Meta, tc.RawOutput) {
+				output = BoundedText(buf.String())
+			}
+		}
+		delete(s.ToolOutputs, id)
+	}
+	if s.OnToolCall != nil {
+		handled, err := s.OnToolCall(s, ToolCallUpdate{
+			Kind:      kind,
+			ID:        id,
+			Name:      name,
+			ToolKind:  tc.Kind,
+			Status:    status,
+			RawInput:  tc.RawInput,
+			RawOutput: tc.RawOutput,
+			Content:   tc.Content,
+			Output:    output,
+			Meta:      tc.Meta,
+		})
+		if err != nil || handled {
+			return err
+		}
+	}
+	item := map[string]any{
+		"id":     id,
+		"type":   "tool_call",
+		"name":   name,
+		"status": status,
+	}
+	if len(bytes.TrimSpace(tc.RawInput)) > 0 && string(bytes.TrimSpace(tc.RawInput)) != "null" {
+		item["command"] = BoundedText(strings.TrimSpace(string(tc.RawInput)))
+	}
+	if output != "" {
+		item["output"] = output
+	}
+	data, err := json.Marshal(map[string]any{"item": item})
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "tool_use",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Message:   name,
+		Data:      BoundedData(data),
+	})
+}
+
+// IsKnownChildSession reports whether sessionID belongs to a registered child
+// subagent session for this run.
+func (s *RunState) IsKnownChildSession(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	if s.SubagentByConv != nil && s.SubagentByConv[sessionID] != "" {
+		return true
+	}
+	return s.Subagents != nil && s.Subagents[sessionID] != nil
+}
+
+func parseRFDError(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var asString string
+	if json.Unmarshal(trimmed, &asString) == nil {
+		return strings.TrimSpace(asString)
+	}
+	var obj struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(trimmed, &obj) == nil {
+		return strings.TrimSpace(obj.Message)
+	}
+	return ""
+}
+
+func parseRFDSubagentState(rawState json.RawMessage, status string, rawErr json.RawMessage) (stateName, stopReason, errMsg string) {
+	trimmed := bytes.TrimSpace(rawState)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		var asString string
+		if json.Unmarshal(trimmed, &asString) == nil {
+			stateName = asString
+		} else {
+			var obj struct {
+				State      string          `json:"state"`
+				StopReason string          `json:"stopReason"`
+				Error      json.RawMessage `json:"error"`
+			}
+			if json.Unmarshal(trimmed, &obj) == nil {
+				stateName = obj.State
+				stopReason = obj.StopReason
+				errMsg = parseRFDError(obj.Error)
+			}
+		}
+	}
+	stateName = strings.ToLower(FirstNonEmpty(stateName, status))
+	stopReason = strings.ToLower(strings.TrimSpace(stopReason))
+	if errMsg == "" {
+		errMsg = parseRFDError(rawErr)
+	}
+	return stateName, stopReason, errMsg
+}
+
+func (s *RunState) applySubagentState(sub *Subagent, isNew bool, stateName, stopReason, text, errMsg string) error {
+	if sub == nil || sub.Closed {
+		return nil
+	}
+	switch stateName {
+	case "running", "requires_action":
+		sub.EverActive = true
+	case "completed", "done", "succeeded":
+		return s.CloseSubagentWithLinked(sub, harness.SubagentActionCompleted, FirstNonEmpty(text, strings.TrimSpace(sub.PendingText.String())), false)
+	case "failed", "error":
+		return s.CloseSubagentWithLinked(sub, harness.SubagentActionFailed, FirstNonEmpty(errMsg, text, "Subagent failed"), false)
+	case "cancelled", "canceled", "stopped":
+		return s.CloseSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false)
+	case "idle":
+		switch stopReason {
+		case "cancelled", "canceled":
+			return s.CloseSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false)
+		case "error", "refusal", "failed":
+			return s.CloseSubagentWithLinked(sub, harness.SubagentActionFailed, FirstNonEmpty(errMsg, text, "Subagent failed"), false)
+		case "end_turn", "completed", "max_tokens", "stop_sequence":
+			return s.CloseSubagentWithLinked(sub, harness.SubagentActionCompleted, FirstNonEmpty(text, strings.TrimSpace(sub.PendingText.String())), false)
+		case "":
+			if !isNew && sub.EverActive {
+				return s.CloseSubagentWithLinked(sub, harness.SubagentActionCompleted, FirstNonEmpty(text, strings.TrimSpace(sub.PendingText.String())), false)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *RunState) handleRFDSubagentUpdate(defaultParentSubID string, raw json.RawMessage) error {
+	var u struct {
+		SessionID       string          `json:"sessionId"`
+		ParentSessionID string          `json:"parentSessionId"`
+		Role            string          `json:"role"`
+		Title           string          `json:"title"`
+		Description     string          `json:"description"`
+		AgentType       string          `json:"agentType"`
+		State           json.RawMessage `json:"state"`
+		Status          string          `json:"status"`
+		Text            string          `json:"text"`
+		Error           json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(raw, &u) != nil || strings.TrimSpace(u.SessionID) == "" {
+		return nil
+	}
+	childID := strings.TrimSpace(u.SessionID)
+	lookupID := childID
+	if s.SubagentByConv != nil && s.SubagentByConv[childID] != "" {
+		lookupID = s.SubagentByConv[childID]
+	}
+	isNew := s.Subagents == nil || s.Subagents[lookupID] == nil
+	sub := s.EnsureSubagent(lookupID)
+	if sub == nil {
+		return nil
+	}
+	sub.ConversationID = childID
+	if s.SubagentByConv == nil {
+		s.SubagentByConv = map[string]string{}
+	}
+	s.SubagentByConv[childID] = sub.ID
+	if parent := strings.TrimSpace(u.ParentSessionID); parent != "" && parent != s.SessionID {
+		mapped := parent
+		if s.SubagentByConv[parent] != "" {
+			mapped = s.SubagentByConv[parent]
+		}
+		if mapped != sub.ID {
+			sub.ParentSubagentID = mapped
+		}
+	} else if defaultParentSubID != "" && defaultParentSubID != sub.ID && sub.ParentSubagentID == "" {
+		sub.ParentSubagentID = defaultParentSubID
+	}
+	role := FirstNonEmpty(u.Role, u.Title, u.AgentType)
+	if role == "" {
+		if sub.Role != "" && sub.Role != "Subagent" {
+			role = sub.Role
+		} else {
+			role = FirstNonEmpty(u.Description, "Subagent")
+		}
+	}
+	agentType := FirstNonEmpty(u.AgentType, u.Description, sub.AgentType)
+	metaChanged := sub.Role != role || sub.AgentType != agentType
+	sub.Role = role
+	sub.AgentType = agentType
+	if isNew {
+		if err := s.EmitSubagentEvent(harness.SubagentEvent{
+			Action:           harness.SubagentActionStarted,
+			SubagentID:       sub.ID,
+			ParentSubagentID: sub.ParentSubagentID,
+			ConversationID:   childID,
+			Role:             sub.Role,
+			AgentType:        sub.AgentType,
+		}); err != nil {
+			return err
+		}
+	} else if metaChanged && !sub.Closed {
+		if err := s.EmitSubagentEvent(harness.SubagentEvent{
+			Action:           harness.SubagentActionUpdated,
+			SubagentID:       sub.ID,
+			ParentSubagentID: sub.ParentSubagentID,
+			ConversationID:   childID,
+			Role:             sub.Role,
+			AgentType:        sub.AgentType,
+		}); err != nil {
+			return err
+		}
+	}
+	stateName, stopReason, errMsg := parseRFDSubagentState(u.State, u.Status, u.Error)
+	return s.applySubagentState(sub, isNew, stateName, stopReason, u.Text, errMsg)
+}
+
+// EnsureSubagent returns or creates a tracked subagent entry up to maxTrackedSubagents.
+func (s *RunState) EnsureSubagent(id string) *Subagent {
+	if s.Subagents == nil {
+		s.Subagents = map[string]*Subagent{}
+	}
+	if sub := s.Subagents[id]; sub != nil {
+		return sub
+	}
+	if len(s.Subagents) >= maxTrackedSubagents {
+		return nil
+	}
+	sub := &Subagent{
+		ID:        id,
+		StartedAt: time.Now(),
+	}
+	s.Subagents[id] = sub
+	s.SubagentOrder = append(s.SubagentOrder, id)
+	return sub
+}
+
+// EmitSubagentEvent emits a normalized bounded harness.SubagentEvent.
+func (s *RunState) EmitSubagentEvent(ev harness.SubagentEvent) error {
+	data, err := harness.MarshalSubagentEvent(ev, MaxEventData)
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "subagent_progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      data,
+	})
+}
+
+// FlushSubagentMessage emits any buffered delta text for a subagent.
+func (s *RunState) FlushSubagentMessage(sub *Subagent) error {
+	if sub == nil || !sub.PendingDirty || sub.ActiveMsgID == "" || sub.PendingText.Len() == 0 {
+		if sub != nil {
+			sub.PendingDirty = false
+		}
+		return nil
+	}
+	text := BoundedText(sub.PendingText.String())
+	sub.PendingDirty = false
+	sub.LastDeltaEmit = time.Now()
+	return s.EmitSubagentEvent(harness.SubagentEvent{
+		Action:     harness.SubagentActionMessage,
+		SubagentID: sub.ID,
+		MessageID:  sub.ActiveMsgID,
+		Phase:      "commentary",
+		Text:       text,
+	})
+}
+
+// FlushSubagentReasoning emits any buffered reasoning text for a subagent.
+func (s *RunState) FlushSubagentReasoning(sub *Subagent) error {
+	if sub == nil || !sub.PendingReasoningDirty || sub.ActiveReasoningID == "" || sub.PendingReasoning.Len() == 0 {
+		if sub != nil {
+			sub.PendingReasoningDirty = false
+		}
+		return nil
+	}
+	text := BoundedText(sub.PendingReasoning.String())
+	sub.PendingReasoningDirty = false
+	sub.LastReasoningEmit = time.Now()
+	return s.EmitSubagentEvent(harness.SubagentEvent{
+		Action:     harness.SubagentActionReasoning,
+		SubagentID: sub.ID,
+		MessageID:  sub.ActiveReasoningID,
+		Text:       text,
+	})
+}
+
+// CloseSubagentWithLinked settles a subagent and any aliased subagent entry.
+func (s *RunState) CloseSubagentWithLinked(sub *Subagent, action, text string, inferred bool) error {
+	if sub == nil || sub.Closed {
+		return nil
+	}
+	if err := s.FlushSubagentReasoning(sub); err != nil {
+		return err
+	}
+	sub.PendingReasoningDirty = false
+	sub.LastReasoningEmit = time.Time{}
+	if err := s.FlushSubagentMessage(sub); err != nil {
+		return err
+	}
+	sub.PendingDirty = false
+	sub.LastDeltaEmit = time.Time{}
+	sub.Closed = true
+	sub.ClosedAction = action
+	sub.ClosedText = text
+	dur := max(0, time.Since(sub.StartedAt).Milliseconds())
+	if err := s.EmitSubagentEvent(harness.SubagentEvent{
+		Action:         action,
+		SubagentID:     sub.ID,
+		ConversationID: sub.ConversationID,
+		Text:           BoundedText(text),
+		Inferred:       inferred,
+		DurationMS:     dur,
+	}); err != nil {
+		return err
+	}
+	if sub.AliasID != "" && s.Subagents != nil {
+		if alias := s.Subagents[sub.AliasID]; alias != nil && !alias.Closed {
+			if err := s.FlushSubagentReasoning(alias); err != nil {
+				return err
+			}
+			alias.PendingReasoningDirty = false
+			alias.LastReasoningEmit = time.Time{}
+			if err := s.FlushSubagentMessage(alias); err != nil {
+				return err
+			}
+			alias.PendingDirty = false
+			alias.LastDeltaEmit = time.Time{}
+			alias.Closed = true
+			alias.ClosedAction = action
+			alias.ClosedText = text
+			if err := s.EmitSubagentEvent(harness.SubagentEvent{
+				Action:         action,
+				SubagentID:     alias.ID,
+				ConversationID: sub.ConversationID,
+				Text:           BoundedText(text),
+				Inferred:       inferred,
+				DurationMS:     dur,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ResolveChildSession looks up or registers a child session update whose parent
+// lineage matches the active root session (or an already-known child).
+func (s *RunState) ResolveChildSession(sessionID string, update json.RawMessage) (*Subagent, bool, error) {
+	if subID := s.SubagentByConv[sessionID]; subID != "" {
+		if sub := s.Subagents[subID]; sub != nil {
+			return sub, true, nil
+		}
+	}
+	if sub := s.Subagents[sessionID]; sub != nil {
+		return sub, true, nil
+	}
+	var meta struct {
+		ParentSessionID string `json:"parentSessionId"`
+		Role            string `json:"role"`
+		AgentType       string `json:"agentType"`
+		Meta            struct {
+			ParentSessionID string `json:"parentSessionId"`
+			Role            string `json:"role"`
+			AgentType       string `json:"agentType"`
+		} `json:"_meta"`
+	}
+	if len(update) > 0 {
+		_ = json.Unmarshal(update, &meta)
+	}
+	parent := FirstNonEmpty(meta.ParentSessionID, meta.Meta.ParentSessionID)
+	if parent == "" {
+		return nil, false, nil
+	}
+	var parentSubID string
+	if parent != s.SessionID {
+		mapped := s.SubagentByConv[parent]
+		if mapped == "" {
+			mapped = parent
+		}
+		if s.Subagents[mapped] == nil {
+			return nil, false, nil
+		}
+		parentSubID = mapped
+	}
+	sub := s.EnsureSubagent(sessionID)
+	if sub == nil {
+		return nil, true, nil
+	}
+	sub.ConversationID = sessionID
+	sub.ParentSubagentID = parentSubID
+	sub.Role = FirstNonEmpty(meta.Role, meta.Meta.Role, meta.AgentType, meta.Meta.AgentType, "Subagent")
+	sub.AgentType = FirstNonEmpty(meta.AgentType, meta.Meta.AgentType)
+	if s.SubagentByConv == nil {
+		s.SubagentByConv = map[string]string{}
+	}
+	s.SubagentByConv[sessionID] = sub.ID
+	if err := s.EmitSubagentEvent(harness.SubagentEvent{
+		Action:           harness.SubagentActionStarted,
+		SubagentID:       sub.ID,
+		ParentSubagentID: sub.ParentSubagentID,
+		ConversationID:   sessionID,
+		Role:             sub.Role,
+		AgentType:        sub.AgentType,
+	}); err != nil {
+		return nil, true, err
+	}
+	return sub, true, nil
+}
+
+// HandleChildSessionUpdate translates one child-session ACP update into subagent progress events.
+func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) error {
+	if sub == nil {
+		return nil
+	}
+	var base struct {
+		SessionUpdate string          `json:"sessionUpdate"`
+		Type          string          `json:"type"`
+		Status        string          `json:"status"`
+		Error         json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(raw, &base) != nil {
+		return nil
+	}
+	kind := FirstNonEmpty(base.SessionUpdate, base.Type)
+	if sub.Closed && kind != "subagent_update" {
+		return nil
+	}
+	switch kind {
+	case "agent_thought_chunk":
+		text := ExtractUpdateText(raw)
+		if text == "" {
+			return nil
+		}
+		if sub.ActiveReasoningID == "" {
+			sub.ReasoningSeq++
+			sub.ActiveReasoningID = fmt.Sprintf("%s-reasoning-%d", sub.ID, sub.ReasoningSeq)
+		}
+		if sub.PendingReasoning.Len() >= MaxMessageText {
+			return nil
+		}
+		sub.PendingReasoning.WriteString(text)
+		if SubagentDeltaInterval <= 0 || sub.LastReasoningEmit.IsZero() || time.Since(sub.LastReasoningEmit) >= SubagentDeltaInterval {
+			sub.LastReasoningEmit = time.Now()
+			sub.PendingReasoningDirty = false
+			return s.EmitSubagentEvent(harness.SubagentEvent{
+				Action:     harness.SubagentActionReasoning,
+				SubagentID: sub.ID,
+				MessageID:  sub.ActiveReasoningID,
+				Text:       BoundedText(sub.PendingReasoning.String()),
+			})
+		}
+		sub.PendingReasoningDirty = true
+		return nil
+	case "agent_message_chunk":
+		if err := s.FlushSubagentReasoning(sub); err != nil {
+			return err
+		}
+		sub.PendingReasoning.Reset()
+		sub.ActiveReasoningID = ""
+		sub.PendingReasoningDirty = false
+		sub.LastReasoningEmit = time.Time{}
+		text := ExtractUpdateText(raw)
+		if text == "" {
+			return nil
+		}
+		if sub.ActiveMsgID == "" {
+			sub.MsgSeq++
+			sub.ActiveMsgID = fmt.Sprintf("%s-msg-%d", sub.ID, sub.MsgSeq)
+		}
+		if sub.PendingText.Len() >= MaxMessageText {
+			return nil
+		}
+		sub.PendingText.WriteString(text)
+		if SubagentDeltaInterval <= 0 || sub.LastDeltaEmit.IsZero() || time.Since(sub.LastDeltaEmit) >= SubagentDeltaInterval {
+			sub.LastDeltaEmit = time.Now()
+			sub.PendingDirty = false
+			return s.EmitSubagentEvent(harness.SubagentEvent{
+				Action:     harness.SubagentActionMessage,
+				SubagentID: sub.ID,
+				MessageID:  sub.ActiveMsgID,
+				Phase:      "commentary",
+				Text:       BoundedText(sub.PendingText.String()),
+			})
+		}
+		sub.PendingDirty = true
+		return nil
+	case "tool_call", "tool_call_update":
+		var tc struct {
+			ToolCallID string          `json:"toolCallId"`
+			Title      string          `json:"title"`
+			Kind       string          `json:"kind"`
+			Status     string          `json:"status"`
+			RawInput   json.RawMessage `json:"rawInput"`
+			RawOutput  json.RawMessage `json:"rawOutput"`
+			Content    json.RawMessage `json:"content"`
+			Meta       map[string]any  `json:"_meta"`
+		}
+		if json.Unmarshal(raw, &tc) != nil || strings.TrimSpace(tc.ToolCallID) == "" {
+			return nil
+		}
+		if sub.ToolNames == nil {
+			sub.ToolNames = map[string]string{}
+		}
+		if sub.ToolOutputs == nil {
+			sub.ToolOutputs = map[string]*strings.Builder{}
+		}
+		toolID := strings.TrimSpace(tc.ToolCallID)
+		_, known := sub.ToolNames[toolID]
+		if kind == "tool_call" || !known {
+			if err := s.FlushSubagentReasoning(sub); err != nil {
+				return err
+			}
+			sub.PendingReasoning.Reset()
+			sub.ActiveReasoningID = ""
+			sub.PendingReasoningDirty = false
+			sub.LastReasoningEmit = time.Time{}
+			if err := s.FlushSubagentMessage(sub); err != nil {
+				return err
+			}
+			sub.PendingText.Reset()
+			sub.ActiveMsgID = ""
+			sub.PendingDirty = false
+			sub.LastDeltaEmit = time.Time{}
+		}
+		name := FirstNonEmpty(tc.Title, sub.ToolNames[toolID], tc.Kind, "tool")
+		if tc.Title != "" || (tc.Kind != "" && sub.ToolNames[toolID] == "") {
+			sub.ToolNames[toolID] = name
+		} else if !known {
+			sub.ToolNames[toolID] = ""
+		}
+		status := strings.ToLower(strings.TrimSpace(tc.Status))
+		switch status {
+		case "", "pending", "inprogress", "running", "started":
+			status = "in_progress"
+		}
+		failed := status == "failed" || status == "error" || status == "aborted"
+		var args string
+		if len(bytes.TrimSpace(tc.RawInput)) > 0 && string(bytes.TrimSpace(tc.RawInput)) != "null" {
+			args = BoundedText(strings.TrimSpace(string(tc.RawInput)))
+		}
+		if delta, ok := extractMetaToolOutputDelta(tc.Meta); ok {
+			appendToolOutput(&sub.ToolOutputs, toolID, delta)
+		}
+		output := ExtractToolOutput(tc.RawOutput, tc.Content)
+		if isNonTerminalToolStatus(status) && isJSONEmptyOrNull(tc.RawOutput) && output != "" {
+			if desc := rawInputDescription(tc.RawInput); desc != "" && strings.TrimSpace(output) == desc {
+				output = ""
+			}
+		}
+		exitCode := extractMetaExitCode(tc.Meta, tc.RawOutput)
+		if isTerminalToolStatus(status) {
+			if buf := sub.ToolOutputs[toolID]; buf != nil && buf.Len() > 0 {
+				if output == "" || isSyntheticExitCodeOutput(output, tc.Meta, tc.RawOutput) {
+					output = BoundedText(buf.String())
+				}
+			}
+			delete(sub.ToolOutputs, toolID)
+		}
+		return s.EmitSubagentEvent(harness.SubagentEvent{
+			Action:     harness.SubagentActionTool,
+			SubagentID: sub.ID,
+			Tool: &harness.SubagentToolEvent{
+				ID:       toolID,
+				Name:     name,
+				Args:     args,
+				Status:   status,
+				Result:   output,
+				Failed:   failed,
+				ExitCode: exitCode,
+			},
+		})
+	case "subagent_update":
+		return s.handleRFDSubagentUpdate(sub.ID, raw)
+	case "state_update":
+		var su struct {
+			State      json.RawMessage `json:"state"`
+			StopReason string          `json:"stopReason"`
+			Error      json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(raw, &su) != nil {
+			return nil
+		}
+		stateName, stopReason, errMsg := parseRFDSubagentState(su.State, "", su.Error)
+		if stopReason == "" {
+			stopReason = strings.ToLower(strings.TrimSpace(su.StopReason))
+		}
+		return s.applySubagentState(sub, false, stateName, stopReason, "", errMsg)
+	case "session_completed", "turn_completed", "completed":
+		final := strings.TrimSpace(sub.PendingText.String())
+		if t := strings.TrimSpace(ExtractUpdateText(raw)); t != "" {
+			final = t
+		}
+		return s.CloseSubagentWithLinked(sub, harness.SubagentActionCompleted, final, false)
+	case "session_failed", "turn_failed", "failed":
+		return s.CloseSubagentWithLinked(sub, harness.SubagentActionFailed, FirstNonEmpty(parseRFDError(base.Error), ExtractUpdateText(raw), "Subagent failed"), false)
+	case "session_cancelled", "turn_cancelled", "cancelled":
+		return s.CloseSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false)
+	}
+	return nil
+}
+
+// ObservePromptUsage updates s.Usage with any token usage carried on a
+// session/prompt result (including yielded prompts during mid-turn steering).
+func (s *RunState) ObservePromptUsage(raw json.RawMessage) {
+	s.recordUsageRaw(raw)
+}
+
+type rawUsageFields struct {
+	InputTokens           int64 `json:"inputTokens"`
+	OutputTokens          int64 `json:"outputTokens"`
+	TotalTokens           int64 `json:"totalTokens"`
+	ThoughtTokens         int64 `json:"thoughtTokens"`
+	ReasoningOutputTokens int64 `json:"reasoningOutputTokens"`
+	CachedReadTokens      int64 `json:"cachedReadTokens"`
+	CachedWriteTokens     int64 `json:"cachedWriteTokens"`
+	CacheReadCamel        int64 `json:"cacheReadInputTokens"`
+	CacheCreationCamel    int64 `json:"cacheCreationInputTokens"`
+
+	InputSnake         int64 `json:"input_tokens"`
+	OutputSnake        int64 `json:"output_tokens"`
+	TotalSnake         int64 `json:"total_tokens"`
+	ThoughtSnake       int64 `json:"thought_tokens"`
+	ReasoningSnake     int64 `json:"reasoning_tokens"`
+	CacheReadSnake     int64 `json:"cache_read_input_tokens"`
+	CacheCreationSnake int64 `json:"cache_creation_input_tokens"`
+}
+
+func (s *RunState) applyUsageFields(f rawUsageFields) {
+	input := max(f.InputTokens, f.InputSnake)
+	output := max(f.OutputTokens, f.OutputSnake)
+	total := max(f.TotalTokens, f.TotalSnake)
+	thought := max(f.ThoughtTokens, f.ThoughtSnake, f.ReasoningSnake, f.ReasoningOutputTokens)
+	cachedRead := max(f.CachedReadTokens, f.CacheReadCamel, f.CacheReadSnake)
+	cachedWrite := max(f.CachedWriteTokens, f.CacheCreationCamel, f.CacheCreationSnake)
+	cached := cachedRead + cachedWrite
+
+	effectiveInput := input
+	if cached > 0 {
+		if total > 0 {
+			if input+output+thought < total {
+				effectiveInput = input + cached
+			}
+		} else if s.shortName() == "claude" || f.CacheReadSnake > 0 || f.CacheCreationSnake > 0 || cachedWrite > 0 {
+			effectiveInput = input + cached
+		}
+	}
+	if effectiveInput > 0 || output > 0 {
+		s.Usage.InputTokens = max(s.Usage.InputTokens, effectiveInput)
+		s.Usage.OutputTokens = max(s.Usage.OutputTokens, output)
+	}
+}
+
+func (s *RunState) recordUsageRaw(raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var payload struct {
+		rawUsageFields
+		Usage *rawUsageFields `json:"usage"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return
+	}
+	s.applyUsageFields(payload.rawUsageFields)
+	if payload.Usage != nil {
+		s.applyUsageFields(*payload.Usage)
+	}
+}
+
+// OnSteerAccepted records any usage from a yielded prompt and flushes any
+// buffered commentary so subsequent steered output starts a fresh message.
+func (s *RunState) OnSteerAccepted(yieldedResult json.RawMessage) error {
+	s.ObservePromptUsage(yieldedResult)
+	return s.FlushCommentary()
+}
+
+// CompletePrompt finalizes a session/prompt response, settles open subagents,
+// emits the terminal result event, and returns the harness.Result.
+func (s *RunState) CompletePrompt(raw json.RawMessage) (harness.Result, error) {
+	s.ActiveReasoningID = ""
+	s.ToolOutputs = nil
+	var resp struct {
+		StopReason string `json:"stopReason"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &resp)
+	}
+	s.ObservePromptUsage(raw)
+
+	final := strings.TrimSpace(s.PendingText.String())
+	if final == "" {
+		final = strings.TrimSpace(s.Text.String())
+	}
+	clarification := ParseClarificationMarker(s.SessionID, final)
+
+	phase := "completed"
+	var blocker string
+	if clarification != nil {
+		phase = "needs_input"
+		blocker = s.displayName() + " asked a product question"
+		if err := s.EmitEvent(harness.Event{
+			Type:          "needs_input",
+			SessionID:     s.SessionID,
+			TurnID:        s.AttemptID,
+			Message:       blocker,
+			Clarification: clarification,
+		}); err != nil {
+			return s.ErrorResult(err), err
+		}
+	} else {
+		switch strings.ToLower(strings.TrimSpace(resp.StopReason)) {
+		case "cancelled":
+			phase = "cancelled"
+		case "refusal", "error":
+			phase = "failed"
+			blocker = FirstNonEmpty(final, s.displayName()+" refused or failed the turn")
+		}
+	}
+
+	if phase != "needs_input" {
+		if err := s.settleOpenSubagents(phase, blocker); err != nil {
+			return s.ErrorResult(err), err
+		}
+	}
+
+	resultPayload := map[string]any{
+		"type":   "result",
+		"result": BoundedText(final),
+	}
+	if s.Usage.InputTokens > 0 || s.Usage.OutputTokens > 0 {
+		resultPayload["usage"] = s.Usage
+	}
+	data, err := json.Marshal(resultPayload)
+	if err != nil {
+		return s.ErrorResult(err), err
+	}
+	if err := s.EmitEvent(harness.Event{
+		Type:      "result",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Message:   BoundedText(final),
+		Data:      BoundedData(data),
+	}); err != nil {
+		return s.ErrorResult(err), err
+	}
+	return harness.Result{
+		Phase:         phase,
+		SessionID:     s.SessionID,
+		Blocker:       blocker,
+		Clarification: clarification,
+	}, nil
+}
+
+func (s *RunState) settleOpenSubagents(phase, blocker string) error {
+	if phase == "needs_input" {
+		return nil
+	}
+	for _, id := range s.SubagentOrder {
+		sub := s.Subagents[id]
+		if sub == nil || sub.Closed {
+			continue
+		}
+		switch phase {
+		case "cancelled":
+			if err := s.CloseSubagentWithLinked(sub, harness.SubagentActionCancelled, "", true); err != nil {
+				return err
+			}
+		case "failed":
+			if err := s.CloseSubagentWithLinked(sub, harness.SubagentActionFailed, FirstNonEmpty(blocker, "Parent turn failed"), true); err != nil {
+				return err
+			}
+		default:
+			if err := s.CloseSubagentWithLinked(sub, harness.SubagentActionCompleted, "", true); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// EmitEvent forwards event to s.Emit when non-nil.
+func (s *RunState) EmitEvent(event harness.Event) error {
+	if s.Emit == nil {
+		return nil
+	}
+	return s.Emit(event)
+}
+
+// ErrorResult returns a failed harness.Result preserving SessionID.
+func (s *RunState) ErrorResult(err error) harness.Result {
+	return harness.Result{Phase: "failed", SessionID: s.SessionID, Blocker: err.Error()}
+}
+
+// AuthResult emits auth_failure and returns a needs_input harness.Result.
+func (s *RunState) AuthResult(err error) harness.Result {
+	blocker := s.displayName() + " authentication is required or invalid"
+	if s.HostAuth && s.HostAuthHint != "" {
+		blocker = s.HostAuthHint
+	}
+	if err != nil {
+		blocker = blocker + ": " + err.Error()
+	}
+	_ = s.EmitEvent(harness.Event{
+		Type:      "auth_failure",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Message:   blocker,
+	})
+	return harness.Result{Phase: "needs_input", SessionID: s.SessionID, Blocker: blocker}
+}
+
+// MissingSessionResult returns a failed harness.Result for an unresumable session.
+func (s *RunState) MissingSessionResult(err error) harness.Result {
+	msg := fmt.Sprintf("%s session %q could not be resumed: %v", s.displayName(), s.SessionID, err)
+	return harness.Result{Phase: "failed", SessionID: s.SessionID, Blocker: msg}
+}
+
+// NeedsInputResult converts a NeedsInputError into a needs_input harness.Result.
+func NeedsInputResult(state *RunState, err error) harness.Result {
+	res := harness.Result{Phase: "needs_input", SessionID: state.SessionID}
+	var target *NeedsInputError
+	if errors.As(err, &target) {
+		res.Blocker = target.Message
+		if target.Clarification != nil {
+			c := *target.Clarification
+			res.Clarification = &c
+		}
+	}
+	if res.Blocker == "" {
+		res.Blocker = state.displayName() + " requires user input"
+	}
+	return res
+}
+
+// JSONSystemInitPayload returns the canonical init payload recognized by dispatch/events.go.
+func JSONSystemInitPayload() json.RawMessage {
+	return json.RawMessage(`{"type":"system","subtype":"init"}`)
+}
+
+// ExtractUpdateText reads text from an ACP session update payload.
+func ExtractUpdateText(raw json.RawMessage) string {
+	var u struct {
+		Text    string          `json:"text"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(raw, &u) != nil {
+		return ""
+	}
+	if len(bytes.TrimSpace(u.Content)) > 0 {
+		if text := extractJSONTextValue(u.Content, true); text != "" {
+			return text
+		}
+	}
+	return u.Text
+}
+
+// ExtractToolOutput extracts bounded plain text from tool rawOutput or content.
+func ExtractToolOutput(rawOutput, content json.RawMessage) string {
+	if text := extractJSONTextValue(rawOutput, false); text != "" {
+		return BoundedText(text)
+	}
+	if text := extractJSONTextValue(content, false); text != "" {
+		return BoundedText(text)
+	}
+	return ""
+}
+
+func extractJSONTextValue(raw json.RawMessage, preserveWS bool) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var asString string
+	if json.Unmarshal(trimmed, &asString) == nil {
+		if preserveWS {
+			return asString
+		}
+		return strings.TrimSpace(asString)
+	}
+	var asBlocks []json.RawMessage
+	if json.Unmarshal(trimmed, &asBlocks) == nil {
+		var parts []string
+		for _, blk := range asBlocks {
+			if text := extractContentBlockText(blk, 0, preserveWS); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		if preserveWS {
+			return strings.Join(parts, "")
+		}
+		return strings.Join(parts, "\n")
+	}
+	if text, isBlock := extractContentBlockObject(trimmed, 0, preserveWS); isBlock {
+		return text
+	}
+	if !preserveWS {
+		if text, isEnvelope := extractToolResultEnvelope(trimmed); isEnvelope {
+			return text
+		}
+	}
+	var emptyObj map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &emptyObj) == nil && len(emptyObj) == 0 {
+		return ""
+	}
+	return string(trimmed)
+}
+
+func isJSONEmptyOrNull(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
+}
+
+func isNonTerminalToolStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "pending", "in_progress", "inprogress", "running", "started":
+		return true
+	default:
+		return false
+	}
+}
+
+func isTerminalToolStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "completed", "done", "succeeded", "failed", "error", "aborted", "cancelled", "canceled", "stopped":
+		return true
+	default:
+		return false
+	}
+}
+
+func rawInputDescription(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var in struct {
+		Description string `json:"description"`
+	}
+	if json.Unmarshal(trimmed, &in) != nil {
+		return ""
+	}
+	return strings.TrimSpace(in.Description)
+}
+
+func extractMetaToolOutputDelta(meta map[string]any) (string, bool) {
+	if len(meta) == 0 {
+		return "", false
+	}
+	for _, key := range []string{"terminal_output_delta", "terminal_output", "mcp_output_delta"} {
+		entry, ok := meta[key].(map[string]any)
+		if !ok {
+			continue
+		}
+		if data, isStr := entry["data"].(string); isStr && data != "" {
+			return data, true
+		}
+	}
+	return "", false
+}
+
+func appendToolOutput(outputs *map[string]*strings.Builder, id, delta string) {
+	if id == "" || delta == "" {
+		return
+	}
+	if *outputs == nil {
+		*outputs = map[string]*strings.Builder{}
+	}
+	buf := (*outputs)[id]
+	if buf == nil {
+		buf = &strings.Builder{}
+		(*outputs)[id] = buf
+	}
+	if buf.Len() >= MaxMessageText {
+		return
+	}
+	rem := MaxMessageText - buf.Len()
+	if len(delta) > rem {
+		cut := rem
+		for cut > 0 && !utf8.RuneStart(delta[cut]) {
+			cut--
+		}
+		delta = delta[:cut]
+	}
+	buf.WriteString(delta)
+}
+
+func parseInt64Any(v any) (int64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int64(n), true
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return i, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func extractMetaExitCode(meta map[string]any, rawOutput json.RawMessage) *int64 {
+	if meta != nil {
+		if te, ok := meta["terminal_exit"].(map[string]any); ok {
+			for _, k := range []string{"exit_code", "exitCode"} {
+				if val, exists := te[k]; exists {
+					if code, ok := parseInt64Any(val); ok {
+						return &code
+					}
+				}
+			}
+		}
+	}
+	trimmed := bytes.TrimSpace(rawOutput)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var out map[string]any
+		if json.Unmarshal(trimmed, &out) == nil {
+			for _, k := range []string{"exit_code", "exitCode"} {
+				if val, exists := out[k]; exists {
+					if code, ok := parseInt64Any(val); ok {
+						return &code
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func isSyntheticExitCodeOutput(output string, meta map[string]any, rawOutput json.RawMessage) bool {
+	code := extractMetaExitCode(meta, rawOutput)
+	return code != nil && *code != 0 && output == fmt.Sprintf("Command exited with code %d", *code)
+}
+
+func extractToolResultEnvelope(raw json.RawMessage) (string, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || len(fields) == 0 {
+		return "", false
+	}
+	if rawType, hasType := fields["type"]; hasType {
+		var kind string
+		if json.Unmarshal(rawType, &kind) == nil && kind == "diff" {
+			var diff struct {
+				Path string `json:"path"`
+			}
+			if json.Unmarshal(raw, &diff) == nil && strings.TrimSpace(diff.Path) != "" {
+				return "Updated " + strings.TrimSpace(diff.Path), true
+			}
+		}
+	}
+	for k := range fields {
+		switch k {
+		case "output", "stdout", "stderr", "exit_code", "exitCode", "error", "status", "message":
+		default:
+			return "", false
+		}
+	}
+	var env struct {
+		Output        string `json:"output"`
+		Stdout        string `json:"stdout"`
+		Stderr        string `json:"stderr"`
+		Error         string `json:"error"`
+		Message       string `json:"message"`
+		ExitCodeSnake *int64 `json:"exit_code"`
+		ExitCodeCamel *int64 `json:"exitCode"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return "", false
+	}
+	if text := strings.TrimSpace(env.Output); text != "" {
+		if stderr := strings.TrimSpace(env.Stderr); stderr != "" && !strings.Contains(text, stderr) {
+			return text + "\n" + stderr, true
+		}
+		return text, true
+	}
+	var parts []string
+	if text := strings.TrimSpace(env.Stdout); text != "" {
+		parts = append(parts, text)
+	}
+	if text := strings.TrimSpace(env.Stderr); text != "" {
+		parts = append(parts, text)
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, "\n"), true
+	}
+	if text := strings.TrimSpace(env.Error); text != "" {
+		return text, true
+	}
+	if text := strings.TrimSpace(env.Message); text != "" {
+		return text, true
+	}
+	if env.ExitCodeSnake != nil {
+		if *env.ExitCodeSnake != 0 {
+			return fmt.Sprintf("Command exited with code %d", *env.ExitCodeSnake), true
+		}
+		return "", true
+	}
+	if env.ExitCodeCamel != nil {
+		if *env.ExitCodeCamel != 0 {
+			return fmt.Sprintf("Command exited with code %d", *env.ExitCodeCamel), true
+		}
+		return "", true
+	}
+	return "", false
+}
+
+func extractContentBlockText(raw json.RawMessage, depth int, preserveWS bool) string {
+	if depth > 4 {
+		return ""
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var asString string
+	if json.Unmarshal(trimmed, &asString) == nil {
+		if preserveWS {
+			return asString
+		}
+		return strings.TrimSpace(asString)
+	}
+	var asBlocks []json.RawMessage
+	if json.Unmarshal(trimmed, &asBlocks) == nil {
+		var parts []string
+		for _, blk := range asBlocks {
+			if text := extractContentBlockText(blk, depth+1, preserveWS); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		if preserveWS {
+			return strings.Join(parts, "")
+		}
+		return strings.Join(parts, "\n")
+	}
+	text, _ := extractContentBlockObject(trimmed, depth, preserveWS)
+	return text
+}
+
+func extractContentBlockObject(raw json.RawMessage, depth int, preserveWS bool) (string, bool) {
+	if depth > 4 {
+		return "", false
+	}
+	var blk struct {
+		Type    string          `json:"type"`
+		Text    string          `json:"text"`
+		Content json.RawMessage `json:"content"`
+		Path    string          `json:"path"`
+	}
+	if json.Unmarshal(raw, &blk) != nil {
+		return "", false
+	}
+	if blk.Type == "diff" && strings.TrimSpace(blk.Path) != "" {
+		return "Updated " + strings.TrimSpace(blk.Path), true
+	}
+	if preserveWS {
+		if blk.Text != "" {
+			return blk.Text, true
+		}
+	} else if strings.TrimSpace(blk.Text) != "" {
+		return strings.TrimSpace(blk.Text), true
+	}
+	if len(bytes.TrimSpace(blk.Content)) > 0 && !bytes.Equal(bytes.TrimSpace(blk.Content), []byte("null")) {
+		return extractContentBlockText(blk.Content, depth+1, preserveWS), true
+	}
+	if strings.TrimSpace(blk.Type) != "" {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) == nil {
+			for k := range fields {
+				if k != "type" && k != "text" && k != "content" {
+					return "", false
+				}
+			}
+			return "", true
+		}
+	}
+	return "", false
+}
+
+// BoundedData copies data up to MaxEventData or replaces it with a truncation marker.
+func BoundedData(data json.RawMessage) json.RawMessage {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	if len(data) <= MaxEventData {
+		return append(json.RawMessage(nil), data...)
+	}
+	return json.RawMessage(fmt.Sprintf(`{"truncated":true,"bytes":%d}`, len(data)))
+}
+
+// BoundedText truncates text to MaxMessageText on a rune boundary.
+func BoundedText(text string) string {
+	if len(text) <= MaxMessageText {
+		return text
+	}
+	cut := MaxMessageText
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "…[truncated]"
+}
+
+// FirstNonEmpty returns the first trimmed non-empty string.
+func FirstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

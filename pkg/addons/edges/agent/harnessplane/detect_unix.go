@@ -36,6 +36,11 @@ import (
 // needs search permission along the spelling the runner uses AND along the
 // target a symlink points at. A per-user Claude Code install is exactly that —
 // ~/.local/bin/claude -> ~/.local/share/claude/versions/<v>.
+// AccessibleBy reports whether uid/gid can traverse and execute path.
+func AccessibleBy(path string, uid, gid int) bool {
+	return accessibleBy(path, uid, gid)
+}
+
 func accessibleBy(path string, uid, gid int) bool {
 	abs, err := filepath.Abs(path)
 	if err != nil {

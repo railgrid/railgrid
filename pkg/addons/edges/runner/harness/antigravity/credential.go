@@ -22,18 +22,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
 )
 
 const (
 	maxCredentialBytes = 64 << 10
 )
-
-var mcpServerName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 type preparedLaunch struct {
 	home    string
@@ -67,7 +64,7 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 			return nil, "", errors.New("unsupported Antigravity credential environment variable")
 		}
 	}
-	prep.secrets = append(prep.secrets, mcpSecrets(launch.Credential.MCPServers)...)
+	prep.secrets = append(prep.secrets, acp.MCPSecrets(launch.Credential.MCPServers)...)
 
 	scratchDir, err := os.MkdirTemp("", "railgrid-agy-launch-*")
 	if err != nil {
@@ -266,149 +263,11 @@ func (a *Adapter) writeRunnerSettings(home, modelProvider string) error {
 	return nil
 }
 
-func acpMCPServers(servers []harness.MCPServer) ([]map[string]any, error) {
-	out := make([]map[string]any, 0, len(servers))
-	seen := make(map[string]struct{}, len(servers))
-	for _, server := range servers {
-		if !mcpServerName.MatchString(server.Name) {
-			return nil, fmt.Errorf("remote MCP server name %q is not a valid server name", server.Name)
-		}
-		if _, dup := seen[server.Name]; dup {
-			return nil, fmt.Errorf("remote MCP server %q is named twice", server.Name)
-		}
-		seen[server.Name] = struct{}{}
-		if server.URL == "" || server.Token == "" || strings.ContainsAny(server.Token, "\r\n\x00") {
-			return nil, fmt.Errorf("remote MCP server %q has no usable url or token", server.Name)
-		}
-		out = append(out, map[string]any{
-			"name": server.Name,
-			"type": "http",
-			"url":  server.URL,
-			"headers": []map[string]string{{
-				"name":  "Authorization",
-				"value": "Bearer " + server.Token,
-			}},
-		})
-	}
-	return out, nil
-}
-
-func mcpSecrets(servers []harness.MCPServer) []string {
-	out := make([]string, 0, 2*len(servers))
-	for _, server := range servers {
-		if server.Token != "" {
-			out = append(out, "Bearer "+server.Token, server.Token)
-		}
-	}
-	return out
-}
-
-func expandSecrets(secrets []string) []string {
-	seen := make(map[string]struct{}, 2*len(secrets))
-	out := make([]string, 0, 2*len(secrets))
-	add := func(s string) {
-		if s == "" {
-			return
-		}
-		if _, ok := seen[s]; ok {
-			return
-		}
-		seen[s] = struct{}{}
-		out = append(out, s)
-	}
-	for _, secret := range secrets {
-		add(secret)
-		if encoded, err := json.Marshal(secret); err == nil && len(encoded) >= 2 {
-			add(string(encoded[1 : len(encoded)-1]))
-		}
-	}
-	slices.SortFunc(out, func(a, b string) int {
-		if len(a) != len(b) {
-			return len(b) - len(a)
-		}
-		return strings.Compare(a, b)
-	})
-	return out
-}
-
-func redactSecrets(text string, expanded []string) string {
-	for _, secret := range expanded {
-		if secret != "" {
-			text = strings.ReplaceAll(text, secret, "[redacted]")
-		}
-	}
-	return text
-}
-
-func redactClarification(c *harness.Clarification, expanded []string) *harness.Clarification {
-	if c == nil {
-		return nil
-	}
-	copyC := *c
-	copyC.Text = redactSecrets(c.Text, expanded)
-	if len(c.Questions) > 0 {
-		copyC.Questions = make([]harness.Question, len(c.Questions))
-		for i, q := range c.Questions {
-			q.Prompt = redactSecrets(q.Prompt, expanded)
-			if len(q.Options) > 0 {
-				opts := make([]harness.QuestionOption, len(q.Options))
-				for j, opt := range q.Options {
-					opt.Label = redactSecrets(opt.Label, expanded)
-					opt.Description = redactSecrets(opt.Description, expanded)
-					opts[j] = opt
-				}
-				q.Options = opts
-			}
-			copyC.Questions[i] = q
-		}
-	}
-	return &copyC
-}
-
-func redactingEmit(emit harness.Emit, secrets []string) harness.Emit {
-	expanded := expandSecrets(secrets)
-	if emit == nil || len(expanded) == 0 {
-		return emit
-	}
-	return func(event harness.Event) error {
-		event.Message = redactSecrets(event.Message, expanded)
-		if len(event.Data) > 0 {
-			event.Data = json.RawMessage(redactSecrets(string(event.Data), expanded))
-		}
-		if event.Clarification != nil {
-			event.Clarification = redactClarification(event.Clarification, expanded)
-		}
-		return emit(event)
-	}
-}
-
-func redactResult(result harness.Result, err error, secrets []string) (harness.Result, error) {
-	expanded := expandSecrets(secrets)
-	if len(expanded) == 0 {
-		return result, err
-	}
-	result.Blocker = redactSecrets(result.Blocker, expanded)
-	if result.Clarification != nil {
-		result.Clarification = redactClarification(result.Clarification, expanded)
-	}
-	if err != nil {
-		if msg := err.Error(); redactSecrets(msg, expanded) != msg {
-			err = errors.New(redactSecrets(msg, expanded))
-		}
-	}
-	return result, err
-}
-
 func stringField(m map[string]any, key string) string {
 	v, _ := m[key].(string)
 	return strings.TrimSpace(v)
 }
 
 func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
+	return acp.FirstNonEmpty(values...)
 }

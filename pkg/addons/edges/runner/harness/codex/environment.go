@@ -112,7 +112,11 @@ func (a *Adapter) cacheRoots() []string {
 }
 
 func (a *Adapter) launchEnv() []string {
-	env := a.cfg.Environment.Apply(safeEnv(a.cfg.Home))
+	return a.launchEnvForHome(a.cfg.Home)
+}
+
+func (a *Adapter) launchEnvForHome(home string) []string {
+	env := a.cfg.Environment.Apply(safeEnv(home))
 	if a.cfg.cacheDir == "" {
 		return env
 	}

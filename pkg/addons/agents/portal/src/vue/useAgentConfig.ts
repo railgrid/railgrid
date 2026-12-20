@@ -204,7 +204,13 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const workspaceOptions = computed<FormSelectOption[]>(() => WORKSPACE_MODES.map(mode => ({ value: mode.id, label: mode.label })))
   const selectedHarnessModel = computed(() => harnessModelList.value.find(model => model.metadata.name === harnessCredential.value))
   const selectedHarnessProvider = computed(() => providerTypeOf(options.store(), selectedHarnessModel.value))
-  const selectedHarnessHostAuth = computed(() => providerAuthModeOf(options.store(), selectedHarnessModel.value) === 'host')
+  const selectedHarnessHostAuth = computed(() => {
+    const names = [harnessCredential.value, ...harnessAdditionalModels.value, harnessBackgroundModel.value].filter(Boolean)
+    return names.some(name => {
+      const model = harnessModelList.value.find(m => m.metadata.name === name)
+      return providerAuthModeOf(options.store(), model) === 'host'
+    })
+  })
   const selectedHarness = computed(() => harnessLabel(selectedHarnessProvider.value))
   const availableHarnessModels = computed(() =>
     harnessAdditionalModels.value.length >= MAX_HARNESS_MODELS

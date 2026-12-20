@@ -286,26 +286,32 @@ func TestReconcileRejectsNonProviderSecrets(t *testing.T) {
 	}
 }
 
-func TestReconcileAntigravityHostAuth(t *testing.T) {
-	p := &aiv1alpha1.ModelProvider{
-		ObjectMeta: metav1.ObjectMeta{Name: "p", Generation: 1},
-		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost},
-	}
-	c := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithStatusSubresource(&aiv1alpha1.ModelProvider{}).WithObjects(p).Build()
-	r := &Reconciler{Manager: fakeManager{c: c}}
-	requeue, got := reconcileOnce(t, r, c)
-	if cond := ready(got); cond == nil || cond.Status != metav1.ConditionTrue || requeue != 0 || !strings.Contains(cond.Message, "host-managed") {
-		t.Fatalf("antigravity host auth: Ready = %+v, requeue %s", cond, requeue)
+func TestReconcileHarnessHostAuth(t *testing.T) {
+	for _, providerType := range []aiv1alpha1.ModelProviderType{
+		aiv1alpha1.ModelProviderClaudeCode,
+		aiv1alpha1.ModelProviderCodex,
+		aiv1alpha1.ModelProviderAntigravity,
+	} {
+		p := &aiv1alpha1.ModelProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: "p", Generation: 1},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: providerType, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+		}
+		c := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithStatusSubresource(&aiv1alpha1.ModelProvider{}).WithObjects(p).Build()
+		r := &Reconciler{Manager: fakeManager{c: c}}
+		requeue, got := reconcileOnce(t, r, c)
+		if cond := ready(got); cond == nil || cond.Status != metav1.ConditionTrue || requeue != 0 || !strings.Contains(cond.Message, "host-managed") {
+			t.Fatalf("%s host auth: Ready = %+v, requeue %s", providerType, cond, requeue)
+		}
 	}
 
-	nonAgy := &aiv1alpha1.ModelProvider{
+	nonHarness := &aiv1alpha1.ModelProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "p", Generation: 1},
 		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAI, AuthMode: aiv1alpha1.ModelProviderAuthHost},
 	}
-	c2 := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithStatusSubresource(&aiv1alpha1.ModelProvider{}).WithObjects(nonAgy).Build()
+	c2 := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithStatusSubresource(&aiv1alpha1.ModelProvider{}).WithObjects(nonHarness).Build()
 	r2 := &Reconciler{Manager: fakeManager{c: c2}}
 	_, got2 := reconcileOnce(t, r2, c2)
 	if cond := ready(got2); cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != aiv1alpha1.ReasonSecretUnresolved {
-		t.Fatalf("non-antigravity host auth: Ready = %+v, want False/%s", cond, aiv1alpha1.ReasonSecretUnresolved)
+		t.Fatalf("non-harness host auth: Ready = %+v, want False/%s", cond, aiv1alpha1.ReasonSecretUnresolved)
 	}
 }

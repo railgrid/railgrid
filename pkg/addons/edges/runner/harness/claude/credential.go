@@ -24,139 +24,92 @@ import (
 	"strings"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
 )
 
-// credential is the single secret the child is given. It is deliberately a
-// value type with no String method: anything that wants to print it has to go
-// through redact, which is the whole point.
-type credential struct {
-	env   string
-	value string
-	// extra is what else the identity brought (harness.Credential.Environment):
-	// exported beside the model credential and redacted exactly like it.
-	extra []harness.EnvironmentVariable
-	// mcpTokens are the bearers of the remote MCP servers the identity
-	// brought. They reach the child only through the 0600 --mcp-config
-	// document, but the child can still print one back, so they are redacted
-	// exactly like the model credential.
-	mcpTokens []string
+type preparedLaunch struct {
+	home    string
+	env     []string
+	secrets []string
 }
 
-// values lists every secret the credential carries, for redaction.
-func (c credential) values() []string {
-	out := make([]string, 0, 1+len(c.extra)+2*len(c.mcpTokens))
-	if c.value != "" {
-		out = append(out, c.value)
-	}
-	for _, variable := range c.extra {
-		if variable.Value != "" {
-			out = append(out, variable.Value)
-		}
-	}
-	// The whole header value first, so "Bearer <token>" becomes one
-	// "[redacted]" rather than "Bearer [redacted]"; the bare token after it
-	// catches every other rendering.
-	for _, token := range c.mcpTokens {
-		if token != "" {
-			out = append(out, "Bearer "+token, token)
-		}
-	}
-	return out
-}
-
-// credentialFor resolves the credential the caller sent with this launch.
-//
-// It is per-launch by design: the credential is the CALLER's identity, not the
-// machine's, so nothing on the host holds one and a turn with no credential
-// runs as nobody rather than as whoever configured the runner. The adapter
-// refuses a credential meant for another harness instead of trying it.
-func credentialFor(launch harness.Launch) (credential, error) {
-	cred := launch.Credential
-	if cred.Empty() {
-		return credential{}, errors.New("the launch carries no Claude Code credential")
-	}
-	var env string
-	switch cred.Kind {
-	case harness.CredentialClaudeOAuth:
-		env = "CLAUDE_CODE_OAUTH_TOKEN"
-	case harness.CredentialClaudeAPIKey:
-		env = "ANTHROPIC_API_KEY"
-	default:
-		return credential{}, fmt.Errorf("credential kind %q is not a Claude Code credential", cred.Kind)
-	}
-	value := strings.TrimSpace(cred.Value)
-	if value == "" {
-		return credential{}, errors.New("the Claude Code credential is empty")
-	}
-	if len(value) > maxCredentialBytes {
-		return credential{}, errors.New("the Claude Code credential is oversized")
-	}
-	// A credential with a newline or a NUL in it cannot be an environment
-	// value, and trying anyway would truncate it into something that silently
-	// authenticates as nobody.
-	if strings.ContainsAny(value, "\r\n\x00") {
-		return credential{}, errors.New("the Claude Code credential contains invalid whitespace")
-	}
-	// The runner already allow-listed the names; this is the same list again,
-	// so an adapter reached by a runner that forgot still exports nothing but a
-	// credential. Exact names, no prefixes: GH_HOST would send the token to
-	// another host, and it must never pass because it starts with GH_.
-	for _, variable := range cred.Environment {
-		if _, ok := allowedBroughtEnvironment[variable.Name]; !ok {
-			return credential{}, fmt.Errorf("the identity brings %s, which is not a credential this adapter exports", variable.Name)
-		}
-	}
-	tokens := make([]string, 0, len(cred.MCPServers))
-	for _, server := range cred.MCPServers {
-		tokens = append(tokens, server.Token)
-	}
-	return credential{env: env, value: value, extra: append([]harness.EnvironmentVariable(nil), cred.Environment...), mcpTokens: tokens}, nil
-}
-
-// allowedBroughtEnvironment mirrors the runner's allow-list for the variables
-// an identity may bring (see runner.allowedCredentialEnvironment).
 var allowedBroughtEnvironment = map[string]struct{}{
 	"GH_TOKEN":     {},
 	"GITHUB_TOKEN": {},
 }
 
-// redact removes the credential value from any text that is about to leave the
-// adapter. Every event message, blocker and error goes through it.
-func redact(text string, cred credential) string {
-	if text == "" {
-		return text
-	}
-	for _, value := range cred.values() {
-		text = strings.ReplaceAll(text, value, "[redacted]")
-	}
-	return text
-}
-
-// redactError wraps an error so its message cannot carry the credential.
-func (c credential) redactError(err error) error {
-	if err == nil {
-		return err
-	}
-	msg := err.Error()
-	for _, value := range c.values() {
-		if strings.Contains(msg, value) {
-			return errors.New(redact(msg, c))
+func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunch, string, error) {
+	prep := &preparedLaunch{}
+	for _, variable := range launch.Credential.Environment {
+		if _, ok := allowedBroughtEnvironment[variable.Name]; !ok {
+			return nil, "", fmt.Errorf("the identity brings %s, which is not a credential this adapter exports", variable.Name)
 		}
+		prep.env = append(prep.env, variable.Name+"="+variable.Value)
+		prep.secrets = append(prep.secrets, variable.Value)
 	}
-	return err
+	prep.secrets = append(prep.secrets, acp.MCPSecrets(launch.Credential.MCPServers)...)
+
+	cred := launch.Credential
+	switch cred.Kind {
+	case harness.CredentialClaudeHost:
+		if !a.cfg.AllowHostAuth {
+			return nil, "host-authenticated Claude Code is not enabled on this edge", nil
+		}
+		if strings.TrimSpace(cred.Value) != "" {
+			return nil, "", errors.New("claude-host credential must not carry a secret value")
+		}
+		prep.home = a.cfg.Home
+		return prep, "", nil
+
+	case harness.CredentialClaudeOAuth:
+		value, blocker := validateSecretValue(cred.Value, "Claude Code OAuth token")
+		if blocker != "" {
+			return nil, blocker, nil
+		}
+		statelessHome := filepath.Clean(a.cfg.Home) + ".oauth-home"
+		if err := a.ensureHome(statelessHome); err != nil {
+			return nil, "", err
+		}
+		prep.home = statelessHome
+		prep.env = append(prep.env, "CLAUDE_CODE_OAUTH_TOKEN="+value)
+		prep.secrets = append(prep.secrets, value)
+		return prep, "", nil
+
+	case harness.CredentialClaudeAPIKey:
+		value, blocker := validateSecretValue(cred.Value, "Claude Code API key")
+		if blocker != "" {
+			return nil, blocker, nil
+		}
+		statelessHome := filepath.Clean(a.cfg.Home) + ".apikey-home"
+		if err := a.ensureHome(statelessHome); err != nil {
+			return nil, "", err
+		}
+		prep.home = statelessHome
+		prep.env = append(prep.env, "ANTHROPIC_API_KEY="+value)
+		prep.secrets = append(prep.secrets, value)
+		return prep, "", nil
+
+	default:
+		if cred.Kind == "" {
+			return nil, "Claude Code authentication was not supplied with this attempt", nil
+		}
+		return nil, fmt.Sprintf("Claude Code authentication does not support credential kind %q", cred.Kind), nil
+	}
 }
 
-// childEnv builds the environment for the Claude Code child.
-//
-// It is derived from the runner's own environment with an explicit deny list
-// (blockedEnvKey) and then has every isolation variable set from scratch, which
-// is the same shape as the Codex adapter's safeEnv. The credential is the ONE
-// ANTHROPIC_*/CLAUDE_* variable that survives, and it comes from the launch,
-// never from the parent, which is exactly why the deny list strips the whole
-// prefix first. An empty credential (the version probe, which makes no model
-// call) simply injects nothing.
-func (a *Adapter) childEnv(cred credential) []string {
-	home := strings.TrimSpace(a.cfg.Home)
+func validateSecretValue(raw, label string) (string, string) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", label + " was not supplied with this attempt"
+	}
+	if len(value) > maxCredentialBytes || strings.ContainsAny(value, "\r\n\x00") {
+		return "", label + " has an invalid shape"
+	}
+	return value, ""
+}
+
+func (a *Adapter) baseEnv(home string) []string {
+	home = strings.TrimSpace(home)
 	env := make([]string, 0, len(os.Environ())+16)
 	for _, item := range os.Environ() {
 		key, _, ok := strings.Cut(item, "=")
@@ -169,16 +122,11 @@ func (a *Adapter) childEnv(cred credential) []string {
 		cacheHome := filepath.Join(home, "cache")
 		env = append(env,
 			"HOME="+home,
-			// The config directory Claude Code reads and writes. Verified
-			// present in the 2.1.273 binary.
 			"CLAUDE_CONFIG_DIR="+home,
 			"XDG_CONFIG_HOME="+home,
 			"XDG_DATA_HOME="+home,
 			"XDG_STATE_HOME="+home,
 			"XDG_CACHE_HOME="+cacheHome,
-			// Neutralize global and system git configuration exactly as the
-			// Codex adapter does: a hostile ~/.gitconfig is a code-execution
-			// vector through git's own hooks and aliases.
 			"GIT_CONFIG_GLOBAL="+os.DevNull,
 			"GIT_CONFIG_SYSTEM="+os.DevNull,
 			"GIT_CONFIG_NOSYSTEM=1",
@@ -192,25 +140,14 @@ func (a *Adapter) childEnv(cred credential) []string {
 		"DISABLE_COST_WARNINGS=1",
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 		"CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1",
+		"CLAUDE_AGENT_ACP_PROTOCOL=v1",
 	)
-	if cred.env != "" && cred.value != "" {
-		env = append(env, cred.env+"="+cred.value)
-	}
-	// What else the identity brought, after the deny list has run: a GH_TOKEN
-	// the caller sent survives where one inherited from the runner's own
-	// environment did not, because the first is the tenant's and the second is
-	// the machine owner's.
-	for _, variable := range cred.extra {
-		env = append(env, variable.Name+"="+variable.Value)
+	if strings.TrimSpace(a.cfg.CLIBinary) != "" {
+		env = append(env, "CLAUDE_CODE_EXECUTABLE="+a.cfg.CLIBinary)
 	}
 	return a.cfg.Environment.Apply(env)
 }
 
-// blockedEnvKey is the Codex adapter's deny list plus the whole
-// ANTHROPIC_*/CLAUDE_* space. The prefix rule is not optional: an operator who
-// happens to have ANTHROPIC_API_KEY exported would otherwise authenticate the
-// tenant's turn with their own personal credential, and an inherited
-// ANTHROPIC_BASE_URL would silently redirect it somewhere else entirely.
 func blockedEnvKey(key string) bool {
 	if strings.HasPrefix(key, "ANTHROPIC_") || strings.HasPrefix(key, "CLAUDE_") {
 		return true

@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -31,6 +30,7 @@ import (
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
 )
 
 func TestSystemdScopeCommandUsesExactUnitAndSanitizedControlEnvironment(t *testing.T) {
@@ -71,10 +71,19 @@ func TestSystemdScopeCommandUsesExactUnitAndSanitizedControlEnvironment(t *testi
 func TestScopeStopRunsEvenWhenAppServerExitedEarly(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "stopped")
 	scope := fakeSystemdScope(t, marker, false)
-	p := &serverProcess{stdin: failingStdin{}, done: make(chan error, 1), scope: scope}
-	p.done <- nil
-	if err := p.stop(); err != nil {
-		t.Fatalf("stop after early app-server exit: %v", err)
+	p, err := acp.StartProcess(context.Background(), acp.ProcessSpec{
+		Label:     "codex ACP",
+		Binary:    "sh",
+		Args:      []string{"-c", "exit 0"},
+		StopScope: scope.stop,
+		KillGroup: killProcessGroup,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if err := p.Stop(); err != nil {
+		t.Fatalf("stop after early exit: %v", err)
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("scope stop was not called before returning: %v", err)
@@ -115,13 +124,13 @@ func TestRecoverSystemdScopeStopsAndConfirmsSavedUnit(t *testing.T) {
 
 func TestStopKillsSameGroupDescendantsAfterParentExitsEarly(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "descendant.pid")
-	cmd := exec.Command("sh", "-c", `sleep 60 >/dev/null 2>&1 & echo $! > "$1"; exit 0`, "sh", pidFile)
-	configureProcess(cmd)
-	stdin, err := cmd.StdinPipe()
+	p, err := acp.StartProcess(context.Background(), acp.ProcessSpec{
+		Label:     "codex ACP",
+		Binary:    "sh",
+		Args:      []string{"-c", `sleep 60 >/dev/null 2>&1 & echo $! > "$1"; exit 0`, "sh", pidFile},
+		KillGroup: killProcessGroup,
+	})
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -137,16 +146,11 @@ func TestStopKillsSameGroupDescendantsAfterParentExitsEarly(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if childPID == 0 {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		_ = p.Stop()
 		t.Fatal("child process did not publish its pid")
 	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("wait for early parent exit: %v", err)
-	}
-	p := &serverProcess{cmd: cmd, stdin: stdin, done: make(chan error, 1)}
-	p.done <- nil
-	if err := p.stop(); err != nil {
+	time.Sleep(50 * time.Millisecond)
+	if err := p.Stop(); err != nil {
 		t.Fatalf("stop after parent exit: %v", err)
 	}
 	deadline = time.Now().Add(3 * time.Second)

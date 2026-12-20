@@ -38,6 +38,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/agent/supervisor"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/server"
 	"github.com/railgrid/railgrid/pkg/addons/edges/utils/safeio"
@@ -203,6 +204,24 @@ func (c *child) ensure(ctx context.Context, binary string, limits permissionLimi
 // replacing it.
 func (c *child) childEnv() []string {
 	env := supervisor.ChildEnv(c.cfg.Account.Home, "")
+	if c.harness == HarnessCodex {
+		uid, gid := c.cfg.Account.chown()
+		if c.cfg.Account.Inherited() {
+			uid, gid = os.Geteuid(), os.Getegid()
+		}
+		if nodeBin := harness.ResolveBinary("node"); nodeBin != "node" && accessibleBy(nodeBin, uid, gid) {
+			nodeDir := filepath.Dir(nodeBin)
+			for i, item := range env {
+				if strings.HasPrefix(item, "PATH=") {
+					cur := strings.TrimPrefix(item, "PATH=")
+					if !strings.Contains(string(os.PathListSeparator)+cur+string(os.PathListSeparator), string(os.PathListSeparator)+nodeDir+string(os.PathListSeparator)) {
+						env[i] = "PATH=" + cur + string(os.PathListSeparator) + nodeDir
+					}
+					break
+				}
+			}
+		}
+	}
 	if len(c.cfg.HubCA) > 0 {
 		env = append(env, "NODE_EXTRA_CA_CERTS="+c.hubCAPath())
 	}
@@ -312,7 +331,7 @@ func (c *child) childArgs(binary string) []string {
 	case HarnessClaude:
 		args = append(args, "--claude-home", c.harnessHome())
 		if binary != "" {
-			args = append(args, "--claude-binary", binary)
+			args = append(args, "--claude-acp-binary", binary)
 		}
 		// The machine's ceiling. Without these the runner took the adapter's
 		// default and denied anything that would prompt, with no way to ask —
@@ -324,12 +343,18 @@ func (c *child) childArgs(binary string) []string {
 				args = append(args, "--claude-allowed-tool", tool)
 			}
 		}
+		if c.hostAuth {
+			args = append(args, "--claude-host-auth")
+		}
 	case HarnessCodex:
 		args = append(args, "--codex-home", c.harnessHome())
 		if binary != "" {
-			args = append(args, "--codex-binary", binary)
+			args = append(args, "--codex-acp-binary", binary)
 		}
 		args = append(args, "--codex-permission-mode", c.permissionMode)
+		if c.hostAuth {
+			args = append(args, "--codex-host-auth")
+		}
 	case HarnessAntigravity:
 		args = append(args, "--antigravity-home", c.harnessHome())
 		if binary != "" {

@@ -70,9 +70,15 @@ const (
 	// CredentialClaudeAPIKey is an Anthropic API key, injected as
 	// ANTHROPIC_API_KEY.
 	CredentialClaudeAPIKey CredentialKind = "claude-apikey"
+	// CredentialClaudeHost is an explicit sentinel requesting the edge's
+	// opted-in host-managed Claude Code login, carrying an empty Value.
+	CredentialClaudeHost CredentialKind = "claude-host"
 	// CredentialCodexAuth is a Codex login session file, materialized as the
 	// home's auth.json for the duration of one launch.
 	CredentialCodexAuth CredentialKind = "codex-auth"
+	// CredentialCodexHost is an explicit sentinel requesting the edge's
+	// opted-in host-managed Codex login, carrying an empty Value.
+	CredentialCodexHost CredentialKind = "codex-host"
 	// CredentialAntigravityAPIKey is a Gemini Developer API key, injected as
 	// GEMINI_API_KEY with modelProvider=gemini in an isolated home.
 	CredentialAntigravityAPIKey CredentialKind = "antigravity-apikey"
@@ -83,6 +89,12 @@ const (
 	// opted-in host-managed Antigravity login, carrying an empty Value.
 	CredentialAntigravityHost CredentialKind = "antigravity-host"
 )
+
+// IsHostAuth reports whether k requests an edge-managed host login rather than
+// carrying a per-launch secret value.
+func (k CredentialKind) IsHostAuth() bool {
+	return k == CredentialClaudeHost || k == CredentialCodexHost || k == CredentialAntigravityHost
+}
 
 // Credential is the caller's harness identity for ONE launch.
 //
@@ -161,7 +173,7 @@ type EnvironmentVariable struct {
 
 // Empty reports whether c carries nothing to inject.
 func (c Credential) Empty() bool {
-	return c.Kind == "" || (c.Kind != CredentialAntigravityHost && c.Value == "")
+	return c.Kind == "" || (!c.Kind.IsHostAuth() && c.Value == "")
 }
 
 // Launch identifies one worker attempt and the thread turn it should execute.
@@ -194,6 +206,9 @@ type Launch struct {
 	// configured edge ceiling (default, acceptEdits, or bypassPermissions).
 	// Empty keeps the edge ceiling; values above the ceiling are capped to it.
 	PermissionMode string `json:"permissionMode,omitempty"`
+	// Steer receives mid-turn steering messages while Run is active. It is nil
+	// for repository attempts or adapters that do not implement SteerCapable.
+	Steer <-chan SteerRequest `json:"-"`
 }
 
 // AppendInputFiles adds stable paths for the current turn's selected files to
@@ -300,6 +315,23 @@ type Adapter interface {
 // without restarting the runner.
 type HostAuthProber interface {
 	ProbeHostAuth(context.Context) string
+}
+
+// ErrSteerWaitingForInput reports that a mid-turn steer cannot be delivered
+// right now because the harness is blocked waiting on a permission or question.
+var ErrSteerWaitingForInput = errors.New("harness is waiting for permission or input")
+
+// SteerCapable is implemented by adapters that accept mid-turn steering
+// messages while Run is active.
+type SteerCapable interface {
+	SupportsSteer() bool
+}
+
+// SteerRequest delivers one mid-turn steering message to a running adapter.
+// Reply receives exactly one error (nil on acceptance) once handled or rejected.
+type SteerRequest struct {
+	Instructions string
+	Reply        chan<- error
 }
 
 // ModelCatalogProber is optionally implemented by adapters that can refresh

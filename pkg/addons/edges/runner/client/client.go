@@ -545,6 +545,21 @@ func (c *Client) Resume(ctx context.Context, req runner.ResumeRequest) (runner.R
 	return c.post(ctx, base+"/resume", req)
 }
 
+// Steer delivers a mid-turn user steering message to an active attempt.
+func (c *Client) Steer(ctx context.Context, req runner.SteerRequest) (runner.Receipt, error) {
+	if err := stampProtocol(&req.ProtocolVersion); err != nil {
+		return runner.Receipt{}, err
+	}
+	if err := validateMutation(req.RequestID, req.TaskID, req.AttemptID, req.AttemptEpoch); err != nil {
+		return runner.Receipt{}, err
+	}
+	base, err := c.attemptBase(ctx, req.AttemptID)
+	if err != nil {
+		return runner.Receipt{}, err
+	}
+	return c.post(ctx, base+"/steer", req)
+}
+
 // Artifact copies one artifact's bytes into w and returns its metadata as the
 // runner served it.
 //

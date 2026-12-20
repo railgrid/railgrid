@@ -33,12 +33,10 @@ limitations under the License.
 package antigravity
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,7 +47,7 @@ import (
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
-	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/proc"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
 )
 
 const (
@@ -57,12 +55,8 @@ const (
 	HarnessName = "antigravity"
 
 	defaultBinary        = "agy"
-	maxEventData         = 64 << 10
-	maxWireLine          = 2 << 20
-	maxMessageText       = 8 << 10
 	processStopGrace     = 750 * time.Millisecond
 	processStopTimeout   = 2 * time.Second
-	interruptTimeout     = 1500 * time.Millisecond
 	hostAuthCacheTTL     = 60 * time.Second
 	modelCatalogCacheTTL = 5 * time.Minute
 )
@@ -129,16 +123,22 @@ type Adapter struct {
 	hostAuthMu            sync.Mutex
 	hostAuthCacheState    string
 	hostAuthCacheSig      string
-	hostAuthCacheAt       time.Time
-	hostAuthCacheModels   []harness.Model
-	hostAuthCacheModelsAt time.Time
+	hostAuthCacheAt        time.Time
+	hostAuthCacheModels    []harness.Model
+	hostAuthCacheModelsSig string
+	hostAuthCacheModelsAt  time.Time
 }
 
 var (
 	_ harness.Adapter            = (*Adapter)(nil)
 	_ harness.HostAuthProber     = (*Adapter)(nil)
 	_ harness.ModelCatalogProber = (*Adapter)(nil)
+	_ harness.SteerCapable       = (*Adapter)(nil)
 )
+
+// SupportsSteer reports that Antigravity ACP accepts concurrent session/prompt
+// requests to steer an active turn.
+func (*Adapter) SupportsSteer() bool { return true }
 
 // New constructs an Antigravity harness adapter without starting a process.
 func New(cfg Config) harness.Adapter {
@@ -195,14 +195,14 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	if err != nil {
 		return info, err
 	}
-	defer func() { _ = procHandle.stop() }()
+	defer func() { _ = procHandle.Stop() }()
 
-	if _, err := procHandle.conn.call(ctx, "initialize", initializeParams(), nil); err != nil {
-		return info, fmt.Errorf("probing Antigravity ACP handshake: %w", withStderr(err, procHandle.stderr))
+	if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(nil), nil); err != nil {
+		return info, fmt.Errorf("probing Antigravity ACP handshake: %w", acp.WithStderr(err, procHandle.Stderr))
 	}
 	if a.cfg.AllowHostAuth {
 		sig := hostAuthFileSignature(a.cfg.Home)
-		if state, definitive := a.probeHostAuth(ctx, procHandle.conn, env); definitive {
+		if state, definitive := a.probeHostAuth(ctx, procHandle.Conn, env); definitive {
 			info.HostAuth = state
 			var models []harness.Model
 			var modelsAt time.Time
@@ -218,6 +218,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 			a.hostAuthCacheSig = sig
 			a.hostAuthCacheAt = time.Now()
 			a.hostAuthCacheModels = harness.CloneModels(models)
+			a.hostAuthCacheModelsSig = sig
 			a.hostAuthCacheModelsAt = modelsAt
 			a.hostAuthMu.Unlock()
 		} else {
@@ -266,9 +267,9 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 			env = a.cfg.Environment.Apply(safeEnv(a.cfg.Home))
 			if procHandle, err := a.startServer(ctx, probeHome, []string{"acp", "--disable-telemetry", "--log-file", os.DevNull}, env); err == nil {
 				func() {
-					defer func() { _ = procHandle.stop() }()
-					if _, err := procHandle.conn.call(ctx, "initialize", initializeParams(), nil); err == nil {
-						state, definitive = a.probeHostAuth(ctx, procHandle.conn, env)
+					defer func() { _ = procHandle.Stop() }()
+					if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(nil), nil); err == nil {
+						state, definitive = a.probeHostAuth(ctx, procHandle.Conn, env)
 					}
 				}()
 			}
@@ -283,13 +284,21 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 		a.hostAuthCacheAt = time.Now()
 		if state != hostAuthReady || sig != prevSig {
 			a.hostAuthCacheModels = nil
+			a.hostAuthCacheModelsSig = ""
 			a.hostAuthCacheModelsAt = time.Time{}
 		}
 		a.hostAuthMu.Unlock()
 		return state
 	}
 	a.hostAuthMu.Lock()
-	cached := a.hostAuthCacheState
+	cached := ""
+	if a.hostAuthCacheSig == sig {
+		cached = a.hostAuthCacheState
+	} else {
+		a.hostAuthCacheState = ""
+		a.hostAuthCacheSig = ""
+		a.hostAuthCacheAt = time.Time{}
+	}
 	a.hostAuthMu.Unlock()
 	if cached != "" {
 		return cached
@@ -304,7 +313,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	}
 	sig := hostAuthFileSignature(a.cfg.Home)
 	a.hostAuthMu.Lock()
-	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && !a.hostAuthCacheModelsAt.IsZero() {
+	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && !a.hostAuthCacheModelsAt.IsZero() {
 		cached := harness.CloneModels(a.hostAuthCacheModels)
 		a.hostAuthMu.Unlock()
 		return cached, nil
@@ -321,10 +330,10 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	}
 	if ctx.Err() == nil {
 		a.hostAuthMu.Lock()
-		a.hostAuthCacheModels = harness.CloneModels(models)
-		a.hostAuthCacheModelsAt = time.Now()
-		if a.hostAuthCacheSig == "" {
-			a.hostAuthCacheSig = sig
+		if a.hostAuthCacheState == hostAuthReady && hostAuthFileSignature(a.cfg.Home) == sig {
+			a.hostAuthCacheModels = harness.CloneModels(models)
+			a.hostAuthCacheModelsSig = sig
+			a.hostAuthCacheModelsAt = time.Now()
 		}
 		a.hostAuthMu.Unlock()
 	}
@@ -332,7 +341,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 }
 
 func (a *Adapter) probeModels(ctx context.Context, env []string) ([]harness.Model, error) {
-	cmd := exec.CommandContext(ctx, a.cfg.Binary, "models", "--log-file", os.DevNull) //nolint:gosec // operator-configured binary
+	cmd := exec.CommandContext(ctx, a.cfg.Binary, "models") //nolint:gosec // operator-configured binary
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -344,19 +353,18 @@ func (a *Adapter) probeModels(ctx context.Context, env []string) ([]harness.Mode
 // probeHostAuth checks whether cached host credentials exist and are usable
 // without spending model tokens. The boolean reports whether the probe yielded
 // a definitive auth result rather than a transient/timeout failure.
-func (a *Adapter) probeHostAuth(ctx context.Context, conn *rpcConn, env []string) (string, bool) {
-	_, err := conn.call(ctx, "session/list", map[string]any{}, nil)
+func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []string) (string, bool) {
+	_, err := conn.Call(ctx, "session/list", map[string]any{}, nil)
 	if err == nil {
 		return hostAuthReady, true
 	}
-	if isAuthRPCError(err) {
+	if acp.IsAuthRPCError(err) {
 		return hostAuthLoginRequired, true
 	}
 	// If session/list is not implemented (-32601) by an older ACP build,
 	// query `agy models` (non-billable) in the same host home.
-	var rpcErr *rpcError
-	if errors.As(err, &rpcErr) && rpcErr.Code == -32601 {
-		cmd := exec.CommandContext(ctx, a.cfg.Binary, "models", "--log-file", os.DevNull) //nolint:gosec // operator-configured binary
+	if acp.IsRPCMethodNotFound(err) {
+		cmd := exec.CommandContext(ctx, a.cfg.Binary, "models") //nolint:gosec // operator-configured binary
 		cmd.Env = env
 		if out, mErr := cmd.CombinedOutput(); mErr == nil {
 			return hostAuthReady, true
@@ -401,6 +409,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}
 		return harness.Result{Phase: phase, SessionID: launch.SessionID, Blocker: blocker}, nil
 	}
+	if len(prep.secrets) > 0 {
+		emit = acp.RedactingEmit(emit, prep.secrets)
+		launch.Permissions = acp.RedactingPermissionAsker(launch.Permissions, prep.secrets)
+		defer func() { result, err = acp.RedactResult(result, err, prep.secrets) }()
+	}
 	defer func() {
 		if cleanErr := prep.cleanup(); cleanErr != nil {
 			if err == nil {
@@ -410,11 +423,6 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			}
 		}
 	}()
-
-	if len(prep.secrets) > 0 {
-		emit = redactingEmit(emit, prep.secrets)
-		defer func() { result, err = redactResult(result, err, prep.secrets) }()
-	}
 
 	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
 
@@ -430,7 +438,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 	defer func() {
-		stopErr := procHandle.stop()
+		stopErr := procHandle.Stop()
 		// The turn's outcome is already known from the ACP response; the child's
 		// exit status after stdin closes must not turn a completed turn into a
 		// failed one. Surface stop problems only when the turn itself failed.
@@ -442,105 +450,94 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}
 	}()
 
-	state := &runState{
-		emit:        emit,
-		sessionID:   launch.SessionID,
-		attemptID:   launch.AttemptID,
-		permissions: launch.Permissions,
-		ctx:         ctx,
-		conn:        procHandle.conn,
-		hostAuth:    launch.Credential.Kind == harness.CredentialAntigravityHost,
-	}
+	state := newRunState(emit, launch.SessionID, launch.AttemptID, launch.Permissions, ctx, procHandle.Conn, launch.Credential.Kind == harness.CredentialAntigravityHost)
 
-	if _, callErr := procHandle.conn.call(ctx, "initialize", initializeParams(), state.handle); callErr != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.sessionID}, nil
-		}
-		detailed := withStderr(callErr, procHandle.stderr)
-		return state.errorResult(detailed), detailed
-	}
-
-	// Nothing here tells an MCP tool call's permission prompt from any other
-	// and pre-approves by tool name, so a server that pre-approves only some
-	// of its tools is not attached.
-	mcpServers, err := acpMCPServers(harness.SelfGated(launch.Credential.MCPServers))
-	if err != nil {
-		return result, err
-	}
-
-	sessionMethod := "session/new"
-	sessionParams := map[string]any{
-		"cwd":        launch.Workdir,
-		"mcpServers": mcpServers,
-	}
-	if launch.SessionID != "" {
-		sessionMethod = "session/resume"
-		sessionParams["sessionId"] = launch.SessionID
-	}
-
-	sessionResp, callErr := procHandle.conn.call(ctx, sessionMethod, sessionParams, state.handle)
+	initResp, callErr := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(nil), state.handle)
 	if callErr != nil {
 		if ctx.Err() != nil {
 			return harness.Result{Phase: "cancelled", SessionID: state.sessionID}, nil
 		}
-		if needsInput(callErr) {
-			return needsInputResult(state, callErr), nil
-		}
-		if isAuthRPCError(callErr) {
-			return state.authResult(callErr), nil
-		}
-		if launch.SessionID != "" && isMissingSessionError(callErr) {
-			return state.missingSessionResult(callErr), nil
-		}
-		detailed := withStderr(callErr, procHandle.stderr)
-		return state.errorResult(detailed), detailed
+		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		return state.ErrorResult(detailed), detailed
+	}
+	caps := acp.ParseCapabilities(initResp.Result)
+
+	// Nothing here tells an MCP tool call's permission prompt from any other
+	// and pre-approves by tool name, so a server that pre-approves only some
+	// of its tools is not attached.
+	attachedMCP := harness.SelfGated(launch.Credential.MCPServers)
+	mcpServers, err := acp.EncodeMCPServers(attachedMCP)
+	if err != nil {
+		return result, err
+	}
+	state.MCPPolicy = acp.NewMCPToolPolicy(attachedMCP)
+	if state.MCPPolicy != nil {
+		procHandle.Conn.SetPermissionAutoApprover(state.IsAutoApprovedPermission)
 	}
 
-	responseSessionID := extractSessionID(sessionResp.Result)
+	sessionResp, callErr := acp.OpenSession(ctx, procHandle.Conn, caps, acp.OpenSessionParams{
+		SessionID:  launch.SessionID,
+		Cwd:        launch.Workdir,
+		MCPServers: mcpServers,
+	}, state.handle)
+	if callErr != nil {
+		if ctx.Err() != nil {
+			return harness.Result{Phase: "cancelled", SessionID: state.sessionID}, nil
+		}
+		if acp.NeedsInput(callErr) {
+			return acp.NeedsInputResult(state.RunState, callErr), nil
+		}
+		if acp.IsAuthRPCError(callErr) {
+			return state.AuthResult(callErr), nil
+		}
+		if launch.SessionID != "" && acp.IsMissingSessionError(callErr) {
+			return state.MissingSessionResult(callErr), nil
+		}
+		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		return state.ErrorResult(detailed), detailed
+	}
+
+	responseSessionID := acp.ExtractSessionID(sessionResp.Result)
 	if launch.SessionID != "" && responseSessionID == "" {
 		responseSessionID = launch.SessionID
 	}
 	if responseSessionID == "" {
-		return state.errorResult(errors.New("antigravity ACP session response did not include a sessionId")), nil
+		return state.ErrorResult(errors.New("antigravity ACP session response did not include a sessionId")), nil
 	}
-	if state.sessionID != "" && state.sessionID != responseSessionID {
-		return state.errorResult(fmt.Errorf("antigravity ACP session response referenced foreign session %q", responseSessionID)), nil
+	if state.SessionID != "" && state.SessionID != responseSessionID {
+		return state.ErrorResult(fmt.Errorf("antigravity ACP session response referenced foreign session %q", responseSessionID)), nil
 	}
+	state.SessionID = responseSessionID
 	state.sessionID = responseSessionID
 
-	if err := state.emitEvent(harness.Event{
+	if err := state.EmitEvent(harness.Event{
 		Type:      "session",
-		SessionID: state.sessionID,
+		SessionID: state.SessionID,
 		Message:   "Antigravity session ready",
-		Data:      jsonSystemInitPayload(),
+		Data:      acp.JSONSystemInitPayload(),
 	}); err != nil {
 		return result, err
 	}
 
 	setConfigOption := func(configID, value string) (harness.Result, bool, error) {
-		_, callErr := procHandle.conn.call(ctx, "session/set_config_option", map[string]any{
-			"sessionId": state.sessionID,
-			"configId":  configID,
-			"value":     value,
-		}, state.handle)
+		_, callErr := acp.SetConfigOption(ctx, procHandle.Conn, state.SessionID, configID, value, state.handle)
 		if callErr == nil {
 			return harness.Result{}, false, nil
 		}
 		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.sessionID}, true, nil
+			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, true, nil
 		}
-		if needsInput(callErr) {
-			return needsInputResult(state, callErr), true, nil
+		if acp.NeedsInput(callErr) {
+			return acp.NeedsInputResult(state.RunState, callErr), true, nil
 		}
-		if isAuthRPCError(callErr) {
-			return state.authResult(callErr), true, nil
+		if acp.IsAuthRPCError(callErr) {
+			return state.AuthResult(callErr), true, nil
 		}
-		var rpcErr *rpcError
-		if configID == "mode" && errors.As(callErr, &rpcErr) && rpcErr.Code == -32601 {
+		if configID == "mode" && acp.IsRPCMethodNotFound(callErr) {
 			return harness.Result{}, false, nil
 		}
-		detailed := withStderr(callErr, procHandle.stderr)
-		return state.errorResult(detailed), true, detailed
+		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		return state.ErrorResult(detailed), true, detailed
 	}
 
 	switch mode {
@@ -560,7 +557,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 
 	wireModel, wireThinking, err := resolveSessionModelAndEffort(sessionResp.Result, a.model(launch), launch.ReasoningEffort)
 	if err != nil {
-		return state.errorResult(err), err
+		return state.ErrorResult(err), err
 	}
 	if wireModel != "" {
 		if res, stop, err := setConfigOption("model", wireModel); stop {
@@ -575,27 +572,40 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 
 	promptParams := map[string]any{
-		"sessionId": state.sessionID,
+		"sessionId": state.SessionID,
 		"prompt": []map[string]any{{
 			"type": "text",
-			"text": clarificationPreamble + launch.Instructions,
+			"text": acp.ClarificationPreamble + launch.Instructions,
 		}},
 	}
-	promptResp, callErr := procHandle.conn.callWithCancel(ctx, "session/prompt", promptParams, state.handle, func() {
-		_ = procHandle.conn.notify("session/cancel", map[string]any{"sessionId": state.sessionID})
-	})
+	promptResp, callErr := procHandle.Conn.PromptWithSteer(
+		ctx,
+		promptParams,
+		launch.Steer,
+		func(instructions string) map[string]any {
+			return map[string]any{
+				"sessionId": state.SessionID,
+				"prompt":    []map[string]any{{"type": "text", "text": instructions}},
+			}
+		},
+		state.onSteerAccepted,
+		state.handle,
+		func() {
+			_ = procHandle.Conn.Notify("session/cancel", map[string]any{"sessionId": state.SessionID})
+		},
+	)
 	if callErr != nil {
 		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.sessionID}, nil
+			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
 		}
-		if needsInput(callErr) {
-			return needsInputResult(state, callErr), nil
+		if acp.NeedsInput(callErr) {
+			return acp.NeedsInputResult(state.RunState, callErr), nil
 		}
-		if isAuthRPCError(callErr) {
-			return state.authResult(callErr), nil
+		if acp.IsAuthRPCError(callErr) {
+			return state.AuthResult(callErr), nil
 		}
-		detailed := withStderr(callErr, procHandle.stderr)
-		return state.errorResult(detailed), detailed
+		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		return state.ErrorResult(detailed), detailed
 	}
 
 	return state.completePrompt(promptResp.Result)
@@ -773,16 +783,14 @@ func parseModelsCatalog(output []byte) []harness.Model {
 func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requestedEffort string) (wireModel, wireThinkingLevel string, err error) {
 	model := strings.TrimSpace(requestedModel)
 	effort := strings.TrimSpace(requestedEffort)
-	if model == "" {
-		return "", mapThinkingLevel(effort), nil
-	}
 	if len(raw) == 0 {
 		return model, mapThinkingLevel(effort), nil
 	}
 	var resp struct {
 		ConfigOptions []struct {
-			ID      string `json:"id"`
-			Options []struct {
+			ID           string `json:"id"`
+			CurrentValue string `json:"currentValue"`
+			Options      []struct {
 				Value string `json:"value"`
 			} `json:"options"`
 		} `json:"configOptions"`
@@ -791,10 +799,12 @@ func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requested
 		return model, mapThinkingLevel(effort), nil
 	}
 	var modelOptions []string
+	var currentModel string
 	hasThinkingOption := false
 	for _, opt := range resp.ConfigOptions {
 		switch opt.ID {
 		case "model":
+			currentModel = strings.TrimSpace(opt.CurrentValue)
 			for _, o := range opt.Options {
 				if v := strings.TrimSpace(o.Value); v != "" {
 					modelOptions = append(modelOptions, v)
@@ -804,8 +814,26 @@ func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requested
 			hasThinkingOption = true
 		}
 	}
+	if model == "" {
+		if effort == "" {
+			return "", "", nil
+		}
+		if hasThinkingOption {
+			return "", mapThinkingLevel(effort), nil
+		}
+		if currentModel != "" && len(modelOptions) > 0 {
+			curBase, _, _ := splitModelEffortSuffix(currentModel)
+			if cand := curBase + "-" + effort; slices.Contains(modelOptions, cand) {
+				return cand, "", nil
+			}
+		}
+		return "", "", nil
+	}
 	if len(modelOptions) == 0 {
-		return model, mapThinkingLevel(effort), nil
+		if hasThinkingOption {
+			return model, mapThinkingLevel(effort), nil
+		}
+		return model, "", nil
 	}
 	base, _, _ := splitModelEffortSuffix(model)
 	if effort != "" {
@@ -817,12 +845,6 @@ func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requested
 				return cand, "", nil
 			}
 		}
-		if slices.Contains(modelOptions, model) {
-			if hasThinkingOption {
-				return model, mapThinkingLevel(effort), nil
-			}
-			return model, "", nil
-		}
 		var supported []string
 		for _, opt := range modelOptions {
 			if optBase, optEffort, ok := splitModelEffortSuffix(opt); ok && optBase == base {
@@ -831,6 +853,12 @@ func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requested
 		}
 		if len(supported) > 0 {
 			return "", "", fmt.Errorf("antigravity model %q does not support reasoning effort %q (supported: %s)", base, effort, strings.Join(sortEfforts(supported), ", "))
+		}
+		if slices.Contains(modelOptions, model) {
+			if hasThinkingOption {
+				return model, mapThinkingLevel(effort), nil
+			}
+			return model, "", nil
 		}
 		if hasThinkingOption {
 			return model, mapThinkingLevel(effort), nil
@@ -968,7 +996,8 @@ func (a *Adapter) validateWorkdir(workdir string) error {
 		return errWorkdirRejected
 	}
 	parts := strings.FieldsFunc(rel, func(r rune) bool { return r == filepath.Separator })
-	if len(parts) != 2 {
+	validLayout := len(parts) == 2 || (len(parts) == 3 && parts[0] == ".environments" && isSHA256Hex(parts[1]))
+	if !validLayout {
 		return errWorkdirRejected
 	}
 	current := root
@@ -980,6 +1009,19 @@ func (a *Adapter) validateWorkdir(workdir string) error {
 		}
 	}
 	return nil
+}
+
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 var errWorkdirRejected = errors.New("antigravity launch workdir is not a managed task checkout")
@@ -1077,7 +1119,8 @@ func blockedEnvKey(key string) bool {
 	if key == "HOME" || strings.HasPrefix(key, "XDG_") {
 		return true
 	}
-	if strings.HasPrefix(key, "GEMINI_") || strings.HasPrefix(key, "GOOGLE_") || strings.HasPrefix(key, "AGY_") {
+	if strings.HasPrefix(key, "GEMINI_") || strings.HasPrefix(key, "GOOGLE_") || strings.HasPrefix(key, "AGY_") ||
+		strings.HasPrefix(key, "ANTIGRAVITY_") || strings.HasPrefix(key, "VERTEX_") || strings.HasPrefix(key, "CLOUDSDK_") {
 		return true
 	}
 	if strings.HasPrefix(key, "GH_") || strings.HasPrefix(key, "GITHUB_") {
@@ -1089,122 +1132,18 @@ func blockedEnvKey(key string) bool {
 	return false
 }
 
-type serverProcess struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	stderr  *limitedBuffer
-	conn    *rpcConn
-	done    chan error
-	stopMu  sync.Mutex
-	stopped bool
-}
-
-func (a *Adapter) startServer(ctx context.Context, workdir string, args, env []string) (*serverProcess, error) {
-	cmd := exec.Command(a.cfg.Binary, args...) //nolint:gosec // operator-configured binary
-	cmd.Env = env
-	if workdir != "" {
-		cmd.Dir = workdir
-	}
-	proc.Configure(cmd)
-	stdoutR, stdoutW, err := os.Pipe()
-	if err != nil {
-		return nil, fmt.Errorf("opening antigravity ACP stdout: %w", err)
-	}
-	stderrBuf := &limitedBuffer{limit: 32 << 10}
-	cmd.Stderr = stderrBuf
-	cmd.Stdout = stdoutW
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		return nil, fmt.Errorf("opening antigravity ACP stdin: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		return nil, fmt.Errorf("starting antigravity ACP: %w", err)
-	}
-	_ = stdoutW.Close()
-	p := &serverProcess{cmd: cmd, stdin: stdin, stderr: stderrBuf, done: make(chan error, 1)}
-	p.conn = newRPCConn(stdin, stdoutR)
-	go func() { p.done <- cmd.Wait() }()
-	if ctx.Err() != nil {
-		_ = p.stop()
-		return nil, ctx.Err()
-	}
-	return p, nil
-}
-
-func (p *serverProcess) stop() error {
-	p.stopMu.Lock()
-	defer p.stopMu.Unlock()
-	if p.stopped {
-		return nil
-	}
-	p.stopped = true
-	closeErr := p.stdin.Close()
-	if errors.Is(closeErr, os.ErrClosed) {
-		closeErr = nil
-	}
-	if p.conn != nil {
-		p.conn.drain()
-		defer p.conn.close()
-	}
-	select {
-	case waitErr := <-p.done:
-		return errors.Join(closeErr, waitErr, proc.KillGroup(p.cmd))
-	case <-time.After(processStopGrace):
-	}
-	killErr := proc.KillGroup(p.cmd)
-	select {
-	case waitErr := <-p.done:
-		if killErr == nil {
-			return closeErr
-		}
-		return errors.Join(closeErr, killErr, waitErr)
-	case <-time.After(processStopTimeout):
-		return errors.Join(closeErr, killErr, errors.New("timed out stopping antigravity ACP process"))
-	}
-}
-
-type limitedBuffer struct {
-	mu    sync.Mutex
-	buf   bytes.Buffer
-	limit int
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	remaining := b.limit - b.buf.Len()
-	if remaining > 0 {
-		_, _ = b.buf.Write(p[:min(len(p), remaining)])
-	}
-	return len(p), nil
-}
-
-func (b *limitedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-func withStderr(err error, stderr *limitedBuffer) error {
-	if err == nil || stderr == nil {
-		return err
-	}
-	text := trimOutput([]byte(stderr.String()))
-	if text == "" || strings.Contains(err.Error(), text) {
-		return err
-	}
-	return fmt.Errorf("%w: %s", err, text)
+func (a *Adapter) startServer(ctx context.Context, workdir string, args, env []string) (*acp.Process, error) {
+	return acp.StartProcess(ctx, acp.ProcessSpec{
+		Label:       "antigravity ACP",
+		Binary:      a.cfg.Binary,
+		Args:        args,
+		Env:         env,
+		Workdir:     workdir,
+		StopGrace:   processStopGrace,
+		StopTimeout: processStopTimeout,
+	})
 }
 
 func trimOutput(data []byte) string {
-	text := strings.TrimSpace(string(data))
-	if len(text) > 512 {
-		return text[:512]
-	}
-	return text
+	return acp.TrimOutput(data)
 }

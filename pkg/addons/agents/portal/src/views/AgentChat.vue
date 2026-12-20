@@ -67,7 +67,7 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
-import { edgeHarnessModelsForAgent, modelUnreadyMessage } from '../agent-config'
+import { edgeHarnessModelsForAgent, isHarnessProviderType, modelUnreadyMessage } from '../agent-config'
 import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
@@ -1897,14 +1897,28 @@ const primaryActionState = computed<AIPrimaryActionState>(() => {
   return composerStopping.value ? 'stopping' : 'stop'
 })
 const composerHelp = computed(() => composerHasActiveRun.value
-  ? 'Send to steer the agent while it works.'
+  ? (steerUnsupported.value ? 'Stop the current turn or wait for it to finish.' : 'Send to steer the agent while it works.')
   : 'Enter to send · Shift+Enter for a new line')
 const draftAttachments = computed(() => draftReceipts(contentParts.value))
 const draftSkills = computed(() => draftSkillIDs(contentParts.value))
 const draftQuotes = computed(() => contentParts.value.filter(part => part.type === 'quote' && Boolean(part.text.trim())))
 const composerHasContent = computed(() => Boolean(draft.value.trim()) || draftAttachments.value.length > 0 || draftSkills.value.length > 0 || draftQuotes.value.length > 0)
-// A harness turn drops steering messages (README, Known gaps of the runtime).
-const steerUnsupported = computed(() => composerHasActiveRun.value && harnessBacked.value)
+const harnessProviderType = computed(() => {
+  if (!harnessBacked.value) return ''
+  const modelID = selectedModelID.value || agentDefaultModelName.value
+  const modelCR = modelID ? modelSlice.value.data.find(m => m.metadata.name === modelID) : undefined
+  const providerName = modelCR?.spec.providerRef?.name
+  return providerName ? (modelProviderSlice.value.data.find(p => p.metadata.name === providerName)?.spec.type ?? '') : ''
+})
+const steerSupported = computed(() => {
+  if (!harnessBacked.value) return true
+  if (typeof inputCapabilities.value?.steer === 'boolean') return inputCapabilities.value.steer
+  if (typeof skillInputCapabilities.value?.steer === 'boolean') return skillInputCapabilities.value.steer
+  if (harnessProviderType.value) return isHarnessProviderType(harnessProviderType.value)
+  return false
+})
+// Unsupported harness turns (unknown provider or missing steer capability) cannot be steered mid-turn.
+const steerUnsupported = computed(() => composerHasActiveRun.value && !steerSupported.value)
 const placeholder = computed(() => !agentReady.value
   ? readiness.value.state === 'blocked'
     ? (showBlockedCard.value ? 'Composer unlocks once resolved…' : `${agent.value?.spec.displayName?.trim() || props.name} cannot answer yet`)
@@ -2169,6 +2183,7 @@ async function steer(content: string): Promise<void> {
   if (steerUnsupported.value) return
   const authority = captureAuthority()
   const session = sessionID.value
+  const draftAtSend = currentDraftKey.value
   const prevDraft = draft.value
   const prevParts = contentParts.value
   sending.value = true
@@ -2177,14 +2192,17 @@ async function steer(content: string): Promise<void> {
   try {
     const item = await authority.api.steer(props.name, { sessionID: session, content, turnID: turn.value?.id, clientRequestID: newRequestID() })
     if (!authorityIsCurrent(authority) || sessionID.value !== session) return
-    writeChatDraft(currentDraftKey.value, { content: '', contentParts: [] })
+    if (!draft.value && !contentParts.value.length) {
+      writeChatDraft(draftAtSend, { content: '', contentParts: [] })
+    }
     if (chat.value && item) {
       applyItems(chat.value, [item])
       chatVersion.value++
     }
+    atBottom.value = true
     scrollToBottom()
   } catch (error) {
-    if (!authorityIsCurrent(authority)) return
+    if (!authorityIsCurrent(authority) || sessionID.value !== session) return
     if (!draft.value && !contentParts.value.length) {
       draft.value = prevDraft
       contentParts.value = prevParts
@@ -2196,6 +2214,9 @@ async function steer(content: string): Promise<void> {
     toast('error', `Could not send: ${(error as Error).message}`)
   } finally {
     sending.value = false
+    if (sessionID.value === session) {
+      writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
+    }
   }
 }
 
@@ -2233,9 +2254,9 @@ async function continueTurn(): Promise<void> {
     if (authorityIsCurrent(authority) && chat.value?.sessionID === sid && started) {
       applyTurn(chat.value, started)
       chatVersion.value++
+      atBottom.value = true
+      scrollToBottom()
     }
-    atBottom.value = true
-    scrollToBottom()
   } catch (error) {
     if (!authorityIsCurrent(authority)) return
     if (isNotReadyAnswer(error)) emit('not-ready', notReadyText(error))
@@ -3143,7 +3164,7 @@ onBeforeUnmount(() => {
               </p>
               <p v-if="steerUnsupported" class="agents-composer-warning" role="status">
                 <TriangleAlert :size="14" :stroke-width="1.75" aria-hidden="true" />
-                <span>A harness turn cannot be steered. Stop it, or wait for it to finish.</span>
+                <span>This harness turn cannot be steered. Stop it, or wait for it to finish.</span>
               </p>
               <ProviderUsageHint v-if="providerUsage" :usage="providerUsage.usage" :provider="providerUsage.provider" />
               <AIComposer

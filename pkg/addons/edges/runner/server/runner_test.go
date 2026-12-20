@@ -885,7 +885,7 @@ func TestHTTPStartRejectsReasoningEffort(t *testing.T) {
 	r := newTestRunner(t, &fakeAdapter{name: "codex"}, source, commit)
 	for _, tc := range []struct{ name, effort, required, version, code string }{
 		{"malformed", "MAX!", "codex", runner.ProtocolVersion, string(runner.ErrorInvalidRequest)},
-		{"other-harness", "max", "claude", runner.ProtocolVersion, string(runner.ErrorInvalidRequest)},
+		{"other-harness", "ultra", "claude", runner.ProtocolVersion, string(runner.ErrorInvalidRequest)},
 		{"version-first", "MAX!", "codex", "unsupported", string(runner.ErrorUnsupportedVersion)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -917,6 +917,10 @@ func TestHarnessCredentialOfAntigravity(t *testing.T) {
 	}{
 		{name: "host-empty", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityHost)}},
 		{name: "host-nonempty", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityHost), Value: "secret"}, wantErr: "must not carry"},
+		{name: "claude-host-empty", cred: runner.HarnessCredential{Kind: string(harness.CredentialClaudeHost)}},
+		{name: "claude-host-nonempty", cred: runner.HarnessCredential{Kind: string(harness.CredentialClaudeHost), Value: "secret"}, wantErr: "must not carry"},
+		{name: "codex-host-empty", cred: runner.HarnessCredential{Kind: string(harness.CredentialCodexHost)}},
+		{name: "codex-host-nonempty", cred: runner.HarnessCredential{Kind: string(harness.CredentialCodexHost), Value: "secret"}, wantErr: "must not carry"},
 		{name: "apikey-ok", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityAPIKey), Value: "AIzaSyTest"}},
 		{name: "apikey-empty", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityAPIKey)}, wantErr: "empty"},
 		{name: "apikey-newline", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityAPIKey), Value: "a\nb"}, wantErr: "whitespace"},

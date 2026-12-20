@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   MODEL_PROVIDER_ANTIGRAVITY,
+  MODEL_PROVIDER_CLAUDE_CODE,
+  MODEL_PROVIDER_CODEX,
   agentModels,
   edgeHarnessModelsForAgent,
   harnessLabel,
@@ -20,22 +22,32 @@ function edgeWithHarness(harnesses: HarnessStatus[]): EdgeServer {
   } as EdgeServer
 }
 
-describe('antigravity harness config helpers', () => {
-  it('maps antigravity label and harness name', () => {
+describe('harness config helpers', () => {
+  it('maps labels and harness names', () => {
+    expect(harnessLabel(MODEL_PROVIDER_CLAUDE_CODE)).toBe('Claude Code')
+    expect(harnessName(MODEL_PROVIDER_CLAUDE_CODE)).toBe('claude')
+    expect(harnessLabel(MODEL_PROVIDER_CODEX)).toBe('Codex')
+    expect(harnessName(MODEL_PROVIDER_CODEX)).toBe('codex')
     expect(harnessLabel(MODEL_PROVIDER_ANTIGRAVITY)).toBe('Antigravity')
     expect(harnessName(MODEL_PROVIDER_ANTIGRAVITY)).toBe('antigravity')
   })
 
-  it('reports host auth blockers for antigravity host-mode providers', () => {
-    const disabledEdge = edgeWithHarness([{ name: 'antigravity', detected: true, enabled: true, ready: true, hostAuth: 'disabled' }])
-    expect(harnessProblem(disabledEdge, MODEL_PROVIDER_ANTIGRAVITY, false)).toBe('')
-    expect(harnessProblem(disabledEdge, MODEL_PROVIDER_ANTIGRAVITY, true)).toContain('host login is disabled')
+  it('reports host auth blockers for claude, codex, and antigravity host-mode providers', () => {
+    for (const [providerType, name] of [
+      [MODEL_PROVIDER_CLAUDE_CODE, 'claude'],
+      [MODEL_PROVIDER_CODEX, 'codex'],
+      [MODEL_PROVIDER_ANTIGRAVITY, 'antigravity'],
+    ] as const) {
+      const disabledEdge = edgeWithHarness([{ name, detected: true, enabled: true, ready: true, hostAuth: 'disabled' }])
+      expect(harnessProblem(disabledEdge, providerType, false)).toBe('')
+      expect(harnessProblem(disabledEdge, providerType, true)).toContain('host login is disabled')
 
-    const loginRequiredEdge = edgeWithHarness([{ name: 'antigravity', detected: true, enabled: true, ready: true, hostAuth: 'login_required' }])
-    expect(harnessProblem(loginRequiredEdge, MODEL_PROVIDER_ANTIGRAVITY, true)).toContain('railgrid-agent harness login antigravity')
+      const loginRequiredEdge = edgeWithHarness([{ name, detected: true, enabled: true, ready: true, hostAuth: 'login_required' }])
+      expect(harnessProblem(loginRequiredEdge, providerType, true)).toContain(`railgrid-agent harness login ${name}`)
 
-    const readyEdge = edgeWithHarness([{ name: 'antigravity', detected: true, enabled: true, ready: true, hostAuth: 'ready' }])
-    expect(harnessProblem(readyEdge, MODEL_PROVIDER_ANTIGRAVITY, true)).toBe('')
+      const readyEdge = edgeWithHarness([{ name, detected: true, enabled: true, ready: true, hostAuth: 'ready' }])
+      expect(harnessProblem(readyEdge, providerType, true)).toBe('')
+    }
   })
 
   it('collects harness modelRef, background, and additional models and resolves edge harness catalog', () => {

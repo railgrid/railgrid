@@ -100,7 +100,7 @@ func TestDraft(t *testing.T) {
 		`{"input":{"type":"claude-code","secretKey":"password","apiKey":"k"}}`:    "oauthToken or an apiKey",
 		`{"input":{"type":"antigravity","secretKey":"password","apiKey":"k"}}`:    "apiKey or an adc.json",
 		`{"input":{"type":"antigravity","secretKey":"adc.json","apiKey":"bad"}}`:  "not a JSON object",
-		`{"input":{"type":"codex","authMode":"host"}}`:                            "only supported for antigravity",
+		`{"input":{"type":"openai","authMode":"host"}}`:                           "only supported for harness providers",
 		`{"input":{"type":"antigravity","authMode":"bogus","apiKey":"k"}}`:        `authMode must be "secret" or "host"`,
 		`{"input":{"type":"antigravity","authMode":"host","apiKey":"k"}}`:         "takes no baseURL, secretKey, or apiKey",
 		`{"input":{"type":"bedrock","apiKey":"k"}}`:                               "not a provider type",
@@ -119,8 +119,16 @@ func TestDraft(t *testing.T) {
 	}
 
 	code, env = call(t, s, http.MethodPost, "agy-host", `{"input":{"type":"antigravity","authMode":"host"}}`)
-	if code != http.StatusOK || !strings.Contains(string(env.Result), "host-managed Antigravity") {
+	if code != http.StatusOK || !strings.Contains(string(env.Result), "host-managed antigravity") {
 		t.Fatalf("antigravity host draft: %d %+v", code, env)
+	}
+	code, env = call(t, s, http.MethodPost, "claude-host", `{"input":{"type":"claude-code","authMode":"host"}}`)
+	if code != http.StatusOK || !strings.Contains(string(env.Result), "host-managed claude-code") {
+		t.Fatalf("claude host draft: %d %+v", code, env)
+	}
+	code, env = call(t, s, http.MethodPost, "codex-host", `{"input":{"type":"codex","authMode":"host"}}`)
+	if code != http.StatusOK || !strings.Contains(string(env.Result), "host-managed codex") {
+		t.Fatalf("codex host draft: %d %+v", code, env)
 	}
 	code, env = call(t, s, http.MethodPost, "agy-adc", `{"input":{"type":"antigravity","secretKey":"adc.json","apiKey":"{\"type\":\"authorized_user\"}"}}`)
 	if code != http.StatusOK || !strings.Contains(string(env.Result), "antigravity credential") {
@@ -145,6 +153,16 @@ func TestSaved(t *testing.T) {
 			TypeMeta:   metav1.TypeMeta{APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider"},
 			ObjectMeta: metav1.ObjectMeta{Name: "agy-host"},
 			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+		},
+		&aiv1alpha1.ModelProvider{
+			TypeMeta:   metav1.TypeMeta{APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider"},
+			ObjectMeta: metav1.ObjectMeta{Name: "claude-host"},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderClaudeCode, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+		},
+		&aiv1alpha1.ModelProvider{
+			TypeMeta:   metav1.TypeMeta{APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider"},
+			ObjectMeta: metav1.ObjectMeta{Name: "codex-host"},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderCodex, AuthMode: aiv1alpha1.ModelProviderAuthHost},
 		},
 		&corev1.Secret{
 			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
@@ -179,8 +197,14 @@ func TestSaved(t *testing.T) {
 	if code, env := call(t, s, http.MethodPost, "keyless", `{"input":null}`); code != http.StatusUnprocessableEntity || !strings.Contains(env.Error.Message, "railgrid.ai/owner=ai") {
 		t.Fatalf("keyless provider: %d %+v", code, env.Error)
 	}
-	if code, env := call(t, s, http.MethodPost, "agy-host", `{"input":{}}`); code != http.StatusOK || !strings.Contains(string(env.Result), "host-managed Antigravity") {
+	if code, env := call(t, s, http.MethodPost, "agy-host", `{"input":{}}`); code != http.StatusOK || !strings.Contains(string(env.Result), "host-managed antigravity") {
 		t.Fatalf("saved antigravity host: %d %+v", code, env)
+	}
+	if code, env := call(t, s, http.MethodPost, "claude-host", `{"input":{}}`); code != http.StatusOK || !strings.Contains(string(env.Result), "host-managed claude-code") {
+		t.Fatalf("saved claude host: %d %+v", code, env)
+	}
+	if code, env := call(t, s, http.MethodPost, "codex-host", `{"input":{}}`); code != http.StatusOK || !strings.Contains(string(env.Result), "host-managed codex") {
+		t.Fatalf("saved codex host: %d %+v", code, env)
 	}
 }
 

@@ -399,7 +399,7 @@ export function subagentOf(item: Item): SubagentCall | null {
   for (const entry of rawSteps) {
     const step = record(entry)
     const stepID = typeof step.id === 'string' ? step.id : ''
-    const kind = step.kind === 'message' ? 'message' : step.kind === 'tool' ? 'tool' : ''
+    const kind = step.kind === 'message' ? 'message' : step.kind === 'reasoning' ? 'reasoning' : step.kind === 'tool' ? 'tool' : ''
     if (!stepID || !kind) continue
     const text = typeof step.text === 'string'
       ? step.text

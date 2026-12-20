@@ -1,0 +1,377 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package acp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+)
+
+// Capabilities summarizes the ACP v1 server capabilities reported on initialize.
+type Capabilities struct {
+	LoadSession    bool
+	ResumeSession  bool
+	SessionOptions bool
+	AuthStatus     bool
+	MCPHTTP        bool
+	Steering       bool
+}
+
+func hasCapability(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("false"))
+}
+
+// ParseCapabilities extracts agentCapabilities from an ACP initialize result.
+func ParseCapabilities(raw json.RawMessage) Capabilities {
+	if len(raw) == 0 {
+		return Capabilities{}
+	}
+	var resp struct {
+		AgentCapabilities struct {
+			LoadSession         bool `json:"loadSession"`
+			SessionCapabilities struct {
+				Resume  json.RawMessage `json:"resume"`
+				Options json.RawMessage `json:"options"`
+			} `json:"sessionCapabilities"`
+			Auth struct {
+				Status json.RawMessage `json:"status"`
+			} `json:"auth"`
+			MCPCapabilities struct {
+				HTTP bool `json:"http"`
+			} `json:"mcpCapabilities"`
+			Meta struct {
+				Steering struct {
+					Supported bool `json:"supported"`
+				} `json:"steering"`
+			} `json:"_meta"`
+		} `json:"agentCapabilities"`
+		Meta struct {
+			Steering struct {
+				Supported bool `json:"supported"`
+			} `json:"steering"`
+		} `json:"_meta"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return Capabilities{}
+	}
+	ac := resp.AgentCapabilities
+	return Capabilities{
+		LoadSession:    ac.LoadSession,
+		ResumeSession:  hasCapability(ac.SessionCapabilities.Resume),
+		SessionOptions: hasCapability(ac.SessionCapabilities.Options),
+		AuthStatus:     hasCapability(ac.Auth.Status),
+		MCPHTTP:        ac.MCPCapabilities.HTTP,
+		Steering:       resp.Meta.Steering.Supported || ac.Meta.Steering.Supported,
+	}
+}
+
+// InitializeParams builds an ACP v1 initialize request payload.
+func InitializeParams(clientCapabilities map[string]any) map[string]any {
+	if clientCapabilities == nil {
+		clientCapabilities = map[string]any{}
+	}
+	return map[string]any{
+		"protocolVersion":    1,
+		"clientCapabilities": clientCapabilities,
+		"clientInfo": map[string]string{
+			"name":    "railgrid-runner",
+			"version": "0.1.0",
+		},
+	}
+}
+
+// OpenSessionParams configures session/new, session/resume, or session/load.
+type OpenSessionParams struct {
+	SessionID  string
+	Cwd        string
+	MCPServers []map[string]any
+	Meta       map[string]any
+}
+
+// OpenSession creates a new session or resumes/loads an existing one.
+// When resuming:
+//   - Prefers session/resume when caps.ResumeSession is true (or when neither
+//     resume nor load is advertised, matching older ACP servers like agy).
+//   - Falls back to session/load when only caps.LoadSession is advertised,
+//     suppressing session/update replay notifications until session/load returns
+//     so historical messages are not duplicated into the runner journal.
+func OpenSession(
+	ctx context.Context,
+	conn *Conn,
+	caps Capabilities,
+	params OpenSessionParams,
+	handle func(WireMessage) error,
+) (WireMessage, error) {
+	mcpServers := params.MCPServers
+	if mcpServers == nil {
+		mcpServers = []map[string]any{}
+	}
+	wire := map[string]any{
+		"cwd":        params.Cwd,
+		"mcpServers": mcpServers,
+	}
+	if len(params.Meta) > 0 {
+		wire["_meta"] = params.Meta
+	}
+	if params.SessionID == "" {
+		return conn.Call(ctx, "session/new", wire, handle)
+	}
+	wire["sessionId"] = params.SessionID
+	if !caps.ResumeSession && caps.LoadSession {
+		// Suppress history replay emitted during session/load.
+		suppressReplay := func(msg WireMessage) error {
+			if msg.Method == "session/update" {
+				return nil
+			}
+			if handle != nil {
+				return handle(msg)
+			}
+			return nil
+		}
+		return conn.Call(ctx, "session/load", wire, suppressReplay)
+	}
+	return conn.Call(ctx, "session/resume", wire, handle)
+}
+
+// SetConfigOption calls session/set_config_option for one configId/value pair.
+func SetConfigOption(
+	ctx context.Context,
+	conn *Conn,
+	sessionID, configID, value string,
+	handle func(WireMessage) error,
+) (WireMessage, error) {
+	return conn.Call(ctx, "session/set_config_option", map[string]any{
+		"sessionId": sessionID,
+		"configId":  configID,
+		"value":     value,
+	}, handle)
+}
+
+// ExtractSessionID reads sessionId from a session/new or session/resume response.
+func ExtractSessionID(raw json.RawMessage) string {
+	var resp struct {
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return ""
+	}
+	return strings.TrimSpace(resp.SessionID)
+}
+
+// ConfigOptionEntry is one selectable choice in an ACP ConfigOption.
+type ConfigOptionEntry struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// ConfigOption mirrors one entry of ACP's configOptions array.
+type ConfigOption struct {
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	Category     string              `json:"category,omitempty"`
+	Type         string              `json:"type,omitempty"`
+	CurrentValue string              `json:"currentValue,omitempty"`
+	Options      []ConfigOptionEntry `json:"options,omitempty"`
+}
+
+// ExtractConfigOptions parses configOptions from session/new, session/resume,
+// session/load, or session/options responses, tolerating non-string currentValue
+// (e.g. boolean options) and flattening grouped select options.
+func ExtractConfigOptions(raw json.RawMessage) []ConfigOption {
+	if len(raw) == 0 {
+		return nil
+	}
+	var resp struct {
+		ConfigOptions []json.RawMessage `json:"configOptions"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return nil
+	}
+	out := make([]ConfigOption, 0, len(resp.ConfigOptions))
+	for _, elem := range resp.ConfigOptions {
+		var opt struct {
+			ID           string            `json:"id"`
+			Name         string            `json:"name"`
+			Category     string            `json:"category,omitempty"`
+			Type         string            `json:"type,omitempty"`
+			CurrentValue json.RawMessage   `json:"currentValue,omitempty"`
+			Options      []json.RawMessage `json:"options,omitempty"`
+		}
+		if json.Unmarshal(elem, &opt) != nil || opt.ID == "" {
+			continue
+		}
+		co := ConfigOption{
+			ID:       opt.ID,
+			Name:     opt.Name,
+			Category: opt.Category,
+			Type:     opt.Type,
+		}
+		if cv := bytes.TrimSpace(opt.CurrentValue); len(cv) > 0 && !bytes.Equal(cv, []byte("null")) {
+			var asStr string
+			if json.Unmarshal(cv, &asStr) == nil {
+				co.CurrentValue = asStr
+			} else {
+				co.CurrentValue = string(cv)
+			}
+		}
+		for _, rawEntry := range opt.Options {
+			var flat ConfigOptionEntry
+			if json.Unmarshal(rawEntry, &flat) == nil && flat.Value != "" {
+				co.Options = append(co.Options, flat)
+				continue
+			}
+			var grp struct {
+				Options []ConfigOptionEntry `json:"options"`
+			}
+			if json.Unmarshal(rawEntry, &grp) == nil && len(grp.Options) > 0 {
+				for _, ge := range grp.Options {
+					if ge.Value != "" {
+						co.Options = append(co.Options, ge)
+					}
+				}
+			}
+		}
+		out = append(out, co)
+	}
+	return out
+}
+
+// FindConfigOption looks up a ConfigOption by exact id or category.
+func FindConfigOption(options []ConfigOption, id, category string) (ConfigOption, bool) {
+	for _, opt := range options {
+		if id != "" && opt.ID == id {
+			return opt, true
+		}
+	}
+	if category != "" {
+		for _, opt := range options {
+			if opt.Category == category {
+				return opt, true
+			}
+		}
+	}
+	return ConfigOption{}, false
+}
+
+// AuthState values returned by ProbeAuthStatus.
+const (
+	AuthStateAuthenticated   = "authenticated"
+	AuthStateUnauthenticated = "unauthenticated"
+	AuthStateUnknown         = "unknown"
+)
+
+// authStatusUnknownBackoffs paces retries when an ACP server initially answers
+// {"state":"unknown"} while its async account read settles (e.g. codex-acp's
+// 100ms AUTH_STATUS_QUERY_TIMEOUT_MS).
+var authStatusUnknownBackoffs = []time.Duration{
+	150 * time.Millisecond,
+	250 * time.Millisecond,
+	350 * time.Millisecond,
+	500 * time.Millisecond,
+	750 * time.Millisecond,
+	time.Second,
+}
+
+// ProbeAuthStatus queries the ACP auth/status RPC and returns a normalized state.
+// definitive is false when the server does not implement auth/status or the
+// probe encountered a transient error.
+func ProbeAuthStatus(ctx context.Context, conn *Conn) (state string, definitive bool, err error) {
+	for attempt := 0; ; attempt++ {
+		resp, callErr := conn.Call(ctx, "auth/status", map[string]any{}, nil)
+		if callErr != nil {
+			if IsRPCMethodNotFound(callErr) {
+				return AuthStateUnknown, false, callErr
+			}
+			if IsAuthRPCError(callErr) {
+				return AuthStateUnauthenticated, true, nil
+			}
+			return AuthStateUnknown, false, callErr
+		}
+		var parsed struct {
+			State string `json:"state"`
+		}
+		if err := json.Unmarshal(resp.Result, &parsed); err != nil {
+			return AuthStateUnknown, false, err
+		}
+		stateNorm := strings.ToLower(strings.TrimSpace(parsed.State))
+		switch stateNorm {
+		case AuthStateAuthenticated:
+			return AuthStateAuthenticated, true, nil
+		case AuthStateUnauthenticated:
+			return AuthStateUnauthenticated, true, nil
+		case "", AuthStateUnknown:
+		default:
+			return AuthStateUnknown, false, nil
+		}
+		if attempt >= len(authStatusUnknownBackoffs) {
+			return AuthStateUnknown, false, nil
+		}
+		timer := time.NewTimer(authStatusUnknownBackoffs[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return AuthStateUnknown, false, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// ProbeSessionOptions calls ACP session/options to inspect models, efforts, and
+// modes without creating a persisted session.
+func ProbeSessionOptions(ctx context.Context, conn *Conn, cwd string, meta map[string]any) (json.RawMessage, error) {
+	params := map[string]any{"cwd": cwd}
+	if len(meta) > 0 {
+		params["_meta"] = meta
+	}
+	resp, err := conn.Call(ctx, "session/options", params, nil)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Result, nil
+}
+
+// IsAuthRPCError reports whether err indicates missing or invalid authentication.
+func IsAuthRPCError(err error) bool {
+	var target *RPCError
+	if !errors.As(err, &target) {
+		return false
+	}
+	if target.Code == -32000 || target.Code == 401 || target.Code == 403 {
+		return true
+	}
+	msg := strings.ToLower(target.Message)
+	return strings.Contains(msg, "auth") || strings.Contains(msg, "login") || strings.Contains(msg, "unauthorized")
+}
+
+// IsMissingSessionError reports whether err indicates the requested session does not exist.
+func IsMissingSessionError(err error) bool {
+	var target *RPCError
+	if !errors.As(err, &target) {
+		return false
+	}
+	if target.Code == -32002 {
+		return true
+	}
+	msg := strings.ToLower(target.Message)
+	return strings.Contains(msg, "session") && (strings.Contains(msg, "not found") || strings.Contains(msg, "unknown") || strings.Contains(msg, "missing"))
+}
