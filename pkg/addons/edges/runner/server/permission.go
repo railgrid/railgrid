@@ -244,6 +244,9 @@ func (r *Runner) parkOnPermission(attemptID string, request harness.PermissionRe
 	}
 	answer := gate.open(request.ID)
 	gate.clock.pause()
+	if sg := r.steers[attemptID]; sg != nil {
+		sg.setParked(true)
+	}
 	attempt.Receipt.Phase = runner.PhaseNeedsInput
 	attempt.Receipt.Blocker = permissionBlocker(request)
 	// Exactly one of the two is ever set: a caller branches on which, and a
@@ -255,11 +258,17 @@ func (r *Runner) parkOnPermission(attemptID string, request harness.PermissionRe
 	if _, err := r.appendEventLocked(attemptID, runner.EventNeedsInput, attempt.Receipt.Blocker, nil); err != nil {
 		gate.close()
 		gate.clock.unpause()
+		if sg := r.steers[attemptID]; sg != nil {
+			sg.setParked(false)
+		}
 		return nil, err
 	}
 	if err := r.persistLocked(); err != nil {
 		gate.close()
 		gate.clock.unpause()
+		if sg := r.steers[attemptID]; sg != nil {
+			sg.setParked(false)
+		}
 		return nil, err
 	}
 	return answer, nil
@@ -274,6 +283,9 @@ func (r *Runner) abandonPermission(attemptID, requestID string) {
 	if gate := r.permissions[attemptID]; gate != nil {
 		gate.close()
 		gate.clock.unpause()
+	}
+	if sg := r.steers[attemptID]; sg != nil {
+		sg.setParked(false)
 	}
 	attempt, ok := r.state.Attempts[attemptID]
 	if !ok {
@@ -298,6 +310,9 @@ func (r *Runner) answerPermissionLocked(attempt *attemptRecord, requestID string
 		return errors.New("the harness is no longer waiting on that permission request")
 	}
 	gate.clock.unpause()
+	if sg := r.steers[attemptID]; sg != nil {
+		sg.setParked(false)
+	}
 	attempt.Receipt.Permission = nil
 	attempt.Receipt.Phase = runner.PhaseRunning
 	attempt.Receipt.Blocker = ""

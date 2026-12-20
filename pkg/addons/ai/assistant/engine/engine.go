@@ -609,6 +609,9 @@ func (e *Engine) Steer(ctx context.Context, scope assistant.Scope, viewer assist
 	if err := e.event(ctx, scope.Cluster, sessionID, active.ID, item.ID, assistant.EventTurnSteered, map[string]any{"item": item}); err != nil {
 		return assistant.Item{}, err
 	}
+	if r := e.runnerOf(scope.Cluster, active.ID); r != nil {
+		r.notifySteer()
+	}
 	return item, nil
 }
 

@@ -31,16 +31,24 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/dispatch"
 )
 
+// pendingSteer is a steering message drained from the assistant store that has
+// not yet been accepted by the runner. RequestID is preserved across retries.
+type pendingSteer struct {
+	RequestID    string `json:"requestID"`
+	Instructions string `json:"instructions"`
+}
+
 // state is the checkpoint: where the attempt stands, and the park it waits
 // on. The runner holds the transcript; the snapshot is the dispatch
 // normalizer at the cursor, so a rejoin neither re-reports nor re-bills what
 // was already seen.
 type state struct {
 	// Address is the runner the attempt runs on.
-	Address    string            `json:"address"`
-	Repository bool              `json:"repository,omitempty"`
-	Snapshot   dispatch.Snapshot `json:"snapshot"`
-	Park       *park             `json:"park,omitempty"`
+	Address       string            `json:"address"`
+	Repository    bool              `json:"repository,omitempty"`
+	Snapshot      dispatch.Snapshot `json:"snapshot"`
+	Park          *park             `json:"park,omitempty"`
+	PendingSteers []pendingSteer    `json:"pendingSteers,omitempty"`
 }
 
 // park is what a parked turn waits on.
@@ -131,6 +139,10 @@ func (t *run) observeSession(ctx context.Context, pos dispatch.Position) {
 // state renders a checkpoint. A snapshot taken mid-stream carries the cursor
 // only; the attempt's coordinates are the turn's.
 func (t *run) state(snapshot dispatch.Snapshot, p *park) (json.RawMessage, error) {
+	return t.stateWithSteers(snapshot, p, nil)
+}
+
+func (t *run) stateWithSteers(snapshot dispatch.Snapshot, p *park, pending []pendingSteer) (json.RawMessage, error) {
 	pos := &snapshot.Position
 	pos.TaskID = firstNonEmpty(pos.TaskID, t.pos.TaskID)
 	pos.AttemptID = firstNonEmpty(pos.AttemptID, t.pos.AttemptID)
@@ -138,7 +150,13 @@ func (t *run) state(snapshot dispatch.Snapshot, p *park) (json.RawMessage, error
 	if pos.Epoch == 0 {
 		pos.Epoch = t.pos.Epoch
 	}
-	return json.Marshal(state{Address: t.address, Repository: t.cfg.Repository != nil, Snapshot: snapshot, Park: p})
+	return json.Marshal(state{
+		Address:       t.address,
+		Repository:    t.cfg.Repository != nil,
+		Snapshot:      snapshot,
+		Park:          p,
+		PendingSteers: pending,
+	})
 }
 
 func (t *run) checkpoint(ctx context.Context, snapshot dispatch.Snapshot, p *park) error {

@@ -26,6 +26,7 @@ package agents
 // A message carries one by its id: the turn verb's "attachments".
 
 import (
+	"context"
 	"errors"
 	"io"
 	"mime"
@@ -33,8 +34,12 @@ import (
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
+	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	policy "github.com/railgrid/railgrid/pkg/addons/ai/assistant/attachments"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
@@ -48,6 +53,7 @@ type inputCapabilities struct {
 	Attachments bool   `json:"attachments"`
 	Skills      bool   `json:"skills"`
 	Resources   bool   `json:"resources"`
+	Steer       bool   `json:"steer"`
 	Reason      string `json:"reason,omitempty"`
 }
 
@@ -89,7 +95,7 @@ func (s *Server) attachments(w http.ResponseWriter, r *http.Request, c *call) {
 				writeAttachmentError(w, err)
 				return
 			}
-			out := attachmentList{Items: make([]policy.Receipt, 0, len(list)), InputCapabilities: capabilitiesOf(&agent)}
+			out := attachmentList{Items: make([]policy.Receipt, 0, len(list)), InputCapabilities: capabilitiesOf(r.Context(), c.client, &agent)}
 			for _, a := range list {
 				out.Items = append(out.Items, policy.ReceiptOf(a))
 			}
@@ -203,11 +209,40 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request, scope 
 
 // capabilitiesOf is what a message to agent may carry: both Model and Harness
 // agents accept file attachments; inline skill packages remain Model-only.
-func capabilitiesOf(agent *agentsv1alpha1.Agent) *inputCapabilities {
+// Mid-turn steering is enabled for Model agents and Antigravity harness agents.
+func capabilitiesOf(ctx context.Context, cli client.Client, agent *agentsv1alpha1.Agent) *inputCapabilities {
 	if agent.Spec.Runtime.Type == agentsv1alpha1.RuntimeHarness {
-		return &inputCapabilities{Attachments: true, Resources: true, Reason: "A harness agent cannot receive skill packages yet."}
+		return &inputCapabilities{
+			Attachments: true,
+			Resources:   true,
+			Steer:       harnessSupportsSteer(ctx, cli, agent),
+			Reason:      "A harness agent cannot receive skill packages yet.",
+		}
 	}
-	return &inputCapabilities{Attachments: true, Skills: true, Resources: true}
+	return &inputCapabilities{Attachments: true, Skills: true, Resources: true, Steer: true}
+}
+
+func harnessSupportsSteer(ctx context.Context, cli client.Client, agent *agentsv1alpha1.Agent) bool {
+	if cli == nil || agent == nil || agent.Spec.Runtime.Harness == nil {
+		return false
+	}
+	modelName := strings.TrimSpace(agent.Spec.Runtime.Harness.ModelRef.Name)
+	if modelName == "" {
+		return false
+	}
+	var model aiv1alpha1.Model
+	if err := cli.Get(ctx, types.NamespacedName{Name: modelName}, &model); err != nil {
+		return false
+	}
+	providerName := strings.TrimSpace(model.Spec.ProviderRef.Name)
+	if providerName == "" {
+		return false
+	}
+	var provider aiv1alpha1.ModelProvider
+	if err := cli.Get(ctx, types.NamespacedName{Name: providerName}, &provider); err != nil {
+		return false
+	}
+	return provider.Spec.Type == aiv1alpha1.ModelProviderAntigravity
 }
 
 func writeAttachmentError(w http.ResponseWriter, err error) {

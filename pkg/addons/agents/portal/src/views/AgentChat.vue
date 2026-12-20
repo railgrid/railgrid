@@ -67,7 +67,7 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
-import { edgeHarnessModelsForAgent, modelUnreadyMessage } from '../agent-config'
+import { edgeHarnessModelsForAgent, MODEL_PROVIDER_ANTIGRAVITY, modelUnreadyMessage } from '../agent-config'
 import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
@@ -1902,8 +1902,22 @@ const draftAttachments = computed(() => draftReceipts(contentParts.value))
 const draftSkills = computed(() => draftSkillIDs(contentParts.value))
 const draftQuotes = computed(() => contentParts.value.filter(part => part.type === 'quote' && Boolean(part.text.trim())))
 const composerHasContent = computed(() => Boolean(draft.value.trim()) || draftAttachments.value.length > 0 || draftSkills.value.length > 0 || draftQuotes.value.length > 0)
-// A harness turn drops steering messages (README, Known gaps of the runtime).
-const steerUnsupported = computed(() => composerHasActiveRun.value && harnessBacked.value)
+const harnessProviderType = computed(() => {
+  if (!harnessBacked.value) return ''
+  const modelID = selectedModelID.value || agentDefaultModelName.value
+  const modelCR = modelID ? modelSlice.value.data.find(m => m.metadata.name === modelID) : undefined
+  const providerName = modelCR?.spec.providerRef?.name
+  return providerName ? (modelProviderSlice.value.data.find(p => p.metadata.name === providerName)?.spec.type ?? '') : ''
+})
+const steerSupported = computed(() => {
+  if (!harnessBacked.value) return true
+  if (harnessProviderType.value) return harnessProviderType.value === MODEL_PROVIDER_ANTIGRAVITY
+  if (typeof inputCapabilities.value?.steer === 'boolean') return inputCapabilities.value.steer
+  if (typeof skillInputCapabilities.value?.steer === 'boolean') return skillInputCapabilities.value.steer
+  return false
+})
+// Unsupported harness turns (non-Antigravity or missing steer capability) cannot be steered mid-turn.
+const steerUnsupported = computed(() => composerHasActiveRun.value && !steerSupported.value)
 const placeholder = computed(() => !agentReady.value
   ? readiness.value.state === 'blocked'
     ? (showBlockedCard.value ? 'Composer unlocks once resolved…' : `${agent.value?.spec.displayName?.trim() || props.name} cannot answer yet`)
@@ -3141,7 +3155,7 @@ onBeforeUnmount(() => {
               </p>
               <p v-if="steerUnsupported" class="agents-composer-warning" role="status">
                 <TriangleAlert :size="14" :stroke-width="1.75" aria-hidden="true" />
-                <span>A harness turn cannot be steered. Stop it, or wait for it to finish.</span>
+                <span>This harness turn cannot be steered. Stop it, or wait for it to finish.</span>
               </p>
               <ProviderUsageHint v-if="providerUsage" :usage="providerUsage.usage" :provider="providerUsage.provider" />
               <AIComposer

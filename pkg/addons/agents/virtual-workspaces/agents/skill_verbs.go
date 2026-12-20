@@ -111,7 +111,7 @@ func (s *Server) skillCatalog(w http.ResponseWriter, r *http.Request, c *call) {
 	if !ok {
 		return
 	}
-	out := skillCatalogResponse{Skills: make([]skillView, 0, len(snapshot.Entries)), CatalogDigest: snapshot.CatalogDigest, InputCapabilities: capabilitiesOf(&agent)}
+	out := skillCatalogResponse{Skills: make([]skillView, 0, len(snapshot.Entries)), CatalogDigest: snapshot.CatalogDigest, InputCapabilities: capabilitiesOf(r.Context(), c.client, &agent)}
 	for _, entry := range snapshot.Entries {
 		out.Skills = append(out.Skills, viewOfSkill(entry, &agent))
 	}

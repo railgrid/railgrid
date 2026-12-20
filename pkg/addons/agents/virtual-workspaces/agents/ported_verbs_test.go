@@ -142,15 +142,43 @@ func TestAttachments(t *testing.T) {
 }
 
 func TestHarnessInputCapabilities(t *testing.T) {
-	harnessAgent := agent()
-	harnessAgent.Spec.Runtime = agentsv1alpha1.AgentRuntime{
-		Type:    agentsv1alpha1.RuntimeHarness,
-		Harness: &agentsv1alpha1.AgentHarnessRuntime{},
+	// Model agent supports steering.
+	modelAgent := agent()
+	fModel := newFixture(modelAgent)
+	fModel.server.opts.Attachments = &policy.Service{Turns: fModel.turns, Blobs: objectstore.NewMemory()}
+	wModel := fModel.as(t, "alice", http.MethodGet, "agents", "helper", "attachments", "", "sessionID=s1", nil, "")
+	if wModel.Code != http.StatusOK {
+		t.Fatalf("model list: %d %s", wModel.Code, wModel.Body)
 	}
-	f := newFixture(harnessAgent)
-	f.server.opts.Attachments = &policy.Service{Turns: f.turns, Blobs: objectstore.NewMemory()}
+	var modelList attachmentList
+	if err := json.Unmarshal(wModel.Body.Bytes(), &modelList); err != nil {
+		t.Fatalf("decode model: %v", err)
+	}
+	if caps := modelList.InputCapabilities; caps == nil || !caps.Attachments || !caps.Skills || !caps.Resources || !caps.Steer {
+		t.Fatalf("model InputCapabilities = %+v, want all true", caps)
+	}
 
-	w := f.as(t, "alice", http.MethodGet, "agents", "helper", "attachments", "", "sessionID=s1", nil, "")
+	// Harness agent without Antigravity provider disables steering.
+	claudeAgent := agent()
+	claudeAgent.Spec.Runtime = agentsv1alpha1.AgentRuntime{
+		Type: agentsv1alpha1.RuntimeHarness,
+		Harness: &agentsv1alpha1.AgentHarnessRuntime{
+			ModelRef: agentsv1alpha1.LocalObjectReference{Name: "claude-model"},
+		},
+	}
+	fClaude := newFixture(
+		claudeAgent,
+		&aiv1alpha1.Model{
+			ObjectMeta: metav1.ObjectMeta{Name: "claude-model"},
+			Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "claude-prov"}},
+		},
+		&aiv1alpha1.ModelProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: "claude-prov"},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderClaudeCode},
+		},
+	)
+	fClaude.server.opts.Attachments = &policy.Service{Turns: fClaude.turns, Blobs: objectstore.NewMemory()}
+	w := fClaude.as(t, "alice", http.MethodGet, "agents", "helper", "attachments", "", "sessionID=s1", nil, "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("list: %d %s", w.Code, w.Body)
 	}
@@ -159,8 +187,40 @@ func TestHarnessInputCapabilities(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	caps := list.InputCapabilities
-	if caps == nil || !caps.Attachments || caps.Skills || !caps.Resources || caps.Reason == "" {
-		t.Fatalf("harness InputCapabilities = %+v, want attachments=true skills=false resources=true reason!=\"\"", caps)
+	if caps == nil || !caps.Attachments || caps.Skills || !caps.Resources || caps.Steer || caps.Reason == "" {
+		t.Fatalf("claude harness InputCapabilities = %+v, want attachments=true skills=false resources=true steer=false reason!=\"\"", caps)
+	}
+
+	// Antigravity harness agent enables steering.
+	agyAgent := agent()
+	agyAgent.Spec.Runtime = agentsv1alpha1.AgentRuntime{
+		Type: agentsv1alpha1.RuntimeHarness,
+		Harness: &agentsv1alpha1.AgentHarnessRuntime{
+			ModelRef: agentsv1alpha1.LocalObjectReference{Name: "agy-model"},
+		},
+	}
+	fAgy := newFixture(
+		agyAgent,
+		&aiv1alpha1.Model{
+			ObjectMeta: metav1.ObjectMeta{Name: "agy-model"},
+			Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "agy-prov"}},
+		},
+		&aiv1alpha1.ModelProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: "agy-prov"},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity},
+		},
+	)
+	fAgy.server.opts.Attachments = &policy.Service{Turns: fAgy.turns, Blobs: objectstore.NewMemory()}
+	wAgy := fAgy.as(t, "alice", http.MethodGet, "agents", "helper", "attachments", "", "sessionID=s1", nil, "")
+	if wAgy.Code != http.StatusOK {
+		t.Fatalf("agy list: %d %s", wAgy.Code, wAgy.Body)
+	}
+	var agyList attachmentList
+	if err := json.Unmarshal(wAgy.Body.Bytes(), &agyList); err != nil {
+		t.Fatalf("decode agy: %v", err)
+	}
+	if agyCaps := agyList.InputCapabilities; agyCaps == nil || !agyCaps.Attachments || agyCaps.Skills || !agyCaps.Resources || !agyCaps.Steer {
+		t.Fatalf("antigravity harness InputCapabilities = %+v, want attachments=true skills=false resources=true steer=true", agyCaps)
 	}
 }
 

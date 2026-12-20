@@ -93,6 +93,7 @@ type Runner struct {
 	// Like credentials it is in-process only: it is the waiting state of a
 	// running child, and a restart takes the child with it.
 	permissions        map[string]*permissionGate
+	steers             map[string]*steerGate
 	wg                 sync.WaitGroup
 	listener           net.Listener
 	closed             bool
@@ -201,6 +202,9 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, "warm-environments-v1")
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.InputFilesCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.SystemPromptCapability)
+	if adapterSupportsSteer(adapter) {
+		verificationCapabilities = appendUnique(verificationCapabilities, runner.SteerCapability)
+	}
 	// The runner fetches for itself now: it either refreshes the enrolled
 	// checkout or maintains its own clone of a remote it is given, so the
 	// capability no longer depends on an enrollment naming a remote.
@@ -237,6 +241,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		subscribers:     map[string]map[chan runner.Event]struct{}{},
 		credentials:     map[string]harness.Credential{},
 		permissions:     map[string]*permissionGate{},
+		steers:          map[string]*steerGate{},
 		closeDone:       make(chan struct{}),
 		shutdown:        map[string]struct{}{},
 		capabilities:    capabilities,
@@ -1071,6 +1076,11 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 		// its harness from prompting at all.
 		launch.Permissions = &attemptPermissions{runner: r, attemptID: attemptID}
 	}
+	if adapterSupportsSteer(r.adapter) && attempt.Start.RepositoryID == "" && !attempt.Start.ExportGitResult {
+		sg := newSteerGate()
+		r.steers[attemptID] = sg
+		launch.Steer = sg.ch
+	}
 	r.wg.Add(1)
 	go r.execute(execCtx, launch, attemptID)
 	return nil
@@ -1104,6 +1114,10 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 		permissions.clock.stop()
 		permissions.close()
 		delete(r.permissions, attemptID)
+	}
+	if sg := r.steers[attemptID]; sg != nil {
+		sg.close()
+		delete(r.steers, attemptID)
 	}
 	attempt, ok := r.state.Attempts[attemptID]
 	if !ok {

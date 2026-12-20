@@ -142,7 +142,12 @@ var (
 	_ harness.Adapter            = (*Adapter)(nil)
 	_ harness.HostAuthProber     = (*Adapter)(nil)
 	_ harness.ModelCatalogProber = (*Adapter)(nil)
+	_ harness.SteerCapable       = (*Adapter)(nil)
 )
+
+// SupportsSteer reports that Antigravity ACP accepts concurrent session/prompt
+// requests to steer an active turn.
+func (*Adapter) SupportsSteer() bool { return true }
 
 // New constructs an Antigravity harness adapter without starting a process.
 func New(cfg Config) harness.Adapter {
@@ -606,9 +611,22 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		"sessionId": state.sessionID,
 		"prompt":    buildPromptBlocks(promptText, launch.Workdir, launch.InputFiles, promptCaps),
 	}
-	promptResp, callErr := procHandle.conn.callWithCancel(ctx, "session/prompt", promptParams, state.handle, func() {
-		_ = procHandle.conn.notify("session/cancel", map[string]any{"sessionId": state.sessionID})
-	})
+	promptResp, callErr := procHandle.conn.promptWithSteer(
+		ctx,
+		promptParams,
+		launch.Steer,
+		func(instructions string) map[string]any {
+			return map[string]any{
+				"sessionId": state.sessionID,
+				"prompt":    []map[string]any{{"type": "text", "text": instructions}},
+			}
+		},
+		state.onSteerAccepted,
+		state.handle,
+		func() {
+			_ = procHandle.conn.notify("session/cancel", map[string]any{"sessionId": state.sessionID})
+		},
+	)
 	if callErr != nil {
 		if ctx.Err() != nil {
 			return harness.Result{Phase: "cancelled", SessionID: state.sessionID}, nil

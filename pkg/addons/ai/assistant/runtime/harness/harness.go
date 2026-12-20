@@ -290,6 +290,8 @@ type run struct {
 	// systemPrompt is whether the runner accepts StartRequest.SystemPrompt,
 	// once asked.
 	systemPrompt *bool
+	// steer is whether the runner advertises runner.SteerCapability, once asked.
+	steer *bool
 }
 
 func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Input, sink runtime.Sink) (*run, context.Context, func(), error) {
@@ -472,8 +474,10 @@ func (t *run) follow(ctx context.Context, receipt runner.Receipt, rejoined bool)
 	if err := t.checkpoint(ctx, snapshot, nil); err != nil {
 		return runtime.Outcome{Status: t.statusFor(ctx)}, err
 	}
+	stopSteer := t.startSteering(ctx, t.pos, nil)
 	out, err := dispatch.FollowSnapshot(ctx, t.runner, receipt, snapshot, obs)
-	return t.finish(ctx, out, err, obs)
+	remaining := stopSteer()
+	return t.finish(ctx, out, err, obs, remaining)
 }
 
 func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartRequest, error) {
@@ -556,7 +560,7 @@ func (t *run) startFailed(ctx context.Context, err error) (runtime.Outcome, erro
 	isGateway := errors.As(err, &response) && (response.StatusCode >= 500 || response.StatusCode == http.StatusRequestTimeout)
 	switch {
 	case t.entry.stopped() || ctx.Err() != nil:
-		return t.finish(ctx, dispatch.Outcome{Position: t.pos}, err, nil)
+		return t.finish(ctx, dispatch.Outcome{Position: t.pos}, err, nil, nil)
 	case errors.As(err, &dial) && dial.Op == "dial", errors.As(err, &preflight) && (isRequest || isGateway):
 		return runtime.Outcome{Status: runtime.StatusFailed}, dispatch.Describe("reaching the runner before dispatch", err)
 	case isRequest || isGateway || errors.Is(err, client.ErrMutationReceiptUnavailable):
@@ -590,17 +594,21 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 	d := res.Decision
 	if d == nil || st.Park == nil || d.CallID != st.Park.CallID {
 		obs := t.observer(ctx, false)
+		stopSteer := t.startSteering(ctx, t.pos, st.PendingSteers)
 		out, err := dispatch.RejoinSnapshot(ctx, t.runner, snapshot, obs)
-		return t.finish(ctx, out, err, obs)
+		remaining := stopSteer()
+		return t.finish(ctx, out, err, obs, remaining)
 	}
 	receipt, err := t.runner.Inspect(ctx, t.pos.AttemptID)
 	if err != nil {
-		return t.finish(ctx, dispatch.Outcome{Position: t.pos, Snapshot: snapshot}, dispatch.Describe("inspecting the parked attempt", err), t.observer(ctx, false))
+		return t.finish(ctx, dispatch.Outcome{Position: t.pos, Snapshot: snapshot}, dispatch.Describe("inspecting the parked attempt", err), t.observer(ctx, false), st.PendingSteers)
 	}
 	if receipt.Phase != runner.PhaseNeedsInput || !st.Park.answers(receipt) {
 		obs := t.observer(ctx, false)
+		stopSteer := t.startSteering(ctx, t.pos, st.PendingSteers)
 		out, err := dispatch.RejoinSnapshot(ctx, t.runner, snapshot, obs)
-		return t.finish(ctx, out, err, obs)
+		remaining := stopSteer()
+		return t.finish(ctx, out, err, obs, remaining)
 	}
 	answer := dispatch.Answer{Resolution: strings.TrimSpace(d.Answer)}
 	if receipt.Permission != nil {
@@ -611,12 +619,14 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 	// sends none, which keeps it.
 	req := dispatch.ResumeRequest(newID(), receipt, t.pos, answer, nil, &credential)
 	obs := t.observer(ctx, true)
+	stopSteer := t.startSteering(ctx, t.pos, st.PendingSteers)
 	out, err := dispatch.ResumeSnapshot(ctx, t.runner, req, snapshot, obs)
-	return t.finish(ctx, out, err, obs)
+	remaining := stopSteer()
+	return t.finish(ctx, out, err, obs, remaining)
 }
 
 // finish maps what the follow came to onto an Outcome.
-func (t *run) finish(ctx context.Context, out dispatch.Outcome, err error, obs *observer) (runtime.Outcome, error) {
+func (t *run) finish(ctx context.Context, out dispatch.Outcome, err error, obs *observer, remainingSteers []pendingSteer) (runtime.Outcome, error) {
 	if out.Position.AttemptID != "" {
 		t.pos = out.Position
 	}
@@ -675,7 +685,7 @@ func (t *run) finish(ctx context.Context, out dispatch.Outcome, err error, obs *
 			p.Payload, _ = json.Marshal(map[string]any{"question": q.Text, "questions": q.Questions})
 		}
 		p.Kind, p.CallID = pk.Kind, pk.CallID
-		raw, err := t.state(out.Snapshot, pk)
+		raw, err := t.stateWithSteers(out.Snapshot, pk, remainingSteers)
 		if err != nil {
 			return runtime.Outcome{Status: runtime.StatusFailed, Usage: usage}, fmt.Errorf("recording the turn's resume state: %w", err)
 		}
@@ -793,6 +803,17 @@ func (t *run) supportsSystemPrompt(ctx context.Context) bool {
 		t.systemPrompt = &supported
 	}
 	return *t.systemPrompt
+}
+
+func (t *run) supportsSteer(ctx context.Context) bool {
+	if t.steer == nil {
+		supported := false
+		if got, ok, err := t.capabilities(ctx); ok && err == nil {
+			supported = slices.Contains(got.Verification, runner.SteerCapability)
+		}
+		t.steer = &supported
+	}
+	return *t.steer
 }
 
 func joinSystemPrompt(parts []string) string {

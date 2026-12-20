@@ -195,6 +195,9 @@ type Launch struct {
 	// configured edge ceiling (default, acceptEdits, or bypassPermissions).
 	// Empty keeps the edge ceiling; values above the ceiling are capped to it.
 	PermissionMode string `json:"permissionMode,omitempty"`
+	// Steer receives mid-turn steering messages while Run is active. It is nil
+	// for repository attempts or adapters that do not implement SteerCapable.
+	Steer <-chan SteerRequest `json:"-"`
 }
 
 // AppendInputFiles adds stable paths for the current turn's selected files to
@@ -301,6 +304,23 @@ type Adapter interface {
 // without restarting the runner.
 type HostAuthProber interface {
 	ProbeHostAuth(context.Context) string
+}
+
+// ErrSteerWaitingForInput reports that a mid-turn steer cannot be delivered
+// right now because the harness is blocked waiting on a permission or question.
+var ErrSteerWaitingForInput = errors.New("harness is waiting for permission or input")
+
+// SteerCapable is implemented by adapters that accept mid-turn steering
+// messages while Run is active.
+type SteerCapable interface {
+	SupportsSteer() bool
+}
+
+// SteerRequest delivers one mid-turn steering message to a running adapter.
+// Reply receives exactly one error (nil on acceptance) once handled or rejected.
+type SteerRequest struct {
+	Instructions string
+	Reply        chan<- error
 }
 
 // ModelCatalogProber is optionally implemented by adapters that can refresh

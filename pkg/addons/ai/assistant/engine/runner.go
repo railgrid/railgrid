@@ -274,6 +274,7 @@ type runner struct {
 	subagents        map[string]*subagentRecord
 	subagentsSeeded  bool
 	subagentsStopped bool
+	steerCh          chan struct{}
 }
 
 type pendingToolUpdate struct {
@@ -334,6 +335,7 @@ func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runn
 		e: e, cluster: turn.Cluster, turnID: turn.ID, session: session, turn: turn, ck: ck,
 		ctx: ctx, cancel: cancel, prepCtx: prepCtx, prepCancel: prepCancel,
 		receipts: receipts, prior: map[string]tools.Receipt{}, subagents: map[string]*subagentRecord{},
+		steerCh:  make(chan struct{}, 1),
 		resuming: !turn.StartedAt.IsZero(),
 		rtTurn:   runtime.Turn{Scope: session.Scope, SessionID: session.ID, TurnID: turn.ID, Actor: turn.Actor},
 	}
@@ -1539,9 +1541,21 @@ func (r *runner) Aborted(ctx context.Context) error {
 	return nil
 }
 
+func (r *runner) notifySteer() {
+	select {
+	case r.steerCh <- struct{}{}:
+	default:
+	}
+}
+
+func (r *runner) SteeringReady() <-chan struct{} {
+	return r.steerCh
+}
+
 var (
-	_ runtime.EventSink      = (*runner)(nil)
-	_ runtime.ToolUpdateSink = (*runner)(nil)
+	_ runtime.EventSink        = (*runner)(nil)
+	_ runtime.ToolUpdateSink   = (*runner)(nil)
+	_ runtime.SteeringNotifier = (*runner)(nil)
 )
 
 // Event journals an add-on's event of the turn; only x.<addon>.<name> types

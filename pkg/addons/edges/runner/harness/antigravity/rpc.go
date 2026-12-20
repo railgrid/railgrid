@@ -201,6 +201,208 @@ func (c *rpcConn) callWithCancel(ctx context.Context, method string, params any,
 	}
 }
 
+type pendingSteerState struct {
+	id      uint64
+	prevID  uint64
+	reply   chan<- error
+	replied bool
+}
+
+func (p *pendingSteerState) finish(err error) {
+	if p == nil || p.replied {
+		return
+	}
+	p.replied = true
+	if p.reply != nil {
+		p.reply <- err
+	}
+}
+
+func parseUintID(raw json.RawMessage) (uint64, bool) {
+	if !hasID(raw) {
+		return 0, false
+	}
+	id, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return id, true
+}
+
+func isSteerWaitingRPCError(err *rpcError) bool {
+	if err == nil || err.Code != -32603 {
+		return false
+	}
+	msg := strings.ToLower(err.Message)
+	return strings.Contains(msg, "permission") || strings.Contains(msg, "question")
+}
+
+// promptWithSteer sends the initial session/prompt request and accepts
+// concurrent steering prompts from steerCh. When Antigravity accepts a steer,
+// it yields the earlier prompt with end_turn (without usage) and continues on
+// the new prompt; if the active prompt is waiting for permission or input,
+// Antigravity rejects the steer with -32603 and the earlier prompt stays alive.
+func (c *rpcConn) promptWithSteer(
+	ctx context.Context,
+	initialParams any,
+	steerCh <-chan harness.SteerRequest,
+	buildSteerParams func(string) map[string]any,
+	onSteerAccepted func(json.RawMessage) error,
+	handle func(wireMessage) error,
+	onCancel func(),
+) (wireMessage, error) {
+	c.nextID++
+	activeID := c.nextID
+	if err := c.send(map[string]any{"jsonrpc": "2.0", "id": activeID, "method": "session/prompt", "params": initialParams}); err != nil {
+		return wireMessage{}, err
+	}
+
+	var pendingSteer *pendingSteerState
+	rejectedIDs := map[uint64]struct{}{}
+
+	processMsg := func(msg wireMessage) (bool, wireMessage, error) {
+		if msg.Method != "" {
+			if pendingSteer != nil && !pendingSteer.replied && msg.Method == "session/request_permission" {
+				pendingSteer.finish(harness.ErrSteerWaitingForInput)
+				rejectedIDs[pendingSteer.id] = struct{}{}
+				pendingSteer = nil
+			}
+			if handle != nil {
+				if err := handle(msg); err != nil {
+					if pendingSteer != nil {
+						if needsInput(err) {
+							pendingSteer.finish(harness.ErrSteerWaitingForInput)
+						} else {
+							pendingSteer.finish(err)
+						}
+						pendingSteer = nil
+					}
+					return true, wireMessage{}, err
+				}
+			}
+			return false, wireMessage{}, nil
+		}
+		respID, ok := parseUintID(msg.ID)
+		if !ok {
+			return false, wireMessage{}, nil
+		}
+		if _, rejected := rejectedIDs[respID]; rejected {
+			delete(rejectedIDs, respID)
+			return false, wireMessage{}, nil
+		}
+		if pendingSteer != nil {
+			if respID == pendingSteer.id {
+				if msg.Error != nil {
+					if isSteerWaitingRPCError(msg.Error) {
+						pendingSteer.finish(harness.ErrSteerWaitingForInput)
+					} else {
+						pendingSteer.finish(msg.Error)
+					}
+					pendingSteer = nil
+					return false, wireMessage{}, nil
+				}
+				pendingSteer.finish(nil)
+				pendingSteer = nil
+				return true, msg, nil
+			}
+			if respID == pendingSteer.prevID {
+				if msg.Error != nil {
+					pendingSteer.finish(msg.Error)
+					pendingSteer = nil
+					return true, msg, msg.Error
+				}
+				if onSteerAccepted != nil {
+					if err := onSteerAccepted(msg.Result); err != nil {
+						pendingSteer.finish(err)
+						pendingSteer = nil
+						return true, wireMessage{}, err
+					}
+				}
+				activeID = pendingSteer.id
+				pendingSteer.finish(nil)
+				pendingSteer = nil
+				return false, wireMessage{}, nil
+			}
+			return false, wireMessage{}, nil
+		}
+		if respID == activeID {
+			if msg.Error != nil {
+				return true, msg, msg.Error
+			}
+			return true, msg, nil
+		}
+		return false, wireMessage{}, nil
+	}
+
+	for {
+		// Prioritize cancellation, incoming RPC messages, and transport errors
+		// before accepting another steer so a queued permission prompt or final
+		// response is never raced by a new steer.
+		select {
+		case <-ctx.Done():
+			pendingSteer.finish(ctx.Err())
+			pendingSteer = nil
+			if onCancel != nil {
+				onCancel()
+			}
+			return wireMessage{}, ctx.Err()
+		case msg := <-c.messages:
+			if done, resp, err := processMsg(msg); done {
+				return resp, err
+			}
+			continue
+		case err := <-c.errors:
+			if err == nil {
+				err = io.EOF
+			}
+			pendingSteer.finish(err)
+			pendingSteer = nil
+			return wireMessage{}, err
+		default:
+		}
+
+		activeSteerCh := steerCh
+		if pendingSteer != nil {
+			activeSteerCh = nil
+		}
+		select {
+		case <-ctx.Done():
+			pendingSteer.finish(ctx.Err())
+			pendingSteer = nil
+			if onCancel != nil {
+				onCancel()
+			}
+			return wireMessage{}, ctx.Err()
+		case msg := <-c.messages:
+			if done, resp, err := processMsg(msg); done {
+				return resp, err
+			}
+		case req := <-activeSteerCh:
+			c.nextID++
+			steerID := c.nextID
+			params := buildSteerParams(req.Instructions)
+			if err := c.send(map[string]any{"jsonrpc": "2.0", "id": steerID, "method": "session/prompt", "params": params}); err != nil {
+				if req.Reply != nil {
+					req.Reply <- err
+				}
+				return wireMessage{}, err
+			}
+			pendingSteer = &pendingSteerState{
+				id:     steerID,
+				prevID: activeID,
+				reply:  req.Reply,
+			}
+		case err := <-c.errors:
+			if err == nil {
+				err = io.EOF
+			}
+			pendingSteer.finish(err)
+			pendingSteer = nil
+			return wireMessage{}, err
+		}
+	}
+}
+
 func (c *rpcConn) send(value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -1416,29 +1618,49 @@ func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.R
 	return nil
 }
 
-func (s *runState) completePrompt(raw json.RawMessage) (harness.Result, error) {
+func (s *runState) observePromptUsage(raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
 	var resp struct {
-		StopReason string `json:"stopReason"`
-		Usage      *struct {
+		Usage *struct {
 			InputTokens  int64 `json:"inputTokens"`
 			OutputTokens int64 `json:"outputTokens"`
 			InputSnake   int64 `json:"input_tokens"`
 			OutputSnake  int64 `json:"output_tokens"`
 		} `json:"usage"`
 	}
+	if json.Unmarshal(raw, &resp) != nil || resp.Usage == nil {
+		return
+	}
+	if resp.Usage.InputTokens > 0 || resp.Usage.OutputTokens > 0 {
+		s.usage.InputTokens = max(s.usage.InputTokens, resp.Usage.InputTokens)
+		s.usage.OutputTokens = max(s.usage.OutputTokens, resp.Usage.OutputTokens)
+	}
+	if resp.Usage.InputSnake > 0 || resp.Usage.OutputSnake > 0 {
+		s.usage.InputTokens = max(s.usage.InputTokens, resp.Usage.InputSnake)
+		s.usage.OutputTokens = max(s.usage.OutputTokens, resp.Usage.OutputSnake)
+	}
+}
+
+func (s *runState) onSteerAccepted(yieldedResult json.RawMessage) error {
+	s.observePromptUsage(yieldedResult)
+	if err := s.flushCommentary(); err != nil {
+		return err
+	}
+	s.activeThoughtID = ""
+	s.lastMessageText = ""
+	return nil
+}
+
+func (s *runState) completePrompt(raw json.RawMessage) (harness.Result, error) {
+	var resp struct {
+		StopReason string `json:"stopReason"`
+	}
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &resp)
 	}
-	if resp.Usage != nil {
-		if resp.Usage.InputTokens > 0 || resp.Usage.OutputTokens > 0 {
-			s.usage.InputTokens = max(s.usage.InputTokens, resp.Usage.InputTokens)
-			s.usage.OutputTokens = max(s.usage.OutputTokens, resp.Usage.OutputTokens)
-		}
-		if resp.Usage.InputSnake > 0 || resp.Usage.OutputSnake > 0 {
-			s.usage.InputTokens = max(s.usage.InputTokens, resp.Usage.InputSnake)
-			s.usage.OutputTokens = max(s.usage.OutputTokens, resp.Usage.OutputSnake)
-		}
-	}
+	s.observePromptUsage(raw)
 
 	final := firstNonEmpty(strings.TrimSpace(s.pendingText.String()), s.lastMessageText, strings.TrimSpace(s.text.String()))
 	clarification := parseClarificationMarker(s.sessionID, final)

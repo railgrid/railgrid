@@ -294,6 +294,12 @@ type ToolUpdateSink interface {
 	ToolUpdate(ctx context.Context, update ToolUpdate) error
 }
 
+// SteeringNotifier is an optional interface a Sink may implement so a runtime
+// waiting on a remote stream can wake immediately when a steer arrives.
+type SteeringNotifier interface {
+	SteeringReady() <-chan struct{}
+}
+
 // SubagentStep is one recorded message or tool call inside a harness subagent.
 type SubagentStep struct {
 	ID         string `json:"id"`

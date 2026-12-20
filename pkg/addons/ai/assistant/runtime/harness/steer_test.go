@@ -1,0 +1,206 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/dispatch"
+)
+
+type steerableFakeRunner struct {
+	fakeRunner
+	caps   runner.Capabilities
+	steers []runner.SteerRequest
+	fn     func(runner.SteerRequest) (runner.Receipt, error)
+	got    chan runner.SteerRequest
+}
+
+func (f *steerableFakeRunner) Capabilities(context.Context) (runner.Capabilities, error) {
+	return f.caps, nil
+}
+
+func (f *steerableFakeRunner) Steer(_ context.Context, req runner.SteerRequest) (runner.Receipt, error) {
+	f.mu.Lock()
+	f.steers = append(f.steers, req)
+	fn := f.fn
+	got := f.got
+	f.mu.Unlock()
+	if got != nil {
+		got <- req
+	}
+	if fn != nil {
+		return fn(req)
+	}
+	return f.current(), nil
+}
+
+type steerSink struct {
+	sink
+	readyCh chan struct{}
+	mu      sync.Mutex
+	queued  []runtime.Message
+}
+
+func (s *steerSink) SteeringReady() <-chan struct{} { return s.readyCh }
+
+func (s *steerSink) DrainSteering(context.Context) ([]runtime.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.queued
+	s.queued = nil
+	return out, nil
+}
+
+func (s *steerSink) enqueue(text string) {
+	s.mu.Lock()
+	s.queued = append(s.queued, runtime.Message{Role: runtime.RoleUser, Content: text})
+	s.mu.Unlock()
+	select {
+	case s.readyCh <- struct{}{}:
+	default:
+	}
+}
+
+func TestSteeringForwarderDeliversAndRetriesWithSameRequestID(t *testing.T) {
+	attempts := 0
+	fr := &steerableFakeRunner{
+		caps: runner.Capabilities{Verification: []string{runner.SteerCapability}},
+		got:  make(chan runner.SteerRequest, 4),
+	}
+	fr.fn = func(req runner.SteerRequest) (runner.Receipt, error) {
+		attempts++
+		if attempts == 1 {
+			return runner.Receipt{}, &runner.Error{Code: runner.ErrorBusy, Retryable: true, Message: "parked"}
+		}
+		return runner.Receipt{Phase: runner.PhaseRunning}, nil
+	}
+	ss := &steerSink{readyCh: make(chan struct{}, 1)}
+	tr := &run{runner: fr, sink: ss}
+	pos := dispatch.Position{TaskID: "task-1", AttemptID: "att-1", Epoch: 1}
+
+	stop := tr.startSteering(context.Background(), pos, nil)
+	ss.enqueue("redirect now")
+
+	first := <-fr.got
+	second := <-fr.got
+	if first.RequestID == "" || first.RequestID != second.RequestID {
+		t.Fatalf("retry changed RequestID: first=%q second=%q", first.RequestID, second.RequestID)
+	}
+	if second.Instructions != "redirect now" || second.AttemptID != "att-1" || second.AttemptEpoch != 1 {
+		t.Fatalf("unexpected steer request: %+v", second)
+	}
+	remaining := stop()
+	if len(remaining) != 0 {
+		t.Fatalf("remaining = %+v, want empty", remaining)
+	}
+}
+
+func TestSteeringForwarderSkipsWithoutCapabilityOrOnRepository(t *testing.T) {
+	fr := &steerableFakeRunner{
+		caps: runner.Capabilities{Verification: []string{runner.SystemPromptCapability}},
+		got:  make(chan runner.SteerRequest, 1),
+	}
+	ss := &steerSink{readyCh: make(chan struct{}, 1)}
+	ss.enqueue("should not send")
+	pos := dispatch.Position{TaskID: "task-1", AttemptID: "att-1", Epoch: 1}
+
+	trNoCap := &run{runner: fr, sink: ss}
+	stop := trNoCap.startSteering(context.Background(), pos, nil)
+	if rem := stop(); len(rem) != 0 {
+		t.Fatalf("no-cap remaining = %+v", rem)
+	}
+	if len(fr.steers) != 0 {
+		t.Fatalf("sent steer without %q capability", runner.SteerCapability)
+	}
+
+	fr.caps.Verification = []string{runner.SteerCapability}
+	trRepo := &run{runner: fr, sink: ss, cfg: Config{Repository: &Repository{RepositoryID: "r", BaseCommit: "0123456789012345678901234567890123456789"}}}
+	stop = trRepo.startSteering(context.Background(), pos, nil)
+	if rem := stop(); len(rem) != 0 {
+		t.Fatalf("repo remaining = %+v", rem)
+	}
+	if len(fr.steers) != 0 {
+		t.Fatalf("sent steer on repository run")
+	}
+}
+
+func TestSteeringForwarderStopsOnStaleAndPreservesPendingOnPark(t *testing.T) {
+	// Stale attempt exits cleanly with empty pending.
+	frStale := &steerableFakeRunner{
+		caps: runner.Capabilities{Verification: []string{runner.SteerCapability}},
+		got:  make(chan runner.SteerRequest, 2),
+		fn: func(runner.SteerRequest) (runner.Receipt, error) {
+			return runner.Receipt{}, &runner.Error{Code: runner.ErrorStaleAttempt, Retryable: false, Message: "done"}
+		},
+	}
+	ss := &steerSink{readyCh: make(chan struct{}, 1)}
+	ss.enqueue("late steer")
+	trStale := &run{runner: frStale, sink: ss}
+	stop := trStale.startSteering(context.Background(), dispatch.Position{TaskID: "t", AttemptID: "a", Epoch: 1}, nil)
+	<-frStale.got
+	if rem := stop(); len(rem) != 0 {
+		t.Fatalf("stale remaining = %+v, want empty", rem)
+	}
+
+	// Busy steer kept across park is persisted in state.PendingSteers.
+	trPark := &run{
+		address: "cluster/edge/antigravity",
+		sink:    ss,
+		pos:     dispatch.Position{TaskID: "t", AttemptID: "a", Epoch: 1},
+	}
+	raw, err := trPark.stateWithSteers(dispatch.Snapshot{Position: trPark.pos}, &park{CallID: "p1"}, []pendingSteer{
+		{RequestID: "req-1", Instructions: "keep me"},
+	})
+	if err != nil {
+		t.Fatalf("stateWithSteers: %v", err)
+	}
+	var decoded state
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal state: %v", err)
+	}
+	if len(decoded.PendingSteers) != 1 || decoded.PendingSteers[0].RequestID != "req-1" || decoded.PendingSteers[0].Instructions != "keep me" {
+		t.Fatalf("decoded.PendingSteers = %+v", decoded.PendingSteers)
+	}
+	// Ensure stop waits cleanly even when retrying.
+	frBusy := &steerableFakeRunner{
+		caps: runner.Capabilities{Verification: []string{runner.SteerCapability}},
+		got:  make(chan runner.SteerRequest, 4),
+		fn: func(runner.SteerRequest) (runner.Receipt, error) {
+			return runner.Receipt{}, &runner.Error{Code: runner.ErrorBusy, Retryable: true, Message: "parked"}
+		},
+	}
+	trRetry := &run{runner: frBusy, sink: ss}
+	stop = trRetry.startSteering(context.Background(), dispatch.Position{TaskID: "t", AttemptID: "a", Epoch: 1}, decoded.PendingSteers)
+	select {
+	case req := <-frBusy.got:
+		if req.RequestID != "req-1" {
+			t.Fatalf("initial retry changed RequestID: %q", req.RequestID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pending steer was not sent on startup")
+	}
+	if rem := stop(); len(rem) != 1 || rem[0].RequestID != "req-1" {
+		t.Fatalf("stop remaining = %+v, want req-1", rem)
+	}
+}
