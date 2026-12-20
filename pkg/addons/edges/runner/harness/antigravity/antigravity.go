@@ -120,9 +120,9 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
-	hostAuthMu            sync.Mutex
-	hostAuthCacheState    string
-	hostAuthCacheSig      string
+	hostAuthMu             sync.Mutex
+	hostAuthCacheState     string
+	hostAuthCacheSig       string
 	hostAuthCacheAt        time.Time
 	hostAuthCacheModels    []harness.Model
 	hostAuthCacheModelsSig string
@@ -471,9 +471,6 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 	state.MCPPolicy = acp.NewMCPToolPolicy(attachedMCP)
-	if state.MCPPolicy != nil {
-		procHandle.Conn.SetPermissionAutoApprover(state.IsAutoApprovedPermission)
-	}
 
 	sessionResp, callErr := acp.OpenSession(ctx, procHandle.Conn, caps, acp.OpenSessionParams{
 		SessionID:  launch.SessionID,

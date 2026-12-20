@@ -443,7 +443,7 @@ const yaml = computed(() => {
             </ResourceSectionCard>
 
             <ResourceSectionCard
-              v-if="edge && (showHarnessPermissions || showAntigravityHostAuth)"
+              v-if="edge && (showHarnessPermissions || hostAuthHarnesses.length)"
               id="edge-harnesses"
               eyebrow="Harnesses"
               title="Coding harnesses"

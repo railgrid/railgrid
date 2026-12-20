@@ -25,6 +25,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -54,6 +55,12 @@ const (
 	maxArchiveBytes        = 512 << 20
 	maxExtractedFileBytes  = 512 << 20
 )
+
+//go:embed codex-package.json
+var codexPackageJSON []byte
+
+//go:embed codex-package-lock.json
+var codexPackageLockJSON []byte
 
 type releaseAsset struct {
 	filename string
@@ -356,10 +363,27 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 	_ = chownTree(npmHome, opts.UID, opts.GID)
 	_ = chownTree(npmCache, opts.UID, opts.GID)
 
+	for _, f := range []struct {
+		name string
+		data []byte
+	}{
+		{name: "package.json", data: codexPackageJSON},
+		{name: "package-lock.json", data: codexPackageLockJSON},
+	} {
+		dst := filepath.Join(tmpDir, f.name)
+		if err := os.WriteFile(dst, f.data, 0o644); err != nil {
+			return "", fmt.Errorf("acpinstall: writing %s: %w", f.name, err)
+		}
+		if err := chownTree(dst, opts.UID, opts.GID); err != nil {
+			return "", fmt.Errorf("acpinstall: setting ownership on %s: %w", f.name, err)
+		}
+	}
+
 	installCtx, cancel := context.WithTimeout(ctx, defaultDownloadTimeout)
 	defer cancel()
 	pkg := "@agentclientprotocol/codex-acp@" + CodexACPVersion
-	cmd := exec.CommandContext(installCtx, npmBin, "install", "--prefix", tmpDir, "--ignore-scripts", "--no-audit", "--no-fund", "--omit=dev", pkg) //nolint:gosec // pinned package install
+	cmd := exec.CommandContext(installCtx, npmBin, "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=dev") //nolint:gosec // pinned lockfile install
+	cmd.Dir = tmpDir
 	configureInstallCmd(cmd, opts.UID, opts.GID)
 	// Ensure node is on PATH when npm is found outside default PATH, and keep
 	// npm home/cache isolated inside tmpDir.

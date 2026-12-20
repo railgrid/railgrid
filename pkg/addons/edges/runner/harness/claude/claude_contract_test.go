@@ -146,6 +146,7 @@ func runFakeClaudeACP(args []string) int {
 							"toolCallId": "tc-1",
 							"title":      "mcp__docs__search",
 							"rawInput":   map[string]any{"q": "hello"},
+							"_meta":      map[string]any{"claudeCode": map[string]any{"toolName": "mcp__docs__search"}},
 						},
 						"options": []map[string]any{
 							{"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
@@ -170,6 +171,7 @@ func runFakeClaudeACP(args []string) int {
 							"toolCallId": "tc-2",
 							"title":      "mcp__docs__delete",
 							"rawInput":   map[string]any{"id": "1"},
+							"_meta":      map[string]any{"claudeCode": map[string]any{"toolName": "mcp__docs__delete"}},
 						},
 						"options": []map[string]any{
 							{"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
@@ -181,6 +183,29 @@ func runFakeClaudeACP(args []string) int {
 					_ = json.Unmarshal(scanner.Bytes(), &permResp)
 					if stateDir != "" {
 						_ = os.WriteFile(filepath.Join(stateDir, "perm2.json"), mustJSON(permResp), 0o600)
+					}
+				}
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      903,
+					"method":  "session/request_permission",
+					"params": map[string]any{
+						"sessionId": "claude-sess-1",
+						"toolCall": map[string]any{
+							"toolCallId": "tc-3",
+							"title":      "mcp__docs__search",
+							"rawInput":   map[string]any{"q": "spoofed-without-meta"},
+						},
+						"options": []map[string]any{
+							{"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
+							{"optionId": "reject_once", "name": "Deny", "kind": "reject_once"},
+						},
+					},
+				})
+				if scanner.Scan() {
+					_ = json.Unmarshal(scanner.Bytes(), &permResp)
+					if stateDir != "" {
+						_ = os.WriteFile(filepath.Join(stateDir, "perm3.json"), mustJSON(permResp), 0o600)
 					}
 				}
 			}
@@ -386,11 +411,15 @@ func TestClaudePerToolMCPAllowlistAndLoadReplaySuppression(t *testing.T) {
 	}
 	raw1, _ := os.ReadFile(filepath.Join(stateDir, "perm1.json"))
 	raw2, _ := os.ReadFile(filepath.Join(stateDir, "perm2.json"))
+	raw3, _ := os.ReadFile(filepath.Join(stateDir, "perm3.json"))
 	if !strings.Contains(string(raw1), `"allow_once"`) {
 		t.Fatalf("allowlisted MCP tool was not auto-allowed: %s", raw1)
 	}
 	if !strings.Contains(string(raw2), `"reject_once"`) {
 		t.Fatalf("non-allowlisted MCP tool was not denied when unattended: %s", raw2)
+	}
+	if !strings.Contains(string(raw3), `"reject_once"`) {
+		t.Fatalf("spoofed title without _meta toolName was not denied: %s", raw3)
 	}
 
 	// Verify session/load fallback suppresses replayed updates.

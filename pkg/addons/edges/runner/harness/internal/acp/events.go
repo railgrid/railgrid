@@ -36,20 +36,20 @@ var SubagentDeltaInterval = 250 * time.Millisecond
 
 // Subagent tracks one child subagent session/tool call for normalized progress events.
 type Subagent struct {
-	ID               string
-	ParentSubagentID string
-	CallID           string
-	ConversationID   string
-	AliasID          string
-	Role             string
-	AgentType        string
-	Model            string
-	Prompt           string
-	StartedAt        time.Time
-	Closed           bool
-	EverActive       bool
-	ClosedAction     string
-	ClosedText       string
+	ID                    string
+	ParentSubagentID      string
+	CallID                string
+	ConversationID        string
+	AliasID               string
+	Role                  string
+	AgentType             string
+	Model                 string
+	Prompt                string
+	StartedAt             time.Time
+	Closed                bool
+	EverActive            bool
+	ClosedAction          string
+	ClosedText            string
 	ToolNames             map[string]string
 	ToolOutputs           map[string]*strings.Builder
 	PendingText           strings.Builder

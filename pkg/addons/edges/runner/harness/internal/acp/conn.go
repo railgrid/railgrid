@@ -79,14 +79,13 @@ type Conn struct {
 	closer    io.Closer
 	writeMu   sync.Mutex
 	nextID    uint64
-	messages       chan WireMessage
-	done           chan struct{}
-	readMu         sync.Mutex
-	readErr        error
-	stopCh         chan struct{}
-	autoApproveFn  func(WireMessage) bool
-	drainOnce      sync.Once
-	closeOnce      sync.Once
+	messages  chan WireMessage
+	done      chan struct{}
+	readMu    sync.Mutex
+	readErr   error
+	stopCh    chan struct{}
+	drainOnce sync.Once
+	closeOnce sync.Once
 }
 
 // NewConn starts reading JSON-RPC frames from stdout and writing to stdin.
@@ -112,22 +111,6 @@ func NewConn(label string, stdin io.Writer, stdout io.Reader) *Conn {
 // Done is closed once the stdout reader loop exits (EOF, decode error, or Drain).
 func (c *Conn) Done() <-chan struct{} {
 	return c.done
-}
-
-// SetPermissionAutoApprover installs a predicate identifying
-// session/request_permission requests that will be auto-approved without
-// blocking on a human, so in-flight steering requests are not prematurely rejected.
-func (c *Conn) SetPermissionAutoApprover(fn func(WireMessage) bool) {
-	c.writeMu.Lock()
-	c.autoApproveFn = fn
-	c.writeMu.Unlock()
-}
-
-func (c *Conn) isAutoApprovedPermission(msg WireMessage) bool {
-	c.writeMu.Lock()
-	fn := c.autoApproveFn
-	c.writeMu.Unlock()
-	return fn != nil && fn(msg)
 }
 
 func (c *Conn) getReadErr() error {
@@ -341,15 +324,9 @@ func (c *Conn) PromptWithSteer(
 	}
 
 	var pendingSteer *pendingSteerState
-	rejectedIDs := map[uint64]struct{}{}
 
 	processMsg := func(msg WireMessage) (bool, WireMessage, error) {
 		if msg.Method != "" {
-			if pendingSteer != nil && !pendingSteer.replied && msg.Method == "session/request_permission" && !c.isAutoApprovedPermission(msg) {
-				pendingSteer.finish(harness.ErrSteerWaitingForInput)
-				rejectedIDs[pendingSteer.id] = struct{}{}
-				pendingSteer = nil
-			}
 			if handle != nil {
 				if err := handle(msg); err != nil {
 					if pendingSteer != nil {
@@ -370,10 +347,6 @@ func (c *Conn) PromptWithSteer(
 		}
 		respID, ok := parseUintID(msg.ID)
 		if !ok {
-			return false, WireMessage{}, nil
-		}
-		if _, rejected := rejectedIDs[respID]; rejected {
-			delete(rejectedIDs, respID)
 			return false, WireMessage{}, nil
 		}
 		if pendingSteer != nil {
@@ -534,15 +507,9 @@ func (c *Conn) PromptWithExtSteer(
 	}
 
 	var pendingSteer *pendingSteerState
-	rejectedIDs := map[uint64]struct{}{}
 
 	processMsg := func(msg WireMessage) (bool, WireMessage, error) {
 		if msg.Method != "" {
-			if pendingSteer != nil && !pendingSteer.replied && msg.Method == "session/request_permission" && !c.isAutoApprovedPermission(msg) {
-				pendingSteer.finish(harness.ErrSteerWaitingForInput)
-				rejectedIDs[pendingSteer.id] = struct{}{}
-				pendingSteer = nil
-			}
 			if handle != nil {
 				if err := handle(msg); err != nil {
 					if pendingSteer != nil {
@@ -563,10 +530,6 @@ func (c *Conn) PromptWithExtSteer(
 		}
 		respID, ok := parseUintID(msg.ID)
 		if !ok {
-			return false, WireMessage{}, nil
-		}
-		if _, rejected := rejectedIDs[respID]; rejected {
-			delete(rejectedIDs, respID)
 			return false, WireMessage{}, nil
 		}
 		if pendingSteer != nil && respID == pendingSteer.id {

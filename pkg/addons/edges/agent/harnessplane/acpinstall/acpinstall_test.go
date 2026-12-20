@@ -23,10 +23,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -111,5 +113,79 @@ func TestInstallClaudeACPVerifiesChecksumAndExtracts(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Name() != ClaudeACPVersion {
 		t.Fatalf("unexpected staging leftovers: %+v", entries)
+	}
+}
+
+func TestCodexACPLockfilePinsIntegrity(t *testing.T) {
+	var pkg struct {
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	if err := json.Unmarshal(codexPackageJSON, &pkg); err != nil {
+		t.Fatalf("decode codex-package.json: %v", err)
+	}
+	if got := pkg.Dependencies["@agentclientprotocol/codex-acp"]; got != CodexACPVersion {
+		t.Fatalf("codex-package.json pins %q, want %q", got, CodexACPVersion)
+	}
+
+	var lock struct {
+		LockfileVersion int `json:"lockfileVersion"`
+		Packages        map[string]struct {
+			Version   string `json:"version"`
+			Integrity string `json:"integrity"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(codexPackageLockJSON, &lock); err != nil {
+		t.Fatalf("decode codex-package-lock.json: %v", err)
+	}
+	if lock.LockfileVersion < 3 || len(lock.Packages) < 2 {
+		t.Fatalf("unexpected lockfile shape: version=%d packages=%d", lock.LockfileVersion, len(lock.Packages))
+	}
+	root := lock.Packages["node_modules/@agentclientprotocol/codex-acp"]
+	if root.Version != CodexACPVersion {
+		t.Fatalf("lockfile codex-acp version = %q, want %q", root.Version, CodexACPVersion)
+	}
+	for name, entry := range lock.Packages {
+		if name == "" {
+			continue
+		}
+		if !strings.HasPrefix(entry.Integrity, "sha512-") {
+			t.Errorf("lockfile package %q missing sha512 integrity pin (got %q)", name, entry.Integrity)
+		}
+	}
+}
+
+func TestInstallCodexACPUsesNPMCIWithEmbeddedLockfile(t *testing.T) {
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "npm.log")
+	fakeNPM := filepath.Join(binDir, "npm")
+	script := `#!/bin/sh
+set -eu
+printf '%s\n' "$*" > "` + logPath + `"
+test -f package.json
+test -f package-lock.json
+mkdir -p node_modules/.bin
+printf '#!/bin/sh\necho codex-acp\n' > node_modules/.bin/codex-acp
+chmod 0755 node_modules/.bin/codex-acp
+`
+	if err := os.WriteFile(fakeNPM, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	stateRoot := t.TempDir()
+	bin, err := installCodexACP(context.Background(), Options{StateRoot: stateRoot})
+	if err != nil {
+		t.Fatalf("installCodexACP: %v", err)
+	}
+	if !isExecutable(bin) {
+		t.Fatalf("expected executable binary at %s", bin)
+	}
+	args, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ci --ignore-scripts --no-audit --no-fund --omit=dev"
+	if got := strings.TrimSpace(string(args)); got != want {
+		t.Fatalf("npm args = %q, want %q", got, want)
 	}
 }

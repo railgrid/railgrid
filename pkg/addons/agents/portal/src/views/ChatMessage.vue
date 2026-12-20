@@ -426,7 +426,7 @@ const commentaryRendered = computed(() => {
   const byID = new Map<string, string>()
   const refs: CitedResource[] = []
   for (const block of traceBlocks.value) {
-    if (block.kind !== 'commentary' && block.kind !== 'reasoning') continue
+    if (block.kind !== 'commentary') continue
     const rendered = renderAssistantReply(block.content, props.resourceCitations, subagentTargets.value)
     byID.set(block.id, rendered.html)
     refs.push(...rendered.references)
@@ -551,7 +551,6 @@ function toggle(id: string): void {
 }
 
 type TracePresentation =
-  | { kind: 'reasoning'; id: string; content: string }
   | { kind: 'commentary'; id: string; content: string }
   | { kind: 'reasoning'; id: string; content: string; pending?: boolean }
   | { kind: 'tools'; id: string; tools: ToolCall[] }
@@ -565,10 +564,6 @@ const subagentBlocks = computed(() =>
 const traceBlocks = computed<TracePresentation[]>(() => {
   const result: TracePresentation[] = []
   for (const block of progressTrace.value) {
-    if (block.kind === 'reasoning') {
-      if (block.content.trim()) result.push({ kind: 'reasoning', id: block.id, content: block.content })
-      continue
-    }
     if (block.kind === 'commentary') {
       if (block.content.trim()) result.push({ kind: 'commentary', id: block.id, content: block.content })
       continue
@@ -796,16 +791,8 @@ onBeforeUnmount(() => {
               <TechnicalDetails :diagnostic="failureDiagnostic" compact copyable />
             </div>
             <template v-for="block in traceBlocks" :key="block.id">
-              <div v-if="block.kind === 'reasoning'" class="agents-trace-reasoning">
-                <div class="agents-trace-reasoning__label">Thought</div>
-                <div
-                  class="agents-body agents-trace-reasoning__body k-ai-prose"
-                  @click="onBodyClick"
-                  v-html="commentaryRendered.byID.get(block.id) ?? ''"
-                ></div>
-              </div>
               <div
-                v-else-if="block.kind === 'commentary'"
+                v-if="block.kind === 'commentary'"
                 class="agents-body agents-trace-commentary k-ai-prose"
                 @click="onBodyClick"
                 v-html="commentaryRendered.byID.get(block.id) ?? ''"

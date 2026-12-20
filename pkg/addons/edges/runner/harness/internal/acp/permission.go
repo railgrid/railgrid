@@ -83,9 +83,10 @@ func NewMCPToolPolicy(servers []harness.MCPServer) *MCPToolPolicy {
 	return p
 }
 
-// Allows reports whether toolName matches a pre-approved remote MCP tool.
-// Recognizes "mcp__<server>__<tool>" (Claude), "mcp:<server>:<tool>", and
-// "_meta.claudeCode.toolName" style identifiers.
+// Allows reports whether authoritative tool metadata (_meta.claudeCode.toolName
+// or _meta.toolName) matches a pre-approved remote MCP tool. Free-form
+// toolCall.title is model-controlled and is never trusted for auto-approval.
+// Recognizes "mcp__<server>__<tool>" (Claude) and "mcp:<server>:<tool>".
 func (p *MCPToolPolicy) Allows(title string, meta map[string]any) bool {
 	if p == nil {
 		return false
@@ -129,7 +130,7 @@ func extractMCPToolIdentity(title string, meta map[string]any) (server, tool str
 	}
 	candidate := metaName
 	if candidate == "" {
-		candidate = strings.TrimSpace(title)
+		return "", "", false
 	}
 	if rest, found := strings.CutPrefix(candidate, "mcp__"); found {
 		if s, t, split := strings.Cut(rest, "__"); split && s != "" && t != "" {
@@ -232,25 +233,6 @@ func CancelledPermissionOutcome() map[string]any {
 			"outcome": "cancelled",
 		},
 	}
-}
-
-// IsAutoApprovedPermission reports whether msg is a session/request_permission
-// request that s.MCPPolicy will auto-approve without blocking on a human.
-func (s *RunState) IsAutoApprovedPermission(msg WireMessage) bool {
-	if s == nil || s.MCPPolicy == nil || msg.Method != "session/request_permission" {
-		return false
-	}
-	var params permissionRequestParams
-	if json.Unmarshal(msg.Params, &params) != nil {
-		return false
-	}
-	if params.SessionID != "" && s.SessionID != "" && params.SessionID != s.SessionID && !s.IsKnownChildSession(params.SessionID) {
-		return false
-	}
-	if PickPermissionOption(params.Options, true) == "" {
-		return false
-	}
-	return s.MCPPolicy.Allows(params.ToolCall.Title, params.ToolCall.Meta)
 }
 
 // PickPermissionOption picks the best allow or deny option from ACP options,

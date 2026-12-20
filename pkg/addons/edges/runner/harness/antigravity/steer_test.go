@@ -243,75 +243,167 @@ func TestPromptWithSteerWaitingForPermissionRejectsCleanly(t *testing.T) {
 	}
 }
 
-func TestPromptWithSteerPermissionRaceUnblocksImmediately(t *testing.T) {
-	srv := newFakeRPC(t)
-	steerCh := make(chan harness.SteerRequest, 1)
-	permBlocked := make(chan struct{})
-	releasePerm := make(chan struct{})
-	doneCh := make(chan error, 1)
+func TestPromptWithSteerPermissionRaceAuthoritativeReply(t *testing.T) {
+	t.Run("yielded after permission prompt", func(t *testing.T) {
+		srv := newFakeRPC(t)
+		steerCh := make(chan harness.SteerRequest, 1)
+		permBlocked := make(chan struct{})
+		releasePerm := make(chan struct{})
+		accepted := make(chan struct{}, 1)
+		doneCh := make(chan error, 1)
 
-	go func() {
-		_, err := srv.conn.PromptWithSteer(
-			context.Background(),
-			map[string]any{"sessionId": "sess-1", "prompt": []map[string]any{{"type": "text", "text": "first"}}},
-			steerCh,
-			func(instr string) map[string]any {
-				return map[string]any{"sessionId": "sess-1", "prompt": []map[string]any{{"type": "text", "text": instr}}}
-			},
-			nil,
-			func(msg acp.WireMessage) error {
-				if msg.Method == "session/request_permission" {
-					close(permBlocked)
-					<-releasePerm
-				}
-				return nil
-			},
-			nil,
-		)
-		doneCh <- err
-	}()
+		go func() {
+			_, err := srv.conn.PromptWithSteer(
+				context.Background(),
+				map[string]any{"sessionId": "sess-1", "prompt": []map[string]any{{"type": "text", "text": "first"}}},
+				steerCh,
+				func(instr string) map[string]any {
+					return map[string]any{"sessionId": "sess-1", "prompt": []map[string]any{{"type": "text", "text": instr}}}
+				},
+				func(json.RawMessage) error {
+					accepted <- struct{}{}
+					return nil
+				},
+				func(msg acp.WireMessage) error {
+					if msg.Method == "session/request_permission" {
+						close(permBlocked)
+						<-releasePerm
+					}
+					return nil
+				},
+				nil,
+			)
+			doneCh <- err
+		}()
 
-	req1 := srv.readMsg(t)
-	id1 := req1["id"]
+		req1 := srv.readMsg(t)
+		id1 := req1["id"]
 
-	reply := make(chan error, 1)
-	steerCh <- harness.SteerRequest{Instructions: "redirect", Reply: reply}
-	req2 := srv.readMsg(t)
-	id2 := req2["id"]
+		reply := make(chan error, 1)
+		steerCh <- harness.SteerRequest{Instructions: "redirect", Reply: reply}
+		req2 := srv.readMsg(t)
+		id2 := req2["id"]
 
-	// Permission request arrives while steer is pending.
-	srv.writeMsg(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      99,
-		"method":  "session/request_permission",
-		"params":  map[string]any{"toolCall": map[string]any{"title": "bash"}},
-	})
-	<-permBlocked
+		srv.writeMsg(t, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      99,
+			"method":  "session/request_permission",
+			"params":  map[string]any{"toolCall": map[string]any{"title": "bash"}},
+		})
+		<-permBlocked
 
-	select {
-	case err := <-reply:
-		if !errors.Is(err, harness.ErrSteerWaitingForInput) {
-			t.Fatalf("reply = %v, want ErrSteerWaitingForInput", err)
+		select {
+		case err := <-reply:
+			t.Fatalf("steer reply settled prematurely while permission prompt was active: %v", err)
+		case <-time.After(50 * time.Millisecond):
 		}
-	case <-time.After(time.Second):
-		t.Fatal("steer reply blocked on AskPermission handler")
-	}
 
-	close(releasePerm)
-	// Delayed -32603 for rejected steer must be ignored.
-	srv.writeMsg(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id2,
-		"error":   map[string]any{"code": -32603, "message": "waiting for permission"},
+		close(releasePerm)
+		// Adapter yields id1 after accepting the steer.
+		srv.writeMsg(t, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id1,
+			"result":  map[string]any{"stopReason": "end_turn"},
+		})
+		select {
+		case err := <-reply:
+			if err != nil {
+				t.Fatalf("reply = %v, want nil when steer yields id1", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("steer reply did not settle after id1 yield")
+		}
+		select {
+		case <-accepted:
+		case <-time.After(time.Second):
+			t.Fatal("onSteerAccepted was not called when steer yielded id1")
+		}
+
+		srv.writeMsg(t, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id2,
+			"result":  map[string]any{"stopReason": "end_turn"},
+		})
+		if err := <-doneCh; err != nil {
+			t.Fatalf("PromptWithSteer err = %v", err)
+		}
 	})
-	srv.writeMsg(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id1,
-		"result":  map[string]any{"stopReason": "end_turn"},
+
+	t.Run("rejected after permission prompt", func(t *testing.T) {
+		srv := newFakeRPC(t)
+		steerCh := make(chan harness.SteerRequest, 1)
+		permBlocked := make(chan struct{})
+		releasePerm := make(chan struct{})
+		accepted := false
+		doneCh := make(chan error, 1)
+
+		go func() {
+			_, err := srv.conn.PromptWithSteer(
+				context.Background(),
+				map[string]any{"sessionId": "sess-1", "prompt": []map[string]any{{"type": "text", "text": "first"}}},
+				steerCh,
+				func(instr string) map[string]any {
+					return map[string]any{"sessionId": "sess-1", "prompt": []map[string]any{{"type": "text", "text": instr}}}
+				},
+				func(json.RawMessage) error {
+					accepted = true
+					return nil
+				},
+				func(msg acp.WireMessage) error {
+					if msg.Method == "session/request_permission" {
+						close(permBlocked)
+						<-releasePerm
+					}
+					return nil
+				},
+				nil,
+			)
+			doneCh <- err
+		}()
+
+		req1 := srv.readMsg(t)
+		id1 := req1["id"]
+
+		reply := make(chan error, 1)
+		steerCh <- harness.SteerRequest{Instructions: "redirect", Reply: reply}
+		req2 := srv.readMsg(t)
+		id2 := req2["id"]
+
+		srv.writeMsg(t, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      99,
+			"method":  "session/request_permission",
+			"params":  map[string]any{"toolCall": map[string]any{"title": "bash"}},
+		})
+		<-permBlocked
+		close(releasePerm)
+
+		srv.writeMsg(t, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id2,
+			"error":   map[string]any{"code": -32603, "message": "waiting for permission"},
+		})
+		select {
+		case err := <-reply:
+			if !errors.Is(err, harness.ErrSteerWaitingForInput) {
+				t.Fatalf("reply = %v, want ErrSteerWaitingForInput", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("steer reply did not settle after -32603 rejection")
+		}
+		if accepted {
+			t.Fatal("onSteerAccepted must not be called when adapter rejects steer")
+		}
+
+		srv.writeMsg(t, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id1,
+			"result":  map[string]any{"stopReason": "end_turn"},
+		})
+		if err := <-doneCh; err != nil {
+			t.Fatalf("PromptWithSteer err = %v", err)
+		}
 	})
-	if err := <-doneCh; err != nil {
-		t.Fatalf("PromptWithSteer err = %v", err)
-	}
 }
 
 func TestPromptWithSteerContextCancelUnblocksReplyAndCancelsSession(t *testing.T) {
