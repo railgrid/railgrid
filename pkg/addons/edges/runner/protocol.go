@@ -78,6 +78,7 @@ const (
 	ErrorInvalidRequest        = "invalid_request"
 	ErrorUnauthorized          = "unauthorized"
 	ErrorForbidden             = "forbidden"
+	ErrorNotFound              = "not_found"
 	ErrorUnsupportedVersion    = "unsupported_version"
 	ErrorUnsupportedCapability = "unsupported_capability"
 	ErrorBusy                  = "busy"

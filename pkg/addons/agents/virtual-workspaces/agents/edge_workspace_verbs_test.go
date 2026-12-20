@@ -34,6 +34,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	runnerclient "github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -260,6 +261,48 @@ func TestEdgeWorkspaceVerbs(t *testing.T) {
 		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{}, http.MethodGet, "sess-1/files/read?folderId=railgrid")
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("files read missing path = %d %s, want 400", w.Code, w.Body)
+		}
+	})
+
+	t.Run("runner policy 403 maps to 403 Forbidden", func(t *testing.T) {
+		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{
+			fileReadErr: &runnerclient.HTTPError{
+				StatusCode: http.StatusForbidden,
+				Body:       []byte(`{"code":"forbidden","retryable":false,"message":".git directory cannot be accessed"}`),
+			},
+		}, http.MethodGet, "sess-1/files/read?folderId=railgrid&path=.git/config")
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), ".git directory cannot be accessed") {
+			t.Fatalf("policy 403 = %d %s, want 403 with policy message", w.Code, w.Body)
+		}
+	})
+
+	t.Run("runner ErrorNotFound maps to 404", func(t *testing.T) {
+		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{
+			fileReadErr: &runner.Error{Code: runner.ErrorNotFound, Message: "path not found in workspace"},
+		}, http.MethodGet, "sess-1/files/read?folderId=railgrid&path=missing.txt")
+		if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "path not found in workspace") {
+			t.Fatalf("not found = %d %s, want 404", w.Code, w.Body)
+		}
+	})
+
+	t.Run("runner ErrorInvalidRequest maps to 400", func(t *testing.T) {
+		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{
+			fileReadErr: &runner.Error{Code: runner.ErrorInvalidRequest, Message: "path must be a safe relative path"},
+		}, http.MethodGet, "sess-1/files/read?folderId=railgrid&path=../escape")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("invalid request = %d %s, want 400", w.Code, w.Body)
+		}
+	})
+
+	t.Run("non-policy 403 stays 502 BadGateway", func(t *testing.T) {
+		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{
+			fileReadErr: &runnerclient.HTTPError{
+				StatusCode: http.StatusForbidden,
+				Body:       []byte(`<html>proxy denied</html>`),
+			},
+		}, http.MethodGet, "sess-1/files/read?folderId=railgrid&path=README.md")
+		if w.Code != http.StatusBadGateway {
+			t.Fatalf("non-policy 403 = %d %s, want 502", w.Code, w.Body)
 		}
 	})
 }

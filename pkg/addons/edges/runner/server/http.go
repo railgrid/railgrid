@@ -478,6 +478,8 @@ func statusForCode(code string) int {
 		return http.StatusUnauthorized
 	case runner.ErrorForbidden:
 		return http.StatusForbidden
+	case runner.ErrorNotFound:
+		return http.StatusNotFound
 	case runner.ErrorBusy:
 		return http.StatusConflict
 	case runner.ErrorStaleAttempt, runner.ErrorIdempotencyConflict:
