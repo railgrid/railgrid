@@ -134,11 +134,13 @@ To self-host on Kubernetes 1.29 or newer with `railgrid-operator`:
 
    The [operator chart README](deploy/charts/railgrid-operator/README.md) covers the Gateway API routes, TLS and CA, `RuntimeCluster`, and external kcp, Postgres and OIDC. [`pkg/operator/README.md`](pkg/operator/README.md) describes the controllers.
 
-3. Build the CLI from a checkout. `go.mod` has `replace` directives for the kcp and Kubernetes forks, so `go install ...@latest` does not work.
+3. Install the CLI. The installer puts the latest release in `~/.local/bin` (`RAILGRID_VERSION` and `INSTALL_DIR` override both):
 
    ```bash
-   make build-cli
+   curl -fsSL https://downloads.railgrid.ai/install.sh | sh
    ```
+
+   Or build it from a checkout with `make build-cli`. `go.mod` has `replace` directives for the kcp and Kubernetes forks, so `go install ...@latest` does not work.
 
 4. Sign in, with the API's address, and point `kubectl` at workspaces and edges:
 

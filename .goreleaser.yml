@@ -1,0 +1,95 @@
+project_name: railgrid
+version: 2
+env:
+  - CGO_ENABLED=0
+  - LDFLAGS={{ .Env.LDFLAGS }}
+
+builds:
+  # The command line. Archived under its old kubectl-plugin name so the
+  # installer's URLs and the krew manifest keep their shape across v0.3 → v0.4.
+  - id: kubectl-railgrid
+    dir: cmd/railgrid
+    binary: kubectl-railgrid
+    flags:
+      - -trimpath
+    ldflags: "{{ .Env.LDFLAGS }}"
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+  # The edge agent that Linux servers and Macs run as a binary (Kubernetes
+  # edges run the railgrid-edge-agent image instead).
+  - id: railgrid-agent
+    dir: pkg/addons/edges/cmd/agent
+    binary: railgrid-agent
+    flags:
+      - -trimpath
+    ldflags: "{{ .Env.LDFLAGS }}"
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: kubectl-railgrid-plugin
+    ids:
+    - kubectl-railgrid
+    # uname-compatible names so `curl .../kubectl-railgrid_$(uname -s)_$(uname -m).tar.gz`
+    # resolves: title-case OS (Linux/Darwin/Windows) and map Go's arch names to
+    # what `uname -m` reports — amd64→x86_64 everywhere, arm64→aarch64 on Linux
+    # (macOS keeps arm64).
+    name_template: &uname >-
+      {{ .Binary }}_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if and (eq .Arch "arm64") (eq .Os "linux") }}aarch64
+      {{- else }}{{ .Arch }}{{ end }}
+  - id: railgrid-agent
+    ids:
+    - railgrid-agent
+    name_template: *uname
+
+checksum:
+  name_template: checksums.txt
+
+release:
+  # rc tags are prereleases, so GitHub's "latest" — what install.sh resolves —
+  # only ever moves to a final release.
+  prerelease: auto
+  mode: keep-existing
+  github:
+    owner: railgrid
+    name: railgrid
+
+blobs:
+  - provider: s3
+    endpoint: https://f8f725cf687b0377b17bdea3dbee524e.r2.cloudflarestorage.com
+    region: auto
+    ids:
+    - kubectl-railgrid-plugin
+    - railgrid-agent
+    bucket: railgrid-cli
+    directory: "cli/railgrid/{{.Tag}}"
+
+krews:
+- name: railgrid
+  ids:
+  - kubectl-railgrid-plugin
+  repository:
+    owner: railgrid
+    name: krew-index
+    token: "{{ .Env.KREW_GITHUB_TOKEN }}"
+  homepage: "https://railgrid.ai/"
+  url_template: "https://downloads.railgrid.ai/cli/railgrid/{{ .Tag }}/{{ .ArtifactName }}"
+  description: |
+    Sign in to railgrid and point kubectl at your workspaces and edges.
+    kubectl railgrid login - Sign in to railgrid
+    kubectl railgrid use - Choose a workspace, or an edge inside it
+    kubectl railgrid ssh - Open a shell on a Linux or Mac edge
+  short_description: "Sign in to railgrid and point kubectl at your workspaces and edges."
+  skip_upload: auto
