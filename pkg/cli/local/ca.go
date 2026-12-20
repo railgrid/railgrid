@@ -154,23 +154,33 @@ func loadCA(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	return cert, key, nil
 }
 
-// certificateCovers says whether the serving certificate of dir chains to
-// the CA of caDir and is valid for another day and for every one of names.
-func certificateCovers(caDir, dir string, names []string) bool {
+// servingCertificate is the CA of caDir and the serving certificate of dir;
+// ok is false when either is missing or does not parse.
+func servingCertificate(caDir, dir string) (ca, cert *x509.Certificate, ok bool) {
 	ca, _, err := loadCA(caDir)
 	if err != nil || ca == nil {
-		return false
+		return nil, nil, false
 	}
 	data, err := os.ReadFile(filepath.Join(dir, tlsCertFile))
 	if err != nil {
-		return false
+		return nil, nil, false
 	}
 	block, _ := pem.Decode(data)
 	if block == nil {
-		return false
+		return nil, nil, false
 	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil || time.Now().Add(24*time.Hour).After(cert.NotAfter) {
+	cert, err = x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, nil, false
+	}
+	return ca, cert, true
+}
+
+// certificateCovers says whether the serving certificate of dir chains to
+// the CA of caDir and is valid for another day and for every one of names.
+func certificateCovers(caDir, dir string, names []string) bool {
+	ca, cert, ok := servingCertificate(caDir, dir)
+	if !ok || time.Now().Add(24*time.Hour).After(cert.NotAfter) {
 		return false
 	}
 	roots := x509.NewCertPool()
@@ -194,27 +204,15 @@ func certificateCovers(caDir, dir string, names []string) bool {
 // no may also be a file that is missing, and then the trust step is shown to
 // someone who does not need it, which costs them nothing.
 func certificateTrusted(caDir, dir, host string) bool {
-	ca, _, err := loadCA(caDir)
-	if err != nil || ca == nil {
-		return false
-	}
-	data, err := os.ReadFile(filepath.Join(dir, tlsCertFile))
-	if err != nil {
-		return false
-	}
-	block, _ := pem.Decode(data)
-	if block == nil {
-		return false
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
+	ca, cert, ok := servingCertificate(caDir, dir)
+	if !ok {
 		return false
 	}
 	// The CA is offered for building the chain only. No Roots: the
 	// system's.
 	chain := x509.NewCertPool()
 	chain.AddCert(ca)
-	_, err = cert.Verify(x509.VerifyOptions{DNSName: host, Intermediates: chain})
+	_, err := cert.Verify(x509.VerifyOptions{DNSName: host, Intermediates: chain})
 	return err == nil
 }
 

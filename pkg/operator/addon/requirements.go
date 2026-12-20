@@ -23,7 +23,6 @@ import (
 	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -118,16 +117,11 @@ func (r *Reconciler) reconcileRequirements(ctx context.Context, p *pass) (s step
 		return ptrStep(blocked), false, err
 	}
 
-	ref := platform.Status.KCP.AdminKubeconfigSecretRef
-	secret := &corev1.Secret{}
-	err = r.client.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: ref.Name}, secret)
-	if err != nil && !apierrors.IsNotFound(err) {
+	if p.adminKubeconfig, err = readAdminKubeconfig(ctx, r.client, platform); err != nil {
 		return step{}, false, err
 	}
-	p.adminKubeconfig = secret.Data[ref.Key]
 	if len(p.adminKubeconfig) == 0 {
-		return p.unsatisfied(condition, ReasonPlatformNotReady, fmt.Sprintf(
-			"Secret %s has no kcp admin kubeconfig under %q yet", ref.Name, ref.Key)), false, nil
+		return p.unsatisfied(condition, ReasonPlatformNotReady, noAdminKubeconfig(platform)), false, nil
 	}
 
 	// Until init has run, kcp is asked on every pass. After that it is asked

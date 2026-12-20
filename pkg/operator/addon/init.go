@@ -25,6 +25,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -160,9 +161,12 @@ func (r *Reconciler) reconcileInit(ctx context.Context, p *pass) (step, error) {
 	// has now: the one of the hub's last start would be refused, and the
 	// cache may still hold it when the hub is first seen ready.
 	if addon.Status.InitHash != hash {
-		fresh, err := r.adminKubeconfig(ctx, p.platform)
+		fresh, err := readAdminKubeconfig(ctx, r.apiReader, p.platform)
 		if err != nil {
 			return step{}, err
+		}
+		if len(fresh) == 0 {
+			return p.unsatisfied(condition, ReasonPlatformNotReady, noAdminKubeconfig(p.platform)), nil
 		}
 		if adminKubeconfig, _, _, err = workspaceKubeconfig(fresh, entry.Workspace()); err != nil {
 			return p.unsatisfied(condition, ReasonAdminKubeconfigInvalid, err.Error()), nil
@@ -236,16 +240,25 @@ func (r *Reconciler) reconcileInit(ctx context.Context, p *pass) (step, error) {
 	}
 }
 
-// adminKubeconfig is kcp's admin kubeconfig as the API server has it now.
-// With embedded kcp the hub writes it on every start, with the token kcp made
-// for that start.
-func (r *Reconciler) adminKubeconfig(ctx context.Context, platform *operatorv1alpha1.Platform) ([]byte, error) {
+// readAdminKubeconfig is kcp's admin kubeconfig, read through reader from the
+// Secret the Platform names. Empty, with no error, when the Secret or its
+// key is not there yet. The requirements step reads it from the cache; init
+// reads it from the API server, because with embedded kcp the hub writes it
+// on every start with the token kcp made for that start, and the cache may
+// still hold the one before.
+func readAdminKubeconfig(ctx context.Context, reader client.Reader, platform *operatorv1alpha1.Platform) ([]byte, error) {
 	ref := platform.Status.KCP.AdminKubeconfigSecretRef
 	secret := &corev1.Secret{}
-	if err := r.apiReader.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: ref.Name}, secret); err != nil {
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: ref.Name}, secret); err != nil && !apierrors.IsNotFound(err) {
 		return nil, fmt.Errorf("reading kcp's admin kubeconfig from Secret %s: %w", ref.Name, err)
 	}
 	return secret.Data[ref.Key], nil
+}
+
+// noAdminKubeconfig is the message of a step that has no admin kubeconfig.
+func noAdminKubeconfig(platform *operatorv1alpha1.Platform) string {
+	ref := platform.Status.KCP.AdminKubeconfigSecretRef
+	return fmt.Sprintf("Secret %s has no kcp admin kubeconfig under %q yet", ref.Name, ref.Key)
 }
 
 // applyInitPrerequisites keeps what the init Job's pod needs before it
