@@ -392,7 +392,8 @@ e2e-operator-down: ## Delete the operator's kind cluster and its state
 # LOCAL_ADDONS are the add-ons installed. LOCAL_RELEASED_ADDONS are the ones
 # of them that are not built here (Worksuite is released from
 # railgrid/providers): the cluster pulls their pinned release instead.
-# `railgrid local status` says where it is and how to sign in.
+# `railgrid local status` says where it is and how to sign in; `make local-down`
+# deletes it without asking.
 LOCAL_VERSION ?= local
 LOCAL_ADDONS ?= edges,code,infrastructure,ai,agents,worksuite
 LOCAL_RELEASED_ADDONS = worksuite
@@ -407,7 +408,7 @@ local-images: ## Build the images local-up loads, tagged LOCAL_VERSION
 		$(addprefix docker-build-,$(filter-out $(LOCAL_RELEASED_ADDONS),$(subst $(comma), ,$(LOCAL_ADDONS)))) VERSION=$(LOCAL_VERSION)
 
 local-down: build-cli ## Delete the kind cluster local-up made
-	$(BINDIR)/railgrid local down
+	$(BINDIR)/railgrid local down --yes
 
 # --- Test / lint ---
 
