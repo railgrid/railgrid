@@ -153,7 +153,6 @@ async function save() {
   const dirsSnapshot = dirs.value.map(d => ({ ...d }))
   const projectNameSnapshot = projectName.value.trim()
   const editingSnapshot = props.editingProject
-  const existingSpecPathByID = new Map(props.catalog.allSpecFolders.map(f => [f.id, normalizePath(f.path)]))
   if (dirsSnapshot[0]?.isGitRepo === false && !dirsSnapshot.every(d => d.isGitRepo === false || d.allowDirect)) {
     formError.value = 'Non-git primary projects require "Allow direct checkout editing" on every member folder.'
     saving.value = false
@@ -180,8 +179,7 @@ async function save() {
         const id = d.id.trim()
         const normPath = normalizePath(d.path)
         const idx = nextFolders.findIndex(f => f.id === id)
-        const prevSpecPath = existingSpecPathByID.get(id)
-        if (idx >= 0 && normalizePath(nextFolders[idx].path) !== (prevSpecPath ?? normPath)) {
+        if (idx >= 0 && normalizePath(nextFolders[idx].path) !== normPath) {
           const conflict = new Error(`Folder ID "${id}" was modified elsewhere for a different path. Close and reopen to reload.`) as Error & { status?: number }
           conflict.status = 409
           throw conflict
