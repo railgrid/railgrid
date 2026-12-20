@@ -1,10 +1,7 @@
-import type { TableSort, TableSortDirection } from './table'
+import { readPreferenceItem, writePreferenceItem, type PreferenceStorage } from './preferenceStorage'
+import { cloneTableSort, type TableSort, type TableSortDirection } from './table'
 
-export interface SortPreferenceStorage {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-  removeItem?(key: string): void
-}
+export type SortPreferenceStorage = PreferenceStorage
 
 export interface ReadSortPreferenceOptions {
   allowedKeys?: readonly string[] | ReadonlySet<string>
@@ -44,24 +41,13 @@ export function parseSortPreference(
   }
 }
 
-function cloneSort(sort: TableSort | null | undefined): TableSort | null {
-  return sort ? { key: sort.key, direction: sort.direction } : null
-}
-
 export function readSortPreference(
   key: string,
   fallback: TableSort | null = null,
   options?: ReadSortPreferenceOptions,
 ): TableSort | null {
-  const normalizedKey = typeof key === 'string' ? key.trim() : ''
-  if (!normalizedKey) return cloneSort(fallback)
-  try {
-    const target = resolveStorage(options?.storage)
-    if (!target) return cloneSort(fallback)
-    return parseSortPreference(target.getItem(normalizedKey), options?.allowedKeys) ?? cloneSort(fallback)
-  } catch {
-    return cloneSort(fallback)
-  }
+  return parseSortPreference(readPreferenceItem(key, options?.storage), options?.allowedKeys)
+    ?? cloneTableSort(fallback)
 }
 
 export function writeSortPreference(
@@ -69,41 +55,11 @@ export function writeSortPreference(
   sort: TableSort | null,
   storage?: SortPreferenceStorage | null,
 ): void {
-  const normalizedKey = typeof key === 'string' ? key.trim() : ''
-  if (!normalizedKey) return
-  try {
-    const target = resolveStorage(storage)
-    if (!target) return
-    if (sort === null) {
-      target.removeItem?.(normalizedKey)
-      return
-    }
-    if (isTableSort(sort)) {
-      target.setItem(normalizedKey, JSON.stringify({ key: sort.key, direction: sort.direction }))
-    }
-  } catch {
-    // Sort is a progressive preference. Storage policy or quota failures
-    // must not interrupt the UI state owned by the caller.
+  if (sort === null) {
+    writePreferenceItem(key, null, storage)
+    return
   }
-}
-
-function resolveStorage(storage?: SortPreferenceStorage | null): SortPreferenceStorage | null {
-  if (storage !== undefined) return storage
-  try {
-    const candidate = typeof window !== 'undefined'
-      ? window.localStorage
-      : typeof globalThis !== 'undefined'
-        ? (globalThis as { localStorage?: unknown }).localStorage
-        : undefined
-    if (
-      candidate
-      && typeof (candidate as SortPreferenceStorage).getItem === 'function'
-      && typeof (candidate as SortPreferenceStorage).setItem === 'function'
-    ) {
-      return candidate as SortPreferenceStorage
-    }
-    return null
-  } catch {
-    return null
+  if (isTableSort(sort)) {
+    writePreferenceItem(key, JSON.stringify({ key: sort.key, direction: sort.direction }), storage)
   }
 }

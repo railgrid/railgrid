@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdat
 import { AlertCircle, ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Inbox, Info, MoveHorizontal, MoveLeft, Search, X } from 'lucide-vue-next'
 import type { ResourceRefreshMode } from '../portalkit/page-state'
 import {
+  cloneTableSort,
   cursorPageRange,
   deriveTableFilterOptions,
   filterTableRows,
@@ -137,10 +138,12 @@ const props = withDefaults(defineProps<{
   defaultSort?: TableSort | null
   /**
    * Optional localStorage key that persists the active sort for an uncontrolled
-   * table across page reloads. Falls back to `defaultSort` when unset,
-   * unreadable, or no longer matching a sortable column.
-   * Controlled tables (`v-model:sort`) should use `readSortPreference` and
-   * `writeSortPreference` from `./sortPreference` directly.
+   * client-side table (`sort` omitted and `paginationMode !== 'server'`) across
+   * page reloads. Falls back to `defaultSort` when unset, unreadable, or no
+   * longer matching a sortable column.
+   * Controlled (`v-model:sort`) and server-paginated (`paginationMode="server"`)
+   * tables should use `readSortPreference` and `writeSortPreference` from
+   * `./sortPreference` so the parent owns the initial sort before fetching.
    */
   sortPreferenceKey?: string
   /** Metadata for the supplied server page; total is optional. */
@@ -197,12 +200,14 @@ const query = ref('')
 const page = ref(1)
 const selectedPageSize = ref(normalizePageSize(props.pageSize))
 const selectedFilters = reactive<Record<string, string>>({})
+const isServerPagination = computed(() => props.paginationMode === 'server')
 const normalizedSortPreferenceKey = computed(() => {
+  if (props.sort !== undefined || isServerPagination.value) return null
   const key = props.sortPreferenceKey?.trim()
   return key ? key : null
 })
 function readInitialLocalSort(): TableSort | null {
-  const key = props.sortPreferenceKey?.trim()
+  const key = normalizedSortPreferenceKey.value
   return key ? readSortPreference(key, null) : cloneTableSort(props.defaultSort)
 }
 const localSort = ref<TableSort | null>(readInitialLocalSort())
@@ -216,7 +221,6 @@ const cursorHistory = ref<Array<string | null | undefined>>(
     : [props.cursor ?? null],
 )
 
-const isServerPagination = computed(() => props.paginationMode === 'server')
 const paginationEnabled = computed(() => props.variant === 'queryable' && (props.paginated || isServerPagination.value))
 const currentPage = computed(() => normalizePage(props.page ?? page.value))
 const currentPageSize = computed(() => normalizePageSize(selectedPageSize.value))
@@ -586,10 +590,6 @@ function normalizePageSize(value: number | undefined): number {
 function normalizeTotal(value: number | null | undefined): number | null {
   if (value === null || value === undefined) return null
   return Number.isFinite(value) && value >= 0 ? Math.floor(value) : null
-}
-
-function cloneTableSort(sort: TableSort | null | undefined): TableSort | null {
-  return sort ? { ...sort } : null
 }
 
 function rememberCursor(nextPage: number, cursor: string | null) {

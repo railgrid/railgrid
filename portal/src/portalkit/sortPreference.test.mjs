@@ -45,6 +45,7 @@ test.beforeEach(() => {
 })
 
 const sortPref = await vite.ssrLoadModule('/src/portalkit/sortPreference.ts')
+const layoutPref = await vite.ssrLoadModule('/src/portalkit/layoutPreference.ts')
 const ResourceTable = (await vite.ssrLoadModule('/src/portalkit/ResourceTable.vue')).default
 const ReactiveResourceTable = { ...ResourceTable, render: () => null }
 
@@ -417,4 +418,41 @@ test('controlled ResourceTable ignores sortPreferenceKey and leaves storage unto
 
   tableState.toggleSort(baseColumns[1])
   assert.equal(storage.getItem(key), stored)
+})
+
+test('server-paginated ResourceTable ignores sortPreferenceKey so parent stays in sync', async () => {
+  const key = 'railgrid:test:table-server:sort'
+  const stored = JSON.stringify({ key: 'updated', direction: 'desc' })
+  storage.setItem(key, stored)
+
+  let tableState
+  const html = await renderTable({
+    columns: baseColumns,
+    rows: sampleRows,
+    rowKey: 'id',
+    loaded: true,
+    paginationMode: 'server',
+    defaultSort: { key: 'name', direction: 'asc' },
+    sortPreferenceKey: key,
+  }, { capture: state => { tableState = state } })
+
+  assert.equal(headingAriaSort(html, 'Name'), 'ascending')
+  assert.equal(headingAriaSort(html, 'Updated'), null)
+
+  tableState.toggleSort(baseColumns[1])
+  assert.equal(storage.getItem(key), stored)
+})
+
+test('layoutPreference uses the shared preference storage helper safely', () => {
+  const key = 'railgrid:test:layout'
+  assert.equal(layoutPref.readLayoutPreference(key), 'grid')
+  layoutPref.writeLayoutPreference(key, 'list')
+  assert.equal(layoutPref.readLayoutPreference(key), 'list')
+
+  const throwingStorage = {
+    getItem() { throw new Error('blocked') },
+    setItem() { throw new Error('quota exceeded') },
+  }
+  assert.equal(layoutPref.readLayoutPreference(key, throwingStorage), 'grid')
+  assert.doesNotThrow(() => layoutPref.writeLayoutPreference(key, 'list', throwingStorage))
 })

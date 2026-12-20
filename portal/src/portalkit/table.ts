@@ -171,8 +171,13 @@ function copyFilters<Filters extends TableFilterState>(filters: Filters): Filter
   return { ...filters } as Filters
 }
 
+/** Return a shallow clone of a TableSort, or null when unset. */
+export function cloneTableSort(sort: TableSort | null | undefined): TableSort | null {
+  return sort ? { key: sort.key, direction: sort.direction } : null
+}
+
 function copySort(sort: TableSort | null | undefined): TableSort | null | undefined {
-  return sort === undefined ? undefined : sort === null ? null : { ...sort }
+  return sort === undefined ? undefined : cloneTableSort(sort)
 }
 
 function sameSort(left: TableSort | null | undefined, right: TableSort | null | undefined): boolean {
