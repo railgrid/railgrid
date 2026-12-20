@@ -181,10 +181,7 @@ func FindInstalled(stateRoot, harnessName string) string {
 }
 
 func managedDirOwner() (int, int) {
-	if os.Geteuid() == 0 {
-		return 0, 0
-	}
-	return -1, -1
+	return 0, 0
 }
 
 func existingAccessible(opts Options, harnessName string) string {
@@ -275,19 +272,108 @@ func chmodReadableTree(root string) error {
 		perm := info.Mode().Perm()
 		hasSpecial := info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0
 		if info.IsDir() {
-			if hasSpecial || perm&0o755 != 0o755 {
-				return os.Chmod(path, perm|0o755)
+			if hasSpecial || perm != 0o755 {
+				return os.Chmod(path, 0o755)
 			}
 			return nil
 		}
-		want := perm | 0o644
+		want := os.FileMode(0o644)
 		if perm&0o111 != 0 {
-			want |= 0o755
+			want = 0o755
 		}
 		if hasSpecial || perm != want {
 			return os.Chmod(path, want)
 		}
 		return nil
+	})
+}
+
+func copyVerifiedTree(srcRoot, dstRoot string) error {
+	realSrcRoot, err := filepath.EvalSymlinks(srcRoot)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dstRoot, 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(dstRoot, 0o755); err != nil {
+		return err
+	}
+	return filepath.Walk(realSrcRoot, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(realSrcRoot, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		dstPath := filepath.Join(dstRoot, rel)
+		mode := info.Mode()
+		switch {
+		case mode.IsDir():
+			if err := os.Mkdir(dstPath, 0o755); err != nil {
+				return err
+			}
+			return os.Chmod(dstPath, 0o755)
+		case mode&os.ModeSymlink != 0:
+			linkTarget, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			if filepath.IsAbs(linkTarget) {
+				return fmt.Errorf("symlink %q uses absolute target %q", path, linkTarget)
+			}
+			realTarget, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return fmt.Errorf("symlink %q cannot be resolved: %w", path, err)
+			}
+			targetRel, err := filepath.Rel(realSrcRoot, realTarget)
+			if err != nil || targetRel == ".." || strings.HasPrefix(targetRel, ".."+string(os.PathSeparator)) {
+				return fmt.Errorf("symlink %q escapes staging dir (%q)", path, realTarget)
+			}
+			return os.Symlink(linkTarget, dstPath)
+		case mode.IsRegular():
+			wantMode := os.FileMode(0o644)
+			if mode.Perm()&0o111 != 0 {
+				wantMode = 0o755
+			}
+			src, err := os.Open(path) //nolint:gosec // validated regular file inside 0700 quarantine dir
+			if err != nil {
+				return err
+			}
+			srcInfo, err := src.Stat()
+			if err != nil {
+				_ = src.Close()
+				return err
+			}
+			if !srcInfo.Mode().IsRegular() {
+				_ = src.Close()
+				return fmt.Errorf("refusing non-regular file %q", path)
+			}
+			dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, wantMode) //nolint:gosec // fresh root-owned file in quarantine dir
+			if err != nil {
+				_ = src.Close()
+				return err
+			}
+			_, copyErr := io.Copy(dst, src)
+			closeSrcErr := src.Close()
+			closeDstErr := dst.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeSrcErr != nil {
+				return closeSrcErr
+			}
+			if closeDstErr != nil {
+				return closeDstErr
+			}
+			return os.Chmod(dstPath, wantMode)
+		default:
+			return fmt.Errorf("refusing special file %q (mode %v)", path, mode)
+		}
 	})
 }
 
@@ -344,6 +430,9 @@ func Ensure(ctx context.Context, opts Options, harnessName string) (string, erro
 			return fallback, nil
 		}
 		return "", err
+	}
+	if opts.Accessible != nil && !opts.Accessible(bin) {
+		return "", fmt.Errorf("acpinstall: installed %s adapter at %s is not accessible by runner account", harnessName, bin)
 	}
 	return bin, nil
 }
@@ -528,8 +617,9 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 	_ = os.RemoveAll(npmCache)
 	treeDir := tmpDir
 	if os.Geteuid() == 0 {
-		// Move into a 0700 root-owned quarantine directory before reclaiming
-		// ownership and validating symlinks to prevent TOCTOU tampering.
+		// Move into a 0700 root-owned quarantine directory, validate symlinks,
+		// and copy into brand-new root-owned inodes so any pre-opened fds held
+		// by opts.UID cannot race validation or mutate the activated adapter.
 		quarantineDir, err := os.MkdirTemp(parentDir, ".reclaim-codex-acp-*")
 		if err != nil {
 			return "", fmt.Errorf("acpinstall: creating reclaim quarantine dir: %w", err)
@@ -541,13 +631,21 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 		if err := os.Chmod(quarantineDir, 0o700); err != nil {
 			return "", fmt.Errorf("acpinstall: setting quarantine permissions: %w", err)
 		}
-		treeDir = filepath.Join(quarantineDir, "tree")
-		if err := os.Rename(tmpDir, treeDir); err != nil {
+		untrustedDir := filepath.Join(quarantineDir, "untrusted")
+		if err := os.Rename(tmpDir, untrustedDir); err != nil {
 			return "", fmt.Errorf("acpinstall: quarantining codex-acp tree: %w", err)
 		}
-		if err := chownTree(treeDir, 0, 0); err != nil {
-			return "", fmt.Errorf("acpinstall: reclaiming ownership on codex-acp: %w", err)
+		if err := verifyNoEscapingSymlinks(untrustedDir); err != nil {
+			return "", fmt.Errorf("acpinstall: validating codex-acp tree: %w", err)
 		}
+		cleanDir := filepath.Join(quarantineDir, "clean")
+		if err := copyVerifiedTree(untrustedDir, cleanDir); err != nil {
+			return "", fmt.Errorf("acpinstall: copying verified codex-acp tree: %w", err)
+		}
+		if err := chownTree(cleanDir, 0, 0); err != nil {
+			return "", fmt.Errorf("acpinstall: setting ownership on codex-acp: %w", err)
+		}
+		treeDir = cleanDir
 	}
 	if err := verifyNoEscapingSymlinks(treeDir); err != nil {
 		return "", fmt.Errorf("acpinstall: validating codex-acp tree: %w", err)

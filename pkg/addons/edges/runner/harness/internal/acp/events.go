@@ -711,6 +711,7 @@ func (s *RunState) CloseSubagentWithLinked(sub *Subagent, action, text string, i
 	if sub == nil || sub.Closed {
 		return nil
 	}
+	text = s.redactText(text)
 	if err := s.FlushSubagentReasoning(sub); err != nil {
 		return err
 	}

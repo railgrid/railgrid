@@ -77,13 +77,23 @@ func Detect(account RunAsAccount) (Detection, Blocked) {
 
 // AdapterStateRoot returns the directory under which managed ACP adapters live.
 // When running as root for an unprivileged runner account, it isolates managed
-// adapters under /var/lib/railgrid/acp-adapters when /var/lib is root-owned and
-// traversable by the runner account, keeping adapters outside the runner-owned
-// StateRoot.
+// adapters under <real /var/lib>/railgrid-acp-adapters when /var/lib is
+// root-owned and traversable by the runner account (and any existing adapter
+// root is likewise root-owned and traversable), keeping adapters outside the
+// runner-owned StateRoot and avoiding collision with RAILGRID_AGENT_STATE_DIR.
 func AdapterStateRoot(account RunAsAccount, stateRoot string) string {
 	if os.Geteuid() == 0 && !account.Inherited() {
-		const isolatedRoot = "/var/lib/railgrid/acp-adapters"
-		if info, err := os.Stat("/var/lib"); err == nil && isRootOwnedDir(info) && accessibleBy("/var/lib", account.UID, account.GID) {
+		realVarLib, err := filepath.EvalSymlinks("/var/lib")
+		if err != nil {
+			return stateRoot
+		}
+		if info, err := os.Stat(realVarLib); err == nil && isRootOwnedDir(info) && accessibleBy(realVarLib, account.UID, account.GID) {
+			isolatedRoot := filepath.Join(realVarLib, "railgrid-acp-adapters")
+			if isoInfo, err := os.Lstat(isolatedRoot); err == nil {
+				if !isRootOwnedDir(isoInfo) || !accessibleBy(isolatedRoot, account.UID, account.GID) {
+					return stateRoot
+				}
+			}
 			return isolatedRoot
 		}
 	}

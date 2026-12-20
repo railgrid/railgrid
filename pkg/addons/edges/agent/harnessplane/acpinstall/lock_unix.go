@@ -44,8 +44,9 @@ func configureInstallCmd(cmd *exec.Cmd, uid, gid int) {
 	if os.Geteuid() == 0 && (uid > 0 || gid > 0) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			Credential: &syscall.Credential{
-				Uid: uint32(uid), //nolint:gosec // validated OS uid
-				Gid: uint32(gid), //nolint:gosec // validated OS gid
+				Uid:    uint32(uid),             //nolint:gosec // validated OS uid
+				Gid:    uint32(gid),             //nolint:gosec // validated OS gid
+				Groups: []uint32{uint32(gid)},   //nolint:gosec // drop root supplementary groups
 			},
 		}
 	}

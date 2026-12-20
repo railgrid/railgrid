@@ -609,3 +609,20 @@ test('dedupeRenderUI preserves unmatched widget ids, cancelled calls, and non-pl
   assert.ok(assistant)
   assert.deepEqual(assistant.tools.map(t => t.id), ['tc-a-receipt', 'tc-b-no-receipt', 'tc-cancelled', 'tc-other-server'])
 })
+
+test('dedupeRenderUI unwraps outer envelope arguments.id and normalizes widget id', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-ui-dedupe-env')
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-env', seq: 1, turnID: 't1', itemID: 'tc-env', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-env', seq: 1, id: 'tc-env', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { name: 'platform: render_ui', arguments: JSON.stringify({ id: 'call_outer_123', arguments: { id: 'My Widget' } }) } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-env', seq: 2, turnID: 't1', itemID: 'tc-env-receipt', type: 'item.completed', createdAt: '2026-12-20T01:00:02Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-env', seq: 2, id: 'tc-env-receipt', turnID: 't1', type: 'tool_call', status: 'completed', content: 'rendered', data: { name: 'render_ui', arguments: '{}', ui: { id: 'my-widget', title: 'My Widget', html: '<div>ok</div>', placement: 'inline' } } } },
+  })
+  const messages = reducer.project(state)
+  const assistant = messages.find(m => m.role === 'assistant')
+  assert.ok(assistant)
+  assert.deepEqual(assistant.tools.map(t => t.id), ['tc-env-receipt'])
+})

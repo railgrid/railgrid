@@ -283,4 +283,71 @@ func TestPass1InstallSecurityChecks(t *testing.T) {
 	if err := chownTree(permRoot, -1, -1); err != nil {
 		t.Fatalf("chownTree(-1,-1) = %v, want nil", err)
 	}
+
+	// 8. chmodReadableTree strips group/world write bits (0o022).
+	wDir := t.TempDir()
+	wFile := filepath.Join(wDir, "writable.js")
+	if err := os.WriteFile(wFile, []byte("ok"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	wExec := filepath.Join(wDir, "exec.sh")
+	if err := os.WriteFile(wExec, []byte("#!/bin/sh\n"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(wFile, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(wExec, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(wDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := chmodReadableTree(wDir); err != nil {
+		t.Fatalf("chmodReadableTree writable: %v", err)
+	}
+	if fi, _ := os.Stat(wDir); fi.Mode().Perm() != 0o755 {
+		t.Fatalf("dir perm = %o, want 755", fi.Mode().Perm())
+	}
+	if fi, _ := os.Stat(wFile); fi.Mode().Perm() != 0o644 {
+		t.Fatalf("file perm = %o, want 644", fi.Mode().Perm())
+	}
+	if fi, _ := os.Stat(wExec); fi.Mode().Perm() != 0o755 {
+		t.Fatalf("exec perm = %o, want 755", fi.Mode().Perm())
+	}
+
+	// 9. copyVerifiedTree copies regular files and safe relative symlinks to fresh inodes with exact modes.
+	cleanDst := filepath.Join(t.TempDir(), "clean")
+	if err := os.Symlink("writable.js", filepath.Join(wDir, "link.js")); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyVerifiedTree(wDir, cleanDst); err != nil {
+		t.Fatalf("copyVerifiedTree: %v", err)
+	}
+	srcFI, _ := os.Stat(wFile)
+	dstFI, _ := os.Stat(filepath.Join(cleanDst, "writable.js"))
+	if os.SameFile(srcFI, dstFI) {
+		t.Fatal("expected copyVerifiedTree to create a fresh inode, not reuse source")
+	}
+	if dstFI.Mode().Perm() != 0o644 {
+		t.Fatalf("copied file perm = %o, want 644", dstFI.Mode().Perm())
+	}
+	if target, err := os.Readlink(filepath.Join(cleanDst, "link.js")); err != nil || target != "writable.js" {
+		t.Fatalf("copied symlink = %q, %v", target, err)
+	}
+
+	// 10. Ensure rejects when post-install opts.Accessible returns false.
+	validData, validSum := buildTestTarGz(t, map[string]string{"claude-agent-acp": "#!/bin/sh\necho ok\n"})
+	claudeACPAssets["linux/amd64"] = releaseAsset{filename: "claude-agent-acp-linux-x64.tar.gz", sha256: validSum}
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(validData) }))
+	defer srv2.Close()
+	if _, err := Ensure(context.Background(), Options{
+		StateRoot:     t.TempDir(),
+		ClaudeBaseURL: srv2.URL,
+		Platform:      "linux/amd64",
+		HTTPClient:    srv2.Client(),
+		Accessible:    func(string) bool { return false },
+	}, "claude"); err == nil {
+		t.Fatal("expected Ensure to fail when newly installed binary is not accessible")
+	}
 }

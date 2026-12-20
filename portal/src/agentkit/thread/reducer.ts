@@ -702,13 +702,13 @@ interface Segment {
   trace: ChatTraceBlock[]
   tools: ToolCall[]
   messages: Item[]
-  cancelledToolIDs: Set<string>
+  cancelledTools: Set<ToolCall>
   approval?: PendingApproval
   createdAt?: string
 }
 
 function newSegment(id: string): Segment {
-  return { id, trace: [], tools: [], messages: [], cancelledToolIDs: new Set() }
+  return { id, trace: [], tools: [], messages: [], cancelledTools: new Set() }
 }
 
 export interface ProjectOptions {
@@ -806,8 +806,7 @@ function projectTurn(
         settleMessages(segment)
         const tool = toolOf(item)
         if (item.status === 'cancelled') {
-          segment.cancelledToolIDs.add(item.id)
-          segment.cancelledToolIDs.add(tool.id)
+          segment.cancelledTools.add(tool)
         }
         segment.tools.push(tool)
         const delegation = delegationOf(tool)
@@ -946,20 +945,26 @@ function isPlatformRenderUIToolName(name: string): boolean {
     || trimmed === 'platform__render_ui'
 }
 
+function normalizeRenderUIID(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+}
+
 function parseRenderUIArgID(args?: string): string {
   if (!args) return ''
   try {
     let parsed: unknown = JSON.parse(args)
     for (let depth = 0; depth < 3 && parsed && typeof parsed === 'object'; depth++) {
       const obj = parsed as Record<string, unknown>
-      if (typeof obj.id === 'string' && obj.id.trim()) return obj.id.trim()
       if (typeof obj.arguments === 'string') {
         parsed = JSON.parse(obj.arguments)
-      } else if (obj.arguments && typeof obj.arguments === 'object') {
-        parsed = obj.arguments
-      } else {
-        break
+        continue
       }
+      if (obj.arguments && typeof obj.arguments === 'object') {
+        parsed = obj.arguments
+        continue
+      }
+      if (typeof obj.id === 'string' && obj.id.trim()) return normalizeRenderUIID(obj.id)
+      break
     }
   } catch {
     return ''
@@ -973,14 +978,14 @@ function dedupeRenderUI(segment: Segment): void {
   for (const t of segment.tools) {
     if (!t.ui) continue
     unmatchedReceipts++
-    const id = t.ui.id.trim()
+    const id = normalizeRenderUIID(t.ui.id)
     if (id) uiIDCounts.set(id, (uiIDCounts.get(id) ?? 0) + 1)
   }
   if (unmatchedReceipts === 0) return
   const drop = new Set<ToolCall>()
   const unparsed: ToolCall[] = []
   for (const t of segment.tools) {
-    if (t.ui || t.pending || t.error || segment.cancelledToolIDs.has(t.id) || !isPlatformRenderUIToolName(t.name)) continue
+    if (t.ui || t.pending || t.error || segment.cancelledTools.has(t) || !isPlatformRenderUIToolName(t.name)) continue
     const argID = parseRenderUIArgID(t.args)
     if (argID) {
       const count = uiIDCounts.get(argID) ?? 0

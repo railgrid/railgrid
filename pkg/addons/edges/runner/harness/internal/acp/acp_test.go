@@ -1249,4 +1249,20 @@ func TestPass2RedactionBeforeTruncationAndElicitationUsage(t *testing.T) {
 	if msgIdx < 0 || resultIdx < 0 || needsIdx < 0 || !(msgIdx < resultIdx && resultIdx < needsIdx) {
 		t.Fatalf("expected message < result(usage) < needs_input, got msgIdx=%d resultIdx=%d needsIdx=%d events=%+v", msgIdx, resultIdx, needsIdx, emitted)
 	}
+
+	// 5. CloseSubagentWithLinked redacts text before storing ClosedText and calling BoundedText.
+	emitted = nil
+	sub := state.EnsureSubagent("sub-close-p3")
+	closeText := strings.Repeat("c", 8185) + secret + "tail"
+	if err := state.CloseSubagentWithLinked(sub, harness.SubagentActionCompleted, closeText, false); err != nil {
+		t.Fatalf("CloseSubagentWithLinked: %v", err)
+	}
+	if strings.Contains(sub.ClosedText, "sk-pass2-secret") {
+		t.Fatalf("sub.ClosedText leaked secret: %q", sub.ClosedText)
+	}
+	for _, ev := range emitted {
+		if strings.Contains(string(ev.Data), "sk-pass2-secret") {
+			t.Fatalf("CloseSubagentWithLinked event leaked secret fragment: %s", string(ev.Data))
+		}
+	}
 }
