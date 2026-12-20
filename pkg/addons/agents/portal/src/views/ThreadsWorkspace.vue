@@ -4,7 +4,9 @@ import {
   AppWindow,
   Bot,
   Folder,
+  FolderGit2,
   FolderPlus,
+  Layers,
   Lock,
   Maximize,
   MessageSquareShare,
@@ -153,7 +155,13 @@ import {
   threadKey,
   type MoveThreadTarget,
 } from '../threadActions'
-import { sessionLabel, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import {
+  edgeNameForAgent,
+  localProjectCatalogForEdges,
+  localProjectIdentityForSession,
+  type WorkspaceLocalProject,
+} from '../agent-config'
+import { sessionLabel, type EdgeWorkspaceSetting, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
 import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { useAgentReadiness } from '../vue/agentReadiness'
@@ -196,6 +204,8 @@ onBeforeUnmount(() => { unmounted = true })
 
 const agentsList = computed(() => { revision.value; return props.store.agents.data })
 const projectsList = computed(() => { revision.value; return props.store.projects.data })
+const edgesList = computed(() => { revision.value; return props.store.edges?.data ?? [] })
+const workspaceLocalProjects = computed(() => localProjectCatalogForEdges(edgesList.value))
 const userKey = computed(() => props.api.ctx.user?.id || props.api.ctx.user?.email || '')
 
 const defaultAgentName = computed(() => {
@@ -643,6 +653,14 @@ const groupedActive = computed(() => {
   return groupAggregateThreadsByMode(unpinnedActive.value, props.api.cluster, allFolderNames.value, sidebarPrefs.value.groupBy, {
     includeEmptyFolders: !archivedOnly.value && !unreadOnly.value && !searchQuery.value.trim() && !agentFilter.value,
     workspaceProjects: projectsList.value.map(p => p.name),
+    localProjects: workspaceLocalProjects.value.map(lp => ({
+      key: lp.key,
+      id: lp.id,
+      displayName: lp.displayName,
+      edgeName: lp.edgeName,
+      isSet: lp.kind === 'set',
+    })),
+    resolveLocalProject: entry => localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value),
     sortBy: sidebarPrefs.value.sortBy,
     manualOrder: manualThreadOrder.value,
   })
@@ -668,6 +686,10 @@ function entrySubtitleLabel(entry: AggregateThread): string {
   if (proj) {
     const obj = projectsList.value.find(p => p.name === proj)
     return obj?.displayName?.trim() || proj
+  }
+  const lp = localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value)
+  if (lp) {
+    return lp.edgeName ? `${lp.displayName} · ${lp.edgeName}` : lp.displayName
   }
   const fld = resolveSessionFolder(props.api.cluster, entry.agentName, entry.session)
   return fld || 'No project'
@@ -709,6 +731,8 @@ function findEntryByThreadKey(key: string): AggregateThread | undefined {
 function entryProjectOrFolderGroupKey(entry: AggregateThread): string {
   const proj = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
   if (proj) return `p:${proj}`
+  const lp = localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value)
+  if (lp) return lp.key
   const fld = resolveSessionFolder(props.api.cluster, entry.agentName, entry.session)
   if (fld) return `f:${fld}`
   return '__none__'
@@ -716,10 +740,18 @@ function entryProjectOrFolderGroupKey(entry: AggregateThread): string {
 
 function canDropInGroup(
   entry: AggregateThread | undefined,
-  group: { kind: ThreadFolderGroup['kind'] | 'pinned'; agentName?: string },
+  group: { key?: string; kind: ThreadFolderGroup['kind'] | 'pinned'; agentName?: string },
 ): boolean {
   if (!entry) return false
   if (group.kind === 'agent') return entry.agentName === group.agentName
+  if (group.kind === 'local-project') return entryProjectOrFolderGroupKey(entry) === group.key
+  const entryGroupKey = entryProjectOrFolderGroupKey(entry)
+  if (
+    entryGroupKey.startsWith('lp:')
+    && (group.kind === 'folder' || group.kind === 'none' || group.kind === 'project')
+  ) {
+    return false
+  }
   return true
 }
 
@@ -1723,6 +1755,56 @@ function selectComposeAgent(next: string): void {
   try { localStorage.setItem(lastUsedAgentKey.value, next) } catch { /* ignore */ }
 }
 
+const pendingEdgePreset = ref<EdgeWorkspaceSetting | null>(null)
+
+function startNewLocalProjectThread(lp: WorkspaceLocalProject): void {
+  const currentAgentObj = agentsList.value.find(a => a.metadata.name === activeAgent.value)
+  const targetAgent = edgeNameForAgent(currentAgentObj) === lp.edgeName
+    ? currentAgentObj
+    : agentsList.value.find(a => edgeNameForAgent(a) === lp.edgeName)
+  if (!targetAgent) {
+    toast('info', `No harness agent is configured for ${lp.edgeName}.`)
+    return
+  }
+  pendingProject.value = ''
+  pendingFolder.value = ''
+  anchoredProjectName.value = ''
+  sessionProjectName.value = ''
+  sessionProjects.value = []
+  pendingEdgePreset.value = {
+    primaryFolderId: lp.primaryFolderId,
+    ...(lp.kind === 'set' ? { folderSetId: lp.id } : {}),
+    ...(lp.additionalFolderIds.length ? { additionalFolderIds: [...lp.additionalFolderIds] } : {}),
+    mode: lp.isGitProject ? lp.defaultMode : 'worktree',
+  }
+  if (targetAgent.metadata.name !== activeAgent.value) {
+    selectComposeAgent(targetAgent.metadata.name)
+    toast('info', `Switched to ${targetAgent.spec.displayName?.trim() || targetAgent.metadata.name} on ${lp.edgeName}.`)
+  }
+  if (narrowViewport.value) railOpen.value = false
+  if (props.threadId) {
+    preservePendingOnNextNav = true
+    emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
+  } else {
+    chatRef.value?.startNewChat()
+  }
+}
+
+function startNewLocalProjectThreadByKey(groupKey: string): void {
+  const lp = workspaceLocalProjects.value.find(p => p.key === groupKey)
+  if (lp) startNewLocalProjectThread(lp)
+}
+
+function onSelectPendingProject(projectName: string): void {
+  pendingProject.value = projectName
+  anchoredProjectName.value = projectName
+  if (projectName) pendingEdgePreset.value = null
+}
+
+watch(() => activeSessionID.value, id => {
+  if (id) pendingEdgePreset.value = null
+})
+
 // ---- responsive rail + collapsible right-hand workbench (closed by default) -
 
 // A project handed over by "Open in Thread" opens its latest thread once the
@@ -2425,7 +2507,7 @@ function onSessionTurnChange(info: { id: string; agent: string; activeTurnID?: s
   }
 }
 
-function onSessionCreated(info: { id: string; title: string; agent: string; project: string; folder: string; visibility?: 'private' | 'shared'; createdBy?: string }): void {
+function onSessionCreated(info: { id: string; title: string; agent: string; project: string; folder: string; visibility?: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }): void {
   if (!info.id) return
   const exists = activeEntries.value.some(e => e.session.id === info.id && e.agentName === info.agent)
     || settledEntries.value.some(e => e.session.id === info.id && e.agentName === info.agent)
@@ -2443,6 +2525,7 @@ function onSessionCreated(info: { id: string; title: string; agent: string; proj
     const initialSettings: Record<string, unknown> = {}
     if (project) initialSettings.project = project
     if (folder) initialSettings.folder = folder
+    if (info.edgeWorkspace) initialSettings.edgeWorkspace = info.edgeWorkspace
     const agentObj = agentsList.value.find(a => a.metadata.name === info.agent)
     const agentDisplayName = agentObj?.spec.displayName?.trim() || info.agent
     const optimisticSession: Session = {
@@ -3039,6 +3122,7 @@ function isGroupExpanded(key: string): boolean {
           :selected-session="selectedEntry?.session"
           :pending-project="pendingProject || undefined"
           :pending-folder="pendingFolder || undefined"
+          :pending-edge-workspace-preset="pendingEdgePreset"
           :projects="projectsList"
           :active-project="activeProjectName || undefined"
           :readiness="readiness"
@@ -3051,6 +3135,8 @@ function isGroupExpanded(key: string): boolean {
           hide-rail
           @not-ready="rearmReadiness"
           @select-agent="selectComposeAgent"
+          @select-pending-project="onSelectPendingProject"
+          @select-local-project-on-edge="startNewLocalProjectThread"
           @session-change="onSessionChange"
           @session-turn-change="onSessionTurnChange"
           @session-created="onSessionCreated"
@@ -3131,7 +3217,7 @@ function isGroupExpanded(key: string): boolean {
                         type="button"
                         class="k-ai-conversation-rail__create agents-threads-new-btn"
                         title="New thread"
-                        @click="startNewThread()"
+                        @click="pendingEdgePreset = null; startNewThread()"
                       >
                         <Plus class="k-ai-conversation-rail__button-icon" :stroke-width="1.75" aria-hidden="true" />
                         New thread
@@ -3336,11 +3422,14 @@ function isGroupExpanded(key: string): boolean {
                         @click="toggleGroup(group.key)"
                       >
                         <AppWindow v-if="group.kind === 'project'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
+                        <Layers v-else-if="group.kind === 'local-project' && group.localProjectIsSet" class="k-ai-conversation-rail__project-icon agents-threads-local-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
+                        <FolderGit2 v-else-if="group.kind === 'local-project'" class="k-ai-conversation-rail__project-icon agents-threads-local-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <span v-else-if="group.kind === 'agent'" class="agents-threads-item__dot" :class="agentToneClass(group.agentName || '')" aria-hidden="true" />
                         <Users v-else-if="group.kind === 'visibility' && group.visibility === 'shared'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <Lock v-else-if="group.kind === 'visibility'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <Folder v-else class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <span class="k-ai-conversation-rail__project-name">{{ group.kind === 'project' ? projectDisplayTitle(group.label) : group.label }}</span>
+                        <span v-if="group.kind === 'local-project' && group.edgeName" class="agents-threads-edge-pill">{{ group.edgeName }}</span>
                       </button>
                       <button
                         v-if="group.kind === 'project'"
@@ -3353,17 +3442,17 @@ function isGroupExpanded(key: string): boolean {
                         <AppWindow :size="13" :stroke-width="1.75" aria-hidden="true" />
                       </button>
                       <button
-                        v-if="group.kind === 'project' || group.kind === 'folder' || group.kind === 'agent'"
+                        v-if="group.kind === 'project' || group.kind === 'local-project' || group.kind === 'folder' || group.kind === 'agent'"
                         type="button"
                         class="k-ai-conversation-rail__project-add"
                         :title="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.kind === 'project' ? projectDisplayTitle(group.label) : group.label}`"
                         :aria-label="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.kind === 'project' ? projectDisplayTitle(group.label) : group.label}`"
-                        @click="group.kind === 'project' ? startNewProjectThread(group.label) : group.kind === 'agent' ? startNewAgentThread(group.agentName || '') : startNewThread(group.label)"
+                        @click="group.kind === 'project' ? (pendingEdgePreset = null, startNewProjectThread(group.label)) : group.kind === 'local-project' ? startNewLocalProjectThreadByKey(group.key) : group.kind === 'agent' ? (pendingEdgePreset = null, startNewAgentThread(group.agentName || '')) : (pendingEdgePreset = null, startNewThread(group.label))"
                       >
                         <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
                       </button>
                     </div>
-                    <p v-if="(group.kind === 'flat' || !collapsedGroups[group.key]) && !group.items.length" class="agents-threads-group-empty">{{ group.kind === 'project' ? 'No threads yet' : 'Empty folder' }}</p>
+                    <p v-if="(group.kind === 'flat' || !collapsedGroups[group.key]) && !group.items.length" class="agents-threads-group-empty">{{ (group.kind === 'project' || group.kind === 'local-project') ? 'No threads yet' : 'Empty folder' }}</p>
                     <ul v-else-if="group.kind === 'flat' || !collapsedGroups[group.key]" class="is-grouped" :aria-label="group.label">
                       <li v-for="entry in visibleGroupItems(group)" :key="`${entry.agentName}:${entry.session.id}`">
                         <ThreadRailItem

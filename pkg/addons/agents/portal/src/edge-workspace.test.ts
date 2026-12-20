@@ -9,7 +9,12 @@ import {
   openAgentWorkbenchTab,
   stripEdgeWorkspaceTabs,
 } from './agent-workbench'
-import { deriveFolderSlug, edgeFolderCatalogForAgent } from './agent-config'
+import {
+  deriveFolderSlug,
+  edgeFolderCatalogForAgent,
+  localProjectCatalogForEdges,
+  localProjectIdentityForSession,
+} from './agent-config'
 import { loadEdgeWorkspaceDefault, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields } from './edgeWorkspaceStorage'
 import type { AppStore } from './store'
 import type { Agent, EdgeServer } from './types'
@@ -154,5 +159,56 @@ describe('edge workspace workbench tab', () => {
     expect(branchesModalSource).toContain('Configure Branches')
     expect(branchesModalSource).toContain('Done')
     expect(branchesModalSource).not.toContain('<select')
+  })
+
+  it('resolves workspace Local Projects across edges and session settings', () => {
+    const { edge, agent } = makeFixture()
+    const localProjects = localProjectCatalogForEdges([edge])
+    expect(localProjects.map(p => p.key)).toEqual([
+      'lp:dev-server:valid-set',
+      'lp:dev-server:railgrid',
+      'lp:dev-server:providers',
+    ])
+
+    const single = localProjectIdentityForSession(
+      { agentName: 'codex', session: { settings: { edgeWorkspace: { primaryFolderId: 'railgrid', mode: 'worktree' } } } },
+      [agent],
+      localProjects,
+    )
+    expect(single).toEqual({
+      key: 'lp:dev-server:railgrid',
+      projectId: 'railgrid',
+      displayName: 'Railgrid',
+      edgeName: 'dev-server',
+      isSet: false,
+    })
+
+    const setMatch = localProjectIdentityForSession(
+      { agentName: 'codex', session: { settings: { edgeWorkspace: { primaryFolderId: 'railgrid', folderSetId: 'valid-set', mode: 'worktree' } } } },
+      [agent],
+      localProjects,
+    )
+    expect(setMatch).toEqual({
+      key: 'lp:dev-server:valid-set',
+      projectId: 'valid-set',
+      displayName: 'Railgrid + Providers',
+      edgeName: 'dev-server',
+      isSet: true,
+    })
+
+    expect(localProjectIdentityForSession(
+      { agentName: 'codex', session: { settings: { project: 'my-app' } } },
+      [agent],
+      localProjects,
+    )).toBeNull()
+  })
+
+  it('supports unified Hosted and Local Projects in EdgeWorkspaceTray', () => {
+    expect(traySource).toContain('hostedProjects')
+    expect(traySource).toContain('select-hosted-project')
+    expect(traySource).toContain('select-local-project-on-edge')
+    expect(traySource).toContain('Hosted Projects')
+    expect(traySource).toContain('Local Projects')
+    expect(traySource).toContain('Railgrid App')
   })
 })
