@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import appSource from './App.vue?raw'
+import branchesModalSource from './components/ConfigureBranchesModal.vue?raw'
+import traySource from './components/EdgeWorkspaceTray.vue?raw'
 import chatSource from './views/AgentChat.vue?raw'
 import {
   createDefaultAgentWorkbenchState,
@@ -144,5 +146,13 @@ describe('edge workspace workbench tab', () => {
     expect(threadsCase).toContain("'edges'")
     const catalogBlock = chatSource.match(/const edgeFolderCatalog = computed\(\(\) => \{[\s\S]*?\}\)/)?.[0] ?? ''
     expect(catalogBlock).toContain('revision.value')
+  })
+
+  it('uses ConfigureBranchesModal instead of a native select popover in EdgeWorkspaceTray', () => {
+    expect(traySource).toContain('<ConfigureBranchesModal')
+    expect(traySource).not.toContain('<select')
+    expect(branchesModalSource).toContain('Configure Branches')
+    expect(branchesModalSource).toContain('Done')
+    expect(branchesModalSource).not.toContain('<select')
   })
 })
