@@ -252,10 +252,8 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
                 <span>{{ link.label }}</span>
                 <span v-if="link.tag" class="k-share-tag" :class="`k-share-tag--${link.tagTone || 'accent'}`">{{ link.tag }}</span>
               </label>
-              <div class="k-share-link__meta-right">
-                <span v-if="link.subtext">{{ link.subtext }}</span>
+              <div v-if="link.resettable" class="k-share-link__meta-right">
                 <button
-                  v-if="link.resettable"
                   type="button"
                   class="k-share-link__action"
                   :disabled="controlsLocked"
@@ -306,6 +304,8 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
                 <span>{{ copiedField === link.id ? 'Copied' : 'Copy' }}</span>
               </button>
             </div>
+
+            <p v-if="link.subtext" class="k-share-link__subtext">{{ link.subtext }}</p>
 
             <p v-if="clipboardErrors[link.id]" class="k-share-link__error" role="alert">
               <AlertTriangle :size="14" :stroke-width="1.75" aria-hidden="true" />

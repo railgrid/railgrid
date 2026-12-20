@@ -26,9 +26,19 @@ export interface AgentThreadReturn {
   claim: () => (() => void) | void
 }
 
+export interface PublicShareViewerAuth {
+  signedIn: boolean
+  displayName?: string
+  email?: string
+  consoleUrl: string
+  loginUrl: string
+  signupUrl: string
+}
+
 export interface PublicShareContext {
   token: string
   endpointBase: string
+  viewer?: PublicShareViewerAuth
 }
 
 export interface AddonContext {
