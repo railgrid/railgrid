@@ -190,6 +190,9 @@ func TestAddonUIShareTokenForwardingAndRateLimit(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "private, NO-STORE")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	t.Cleanup(upstream.Close)
@@ -228,6 +231,18 @@ func TestAddonUIShareTokenForwardingAndRateLimit(t *testing.T) {
 	if rec.Header().Get("Cache-Control") != "private, NO-STORE" {
 		t.Fatalf("Cache-Control = %q, want private, NO-STORE preserved", rec.Header().Get("Cache-Control"))
 	}
+	if got := rec.Result().Header.Values("X-Content-Type-Options"); len(got) != 1 || got[0] != "nosniff" {
+		t.Fatalf("X-Content-Type-Options values = %v, want [nosniff]", got)
+	}
+	if got := rec.Result().Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("Referrer-Policy = %q, want no-referrer", got)
+	}
+	if got := rec.Result().Header.Get("Content-Security-Policy"); got != "default-src 'none'; frame-ancestors 'none'" {
+		t.Fatalf("Content-Security-Policy = %q, want default-src 'none'; frame-ancestors 'none'", got)
+	}
+	if got := rec.Result().Header.Get("X-Robots-Tag"); got != "noindex, nofollow" {
+		t.Fatalf("X-Robots-Tag = %q, want noindex, nofollow", got)
+	}
 
 	// Token-bearing 404 rewrite must keep Cache-Control: no-store and X-Robots-Tag.
 	missingReq := httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/public-share?missing=1", nil)
@@ -236,6 +251,12 @@ func TestAddonUIShareTokenForwardingAndRateLimit(t *testing.T) {
 	handler.ServeHTTP(missingRec, missingReq)
 	if missingRec.Code != http.StatusNotFound || missingRec.Header().Get("Cache-Control") != "no-store" || missingRec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
 		t.Fatalf("token-bearing 404: code=%d cache-control=%q robots=%q", missingRec.Code, missingRec.Header().Get("Cache-Control"), missingRec.Header().Get("X-Robots-Tag"))
+	}
+	if got := missingRec.Result().Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("token-bearing 404 Referrer-Policy = %q, want no-referrer", got)
+	}
+	if got := missingRec.Result().Header.Get("Content-Security-Policy"); got != "default-src 'none'; frame-ancestors 'none'" {
+		t.Fatalf("token-bearing 404 Content-Security-Policy = %q, want default-src 'none'; frame-ancestors 'none'", got)
 	}
 
 	// Upstream 503 preserves status, Retry-After, X-Robots-Tag, and Cache-Control: no-store even without token header.
@@ -325,6 +346,37 @@ func TestDevURLZeroLengthBody(t *testing.T) {
 	handler.ServeHTTP(postRec, postReq)
 	if postRec.Code != http.StatusOK || seenBody != "hello" {
 		t.Fatalf("POST = %d body=%q, want 200 hello", postRec.Code, seenBody)
+	}
+}
+
+func TestDevProxyPublicShareCacheControlNoStore(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<!doctype html>"))
+	}))
+	t.Cleanup(upstream.Close)
+
+	handler, err := New(Options{DevURL: upstream.URL})
+	if err != nil {
+		t.Fatalf("New(DevURL): %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "https://console/s/worksuite/abc1234567890123", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /s/worksuite/abc = %d, want 200", rec.Code)
+	}
+	if got := rec.Result().Header.Values("Cache-Control"); len(got) != 1 || got[0] != "no-store" {
+		t.Fatalf("Cache-Control values = %v, want [no-store]", got)
+	}
+	if got := rec.Result().Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("Referrer-Policy = %q, want no-referrer", got)
+	}
+	if got := rec.Result().Header.Get("X-Robots-Tag"); got != "noindex, nofollow" {
+		t.Fatalf("X-Robots-Tag = %q, want noindex, nofollow", got)
 	}
 }
 

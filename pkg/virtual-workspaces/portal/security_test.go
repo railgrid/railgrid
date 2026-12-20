@@ -181,6 +181,20 @@ func TestWithSecurityHeadersHardensPublicSharePaths(t *testing.T) {
 		if got := rec.Result().Header.Get("X-Robots-Tag"); got != "noindex, nofollow" {
 			t.Fatalf("X-Robots-Tag on %s = %q, want noindex, nofollow", p, got)
 		}
+		if got := rec.Result().Header.Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("Cache-Control on %s = %q, want no-store", p, got)
+		}
+	}
+
+	tokenRec := httptest.NewRecorder()
+	tokenReq := httptest.NewRequest(http.MethodGet, "/addons/worksuite/public-share", nil)
+	tokenReq.Header.Set(ShareTokenHeader, "abc1234567890123")
+	handler.ServeHTTP(tokenRec, tokenReq)
+	if got := tokenRec.Result().Header.Get("Content-Security-Policy"); got != "default-src 'none'; frame-ancestors 'none'" {
+		t.Fatalf("token-bearing CSP = %q, want default-src 'none'; frame-ancestors 'none'", got)
+	}
+	if got := tokenRec.Result().Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("token-bearing Referrer-Policy = %q, want no-referrer", got)
 	}
 
 	normal := httptest.NewRecorder()
@@ -190,5 +204,8 @@ func TestWithSecurityHeadersHardensPublicSharePaths(t *testing.T) {
 	}
 	if got := normal.Result().Header.Get("X-Robots-Tag"); got != "" {
 		t.Fatalf("X-Robots-Tag on /settings = %q, want empty", got)
+	}
+	if got := normal.Result().Header.Get("Cache-Control"); got != "" {
+		t.Fatalf("Cache-Control on /settings = %q, want empty", got)
 	}
 }

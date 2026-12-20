@@ -77,6 +77,12 @@ func New(opts Options) (http.Handler, error) {
 					r.Out.Body = http.NoBody
 				}
 			},
+			ModifyResponse: func(resp *http.Response) error {
+				if resp.Request != nil && isPublicSharePath(resp.Request.URL.Path) {
+					resp.Header.Del("Cache-Control")
+				}
+				return nil
+			},
 		}
 	} else {
 		dist, err := embeddedDist()
