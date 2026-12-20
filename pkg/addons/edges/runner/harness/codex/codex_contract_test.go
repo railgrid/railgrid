@@ -25,7 +25,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
@@ -110,6 +112,16 @@ func runFakeCodexACP(args []string) int {
 		case "session/options":
 			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": fakeCodexOptions()})
 		case "session/new", "session/resume", "session/load":
+			if scenario == "gate-startup" && stateDir != "" {
+				_ = os.WriteFile(filepath.Join(stateDir, "startup-entered"), []byte("1"), 0o600)
+				gate := filepath.Join(stateDir, "startup-release")
+				for i := 0; i < 400; i++ {
+					if _, err := os.Stat(gate); err == nil {
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
 			if scenario == "auth-error" {
 				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
 				continue
@@ -463,5 +475,73 @@ func TestCodexMCPPolicyAutoApproveAndDeny(t *testing.T) {
 	}
 	if asker.called != 1 {
 		t.Fatalf("expected MCPPolicy to auto-approve self-gated rg and prompt once for non-self-gated other, called=%d", asker.called)
+	}
+}
+
+func TestCodexHostHomeSerialization(t *testing.T) {
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	bin := makeFakeCodexScript(t, stateDir, "gate-startup")
+	adapter := New(Config{
+		Binary:        bin,
+		Home:          home,
+		AllowHostAuth: true,
+	}).(*Adapter)
+
+	runDone := make(chan error, 1)
+	go func() {
+		res, err := adapter.Run(context.Background(), harness.Launch{
+			AttemptID:    "att-lock",
+			Workdir:      t.TempDir(),
+			Instructions: "hello",
+			Credential:   harness.Credential{Kind: harness.CredentialCodexHost},
+		}, nil)
+		if err == nil && res.Phase != "completed" {
+			err = fmt.Errorf("unexpected phase %q", res.Phase)
+		}
+		runDone <- err
+	}()
+
+	entered := filepath.Join(stateDir, "startup-entered")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(entered); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := os.Stat(entered); err != nil {
+		t.Fatal("Run did not enter startup gate")
+	}
+
+	var probeFinished atomic.Bool
+	var modelsFinished atomic.Bool
+	probeDone := make(chan string, 1)
+	modelsDone := make(chan error, 1)
+	go func() {
+		st := adapter.ProbeHostAuth(context.Background())
+		probeFinished.Store(true)
+		probeDone <- st
+	}()
+	go func() {
+		_, err := adapter.ProbeModels(context.Background())
+		modelsFinished.Store(true)
+		modelsDone <- err
+	}()
+
+	time.Sleep(60 * time.Millisecond)
+	if probeFinished.Load() || modelsFinished.Load() {
+		t.Fatalf("probe overlapped with codex host-auth Run startup (probe=%v models=%v)", probeFinished.Load(), modelsFinished.Load())
+	}
+
+	if err := os.WriteFile(filepath.Join(stateDir, "startup-release"), []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-runDone; err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	<-probeDone
+	if err := <-modelsDone; err != nil {
+		t.Fatalf("ProbeModels failed: %v", err)
 	}
 }

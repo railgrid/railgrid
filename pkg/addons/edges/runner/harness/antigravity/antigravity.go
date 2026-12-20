@@ -123,6 +123,8 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
+	hostHomeLockOnce sync.Once
+	hostHomeLock     *acp.HostHomeLock
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -130,6 +132,19 @@ type Adapter struct {
 	hostAuthCacheModels    []harness.Model
 	hostAuthCacheModelsSig string
 	hostAuthCacheModelsAt  time.Time
+}
+
+func (a *Adapter) ensureHostHomeLock() *acp.HostHomeLock {
+	a.hostHomeLockOnce.Do(func() {
+		if a.hostHomeLock == nil {
+			a.hostHomeLock = &acp.HostHomeLock{}
+		}
+	})
+	return a.hostHomeLock
+}
+
+func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
+	return a.ensureHostHomeLock().Acquire(ctx)
 }
 
 var (
@@ -150,7 +165,7 @@ func New(cfg Config) harness.Adapter {
 	}
 	cfg.Binary = harness.ResolveBinary(cfg.Binary)
 	cfg.ExpectedVersion = strings.TrimSpace(cfg.ExpectedVersion)
-	return &Adapter{cfg: cfg}
+	return &Adapter{cfg: cfg, hostHomeLock: &acp.HostHomeLock{}}
 }
 
 func (a *Adapter) permissionMode() (PermissionMode, error) {
@@ -191,6 +206,11 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	}
 	homeForProbe := probeHome
 	if a.cfg.AllowHostAuth {
+		releaseHostHome, lockErr := a.acquireHostHome(ctx)
+		if lockErr != nil {
+			return info, lockErr
+		}
+		defer releaseHostHome()
 		homeForProbe = a.cfg.Home
 	}
 	env := a.cfg.Environment.Apply(safeEnv(homeForProbe))
@@ -262,6 +282,22 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	}
 	a.hostAuthMu.Unlock()
 
+	releaseHostHome, lockErr := a.acquireHostHome(ctx)
+	if lockErr != nil {
+		return a.fallbackHostAuthState(sig)
+	}
+	defer releaseHostHome()
+
+	// Re-check cache after acquiring the lock (double-checked locking).
+	a.hostAuthMu.Lock()
+	sig = hostAuthFileSignature(a.cfg.Home)
+	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
+		cached := a.hostAuthCacheState
+		a.hostAuthMu.Unlock()
+		return cached
+	}
+	a.hostAuthMu.Unlock()
+
 	state, definitive := "", false
 	var env []string
 	if err := ensureHomeDir(a.cfg.Home); err == nil {
@@ -280,12 +316,13 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	}
 
 	if definitive && ctx.Err() == nil {
+		sigAfter := hostAuthFileSignature(a.cfg.Home)
 		a.hostAuthMu.Lock()
 		prevSig := a.hostAuthCacheSig
 		a.hostAuthCacheState = state
-		a.hostAuthCacheSig = sig
+		a.hostAuthCacheSig = sigAfter
 		a.hostAuthCacheAt = time.Now()
-		if state != hostAuthReady || sig != prevSig {
+		if state != hostAuthReady || sigAfter != prevSig {
 			a.hostAuthCacheModels = nil
 			a.hostAuthCacheModelsSig = ""
 			a.hostAuthCacheModelsAt = time.Time{}
@@ -293,6 +330,10 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 		a.hostAuthMu.Unlock()
 		return state
 	}
+	return a.fallbackHostAuthState(sig)
+}
+
+func (a *Adapter) fallbackHostAuthState(sig string) string {
 	a.hostAuthMu.Lock()
 	cached := ""
 	if a.hostAuthCacheSig == sig {
@@ -315,6 +356,22 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 		return nil, nil
 	}
 	sig := hostAuthFileSignature(a.cfg.Home)
+	a.hostAuthMu.Lock()
+	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && !a.hostAuthCacheModelsAt.IsZero() {
+		cached := harness.CloneModels(a.hostAuthCacheModels)
+		a.hostAuthMu.Unlock()
+		return cached, nil
+	}
+	a.hostAuthMu.Unlock()
+
+	releaseHostHome, lockErr := a.acquireHostHome(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer releaseHostHome()
+
+	// Re-check cache after acquiring the lock (double-checked locking).
+	sig = hostAuthFileSignature(a.cfg.Home)
 	a.hostAuthMu.Lock()
 	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && !a.hostAuthCacheModelsAt.IsZero() {
 		cached := harness.CloneModels(a.hostAuthCacheModels)
@@ -441,6 +498,18 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	env := a.cfg.Environment.Apply(safeEnv(prep.home))
 	env = append(env, prep.env...)
 
+	releaseHostHome := func() {}
+	if launch.Credential.Kind == harness.CredentialAntigravityHost {
+		var lockErr error
+		releaseHostHome, lockErr = a.acquireHostHome(ctx)
+		if lockErr != nil {
+			if ctx.Err() != nil {
+				return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
+			}
+			return result, lockErr
+		}
+		defer releaseHostHome()
+	}
 	procHandle, err := a.startServer(ctx, launch.Workdir, args, env)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -518,6 +587,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 	state.SessionID = responseSessionID
 	state.sessionID = responseSessionID
+	releaseHostHome()
 
 	if err := state.EmitEvent(harness.Event{
 		Type:      "session",

@@ -41,6 +41,8 @@ package claude
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -149,6 +151,8 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
+	hostHomeLockOnce sync.Once
+	hostHomeLock     *acp.HostHomeLock
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -156,6 +160,19 @@ type Adapter struct {
 	hostAuthCacheModels    []harness.Model
 	hostAuthCacheModelsSig string
 	hostAuthCacheModelsAt  time.Time
+}
+
+func (a *Adapter) ensureHostHomeLock() *acp.HostHomeLock {
+	a.hostHomeLockOnce.Do(func() {
+		if a.hostHomeLock == nil {
+			a.hostHomeLock = &acp.HostHomeLock{}
+		}
+	})
+	return a.hostHomeLock
+}
+
+func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
+	return a.ensureHostHomeLock().Acquire(ctx)
 }
 
 var (
@@ -179,7 +196,7 @@ func New(cfg Config) harness.Adapter {
 		cfg.CLIBinary = harness.ResolveBinary(trimmed)
 	}
 	cfg.ExpectedVersion = strings.TrimSpace(cfg.ExpectedVersion)
-	return &Adapter{cfg: cfg}
+	return &Adapter{cfg: cfg, hostHomeLock: &acp.HostHomeLock{}}
 }
 
 func (a *Adapter) permissionMode() (PermissionMode, error) {
@@ -219,6 +236,11 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	}
 	homeForProbe := probeHome
 	if a.cfg.AllowHostAuth {
+		releaseHostHome, lockErr := a.acquireHostHome(ctx)
+		if lockErr != nil {
+			return info, lockErr
+		}
+		defer releaseHostHome()
 		homeForProbe = a.cfg.Home
 	}
 	env := a.baseEnv(homeForProbe)
@@ -276,8 +298,8 @@ func (a *Adapter) probeVersion(ctx context.Context) (string, error) {
 	return string(match[1]), nil
 }
 
-// ProbeHostAuth refreshes the host-managed authentication state without making
-// a model call.
+// ProbeHostAuth refreshes the host-managed authentication state locally
+// (without spawning claude-agent-acp or making a model call).
 func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	if !a.cfg.AllowHostAuth {
 		return hostAuthDisabled
@@ -291,29 +313,31 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	}
 	a.hostAuthMu.Unlock()
 
-	state, definitive := "", false
-	if err := a.ensureHome(a.cfg.Home); err == nil {
-		probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
-		if err := a.ensureHome(probeHome); err == nil {
-			env := a.baseEnv(a.cfg.Home)
-			if procHandle, err := a.startServer(ctx, probeHome, env); err == nil {
-				func() {
-					defer func() { _ = procHandle.Stop() }()
-					if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil); err == nil {
-						state, definitive = a.probeHostAuth(ctx, procHandle.Conn, env)
-					}
-				}()
-			}
-		}
+	releaseHostHome, lockErr := a.acquireHostHome(ctx)
+	if lockErr != nil {
+		return a.fallbackHostAuthState(sig)
 	}
+	defer releaseHostHome()
 
+	// Re-check cache after acquiring the lock (double-checked locking).
+	sig = hostAuthFileSignature(a.cfg.Home)
+	a.hostAuthMu.Lock()
+	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
+		cached := a.hostAuthCacheState
+		a.hostAuthMu.Unlock()
+		return cached
+	}
+	a.hostAuthMu.Unlock()
+
+	state, definitive := a.probeHostAuthLocal(ctx)
 	if definitive && ctx.Err() == nil {
+		sigAfter := hostAuthFileSignature(a.cfg.Home)
 		a.hostAuthMu.Lock()
 		prevSig := a.hostAuthCacheSig
 		a.hostAuthCacheState = state
-		a.hostAuthCacheSig = sig
+		a.hostAuthCacheSig = sigAfter
 		a.hostAuthCacheAt = time.Now()
-		if state != hostAuthReady || sig != prevSig {
+		if state != hostAuthReady || sigAfter != prevSig {
 			a.hostAuthCacheModels = nil
 			a.hostAuthCacheModelsSig = ""
 			a.hostAuthCacheModelsAt = time.Time{}
@@ -321,6 +345,10 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 		a.hostAuthMu.Unlock()
 		return state
 	}
+	return a.fallbackHostAuthState(sig)
+}
+
+func (a *Adapter) fallbackHostAuthState(sig string) string {
 	a.hostAuthMu.Lock()
 	cached := ""
 	if a.hostAuthCacheSig == sig {
@@ -338,15 +366,34 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 }
 
 // ProbeModels returns the normalized model families available from Claude Code ACP.
+// Once populated, cached models are reused until the credential file signature changes.
 func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	sig := hostAuthFileSignature(a.cfg.Home)
 	a.hostAuthMu.Lock()
-	if a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && len(a.hostAuthCacheModels) > 0 {
+	if a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && len(a.hostAuthCacheModels) > 0 {
 		cached := harness.CloneModels(a.hostAuthCacheModels)
 		a.hostAuthMu.Unlock()
 		return cached, nil
 	}
 	a.hostAuthMu.Unlock()
+
+	if a.cfg.AllowHostAuth {
+		releaseHostHome, lockErr := a.acquireHostHome(ctx)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+		defer releaseHostHome()
+
+		// Re-check cache after acquiring the lock (double-checked locking).
+		sig = hostAuthFileSignature(a.cfg.Home)
+		a.hostAuthMu.Lock()
+		if a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && len(a.hostAuthCacheModels) > 0 {
+			cached := harness.CloneModels(a.hostAuthCacheModels)
+			a.hostAuthMu.Unlock()
+			return cached, nil
+		}
+		a.hostAuthMu.Unlock()
+	}
 
 	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
 	if err := a.ensureHome(probeHome); err != nil {
@@ -392,27 +439,103 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []strin
 		return hostAuthLoginRequired, true
 	}
 	if acp.IsRPCMethodNotFound(err) {
-		cliBin := a.resolveClaudeCLIBinary()
-		if cliBin == "" {
+		return a.probeHostAuthCLI(ctx, env)
+	}
+	return "", false
+}
+
+func (a *Adapter) probeHostAuthLocal(ctx context.Context) (string, bool) {
+	if err := a.ensureHome(a.cfg.Home); err != nil {
+		return "", false
+	}
+	env := a.baseEnv(a.cfg.Home)
+	if state, definitive := a.probeHostAuthCLI(ctx, env); definitive {
+		return state, true
+	}
+	return probeHostAuthCredentialFiles(a.cfg.Home)
+}
+
+func (a *Adapter) probeHostAuthCLI(ctx context.Context, env []string) (string, bool) {
+	cliBin := a.resolveClaudeCLIBinary()
+	if cliBin == "" {
+		return "", false
+	}
+	cmd := exec.CommandContext(ctx, cliBin, "auth", "status", "--json") //nolint:gosec // operator-configured binary
+	cmd.Env = env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	cliErr := cmd.Run()
+	var parsed struct {
+		LoggedIn *bool `json:"loggedIn"`
+	}
+	if json.Unmarshal(stdout.Bytes(), &parsed) == nil && parsed.LoggedIn != nil {
+		if *parsed.LoggedIn {
+			return hostAuthReady, true
+		}
+		return hostAuthLoginRequired, true
+	}
+	combined := append(append([]byte(nil), stdout.Bytes()...), stderr.Bytes()...)
+	if cliErr != nil && acp.IsAuthOutput(combined) {
+		return hostAuthLoginRequired, true
+	}
+	return "", false
+}
+
+func probeHostAuthCredentialFiles(home string) (string, bool) {
+	now := time.Now()
+	foundAny := false
+	for _, name := range []string{".credentials.json", "credentials.json"} {
+		data, err := os.ReadFile(filepath.Join(home, name))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			return "", false
 		}
-		cmd := exec.CommandContext(ctx, cliBin, "auth", "status", "--json") //nolint:gosec // operator-configured binary
-		cmd.Env = env
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-		cliErr := cmd.Run()
-		var parsed struct {
-			LoggedIn *bool `json:"loggedIn"`
-		}
-		if json.Unmarshal(stdout.Bytes(), &parsed) == nil && parsed.LoggedIn != nil {
-			if *parsed.LoggedIn {
-				return hostAuthReady, true
-			}
+		foundAny = true
+		if len(data) == 0 || len(data) > maxCredentialBytes {
 			return hostAuthLoginRequired, true
 		}
-		combined := append(append([]byte(nil), stdout.Bytes()...), stderr.Bytes()...)
-		if cliErr != nil && acp.IsAuthOutput(combined) {
+		var doc struct {
+			ClaudeAiOauth *struct {
+				AccessToken  string `json:"accessToken"`
+				RefreshToken string `json:"refreshToken"`
+				ExpiresAt    int64  `json:"expiresAt"`
+			} `json:"claudeAiOauth"`
+			AccessToken  string `json:"accessToken"`
+			RefreshToken string `json:"refreshToken"`
+			ExpiresAt    int64  `json:"expiresAt"`
+		}
+		if json.Unmarshal(data, &doc) != nil {
+			return hostAuthLoginRequired, true
+		}
+		access, refresh, expiresAt := doc.AccessToken, doc.RefreshToken, doc.ExpiresAt
+		if doc.ClaudeAiOauth != nil {
+			if doc.ClaudeAiOauth.AccessToken != "" || doc.ClaudeAiOauth.RefreshToken != "" {
+				access = doc.ClaudeAiOauth.AccessToken
+				refresh = doc.ClaudeAiOauth.RefreshToken
+				expiresAt = doc.ClaudeAiOauth.ExpiresAt
+			}
+		}
+		access = strings.TrimSpace(access)
+		refresh = strings.TrimSpace(refresh)
+		if access == "" && refresh == "" {
+			return hostAuthLoginRequired, true
+		}
+		if refresh == "" && expiresAt > 0 {
+			exp := time.Unix(expiresAt, 0)
+			if expiresAt > 1e12 {
+				exp = time.UnixMilli(expiresAt)
+			}
+			if !exp.After(now) {
+				return hostAuthLoginRequired, true
+			}
+		}
+		return hostAuthReady, true
+	}
+	if !foundAny {
+		if claudeAccountSignature(filepath.Join(home, ".claude.json")) == "0;" {
 			return hostAuthLoginRequired, true
 		}
 	}
@@ -487,6 +610,18 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	allowedTools := buildAllowedTools(configuredTools, attachedMCP)
 
 	env := append(a.baseEnv(prep.home), prep.env...)
+	releaseHostHome := func() {}
+	if launch.Credential.Kind == harness.CredentialClaudeHost {
+		var lockErr error
+		releaseHostHome, lockErr = a.acquireHostHome(ctx)
+		if lockErr != nil {
+			if ctx.Err() != nil {
+				return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
+			}
+			return result, lockErr
+		}
+		defer releaseHostHome()
+	}
 	procHandle, err := a.startServer(ctx, launch.Workdir, env)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -565,6 +700,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return state.ErrorResult(fmt.Errorf("claude ACP session response referenced foreign session %q", responseSessionID)), nil
 	}
 	state.SessionID = responseSessionID
+	releaseHostHome()
 
 	if err := state.EmitEvent(harness.Event{
 		Type:      "session",
@@ -968,11 +1104,36 @@ func validateLaunch(launch harness.Launch) error {
 	return nil
 }
 
+const maxClaudeJSONInspectBytes = 512 << 10
+
+func claudeAccountSignature(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return "0;"
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxClaudeJSONInspectBytes+1))
+	if err != nil || len(data) > maxClaudeJSONInspectBytes {
+		return "0;"
+	}
+	var doc struct {
+		OAuthAccount json.RawMessage `json:"oauthAccount"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return "0;"
+	}
+	trimmed := bytes.TrimSpace(doc.OAuthAccount)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "0;"
+	}
+	sum := sha256.Sum256(trimmed)
+	return "1:" + hex.EncodeToString(sum[:]) + ";"
+}
+
 func hostAuthFileSignature(home string) string {
 	paths := []string{
 		filepath.Join(home, ".credentials.json"),
 		filepath.Join(home, "credentials.json"),
-		filepath.Join(home, ".claude.json"),
 	}
 	var b strings.Builder
 	for _, path := range paths {
@@ -983,5 +1144,6 @@ func hostAuthFileSignature(home string) string {
 		}
 		fmt.Fprintf(&b, "1:%d:%d;", info.Size(), info.ModTime().UnixNano())
 	}
+	b.WriteString(claudeAccountSignature(filepath.Join(home, ".claude.json")))
 	return b.String()
 }

@@ -294,10 +294,20 @@ func NewServer(cfg Config, adapter harness.Adapter) (*Runner, error) {
 // blocking on host-auth subprocess probes. When host-managed authentication is
 // enabled, callers receive the cached state immediately while at most one
 // coalesced background refresh runs when needed.
+func (r *Runner) hasActiveHostAuthRunLocked() bool {
+	for attemptID := range r.running {
+		if cred, ok := r.credentials[attemptID]; ok && cred.Kind.IsHostAuth() {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Runner) Capabilities() runner.Capabilities {
 	r.mu.Lock()
 	c := r.capabilitiesLocked()
 	shouldRefresh := !r.closed && !r.hostAuthRefreshing &&
+		!r.hasActiveHostAuthRunLocked() &&
 		len(r.capabilities.Harnesses) == 1 &&
 		r.capabilities.Harnesses[0].HostAuth != "" &&
 		r.capabilities.Harnesses[0].HostAuth != "disabled"
@@ -318,6 +328,13 @@ func (r *Runner) Capabilities() runner.Capabilities {
 
 func (r *Runner) refreshHostAuth() {
 	defer r.wg.Done()
+	r.mu.Lock()
+	if r.closed || r.hasActiveHostAuthRunLocked() {
+		r.hostAuthRefreshing = false
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Unlock()
 	prober, ok := r.adapter.(harness.HostAuthProber)
 	if !ok {
 		r.mu.Lock()
