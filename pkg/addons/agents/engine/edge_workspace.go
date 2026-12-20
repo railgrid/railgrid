@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -32,10 +34,23 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	runnerclient "github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 )
+
+var workspaceIdentifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+func sanitizePromptLabel(s string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.TrimSpace(cleaned)
+}
 
 // EdgeWorkspaceSettingKey is stored inside session.settings and kept distinct
 // from session.settings.folder (which groups threads in the sidebar).
@@ -156,13 +171,13 @@ func resolveEdgeFolderWorkspaceFromObject(edgeName string, obj *unstructured.Uns
 			}
 		}
 		if matched == nil {
-			return nil, "", fmt.Errorf("folder set %q is not configured on edge %s", setting.FolderSetID, edgeName)
+			return nil, "", fmt.Errorf("%w: folder set %q is not configured on edge %s", ErrWorkspaceInvalid, setting.FolderSetID, edgeName)
 		}
 		primaryID = matched.PrimaryFolderID
 		additionalIDs = append([]string(nil), matched.AdditionalFolderIDs...)
 	}
 	if primaryID == "" {
-		return nil, "", fmt.Errorf("folder workspace requires a primaryFolderId or valid folderSetId")
+		return nil, "", fmt.Errorf("%w: folder workspace requires a primaryFolderId or valid folderSetId", ErrWorkspaceInvalid)
 	}
 
 	specByID := make(map[string]edgesv1alpha1.EdgeFolderSpec, len(decoded.Spec.Folders))
@@ -174,6 +189,10 @@ func resolveEdgeFolderWorkspaceFromObject(edgeName string, obj *unstructured.Uns
 		statusByID[s.ID] = s
 	}
 
+	primarySpec, inSpec := specByID[primaryID]
+	if !inSpec {
+		return nil, "", fmt.Errorf("%w: folder %q is not enrolled in edge %s spec.folders", ErrWorkspaceForbidden, primaryID, edgeName)
+	}
 	primaryStatus, ok := statusByID[primaryID]
 	if !ok {
 		return nil, "", fmt.Errorf("folder %q is not reported in edge %s status.folders", primaryID, edgeName)
@@ -188,24 +207,31 @@ func resolveEdgeFolderWorkspaceFromObject(edgeName string, obj *unstructured.Uns
 
 	mode := strings.TrimSpace(setting.Mode)
 	if mode == "" {
-		mode = string(primaryStatus.DefaultMode)
+		mode = string(primarySpec.DefaultMode)
 		if mode == "" {
 			mode = string(edgesv1alpha1.EdgeFolderModeWorktree)
 		}
 	}
 	if mode != string(edgesv1alpha1.EdgeFolderModeWorktree) && mode != string(edgesv1alpha1.EdgeFolderModeDirect) {
-		return nil, "", fmt.Errorf("unsupported folder workspace mode %q (use worktree or direct)", mode)
+		return nil, "", fmt.Errorf("%w: unsupported folder workspace mode %q (use worktree or direct)", ErrWorkspaceInvalid, mode)
 	}
-	hasExternal := len(setting.ExternalWorktreePaths) > 0
-	if mode == string(edgesv1alpha1.EdgeFolderModeDirect) && !hasExternal && !primaryStatus.AllowDirect {
-		return nil, "", fmt.Errorf("folder %q on edge %s does not allow direct in-place mode", primaryID, edgeName)
+	if mode == string(edgesv1alpha1.EdgeFolderModeDirect) && len(setting.ExternalWorktreePaths) > 0 {
+		return nil, "", fmt.Errorf("%w: mode direct cannot be combined with externalWorktreePaths", ErrWorkspaceInvalid)
+	}
+	if mode == string(edgesv1alpha1.EdgeFolderModeDirect) && strings.TrimSpace(setting.ExternalWorktreePaths[primaryID]) == "" && (!primarySpec.AllowDirect || !primaryStatus.AllowDirect) {
+		return nil, "", fmt.Errorf("%w: folder %q on edge %s does not allow direct in-place mode", ErrWorkspaceForbidden, primaryID, edgeName)
 	}
 
-	// Dedupe additional folder IDs and verify readiness.
+	// Dedupe additional folder IDs and verify enrollment + readiness against BOTH spec and status.
 	cleanAdditional := make([]string, 0, len(additionalIDs))
+	selectedIDs := map[string]struct{}{primaryID: {}}
 	for _, addID := range additionalIDs {
 		if addID == primaryID || slices.Contains(cleanAdditional, addID) {
 			continue
+		}
+		addSpec, addInSpec := specByID[addID]
+		if !addInSpec {
+			return nil, "", fmt.Errorf("%w: additional folder %q is not enrolled in edge %s spec.folders", ErrWorkspaceForbidden, addID, edgeName)
 		}
 		st, found := statusByID[addID]
 		if !found {
@@ -218,10 +244,11 @@ func resolveEdgeFolderWorkspaceFromObject(edgeName string, obj *unstructured.Uns
 			}
 			return nil, "", fmt.Errorf("additional folder %q is not ready on edge %s: %s", addID, edgeName, reason)
 		}
-		if mode == string(edgesv1alpha1.EdgeFolderModeDirect) && !hasExternal && !st.AllowDirect {
-			return nil, "", fmt.Errorf("additional folder %q on edge %s does not allow direct in-place mode", addID, edgeName)
+		if mode == string(edgesv1alpha1.EdgeFolderModeDirect) && strings.TrimSpace(setting.ExternalWorktreePaths[addID]) == "" && (!addSpec.AllowDirect || !st.AllowDirect) {
+			return nil, "", fmt.Errorf("%w: additional folder %q on edge %s does not allow direct in-place mode", ErrWorkspaceForbidden, addID, edgeName)
 		}
 		cleanAdditional = append(cleanAdditional, addID)
+		selectedIDs[addID] = struct{}{}
 	}
 
 	var baseRefs map[string]string
@@ -237,11 +264,24 @@ func resolveEdgeFolderWorkspaceFromObject(edgeName string, obj *unstructured.Uns
 	if len(setting.ExternalWorktreePaths) > 0 {
 		extPaths = make(map[string]string, len(setting.ExternalWorktreePaths))
 		for k, v := range setting.ExternalWorktreePaths {
-			if tk, tv := strings.TrimSpace(k), strings.TrimSpace(v); tk != "" && tv != "" {
-				extPaths[tk] = tv
+			tk, tv := strings.TrimSpace(k), strings.TrimSpace(v)
+			if tk == "" || tv == "" {
+				continue
 			}
+			if _, ok := selectedIDs[tk]; !ok {
+				return nil, "", fmt.Errorf("%w: externalWorktreePaths references unselected folder %q", ErrWorkspaceInvalid, tk)
+			}
+			if sp, ok := specByID[tk]; ok && filepath.Clean(tv) == filepath.Clean(sp.Path) {
+				return nil, "", fmt.Errorf("%w: external worktree path for %q cannot be the main repository checkout", ErrWorkspaceForbidden, tk)
+			}
+			extPaths[tk] = tv
 		}
 	}
+	reuseKey := strings.TrimSpace(setting.ReuseWorkspaceKey)
+	if reuseKey != "" && !workspaceIdentifierPattern.MatchString(reuseKey) {
+		return nil, "", fmt.Errorf("%w: invalid reuseWorkspaceKey %q", ErrWorkspaceInvalid, reuseKey)
+	}
+	hasExternal := len(extPaths) > 0
 
 	req := &runner.FolderWorkspaceRequest{
 		PrimaryFolderID:       primaryID,
@@ -249,20 +289,20 @@ func resolveEdgeFolderWorkspaceFromObject(edgeName string, obj *unstructured.Uns
 		Mode:                  mode,
 		BaseRef:               strings.TrimSpace(setting.BaseRef),
 		BaseRefs:              baseRefs,
-		ReuseWorkspaceKey:     strings.TrimSpace(setting.ReuseWorkspaceKey),
+		ReuseWorkspaceKey:     reuseKey,
 		ExternalWorktreePaths: extPaths,
 	}
 
 	label := primaryID
 	if sp, ok := specByID[primaryID]; ok && strings.TrimSpace(sp.DisplayName) != "" {
-		label = fmt.Sprintf("%s (%s)", sp.DisplayName, primaryID)
+		label = fmt.Sprintf("%q (%s)", sanitizePromptLabel(sp.DisplayName), primaryID)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are working directly in local repository workspace(s) on edge %q.\n", edgeName)
 	if hasExternal {
 		fmt.Fprintf(&b, "- Primary working directory: %s (attached pre-existing external git worktree; treat carefully and do not delete the worktree).\n", label)
-	} else if setting.ReuseWorkspaceKey != "" {
-		fmt.Fprintf(&b, "- Primary working directory: %s (reused managed git worktree %q).\n", label, setting.ReuseWorkspaceKey)
+	} else if reuseKey != "" {
+		fmt.Fprintf(&b, "- Primary working directory: %s (reused managed git worktree %q).\n", label, reuseKey)
 	} else if mode == string(edgesv1alpha1.EdgeFolderModeWorktree) {
 		fmt.Fprintf(&b, "- Primary working directory: %s (isolated per-thread git worktree; changes stay on a dedicated railgrid/* branch).\n", label)
 	} else {
@@ -273,7 +313,7 @@ func resolveEdgeFolderWorkspaceFromObject(edgeName string, obj *unstructured.Uns
 		for _, addID := range cleanAdditional {
 			addLabel := addID
 			if sp, ok := specByID[addID]; ok && strings.TrimSpace(sp.DisplayName) != "" {
-				addLabel = fmt.Sprintf("%s (%s)", sp.DisplayName, addID)
+				addLabel = fmt.Sprintf("%q (%s)", sanitizePromptLabel(sp.DisplayName), addID)
 			}
 			fmt.Fprintf(&b, "  - %s\n", addLabel)
 		}
@@ -301,9 +341,81 @@ var ErrWorkspaceDirectMode = fmt.Errorf("cannot discard a direct in-place folder
 // ErrWorkspaceExternal refuses destructive worktree removal on external git worktrees.
 var ErrWorkspaceExternal = fmt.Errorf("cannot discard an external git worktree")
 
+// ErrWorkspaceForbidden marks an authorization/policy refusal on a local folder workspace.
+var ErrWorkspaceForbidden = fmt.Errorf("folder workspace access denied")
+
+// ErrWorkspaceBusy marks an operation refused because a turn is active.
+var ErrWorkspaceBusy = fmt.Errorf("folder workspace is busy with an active turn")
+
+// ErrWorkspaceInvalid marks an invalid local folder workspace request.
+var ErrWorkspaceInvalid = fmt.Errorf("invalid folder workspace request")
+
+func ownWorkspaceKey(state json.RawMessage) string {
+	if rec, ok := EdgeWorkspaceReceiptFromState(state); ok && rec.WorkspaceKey != "" {
+		return rec.WorkspaceKey
+	}
+	var outer struct {
+		Harness struct {
+			TaskID string `json:"taskID"`
+		} `json:"harness"`
+	}
+	if err := json.Unmarshal(state, &outer); err == nil {
+		return strings.TrimSpace(outer.Harness.TaskID)
+	}
+	return ""
+}
+
+func (a *Adapter) viewerVisibleWorkspaceKeys(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer) (map[string]bool, error) {
+	keys := make(map[string]bool)
+	for _, archived := range []bool{false, true} {
+		cursor := ""
+		for pages := 0; pages < 20; pages++ {
+			page, err := a.store.ListSessions(ctx, scope, viewer, assistantstore.ListSessionsOptions{
+				Archived: archived,
+				Limit:    100,
+				Continue: cursor,
+			})
+			if err != nil {
+				return nil, err
+			}
+			for _, sess := range page.Sessions {
+				if k := ownWorkspaceKey(sess.RuntimeState); k != "" {
+					keys[k] = true
+				}
+			}
+			if page.Continue == "" {
+				break
+			}
+			cursor = page.Continue
+		}
+	}
+	return keys, nil
+}
+
+func (a *Adapter) verifyReuseWorkspaceAccess(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, session assistant.Session, reuseKey string) error {
+	reuseKey = strings.TrimSpace(reuseKey)
+	if reuseKey == "" {
+		return nil
+	}
+	if !workspaceIdentifierPattern.MatchString(reuseKey) {
+		return fmt.Errorf("%w: invalid reuseWorkspaceKey %q", ErrWorkspaceInvalid, reuseKey)
+	}
+	if own := ownWorkspaceKey(session.RuntimeState); own != "" && own == reuseKey {
+		return nil
+	}
+	visible, err := a.viewerVisibleWorkspaceKeys(ctx, scope, viewer)
+	if err != nil {
+		return fmt.Errorf("checking workspace ownership: %w", err)
+	}
+	if !visible[reuseKey] {
+		return fmt.Errorf("%w: workspace %q is not owned by a session visible to you", ErrWorkspaceForbidden, reuseKey)
+	}
+	return nil
+}
+
 func (a *Adapter) sessionRunnerClient(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (*runnerclient.Client, agentsv1alpha1.HarnessEdgeRef, error) {
 	if agent == nil || agent.Spec.Runtime.Harness == nil {
-		return nil, agentsv1alpha1.HarnessEdgeRef{}, fmt.Errorf("agent is not a harness agent")
+		return nil, agentsv1alpha1.HarnessEdgeRef{}, fmt.Errorf("%w: agent is not a harness agent", ErrWorkspaceInvalid)
 	}
 	if a.addons == nil || a.hooks.Identities == nil {
 		return nil, agentsv1alpha1.HarnessEdgeRef{}, fmt.Errorf("runner client is not configured on this server")
@@ -351,105 +463,198 @@ func (a *Adapter) sessionRunnerClient(ctx context.Context, cluster string, agent
 	return rc, h.EdgeRef, nil
 }
 
-func (a *Adapter) sessionWorkspaceCoords(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string) (workspaceKey, mode string, external bool, primaryID string, folderIDs []string, err error) {
+type resolvedFolderCoords struct {
+	session      assistant.Session
+	workspaceKey string
+	ownedKey     string
+	mode         string
+	external     bool
+	primaryID    string
+	folderIDs    []string
+	folderModes  map[string]string
+	isGit        map[string]bool
+}
+
+func (a *Adapter) resolveSessionFolderCoords(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) (resolvedFolderCoords, error) {
 	session, err := a.store.GetSession(ctx, scope, viewer, sessionID)
 	if err != nil {
-		return "", "", false, "", nil, err
+		return resolvedFolderCoords{}, err
 	}
 	ew, ok := EdgeWorkspaceFromSettings(session.Settings)
 	if !ok {
-		return "", "", false, "", nil, ErrWorkspaceNotBound
+		return resolvedFolderCoords{}, ErrWorkspaceNotBound
+	}
+	out := resolvedFolderCoords{
+		session:     session,
+		ownedKey:    ownWorkspaceKey(session.RuntimeState),
+		folderModes: make(map[string]string),
+		isGit:       make(map[string]bool),
 	}
 	if rec, hasRec := EdgeWorkspaceReceiptFromState(session.RuntimeState); hasRec {
-		workspaceKey = rec.WorkspaceKey
-		mode = rec.Mode
-		external = rec.External
-		primaryID = rec.PrimaryFolderID
-		folderIDs = append(folderIDs, rec.PrimaryFolderID)
+		out.workspaceKey = rec.WorkspaceKey
+		out.mode = rec.Mode
+		out.external = rec.External
+		out.primaryID = rec.PrimaryFolderID
+		if rec.PrimaryFolderID != "" {
+			out.folderIDs = append(out.folderIDs, rec.PrimaryFolderID)
+			out.folderModes[rec.PrimaryFolderID] = rec.Mode
+		}
 		for _, f := range rec.AdditionalFolders {
-			if f.ID != "" && !slices.Contains(folderIDs, f.ID) {
-				folderIDs = append(folderIDs, f.ID)
+			if f.ID == "" {
+				continue
+			}
+			if !slices.Contains(out.folderIDs, f.ID) {
+				out.folderIDs = append(out.folderIDs, f.ID)
+			}
+			if f.Mode != "" {
+				out.folderModes[f.ID] = f.Mode
+			} else {
+				out.folderModes[f.ID] = rec.Mode
 			}
 		}
 	} else {
-		workspaceKey = ew.ReuseWorkspaceKey
-		mode = ew.Mode
-		if mode == "" {
-			mode = "worktree"
+		if ew.ReuseWorkspaceKey != "" {
+			if err := a.verifyReuseWorkspaceAccess(ctx, scope, viewer, session, ew.ReuseWorkspaceKey); err != nil {
+				return resolvedFolderCoords{}, err
+			}
+			out.workspaceKey = strings.TrimSpace(ew.ReuseWorkspaceKey)
 		}
-		external = len(ew.ExternalWorktreePaths) > 0
-		primaryID = ew.PrimaryFolderID
-		if primaryID != "" {
-			folderIDs = append(folderIDs, primaryID)
+		out.mode = ew.Mode
+		if out.mode == "" {
+			out.mode = "worktree"
+		}
+		out.external = len(ew.ExternalWorktreePaths) > 0
+		out.primaryID = ew.PrimaryFolderID
+		if out.primaryID != "" {
+			out.folderIDs = append(out.folderIDs, out.primaryID)
+			out.folderModes[out.primaryID] = out.mode
 		}
 		for _, id := range ew.AdditionalFolderIDs {
-			if id != "" && !slices.Contains(folderIDs, id) {
-				folderIDs = append(folderIDs, id)
+			if id != "" && !slices.Contains(out.folderIDs, id) {
+				out.folderIDs = append(out.folderIDs, id)
+				out.folderModes[id] = out.mode
 			}
 		}
 	}
-	if workspaceKey == "" {
-		var outer struct {
-			Harness struct {
-				TaskID string `json:"taskID"`
-			} `json:"harness"`
-		}
-		if err := json.Unmarshal(session.RuntimeState, &outer); err == nil && outer.Harness.TaskID != "" {
-			workspaceKey = outer.Harness.TaskID
-		}
+	if out.workspaceKey == "" && out.ownedKey != "" {
+		out.workspaceKey = out.ownedKey
 	}
-	return workspaceKey, mode, external, primaryID, folderIDs, nil
-}
 
-func (a *Adapter) resolveSessionFolderCoords(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) (workspaceKey, mode string, external bool, primaryID string, folderIDs []string, err error) {
-	workspaceKey, mode, external, primaryID, folderIDs, err = a.sessionWorkspaceCoords(ctx, scope, viewer, sessionID)
-	if err != nil {
-		return "", "", false, "", nil, err
-	}
-	if len(folderIDs) == 0 && primaryID == "" {
-		// Resolve folder set from edge spec if session hasn't run a turn yet.
-		session, gErr := a.store.GetSession(ctx, scope, viewer, sessionID)
-		if gErr == nil {
-			if ew, ok := EdgeWorkspaceFromSettings(session.Settings); ok && ew.FolderSetID != "" {
-				if ws, wErr := a.hooks.workspace(ctx, cluster); wErr == nil && agent.Spec.Runtime.Harness != nil {
-					if req, _, rErr := resolveEdgeFolderWorkspace(ctx, ws, agent.Spec.Runtime.Harness.EdgeRef, ew); rErr == nil {
-						primaryID = req.PrimaryFolderID
-						mode = req.Mode
-						folderIDs = append([]string{req.PrimaryFolderID}, req.AdditionalFolderIDs...)
-					}
-				}
+	// Re-verify enrollment, folder-set expansion, and allowDirect against the live edge spec.
+	if agent != nil && agent.Spec.Runtime.Harness != nil {
+		ws, wErr := a.hooks.workspace(ctx, cluster)
+		if wErr != nil {
+			return resolvedFolderCoords{}, wErr
+		}
+		edgeRef := agent.Spec.Runtime.Harness.EdgeRef
+		if ew.FolderSetID != "" && out.primaryID == "" {
+			req, _, rErr := resolveEdgeFolderWorkspace(ctx, ws, edgeRef, ew)
+			if rErr != nil {
+				return resolvedFolderCoords{}, rErr
+			}
+			out.primaryID = req.PrimaryFolderID
+			out.mode = req.Mode
+			out.folderIDs = append([]string{req.PrimaryFolderID}, req.AdditionalFolderIDs...)
+			for _, id := range out.folderIDs {
+				out.folderModes[id] = req.Mode
+			}
+		}
+		kind := edgeRef.Kind
+		if kind == "" {
+			kind = "LinuxServer"
+		}
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(schema.GroupVersionKind{Group: edgesv1alpha1.GroupName, Version: edgesv1alpha1.Version, Kind: kind})
+		if err := ws.Get(ctx, types.NamespacedName{Name: edgeRef.Name}, obj); err != nil {
+			return resolvedFolderCoords{}, fmt.Errorf("reading edge %s/%s: %w", kind, edgeRef.Name, err)
+		}
+		var decoded struct {
+			Spec struct {
+				Folders []edgesv1alpha1.EdgeFolderSpec `json:"folders,omitempty"`
+			} `json:"spec"`
+			Status struct {
+				Folders []edgesv1alpha1.EdgeFolderStatus `json:"folders,omitempty"`
+			} `json:"status"`
+		}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.UnstructuredContent(), &decoded); err != nil {
+			return resolvedFolderCoords{}, fmt.Errorf("decoding edge %s folders: %w", edgeRef.Name, err)
+		}
+		specByID := make(map[string]edgesv1alpha1.EdgeFolderSpec, len(decoded.Spec.Folders))
+		for _, f := range decoded.Spec.Folders {
+			specByID[f.ID] = f
+		}
+		for _, s := range decoded.Status.Folders {
+			out.isGit[s.ID] = s.IsGitRepo
+		}
+		for _, id := range out.folderIDs {
+			sp, ok := specByID[id]
+			if !ok {
+				return resolvedFolderCoords{}, fmt.Errorf("%w: folder %q is no longer enrolled on edge %s", ErrWorkspaceForbidden, id, edgeRef.Name)
+			}
+			fm := out.folderModes[id]
+			if fm == "" {
+				fm = out.mode
+			}
+			if fm == "direct" && !sp.AllowDirect {
+				return resolvedFolderCoords{}, fmt.Errorf("%w: folder %q on edge %s does not allow direct in-place mode", ErrWorkspaceForbidden, id, edgeRef.Name)
 			}
 		}
 	}
-	return workspaceKey, mode, external, primaryID, folderIDs, nil
+	return out, nil
 }
 
 // SessionWorkspaceGitStatus reads live git status across all folders bound to sessionID.
 func (a *Adapter) SessionWorkspaceGitStatus(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) (SessionWorkspaceGitStatusResponse, error) {
-	workspaceKey, mode, external, primaryID, folderIDs, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
+	coords, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
 	if err != nil {
 		return SessionWorkspaceGitStatusResponse{}, err
 	}
 	out := SessionWorkspaceGitStatusResponse{
-		WorkspaceKey:    workspaceKey,
-		Mode:            mode,
-		External:        external,
-		PrimaryFolderID: primaryID,
-		Folders:         make([]runner.WorkspaceGitStatus, 0, len(folderIDs)),
+		WorkspaceKey:    coords.workspaceKey,
+		Mode:            coords.mode,
+		External:        coords.external,
+		PrimaryFolderID: coords.primaryID,
+		Folders:         make([]runner.WorkspaceGitStatus, 0, len(coords.folderIDs)),
 	}
-	if workspaceKey == "" {
-		if mode != "direct" {
+	wsKey := coords.workspaceKey
+	if wsKey == "" {
+		if coords.mode != "direct" {
 			return out, nil
 		}
-		workspaceKey = "direct"
+		wsKey = "direct"
 	}
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
 		return SessionWorkspaceGitStatusResponse{}, err
 	}
-	for _, id := range folderIDs {
-		st, sErr := rc.FolderGitStatus(ctx, workspaceKey, id, mode)
+	for _, id := range coords.folderIDs {
+		fm := coords.folderModes[id]
+		if fm == "" {
+			fm = coords.mode
+		}
+		if len(coords.isGit) > 0 && !coords.isGit[id] {
+			out.Folders = append(out.Folders, runner.WorkspaceGitStatus{
+				FolderID: id,
+				Mode:     fm,
+				Clean:    true,
+			})
+			continue
+		}
+		fKey := wsKey
+		if fKey == "" && fm == "direct" {
+			fKey = "direct"
+		}
+		st, sErr := rc.FolderGitStatus(ctx, fKey, id, fm)
 		if sErr != nil {
+			var protoErr *runner.Error
+			if errors.As(sErr, &protoErr) && protoErr.Code == runner.ErrorInvalidRequest {
+				out.Folders = append(out.Folders, runner.WorkspaceGitStatus{
+					FolderID: id,
+					Mode:     fm,
+					Clean:    true,
+				})
+				continue
+			}
 			return out, sErr
 		}
 		if st.External {
@@ -462,106 +667,162 @@ func (a *Adapter) SessionWorkspaceGitStatus(ctx context.Context, scope assistant
 
 // SessionWorkspaceGitDiff reads a bounded unified diff for one folder/file of sessionID.
 func (a *Adapter) SessionWorkspaceGitDiff(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath, diffScope string) (runner.WorkspaceGitDiff, error) {
-	workspaceKey, mode, _, primaryID, folderIDs, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
+	coords, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
 	if err != nil {
 		return runner.WorkspaceGitDiff{}, err
 	}
 	if folderID == "" {
-		folderID = primaryID
+		folderID = coords.primaryID
 	}
-	if !slices.Contains(folderIDs, folderID) {
-		return runner.WorkspaceGitDiff{}, fmt.Errorf("folder %q is not bound to session %q", folderID, sessionID)
+	if !slices.Contains(coords.folderIDs, folderID) {
+		return runner.WorkspaceGitDiff{}, fmt.Errorf("%w: folder %q is not bound to session %q", ErrWorkspaceInvalid, folderID, sessionID)
 	}
 	if diffScope == "" {
 		diffScope = "working"
 	}
-	if workspaceKey == "" {
-		if mode != "direct" {
+	fm := coords.folderModes[folderID]
+	if fm == "" {
+		fm = coords.mode
+	}
+	wsKey := coords.workspaceKey
+	if wsKey == "" {
+		if fm != "direct" {
 			return runner.WorkspaceGitDiff{FolderID: folderID, Path: relPath, Scope: diffScope}, nil
 		}
-		workspaceKey = "direct"
+		wsKey = "direct"
 	}
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
 		return runner.WorkspaceGitDiff{}, err
 	}
-	return rc.FolderGitDiff(ctx, workspaceKey, folderID, mode, relPath, diffScope)
+	return rc.FolderGitDiff(ctx, wsKey, folderID, fm, relPath, diffScope)
 }
 
 // SessionWorkspaceFilesList reads a bounded single-directory listing inside one folder bound to sessionID.
 func (a *Adapter) SessionWorkspaceFilesList(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath string) (runner.WorkspaceFileList, error) {
-	workspaceKey, mode, _, primaryID, folderIDs, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
+	coords, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
 	if err != nil {
 		return runner.WorkspaceFileList{}, err
 	}
 	if folderID == "" {
-		folderID = primaryID
+		folderID = coords.primaryID
 	}
-	if !slices.Contains(folderIDs, folderID) {
-		return runner.WorkspaceFileList{}, fmt.Errorf("folder %q is not bound to session %q", folderID, sessionID)
+	if !slices.Contains(coords.folderIDs, folderID) {
+		return runner.WorkspaceFileList{}, fmt.Errorf("%w: folder %q is not bound to session %q", ErrWorkspaceInvalid, folderID, sessionID)
 	}
-	if workspaceKey == "" {
-		if mode != "direct" {
+	fm := coords.folderModes[folderID]
+	if fm == "" {
+		fm = coords.mode
+	}
+	wsKey := coords.workspaceKey
+	if wsKey == "" {
+		if fm != "direct" {
 			return runner.WorkspaceFileList{FolderID: folderID, Path: relPath, Entries: []runner.WorkspaceFileEntry{}}, nil
 		}
-		workspaceKey = "direct"
+		wsKey = "direct"
 	}
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
 		return runner.WorkspaceFileList{}, err
 	}
-	return rc.FolderFilesList(ctx, workspaceKey, folderID, mode, relPath)
+	return rc.FolderFilesList(ctx, wsKey, folderID, fm, relPath)
 }
 
 // SessionWorkspaceFileRead reads a bounded preview of one file inside a folder bound to sessionID.
 func (a *Adapter) SessionWorkspaceFileRead(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath string) (runner.WorkspaceFileContent, error) {
 	if strings.TrimSpace(relPath) == "" {
-		return runner.WorkspaceFileContent{}, errors.New("path is required")
+		return runner.WorkspaceFileContent{}, fmt.Errorf("%w: path is required", ErrWorkspaceInvalid)
 	}
-	workspaceKey, mode, _, primaryID, folderIDs, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
+	coords, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
 	if err != nil {
 		return runner.WorkspaceFileContent{}, err
 	}
 	if folderID == "" {
-		folderID = primaryID
+		folderID = coords.primaryID
 	}
-	if !slices.Contains(folderIDs, folderID) {
-		return runner.WorkspaceFileContent{}, fmt.Errorf("folder %q is not bound to session %q", folderID, sessionID)
+	if !slices.Contains(coords.folderIDs, folderID) {
+		return runner.WorkspaceFileContent{}, fmt.Errorf("%w: folder %q is not bound to session %q", ErrWorkspaceInvalid, folderID, sessionID)
 	}
-	if workspaceKey == "" {
-		if mode != "direct" {
+	fm := coords.folderModes[folderID]
+	if fm == "" {
+		fm = coords.mode
+	}
+	wsKey := coords.workspaceKey
+	if wsKey == "" {
+		if fm != "direct" {
 			return runner.WorkspaceFileContent{}, ErrWorkspaceNotBound
 		}
-		workspaceKey = "direct"
+		wsKey = "direct"
 	}
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
 		return runner.WorkspaceFileContent{}, err
 	}
-	return rc.FolderFileRead(ctx, workspaceKey, folderID, mode, relPath)
+	return rc.FolderFileRead(ctx, wsKey, folderID, fm, relPath)
 }
 
-// DiscardSessionWorkspace deletes the managed git worktree(s) for sessionID.
-// Direct in-place workspaces and external git worktrees are always refused.
+// DiscardSessionWorkspace deletes the managed git worktree(s) owned by sessionID.
+// Direct in-place workspaces, external git worktrees, active turns, and
+// worktrees owned by other sessions (referenced via reuseWorkspaceKey) are refused.
 func (a *Adapter) DiscardSessionWorkspace(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) error {
-	workspaceKey, mode, external, _, _, err := a.sessionWorkspaceCoords(ctx, scope, viewer, sessionID)
+	session, err := a.store.GetSession(ctx, scope, viewer, sessionID)
 	if err != nil {
 		return err
 	}
-	if mode == "direct" {
-		return ErrWorkspaceDirectMode
+	ew, ok := EdgeWorkspaceFromSettings(session.Settings)
+	if !ok {
+		return ErrWorkspaceNotBound
 	}
-	if external {
-		return ErrWorkspaceExternal
+	if session.ActiveTurnID != "" {
+		return ErrWorkspaceBusy
 	}
-	if workspaceKey == "" {
+	rec, hasRec := EdgeWorkspaceReceiptFromState(session.RuntimeState)
+	if hasRec {
+		if rec.Mode == "direct" {
+			return ErrWorkspaceDirectMode
+		}
+		if rec.External {
+			return ErrWorkspaceExternal
+		}
+	} else {
+		if ew.Mode == "direct" {
+			return ErrWorkspaceDirectMode
+		}
+		if len(ew.ExternalWorktreePaths) > 0 {
+			return ErrWorkspaceExternal
+		}
+	}
+	ownedKey := ownWorkspaceKey(session.RuntimeState)
+	if ownedKey == "" {
+		if strings.TrimSpace(ew.ReuseWorkspaceKey) != "" {
+			return fmt.Errorf("%w: cannot discard a reused workspace owned by another session", ErrWorkspaceForbidden)
+		}
 		return nil
 	}
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
 		return err
 	}
-	return rc.DeleteFolderWorkspace(ctx, workspaceKey)
+	if err := rc.DeleteFolderWorkspace(ctx, ownedKey); err != nil {
+		return err
+	}
+	// Clear cached folderWorkspace receipt and harness sessionID so subsequent
+	// status/file reads do not target the deleted worktree.
+	var stateMap map[string]any
+	if len(session.RuntimeState) > 0 && json.Unmarshal(session.RuntimeState, &stateMap) == nil {
+		if hMap, ok := stateMap["harness"].(map[string]any); ok {
+			delete(hMap, "folderWorkspace")
+			delete(hMap, "sessionID")
+			delete(hMap, "taskID")
+			stateMap["harness"] = hMap
+			if updated, mErr := json.Marshal(stateMap); mErr == nil {
+				_, _ = a.store.UpdateSession(ctx, scope, sessionID, assistantstore.SessionUpdate{
+					RuntimeState: updated,
+				})
+			}
+		}
+	}
+	return nil
 }
 
 // BrowseEdgeFolders lists subdirectories on the agent's edge (defaulting to $HOME).
@@ -582,11 +843,28 @@ func (a *Adapter) ListEdgeFolderBranches(ctx context.Context, cluster string, ag
 	return rc.ListFolderBranches(ctx, folderID)
 }
 
-// ListEdgeFolderWorkspaces lists managed and external git worktrees eligible for reuse on the agent's edge.
-func (a *Adapter) ListEdgeFolderWorkspaces(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, primaryFolderID string, additionalFolderIDs []string) (runner.FolderWorktreesResponse, error) {
+// ListEdgeFolderWorkspaces lists managed worktrees owned by sessions visible to viewer
+// plus external git worktrees eligible for reuse on the agent's edge.
+func (a *Adapter) ListEdgeFolderWorkspaces(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, primaryFolderID string, additionalFolderIDs []string) (runner.FolderWorktreesResponse, error) {
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
 		return runner.FolderWorktreesResponse{}, err
 	}
-	return rc.ListFolderWorkspaces(ctx, primaryFolderID, additionalFolderIDs)
+	res, err := rc.ListFolderWorkspaces(ctx, primaryFolderID, additionalFolderIDs)
+	if err != nil {
+		return runner.FolderWorktreesResponse{}, err
+	}
+	visible, vErr := a.viewerVisibleWorkspaceKeys(ctx, scope, viewer)
+	if vErr != nil {
+		return runner.FolderWorktreesResponse{}, vErr
+	}
+	filtered := make([]runner.WorktreeSummary, 0, len(res.Worktrees))
+	for _, wt := range res.Worktrees {
+		if wt.Managed && !wt.External && !visible[wt.WorkspaceKey] {
+			continue
+		}
+		filtered = append(filtered, wt)
+	}
+	res.Worktrees = filtered
+	return res, nil
 }

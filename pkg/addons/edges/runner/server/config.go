@@ -271,6 +271,12 @@ func (c *Config) applyDefaults() error {
 			return fmt.Errorf("enrolled folder %q path must be an absolute path", folder.ID)
 		}
 		folder.Path = filepath.Clean(folder.Path)
+		if IsBlockedHostPath(folder.Path) {
+			return fmt.Errorf("enrolled folder %q path %q is a blocked system or sensitive directory", folder.ID, folder.Path)
+		}
+		if resolved, err := filepath.EvalSymlinks(folder.Path); err == nil && IsBlockedHostPath(resolved) {
+			return fmt.Errorf("enrolled folder %q path %q resolves to a blocked system or sensitive directory", folder.ID, resolved)
+		}
 		switch folder.DefaultMode {
 		case "":
 			folder.DefaultMode = "worktree"

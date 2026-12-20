@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
@@ -57,7 +58,7 @@ func (r *Runner) serveFolderFiles(w http.ResponseWriter, request *http.Request, 
 		writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, "mode must be worktree or direct", nil))
 		return
 	}
-	targetDir, _, _, err := r.resolveFolderGitDir(workspaceKey, folderID, mode)
+	targetDir, _, _, _, err := r.resolveFolderGitDir(request.Context(), workspaceKey, folderID, mode)
 	if err != nil {
 		writeRunnerError(w, err)
 		return
@@ -134,7 +135,49 @@ func resolveConfinedWorkspacePath(targetDir, relPath string) (rootReal, resolved
 	if IsBlockedHostPath(resolved) {
 		return "", "", "", protocolError(runner.ErrorForbidden, false, "blocked host path", nil)
 	}
+	if resolvedRel, relErr := filepath.Rel(rootReal, resolved); relErr == nil {
+		if isGitInternalRelPath(filepath.ToSlash(resolvedRel)) {
+			return "", "", "", protocolError(runner.ErrorForbidden, false, ".git directory cannot be accessed", nil)
+		}
+	}
 	return rootReal, resolved, cleanRel, nil
+}
+
+func openConfinedRegularFile(rootReal, resolved string) (*os.File, os.FileInfo, error) {
+	rel, err := filepath.Rel(rootReal, resolved)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, nil, protocolError(runner.ErrorForbidden, false, "path escapes workspace directory", nil)
+	}
+	root, err := os.OpenRoot(rootReal)
+	if err != nil {
+		return nil, nil, protocolError(runner.ErrorUnavailable, false, "failed to open workspace root", nil)
+	}
+	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	closeErr := root.Close()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, errWorkspacePathNotFound
+		}
+		return nil, nil, protocolError(runner.ErrorForbidden, false, "failed to open workspace file safely", nil)
+	}
+	if closeErr != nil {
+		_ = f.Close()
+		return nil, nil, protocolError(runner.ErrorUnavailable, false, "failed to close workspace root", nil)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, protocolError(runner.ErrorUnavailable, false, "failed to stat workspace file", nil)
+	}
+	if info.IsDir() {
+		_ = f.Close()
+		return nil, nil, protocolError(runner.ErrorInvalidRequest, false, "path is a directory", nil)
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, protocolError(runner.ErrorInvalidRequest, false, "path is not a regular file", nil)
+	}
+	return f, info, nil
 }
 
 func inspectFolderFilesList(folderID, targetDir, relPath string) (runner.WorkspaceFileList, error) {
@@ -178,6 +221,9 @@ func inspectFolderFilesList(folderID, targetDir, relPath string) (runner.Workspa
 				continue
 			}
 			if IsBlockedHostPath(target) {
+				continue
+			}
+			if targetRel, relErr := filepath.Rel(rootReal, target); relErr == nil && isGitInternalRelPath(filepath.ToSlash(targetRel)) {
 				continue
 			}
 			tInfo, tErr := os.Stat(target)
@@ -224,58 +270,42 @@ func inspectFolderFilesList(folderID, targetDir, relPath string) (runner.Workspa
 	}, nil
 }
 
-func isBinaryContent(raw []byte, truncated bool) bool {
-	probe := raw
-	if len(probe) > workspaceBinaryProbeBytes {
-		probe = probe[:workspaceBinaryProbeBytes]
+func trimTrailingPartialUTF8(raw []byte, truncated bool) []byte {
+	if !truncated || len(raw) == 0 {
+		return raw
 	}
-	if bytes.IndexByte(probe, 0) >= 0 {
+	end := len(raw)
+	for i := 1; i <= 3 && i <= len(raw); i++ {
+		b := raw[len(raw)-i]
+		if utf8.RuneStart(b) {
+			r, size := utf8.DecodeRune(raw[len(raw)-i:])
+			if r == utf8.RuneError && size == 1 && i < 4 {
+				end = len(raw) - i
+			}
+			break
+		}
+	}
+	return raw[:end]
+}
+
+func isBinaryContent(raw []byte, truncated bool) bool {
+	if bytes.IndexByte(raw, 0) >= 0 {
 		return true
 	}
-	check := raw
-	if truncated && len(check) > 0 {
-		// Trim up to 3 trailing partial UTF-8 bytes so a multibyte rune split
-		// across the truncation boundary is not misclassified as binary.
-		end := len(check)
-		for i := 1; i <= 3 && i <= len(check); i++ {
-			b := check[len(check)-i]
-			if utf8.RuneStart(b) {
-				r, size := utf8.DecodeRune(check[len(check)-i:])
-				if r == utf8.RuneError && size == 1 && i < 4 {
-					end = len(check) - i
-				}
-				break
-			}
-		}
-		check = check[:end]
-	}
-	return !utf8.Valid(check)
+	return !utf8.Valid(trimTrailingPartialUTF8(raw, truncated))
 }
 
 func inspectFolderFileRead(folderID, targetDir, relPath string) (runner.WorkspaceFileContent, error) {
-	_, resolved, cleanRel, err := resolveConfinedWorkspacePath(targetDir, relPath)
+	rootReal, resolved, cleanRel, err := resolveConfinedWorkspacePath(targetDir, relPath)
 	if err != nil {
 		return runner.WorkspaceFileContent{}, err
 	}
 	if cleanRel == "" {
 		return runner.WorkspaceFileContent{}, protocolError(runner.ErrorInvalidRequest, false, "path must reference a file", nil)
 	}
-	info, err := os.Stat(resolved)
+	f, info, err := openConfinedRegularFile(rootReal, resolved)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return runner.WorkspaceFileContent{}, errWorkspacePathNotFound
-		}
-		return runner.WorkspaceFileContent{}, protocolError(runner.ErrorUnavailable, false, "failed to stat workspace file", nil)
-	}
-	if info.IsDir() {
-		return runner.WorkspaceFileContent{}, protocolError(runner.ErrorInvalidRequest, false, "path is a directory", nil)
-	}
-	if !info.Mode().IsRegular() {
-		return runner.WorkspaceFileContent{}, protocolError(runner.ErrorInvalidRequest, false, "path is not a regular file", nil)
-	}
-	f, err := os.Open(resolved) //nolint:gosec // confined and validated above
-	if err != nil {
-		return runner.WorkspaceFileContent{}, protocolError(runner.ErrorUnavailable, false, "failed to open workspace file", nil)
+		return runner.WorkspaceFileContent{}, err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -295,6 +325,7 @@ func inspectFolderFileRead(folderID, targetDir, relPath string) (runner.Workspac
 			Binary:   true,
 		}, nil
 	}
+	raw = trimTrailingPartialUTF8(raw, truncated)
 	return runner.WorkspaceFileContent{
 		FolderID:  folderID,
 		Path:      cleanRel,

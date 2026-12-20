@@ -28,6 +28,7 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
@@ -117,6 +118,11 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	var folderWorkspacePrompt string
 	if repositoryRun == nil {
 		if ew, ok := EdgeWorkspaceFromSettings(tc.Session.Settings); ok {
+			if ew.ReuseWorkspaceKey != "" {
+				if err := a.verifyReuseWorkspaceAccess(ctx, tc.Session.Scope, assistant.Viewer{User: turn.Actor}, tc.Session, ew.ReuseWorkspaceKey); err != nil {
+					return assistantengine.Plan{}, err
+				}
+			}
 			fwReq, fwPrompt, fwErr := resolveEdgeFolderWorkspace(ctx, tp.Workspace, h.EdgeRef, ew)
 			if fwErr != nil {
 				return assistantengine.Plan{}, fwErr

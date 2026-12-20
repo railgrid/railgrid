@@ -41,6 +41,9 @@ func (l *HostHomeLock) init() {
 // Acquire takes the host-home lock or returns ctx.Err() if ctx is canceled
 // first. The returned release function is safe to call multiple times.
 func (l *HostHomeLock) Acquire(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	l.init()
 	select {
 	case l.ch <- struct{}{}:

@@ -49,6 +49,7 @@ func TestResolveEdgeFolderWorkspaceFromObject(t *testing.T) {
 				"folders": []any{
 					map[string]any{"id": "railgrid", "displayName": "Railgrid", "path": "/repos/railgrid", "allowDirect": true},
 					map[string]any{"id": "providers", "displayName": "Providers", "path": "/repos/providers", "allowDirect": false},
+					map[string]any{"id": "blocked", "path": "/etc"},
 				},
 				"folderSets": []any{
 					map[string]any{
@@ -77,7 +78,7 @@ func TestResolveEdgeFolderWorkspaceFromObject(t *testing.T) {
 	if req.PrimaryFolderID != "railgrid" || len(req.AdditionalFolderIDs) != 1 || req.AdditionalFolderIDs[0] != "providers" || req.Mode != "worktree" {
 		t.Fatalf("unexpected request: %+v", req)
 	}
-	if !strings.Contains(prompt, "Do NOT scaffold") || !strings.Contains(prompt, "Railgrid (railgrid)") || !strings.Contains(prompt, "Providers (providers)") {
+	if !strings.Contains(prompt, "Do NOT scaffold") || !strings.Contains(prompt, `"Railgrid" (railgrid)`) || !strings.Contains(prompt, `"Providers" (providers)`) {
 		t.Fatalf("unexpected prompt: %s", prompt)
 	}
 	if !strings.Contains(prompt, "repository-relative paths") || !strings.Contains(prompt, "file:// URLs") {
@@ -98,5 +99,12 @@ func TestResolveEdgeFolderWorkspaceFromObject(t *testing.T) {
 		PrimaryFolderID: "blocked",
 	}); err == nil || !strings.Contains(err.Error(), "outside allowed roots") {
 		t.Fatalf("expected blocked folder error with host reason, got %v", err)
+	}
+
+	// Unenrolled folder (absent from spec.folders) is denied even if status exists.
+	if _, _, err := resolveEdgeFolderWorkspaceFromObject("dev-server", edge, &EdgeWorkspaceSetting{
+		PrimaryFolderID: "unenrolled",
+	}); err == nil || !strings.Contains(err.Error(), "not enrolled") {
+		t.Fatalf("expected unenrolled folder error, got %v", err)
 	}
 }

@@ -61,12 +61,14 @@ func IsBlockedHostPath(resolved string) bool {
 	if clean == sep || clean == "." {
 		return true
 	}
+	lowerClean := strings.ToLower(clean)
 	for _, sys := range blockedSystemDirs {
-		if clean == sys || strings.HasPrefix(clean, sys+sep) {
+		sysLow := strings.ToLower(sys)
+		if lowerClean == sysLow || strings.HasPrefix(lowerClean, sysLow+sep) {
 			return true
 		}
 	}
-	for _, part := range strings.Split(clean, sep) {
+	for _, part := range strings.Split(lowerClean, sep) {
 		if blockedSensitiveComponents[part] {
 			return true
 		}
@@ -134,7 +136,7 @@ func (r *Runner) serveFolderBrowse(w http.ResponseWriter, request *http.Request)
 		target = defaultRoot
 	}
 	if target == "" {
-		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorUnavailable, false, "could not determine default home directory to browse", nil))
+		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorNotFound, false, "could not determine default home directory to browse", nil))
 		return
 	}
 	abs, err := filepath.Abs(target)
@@ -144,7 +146,7 @@ func (r *Runner) serveFolderBrowse(w http.ResponseWriter, request *http.Request)
 	}
 	resolved, err := filepath.EvalSymlinks(abs)
 	if err != nil {
-		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("path %q is inaccessible", requested), nil))
+		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorNotFound, false, fmt.Sprintf("path %q is inaccessible", requested), nil))
 		return
 	}
 	if IsBlockedHostPath(resolved) {
@@ -222,7 +224,7 @@ func (r *Runner) serveFolderBranches(w http.ResponseWriter, request *http.Reques
 
 	ef, ok := cfg.findEnrolledFolder(folderID)
 	if !ok {
-		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("folder %q is not enrolled", folderID), nil))
+		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorNotFound, false, fmt.Sprintf("folder %q is not enrolled", folderID), nil))
 		return
 	}
 	if !ef.IsGitRepo {
@@ -352,38 +354,53 @@ func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.
 				writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("invalid additional folder ID %q", part), nil))
 				return
 			}
-			additionalIDs = append(additionalIDs, part)
+					additionalIDs = append(additionalIDs, part)
+			if len(additionalIDs) > maxAdditionalFolders {
+				writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("additionalFolderIds exceeds maximum of %d", maxAdditionalFolders), nil))
+				return
+			}
 		}
 	}
 
 	r.mu.Lock()
 	cfg := r.cfg
-	busyCheck := func(wsKey string) bool { return r.isWorkspaceBusyLocked(wsKey) }
-	// Snapshot busy keys under lock so we don't hold r.mu during filesystem/git I/O.
+	// Snapshot busy keys from in-memory attempts under lock (no filesystem I/O under r.mu).
 	busyKeys := make(map[string]bool)
-	wtRoot := filepath.Join(cfg.StateDir, "worktrees", folderWorktreesDir)
-	if entries, err := os.ReadDir(wtRoot); err == nil {
-		for _, e := range entries {
-			if e.IsDir() && busyCheck(e.Name()) {
-				busyKeys[e.Name()] = true
-			}
+	for _, attempt := range r.state.Attempts {
+		if attempt == nil || attempt.Start.FolderWorkspace == nil || attempt.Receipt.Phase.IsTerminal() {
+			continue
+		}
+		fw := attempt.Start.FolderWorkspace
+		key := strings.TrimSpace(fw.ReuseWorkspaceKey)
+		if key == "" {
+			key = strings.TrimSpace(fw.WorkspaceKey)
+		}
+		if key == "" {
+			key = attempt.Start.TaskID
+		}
+		if key != "" {
+			busyKeys[key] = true
 		}
 	}
 	r.mu.Unlock()
 
 	primaryEnrolled, ok := cfg.findEnrolledFolder(primaryID)
 	if !ok {
-		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("folder %q is not enrolled", primaryID), nil))
+		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorNotFound, false, fmt.Sprintf("folder %q is not enrolled", primaryID), nil))
 		return
 	}
 
+	metaDir := folderWorkspaceMetaDir(cfg.StateDir)
 	var managed []runner.WorktreeSummary
-	if dirEntries, err := os.ReadDir(wtRoot); err == nil {
+	if dirEntries, err := os.ReadDir(metaDir); err == nil {
 		for _, de := range dirEntries {
-			if !de.IsDir() {
+			if de.IsDir() || !strings.HasSuffix(de.Name(), ".json") {
 				continue
 			}
-			wsKey := de.Name()
+			wsKey := strings.TrimSuffix(de.Name(), ".json")
+			if !identifierPattern.MatchString(wsKey) {
+				continue
+			}
 			meta, mErr := readFolderWorkspaceMeta(cfg.StateDir, wsKey)
 			if mErr != nil || meta.External || meta.Mode != "worktree" || meta.PrimaryFolderID != primaryID {
 				continue
@@ -395,7 +412,7 @@ func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.
 					break
 				}
 			}
-			if primaryRef == nil {
+			if primaryRef == nil || primaryRef.External {
 				continue
 			}
 			if _, statErr := os.Lstat(primaryRef.Workdir); statErr != nil {
@@ -425,11 +442,12 @@ func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.
 
 	var external []runner.WorktreeSummary
 	if primaryEnrolled.IsGitRepo {
-		primaryClean, _ := filepath.EvalSymlinks(primaryEnrolled.Path)
-		managedRootClean, _ := filepath.EvalSymlinks(wtRoot)
-		if managedRootClean == "" {
-			managedRootClean = filepath.Clean(wtRoot)
+		primaryClean, pErr := filepath.EvalSymlinks(primaryEnrolled.Path)
+		if pErr != nil || primaryClean != filepath.Clean(primaryEnrolled.Path) {
+			writeHTTPError(w, http.StatusForbidden, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("enrolled folder %q path changed or is unreadable", primaryID), nil))
+			return
 		}
+		managedRootClean := folderManagedWorktreesRoot(cfg.StateDir)
 
 		// Pre-fetch sibling external worktrees for multi-folder matching.
 		siblingWorktrees := make(map[string][]gitWorktreeEntry)
@@ -438,8 +456,11 @@ func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.
 			if !found || !sef.IsGitRepo {
 				continue
 			}
-			sClean, _ := filepath.EvalSymlinks(sef.Path)
-			wts, err := listGitWorktrees(request.Context(), sef.Path)
+			sClean, sErr := filepath.EvalSymlinks(sef.Path)
+			if sErr != nil || sClean != filepath.Clean(sef.Path) {
+				continue
+			}
+			wts, err := listGitWorktrees(request.Context(), sClean)
 			if err != nil {
 				continue
 			}

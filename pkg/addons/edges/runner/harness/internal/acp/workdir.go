@@ -17,14 +17,18 @@ limitations under the License.
 package acp
 
 import (
+	"bytes"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // MatchAllowedWorkdir returns the matching canonical root from allowedWorkdirs
-// when dir resolves to that directory or lies strictly inside it, without
-// symlink escape or sibling prefix-matching bugs.
+// when dir resolves to that directory or lies strictly inside it, or when dir
+// is a registered external git worktree of one of the allowedWorkdirs entries.
 func MatchAllowedWorkdir(dir string, allowedWorkdirs []string) (string, bool) {
 	if len(allowedWorkdirs) == 0 || strings.TrimSpace(dir) == "" || !filepath.IsAbs(dir) {
 		return "", false
@@ -58,5 +62,49 @@ func MatchAllowedWorkdir(dir string, allowedWorkdirs []string) (string, bool) {
 			return resolvedRoot, true
 		}
 	}
+	// Also accept registered external git worktrees of any allowedWorkdirs entry.
+	for _, root := range allowedWorkdirs {
+		root = strings.TrimSpace(root)
+		if root == "" || !filepath.IsAbs(root) {
+			continue
+		}
+		resolvedRoot, err := filepath.EvalSymlinks(filepath.Clean(root))
+		if err != nil || resolvedRoot == string(filepath.Separator) {
+			continue
+		}
+		if isRegisteredGitWorktreeOf(resolvedRoot, resolvedDir) {
+			return resolvedDir, true
+		}
+	}
 	return "", false
+}
+
+func isRegisteredGitWorktreeOf(repoRoot, candidateResolved string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", repoRoot, "worktree", "list", "--porcelain") //nolint:gosec // fixed git binary, canonical root
+	var env []string
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "GIT_") {
+			env = append(env, e)
+		}
+	}
+	cmd.Env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Run(); err != nil {
+		return false
+	}
+	for _, raw := range strings.Split(stdout.String(), "\n") {
+		line := strings.TrimSpace(raw)
+		if !strings.HasPrefix(line, "worktree ") {
+			continue
+		}
+		wtPath := strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+		wtResolved, err := filepath.EvalSymlinks(wtPath)
+		if err == nil && wtResolved == candidateResolved {
+			return true
+		}
+	}
+	return false
 }

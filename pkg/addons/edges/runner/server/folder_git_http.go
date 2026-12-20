@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -58,9 +59,13 @@ func (r *Runner) serveFolderGit(w http.ResponseWriter, request *http.Request, wo
 		writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, "mode must be worktree or direct", nil))
 		return
 	}
-	targetDir, baseCommit, external, err := r.resolveFolderGitDir(workspaceKey, folderID, mode)
+	targetDir, baseCommit, external, ef, err := r.resolveFolderGitDir(request.Context(), workspaceKey, folderID, mode)
 	if err != nil {
 		writeRunnerError(w, err)
+		return
+	}
+	if !ef.IsGitRepo {
+		writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("folder %q is not a git repository", folderID), nil))
 		return
 	}
 	switch action {
@@ -89,33 +94,65 @@ func (r *Runner) serveFolderGit(w http.ResponseWriter, request *http.Request, wo
 	}
 }
 
-func (r *Runner) resolveFolderGitDir(workspaceKey, folderID, mode string) (targetDir, baseCommit string, external bool, err error) {
+func (r *Runner) resolveFolderGitDir(ctx context.Context, workspaceKey, folderID, mode string) (targetDir, baseCommit string, external bool, ef EnrolledFolder, err error) {
 	r.mu.Lock()
 	cfg := r.cfg
 	r.mu.Unlock()
 
+	ef, ok := cfg.findEnrolledFolder(folderID)
+	if !ok {
+		return "", "", false, EnrolledFolder{}, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("folder %q is not enrolled", folderID), nil)
+	}
+
 	if mode == "direct" {
-		ef, ok := cfg.findEnrolledFolder(folderID)
-		if !ok {
-			return "", "", false, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("folder %q is not enrolled", folderID), nil)
+		if !ef.AllowDirect {
+			return "", "", false, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("folder %q does not allow direct in-place mode", folderID), nil)
 		}
 		resolved, err := filepath.EvalSymlinks(ef.Path)
 		if err != nil || resolved != filepath.Clean(ef.Path) {
-			return "", "", false, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("enrolled folder %q path changed or is unreadable", folderID), nil)
+			return "", "", false, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("enrolled folder %q path changed or is unreadable", folderID), nil)
 		}
-		return resolved, "", false, nil
+		return resolved, "", false, ef, nil
 	}
 
 	if meta, mErr := readFolderWorkspaceMeta(cfg.StateDir, workspaceKey); mErr == nil {
 		for _, f := range meta.Folders {
 			if f.ID == folderID {
-				baseCommit = f.BaseCommit
-				if f.External {
-					resolved, rErr := filepath.EvalSymlinks(f.Workdir)
-					if rErr != nil || IsBlockedHostPath(resolved) {
-						return "", "", true, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree for folder %q is inaccessible or blocked", folderID), nil)
+				if bc := strings.ToLower(strings.TrimSpace(f.BaseCommit)); commitPattern.MatchString(bc) {
+					baseCommit = bc
+				}
+				if f.Mode == "direct" {
+					if !ef.AllowDirect {
+						return "", "", false, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("folder %q does not allow direct in-place mode", folderID), nil)
 					}
-					return resolved, baseCommit, true, nil
+					resolved, rErr := filepath.EvalSymlinks(ef.Path)
+					if rErr != nil || resolved != filepath.Clean(ef.Path) {
+						return "", "", false, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("enrolled folder %q path changed or is unreadable", folderID), nil)
+					}
+					return resolved, "", false, ef, nil
+				}
+				if f.External {
+					managedRoot := folderManagedWorktreesRoot(cfg.StateDir)
+					resolved, rErr := filepath.EvalSymlinks(f.Workdir)
+					if rErr != nil || IsBlockedHostPath(resolved) || resolved == filepath.Clean(ef.Path) || isPathWithinOrEqual(resolved, managedRoot) {
+						return "", "", true, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree for folder %q is inaccessible or blocked", folderID), nil)
+					}
+					wtEntries, lErr := listGitWorktrees(ctx, ef.Path)
+					if lErr != nil {
+						return "", "", true, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree for folder %q could not be verified", folderID), nil)
+					}
+					matched := false
+					for _, wt := range wtEntries {
+						wtResolved, wErr := filepath.EvalSymlinks(wt.Path)
+						if wErr == nil && wtResolved == resolved && wtResolved != filepath.Clean(ef.Path) && !isPathWithinOrEqual(wtResolved, managedRoot) {
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						return "", "", true, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("external worktree for folder %q is no longer registered", folderID), nil)
+					}
+					return resolved, baseCommit, true, ef, nil
 				}
 				break
 			}
@@ -125,13 +162,13 @@ func (r *Runner) resolveFolderGitDir(workspaceKey, folderID, mode string) (targe
 	// Worktree mode: resolve strictly inside <stateDir>/worktrees/.folder-worktrees/<workspaceKey>/<folderID>.
 	wtDir := filepath.Join(folderWorkspaceBaseDir(cfg.StateDir, workspaceKey), folderID)
 	if err := verifyTaskPath(cfg.StateDir, wtDir); err != nil {
-		return "", "", false, protocolError(runner.ErrorForbidden, false, "worktree path escaped runner state directory", nil)
+		return "", "", false, ef, protocolError(runner.ErrorForbidden, false, "worktree path escaped runner state directory", nil)
 	}
 	info, statErr := os.Lstat(wtDir)
 	if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return "", "", false, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("worktree for folder %q is not available", folderID), nil)
+		return "", "", false, ef, protocolError(runner.ErrorUnavailable, false, fmt.Sprintf("worktree for folder %q is not available", folderID), nil)
 	}
-	return wtDir, baseCommit, false, nil
+	return wtDir, baseCommit, false, ef, nil
 }
 
 func validateSafeRelPath(rel string) error {
@@ -149,11 +186,11 @@ func validateSafeRelPath(rel string) error {
 }
 
 func runGitReadOnly(ctx context.Context, dir string, limit int, args ...string) ([]byte, bool, error) {
-	gCtx, cancel := context.WithTimeout(ctx, folderGitInspectTimeout)
+	gCtx, cancel := context.WithTimeout(ctx, folderGitTimeout)
 	defer cancel()
-	cmdArgs := append([]string{"-C", dir}, args...)
+	cmdArgs := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-C", dir}, args...)
 	cmd := exec.CommandContext(gCtx, "git", cmdArgs...) //nolint:gosec // fixed git binary, validated dir
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = cleanGitEnv("GIT_LITERAL_PATHSPECS=1", "GIT_CEILING_DIRECTORIES="+filepath.Dir(filepath.Clean(dir)))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -175,9 +212,15 @@ func inspectFolderGitStatus(ctx context.Context, folderID, mode, dir, baseCommit
 		BaseCommit: baseCommit,
 		Clean:      true,
 	}
-	raw, _, err := runGitReadOnly(ctx, dir, maxGitDiffBytes, "status", "--porcelain=v2", "--branch", "-uall")
+	raw, truncated, err := runGitReadOnly(ctx, dir, maxGitDiffBytes, "status", "--porcelain=v2", "--branch", "-uall")
 	if err != nil {
 		return out, protocolError(runner.ErrorUnavailable, false, "git status failed: "+strings.TrimSpace(string(raw)), nil)
+	}
+	if truncated {
+		out.Truncated = true
+		if idx := bytes.LastIndexByte(raw, '\n'); idx >= 0 {
+			raw = raw[:idx]
+		}
 	}
 	if headRaw, _, hErr := runGitReadOnly(ctx, dir, 128, "rev-parse", "HEAD"); hErr == nil {
 		out.HeadCommit = strings.TrimSpace(string(headRaw))
@@ -312,8 +355,11 @@ func inspectFolderGitDiff(ctx context.Context, folderID, mode, dir, baseCommit, 
 
 	// Untracked file synthetic unified diff when requested specifically.
 	if relPath != "" && scope == "working" {
-		if statusOut, _, sErr := runGitReadOnly(ctx, dir, 4096, "status", "--porcelain=v1", "--", relPath); sErr == nil && strings.HasPrefix(string(statusOut), "?? ") {
-			return untrackedFileDiff(dir, relPath, out)
+		if statusOut, _, sErr := runGitReadOnly(ctx, dir, 4096, "status", "--porcelain=v1", "--", relPath); sErr == nil {
+			line := strings.TrimRight(string(statusOut), "\r\n")
+			if strings.HasPrefix(line, "?? ") && !strings.HasSuffix(line, "/") {
+				return untrackedFileDiff(dir, relPath, out)
+			}
 		}
 	}
 
@@ -322,9 +368,11 @@ func inspectFolderGitDiff(ctx context.Context, folderID, mode, dir, baseCommit, 
 	case "staged":
 		args = []string{"diff", "--cached", "--no-ext-diff", "--no-textconv"}
 	case "branch":
-		base := strings.TrimSpace(baseCommit)
+		base := strings.ToLower(strings.TrimSpace(baseCommit))
 		if base == "" {
 			base = "HEAD"
+		} else if !commitPattern.MatchString(base) {
+			return out, protocolError(runner.ErrorInvalidRequest, false, "invalid base commit", nil)
 		}
 		args = []string{"diff", "--no-ext-diff", "--no-textconv", base + "...HEAD"}
 	default:
@@ -356,28 +404,31 @@ func inspectFolderGitDiff(ctx context.Context, folderID, mode, dir, baseCommit, 
 }
 
 func untrackedFileDiff(dir, relPath string, out runner.WorkspaceGitDiff) (runner.WorkspaceGitDiff, error) {
-	full := filepath.Join(dir, filepath.FromSlash(relPath))
-	resolved, err := filepath.EvalSymlinks(full)
+	rootReal, resolved, _, err := resolveConfinedWorkspacePath(dir, relPath)
 	if err != nil {
-		return out, protocolError(runner.ErrorUnavailable, false, "cannot read untracked file", nil)
+		return out, err
 	}
-	rel, err := filepath.Rel(dir, resolved)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return out, protocolError(runner.ErrorForbidden, false, "untracked file escapes repository root", nil)
+	f, info, err := openConfinedRegularFile(rootReal, resolved)
+	if err != nil {
+		return out, err
 	}
-	data, err := os.ReadFile(resolved) //nolint:gosec // verified within repository root
+	defer func() { _ = f.Close() }()
+	_ = info
+	data, err := io.ReadAll(io.LimitReader(f, maxUntrackedPreview+1))
 	if err != nil {
 		return out, protocolError(runner.ErrorUnavailable, false, "read untracked file: "+err.Error(), nil)
 	}
-	if bytes.IndexByte(data, 0) >= 0 {
+	truncated := len(data) > maxUntrackedPreview
+	if truncated {
+		data = data[:maxUntrackedPreview]
+		out.Truncated = true
+	}
+	if isBinaryContent(data, truncated) {
 		out.Binary = true
 		out.UnifiedDiff = fmt.Sprintf("diff --git a/%s b/%s\nnew file\nBinary file\n", relPath, relPath)
 		return out, nil
 	}
-	if len(data) > maxUntrackedPreview {
-		data = data[:maxUntrackedPreview]
-		out.Truncated = true
-	}
+	data = trimTrailingPartialUTF8(data, truncated)
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	var b strings.Builder
 	fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", relPath, relPath, relPath, len(lines))
