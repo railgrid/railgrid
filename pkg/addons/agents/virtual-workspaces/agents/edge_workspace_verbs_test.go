@@ -49,6 +49,10 @@ type fakeEdgeWorkspaces struct {
 	branchesErr  error
 	worktreesRes runner.FolderWorktreesResponse
 	worktreesErr error
+	filesListRes runner.WorkspaceFileList
+	filesListErr error
+	fileReadRes  runner.WorkspaceFileContent
+	fileReadErr  error
 }
 
 func (f *fakeEdgeWorkspaces) SessionWorkspaceGitStatus(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string) (engine.SessionWorkspaceGitStatusResponse, error) {
@@ -57,6 +61,14 @@ func (f *fakeEdgeWorkspaces) SessionWorkspaceGitStatus(context.Context, assistan
 
 func (f *fakeEdgeWorkspaces) SessionWorkspaceGitDiff(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string, string, string, string) (runner.WorkspaceGitDiff, error) {
 	return f.diffRes, f.diffErr
+}
+
+func (f *fakeEdgeWorkspaces) SessionWorkspaceFilesList(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string, string, string) (runner.WorkspaceFileList, error) {
+	return f.filesListRes, f.filesListErr
+}
+
+func (f *fakeEdgeWorkspaces) SessionWorkspaceFileRead(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string, string, string) (runner.WorkspaceFileContent, error) {
+	return f.fileReadRes, f.fileReadErr
 }
 
 func (f *fakeEdgeWorkspaces) DiscardSessionWorkspace(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string) error {
@@ -207,6 +219,47 @@ func TestEdgeWorkspaceVerbs(t *testing.T) {
 		}, http.MethodGet, "_edge/worktrees?primaryFolderId=railgrid")
 		if w.Code != http.StatusOK {
 			t.Fatalf("worktrees = %d %s", w.Code, w.Body)
+		}
+	})
+
+	t.Run("files list", func(t *testing.T) {
+		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{
+			filesListRes: runner.WorkspaceFileList{
+				FolderID: "railgrid",
+				Path:     "src",
+				Entries:  []runner.WorkspaceFileEntry{{Name: "main.go", Path: "src/main.go", Size: 42}},
+			},
+		}, http.MethodGet, "sess-1/files/list?folderId=railgrid&path=src")
+		if w.Code != http.StatusOK {
+			t.Fatalf("files list = %d %s", w.Code, w.Body)
+		}
+		var got runner.WorkspaceFileList
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Entries) != 1 || got.Entries[0].Path != "src/main.go" {
+			t.Fatalf("unexpected files list: %+v", got)
+		}
+	})
+
+	t.Run("files read", func(t *testing.T) {
+		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{
+			fileReadRes: runner.WorkspaceFileContent{
+				FolderID: "railgrid",
+				Path:     "src/main.go",
+				Content:  "package main\n",
+				Size:     13,
+			},
+		}, http.MethodGet, "sess-1/files/read?folderId=railgrid&path=src/main.go")
+		if w.Code != http.StatusOK {
+			t.Fatalf("files read = %d %s", w.Code, w.Body)
+		}
+	})
+
+	t.Run("files read missing path 400", func(t *testing.T) {
+		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{}, http.MethodGet, "sess-1/files/read?folderId=railgrid")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("files read missing path = %d %s, want 400", w.Code, w.Body)
 		}
 	})
 }

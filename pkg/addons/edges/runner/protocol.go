@@ -114,6 +114,11 @@ const EnrolledFoldersCapability = "enrolled-folders-v1"
 // status and diff endpoints under /runner/v1/folder-workspaces/{key}/git/.
 const WorkspaceGitCapability = "workspace-git-v1"
 
+// WorkspaceFilesCapability advertises that this runner serves read-only lazy
+// directory listings and bounded file reads under
+// /runner/v1/folder-workspaces/{key}/files/.
+const WorkspaceFilesCapability = "workspace-files-v1"
+
 // FolderCatalogCapability advertises host directory browsing (defaulting to
 // $HOME), branch listing, and managed + external worktree discovery/reuse
 // endpoints.
@@ -237,6 +242,32 @@ type WorkspaceGitDiff struct {
 	UnifiedDiff string `json:"unifiedDiff"`
 	Binary      bool   `json:"binary,omitempty"`
 	Truncated   bool   `json:"truncated,omitempty"`
+}
+
+// WorkspaceFileEntry describes one file or subdirectory inside a session folder workspace.
+type WorkspaceFileEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Dir  bool   `json:"dir,omitempty"`
+	Size int64  `json:"size,omitempty"`
+}
+
+// WorkspaceFileList is a bounded single-directory listing inside a session folder workspace.
+type WorkspaceFileList struct {
+	FolderID  string               `json:"folderId"`
+	Path      string               `json:"path"`
+	Entries   []WorkspaceFileEntry `json:"entries"`
+	Truncated bool                 `json:"truncated,omitempty"`
+}
+
+// WorkspaceFileContent is a bounded read-only file preview inside a session folder workspace.
+type WorkspaceFileContent struct {
+	FolderID  string `json:"folderId"`
+	Path      string `json:"path"`
+	Content   string `json:"content,omitempty"`
+	Size      int64  `json:"size"`
+	Binary    bool   `json:"binary,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 // HarnessCapability describes an installed harness and its readiness.

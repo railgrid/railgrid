@@ -1,6 +1,7 @@
 import ts from 'typescript'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
+import { parseUnifiedDiff } from './codeDiff'
 import { highlightCodeLines, detectCodeLanguage } from './codeHighlight'
 import {
   ancestorDirs,
@@ -195,5 +196,33 @@ describe('ProjectCodePane defaults', () => {
 
     expect(state.wordWrap.value).toBe(true)
     expect(codePaneSource).toContain(':class="{ \'is-wrapped\': wordWrap }"')
+  })
+})
+
+describe('parseUnifiedDiff', () => {
+  it('parses hunks with dual line numbers, skips preamble, and highlights code', () => {
+    const raw = [
+      'diff --git a/main.ts b/main.ts',
+      'index 111..222 100644',
+      '--- a/main.ts',
+      '+++ b/main.ts',
+      '@@ -10,3 +10,3 @@ function run() {',
+      ' const a = 1',
+      '-const b = 2',
+      '+const b = 3',
+      '\\ No newline at end of file',
+    ].join('\n')
+    const rows = parseUnifiedDiff(raw, 'main.ts')
+    expect(rows.map(r => r.kind)).toEqual(['hunk', 'context', 'del', 'add', 'meta'])
+    expect(rows[1]).toMatchObject({ oldLine: 10, newLine: 10, sign: ' ' })
+    expect(rows[2]).toMatchObject({ oldLine: 11, newLine: null, sign: '-' })
+    expect(rows[3]).toMatchObject({ oldLine: null, newLine: 11, sign: '+' })
+    expect(rows[3].html).toContain('agents-code-tok--keyword')
+    expect(rows[3].html).toContain('agents-code-tok--number')
+    expect(rows[4].raw).toBe('\\ No newline at end of file')
+  })
+
+  it('returns empty array for empty diff', () => {
+    expect(parseUnifiedDiff('', 'a.go')).toEqual([])
   })
 })

@@ -19,6 +19,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -399,11 +400,10 @@ func (a *Adapter) sessionWorkspaceCoords(ctx context.Context, scope assistant.Sc
 	return workspaceKey, mode, external, primaryID, folderIDs, nil
 }
 
-// SessionWorkspaceGitStatus reads live git status across all folders bound to sessionID.
-func (a *Adapter) SessionWorkspaceGitStatus(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) (SessionWorkspaceGitStatusResponse, error) {
-	workspaceKey, mode, external, primaryID, folderIDs, err := a.sessionWorkspaceCoords(ctx, scope, viewer, sessionID)
+func (a *Adapter) resolveSessionFolderCoords(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) (workspaceKey, mode string, external bool, primaryID string, folderIDs []string, err error) {
+	workspaceKey, mode, external, primaryID, folderIDs, err = a.sessionWorkspaceCoords(ctx, scope, viewer, sessionID)
 	if err != nil {
-		return SessionWorkspaceGitStatusResponse{}, err
+		return "", "", false, "", nil, err
 	}
 	if len(folderIDs) == 0 && primaryID == "" {
 		// Resolve folder set from edge spec if session hasn't run a turn yet.
@@ -419,6 +419,15 @@ func (a *Adapter) SessionWorkspaceGitStatus(ctx context.Context, scope assistant
 				}
 			}
 		}
+	}
+	return workspaceKey, mode, external, primaryID, folderIDs, nil
+}
+
+// SessionWorkspaceGitStatus reads live git status across all folders bound to sessionID.
+func (a *Adapter) SessionWorkspaceGitStatus(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) (SessionWorkspaceGitStatusResponse, error) {
+	workspaceKey, mode, external, primaryID, folderIDs, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
+	if err != nil {
+		return SessionWorkspaceGitStatusResponse{}, err
 	}
 	out := SessionWorkspaceGitStatusResponse{
 		WorkspaceKey:    workspaceKey,
@@ -452,7 +461,7 @@ func (a *Adapter) SessionWorkspaceGitStatus(ctx context.Context, scope assistant
 
 // SessionWorkspaceGitDiff reads a bounded unified diff for one folder/file of sessionID.
 func (a *Adapter) SessionWorkspaceGitDiff(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath, diffScope string) (runner.WorkspaceGitDiff, error) {
-	workspaceKey, mode, _, primaryID, folderIDs, err := a.sessionWorkspaceCoords(ctx, scope, viewer, sessionID)
+	workspaceKey, mode, _, primaryID, folderIDs, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
 	if err != nil {
 		return runner.WorkspaceGitDiff{}, err
 	}
@@ -476,6 +485,59 @@ func (a *Adapter) SessionWorkspaceGitDiff(ctx context.Context, scope assistant.S
 		return runner.WorkspaceGitDiff{}, err
 	}
 	return rc.FolderGitDiff(ctx, workspaceKey, folderID, mode, relPath, diffScope)
+}
+
+// SessionWorkspaceFilesList reads a bounded single-directory listing inside one folder bound to sessionID.
+func (a *Adapter) SessionWorkspaceFilesList(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath string) (runner.WorkspaceFileList, error) {
+	workspaceKey, mode, _, primaryID, folderIDs, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
+	if err != nil {
+		return runner.WorkspaceFileList{}, err
+	}
+	if folderID == "" {
+		folderID = primaryID
+	}
+	if !slices.Contains(folderIDs, folderID) {
+		return runner.WorkspaceFileList{}, fmt.Errorf("folder %q is not bound to session %q", folderID, sessionID)
+	}
+	if workspaceKey == "" {
+		if mode != "direct" {
+			return runner.WorkspaceFileList{FolderID: folderID, Path: relPath, Entries: []runner.WorkspaceFileEntry{}}, nil
+		}
+		workspaceKey = "direct"
+	}
+	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
+	if err != nil {
+		return runner.WorkspaceFileList{}, err
+	}
+	return rc.FolderFilesList(ctx, workspaceKey, folderID, mode, relPath)
+}
+
+// SessionWorkspaceFileRead reads a bounded preview of one file inside a folder bound to sessionID.
+func (a *Adapter) SessionWorkspaceFileRead(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath string) (runner.WorkspaceFileContent, error) {
+	if strings.TrimSpace(relPath) == "" {
+		return runner.WorkspaceFileContent{}, errors.New("path is required")
+	}
+	workspaceKey, mode, _, primaryID, folderIDs, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
+	if err != nil {
+		return runner.WorkspaceFileContent{}, err
+	}
+	if folderID == "" {
+		folderID = primaryID
+	}
+	if !slices.Contains(folderIDs, folderID) {
+		return runner.WorkspaceFileContent{}, fmt.Errorf("folder %q is not bound to session %q", folderID, sessionID)
+	}
+	if workspaceKey == "" {
+		if mode != "direct" {
+			return runner.WorkspaceFileContent{}, ErrWorkspaceNotBound
+		}
+		workspaceKey = "direct"
+	}
+	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
+	if err != nil {
+		return runner.WorkspaceFileContent{}, err
+	}
+	return rc.FolderFileRead(ctx, workspaceKey, folderID, mode, relPath)
 }
 
 // DiscardSessionWorkspace deletes the managed git worktree(s) for sessionID.

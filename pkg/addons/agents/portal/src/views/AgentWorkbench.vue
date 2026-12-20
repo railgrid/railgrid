@@ -33,17 +33,6 @@ function isActive(tab: AgentWorkbenchTabID): boolean {
         <slot name="preview" />
       </section>
       <section
-        :id="domID('agents-workbench-panel-code')"
-        class="agents-workbench-panel"
-        role="tabpanel"
-        :aria-labelledby="domID('agents-workbench-tab-code')"
-        :class="{ 'is-active': isActive('code') }"
-        :aria-hidden="!isActive('code') ? 'true' : undefined"
-        v-show="isActive('code')"
-      >
-        <slot name="code" />
-      </section>
-      <section
         :id="domID('agents-workbench-panel-publishing')"
         class="agents-workbench-panel"
         role="tabpanel"
@@ -90,16 +79,16 @@ function isActive(tab: AgentWorkbenchTabID): boolean {
     </template>
 
     <section
-      v-if="hasEdgeWorkspace"
-      :id="domID('agents-workbench-panel-changes')"
+      v-if="hasProject || hasEdgeWorkspace"
+      :id="domID('agents-workbench-panel-code')"
       class="agents-workbench-panel"
       role="tabpanel"
-      :aria-labelledby="domID('agents-workbench-tab-changes')"
-      :class="{ 'is-active': isActive('changes') }"
-      :aria-hidden="!isActive('changes') ? 'true' : undefined"
-      v-show="isActive('changes')"
+      :aria-labelledby="domID('agents-workbench-tab-code')"
+      :class="{ 'is-active': isActive('code') }"
+      :aria-hidden="!isActive('code') ? 'true' : undefined"
+      v-show="isActive('code')"
     >
-      <slot name="changes" />
+      <slot name="code" />
     </section>
 
     <section
