@@ -315,8 +315,7 @@ func (m *Manager) watchEdge(ctx context.Context, logger klog.Logger) error {
 		if !ok {
 			return
 		}
-		m.Observe(ctx, setting)
-		m.ObserveFolders(ctx, folders)
+		m.ObserveEdge(ctx, setting, folders)
 	}
 	if _, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    handle,
@@ -370,6 +369,45 @@ type edgeView struct {
 		Harness *Setting     `json:"harness,omitempty"`
 		Folders []FolderSpec `json:"folders,omitempty"`
 	} `json:"spec,omitempty"`
+}
+
+// ObserveEdge applies both spec.harness and spec.folders under one lock and
+// triggers at most one reconcile (avoiding double runner restarts on startup).
+func (m *Manager) ObserveEdge(ctx context.Context, setting Setting, specs []FolderSpec) {
+	logger := klog.FromContext(ctx).WithName(controllerName)
+	settingValid := true
+	if err := setting.Validate(); err != nil {
+		logger.Error(err, "ignoring an unusable spec.harness", "edge", m.opts.EdgeName)
+		settingValid = false
+	}
+	m.mu.Lock()
+	harnessChanged := false
+	if settingValid {
+		harnessChanged = !m.observed || !reflect.DeepEqual(m.setting, setting)
+		m.setting = setting
+		m.observed = true
+	}
+	foldersChanged := !m.foldersObserved || !reflect.DeepEqual(m.folderSpecs, specs)
+	if foldersChanged {
+		m.folderSpecs = append([]FolderSpec(nil), specs...)
+		m.foldersObserved = true
+	}
+	m.mu.Unlock()
+	if !harnessChanged && !foldersChanged {
+		return
+	}
+	if harnessChanged {
+		logger.Info("Observed spec.harness", "edge", m.opts.EdgeName, "harness", setting.String())
+		if err := WriteCache(m.opts.CachePath, setting); err != nil {
+			logger.Error(err, "caching the observed harness setting", "path", m.opts.CachePath)
+		}
+	}
+	if foldersChanged {
+		logger.Info("Observed spec.folders", "edge", m.opts.EdgeName, "count", len(specs))
+	}
+	if err := m.Reconcile(ctx); err != nil {
+		logger.Error(err, "harness reconcile after edge spec change")
+	}
 }
 
 // ObserveFolders records the edge's spec.folders and triggers a reconcile when changed.
@@ -657,14 +695,18 @@ func (m *Manager) Statuses() []HarnessStatus {
 	return out
 }
 
-// FolderStatuses returns the latest evaluated status for each spec.folders entry.
-func (m *Manager) FolderStatuses() []FolderStatus {
+// FolderStatuses returns the latest evaluated status for each spec.folders entry,
+// and whether spec.folders has been observed at least once from the hub.
+func (m *Manager) FolderStatuses() ([]FolderStatus, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.folderStatuses) == 0 {
-		return nil
+	if !m.foldersObserved {
+		return nil, false
 	}
-	return append([]FolderStatus(nil), m.folderStatuses...)
+	if len(m.folderStatuses) == 0 {
+		return nil, true
+	}
+	return append([]FolderStatus(nil), m.folderStatuses...), true
 }
 
 // Runner returns the loopback port and the bearer of a harness's runner, for

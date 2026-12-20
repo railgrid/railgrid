@@ -211,7 +211,11 @@ func (a *Adapter) validateLaunchConfiguration(workdir string) error {
 		return err
 	}
 	if matchedRoot, ok := acp.MatchAllowedWorkdir(workdir, a.cfg.AllowedWorkdirs); ok {
-		return rejectLocalCodexConfiguration(matchedRoot, workdir)
+		resolvedDir, err := filepath.EvalSymlinks(workdir)
+		if err != nil {
+			return errCodexConfigRejected
+		}
+		return rejectLocalCodexConfiguration(matchedRoot, resolvedDir)
 	}
 	if !present && strings.TrimSpace(a.cfg.WorktreeRoot) == "" {
 		return nil

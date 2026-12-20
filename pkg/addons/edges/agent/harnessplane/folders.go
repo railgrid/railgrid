@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/railgrid/railgrid/pkg/addons/edges/agent/supervisor"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/server"
 )
 
@@ -35,8 +36,23 @@ const (
 	// FolderModeDirect edits the enrolled directory directly in place.
 	FolderModeDirect = "direct"
 
-	gitProbeTimeout = 2 * time.Second
+	gitProbeTimeout          = 2 * time.Second
+	maxFolderStatuses        = 32
+	maxFolderPathLen         = 1024
+	maxFolderReasonLen       = 1024
+	maxFolderBranchLen       = 255
 )
+
+func clampFolderStatus(st FolderStatus) FolderStatus {
+	st.Path = truncateTo(st.Path, maxFolderPathLen)
+	st.Reason = truncateTo(st.Reason, maxFolderReasonLen)
+	st.CurrentBranch = truncateTo(st.CurrentBranch, maxFolderBranchLen)
+	st.DefaultBranch = truncateTo(st.DefaultBranch, maxFolderBranchLen)
+	if st.DefaultMode != FolderModeWorktree && st.DefaultMode != FolderModeDirect {
+		st.DefaultMode = ""
+	}
+	return st
+}
 
 // FolderSpec mirrors v1alpha1.EdgeFolderSpec.
 type FolderSpec struct {
@@ -79,6 +95,9 @@ func EvaluateFolders(ctx context.Context, account RunAsAccount, specs []FolderSp
 	seenIDs := make(map[string]bool, len(specs))
 
 	for _, spec := range specs {
+		if len(statuses) >= maxFolderStatuses {
+			break
+		}
 		defaultMode := spec.DefaultMode
 		if defaultMode == "" {
 			defaultMode = FolderModeWorktree
@@ -91,73 +110,73 @@ func EvaluateFolders(ctx context.Context, account RunAsAccount, specs []FolderSp
 		}
 		if !identifierPattern.MatchString(st.ID) {
 			st.Reason = fmt.Sprintf("invalid folder id %q", st.ID)
-			statuses = append(statuses, st)
+			statuses = append(statuses, clampFolderStatus(st))
 			continue
 		}
 		if seenIDs[st.ID] {
 			st.Reason = fmt.Sprintf("duplicate folder id %q", st.ID)
-			statuses = append(statuses, st)
+			statuses = append(statuses, clampFolderStatus(st))
 			continue
 		}
 		seenIDs[st.ID] = true
 
 		if defaultMode != FolderModeWorktree && defaultMode != FolderModeDirect {
 			st.Reason = fmt.Sprintf("unsupported defaultMode %q (use worktree or direct)", defaultMode)
-			statuses = append(statuses, st)
+			statuses = append(statuses, clampFolderStatus(st))
 			continue
 		}
 		if defaultMode == FolderModeDirect && !spec.AllowDirect {
 			st.Reason = "defaultMode direct requires allowDirect: true"
-			statuses = append(statuses, st)
+			statuses = append(statuses, clampFolderStatus(st))
 			continue
 		}
 		if st.Path == "" || !filepath.IsAbs(st.Path) || strings.ContainsRune(st.Path, 0) {
 			st.Reason = "folder path must be an absolute path"
-			statuses = append(statuses, st)
+			statuses = append(statuses, clampFolderStatus(st))
 			continue
 		}
 		resolved, err := filepath.EvalSymlinks(st.Path)
 		if err != nil {
 			st.Reason = fmt.Sprintf("cannot resolve folder path: %v", err)
-			statuses = append(statuses, st)
+			statuses = append(statuses, clampFolderStatus(st))
 			continue
 		}
 		if server.IsBlockedHostPath(resolved) {
 			st.Reason = "path is a system or sensitive credential directory and cannot be enrolled"
-			statuses = append(statuses, st)
+			statuses = append(statuses, clampFolderStatus(st))
 			continue
 		}
 		info, err := os.Stat(resolved)
 		if err != nil {
 			st.Reason = fmt.Sprintf("cannot inspect folder: %v", err)
-			statuses = append(statuses, st)
+			statuses = append(statuses, clampFolderStatus(st))
 			continue
 		}
 		if !info.IsDir() {
 			st.Reason = "path is not a directory"
-			statuses = append(statuses, st)
+			statuses = append(statuses, clampFolderStatus(st))
 			continue
 		}
 		if !accessibleBy(resolved, checkUID, checkGID) {
 			st.Reason = fmt.Sprintf("runner account (uid %d, gid %d) cannot access this directory", checkUID, checkGID)
-			statuses = append(statuses, st)
+			statuses = append(statuses, clampFolderStatus(st))
 			continue
 		}
 		st.Path = resolved
 
-		isGit, currentBranch, defaultBranch := probeGitMetadata(ctx, resolved)
+		isGit, currentBranch, defaultBranch := probeGitMetadata(ctx, account, resolved)
 		st.IsGitRepo = isGit
 		st.CurrentBranch = currentBranch
 		st.DefaultBranch = defaultBranch
 
 		if !isGit && defaultMode == FolderModeWorktree {
 			st.Reason = "worktree mode requires a git repository; set allowDirect: true and defaultMode: direct for non-git folders"
-			statuses = append(statuses, st)
+			statuses = append(statuses, clampFolderStatus(st))
 			continue
 		}
 
 		st.Ready = true
-		statuses = append(statuses, st)
+		statuses = append(statuses, clampFolderStatus(st))
 		enrolled = append(enrolled, server.EnrolledFolder{
 			ID:          st.ID,
 			Path:        resolved,
@@ -169,23 +188,23 @@ func EvaluateFolders(ctx context.Context, account RunAsAccount, specs []FolderSp
 	return statuses, enrolled
 }
 
-func probeGitMetadata(ctx context.Context, dir string) (isGit bool, currentBranch, defaultBranch string) {
+func probeGitMetadata(ctx context.Context, account RunAsAccount, dir string) (isGit bool, currentBranch, defaultBranch string) {
 	pCtx, cancel := context.WithTimeout(ctx, gitProbeTimeout)
 	defer cancel()
 
-	out, err := gitReadOnly(pCtx, dir, "rev-parse", "--is-inside-work-tree")
+	out, err := gitReadOnly(pCtx, account, dir, "rev-parse", "--is-inside-work-tree")
 	if err != nil || strings.TrimSpace(out) != "true" {
 		return false, "", ""
 	}
 	isGit = true
 
-	if b, err := gitReadOnly(pCtx, dir, "symbolic-ref", "--short", "HEAD"); err == nil && strings.TrimSpace(b) != "" {
+	if b, err := gitReadOnly(pCtx, account, dir, "symbolic-ref", "--short", "HEAD"); err == nil && strings.TrimSpace(b) != "" {
 		currentBranch = strings.TrimSpace(b)
-	} else if sha, err := gitReadOnly(pCtx, dir, "rev-parse", "--short", "HEAD"); err == nil && strings.TrimSpace(sha) != "" {
+	} else if sha, err := gitReadOnly(pCtx, account, dir, "rev-parse", "--short", "HEAD"); err == nil && strings.TrimSpace(sha) != "" {
 		currentBranch = strings.TrimSpace(sha)
 	}
 
-	if ref, err := gitReadOnly(pCtx, dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
+	if ref, err := gitReadOnly(pCtx, account, dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
 		trimmed := strings.TrimSpace(ref)
 		trimmed = strings.TrimPrefix(trimmed, "origin/")
 		if trimmed != "" {
@@ -198,10 +217,13 @@ func probeGitMetadata(ctx context.Context, dir string) (isGit bool, currentBranc
 	return isGit, currentBranch, defaultBranch
 }
 
-func gitReadOnly(ctx context.Context, dir string, args ...string) (string, error) {
-	cmdArgs := append([]string{"-C", dir}, args...)
+func gitReadOnly(ctx context.Context, account RunAsAccount, dir string, args ...string) (string, error) {
+	cmdArgs := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", dir}, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...) //nolint:gosec // fixed git binary, validated dir, fixed args
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	env := supervisor.ChildEnv(account.Home, "")
+	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = env
+	configureGitProbeCmd(cmd, account)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = nil

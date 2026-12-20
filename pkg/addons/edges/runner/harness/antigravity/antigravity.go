@@ -284,7 +284,7 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 
 	releaseHostHome, lockErr := a.acquireHostHome(ctx)
 	if lockErr != nil {
-		return a.fallbackHostAuthState(sig)
+		return a.cachedOrIndeterminateHostAuthState(sig)
 	}
 	defer releaseHostHome()
 
@@ -331,6 +331,15 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 		return state
 	}
 	return a.fallbackHostAuthState(sig)
+}
+
+func (a *Adapter) cachedOrIndeterminateHostAuthState(sig string) string {
+	a.hostAuthMu.Lock()
+	defer a.hostAuthMu.Unlock()
+	if a.hostAuthCacheSig == sig {
+		return a.hostAuthCacheState
+	}
+	return ""
 }
 
 func (a *Adapter) fallbackHostAuthState(sig string) string {
@@ -389,10 +398,11 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 		return nil, err
 	}
 	if ctx.Err() == nil {
+		sigAfter := hostAuthFileSignature(a.cfg.Home)
 		a.hostAuthMu.Lock()
-		if a.hostAuthCacheState == hostAuthReady && hostAuthFileSignature(a.cfg.Home) == sig {
+		if a.hostAuthCacheState == hostAuthReady {
 			a.hostAuthCacheModels = harness.CloneModels(models)
-			a.hostAuthCacheModelsSig = sig
+			a.hostAuthCacheModelsSig = sigAfter
 			a.hostAuthCacheModelsAt = time.Now()
 		}
 		a.hostAuthMu.Unlock()

@@ -31,16 +31,22 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
+
+	authorizationv1 "k8s.io/api/authorization/v1"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	runnerclient "github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
+
+var edgeIdentifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // EdgeWorkspaces is what the workspace verb needs of engine.Adapter.
 type EdgeWorkspaces interface {
@@ -51,7 +57,7 @@ type EdgeWorkspaces interface {
 	DiscardSessionWorkspace(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) error
 	BrowseEdgeFolders(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, dirPath string) (runner.FolderBrowseResponse, error)
 	ListEdgeFolderBranches(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, folderID string) (runner.FolderBranchesResponse, error)
-	ListEdgeFolderWorkspaces(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, primaryFolderID string, additionalFolderIDs []string) (runner.FolderWorktreesResponse, error)
+	ListEdgeFolderWorkspaces(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, primaryFolderID string, additionalFolderIDs []string) (runner.FolderWorktreesResponse, error)
 }
 
 func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) {
@@ -84,6 +90,9 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 		q := r.URL.Query()
 		switch parts[1] {
 		case "browse":
+			if !s.mayAccessAgentEdge(w, r, c, &agent, "patch") {
+				return
+			}
 			res, err := s.opts.EdgeWorkspaces.BrowseEdgeFolders(r.Context(), c.Cluster, &agent, q.Get("path"))
 			if err != nil {
 				writeEdgeWorkspaceErr(w, err)
@@ -91,9 +100,12 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 			}
 			writeJSON(w, http.StatusOK, res)
 		case "branches":
+			if !s.mayAccessAgentEdge(w, r, c, &agent, "get") {
+				return
+			}
 			folderID := strings.TrimSpace(q.Get("folderId"))
-			if folderID == "" {
-				writeStatus(w, http.StatusBadRequest, "BadRequest", "folderId is required")
+			if folderID == "" || !edgeIdentifierPattern.MatchString(folderID) {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "folderId is required and must be a valid identifier")
 				return
 			}
 			res, err := s.opts.EdgeWorkspaces.ListEdgeFolderBranches(r.Context(), c.Cluster, &agent, folderID)
@@ -103,20 +115,29 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 			}
 			writeJSON(w, http.StatusOK, res)
 		case "worktrees":
+			if !s.mayAccessAgentEdge(w, r, c, &agent, "get") {
+				return
+			}
 			primaryID := strings.TrimSpace(q.Get("primaryFolderId"))
-			if primaryID == "" {
-				writeStatus(w, http.StatusBadRequest, "BadRequest", "primaryFolderId is required")
+			if primaryID == "" || !edgeIdentifierPattern.MatchString(primaryID) {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "primaryFolderId is required and must be a valid identifier")
 				return
 			}
 			var addIDs []string
 			if raw := strings.TrimSpace(q.Get("additionalFolderIds")); raw != "" {
 				for _, p := range strings.Split(raw, ",") {
 					if tp := strings.TrimSpace(p); tp != "" {
+						if !edgeIdentifierPattern.MatchString(tp) {
+							writeStatus(w, http.StatusBadRequest, "BadRequest", "invalid additionalFolderIds entry")
+							return
+						}
 						addIDs = append(addIDs, tp)
 					}
 				}
 			}
-			res, err := s.opts.EdgeWorkspaces.ListEdgeFolderWorkspaces(r.Context(), c.Cluster, &agent, primaryID, addIDs)
+			scope := assistant.Scope{Cluster: c.Cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+			viewer := assistant.Viewer{User: who.GetName(), Groups: who.GetGroups()}
+			res, err := s.opts.EdgeWorkspaces.ListEdgeFolderWorkspaces(r.Context(), scope, viewer, c.Cluster, &agent, primaryID, addIDs)
 			if err != nil {
 				writeEdgeWorkspaceErr(w, err)
 				return
@@ -180,11 +201,50 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 	}
 }
 
+func (s *Server) mayAccessAgentEdge(w http.ResponseWriter, r *http.Request, c *call, agent *agentsv1alpha1.Agent, verb string) bool {
+	if s.opts.Reviewer == nil {
+		return true
+	}
+	if agent == nil || agent.Spec.Runtime.Harness == nil {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", "agent is not a harness agent")
+		return false
+	}
+	who, ok := virtualworkspace.CallerFrom(r.Context())
+	if !ok {
+		writeStatus(w, http.StatusUnauthorized, "Unauthorized", "the caller is not known")
+		return false
+	}
+	resource := "linuxservers"
+	if agent.Spec.Runtime.Harness.EdgeRef.Kind == "MacOSServer" {
+		resource = "macosservers"
+	}
+	allowed, err := s.opts.Reviewer.Allowed(r.Context(), c.Cluster, who, authorizationv1.ResourceAttributes{
+		Group:    edgesv1alpha1.GroupName,
+		Version:  edgesv1alpha1.Version,
+		Resource: resource,
+		Verb:     verb,
+		Name:     agent.Spec.Runtime.Harness.EdgeRef.Name,
+	})
+	if err != nil {
+		writeStatus(w, http.StatusServiceUnavailable, "Unavailable", "could not ask kcp about the caller")
+		return false
+	}
+	if !allowed {
+		writeStatus(w, http.StatusForbidden, "Forbidden", "you do not have permission to access this edge resource")
+		return false
+	}
+	return true
+}
+
 func writeEdgeWorkspaceErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, assistantstore.ErrNotFound):
 		writeStatus(w, http.StatusNotFound, "NotFound", err.Error())
-	case errors.Is(err, engine.ErrWorkspaceNotBound), errors.Is(err, engine.ErrWorkspaceDirectMode), errors.Is(err, engine.ErrWorkspaceExternal):
+	case errors.Is(err, engine.ErrWorkspaceForbidden):
+		writeStatus(w, http.StatusForbidden, "Forbidden", err.Error())
+	case errors.Is(err, engine.ErrWorkspaceBusy):
+		writeStatus(w, http.StatusConflict, "Conflict", err.Error())
+	case errors.Is(err, engine.ErrWorkspaceNotBound), errors.Is(err, engine.ErrWorkspaceDirectMode), errors.Is(err, engine.ErrWorkspaceExternal), errors.Is(err, engine.ErrWorkspaceInvalid):
 		writeStatus(w, http.StatusBadRequest, "BadRequest", err.Error())
 	default:
 		var httpErr *runnerclient.HTTPError
@@ -197,6 +257,9 @@ func writeEdgeWorkspaceErr(w http.ResponseWriter, err error) {
 				}
 			case http.StatusNotFound:
 				writeStatus(w, http.StatusNotFound, "NotFound", httpErr.Error())
+				return
+			case http.StatusConflict:
+				writeStatus(w, http.StatusConflict, "Conflict", httpErr.Error())
 				return
 			case http.StatusBadRequest:
 				writeStatus(w, http.StatusBadRequest, "BadRequest", httpErr.Error())
@@ -211,6 +274,9 @@ func writeEdgeWorkspaceErr(w http.ResponseWriter, err error) {
 				return
 			case runner.ErrorForbidden:
 				writeStatus(w, http.StatusForbidden, "Forbidden", protoErr.Message)
+				return
+			case runner.ErrorBusy:
+				writeStatus(w, http.StatusConflict, "Conflict", protoErr.Message)
 				return
 			case runner.ErrorInvalidRequest:
 				writeStatus(w, http.StatusBadRequest, "BadRequest", protoErr.Message)

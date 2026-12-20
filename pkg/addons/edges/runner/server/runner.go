@@ -27,6 +27,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -100,6 +101,7 @@ type Runner struct {
 	closeDone          chan struct{}
 	closeErr           error
 	shutdown           map[string]struct{}
+	deletingWorkspaces map[string]struct{}
 	capabilities       runner.Capabilities
 	hostAuthCtx        context.Context
 	hostAuthCancel     context.CancelFunc
@@ -349,16 +351,21 @@ func (r *Runner) refreshHostAuth() {
 	var modelsErr error
 	hasModels := false
 	if state == "ready" {
-		if cat, ok := r.adapter.(harness.ModelCatalogProber); ok {
-			models, modelsErr = cat.ProbeModels(ctx)
-			hasModels = true
+		r.mu.Lock()
+		busy := r.closed || r.hasActiveHostAuthRunLocked()
+		r.mu.Unlock()
+		if !busy {
+			if cat, ok := r.adapter.(harness.ModelCatalogProber); ok {
+				models, modelsErr = cat.ProbeModels(ctx)
+				hasModels = true
+			}
 		}
 	}
 	cancel()
 
 	r.mu.Lock()
 	r.hostAuthRefreshing = false
-	if !r.closed && state != "" && len(r.capabilities.Harnesses) == 1 &&
+	if !r.closed && !r.hasActiveHostAuthRunLocked() && state != "" && len(r.capabilities.Harnesses) == 1 &&
 		r.capabilities.Harnesses[0].HostAuth != "" && r.capabilities.Harnesses[0].HostAuth != "disabled" {
 		r.capabilities.Harnesses[0].HostAuth = state
 		switch {
@@ -560,8 +567,16 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		folderWorkspace *runner.FolderWorkspaceReceipt
 	)
 	if request.FolderWorkspace != nil {
-		if key := strings.TrimSpace(request.FolderWorkspace.ReuseWorkspaceKey); key != "" && r.isWorkspaceBusyLocked(key) {
-			err = protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently busy with an active attempt", key), nil)
+		wsKey := strings.TrimSpace(request.FolderWorkspace.ReuseWorkspaceKey)
+		if wsKey == "" {
+			wsKey = strings.TrimSpace(request.FolderWorkspace.WorkspaceKey)
+		}
+		if wsKey == "" {
+			wsKey = request.TaskID
+		}
+		_, deleting := r.deletingWorkspaces[wsKey]
+		if wsKey != "" && (r.isWorkspaceBusyLocked(wsKey) || deleting) {
+			err = protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently busy with an active attempt or deletion", wsKey), nil)
 		} else {
 			folderWorkspace, err = prepareFolderWorkspace(ctx, r.cfg, request)
 			if err == nil && folderWorkspace != nil {
@@ -2341,6 +2356,8 @@ func cloneStartRequest(request runner.StartRequest) runner.StartRequest {
 	if request.FolderWorkspace != nil {
 		fw := *request.FolderWorkspace
 		fw.AdditionalFolderIDs = append([]string(nil), fw.AdditionalFolderIDs...)
+		fw.BaseRefs = maps.Clone(fw.BaseRefs)
+		fw.ExternalWorktreePaths = maps.Clone(fw.ExternalWorktreePaths)
 		request.FolderWorkspace = &fw
 	}
 	return request

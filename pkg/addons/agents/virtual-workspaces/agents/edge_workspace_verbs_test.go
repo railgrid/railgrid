@@ -84,7 +84,7 @@ func (f *fakeEdgeWorkspaces) ListEdgeFolderBranches(context.Context, string, *ag
 	return f.branchesRes, f.branchesErr
 }
 
-func (f *fakeEdgeWorkspaces) ListEdgeFolderWorkspaces(context.Context, string, *agentsv1alpha1.Agent, string, []string) (runner.FolderWorktreesResponse, error) {
+func (f *fakeEdgeWorkspaces) ListEdgeFolderWorkspaces(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string, []string) (runner.FolderWorktreesResponse, error) {
 	return f.worktreesRes, f.worktreesErr
 }
 
