@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import chatSource from './views/AgentChat.vue?raw'
 import {
   createDefaultAgentWorkbenchState,
   isEdgeWorkspaceTab,
@@ -126,5 +127,14 @@ describe('edge workspace workbench tab', () => {
       worktreeLabel: 'old',
     })
     expect(stripped).toEqual({ primaryFolderId: 'railgrid', mode: 'worktree' })
+  })
+
+  it('declares harnessBacked before edgeFolderCatalog and its immediate watcher in AgentChat.vue', () => {
+    const harnessIdx = chatSource.indexOf('const harnessBacked = computed(')
+    const catalogIdx = chatSource.indexOf('const edgeFolderCatalog = computed(')
+    const watchIdx = chatSource.indexOf('edgeWorkspaceInitializedKey.value = key')
+    expect(harnessIdx).toBeGreaterThan(-1)
+    expect(catalogIdx).toBeGreaterThan(harnessIdx)
+    expect(watchIdx).toBeGreaterThan(catalogIdx)
   })
 })
