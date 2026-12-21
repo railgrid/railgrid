@@ -62,6 +62,65 @@ describe('projectAffinity', () => {
     })).toBeNull()
   })
 
+  it('normalizes ACP harness-prefixed apps__* tool calls and wrapped arguments while rejecting schema file reads', () => {
+    // Claude Code: "platform: apps__create_project" with empty args
+    expect(extractProjectFromToolItem({
+      type: 'tool_call',
+      status: 'completed',
+      content: JSON.stringify({ displayName: 'Pomodoro Timer', name: 'pomodoro-timer' }),
+      data: { name: 'platform: apps__create_project', arguments: '{}' },
+    })).toEqual({ project: 'pomodoro-timer', mutated: true, created: true })
+
+    // Codex: nested .arguments wrapper
+    expect(extractProjectFromToolItem({
+      type: 'tool_call',
+      status: 'completed',
+      content: '',
+      data: {
+        name: 'platform: apps__write_file',
+        arguments: JSON.stringify({
+          server: 'platform',
+          tool: 'apps__write_file',
+          arguments: { project: 'tip-calculator', path: 'src/main.js' },
+        }),
+      },
+    })).toEqual({ project: 'tip-calculator', mutated: true, created: false })
+
+    // Antigravity: "MCP Tool apps__*" with nested .Arguments wrapper
+    expect(extractProjectFromToolItem({
+      type: 'tool_call',
+      status: 'completed',
+      content: '',
+      data: {
+        name: 'MCP Tool apps__get_project',
+        arguments: JSON.stringify({
+          ServerName: 'platform',
+          ToolName: 'apps__get_project',
+          Arguments: { project: 'unit-converter' },
+        }),
+      },
+    })).toEqual({ project: 'unit-converter', mutated: false, created: false })
+
+    // mcp__platform__apps__* prefix
+    expect(extractProjectFromToolItem({
+      type: 'tool_call',
+      status: 'completed',
+      content: JSON.stringify({ name: 'notes-app' }),
+      data: { name: 'mcp__platform__apps__create_project', arguments: '{}' },
+    })).toEqual({ project: 'notes-app', mutated: true, created: true })
+
+    // Antigravity schema file read must NOT match
+    expect(extractProjectFromToolItem({
+      type: 'tool_call',
+      status: 'completed',
+      content: JSON.stringify({ name: 'apps__create_project' }),
+      data: {
+        name: 'File ../../../../antigravity-home/.gemini/antigravity-cli/mcp/platform/apps__create_project.json',
+        arguments: JSON.stringify({ Path: '/tmp/apps__create_project.json' }),
+      },
+    })).toBeNull()
+  })
+
   it('recovers project affinity from pageContext chips when settings is absent', () => {
     expect(extractProjectFromPageContext([
       {
