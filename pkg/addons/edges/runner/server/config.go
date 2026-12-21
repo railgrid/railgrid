@@ -114,15 +114,15 @@ type Config struct {
 	// default 30 days. MaxRetainedAttempts caps the finished-or-parked
 	// attempts kept at once, oldest dropped first; default 200. See
 	// retention.go.
-	AttemptRetentionHours       int                         `json:"attemptRetentionHours,omitempty"`
-	ParkedAttemptRetentionHours int                         `json:"parkedAttemptRetentionHours,omitempty"`
-	MaxRetainedAttempts         int                         `json:"maxRetainedAttempts,omitempty"`
+	AttemptRetentionHours       int `json:"attemptRetentionHours,omitempty"`
+	ParkedAttemptRetentionHours int `json:"parkedAttemptRetentionHours,omitempty"`
+	MaxRetainedAttempts         int `json:"maxRetainedAttempts,omitempty"`
 	// EnrolledFolders lists local host folders or git repositories validated
 	// by the edge agent. Only folders listed here may be opened via
 	// StartRequest.FolderWorkspace.
 	EnrolledFolders []EnrolledFolder            `json:"enrolledFolders,omitempty"`
 	Repositories    map[string]RepositoryConfig `json:"repositories,omitempty"`
-	Resources          map[string]ResourceConfig   `json:"resources,omitempty"`
+	Resources       map[string]ResourceConfig   `json:"resources,omitempty"`
 }
 
 // EnrolledFolder is one host-validated local directory or git repository

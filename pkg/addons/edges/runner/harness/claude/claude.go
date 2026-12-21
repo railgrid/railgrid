@@ -151,8 +151,8 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
-	hostHomeLockOnce sync.Once
-	hostHomeLock     *acp.HostHomeLock
+	hostHomeLockOnce       sync.Once
+	hostHomeLock           *acp.HostHomeLock
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string

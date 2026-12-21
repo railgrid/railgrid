@@ -503,14 +503,14 @@ type StartRequest struct {
 	// the ticket's title or "Address review on #7". It is the coordinator's
 	// to choose and the coordinator's to verify downstream — nothing the model
 	// wrote reaches git metadata. Empty keeps the canonical message.
-	CommitMessage string                   `json:"commitMessage,omitempty"`
-	Limits        ExecutionLimits          `json:"limits,omitempty"`
-	Verification  VerificationRequirements `json:"verification,omitempty"`
-	Resources     []ResourceRequest        `json:"resources,omitempty"`
-	Artifacts     []ArtifactSpec           `json:"artifacts,omitempty"`
-	InputFiles      []InputFile             `json:"inputFiles,omitempty"`
-	Repository      *RepositorySource       `json:"repository,omitempty"`
-	FolderWorkspace *FolderWorkspaceRequest `json:"folderWorkspace,omitempty"`
+	CommitMessage   string                   `json:"commitMessage,omitempty"`
+	Limits          ExecutionLimits          `json:"limits,omitempty"`
+	Verification    VerificationRequirements `json:"verification,omitempty"`
+	Resources       []ResourceRequest        `json:"resources,omitempty"`
+	Artifacts       []ArtifactSpec           `json:"artifacts,omitempty"`
+	InputFiles      []InputFile              `json:"inputFiles,omitempty"`
+	Repository      *RepositorySource        `json:"repository,omitempty"`
+	FolderWorkspace *FolderWorkspaceRequest  `json:"folderWorkspace,omitempty"`
 }
 
 // CancelRequest requests cancellation of an active attempt.
@@ -628,17 +628,17 @@ type Artifact struct {
 
 // Receipt is the durable view of an attempt returned by start and inspect.
 type Receipt struct {
-	ProtocolVersion string         `json:"protocolVersion"`
-	TaskID          string         `json:"taskID"`
-	AttemptID       string         `json:"attemptID"`
-	AttemptEpoch    uint64         `json:"attemptEpoch"`
-	Phase           Phase          `json:"phase"`
-	SessionID       string         `json:"sessionID,omitempty"`
+	ProtocolVersion string                  `json:"protocolVersion"`
+	TaskID          string                  `json:"taskID"`
+	AttemptID       string                  `json:"attemptID"`
+	AttemptEpoch    uint64                  `json:"attemptEpoch"`
+	Phase           Phase                   `json:"phase"`
+	SessionID       string                  `json:"sessionID,omitempty"`
 	Workdir         string                  `json:"workdir,omitempty"`
 	FolderWorkspace *FolderWorkspaceReceipt `json:"folderWorkspace,omitempty"`
 	Cursor          uint64                  `json:"cursor"`
-	Blocker         string         `json:"blocker,omitempty"`
-	Clarification   *Clarification `json:"clarification,omitempty"`
+	Blocker         string                  `json:"blocker,omitempty"`
+	Clarification   *Clarification          `json:"clarification,omitempty"`
 	// Permission is set when the attempt is parked on a permission prompt
 	// rather than on a question. At most one of Clarification and Permission is
 	// ever set: they are answered differently and a caller has to know which.

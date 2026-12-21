@@ -354,7 +354,7 @@ func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.
 				writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("invalid additional folder ID %q", part), nil))
 				return
 			}
-					additionalIDs = append(additionalIDs, part)
+			additionalIDs = append(additionalIDs, part)
 			if len(additionalIDs) > maxAdditionalFolders {
 				writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("additionalFolderIds exceeds maximum of %d", maxAdditionalFolders), nil))
 				return

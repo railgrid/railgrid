@@ -93,21 +93,21 @@ type Runner struct {
 	// permissions holds each live attempt's permission gate, by attempt ID.
 	// Like credentials it is in-process only: it is the waiting state of a
 	// running child, and a restart takes the child with it.
-	permissions        map[string]*permissionGate
-	steers             map[string]*steerGate
-	wg                 sync.WaitGroup
-	listener           net.Listener
-	closed             bool
-	closeDone          chan struct{}
-	closeErr           error
+	permissions         map[string]*permissionGate
+	steers              map[string]*steerGate
+	wg                  sync.WaitGroup
+	listener            net.Listener
+	closed              bool
+	closeDone           chan struct{}
+	closeErr            error
 	shutdown            map[string]struct{}
 	deletingWorkspaces  map[string]struct{}
 	preparingWorkspaces map[string]struct{}
 	preparingAttempts   map[string]struct{}
-	capabilities       runner.Capabilities
-	hostAuthCtx        context.Context
-	hostAuthCancel     context.CancelFunc
-	hostAuthRefreshing bool
+	capabilities        runner.Capabilities
+	hostAuthCtx         context.Context
+	hostAuthCancel      context.CancelFunc
+	hostAuthRefreshing  bool
 	// lastPurge paces the retention sweep (retention.go).
 	lastPurge time.Time
 }

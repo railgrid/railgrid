@@ -186,9 +186,9 @@ type Launch struct {
 	Workdir         string   `json:"workdir"`
 	AdditionalDirs  []string `json:"additionalDirs,omitempty"`
 	SessionID       string   `json:"sessionID,omitempty"`
-	Instructions    string `json:"instructions"`
-	Model           string `json:"model,omitempty"`
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+	Instructions    string   `json:"instructions"`
+	Model           string   `json:"model,omitempty"`
+	ReasoningEffort string   `json:"reasoningEffort,omitempty"`
 	// Credential is the identity this turn runs as. It is never serialized.
 	Credential Credential `json:"-"`
 	// InputFiles are the selected files staged for this attempt. The adapter
