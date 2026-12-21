@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/klog/v2"
+
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 )
@@ -61,6 +63,8 @@ func (a *Adapter) syncSessionProjects(ctx context.Context, session assistant.Ses
 	}
 	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	unlock := a.lockSessionProject(session.Scope.Cluster, session.ID)
+	defer unlock()
 	current, err := a.engine.Session(syncCtx, session.Scope, system("system"), session.ID)
 	if err != nil || current.ItemSeq <= 0 {
 		return
@@ -76,9 +80,37 @@ func (a *Adapter) syncSessionProjects(ctx context.Context, session assistant.Ses
 	if !changed {
 		return
 	}
-	_, _ = a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
+	if _, err := a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
 		Settings: nextRaw,
-	})
+	}); err != nil {
+		klog.FromContext(syncCtx).V(4).Info("Failed to sync session project settings", "cluster", current.Scope.Cluster, "sessionID", current.ID, "err", err)
+	}
+}
+
+func (a *Adapter) lockSessionProject(cluster, sessionID string) func() {
+	key := cluster + "\x00" + sessionID
+	a.projectLockMu.Lock()
+	if a.projectLocks == nil {
+		a.projectLocks = map[string]*sessionProjectLock{}
+	}
+	entry := a.projectLocks[key]
+	if entry == nil {
+		entry = &sessionProjectLock{}
+		a.projectLocks[key] = entry
+	}
+	entry.refs++
+	a.projectLockMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		a.projectLockMu.Lock()
+		entry.refs--
+		if entry.refs == 0 && a.projectLocks[key] == entry {
+			delete(a.projectLocks, key)
+		}
+		a.projectLockMu.Unlock()
+	}
 }
 
 func (a *Adapter) turnProjectSignals(ctx context.Context, cluster, sessionID, turnID string, itemSeq int64) ([]toolProjectSignal, error) {
@@ -145,6 +177,8 @@ func (a *Adapter) RecordHarnessProjectToolCall(ctx context.Context, scope assist
 	}
 	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	unlock := a.lockSessionProject(scope.Cluster, turn.SessionID)
+	defer unlock()
 	current, err := a.engine.Session(syncCtx, scope, system("system"), turn.SessionID)
 	if err != nil {
 		return
@@ -156,9 +190,11 @@ func (a *Adapter) RecordHarnessProjectToolCall(ctx context.Context, scope assist
 	if !changed {
 		return
 	}
-	_, _ = a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
+	if _, err := a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
 		Settings: nextRaw,
-	})
+	}); err != nil {
+		klog.FromContext(syncCtx).V(4).Info("Failed to record harness project tool call", "cluster", current.Scope.Cluster, "sessionID", current.ID, "tool", toolName, "err", err)
+	}
 }
 
 func appsToolShortName(rawName string) (string, bool) {
@@ -180,8 +216,8 @@ func appsToolShortName(rawName string) (string, bool) {
 }
 
 func unwrapToolArguments(obj map[string]any) map[string]any {
-	if obj == nil || projectNameFromMap(obj) != "" {
-		return obj
+	if obj == nil {
+		return nil
 	}
 	for _, key := range []string{"arguments", "Arguments"} {
 		if nested, ok := obj[key]; ok {

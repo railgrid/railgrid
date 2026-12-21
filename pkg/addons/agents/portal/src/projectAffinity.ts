@@ -364,7 +364,7 @@ function appsToolShortName(rawName: string): string | null {
 }
 
 function unwrapToolArguments(obj: Record<string, unknown> | null): Record<string, unknown> | null {
-  if (!obj || projectNameFromRecord(obj)) return obj
+  if (!obj) return null
   for (const key of ['arguments', 'Arguments']) {
     const nested = tryParseJSON(obj[key])
     if (nested) return nested

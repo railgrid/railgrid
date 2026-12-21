@@ -162,7 +162,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		if a.addons != nil {
 			hasApps, addonInstructions = a.addons.instructions(ctx, cluster, true, func(context.Context) (string, error) { return token, nil }, skipGroups...)
 		}
-		includeApps := hasApps && !hasLocalWorkspace
+		includeApps := hasApps && !hasLocalWorkspace && tp.Agent.Spec.EffectiveWorkspaceAccess() == agentsv1alpha1.WorkspaceAccessWrite
 		system = append(system, harnessWorkspacePrompt(chat(turn.Trigger), includeApps))
 		system = append(system, addonInstructions...)
 	}

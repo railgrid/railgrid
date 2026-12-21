@@ -535,6 +535,70 @@ func TestHarnessPlanForwardsAddonInstructionsAndAppsPlatformPrompt(t *testing.T)
 			t.Errorf("no-WS plan.System should not contain %q:\n%s", forbid, joinedNoWS)
 		}
 	}
+
+	// 5. With WorkspaceAccessRead: omit apps__* creation steering while keeping MCP instructions.
+	agentRead := agent.DeepCopy()
+	agentRead.Spec.WorkspacePermissions = agentsv1alpha1.WorkspaceAccessRead
+	tpRead := *tp
+	tpRead.Agent = agentRead
+	planRead, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, &tpRead, tc)
+	if err != nil {
+		t.Fatalf("harnessPlan (read-only): %v", err)
+	}
+	joinedRead := strings.Join(planRead.System, "\n\n")
+	if strings.Contains(joinedRead, "Railgrid is the target platform") || strings.Contains(joinedRead, "apps__*") {
+		t.Errorf("read-only plan.System should not steer project creation:\n%s", joinedRead)
+	}
+	if !strings.Contains(joinedRead, "Instructions of the apps tools:\nUse apps tools to build Railgrid projects.") {
+		t.Errorf("read-only plan.System should still forward reachable MCP instructions:\n%s", joinedRead)
+	}
+
+	// 6. Unreachable apps/mcp: sets hasApps=false (no apps__* steering) and negative-caches the failure.
+	var failCalls atomic.Int32
+	failMux := http.NewServeMux()
+	failMux.HandleFunc(base+"/apis/apis.kcp.io/v1alpha2/apibindings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"agents"},"spec":{"reference":{"export":{"name":"` + agentsv1alpha1.APIExportName + `"}}},"status":{"phase":"Bound","boundResources":[{"group":"` + appsv1alpha1.GroupName + `","resource":"mcp"}]}}]}`))
+	})
+	failMux.HandleFunc(base+"/apis/"+appsv1alpha1.GroupName, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
+	})
+	failMux.HandleFunc(base+"/apis/"+appsv1alpha1.GroupName+"/v1alpha1/mcp", func(w http.ResponseWriter, _ *http.Request) {
+		failCalls.Add(1)
+		http.Error(w, "boom", http.StatusInternalServerError)
+	})
+	failKCP := httptest.NewServer(failMux)
+	t.Cleanup(failKCP.Close)
+	failAdapter, err := New(Options{
+		Hooks:          &Hooks{Clusters: fakes.Manager{C: c}, Identities: allowAllIdentities{}, Store: storememory.New()},
+		Store:          assistantmemory.New(),
+		KCP:            &rest.Config{Host: failKCP.URL + "/clusters/root"},
+		HubExternalURL: "https://hub.example.test",
+		Runtimes:       map[string]runtime.Runtime{harnessruntime.Name: modelruntime.New(modelruntime.Options{})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(failAdapter.Close)
+
+	failPlan1, err := failAdapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, tp, tc)
+	if err != nil {
+		t.Fatalf("harnessPlan (fail1): %v", err)
+	}
+	if strings.Contains(strings.Join(failPlan1.System, "\n\n"), "Railgrid is the target platform") {
+		t.Errorf("unreachable apps/mcp should not include apps platform steering")
+	}
+	afterFirstFail := failCalls.Load()
+	if afterFirstFail == 0 {
+		t.Fatalf("expected failing apps/mcp endpoint to be called once")
+	}
+	if _, err := failAdapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, tp, tc); err != nil {
+		t.Fatalf("harnessPlan (fail2): %v", err)
+	}
+	if failCalls.Load() != afterFirstFail {
+		t.Errorf("expected negative fail cache hit: calls=%d, want %d", failCalls.Load(), afterFirstFail)
+	}
 }
 
 func toolNames(list []tools.Tool) []string {

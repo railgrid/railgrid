@@ -65,6 +65,7 @@ const (
 	addonBindingsTTL         = 15 * time.Second
 	addonVersionsTTL         = 2 * time.Minute
 	addonInstructionsTTL     = 2 * time.Minute
+	addonInstructionsFailTTL = 15 * time.Second
 	addonInstructionsTimeout = 10 * time.Second
 	addonSkillsTTL           = 60 * time.Second
 	addonSkillsFailTTL       = 15 * time.Second
@@ -169,10 +170,15 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bo
 	return out
 }
 
-// instructions returns whether apps.ai.railgrid.ai is bound (and not skipped)
-// and the cached MCP initialize instructions of all non-skipped bound add-ons,
-// in deterministic binding order. Errors are logged at V(4) and ignored so
-// instruction discovery never blocks a turn.
+type cachedAddonInstructions struct {
+	lines     []string
+	reachable bool
+}
+
+// instructions returns whether apps.ai.railgrid.ai is bound, not skipped, and
+// reachable with the agent's token, plus the cached MCP initialize instructions
+// of all non-skipped bound add-ons in deterministic binding order. Errors are
+// logged at V(4) and cached briefly so instruction discovery never stalls turns.
 func (d *addonEndpoints) instructions(ctx context.Context, cluster string, granted bool, token func(context.Context) (string, error), skipGroups ...string) (hasApps bool, lines []string) {
 	bearer, err := token(ctx)
 	if err != nil {
@@ -189,15 +195,13 @@ func (d *addonEndpoints) instructions(ctx context.Context, cluster string, grant
 		if slices.Contains(skipGroups, b.group) {
 			continue
 		}
-		if b.group == appsv1alpha1.GroupName {
-			hasApps = true
-		}
 		active = append(active, b)
 	}
 	if len(active) == 0 {
-		return hasApps, nil
+		return false, nil
 	}
 	perBinding := make([][]string, len(active))
+	perReachable := make([]bool, len(active))
 	var wg sync.WaitGroup
 	for i, b := range active {
 		wg.Add(1)
@@ -211,7 +215,9 @@ func (d *addonEndpoints) instructions(ctx context.Context, cluster string, grant
 			cacheKey := cluster + "\x00" + b.group + "\x00" + version + "\x00" + tokenCacheKey(bearer)
 			if d.instructionsCache != nil {
 				if cached, ok := d.instructionsCache.Get(cacheKey); ok {
-					perBinding[idx] = append([]string(nil), cached.([]string)...)
+					entry := cached.(cachedAddonInstructions)
+					perBinding[idx] = append([]string(nil), entry.lines...)
+					perReachable[idx] = entry.reachable
 					return
 				}
 			}
@@ -230,18 +236,28 @@ func (d *addonEndpoints) instructions(ctx context.Context, cluster string, grant
 			}
 			if err != nil {
 				klog.FromContext(ctx).V(4).Info("Skipping add-on MCP instructions: open error", "cluster", cluster, "addon", b.prefix, "group", b.group, "err", err)
+				if d.instructionsCache != nil && ctx.Err() == nil {
+					d.instructionsCache.Add(cacheKey, cachedAddonInstructions{reachable: false}, addonInstructionsFailTTL)
+				}
 				return
 			}
 			copied := append([]string(nil), set.Instructions...)
 			perBinding[idx] = copied
+			perReachable[idx] = true
 			if d.instructionsCache != nil && ctx.Err() == nil {
-				d.instructionsCache.Add(cacheKey, append([]string(nil), copied...), addonInstructionsTTL)
+				d.instructionsCache.Add(cacheKey, cachedAddonInstructions{
+					lines:     append([]string(nil), copied...),
+					reachable: true,
+				}, addonInstructionsTTL)
 			}
 		}(i, b)
 	}
 	wg.Wait()
-	for _, entry := range perBinding {
-		lines = append(lines, entry...)
+	for i, b := range active {
+		if b.group == appsv1alpha1.GroupName && perReachable[i] {
+			hasApps = true
+		}
+		lines = append(lines, perBinding[i]...)
 	}
 	return hasApps, lines
 }
