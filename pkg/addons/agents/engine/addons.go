@@ -28,10 +28,12 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/rest"
+	"k8s.io/klog/v2"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
@@ -59,11 +61,13 @@ import (
 
 const (
 	// mcpResource is the name of an add-on's MCP endpoint resource.
-	mcpResource        = "mcp"
-	addonBindingsTTL   = 15 * time.Second
-	addonVersionsTTL   = 2 * time.Minute
-	addonSkillsTTL     = 60 * time.Second
-	addonSkillsFailTTL = 15 * time.Second
+	mcpResource              = "mcp"
+	addonBindingsTTL         = 15 * time.Second
+	addonVersionsTTL         = 2 * time.Minute
+	addonInstructionsTTL     = 2 * time.Minute
+	addonInstructionsTimeout = 10 * time.Second
+	addonSkillsTTL           = 60 * time.Second
+	addonSkillsFailTTL       = 15 * time.Second
 )
 
 // addonEndpoints reaches kcp anonymously, trusting it as the add-on does;
@@ -73,9 +77,10 @@ type addonEndpoints struct {
 	client *http.Client
 	// anonymous is the add-on's kcp config without its credential.
 	anonymous     *rest.Config
-	bindingsCache *utilcache.LRUExpireCache
-	versionsCache *utilcache.LRUExpireCache
-	skillsCache   *utilcache.LRUExpireCache
+	bindingsCache     *utilcache.LRUExpireCache
+	versionsCache     *utilcache.LRUExpireCache
+	instructionsCache *utilcache.LRUExpireCache
+	skillsCache       *utilcache.LRUExpireCache
 }
 
 func tokenCacheKey(bearer string) string {
@@ -103,9 +108,10 @@ func newAddonEndpoints(config *rest.Config) (*addonEndpoints, error) {
 		base:          base,
 		client:        &http.Client{Transport: transport, Timeout: 60 * time.Second},
 		anonymous:     anonymous,
-		bindingsCache: utilcache.NewLRUExpireCache(512),
-		versionsCache: utilcache.NewLRUExpireCache(1024),
-		skillsCache:   utilcache.NewLRUExpireCache(512),
+		bindingsCache:     utilcache.NewLRUExpireCache(512),
+		versionsCache:     utilcache.NewLRUExpireCache(1024),
+		instructionsCache: utilcache.NewLRUExpireCache(512),
+		skillsCache:       utilcache.NewLRUExpireCache(512),
 	}, nil
 }
 
@@ -161,6 +167,83 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bo
 		})
 	}
 	return out
+}
+
+// instructions returns whether apps.ai.railgrid.ai is bound (and not skipped)
+// and the cached MCP initialize instructions of all non-skipped bound add-ons,
+// in deterministic binding order. Errors are logged at V(4) and ignored so
+// instruction discovery never blocks a turn.
+func (d *addonEndpoints) instructions(ctx context.Context, cluster string, granted bool, token func(context.Context) (string, error), skipGroups ...string) (hasApps bool, lines []string) {
+	bearer, err := token(ctx)
+	if err != nil {
+		klog.FromContext(ctx).V(4).Info("Skipping add-on MCP instructions: token error", "cluster", cluster, "err", err)
+		return false, nil
+	}
+	bindings, err := d.bindings(ctx, cluster, bearer)
+	if err != nil {
+		klog.FromContext(ctx).V(4).Info("Skipping add-on MCP instructions: bindings error", "cluster", cluster, "err", err)
+		return false, nil
+	}
+	var active []boundAddon
+	for _, b := range bindings {
+		if slices.Contains(skipGroups, b.group) {
+			continue
+		}
+		if b.group == appsv1alpha1.GroupName {
+			hasApps = true
+		}
+		active = append(active, b)
+	}
+	if len(active) == 0 {
+		return hasApps, nil
+	}
+	perBinding := make([][]string, len(active))
+	var wg sync.WaitGroup
+	for i, b := range active {
+		wg.Add(1)
+		go func(idx int, b boundAddon) {
+			defer wg.Done()
+			version, err := d.version(ctx, cluster, b.group, bearer)
+			if err != nil {
+				klog.FromContext(ctx).V(4).Info("Skipping add-on MCP instructions: version error", "cluster", cluster, "addon", b.prefix, "group", b.group, "err", err)
+				return
+			}
+			cacheKey := cluster + "\x00" + b.group + "\x00" + version + "\x00" + tokenCacheKey(bearer)
+			if d.instructionsCache != nil {
+				if cached, ok := d.instructionsCache.Get(cacheKey); ok {
+					perBinding[idx] = append([]string(nil), cached.([]string)...)
+					return
+				}
+			}
+			fetchCtx, cancel := context.WithTimeout(ctx, addonInstructionsTimeout)
+			defer cancel()
+			set, err := (tools.MCP{
+				Prefix:          b.prefix,
+				Endpoint:        tools.WorkspaceMCPEndpoint(d.base.String(), cluster, b.group, version),
+				Token:           func(context.Context) (string, error) { return bearer, nil },
+				HTTPClient:      d.client,
+				ForbiddenIsNone: !granted,
+				NoRoots:         true,
+			}).Open(fetchCtx, tools.TurnInfo{})
+			if set.Close != nil {
+				_ = set.Close()
+			}
+			if err != nil {
+				klog.FromContext(ctx).V(4).Info("Skipping add-on MCP instructions: open error", "cluster", cluster, "addon", b.prefix, "group", b.group, "err", err)
+				return
+			}
+			copied := append([]string(nil), set.Instructions...)
+			perBinding[idx] = copied
+			if d.instructionsCache != nil && ctx.Err() == nil {
+				d.instructionsCache.Add(cacheKey, append([]string(nil), copied...), addonInstructionsTTL)
+			}
+		}(i, b)
+	}
+	wg.Wait()
+	for _, entry := range perBinding {
+		lines = append(lines, entry...)
+	}
+	return hasApps, lines
 }
 
 // boundAddon is one MCP endpoint of a bound add-on in the workspace.
