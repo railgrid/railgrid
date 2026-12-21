@@ -376,7 +376,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
       && cluster.value === clusterName
       && available.value
 
-    const readEdgeKind = async (resource: 'linuxservers' | 'macosservers', kind: string): Promise<WorkspaceEdgeItem[]> => {
+    const readEdgeKind = async (resource: 'linuxservers' | 'macosservers' | 'windowsservers', kind: string): Promise<WorkspaceEdgeItem[]> => {
       try {
         const res = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/edges.railgrid.ai/v1alpha1/${resource}`)
         if (!res.ok) return []
@@ -397,6 +397,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
           Promise.all([
             readEdgeKind('linuxservers', 'LinuxServer'),
             readEdgeKind('macosservers', 'MacOSServer'),
+            readEdgeKind('windowsservers', 'WindowsServer'),
           ]),
         ])
         if (!isCurrent()) return

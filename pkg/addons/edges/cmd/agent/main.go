@@ -14,9 +14,9 @@
 //
 // The credential is the edge's own, read from its agent-credential verb (the
 // console puts it in the command). It says where kcp is and which edge this
-// is, a Kubernetes cluster, a Linux server or a Mac, and works for as long as
-// the edge exists. The same binary serves all three; on a Mac it is built for
-// darwin and runs as the user whose harnesses it offers.
+// is, a Kubernetes cluster, a Linux server, a Mac, or a Windows host, and works
+// for as long as the edge exists. The same binary serves all four; on macOS
+// and Windows it runs as the user whose harnesses it offers.
 //
 //	railgrid-agent runner --harness claude --config ... --state-dir ...
 //
@@ -81,7 +81,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := agent.Run(ctx, opts); err != nil {
+	if err := runWithServiceSupport(ctx, opts); err != nil {
 		fmt.Fprintf(os.Stderr, "railgrid-agent: %v\n", err)
 		stop()
 		os.Exit(1)

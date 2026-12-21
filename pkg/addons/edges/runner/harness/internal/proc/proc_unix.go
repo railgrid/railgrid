@@ -30,6 +30,9 @@ func Configure(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
+// Track is a no-op on Unix, where Configure sets a dedicated process group.
+func Track(_ *exec.Cmd) func() { return func() {} }
+
 // KillGroup signals the whole group led by cmd. A harness starts compilers,
 // test runners and git; signalling only the direct child leaves those holding
 // the task worktree.

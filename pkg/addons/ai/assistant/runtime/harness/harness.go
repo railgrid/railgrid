@@ -15,7 +15,8 @@ limitations under the License.
 */
 
 // Package harness is the runtime that runs a turn on a coding harness,
-// Claude Code or Codex, on a server edge (a LinuxServer or a MacOSServer): it dispatches the turn to the
+// Claude Code or Codex, on a server edge (a LinuxServer, a MacOSServer, or a
+// WindowsServer): it dispatches the turn to the
 // edge's runner through the edges harness verb and follows it with the
 // runner's dispatch package, which holds the protocol's rules.
 //
@@ -101,7 +102,7 @@ type Config struct {
 	// REST reaches the edge's workspace as the caller: exactly
 	// https://<kcp>/clusters/<cluster>, with a bearer of an identity that
 	// may get the edge and get, create and update harness on it
-	// (linuxservers/harness, macosservers/harness). See client.New.
+	// (linuxservers/harness, macosservers/harness, windowsservers/harness). See client.New.
 	REST *rest.Config
 	// Edge is the runner. Harness is "claude" or "codex", and defaults to the
 	// one the Model's credential is for.

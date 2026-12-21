@@ -1,7 +1,7 @@
 // Connecting an edge's agent: the credential it runs with, and the command
 // that starts it.
 
-import type { EdgesContext } from './types'
+import type { EdgeKind, EdgesContext } from './types'
 
 // MASKED stands for the agent credential wherever a command is shown: it is
 // a credential, and only the copy carries it.
@@ -11,12 +11,27 @@ export const MASKED = '••••••••••••'
 // (install.sh at the repository root, published with every release).
 export const INSTALLER = 'https://downloads.railgrid.ai/install.sh'
 
-// agentCommand connects a Linux server or a Mac: install railgrid-agent, at
-// the add-on's own release when it is one, then start it. The credential says
-// where kcp is and which edge the agent is. The agent is started by the path
-// the installer puts it at: ~/.local/bin is often not on PATH (never on a
-// fresh Mac), and the command is pasted right after the install.
-export function agentCommand(credential: string, release: string): string {
+// agentCommand connects a Linux server, a Mac, or a Windows host: install
+// railgrid-agent (at the add-on's own release when it is one), then start it.
+// The credential says where kcp is and which edge the agent is. On Linux/Mac
+// the agent is started by the path the installer puts it at: ~/.local/bin is
+// often not on PATH (never on a fresh Mac), and the command is pasted right
+// after the install.
+export function agentCommand(credential: string, release: string, kind?: EdgeKind): string {
+  if (kind === 'windows') {
+    const version = release ? `/${release}` : '/latest/download'
+    const base = release
+      ? `https://downloads.railgrid.ai/cli/railgrid${version}`
+      : `https://github.com/railgrid/railgrid/releases${version}`
+    return [
+      `$archive = "$env:TEMP\\railgrid-agent.zip"`,
+      `$dest = "$env:LOCALAPPDATA\\railgrid\\bin"`,
+      `New-Item -ItemType Directory -Force -Path $dest | Out-Null`,
+      `Invoke-WebRequest -Uri "${base}/railgrid-agent_Windows_x86_64.zip" -OutFile $archive`,
+      `Expand-Archive -Path $archive -DestinationPath $dest -Force`,
+      `& "$dest\\railgrid-agent.exe" --credential ${credential}`,
+    ].join('\n')
+  }
   const pin = release ? `RAILGRID_VERSION=${release} ` : ''
   return [
     `curl -fsSL ${INSTALLER} | ${pin}sh`,

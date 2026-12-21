@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261217-94d32a61f.agents.agents.ai.railgrid.ai
+  name: v261221-0b9baf51b.agents.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -224,6 +224,7 @@ spec:
                           enum:
                           - LinuxServer
                           - MacOSServer
+                          - WindowsServer
                           type: string
                         name:
                           description: Name is the edge's name in this workspace.

@@ -20,9 +20,41 @@ package supervisor
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
+
+type childHandle struct{}
+
+func (h *childHandle) Close() {}
+
+func prepareChildShutdown(_ *exec.Cmd) (*childHandle, error) {
+	return &childHandle{}, nil
+}
+
+func attachChild(_ *exec.Cmd, h *childHandle) (*childHandle, error) {
+	return h, nil
+}
+
+func stopChild(_ *childHandle, proc *os.Process, waited <-chan error, grace time.Duration) {
+	if proc == nil {
+		return
+	}
+	if err := signalProcessGroup(proc.Pid, syscall.SIGTERM); err != nil {
+		_ = proc.Signal(syscall.SIGTERM)
+	}
+	select {
+	case <-waited:
+		return
+	case <-time.After(grace):
+	}
+	if err := signalProcessGroup(proc.Pid, syscall.SIGKILL); err != nil {
+		_ = proc.Kill()
+	}
+	<-waited
+}
 
 // configureChild puts the child in its own process group and, when the agent
 // runs as root, drops it to the runner account.

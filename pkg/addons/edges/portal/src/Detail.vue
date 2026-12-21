@@ -212,8 +212,8 @@ async function toggleAgentCommand(event: Event) {
   }
 }
 onUnmounted(() => { credential.value = '' })
-const joinShown = computed(() => agentCommand(MASKED, release.value))
-const joinCopied = computed(() => agentCommand(credential.value, release.value))
+const joinShown = computed(() => agentCommand(MASKED, release.value, props.kind))
+const joinCopied = computed(() => agentCommand(credential.value, release.value, props.kind))
 const helmShown = computed(() => helmCommand(MASKED, release.value))
 const helmCopied = computed(() => helmCommand(credential.value, release.value))
 

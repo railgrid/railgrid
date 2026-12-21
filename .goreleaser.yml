@@ -20,8 +20,8 @@ builds:
     goarch:
       - amd64
       - arm64
-  # The edge agent that Linux servers and Macs run as a binary (Kubernetes
-  # edges run the railgrid-edge-agent image instead).
+  # The edge agent that Linux servers, Macs, and Windows hosts run as a binary
+  # (Kubernetes edges run the railgrid-edge-agent image instead).
   - id: railgrid-agent
     dir: pkg/addons/edges/cmd/agent
     binary: railgrid-agent
@@ -31,6 +31,7 @@ builds:
     goos:
       - linux
       - darwin
+      - windows
     goarch:
       - amd64
       - arm64
@@ -53,6 +54,9 @@ archives:
     ids:
     - railgrid-agent
     name_template: *uname
+    format_overrides:
+      - goos: windows
+        formats: [zip]
 
 checksum:
   name_template: checksums.txt

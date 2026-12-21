@@ -17,7 +17,7 @@
 # A dev edge, as the dev user creates one in the portal, so the local loop
 # (Tiltfile, "Edges") needs no clicks:
 #
-#   edge.sh <kubernetes|server|macos> <name> <env file> <agent state dir>
+#   edge.sh <kubernetes|server|macos|windows> <name> <env file> <agent state dir>
 #       that edge in the dev user's first team workspace, created if it is not
 #       there, and what its agent needs to connect written to the env file
 #       (RAILGRID_AGENT_CREDENTIAL, which railgrid-agent reads)
@@ -33,13 +33,14 @@
 # shellcheck source=hack/dev/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-[[ $# -eq 4 ]] || die "usage: edge.sh <kubernetes|server|macos> <name> <env file> <agent state dir>"
+[[ $# -eq 4 ]] || die "usage: edge.sh <kubernetes|server|macos|windows> <name> <env file> <agent state dir>"
 kind="$1" name="$2" env_file="$3" state_dir="$4"
 case "$kind" in
   kubernetes) resource=kubernetesclusters api_kind=KubernetesCluster ;;
   server)     resource=linuxservers       api_kind=LinuxServer ;;
   macos)      resource=macosservers       api_kind=MacOSServer ;;
-  *) die "unknown kind $kind: kubernetes, server or macos" ;;
+  windows)    resource=windowsservers     api_kind=WindowsServer ;;
+  *) die "unknown kind $kind: kubernetes, server, macos or windows" ;;
 esac
 
 TOKEN="$(sign_in)"

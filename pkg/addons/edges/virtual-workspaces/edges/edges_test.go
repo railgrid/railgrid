@@ -378,6 +378,7 @@ func TestStatusPath(t *testing.T) {
 		{kubernetesClusterResource, "11tcw27t4rdtnacy", "dev-edge-kube-1", base + "/kubernetesclusters/dev-edge-kube-1/k8s"},
 		{linuxServerResource, "11tcw27t4rdtnacy", "dev-edge-srv-1", base + "/linuxservers/dev-edge-srv-1/ssh"},
 		{macOSServerResource, "11tcw27t4rdtnacy", "dev-mac-1", base + "/macosservers/dev-mac-1/ssh"},
+		{windowsServerResource, "11tcw27t4rdtnacy", "dev-win-1", base + "/windowsservers/dev-win-1/ssh"},
 		// A workspace path is not a cluster, and yields no path.
 		{linuxServerResource, "root:railgrid:tenants:acme", "dev-edge-srv-1", ""},
 	} {
@@ -415,6 +416,12 @@ func TestAgentK8sPath(t *testing.T) {
 func TestCredentialVerbsAreServed(t *testing.T) {
 	if !Serves(linuxServerResource, VerbSSHCredentials) {
 		t.Error("linuxservers must serve ssh-credentials")
+	}
+	if !Serves(macOSServerResource, VerbSSHCredentials) {
+		t.Error("macosservers must serve ssh-credentials")
+	}
+	if !Serves(windowsServerResource, VerbSSHCredentials) {
+		t.Error("windowsservers must serve ssh-credentials")
 	}
 	if Serves(kubernetesClusterResource, VerbSSHCredentials) {
 		t.Error("kubernetesclusters serves ssh-credentials")

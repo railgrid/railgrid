@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix && !windows
 
 /*
 Copyright 2026 The Railgrid Authors.
@@ -20,6 +20,8 @@ package harness
 
 import "os"
 
-// Unix ownership checks do not map to Windows ACLs. The operator must restrict
-// the state directory with platform ACLs; regular-file and identity checks still apply.
+// TrustedFileOwner accepts files on unsupported non-Unix targets; platform ACL
+// checks are implemented separately on Windows.
 func TrustedFileOwner(os.FileInfo) bool { return true }
+
+func trustedPathPermissions(string, os.FileInfo) bool { return true }

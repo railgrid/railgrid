@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -296,6 +297,9 @@ func runGitFetch(ctx context.Context, workdir, remote string, credential *gitCre
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "credential.helper=",
 		"-c", "fetch.recurseSubmodules=false",
+	}
+	if runtime.GOOS == "windows" {
+		args = append(args, "-c", "core.longpaths=true")
 	}
 	switch fetchRemoteKindOf(remote) {
 	case fetchRemoteSSH:

@@ -316,3 +316,28 @@ func TestClearClaudeAndCodexAuthAndSymlinks(t *testing.T) {
 		t.Fatalf("external file touched: %v", err)
 	}
 }
+
+func TestMatchesWindowsUser(t *testing.T) {
+	for _, tc := range []struct {
+		current   string
+		requested string
+		want      bool
+	}{
+		{`HOST\alice`, "alice", true},
+		{`HOST\alice`, "ALICE", true},
+		{`HOST\alice`, `host\alice`, true},
+		{`alice`, "alice", true},
+		{`HOST\alice`, "bob", false},
+		{`DOMAIN\alice`, `OTHER\alice`, false},
+	} {
+		if got := matchesWindowsUser(tc.current, tc.requested); got != tc.want {
+			t.Errorf("matchesWindowsUser(%q, %q) = %v, want %v", tc.current, tc.requested, got, tc.want)
+		}
+	}
+}
+
+func TestResolveLoginAccountMismatch(t *testing.T) {
+	if _, _, err := resolveLoginAccount(t.TempDir(), "nonexistent-user-for-test-12345"); err == nil {
+		t.Fatal("expected mismatch error for unprivileged caller requesting another user")
+	}
+}

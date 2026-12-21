@@ -251,6 +251,14 @@ func (v *workspaceView) list(ctx context.Context, kind edgesv1alpha1.Connectable
 		for i := range list.Items {
 			out = append(out, &list.Items[i])
 		}
+	case windowsServerResource:
+		list := &edgesv1alpha1.WindowsServerList{}
+		if err := v.reader.List(ctx, list); err != nil {
+			return nil, err
+		}
+		for i := range list.Items {
+			out = append(out, &list.Items[i])
+		}
 	default:
 		return nil, fmt.Errorf("%s is not an edge kind", kind.GVR.Resource)
 	}
@@ -265,7 +273,7 @@ func (v *workspaceView) registerListEdges(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_edges",
 		Title:       "List edges",
-		Description: "List the Kubernetes cluster, Linux server and Mac edges of this workspace that you may see, with whether each one's agent is connected.",
+		Description: "List the Kubernetes cluster, Linux server, Mac and Windows host edges of this workspace that you may see, with whether each one's agent is connected.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listEdgesOutput, error) {
 		entries, err := v.edges(ctx)

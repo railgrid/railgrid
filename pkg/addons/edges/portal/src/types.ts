@@ -1,13 +1,13 @@
 import type { Component } from 'vue'
-import { Boxes, Laptop, Server } from 'lucide-vue-next'
+import { Boxes, Laptop, Monitor, Server } from 'lucide-vue-next'
 import type { AddonContext } from '@portal/addons/addonContext'
 
 // EdgesContext is what the console tells the element (its `railgridContext`).
 export type EdgesContext = AddonContext
 
 // EdgeKind is one of the kinds of edge, as the UI names it in its addresses
-// ("kubernetes/<name>", "server/<name>", "mac/<name>").
-export type EdgeKind = 'kubernetes' | 'server' | 'mac'
+// ("kubernetes/<name>", "server/<name>", "mac/<name>", "windows/<name>").
+export type EdgeKind = 'kubernetes' | 'server' | 'mac' | 'windows'
 
 // label is the short name ("Kubernetes edge"); target is what an agent runs
 // on, as a sentence names it.
@@ -15,26 +15,27 @@ export const KINDS: Record<EdgeKind, { resource: string; kind: string; label: st
   kubernetes: { resource: 'kubernetesclusters', kind: 'KubernetesCluster', label: 'Kubernetes', target: 'Kubernetes cluster' },
   server: { resource: 'linuxservers', kind: 'LinuxServer', label: 'Linux', target: 'Linux host' },
   mac: { resource: 'macosservers', kind: 'MacOSServer', label: 'macOS', target: 'Mac' },
+  windows: { resource: 'windowsservers', kind: 'WindowsServer', label: 'Windows', target: 'Windows host' },
 }
 
 // KIND_ICONS is the icon each kind is shown with.
-export const KIND_ICONS: Record<EdgeKind, Component> = { kubernetes: Boxes, server: Server, mac: Laptop }
+export const KIND_ICONS: Record<EdgeKind, Component> = { kubernetes: Boxes, server: Server, mac: Laptop, windows: Monitor }
 
 export function isEdgeKind(value: string): value is EdgeKind {
   return Object.prototype.hasOwnProperty.call(KINDS, value)
 }
 
-// isServer says the kind is a machine: a Linux host or a Mac, reached over
-// SSH and offering coding harnesses.
+// isServer says the kind is a machine: a Linux host, a Mac, or a Windows host,
+// reached over SSH and offering coding harnesses.
 export function isServer(kind: EdgeKind): boolean {
-  return kind === 'server' || kind === 'mac'
+  return kind === 'server' || kind === 'mac' || kind === 'windows'
 }
 
 // offersSSH says a shell can be opened on the edge: a Linux host always, a
-// Mac once its agent reported that Remote Login (sshd) answers.
+// Mac or Windows host once its agent reported that sshd answers.
 export function offersSSH(edge: Pick<Edge, 'kind' | 'object'>): boolean {
   if (edge.kind === 'server') return true
-  if (edge.kind !== 'mac') return false
+  if (edge.kind !== 'mac' && edge.kind !== 'windows') return false
   const status = edge.object.status
   return !!(edge.object.spec?.sshHostKey || status?.sshHostKey || status?.sshCredentials)
 }
@@ -47,8 +48,8 @@ export interface Condition {
   lastTransitionTime?: string
 }
 
-// EdgeObject is a KubernetesCluster, a LinuxServer or a MacOSServer as kcp
-// serves it.
+// EdgeObject is a KubernetesCluster, a LinuxServer, a MacOSServer, or a
+// WindowsServer as kcp serves it.
 export interface EdgeObject {
   apiVersion?: string
   kind?: string

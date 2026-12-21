@@ -35,7 +35,7 @@ import (
 // the caller is about to create it.
 func RejectSymlink(path string) error {
 	info, err := os.Lstat(path)
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if err == nil && isSymlinkOrReparse(info) {
 		return fmt.Errorf("refusing to overwrite symlink at %s", path)
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -52,7 +52,7 @@ func RejectSymlinkPath(path string) error {
 	for current := path; ; current = filepath.Dir(current) {
 		info, err := os.Lstat(current)
 		if err == nil {
-			if info.Mode()&os.ModeSymlink != 0 {
+			if isSymlinkOrReparse(info) {
 				return fmt.Errorf("refusing to use symlink directory %s", current)
 			}
 			if !info.IsDir() {
@@ -115,15 +115,7 @@ func EnsureDir(path string, mode os.FileMode, uid, gid int) error {
 
 // stamp enforces mode and, unless both ids are 0, ownership on an existing path.
 func stamp(path string, mode os.FileMode, uid, gid int) error {
-	if err := os.Chmod(path, mode); err != nil {
-		return err
-	}
-	if uid != 0 || gid != 0 {
-		if err := os.Chown(path, uid, gid); err != nil {
-			return err
-		}
-	}
-	return nil
+	return stampPath(path, mode, uid, gid)
 }
 
 // WriteFile replaces path atomically: it writes a temporary file in the same
@@ -148,15 +140,9 @@ func WriteFile(path string, data []byte, mode os.FileMode, uid, gid int) error {
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath) //nolint:errcheck
-	if err := tmp.Chmod(mode); err != nil {
+	if err := stampFile(tmp, mode, uid, gid); err != nil {
 		_ = tmp.Close()
 		return err
-	}
-	if uid != 0 || gid != 0 {
-		if err := tmp.Chown(uid, gid); err != nil {
-			_ = tmp.Close()
-			return err
-		}
 	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
@@ -165,5 +151,5 @@ func WriteFile(path string, data []byte, mode os.FileMode, uid, gid int) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, path)
+	return replaceFile(tmpPath, path)
 }

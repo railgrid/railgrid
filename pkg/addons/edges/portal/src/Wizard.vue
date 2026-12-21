@@ -6,7 +6,7 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { ArrowLeft, ArrowRight, Boxes, Laptop, Loader2, PartyPopper, Server } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, Boxes, Laptop, Loader2, Monitor, PartyPopper, Server } from 'lucide-vue-next'
 import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { watchChanges } from '@portal/portalkit/watch'
@@ -69,8 +69,8 @@ watch(step, async current => {
   if (active) document.getElementById('edge-wizard-step-heading')?.focus()
 })
 
-const shown = computed(() => agentCommand(MASKED, release.value))
-const copied = computed(() => agentCommand(credential.value, release.value))
+const shown = computed(() => agentCommand(MASKED, release.value, kind.value))
+const copied = computed(() => agentCommand(credential.value, release.value, kind.value))
 const helmShown = computed(() => helmCommand(MASKED, release.value))
 const helmCopied = computed(() => helmCommand(credential.value, release.value))
 
@@ -161,7 +161,7 @@ function duration(seconds: number) {
     </button>
     <header class="k-create-header">
       <h2 class="k-create-title">Connect an edge</h2>
-      <p class="k-create-description">A Kubernetes cluster, a Linux host or a Mac that you want to manage from this workspace.</p>
+      <p class="k-create-description">A Kubernetes cluster, a Linux host, a Mac, or a Windows host that you want to manage from this workspace.</p>
     </header>
 
     <ol class="wiz-steps k-wizard-steps" aria-label="Edge connection progress">
@@ -206,6 +206,10 @@ function duration(seconds: number) {
               <input id="edge-type-mac" v-model="kind" class="type-radio" name="edge-type" type="radio" value="mac" :disabled="saving" />
               <Laptop :size="15" aria-hidden="true" /> <span><b>macOS</b><small>A Mac running coding harnesses</small></span>
             </label>
+            <label class="type" :class="{ sel: kind === 'windows' }" for="edge-type-windows">
+              <input id="edge-type-windows" v-model="kind" class="type-radio" name="edge-type" type="radio" value="windows" :disabled="saving" />
+              <Monitor :size="15" aria-hidden="true" /> <span><b>Windows</b><small>Windows 11+ or Windows Server</small></span>
+            </label>
           </fieldset>
         </div>
         <CreateGuidance
@@ -214,7 +218,9 @@ function duration(seconds: number) {
             ? 'You will need access to the cluster, and a place in or next to it to run the Railgrid agent.'
             : kind === 'mac'
               ? 'You will need a terminal on this Mac, as the user whose Claude Code, Codex, or Antigravity it should offer. A shell in the browser also needs Remote Login on.'
-              : 'You will need access to this host to run the Railgrid agent on it.'"
+              : kind === 'windows'
+                ? 'You will need PowerShell on this Windows host as a standard non-elevated user account (or a Windows Service under one). Browser terminal access also needs OpenSSH Server running.'
+                : 'You will need access to this host to run the Railgrid agent on it.'"
         />
       </div>
       <div class="k-create-actions">
@@ -239,6 +245,11 @@ function duration(seconds: number) {
         <p v-if="kind === 'mac'" class="muted">
           On a Mac, run it in a terminal as yourself, not with sudo, with the darwin build of <code>railgrid-agent</code>: its
           coding harnesses run as the user the agent runs as. It keeps running while the terminal is open.
+        </p>
+        <p v-else-if="kind === 'windows'" class="muted">
+          On Windows 11+ or Windows Server, run it in PowerShell as a standard non-elevated user (or install it as a
+          Windows Service under that account) with the Windows build of <code>railgrid-agent.exe</code>: its coding
+          harnesses run as that account.
         </p>
 
         <InlineNotification v-if="tokenError" tone="warning" announce="assertive" :message="tokenError" />

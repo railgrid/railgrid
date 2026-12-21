@@ -39,8 +39,9 @@ const HarnessVerb = "harness"
 
 // The kinds of edge a harness runs on.
 const (
-	KindLinuxServer = "LinuxServer"
-	KindMacOSServer = "MacOSServer"
+	KindLinuxServer   = "LinuxServer"
+	KindMacOSServer   = "MacOSServer"
+	KindWindowsServer = "WindowsServer"
 )
 
 // resourceOf is the resource of the server kind, LinuxServer when kind is
@@ -51,6 +52,8 @@ func resourceOf(kind string) (string, bool) {
 		return agentapi.ResourceLinuxServers, true
 	case KindMacOSServer:
 		return agentapi.ResourceMacOSServers, true
+	case KindWindowsServer:
+		return agentapi.ResourceWindowsServers, true
 	}
 	return "", false
 }

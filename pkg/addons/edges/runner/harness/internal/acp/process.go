@@ -76,6 +76,7 @@ type Process struct {
 	stopTimeout time.Duration
 	stopScope   func() error
 	killGroup   func(*exec.Cmd) error
+	cleanup     func()
 	stopMu      sync.Mutex
 	stopped     bool
 }
@@ -153,6 +154,7 @@ func StartProcess(ctx context.Context, spec ProcessSpec) (*Process, error) {
 		stopTimeout: timeout,
 		stopScope:   spec.StopScope,
 		killGroup:   killGroup,
+		cleanup:     proc.Track(cmd),
 	}
 	p.Conn = NewConn(label, stdin, stdoutR)
 	go func() { p.done <- cmd.Wait() }()
@@ -174,6 +176,12 @@ func (p *Process) Stop() error {
 		return nil
 	}
 	p.stopped = true
+	defer func() {
+		if p.cleanup != nil {
+			p.cleanup()
+			p.cleanup = nil
+		}
+	}()
 	closeErr := p.Stdin.Close()
 	if errors.Is(closeErr, os.ErrClosed) {
 		closeErr = nil

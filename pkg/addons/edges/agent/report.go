@@ -32,7 +32,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -90,31 +89,51 @@ func (a *agent) report(ctx context.Context, credential agentapi.Credential) {
 }
 
 // offersSSH reports whether the agent hands its server's SSH credentials
-// over. A Linux server always does: it is reached over SSH. A Mac does only
-// when its Remote Login is on, that is, when something answers SSH on its
-// port; with it off the agent touches nothing SSH, and a Mac is an edge for
-// its harnesses alone. It is asked each time the tunnel connects.
+// over. A Linux server always does: it is reached over SSH. A Mac or Windows
+// host does only when sshd answers on its port; with it off the agent touches
+// nothing SSH, and the host is an edge for its harnesses alone. It is asked
+// each time the tunnel connects.
 func (a *agent) offersSSH(credential agentapi.Credential) bool {
 	if credential.SSHCredentialsPath == "" || !agentapi.IsServer(credential.Resource) {
 		return false
 	}
-	if credential.Resource == agentapi.ResourceMacOSServers && sshHostKey(a.opts.SSHPort) == "" {
-		a.log.Info("No SSH: nothing answers SSH on this Mac (is Remote Login on?)", "port", a.opts.SSHPort)
+	if (credential.Resource == agentapi.ResourceMacOSServers || credential.Resource == agentapi.ResourceWindowsServers) && sshHostKey(a.opts.SSHPort) == "" {
+		if credential.Resource == agentapi.ResourceWindowsServers {
+			a.log.Info("No SSH: nothing answers SSH on this Windows host (is OpenSSH Server running?)", "port", a.opts.SSHPort)
+		} else {
+			a.log.Info("No SSH: nothing answers SSH on this Mac (is Remote Login on?)", "port", a.opts.SSHPort)
+		}
 		return false
 	}
 	return true
 }
 
-// hostLabels are the facts about its machine a Mac's agent puts into the
-// edge's status.labels: the operating system and architecture, as Kubernetes
-// names them. Only a Mac's: a Kubernetes cluster's agent may run in a
-// container that says nothing about the cluster, and a Linux server's never
-// reported them.
+// hostLabels are the facts about its machine a Mac's or Windows host's agent
+// puts into the edge's status.labels: the operating system and architecture, as
+// Kubernetes names them.
 func hostLabels(resource string) map[string]string {
-	if resource != agentapi.ResourceMacOSServers || runtime.GOOS != "darwin" {
+	switch {
+	case resource == agentapi.ResourceMacOSServers && runtime.GOOS == "darwin":
+	case resource == agentapi.ResourceWindowsServers && runtime.GOOS == "windows":
+	default:
 		return nil
 	}
 	return map[string]string{"kubernetes.io/os": runtime.GOOS, "kubernetes.io/arch": runtime.GOARCH}
+}
+
+// normalizeWindowsSSHUsername strips a local machine-name prefix
+// ("HOST\\user" -> "user") while preserving Active Directory domain prefixes
+// ("DOMAIN\\user").
+func normalizeWindowsSSHUsername(username, hostname string) string {
+	username = strings.TrimSpace(username)
+	domain, userPart, ok := strings.Cut(username, `\`)
+	if !ok {
+		return username
+	}
+	if hostname != "" && strings.EqualFold(domain, strings.TrimSpace(hostname)) {
+		return userPart
+	}
+	return username
 }
 
 // harnessReportInterval is how often the agent compares what its harnesses
@@ -356,11 +375,11 @@ func (a *agent) call(ctx context.Context, client *http.Client, credential agenta
 func (a *agent) sshCredentials() (agentapi.SSHCredentials, error) {
 	body := agentapi.SSHCredentials{Username: a.opts.SSHUser, Password: a.opts.SSHPassword, HostKey: sshHostKey(a.opts.SSHPort)}
 	if body.Username == "" {
-		current, err := user.Current()
+		username, err := currentSSHUsername()
 		if err != nil {
 			return body, fmt.Errorf("no --ssh-user, and the current user is unknown: %w", err)
 		}
-		body.Username = current.Username
+		body.Username = username
 	}
 	keyPath := a.opts.SSHPrivateKeyPath
 	if keyPath == "" && body.Password == "" {
@@ -402,6 +421,9 @@ func (a *agent) generatedKey() (string, error) {
 		if err := os.WriteFile(path, raw, 0o600); err != nil {
 			return "", err
 		}
+		if err := protectSSHPrivateKey(path); err != nil {
+			return "", err
+		}
 	} else if err != nil {
 		return "", err
 	}
@@ -414,39 +436,6 @@ func (a *agent) generatedKey() (string, error) {
 		return "", fmt.Errorf("authorizing the agent's SSH key: %w", err)
 	}
 	return path, nil
-}
-
-// authorize adds a public key line to the current user's authorized_keys,
-// unless it is there already.
-func authorize(line string) error {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	dir := filepath.Join(home, ".ssh")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	path := filepath.Join(dir, "authorized_keys")
-	existing, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	for _, have := range strings.Split(string(existing), "\n") {
-		if strings.TrimSpace(have) == line {
-			return nil
-		}
-	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	defer file.Close() //nolint:errcheck
-	if len(existing) > 0 && !bytes.HasSuffix(existing, []byte("\n")) {
-		line = "\n" + line
-	}
-	_, err = file.WriteString(line + "\n")
-	return err
 }
 
 // sshHostKey asks the local sshd for its host key, in authorized_keys form.

@@ -1,10 +1,10 @@
 # Edges add-on
 
-Connects Kubernetes clusters, Linux servers and Macs to a workspace as
+Connects Kubernetes clusters, Linux servers, Macs, and Windows hosts to a workspace as
 **edges**. An agent on the edge dials out to this add-on and holds a reverse
 tunnel open; `kubectl`, SSH and the kube MCP tools reach the edge through it,
-and so do the coding harnesses (Claude Code, Codex) a Linux server or a Mac
-runs for other add-ons.
+and so do the coding harnesses (Claude Code, Codex) a Linux server, Mac, or
+Windows host runs for other add-ons.
 
 It is an ordinary add-on: it lives in an add-on workspace, publishes one
 APIExport there, and reaches the workspaces that bind it only through kcp. The
@@ -17,10 +17,10 @@ The code is laid out by what each part is to kcp.
 | Path | What |
 |------|------|
 | `main.go`, `init.go`, `serve.go` | the binary: `init` installs the add-on, `serve` runs it |
-| `apis/v1alpha1/` | the API: `KubernetesCluster`, `LinuxServer`, `MacOSServer`, the verbs' request kinds, and `EndpointSlice` |
+| `apis/v1alpha1/` | the API: `KubernetesCluster`, `LinuxServer`, `MacOSServer`, `WindowsServer`, the verbs' request kinds, and `EndpointSlice` |
 | `assets/` | what `init` installs, embedded in the binary: the APIExport and the `Addon` (hand-written), the APIResourceSchemas and the `EndpointSlice` CRD (generated) |
 | `controllers/` | the reconcilers, one package each: `identity` (the ServiceAccount an edge's agent authenticates with), `lifecycle` (connectivity status); and the multicluster manager everything reaches workspaces through |
-| `virtual-workspaces/edges/` | what kcp forwards, one virtual workspace of the add-on's server: the verbs `proxy` and `agent-credential` on every kind, `k8s` on a KubernetesCluster and a LinuxServer, `ssh`, `ssh-credentials` and `harness` on a LinuxServer and a MacOSServer, and the workspace's `mcp` resource, the MCP endpoint with every edge's tools |
+| `virtual-workspaces/edges/` | what kcp forwards, one virtual workspace of the add-on's server: the verbs `proxy` and `agent-credential` on every kind, `k8s` on a KubernetesCluster and a LinuxServer, `ssh`, `ssh-credentials` and `harness` on a LinuxServer, a MacOSServer, and a WindowsServer, and the workspace's `mcp` resource, the MCP endpoint with every edge's tools |
 | `agents/` | the agent's two verbs: `agent-credential`, which hands a person the edge's credential, and `proxy`, the tunnel the agent holds open and the connections it opens back |
 | `agent/`, `cmd/agent/` | the agent: what runs on an edge, dials its edge's `proxy` verb through kcp and holds the tunnel open. Its own binary, `railgrid-agent`. On a server it also supervises the harness runners (`agent/harnessplane`, `agent/supervisor`) |
 | `runner/` | the coding-harness runner: `runner` is the runner/v1 protocol, `runner/server` the runner itself, `runner/harness` the Claude Code and Codex adapters, `runner/runnercli` its launch (`railgrid-agent runner`); `runner/client` and `runner/dispatch` are what a consumer add-on drives one with |
@@ -201,7 +201,14 @@ railgrid-agent --credential <the edge's agent credential>
   the Mac is an edge for its harnesses alone. It also reports the machine in
   `status.labels` (`kubernetes.io/os`, `kubernetes.io/arch`). A root agent on a
   Mac must be named an existing account with `--runner-user`; it creates none.
-- **A server's harnesses**, Linux or Mac: see [Coding harnesses](#coding-harnesses).
+- **A Windows host** (`WindowsServer`, Windows 11+ or Windows Server) uses the
+  Windows build (`GOOS=windows go build ./pkg/addons/edges/cmd/agent`). The
+  agent runs in PowerShell or as a Windows Service under a standard non-elevated
+  user account, supervises coding harnesses using Win32 Job Objects and a named
+  shutdown event, and checks OpenSSH Server on `--ssh-port` (with NTFS-protected
+  `authorized_keys` or `administrators_authorized_keys`). It reports `status.labels`
+  (`kubernetes.io/os`, `kubernetes.io/arch`).
+- **A server's harnesses**, Linux, Mac, or Windows: see [Coding harnesses](#coding-harnesses).
 
 Every flag has a `RAILGRID_AGENT_*` environment variable. `--state-dir`
 (default `~/.railgrid`) holds the SSH key a server agent generates, the last

@@ -1166,6 +1166,9 @@ dev-login: build-cli ## Dev loop: sign the railgrid command line in to the dev s
 build-agent: ## Build the edge agent (what runs on an edge and dials the edges add-on)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-agent ./pkg/addons/edges/cmd/agent/
 
+build-agent-windows: ## Cross-compile the edge agent for Windows (amd64)
+	GOOS=windows GOARCH=amd64 go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-agent-windows-amd64.exe ./pkg/addons/edges/cmd/agent/
+
 # --- Dev edges ---
 #
 # Edges to try the add-on with, each connected by a real agent running on
