@@ -23,11 +23,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
@@ -42,6 +44,7 @@ import (
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 )
 
 // workspaceWithOneAddon is a kcp that serves cluster one bound add-on,
@@ -343,11 +346,19 @@ func TestHarnessWorkspaceNonChatOmitsUIAndSkillsInstructionsNotDuplicated(t *tes
 	if strings.Contains(strings.Join(set.Instructions, "\n"), "UNIQUE_PINNED_SKILL_SENTINEL") {
 		t.Fatalf("MCP instructions should not duplicate agentSkillsSource instructions: %v", set.Instructions)
 	}
-	if strings.Contains(harnessWorkspacePrompt(false), "render_ui") {
-		t.Fatalf("harnessWorkspacePrompt(false) should not mention render_ui")
+	if strings.Contains(harnessWorkspacePrompt(false, false), "render_ui") {
+		t.Fatalf("harnessWorkspacePrompt(false, false) should not mention render_ui")
 	}
-	if !strings.Contains(harnessWorkspacePrompt(true), "render_ui") {
-		t.Fatalf("harnessWorkspacePrompt(true) should mention render_ui")
+	if !strings.Contains(harnessWorkspacePrompt(true, false), "render_ui") {
+		t.Fatalf("harnessWorkspacePrompt(true, false) should mention render_ui")
+	}
+	if strings.Contains(harnessWorkspacePrompt(true, false), "apps__") || strings.Contains(harnessWorkspacePrompt(true, false), "build-app") {
+		t.Fatalf("harnessWorkspacePrompt(true, false) should not include apps platform steering")
+	}
+	for _, want := range []string{"apps__", "build-app"} {
+		if !strings.Contains(harnessWorkspacePrompt(true, true), want) {
+			t.Fatalf("harnessWorkspacePrompt(true, true) should mention %q", want)
+		}
 	}
 
 	// AddonSkillsForAgent returns nil, nil for RuntimeHarness + WorkspaceAccessNone.
@@ -357,6 +368,172 @@ func TestHarnessWorkspaceNonChatOmitsUIAndSkillsInstructionsNotDuplicated(t *tes
 	srcs, err := adapter.AddonSkillsForAgent(ctx, cluster, agentNoWS, nil)
 	if err != nil || srcs != nil {
 		t.Fatalf("AddonSkillsForAgent(harness, None) = (%v, %v), want (nil, nil)", srcs, err)
+	}
+}
+
+func TestHarnessPlanForwardsAddonInstructionsAndAppsPlatformPrompt(t *testing.T) {
+	ctx := context.Background()
+	const cluster = "ws1"
+
+	var appsInits, shopInits atomic.Int32
+	appsSrv := mcpsdk.NewServer(
+		&mcpsdk.Implementation{Name: "apps", Version: "v1"},
+		&mcpsdk.ServerOptions{Instructions: "Use apps tools to build Railgrid projects."},
+	)
+	shopSrv := mcpsdk.NewServer(
+		&mcpsdk.Implementation{Name: "shop", Version: "v1"},
+		&mcpsdk.ServerOptions{Instructions: "Use shop tools to inspect orders."},
+	)
+	appsHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server {
+		appsInits.Add(1)
+		return appsSrv
+	}, &mcpsdk.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
+	shopHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server {
+		shopInits.Add(1)
+		return shopSrv
+	}, &mcpsdk.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
+
+	as := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer token" {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			next(w, r)
+		}
+	}
+	mux := http.NewServeMux()
+	base := "/clusters/" + cluster
+	mux.HandleFunc(base+"/apis/apis.kcp.io/v1alpha2/apibindings", as(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[
+			{"metadata":{"name":"agents"},"spec":{"reference":{"export":{"name":"` + agentsv1alpha1.APIExportName + `"}}},"status":{"phase":"Bound","boundResources":[{"group":"` + appsv1alpha1.GroupName + `","resource":"mcp"},{"group":"` + agentsv1alpha1.GroupName + `","resource":"mcp"}]}},
+			{"metadata":{"name":"shop"},"spec":{"reference":{"export":{"name":"shop.example"}}},"status":{"phase":"Bound","boundResources":[{"group":"shop.example","resource":"mcp"}]}}
+		]}`))
+	}))
+	mux.HandleFunc(base+"/apis/"+appsv1alpha1.GroupName, as(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
+	}))
+	mux.HandleFunc(base+"/apis/shop.example", as(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1"}}`))
+	}))
+	mux.HandleFunc(base+"/apis/"+appsv1alpha1.GroupName+"/v1alpha1/mcp", as(appsHandler.ServeHTTP))
+	mux.HandleFunc(base+"/apis/shop.example/v1/mcp", as(shopHandler.ServeHTTP))
+	kcp := httptest.NewServer(mux)
+	t.Cleanup(kcp.Close)
+
+	agent := harnessAgent("coder")
+	agent.Spec.Runtime.Harness.EdgeRef = agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "dev-server"}
+	edge := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "edges.railgrid.ai/v1alpha1",
+			"kind":       "LinuxServer",
+			"metadata":   map[string]any{"name": "dev-server"},
+			"spec": map[string]any{
+				"folders": []any{
+					map[string]any{"id": "repo-1", "displayName": "Repo 1", "path": "/repos/repo-1", "allowDirect": true},
+				},
+			},
+			"status": map[string]any{
+				"folders": []any{
+					map[string]any{"id": "repo-1", "path": "/repos/repo-1", "ready": true, "isGitRepo": true, "allowDirect": true, "defaultMode": "worktree"},
+				},
+			},
+		},
+	}
+	c := fakes.Client(agent, edge)
+	adapter, err := New(Options{
+		Hooks:          &Hooks{Clusters: fakes.Manager{C: c}, Identities: allowAllIdentities{}, Store: storememory.New()},
+		Store:          assistantmemory.New(),
+		KCP:            &rest.Config{Host: kcp.URL + "/clusters/root"},
+		HubExternalURL: "https://hub.example.test",
+		Runtimes:       map[string]runtime.Runtime{harnessruntime.Name: modelruntime.New(modelruntime.Options{})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(adapter.Close)
+
+	scope := assistant.Scope{Cluster: cluster, OwnerKind: OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+	tc := assistantengine.TurnContext{
+		Session: assistant.Session{Scope: scope, ID: "s1"},
+		Turn:    assistant.Turn{ID: "t1", Cluster: cluster, SessionID: "s1", Trigger: "chat", Actor: "alice"},
+	}
+	tp := &TurnPlan{
+		Agent:     agent,
+		Runtime:   agentsv1alpha1.RuntimeHarness,
+		Harness:   agent.Spec.Runtime.Harness,
+		Model:     "claude-sonnet",
+		Workspace: c,
+		Token:     func(context.Context) (string, time.Time, error) { return "token", time.Now().Add(time.Hour), nil },
+	}
+
+	// 1. No local edge folder: apps platform steering + apps & shop MCP instructions are forwarded.
+	plan1, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, tp, tc)
+	if err != nil {
+		t.Fatalf("harnessPlan (cloud): %v", err)
+	}
+	joined1 := strings.Join(plan1.System, "\n\n")
+	for _, want := range []string{
+		"apps__*",
+		"build-app",
+		"Instructions of the apps tools:\nUse apps tools to build Railgrid projects.",
+		"Instructions of the shop tools:\nUse shop tools to inspect orders.",
+	} {
+		if !strings.Contains(joined1, want) {
+			t.Errorf("cloud plan.System missing %q:\n%s", want, joined1)
+		}
+	}
+	firstApps, firstShop := appsInits.Load(), shopInits.Load()
+	if firstApps == 0 || firstShop == 0 {
+		t.Fatalf("expected MCP initialize calls, got apps=%d shop=%d", firstApps, firstShop)
+	}
+
+	// 2. Second call hits instructionsCache (no extra MCP initialize handshakes).
+	plan2, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, tp, tc)
+	if err != nil {
+		t.Fatalf("harnessPlan (cached): %v", err)
+	}
+	if !strings.Contains(strings.Join(plan2.System, "\n\n"), "Use apps tools to build Railgrid projects.") {
+		t.Errorf("cached plan.System missing apps instructions")
+	}
+	if appsInits.Load() != firstApps || shopInits.Load() != firstShop {
+		t.Errorf("instructionsCache miss: apps=%d (want %d), shop=%d (want %d)", appsInits.Load(), firstApps, shopInits.Load(), firstShop)
+	}
+
+	// 3. With local edge folder attached: omit apps platform steering and apps instructions, keep shop instructions.
+	tcLocal := tc
+	tcLocal.Session.Settings = json.RawMessage(`{"edgeWorkspace":{"primaryFolderId":"repo-1","mode":"worktree"}}`)
+	planLocal, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, tp, tcLocal)
+	if err != nil {
+		t.Fatalf("harnessPlan (local folder): %v", err)
+	}
+	joinedLocal := strings.Join(planLocal.System, "\n\n")
+	for _, forbid := range []string{"apps__*", "Use apps tools to build Railgrid projects."} {
+		if strings.Contains(joinedLocal, forbid) {
+			t.Errorf("local-folder plan.System should not contain %q:\n%s", forbid, joinedLocal)
+		}
+	}
+	if !strings.Contains(joinedLocal, "Instructions of the shop tools:\nUse shop tools to inspect orders.") {
+		t.Errorf("local-folder plan.System missing shop instructions:\n%s", joinedLocal)
+	}
+
+	// 4. With WorkspaceAccessNone: omit harnessWorkspacePrompt and all add-on MCP instructions.
+	agentNoWS := agent.DeepCopy()
+	agentNoWS.Spec.WorkspacePermissions = agentsv1alpha1.WorkspaceAccessNone
+	tpNoWS := *tp
+	tpNoWS.Agent = agentNoWS
+	planNoWS, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, &tpNoWS, tc)
+	if err != nil {
+		t.Fatalf("harnessPlan (no WS): %v", err)
+	}
+	joinedNoWS := strings.Join(planNoWS.System, "\n\n")
+	for _, forbid := range []string{"apps__*", "Use apps tools", "Use shop tools", "You are connected to the railgrid workspace"} {
+		if strings.Contains(joinedNoWS, forbid) {
+			t.Errorf("no-WS plan.System should not contain %q:\n%s", forbid, joinedNoWS)
+		}
 	}
 }
 

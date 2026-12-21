@@ -87,14 +87,21 @@ func (a *Adapter) harnessWorkspaceMCP(tp *TurnPlan, cluster string, turn assista
 
 // harnessWorkspacePrompt tells a harness what the server is: it has no other
 // way to know its tools act on the platform it runs for.
-func harnessWorkspacePrompt(includeUI bool) string {
+func harnessWorkspacePrompt(includeUI, includeApps bool) string {
 	toolsDesc := "Its tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, and skills_search and skills_read (which find and load the workspace's skills). "
 	if includeUI {
 		toolsDesc = "Its tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, skills_search and skills_read (which find and load the workspace's skills), and render_ui and read_ui (which render and inspect interactive HTML widgets and prototype mocks in Railgrid's Workbench or inline in chat). "
 	}
-	return "You are connected to the railgrid workspace this agent belongs to, as the MCP server \"" + HarnessWorkspaceMCPName + "\". " +
+	prompt := "You are connected to the railgrid workspace this agent belongs to, as the MCP server \"" + HarnessWorkspaceMCPName + "\". " +
 		toolsDesc +
 		"They act as this agent, with what its identity is allowed. A call the agent's autonomy holds for a person is refused with a message saying so: do not retry it, say what you wanted to do."
+	if includeApps {
+		prompt += "\n\nRailgrid is the target platform for building, previewing, and deploying end-to-end applications and add-ons in this workspace. " +
+			"When the user asks to build, modify, preview, or deploy an app, web app, website, service, or Railgrid add-on, create and manage it as a Railgrid Project using the \"" + HarnessWorkspaceMCPName + "\" MCP server's `apps__*` tools (`apps__list_templates`, `apps__create_project`, `apps__write_file`, `apps__edit_file`, `apps__sync_development`, `apps__promote_project`, etc.) rather than only writing standalone files in your local scratch directory. " +
+			"You may still use the local working directory as scratch space for temporary helpers or checks. " +
+			"Load the `build-app` (or `build-addon`) skill via `skills_search`/`skills_read` (or `apps__read_guide`) before creating or modifying a project."
+	}
+	return prompt
 }
 
 // HarnessWorkspaceTools opens what a harness turn of scope's Agent reaches

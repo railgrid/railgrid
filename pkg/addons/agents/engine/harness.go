@@ -34,6 +34,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 )
@@ -151,7 +152,19 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	hasWorkspaceMCP := len(wsServers) > 0
 	if hasWorkspaceMCP {
 		config.MCPServers = append(config.MCPServers, wsServers...)
-		system = append(system, harnessWorkspacePrompt(chat(turn.Trigger)))
+		var skipGroups []string
+		hasLocalWorkspace := HasEdgeWorkspace(tc.Session) || repositoryRun != nil
+		if hasLocalWorkspace {
+			skipGroups = append(skipGroups, appsv1alpha1.GroupName)
+		}
+		var hasApps bool
+		var addonInstructions []string
+		if a.addons != nil {
+			hasApps, addonInstructions = a.addons.instructions(ctx, cluster, true, func(context.Context) (string, error) { return token, nil }, skipGroups...)
+		}
+		includeApps := hasApps && !hasLocalWorkspace
+		system = append(system, harnessWorkspacePrompt(chat(turn.Trigger), includeApps))
+		system = append(system, addonInstructions...)
 	}
 	// Resolve pinned, /slash-selected, and tag-shortlisted skills into the
 	// harness prompt. Without Workspace MCP, omit tool hints and skip add-on
