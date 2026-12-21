@@ -521,3 +521,84 @@ func TestGatewaySucceedsWhenAppendEventFailsAfterAppendItem(t *testing.T) {
 		t.Fatalf("expected success once AppendItem committed even when AppendEvent fails, got %q", resultText(res))
 	}
 }
+
+type recordingProjectWorkspace struct {
+	recorded []recordedProjectCall
+}
+
+type recordedProjectCall struct {
+	scope    assistant.Scope
+	turnID   string
+	toolName string
+	args     string
+	result   string
+}
+
+func (r *recordingProjectWorkspace) HarnessWorkspaceTools(context.Context, assistant.Scope, assistant.Turn) (tools.Set, tools.Approver, error) {
+	return tools.Set{
+		Tools: []tools.Tool{
+			{
+				Name:   "apps__create_project",
+				Effect: assistant.ToolWrite,
+				Exec: func(_ context.Context, args json.RawMessage) (string, error) {
+					if strings.Contains(string(args), "fail-me") {
+						return "", errors.New("create failed")
+					}
+					return `{"name":"unit-converter"}`, nil
+				},
+			},
+			{
+				Name:   "apps__write_file",
+				Effect: assistant.ToolWrite,
+				Exec: func(context.Context, json.RawMessage) (string, error) {
+					return `{"project":"unit-converter","path":"index.html"}`, nil
+				},
+			},
+		},
+	}, engine.Approver(agentsv1alpha1.AutonomyAuto, nil), nil
+}
+
+func (r *recordingProjectWorkspace) RecordHarnessProjectToolCall(_ context.Context, scope assistant.Scope, turn assistant.Turn, toolName string, args json.RawMessage, result string) {
+	r.recorded = append(r.recorded, recordedProjectCall{
+		scope:    scope,
+		turnID:   turn.ID,
+		toolName: toolName,
+		args:     string(args),
+		result:   result,
+	})
+}
+
+func TestGatewayRecordsProjectToolCallsOnlyOnSuccess(t *testing.T) {
+	ctx := context.Background()
+	c, turns, _, turn := harnessFixture(t)
+	ws := &recordingProjectWorkspace{}
+	cs := connect(t, workspaceURL(gatewayServer(t, c, turns, ws, coderIdentity), turn.ID))
+
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "apps__create_project",
+		Arguments: map[string]any{"name": "unit-converter"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("apps__create_project failed: err=%v isError=%v text=%s", err, res.IsError, resultText(res))
+	}
+	resFail, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "apps__create_project",
+		Arguments: map[string]any{"name": "fail-me"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected RPC error: %v", err)
+	}
+	if !resFail.IsError {
+		t.Fatalf("expected tool error for fail-me")
+	}
+	if len(ws.recorded) != 1 {
+		t.Fatalf("recorded = %d calls (%+v), want 1", len(ws.recorded), ws.recorded)
+	}
+	got := ws.recorded[0]
+	if got.scope.Cluster != turn.Cluster || got.scope.Owner != "coder" || got.turnID != turn.ID {
+		t.Fatalf("unexpected scope/turn: %+v", got)
+	}
+	if got.toolName != "apps__create_project" || !strings.Contains(got.result, "unit-converter") {
+		t.Fatalf("unexpected tool record: %+v", got)
+	}
+}
