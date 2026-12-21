@@ -25,7 +25,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
@@ -153,7 +152,7 @@ func openConfinedRegularFile(rootReal, resolved string) (*os.File, os.FileInfo, 
 	if err != nil {
 		return nil, nil, protocolError(runner.ErrorUnavailable, false, "failed to open workspace root", nil)
 	}
-	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	f, err := root.OpenFile(rel, openConfinedFileFlags, 0)
 	closeErr := root.Close()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

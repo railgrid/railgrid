@@ -573,13 +573,7 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		folderRollback  func()
 	)
 	if request.FolderWorkspace != nil {
-		wsKey := strings.TrimSpace(request.FolderWorkspace.ReuseWorkspaceKey)
-		if wsKey == "" {
-			wsKey = strings.TrimSpace(request.FolderWorkspace.WorkspaceKey)
-		}
-		if wsKey == "" {
-			wsKey = request.TaskID
-		}
+		wsKey := folderWorkspaceKey(request.FolderWorkspace, request.TaskID)
 		_, deleting := r.deletingWorkspaces[wsKey]
 		_, preparing := r.preparingWorkspaces[wsKey]
 		if wsKey != "" && (r.isWorkspaceBusyLocked(wsKey) || deleting || preparing) {

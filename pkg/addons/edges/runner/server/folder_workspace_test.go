@@ -17,6 +17,9 @@ limitations under the License.
 package server
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -146,5 +149,91 @@ func TestPrepareAndDeleteFolderWorkspaceWorktreeAndDirect(t *testing.T) {
 	}
 	if _, err := os.Lstat(repo1); err != nil {
 		t.Fatalf("expected main repo untouched, err=%v", err)
+	}
+}
+
+func TestSubdirectoryRejectedAsExternalWorktreeRepo(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	initFolderTestRepo(t, repo)
+	sub := filepath.Join(repo, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		StateDir: filepath.Join(base, "state"),
+		EnrolledFolders: []EnrolledFolder{
+			{ID: "sub-repo", Path: sub, DefaultMode: "worktree", AllowDirect: false, IsGitRepo: true},
+		},
+	}
+	_, err := prepareFolderWorkspace(t.Context(), cfg, runner.StartRequest{
+		TaskID: "sess-sub-ext",
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID:       "sub-repo",
+			Mode:                  "worktree",
+			ExternalWorktreePaths: map[string]string{"sub-repo": repo},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected parent repo root rejected when subdirectory is enrolled as git repo")
+	}
+}
+
+func TestListFolderWorkspacesBusyUsesReceiptWorkspaceKey(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	initFolderTestRepo(t, repo)
+	stateDir := filepath.Join(base, "state")
+	cfg := Config{
+		StateDir: stateDir,
+		EnrolledFolders: []EnrolledFolder{
+			{ID: "railgrid", Path: repo, DefaultMode: "worktree", AllowDirect: false, IsGitRepo: true},
+		},
+	}
+	rec, err := prepareFolderWorkspace(t.Context(), cfg, runner.StartRequest{
+		TaskID: "ws-receipt-busy",
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID: "railgrid",
+			Mode:            "worktree",
+		},
+	})
+	if err != nil {
+		t.Fatalf("prepareFolderWorkspace: %v", err)
+	}
+	r := &Runner{
+		cfg: cfg,
+		state: persistedState{
+			Attempts: map[string]*attemptRecord{
+				"att-1": {
+					Start: runner.StartRequest{
+						TaskID: "other-task-id",
+						FolderWorkspace: &runner.FolderWorkspaceRequest{
+							PrimaryFolderID: "railgrid",
+							Mode:            "worktree",
+						},
+					},
+					Receipt: runner.Receipt{
+						Phase:           runner.PhaseRunning,
+						FolderWorkspace: rec,
+					},
+				},
+			},
+		},
+	}
+	if !r.isWorkspaceBusyLocked("ws-receipt-busy") {
+		t.Fatal("expected isWorkspaceBusyLocked to treat receipt workspace key as busy")
+	}
+	req := httptest.NewRequest(http.MethodGet, "/runner/v1/folder-workspaces?primaryFolderId=railgrid", nil)
+	rw := httptest.NewRecorder()
+	r.serveListFolderWorkspaces(rw, req)
+	if rw.Code != http.StatusOK {
+		t.Fatalf("serveListFolderWorkspaces status=%d body=%s", rw.Code, rw.Body.String())
+	}
+	var resp runner.FolderWorktreesResponse
+	if err := json.Unmarshal(rw.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(resp.Worktrees) != 1 || !resp.Worktrees[0].Busy {
+		t.Fatalf("expected managed workspace Busy=true from receipt key, got %+v", resp.Worktrees)
 	}
 }

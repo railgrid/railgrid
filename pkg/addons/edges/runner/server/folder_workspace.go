@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 const (
@@ -172,15 +173,29 @@ func folderWorkspaceMetaPath(stateDir, workspaceKey string) string {
 }
 
 func cleanGitEnv(extra ...string) []string {
-	env := make([]string, 0, len(os.Environ())+len(extra)+2)
-	for _, entry := range os.Environ() {
-		if strings.HasPrefix(entry, "GIT_") {
-			continue
-		}
-		env = append(env, entry)
+	return harness.CleanGitEnv(append([]string{"GIT_OPTIONAL_LOCKS=0"}, extra...)...)
+}
+
+func folderWorkspaceKey(req *runner.FolderWorkspaceRequest, taskID string) string {
+	if req == nil {
+		return ""
 	}
-	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
-	return append(env, extra...)
+	if key := strings.TrimSpace(req.ReuseWorkspaceKey); key != "" {
+		return key
+	}
+	if key := strings.TrimSpace(req.WorkspaceKey); key != "" {
+		return key
+	}
+	return strings.TrimSpace(taskID)
+}
+
+func isEnrolledGitRepoTopLevel(ctx context.Context, dir string) bool {
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	top, err := harness.GitRepoTopLevel(ctx, resolvedDir)
+	return err == nil && top == resolvedDir
 }
 
 func isPathWithinOrEqual(path, root string) bool {
@@ -205,13 +220,7 @@ func prepareFolderWorkspaceWithRollback(ctx context.Context, cfg Config, request
 	if err := validateFolderWorkspaceRequest(req); err != nil {
 		return nil, nil, protocolError(runner.ErrorInvalidRequest, false, err.Error(), nil)
 	}
-	workspaceKey := strings.TrimSpace(req.ReuseWorkspaceKey)
-	if workspaceKey == "" {
-		workspaceKey = strings.TrimSpace(req.WorkspaceKey)
-	}
-	if workspaceKey == "" {
-		workspaceKey = request.TaskID
-	}
+	workspaceKey := folderWorkspaceKey(req, request.TaskID)
 	primaryEnrolled, ok := cfg.findEnrolledFolder(strings.TrimSpace(req.PrimaryFolderID))
 	if !ok {
 		return nil, nil, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("folder %q is not enrolled on this runner", req.PrimaryFolderID), nil)
@@ -261,6 +270,9 @@ func prepareFolderWorkspaceWithRollback(ctx context.Context, cfg Config, request
 		extPathRaw := strings.TrimSpace(req.ExternalWorktreePaths[ef.ID])
 		if mode == "direct" && extPathRaw == "" && !ef.AllowDirect {
 			return nil, nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("folder %q does not allow direct in-place mode (allowDirect is false)", ef.ID), nil)
+		}
+		if ef.IsGitRepo && (extPathRaw != "" || mode == "worktree") && !isEnrolledGitRepoTopLevel(ctx, resolved) {
+			return nil, nil, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("folder %q is not a git repository top-level", ef.ID), nil)
 		}
 	}
 	if mode == "worktree" && strings.TrimSpace(req.ExternalWorktreePaths[primaryEnrolled.ID]) == "" && !primaryEnrolled.IsGitRepo {

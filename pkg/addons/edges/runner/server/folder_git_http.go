@@ -139,6 +139,9 @@ func (r *Runner) resolveFolderGitDir(ctx context.Context, workspaceKey, folderID
 					if efErr != nil || efResolved != filepath.Clean(ef.Path) {
 						return "", "", true, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("enrolled folder %q path changed or is unreadable", folderID), nil)
 					}
+					if !isEnrolledGitRepoTopLevel(ctx, efResolved) {
+						return "", "", true, ef, protocolError(runner.ErrorForbidden, false, fmt.Sprintf("enrolled folder %q is not a git repository top-level", folderID), nil)
+					}
 					managedRoot := folderManagedWorktreesRoot(cfg.StateDir)
 					resolved, rErr := filepath.EvalSymlinks(f.Workdir)
 					if rErr != nil || IsBlockedHostPath(resolved) || resolved == efResolved || isPathWithinOrEqual(resolved, managedRoot) {
