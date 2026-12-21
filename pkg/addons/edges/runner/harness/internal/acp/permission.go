@@ -22,12 +22,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf8"
-
-	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 type permissionRequestParams struct {
@@ -97,12 +95,7 @@ func normalizePermissionToolName(raw string) string {
 		return name
 	}
 	const ellipsis = "…"
-	limit := maxPermissionToolBytes - len(ellipsis)
-	cut := limit
-	for cut > 0 && !utf8.RuneStart(name[cut]) {
-		cut--
-	}
-	return strings.TrimSpace(name[:cut]) + ellipsis
+	return strings.TrimSpace(harness.TruncateUTF8(name, maxPermissionToolBytes-len(ellipsis), "")) + ellipsis
 }
 
 // Allows reports whether authoritative tool metadata (_meta.claudeCode.toolName
@@ -349,19 +342,7 @@ func BoundedPermissionInput(raw json.RawMessage) string {
 	if text == "" || text == "null" {
 		return ""
 	}
-	if len(text) <= harness.MaxPermissionInputBytes {
-		return text
-	}
-	const suffix = "…[truncated]"
-	limit := harness.MaxPermissionInputBytes - len(suffix)
-	if limit < 0 {
-		limit = 0
-	}
-	cut := limit
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + suffix
+	return harness.TruncateUTF8(text, harness.MaxPermissionInputBytes, "…[truncated]")
 }
 
 // StablePermissionID returns a deterministic permission request ID for one tool call.

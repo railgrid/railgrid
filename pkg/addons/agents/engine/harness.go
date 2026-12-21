@@ -18,7 +18,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -34,7 +33,6 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
-	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 )
@@ -138,32 +136,13 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	// Resolve pinned, /slash-selected, and tag-shortlisted skills into the
 	// harness prompt. Without Workspace MCP, omit tool hints and skip add-on
 	// skill fetching when workspacePermissions is None.
-	var turnData struct {
-		Skills    []string `json:"skills"`
-		SkillTags []string `json:"skillTags"`
-	}
-	if len(tc.Input.Data) > 0 {
-		_ = json.Unmarshal(tc.Input.Data, &turnData)
-	}
-	skillReader := tp.Workspace
-	if a.hooks.DirectSharedSkills {
-		if skillReader, err = skills.WithDirectSharedSkills(tp.Workspace, tp.Config); err != nil {
-			return assistantengine.Plan{}, err
-		}
-	}
 	var skillAddons *addonEndpoints
 	if tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone {
 		skillAddons = a.addons
 	}
-	skillSrc := agentSkillsSource{
-		reader:       skillReader,
-		addons:       skillAddons,
-		cluster:      cluster,
-		token:        func(context.Context) (string, error) { return token, nil },
-		pinned:       tp.Skills,
-		selected:     turnData.Skills,
-		tags:         append(turnSkillTags(turnData.SkillTags), tp.SkillTags...),
-		withoutTools: !hasWorkspaceMCP,
+	skillSrc, err := a.turnSkillsSource(tp, tc, skillAddons, func(context.Context) (string, error) { return token, nil }, !hasWorkspaceMCP)
+	if err != nil {
+		return assistantengine.Plan{}, err
 	}
 	skillSet, err := skillSrc.Open(ctx, tools.TurnInfo{Scope: tc.Session.Scope, SessionID: turn.SessionID, TurnID: turn.ID, Actor: turn.Actor})
 	if err != nil {

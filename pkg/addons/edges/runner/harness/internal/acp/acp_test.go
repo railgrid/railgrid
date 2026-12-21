@@ -1291,3 +1291,19 @@ func TestPass2RedactionBeforeTruncationAndElicitationUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestIsAuthOutput(t *testing.T) {
+	if IsAuthOutput([]byte("x509: certificate signed by unknown authority")) {
+		t.Fatal("TLS error should not match IsAuthOutput")
+	}
+	for _, sample := range []string{
+		"Error: Not logged in.",
+		"unauthenticated: please sign in",
+		"Invalid API key provided",
+		"Expired token",
+	} {
+		if !IsAuthOutput([]byte(sample)) {
+			t.Fatalf("expected %q to match IsAuthOutput", sample)
+		}
+	}
+}

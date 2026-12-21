@@ -1713,19 +1713,7 @@ func BoundedData(data json.RawMessage) json.RawMessage {
 
 // BoundedText truncates text to at most MaxMessageText bytes on a rune boundary.
 func BoundedText(text string) string {
-	if len(text) <= MaxMessageText {
-		return text
-	}
-	const suffix = "…[truncated]"
-	limit := MaxMessageText - len(suffix)
-	if limit < 0 {
-		limit = 0
-	}
-	cut := limit
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + suffix
+	return harness.TruncateUTF8(text, MaxMessageText, "…[truncated]")
 }
 
 // FirstNonEmpty returns the first trimmed non-empty string.

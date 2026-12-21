@@ -366,6 +366,27 @@ func IsAuthRPCError(err error) bool {
 	return strings.Contains(msg, "auth") || strings.Contains(msg, "login") || strings.Contains(msg, "unauthorized")
 }
 
+// IsAuthOutput reports whether CLI output indicates missing or expired authentication.
+func IsAuthOutput(out []byte) bool {
+	msg := strings.ToLower(string(out))
+	for _, phrase := range []string{
+		"not logged in",
+		"unauthenticated",
+		"unauthorized",
+		"authentication required",
+		"authentication failed",
+		"login required",
+		"sign in",
+		"expired token",
+		"invalid api key",
+	} {
+		if strings.Contains(msg, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsMissingSessionError reports whether err indicates the requested session does not exist.
 func IsMissingSessionError(err error) bool {
 	var target *RPCError

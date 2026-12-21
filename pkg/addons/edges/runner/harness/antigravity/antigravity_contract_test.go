@@ -2110,10 +2110,10 @@ func TestAntigravityMCPPolicyAutoApproveAndDeny(t *testing.T) {
 }
 
 func TestIsAuthOutputIgnoresCertificateAuthorityErrors(t *testing.T) {
-	if isAuthOutput([]byte("x509: certificate signed by unknown authority")) {
+	if acp.IsAuthOutput([]byte("x509: certificate signed by unknown authority")) {
 		t.Fatal("certificate authority error must not be treated as login required")
 	}
-	if !isAuthOutput([]byte("unauthenticated: please sign in")) {
+	if !acp.IsAuthOutput([]byte("unauthenticated: please sign in")) {
 		t.Fatal("expected real unauthenticated error to match isAuthOutput")
 	}
 }

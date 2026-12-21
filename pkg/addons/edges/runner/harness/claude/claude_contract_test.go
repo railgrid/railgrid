@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
 )
 
 func TestHelperProcess(t *testing.T) {
@@ -481,10 +482,10 @@ func TestAdapterSupportsSteer(t *testing.T) {
 }
 
 func TestIsAuthOutputIgnoresCertificateAuthorityErrors(t *testing.T) {
-	if isAuthOutput([]byte("x509: certificate signed by unknown authority")) {
+	if acp.IsAuthOutput([]byte("x509: certificate signed by unknown authority")) {
 		t.Fatal("certificate authority error must not be treated as login required")
 	}
-	if !isAuthOutput([]byte("Error: Not logged in. Please sign in.")) {
+	if !acp.IsAuthOutput([]byte("Error: Not logged in. Please sign in.")) {
 		t.Fatal("expected real not-logged-in error to match isAuthOutput")
 	}
 }

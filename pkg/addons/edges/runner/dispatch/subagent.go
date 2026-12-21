@@ -492,29 +492,11 @@ func boundedSubagentsSnapshot(src map[string]*SubagentState) map[string]*Subagen
 }
 
 func trimUTF8Bytes(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	return harness.TruncateUTF8(s, maxBytes, "")
 }
 
 func boundSubagentText(text string) string {
-	const suffix = "…[truncated]"
-	if len(text) <= maxSubagentFieldBytes {
-		return text
-	}
-	if maxSubagentFieldBytes <= len(suffix) {
-		return text[:maxSubagentFieldBytes]
-	}
-	cut := maxSubagentFieldBytes - len(suffix)
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + suffix
+	return harness.TruncateUTF8(text, maxSubagentFieldBytes, "…[truncated]")
 }
 
 func itoa(n int) string {

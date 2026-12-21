@@ -430,11 +430,8 @@ export const api = {
           if (owned) {
             await kube().delete(SECRETS, current.secretName, { namespace: SECRET_NAMESPACE })
           }
-        } catch (err) {
-          const status = (err as { status?: number })?.status
-          if (status !== 404 && status !== 403) {
-            // Secret cleanup is best-effort after the provider is already switched to host auth.
-          }
+        } catch {
+          // Secret cleanup is best-effort after the provider is already switched to host auth.
         }
       }
       return

@@ -368,7 +368,7 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []strin
 		cmd.Env = env
 		if out, mErr := cmd.CombinedOutput(); mErr == nil {
 			return hostAuthReady, true
-		} else if isAuthOutput(out) {
+		} else if acp.IsAuthOutput(out) {
 			return hostAuthLoginRequired, true
 		}
 		return "", false

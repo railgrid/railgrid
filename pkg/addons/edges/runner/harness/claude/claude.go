@@ -409,7 +409,7 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []strin
 			return hostAuthLoginRequired, true
 		}
 		combined := append(append([]byte(nil), stdout.Bytes()...), stderr.Bytes()...)
-		if cliErr != nil && isAuthOutput(combined) {
+		if cliErr != nil && acp.IsAuthOutput(combined) {
 			return hostAuthLoginRequired, true
 		}
 	}
@@ -947,27 +947,6 @@ func validateLaunch(launch harness.Launch) error {
 		return errors.New("claude launch instructions are required")
 	}
 	return nil
-}
-
-func isAuthOutput(out []byte) bool {
-	msg := strings.ToLower(string(out))
-	for _, phrase := range []string{
-		"not logged in",
-		"unauthenticated",
-		"unauthorized",
-		"authentication required",
-		"authentication failed",
-		"login required",
-		"please sign in",
-		"sign in",
-		"expired token",
-		"invalid api key",
-	} {
-		if strings.Contains(msg, phrase) {
-			return true
-		}
-	}
-	return false
 }
 
 func hostAuthFileSignature(home string) string {
