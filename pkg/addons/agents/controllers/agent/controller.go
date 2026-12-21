@@ -654,10 +654,10 @@ func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.Age
 				return shared.OK(fmt.Sprintf("the agent runs on %s %q, whose %s harness is ready (host-authenticated)", h.EdgeRef.Kind, h.EdgeRef.Name, want)), nil
 			case "login_required":
 				return shared.Fail(agentsv1alpha1.ReasonHarnessHostAuthRequired,
-					fmt.Sprintf("%s %q has host-authenticated Antigravity enabled but is not signed in: run `railgrid-agent harness login antigravity` on the machine", h.EdgeRef.Kind, h.EdgeRef.Name)), nil
+					fmt.Sprintf("%s %q has host-authenticated %s enabled but is not signed in: run `railgrid-agent harness login %s` on the machine", h.EdgeRef.Kind, h.EdgeRef.Name, want, want)), nil
 			default:
 				return shared.Fail(agentsv1alpha1.ReasonHarnessHostAuthDisabled,
-					fmt.Sprintf("%s %q does not allow host-authenticated Antigravity: enable it in spec.harness.hostAuthHarnesses on the edge", h.EdgeRef.Kind, h.EdgeRef.Name)), nil
+					fmt.Sprintf("%s %q does not allow host-authenticated %s: enable it in spec.harness.hostAuthHarnesses on the edge", h.EdgeRef.Kind, h.EdgeRef.Name, want)), nil
 			}
 		}
 	}
@@ -697,9 +697,9 @@ func harnessOf(ctx context.Context, c client.Reader, model string) (string, bool
 	}
 	switch provider.Spec.Type {
 	case aiv1alpha1.ModelProviderClaudeCode:
-		return "claude", false, nil
+		return "claude", provider.Spec.HostAuth(), nil
 	case aiv1alpha1.ModelProviderCodex:
-		return "codex", false, nil
+		return "codex", provider.Spec.HostAuth(), nil
 	case aiv1alpha1.ModelProviderAntigravity:
 		return "antigravity", provider.Spec.HostAuth(), nil
 	}

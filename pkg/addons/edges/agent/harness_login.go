@@ -17,6 +17,7 @@ limitations under the License.
 package agent
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,33 +28,51 @@ import (
 	"strings"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/agent/harnessplane"
+	"github.com/railgrid/railgrid/pkg/addons/edges/agent/harnessplane/acpinstall"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 	"github.com/railgrid/railgrid/pkg/addons/edges/utils/safeio"
 )
 
 // HarnessCommand runs `railgrid-agent harness <subcommand> <harness> [flags]`.
-// Currently supports `login antigravity` and `logout antigravity` to manage
-// the opt-in host login inside the runner's isolated antigravity-home.
+// Supports `install` (claude, codex, or all) to provision pinned ACP adapters,
+// and `login`/`logout` (antigravity, claude, or codex) to manage opt-in host
+// logins inside the runner's isolated harness home.
 func HarnessCommand(args []string) error {
 	if len(args) < 2 {
-		return errors.New("usage: railgrid-agent harness <login|logout> antigravity [--state-dir ...] [--runner-user ...] [--edge ...] [--binary ...]")
+		return errors.New("usage: railgrid-agent harness <install|login|logout> <harness> [--state-dir ...] [--runner-user ...] [--edge ...] [--binary ...]")
 	}
 	action := strings.ToLower(strings.TrimSpace(args[0]))
 	target := strings.ToLower(strings.TrimSpace(args[1]))
-	if action != "login" && action != "logout" {
-		return fmt.Errorf("unknown harness action %q (use login or logout)", args[0])
+	switch action {
+	case "install":
+		return runHarnessInstall(target, args[2:])
+	case "login", "logout":
+		return runHarnessAuth(action, target, args[2:])
+	default:
+		return fmt.Errorf("unknown harness action %q (use install, login, or logout)", args[0])
 	}
-	if target != harnessplane.HarnessAntigravity {
-		return fmt.Errorf("harness %s is only supported for %s", action, harnessplane.HarnessAntigravity)
+}
+
+func runHarnessInstall(target string, args []string) error {
+	var targets []string
+	switch target {
+	case harnessplane.HarnessClaude, harnessplane.HarnessCodex:
+		targets = []string{target}
+	case "all":
+		targets = []string{harnessplane.HarnessClaude, harnessplane.HarnessCodex}
+	default:
+		return fmt.Errorf("harness install supports claude, codex, or all (got %q)", target)
 	}
 
-	var stateDir, runnerUser, edgeSel, binary string
-	fs := flag.NewFlagSet("railgrid-agent harness "+action, flag.ContinueOnError)
+	var stateDir, runnerUser, edgeSel string
+	var force, offline bool
+	fs := flag.NewFlagSet("railgrid-agent harness install", flag.ContinueOnError)
 	fs.StringVar(&stateDir, "state-dir", os.Getenv("RAILGRID_AGENT_STATE_DIR"), "agent state directory (default ~/.railgrid)")
 	fs.StringVar(&runnerUser, "runner-user", os.Getenv("RAILGRID_AGENT_RUNNER_USER"), "non-root runner account name")
 	fs.StringVar(&edgeSel, "edge", "", "edge runner directory or edge name when multiple edges share this host")
-	fs.StringVar(&binary, "binary", "", "path to the agy executable")
-	if err := fs.Parse(args[2:]); err != nil {
+	fs.BoolVar(&force, "force", false, "reinstall even if the pinned version is already present")
+	fs.BoolVar(&offline, "offline", false, "do not download from the network; require existing or preinstalled binaries")
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
@@ -69,37 +88,126 @@ func HarnessCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	home := filepath.Join(edgeRoot, harnessplane.HarnessAntigravity, harnessplane.HarnessAntigravity+"-home")
+	uid, gid := 0, 0
+	checkUID, checkGID := os.Geteuid(), os.Getegid()
+	if !account.Inherited() {
+		uid, gid = account.UID, account.GID
+		checkUID, checkGID = uid, gid
+	}
+	opts := acpinstall.Options{
+		StateRoot:   edgeRoot,
+		UID:         uid,
+		GID:         gid,
+		AccountHome: account.Home,
+		Accessible:  func(p string) bool { return harnessplane.AccessibleBy(p, checkUID, checkGID) },
+		Force:       force,
+		Offline:     offline,
+	}
+	for _, name := range targets {
+		bin, err := acpinstall.Ensure(context.Background(), opts, name)
+		if err != nil {
+			return err
+		}
+		version := acpinstall.ClaudeACPVersion
+		if name == harnessplane.HarnessCodex {
+			version = acpinstall.CodexACPVersion
+		}
+		fmt.Printf("Installed %s ACP adapter %s at %s\n", name, version, bin)
+	}
+	return nil
+}
+
+func runHarnessAuth(action, target string, args []string) error {
+	switch target {
+	case harnessplane.HarnessAntigravity, harnessplane.HarnessClaude, harnessplane.HarnessCodex:
+	default:
+		return fmt.Errorf("harness %s is only supported for claude, codex, or antigravity (got %q)", action, target)
+	}
+
+	var stateDir, runnerUser, edgeSel, binary string
+	fs := flag.NewFlagSet("railgrid-agent harness "+action, flag.ContinueOnError)
+	fs.StringVar(&stateDir, "state-dir", os.Getenv("RAILGRID_AGENT_STATE_DIR"), "agent state directory (default ~/.railgrid)")
+	fs.StringVar(&runnerUser, "runner-user", os.Getenv("RAILGRID_AGENT_RUNNER_USER"), "non-root runner account name")
+	fs.StringVar(&edgeSel, "edge", "", "edge runner directory or edge name when multiple edges share this host")
+	fs.StringVar(&binary, "binary", "", "path to the harness CLI executable")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	account, resolvedStateDir, err := resolveLoginAccount(stateDir, runnerUser)
+	if err != nil {
+		return err
+	}
+	baseRoot := filepath.Join(account.Home, ".railgrid", "runner")
+	if account.Inherited() {
+		baseRoot = filepath.Join(resolvedStateDir, "runners")
+	}
+	edgeRoot, err := selectEdgeRunnerDir(baseRoot, edgeSel)
+	if err != nil {
+		return err
+	}
+	home := filepath.Join(edgeRoot, target, target+"-home")
 	uid, gid := 0, 0
 	if !account.Inherited() {
 		uid, gid = account.UID, account.GID
 	}
 	if err := safeio.EnsureDir(home, 0o700, uid, gid); err != nil {
-		return fmt.Errorf("preparing antigravity home %s: %w", home, err)
+		return fmt.Errorf("preparing %s home %s: %w", target, home, err)
 	}
 
 	if action == "logout" {
-		if err := clearAntigravityAuth(home); err != nil {
+		switch target {
+		case harnessplane.HarnessAntigravity:
+			err = clearAntigravityAuth(home)
+		case harnessplane.HarnessClaude:
+			err = clearClaudeAuth(home)
+		case harnessplane.HarnessCodex:
+			err = clearCodexAuth(home)
+		}
+		if err != nil {
 			return err
 		}
-		fmt.Printf("Cleared host-managed Antigravity login in %s.\n", home)
+		fmt.Printf("Cleared host-managed %s login in %s.\n", target, home)
 		return nil
 	}
 
-	bin := resolveAntigravityBinary(binary, account)
-	if bin == "" {
-		return errors.New("could not find the agy executable; install Antigravity CLI or pass --binary /path/to/agy")
+	var (
+		bin     string
+		cmdArgs []string
+		env     = harnessLoginEnv(home)
+	)
+	switch target {
+	case harnessplane.HarnessAntigravity:
+		bin = resolveAntigravityBinary(binary, account)
+		if bin == "" {
+			return errors.New("could not find the agy executable; install Antigravity CLI or pass --binary /path/to/agy")
+		}
+		cmdArgs = []string{"acp", "--login"}
+	case harnessplane.HarnessClaude:
+		bin = resolveClaudeCLIBinary(binary, edgeRoot, account)
+		if bin == "" {
+			return errors.New("could not find the claude executable; run `railgrid-agent harness install claude` or pass --binary /path/to/claude")
+		}
+		cmdArgs = []string{"auth", "login"}
+		env = append(env, "CLAUDE_CONFIG_DIR="+home)
+	case harnessplane.HarnessCodex:
+		bin = resolveCodexCLIBinary(binary, edgeRoot, account)
+		if bin == "" {
+			return errors.New("could not find the codex executable; run `railgrid-agent harness install codex` or pass --binary /path/to/codex")
+		}
+		cmdArgs = []string{"login"}
+		env = append(env, "CODEX_HOME="+home)
 	}
-	cmd := exec.Command(bin, "acp", "--login") //nolint:gosec // operator CLI subcommand
+	cmd := exec.Command(bin, cmdArgs...) //nolint:gosec // operator CLI subcommand
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.Env = harnessLoginEnv(home)
+	cmd.Env = env
 	if err := configureLoginCommand(cmd, account); err != nil {
 		return err
 	}
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("running %s acp --login: %w", bin, err)
+		return fmt.Errorf("running %s %s: %w", bin, strings.Join(cmdArgs, " "), err)
 	}
 	return nil
 }
@@ -197,6 +305,60 @@ func resolveAntigravityBinary(explicit string, account harnessplane.RunAsAccount
 		return path
 	}
 	return ""
+}
+
+func resolveAccountBinary(account harnessplane.RunAsAccount, name string) string {
+	if home := strings.TrimSpace(account.Home); home != "" {
+		for _, cand := range []string{
+			filepath.Join(home, ".local", "bin", name),
+			filepath.Join(home, "bin", name),
+		} {
+			if isExecutableFile(cand) {
+				return cand
+			}
+		}
+	}
+	if resolved := harness.ResolveBinary(name); resolved != name && isExecutableFile(resolved) {
+		return resolved
+	}
+	if path, err := exec.LookPath(name); err == nil && isExecutableFile(path) {
+		return path
+	}
+	return ""
+}
+
+func resolveClaudeCLIBinary(explicit, edgeRoot string, account harnessplane.RunAsAccount) string {
+	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
+		return harness.ResolveBinary(trimmed)
+	}
+	if acpBin := acpinstall.FindInstalled(edgeRoot, harnessplane.HarnessClaude); acpBin != "" {
+		sibling := filepath.Join(filepath.Dir(acpBin), "claude")
+		if isExecutableFile(sibling) {
+			return sibling
+		}
+	}
+	return resolveAccountBinary(account, "claude")
+}
+
+func resolveCodexCLIBinary(explicit, edgeRoot string, account harnessplane.RunAsAccount) string {
+	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
+		return harness.ResolveBinary(trimmed)
+	}
+	if dir := acpinstall.InstallDir(edgeRoot, harnessplane.HarnessCodex); dir != "" {
+		bundled := filepath.Join(dir, "node_modules", ".bin", "codex")
+		if isExecutableFile(bundled) {
+			return bundled
+		}
+	}
+	return resolveAccountBinary(account, "codex")
+}
+
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
+		return false
+	}
+	return info.Mode().Perm()&0o111 != 0
 }
 
 func harnessLoginEnv(home string) []string {
@@ -338,6 +500,69 @@ func clearAntigravityAuth(home string) error {
 			strings.Contains(lower, "auth") || strings.Contains(lower, "cred") ||
 			strings.Contains(lower, "account") {
 			if err := cliRoot.Remove(entry.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func clearClaudeAuth(home string) error {
+	return clearHarnessAuth(home, "claude", []string{".credentials.json", ".claude.json", ".config", ".cache", "cache"})
+}
+
+func clearCodexAuth(home string) error {
+	return clearHarnessAuth(home, "codex", []string{"auth.json"})
+}
+
+func clearHarnessAuth(home, label string, fixed []string) error {
+	homeInfo, err := os.Lstat(home)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("checking %s home %s: %w", label, home, err)
+	}
+	if homeInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to clear symlinked %s home %s", label, home)
+	}
+	if !homeInfo.IsDir() {
+		return fmt.Errorf("%s home %s is not a directory", label, home)
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return fmt.Errorf("opening %s home %s: %w", label, home, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	for _, rel := range fixed {
+		_, exists, err := rejectRootSymlink(root, rel)
+		if err != nil {
+			return err
+		}
+		if exists {
+			if err := root.RemoveAll(rel); err != nil {
+				return fmt.Errorf("removing %s: %w", rel, err)
+			}
+		}
+	}
+	dirFile, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("reading %s home: %w", label, err)
+	}
+	entries, err := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		lower := strings.ToLower(entry.Name())
+		if strings.Contains(lower, "oauth") || strings.Contains(lower, "token") ||
+			strings.Contains(lower, "auth") || strings.Contains(lower, "cred") {
+			if err := root.Remove(entry.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}

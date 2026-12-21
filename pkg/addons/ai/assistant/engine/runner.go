@@ -268,6 +268,7 @@ type runner struct {
 	prior            map[string]tools.Receipt
 	subagentMu       sync.Mutex
 	subagents        map[string]*subagentRecord
+	steerCh          chan struct{}
 	subagentsSeeded  bool
 	subagentsStopped bool
 }
@@ -313,6 +314,7 @@ func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runn
 		e: e, cluster: turn.Cluster, turnID: turn.ID, session: session, turn: turn, ck: ck,
 		ctx: ctx, cancel: cancel, prepCtx: prepCtx, prepCancel: prepCancel,
 		receipts: receipts, prior: map[string]tools.Receipt{}, subagents: map[string]*subagentRecord{},
+		steerCh:  make(chan struct{}, 1),
 		resuming: !turn.StartedAt.IsZero(),
 		rtTurn:   runtime.Turn{Scope: session.Scope, SessionID: session.ID, TurnID: turn.ID, Actor: turn.Actor},
 	}
@@ -742,6 +744,18 @@ func (r *runner) streamText(slot **stream, typ assistant.ItemType, prefix, text 
 		return
 	}
 	s := *slot
+	if typ == assistant.ItemAgentMessage && r.reasoning != nil {
+		if err := r.closeStream(r.ctx, &r.reasoning, assistant.ItemCompleted, r.reasoning.text.String(), "", nil); err != nil {
+			r.sinkErr = err
+			return
+		}
+	}
+	if typ == assistant.ItemReasoning && r.message != nil {
+		if err := r.closeStream(r.ctx, &r.message, assistant.ItemCompleted, r.message.text.String(), assistant.PhaseCommentary, nil); err != nil {
+			r.sinkErr = err
+			return
+		}
+	}
 	if s == nil {
 		item, err := r.item(r.ctx, assistant.Item{
 			ID: prefix + r.turnID + "-" + rand.Text()[:10], Type: typ,
@@ -870,6 +884,7 @@ func toolItemID(turnID, callID string) string { return "t-" + turnID + "-" + cal
 
 func (r *runner) ToolStart(ctx context.Context, call runtime.ToolCall) error {
 	r.mu.Lock()
+	// ToolStart/Subagent close reasoning cleanly via origin/main helper.
 	if r.sinkErr != nil {
 		err := r.sinkErr
 		r.mu.Unlock()
@@ -938,6 +953,7 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 		return nil
 	}
 	r.mu.Lock()
+	// ToolStart/Subagent close reasoning cleanly via origin/main helper.
 	if r.sinkErr != nil {
 		err := r.sinkErr
 		r.mu.Unlock()
@@ -1264,20 +1280,22 @@ func (r *runner) SessionState(ctx context.Context, state json.RawMessage) error 
 func (r *runner) DrainSteering(ctx context.Context) ([]runtime.Message, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	through := r.ck.SteeredThrough
 	var out []runtime.Message
 	for {
-		page, err := r.e.cfg.Store.ListItems(ctx, r.cluster, r.session.ID, store.ListOptions{After: r.ck.SteeredThrough, Limit: store.MaxLimit})
+		page, err := r.e.cfg.Store.ListItems(ctx, r.cluster, r.session.ID, store.ListOptions{After: through, Limit: store.MaxLimit})
 		if err != nil {
 			return nil, err
 		}
 		for _, it := range page {
-			r.ck.SteeredThrough = it.Seq
+			through = it.Seq
 			var d steerData
 			if it.TurnID == r.turnID && it.Type == assistant.ItemUserMessage && json.Unmarshal(it.Data, &d) == nil && d.Steer {
 				out = append(out, runtime.Message{Role: runtime.RoleUser, Content: it.Content})
 			}
 		}
 		if len(page) < store.MaxLimit {
+			r.ck.SteeredThrough = through
 			return out, nil
 		}
 	}
@@ -1303,7 +1321,21 @@ func (r *runner) Aborted(ctx context.Context) error {
 	return nil
 }
 
-var _ runtime.EventSink = (*runner)(nil)
+func (r *runner) notifySteer() {
+	select {
+	case r.steerCh <- struct{}{}:
+	default:
+	}
+}
+
+func (r *runner) SteeringReady() <-chan struct{} {
+	return r.steerCh
+}
+
+var (
+	_ runtime.EventSink        = (*runner)(nil)
+	_ runtime.SteeringNotifier = (*runner)(nil)
+)
 
 // Event journals an add-on's event of the turn; only x.<addon>.<name> types
 // are an add-on's to write.

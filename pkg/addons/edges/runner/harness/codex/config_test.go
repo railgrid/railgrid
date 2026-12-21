@@ -18,6 +18,7 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func TestManagedTrustConfiguration(t *testing.T) {
 			home, root, work := trustFixture(t)
 			writeTrustConfig(t, home, fmt.Sprintf("[projects.%q]\ntrust_level = %q\n%s\n", work, tc.level, tc.extra))
 			a := &Adapter{cfg: Config{Home: home, WorktreeRoot: root}}
-			err := a.ensureHome()
+			err := a.ensureHome(home)
 			if (err != nil) != tc.invalid {
 				t.Fatalf("ensureHome error=%v invalid=%v", err, tc.invalid)
 			}
@@ -116,7 +117,7 @@ func TestManagedTrustRejectsUnsafeScope(t *testing.T) {
 				root = ""
 			}
 			a := &Adapter{cfg: Config{Home: home, WorktreeRoot: root}}
-			if err := a.ensureHome(); err == nil {
+			if err := a.ensureHome(home); err == nil {
 				t.Fatal("unsafe config accepted")
 			}
 		})
@@ -130,17 +131,23 @@ func TestManagedTrustProbeAndLaunchIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTrustConfig(t, home, fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n[projects.%q]\ntrust_level = \"trusted\"\n", work, second))
-	binary := fakeCodexBinary(t, "probe")
-	a := &Adapter{cfg: Config{Home: home, WorktreeRoot: root, Binary: binary, ExpectedVersion: "0.155.1"}}
+	stateDir := t.TempDir()
+	binary := makeFakeCodexScript(t, stateDir, "host-ready")
+	a := &Adapter{cfg: Config{Home: home, WorktreeRoot: root, Binary: binary, ExpectedVersion: "2.16.1"}}
 	for range 2 {
 		info, err := a.Probe(context.Background())
 		if err != nil || !info.Ready {
 			t.Fatalf("probe=%+v err=%v", info, err)
 		}
 	}
-	for _, method := range readMethods(t, filepath.Join(filepath.Dir(binary), "methods")) {
-		if method == "thread/start" || method == "thread/resume" || method == "turn/start" {
-			t.Fatal("probe started model")
+	if rawReqs, err := os.ReadFile(filepath.Join(stateDir, "requests.json")); err == nil {
+		var reqs []map[string]any
+		_ = json.Unmarshal(rawReqs, &reqs)
+		for _, req := range reqs {
+			method, _ := req["method"].(string)
+			if method == "session/new" || method == "session/resume" || method == "session/prompt" {
+				t.Fatalf("probe started model via %s", method)
+			}
 		}
 	}
 	for _, path := range []string{work, second} {
@@ -268,7 +275,8 @@ func TestSandboxModeConfiguration(t *testing.T) {
 func TestFullAccessPolicyReachesStartAndResume(t *testing.T) {
 	for _, resume := range []bool{false, true} {
 		t.Run(fmt.Sprint(resume), func(t *testing.T) {
-			binary := fakeCodexBinaryWithEnvFile(t, "success", filepath.Join(t.TempDir(), "env.json"))
+			stateDir := t.TempDir()
+			binary := makeFakeCodexScript(t, stateDir, "host-ready")
 			home, root, work := trustFixture(t)
 			writeTrustConfig(t, home, "sandbox_mode = \"danger-full-access\"\n")
 			a := New(Config{Binary: binary, Home: home, WorktreeRoot: root, RegistryURLs: []string{}})
@@ -276,34 +284,39 @@ func TestFullAccessPolicyReachesStartAndResume(t *testing.T) {
 			if err != nil || info.SandboxMode != "danger-full-access" {
 				t.Fatalf("probe policy: %+v %v", info, err)
 			}
-			launch := harness.Launch{AttemptID: "full-access-test", Workdir: work, Instructions: "hello", Credential: testCredential()}
+			launch := harness.Launch{AttemptID: "full-access-test", Workdir: work, Instructions: "hello", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`}}
 			if resume {
-				launch.SessionID = "thread-1"
+				launch.SessionID = "codex-sess-1"
 			}
 			_, err = a.Run(context.Background(), launch, func(harness.Event) error { return nil })
 			if err != nil {
 				t.Fatal(err)
 			}
-			requests := readJSONLines(t, filepath.Join(filepath.Dir(binary), "requests"))
-			threadSeen, turnSeen := false, false
+			rawCfg, err := os.ReadFile(filepath.Join(stateDir, "codex_config.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfg map[string]any
+			if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if cfg["sandbox_mode"] != "danger-full-access" {
+				t.Fatalf("sandbox_mode = %v, want danger-full-access", cfg["sandbox_mode"])
+			}
+			rawReqs, _ := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+			var requests []map[string]any
+			_ = json.Unmarshal(rawReqs, &requests)
+			sessionSeen, promptSeen := false, false
 			for _, request := range requests {
-				params, _ := request["params"].(map[string]any)
 				switch request["method"] {
-				case "thread/start", "thread/resume":
-					threadSeen = true
-					if params["sandbox"] != "danger-full-access" {
-						t.Fatalf("thread policy: %v", params)
-					}
-				case "turn/start":
-					turnSeen = true
-					policy := params["sandboxPolicy"].(map[string]any)
-					if len(policy) != 1 || policy["type"] != "dangerFullAccess" {
-						t.Fatalf("turn policy: %v", policy)
-					}
+				case "session/new", "session/resume":
+					sessionSeen = true
+				case "session/prompt":
+					promptSeen = true
 				}
 			}
-			if !threadSeen || !turnSeen {
-				t.Fatal("missing thread or turn request")
+			if !sessionSeen || !promptSeen {
+				t.Fatal("missing session or prompt request")
 			}
 		})
 	}

@@ -232,10 +232,12 @@ func TestSettingFromObjectDecodesSpecHarness(t *testing.T) {
 }
 
 func TestSettingValidateHostAuthHarnesses(t *testing.T) {
-	if err := (Setting{Mode: ModeAuto, HostAuthHarnesses: []string{HarnessAntigravity}}).Validate(); err != nil {
-		t.Fatalf("antigravity hostAuthHarnesses rejected: %v", err)
+	for _, name := range []string{HarnessClaude, HarnessCodex, HarnessAntigravity} {
+		if err := (Setting{Mode: ModeAuto, HostAuthHarnesses: []string{name}}).Validate(); err != nil {
+			t.Fatalf("%s hostAuthHarnesses rejected: %v", name, err)
+		}
 	}
-	if err := (Setting{Mode: ModeAuto, HostAuthHarnesses: []string{HarnessClaude}}).Validate(); err == nil {
-		t.Fatal("expected claude in hostAuthHarnesses to be rejected")
+	if err := (Setting{Mode: ModeAuto, HostAuthHarnesses: []string{"bogus"}}).Validate(); err == nil {
+		t.Fatal("expected unknown harness in hostAuthHarnesses to be rejected")
 	}
 }

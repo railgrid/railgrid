@@ -58,8 +58,11 @@ func TestHarnessCommandValidationAndLogout(t *testing.T) {
 	if err := HarnessCommand([]string{"login"}); err == nil {
 		t.Fatal("expected usage error with missing harness name")
 	}
-	if err := HarnessCommand([]string{"login", "codex"}); err == nil || !strings.Contains(err.Error(), "antigravity") {
-		t.Fatalf("expected antigravity-only error, got %v", err)
+	if err := HarnessCommand([]string{"login", "bogus"}); err == nil || !strings.Contains(err.Error(), "claude, codex, or antigravity") {
+		t.Fatalf("expected supported harnesses error, got %v", err)
+	}
+	if err := HarnessCommand([]string{"install", "antigravity"}); err == nil || !strings.Contains(err.Error(), "claude, codex, or all") {
+		t.Fatalf("expected install target error, got %v", err)
 	}
 	if err := HarnessCommand([]string{"bogus", "antigravity"}); err == nil {
 		t.Fatal("expected invalid action error")
@@ -249,4 +252,67 @@ func TestClearAntigravityAuthRefusesSymlinks(t *testing.T) {
 			t.Fatalf("external file touched: %v", err)
 		}
 	})
+}
+
+func TestClearClaudeAndCodexAuthAndSymlinks(t *testing.T) {
+	claudeHome := t.TempDir()
+	for _, rel := range []string{".credentials.json", ".claude.json", "oauth_extra.json", filepath.Join(".config", "claude", "creds")} {
+		p := filepath.Join(claudeHome, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keepClaude := filepath.Join(claudeHome, "settings.json")
+	if err := os.WriteFile(keepClaude, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearClaudeAuth(claudeHome); err != nil {
+		t.Fatalf("clearClaudeAuth: %v", err)
+	}
+	for _, gone := range []string{".credentials.json", ".claude.json", "oauth_extra.json", ".config"} {
+		if _, err := os.Stat(filepath.Join(claudeHome, gone)); !os.IsNotExist(err) {
+			t.Fatalf("expected claude %s removed, err=%v", gone, err)
+		}
+	}
+	if _, err := os.Stat(keepClaude); err != nil {
+		t.Fatalf("expected claude settings.json kept: %v", err)
+	}
+
+	codexHome := t.TempDir()
+	authPath := filepath.Join(codexHome, "auth.json")
+	keepCodex := filepath.Join(codexHome, "config.toml")
+	if err := os.WriteFile(authPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keepCodex, []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearCodexAuth(codexHome); err != nil {
+		t.Fatalf("clearCodexAuth: %v", err)
+	}
+	if _, err := os.Stat(authPath); !os.IsNotExist(err) {
+		t.Fatalf("expected codex auth.json removed, err=%v", err)
+	}
+	if _, err := os.Stat(keepCodex); err != nil {
+		t.Fatalf("expected codex config.toml kept: %v", err)
+	}
+
+	// Refuse symlinked auth.json.
+	symHome := t.TempDir()
+	ext := filepath.Join(t.TempDir(), "real-auth.json")
+	if err := os.WriteFile(ext, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ext, filepath.Join(symHome, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearCodexAuth(symHome); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected symlink error, got %v", err)
+	}
+	if _, err := os.Stat(ext); err != nil {
+		t.Fatalf("external file touched: %v", err)
+	}
 }

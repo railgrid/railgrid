@@ -122,20 +122,40 @@ async function setPermissionMode(next: HarnessPermissionMode) {
   }
 }
 
-const antigravityStatus = computed(() => edge.value?.object.status?.harnesses?.find(h => h.name === 'antigravity'))
-const antigravityHostAuthEnabled = computed(() => (edge.value?.object.spec?.harness?.hostAuthHarnesses ?? []).includes('antigravity'))
-const antigravityHostAuthState = computed(() => antigravityStatus.value?.hostAuth || (antigravityHostAuthEnabled.value ? 'login_required' : 'disabled'))
-const showAntigravityHostAuth = computed(() => isServer(props.kind) && !!edge.value && (antigravityHostAuthEnabled.value || !!antigravityStatus.value?.detected || !!antigravityStatus.value?.enabled))
-const hostAuthBusy = ref(false)
+const HOST_AUTH_HARNESSES = [
+  { name: 'claude', label: 'Claude Code' },
+  { name: 'codex', label: 'Codex' },
+  { name: 'antigravity', label: 'Antigravity' },
+] as const
+const hostAuthHarnesses = computed(() => {
+  const harnessSpec = edge.value?.object.spec?.harness
+  const mode = harnessSpec?.mode
+  const explicitEnabled = harnessSpec?.enabled ?? []
+  return HOST_AUTH_HARNESSES.map(entry => {
+    const status = edge.value?.object.status?.harnesses?.find(h => h.name === entry.name)
+    const enabled = (harnessSpec?.hostAuthHarnesses ?? []).includes(entry.name)
+    const state = !enabled ? 'disabled' : status?.hostAuth === 'ready' ? 'ready' : 'login_required'
+    const allowedByMode = mode === 'none'
+      ? false
+      : mode === 'explicit'
+        ? explicitEnabled.includes(entry.name)
+        : true
+    const show = isServer(props.kind) && !!edge.value && (enabled || (allowedByMode && (!!status?.detected || !!status?.enabled)))
+    return { ...entry, status, enabled, state, show }
+  }).filter(entry => entry.show)
+})
+const anyHostAuthEnabled = computed(() => hostAuthHarnesses.value.some(h => h.enabled))
+const hostAuthBusy = ref<Record<string, boolean>>({})
+const anyHostAuthBusy = computed(() => Object.values(hostAuthBusy.value).some(Boolean))
 const hostAuthError = ref('')
-async function toggleAntigravityHostAuth() {
+async function toggleHostAuth(harnessName: string, label: string) {
   const current = edge.value
-  if (!current || hostAuthBusy.value) return
-  hostAuthBusy.value = true
+  if (!current || deleting.value || anyHostAuthBusy.value) return
+  hostAuthBusy.value = { ...hostAuthBusy.value, [harnessName]: true }
   hostAuthError.value = ''
   const existing = current.object.spec?.harness?.hostAuthHarnesses ?? []
-  const enabling = !existing.includes('antigravity')
-  const next = enabling ? [...existing, 'antigravity'] : existing.filter(name => name !== 'antigravity')
+  const enabling = !existing.includes(harnessName)
+  const next = enabling ? [...existing, harnessName] : existing.filter(name => name !== harnessName)
   try {
     await patchEdge(props.ctx, props.kind, props.name, {
       spec: {
@@ -144,12 +164,12 @@ async function toggleAntigravityHostAuth() {
         },
       },
     })
-    toast('info', enabling ? 'Antigravity host login enabled on this edge.' : 'Antigravity host login disabled on this edge.')
+    toast('info', enabling ? `${label} host login enabled on this edge.` : `${label} host login disabled on this edge.`)
     await read.refresh()
   } catch (e) {
-    if (!isStale(e)) hostAuthError.value = e instanceof Error ? e.message : 'Could not update Antigravity host login setting.'
+    if (!isStale(e)) hostAuthError.value = e instanceof Error ? e.message : `Could not update ${label} host login setting.`
   } finally {
-    hostAuthBusy.value = false
+    hostAuthBusy.value = { ...hostAuthBusy.value, [harnessName]: false }
   }
 }
 
@@ -423,7 +443,7 @@ const yaml = computed(() => {
             </ResourceSectionCard>
 
             <ResourceSectionCard
-              v-if="edge && (showHarnessPermissions || showAntigravityHostAuth)"
+              v-if="edge && (showHarnessPermissions || hostAuthHarnesses.length)"
               id="edge-harnesses"
               eyebrow="Harnesses"
               title="Coding harnesses"
@@ -482,50 +502,53 @@ const yaml = computed(() => {
                   </p>
                 </div>
 
-                <!-- Antigravity host login: opt-in per edge + CLI sign-in command. -->
-                <details v-if="showAntigravityHostAuth" class="k-resource-technical" :open="antigravityHostAuthEnabled">
+                <!-- Harness host logins: opt-in per harness on this edge + CLI sign-in commands. -->
+                <details v-if="hostAuthHarnesses.length" class="k-resource-technical" :open="anyHostAuthEnabled">
                   <summary class="k-resource-technical__summary">
                     <span class="k-resource-technical__summary-copy">
-                      <span class="k-resource-technical__summary-label">Antigravity host login</span>
+                      <span class="k-resource-technical__summary-label">Harness host logins</span>
                       <span class="k-resource-technical__summary-context">
-                        {{ antigravityHostAuthState === 'ready' ? 'Signed in on this host' : antigravityHostAuthState === 'login_required' ? 'Enabled — sign-in required on host' : 'Disabled (opt-in)' }}
+                        {{ hostAuthHarnesses.filter(h => h.state === 'ready').length }} signed in · {{ hostAuthHarnesses.filter(h => h.enabled).length }} enabled (opt-in)
                       </span>
                     </span>
                     <ChevronDown class="k-resource-technical__chevron" :size="16" aria-hidden="true" />
                   </summary>
                   <div class="k-resource-technical__body edge-disclosure__body">
-                    <div class="edge-connect-actions">
-                      <StatusBadge
-                        :status="antigravityHostAuthState === 'ready' ? 'Ready' : antigravityHostAuthState === 'login_required' ? 'Login required' : 'Disabled'"
-                        :tone="antigravityHostAuthState === 'ready' ? 'success' : antigravityHostAuthState === 'login_required' ? 'warning' : 'muted'"
-                      />
-                      <button
-                        type="button"
-                        class="k-btn k-btn--ghost"
-                        :disabled="deleting || hostAuthBusy"
-                        @click="toggleAntigravityHostAuth"
-                      >
-                        <Loader2 v-if="hostAuthBusy" :size="14" class="k-spin" aria-hidden="true" />
-                        {{ antigravityHostAuthEnabled ? 'Disable host login' : 'Enable host login' }}
-                      </button>
-                      <button v-if="shell" type="button" class="k-btn k-btn--ghost" :disabled="deleting" @click="openTerminal">
-                        <TerminalSquare :size="14" aria-hidden="true" /> Open terminal
-                      </button>
-                    </div>
                     <InlineNotification v-if="hostAuthError" tone="error" :message="hostAuthError" />
                     <InlineNotification
                       tone="warning"
                       title="Explicit opt-in"
-                      message="When enabled, Antigravity agents using host login consume this host's cached agy acp --login Google account session and its subscription or billing quota."
+                      message="When enabled for a harness, agents using host login consume this host's cached CLI session in the runner's isolated home and its subscription or billing quota."
                     />
-                    <template v-if="antigravityHostAuthEnabled && antigravityHostAuthState !== 'ready'">
-                      <p class="muted">Sign in once on this host (over SSH or Open terminal above), then the runner reports ready:</p>
-                      <Snippet title="antigravity login" label="Antigravity host login command" text="railgrid-agent harness login antigravity" />
-                    </template>
-                    <template v-else-if="antigravityHostAuthEnabled && antigravityHostAuthState === 'ready'">
-                      <p class="muted">Antigravity host login is signed in on this edge. To revoke the cached session on the host:</p>
-                      <Snippet title="antigravity logout" label="Antigravity host logout command" text="railgrid-agent harness logout antigravity" />
-                    </template>
+                    <div v-for="item in hostAuthHarnesses" :key="item.name" class="edge-disclosure__body">
+                      <div class="edge-connect-actions">
+                        <strong>{{ item.label }}</strong>
+                        <StatusBadge
+                          :status="item.state === 'ready' ? 'Ready' : item.state === 'login_required' ? 'Login required' : 'Disabled'"
+                          :tone="item.state === 'ready' ? 'success' : item.state === 'login_required' ? 'warning' : 'muted'"
+                        />
+                        <button
+                          type="button"
+                          class="k-btn k-btn--ghost"
+                          :disabled="deleting || anyHostAuthBusy"
+                          @click="toggleHostAuth(item.name, item.label)"
+                        >
+                          <Loader2 v-if="hostAuthBusy[item.name]" :size="14" class="k-spin" aria-hidden="true" />
+                          {{ item.enabled ? 'Disable host login' : 'Enable host login' }}
+                        </button>
+                        <button v-if="shell" type="button" class="k-btn k-btn--ghost" :disabled="deleting" @click="openTerminal">
+                          <TerminalSquare :size="14" aria-hidden="true" /> Open terminal
+                        </button>
+                      </div>
+                      <template v-if="item.enabled && item.state !== 'ready'">
+                        <p class="muted">Sign in once on this host (over SSH or Open terminal above), then the runner reports ready:</p>
+                        <Snippet :title="`${item.name} login`" :label="`${item.label} host login command`" :text="`railgrid-agent harness login ${item.name}`" />
+                      </template>
+                      <template v-else-if="item.enabled && item.state === 'ready'">
+                        <p class="muted">{{ item.label }} host login is signed in on this edge. To revoke the cached session on the host:</p>
+                        <Snippet :title="`${item.name} logout`" :label="`${item.label} host logout command`" :text="`railgrid-agent harness logout ${item.name}`" />
+                      </template>
+                    </div>
                   </div>
                 </details>
               </div>

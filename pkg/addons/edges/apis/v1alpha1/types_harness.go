@@ -79,7 +79,7 @@ type EdgeHarnessSpec struct {
 	// a host-cached login inside the runner's isolated home instead of a
 	// per-launch caller credential. Empty (default) forbids host auth everywhere.
 	// +kubebuilder:validation:MaxItems=4
-	// +kubebuilder:validation:items:Enum=antigravity
+	// +kubebuilder:validation:items:Enum=claude;codex;antigravity
 	// +optional
 	HostAuthHarnesses []string `json:"hostAuthHarnesses,omitempty"`
 

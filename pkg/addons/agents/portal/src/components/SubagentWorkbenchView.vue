@@ -126,6 +126,17 @@ const transcriptMessages = computed<ChatMessage[]>(() => {
     }
 
     turn.steps.forEach((step, stepIdx) => {
+      if (step.kind === 'reasoning') {
+        const text = (step.text ?? '').trim()
+        if (!text) return
+        trace.push({
+          id: step.id,
+          kind: 'reasoning',
+          content: step.text ?? text,
+          createdAt: turn.updatedAt || turn.createdAt,
+        })
+        return
+      }
       if (step.kind === 'message') {
         const text = (step.text ?? '').trim()
         if (!text) return

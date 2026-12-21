@@ -47,9 +47,42 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fakeClaudeScript is a Claude Code that answers the version probe, which is
-// all a runner needs of it to be ready.
-const fakeClaudeScript = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"9.9.9 (Claude Code)\"; exit 0; fi\nexit 1\n"
+// fakeClaudeScript is a minimal Claude ACP adapter (`claude-agent-acp`) that
+// answers initialize, auth/status, and session/options so wiring tests run
+// deterministically without network downloads.
+const fakeClaudeScript = `#!/usr/bin/env python3
+import json, sys
+if len(sys.argv) > 1 and sys.argv[1] == "--version":
+    print("9.9.9")
+    sys.exit(0)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if mid is None:
+        continue
+    if method == "initialize":
+        result = {
+            "protocolVersion": 1,
+            "agentInfo": {"name": "claude-agent-acp", "version": "9.9.9"},
+            "agentCapabilities": {
+                "loadSession": True,
+                "sessionCapabilities": {"options": {}},
+                "auth": {"status": {}},
+            },
+        }
+    elif method == "auth/status":
+        result = {"state": "unauthenticated"}
+    elif method == "session/options":
+        result = {"configOptions": []}
+    else:
+        result = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}) + "\n")
+    sys.stdout.flush()
+`
 
 // A server's agent, end to end on this machine: it reads spec.harness from
 // its edge in kcp, finds the installed CLI on its PATH, runs a runner for it,
@@ -69,10 +102,11 @@ func serverAgentRunsAndServesItsHarness(t *testing.T, resource, kind string) {
 		t.Skip("a root agent runs its runners as another account")
 	}
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(fakeClaudeScript), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "claude-agent-acp"), []byte(fakeClaudeScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("RAILGRID_ACP_INSTALL_OFFLINE", "1")
 
 	// kcp, with the edge asking for claude only.
 	watched := make(chan struct{}, 1)

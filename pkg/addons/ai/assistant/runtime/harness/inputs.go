@@ -92,10 +92,15 @@ func (r *Remote) Artifact(ctx context.Context, attemptID, artifactID string, w i
 	return r.client.Artifact(ctx, attemptID, artifactID, w)
 }
 
+func (r *Remote) Steer(ctx context.Context, req runner.SteerRequest) (runner.Receipt, error) {
+	return r.client.Steer(ctx, req)
+}
+
 var (
 	_ Capabilities   = (*Remote)(nil)
 	_ InputStager    = (*Remote)(nil)
 	_ ArtifactReader = (*Remote)(nil)
+	_ Steerer        = (*Remote)(nil)
 )
 
 // preflight readies a start before it is dispatched: a repository attempt

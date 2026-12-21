@@ -37,15 +37,34 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 )
 
-// fakeClaude is a Claude Code that needs no account: it answers --version,
-// and a turn with the stream-json a real one writes, saying hello.
+// fakeClaude is a Claude Code ACP adapter (`claude-agent-acp`) that needs no
+// account: it answers --version and speaks enough ACP JSON-RPC 2.0 over stdio
+// to complete a turn saying hello.
 const fakeClaude = `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi
-cat > /dev/null
+if [ "$1" = "--version" ]; then echo "9.9.9"; exit 0; fi
 s=11111111-2222-3333-4444-555555555555
-echo '{"type":"system","subtype":"init","session_id":"'$s'","model":"sonnet"}'
-echo '{"type":"assistant","session_id":"'$s'","message":{"role":"assistant","content":[{"type":"text","text":"hello from the fake harness"}]}}'
-echo '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"session_id":"'$s'","result":"hello from the fake harness"}'
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"method":"initialize"'*|*'"method": "initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"options":{}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*|*'"method": "session/new"'*|*'"method":"session/resume"'*|*'"method": "session/resume"'*|*'"method":"session/load"'*|*'"method": "session/load"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s","configOptions":[{"id":"mode","category":"mode","currentValue":"acceptEdits","options":[{"value":"acceptEdits","name":"Accept Edits"},{"value":"bypassPermissions","name":"Bypass"}]}]}}\n' "$id" "$s"
+      ;;
+    *'"method":"session/set_config_option"'*|*'"method": "session/set_config_option"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[]}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*|*'"method": "session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello from the fake harness"}}}}\n' "$s"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+    *)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+  esac
+done
 `
 
 // harnessRunner connects a server whose edge asks for Claude Code, on a
@@ -55,7 +74,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"sessi
 func harnessRunner(t *testing.T, owner, stranger *caller, cluster string, sshPort int, common []string) {
 	ctx := t.Context()
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(fakeClaude), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "claude-agent-acp"), []byte(fakeClaude), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -67,7 +86,10 @@ func harnessRunner(t *testing.T, owner, stranger *caller, cluster string, sshPor
 	credential := agentCredential(t, owner, cluster, "linuxservers", "coder")
 	// The fake is first on the agent's PATH, which is where the agent looks
 	// for an installed harness.
-	startAgentEnv(t, "coder", []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}, append([]string{
+	startAgentEnv(t, "coder", []string{
+		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"RAILGRID_ACP_INSTALL_OFFLINE=1",
+	}, append([]string{
 		"--credential", credential.encoded,
 		"--ssh-port", fmt.Sprint(sshPort), "--ssh-user", "tester", "--ssh-password", "secret",
 	}, common...)...)

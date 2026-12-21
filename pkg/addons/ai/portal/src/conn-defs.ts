@@ -42,13 +42,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   { id: 'custom', label: 'Custom OpenAI-compatible', type: 'openai-compatible', family: 'chat', baseURL: '', editableURL: true, modelHint: 'model-name', guidance: 'Use a provider or gateway that implements OpenAI Chat Completions and GET /models.' },
   {
     id: 'claude-code', label: 'Claude Code (harness identity)', type: 'claude-code', family: 'harness', baseURL: '', editableURL: false, modelHint: '',
-    guidance: 'The login a Claude Code harness on an edge runs as. There is no endpoint: the value is handed to the harness for one turn.',
-    origin: 'Run claude setup-token to create a long-lived token tied to a Claude subscription. An Anthropic API key bills the Anthropic account instead.',
+    guidance: 'Runs Claude Code via ACP on an edge. Choose Host login (edge-managed) to use an edge’s cached session, or store a subscription token or Anthropic API key here.',
+    origin: 'For Host login, opt the edge in and run `railgrid-agent harness login claude` on that machine. Otherwise run claude setup-token or paste an Anthropic API key.',
   },
   {
     id: 'codex', label: 'Codex (harness identity)', type: 'codex', family: 'harness', baseURL: '', editableURL: false, modelHint: '',
-    guidance: 'The login a Codex harness on an edge runs as. There is no endpoint: the value is handed to the harness for one turn.',
-    origin: 'Run codex login on a machine you control, then paste the contents of its auth.json file.',
+    guidance: 'Runs Codex via ACP on an edge. Choose Host login (edge-managed) to use an edge’s cached session, or paste an auth.json file here.',
+    origin: 'For Host login, opt the edge in and run `railgrid-agent harness login codex` on that machine. Otherwise run codex login and paste the contents of auth.json.',
   },
   {
     id: 'antigravity', label: 'Antigravity (harness identity)', type: 'antigravity', family: 'harness', baseURL: '', editableURL: false, modelHint: '',
@@ -75,10 +75,17 @@ export function presetFor(provider: { type?: string; baseURL?: string } | undefi
   return PROVIDER_PRESETS.find(item => item.type === 'openai-compatible' && item.baseURL && item.baseURL === url) || providerPreset('custom')
 }
 
-/** The Secret entries a claude-code identity may hold, in the order offered. */
+/** The credential modes a claude-code identity offers, in the order shown. */
 export const CLAUDE_CODE_KEYS = [
+  { value: 'host', label: 'Host login (edge-managed)' },
   { value: 'oauthToken', label: 'Subscription token (claude setup-token)' },
   { value: 'apiKey', label: 'Anthropic API key' },
+] as const
+
+/** The credential modes a codex identity offers, in the order shown. */
+export const CODEX_CREDENTIAL_OPTIONS = [
+  { value: 'host', label: 'Host login (edge-managed)' },
+  { value: 'auth.json', label: 'Codex auth.json' },
 ] as const
 
 /** The credential modes an antigravity identity offers, in the order shown. */
@@ -87,6 +94,14 @@ export const ANTIGRAVITY_CREDENTIAL_OPTIONS = [
   { value: 'apiKey', label: 'Gemini API key' },
   { value: 'adc.json', label: 'GCP ADC JSON' },
 ] as const
+
+/** Harness provider CLI name used by `railgrid-agent harness login <name>`. */
+export function harnessAuthCommandTarget(type: string | undefined): string {
+  if (type === 'claude-code') return 'claude'
+  if (type === 'codex') return 'codex'
+  if (type === 'antigravity') return 'antigravity'
+  return ''
+}
 
 // ---- tool connections ------------------------------------------------------
 

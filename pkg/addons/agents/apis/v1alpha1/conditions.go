@@ -136,11 +136,11 @@ const (
 	// ReasonHarnessNotReady: a harness Agent's server does not report
 	// the harness its Model logs in to ready in status.harnesses.
 	ReasonHarnessNotReady = "HarnessNotReady"
-	// ReasonHarnessHostAuthDisabled: an Agent using an antigravity host-auth
-	// Model targets an edge that has not enabled hostAuthHarnesses for antigravity.
+	// ReasonHarnessHostAuthDisabled: an Agent using a host-auth harness Model
+	// targets an edge that has not enabled hostAuthHarnesses for that harness.
 	ReasonHarnessHostAuthDisabled = "HarnessHostAuthDisabled"
-	// ReasonHarnessHostAuthRequired: an Agent using an antigravity host-auth
-	// Model targets an edge whose antigravity runner is not signed in.
+	// ReasonHarnessHostAuthRequired: an Agent using a host-auth harness Model
+	// targets an edge whose runner is not signed in.
 	ReasonHarnessHostAuthRequired = "HarnessHostAuthRequired"
 	// ReasonChannelConflict: a Channel another Agent already talks on.
 	ReasonChannelConflict = "ChannelConflict"

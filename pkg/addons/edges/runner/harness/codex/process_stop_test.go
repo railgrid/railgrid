@@ -17,52 +17,42 @@ limitations under the License.
 package codex
 
 import (
-	"errors"
-	"os/exec"
+	"context"
 	"testing"
+	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
 )
 
 func TestStopAfterWaitClosedStdin(t *testing.T) {
-	for _, tc := range []struct{ name, script string }{
-		{"successful exit", "exit 0"},
-		{"failed exit", "exit 7"},
+	for _, tc := range []struct {
+		name, script string
+		wantErr      bool
+	}{
+		{"successful exit", "exit 0", false},
+		{"failed exit", "exit 7", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command("sh", "-c", tc.script)
-			stdin, err := cmd.StdinPipe()
+			p, err := acp.StartProcess(context.Background(), acp.ProcessSpec{
+				Label:     "codex ACP",
+				Binary:    "sh",
+				Args:      []string{"-c", tc.script},
+				KillGroup: killProcessGroup,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			waitErr := cmd.Wait() // Also closes stdin, before stop gets to it.
-			p := &serverProcess{cmd: cmd, stdin: stdin, done: make(chan error, 1)}
-			p.done <- waitErr
-			got := p.stop()
-			if waitErr == nil && got != nil {
+			time.Sleep(50 * time.Millisecond)
+			got := p.Stop()
+			if !tc.wantErr && got != nil {
 				t.Fatalf("stop after successful exit: %v", got)
 			}
-			if waitErr != nil && !errors.Is(got, waitErr) {
-				t.Fatalf("stop = %v, want child failure %v", got, waitErr)
+			if tc.wantErr && got == nil {
+				t.Fatalf("stop after failed exit returned nil, want error")
 			}
-			if err := p.stop(); err != nil {
+			if err := p.Stop(); err != nil {
 				t.Fatalf("repeated stop: %v", err)
 			}
 		})
-	}
-}
-
-type failingStdin struct{ err error }
-
-func (s failingStdin) Write(p []byte) (int, error) { return len(p), nil }
-func (s failingStdin) Close() error                { return s.err }
-
-func TestStopPreservesStdinCleanupFailure(t *testing.T) {
-	want := errors.New("stdin cleanup failed")
-	p := &serverProcess{stdin: failingStdin{err: want}, done: make(chan error, 1)}
-	p.done <- nil
-	if err := p.stop(); !errors.Is(err, want) {
-		t.Fatalf("stop = %v, want %v", err, want)
 	}
 }

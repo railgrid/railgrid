@@ -283,6 +283,12 @@ type run struct {
 	// caps caches the runner's advertised capabilities for this run.
 	caps        *runner.Capabilities
 	capsChecked bool
+	// steer is whether the runner advertises runner.SteerCapability, once asked.
+	steerMu sync.Mutex
+	steer   *bool
+	// pendingSteers mirrors undelivered steers for intermediate checkpoints.
+	pendingSteersMu sync.Mutex
+	pendingSteers   []pendingSteer
 }
 
 func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Input, sink runtime.Sink) (*run, context.Context, func(), error) {
@@ -305,12 +311,22 @@ func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Inp
 	var edgeHarness string
 	switch t.model.Type {
 	case aiv1alpha1.ModelProviderClaudeCode:
-		t.kind, t.harness, edgeHarness = runnerharness.CredentialClaudeOAuth, "claude-code", "claude"
-		if t.model.SecretKey == aiv1alpha1.SecretKeyAPIKey {
+		t.harness, edgeHarness = "claude-code", "claude"
+		switch {
+		case t.model.AuthMode == aiv1alpha1.ModelProviderAuthHost:
+			t.kind = runnerharness.CredentialClaudeHost
+		case t.model.SecretKey == aiv1alpha1.SecretKeyAPIKey:
 			t.kind = runnerharness.CredentialClaudeAPIKey
+		default:
+			t.kind = runnerharness.CredentialClaudeOAuth
 		}
 	case aiv1alpha1.ModelProviderCodex:
-		t.kind, t.harness, edgeHarness = runnerharness.CredentialCodexAuth, "codex", "codex"
+		t.harness, edgeHarness = "codex", "codex"
+		if t.model.AuthMode == aiv1alpha1.ModelProviderAuthHost {
+			t.kind = runnerharness.CredentialCodexHost
+		} else {
+			t.kind = runnerharness.CredentialCodexAuth
+		}
 	case aiv1alpha1.ModelProviderAntigravity:
 		t.harness, edgeHarness = "antigravity", "antigravity"
 		switch {
@@ -324,7 +340,7 @@ func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Inp
 	default:
 		return nil, nil, nil, fmt.Errorf("harness runtime: model %q is a %s model, not a coding-harness credential", t.model.Model, t.model.Type)
 	}
-	if t.kind == runnerharness.CredentialAntigravityHost {
+	if t.kind.IsHostAuth() {
 		if strings.TrimSpace(t.model.APIKey) != "" {
 			return nil, nil, nil, fmt.Errorf("harness runtime: host-authenticated model %q must not carry a credential", t.model.Model)
 		}
@@ -465,8 +481,10 @@ func (t *run) follow(ctx context.Context, receipt runner.Receipt, rejoined bool)
 	if err := t.checkpoint(ctx, snapshot, nil); err != nil {
 		return runtime.Outcome{Status: t.statusFor(ctx)}, err
 	}
+	stopSteer := t.startSteering(ctx, t.pos, nil)
 	out, err := dispatch.FollowSnapshot(ctx, t.runner, receipt, snapshot, obs)
-	return t.finish(ctx, out, err, obs)
+	remaining := stopSteer()
+	return t.finish(ctx, out, err, obs, remaining)
 }
 
 func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartRequest, error) {
@@ -538,7 +556,7 @@ func (t *run) startFailed(ctx context.Context, err error) (runtime.Outcome, erro
 	isGateway := errors.As(err, &response) && (response.StatusCode >= 500 || response.StatusCode == http.StatusRequestTimeout)
 	switch {
 	case t.entry.stopped() || ctx.Err() != nil:
-		return t.finish(ctx, dispatch.Outcome{Position: t.pos}, err, nil)
+		return t.finish(ctx, dispatch.Outcome{Position: t.pos}, err, nil, nil)
 	case errors.As(err, &dial) && dial.Op == "dial", errors.As(err, &preflight) && (isRequest || isGateway):
 		return runtime.Outcome{Status: runtime.StatusFailed}, dispatch.Describe("reaching the runner before dispatch", err)
 	case isRequest || isGateway || errors.Is(err, client.ErrMutationReceiptUnavailable):
@@ -572,17 +590,21 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 	d := res.Decision
 	if d == nil || st.Park == nil || d.CallID != st.Park.CallID {
 		obs := t.observer(ctx, false)
+		stopSteer := t.startSteering(ctx, t.pos, st.PendingSteers)
 		out, err := dispatch.RejoinSnapshot(ctx, t.runner, snapshot, obs)
-		return t.finish(ctx, out, err, obs)
+		remaining := stopSteer()
+		return t.finish(ctx, out, err, obs, remaining)
 	}
 	receipt, err := t.runner.Inspect(ctx, t.pos.AttemptID)
 	if err != nil {
-		return t.finish(ctx, dispatch.Outcome{Position: t.pos, Snapshot: snapshot}, dispatch.Describe("inspecting the parked attempt", err), t.observer(ctx, false))
+		return t.finish(ctx, dispatch.Outcome{Position: t.pos, Snapshot: snapshot}, dispatch.Describe("inspecting the parked attempt", err), t.observer(ctx, false), st.PendingSteers)
 	}
 	if receipt.Phase != runner.PhaseNeedsInput || !st.Park.answers(receipt) {
 		obs := t.observer(ctx, false)
+		stopSteer := t.startSteering(ctx, t.pos, st.PendingSteers)
 		out, err := dispatch.RejoinSnapshot(ctx, t.runner, snapshot, obs)
-		return t.finish(ctx, out, err, obs)
+		remaining := stopSteer()
+		return t.finish(ctx, out, err, obs, remaining)
 	}
 	answer := dispatch.Answer{Resolution: strings.TrimSpace(d.Answer)}
 	if receipt.Permission != nil {
@@ -593,12 +615,14 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 	// sends none, which keeps it.
 	req := dispatch.ResumeRequest(newID(), receipt, t.pos, answer, nil, &credential)
 	obs := t.observer(ctx, true)
+	stopSteer := t.startSteering(ctx, t.pos, st.PendingSteers)
 	out, err := dispatch.ResumeSnapshot(ctx, t.runner, req, snapshot, obs)
-	return t.finish(ctx, out, err, obs)
+	remaining := stopSteer()
+	return t.finish(ctx, out, err, obs, remaining)
 }
 
 // finish maps what the follow came to onto an Outcome.
-func (t *run) finish(ctx context.Context, out dispatch.Outcome, err error, obs *observer) (runtime.Outcome, error) {
+func (t *run) finish(ctx context.Context, out dispatch.Outcome, err error, obs *observer, remainingSteers []pendingSteer) (runtime.Outcome, error) {
 	if out.Position.AttemptID != "" {
 		t.pos = out.Position
 	}
@@ -657,7 +681,7 @@ func (t *run) finish(ctx context.Context, out dispatch.Outcome, err error, obs *
 			p.Payload, _ = json.Marshal(map[string]any{"question": q.Text, "questions": q.Questions})
 		}
 		p.Kind, p.CallID = pk.Kind, pk.CallID
-		raw, err := t.state(out.Snapshot, pk)
+		raw, err := t.stateWithSteers(out.Snapshot, pk, remainingSteers)
 		if err != nil {
 			return runtime.Outcome{Status: runtime.StatusFailed, Usage: usage}, fmt.Errorf("recording the turn's resume state: %w", err)
 		}
@@ -789,6 +813,51 @@ func (t *run) mcpServers(ctx context.Context) []runner.MCPServer {
 		out = append(out, server)
 	}
 	return out
+}
+
+func (t *run) setPendingSteers(pending []pendingSteer) {
+	t.pendingSteersMu.Lock()
+	t.pendingSteers = append([]pendingSteer(nil), pending...)
+	t.pendingSteersMu.Unlock()
+}
+
+func (t *run) snapshotPendingSteers() []pendingSteer {
+	t.pendingSteersMu.Lock()
+	defer t.pendingSteersMu.Unlock()
+	if len(t.pendingSteers) == 0 {
+		return nil
+	}
+	return append([]pendingSteer(nil), t.pendingSteers...)
+}
+
+// supportsSteer reports whether the runner advertises runner.SteerCapability.
+// Errors are not cached so a transient disconnect does not permanently disable steering.
+func (t *run) supportsSteer(ctx context.Context) (bool, error) {
+	t.steerMu.Lock()
+	if t.steer != nil {
+		v := *t.steer
+		t.steerMu.Unlock()
+		return v, nil
+	}
+	t.steerMu.Unlock()
+
+	caps, ok := t.runner.(Capabilities)
+	if !ok {
+		supported := false
+		t.steerMu.Lock()
+		t.steer = &supported
+		t.steerMu.Unlock()
+		return false, nil
+	}
+	got, err := caps.Capabilities(ctx)
+	if err != nil {
+		return false, err
+	}
+	supported := slices.Contains(got.Verification, runner.SteerCapability)
+	t.steerMu.Lock()
+	t.steer = &supported
+	t.steerMu.Unlock()
+	return supported, nil
 }
 
 // approvedInput is the envelope the runner requires on every start: the

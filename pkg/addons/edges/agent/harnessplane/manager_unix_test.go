@@ -20,6 +20,7 @@ package harnessplane
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -378,5 +379,73 @@ func TestAnExplicitHarnessThatIsBlockedSaysSoInsteadOfNotInstalled(t *testing.T)
 		if len(status.Reasons) != 1 || strings.Contains(status.Reasons[0], "not installed") || !strings.Contains(status.Reasons[0], "cannot execute") {
 			t.Errorf("reasons = %q; want the blocked explanation, not \"not installed\"", status.Reasons)
 		}
+	}
+}
+
+func TestManagerEnsureACPForClaudeAndCodex(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	var called []string
+	failCodex := true
+	claudeACP := stubHarness(t, home, "claude-agent-acp")
+	codexACP := stubHarness(t, home, "codex-acp")
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect: func() (Detection, Blocked) {
+			return Detection{
+				HarnessClaude: stubHarness(t, home, HarnessClaude),
+				HarnessCodex:  stubHarness(t, home, HarnessCodex),
+			}, nil
+		},
+		EnsureACP: func(_ context.Context, name string) (string, error) {
+			called = append(called, name)
+			if name == HarnessCodex && failCodex {
+				return "", errors.New("offline install failed")
+			}
+			if name == HarnessClaude {
+				return claudeACP, nil
+			}
+			return codexACP, nil
+		},
+		PortFree:       func(int) bool { return true },
+		ProbeDeadline:  20 * time.Millisecond,
+		ProbeTimeout:   20 * time.Millisecond,
+		InitialBackoff: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.StopAll)
+
+	if err := m.Reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "offline install failed") {
+		t.Fatalf("expected codex EnsureACP error, got %v", err)
+	}
+	if !slices.Equal(called, []string{HarnessClaude, HarnessCodex}) {
+		t.Fatalf("EnsureACP calls = %v, want [claude codex]", called)
+	}
+	if _, _, ok := m.Runner(HarnessClaude); !ok {
+		t.Fatal("expected claude runner to start when EnsureACP succeeded")
+	}
+	if _, _, ok := m.Runner(HarnessCodex); ok {
+		t.Fatal("codex runner must not start when EnsureACP failed")
+	}
+	for _, st := range m.Statuses() {
+		if st.Name == HarnessCodex {
+			if len(st.Reasons) != 1 || !strings.Contains(st.Reasons[0], "offline install failed") {
+				t.Fatalf("codex reasons = %v, want install error", st.Reasons)
+			}
+		}
+	}
+	failCodex = false
+	if err := m.Reconcile(context.Background()); err != nil {
+		t.Fatalf("second reconcile failed: %v", err)
+	}
+	if _, _, ok := m.Runner(HarnessCodex); !ok {
+		t.Fatal("expected codex runner to start after EnsureACP succeeded")
 	}
 }

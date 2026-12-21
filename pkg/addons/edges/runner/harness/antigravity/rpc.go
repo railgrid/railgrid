@@ -17,609 +17,126 @@ limitations under the License.
 package antigravity
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"strconv"
 	"strings"
-	"sync"
-	"time"
-	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
 )
 
-type wireMessage struct {
-	JSONRPC string          `json:"jsonrpc,omitempty"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method,omitempty"`
-	Params  json.RawMessage `json:"params,omitempty"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
-}
+type wireMessage = acp.WireMessage
 
-type rpcError struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data,omitempty"`
-}
-
-func (e *rpcError) Error() string {
-	if e == nil {
-		return ""
-	}
-	return fmt.Sprintf("antigravity ACP error %d: %s", e.Code, e.Message)
-}
-
-type rpcConn struct {
-	stdin     io.Writer
-	closer    io.Closer
-	writeMu   sync.Mutex
-	nextID    uint64
-	messages  chan wireMessage
-	errors    chan error
-	stopCh    chan struct{}
-	drainOnce sync.Once
-	closeOnce sync.Once
-}
-
-func newRPCConn(stdin io.Writer, stdout io.Reader) *rpcConn {
-	c := &rpcConn{
-		stdin:    stdin,
-		messages: make(chan wireMessage, 64),
-		errors:   make(chan error, 1),
-		stopCh:   make(chan struct{}),
-	}
-	if closer, ok := stdout.(io.Closer); ok {
-		c.closer = closer
-	}
-	go c.read(stdout)
-	return c
-}
-
-// drain stops delivering messages to callers while keeping stdout open so a
-// terminating child can finish writing without hitting SIGPIPE or blocking on
-// a full pipe buffer.
-func (c *rpcConn) drain() {
-	c.drainOnce.Do(func() {
-		close(c.stopCh)
-	})
-}
-
-func (c *rpcConn) close() {
-	c.drain()
-	c.closeOnce.Do(func() {
-		if c.closer != nil {
-			_ = c.closer.Close()
-		}
-	})
-}
-
-func (c *rpcConn) read(stdout io.Reader) {
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 4096), maxWireLine)
-	for scanner.Scan() {
-		select {
-		case <-c.stopCh:
-			_, _ = io.Copy(io.Discard, stdout)
-			return
-		default:
-		}
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var msg wireMessage
-		if err := json.Unmarshal(line, &msg); err != nil {
-			select {
-			case c.errors <- fmt.Errorf("decoding antigravity ACP message: %w", err):
-			case <-c.stopCh:
-				_, _ = io.Copy(io.Discard, stdout)
-			}
-			return
-		}
-		select {
-		case c.messages <- msg:
-		case <-c.stopCh:
-			_, _ = io.Copy(io.Discard, stdout)
-			return
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		select {
-		case c.errors <- err:
-		case <-c.stopCh:
-		}
-		return
-	}
-	select {
-	case c.errors <- io.EOF:
-	case <-c.stopCh:
-	}
-}
-
-func (c *rpcConn) notify(method string, params any) error {
-	return c.send(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
-}
-
-func (c *rpcConn) respond(id json.RawMessage, result any) error {
-	if !hasID(id) {
-		return errors.New("antigravity ACP request has no JSON-RPC id")
-	}
-	return c.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
-}
-
-func (c *rpcConn) respondError(id json.RawMessage, code int, message string) error {
-	if !hasID(id) {
-		return errors.New("antigravity ACP request has no JSON-RPC id")
-	}
-	return c.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": message}})
-}
-
-func (c *rpcConn) call(ctx context.Context, method string, params any, handle func(wireMessage) error) (wireMessage, error) {
-	return c.callWithCancel(ctx, method, params, handle, nil)
-}
-
-func (c *rpcConn) callWithCancel(ctx context.Context, method string, params any, handle func(wireMessage) error, onCancel func()) (wireMessage, error) {
-	c.nextID++
-	id := c.nextID
-	if err := c.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
-		return wireMessage{}, err
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			if onCancel != nil {
-				onCancel()
-			}
-			return wireMessage{}, ctx.Err()
-		case msg := <-c.messages:
-			if msg.Method != "" {
-				if handle != nil {
-					if err := handle(msg); err != nil {
-						return wireMessage{}, err
-					}
-				}
-				continue
-			}
-			if hasID(msg.ID) && string(bytes.TrimSpace(msg.ID)) == strconv.FormatUint(id, 10) {
-				if msg.Error != nil {
-					return msg, msg.Error
-				}
-				return msg, nil
-			}
-		case err := <-c.errors:
-			if err == nil {
-				err = io.EOF
-			}
-			return wireMessage{}, err
-		}
-	}
-}
-
-func (c *rpcConn) send(value any) error {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_, err = c.stdin.Write(data)
-	return err
-}
-
-func hasID(id json.RawMessage) bool {
-	id = bytes.TrimSpace(id)
-	return len(id) > 0 && !bytes.Equal(id, []byte("null"))
-}
-
-type needsInputError struct {
-	method        string
-	message       string
-	clarification *harness.Clarification
-}
-
-func (e *needsInputError) Error() string {
-	if e.message != "" {
-		return e.message
-	}
-	return "antigravity requires user input"
-}
-
-func needsInput(err error) bool {
-	var target *needsInputError
-	return errors.As(err, &target)
-}
-
-type antigravitySubagent struct {
-	id               string
-	parentSubagentID string
-	callID           string
-	conversationID   string
-	aliasID          string
-	role             string
-	agentType        string
-	model            string
-	prompt           string
-	startedAt        time.Time
-	closed           bool
-	closedAction     string
-	closedText       string
-	toolNames        map[string]string
-	pendingText      strings.Builder
-	pendingDirty     bool
-	lastDeltaEmit    time.Time
-	activeMsgID      string
-	msgSeq           int
-}
-
+// runState wraps the shared acp.RunState with Antigravity's invoke_subagent /
+// manage_subagents tool correlation hook. It retains the unexported struct fields
+// used by antigravity_contract_test.go.
 type runState struct {
+	*acp.RunState
 	emit        harness.Emit
 	sessionID   string
 	attemptID   string
 	permissions harness.PermissionAsker
 	ctx         context.Context
-	conn        *rpcConn
+	conn        *acp.Conn
 	hostAuth    bool
-
-	text                 strings.Builder
-	pendingText          strings.Builder
-	msgSeq               int
-	activeMsgID          string
-	thoughtSeq           int
-	activeThoughtID      string
-	usage                usageCounts
-	toolNames            map[string]string
-	manageSubagentInputs map[string]json.RawMessage
-	subagents            map[string]*antigravitySubagent
-	subagentOrder        []string
-	subagentByConv       map[string]string
+	pendingText strings.Builder
 }
 
-type usageCounts struct {
-	InputTokens  int64 `json:"input_tokens,omitempty"`
-	OutputTokens int64 `json:"output_tokens,omitempty"`
+func newRunState(
+	emit harness.Emit,
+	sessionID, attemptID string,
+	permissions harness.PermissionAsker,
+	ctx context.Context,
+	conn *acp.Conn,
+	hostAuth bool,
+) *runState {
+	rs := &acp.RunState{
+		ShortName:    "antigravity",
+		DisplayName:  "Antigravity",
+		MsgIDPrefix:  "agy",
+		HostAuthHint: "Antigravity host login expired or missing; run `railgrid-agent harness login antigravity` on this edge",
+		Emit:         emit,
+		SessionID:    sessionID,
+		AttemptID:    attemptID,
+		Permissions:  permissions,
+		Ctx:          ctx,
+		Conn:         conn,
+		HostAuth:     hostAuth,
+		OnToolCall:   antigravityOnToolCall,
+	}
+	return &runState{
+		RunState:    rs,
+		emit:        emit,
+		sessionID:   sessionID,
+		attemptID:   attemptID,
+		permissions: permissions,
+		ctx:         ctx,
+		conn:        conn,
+		hostAuth:    hostAuth,
+	}
+}
+
+func (s *runState) ensureInit() {
+	if s.RunState == nil {
+		s.RunState = &acp.RunState{
+			ShortName:    "antigravity",
+			DisplayName:  "Antigravity",
+			MsgIDPrefix:  "agy",
+			HostAuthHint: "Antigravity host login expired or missing; run `railgrid-agent harness login antigravity` on this edge",
+			Emit:         s.emit,
+			SessionID:    s.sessionID,
+			AttemptID:    s.attemptID,
+			Permissions:  s.permissions,
+			Ctx:          s.ctx,
+			Conn:         s.conn,
+			HostAuth:     s.hostAuth,
+			OnToolCall:   antigravityOnToolCall,
+		}
+	}
 }
 
 func (s *runState) handle(msg wireMessage) error {
-	if msg.Method == "" {
-		return nil
-	}
-	switch msg.Method {
-	case "session/request_permission":
-		return s.handlePermissionRequest(msg)
-	case "elicitation/create", "session/request_input":
-		return s.handleClarificationRequest(msg)
-	case "session/update":
-		return s.handleSessionUpdate(msg.Params)
-	default:
-		if hasID(msg.ID) && s.conn != nil {
-			_ = s.conn.respondError(msg.ID, -32601, fmt.Sprintf("method %q is not supported by this ACP client", msg.Method))
-		}
-		return nil
-	}
+	s.ensureInit()
+	return s.Handle(msg)
 }
 
-func (s *runState) handleSessionUpdate(raw json.RawMessage) error {
-	var params struct {
-		SessionID string          `json:"sessionId"`
-		Update    json.RawMessage `json:"update"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil
-	}
-	if params.SessionID != "" && s.sessionID != "" && params.SessionID != s.sessionID {
-		sub, knownChild, err := s.resolveChildSession(params.SessionID, params.Update)
-		if err != nil {
-			return err
-		}
-		if !knownChild {
-			return fmt.Errorf("antigravity ACP update referenced foreign session %q", params.SessionID)
-		}
-		if sub == nil {
-			return nil
-		}
-		return s.handleChildSessionUpdate(sub, params.Update)
-	}
-	if len(params.Update) == 0 {
-		return nil
-	}
-	var base struct {
-		SessionUpdate string `json:"sessionUpdate"`
-		Type          string `json:"type"`
-	}
-	if err := json.Unmarshal(params.Update, &base); err != nil {
-		return nil
-	}
-	kind := firstNonEmpty(base.SessionUpdate, base.Type)
-	switch kind {
-	case "agent_message_chunk":
-		text := extractUpdateText(params.Update)
-		if text == "" {
-			return nil
-		}
-		s.activeThoughtID = ""
-		if s.activeMsgID == "" {
-			s.msgSeq++
-			s.activeMsgID = fmt.Sprintf("agy-msg-%d", s.msgSeq)
-		}
-		s.text.WriteString(text)
-		s.pendingText.WriteString(text)
-		data, err := json.Marshal(map[string]any{
-			"delta":    text,
-			"itemId":   s.activeMsgID,
-			"threadId": s.sessionID,
-			"turnId":   s.attemptID,
-		})
-		if err != nil {
-			return err
-		}
-		return s.emitEvent(harness.Event{
-			Type:      "message",
-			SessionID: s.sessionID,
-			TurnID:    s.attemptID,
-			Message:   text,
-			Data:      data,
-		})
-	case "agent_thought_chunk":
-		text := extractUpdateText(params.Update)
-		if text == "" {
-			return nil
-		}
-		if s.activeThoughtID == "" {
-			s.thoughtSeq++
-			s.activeThoughtID = fmt.Sprintf("agy-thought-%d", s.thoughtSeq)
-		}
-		data, err := json.Marshal(map[string]any{
-			"type":     "railgrid.reasoning",
-			"delta":    boundedText(text),
-			"itemId":   s.activeThoughtID,
-			"threadId": s.sessionID,
-			"turnId":   s.attemptID,
-		})
-		if err != nil {
-			return err
-		}
-		return s.emitEvent(harness.Event{
-			Type:      "reasoning",
-			SessionID: s.sessionID,
-			TurnID:    s.attemptID,
-			// Leave Message empty so older dispatchers that fall back to
-			// event.Message never mistake reasoning for assistant prose.
-			Data: boundedData(data),
-		})
-	case "tool_call", "tool_call_update":
-		return s.handleToolCallUpdate(kind, params.Update)
-	case "usage_update", "token_usage":
-		var u struct {
-			InputTokens  int64 `json:"inputTokens"`
-			OutputTokens int64 `json:"outputTokens"`
-			Usage        *struct {
-				InputTokens  int64 `json:"input_tokens"`
-				OutputTokens int64 `json:"output_tokens"`
-			} `json:"usage"`
-		}
-		if json.Unmarshal(params.Update, &u) == nil {
-			if u.InputTokens > 0 || u.OutputTokens > 0 {
-				s.usage.InputTokens = max(s.usage.InputTokens, u.InputTokens)
-				s.usage.OutputTokens = max(s.usage.OutputTokens, u.OutputTokens)
-			} else if u.Usage != nil {
-				s.usage.InputTokens = max(s.usage.InputTokens, u.Usage.InputTokens)
-				s.usage.OutputTokens = max(s.usage.OutputTokens, u.Usage.OutputTokens)
-			}
-		}
-		return nil
-	default:
-		return nil
-	}
+func (s *runState) ensureSubagent(id string) *acp.Subagent {
+	s.ensureInit()
+	return s.EnsureSubagent(id)
 }
 
-func (s *runState) flushCommentary() error {
-	text := strings.TrimSpace(s.pendingText.String())
-	if text == "" {
+func (s *runState) onSteerAccepted(yieldedResult json.RawMessage) error {
+	s.ensureInit()
+	if s.pendingText.Len() > 0 {
+		s.PendingText.WriteString(s.pendingText.String())
 		s.pendingText.Reset()
-		s.activeMsgID = ""
-		return nil
 	}
-	id := s.activeMsgID
-	if id == "" {
-		s.msgSeq++
-		id = fmt.Sprintf("agy-msg-%d", s.msgSeq)
-	}
-	s.pendingText.Reset()
-	s.activeMsgID = ""
-	payload, err := json.Marshal(map[string]any{
-		"_railgridEvent": "item/completed",
-		"item": map[string]any{
-			"id":     id,
-			"type":   "agentMessage",
-			"phase":  "commentary",
-			"status": "completed",
-			"text":   boundedText(text),
-		},
-	})
-	if err != nil {
-		return err
-	}
-	return s.emitEvent(harness.Event{
-		Type:      "message",
-		SessionID: s.sessionID,
-		TurnID:    s.attemptID,
-		Data:      boundedData(payload),
-	})
+	return s.OnSteerAccepted(yieldedResult)
 }
 
-func (s *runState) handleToolCallUpdate(kind string, raw json.RawMessage) error {
-	var tc struct {
-		ToolCallID string          `json:"toolCallId"`
-		Title      string          `json:"title"`
-		Kind       string          `json:"kind"`
-		Status     string          `json:"status"`
-		RawInput   json.RawMessage `json:"rawInput"`
-		RawOutput  json.RawMessage `json:"rawOutput"`
-		Content    json.RawMessage `json:"content"`
-		Meta       map[string]any  `json:"_meta"`
+func (s *runState) completePrompt(raw json.RawMessage) (harness.Result, error) {
+	s.ensureInit()
+	if s.pendingText.Len() > 0 {
+		s.PendingText.WriteString(s.pendingText.String())
+		s.pendingText.Reset()
 	}
-	if err := json.Unmarshal(raw, &tc); err != nil {
-		return nil
+	return s.CompletePrompt(raw)
+}
+
+func antigravityOnToolCall(s *acp.RunState, tc acp.ToolCallUpdate) (bool, error) {
+	if isInvokeSubagentTool(tc.Name) || isInvokeSubagentTool(tc.ToolKind) || (s.Subagents != nil && s.Subagents[tc.ID] != nil) {
+		return true, handleInvokeSubagent(s, tc.ID, tc.Status, tc.RawInput, tc.RawOutput, tc.Content, tc.Output, tc.Meta)
 	}
-	id := strings.TrimSpace(tc.ToolCallID)
-	if id == "" {
-		return nil
-	}
-	if kind == "tool_call" {
-		s.activeThoughtID = ""
-		if err := s.flushCommentary(); err != nil {
-			return err
+	if isManageSubagentsTool(tc.Name) || isManageSubagentsTool(tc.ToolKind) || (s.ManageSubagentInputs != nil && s.ManageSubagentInputs[tc.ID] != nil) {
+		if err := handleManageSubagents(s, tc.ID, tc.Status, tc.RawInput); err != nil {
+			return true, err
 		}
 	}
-	if s.toolNames == nil {
-		s.toolNames = map[string]string{}
-	}
-	name := firstNonEmpty(tc.Title, s.toolNames[id], tc.Kind, "tool")
-	if tc.Title != "" || (kind == "tool_call" && tc.Kind != "" && s.toolNames[id] == "") {
-		s.toolNames[id] = name
-	}
-	status := strings.ToLower(strings.TrimSpace(tc.Status))
-	if status == "" {
-		status = "in_progress"
-	}
-	output := extractToolOutput(tc.RawOutput, tc.Content)
-	if isInvokeSubagentTool(name) || isInvokeSubagentTool(tc.Kind) || (s.subagents != nil && s.subagents[id] != nil) {
-		return s.handleInvokeSubagent(id, status, tc.RawInput, tc.RawOutput, tc.Content, output, tc.Meta)
-	}
-	if isManageSubagentsTool(name) || isManageSubagentsTool(tc.Kind) || (s.manageSubagentInputs != nil && s.manageSubagentInputs[id] != nil) {
-		if err := s.handleManageSubagents(id, status, tc.RawInput); err != nil {
-			return err
-		}
-	}
-	item := map[string]any{
-		"id":     id,
-		"type":   "tool_call",
-		"name":   name,
-		"status": status,
-	}
-	if len(tc.RawInput) > 0 && string(tc.RawInput) != "null" {
-		item["command"] = boundedText(strings.TrimSpace(string(tc.RawInput)))
-	}
-	if output != "" {
-		item["output"] = output
-	}
-	data, err := json.Marshal(map[string]any{"item": item})
-	if err != nil {
-		return err
-	}
-	return s.emitEvent(harness.Event{
-		Type:      "tool_use",
-		SessionID: s.sessionID,
-		TurnID:    s.attemptID,
-		Message:   name,
-		Data:      boundedData(data),
-	})
+	return false, nil
 }
 
 const maxTrackedSubagents = 256
-
-var antigravitySubagentDeltaInterval = 250 * time.Millisecond
-
-func (s *runState) ensureSubagent(id string) *antigravitySubagent {
-	if s.subagents == nil {
-		s.subagents = map[string]*antigravitySubagent{}
-	}
-	if sub := s.subagents[id]; sub != nil {
-		return sub
-	}
-	if len(s.subagents) >= maxTrackedSubagents {
-		return nil
-	}
-	sub := &antigravitySubagent{
-		id:        id,
-		startedAt: time.Now(),
-	}
-	s.subagents[id] = sub
-	s.subagentOrder = append(s.subagentOrder, id)
-	return sub
-}
-
-func (s *runState) emitSubagentEvent(ev harness.SubagentEvent) error {
-	data, err := harness.MarshalSubagentEvent(ev, maxEventData)
-	if err != nil {
-		return err
-	}
-	return s.emitEvent(harness.Event{
-		Type:      "subagent_progress",
-		SessionID: s.sessionID,
-		TurnID:    s.attemptID,
-		Data:      data,
-	})
-}
-
-func (s *runState) flushSubagentMessage(sub *antigravitySubagent) error {
-	if sub == nil || !sub.pendingDirty || sub.activeMsgID == "" || sub.pendingText.Len() == 0 {
-		if sub != nil {
-			sub.pendingDirty = false
-		}
-		return nil
-	}
-	text := boundedText(sub.pendingText.String())
-	sub.pendingDirty = false
-	sub.lastDeltaEmit = time.Now()
-	return s.emitSubagentEvent(harness.SubagentEvent{
-		Action:     harness.SubagentActionMessage,
-		SubagentID: sub.id,
-		MessageID:  sub.activeMsgID,
-		Phase:      "commentary",
-		Text:       text,
-	})
-}
-
-func (s *runState) closeSubagentWithLinked(sub *antigravitySubagent, action, text string, inferred bool) error {
-	if sub == nil || sub.closed {
-		return nil
-	}
-	if err := s.flushSubagentMessage(sub); err != nil {
-		return err
-	}
-	sub.pendingDirty = false
-	sub.lastDeltaEmit = time.Time{}
-	sub.closed = true
-	sub.closedAction = action
-	sub.closedText = text
-	dur := max(0, time.Since(sub.startedAt).Milliseconds())
-	if err := s.emitSubagentEvent(harness.SubagentEvent{
-		Action:         action,
-		SubagentID:     sub.id,
-		ConversationID: sub.conversationID,
-		Text:           boundedText(text),
-		Inferred:       inferred,
-		DurationMS:     dur,
-	}); err != nil {
-		return err
-	}
-	if sub.aliasID != "" && s.subagents != nil {
-		if alias := s.subagents[sub.aliasID]; alias != nil && !alias.closed {
-			alias.closed = true
-			alias.closedAction = action
-			alias.closedText = text
-			if err := s.emitSubagentEvent(harness.SubagentEvent{
-				Action:         action,
-				SubagentID:     alias.id,
-				ConversationID: sub.conversationID,
-				Text:           boundedText(text),
-				Inferred:       inferred,
-				DurationMS:     dur,
-			}); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
 
 type invokeSubagentInput struct {
 	TypeName         string `json:"TypeName"`
@@ -633,198 +150,193 @@ type invokeSubagentInput struct {
 	ParentSubagentID string `json:"parentSubagentID"`
 }
 
-func (s *runState) handleInvokeSubagent(id, status string, rawInput, rawOutput, rawContent json.RawMessage, output string, meta map[string]any) error {
-	isNew := s.subagents[id] == nil
-	sub := s.ensureSubagent(id)
+func handleInvokeSubagent(s *acp.RunState, id, status string, rawInput, rawOutput, rawContent json.RawMessage, output string, meta map[string]any) error {
+	isNew := s.Subagents[id] == nil
+	sub := s.EnsureSubagent(id)
 	if sub == nil {
 		return nil
 	}
-	sub.callID = id
+	sub.CallID = id
 	var in invokeSubagentInput
 	hasInput := len(bytes.TrimSpace(rawInput)) > 0 && !bytes.Equal(bytes.TrimSpace(rawInput), []byte("null")) && json.Unmarshal(rawInput, &in) == nil
 	if isNew {
-		sub.agentType = firstNonEmpty(in.TypeName, in.TypeNameLower)
-		sub.role = firstNonEmpty(in.Role, in.RoleLower, sub.agentType, "Subagent")
-		sub.prompt = boundedText(firstNonEmpty(in.Prompt, in.PromptLower))
-		sub.model = firstNonEmpty(in.Model, in.ModelLower)
-		sub.parentSubagentID = strings.TrimSpace(in.ParentSubagentID)
-		if err := s.emitSubagentEvent(harness.SubagentEvent{
+		sub.AgentType = firstNonEmpty(in.TypeName, in.TypeNameLower)
+		sub.Role = firstNonEmpty(in.Role, in.RoleLower, sub.AgentType, "Subagent")
+		sub.Prompt = acp.BoundedText(firstNonEmpty(in.Prompt, in.PromptLower))
+		sub.Model = firstNonEmpty(in.Model, in.ModelLower)
+		sub.ParentSubagentID = strings.TrimSpace(in.ParentSubagentID)
+		if err := s.EmitSubagentEvent(harness.SubagentEvent{
 			Action:           harness.SubagentActionStarted,
-			SubagentID:       sub.id,
-			ParentSubagentID: sub.parentSubagentID,
-			CallID:           sub.callID,
-			Role:             sub.role,
-			AgentType:        sub.agentType,
-			Model:            sub.model,
-			Prompt:           sub.prompt,
+			SubagentID:       sub.ID,
+			ParentSubagentID: sub.ParentSubagentID,
+			CallID:           sub.CallID,
+			Role:             sub.Role,
+			AgentType:        sub.AgentType,
+			Model:            sub.Model,
+			Prompt:           sub.Prompt,
 		}); err != nil {
 			return err
 		}
 	} else if hasInput {
 		metaChanged := false
-		if v := firstNonEmpty(in.TypeName, in.TypeNameLower); v != "" && sub.agentType == "" {
-			sub.agentType = v
+		if v := firstNonEmpty(in.TypeName, in.TypeNameLower); v != "" && sub.AgentType == "" {
+			sub.AgentType = v
 			metaChanged = true
 		}
-		if v := firstNonEmpty(in.Role, in.RoleLower, sub.agentType); v != "" && (sub.role == "" || sub.role == "Subagent") {
-			sub.role = v
+		if v := firstNonEmpty(in.Role, in.RoleLower, sub.AgentType); v != "" && (sub.Role == "" || sub.Role == "Subagent") {
+			sub.Role = v
 			metaChanged = true
 		}
-		if v := boundedText(firstNonEmpty(in.Prompt, in.PromptLower)); v != "" && sub.prompt == "" {
-			sub.prompt = v
+		if v := acp.BoundedText(firstNonEmpty(in.Prompt, in.PromptLower)); v != "" && sub.Prompt == "" {
+			sub.Prompt = v
 			metaChanged = true
 		}
-		if v := firstNonEmpty(in.Model, in.ModelLower); v != "" && sub.model == "" {
-			sub.model = v
+		if v := firstNonEmpty(in.Model, in.ModelLower); v != "" && sub.Model == "" {
+			sub.Model = v
 			metaChanged = true
 		}
-		if v := strings.TrimSpace(in.ParentSubagentID); v != "" && sub.parentSubagentID == "" {
-			sub.parentSubagentID = v
+		if v := strings.TrimSpace(in.ParentSubagentID); v != "" && sub.ParentSubagentID == "" {
+			sub.ParentSubagentID = v
 			metaChanged = true
 		}
 		if metaChanged {
-			if err := s.emitSubagentEvent(harness.SubagentEvent{
+			if err := s.EmitSubagentEvent(harness.SubagentEvent{
 				Action:           harness.SubagentActionUpdated,
-				SubagentID:       sub.id,
-				ParentSubagentID: sub.parentSubagentID,
-				CallID:           sub.callID,
-				Role:             sub.role,
-				AgentType:        sub.agentType,
-				Model:            sub.model,
-				Prompt:           sub.prompt,
+				SubagentID:       sub.ID,
+				ParentSubagentID: sub.ParentSubagentID,
+				CallID:           sub.CallID,
+				Role:             sub.Role,
+				AgentType:        sub.AgentType,
+				Model:            sub.Model,
+				Prompt:           sub.Prompt,
 			}); err != nil {
 				return err
 			}
 		}
 	}
-	if convID := extractConversationID(output, meta, rawOutput, rawContent); convID != "" && convID != sub.conversationID {
-		if s.subagentByConv == nil {
-			s.subagentByConv = map[string]string{}
+	if convID := extractConversationID(output, meta, rawOutput, rawContent); convID != "" && convID != sub.ConversationID {
+		if s.SubagentByConv == nil {
+			s.SubagentByConv = map[string]string{}
 		}
-		if existingID := s.subagentByConv[convID]; existingID != "" && existingID != sub.id {
-			if existing := s.subagents[existingID]; existing != nil {
-				// Child session started before invoke_subagent reported conversationId:
-				// keep routing child updates to existing so steps/completion are not split,
-				// enrich existing with invoke metadata, and link sub as an alias.
-				sub.conversationID = convID
-				if sub.role != "" && (existing.role == "" || existing.role == "Subagent") {
-					existing.role = sub.role
+		if existingID := s.SubagentByConv[convID]; existingID != "" && existingID != sub.ID {
+			if existing := s.Subagents[existingID]; existing != nil {
+				sub.ConversationID = convID
+				if sub.Role != "" && (existing.Role == "" || existing.Role == "Subagent") {
+					existing.Role = sub.Role
 				}
-				if sub.agentType != "" && existing.agentType == "" {
-					existing.agentType = sub.agentType
+				if sub.AgentType != "" && existing.AgentType == "" {
+					existing.AgentType = sub.AgentType
 				}
-				if sub.model != "" && existing.model == "" {
-					existing.model = sub.model
+				if sub.Model != "" && existing.Model == "" {
+					existing.Model = sub.Model
 				}
-				if sub.prompt != "" && existing.prompt == "" {
-					existing.prompt = sub.prompt
+				if sub.Prompt != "" && existing.Prompt == "" {
+					existing.Prompt = sub.Prompt
 				}
-				if sub.parentSubagentID != "" && existing.parentSubagentID == "" {
-					existing.parentSubagentID = sub.parentSubagentID
+				if sub.ParentSubagentID != "" && existing.ParentSubagentID == "" {
+					existing.ParentSubagentID = sub.ParentSubagentID
 				}
-				if sub.callID != "" && existing.callID == "" {
-					existing.callID = sub.callID
+				if sub.CallID != "" && existing.CallID == "" {
+					existing.CallID = sub.CallID
 				}
-				existing.aliasID = sub.id
-				sub.aliasID = existing.id
-				if err := s.emitSubagentEvent(harness.SubagentEvent{
+				existing.AliasID = sub.ID
+				sub.AliasID = existing.ID
+				if err := s.EmitSubagentEvent(harness.SubagentEvent{
 					Action:           harness.SubagentActionUpdated,
-					SubagentID:       existing.id,
-					ParentSubagentID: existing.parentSubagentID,
-					CallID:           existing.callID,
+					SubagentID:       existing.ID,
+					ParentSubagentID: existing.ParentSubagentID,
+					CallID:           existing.CallID,
 					ConversationID:   convID,
-					Role:             existing.role,
-					AgentType:        existing.agentType,
-					Model:            existing.model,
-					Prompt:           existing.prompt,
+					Role:             existing.Role,
+					AgentType:        existing.AgentType,
+					Model:            existing.Model,
+					Prompt:           existing.Prompt,
 				}); err != nil {
 					return err
 				}
-				if err := s.emitSubagentEvent(harness.SubagentEvent{
+				if err := s.EmitSubagentEvent(harness.SubagentEvent{
 					Action:         harness.SubagentActionUpdated,
-					SubagentID:     sub.id,
+					SubagentID:     sub.ID,
 					ConversationID: convID,
 				}); err != nil {
 					return err
 				}
-				if existing.closed && !sub.closed {
-					action := firstNonEmpty(existing.closedAction, harness.SubagentActionCompleted)
-					sub.closed = true
-					sub.closedAction = action
-					sub.closedText = existing.closedText
-					if err := s.emitSubagentEvent(harness.SubagentEvent{
+				if existing.Closed && !sub.Closed {
+					action := firstNonEmpty(existing.ClosedAction, harness.SubagentActionCompleted)
+					sub.Closed = true
+					sub.ClosedAction = action
+					sub.ClosedText = existing.ClosedText
+					if err := s.EmitSubagentEvent(harness.SubagentEvent{
 						Action:         action,
-						SubagentID:     sub.id,
+						SubagentID:     sub.ID,
 						ConversationID: convID,
-						Text:           boundedText(existing.closedText),
-						DurationMS:     max(0, time.Since(existing.startedAt).Milliseconds()),
+						Text:           acp.BoundedText(existing.ClosedText),
 					}); err != nil {
 						return err
 					}
-				} else if sub.closed && !existing.closed {
-					action := firstNonEmpty(sub.closedAction, harness.SubagentActionCompleted)
-					existing.closed = true
-					existing.closedAction = action
-					existing.closedText = sub.closedText
-					if err := s.emitSubagentEvent(harness.SubagentEvent{
+				} else if sub.Closed && !existing.Closed {
+					action := firstNonEmpty(sub.ClosedAction, harness.SubagentActionCompleted)
+					existing.Closed = true
+					existing.ClosedAction = action
+					existing.ClosedText = sub.ClosedText
+					if err := s.EmitSubagentEvent(harness.SubagentEvent{
 						Action:         action,
-						SubagentID:     existing.id,
+						SubagentID:     existing.ID,
 						ConversationID: convID,
-						Text:           boundedText(sub.closedText),
-						DurationMS:     max(0, time.Since(existing.startedAt).Milliseconds()),
+						Text:           acp.BoundedText(sub.ClosedText),
 					}); err != nil {
 						return err
 					}
 				}
 			} else {
-				sub.conversationID = convID
-				s.subagentByConv[convID] = sub.id
-				if err := s.emitSubagentEvent(harness.SubagentEvent{
+				sub.ConversationID = convID
+				s.SubagentByConv[convID] = sub.ID
+				if err := s.EmitSubagentEvent(harness.SubagentEvent{
 					Action:         harness.SubagentActionUpdated,
-					SubagentID:     sub.id,
+					SubagentID:     sub.ID,
 					ConversationID: convID,
 				}); err != nil {
 					return err
 				}
 			}
 		} else {
-			sub.conversationID = convID
-			s.subagentByConv[convID] = sub.id
-			if err := s.emitSubagentEvent(harness.SubagentEvent{
+			sub.ConversationID = convID
+			s.SubagentByConv[convID] = sub.ID
+			if err := s.EmitSubagentEvent(harness.SubagentEvent{
 				Action:         harness.SubagentActionUpdated,
-				SubagentID:     sub.id,
+				SubagentID:     sub.ID,
 				ConversationID: convID,
 			}); err != nil {
 				return err
 			}
 		}
 	}
-	if !sub.closed && (status == "failed" || status == "error" || status == "aborted") {
-		return s.closeSubagentWithLinked(sub, harness.SubagentActionFailed, output, false)
+	if !sub.Closed && (status == "failed" || status == "error" || status == "aborted") {
+		return s.CloseSubagentWithLinked(sub, harness.SubagentActionFailed, output, false)
 	}
 	return nil
 }
 
-func (s *runState) handleManageSubagents(id, status string, rawInput json.RawMessage) error {
+func handleManageSubagents(s *acp.RunState, id, status string, rawInput json.RawMessage) error {
 	trimmedInput := bytes.TrimSpace(rawInput)
 	hasRawInput := len(trimmedInput) > 0 && !bytes.Equal(trimmedInput, []byte("null"))
 	if status != "completed" && status != "succeeded" && status != "success" && status != "done" {
 		if hasRawInput && id != "" {
-			if s.manageSubagentInputs == nil {
-				s.manageSubagentInputs = map[string]json.RawMessage{}
+			if s.ManageSubagentInputs == nil {
+				s.ManageSubagentInputs = map[string]json.RawMessage{}
 			}
-			if _, exists := s.manageSubagentInputs[id]; exists || len(s.manageSubagentInputs) < maxTrackedSubagents {
-				s.manageSubagentInputs[id] = append(json.RawMessage(nil), trimmedInput...)
+			if _, exists := s.ManageSubagentInputs[id]; exists || len(s.ManageSubagentInputs) < maxTrackedSubagents {
+				s.ManageSubagentInputs[id] = append(json.RawMessage(nil), trimmedInput...)
 			}
 		}
 		return nil
 	}
 	effectiveInput := trimmedInput
-	if !hasRawInput && s.manageSubagentInputs != nil {
-		effectiveInput = s.manageSubagentInputs[id]
+	if !hasRawInput && s.ManageSubagentInputs != nil {
+		effectiveInput = s.ManageSubagentInputs[id]
 	}
-	if s.manageSubagentInputs != nil && id != "" {
-		delete(s.manageSubagentInputs, id)
+	if s.ManageSubagentInputs != nil && id != "" {
+		delete(s.ManageSubagentInputs, id)
 	}
 	var in struct {
 		Action          string   `json:"Action"`
@@ -838,9 +350,9 @@ func (s *runState) handleManageSubagents(id, status string, rawInput json.RawMes
 	action := strings.ToLower(firstNonEmpty(in.Action, in.ActionLower))
 	switch action {
 	case "kill_all":
-		for _, subID := range s.subagentOrder {
-			sub := s.subagents[subID]
-			if err := s.closeSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false); err != nil {
+		for _, subID := range s.SubagentOrder {
+			sub := s.Subagents[subID]
+			if err := s.CloseSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false); err != nil {
 				return err
 			}
 		}
@@ -850,412 +362,22 @@ func (s *runState) handleManageSubagents(id, status string, rawInput json.RawMes
 			targets = in.ConversationLo
 		}
 		for _, convID := range targets {
-			subID := s.subagentByConv[strings.TrimSpace(convID)]
+			subID := s.SubagentByConv[strings.TrimSpace(convID)]
 			if subID == "" {
 				subID = strings.TrimSpace(convID)
 			}
-			sub := s.subagents[subID]
-			if err := s.closeSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false); err != nil {
+			sub := s.Subagents[subID]
+			if err := s.CloseSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
-}
-
-func (s *runState) resolveChildSession(sessionID string, update json.RawMessage) (*antigravitySubagent, bool, error) {
-	if subID := s.subagentByConv[sessionID]; subID != "" {
-		if sub := s.subagents[subID]; sub != nil {
-			return sub, true, nil
-		}
-	}
-	if sub := s.subagents[sessionID]; sub != nil {
-		return sub, true, nil
-	}
-	var meta struct {
-		ParentSessionID string `json:"parentSessionId"`
-		Role            string `json:"role"`
-		AgentType       string `json:"agentType"`
-		Meta            struct {
-			ParentSessionID string `json:"parentSessionId"`
-			Role            string `json:"role"`
-			AgentType       string `json:"agentType"`
-		} `json:"_meta"`
-	}
-	if len(update) > 0 {
-		_ = json.Unmarshal(update, &meta)
-	}
-	parent := firstNonEmpty(meta.ParentSessionID, meta.Meta.ParentSessionID)
-	if parent == "" {
-		return nil, false, nil
-	}
-	var parentSubID string
-	if parent != s.sessionID {
-		mapped := s.subagentByConv[parent]
-		if mapped == "" {
-			mapped = parent
-		}
-		if s.subagents[mapped] == nil {
-			return nil, false, nil
-		}
-		parentSubID = mapped
-	}
-	sub := s.ensureSubagent(sessionID)
-	if sub == nil {
-		// Parent lineage is verified; drop updates above maxTrackedSubagents rather
-		// than misclassifying the child as a foreign session.
-		return nil, true, nil
-	}
-	sub.conversationID = sessionID
-	sub.parentSubagentID = parentSubID
-	sub.role = firstNonEmpty(meta.Role, meta.Meta.Role, meta.AgentType, meta.Meta.AgentType, "Subagent")
-	sub.agentType = firstNonEmpty(meta.AgentType, meta.Meta.AgentType)
-	if s.subagentByConv == nil {
-		s.subagentByConv = map[string]string{}
-	}
-	s.subagentByConv[sessionID] = sub.id
-	if err := s.emitSubagentEvent(harness.SubagentEvent{
-		Action:           harness.SubagentActionStarted,
-		SubagentID:       sub.id,
-		ParentSubagentID: sub.parentSubagentID,
-		ConversationID:   sessionID,
-		Role:             sub.role,
-		AgentType:        sub.agentType,
-	}); err != nil {
-		return nil, true, err
-	}
-	return sub, true, nil
-}
-
-func (s *runState) handleChildSessionUpdate(sub *antigravitySubagent, raw json.RawMessage) error {
-	if sub == nil || sub.closed {
-		return nil
-	}
-	var base struct {
-		SessionUpdate string `json:"sessionUpdate"`
-		Type          string `json:"type"`
-		Status        string `json:"status"`
-		Error         string `json:"error"`
-	}
-	if json.Unmarshal(raw, &base) != nil {
-		return nil
-	}
-	kind := firstNonEmpty(base.SessionUpdate, base.Type)
-	switch kind {
-	case "agent_message_chunk":
-		text := extractUpdateText(raw)
-		if text == "" {
-			return nil
-		}
-		if sub.activeMsgID == "" {
-			sub.msgSeq++
-			sub.activeMsgID = fmt.Sprintf("%s-msg-%d", sub.id, sub.msgSeq)
-		}
-		if sub.pendingText.Len() < maxMessageText {
-			sub.pendingText.WriteString(text)
-		}
-		if antigravitySubagentDeltaInterval <= 0 || sub.lastDeltaEmit.IsZero() || time.Since(sub.lastDeltaEmit) >= antigravitySubagentDeltaInterval {
-			sub.lastDeltaEmit = time.Now()
-			sub.pendingDirty = false
-			return s.emitSubagentEvent(harness.SubagentEvent{
-				Action:     harness.SubagentActionMessage,
-				SubagentID: sub.id,
-				MessageID:  sub.activeMsgID,
-				Phase:      "commentary",
-				Text:       boundedText(sub.pendingText.String()),
-			})
-		}
-		sub.pendingDirty = true
-		return nil
-	case "tool_call", "tool_call_update":
-		var tc struct {
-			ToolCallID string          `json:"toolCallId"`
-			Title      string          `json:"title"`
-			Kind       string          `json:"kind"`
-			Status     string          `json:"status"`
-			RawInput   json.RawMessage `json:"rawInput"`
-			RawOutput  json.RawMessage `json:"rawOutput"`
-			Content    json.RawMessage `json:"content"`
-		}
-		if json.Unmarshal(raw, &tc) != nil || strings.TrimSpace(tc.ToolCallID) == "" {
-			return nil
-		}
-		if kind == "tool_call" {
-			if err := s.flushSubagentMessage(sub); err != nil {
-				return err
-			}
-			sub.pendingText.Reset()
-			sub.activeMsgID = ""
-			sub.pendingDirty = false
-			sub.lastDeltaEmit = time.Time{}
-		}
-		if sub.toolNames == nil {
-			sub.toolNames = map[string]string{}
-		}
-		toolID := strings.TrimSpace(tc.ToolCallID)
-		name := firstNonEmpty(tc.Title, sub.toolNames[toolID], tc.Kind, "tool")
-		if tc.Title != "" || (kind == "tool_call" && tc.Kind != "" && sub.toolNames[toolID] == "") {
-			sub.toolNames[toolID] = name
-		}
-		status := strings.ToLower(strings.TrimSpace(tc.Status))
-		switch status {
-		case "", "pending", "inprogress", "running", "started":
-			status = "in_progress"
-		}
-		failed := status == "failed" || status == "error" || status == "aborted"
-		var args string
-		if len(tc.RawInput) > 0 && string(tc.RawInput) != "null" {
-			args = boundedText(strings.TrimSpace(string(tc.RawInput)))
-		}
-		output := extractToolOutput(tc.RawOutput, tc.Content)
-		return s.emitSubagentEvent(harness.SubagentEvent{
-			Action:     harness.SubagentActionTool,
-			SubagentID: sub.id,
-			Tool: &harness.SubagentToolEvent{
-				ID:     toolID,
-				Name:   name,
-				Args:   args,
-				Status: status,
-				Result: output,
-				Failed: failed,
-			},
-		})
-	case "session_completed", "turn_completed", "completed":
-		final := strings.TrimSpace(sub.pendingText.String())
-		if t := strings.TrimSpace(extractUpdateText(raw)); t != "" {
-			final = t
-		}
-		return s.closeSubagentWithLinked(sub, harness.SubagentActionCompleted, final, false)
-	case "session_failed", "turn_failed", "failed":
-		return s.closeSubagentWithLinked(sub, harness.SubagentActionFailed, firstNonEmpty(base.Error, extractUpdateText(raw), "Subagent failed"), false)
-	case "session_cancelled", "turn_cancelled", "cancelled":
-		return s.closeSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false)
-	}
-	return nil
-}
-
-func (s *runState) completePrompt(raw json.RawMessage) (harness.Result, error) {
-	var resp struct {
-		StopReason string `json:"stopReason"`
-		Usage      *struct {
-			InputTokens  int64 `json:"inputTokens"`
-			OutputTokens int64 `json:"outputTokens"`
-			InputSnake   int64 `json:"input_tokens"`
-			OutputSnake  int64 `json:"output_tokens"`
-		} `json:"usage"`
-	}
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &resp)
-	}
-	if resp.Usage != nil {
-		if resp.Usage.InputTokens > 0 || resp.Usage.OutputTokens > 0 {
-			s.usage.InputTokens = max(s.usage.InputTokens, resp.Usage.InputTokens)
-			s.usage.OutputTokens = max(s.usage.OutputTokens, resp.Usage.OutputTokens)
-		}
-		if resp.Usage.InputSnake > 0 || resp.Usage.OutputSnake > 0 {
-			s.usage.InputTokens = max(s.usage.InputTokens, resp.Usage.InputSnake)
-			s.usage.OutputTokens = max(s.usage.OutputTokens, resp.Usage.OutputSnake)
-		}
-	}
-
-	final := strings.TrimSpace(s.pendingText.String())
-	if final == "" {
-		final = strings.TrimSpace(s.text.String())
-	}
-	clarification := parseClarificationMarker(s.sessionID, final)
-
-	phase := "completed"
-	var blocker string
-	if clarification != nil {
-		phase = "needs_input"
-		blocker = "Antigravity asked a product question"
-		if err := s.emitEvent(harness.Event{
-			Type:          "needs_input",
-			SessionID:     s.sessionID,
-			TurnID:        s.attemptID,
-			Message:       blocker,
-			Clarification: clarification,
-		}); err != nil {
-			return s.errorResult(err), err
-		}
-	} else {
-		switch strings.ToLower(strings.TrimSpace(resp.StopReason)) {
-		case "cancelled":
-			phase = "cancelled"
-		case "refusal", "error":
-			phase = "failed"
-			blocker = firstNonEmpty(final, "Antigravity refused or failed the turn")
-		}
-	}
-
-	if phase != "needs_input" {
-		if err := s.settleOpenSubagents(phase, blocker); err != nil {
-			return s.errorResult(err), err
-		}
-	}
-
-	resultPayload := map[string]any{
-		"type":   "result",
-		"result": boundedText(final),
-	}
-	if s.usage.InputTokens > 0 || s.usage.OutputTokens > 0 {
-		resultPayload["usage"] = s.usage
-	}
-	data, err := json.Marshal(resultPayload)
-	if err != nil {
-		return s.errorResult(err), err
-	}
-	if err := s.emitEvent(harness.Event{
-		Type:      "result",
-		SessionID: s.sessionID,
-		TurnID:    s.attemptID,
-		Message:   boundedText(final),
-		Data:      boundedData(data),
-	}); err != nil {
-		return s.errorResult(err), err
-	}
-	return harness.Result{
-		Phase:         phase,
-		SessionID:     s.sessionID,
-		Blocker:       blocker,
-		Clarification: clarification,
-	}, nil
-}
-
-func (s *runState) emitEvent(event harness.Event) error {
-	if s.emit == nil {
-		return nil
-	}
-	return s.emit(event)
-}
-
-func (s *runState) errorResult(err error) harness.Result {
-	return harness.Result{Phase: "failed", SessionID: s.sessionID, Blocker: err.Error()}
-}
-
-func (s *runState) authResult(err error) harness.Result {
-	blocker := "Antigravity authentication is required or invalid"
-	if s.hostAuth {
-		blocker = "Antigravity host login expired or missing; run `railgrid-agent harness login antigravity` on this edge"
-	}
-	if err != nil {
-		blocker = blocker + ": " + err.Error()
-	}
-	_ = s.emitEvent(harness.Event{
-		Type:      "auth_failure",
-		SessionID: s.sessionID,
-		TurnID:    s.attemptID,
-		Message:   blocker,
-	})
-	return harness.Result{Phase: "needs_input", SessionID: s.sessionID, Blocker: blocker}
-}
-
-func (s *runState) missingSessionResult(err error) harness.Result {
-	msg := fmt.Sprintf("Antigravity session %q could not be resumed: %v", s.sessionID, err)
-	return harness.Result{Phase: "failed", SessionID: s.sessionID, Blocker: msg}
-}
-
-func needsInputResult(state *runState, err error) harness.Result {
-	res := harness.Result{Phase: "needs_input", SessionID: state.sessionID}
-	var target *needsInputError
-	if errors.As(err, &target) {
-		res.Blocker = target.message
-		if target.clarification != nil {
-			c := *target.clarification
-			res.Clarification = &c
-		}
-	}
-	if res.Blocker == "" {
-		res.Blocker = "Antigravity requires user input"
-	}
-	return res
-}
-
-func extractSessionID(raw json.RawMessage) string {
-	var resp struct {
-		SessionID string `json:"sessionId"`
-	}
-	if json.Unmarshal(raw, &resp) != nil {
-		return ""
-	}
-	return strings.TrimSpace(resp.SessionID)
-}
-
-func extractUpdateText(raw json.RawMessage) string {
-	var u struct {
-		Text    string `json:"text"`
-		Content *struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-	}
-	if json.Unmarshal(raw, &u) != nil {
-		return ""
-	}
-	if u.Content != nil && u.Content.Text != "" {
-		return u.Content.Text
-	}
-	return u.Text
-}
-
-func jsonSystemInitPayload() json.RawMessage {
-	return json.RawMessage(`{"type":"system","subtype":"init"}`)
-}
-
-func isAuthRPCError(err error) bool {
-	var target *rpcError
-	if !errors.As(err, &target) {
-		return false
-	}
-	if target.Code == -32000 || target.Code == 401 || target.Code == 403 {
-		return true
-	}
-	msg := strings.ToLower(target.Message)
-	return strings.Contains(msg, "auth") || strings.Contains(msg, "login") || strings.Contains(msg, "unauthorized")
-}
-
-func isMissingSessionError(err error) bool {
-	var target *rpcError
-	if !errors.As(err, &target) {
-		return false
-	}
-	if target.Code == -32002 {
-		return true
-	}
-	msg := strings.ToLower(target.Message)
-	return strings.Contains(msg, "session") && (strings.Contains(msg, "not found") || strings.Contains(msg, "unknown") || strings.Contains(msg, "missing"))
 }
 
 func isAuthOutput(out []byte) bool {
 	msg := strings.ToLower(string(out))
 	return strings.Contains(msg, "auth") || strings.Contains(msg, "sign in") || strings.Contains(msg, "login")
-}
-
-func (s *runState) settleOpenSubagents(phase, blocker string) error {
-	if phase == "needs_input" {
-		return nil
-	}
-	for _, id := range s.subagentOrder {
-		sub := s.subagents[id]
-		if sub == nil || sub.closed {
-			continue
-		}
-		switch phase {
-		case "cancelled":
-			if err := s.closeSubagentWithLinked(sub, harness.SubagentActionCancelled, "", true); err != nil {
-				return err
-			}
-		case "failed":
-			if err := s.closeSubagentWithLinked(sub, harness.SubagentActionFailed, firstNonEmpty(blocker, "Parent turn failed"), true); err != nil {
-				return err
-			}
-		default:
-			if err := s.closeSubagentWithLinked(sub, harness.SubagentActionCompleted, "", true); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func normalizeToolToken(name string) string {
@@ -1273,103 +395,6 @@ func isInvokeSubagentTool(name string) bool {
 func isManageSubagentsTool(name string) bool {
 	n := normalizeToolToken(name)
 	return n == "manage_subagents" || strings.HasSuffix(n, ":manage_subagents") || strings.HasSuffix(n, ".manage_subagents")
-}
-
-func extractToolOutput(rawOutput, content json.RawMessage) string {
-	if text := extractJSONTextValue(rawOutput); text != "" {
-		return boundedText(text)
-	}
-	if text := extractJSONTextValue(content); text != "" {
-		return boundedText(text)
-	}
-	return ""
-}
-
-func extractJSONTextValue(raw json.RawMessage) string {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return ""
-	}
-	var asString string
-	if json.Unmarshal(trimmed, &asString) == nil {
-		return strings.TrimSpace(asString)
-	}
-	var asBlocks []json.RawMessage
-	if json.Unmarshal(trimmed, &asBlocks) == nil {
-		var parts []string
-		for _, blk := range asBlocks {
-			if text := extractContentBlockText(blk, 0); text != "" {
-				parts = append(parts, text)
-			}
-		}
-		return strings.Join(parts, "\n")
-	}
-	if text, isBlock := extractContentBlockObject(trimmed, 0); isBlock {
-		return text
-	}
-	var emptyObj map[string]json.RawMessage
-	if json.Unmarshal(trimmed, &emptyObj) == nil && len(emptyObj) == 0 {
-		return ""
-	}
-	return string(trimmed)
-}
-
-func extractContentBlockText(raw json.RawMessage, depth int) string {
-	if depth > 4 {
-		return ""
-	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return ""
-	}
-	var asString string
-	if json.Unmarshal(trimmed, &asString) == nil {
-		return strings.TrimSpace(asString)
-	}
-	var asBlocks []json.RawMessage
-	if json.Unmarshal(trimmed, &asBlocks) == nil {
-		var parts []string
-		for _, blk := range asBlocks {
-			if text := extractContentBlockText(blk, depth+1); text != "" {
-				parts = append(parts, text)
-			}
-		}
-		return strings.Join(parts, "\n")
-	}
-	text, _ := extractContentBlockObject(trimmed, depth)
-	return text
-}
-
-func extractContentBlockObject(raw json.RawMessage, depth int) (string, bool) {
-	if depth > 4 {
-		return "", false
-	}
-	var blk struct {
-		Type    string          `json:"type"`
-		Text    string          `json:"text"`
-		Content json.RawMessage `json:"content"`
-	}
-	if json.Unmarshal(raw, &blk) != nil {
-		return "", false
-	}
-	if strings.TrimSpace(blk.Text) != "" {
-		return strings.TrimSpace(blk.Text), true
-	}
-	if len(bytes.TrimSpace(blk.Content)) > 0 && !bytes.Equal(bytes.TrimSpace(blk.Content), []byte("null")) {
-		return extractContentBlockText(blk.Content, depth+1), true
-	}
-	if strings.TrimSpace(blk.Type) != "" {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) == nil {
-			for k := range fields {
-				if k != "type" && k != "text" && k != "content" {
-					return "", false
-				}
-			}
-			return "", true
-		}
-	}
-	return "", false
 }
 
 func extractConversationID(output string, meta map[string]any, rawPayloads ...json.RawMessage) string {
@@ -1429,8 +454,6 @@ func extractConversationIDFromText(output string) string {
 	if output == "" {
 		return ""
 	}
-	// Handle both pure JSON and a prefix line before a JSON object
-	// (e.g. "Created the following subagent:\n{\"conversationId\":\"...\"}").
 	for idx := 0; idx < len(output); idx++ {
 		if output[idx] != '{' {
 			continue
@@ -1447,25 +470,4 @@ func extractConversationIDFromText(output string) string {
 		}
 	}
 	return ""
-}
-
-func boundedData(data json.RawMessage) json.RawMessage {
-	if len(bytes.TrimSpace(data)) == 0 {
-		return nil
-	}
-	if len(data) <= maxEventData {
-		return append(json.RawMessage(nil), data...)
-	}
-	return json.RawMessage(fmt.Sprintf(`{"truncated":true,"bytes":%d}`, len(data)))
-}
-
-func boundedText(text string) string {
-	if len(text) <= maxMessageText {
-		return text
-	}
-	cut := maxMessageText
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + "…[truncated]"
 }

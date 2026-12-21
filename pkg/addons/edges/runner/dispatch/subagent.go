@@ -174,6 +174,10 @@ func (s *stream) observeSubagent(ev harness.SubagentEvent) {
 		if strings.TrimSpace(ev.Text) != "" {
 			upsertSubagentMessageStep(st, ev.MessageID, ev.Phase, ev.Text)
 		}
+	case harness.SubagentActionReasoning:
+		if strings.TrimSpace(ev.Text) != "" {
+			upsertSubagentReasoningStep(st, ev.MessageID, ev.Text)
+		}
 	case harness.SubagentActionCompleted:
 		if st.Status == SubagentRunning {
 			settleOpenSubagentToolSteps(st, "completed", false)
@@ -347,6 +351,30 @@ func upsertSubagentMessageStep(st *SubagentState, msgID, phase, text string) {
 		Kind:  "message",
 		Phase: phase,
 		Text:  bounded,
+	})
+}
+
+func upsertSubagentReasoningStep(st *SubagentState, msgID, text string) {
+	id := strings.TrimSpace(msgID)
+	bounded := boundSubagentText(text)
+	if id != "" {
+		for i := range st.Steps {
+			if st.Steps[i].Kind == "reasoning" && st.Steps[i].ID == id {
+				st.Steps[i].Text = bounded
+				return
+			}
+		}
+	}
+	if len(st.Steps) >= maxSubagentSteps {
+		return
+	}
+	if id == "" {
+		id = st.ID + "-reasoning-" + itoa(len(st.Steps)+1)
+	}
+	st.Steps = append(st.Steps, SubagentStep{
+		ID:   id,
+		Kind: "reasoning",
+		Text: bounded,
 	})
 }
 

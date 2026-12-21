@@ -184,8 +184,8 @@ func (s Setting) Validate() error {
 		return fmt.Errorf("unknown harness mode %q; must be %s, %s or %s", s.Mode, ModeAuto, ModeNone, ModeExplicit)
 	}
 	for _, name := range s.HostAuthHarnesses {
-		if name != HarnessAntigravity {
-			return fmt.Errorf("hostAuthHarnesses does not support harness %q (only %s is supported)", name, HarnessAntigravity)
+		if !slices.Contains(Names, name) {
+			return fmt.Errorf("hostAuthHarnesses does not support harness %q (supported: %s)", name, strings.Join(Names, ", "))
 		}
 	}
 	return nil

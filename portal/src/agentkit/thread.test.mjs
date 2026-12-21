@@ -499,3 +499,55 @@ test('projectTurn preserves full alias set across Turn 3+ without leaking grandc
   assert.equal(turn3Assistant.progress.trace[0].subagent.id, 'toolu_1', 'Turn 3 alias row must normalize to canonical toolu_1')
   assert.equal(turn3Assistant.progress.trace[0].subagent.role, 'Planner')
 })
+
+test('projects reasoning items and subagent reasoning steps into trace without polluting final text', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-reason')
+  reducer.applyEvent(state, {
+    sessionID: 's-reason', seq: 1, turnID: 't1', itemID: 'r-1', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
+    data: { item: { cluster: 'c1', sessionID: 's-reason', seq: 1, id: 'r-1', turnID: 't1', type: 'reasoning', role: 'assistant', status: 'completed', content: 'Checking the branch first.' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-reason', seq: 2, turnID: 't1', itemID: 'sa-1', type: 'item.completed', createdAt: '2026-12-20T01:00:02Z',
+    data: { item: { cluster: 'c1', sessionID: 's-reason', seq: 2, id: 'sa-1', turnID: 't1', type: 'subagent', status: 'completed', data: { id: 'sub-r', role: 'Scout', status: 'completed', steps: [{ id: 'st-r', kind: 'reasoning', text: 'Scanning files' }] } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-reason', seq: 3, turnID: 't1', itemID: 'm-1', type: 'item.completed', createdAt: '2026-12-20T01:00:03Z',
+    data: { item: { cluster: 'c1', sessionID: 's-reason', seq: 3, id: 'm-1', turnID: 't1', type: 'agent_message', role: 'assistant', status: 'completed', content: 'All set.' } },
+  })
+  const messages = reducer.project(state)
+  const assistant = messages.find(m => m.role === 'assistant')
+  assert.ok(assistant)
+  assert.equal(assistant.content, 'All set.')
+  assert.equal(assistant.progress.trace[0].kind, 'reasoning')
+  assert.equal(assistant.progress.trace[0].content, 'Checking the branch first.')
+  assert.equal(assistant.progress.trace[1].kind, 'subagent')
+  assert.equal(assistant.progress.trace[1].subagent.steps[0].kind, 'reasoning')
+  assert.equal(assistant.progress.trace[1].subagent.steps[0].text, 'Scanning files')
+  assert.equal(assistant.progress.trace[1].subagent.final, undefined)
+})
+
+test('reasoning item settles preceding commentary message in chronological order', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-order')
+  reducer.applyEvent(state, {
+    sessionID: 's-order', seq: 1, turnID: 't1', itemID: 'm-pre', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
+    data: { item: { cluster: 'c1', sessionID: 's-order', seq: 1, id: 'm-pre', turnID: 't1', type: 'agent_message', role: 'assistant', status: 'completed', content: 'First commentary.' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-order', seq: 2, turnID: 't1', itemID: 'r-mid', type: 'item.completed', createdAt: '2026-12-20T01:00:02Z',
+    data: { item: { cluster: 'c1', sessionID: 's-order', seq: 2, id: 'r-mid', turnID: 't1', type: 'reasoning', role: 'assistant', status: 'completed', content: 'Second thought.' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-order', seq: 3, turnID: 't1', itemID: 'm-final', type: 'item.completed', createdAt: '2026-12-20T01:00:03Z',
+    data: { item: { cluster: 'c1', sessionID: 's-order', seq: 3, id: 'm-final', turnID: 't1', type: 'agent_message', role: 'assistant', status: 'completed', content: 'Final answer.' } },
+  })
+  const messages = reducer.project(state)
+  const assistant = messages.find(m => m.role === 'assistant')
+  assert.ok(assistant)
+  assert.equal(assistant.content, 'Final answer.')
+  assert.deepEqual(assistant.progress.trace.map(b => [b.kind, b.content]), [
+    ['commentary', 'First commentary.'],
+    ['reasoning', 'Second thought.'],
+  ])
+})

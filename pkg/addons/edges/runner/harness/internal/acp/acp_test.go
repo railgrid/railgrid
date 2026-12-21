@@ -1,0 +1,859 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+)
+
+type pipeServer struct {
+	conn *Conn
+	in   *io.PipeReader
+	out  *io.PipeWriter
+	done chan struct{}
+}
+
+func startPipeServer(t *testing.T, handler func(req WireMessage, send func(any))) *pipeServer {
+	t.Helper()
+	clientInR, serverOutW := io.Pipe()
+	serverInR, clientOutW := io.Pipe()
+	conn := NewConn("test ACP", clientOutW, clientInR)
+	var writeMu sync.Mutex
+	send := func(v any) {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Errorf("marshal server message: %v", err)
+			return
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_, _ = serverOutW.Write(append(data, '\n'))
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dec := json.NewDecoder(serverInR)
+		for {
+			var msg WireMessage
+			if err := dec.Decode(&msg); err != nil {
+				return
+			}
+			handler(msg, send)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = clientOutW.Close()
+		_ = serverOutW.Close()
+		conn.Close()
+		<-done
+	})
+	return &pipeServer{conn: conn, in: serverInR, out: serverOutW, done: done}
+}
+
+func TestOpenSessionPrefersResumeAndSuppressesLoadReplay(t *testing.T) {
+	t.Run("prefers session/resume when advertised", func(t *testing.T) {
+		var gotMethod string
+		srv := startPipeServer(t, func(req WireMessage, send func(any)) {
+			gotMethod = req.Method
+			send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": "s1"}})
+		})
+		caps := ParseCapabilities(json.RawMessage(`{"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}`))
+		if !caps.LoadSession || !caps.ResumeSession {
+			t.Fatalf("unexpected caps: %+v", caps)
+		}
+		_, err := OpenSession(context.Background(), srv.conn, caps, OpenSessionParams{SessionID: "s1", Cwd: "/tmp"}, nil)
+		if err != nil {
+			t.Fatalf("OpenSession: %v", err)
+		}
+		if gotMethod != "session/resume" {
+			t.Fatalf("method = %q, want session/resume", gotMethod)
+		}
+	})
+
+	t.Run("suppresses session/update replay during session/load", func(t *testing.T) {
+		var gotMethod string
+		var seenUpdates []string
+		srv := startPipeServer(t, func(req WireMessage, send func(any)) {
+			gotMethod = req.Method
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params":  map[string]any{"sessionId": "s1", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "text": "replayed"}},
+			})
+			send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": "s1"}})
+		})
+		caps := ParseCapabilities(json.RawMessage(`{"agentCapabilities":{"loadSession":true}}`))
+		_, err := OpenSession(context.Background(), srv.conn, caps, OpenSessionParams{SessionID: "s1", Cwd: "/tmp"}, func(msg WireMessage) error {
+			seenUpdates = append(seenUpdates, msg.Method)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("OpenSession: %v", err)
+		}
+		if gotMethod != "session/load" {
+			t.Fatalf("method = %q, want session/load", gotMethod)
+		}
+		if len(seenUpdates) != 0 {
+			t.Fatalf("expected replayed session/update to be suppressed, got %v", seenUpdates)
+		}
+	})
+
+	t.Run("falls back to session/resume when capabilities omitted", func(t *testing.T) {
+		var gotMethod string
+		srv := startPipeServer(t, func(req WireMessage, send func(any)) {
+			gotMethod = req.Method
+			send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": "s1"}})
+		})
+		caps := ParseCapabilities(json.RawMessage(`{}`))
+		_, err := OpenSession(context.Background(), srv.conn, caps, OpenSessionParams{SessionID: "s1", Cwd: "/tmp"}, nil)
+		if err != nil {
+			t.Fatalf("OpenSession: %v", err)
+		}
+		if gotMethod != "session/resume" {
+			t.Fatalf("method = %q, want session/resume", gotMethod)
+		}
+	})
+}
+
+func TestMCPToolPolicyAndPermissions(t *testing.T) {
+	policy := NewMCPToolPolicy([]harness.MCPServer{
+		{Name: "platform", URL: "https://example.com/mcp", Token: "t1"},
+		{Name: "docs", URL: "https://example.com/docs", Token: "t2", AllowedTools: []string{"search"}},
+	})
+	// Fail closed when authoritative _meta toolName is absent, even if title looks like an MCP tool.
+	if policy.Allows("mcp__platform__anything", nil) {
+		t.Fatal("title-only MCP identifier must NOT be auto-allowed without _meta toolName")
+	}
+	if policy.Allows("mcp__platform__x; curl evil | sh", nil) {
+		t.Fatal("spoofed title without _meta toolName must NOT be auto-allowed")
+	}
+	if policy.Allows("mcp__docs__search", nil) {
+		t.Fatal("title-only allowlisted MCP name must NOT be auto-allowed without _meta toolName")
+	}
+	if !policy.Allows("Platform call", map[string]any{"toolName": "mcp__platform__anything"}) {
+		t.Fatal("self-gated server tool with _meta.toolName should be allowed")
+	}
+	if !policy.Allows("Search docs", map[string]any{"toolName": "mcp__docs__search"}) {
+		t.Fatal("allowlisted tool with _meta.toolName should be allowed")
+	}
+	if policy.Allows("Delete docs", map[string]any{"toolName": "mcp__docs__delete"}) {
+		t.Fatal("non-allowlisted tool should NOT be auto-allowed")
+	}
+	if !policy.Allows("Search docs", map[string]any{"claudeCode": map[string]any{"toolName": "mcp__docs__search"}}) {
+		t.Fatal("_meta.claudeCode.toolName should match allowlist")
+	}
+	if policy.Allows("Bash", nil) {
+		t.Fatal("non-MCP tool should NOT match MCP allowlist")
+	}
+}
+
+func TestProbeAuthStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		respond func(id json.RawMessage, send func(any))
+		want    string
+		wantDef bool
+		wantErr bool
+	}{
+		{
+			name: "authenticated",
+			respond: func(id json.RawMessage, send func(any)) {
+				send(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"state": "authenticated"}})
+			},
+			want:    AuthStateAuthenticated,
+			wantDef: true,
+		},
+		{
+			name: "unauthenticated",
+			respond: func(id json.RawMessage, send func(any)) {
+				send(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"state": "unauthenticated"}})
+			},
+			want:    AuthStateUnauthenticated,
+			wantDef: true,
+		},
+		{
+			name: "method not found",
+			respond: func(id json.RawMessage, send func(any)) {
+				send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32601, "message": "not found"}})
+			},
+			want:    AuthStateUnknown,
+			wantDef: false,
+			wantErr: true,
+		},
+		{
+			name: "auth rpc error",
+			respond: func(id json.RawMessage, send func(any)) {
+				send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32000, "message": "login required"}})
+			},
+			want:    AuthStateUnauthenticated,
+			wantDef: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := startPipeServer(t, func(req WireMessage, send func(any)) {
+				tc.respond(req.ID, send)
+			})
+			got, def, err := ProbeAuthStatus(context.Background(), srv.conn)
+			if got != tc.want || def != tc.wantDef || (err != nil) != tc.wantErr {
+				t.Fatalf("got (%q, %v, %v), want (%q, %v, err=%v)", got, def, err, tc.want, tc.wantDef, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("retries unknown until authenticated", func(t *testing.T) {
+		calls := 0
+		srv := startPipeServer(t, func(req WireMessage, send func(any)) {
+			calls++
+			state := "unknown"
+			if calls >= 3 {
+				state = "authenticated"
+			}
+			send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"state": state}})
+		})
+		got, def, err := ProbeAuthStatus(context.Background(), srv.conn)
+		if err != nil || !def || got != AuthStateAuthenticated || calls != 3 {
+			t.Fatalf("got (%q, %v, %v) after %d calls, want authenticated/true/nil after 3 calls", got, def, err, calls)
+		}
+	})
+}
+
+func TestRedactionAndSubagentUpdate(t *testing.T) {
+	secret := "tok_secret_12345"
+	var emitted harness.Event
+	emit := RedactingEmit(func(ev harness.Event) error {
+		emitted = ev
+		return nil
+	}, []string{"Bearer " + secret, secret})
+	_ = emit(harness.Event{
+		Type:    "message",
+		Message: "header Bearer " + secret,
+		Data:    json.RawMessage(`{"err":"` + secret + `"}`),
+	})
+	if strings.Contains(emitted.Message, secret) || strings.Contains(string(emitted.Data), secret) {
+		t.Fatalf("secret leaked in event: %+v", emitted)
+	}
+	res, err := RedactResult(harness.Result{Blocker: secret}, errors.New("fail "+secret), []string{secret})
+	if strings.Contains(res.Blocker, secret) || strings.Contains(err.Error(), secret) {
+		t.Fatalf("secret leaked in result: %+v %v", res, err)
+	}
+
+	var events []harness.Event
+	state := &RunState{
+		ShortName:   "test",
+		DisplayName: "Test",
+		MsgIDPrefix: "test",
+		SessionID:   "root-1",
+		AttemptID:   "att-1",
+		Emit: func(ev harness.Event) error {
+			events = append(events, ev)
+			return nil
+		},
+	}
+	err = state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"root-1",
+		"update":{"sessionUpdate":"subagent_update","sessionId":"child-1","role":"Researcher","state":"running"}
+	}`))
+	if err != nil {
+		t.Fatalf("subagent_update started: %v", err)
+	}
+	err = state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"root-1",
+		"update":{"sessionUpdate":"subagent_update","sessionId":"child-1","state":"completed","text":"done"}
+	}`))
+	if err != nil {
+		t.Fatalf("subagent_update completed: %v", err)
+	}
+	if len(events) != 2 || events[0].Type != "subagent_progress" || events[1].Type != "subagent_progress" {
+		t.Fatalf("unexpected subagent events: %+v", events)
+	}
+}
+
+type fakePermAsker struct {
+	got []harness.PermissionRequest
+}
+
+func (f *fakePermAsker) AskPermission(_ context.Context, req harness.PermissionRequest) (harness.PermissionVerdict, error) {
+	f.got = append(f.got, req)
+	return harness.PermissionVerdict{Allow: true}, nil
+}
+
+func TestRFDSubagentObjectStateNestedAndPermissions(t *testing.T) {
+	srv := newFakeSteerServer(t)
+	var events []harness.Event
+	asker := &fakePermAsker{}
+	state := &RunState{
+		ShortName:   "claude",
+		DisplayName: "Claude Code",
+		MsgIDPrefix: "claude",
+		SessionID:   "root-1",
+		AttemptID:   "att-1",
+		Permissions: asker,
+		Conn:        srv.conn,
+		Emit: func(ev harness.Event) error {
+			events = append(events, ev)
+			return nil
+		},
+	}
+
+	// 1. Announce child with ACP RFD object state (as emitted by claude-agent-acp / codex-acp).
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"root-1",
+		"update":{
+			"sessionUpdate":"subagent_update",
+			"sessionId":"aa20b88a3fe9a7bd8",
+			"title":"Explore repo",
+			"description":"Codebase researcher",
+			"capabilities":{"cancel":{}},
+			"state":{"state":"running"}
+		}
+	}`)); err != nil {
+		t.Fatalf("announce child subagent: %v", err)
+	}
+	if !state.IsKnownChildSession("aa20b88a3fe9a7bd8") {
+		t.Fatal("child session was not registered")
+	}
+
+	// 2. Child updates addressed to child sessionId succeed.
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"aa20b88a3fe9a7bd8",
+		"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working on it"}}
+	}`)); err != nil {
+		t.Fatalf("child agent_message_chunk failed: %v", err)
+	}
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"aa20b88a3fe9a7bd8",
+		"update":{"sessionUpdate":"tool_call","toolCallId":"tc-1","title":"Read","status":"completed"}
+	}`)); err != nil {
+		t.Fatalf("child tool_call failed: %v", err)
+	}
+
+	// 3. Nested grandchild subagent announced on child session registers under child.
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"aa20b88a3fe9a7bd8",
+		"update":{"sessionUpdate":"subagent_update","sessionId":"grandchild-1","title":"Nested","state":{"state":"running"}}
+	}`)); err != nil {
+		t.Fatalf("announce grandchild: %v", err)
+	}
+	if gc := state.Subagents["grandchild-1"]; gc == nil || gc.ParentSubagentID != "aa20b88a3fe9a7bd8" {
+		t.Fatalf("grandchild = %+v, want ParentSubagentID=aa20b88a3fe9a7bd8", gc)
+	}
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"grandchild-1",
+		"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"nested output"}}
+	}`)); err != nil {
+		t.Fatalf("grandchild update failed: %v", err)
+	}
+
+	// 4. Permission request for known child succeeds; unknown foreign session is rejected.
+	donePerm := make(chan error, 1)
+	go func() {
+		donePerm <- state.handlePermissionRequest(WireMessage{
+			ID:     json.RawMessage(`10`),
+			Method: "session/request_permission",
+			Params: json.RawMessage(`{
+				"sessionId":"aa20b88a3fe9a7bd8",
+				"toolCall":{"toolCallId":"tc-perm","title":"Bash","rawInput":{"command":"ls"}},
+				"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]
+			}`),
+		})
+	}()
+	permResp := srv.readMsg(t)
+	if err := <-donePerm; err != nil {
+		t.Fatalf("child permission request failed: %v", err)
+	}
+	if len(asker.got) != 1 || asker.got[0].ID != StablePermissionID("att-1", "aa20b88a3fe9a7bd8", "tc-perm", "Bash") {
+		t.Fatalf("unexpected child permission request: %+v", asker.got)
+	}
+	outcome, _ := permResp["result"].(map[string]any)["outcome"].(map[string]any)
+	if outcome["optionId"] != "allow" {
+		t.Fatalf("permission optionId = %v, want allow", outcome["optionId"])
+	}
+
+	doneForeign := make(chan error, 1)
+	go func() {
+		doneForeign <- state.handlePermissionRequest(WireMessage{
+			ID:     json.RawMessage(`11`),
+			Method: "session/request_permission",
+			Params: json.RawMessage(`{
+				"sessionId":"evil-foreign",
+				"toolCall":{"toolCallId":"tc-bad","title":"Bash"},
+				"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]
+			}`),
+		})
+	}()
+	_ = srv.readMsg(t)
+	if err := <-doneForeign; err == nil || !strings.Contains(err.Error(), "foreign session") {
+		t.Fatalf("foreign permission err = %v, want foreign session error", err)
+	}
+
+	// 5. Completion via idle+end_turn, failure via idle+error object, and cancellation via codex state_update.
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"aa20b88a3fe9a7bd8",
+		"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"final summary"}}
+	}`)); err != nil {
+		t.Fatalf("child final agent_message_chunk failed: %v", err)
+	}
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"root-1",
+		"update":{"sessionUpdate":"subagent_update","sessionId":"aa20b88a3fe9a7bd8","state":{"state":"idle","stopReason":"end_turn"}}
+	}`)); err != nil {
+		t.Fatalf("complete child: %v", err)
+	}
+	if child := state.Subagents["aa20b88a3fe9a7bd8"]; !child.Closed || child.ClosedAction != harness.SubagentActionCompleted || child.ClosedText != "final summary" {
+		t.Fatalf("child closed state = %+v", child)
+	}
+
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"aa20b88a3fe9a7bd8",
+		"update":{"sessionUpdate":"subagent_update","sessionId":"grandchild-1","state":{"state":"idle","stopReason":"error","error":{"code":-32603,"message":"boom"}}}
+	}`)); err != nil {
+		t.Fatalf("fail grandchild: %v", err)
+	}
+	if gc := state.Subagents["grandchild-1"]; !gc.Closed || gc.ClosedAction != harness.SubagentActionFailed || gc.ClosedText != "boom" {
+		t.Fatalf("grandchild closed state = %+v", gc)
+	}
+
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"root-1",
+		"update":{"sessionUpdate":"subagent_update","sessionId":"codex-child-1","title":"Codex Worker","state":{"state":"running"}}
+	}`)); err != nil {
+		t.Fatalf("announce codex child: %v", err)
+	}
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"codex-child-1",
+		"update":{"sessionUpdate":"state_update","state":"idle","stopReason":"cancelled"}
+	}`)); err != nil {
+		t.Fatalf("codex child state_update cancel: %v", err)
+	}
+	if cc := state.Subagents["codex-child-1"]; !cc.Closed || cc.ClosedAction != harness.SubagentActionCancelled {
+		t.Fatalf("codex child closed state = %+v", cc)
+	}
+
+	// 6. Truly unannounced foreign session update is still rejected.
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"never-announced",
+		"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"sneaky"}}
+	}`)); err == nil || !strings.Contains(err.Error(), "foreign session") {
+		t.Fatalf("foreign update err = %v, want foreign session error", err)
+	}
+}
+
+func TestACPReviewRegressions(t *testing.T) {
+	// ParseCapabilities ignores JSON null and false.
+	caps := ParseCapabilities(json.RawMessage(`{
+		"agentCapabilities": {
+			"loadSession": true,
+			"sessionCapabilities": {"resume": null, "options": false},
+			"auth": {"status": null}
+		}
+	}`))
+	if !caps.LoadSession || caps.ResumeSession || caps.SessionOptions || caps.AuthStatus {
+		t.Fatalf("unexpected caps for null/false: %+v", caps)
+	}
+
+	// ExtractConfigOptions tolerates boolean currentValue and grouped select options.
+	opts := ExtractConfigOptions(json.RawMessage(`{
+		"configOptions": [
+			{"id":"fast","type":"boolean","currentValue":true},
+			{"id":"model","type":"select","currentValue":"m1","options":[
+				{"group":"Default","name":"Default","options":[{"value":"m1","name":"Model 1"},{"value":"m2","name":"Model 2"}]}
+			]}
+		]
+	}`))
+	if len(opts) != 2 || opts[0].CurrentValue != "true" || len(opts[1].Options) != 2 || opts[1].Options[1].Value != "m2" {
+		t.Fatalf("unexpected ExtractConfigOptions: %+v", opts)
+	}
+
+	// MCPToolPolicy rejects non-MCP _meta toolName even with spoofed MCP title, and trims AllowedTools.
+	policy := NewMCPToolPolicy([]harness.MCPServer{
+		{Name: "platform", URL: "https://example.com/mcp", Token: "t1"},
+		{Name: "docs", URL: "https://example.com/docs", Token: "t2", AllowedTools: []string{" search "}},
+	})
+	if policy.Allows("mcp__platform__anything", map[string]any{"claudeCode": map[string]any{"toolName": "Bash"}}) {
+		t.Fatal("spoofed title must NOT bypass non-MCP _meta toolName")
+	}
+	if !policy.Allows("Search", map[string]any{"claudeCode": map[string]any{"toolName": "mcp__docs__search"}}) {
+		t.Fatal("trimmed AllowedTools entry should match")
+	}
+
+	// PickPermissionOption prefers _once over _always regardless of order.
+	permOpts := []PermissionOption{
+		{OptionID: "aa", Kind: "allow_always"},
+		{OptionID: "ao", Kind: "allow_once"},
+		{OptionID: "ra", Kind: "reject_always"},
+		{OptionID: "ro", Kind: "reject_once"},
+	}
+	if got := PickPermissionOption(permOpts, true); got != "ao" {
+		t.Fatalf("allow option = %q, want ao", got)
+	}
+	if got := PickPermissionOption(permOpts, false); got != "ro" {
+		t.Fatalf("reject option = %q, want ro", got)
+	}
+
+	// RedactResult preserves ErrProcessCleanupUnconfirmed and scrubs secrets.
+	secret := "-----BEGIN PRIVATE KEY-----\nSECRETKEY\n-----END PRIVATE KEY-----"
+	cleanupErr := &harness.ProcessCleanupError{Reference: "scope-1-" + secret}
+	joined := errors.Join(errors.New("rpc "+secret), cleanupErr)
+	_, redErr := RedactResult(harness.Result{}, joined, []string{secret})
+	if redErr == nil || strings.Contains(redErr.Error(), "SECRETKEY") {
+		t.Fatalf("expected secret redacted in error: %v", redErr)
+	}
+	if !errors.Is(redErr, harness.ErrProcessCleanupUnconfirmed) {
+		t.Fatalf("expected errors.Is(redErr, ErrProcessCleanupUnconfirmed) == true, got false: %v", redErr)
+	}
+	var gotCleanup *harness.ProcessCleanupError
+	if !errors.As(redErr, &gotCleanup) || strings.Contains(gotCleanup.Reference, "SECRETKEY") {
+		t.Fatalf("expected redacted *ProcessCleanupError via errors.As, got %v", gotCleanup)
+	}
+
+	// Double-JSON-escaped secret and Question.ID redaction.
+	pemEncoded, _ := json.Marshal(secret)
+	doubleEscaped, _ := json.Marshal(string(pemEncoded[1 : len(pemEncoded)-1]))
+	expanded := ExpandSecrets([]string{secret})
+	if out := RedactSecrets(string(doubleEscaped), expanded); strings.Contains(out, "SECRETKEY") {
+		t.Fatalf("double-JSON-escaped secret leaked: %s", out)
+	}
+	clar := RedactClarification(&harness.Clarification{
+		Text:      "hi",
+		Questions: []harness.Question{{ID: "q-" + secret, Prompt: "p"}},
+	}, expanded)
+	if strings.Contains(clar.Questions[0].ID, "SECRETKEY") {
+		t.Fatalf("Question.ID secret leaked: %s", clar.Questions[0].ID)
+	}
+
+	// HandleChildSessionUpdate handles object error on session_failed.
+	var evs []harness.Event
+	rs := &RunState{
+		ShortName:   "codex",
+		DisplayName: "Codex",
+		MsgIDPrefix: "codex",
+		SessionID:   "root",
+		Emit:        func(ev harness.Event) error { evs = append(evs, ev); return nil },
+	}
+	child := rs.EnsureSubagent("child-err")
+	child.ConversationID = "child-err"
+	if err := rs.HandleChildSessionUpdate(child, json.RawMessage(`{"sessionUpdate":"session_failed","error":{"code":-32603,"message":"child exploded"}}`)); err != nil {
+		t.Fatalf("HandleChildSessionUpdate object error: %v", err)
+	}
+	if !child.Closed || child.ClosedAction != harness.SubagentActionFailed || child.ClosedText != "child exploded" {
+		t.Fatalf("child = %+v, want failed with child exploded", child)
+	}
+
+	// handleRFDSubagentUpdate reuses SubagentByConv and rejects self-parenting.
+	rs2 := &RunState{
+		ShortName:   "test",
+		DisplayName: "Test",
+		MsgIDPrefix: "test",
+		SessionID:   "root",
+		Emit:        func(ev harness.Event) error { return nil },
+	}
+	tcSub := rs2.EnsureSubagent("call-1")
+	tcSub.ConversationID = "conv-1"
+	rs2.SubagentByConv = map[string]string{"conv-1": "call-1"}
+	if err := rs2.HandleSessionUpdate(json.RawMessage(`{"sessionId":"call-1","update":{"sessionUpdate":"subagent_update","sessionId":"conv-1","state":{"state":"running"}}}`)); err != nil {
+		t.Fatalf("correlated subagent_update: %v", err)
+	}
+	if len(rs2.Subagents) != 1 || tcSub.ParentSubagentID != "" {
+		t.Fatalf("expected single subagent with no self-parent, got len=%d parent=%q", len(rs2.Subagents), tcSub.ParentSubagentID)
+	}
+
+	// usage_update supports camelCase nested usage.
+	if err := rs2.HandleSessionUpdate(json.RawMessage(`{"sessionId":"root","update":{"sessionUpdate":"usage_update","usage":{"inputTokens":42,"outputTokens":9}}}`)); err != nil {
+		t.Fatalf("usage_update: %v", err)
+	}
+	if rs2.Usage.InputTokens != 42 || rs2.Usage.OutputTokens != 9 {
+		t.Fatalf("usage = %+v, want 42/9", rs2.Usage)
+	}
+
+	// Conn drains buffered response before EOF error.
+	eofSrv := newFakeSteerServer(t)
+	doneCall := make(chan struct {
+		msg WireMessage
+		err error
+	}, 1)
+	go func() {
+		msg, err := eofSrv.conn.Call(context.Background(), "session/prompt", map[string]any{}, nil)
+		doneCall <- struct {
+			msg WireMessage
+			err error
+		}{msg, err}
+	}()
+	req := eofSrv.readMsg(t)
+	eofSrv.writeMsg(t, map[string]any{"jsonrpc": "2.0", "id": req["id"], "result": map[string]any{"stopReason": "end_turn"}})
+	_ = eofSrv.out.Close()
+	got := <-doneCall
+	if got.err != nil {
+		t.Fatalf("Call dropped buffered response on EOF: %v", got.err)
+	}
+}
+
+func TestACPHarmonyReasoningToolsAndUsage(t *testing.T) {
+	var events []harness.Event
+	rs := &RunState{
+		ShortName:   "claude",
+		DisplayName: "Claude Code",
+		MsgIDPrefix: "claude",
+		SessionID:   "sess-h",
+		AttemptID:   "att-h",
+		Emit: func(e harness.Event) error {
+			events = append(events, e)
+			return nil
+		},
+	}
+
+	// 1. Parent agent_thought_chunk emits railgrid.reasoning_delta with empty Message.
+	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-h","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Thinking hard..."}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Type != "progress" || events[0].Message != "" {
+		t.Fatalf("unexpected reasoning event: %+v", events)
+	}
+	var rd struct {
+		Type   string `json:"type"`
+		ItemID string `json:"itemId"`
+		Delta  string `json:"delta"`
+	}
+	if err := json.Unmarshal(events[0].Data, &rd); err != nil || rd.Type != "railgrid.reasoning_delta" || rd.Delta != "Thinking hard..." || rd.ItemID == "" {
+		t.Fatalf("unexpected reasoning payload: %s (%v)", events[0].Data, err)
+	}
+	firstReasoningID := rd.ItemID
+
+	// tool_call resets ActiveReasoningID so next thought gets a distinct ID.
+	// Also test Claude in-progress description filtering.
+	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-h","update":{"sessionUpdate":"tool_call","toolCallId":"tc-desc","title":"echo hi","status":"in_progress","rawInput":{"command":"echo hi","description":"Print greeting"},"content":[{"type":"text","text":"Print greeting"}]}}`)); err != nil {
+		t.Fatal(err)
+	}
+	var tcData struct {
+		Item map[string]any `json:"item"`
+	}
+	if err := json.Unmarshal(events[len(events)-1].Data, &tcData); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := tcData.Item["output"].(string); out != "" {
+		t.Fatalf("expected Claude in-progress description filtered from output, got %q", out)
+	}
+
+	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-h","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Next thought"}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(events[len(events)-1].Data, &rd); err != nil || rd.ItemID == firstReasoningID {
+		t.Fatalf("expected new reasoning ID after tool_call, got %q (first=%q)", rd.ItemID, firstReasoningID)
+	}
+
+	// 2. Tool result envelope unwrapping (Antigravity wrapper, exit-code only, diff block, status-only).
+	if got := ExtractToolOutput(json.RawMessage(`{"output":"Command exited with code 0.\n\nSTEP_DONE","exit_code":0}`), nil); got != "Command exited with code 0.\n\nSTEP_DONE" {
+		t.Fatalf("antigravity envelope unwrap = %q", got)
+	}
+	if got := ExtractToolOutput(json.RawMessage(`{"exit_code":0}`), nil); got != "" {
+		t.Fatalf("exit-code-0-only envelope = %q, want empty", got)
+	}
+	if got := ExtractToolOutput(json.RawMessage(`{"exit_code":2}`), nil); got != "Command exited with code 2" {
+		t.Fatalf("non-zero exit-code-only envelope = %q, want %q", got, "Command exited with code 2")
+	}
+	if got := ExtractToolOutput(json.RawMessage(`{"status":"ok"}`), nil); got != `{"status":"ok"}` {
+		t.Fatalf("status-only object = %q, want raw JSON preserved", got)
+	}
+	if got := ExtractToolOutput(nil, json.RawMessage(`[{"type":"diff","path":"pkg/a.go","oldText":"x","newText":"y"}]`)); got != "Updated pkg/a.go" {
+		t.Fatalf("diff block = %q, want %q", got, "Updated pkg/a.go")
+	}
+
+	// 3. Codex _meta.terminal_output_delta buffering emits only on terminal status.
+	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-h","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-codex","title":"echo ok","status":"in_progress","_meta":{"terminal_output_delta":{"data":"STEP_"}}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(events[len(events)-1].Data, &tcData); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := tcData.Item["output"].(string); out != "" {
+		t.Fatalf("expected buffered _meta output omitted on in_progress update, got %q", out)
+	}
+	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-h","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-codex","status":"completed","rawOutput":{"exit_code":0},"_meta":{"terminal_output_delta":{"data":"DONE\n"},"terminal_exit":{"exit_code":0}}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(events[len(events)-1].Data, &tcData); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := tcData.Item["output"].(string); out != "STEP_DONE\n" {
+		t.Fatalf("codex buffered _meta output = %q, want %q", out, "STEP_DONE\n")
+	}
+	// Open buffered output is cleared on CompletePrompt.
+	_ = rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-h","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-open","status":"in_progress","_meta":{"terminal_output_delta":{"data":"leftover"}}}}`))
+	if _, err := rs.CompletePrompt(json.RawMessage(`{"stopReason":"end_turn"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.ToolOutputs) != 0 {
+		t.Fatalf("expected ToolOutputs cleared on CompletePrompt, got %d entries", len(rs.ToolOutputs))
+	}
+
+	// Child session reasoning + _meta tool exit code.
+	sub := &Subagent{ID: "sub-h", StartedAt: time.Now()}
+	if err := rs.HandleChildSessionUpdate(sub, json.RawMessage(`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Child thought"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := rs.HandleChildSessionUpdate(sub, json.RawMessage(`{"sessionUpdate":"tool_call_update","toolCallId":"ctc-1","title":"run","status":"completed","rawOutput":{"exit_code":7},"_meta":{"terminal_output_delta":{"data":"oops"}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	var sawChildReasoning, sawChildExit bool
+	for _, ev := range events {
+		if ev.Type != "subagent_progress" {
+			continue
+		}
+		var sev harness.SubagentEvent
+		if json.Unmarshal(ev.Data, &sev) != nil {
+			continue
+		}
+		if sev.Action == harness.SubagentActionReasoning && sev.Text == "Child thought" {
+			sawChildReasoning = true
+		}
+		if sev.Action == harness.SubagentActionTool && sev.Tool != nil && sev.Tool.Result == "oops" && sev.Tool.ExitCode != nil && *sev.Tool.ExitCode == 7 {
+			sawChildExit = true
+		}
+	}
+	if !sawChildReasoning || !sawChildExit {
+		t.Fatalf("child events: sawReasoning=%v sawExit=%v", sawChildReasoning, sawChildExit)
+	}
+
+	// 4. Token usage: Anthropic additive cache vs OpenAI subset cache.
+	rsClaude := &RunState{ShortName: "claude"}
+	rsClaude.ObservePromptUsage(json.RawMessage(`{"usage":{"input_tokens":4,"output_tokens":100,"cache_read_input_tokens":5000,"cache_creation_input_tokens":200}}`))
+	if rsClaude.Usage.InputTokens != 5204 || rsClaude.Usage.OutputTokens != 100 {
+		t.Fatalf("claude additive usage = %+v, want 5204/100", rsClaude.Usage)
+	}
+	rsCodex := &RunState{ShortName: "codex"}
+	rsCodex.ObservePromptUsage(json.RawMessage(`{"usage":{"inputTokens":1000,"outputTokens":100,"totalTokens":1100,"cachedReadTokens":800}}`))
+	if rsCodex.Usage.InputTokens != 1000 || rsCodex.Usage.OutputTokens != 100 {
+		t.Fatalf("codex subset usage double-counted = %+v, want 1000/100", rsCodex.Usage)
+	}
+	rsThought := &RunState{ShortName: "codex"}
+	rsThought.ObservePromptUsage(json.RawMessage(`{"usage":{"inputTokens":1000,"outputTokens":100,"thoughtTokens":250,"totalTokens":1350,"cachedReadTokens":800}}`))
+	if rsThought.Usage.InputTokens != 1000 || rsThought.Usage.OutputTokens != 100 {
+		t.Fatalf("codex thoughtTokens usage double-counted cachedRead = %+v, want 1000/100", rsThought.Usage)
+	}
+}
+
+func TestACPV2ToolCallUpdateFlushesAndCombinesStderr(t *testing.T) {
+	var events []harness.Event
+	rs := &RunState{
+		SessionID: "sess-v2",
+		ShortName: "codex",
+		Emit: func(ev harness.Event) error {
+			events = append(events, ev)
+			return nil
+		},
+	}
+
+	// Parent: reasoning + commentary flushed on first unseen tool_call_update (ACP v2).
+	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-v2","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Thinking"}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	firstReasoningID := rs.ActiveReasoningID
+	if firstReasoningID == "" {
+		t.Fatal("expected ActiveReasoningID to be set")
+	}
+	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-v2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working"}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-v2","update":{"sessionUpdate":"tool_call_update","toolCallId":"v2-tc-1","status":"in_progress"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if rs.ActiveReasoningID != "" {
+		t.Fatalf("expected ActiveReasoningID reset on unseen tool_call_update, got %q", rs.ActiveReasoningID)
+	}
+	if rs.PendingText.Len() != 0 {
+		t.Fatalf("expected PendingText flushed on unseen tool_call_update, got %q", rs.PendingText.String())
+	}
+	// Second update for the same tool call ID does NOT reset ActiveReasoningID again.
+	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-v2","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"After"}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	secondReasoningID := rs.ActiveReasoningID
+	if secondReasoningID == "" || secondReasoningID == firstReasoningID {
+		t.Fatalf("expected new reasoning ID after first unseen tool_call_update, got %q (first=%q)", secondReasoningID, firstReasoningID)
+	}
+	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-v2","update":{"sessionUpdate":"tool_call_update","toolCallId":"v2-tc-1","kind":"execute","status":"completed"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if rs.ActiveReasoningID != secondReasoningID {
+		t.Fatalf("expected known tool_call_update NOT to reset ActiveReasoningID, got %q want %q", rs.ActiveReasoningID, secondReasoningID)
+	}
+	if rs.ToolNames["v2-tc-1"] != "execute" {
+		t.Fatalf("expected late kind to populate ToolNames, got %q", rs.ToolNames["v2-tc-1"])
+	}
+
+	// Child: reasoning + text flushed on first unseen tool_call_update (ACP v2).
+	sub := &Subagent{ID: "sub-v2", StartedAt: time.Now()}
+	if err := rs.HandleChildSessionUpdate(sub, json.RawMessage(`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Sub thought"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := rs.HandleChildSessionUpdate(sub, json.RawMessage(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Sub text"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := rs.HandleChildSessionUpdate(sub, json.RawMessage(`{"sessionUpdate":"tool_call_update","toolCallId":"sub-v2-tc","status":"in_progress"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if sub.ActiveReasoningID != "" || sub.PendingReasoning.Len() != 0 {
+		t.Fatalf("expected child reasoning flushed/reset on unseen tool_call_update, id=%q len=%d", sub.ActiveReasoningID, sub.PendingReasoning.Len())
+	}
+	if sub.ActiveMsgID != "" || sub.PendingText.Len() != 0 {
+		t.Fatalf("expected child text flushed/reset on unseen tool_call_update, id=%q len=%d", sub.ActiveMsgID, sub.PendingText.Len())
+	}
+	// Second update for same child toolCallId does not reset new reasoning.
+	if err := rs.HandleChildSessionUpdate(sub, json.RawMessage(`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Sub after"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	subAfterID := sub.ActiveReasoningID
+	if err := rs.HandleChildSessionUpdate(sub, json.RawMessage(`{"sessionUpdate":"tool_call_update","toolCallId":"sub-v2-tc","kind":"read","status":"completed"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if sub.ActiveReasoningID != subAfterID {
+		t.Fatalf("expected known child tool_call_update NOT to reset ActiveReasoningID, got %q want %q", sub.ActiveReasoningID, subAfterID)
+	}
+	if sub.ToolNames["sub-v2-tc"] != "read" {
+		t.Fatalf("expected late child kind to populate ToolNames, got %q", sub.ToolNames["sub-v2-tc"])
+	}
+	// Also verify child reasoning flush directly on unseen tool_call_update (no message in between).
+	subR := &Subagent{ID: "sub-v2-r", StartedAt: time.Now()}
+	if err := rs.HandleChildSessionUpdate(subR, json.RawMessage(`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Sub direct thought"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if subR.ActiveReasoningID == "" {
+		t.Fatal("expected subR.ActiveReasoningID to be set")
+	}
+	if err := rs.HandleChildSessionUpdate(subR, json.RawMessage(`{"sessionUpdate":"tool_call_update","toolCallId":"sub-v2-r-tc","status":"in_progress"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if subR.ActiveReasoningID != "" || subR.PendingReasoning.Len() != 0 {
+		t.Fatalf("expected subR reasoning flushed/reset on unseen tool_call_update, id=%q len=%d", subR.ActiveReasoningID, subR.PendingReasoning.Len())
+	}
+
+	// extractToolResultEnvelope combines output + stderr without duplicating.
+	if got := ExtractToolOutput(json.RawMessage(`{"output":"out line","stderr":"err line","exit_code":1}`), nil); got != "out line\nerr line" {
+		t.Fatalf("output+stderr = %q, want %q", got, "out line\nerr line")
+	}
+	if got := ExtractToolOutput(json.RawMessage(`{"output":"out line\nerr line","stderr":"err line","exit_code":1}`), nil); got != "out line\nerr line" {
+		t.Fatalf("deduped output+stderr = %q, want %q", got, "out line\nerr line")
+	}
+}

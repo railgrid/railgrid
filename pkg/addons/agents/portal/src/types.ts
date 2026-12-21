@@ -396,6 +396,7 @@ export interface InputCapabilities {
   attachments: boolean
   skills: boolean
   resources: boolean
+  steer?: boolean
   reason?: string
 }
 

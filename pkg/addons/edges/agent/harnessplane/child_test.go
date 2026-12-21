@@ -153,19 +153,34 @@ func TestRenderConfigPinsTheListenerToLoopback(t *testing.T) {
 func TestChildArgsCarryNoCredential(t *testing.T) {
 	c := newChild(HarnessClaude, 8787, childConfig{EdgeName: "build-01", StateRoot: "/home/railgrid-runner/.railgrid/runner",
 		Account: RunAsAccount{Home: "/home/railgrid-runner", UID: InheritUID, GID: InheritUID}})
-	args := strings.Join(c.childArgs("/opt/bin/claude"), " ")
+	args := strings.Join(c.childArgs("/opt/bin/claude-agent-acp"), " ")
 	// --token-file is fine and expected: it is the runner's OWN bearer, which the
 	// agent generated and which never leaves the host. What must not be here is
 	// anything about a harness identity.
-	for _, forbidden := range []string{"credential", "apiKey", "oauth"} {
+	for _, forbidden := range []string{"credential", "apiKey", "oauth", "--claude-host-auth", "--claude-binary "} {
 		if strings.Contains(args, forbidden) {
 			t.Errorf("child args mention %q: %s", forbidden, args)
 		}
 	}
-	for _, want := range []string{"--harness claude", "--claude-home /home/railgrid-runner/.railgrid/runner/claude/claude-home", "--claude-binary /opt/bin/claude"} {
+	for _, want := range []string{"--harness claude", "--claude-home /home/railgrid-runner/.railgrid/runner/claude/claude-home", "--claude-acp-binary /opt/bin/claude-agent-acp"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("child args lack %q: %s", want, args)
 		}
+	}
+	c.hostAuth = true
+	if got := strings.Join(c.childArgs("/opt/bin/claude-agent-acp"), " "); !strings.Contains(got, "--claude-host-auth") {
+		t.Errorf("child args missing --claude-host-auth: %s", got)
+	}
+
+	codex := newChild(HarnessCodex, 8788, childConfig{EdgeName: "build-01", StateRoot: "/home/railgrid-runner/.railgrid/runner",
+		Account: RunAsAccount{Home: "/home/railgrid-runner", UID: InheritUID, GID: InheritUID}})
+	codex.permissionMode = PermissionAcceptEdits
+	if got := strings.Join(codex.childArgs("/opt/bin/codex-acp"), " "); strings.Contains(got, "--codex-host-auth") || strings.Contains(got, "--codex-binary ") || !strings.Contains(got, "--codex-acp-binary /opt/bin/codex-acp") {
+		t.Errorf("unexpected codex child args: %s", got)
+	}
+	codex.hostAuth = true
+	if got := strings.Join(codex.childArgs("/opt/bin/codex-acp"), " "); !strings.Contains(got, "--codex-host-auth") {
+		t.Errorf("codex child args missing --codex-host-auth: %s", got)
 	}
 
 	agy := newChild(HarnessAntigravity, 8789, childConfig{EdgeName: "build-01", StateRoot: "/home/railgrid-runner/.railgrid/runner",

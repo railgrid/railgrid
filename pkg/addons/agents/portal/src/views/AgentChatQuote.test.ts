@@ -326,6 +326,7 @@ describe('AgentChat quote selection and side-question behavior', () => {
       })
       const writeChatDraft = vi.fn()
       const applyItems = vi.fn()
+      const atBottom = { value: false }
       const scrollToBottom = vi.fn()
       const emit = vi.fn()
       const toast = vi.fn()
@@ -348,6 +349,7 @@ describe('AgentChat quote selection and side-question behavior', () => {
           'newRequestID',
           'writeChatDraft',
           'applyItems',
+          'atBottom',
           'scrollToBottom',
           'isNotReadyAnswer',
           'notReadyText',
@@ -369,6 +371,7 @@ describe('AgentChat quote selection and side-question behavior', () => {
         () => 'req-1',
         writeChatDraft,
         applyItems,
+        atBottom,
         scrollToBottom,
         () => false,
         () => '',
@@ -376,13 +379,14 @@ describe('AgentChat quote selection and side-question behavior', () => {
         toast,
       )
       await steerFn('follow up')
-      return { apiSteer, draft, contentParts, sending, writeChatDraft, applyItems, toast, draftState: { draft, contentParts } }
+      return { apiSteer, draft, contentParts, sending, writeChatDraft, applyItems, atBottom, toast, draftState: { draft, contentParts } }
     }
 
     const ok = await runSteer({})
     expect(ok.apiSteer).toHaveBeenCalledOnce()
     expect(ok.writeChatDraft).toHaveBeenCalledWith('draft-key', { content: '', contentParts: [] })
     expect(ok.applyItems).toHaveBeenCalled()
+    expect(ok.atBottom.value).toBe(true)
     expect(ok.draft.value).toBe('')
     expect(ok.contentParts.value).toEqual([])
     expect(ok.sending.value).toBe(false)

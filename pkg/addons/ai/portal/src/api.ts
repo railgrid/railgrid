@@ -9,29 +9,30 @@ import type { WatchTarget } from '@portal/portalkit/watch'
 import { skillCatalogPath } from '@portal/addons/addonFetch'
 import { nextOverrides, readOverrides, skillCatalog, skillDetail, type SkillCatalog, type SkillDetail, type SkillOverride, type SkillView, withOverrides } from './skill-catalog'
 import { grantsFor, useGrantName, useRole, withSubject, withoutSubject, USE_GRANT_LABEL, type ClusterRole, type ClusterRoleBinding, type Grant, type Subject, type UseResource } from './access'
-import type {
-  ConditionInfo,
-  EdgeHarnessCatalog,
-  HarnessModelCatalogEntry,
-  Model,
-  ModelPrice,
-  ModelProvider,
-  ModelWire,
-  OAuthDiscoverResult,
-  OAuthStatusResult,
-  ProbeResult,
-  ProviderAuthMode,
-  ProviderType,
-  ProviderUsage,
-  Readiness,
-  Skill,
-  SkillResource,
-  ToolConnection,
-  ToolConnectionAuthMode,
-  ToolConnectionAuthSpec,
-  ToolConnectionHeader,
-  ToolConnectionOAuthAuth,
-  ToolConnectionType,
+import {
+  isHarness,
+  type ConditionInfo,
+  type EdgeHarnessCatalog,
+  type HarnessModelCatalogEntry,
+  type Model,
+  type ModelPrice,
+  type ModelProvider,
+  type ModelWire,
+  type OAuthDiscoverResult,
+  type OAuthStatusResult,
+  type ProbeResult,
+  type ProviderAuthMode,
+  type ProviderType,
+  type ProviderUsage,
+  type Readiness,
+  type Skill,
+  type SkillResource,
+  type ToolConnection,
+  type ToolConnectionAuthMode,
+  type ToolConnectionAuthSpec,
+  type ToolConnectionHeader,
+  type ToolConnectionOAuthAuth,
+  type ToolConnectionType,
 } from './types'
 
 export type ToolConnectionAuthPatch =
@@ -401,7 +402,7 @@ export const api = {
   // createProvider creates the ModelProvider, then the Secret it names, in
   // that order so the Secret can be owned by it.
   async createProvider(name: string, draft: ProviderDraft): Promise<ModelProvider> {
-    if (draft.type === 'antigravity' && draft.authMode === 'host') {
+    if (isHarness(draft.type) && draft.authMode === 'host') {
       const spec: Record<string, unknown> = { type: draft.type, authMode: 'host' }
       const created = await kube().create<Raw>(PROVIDERS, { apiVersion: API_VERSION, kind: 'ModelProvider', metadata: { name }, spec } as Raw)
       return provider(created)
@@ -419,7 +420,7 @@ export const api = {
   // key in the provider's Secret. The type stays: a different kind of key is
   // a different provider.
   async updateProvider(current: ModelProvider, change: { authMode?: ProviderAuthMode; baseURL?: string; secretKey?: string; credential?: string }): Promise<void> {
-    if (current.type === 'antigravity' && change.authMode === 'host') {
+    if (isHarness(current.type) && change.authMode === 'host') {
       await kube().patch<Raw>(PROVIDERS, current.name, { spec: { baseURL: null, authMode: 'host', secretRef: null } })
       return
     }

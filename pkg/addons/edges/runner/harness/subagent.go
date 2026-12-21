@@ -30,6 +30,7 @@ const (
 	SubagentActionStarted   = "started"
 	SubagentActionUpdated   = "updated"
 	SubagentActionMessage   = "message"
+	SubagentActionReasoning = "reasoning"
 	SubagentActionTool      = "tool"
 	SubagentActionCompleted = "completed"
 	SubagentActionFailed    = "failed"

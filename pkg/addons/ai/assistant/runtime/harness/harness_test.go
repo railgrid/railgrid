@@ -187,6 +187,7 @@ func (s *sink) AssistantMessage(_ context.Context, m runtime.AssistantMessage) e
 	return nil
 }
 func (s *sink) Compacted(context.Context, string, []string) error { return nil }
+
 func (s *sink) ToolStart(_ context.Context, call runtime.ToolCall) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -695,6 +696,10 @@ func TestConfiguration(t *testing.T) {
 	apiKey := claude()
 	apiKey.SecretKey = aiv1alpha1.SecretKeyAPIKey
 	codex := resolve.Settings{Model: "codex", Type: aiv1alpha1.ModelProviderCodex, APIKey: "{}"}
+	claudeHost := resolve.Settings{Model: "claude-host", Type: aiv1alpha1.ModelProviderClaudeCode, AuthMode: aiv1alpha1.ModelProviderAuthHost}
+	claudeHostWithSecret := resolve.Settings{Model: "claude-host-bad", Type: aiv1alpha1.ModelProviderClaudeCode, AuthMode: aiv1alpha1.ModelProviderAuthHost, APIKey: "oops"}
+	codexHost := resolve.Settings{Model: "codex-host", Type: aiv1alpha1.ModelProviderCodex, AuthMode: aiv1alpha1.ModelProviderAuthHost}
+	codexHostWithSecret := resolve.Settings{Model: "codex-host-bad", Type: aiv1alpha1.ModelProviderCodex, AuthMode: aiv1alpha1.ModelProviderAuthHost, APIKey: "oops"}
 	agyHost := resolve.Settings{Model: "agy-host", Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost}
 	agyHostWithSecret := resolve.Settings{Model: "agy-host-bad", Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost, APIKey: "oops"}
 	agyAPIKey := resolve.Settings{Model: "agy-key", Type: aiv1alpha1.ModelProviderAntigravity, SecretKey: aiv1alpha1.SecretKeyAPIKey, APIKey: "AIza"}
@@ -709,7 +714,11 @@ func TestConfiguration(t *testing.T) {
 		fails   bool
 	}{
 		{name: "claude api key", model: apiKey, config: config(), kind: runnerharness.CredentialClaudeAPIKey, harness: "claude-code"},
+		{name: "claude host", model: claudeHost, config: config(), kind: runnerharness.CredentialClaudeHost, harness: "claude-code"},
+		{name: "claude host rejects secret", model: claudeHostWithSecret, config: config(), fails: true},
 		{name: "codex", model: codex, config: config(), kind: runnerharness.CredentialCodexAuth, harness: "codex"},
+		{name: "codex host", model: codexHost, config: config(), kind: runnerharness.CredentialCodexHost, harness: "codex"},
+		{name: "codex host rejects secret", model: codexHostWithSecret, config: config(), fails: true},
 		{name: "antigravity host", model: agyHost, config: config(), kind: runnerharness.CredentialAntigravityHost, harness: "antigravity"},
 		{name: "antigravity host rejects secret", model: agyHostWithSecret, config: config(), fails: true},
 		{name: "antigravity apikey", model: agyAPIKey, config: config(), kind: runnerharness.CredentialAntigravityAPIKey, harness: "antigravity"},
@@ -878,7 +887,7 @@ func TestReasoningEventsReachSinkWithoutAlteringFinal(t *testing.T) {
 		receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
 		events: []runner.Event{
 			event(1, runner.EventProgress, "", `{"type":"railgrid.reasoning","delta":"Thinking... ","itemId":"agy-thought-1"}`),
-			event(2, runner.EventProgress, "", `{"type":"railgrid.reasoning","delta":"done.","itemId":"agy-thought-1"}`),
+			event(2, runner.EventProgress, "", `{"type":"railgrid.reasoning_delta","delta":"done.","itemId":"r1"}`),
 			event(3, runner.EventProgress, "Final answer.", `{"itemId":"agy-msg-1","delta":"Final answer."}`),
 			event(4, runner.EventProgress, "Final answer.", `{"type":"result","result":"Final answer."}`),
 			event(5, runner.EventCompleted, "", ""),

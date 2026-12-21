@@ -253,3 +253,57 @@ func TestObserveSubagentHardening(t *testing.T) {
 		t.Fatalf("boundedSubagentsSnapshot exceeded budget with 256 heavy metadata items: %d > %d", len(raw), maxSubagentSnapshotBytes)
 	}
 }
+
+type recordingReasoningObserver struct {
+	recordingSubagentObserver
+	reasonings []string
+}
+
+func (o *recordingReasoningObserver) Reasoning(delta string) {
+	o.reasonings = append(o.reasonings, delta)
+}
+
+func TestReasoningDeltaAndSubagentReasoningStep(t *testing.T) {
+	obs := &recordingReasoningObserver{}
+	s := newStream(obs, 0)
+	s.observe(runner.Event{
+		Cursor: 1,
+		Type:   runner.EventProgress,
+		Data:   json.RawMessage(`{"type":"railgrid.reasoning_delta","itemId":"r1","delta":"Step by step"}`),
+	})
+	if len(obs.reasonings) != 1 || obs.reasonings[0] != "Step by step" {
+		t.Fatalf("reasonings = %+v, want [Step by step]", obs.reasonings)
+	}
+	if s.text.Len() != 0 {
+		t.Fatalf("reasoning leaked into answer text: %q", s.text.String())
+	}
+
+	s.observe(mustSubagentEvent(2, harness.SubagentEvent{
+		Action:     harness.SubagentActionStarted,
+		SubagentID: "sub-r",
+		Role:       "Thinker",
+	}))
+	s.observe(mustSubagentEvent(3, harness.SubagentEvent{
+		Action:     harness.SubagentActionReasoning,
+		SubagentID: "sub-r",
+		MessageID:  "sub-r-r1",
+		Text:       "Analyzing",
+	}))
+	s.observe(mustSubagentEvent(4, harness.SubagentEvent{
+		Action:     harness.SubagentActionReasoning,
+		SubagentID: "sub-r",
+		MessageID:  "sub-r-r1",
+		Text:       "Analyzing deeply",
+	}))
+	s.observe(mustSubagentEvent(5, harness.SubagentEvent{
+		Action:     harness.SubagentActionCompleted,
+		SubagentID: "sub-r",
+	}))
+	st := s.subagents["sub-r"]
+	if st == nil || len(st.Steps) != 1 || st.Steps[0].Kind != "reasoning" || st.Steps[0].Text != "Analyzing deeply" {
+		t.Fatalf("subagent reasoning step = %+v", st)
+	}
+	if st.Final != "" {
+		t.Fatalf("reasoning leaked into subagent Final: %q", st.Final)
+	}
+}

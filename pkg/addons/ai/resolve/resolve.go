@@ -121,8 +121,8 @@ func Model(ctx context.Context, c client.Reader, name string) (Settings, error) 
 		credential string
 		secretKey  string
 	)
-	if provider.Spec.AuthMode == aiv1alpha1.ModelProviderAuthHost && provider.Spec.Type != aiv1alpha1.ModelProviderAntigravity {
-		return Settings{}, fmt.Errorf("model %q, provider %q: authMode %q is only supported for antigravity: %w", name, provider.Name, provider.Spec.AuthMode, ErrNotReady)
+	if provider.Spec.AuthMode == aiv1alpha1.ModelProviderAuthHost && !provider.Spec.Type.Harness() {
+		return Settings{}, fmt.Errorf("model %q, provider %q: authMode %q is only supported for harness providers: %w", name, provider.Name, provider.Spec.AuthMode, ErrNotReady)
 	}
 	if !provider.Spec.HostAuth() {
 		if provider.Spec.SecretRef == nil || provider.Spec.SecretRef.Name == "" {

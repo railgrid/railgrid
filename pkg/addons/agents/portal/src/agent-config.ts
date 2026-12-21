@@ -131,12 +131,12 @@ export function harnessProblem(edge: EdgeServer | undefined, providerType: strin
     if (!status.enabled) return `${label} is not enabled on ${edge.metadata.name} (spec.harness).`
     return `${label} is not ready on ${edge.metadata.name}${status.reasons?.length ? `: ${status.reasons.join('; ')}` : '.'}`
   }
-  if (hostAuth && providerType === MODEL_PROVIDER_ANTIGRAVITY) {
+  if (hostAuth) {
     if (status.hostAuth === 'ready') return ''
     if (status.hostAuth === 'login_required') {
-      return `Antigravity host login is enabled on ${edge.metadata.name} but not signed in; run "railgrid-agent harness login antigravity" on that machine.`
+      return `${label} host login is enabled on ${edge.metadata.name} but not signed in; run "railgrid-agent harness login ${name}" on that machine.`
     }
-    return `Antigravity host login is disabled on ${edge.metadata.name}; enable it under Antigravity host login on the edge page.`
+    return `${label} host login is disabled on ${edge.metadata.name}; enable it under Harness host logins on the edge page.`
   }
   return ''
 }

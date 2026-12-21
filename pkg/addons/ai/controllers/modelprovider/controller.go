@@ -165,12 +165,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	status.ObservedGeneration = provider.Generation
 	result := ctrl.Result{}
 
-	if provider.Spec.AuthMode == aiv1alpha1.ModelProviderAuthHost && provider.Spec.Type != aiv1alpha1.ModelProviderAntigravity {
+	if provider.Spec.AuthMode == aiv1alpha1.ModelProviderAuthHost && !provider.Spec.Type.Harness() {
 		status.Models = nil
-		setReady(status, &provider, aiv1alpha1.ReasonSecretUnresolved, `authMode "host" is only supported for antigravity providers`)
+		setReady(status, &provider, aiv1alpha1.ReasonSecretUnresolved, `authMode "host" is only supported for harness providers (claude-code, codex, antigravity)`)
 	} else if provider.Spec.HostAuth() {
-		status.Models = nil
-		setReady(status, &provider, "", "uses host-managed Antigravity login on edges that opt into hostAuthHarnesses")
+		if provider.Spec.Type == aiv1alpha1.ModelProviderClaudeCode {
+			models, _ := probe.Models(ctx, nil, provider.Spec, "")
+			status.Models = models
+		} else {
+			status.Models = nil
+		}
+		setReady(status, &provider, "", fmt.Sprintf("uses host-managed %s login on edges that opt into hostAuthHarnesses", provider.Spec.Type))
 	} else if provider.Spec.SecretRef == nil || provider.Spec.SecretRef.Name == "" {
 		setReady(status, &provider, aiv1alpha1.ReasonSecretUnresolved, "spec.secretRef is required unless authMode is \"host\"")
 	} else {

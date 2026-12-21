@@ -1,0 +1,191 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package acpinstall
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func buildTestTarGz(t *testing.T, files map[string]string) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, content := range files {
+		hdr := &tar.Header{
+			Name: name,
+			Mode: 0o755,
+			Size: int64(len(content)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return buf.Bytes(), hex.EncodeToString(sum[:])
+}
+
+func TestInstallClaudeACPVerifiesChecksumAndExtracts(t *testing.T) {
+	data, sum := buildTestTarGz(t, map[string]string{
+		"claude-agent-acp": "#!/bin/sh\necho 0.118.1\n",
+		"claude":           "#!/bin/sh\necho 2.1.347\n",
+	})
+	prev := claudeACPAssets["linux/amd64"]
+	claudeACPAssets["linux/amd64"] = releaseAsset{filename: "claude-agent-acp-linux-x64.tar.gz", sha256: sum}
+	defer func() { claudeACPAssets["linux/amd64"] = prev }()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(data)
+	}))
+	defer srv.Close()
+
+	stateRoot := t.TempDir()
+	bin, err := Ensure(context.Background(), Options{
+		StateRoot:     stateRoot,
+		ClaudeBaseURL: srv.URL,
+		Platform:      "linux/amd64",
+		HTTPClient:    srv.Client(),
+	}, "claude")
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if !isExecutable(bin) {
+		t.Fatalf("expected executable binary at %s", bin)
+	}
+	if sibling := filepath.Join(filepath.Dir(bin), "claude"); !isExecutable(sibling) {
+		t.Fatalf("expected sibling claude binary at %s", sibling)
+	}
+	if found := FindInstalled(stateRoot, "claude"); found != bin {
+		t.Fatalf("FindInstalled = %q, want %q", found, bin)
+	}
+
+	// Bad checksum must fail cleanly.
+	claudeACPAssets["linux/amd64"] = releaseAsset{filename: "claude-agent-acp-linux-x64.tar.gz", sha256: "0000"}
+	if _, err := Ensure(context.Background(), Options{
+		StateRoot:     t.TempDir(),
+		ClaudeBaseURL: srv.URL,
+		Platform:      "linux/amd64",
+		HTTPClient:    srv.Client(),
+		Force:         true,
+	}, "claude"); err == nil {
+		t.Fatal("expected checksum mismatch error")
+	}
+
+	// Clean temp directory check.
+	entries, err := os.ReadDir(filepath.Join(stateRoot, InstallRootDir, "claude-agent-acp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != ClaudeACPVersion {
+		t.Fatalf("unexpected staging leftovers: %+v", entries)
+	}
+}
+
+func TestCodexACPLockfilePinsIntegrity(t *testing.T) {
+	var pkg struct {
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	if err := json.Unmarshal(codexPackageJSON, &pkg); err != nil {
+		t.Fatalf("decode codex-package.json: %v", err)
+	}
+	if got := pkg.Dependencies["@agentclientprotocol/codex-acp"]; got != CodexACPVersion {
+		t.Fatalf("codex-package.json pins %q, want %q", got, CodexACPVersion)
+	}
+
+	var lock struct {
+		LockfileVersion int `json:"lockfileVersion"`
+		Packages        map[string]struct {
+			Version   string `json:"version"`
+			Integrity string `json:"integrity"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(codexPackageLockJSON, &lock); err != nil {
+		t.Fatalf("decode codex-package-lock.json: %v", err)
+	}
+	if lock.LockfileVersion < 3 || len(lock.Packages) < 2 {
+		t.Fatalf("unexpected lockfile shape: version=%d packages=%d", lock.LockfileVersion, len(lock.Packages))
+	}
+	root := lock.Packages["node_modules/@agentclientprotocol/codex-acp"]
+	if root.Version != CodexACPVersion {
+		t.Fatalf("lockfile codex-acp version = %q, want %q", root.Version, CodexACPVersion)
+	}
+	for name, entry := range lock.Packages {
+		if name == "" {
+			continue
+		}
+		if !strings.HasPrefix(entry.Integrity, "sha512-") {
+			t.Errorf("lockfile package %q missing sha512 integrity pin (got %q)", name, entry.Integrity)
+		}
+	}
+}
+
+func TestInstallCodexACPUsesNPMCIWithEmbeddedLockfile(t *testing.T) {
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "npm.log")
+	fakeNPM := filepath.Join(binDir, "npm")
+	script := `#!/bin/sh
+set -eu
+printf '%s\n' "$*" > "` + logPath + `"
+test -f package.json
+test -f package-lock.json
+mkdir -p node_modules/.bin
+printf '#!/bin/sh\necho codex-acp\n' > node_modules/.bin/codex-acp
+chmod 0755 node_modules/.bin/codex-acp
+`
+	if err := os.WriteFile(fakeNPM, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	stateRoot := t.TempDir()
+	bin, err := installCodexACP(context.Background(), Options{StateRoot: stateRoot})
+	if err != nil {
+		t.Fatalf("installCodexACP: %v", err)
+	}
+	if !isExecutable(bin) {
+		t.Fatalf("expected executable binary at %s", bin)
+	}
+	args, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ci --ignore-scripts --no-audit --no-fund --omit=dev"
+	if got := strings.TrimSpace(string(args)); got != want {
+		t.Fatalf("npm args = %q, want %q", got, want)
+	}
+}

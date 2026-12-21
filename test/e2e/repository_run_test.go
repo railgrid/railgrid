@@ -35,16 +35,35 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 )
 
-// fakeCodingClaude is a Claude Code that changes the repository it is run
-// in, and leaves a report among its artifacts.
+// fakeCodingClaude is a Claude Code ACP adapter (`claude-agent-acp`) that
+// changes the repository it is run in and leaves a report among its artifacts.
 const fakeCodingClaude = `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi
-cat > /dev/null
-echo "changed by the fake harness" > CHANGED.md
-mkdir -p artifacts && echo "# what I did" > artifacts/report.md
+if [ "$1" = "--version" ]; then echo "9.9.9"; exit 0; fi
 s=11111111-2222-3333-4444-666666666666
-echo '{"type":"system","subtype":"init","session_id":"'$s'","model":"sonnet"}'
-echo '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"session_id":"'$s'","result":"changed it"}'
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"method":"initialize"'*|*'"method": "initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"options":{}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*|*'"method": "session/new"'*|*'"method":"session/resume"'*|*'"method": "session/resume"'*|*'"method":"session/load"'*|*'"method": "session/load"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s","configOptions":[{"id":"mode","category":"mode","currentValue":"acceptEdits","options":[{"value":"acceptEdits","name":"Accept Edits"},{"value":"bypassPermissions","name":"Bypass"}]}]}}\n' "$id" "$s"
+      ;;
+    *'"method":"session/set_config_option"'*|*'"method": "session/set_config_option"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[]}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*|*'"method": "session/prompt"'*)
+      echo "changed by the fake harness" > CHANGED.md
+      mkdir -p artifacts && echo "# what I did" > artifacts/report.md
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"changed it"}}}}\n' "$s"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+    *)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+  esac
+done
 `
 
 // repositoryAttempt drives a repository attempt on the edge's runner the
@@ -56,7 +75,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"sessi
 // the fake GitHub (REST only, no git transport) cannot stand in for.
 func repositoryAttempt(t *testing.T, remote *client.Client, bin string) {
 	ctx := t.Context()
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(fakeCodingClaude), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "claude-agent-acp"), []byte(fakeCodingClaude), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// The approved repository: one commit, cloned from a path the runner

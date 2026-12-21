@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
 )
 
 func TestHelperProcess(t *testing.T) {
@@ -166,6 +167,48 @@ func runFakeAgy(args []string) int {
 			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
 		case "session/prompt":
 			switch scenario {
+			case "mcp-policy":
+				ask := func(permID, toolName string) string {
+					writeRPC(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      permID,
+						"method":  "session/request_permission",
+						"params": map[string]any{
+							"sessionId": sessionID,
+							"toolCall": map[string]any{
+								"toolCallId": permID,
+								"title":      toolName,
+								"_meta":      map[string]any{"toolName": toolName},
+							},
+							"options": []map[string]any{
+								{"optionId": "allow-once", "kind": "allow_once"},
+								{"optionId": "reject-once", "kind": "reject_once"},
+							},
+						},
+					})
+					if !scanner.Scan() {
+						return ""
+					}
+					var resp map[string]any
+					_ = json.Unmarshal(scanner.Bytes(), &resp)
+					out, _ := resp["result"].(map[string]any)["outcome"].(map[string]any)
+					opt, _ := out["optionId"].(string)
+					return opt
+				}
+				v1 := ask("p-allow", "mcp__rg__ok_tool")
+				v2 := ask("p-deny", "mcp__other__blocked_tool")
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": fmt.Sprintf("allow=%s,deny=%s", v1, v2)},
+						},
+					},
+				})
+				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"stopReason": "end_turn"}})
 			case "auth-required":
 				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
 			case "permission-allow", "permission-deny":
@@ -1046,18 +1089,35 @@ func TestIteration1RegressionFixes(t *testing.T) {
 			t.Fatalf("initial HostAuth = %q, want ready", info.HostAuth)
 		}
 
-		// Force cache invalidation via token write, then trigger a probe timeout.
+		// Write token and expire TTL while keeping the cached sig aligned: a transient
+		// timeout with unchanged credentials preserves prior "ready" state.
 		cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
 		if err := os.MkdirAll(cliDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(cliDir, "antigravity-oauth-token"), []byte("tok"), 0o600); err != nil {
+		tokPath := filepath.Join(cliDir, "antigravity-oauth-token")
+		if err := os.WriteFile(tokPath, []byte("tok"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		adapter.hostAuthMu.Lock()
+		adapter.hostAuthCacheSig = hostAuthFileSignature(home)
+		adapter.hostAuthCacheAt = time.Now().Add(-hostAuthCacheTTL - time.Second)
+		adapter.hostAuthMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
 		if got := adapter.ProbeHostAuth(ctx); got != hostAuthReady {
-			t.Fatalf("ProbeHostAuth on timeout = %q, want preserved %q", got, hostAuthReady)
+			t.Fatalf("ProbeHostAuth on timeout with unchanged sig = %q, want preserved %q", got, hostAuthReady)
+		}
+
+		// Changing the token invalidates the cached signature; on timeout we must not
+		// fail open to the prior "ready" state.
+		if err := os.WriteFile(tokPath, []byte("tok-changed"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel2()
+		if got := adapter.ProbeHostAuth(ctx2); got != hostAuthLoginRequired {
+			t.Fatalf("ProbeHostAuth on timeout with changed sig = %q, want %q", got, hostAuthLoginRequired)
 		}
 	})
 
@@ -1891,7 +1951,7 @@ func TestSubagentVisibilityAndCommentarySplitting(t *testing.T) {
 func TestAntigravityThoughtChunks(t *testing.T) {
 	var events []harness.Event
 	secret := "super-secret-token-value-123"
-	emit := redactingEmit(func(e harness.Event) error {
+	emit := acp.RedactingEmit(func(e harness.Event) error {
 		events = append(events, e)
 		return nil
 	}, []string{secret})
@@ -1960,15 +2020,15 @@ func TestAntigravityThoughtChunks(t *testing.T) {
 	var finalResult string
 	for _, e := range events {
 		switch e.Type {
-		case "reasoning":
+		case "progress":
+			var p reasoningPayload
+			if err := json.Unmarshal(e.Data, &p); err != nil || p.Type == "" {
+				continue
+			}
 			if e.Message != "" {
 				t.Fatalf("reasoning event.Message = %q, want empty", e.Message)
 			}
-			var p reasoningPayload
-			if err := json.Unmarshal(e.Data, &p); err != nil {
-				t.Fatalf("unmarshal reasoning data: %v", err)
-			}
-			if p.Type != "railgrid.reasoning" || p.ThreadID != "sess-thought" || p.TurnID != "att-thought" {
+			if p.Type != "railgrid.reasoning_delta" || p.ThreadID != "sess-thought" || p.TurnID != "att-thought" {
 				t.Fatalf("unexpected reasoning payload: %+v", p)
 			}
 			if strings.Contains(p.Delta, secret) {
@@ -1991,7 +2051,7 @@ func TestAntigravityThoughtChunks(t *testing.T) {
 	if len(got) != 4 {
 		t.Fatalf("reasoning events = %d (%+v), want 4", len(got), got)
 	}
-	wantIDs := []string{"agy-thought-1", "agy-thought-1", "agy-thought-2", "agy-thought-3"}
+	wantIDs := []string{"agy-reasoning-1", "agy-reasoning-1", "agy-reasoning-2", "agy-reasoning-3"}
 	for i, wantID := range wantIDs {
 		if got[i].ItemID != wantID {
 			t.Fatalf("reasoning[%d].ItemID = %q, want %q", i, got[i].ItemID, wantID)
@@ -2006,4 +2066,41 @@ type permissionFunc func(context.Context, harness.PermissionRequest) (harness.Pe
 
 func (f permissionFunc) AskPermission(ctx context.Context, req harness.PermissionRequest) (harness.PermissionVerdict, error) {
 	return f(ctx, req)
+}
+
+func TestAntigravityMCPPolicyAutoApproveAndDeny(t *testing.T) {
+	bin, _ := fakeAgyBinary(t, "mcp-policy")
+	called := 0
+	var final string
+	res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+		AttemptID:    "att-mcp",
+		Workdir:      t.TempDir(),
+		Instructions: "test mcp policy",
+		Permissions: permissionFunc(func(context.Context, harness.PermissionRequest) (harness.PermissionVerdict, error) {
+			called++
+			return harness.PermissionVerdict{Allow: false}, nil
+		}),
+		Credential: harness.Credential{
+			Kind:  harness.CredentialAntigravityAPIKey,
+			Value: "k",
+			MCPServers: []harness.MCPServer{
+				{Name: "rg", URL: "https://mcp.example/v1", Token: "tok-rg"},
+				{Name: "other", URL: "https://other.example/v1", Token: "tok-other", AllowedTools: []string{"only_this"}},
+			},
+		},
+	}, func(e harness.Event) error {
+		if e.Type == "result" {
+			final = e.Message
+		}
+		return nil
+	})
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run = %+v, err=%v", res, err)
+	}
+	if final != "allow=allow-once,deny=reject-once" {
+		t.Fatalf("verdicts = %q, want allow=allow-once,deny=reject-once", final)
+	}
+	if called != 1 {
+		t.Fatalf("expected MCPPolicy to auto-approve self-gated rg and prompt once for non-self-gated other, called=%d", called)
+	}
 }

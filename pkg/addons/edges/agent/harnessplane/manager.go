@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -37,6 +38,8 @@ import (
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/agent/harnessplane/acpinstall"
 )
 
 const controllerName = "harness-plane"
@@ -95,8 +98,13 @@ type Options struct {
 	// HTTPClient probes the loopback runners; nil builds one.
 	HTTPClient *http.Client
 	// Detect reports the installed harnesses the runner account can launch, and
-	// the installs it cannot; nil uses Detect(Account). Tests replace it.
+	// the installs it cannot; nil uses DetectInStateRoot(Account, StateRoot). Tests replace it.
 	Detect func() (Detection, Blocked)
+	// EnsureACP provisions the pinned ACP adapter for claude/codex and returns
+	// its executable path. When Detect is nil and EnsureACP is nil, NewManager
+	// defaults EnsureACP to acpinstall.Ensure under StateRoot. When Detect is
+	// injected (tests), EnsureACP stays nil unless explicitly provided.
+	EnsureACP func(ctx context.Context, name string) (string, error)
 	// PortFree reports whether a loopback port can be bound; nil dials to find
 	// out. Tests replace it.
 	PortFree func(port int) bool
@@ -173,7 +181,24 @@ func NewManager(hub dynamic.Interface, opts Options) (*Manager, error) {
 	}
 	if opts.Detect == nil {
 		account := opts.Account
-		opts.Detect = func() (Detection, Blocked) { return Detect(account) }
+		stateRoot := opts.StateRoot
+		opts.Detect = func() (Detection, Blocked) { return DetectInStateRoot(account, stateRoot) }
+		if opts.EnsureACP == nil {
+			uid, gid := account.chown()
+			checkUID, checkGID := uid, gid
+			if account.Inherited() {
+				checkUID, checkGID = os.Geteuid(), os.Getegid()
+			}
+			opts.EnsureACP = func(ctx context.Context, name string) (string, error) {
+				return acpinstall.Ensure(ctx, acpinstall.Options{
+					StateRoot:   stateRoot,
+					UID:         uid,
+					GID:         gid,
+					AccountHome: account.Home,
+					Accessible:  func(p string) bool { return accessibleBy(p, checkUID, checkGID) },
+				}, name)
+			}
+		}
 	}
 	if opts.PortFree == nil {
 		opts.PortFree = portFree
@@ -408,6 +433,23 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 
 	for _, name := range wanted {
 		binary := detection[name]
+		if (name == HarnessClaude || name == HarnessCodex) && m.opts.EnsureACP != nil {
+			if binary != "" || (setting.mode() == ModeExplicit && blocked[name] == "") {
+				acpBin, err := m.opts.EnsureACP(ctx, name)
+				if err != nil {
+					if binary != "" && filepath.Base(binary) == acpinstall.BinaryName(name) {
+						logger.Error(err, "managed ACP install failed; keeping accessible preinstalled adapter", "harness", name, "binary", binary)
+					} else {
+						errs = append(errs, fmt.Errorf("harness %s: %w", name, err))
+						reasons[name] = []string{err.Error()}
+						continue
+					}
+				} else {
+					binary = acpBin
+					detection[name] = acpBin
+				}
+			}
+		}
 		if binary == "" {
 			if path := blocked[name]; path != "" {
 				reasons[name] = []string{m.blockedReason(name, path)}

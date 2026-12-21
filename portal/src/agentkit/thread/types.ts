@@ -163,7 +163,7 @@ export type SubagentStatus = 'running' | 'completed' | 'failed' | 'cancelled'
 
 export interface SubagentStep {
   readonly id: string
-  readonly kind: 'tool' | 'message'
+  readonly kind: 'tool' | 'message' | 'reasoning'
   readonly phase?: string
   readonly text?: string
   readonly name?: string

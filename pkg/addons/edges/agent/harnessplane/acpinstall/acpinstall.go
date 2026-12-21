@@ -1,0 +1,654 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package acpinstall manages pinned ACP adapter installations for Claude Code
+// (`@agentclientprotocol/claude-agent-acp`) and Codex
+// (`@agentclientprotocol/codex-acp`) under the edge agent's runner state root.
+package acpinstall
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/utils/safeio"
+)
+
+const (
+	// ClaudeACPVersion is the pinned @agentclientprotocol/claude-agent-acp release.
+	ClaudeACPVersion = "v0.118.1"
+	// CodexACPVersion is the pinned @agentclientprotocol/codex-acp npm version.
+	CodexACPVersion = "2.16.1"
+
+	// InstallRootDir is the subdirectory under StateRoot holding managed adapters.
+	InstallRootDir = ".acp-adapters"
+
+	defaultDownloadTimeout = 5 * time.Minute
+	maxArchiveBytes        = 512 << 20
+	maxExtractedFileBytes  = 512 << 20
+)
+
+//go:embed codex-package.json
+var codexPackageJSON []byte
+
+//go:embed codex-package-lock.json
+var codexPackageLockJSON []byte
+
+type releaseAsset struct {
+	filename string
+	sha256   string
+	isZip    bool
+}
+
+// Pinned SHA-256 digests fetched directly from GitHub Releases for v0.118.1.
+var claudeACPAssets = map[string]releaseAsset{ //nolint:gochecknoglobals // immutable pinned release manifest
+	"linux/amd64": {
+		filename: "claude-agent-acp-linux-x64.tar.gz",
+		sha256:   "803c87cf98d0b4e2b2ac14bf7d29b8c95618df77f6be6bf6b6d1170ec6b568d3",
+	},
+	"linux/arm64": {
+		filename: "claude-agent-acp-linux-arm64.tar.gz",
+		sha256:   "fe94ba58d0057920098b038c367af9ccf8bdc129cdaaf4f158876b22a54907bb",
+	},
+	"darwin/amd64": {
+		filename: "claude-agent-acp-darwin-x64.zip",
+		sha256:   "e3a36cbbeb9bd322ece5c8acd032a07858ad50a3a2f6b26a796caf1d8d7c54a5",
+		isZip:    true,
+	},
+	"darwin/arm64": {
+		filename: "claude-agent-acp-darwin-arm64.zip",
+		sha256:   "70b58429c886114e06c808ae7f3fa5367999920d2859eceaff6321aa431cabf0",
+		isZip:    true,
+	},
+	"windows/amd64": {
+		filename: "claude-agent-acp-windows-x64.zip",
+		sha256:   "85c91056fc299783b94dbb2bf73589b8f13b5ed77320baefcf75f867ea39222b",
+		isZip:    true,
+	},
+	"windows/arm64": {
+		filename: "claude-agent-acp-windows-arm64.zip",
+		sha256:   "8736f2bed479f92ae9531d43a0fc47308d506ba5d456034cb2c4c7bbe1ac7019",
+		isZip:    true,
+	},
+}
+
+// Options configures managed adapter installation.
+type Options struct {
+	// StateRoot is the runner state root directory (e.g. ~/.railgrid/runners/<edge>).
+	StateRoot string
+	// UID/GID own the installed files when the agent runs as root. Leave 0,0
+	// when running as the runner account itself.
+	UID int
+	GID int
+	// AccountHome is the runner account's home directory, searched when locating
+	// preinstalled adapters so root-only binaries are not picked for an unprivileged runner.
+	AccountHome string
+	// Accessible reports whether the runner account can execute path.
+	Accessible func(string) bool
+	// HTTPClient overrides the HTTP client used for downloads.
+	HTTPClient *http.Client
+	// ClaudeBaseURL overrides the GitHub release download base URL (for tests/mirrors).
+	ClaudeBaseURL string
+	// Offline disables network downloads and only checks already-installed binaries.
+	Offline bool
+	// Force reinstalls even when the pinned version is already present.
+	Force bool
+	// Platform overrides GOOS/GOARCH for tests.
+	Platform string
+}
+
+// BinaryName returns the ACP adapter executable name for a harness selector.
+func BinaryName(harnessName string) string {
+	switch harnessName {
+	case "claude":
+		if runtime.GOOS == "windows" {
+			return "claude-agent-acp.exe"
+		}
+		return "claude-agent-acp"
+	case "codex":
+		return "codex-acp"
+	case "antigravity":
+		return "agy"
+	default:
+		return ""
+	}
+}
+
+// InstallDir returns the version-pinned directory for harnessName under stateRoot.
+func InstallDir(stateRoot, harnessName string) string {
+	switch harnessName {
+	case "claude":
+		return filepath.Join(stateRoot, InstallRootDir, "claude-agent-acp", ClaudeACPVersion)
+	case "codex":
+		return filepath.Join(stateRoot, InstallRootDir, "codex-acp", CodexACPVersion)
+	default:
+		return ""
+	}
+}
+
+// ManagedBinaryPath returns the expected executable path of the pinned adapter.
+func ManagedBinaryPath(stateRoot, harnessName string) string {
+	dir := InstallDir(stateRoot, harnessName)
+	if dir == "" {
+		return ""
+	}
+	switch harnessName {
+	case "claude":
+		return filepath.Join(dir, BinaryName("claude"))
+	case "codex":
+		return filepath.Join(dir, "node_modules", ".bin", BinaryName("codex"))
+	default:
+		return ""
+	}
+}
+
+// FindInstalled returns the managed pinned adapter binary path if it exists and
+// is executable, or "" otherwise. It performs no network access.
+func FindInstalled(stateRoot, harnessName string) string {
+	path := ManagedBinaryPath(stateRoot, harnessName)
+	if path != "" && isExecutable(path) {
+		return path
+	}
+	return ""
+}
+
+// Ensure guarantees that the pinned ACP adapter binary for harnessName is
+// installed and ready to run, returning its absolute path.
+// Antigravity ships ACP natively inside `agy` and is not managed here.
+func Ensure(ctx context.Context, opts Options, harnessName string) (string, error) {
+	if harnessName != "claude" && harnessName != "codex" {
+		return "", fmt.Errorf("acpinstall: unsupported harness %q (supported: claude, codex)", harnessName)
+	}
+	if strings.TrimSpace(opts.StateRoot) == "" {
+		return "", errors.New("acpinstall: StateRoot is required")
+	}
+	if !opts.Force {
+		if existing := FindInstalled(opts.StateRoot, harnessName); existing != "" {
+			return existing, nil
+		}
+	}
+	offline := opts.Offline || envTruthy("RAILGRID_ACP_INSTALL_OFFLINE")
+	if offline {
+		if fallback := findPreinstalled(harnessName, opts); fallback != "" {
+			return fallback, nil
+		}
+		return "", fmt.Errorf("acpinstall: %s ACP adapter is not installed and offline mode is enabled", harnessName)
+	}
+
+	rootDir := filepath.Join(opts.StateRoot, InstallRootDir)
+	if err := safeio.EnsureDir(rootDir, 0o755, opts.UID, opts.GID); err != nil {
+		return "", err
+	}
+	unlock, err := lockInstallDir(rootDir, opts.UID, opts.GID)
+	if err != nil {
+		return "", fmt.Errorf("acpinstall: locking %s: %w", rootDir, err)
+	}
+	defer unlock()
+
+	// Re-check after acquiring the install lock in case another process installed it.
+	if !opts.Force {
+		if existing := FindInstalled(opts.StateRoot, harnessName); existing != "" {
+			return existing, nil
+		}
+	}
+
+	var bin string
+	switch harnessName {
+	case "claude":
+		bin, err = installClaudeACP(ctx, opts)
+	case "codex":
+		bin, err = installCodexACP(ctx, opts)
+	}
+	if err != nil {
+		if fallback := findPreinstalled(harnessName, opts); fallback != "" && !opts.Force {
+			return fallback, nil
+		}
+		return "", err
+	}
+	return bin, nil
+}
+
+func installClaudeACP(ctx context.Context, opts Options) (string, error) {
+	platform := opts.Platform
+	if platform == "" {
+		platform = runtime.GOOS + "/" + runtime.GOARCH
+	}
+	asset, ok := claudeACPAssets[platform]
+	if !ok {
+		return "", fmt.Errorf("acpinstall: no pinned claude-agent-acp %s release asset for %s", ClaudeACPVersion, platform)
+	}
+	baseURL := strings.TrimRight(opts.ClaudeBaseURL, "/")
+	if baseURL == "" {
+		baseURL = "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/" + ClaudeACPVersion
+	}
+	downloadURL := baseURL + "/" + asset.filename
+
+	destDir := InstallDir(opts.StateRoot, "claude")
+	parentDir := filepath.Dir(destDir)
+	if err := safeio.EnsureDir(filepath.Join(opts.StateRoot, InstallRootDir), 0o755, opts.UID, opts.GID); err != nil {
+		return "", err
+	}
+	if err := safeio.EnsureDir(parentDir, 0o755, opts.UID, opts.GID); err != nil {
+		return "", err
+	}
+
+	dlCtx, cancel := context.WithTimeout(ctx, defaultDownloadTimeout)
+	defer cancel()
+	client := opts.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: defaultDownloadTimeout}
+	}
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("acpinstall: building download request for %s: %w", downloadURL, err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("acpinstall: downloading claude-agent-acp %s: %w", ClaudeACPVersion, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("acpinstall: downloading claude-agent-acp %s returned HTTP %d", ClaudeACPVersion, resp.StatusCode)
+	}
+
+	tmpDir, err := os.MkdirTemp(parentDir, ".tmp-claude-acp-*")
+	if err != nil {
+		return "", fmt.Errorf("acpinstall: creating staging dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	archivePath := filepath.Join(tmpDir, asset.filename)
+	archiveFile, err := os.OpenFile(archivePath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", err
+	}
+	hasher := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(archiveFile, hasher), io.LimitReader(resp.Body, maxArchiveBytes+1))
+	closeErr := archiveFile.Close()
+	if copyErr != nil || closeErr != nil {
+		return "", fmt.Errorf("acpinstall: saving claude-agent-acp archive: %w", errors.Join(copyErr, closeErr))
+	}
+	if written > maxArchiveBytes {
+		return "", errors.New("acpinstall: claude-agent-acp archive exceeded maximum size")
+	}
+	gotSum := hex.EncodeToString(hasher.Sum(nil))
+	if asset.sha256 != "" && !strings.EqualFold(gotSum, asset.sha256) {
+		return "", fmt.Errorf("acpinstall: checksum mismatch for %s: got %s, want %s", asset.filename, gotSum, asset.sha256)
+	}
+
+	stageDir := filepath.Join(tmpDir, "unpacked")
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		return "", err
+	}
+	if asset.isZip {
+		err = extractZip(archivePath, stageDir)
+	} else {
+		err = extractTarGz(archivePath, stageDir)
+	}
+	if err != nil {
+		return "", fmt.Errorf("acpinstall: extracting %s: %w", asset.filename, err)
+	}
+	if err := chownTree(stageDir, opts.UID, opts.GID); err != nil {
+		return "", fmt.Errorf("acpinstall: setting ownership on claude-agent-acp: %w", err)
+	}
+
+	binPath := filepath.Join(stageDir, BinaryName("claude"))
+	if !isExecutable(binPath) {
+		return "", fmt.Errorf("acpinstall: extracted archive did not contain executable %s", BinaryName("claude"))
+	}
+	if err := replaceDir(stageDir, destDir); err != nil {
+		return "", fmt.Errorf("acpinstall: activating claude-agent-acp %s: %w", ClaudeACPVersion, err)
+	}
+	return ManagedBinaryPath(opts.StateRoot, "claude"), nil
+}
+
+func installCodexACP(ctx context.Context, opts Options) (string, error) {
+	npmBin := resolveNPM()
+	if npmBin == "" {
+		return "", errors.New("acpinstall: npm is required to install @agentclientprotocol/codex-acp@" + CodexACPVersion)
+	}
+	destDir := InstallDir(opts.StateRoot, "codex")
+	parentDir := filepath.Dir(destDir)
+	if err := safeio.EnsureDir(filepath.Join(opts.StateRoot, InstallRootDir), 0o755, opts.UID, opts.GID); err != nil {
+		return "", err
+	}
+	if err := safeio.EnsureDir(parentDir, 0o755, opts.UID, opts.GID); err != nil {
+		return "", err
+	}
+
+	tmpDir, err := os.MkdirTemp(parentDir, ".tmp-codex-acp-*")
+	if err != nil {
+		return "", fmt.Errorf("acpinstall: creating staging dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	if err := os.Chmod(tmpDir, 0o755); err != nil {
+		return "", err
+	}
+	if err := chownTree(tmpDir, opts.UID, opts.GID); err != nil {
+		return "", fmt.Errorf("acpinstall: preparing staging dir ownership: %w", err)
+	}
+
+	npmHome := filepath.Join(tmpDir, ".npm-home")
+	npmCache := filepath.Join(tmpDir, ".npm-cache")
+	_ = os.MkdirAll(npmHome, 0o700)
+	_ = os.MkdirAll(npmCache, 0o700)
+	_ = chownTree(npmHome, opts.UID, opts.GID)
+	_ = chownTree(npmCache, opts.UID, opts.GID)
+
+	for _, f := range []struct {
+		name string
+		data []byte
+	}{
+		{name: "package.json", data: codexPackageJSON},
+		{name: "package-lock.json", data: codexPackageLockJSON},
+	} {
+		dst := filepath.Join(tmpDir, f.name)
+		if err := os.WriteFile(dst, f.data, 0o644); err != nil {
+			return "", fmt.Errorf("acpinstall: writing %s: %w", f.name, err)
+		}
+		if err := chownTree(dst, opts.UID, opts.GID); err != nil {
+			return "", fmt.Errorf("acpinstall: setting ownership on %s: %w", f.name, err)
+		}
+	}
+
+	installCtx, cancel := context.WithTimeout(ctx, defaultDownloadTimeout)
+	defer cancel()
+	pkg := "@agentclientprotocol/codex-acp@" + CodexACPVersion
+	cmd := exec.CommandContext(installCtx, npmBin, "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=dev") //nolint:gosec // pinned lockfile install
+	cmd.Dir = tmpDir
+	configureInstallCmd(cmd, opts.UID, opts.GID)
+	// Ensure node is on PATH when npm is found outside default PATH, and keep
+	// npm home/cache isolated inside tmpDir.
+	npmDir := filepath.Dir(npmBin)
+	env := os.Environ()
+	filtered := make([]string, 0, len(env)+3)
+	foundPath := false
+	for _, item := range env {
+		switch {
+		case strings.HasPrefix(item, "PATH="):
+			filtered = append(filtered, "PATH="+npmDir+string(os.PathListSeparator)+strings.TrimPrefix(item, "PATH="))
+			foundPath = true
+		case strings.HasPrefix(item, "HOME="), strings.HasPrefix(item, "npm_config_cache="):
+			continue
+		default:
+			filtered = append(filtered, item)
+		}
+	}
+	if !foundPath {
+		filtered = append(filtered, "PATH="+npmDir)
+	}
+	filtered = append(filtered, "HOME="+npmHome, "npm_config_cache="+npmCache)
+	cmd.Env = filtered
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("acpinstall: npm install %s failed: %w: %s", pkg, err, trimMsg(out))
+	}
+	_ = os.RemoveAll(npmHome)
+	_ = os.RemoveAll(npmCache)
+	if err := os.Chmod(tmpDir, 0o755); err != nil {
+		return "", err
+	}
+	if err := chownTree(tmpDir, opts.UID, opts.GID); err != nil {
+		return "", fmt.Errorf("acpinstall: setting ownership on codex-acp: %w", err)
+	}
+	binPath := filepath.Join(tmpDir, "node_modules", ".bin", BinaryName("codex"))
+	if !isExecutable(binPath) {
+		return "", fmt.Errorf("acpinstall: installed %s did not contain executable %s", pkg, BinaryName("codex"))
+	}
+	if err := replaceDir(tmpDir, destDir); err != nil {
+		return "", fmt.Errorf("acpinstall: activating codex-acp %s: %w", CodexACPVersion, err)
+	}
+	return ManagedBinaryPath(opts.StateRoot, "codex"), nil
+}
+
+func resolveNPM() string {
+	resolved := harness.ResolveBinary("npm")
+	if resolved != "npm" && isExecutable(resolved) {
+		return resolved
+	}
+	if p, err := exec.LookPath("npm"); err == nil {
+		return p
+	}
+	return ""
+}
+
+func findPreinstalled(harnessName string, opts Options) string {
+	name := BinaryName(harnessName)
+	if name == "" {
+		return ""
+	}
+	accessible := func(p string) bool {
+		if !isExecutable(p) {
+			return false
+		}
+		if opts.Accessible != nil {
+			return opts.Accessible(p)
+		}
+		return true
+	}
+	if home := strings.TrimSpace(opts.AccountHome); home != "" {
+		for _, cand := range []string{
+			filepath.Join(home, ".local", "bin", name),
+			filepath.Join(home, "bin", name),
+		} {
+			if accessible(cand) {
+				return cand
+			}
+		}
+	}
+	resolved := harness.ResolveBinary(name)
+	if resolved != name && accessible(resolved) {
+		return resolved
+	}
+	if p, err := exec.LookPath(name); err == nil && accessible(p) {
+		return p
+	}
+	return ""
+}
+
+func safeArchiveTarget(destDir, rawName string) (string, bool) {
+	cleaned := filepath.Clean(filepath.FromSlash(rawName))
+	if cleaned == "." || cleaned == ".." || cleaned == "" || filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	target := filepath.Join(destDir, cleaned)
+	rel, err := filepath.Rel(destDir, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	return target, true
+}
+
+func safeArchiveMode(mode os.FileMode) os.FileMode {
+	perm := mode.Perm() & 0o755
+	if perm&0o600 != 0o600 {
+		perm |= 0o600
+	}
+	return perm
+}
+
+func extractTarGz(archivePath, destDir string) error {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = gz.Close() }()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		target, ok := safeArchiveTarget(destDir, hdr.Name)
+		if !ok {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		perm := safeArchiveMode(hdr.FileInfo().Mode())
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm) //nolint:gosec // validated archive target under destDir
+		if err != nil {
+			return err
+		}
+		n, err := io.Copy(out, io.LimitReader(tr, maxExtractedFileBytes+1))
+		if err != nil {
+			_ = out.Close()
+			return err
+		}
+		if n > maxExtractedFileBytes {
+			_ = out.Close()
+			return fmt.Errorf("archive entry %q exceeds %d bytes", hdr.Name, maxExtractedFileBytes)
+		}
+		if err := out.Close(); err != nil {
+			return err
+		}
+		_ = os.Chmod(target, perm)
+	}
+	return nil
+}
+
+func extractZip(archivePath, destDir string) error {
+	zr, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = zr.Close() }()
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() || f.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		target, ok := safeArchiveTarget(destDir, f.Name)
+		if !ok {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		perm := safeArchiveMode(f.Mode())
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm) //nolint:gosec // validated archive target under destDir
+		if err != nil {
+			_ = rc.Close()
+			return err
+		}
+		n, copyErr := io.Copy(out, io.LimitReader(rc, maxExtractedFileBytes+1))
+		closeErr := errors.Join(out.Close(), rc.Close())
+		if copyErr != nil || closeErr != nil {
+			return errors.Join(copyErr, closeErr)
+		}
+		if n > maxExtractedFileBytes {
+			return fmt.Errorf("archive entry %q exceeds %d bytes", f.Name, maxExtractedFileBytes)
+		}
+		_ = os.Chmod(target, perm)
+	}
+	return nil
+}
+
+func replaceDir(src, dst string) error {
+	backup := dst + ".old"
+	_ = os.RemoveAll(backup)
+	hadOld := false
+	if _, err := os.Lstat(dst); err == nil {
+		if err := os.Rename(dst, backup); err != nil {
+			return err
+		}
+		hadOld = true
+	}
+	if err := os.Rename(src, dst); err != nil {
+		if hadOld {
+			_ = os.Rename(backup, dst)
+		}
+		return err
+	}
+	if hadOld {
+		_ = os.RemoveAll(backup)
+	}
+	return nil
+}
+
+func chownTree(root string, uid, gid int) error {
+	if uid == 0 && gid == 0 {
+		return nil
+	}
+	var paths []string
+	if err := filepath.Walk(root, func(path string, _ os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		paths = append(paths, path)
+		return nil
+	}); err != nil {
+		return err
+	}
+	// Chown bottom-up so directories stay owned by root until all children are done.
+	for i := len(paths) - 1; i >= 0; i-- {
+		if err := os.Lchown(paths[i], uid, gid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isExecutable(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
+		return false
+	}
+	return info.Mode().Perm()&0o111 != 0
+}
+
+func envTruthy(key string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	return v == "1" || v == "true" || v == "yes"
+}
+
+func trimMsg(data []byte) string {
+	s := strings.TrimSpace(string(data))
+	if len(s) > 512 {
+		return s[:512]
+	}
+	return s
+}
