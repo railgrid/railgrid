@@ -1,4 +1,4 @@
-//go:build windows
+//go:build !windows
 
 /*
 Copyright 2026 The Railgrid Authors.
@@ -16,22 +16,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package supervisor
+package localuser
 
-import "golang.org/x/sys/windows"
+import "os"
 
-func isPrivileged() bool {
-	token := windows.GetCurrentProcessToken()
-	if token.IsElevated() {
-		return true
-	}
-	systemSID, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
-	if err != nil {
-		return false
-	}
-	tokenUser, err := token.GetTokenUser()
-	if err != nil {
-		return false
-	}
-	return windows.EqualSid(tokenUser.User.Sid, systemSID)
+// IsPrivileged reports whether the current process runs as root.
+func IsPrivileged() bool {
+	return os.Geteuid() == 0
 }

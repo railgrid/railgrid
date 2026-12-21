@@ -18,7 +18,10 @@ limitations under the License.
 
 package supervisor
 
-import "os"
+import (
+	"os"
+	"path/filepath"
+)
 
 // DefaultPath is the baseline search path used when SystemRoot/ProgramFiles
 // are absent.
@@ -27,5 +30,8 @@ const DefaultPath = `C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\
 // ChildEnv builds a sanitized Windows child environment from scratch so the
 // agent's own credentials, kubeconfig, and API keys never reach a runner.
 func ChildEnv(home, path string) []string {
+	if home != "" {
+		_ = os.MkdirAll(filepath.Join(home, "AppData", "Local", "Temp"), 0o700)
+	}
 	return buildWindowsChildEnv(home, path, os.LookupEnv)
 }

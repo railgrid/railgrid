@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build windows
 
 /*
 Copyright 2026 The Railgrid Authors.
@@ -16,10 +16,24 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package agent
+package localuser
 
-import "os"
+import "golang.org/x/sys/windows"
 
-func isPrivileged() bool {
-	return os.Geteuid() == 0
+// IsPrivileged reports whether the current process runs elevated or as LOCAL
+// SYSTEM on Windows.
+func IsPrivileged() bool {
+	token := windows.GetCurrentProcessToken()
+	if token.IsElevated() {
+		return true
+	}
+	systemSID, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	if err != nil {
+		return false
+	}
+	tokenUser, err := token.GetTokenUser()
+	if err != nil {
+		return false
+	}
+	return windows.EqualSid(tokenUser.User.Sid, systemSID)
 }

@@ -27,9 +27,10 @@ import (
 	"os/exec"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/utils/winproc"
 )
 
 // ShutdownEventEnv is the Win32 named event name passed to a supervised Windows
@@ -93,34 +94,9 @@ func attachChild(cmd *exec.Cmd, h *childHandle) (*childHandle, error) {
 	if cmd.Process == nil {
 		return h, nil
 	}
-	job, err := windows.CreateJobObject(nil, nil)
+	job, err := winproc.NewKillOnCloseJob(cmd.Process.Pid)
 	if err != nil {
-		return h, fmt.Errorf("creating job object: %w", err)
-	}
-	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
-		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{
-			LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-		},
-	}
-	if _, err := windows.SetInformationJobObject(
-		job,
-		windows.JobObjectExtendedLimitInformation,
-		uintptr(unsafe.Pointer(&info)),
-		uint32(unsafe.Sizeof(info)),
-	); err != nil {
-		_ = windows.CloseHandle(job)
-		return h, fmt.Errorf("configuring job object: %w", err)
-	}
-	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
-	if err != nil {
-		_ = windows.CloseHandle(job)
-		return h, fmt.Errorf("opening child process %d for job assignment: %w", cmd.Process.Pid, err)
-	}
-	assignErr := windows.AssignProcessToJobObject(job, proc)
-	_ = windows.CloseHandle(proc)
-	if assignErr != nil {
-		_ = windows.CloseHandle(job)
-		return h, fmt.Errorf("assigning child process %d to job object: %w", cmd.Process.Pid, assignErr)
+		return h, err
 	}
 	h.job = job
 	return h, nil

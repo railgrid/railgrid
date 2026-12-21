@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"strings"
 
@@ -213,32 +212,18 @@ func runHarnessAuth(action, target string, args []string) error {
 }
 
 func resolveLoginAccount(stateDir, runnerUser string) (harnessplane.RunAsAccount, string, error) {
-	if os.Geteuid() == 0 {
-		name := strings.TrimSpace(runnerUser)
-		if name == "" {
-			name = DefaultRunnerUser
-		}
-		account, err := EnsureRunnerAccount(name)
-		if err != nil {
-			return harnessplane.RunAsAccount{}, "", err
-		}
-		return harnessplane.RunAsAccount{Home: account.Home, UID: account.UID, GID: account.GID}, stateDir, nil
+	account, err := resolveHostRunnerAccount(
+		runnerUser,
+		"--runner-user=%q requires running as root (current user is %q)",
+	)
+	if err != nil {
+		return harnessplane.RunAsAccount{}, "", err
 	}
-	if requested := strings.TrimSpace(runnerUser); requested != "" {
-		current, err := user.Current()
-		if err != nil {
-			return harnessplane.RunAsAccount{}, "", fmt.Errorf("resolving current user: %w", err)
-		}
-		if current.Username != requested {
-			return harnessplane.RunAsAccount{}, "", fmt.Errorf("--runner-user=%q requires running as root (current user is %q)", requested, current.Username)
-		}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) || home == "/" {
-		return harnessplane.RunAsAccount{}, "", fmt.Errorf("cannot resolve user home directory: %v", err)
+	if !account.Inherited() {
+		return account, stateDir, nil
 	}
 	if strings.TrimSpace(stateDir) == "" {
-		stateDir = filepath.Join(home, ".railgrid")
+		stateDir = filepath.Join(account.Home, ".railgrid")
 	}
 	absState, err := filepath.Abs(stateDir)
 	if err != nil {
@@ -247,7 +232,7 @@ func resolveLoginAccount(stateDir, runnerUser string) (harnessplane.RunAsAccount
 	if resolved, err := filepath.EvalSymlinks(absState); err == nil {
 		absState = resolved
 	}
-	return harnessplane.RunAsAccount{Home: home, UID: harnessplane.InheritUID, GID: harnessplane.InheritUID}, absState, nil
+	return account, absState, nil
 }
 
 func selectEdgeRunnerDir(baseRoot, selector string) (string, error) {

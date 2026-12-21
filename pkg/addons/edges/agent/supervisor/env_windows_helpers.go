@@ -45,8 +45,8 @@ func buildWindowsChildEnv(home, path string, lookup func(string) (string, bool))
 		"USERPROFILE=" + home,
 		"APPDATA=" + filepath.Join(home, "AppData", "Roaming"),
 		"LOCALAPPDATA=" + filepath.Join(home, "AppData", "Local"),
-		"TEMP=" + filepath.Join(home, "Temp"),
-		"TMP=" + filepath.Join(home, "Temp"),
+		"TEMP=" + filepath.Join(home, "AppData", "Local", "Temp"),
+		"TMP=" + filepath.Join(home, "AppData", "Local", "Temp"),
 	}
 	for _, key := range windowsSafeHostVars {
 		if value, ok := lookup(key); ok && value != "" {

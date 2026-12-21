@@ -42,6 +42,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/claude"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/codex"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/server"
+	"github.com/railgrid/railgrid/pkg/addons/edges/utils/localuser"
 	"github.com/railgrid/railgrid/pkg/version"
 )
 
@@ -189,7 +190,7 @@ func (o *Options) Validate() error {
 // root: the runner executes a coding harness, and the harness boundaries are
 // configuration isolation, not a privilege boundary.
 func Run(ctx context.Context, opts Options) (runErr error) {
-	if isPrivileged() {
+	if localuser.IsPrivileged() {
 		return errors.New("railgrid-runner must run as a non-privileged user")
 	}
 	if err := opts.Validate(); err != nil {

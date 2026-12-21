@@ -27,11 +27,9 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
-)
 
-// lockSentinelOffset matches runner/server/lock_windows.go so byte 0 (where the
-// holder PID is written) remains readable while the lock is held.
-const lockSentinelOffset = 0x40000000
+	"github.com/railgrid/railgrid/pkg/addons/edges/utils/winproc"
+)
 
 // ReclaimStaleHolder terminates the process that holds lockPath when that lock
 // belongs to a child of an agent that no longer exists.
@@ -46,7 +44,7 @@ func ReclaimStaleHolder(lockPath string, grace time.Duration) (int, error) {
 	defer f.Close() //nolint:errcheck
 
 	var ov windows.Overlapped
-	ov.Offset = lockSentinelOffset
+	ov.Offset = winproc.LockSentinelOffset
 	h := windows.Handle(f.Fd())
 	if err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov); err == nil {
 		_ = windows.UnlockFileEx(h, 0, 1, 0, &ov)

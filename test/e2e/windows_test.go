@@ -40,7 +40,7 @@ var windowsServersGVR = schema.GroupVersionResource{Group: "edges.railgrid.ai", 
 func windowsHarness(t *testing.T, owner, stranger *caller, cluster string, sshPort int, common []string) {
 	ctx := t.Context()
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(fakeClaude), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "claude-agent-acp"), []byte(fakeClaude), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -50,7 +50,10 @@ func windowsHarness(t *testing.T, owner, stranger *caller, cluster string, sshPo
 		t.Fatalf("creating a WindowsServer edge with a harness: %v", err)
 	}
 	credential := agentCredential(t, owner, cluster, "windowsservers", "winbox")
-	startAgentEnv(t, "winbox", []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}, append([]string{
+	startAgentEnv(t, "winbox", []string{
+		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"RAILGRID_ACP_INSTALL_OFFLINE=1",
+	}, append([]string{
 		"--credential", credential.encoded,
 		"--ssh-port", fmt.Sprint(sshPort), "--ssh-user", "tester", "--ssh-password", "secret",
 	}, common...)...)

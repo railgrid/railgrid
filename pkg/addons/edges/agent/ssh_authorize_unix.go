@@ -19,13 +19,9 @@ limitations under the License.
 package agent
 
 import (
-	"bytes"
-	"errors"
-	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
-	"strings"
 )
 
 func currentSSHUsername() (string, error) {
@@ -48,27 +44,6 @@ func authorize(line string) error {
 		return err
 	}
 	dir := filepath.Join(home, ".ssh")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
 	path := filepath.Join(dir, "authorized_keys")
-	existing, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	for _, have := range strings.Split(string(existing), "\n") {
-		if strings.TrimSpace(have) == line {
-			return nil
-		}
-	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	defer file.Close() //nolint:errcheck
-	if len(existing) > 0 && !bytes.HasSuffix(existing, []byte("\n")) {
-		line = "\n" + line
-	}
-	_, err = file.WriteString(line + "\n")
-	return err
+	return appendAuthorizedKey(dir, path, line, nil)
 }

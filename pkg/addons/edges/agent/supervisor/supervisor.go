@@ -46,6 +46,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/railgrid/railgrid/pkg/addons/edges/utils/localuser"
 	"github.com/railgrid/railgrid/pkg/addons/edges/utils/safeio"
 )
 
@@ -125,7 +126,7 @@ func New(cfg Config) (*Supervisor, error) {
 		return nil, fmt.Errorf("supervisor %q: refusing to run a child as uid 0", cfg.Name)
 	case cfg.UID < 0 && cfg.GID >= 0, cfg.UID >= 0 && cfg.GID < 0:
 		return nil, fmt.Errorf("supervisor %q: uid and gid must both be set or both be inherited", cfg.Name)
-	case cfg.UID < 0 && isPrivileged():
+	case cfg.UID < 0 && localuser.IsPrivileged():
 		return nil, fmt.Errorf("supervisor %q: a privileged agent must not run a child with inherited privileges", cfg.Name)
 	}
 	if cfg.MaxLogBytes <= 0 {
@@ -281,12 +282,13 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 		return fmt.Errorf("supervisor %q: starting child: %w", s.cfg.Name, err)
 	}
 	handle, attachErr := attachChild(cmd, handle)
-	defer handle.Close()
 	if attachErr != nil {
+		handle.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		return fmt.Errorf("supervisor %q: %w", s.cfg.Name, attachErr)
 	}
+	defer handle.Close()
 	s.setAlive(true)
 	defer s.setAlive(false)
 

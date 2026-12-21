@@ -19,14 +19,11 @@ limitations under the License.
 package agent
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
-	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -106,35 +103,4 @@ func authorize(line string) error {
 		}
 		return safeio.RestrictOwnerOnly(p)
 	})
-}
-
-func appendAuthorizedKey(dir, path, line string, protect func(string) error) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	existing, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	for _, have := range strings.Split(string(existing), "\n") {
-		if strings.TrimSpace(have) == line {
-			return protect(path)
-		}
-	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	if len(existing) > 0 && !bytes.HasSuffix(existing, []byte("\n")) {
-		line = "\n" + line
-	}
-	_, writeErr := file.WriteString(line + "\n")
-	closeErr := file.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return protect(path)
 }

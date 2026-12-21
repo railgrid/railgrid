@@ -25,12 +25,9 @@ import (
 	"strings"
 
 	"golang.org/x/sys/windows"
-)
 
-// lockSentinelOffset locks a high byte offset rather than byte 0 so lockHolder
-// and supervisor.ReclaimStaleHolder can still read the holder PID from byte 0
-// under Windows mandatory byte-range locking.
-const lockSentinelOffset = 0x40000000
+	"github.com/railgrid/railgrid/pkg/addons/edges/utils/winproc"
+)
 
 type processLock struct {
 	file *os.File
@@ -42,7 +39,7 @@ func acquireProcessLock(path string) (*processLock, error) {
 		return nil, fmt.Errorf("open runner lock: %w", err)
 	}
 	var ov windows.Overlapped
-	ov.Offset = lockSentinelOffset
+	ov.Offset = winproc.LockSentinelOffset
 	h := windows.Handle(f.Fd())
 	if err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov); err != nil {
 		_ = f.Close()
@@ -75,7 +72,7 @@ func (l *processLock) Close() error {
 		return nil
 	}
 	var ov windows.Overlapped
-	ov.Offset = lockSentinelOffset
+	ov.Offset = winproc.LockSentinelOffset
 	err := windows.UnlockFileEx(windows.Handle(l.file.Fd()), 0, 1, 0, &ov)
 	closeErr := l.file.Close()
 	if err != nil {

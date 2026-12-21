@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/utils/winproc"
 )
 
 func TestReclaimStaleHolderTerminatesAnOrphanedRunnerWindows(t *testing.T) {
@@ -54,7 +56,7 @@ func TestReclaimStaleHolderTerminatesAnOrphanedRunnerWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ov windows.Overlapped
-	ov.Offset = lockSentinelOffset
+	ov.Offset = winproc.LockSentinelOffset
 	if err := windows.LockFileEx(windows.Handle(held.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov); err != nil {
 		t.Fatal(err)
 	}
