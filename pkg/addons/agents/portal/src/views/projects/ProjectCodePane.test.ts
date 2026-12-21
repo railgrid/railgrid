@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import ts from 'typescript'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { describe, expect, it, vi } from 'vitest'
 import { highlightCodeLines, detectCodeLanguage } from './codeHighlight'
 import {
   ancestorDirs,
@@ -7,6 +9,7 @@ import {
   flattenCodeTree,
   pickDefaultCodeFile,
 } from './codeTree'
+import codePaneSource from './ProjectCodePane.vue?raw'
 
 describe('codeTree helpers', () => {
   it('builds a sorted nested tree with folders first and ignores directory entries', () => {
@@ -154,5 +157,43 @@ describe('codeHighlight helpers', () => {
     const html = highlightCodeLines('<script>alert(1)</script>', 'index.html')
     expect(html[0]).not.toContain('<script>')
     expect(html[0]).toContain('&lt;script')
+  })
+})
+
+describe('ProjectCodePane defaults', () => {
+  it('enables word wrap by default and binds is-wrapped to wordWrap', () => {
+    const script = codePaneSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiled = ts.transpileModule(
+      script.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    const props = reactive({
+      api: { ctx: {} },
+      projectName: 'demo',
+      active: false,
+      refreshTick: 0,
+    })
+
+    const state = new Function(
+      'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
+      'Check', 'ChevronDown', 'ChevronRight', 'Copy', 'FileText', 'FolderOpen',
+      'ListTree', 'Loader2', 'MoreVertical', 'RefreshCw', 'Search', 'WrapText', 'X',
+      'InlineNotification', 'listProjectFiles', 'readProjectFile', 'CodeFileIcon',
+      'highlightCodeLines', 'ancestorDirs', 'buildCodeTree', 'flattenCodeTree',
+      'pickDefaultCodeFile', 'defineProps',
+      `${compiled}
+      return { wordWrap }`,
+    )(
+      computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
+      {}, {}, {}, {}, {}, {},
+      {}, {}, {}, {}, {}, {}, {},
+      {}, vi.fn(), vi.fn(), {},
+      highlightCodeLines, ancestorDirs, buildCodeTree, flattenCodeTree,
+      pickDefaultCodeFile, () => props,
+    )
+
+    expect(state.wordWrap.value).toBe(true)
+    expect(codePaneSource).toContain(':class="{ \'is-wrapped\': wordWrap }"')
   })
 })
