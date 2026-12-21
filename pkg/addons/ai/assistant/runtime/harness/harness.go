@@ -544,7 +544,8 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 		return req, err
 	}
 	req.ApprovedInput = approved
-	req.Instructions = instructions(in.System, in.Messages, req.SessionID != "")
+	req.SystemPrompt = systemPrompt(in.System, in.Messages)
+	req.Instructions = instructions(in.Messages, req.SessionID != "")
 	if strings.TrimSpace(req.Instructions) == "" {
 		return req, errors.New("the turn has nothing to ask the harness")
 	}

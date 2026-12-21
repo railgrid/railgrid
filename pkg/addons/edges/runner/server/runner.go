@@ -1216,6 +1216,7 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 		Workdir:         attempt.Receipt.Workdir,
 		AdditionalDirs:  additionalDirsOf(attempt.Receipt.FolderWorkspace),
 		SessionID:       sessionID,
+		SystemPrompt:    attempt.Start.SystemPrompt,
 		Instructions:    instructions,
 		Model:           model,
 		ReasoningEffort: attempt.Start.ReasoningEffort,

@@ -680,11 +680,13 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 	caps := acp.ParseCapabilities(initResp.Result)
 
+	sysPrompt, userPrompt := acp.BuildSystemAndUserPrompts(caps, launch.SystemPrompt, launch.Instructions)
 	sessionResp, callErr := acp.OpenSession(ctx, procHandle.Conn, caps, acp.OpenSessionParams{
-		SessionID:  launch.SessionID,
-		Cwd:        launch.Workdir,
-		MCPServers: mcpServers,
-		Meta:       sessionMeta(mode, allowedTools, launch.AdditionalDirs),
+		SessionID:    launch.SessionID,
+		Cwd:          launch.Workdir,
+		MCPServers:   mcpServers,
+		Meta:         sessionMeta(mode, allowedTools, launch.AdditionalDirs),
+		SystemPrompt: sysPrompt,
 	}, state.Handle)
 	if callErr != nil {
 		if ctx.Err() != nil {
@@ -786,7 +788,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		"sessionId": state.SessionID,
 		"prompt": []map[string]any{{
 			"type": "text",
-			"text": acp.ClarificationPreamble + launch.Instructions,
+			"text": userPrompt,
 		}},
 	}
 	promptResp, callErr := procHandle.Conn.PromptWithExtSteer(

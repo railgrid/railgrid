@@ -118,7 +118,17 @@ func runFakeAgy(args []string) int {
 		id := req["id"]
 		switch method {
 		case "initialize":
-			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"protocolVersion": 1}})
+			result := map[string]any{"protocolVersion": 1}
+			if scenario == "native-system-prompt" {
+				result["agentCapabilities"] = map[string]any{
+					"_meta": map[string]any{
+						"antigravity": map[string]any{
+							"systemPrompt": map[string]any{"append": true},
+						},
+					},
+				}
+			}
+			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 		case "session/list":
 			switch scenario {
 			case "probe-login-required":
@@ -2191,5 +2201,52 @@ func TestIsAuthOutputIgnoresCertificateAuthorityErrors(t *testing.T) {
 	}
 	if !acp.IsAuthOutput([]byte("unauthenticated: please sign in")) {
 		t.Fatal("expected real unauthenticated error to match isAuthOutput")
+	}
+}
+
+func TestAntigravityNativeSystemPrompt(t *testing.T) {
+	bin, stateDir := fakeAgyBinary(t, "native-system-prompt")
+	res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+		AttemptID:    "att-sys",
+		Workdir:      t.TempDir(),
+		SystemPrompt: "You are Railgrid Antigravity.",
+		Instructions: "Build a todo app.",
+		Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "k"},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run: res=%+v err=%v", res, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reqs []map[string]any
+	if err := json.Unmarshal(raw, &reqs); err != nil {
+		t.Fatal(err)
+	}
+	var foundNew, foundPrompt bool
+	for _, r := range reqs {
+		params, _ := r["params"].(map[string]any)
+		switch r["method"] {
+		case "session/new":
+			foundNew = true
+			meta, _ := params["_meta"].(map[string]any)
+			agy, _ := meta["antigravity"].(map[string]any)
+			sp, _ := agy["systemPrompt"].(map[string]any)
+			text, _ := sp["append"].(string)
+			if !strings.Contains(text, "You are Railgrid Antigravity.") || !strings.Contains(text, "Runner protocol:") {
+				t.Fatalf("_meta.antigravity.systemPrompt.append missing expected instructions: %#v", params["_meta"])
+			}
+		case "session/prompt":
+			foundPrompt = true
+			prompt, _ := params["prompt"].([]any)
+			text, _ := prompt[0].(map[string]any)["text"].(string)
+			if text != "Build a todo app." {
+				t.Fatalf("user prompt should be clean, got %q", text)
+			}
+		}
+	}
+	if !foundNew || !foundPrompt {
+		t.Fatalf("missing session/new (%v) or session/prompt (%v)", foundNew, foundPrompt)
 	}
 }

@@ -231,12 +231,32 @@ func isAlnum(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// instructions renders the conversation as the one prompt a launch takes.
-// The system prompt comes first every time, so the harness hears the
-// authority the turn has now. A harness continuing its session remembers
-// the conversation, and is sent only what it has not seen: the user's words
-// since its last answer.
-func instructions(system []string, messages []runtime.Message, continuing bool) string {
+// systemPrompt collects Railgrid's standing instructions and any system
+// messages for transmission over the harness's native systemPrompt channel.
+// It is sent on every turn (new and resumed) so mid-thread /slash skills and
+// updated agent instructions take effect immediately.
+func systemPrompt(system []string, messages []runtime.Message) string {
+	var parts []string
+	for _, part := range system {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	for _, m := range messages {
+		if m.Role == runtime.RoleSystem {
+			if trimmed := strings.TrimSpace(m.Content); trimmed != "" {
+				parts = append(parts, trimmed)
+			}
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// instructions renders the conversation turn text sent as the user prompt.
+// Standing/system instructions are sent separately via systemPrompt. A harness
+// continuing its session remembers the conversation, and is sent only what it
+// has not seen: the user's words since its last answer.
+func instructions(messages []runtime.Message, continuing bool) string {
 	if continuing {
 		from := len(messages)
 		for from > 0 && messages[from-1].Role == runtime.RoleUser {
@@ -254,13 +274,10 @@ func instructions(system []string, messages []runtime.Message, continuing bool) 
 		b.WriteString(content)
 		b.WriteString("\n\n")
 	}
-	for _, part := range system {
-		write("[standing instructions]", part)
-	}
 	for _, m := range messages {
 		switch m.Role {
 		case runtime.RoleSystem:
-			write("[standing instructions]", m.Content)
+			continue
 		case runtime.RoleAssistant:
 			write("[you said earlier]", m.Content)
 		case runtime.RoleTool:
