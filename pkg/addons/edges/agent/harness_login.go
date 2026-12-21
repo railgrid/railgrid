@@ -27,6 +27,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"k8s.io/klog/v2"
+
 	"github.com/railgrid/railgrid/pkg/addons/edges/agent/harnessplane"
 	"github.com/railgrid/railgrid/pkg/addons/edges/agent/harnessplane/acpinstall"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
@@ -97,8 +99,12 @@ func runHarnessInstall(target string, args []string) error {
 		uid, gid = account.UID, account.GID
 		checkUID, checkGID = uid, gid
 	}
+	adapterRoot, err := harnessplane.ResolveAdapterStateRoot(account, edgeRoot)
+	if err != nil {
+		return err
+	}
 	opts := acpinstall.Options{
-		StateRoot:   harnessplane.AdapterStateRoot(account, edgeRoot),
+		StateRoot:   adapterRoot,
 		UID:         uid,
 		GID:         gid,
 		AccountHome: account.Home,
@@ -341,8 +347,10 @@ func resolveClaudeCLIBinary(explicit, edgeRoot string, account harnessplane.RunA
 	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
 		return harness.ResolveBinary(trimmed)
 	}
-	adapterRoot := harnessplane.AdapterStateRoot(account, edgeRoot)
-	if acpBin := acpinstall.FindInstalled(adapterRoot, harnessplane.HarnessClaude); acpBin != "" {
+	adapterRoot, err := harnessplane.ResolveAdapterStateRoot(account, edgeRoot)
+	if err != nil {
+		klog.V(2).InfoS("skipping managed Claude ACP adapter lookup", "err", err)
+	} else if acpBin := acpinstall.FindInstalled(adapterRoot, harnessplane.HarnessClaude); acpBin != "" {
 		sibling := filepath.Join(filepath.Dir(acpBin), "claude")
 		if accessibleForAccount(account, sibling) {
 			return sibling
@@ -355,8 +363,10 @@ func resolveCodexCLIBinary(explicit, edgeRoot string, account harnessplane.RunAs
 	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
 		return harness.ResolveBinary(trimmed)
 	}
-	adapterRoot := harnessplane.AdapterStateRoot(account, edgeRoot)
-	if dir := acpinstall.InstallDir(adapterRoot, harnessplane.HarnessCodex); dir != "" {
+	adapterRoot, err := harnessplane.ResolveAdapterStateRoot(account, edgeRoot)
+	if err != nil {
+		klog.V(2).InfoS("skipping managed Codex ACP adapter lookup", "err", err)
+	} else if dir := acpinstall.InstallDir(adapterRoot, harnessplane.HarnessCodex); dir != "" {
 		bundled := filepath.Join(dir, "node_modules", ".bin", "codex")
 		if accessibleForAccount(account, bundled) {
 			return bundled

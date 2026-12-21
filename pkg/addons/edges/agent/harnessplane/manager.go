@@ -181,7 +181,10 @@ func NewManager(hub dynamic.Interface, opts Options) (*Manager, error) {
 	}
 	if opts.Detect == nil {
 		account := opts.Account
-		adapterRoot := AdapterStateRoot(account, opts.StateRoot)
+		adapterRoot, adapterRootErr := ResolveAdapterStateRoot(account, opts.StateRoot)
+		if adapterRootErr != nil {
+			klog.ErrorS(adapterRootErr, "refusing managed ACP adapter root; managed adapter detection and auto-install disabled", "stateRoot", opts.StateRoot)
+		}
 		opts.Detect = func() (Detection, Blocked) { return DetectInStateRoot(account, adapterRoot) }
 		if opts.EnsureACP == nil {
 			uid, gid := account.chown()
@@ -190,6 +193,9 @@ func NewManager(hub dynamic.Interface, opts Options) (*Manager, error) {
 				checkUID, checkGID = os.Geteuid(), os.Getegid()
 			}
 			opts.EnsureACP = func(ctx context.Context, name string) (string, error) {
+				if adapterRootErr != nil {
+					return "", adapterRootErr
+				}
 				return acpinstall.Ensure(ctx, acpinstall.Options{
 					StateRoot:   adapterRoot,
 					UID:         uid,

@@ -1271,7 +1271,7 @@ func TestPass2RedactionBeforeTruncationAndElicitationUsage(t *testing.T) {
 			needsIdx = i
 		}
 	}
-	if msgIdx < 0 || resultIdx < 0 || needsIdx < 0 || !(msgIdx < resultIdx && resultIdx < needsIdx) {
+	if msgIdx < 0 || resultIdx < 0 || needsIdx < 0 || msgIdx >= resultIdx || resultIdx >= needsIdx {
 		t.Fatalf("expected message < result(usage) < needs_input, got msgIdx=%d resultIdx=%d needsIdx=%d events=%+v", msgIdx, resultIdx, needsIdx, emitted)
 	}
 

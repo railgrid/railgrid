@@ -22,10 +22,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 type permissionRequestParams struct {
