@@ -27,12 +27,49 @@ import (
 
 // Capabilities summarizes the ACP v1 server capabilities reported on initialize.
 type Capabilities struct {
-	LoadSession    bool
-	ResumeSession  bool
-	SessionOptions bool
-	AuthStatus     bool
-	MCPHTTP        bool
-	Steering       bool
+	LoadSession             bool
+	ResumeSession           bool
+	SessionOptions          bool
+	AuthStatus              bool
+	MCPHTTP                 bool
+	Steering                bool
+	SystemPrompt            bool
+	AntigravitySystemPrompt bool
+}
+
+// SupportsSystemPrompt reports whether the server advertised a native
+// systemPrompt channel (standard sessionCapabilities.systemPrompt or
+// Antigravity's _meta.antigravity.systemPrompt.append).
+func (c Capabilities) SupportsSystemPrompt() bool {
+	return c.SystemPrompt || c.AntigravitySystemPrompt
+}
+
+// BuildSystemAndUserPrompts splits Railgrid's system prompt and clarification
+// protocol between the native ACP systemPrompt channel (when advertised) and
+// a legacy user-prompt fallback (for older ACP servers).
+func BuildSystemAndUserPrompts(caps Capabilities, systemPrompt, userInstructions string) (sysPrompt, userPrompt string) {
+	var sysParts []string
+	if s := strings.TrimSpace(systemPrompt); s != "" {
+		sysParts = append(sysParts, s)
+	}
+	if p := strings.TrimSpace(ClarificationPreamble); p != "" {
+		sysParts = append(sysParts, p)
+	}
+	if caps.SupportsSystemPrompt() {
+		return strings.Join(sysParts, "\n\n"), userInstructions
+	}
+	if len(sysParts) == 0 {
+		return "", userInstructions
+	}
+	var fallback []string
+	if s := strings.TrimSpace(systemPrompt); s != "" {
+		fallback = append(fallback, "[standing instructions]\n"+s)
+	}
+	if p := strings.TrimSpace(ClarificationPreamble); p != "" {
+		fallback = append(fallback, p)
+	}
+	fallback = append(fallback, userInstructions)
+	return "", strings.Join(fallback, "\n\n")
 }
 
 func hasCapability(raw json.RawMessage) bool {
@@ -49,8 +86,9 @@ func ParseCapabilities(raw json.RawMessage) Capabilities {
 		AgentCapabilities struct {
 			LoadSession         bool `json:"loadSession"`
 			SessionCapabilities struct {
-				Resume  json.RawMessage `json:"resume"`
-				Options json.RawMessage `json:"options"`
+				Resume       json.RawMessage `json:"resume"`
+				Options      json.RawMessage `json:"options"`
+				SystemPrompt json.RawMessage `json:"systemPrompt"`
 			} `json:"sessionCapabilities"`
 			Auth struct {
 				Status json.RawMessage `json:"status"`
@@ -62,6 +100,11 @@ func ParseCapabilities(raw json.RawMessage) Capabilities {
 				Steering struct {
 					Supported bool `json:"supported"`
 				} `json:"steering"`
+				Antigravity struct {
+					SystemPrompt struct {
+						Append bool `json:"append"`
+					} `json:"systemPrompt"`
+				} `json:"antigravity"`
 			} `json:"_meta"`
 		} `json:"agentCapabilities"`
 		Meta struct {
@@ -75,12 +118,14 @@ func ParseCapabilities(raw json.RawMessage) Capabilities {
 	}
 	ac := resp.AgentCapabilities
 	return Capabilities{
-		LoadSession:    ac.LoadSession,
-		ResumeSession:  hasCapability(ac.SessionCapabilities.Resume),
-		SessionOptions: hasCapability(ac.SessionCapabilities.Options),
-		AuthStatus:     hasCapability(ac.Auth.Status),
-		MCPHTTP:        ac.MCPCapabilities.HTTP,
-		Steering:       resp.Meta.Steering.Supported || ac.Meta.Steering.Supported,
+		LoadSession:             ac.LoadSession,
+		ResumeSession:           hasCapability(ac.SessionCapabilities.Resume),
+		SessionOptions:          hasCapability(ac.SessionCapabilities.Options),
+		AuthStatus:              hasCapability(ac.Auth.Status),
+		MCPHTTP:                 ac.MCPCapabilities.HTTP,
+		Steering:                resp.Meta.Steering.Supported || ac.Meta.Steering.Supported,
+		SystemPrompt:            hasCapability(ac.SessionCapabilities.SystemPrompt),
+		AntigravitySystemPrompt: ac.Meta.Antigravity.SystemPrompt.Append,
 	}
 }
 
@@ -101,10 +146,11 @@ func InitializeParams(clientCapabilities map[string]any) map[string]any {
 
 // OpenSessionParams configures session/new, session/resume, or session/load.
 type OpenSessionParams struct {
-	SessionID  string
-	Cwd        string
-	MCPServers []map[string]any
-	Meta       map[string]any
+	SessionID    string
+	Cwd          string
+	MCPServers   []map[string]any
+	Meta         map[string]any
+	SystemPrompt string
 }
 
 // OpenSession creates a new session or resumes/loads an existing one.
@@ -129,8 +175,35 @@ func OpenSession(
 		"cwd":        params.Cwd,
 		"mcpServers": mcpServers,
 	}
+	var meta map[string]any
 	if len(params.Meta) > 0 {
-		wire["_meta"] = params.Meta
+		meta = make(map[string]any, len(params.Meta)+1)
+		for k, v := range params.Meta {
+			meta[k] = v
+		}
+	}
+	if sysPrompt := strings.TrimSpace(params.SystemPrompt); sysPrompt != "" {
+		if caps.SystemPrompt {
+			wire["systemPrompt"] = map[string]any{
+				"mode":    "append",
+				"content": []map[string]any{{"type": "text", "text": sysPrompt}},
+			}
+		} else if caps.AntigravitySystemPrompt {
+			if meta == nil {
+				meta = map[string]any{}
+			}
+			agyCopy := map[string]any{}
+			if existing, ok := meta["antigravity"].(map[string]any); ok {
+				for k, v := range existing {
+					agyCopy[k] = v
+				}
+			}
+			agyCopy["systemPrompt"] = map[string]any{"append": sysPrompt}
+			meta["antigravity"] = agyCopy
+		}
+	}
+	if len(meta) > 0 {
+		wire["_meta"] = meta
 	}
 	if params.SessionID == "" {
 		return conn.Call(ctx, "session/new", wire, handle)

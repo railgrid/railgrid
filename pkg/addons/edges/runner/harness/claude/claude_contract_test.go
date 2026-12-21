@@ -91,8 +91,9 @@ func runFakeClaudeACP(args []string) int {
 				"loadSession": true,
 				"auth":        map[string]any{"status": map[string]any{}},
 				"sessionCapabilities": map[string]any{
-					"resume":  map[string]any{},
-					"options": map[string]any{},
+					"resume":       map[string]any{},
+					"options":      map[string]any{},
+					"systemPrompt": map[string]any{"mode": map[string]any{"override": map[string]any{}}},
 				},
 			}
 			if scenario == "load-only" {
@@ -493,6 +494,56 @@ func TestAdapterSupportsSteer(t *testing.T) {
 	var adapter harness.SteerCapable = (*Adapter)(nil)
 	if !adapter.SupportsSteer() {
 		t.Fatal("claude adapter must advertise SupportsSteer() == true")
+	}
+}
+
+func TestClaudeNativeSystemPrompt(t *testing.T) {
+	stateDir := t.TempDir()
+	bin := makeFakeClaudeScript(t, stateDir, "basic")
+	res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+		AttemptID:    "att-sys",
+		Workdir:      t.TempDir(),
+		SystemPrompt: "You are Railgrid Claude.",
+		Instructions: "Build a todo app.",
+		Credential:   harness.Credential{Kind: harness.CredentialClaudeOAuth, Value: "oauth-tok-123"},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run: res=%+v err=%v", res, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reqs []map[string]any
+	if err := json.Unmarshal(raw, &reqs); err != nil {
+		t.Fatal(err)
+	}
+	var foundNew, foundPrompt bool
+	for _, r := range reqs {
+		params, _ := r["params"].(map[string]any)
+		switch r["method"] {
+		case "session/new":
+			foundNew = true
+			sp, _ := params["systemPrompt"].(map[string]any)
+			content, _ := sp["content"].([]any)
+			if sp["mode"] != "append" || len(content) != 1 {
+				t.Fatalf("unexpected session/new systemPrompt: %#v", params["systemPrompt"])
+			}
+			text, _ := content[0].(map[string]any)["text"].(string)
+			if !strings.Contains(text, "You are Railgrid Claude.") || !strings.Contains(text, "Runner protocol:") {
+				t.Fatalf("systemPrompt missing expected instructions: %q", text)
+			}
+		case "session/prompt":
+			foundPrompt = true
+			prompt, _ := params["prompt"].([]any)
+			text, _ := prompt[0].(map[string]any)["text"].(string)
+			if text != "Build a todo app." {
+				t.Fatalf("user prompt should be clean, got %q", text)
+			}
+		}
+	}
+	if !foundNew || !foundPrompt {
+		t.Fatalf("missing session/new (%v) or session/prompt (%v)", foundNew, foundPrompt)
 	}
 }
 

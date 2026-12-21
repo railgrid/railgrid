@@ -332,8 +332,8 @@ func TestStartStreamsAndCompletes(t *testing.T) {
 		t.Fatalf("harness %q model %q", req.RequiredHarness, req.Model)
 	case req.HarnessCredential == nil || req.HarnessCredential.Kind != string(runnerharness.CredentialClaudeOAuth) || req.HarnessCredential.Value != secret:
 		t.Fatalf("credential %+v", req.HarnessCredential)
-	case !strings.Contains(req.Instructions, "you are scout") || !strings.Contains(req.Instructions, "run the tests") || strings.Contains(req.Instructions, "web_search"):
-		t.Fatalf("instructions %q", req.Instructions)
+	case !strings.Contains(req.SystemPrompt, "you are scout") || strings.Contains(req.Instructions, "you are scout") || !strings.Contains(req.Instructions, "run the tests") || strings.Contains(req.Instructions, "web_search"):
+		t.Fatalf("systemPrompt=%q instructions=%q", req.SystemPrompt, req.Instructions)
 	}
 	var envelope struct {
 		Provenance map[string]any `json:"provenance"`
@@ -390,8 +390,11 @@ func TestConsecutiveTurnsChainOntoTheReceiptsSession(t *testing.T) {
 	if req.TaskID != first.starts[0].TaskID || req.AttemptEpoch != 2 || req.SessionID != "sess-forked" || req.AttemptID != "t2" {
 		t.Fatalf("second start %+v", req)
 	}
-	if strings.Contains(req.Instructions, "turn one") || !strings.Contains(req.Instructions, "turn two") {
+	if strings.Contains(req.Instructions, "turn one") || !strings.Contains(req.Instructions, "turn two") || strings.Contains(req.Instructions, "you are scout") {
 		t.Fatalf("a continued session is sent what it has not seen only: %q", req.Instructions)
+	}
+	if !strings.Contains(req.SystemPrompt, "you are scout") {
+		t.Fatalf("a continued session must still receive systemPrompt on every turn: %q", req.SystemPrompt)
 	}
 }
 

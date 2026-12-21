@@ -186,6 +186,7 @@ type Launch struct {
 	Workdir         string   `json:"workdir"`
 	AdditionalDirs  []string `json:"additionalDirs,omitempty"`
 	SessionID       string   `json:"sessionID,omitempty"`
+	SystemPrompt    string   `json:"systemPrompt,omitempty"`
 	Instructions    string   `json:"instructions"`
 	Model           string   `json:"model,omitempty"`
 	ReasoningEffort string   `json:"reasoningEffort,omitempty"`

@@ -474,6 +474,7 @@ type StartRequest struct {
 	// HarnessCredential is the identity this attempt runs as. Required, and
 	// stripped before anything durable is derived from the request.
 	HarnessCredential      *HarnessCredential `json:"harnessCredential,omitempty"`
+	SystemPrompt           string             `json:"systemPrompt,omitempty"`
 	Instructions           string             `json:"instructions"`
 	Model                  string             `json:"model,omitempty"`
 	ReasoningEffort        string             `json:"reasoningEffort,omitempty"`

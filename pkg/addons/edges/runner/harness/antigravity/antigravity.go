@@ -572,10 +572,12 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 	state.MCPPolicy = acp.NewMCPToolPolicy(attachedMCP)
 
+	sysPrompt, userPrompt := acp.BuildSystemAndUserPrompts(caps, launch.SystemPrompt, launch.Instructions)
 	sessionResp, callErr := acp.OpenSession(ctx, procHandle.Conn, caps, acp.OpenSessionParams{
-		SessionID:  launch.SessionID,
-		Cwd:        launch.Workdir,
-		MCPServers: mcpServers,
+		SessionID:    launch.SessionID,
+		Cwd:          launch.Workdir,
+		MCPServers:   mcpServers,
+		SystemPrompt: sysPrompt,
 	}, state.handle)
 	if callErr != nil {
 		if ctx.Err() != nil {
@@ -673,7 +675,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		"sessionId": state.SessionID,
 		"prompt": []map[string]any{{
 			"type": "text",
-			"text": acp.ClarificationPreamble + launch.Instructions,
+			"text": userPrompt,
 		}},
 	}
 	promptResp, callErr := procHandle.Conn.PromptWithSteer(
