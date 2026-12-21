@@ -36,11 +36,11 @@ const (
 	// FolderModeDirect edits the enrolled directory directly in place.
 	FolderModeDirect = "direct"
 
-	gitProbeTimeout          = 2 * time.Second
-	maxFolderStatuses        = 32
-	maxFolderPathLen         = 1024
-	maxFolderReasonLen       = 1024
-	maxFolderBranchLen       = 255
+	gitProbeTimeout    = 2 * time.Second
+	maxFolderStatuses  = 32
+	maxFolderPathLen   = 1024
+	maxFolderReasonLen = 1024
+	maxFolderBranchLen = 255
 )
 
 func clampFolderStatus(st FolderStatus) FolderStatus {

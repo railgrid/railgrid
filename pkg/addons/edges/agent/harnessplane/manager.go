@@ -134,7 +134,7 @@ type Manager struct {
 	folderStatuses  []FolderStatus
 	enrolledFolders []server.EnrolledFolder
 	detected        Detection
-	enabled  []string
+	enabled         []string
 	// reasons holds why an enabled harness is not running — most importantly
 	// "enabled but not installed", which must be reported rather than dropped.
 	reasons map[string][]string
