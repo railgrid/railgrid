@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -203,4 +204,126 @@ func TestCandidatesLookInTheRunnerAccountsHomeFirst(t *testing.T) {
 	if len(agy) == 0 || agy[0] != filepath.Join(home, ".local", "bin", "agy") {
 		t.Fatalf("antigravity candidates = %v; want agy binary under ~/.local/bin first", agy)
 	}
+}
+
+func TestResolveAdapterStateRoot(t *testing.T) {
+	stateRoot := filepath.Join(t.TempDir(), "edge-state")
+	nonInherited := RunAsAccount{Home: "/home/runner", UID: 1000, GID: 1000}
+	inherited := RunAsAccount{Home: "/home/self", UID: InheritUID, GID: InheritUID}
+	alwaysRoot := func(info os.FileInfo) bool { return info != nil && info.IsDir() }
+	alwaysAccess := func(string, int, int) bool { return true }
+
+	t.Run("non-root or inherited returns stateRoot", func(t *testing.T) {
+		varLib := t.TempDir()
+		if got, err := resolveAdapterStateRoot(false, varLib, nonInherited, stateRoot, alwaysRoot, alwaysAccess); err != nil || got != stateRoot {
+			t.Fatalf("non-root = (%q, %v), want (%q, nil)", got, err, stateRoot)
+		}
+		if got, err := resolveAdapterStateRoot(true, varLib, inherited, stateRoot, alwaysRoot, alwaysAccess); err != nil || got != stateRoot {
+			t.Fatalf("inherited = (%q, %v), want (%q, nil)", got, err, stateRoot)
+		}
+	})
+
+	t.Run("root with valid varLib without existing adapter dir", func(t *testing.T) {
+		varLib := t.TempDir()
+		want := filepath.Join(varLib, "railgrid-acp-adapters")
+		if got, err := resolveAdapterStateRoot(true, varLib, nonInherited, stateRoot, alwaysRoot, alwaysAccess); err != nil || got != want {
+			t.Fatalf("got (%q, %v), want (%q, nil)", got, err, want)
+		}
+	})
+
+	t.Run("root with valid existing adapter dir", func(t *testing.T) {
+		varLib := t.TempDir()
+		want := filepath.Join(varLib, "railgrid-acp-adapters")
+		if err := os.Mkdir(want, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := resolveAdapterStateRoot(true, varLib, nonInherited, stateRoot, alwaysRoot, alwaysAccess); err != nil || got != want {
+			t.Fatalf("got (%q, %v), want (%q, nil)", got, err, want)
+		}
+	})
+
+	t.Run("root resolves symlinked varLib", func(t *testing.T) {
+		realVarLib := t.TempDir()
+		linkVarLib := filepath.Join(t.TempDir(), "var-lib-link")
+		if err := os.Symlink(realVarLib, linkVarLib); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		wantReal, err := filepath.EvalSymlinks(realVarLib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(wantReal, "railgrid-acp-adapters")
+		if got, err := resolveAdapterStateRoot(true, linkVarLib, nonInherited, stateRoot, alwaysRoot, alwaysAccess); err != nil || got != want {
+			t.Fatalf("got (%q, %v), want (%q, nil)", got, err, want)
+		}
+	})
+
+	t.Run("root refuses varLib failing ownership", func(t *testing.T) {
+		varLib := t.TempDir()
+		neverRoot := func(os.FileInfo) bool { return false }
+		got, err := resolveAdapterStateRoot(true, varLib, nonInherited, stateRoot, neverRoot, alwaysAccess)
+		if got != "" || err == nil || !strings.Contains(err.Error(), "root-owned") {
+			t.Fatalf("got (%q, %v), want empty path and root-owned error", got, err)
+		}
+	})
+
+	t.Run("root refuses varLib failing traversal", func(t *testing.T) {
+		varLib := t.TempDir()
+		neverAccess := func(string, int, int) bool { return false }
+		got, err := resolveAdapterStateRoot(true, varLib, nonInherited, stateRoot, alwaysRoot, neverAccess)
+		if got != "" || err == nil || !strings.Contains(err.Error(), "traversable") {
+			t.Fatalf("got (%q, %v), want empty path and traversable error", got, err)
+		}
+	})
+
+	t.Run("root refuses symlinked adapter root", func(t *testing.T) {
+		varLib := t.TempDir()
+		target := t.TempDir()
+		iso := filepath.Join(varLib, "railgrid-acp-adapters")
+		if err := os.Symlink(target, iso); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		got, err := resolveAdapterStateRoot(true, varLib, nonInherited, stateRoot, alwaysRoot, alwaysAccess)
+		if got != "" || err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("got (%q, %v), want empty path and symlink error", got, err)
+		}
+	})
+
+	t.Run("root refuses existing adapter root failing ownership", func(t *testing.T) {
+		varLib := t.TempDir()
+		iso := filepath.Join(varLib, "railgrid-acp-adapters")
+		if err := os.Mkdir(iso, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		realVarLib, err := filepath.EvalSymlinks(varLib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		varLibInfo, err := os.Stat(realVarLib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		onlyVarLibRoot := func(info os.FileInfo) bool { return os.SameFile(info, varLibInfo) }
+		got, err := resolveAdapterStateRoot(true, varLib, nonInherited, stateRoot, onlyVarLibRoot, alwaysAccess)
+		if got != "" || err == nil || !strings.Contains(err.Error(), "root-owned") {
+			t.Fatalf("got (%q, %v), want empty path and root-owned error", got, err)
+		}
+	})
+
+	t.Run("root refuses existing adapter root failing traversal", func(t *testing.T) {
+		varLib := t.TempDir()
+		iso := filepath.Join(varLib, "railgrid-acp-adapters")
+		if err := os.Mkdir(iso, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		realVarLib, err := filepath.EvalSymlinks(varLib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		onlyVarLibAccess := func(p string, _, _ int) bool { return p == realVarLib }
+		got, err := resolveAdapterStateRoot(true, varLib, nonInherited, stateRoot, alwaysRoot, onlyVarLibAccess)
+		if got != "" || err == nil || !strings.Contains(err.Error(), "traversable") {
+			t.Fatalf("got (%q, %v), want empty path and traversable error", got, err)
+		}
+	})
 }

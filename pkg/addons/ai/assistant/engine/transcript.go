@@ -91,7 +91,7 @@ func project(items []assistant.Item) []runtime.Message {
 			}
 			toolCalls := d.ToolCalls
 			for i, call := range toolCalls {
-				if call.Name == tools.RenderUIName {
+				if isToolNamed(call.Name, tools.RenderUIName) {
 					if toolCalls == nil || len(d.ToolCalls) > 0 && &toolCalls[0] == &d.ToolCalls[0] {
 						toolCalls = append([]runtime.ToolCall(nil), d.ToolCalls...)
 					}
@@ -103,7 +103,7 @@ func project(items []assistant.Item) []runtime.Message {
 				content := unfinished
 				if result, ok := results[it.TurnID+"/"+call.ID]; ok && result.Status != assistant.ItemInProgress {
 					content = result.Content
-					if call.Name == tools.ReadUIName {
+					if isToolNamed(call.Name, tools.ReadUIName) {
 						content = tools.RedactReadUIResult(content)
 					}
 				}

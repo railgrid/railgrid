@@ -104,6 +104,9 @@ type RunState struct {
 	Ctx         context.Context
 	Conn        *Conn
 	HostAuth    bool
+	// Secrets holds expanded secret values so text is redacted before chunking
+	// or truncation (defense-in-depth alongside RedactingEmit).
+	Secrets []string
 
 	// Optional provider hooks for harness-specific subagent correlation.
 	OnToolCall    func(s *RunState, tc ToolCallUpdate) (handled bool, err error)
@@ -129,6 +132,13 @@ func (s *RunState) shortName() string {
 		return s.ShortName
 	}
 	return "acp"
+}
+
+func (s *RunState) redactText(text string) string {
+	if s == nil || len(s.Secrets) == 0 || text == "" {
+		return text
+	}
+	return RedactSecrets(text, s.Secrets)
 }
 
 func (s *RunState) displayName() string {
@@ -204,7 +214,7 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 	switch kind {
 	case "agent_message_chunk":
 		s.ActiveReasoningID = ""
-		text := ExtractUpdateText(params.Update)
+		text := s.redactText(ExtractUpdateText(params.Update))
 		if text == "" {
 			return nil
 		}
@@ -248,7 +258,12 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 		}
 		return nil
 	case "agent_thought_chunk":
-		text := ExtractUpdateText(params.Update)
+		if s.PendingText.Len() > 0 {
+			if err := s.FlushCommentary(); err != nil {
+				return err
+			}
+		}
+		text := s.redactText(ExtractUpdateText(params.Update))
 		if text == "" {
 			return nil
 		}
@@ -324,7 +339,7 @@ func (s *RunState) FlushCommentary() error {
 			"type":   "agentMessage",
 			"phase":  "commentary",
 			"status": "completed",
-			"text":   BoundedText(text),
+			"text":   BoundedText(s.redactText(text)),
 		},
 	})
 	if err != nil {
@@ -369,7 +384,7 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 			return err
 		}
 	}
-	name := FirstNonEmpty(tc.Title, s.ToolNames[id], tc.Kind, "tool")
+	name := normalizeToolName(s.redactText(FirstNonEmpty(tc.Title, s.ToolNames[id], tc.Kind, "tool")))
 	if tc.Title != "" || (tc.Kind != "" && s.ToolNames[id] == "") {
 		s.ToolNames[id] = name
 	} else if !known {
@@ -380,11 +395,11 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		status = "in_progress"
 	}
 	if delta, ok := extractMetaToolOutputDelta(tc.Meta); ok {
-		appendToolOutput(&s.ToolOutputs, id, delta)
+		appendToolOutput(&s.ToolOutputs, id, s.redactText(delta))
 	}
-	output := ExtractToolOutput(tc.RawOutput, tc.Content)
+	output := s.extractToolOutput(tc.RawOutput, tc.Content)
 	if isNonTerminalToolStatus(status) && isJSONEmptyOrNull(tc.RawOutput) && output != "" {
-		if desc := rawInputDescription(tc.RawInput); desc != "" && strings.TrimSpace(output) == desc {
+		if desc := s.redactText(rawInputDescription(tc.RawInput)); desc != "" && strings.TrimSpace(output) == desc {
 			output = ""
 		}
 	}
@@ -420,7 +435,7 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		"status": status,
 	}
 	if len(bytes.TrimSpace(tc.RawInput)) > 0 && string(bytes.TrimSpace(tc.RawInput)) != "null" {
-		item["command"] = BoundedText(strings.TrimSpace(string(tc.RawInput)))
+		item["command"] = BoundedText(s.redactText(strings.TrimSpace(string(tc.RawInput))))
 	}
 	if output != "" {
 		item["output"] = output
@@ -628,6 +643,18 @@ func (s *RunState) EnsureSubagent(id string) *Subagent {
 
 // EmitSubagentEvent emits a normalized bounded harness.SubagentEvent.
 func (s *RunState) EmitSubagentEvent(ev harness.SubagentEvent) error {
+	ev.Role = s.redactText(ev.Role)
+	ev.AgentType = s.redactText(ev.AgentType)
+	ev.Model = s.redactText(ev.Model)
+	ev.Prompt = s.redactText(ev.Prompt)
+	ev.Text = s.redactText(ev.Text)
+	if ev.Tool != nil {
+		tc := *ev.Tool
+		tc.Name = s.redactText(tc.Name)
+		tc.Args = s.redactText(tc.Args)
+		tc.Result = s.redactText(tc.Result)
+		ev.Tool = &tc
+	}
 	data, err := harness.MarshalSubagentEvent(ev, MaxEventData)
 	if err != nil {
 		return err
@@ -684,6 +711,7 @@ func (s *RunState) CloseSubagentWithLinked(sub *Subagent, action, text string, i
 	if sub == nil || sub.Closed {
 		return nil
 	}
+	text = s.redactText(text)
 	if err := s.FlushSubagentReasoning(sub); err != nil {
 		return err
 	}
@@ -822,9 +850,18 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 	}
 	switch kind {
 	case "agent_thought_chunk":
-		text := ExtractUpdateText(raw)
+		text := s.redactText(ExtractUpdateText(raw))
 		if text == "" {
 			return nil
+		}
+		if sub.PendingText.Len() > 0 {
+			if err := s.FlushSubagentMessage(sub); err != nil {
+				return err
+			}
+			sub.PendingText.Reset()
+			sub.ActiveMsgID = ""
+			sub.PendingDirty = false
+			sub.LastDeltaEmit = time.Time{}
 		}
 		if sub.ActiveReasoningID == "" {
 			sub.ReasoningSeq++
@@ -854,7 +891,7 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 		sub.ActiveReasoningID = ""
 		sub.PendingReasoningDirty = false
 		sub.LastReasoningEmit = time.Time{}
-		text := ExtractUpdateText(raw)
+		text := s.redactText(ExtractUpdateText(raw))
 		if text == "" {
 			return nil
 		}
@@ -917,7 +954,7 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 			sub.PendingDirty = false
 			sub.LastDeltaEmit = time.Time{}
 		}
-		name := FirstNonEmpty(tc.Title, sub.ToolNames[toolID], tc.Kind, "tool")
+		name := normalizeToolName(s.redactText(FirstNonEmpty(tc.Title, sub.ToolNames[toolID], tc.Kind, "tool")))
 		if tc.Title != "" || (tc.Kind != "" && sub.ToolNames[toolID] == "") {
 			sub.ToolNames[toolID] = name
 		} else if !known {
@@ -931,14 +968,14 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 		failed := status == "failed" || status == "error" || status == "aborted"
 		var args string
 		if len(bytes.TrimSpace(tc.RawInput)) > 0 && string(bytes.TrimSpace(tc.RawInput)) != "null" {
-			args = BoundedText(strings.TrimSpace(string(tc.RawInput)))
+			args = BoundedText(s.redactText(strings.TrimSpace(string(tc.RawInput))))
 		}
 		if delta, ok := extractMetaToolOutputDelta(tc.Meta); ok {
-			appendToolOutput(&sub.ToolOutputs, toolID, delta)
+			appendToolOutput(&sub.ToolOutputs, toolID, s.redactText(delta))
 		}
-		output := ExtractToolOutput(tc.RawOutput, tc.Content)
+		output := s.extractToolOutput(tc.RawOutput, tc.Content)
 		if isNonTerminalToolStatus(status) && isJSONEmptyOrNull(tc.RawOutput) && output != "" {
-			if desc := rawInputDescription(tc.RawInput); desc != "" && strings.TrimSpace(output) == desc {
+			if desc := s.redactText(rawInputDescription(tc.RawInput)); desc != "" && strings.TrimSpace(output) == desc {
 				output = ""
 			}
 		}
@@ -985,9 +1022,9 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 		if t := strings.TrimSpace(ExtractUpdateText(raw)); t != "" {
 			final = t
 		}
-		return s.CloseSubagentWithLinked(sub, harness.SubagentActionCompleted, final, false)
+		return s.CloseSubagentWithLinked(sub, harness.SubagentActionCompleted, s.redactText(final), false)
 	case "session_failed", "turn_failed", "failed":
-		return s.CloseSubagentWithLinked(sub, harness.SubagentActionFailed, FirstNonEmpty(parseRFDError(base.Error), ExtractUpdateText(raw), "Subagent failed"), false)
+		return s.CloseSubagentWithLinked(sub, harness.SubagentActionFailed, s.redactText(FirstNonEmpty(parseRFDError(base.Error), ExtractUpdateText(raw), "Subagent failed")), false)
 	case "session_cancelled", "turn_cancelled", "cancelled":
 		return s.CloseSubagentWithLinked(sub, harness.SubagentActionCancelled, "", false)
 	}
@@ -1086,6 +1123,7 @@ func (s *RunState) CompletePrompt(raw json.RawMessage) (harness.Result, error) {
 	if final == "" {
 		final = strings.TrimSpace(s.Text.String())
 	}
+	final = s.redactText(final)
 	clarification := ParseClarificationMarker(s.SessionID, final)
 
 	phase := "completed"
@@ -1093,15 +1131,6 @@ func (s *RunState) CompletePrompt(raw json.RawMessage) (harness.Result, error) {
 	if clarification != nil {
 		phase = "needs_input"
 		blocker = s.displayName() + " asked a product question"
-		if err := s.EmitEvent(harness.Event{
-			Type:          "needs_input",
-			SessionID:     s.SessionID,
-			TurnID:        s.AttemptID,
-			Message:       blocker,
-			Clarification: clarification,
-		}); err != nil {
-			return s.ErrorResult(err), err
-		}
 	} else {
 		switch strings.ToLower(strings.TrimSpace(resp.StopReason)) {
 		case "cancelled":
@@ -1137,6 +1166,19 @@ func (s *RunState) CompletePrompt(raw json.RawMessage) (harness.Result, error) {
 		Data:      BoundedData(data),
 	}); err != nil {
 		return s.ErrorResult(err), err
+	}
+	// Emit needs_input after result so dispatch.Follow reads token usage before
+	// stopping on the pause event and finishLocked sees needs_input as the last event.
+	if clarification != nil {
+		if err := s.EmitEvent(harness.Event{
+			Type:          "needs_input",
+			SessionID:     s.SessionID,
+			TurnID:        s.AttemptID,
+			Message:       blocker,
+			Clarification: clarification,
+		}); err != nil {
+			return s.ErrorResult(err), err
+		}
 	}
 	return harness.Result{
 		Phase:         phase,
@@ -1249,12 +1291,27 @@ func ExtractUpdateText(raw json.RawMessage) string {
 	return u.Text
 }
 
-// ExtractToolOutput extracts bounded plain text from tool rawOutput or content.
-func ExtractToolOutput(rawOutput, content json.RawMessage) string {
+func extractToolOutputRaw(rawOutput, content json.RawMessage) string {
 	if text := extractJSONTextValue(rawOutput, false); text != "" {
-		return BoundedText(text)
+		return text
 	}
 	if text := extractJSONTextValue(content, false); text != "" {
+		return text
+	}
+	return ""
+}
+
+func (s *RunState) extractToolOutput(rawOutput, content json.RawMessage) string {
+	text := extractToolOutputRaw(rawOutput, content)
+	if text == "" {
+		return ""
+	}
+	return BoundedText(s.redactText(text))
+}
+
+// ExtractToolOutput extracts bounded plain text from tool rawOutput or content.
+func ExtractToolOutput(rawOutput, content json.RawMessage) string {
+	if text := extractToolOutputRaw(rawOutput, content); text != "" {
 		return BoundedText(text)
 	}
 	return ""
@@ -1428,7 +1485,16 @@ func isSyntheticExitCodeOutput(output string, meta map[string]any, rawOutput jso
 	return code != nil && *code != 0 && output == fmt.Sprintf("Command exited with code %d", *code)
 }
 
+const maxToolResultEnvelopeDepth = 4
+
 func extractToolResultEnvelope(raw json.RawMessage) (string, bool) {
+	return extractToolResultEnvelopeDepth(raw, 0)
+}
+
+func extractToolResultEnvelopeDepth(raw json.RawMessage, depth int) (string, bool) {
+	if depth > maxToolResultEnvelopeDepth {
+		return "", false
+	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || len(fields) == 0 {
 		return "", false
@@ -1441,6 +1507,47 @@ func extractToolResultEnvelope(raw json.RawMessage) (string, bool) {
 			}
 			if json.Unmarshal(raw, &diff) == nil && strings.TrimSpace(diff.Path) != "" {
 				return "Updated " + strings.TrimSpace(diff.Path), true
+			}
+		}
+	}
+	if resultRaw, hasResult := fields["result"]; hasResult {
+		allResultKeys := true
+		for k := range fields {
+			switch k {
+			case "result", "error", "isError", "_meta":
+			default:
+				allResultKeys = false
+			}
+		}
+		if allResultKeys {
+			if inner, ok := extractToolResultEnvelopeDepth(resultRaw, depth+1); ok {
+				return inner, true
+			}
+			if text := extractContentBlockText(resultRaw, 0, false); text != "" {
+				return text, true
+			}
+			if errRaw, hasErr := fields["error"]; hasErr {
+				if inner, ok := extractToolResultEnvelopeDepth(errRaw, depth+1); ok {
+					return inner, true
+				}
+				if text := extractContentBlockText(errRaw, 0, false); text != "" {
+					return text, true
+				}
+			}
+		}
+	}
+	if contentRaw, hasContent := fields["content"]; hasContent {
+		allContentKeys := true
+		for k := range fields {
+			switch k {
+			case "content", "isError", "structuredContent", "_meta":
+			default:
+				allContentKeys = false
+			}
+		}
+		if allContentKeys {
+			if text := extractContentBlockText(contentRaw, 0, false); text != "" {
+				return text, true
 			}
 		}
 	}
@@ -1498,6 +1605,27 @@ func extractToolResultEnvelope(raw json.RawMessage) (string, bool) {
 		return "", true
 	}
 	return "", false
+}
+
+const maxToolDisplayNameRunes = 120
+
+func normalizeToolName(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "tool"
+	}
+	firstLine := trimmed
+	for _, line := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if line = strings.TrimSpace(line); line != "" {
+			firstLine = line
+			break
+		}
+	}
+	runes := []rune(firstLine)
+	if len(runes) > maxToolDisplayNameRunes {
+		return strings.TrimSpace(string(runes[:maxToolDisplayNameRunes])) + "…"
+	}
+	return firstLine
 }
 
 func extractContentBlockText(raw json.RawMessage, depth int, preserveWS bool) string {
@@ -1583,16 +1711,9 @@ func BoundedData(data json.RawMessage) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"truncated":true,"bytes":%d}`, len(data)))
 }
 
-// BoundedText truncates text to MaxMessageText on a rune boundary.
+// BoundedText truncates text to at most MaxMessageText bytes on a rune boundary.
 func BoundedText(text string) string {
-	if len(text) <= MaxMessageText {
-		return text
-	}
-	cut := MaxMessageText
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + "…[truncated]"
+	return harness.TruncateUTF8(text, MaxMessageText, "…[truncated]")
 }
 
 // FirstNonEmpty returns the first trimmed non-empty string.

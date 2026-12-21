@@ -368,7 +368,7 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []strin
 		cmd.Env = env
 		if out, mErr := cmd.CombinedOutput(); mErr == nil {
 			return hostAuthReady, true
-		} else if isAuthOutput(out) {
+		} else if acp.IsAuthOutput(out) {
 			return hostAuthLoginRequired, true
 		}
 		return "", false
@@ -451,13 +451,14 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}()
 
 	state := newRunState(emit, launch.SessionID, launch.AttemptID, launch.Permissions, ctx, procHandle.Conn, launch.Credential.Kind == harness.CredentialAntigravityHost)
+	state.Secrets = acp.ExpandSecrets(prep.secrets)
 
-	initResp, callErr := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(nil), state.handle)
+	initResp, callErr := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), state.handle)
 	if callErr != nil {
 		if ctx.Err() != nil {
 			return harness.Result{Phase: "cancelled", SessionID: state.sessionID}, nil
 		}
-		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
 		return state.ErrorResult(detailed), detailed
 	}
 	caps := acp.ParseCapabilities(initResp.Result)
@@ -490,7 +491,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		if launch.SessionID != "" && acp.IsMissingSessionError(callErr) {
 			return state.MissingSessionResult(callErr), nil
 		}
-		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
 		return state.ErrorResult(detailed), detailed
 	}
 
@@ -533,7 +534,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		if configID == "mode" && acp.IsRPCMethodNotFound(callErr) {
 			return harness.Result{}, false, nil
 		}
-		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
 		return state.ErrorResult(detailed), true, detailed
 	}
 
@@ -601,11 +602,19 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		if acp.IsAuthRPCError(callErr) {
 			return state.AuthResult(callErr), nil
 		}
-		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
 		return state.ErrorResult(detailed), detailed
 	}
 
 	return state.completePrompt(promptResp.Result)
+}
+
+func clientCapabilities() map[string]any {
+	return map[string]any{
+		"elicitation": map[string]any{
+			"form": map[string]any{},
+		},
+	}
 }
 
 func (a *Adapter) acpArgs(mode PermissionMode, logPath string) []string {
@@ -783,34 +792,21 @@ func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requested
 	if len(raw) == 0 {
 		return model, mapThinkingLevel(effort), nil
 	}
-	var resp struct {
-		ConfigOptions []struct {
-			ID           string `json:"id"`
-			CurrentValue string `json:"currentValue"`
-			Options      []struct {
-				Value string `json:"value"`
-			} `json:"options"`
-		} `json:"configOptions"`
-	}
-	if json.Unmarshal(raw, &resp) != nil {
+	opts := acp.ExtractConfigOptions(raw)
+	if len(opts) == 0 {
 		return model, mapThinkingLevel(effort), nil
 	}
 	var modelOptions []string
 	var currentModel string
-	hasThinkingOption := false
-	for _, opt := range resp.ConfigOptions {
-		switch opt.ID {
-		case "model":
-			currentModel = strings.TrimSpace(opt.CurrentValue)
-			for _, o := range opt.Options {
-				if v := strings.TrimSpace(o.Value); v != "" {
-					modelOptions = append(modelOptions, v)
-				}
+	if opt, ok := acp.FindConfigOption(opts, "model", "model"); ok {
+		currentModel = strings.TrimSpace(opt.CurrentValue)
+		for _, o := range opt.Options {
+			if v := strings.TrimSpace(o.Value); v != "" {
+				modelOptions = append(modelOptions, v)
 			}
-		case "thinking_level":
-			hasThinkingOption = true
 		}
 	}
+	_, hasThinkingOption := acp.FindConfigOption(opts, "thinking_level", "")
 	if model == "" {
 		if effort == "" {
 			return "", "", nil
@@ -822,6 +818,15 @@ func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requested
 			curBase, _, _ := splitModelEffortSuffix(currentModel)
 			if cand := curBase + "-" + effort; slices.Contains(modelOptions, cand) {
 				return cand, "", nil
+			}
+			var supported []string
+			for _, opt := range modelOptions {
+				if optBase, optEffort, ok := splitModelEffortSuffix(opt); ok && optBase == curBase {
+					supported = append(supported, optEffort)
+				}
+			}
+			if len(supported) > 0 {
+				return "", "", fmt.Errorf("antigravity model %q does not support reasoning effort %q (supported: %s)", curBase, effort, strings.Join(sortEfforts(supported), ", "))
 			}
 		}
 		return "", "", nil
@@ -974,6 +979,9 @@ func (a *Adapter) validateWorkdir(workdir string) error {
 		return errWorkdirRejected
 	}
 	root = filepath.Clean(root)
+	if rootInfo, lerr := os.Lstat(root); lerr != nil || rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return errWorkdirRejected
+	}
 	if !filepath.IsAbs(workdir) || filepath.Clean(workdir) != workdir {
 		return errWorkdirRejected
 	}
@@ -982,7 +990,7 @@ func (a *Adapter) validateWorkdir(workdir string) error {
 		return errWorkdirRejected
 	}
 	parts := strings.FieldsFunc(rel, func(r rune) bool { return r == filepath.Separator })
-	validLayout := len(parts) == 2 || (len(parts) == 3 && parts[0] == ".environments" && isSHA256Hex(parts[1]))
+	validLayout := (len(parts) == 2 && parts[0] != ".environments") || (len(parts) == 3 && parts[0] == ".environments" && isSHA256Hex(parts[1]))
 	if !validLayout {
 		return errWorkdirRejected
 	}
@@ -1016,41 +1024,28 @@ func sessionSupportsMode(raw json.RawMessage, want string) bool {
 	if len(raw) == 0 {
 		return false
 	}
+	if opt, ok := acp.FindConfigOption(acp.ExtractConfigOptions(raw), "mode", "mode"); ok {
+		for _, o := range opt.Options {
+			if strings.TrimSpace(o.Value) == want {
+				return true
+			}
+		}
+	}
 	var resp struct {
 		Modes *struct {
 			AvailableModes []struct {
 				ID string `json:"id"`
 			} `json:"availableModes"`
 		} `json:"modes"`
-		ConfigOptions []struct {
-			ID      string `json:"id"`
-			Options []struct {
-				Value string `json:"value"`
-			} `json:"options"`
-		} `json:"configOptions"`
 	}
-	if json.Unmarshal(raw, &resp) != nil {
+	if json.Unmarshal(raw, &resp) != nil || resp.Modes == nil {
 		return false
 	}
-	for _, opt := range resp.ConfigOptions {
-		if opt.ID == "mode" {
-			if slices.ContainsFunc(opt.Options, func(o struct {
-				Value string `json:"value"`
-			}) bool {
-				return o.Value == want
-			}) {
-				return true
-			}
-		}
-	}
-	if resp.Modes != nil {
-		return slices.ContainsFunc(resp.Modes.AvailableModes, func(m struct {
-			ID string `json:"id"`
-		}) bool {
-			return m.ID == want
-		})
-	}
-	return false
+	return slices.ContainsFunc(resp.Modes.AvailableModes, func(m struct {
+		ID string `json:"id"`
+	}) bool {
+		return m.ID == want
+	})
 }
 
 func hostAuthFileSignature(home string) string {

@@ -382,3 +382,142 @@ func TestGatewaysOpenOnceAndCloseWhenOld(t *testing.T) {
 		t.Error("a failed opening was kept")
 	}
 }
+
+type uiWorkspace struct{}
+
+func (uiWorkspace) HarnessWorkspaceTools(context.Context, assistant.Scope, assistant.Turn) (tools.Set, tools.Approver, error) {
+	src := tools.GenerativeUI(nil)
+	set, err := src.Open(context.Background(), tools.TurnInfo{})
+	if err != nil {
+		return tools.Set{}, nil, err
+	}
+	return set, engine.Approver(agentsv1alpha1.AutonomySuggest, []string{"*"}), nil
+}
+
+func TestGatewayPersistsRenderUIReceipt(t *testing.T) {
+	ctx := context.Background()
+	c, turns, _, turn := harnessFixture(t)
+	cs := connect(t, workspaceURL(gatewayServer(t, c, turns, uiWorkspace{}, coderIdentity), turn.ID))
+
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: tools.RenderUIName,
+		Arguments: map[string]any{
+			"id":        "counter",
+			"title":     "Counter Widget",
+			"placement": "inline",
+			"html":      "<div>42</div>",
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("render_ui call: err=%v isError=%v text=%s", err, res.IsError, resultText(res))
+	}
+	items, err := turns.ListItems(ctx, turn.Cluster, turn.SessionID, assistantstore.ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *assistant.Item
+	for i := range items {
+		if items[i].Type == assistant.ItemToolCall {
+			found = &items[i]
+		}
+	}
+	if found == nil || found.Status != assistant.ItemCompleted {
+		t.Fatalf("expected completed ItemToolCall persisted, got %+v", items)
+	}
+	var data struct {
+		Name      string           `json:"name"`
+		Arguments string           `json:"arguments"`
+		UI        *tools.UIReceipt `json:"ui"`
+	}
+	if err := json.Unmarshal(found.Data, &data); err != nil {
+		t.Fatalf("unmarshal data: %v", err)
+	}
+	if data.Name != tools.RenderUIName || data.UI == nil || data.UI.ID != "counter" || data.UI.HTML != "<div>42</div>" {
+		t.Fatalf("persisted ui data = %+v", data)
+	}
+	if strings.Contains(data.Arguments, "<div>42</div>") {
+		t.Fatalf("expected HTML redacted from persisted arguments, got %q", data.Arguments)
+	}
+	events, err := turns.ListEvents(ctx, turn.Cluster, turn.SessionID, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawCompleted bool
+	for _, ev := range events {
+		if ev.Type == assistant.EventItemCompleted && ev.ItemID == found.ID {
+			sawCompleted = true
+		}
+	}
+	if !sawCompleted {
+		t.Fatalf("expected EventItemCompleted for %s, got %+v", found.ID, events)
+	}
+}
+
+type failingAppendStore struct {
+	assistantstore.Store
+	err error
+}
+
+func (f failingAppendStore) AppendItem(context.Context, assistant.Item) (assistant.Item, error) {
+	return assistant.Item{}, f.err
+}
+
+func TestGatewayReportsErrorWhenPersistUIReceiptFails(t *testing.T) {
+	ctx := context.Background()
+	c, turns, _, turn := harnessFixture(t)
+	broken := failingAppendStore{Store: turns, err: errors.New("db write failed")}
+	cs := connect(t, workspaceURL(gatewayServer(t, c, broken, uiWorkspace{}, coderIdentity), turn.ID))
+
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: tools.RenderUIName,
+		Arguments: map[string]any{
+			"id":    "counter",
+			"title": "Counter Widget",
+			"html":  "<div>42</div>",
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected RPC error: %v", err)
+	}
+	if !res.IsError || !strings.Contains(resultText(res), "failed to persist UI artifact") {
+		t.Fatalf("expected IsError with persistence failure message, got isError=%v text=%q", res.IsError, resultText(res))
+	}
+}
+
+type failingEventStore struct {
+	assistantstore.Store
+	err error
+}
+
+func (f failingEventStore) AppendEvent(context.Context, assistant.Event) (assistant.Event, error) {
+	return assistant.Event{}, f.err
+}
+
+func TestGatewaySucceedsWhenAppendEventFailsAfterAppendItem(t *testing.T) {
+	ctx := context.Background()
+	c, turns, _, turn := harnessFixture(t)
+	brokenEvents := failingEventStore{Store: turns, err: errors.New("event stream failed")}
+	cs := connect(t, workspaceURL(gatewayServer(t, c, brokenEvents, uiWorkspace{}, coderIdentity), turn.ID))
+
+	// Instructions must omit render_ui/read_ui when those tools aren't registered.
+	wsNoUI := &workspace{autonomy: agentsv1alpha1.AutonomyAuto}
+	csNoUI := connect(t, workspaceURL(gatewayServer(t, c, turns, wsNoUI, coderIdentity), turn.ID))
+	if strings.Contains(csNoUI.InitializeResult().Instructions, "render_ui") {
+		t.Fatalf("expected instructions without UI tools to omit render_ui: %q", csNoUI.InitializeResult().Instructions)
+	}
+
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: tools.RenderUIName,
+		Arguments: map[string]any{
+			"id":    "counter",
+			"title": "Counter Widget",
+			"html":  "<div>42</div>",
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected RPC error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("expected success once AppendItem committed even when AppendEvent fails, got %q", resultText(res))
+	}
+}

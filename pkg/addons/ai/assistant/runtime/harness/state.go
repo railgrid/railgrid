@@ -156,6 +156,8 @@ func (t *run) stateWithSteers(snapshot dispatch.Snapshot, p *park, pending []pen
 }
 
 func (t *run) checkpoint(ctx context.Context, snapshot dispatch.Snapshot, p *park) error {
+	t.steerCkptMu.Lock()
+	defer t.steerCkptMu.Unlock()
 	raw, err := t.stateWithSteers(snapshot, p, t.snapshotPendingSteers())
 	if err != nil {
 		return err

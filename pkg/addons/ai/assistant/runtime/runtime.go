@@ -51,6 +51,9 @@ const (
 // message may carry ToolCalls; each is answered by a tool message naming its
 // ID in ToolCallID, before anything else follows.
 type Message struct {
+	// ID, when populated (e.g. by DrainSteering), identifies the durable item
+	// this message came from so runtimes can derive deterministic request IDs.
+	ID         string     `json:"id,omitempty"`
 	Role       Role       `json:"role"`
 	Content    string     `json:"content,omitempty"`
 	ToolCalls  []ToolCall `json:"toolCalls,omitempty"`

@@ -19,6 +19,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -31,12 +32,16 @@ import (
 type steerableFakeRunner struct {
 	fakeRunner
 	caps   runner.Capabilities
+	capFn  func() (runner.Capabilities, error)
 	steers []runner.SteerRequest
 	fn     func(runner.SteerRequest) (runner.Receipt, error)
 	got    chan runner.SteerRequest
 }
 
 func (f *steerableFakeRunner) Capabilities(context.Context) (runner.Capabilities, error) {
+	if f.capFn != nil {
+		return f.capFn()
+	}
 	return f.caps, nil
 }
 
@@ -241,5 +246,50 @@ func TestRemoteImplementsSteererAndCheckpointPreservesPendingSteers(t *testing.T
 	}
 	if len(decoded.PendingSteers) != 1 || decoded.PendingSteers[0].RequestID != "req-ckpt" {
 		t.Fatalf("checkpoint PendingSteers = %+v, want req-ckpt", decoded.PendingSteers)
+	}
+}
+
+func TestSteerDeterministicRequestIDAndUnsupportedClearsPending(t *testing.T) {
+	// 1. Deterministic RequestID derived from msg.ID.
+	fr := &steerableFakeRunner{
+		caps: runner.Capabilities{Verification: []string{runner.SteerCapability}},
+		got:  make(chan runner.SteerRequest, 2),
+		fn: func(runner.SteerRequest) (runner.Receipt, error) {
+			return runner.Receipt{}, nil
+		},
+	}
+	ss := &steerSink{readyCh: make(chan struct{}, 1)}
+	ss.mu.Lock()
+	ss.queued = append(ss.queued, runtime.Message{ID: "msg-abc-123", Content: "steer once"})
+	ss.mu.Unlock()
+	tr := &run{runner: fr, sink: ss}
+	stop := tr.startSteering(context.Background(), dispatch.Position{TaskID: "t", AttemptID: "a", Epoch: 1}, nil)
+	req := <-fr.got
+	wantID := identifier("steer-msg-abc-123", "msg-abc-123")
+	if req.RequestID != wantID {
+		t.Fatalf("RequestID = %q, want %q", req.RequestID, wantID)
+	}
+	if rem := stop(); len(rem) != 0 {
+		t.Fatalf("remaining = %+v, want empty", rem)
+	}
+
+	// 2. When initial capability check fails transiently and later returns false, pending is cleared.
+	var capCalls int32
+	frLate := &steerableFakeRunner{
+		got: make(chan runner.SteerRequest, 2),
+		capFn: func() (runner.Capabilities, error) {
+			if capCalls == 0 {
+				capCalls++
+				return runner.Capabilities{}, errors.New("temporary cap error")
+			}
+			return runner.Capabilities{}, nil
+		},
+	}
+	ss2 := &steerSink{readyCh: make(chan struct{}, 1)}
+	tr2 := &run{runner: frLate, sink: ss2}
+	stop2 := tr2.startSteering(context.Background(), dispatch.Position{TaskID: "t", AttemptID: "a", Epoch: 1}, []pendingSteer{{RequestID: "r1", Instructions: "drop me"}})
+	time.Sleep(steerRetryInterval + 50*time.Millisecond)
+	if rem := stop2(); len(rem) != 0 {
+		t.Fatalf("expected pending steers cleared after supportsSteer returned false, got %+v", rem)
 	}
 }

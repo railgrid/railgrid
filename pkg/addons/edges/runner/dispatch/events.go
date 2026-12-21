@@ -287,7 +287,7 @@ func (s *stream) progress(event runner.Event) {
 	}
 	// The runner records tool approval decisions as ordinary progress messages.
 	// They describe control flow, not assistant-authored transcript content.
-	if permissionLifecycleMessage(event.Message) {
+	if runnerLifecycleMessage(event.Message) {
 		return
 	}
 	if ev, ok := parseSubagentEvent(event.Data); ok {
@@ -386,9 +386,9 @@ func (s *stream) progress(event runner.Event) {
 	}
 }
 
-func permissionLifecycleMessage(message string) bool {
+func runnerLifecycleMessage(message string) bool {
 	switch strings.ToLower(strings.TrimSpace(message)) {
-	case "permission granted", "permission denied":
+	case "permission granted", "permission denied", "turn steered":
 		return true
 	default:
 		return false
@@ -682,7 +682,7 @@ func toolItem(data json.RawMessage) (harnessItem, bool) {
 	switch strings.ToLower(strings.TrimSpace(rec.Item.Status)) {
 	case "completed", "success", "succeeded", "done":
 		item.Done = true
-	case "failed", "error", "aborted":
+	case "failed", "error", "aborted", "cancelled", "canceled", "stopped":
 		item.Done, item.Failed = true, true
 	}
 	if rec.Item.Type == "commandExecution" || rec.Item.Type == "command_execution" {

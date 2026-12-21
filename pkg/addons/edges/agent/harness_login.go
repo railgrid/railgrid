@@ -27,6 +27,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"k8s.io/klog/v2"
+
 	"github.com/railgrid/railgrid/pkg/addons/edges/agent/harnessplane"
 	"github.com/railgrid/railgrid/pkg/addons/edges/agent/harnessplane/acpinstall"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
@@ -91,11 +93,18 @@ func runHarnessInstall(target string, args []string) error {
 	uid, gid := 0, 0
 	checkUID, checkGID := os.Geteuid(), os.Getegid()
 	if !account.Inherited() {
+		if account.UID <= 0 || account.GID <= 0 {
+			return fmt.Errorf("refusing to install harness adapters for invalid runner account uid=%d gid=%d", account.UID, account.GID)
+		}
 		uid, gid = account.UID, account.GID
 		checkUID, checkGID = uid, gid
 	}
+	adapterRoot, err := harnessplane.ResolveAdapterStateRoot(account, edgeRoot)
+	if err != nil {
+		return err
+	}
 	opts := acpinstall.Options{
-		StateRoot:   edgeRoot,
+		StateRoot:   adapterRoot,
 		UID:         uid,
 		GID:         gid,
 		AccountHome: account.Home,
@@ -298,13 +307,20 @@ func resolveAntigravityBinary(explicit string, account harnessplane.RunAsAccount
 	if bin := detected[harnessplane.HarnessAntigravity]; bin != "" {
 		return bin
 	}
-	if resolved := harness.ResolveBinary("agy"); resolved != "agy" {
+	if resolved := harness.ResolveBinary("agy"); resolved != "agy" && accessibleForAccount(account, resolved) {
 		return resolved
 	}
-	if path, err := exec.LookPath("agy"); err == nil {
+	if path, err := exec.LookPath("agy"); err == nil && accessibleForAccount(account, path) {
 		return path
 	}
 	return ""
+}
+
+func accessibleForAccount(account harnessplane.RunAsAccount, path string) bool {
+	if !isExecutableFile(path) {
+		return false
+	}
+	return account.Inherited() || harnessplane.AccessibleBy(path, account.UID, account.GID)
 }
 
 func resolveAccountBinary(account harnessplane.RunAsAccount, name string) string {
@@ -313,15 +329,15 @@ func resolveAccountBinary(account harnessplane.RunAsAccount, name string) string
 			filepath.Join(home, ".local", "bin", name),
 			filepath.Join(home, "bin", name),
 		} {
-			if isExecutableFile(cand) {
+			if accessibleForAccount(account, cand) {
 				return cand
 			}
 		}
 	}
-	if resolved := harness.ResolveBinary(name); resolved != name && isExecutableFile(resolved) {
+	if resolved := harness.ResolveBinary(name); resolved != name && accessibleForAccount(account, resolved) {
 		return resolved
 	}
-	if path, err := exec.LookPath(name); err == nil && isExecutableFile(path) {
+	if path, err := exec.LookPath(name); err == nil && accessibleForAccount(account, path) {
 		return path
 	}
 	return ""
@@ -331,9 +347,12 @@ func resolveClaudeCLIBinary(explicit, edgeRoot string, account harnessplane.RunA
 	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
 		return harness.ResolveBinary(trimmed)
 	}
-	if acpBin := acpinstall.FindInstalled(edgeRoot, harnessplane.HarnessClaude); acpBin != "" {
+	adapterRoot, err := harnessplane.ResolveAdapterStateRoot(account, edgeRoot)
+	if err != nil {
+		klog.V(2).InfoS("skipping managed Claude ACP adapter lookup", "err", err)
+	} else if acpBin := acpinstall.FindInstalled(adapterRoot, harnessplane.HarnessClaude); acpBin != "" {
 		sibling := filepath.Join(filepath.Dir(acpBin), "claude")
-		if isExecutableFile(sibling) {
+		if accessibleForAccount(account, sibling) {
 			return sibling
 		}
 	}
@@ -344,9 +363,12 @@ func resolveCodexCLIBinary(explicit, edgeRoot string, account harnessplane.RunAs
 	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
 		return harness.ResolveBinary(trimmed)
 	}
-	if dir := acpinstall.InstallDir(edgeRoot, harnessplane.HarnessCodex); dir != "" {
+	adapterRoot, err := harnessplane.ResolveAdapterStateRoot(account, edgeRoot)
+	if err != nil {
+		klog.V(2).InfoS("skipping managed Codex ACP adapter lookup", "err", err)
+	} else if dir := acpinstall.InstallDir(adapterRoot, harnessplane.HarnessCodex); dir != "" {
 		bundled := filepath.Join(dir, "node_modules", ".bin", "codex")
-		if isExecutableFile(bundled) {
+		if accessibleForAccount(account, bundled) {
 			return bundled
 		}
 	}
@@ -369,15 +391,17 @@ func harnessLoginEnv(home string) []string {
 			continue
 		}
 		upper := strings.ToUpper(key)
-		if upper == "HOME" || strings.HasPrefix(upper, "XDG_") ||
-			strings.HasPrefix(upper, "GEMINI_") || strings.HasPrefix(upper, "GOOGLE_") ||
-			strings.HasPrefix(upper, "AGY_") || strings.HasPrefix(upper, "ANTIGRAVITY_") ||
-			strings.HasPrefix(upper, "VERTEX_") || strings.HasPrefix(upper, "ANTHROPIC_") ||
-			strings.HasPrefix(upper, "OPENAI_") || strings.HasPrefix(upper, "CLAUDE_") ||
-			strings.HasPrefix(upper, "CODEX_") || strings.HasPrefix(upper, "RAILGRID_") {
-			continue
+		switch upper {
+		case "PATH", "TERM", "COLORTERM", "LANG", "DISPLAY", "BROWSER",
+			"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+			"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+			"TMPDIR":
+			env = append(env, item)
+		default:
+			if strings.HasPrefix(upper, "LC_") {
+				env = append(env, item)
+			}
 		}
-		env = append(env, item)
 	}
 	return append(env,
 		"HOME="+home,

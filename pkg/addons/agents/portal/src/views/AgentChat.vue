@@ -1669,10 +1669,8 @@ const composerOwnerKey = computed(() => JSON.stringify([props.api.cluster, userK
 const currentDraftKey = computed(() => draftKey(props.api.cluster, userKey.value, props.name, sessionID.value || props.draftScopeSuffix || ''))
 let draftLoading = false
 let skipNextDraftKeyLoad = false
+let sendingDraftKey = ''
 watch(currentDraftKey, key => {
-  // A send in flight keeps what it is sending: the new session it created
-  // has no draft of its own yet.
-  if (sending.value) return
   if (skipNextDraftKeyLoad) {
     skipNextDraftKeyLoad = false
     return
@@ -1685,7 +1683,7 @@ watch(currentDraftKey, key => {
   draftLoading = false
 }, { immediate: true })
 watch([draft, contentParts], () => {
-  if (draftLoading || sending.value) return
+  if (draftLoading || (sending.value && currentDraftKey.value === sendingDraftKey)) return
   writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
 }, { deep: true })
 
@@ -1800,7 +1798,7 @@ const skillInputCapabilities = computed(() =>
   skillCatalogAgent.value === props.name ? skillCatalog.value?.inputCapabilities : undefined,
 )
 const skillsAvailable = computed(() =>
-  !harnessBacked.value && skillInputCapabilities.value?.skills !== false,
+  skillInputCapabilities.value?.skills !== false,
 )
 const skillsUnavailableReason = computed(() =>
   (!skillsAvailable.value ? skillInputCapabilities.value?.reason : '') || '',
@@ -1871,11 +1869,11 @@ const selectedComposerSkills = computed<AgentKitSkill[]>(() => {
   })
 })
 
-watch([() => props.name, skillCatalogAgent, skillCatalog, skillsAvailable, harnessBacked, contentParts], () => {
+watch([() => props.name, skillCatalogAgent, skillCatalog, skillsAvailable, contentParts], () => {
   if (draftLoading || sending.value) return
   const ids = draftSkillIDs(contentParts.value)
   if (!ids.length) return
-  if (harnessBacked.value || skillInputCapabilities.value?.skills === false) {
+  if (skillInputCapabilities.value?.skills === false) {
     contentParts.value = contentParts.value.filter(part => part.type !== 'skill')
     toast('info', skillsUnavailableReason.value || 'Selected skills were removed because this agent does not support inline skill selection.')
     return
@@ -2015,6 +2013,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
   const owner = composerOwnerKey.value
   const draftAtSend = currentDraftKey.value
   const requestComposer = composer.value
+  sendingDraftKey = draftAtSend
   sending.value = true
   handoffSending.value = isHandoff
   if (!isHandoff) draft.value = ''
@@ -2085,7 +2084,10 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
         createdBy: created.createdBy,
       })
       // Follow the new session before the turn starts, so nothing is missed.
+      // Preserve any follow-up text typed while createSessionForDraft was in flight.
+      skipNextDraftKeyLoad = true
       sessionID.value = session
+      sendingDraftKey = currentDraftKey.value
       openSession(session, { fresh: true })
       firstSelection = false
       if (!props.sideQuestion) {
@@ -2167,11 +2169,16 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       ? 'The agent is already working in this chat. Your message is back in the composer.'
       : `Could not send: ${(error as Error).message}`)
   } finally {
+    sendingDraftKey = ''
     sending.value = false
     handoffSending.value = false
-    // The new session's draft key now holds what is left in the composer.
-    if (sessionID.value) writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
-    focusComposer()
+    const stillHere = authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession })
+      && props.name === name
+      && (!session ? currentDraftKey.value === draftAtSend : sessionID.value === session)
+    if (stillHere && sessionID.value) {
+      writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
+    }
+    if (stillHere) focusComposer()
   }
 }
 
@@ -2182,19 +2189,21 @@ function send(): Promise<void> {
 async function steer(content: string): Promise<void> {
   if (steerUnsupported.value) return
   const authority = captureAuthority()
+  const name = props.name
   const session = sessionID.value
   const draftAtSend = currentDraftKey.value
   const prevDraft = draft.value
   const prevParts = contentParts.value
+  sendingDraftKey = draftAtSend
   sending.value = true
   draft.value = ''
   contentParts.value = []
   try {
-    const item = await authority.api.steer(props.name, { sessionID: session, content, turnID: turn.value?.id, clientRequestID: newRequestID() })
-    if (!authorityIsCurrent(authority) || sessionID.value !== session) return
-    if (!draft.value && !contentParts.value.length) {
+    const item = await authority.api.steer(name, { sessionID: session, content, turnID: turn.value?.id, clientRequestID: newRequestID() })
+    if (currentDraftKey.value !== draftAtSend || (!draft.value && !contentParts.value.length)) {
       writeChatDraft(draftAtSend, { content: '', contentParts: [] })
     }
+    if (!authorityIsCurrent(authority) || props.name !== name || sessionID.value !== session) return
     if (chat.value && item) {
       applyItems(chat.value, [item])
       chatVersion.value++
@@ -2202,7 +2211,7 @@ async function steer(content: string): Promise<void> {
     atBottom.value = true
     scrollToBottom()
   } catch (error) {
-    if (!authorityIsCurrent(authority) || sessionID.value !== session) return
+    if (!authorityIsCurrent(authority) || props.name !== name || sessionID.value !== session) return
     if (!draft.value && !contentParts.value.length) {
       draft.value = prevDraft
       contentParts.value = prevParts
@@ -2213,8 +2222,9 @@ async function steer(content: string): Promise<void> {
     }
     toast('error', `Could not send: ${(error as Error).message}`)
   } finally {
+    sendingDraftKey = ''
     sending.value = false
-    if (sessionID.value === session) {
+    if (authorityIsCurrent(authority) && props.name === name && sessionID.value === session && currentDraftKey.value === draftAtSend) {
       writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
     }
   }

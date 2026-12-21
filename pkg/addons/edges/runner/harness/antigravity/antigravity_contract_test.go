@@ -730,7 +730,7 @@ func TestRunPermissionsClarificationMCPResumeAndCancel(t *testing.T) {
 	})
 
 	t.Run("elicitation maps to clarification needs_input", func(t *testing.T) {
-		bin, _ := fakeAgyBinary(t, "elicitation")
+		bin, stateDir := fakeAgyBinary(t, "elicitation")
 		res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
 			AttemptID:    "e1",
 			Workdir:      t.TempDir(),
@@ -742,6 +742,10 @@ func TestRunPermissionsClarificationMCPResumeAndCancel(t *testing.T) {
 		}
 		if res.Phase != "needs_input" || res.Clarification == nil || !strings.Contains(res.Clarification.Text, "Which target environment") {
 			t.Fatalf("res = %+v", res)
+		}
+		rawReqs, _ := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+		if !strings.Contains(string(rawReqs), `"elicitation":{"form":{}}`) {
+			t.Fatalf("expected initialize to advertise elicitation.form, requests = %s", rawReqs)
 		}
 	})
 
@@ -2102,5 +2106,14 @@ func TestAntigravityMCPPolicyAutoApproveAndDeny(t *testing.T) {
 	}
 	if called != 1 {
 		t.Fatalf("expected MCPPolicy to auto-approve self-gated rg and prompt once for non-self-gated other, called=%d", called)
+	}
+}
+
+func TestIsAuthOutputIgnoresCertificateAuthorityErrors(t *testing.T) {
+	if acp.IsAuthOutput([]byte("x509: certificate signed by unknown authority")) {
+		t.Fatal("certificate authority error must not be treated as login required")
+	}
+	if !acp.IsAuthOutput([]byte("unauthenticated: please sign in")) {
+		t.Fatal("expected real unauthenticated error to match isAuthOutput")
 	}
 }

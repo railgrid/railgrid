@@ -375,11 +375,6 @@ func handleManageSubagents(s *acp.RunState, id, status string, rawInput json.Raw
 	return nil
 }
 
-func isAuthOutput(out []byte) bool {
-	msg := strings.ToLower(string(out))
-	return strings.Contains(msg, "auth") || strings.Contains(msg, "sign in") || strings.Contains(msg, "login")
-}
-
 func normalizeToolToken(name string) string {
 	trimmed := strings.TrimSpace(name)
 	trimmed = strings.TrimPrefix(trimmed, "Run ")

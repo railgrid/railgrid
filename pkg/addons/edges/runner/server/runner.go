@@ -1359,7 +1359,7 @@ func (r *Runner) handleHarnessEvent(attemptID string, event harness.Event) error
 	}
 	switch protocolType {
 	case runner.EventStarted, runner.EventProgress, runner.EventCheckpoint:
-		if attempt.Receipt.Phase != runner.PhaseCancelling && attempt.Receipt.Permission == nil {
+		if attempt.Receipt.Phase != runner.PhaseCancelling && attempt.Receipt.Phase != runner.PhaseNeedsInput && attempt.Receipt.Permission == nil && attempt.Receipt.Clarification == nil {
 			attempt.Receipt.Phase = runner.PhaseRunning
 		}
 	case runner.EventNeedsInput:

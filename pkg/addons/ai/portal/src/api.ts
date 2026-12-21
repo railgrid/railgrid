@@ -422,6 +422,18 @@ export const api = {
   async updateProvider(current: ModelProvider, change: { authMode?: ProviderAuthMode; baseURL?: string; secretKey?: string; credential?: string }): Promise<void> {
     if (isHarness(current.type) && change.authMode === 'host') {
       await kube().patch<Raw>(PROVIDERS, current.name, { spec: { baseURL: null, authMode: 'host', secretRef: null } })
+      if (current.secretName) {
+        try {
+          const existing = await kube().get<Raw>(SECRETS, current.secretName, { namespace: SECRET_NAMESPACE })
+          const owners = existing?.metadata?.ownerReferences ?? []
+          const owned = owners.some(o => o.kind === 'ModelProvider' && o.name === current.name)
+          if (owned) {
+            await kube().delete(SECRETS, current.secretName, { namespace: SECRET_NAMESPACE })
+          }
+        } catch {
+          // Secret cleanup is best-effort after the provider is already switched to host auth.
+        }
+      }
       return
     }
     const secretName = current.secretName || `${current.name}-key`

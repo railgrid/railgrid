@@ -132,21 +132,29 @@ func MarshalSubagentEvent(ev SubagentEvent, maxBytes int) ([]byte, error) {
 	return data, nil
 }
 
-func trimSubagentField(s string, maxBytes int) string {
+// TruncateUTF8 trims s to at most maxBytes on a UTF-8 rune boundary,
+// appending suffix when truncation occurs and maxBytes > len(suffix).
+func TruncateUTF8(s string, maxBytes int, suffix string) string {
+	if maxBytes <= 0 {
+		return ""
+	}
 	if len(s) <= maxBytes {
 		return s
 	}
-	const suffix = "…[truncated]"
-	if maxBytes <= len(suffix) {
-		cut := maxBytes
+	if suffix != "" && maxBytes > len(suffix) {
+		cut := maxBytes - len(suffix)
 		for cut > 0 && !utf8.RuneStart(s[cut]) {
 			cut--
 		}
-		return s[:cut]
+		return s[:cut] + suffix
 	}
 	cut := maxBytes
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut] + suffix
+	return s[:cut]
+}
+
+func trimSubagentField(s string, maxBytes int) string {
+	return TruncateUTF8(s, maxBytes, "…[truncated]")
 }

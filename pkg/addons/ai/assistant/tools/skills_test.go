@@ -392,3 +392,82 @@ func TestSkillShortlistOrder(t *testing.T) {
 		t.Errorf("shortlist = %v\nwant        %s", got, want)
 	}
 }
+
+func TestSkillsWithoutTools(t *testing.T) {
+	ctx := context.Background()
+	reader := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithObjects(
+		skillObject("deploy", "---\nname: deploy\ndescription: Deploy safely.\ntags: [ops]\n---\nDeploy body.\n",
+			aiv1alpha1.SkillResource{Name: "checklist.md", Content: "check-1"}),
+		skillObject("review", "---\nname: review\ndescription: Review changes.\ntags: [ops]\n---\nReview body.\n"),
+		skillObject("extra", "---\nname: extra\ndescription: Tag match only.\ntags: [ops]\n---\nExtra body.\n"),
+	).Build()
+
+	// With pinned/selected skills: inline instructions only, no tools or tool hints.
+	set, err := Skills{
+		Reader:       reader,
+		Pinned:       []string{"deploy"},
+		Selected:     []string{"workspace:review"},
+		Tags:         []string{"ops"},
+		WithoutTools: true,
+	}.Open(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if len(set.Tools) != 0 {
+		t.Fatalf("expected 0 tools with WithoutTools, got %+v", set.Tools)
+	}
+	if len(set.Instructions) != 1 {
+		t.Fatalf("expected 1 instruction block, got %d", len(set.Instructions))
+	}
+	instr := set.Instructions[0]
+	for _, want := range []string{
+		`<pinned_skill id="workspace:deploy" name="deploy" scope="workspace">`,
+		"Deploy body.",
+		`<selected_skill id="workspace:review" name="review" scope="workspace">`,
+		"Review body.",
+	} {
+		if !strings.Contains(instr, want) {
+			t.Errorf("instructions missing %q:\n%s", want, instr)
+		}
+	}
+	for _, forbid := range []string{"skills_search", "skills_read", "extra"} {
+		if strings.Contains(instr, forbid) {
+			t.Errorf("instructions should not contain %q:\n%s", forbid, instr)
+		}
+	}
+
+	// Without pinned/selected skills: return empty Set even with catalog skills and matching tags.
+	empty, err := Skills{
+		Reader:       reader,
+		Tags:         []string{"ops"},
+		WithoutTools: true,
+	}.Open(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatalf("Open empty: %v", err)
+	}
+	if len(empty.Tools) != 0 || len(empty.Instructions) != 0 {
+		t.Fatalf("expected empty Set with WithoutTools and no pinned/selected skills, got %+v", empty)
+	}
+
+	// Catalog error with WithoutTools omits skills_search guidance.
+	brokenReader := failingListReader{Reader: reader}
+	degraded, err := Skills{
+		Reader:       brokenReader,
+		Pinned:       []string{"deploy"},
+		WithoutTools: true,
+	}.Open(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatalf("Open degraded: %v", err)
+	}
+	if strings.Contains(strings.Join(degraded.Instructions, "\n"), "skills_search") {
+		t.Fatalf("degraded WithoutTools instructions should not mention skills_search: %v", degraded.Instructions)
+	}
+}
+
+type failingListReader struct {
+	client.Reader
+}
+
+func (failingListReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return errors.New("catalog unavailable")
+}

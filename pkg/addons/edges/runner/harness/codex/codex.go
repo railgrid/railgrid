@@ -239,7 +239,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		return info, fmt.Errorf("probing Codex ACP handshake: %w", acp.WithStderr(err, procHandle.Stderr))
 	}
 
-	models := a.probeModelsFromConn(ctx, procHandle.Conn, probeHome)
+	models, _ := a.probeModelsFromConn(ctx, procHandle.Conn, probeHome)
 	info.Models = harness.CloneModels(models)
 
 	if a.cfg.AllowHostAuth {
@@ -368,8 +368,14 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil); err != nil {
 		return nil, err
 	}
-	models := a.probeModelsFromConn(ctx, procHandle.Conn, probeHome)
-	if ctx.Err() == nil && len(models) > 0 {
+	models, err := a.probeModelsFromConn(ctx, procHandle.Conn, probeHome)
+	if err != nil {
+		return nil, err
+	}
+	if len(models) == 0 {
+		return nil, errors.New("codex session/options returned no models")
+	}
+	if ctx.Err() == nil {
 		a.hostAuthMu.Lock()
 		if hostAuthFileSignature(a.cfg.Home) == sig {
 			a.hostAuthCacheModels = harness.CloneModels(models)
@@ -392,12 +398,12 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn) (string, bo
 	return "", false
 }
 
-func (a *Adapter) probeModelsFromConn(ctx context.Context, conn *acp.Conn, cwd string) []harness.Model {
+func (a *Adapter) probeModelsFromConn(ctx context.Context, conn *acp.Conn, cwd string) ([]harness.Model, error) {
 	raw, err := acp.ProbeSessionOptions(ctx, conn, cwd, nil)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return parseCodexModels(raw)
+	return parseCodexModels(raw), nil
 }
 
 // Run executes one ACP turn via `codex-acp`.
@@ -527,7 +533,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 
 	procHandle, err := a.startServer(ctx, launch.Workdir, env, launch.RegisterProcessScope)
 	if err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && !errors.Is(err, harness.ErrProcessCleanupUnconfirmed) {
 			return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
 		}
 		return result, err
@@ -546,6 +552,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}
 	}()
 
+	expandedSecrets := acp.ExpandSecrets(secrets)
 	state := &acp.RunState{
 		ShortName:    "codex",
 		DisplayName:  "Codex",
@@ -559,6 +566,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		Ctx:          ctx,
 		Conn:         procHandle.Conn,
 		HostAuth:     launch.Credential.Kind == harness.CredentialCodexHost,
+		Secrets:      expandedSecrets,
 	}
 
 	initResp, callErr := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), state.Handle)
@@ -566,7 +574,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		if ctx.Err() != nil {
 			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
 		}
-		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
 		return state.ErrorResult(detailed), detailed
 	}
 	caps := acp.ParseCapabilities(initResp.Result)
@@ -589,7 +597,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		if launch.SessionID != "" && acp.IsMissingSessionError(callErr) {
 			return state.MissingSessionResult(callErr), nil
 		}
-		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
 		return state.ErrorResult(detailed), detailed
 	}
 
@@ -631,7 +639,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		if configID == "mode" && acp.IsRPCMethodNotFound(callErr) {
 			return nil, harness.Result{}, false, nil
 		}
-		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
 		return nil, state.ErrorResult(detailed), true, detailed
 	}
 
@@ -693,7 +701,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		if acp.IsAuthRPCError(callErr) {
 			return state.AuthResult(callErr), nil
 		}
-		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
 		return state.ErrorResult(detailed), detailed
 	}
 
@@ -975,6 +983,7 @@ func (a *Adapter) baseEnv(home, logDir string) []string {
 		"NO_BROWSER=1",
 		"CODEX_ACP_PROMPT_SUGGESTIONS=false",
 		"CODEX_ACP_APP_SERVER_CRASH_LIMIT=0",
+		`CODEX_CONFIG={"features":{"apps":false,"plugins":false,"hooks":false},"suppress_unstable_features_warning":true}`,
 	)
 	if strings.TrimSpace(a.cfg.CLIBinary) != "" {
 		env = append(env, "CODEX_PATH="+a.cfg.CLIBinary)

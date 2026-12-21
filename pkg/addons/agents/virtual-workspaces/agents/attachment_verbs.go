@@ -213,9 +213,10 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request, scope 
 func capabilitiesOf(ctx context.Context, cli client.Client, agent *agentsv1alpha1.Agent) *inputCapabilities {
 	if agent.Spec.Runtime.Type == agentsv1alpha1.RuntimeHarness {
 		return &inputCapabilities{
+			Skills:    true,
 			Resources: true,
 			Steer:     harnessSupportsSteer(ctx, cli, agent),
-			Reason:    "A harness agent cannot receive files or skill packages yet.",
+			Reason:    "A harness agent cannot receive files yet.",
 		}
 	}
 	return &inputCapabilities{Attachments: true, Skills: true, Resources: true, Steer: true}

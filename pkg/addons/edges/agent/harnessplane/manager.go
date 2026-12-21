@@ -181,8 +181,11 @@ func NewManager(hub dynamic.Interface, opts Options) (*Manager, error) {
 	}
 	if opts.Detect == nil {
 		account := opts.Account
-		stateRoot := opts.StateRoot
-		opts.Detect = func() (Detection, Blocked) { return DetectInStateRoot(account, stateRoot) }
+		adapterRoot, adapterRootErr := ResolveAdapterStateRoot(account, opts.StateRoot)
+		if adapterRootErr != nil {
+			klog.ErrorS(adapterRootErr, "refusing managed ACP adapter root; managed adapter detection and auto-install disabled", "stateRoot", opts.StateRoot)
+		}
+		opts.Detect = func() (Detection, Blocked) { return DetectInStateRoot(account, adapterRoot) }
 		if opts.EnsureACP == nil {
 			uid, gid := account.chown()
 			checkUID, checkGID := uid, gid
@@ -190,8 +193,11 @@ func NewManager(hub dynamic.Interface, opts Options) (*Manager, error) {
 				checkUID, checkGID = os.Geteuid(), os.Getegid()
 			}
 			opts.EnsureACP = func(ctx context.Context, name string) (string, error) {
+				if adapterRootErr != nil {
+					return "", adapterRootErr
+				}
 				return acpinstall.Ensure(ctx, acpinstall.Options{
-					StateRoot:   stateRoot,
+					StateRoot:   adapterRoot,
 					UID:         uid,
 					GID:         gid,
 					AccountHome: account.Home,
@@ -440,6 +446,13 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 					if binary != "" && filepath.Base(binary) == acpinstall.BinaryName(name) {
 						logger.Error(err, "managed ACP install failed; keeping accessible preinstalled adapter", "harness", name, "binary", binary)
 					} else {
+						if c, ok := children[name]; ok {
+							stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+							if stopErr := c.stop(stopCtx); stopErr != nil {
+								logger.Error(stopErr, "stopping a runner after ACP install failure", "harness", name)
+							}
+							cancel()
+						}
 						errs = append(errs, fmt.Errorf("harness %s: %w", name, err))
 						reasons[name] = []string{err.Error()}
 						continue

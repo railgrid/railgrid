@@ -174,5 +174,51 @@ func TestGenerativeUITools(t *testing.T) {
 		if readMeta["id"] != "checkout" || readMeta["title"] != "Checkout Flow" || readMeta["placement"] != "workbench" || readMeta["summary"] != "Payment mock" {
 			t.Fatalf("expected read_ui metadata preserved, got %+v", readMeta)
 		}
+
+		// Nested MCP envelope (Codex) redacts arguments.html while preserving envelope metadata.
+		nestedJSON := `{"server":"platform","tool":"render_ui","arguments":{"id":"demo","title":"Demo","html":"<div>secret</div>"}}`
+		redactedNested := RedactRenderUIArguments(nestedJSON)
+		if strings.Contains(redactedNested, "<div>secret</div>") {
+			t.Fatalf("expected nested MCP html redacted, got %s", redactedNested)
+		}
+		var nestedParsed struct {
+			Server    string            `json:"server"`
+			Tool      string            `json:"tool"`
+			Arguments map[string]string `json:"arguments"`
+		}
+		if err := json.Unmarshal([]byte(redactedNested), &nestedParsed); err != nil {
+			t.Fatalf("unmarshal nested redacted args: %v", err)
+		}
+		if nestedParsed.Server != "platform" || nestedParsed.Tool != "render_ui" || nestedParsed.Arguments["id"] != "demo" || nestedParsed.Arguments["title"] != "Demo" {
+			t.Fatalf("expected nested MCP metadata preserved, got %+v", nestedParsed)
+		}
+
+		// Stringified JSON inside nested arguments must also redact HTML while preserving metadata.
+		stringifiedNested := `{"server":"platform","tool":"render_ui","arguments":"{\"id\":\"str\",\"title\":\"Str\",\"html\":\"<div>secret-str</div>\"}"}`
+		redactedStringified := RedactRenderUIArguments(stringifiedNested)
+		if strings.Contains(redactedStringified, "secret-str") {
+			t.Fatalf("expected stringified nested arguments.html redacted, got %s", redactedStringified)
+		}
+		if !strings.Contains(redactedStringified, `"id":"str"`) && !strings.Contains(redactedStringified, `\"id\":\"str\"`) {
+			t.Fatalf("expected metadata preserved in stringified nested arguments, got %s", redactedStringified)
+		}
+
+		// Uppercase HTML key bypass.
+		upperHTML := `{"id":"u","title":"Upper","HTML":"<div>secret-upper</div>"}`
+		if got := RedactRenderUIArguments(upperHTML); strings.Contains(got, "secret-upper") {
+			t.Fatalf("expected uppercase HTML key redacted, got %s", got)
+		}
+
+		// Double-nested arguments map bypass.
+		doubleNested := `{"arguments":{"arguments":{"id":"dn","html":"<div>secret-dn</div>"}}}`
+		if got := RedactRenderUIArguments(doubleNested); strings.Contains(got, "secret-dn") {
+			t.Fatalf("expected double-nested arguments.arguments.html redacted, got %s", got)
+		}
+
+		// Small escaped double-encoded JSON string bypass.
+		smallEscaped := `"{\"id\":\"esc\",\"html\":\"<div>secret-esc</div>\"}"`
+		if got := RedactRenderUIArguments(smallEscaped); strings.Contains(got, "secret-esc") {
+			t.Fatalf("expected small escaped html JSON redacted, got %s", got)
+		}
 	})
 }

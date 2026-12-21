@@ -351,13 +351,8 @@ func permissionBlocker(request harness.PermissionRequest) string {
 func boundedPermissionRequest(request harness.PermissionRequest) harness.PermissionRequest {
 	request.ID = strings.TrimSpace(request.ID)
 	request.Tool = strings.TrimSpace(request.Tool)
-	if len(request.Input) > harness.MaxPermissionInputBytes {
-		cut := harness.MaxPermissionInputBytes
-		for cut > 0 && !utf8.RuneStart(request.Input[cut]) {
-			cut--
-		}
-		request.Input = request.Input[:cut]
-	}
+	request.Tool = strings.TrimSpace(harness.TruncateUTF8(request.Tool, maxIdentifierBytes, ""))
+	request.Input = harness.TruncateUTF8(request.Input, harness.MaxPermissionInputBytes, "")
 	return request
 }
 

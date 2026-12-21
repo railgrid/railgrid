@@ -18,11 +18,13 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,7 +35,9 @@ import (
 	storememory "github.com/railgrid/railgrid/pkg/addons/agents/store/memory"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	harnessruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
 	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
@@ -141,10 +145,18 @@ func TestAHarnessTurnReachesItsWorkspacesTools(t *testing.T) {
 	for _, tool := range set.Tools {
 		byName[tool.Name] = tool
 	}
-	for _, want := range []string{"shop__list_orders", "shop__create_order", skills.SearchToolName, skills.ReadToolName} {
+	for _, want := range []string{"shop__list_orders", "shop__create_order", skills.SearchToolName, skills.ReadToolName, tools.RenderUIName, tools.ReadUIName} {
 		if _, ok := byName[want]; !ok {
 			t.Fatalf("tools = %v, want %s among them", toolNames(set.Tools), want)
 		}
+	}
+	for _, auto := range []string{tools.RenderUIName, tools.ReadUIName} {
+		if v, _ := approver.Approve(ctx, tools.Call{}, byName[auto]); v != tools.Allow {
+			t.Errorf("%s under ask: %s, want Allow", auto, v)
+		}
+	}
+	if v, _ := Approver(agentsv1alpha1.AutonomySuggest, []string{"*"}).Approve(ctx, tools.Call{}, byName[tools.RenderUIName]); v != tools.Allow {
+		t.Errorf("render_ui under suggest: %s, want Allow", v)
 	}
 	if byName["shop__list_orders"].Effect != assistant.ToolRead || byName["shop__create_order"].Effect != assistant.ToolWrite {
 		t.Errorf("effects: list %q create %q", byName["shop__list_orders"].Effect, byName["shop__create_order"].Effect)
@@ -170,6 +182,181 @@ func TestAHarnessTurnReachesItsWorkspacesTools(t *testing.T) {
 	}
 	if _, _, err := adapter.HarnessWorkspaceTools(ctx, scope, turn); !errors.Is(err, ErrNoHarnessWorkspace) {
 		t.Errorf("with workspacePermissions None: %v", err)
+	}
+}
+
+func TestHarnessPlanInjectsSelectedAndPinnedSkills(t *testing.T) {
+	ctx := context.Background()
+	const cluster = "ws1"
+	var called []string
+	kcp := workspaceWithOneAddon(t, cluster, &called)
+
+	pinned := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "house-style"},
+		Spec:       aiv1alpha1.SkillSpec{Document: "---\nname: house-style\ndescription: Team writing style.\n---\nPinned style guidance.\n"},
+	}
+	selected := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "deploy"},
+		Spec: aiv1alpha1.SkillSpec{
+			Document:  "---\nname: deploy\ndescription: Ship safely.\n---\nAlways run smoke tests before deploy.\n",
+			Resources: []aiv1alpha1.SkillResource{{Name: "checklist.md", Content: "check-1"}},
+		},
+	}
+	tagged := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "runbook"},
+		Spec:       aiv1alpha1.SkillSpec{Document: "---\nname: runbook\ndescription: Ops runbook.\ntags: [ops]\n---\nRunbook body.\n"},
+	}
+	agent := harnessAgent("coder")
+	agent.Spec.Skills = []agentsv1alpha1.LocalObjectReference{{Name: "house-style"}}
+	c := fakes.Client(agent, pinned, selected, tagged)
+	adapter, err := New(Options{
+		Hooks:          &Hooks{Clusters: fakes.Manager{C: c}, Identities: allowAllIdentities{}, Store: storememory.New()},
+		Store:          assistantmemory.New(),
+		KCP:            &rest.Config{Host: kcp.URL + "/clusters/root"},
+		HubExternalURL: "https://hub.example.test",
+		Runtimes:       map[string]runtime.Runtime{harnessruntime.Name: modelruntime.New(modelruntime.Options{})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(adapter.Close)
+
+	scope := assistant.Scope{Cluster: cluster, OwnerKind: OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+	tc := assistantengine.TurnContext{
+		Session: assistant.Session{Scope: scope, ID: "s1"},
+		Turn:    assistant.Turn{ID: "t1", Cluster: cluster, SessionID: "s1", Trigger: "chat", Actor: "alice"},
+		Input:   assistant.Item{Data: json.RawMessage(`{"skills":["workspace:deploy"],"skillTags":["ops"]}`)},
+	}
+	tp := &TurnPlan{
+		Agent:     agent,
+		Runtime:   agentsv1alpha1.RuntimeHarness,
+		Harness:   agent.Spec.Runtime.Harness,
+		Model:     "claude-sonnet",
+		Skills:    []string{"house-style"},
+		Workspace: c,
+		Token:     func(context.Context) (string, time.Time, error) { return "token", time.Now().Add(time.Hour), nil },
+	}
+
+	// 1. With Workspace MCP: pinned, selected, resource/tool hints, and tag shortlist are injected.
+	plan, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, tp, tc)
+	if err != nil {
+		t.Fatalf("harnessPlan (with MCP): %v", err)
+	}
+	joined := strings.Join(plan.System, "\n\n")
+	for _, want := range []string{
+		`<pinned_skill id="workspace:house-style" name="house-style" scope="workspace">`,
+		"Pinned style guidance.",
+		`<selected_skill id="workspace:deploy" name="deploy" scope="workspace">`,
+		"Always run smoke tests before deploy.",
+		skills.SearchToolName,
+		skills.ReadToolName,
+		"workspace:runbook",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("with MCP, plan.System missing %q:\n%s", want, joined)
+		}
+	}
+
+	// 2. With WorkspaceAccessNone (no Workspace MCP): pinned/selected bodies still inline, no tool hints or shortlist.
+	agentNoWS := agent.DeepCopy()
+	agentNoWS.Spec.WorkspacePermissions = agentsv1alpha1.WorkspaceAccessNone
+	tpNoWS := *tp
+	tpNoWS.Agent = agentNoWS
+	planNoWS, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, &tpNoWS, tc)
+	if err != nil {
+		t.Fatalf("harnessPlan (no MCP): %v", err)
+	}
+	joinedNoWS := strings.Join(planNoWS.System, "\n\n")
+	for _, want := range []string{
+		`<pinned_skill id="workspace:house-style" name="house-style" scope="workspace">`,
+		"Pinned style guidance.",
+		`<selected_skill id="workspace:deploy" name="deploy" scope="workspace">`,
+		"Always run smoke tests before deploy.",
+	} {
+		if !strings.Contains(joinedNoWS, want) {
+			t.Errorf("no MCP, plan.System missing %q:\n%s", want, joinedNoWS)
+		}
+	}
+	for _, forbid := range []string{skills.SearchToolName, skills.ReadToolName, "workspace:runbook"} {
+		if strings.Contains(joinedNoWS, forbid) {
+			t.Errorf("no MCP, plan.System should not contain %q:\n%s", forbid, joinedNoWS)
+		}
+	}
+
+	// 3. With WorkspaceAccessNone and no pinned/selected skills: no bare skills preamble injected.
+	tpNoSkills := tpNoWS
+	tpNoSkills.Skills = nil
+	tcNoSkills := tc
+	tcNoSkills.Input = assistant.Item{Data: json.RawMessage(`{"skillTags":["ops"]}`)}
+	planNoSkills, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, &tpNoSkills, tcNoSkills)
+	if err != nil {
+		t.Fatalf("harnessPlan (no MCP, no skills): %v", err)
+	}
+	joinedNoSkills := strings.Join(planNoSkills.System, "\n\n")
+	if strings.Contains(joinedNoSkills, "Skills are guidance") || strings.Contains(joinedNoSkills, skills.SearchToolName) {
+		t.Errorf("no MCP & no pinned/selected skills should not inject skills preamble:\n%s", joinedNoSkills)
+	}
+}
+
+func TestHarnessWorkspaceNonChatOmitsUIAndSkillsInstructionsNotDuplicated(t *testing.T) {
+	ctx := context.Background()
+	const cluster = "ws1"
+	var called []string
+	kcp := workspaceWithOneAddon(t, cluster, &called)
+
+	agent := harnessAgent("coder")
+	agent.Spec.Skills = []agentsv1alpha1.LocalObjectReference{{Name: "house-style"}}
+	skill := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "house-style"},
+		Spec:       aiv1alpha1.SkillSpec{Document: "---\nname: house-style\ndescription: Style guide.\n---\nUNIQUE_PINNED_SKILL_SENTINEL\n"},
+	}
+	c := fakes.Client(agent, skill)
+	turns := assistantmemory.New()
+	adapter, err := New(Options{
+		Hooks:          &Hooks{Clusters: fakes.Manager{C: c}, Identities: allowAllIdentities{}, Store: storememory.New()},
+		Store:          turns,
+		KCP:            &rest.Config{Host: kcp.URL + "/clusters/root"},
+		HubExternalURL: "https://hub.example.test",
+		Runtimes:       map[string]runtime.Runtime{harnessruntime.Name: modelruntime.New(modelruntime.Options{})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(adapter.Close)
+	scope := assistant.Scope{Cluster: cluster, OwnerKind: OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+	session, err := turns.CreateSession(ctx, assistant.Session{Scope: scope, ID: "s-nonchat", CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonChatTurn := assistant.Turn{ID: "t-cron", Cluster: cluster, SessionID: session.ID, Trigger: "schedule", Status: assistant.TurnRunning, Actor: "alice"}
+
+	set, _, err := adapter.HarnessWorkspaceTools(ctx, scope, nonChatTurn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = set.Close() })
+	for _, tool := range set.Tools {
+		if tool.Name == tools.RenderUIName || tool.Name == tools.ReadUIName {
+			t.Fatalf("non-chat trigger should omit %s, got tools=%v", tool.Name, toolNames(set.Tools))
+		}
+	}
+	if strings.Contains(strings.Join(set.Instructions, "\n"), "UNIQUE_PINNED_SKILL_SENTINEL") {
+		t.Fatalf("MCP instructions should not duplicate agentSkillsSource instructions: %v", set.Instructions)
+	}
+	if strings.Contains(harnessWorkspacePrompt(false), "render_ui") {
+		t.Fatalf("harnessWorkspacePrompt(false) should not mention render_ui")
+	}
+	if !strings.Contains(harnessWorkspacePrompt(true), "render_ui") {
+		t.Fatalf("harnessWorkspacePrompt(true) should mention render_ui")
+	}
+
+	// AddonSkillsForAgent returns nil, nil for RuntimeHarness + WorkspaceAccessNone.
+	agentNoWS := agent.DeepCopy()
+	agentNoWS.Spec.WorkspacePermissions = agentsv1alpha1.WorkspaceAccessNone
+	agentNoWS.Status.ServiceAccount = &agentsv1alpha1.ServiceAccountReference{Name: "agent-sa"}
+	srcs, err := adapter.AddonSkillsForAgent(ctx, cluster, agentNoWS, nil)
+	if err != nil || srcs != nil {
+		t.Fatalf("AddonSkillsForAgent(harness, None) = (%v, %v), want (nil, nil)", srcs, err)
 	}
 }
 

@@ -277,9 +277,20 @@ func (o SelfConfigOptions) admit(r *http.Request, kept *gateways) (*gateway, fun
 
 // server is the MCP server of one admitted request.
 func (g *gateway) server() *mcp.Server {
+	hasUI := false
+	for _, t := range g.tools.set.Tools {
+		if t.Name == tools.RenderUIName || t.Name == tools.ReadUIName {
+			hasUI = true
+			break
+		}
+	}
+	toolsDesc := "The tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, and skills_search and skills_read (which find and load the workspace's skills). "
+	if hasUI {
+		toolsDesc = "The tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, skills_search and skills_read (which find and load the workspace's skills), and render_ui and read_ui (which render and inspect interactive HTML widgets and prototype mocks in Railgrid). "
+	}
 	instructions := []string{
-		"The railgrid workspace this agent belongs to. The tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, " +
-			"and skills_search and skills_read, which find and load the workspace's skills. They act as this agent, with what its identity is allowed.",
+		"The railgrid workspace this agent belongs to. " + toolsDesc +
+			"They act as this agent, with what its identity is allowed.",
 	}
 	instructions = append(instructions, g.tools.set.Instructions...)
 	srv := mcp.NewServer(&mcp.Implementation{Name: "railgrid-workspace", Title: "railgrid workspace", Version: "0.1.0"},
@@ -326,7 +337,8 @@ func (g *gateway) call(ctx context.Context, tool tools.Tool, args json.RawMessag
 		}
 		return textResult(fmt.Sprintf("%s was not run: %s.", tool.Name, reason), true)
 	}
-	out, err := tool.Exec(tools.WithCall(ctx, call), args)
+	receipts := tools.NewReceipts()
+	out, err := tool.Exec(tools.WithReceipts(tools.WithCall(ctx, call), receipts), args)
 	switch {
 	case tools.AsPark(err) != nil:
 		// Nothing here stops a harness's turn to wait for a person.
@@ -334,7 +346,60 @@ func (g *gateway) call(ctx context.Context, tool tools.Tool, args json.RawMessag
 	case err != nil:
 		return textResult(err.Error(), true)
 	}
+	if receipt, ok := receipts.Take(call.ID); ok && receipt.UI != nil && g.opts.Turns != nil {
+		if persistErr := g.persistUIReceipt(ctx, call.ID, args, out, receipt.UI); persistErr != nil {
+			klog.V(2).ErrorS(persistErr, "persisting render_ui receipt from harness MCP gateway", "turnID", g.turn.ID, "callID", call.ID)
+			return textResult("render_ui failed to persist UI artifact: "+persistErr.Error(), true)
+		}
+	}
 	return textResult(out, false)
+}
+
+func (g *gateway) persistUIReceipt(ctx context.Context, id string, args json.RawMessage, content string, ui *tools.UIReceipt) error {
+	data, err := json.Marshal(struct {
+		CallID    string           `json:"callID"`
+		Name      string           `json:"name"`
+		Arguments string           `json:"arguments"`
+		UI        *tools.UIReceipt `json:"ui"`
+	}{
+		CallID:    id,
+		Name:      tools.RenderUIName,
+		Arguments: tools.RedactRenderUIArguments(string(args)),
+		UI:        ui,
+	})
+	if err != nil {
+		return err
+	}
+	item := assistant.Item{
+		Cluster:   g.turn.Cluster,
+		SessionID: g.turn.SessionID,
+		TurnID:    g.turn.ID,
+		ID:        "t-" + g.turn.ID + "-" + id,
+		Type:      assistant.ItemToolCall,
+		Status:    assistant.ItemCompleted,
+		Content:   content,
+		Data:      data,
+	}
+	saved, err := g.opts.Turns.AppendItem(ctx, item)
+	if err != nil {
+		return err
+	}
+	evData, err := json.Marshal(map[string]any{"item": saved})
+	if err != nil {
+		klog.V(2).ErrorS(err, "marshaling render_ui completion event after item append", "turnID", g.turn.ID, "itemID", saved.ID)
+		return nil
+	}
+	if _, err := g.opts.Turns.AppendEvent(ctx, assistant.Event{
+		Cluster:   g.turn.Cluster,
+		SessionID: g.turn.SessionID,
+		TurnID:    g.turn.ID,
+		ItemID:    saved.ID,
+		Type:      assistant.EventItemCompleted,
+		Data:      evData,
+	}); err != nil {
+		klog.V(2).ErrorS(err, "appending render_ui completion event after item append", "turnID", g.turn.ID, "itemID", saved.ID)
+	}
+	return nil
 }
 
 func autonomyOf(agent *agentsv1alpha1.Agent) string {

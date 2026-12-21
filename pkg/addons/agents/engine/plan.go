@@ -147,32 +147,11 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			return t, err
 		}
 	}
-	// What the person picked for this turn, and what the page they are on
-	// says the turn is about.
-	var turnData struct {
-		Skills    []string `json:"skills"`
-		SkillTags []string `json:"skillTags"`
+	skillSrc, err := a.turnSkillsSource(tp, tc, a.addons, token, false)
+	if err != nil {
+		return assistantengine.Plan{}, err
 	}
-	if len(tc.Input.Data) > 0 {
-		_ = json.Unmarshal(tc.Input.Data, &turnData)
-	}
-	// The platform's skills are read straight from the workspace: the
-	// add-on's cache cannot hold them.
-	skillReader := tp.Workspace
-	if a.hooks.DirectSharedSkills {
-		if skillReader, err = skills.WithDirectSharedSkills(tp.Workspace, tp.Config); err != nil {
-			return assistantengine.Plan{}, err
-		}
-	}
-	add(agentSkillsSource{
-		reader:   skillReader,
-		addons:   a.addons,
-		cluster:  scope.Cluster,
-		token:    token,
-		pinned:   tp.Skills,
-		selected: turnData.Skills,
-		tags:     append(turnSkillTags(turnData.SkillTags), tp.SkillTags...),
-	})
+	add(skillSrc)
 	web := tools.Web{Workspace: ws, FetchClient: a.fetchClient}
 	var connections []tools.Source
 	for _, name := range tp.ToolConnections {
@@ -343,6 +322,45 @@ func systemPrompt(tp *TurnPlan, trigger string) []string {
 // what a page publishes, and few enough that they never crowd the Agent's
 // own spec.skillTags out of the tags a turn is shortlisted for.
 const maxTurnSkillTags = 8
+
+// turnSkillsSource builds the skill source for a turn (native or harness),
+// decoding turn-level /slash selections and tags and wiring DirectSharedSkills.
+func (a *Adapter) turnSkillsSource(
+	tp *TurnPlan,
+	tc assistantengine.TurnContext,
+	addons *addonEndpoints,
+	token func(context.Context) (string, error),
+	withoutTools bool,
+) (agentSkillsSource, error) {
+	// What the person picked for this turn, and what the page they are on
+	// says the turn is about.
+	var turnData struct {
+		Skills    []string `json:"skills"`
+		SkillTags []string `json:"skillTags"`
+	}
+	if len(tc.Input.Data) > 0 {
+		_ = json.Unmarshal(tc.Input.Data, &turnData)
+	}
+	// The platform's skills are read straight from the workspace: the
+	// add-on's cache cannot hold them.
+	skillReader := tp.Workspace
+	if a.hooks.DirectSharedSkills {
+		var err error
+		if skillReader, err = skills.WithDirectSharedSkills(tp.Workspace, tp.Config); err != nil {
+			return agentSkillsSource{}, err
+		}
+	}
+	return agentSkillsSource{
+		reader:       skillReader,
+		addons:       addons,
+		cluster:      tc.Session.Scope.Cluster,
+		token:        token,
+		pinned:       tp.Skills,
+		selected:     turnData.Skills,
+		tags:         append(turnSkillTags(turnData.SkillTags), tp.SkillTags...),
+		withoutTools: withoutTools,
+	}, nil
+}
 
 // turnSkillTags is the tags of a turn's data that are tags, at most
 // maxTurnSkillTags. They are the caller's, so they are held to what a page

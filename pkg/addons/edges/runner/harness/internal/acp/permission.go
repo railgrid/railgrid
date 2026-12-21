@@ -22,9 +22,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
@@ -83,15 +83,33 @@ func NewMCPToolPolicy(servers []harness.MCPServer) *MCPToolPolicy {
 	return p
 }
 
+var (
+	mcpServerIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	mcpToolIDPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
+
+const maxPermissionToolBytes = 128
+
+func normalizePermissionToolName(raw string) string {
+	name := normalizeToolName(raw)
+	if len(name) <= maxPermissionToolBytes {
+		return name
+	}
+	const ellipsis = "…"
+	return strings.TrimSpace(harness.TruncateUTF8(name, maxPermissionToolBytes-len(ellipsis), "")) + ellipsis
+}
+
 // Allows reports whether authoritative tool metadata (_meta.claudeCode.toolName
-// or _meta.toolName) matches a pre-approved remote MCP tool. Free-form
-// toolCall.title is model-controlled and is never trusted for auto-approval.
-// Recognizes "mcp__<server>__<tool>" (Claude) and "mcp:<server>:<tool>".
-func (p *MCPToolPolicy) Allows(title string, meta map[string]any) bool {
+// or _meta.toolName), or Antigravity's strict call_mcp_tool / "MCP Tool <tool>"
+// rawInput envelope, matches a pre-approved remote MCP tool. Free-form
+// toolCall.title alone is model-controlled and is never trusted for auto-approval.
+// Recognizes "mcp__<server>__<tool>" (Claude) and "mcp:<server>:<tool>",
+// and parsed server/tool names must be strict identifiers.
+func (p *MCPToolPolicy) Allows(kind, title string, meta map[string]any, rawInput json.RawMessage) bool {
 	if p == nil {
 		return false
 	}
-	server, tool, ok := extractMCPToolIdentity(title, meta)
+	server, tool, ok := extractMCPToolIdentity(kind, title, meta, rawInput)
 	if !ok {
 		return false
 	}
@@ -104,7 +122,36 @@ func (p *MCPToolPolicy) Allows(title string, meta map[string]any) bool {
 	return false
 }
 
-func extractMCPToolIdentity(title string, meta map[string]any) (server, tool string, ok bool) {
+func extractAntigravityMCPIdentity(title, metaName string, rawInput json.RawMessage) (server, tool string, ok bool) {
+	if len(rawInput) == 0 {
+		return "", "", false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(rawInput, &obj); err != nil || obj == nil {
+		return "", "", false
+	}
+	for k := range obj {
+		if k != "ServerName" && k != "ToolName" && k != "Arguments" {
+			return "", "", false
+		}
+	}
+	rawServer, hasServer := obj["ServerName"].(string)
+	rawTool, hasTool := obj["ToolName"].(string)
+	if !hasServer || !hasTool {
+		return "", "", false
+	}
+	s := strings.TrimSpace(rawServer)
+	t := strings.TrimSpace(rawTool)
+	if !mcpServerIDPattern.MatchString(s) || !mcpToolIDPattern.MatchString(t) {
+		return "", "", false
+	}
+	if metaName == "" && strings.TrimSpace(title) != "MCP Tool "+t {
+		return "", "", false
+	}
+	return s, t, true
+}
+
+func extractMCPToolIdentity(kind, title string, meta map[string]any, rawInput json.RawMessage) (server, tool string, ok bool) {
 	// If authoritative metadata names the tool, inspect only that name and
 	// never fall back to model-controlled title.
 	var metaName string
@@ -128,21 +175,40 @@ func extractMCPToolIdentity(title string, meta map[string]any) (server, tool str
 			}
 		}
 	}
+	if metaName == "call_mcp_tool" {
+		return extractAntigravityMCPIdentity(title, metaName, rawInput)
+	}
 	candidate := metaName
 	if candidate == "" {
+		normKind := strings.ToLower(strings.TrimSpace(kind))
+		titleTrimmed := strings.TrimSpace(title)
+		// Antigravity emits remote MCP calls as kind="execute", title="MCP Tool <tool>",
+		// meta={}, and rawInput strictly containing {"ServerName","ToolName","Arguments"}.
+		if (normKind == "" || normKind == "other" || normKind == "execute") && strings.HasPrefix(titleTrimmed, "MCP Tool ") {
+			return extractAntigravityMCPIdentity(titleTrimmed, "", rawInput)
+		}
 		return "", "", false
 	}
+	var s, t string
 	if rest, found := strings.CutPrefix(candidate, "mcp__"); found {
-		if s, t, split := strings.Cut(rest, "__"); split && s != "" && t != "" {
-			return s, t, true
+		var split bool
+		s, t, split = strings.Cut(rest, "__")
+		if !split {
+			return "", "", false
 		}
-	}
-	if rest, found := strings.CutPrefix(candidate, "mcp:"); found {
-		if s, t, split := strings.Cut(rest, ":"); split && s != "" && t != "" {
-			return s, t, true
+	} else if rest, found := strings.CutPrefix(candidate, "mcp:"); found {
+		var split bool
+		s, t, split = strings.Cut(rest, ":")
+		if !split {
+			return "", "", false
 		}
+	} else {
+		return "", "", false
 	}
-	return "", "", false
+	if !mcpServerIDPattern.MatchString(s) || !mcpToolIDPattern.MatchString(t) {
+		return "", "", false
+	}
+	return s, t, true
 }
 
 func (s *RunState) handlePermissionRequest(msg WireMessage) error {
@@ -165,7 +231,7 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 	denyOption := PickPermissionOption(params.Options, false)
 
 	// Pre-approved remote MCP tools run without asking a human.
-	if allowOption != "" && s.MCPPolicy.Allows(params.ToolCall.Title, params.ToolCall.Meta) {
+	if allowOption != "" && s.MCPPolicy.Allows(params.ToolCall.Kind, params.ToolCall.Title, params.ToolCall.Meta, params.ToolCall.RawInput) {
 		return s.respondPermission(msg.ID, true, allowOption, denyOption)
 	}
 
@@ -173,8 +239,8 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 		return s.respondPermission(msg.ID, false, allowOption, denyOption)
 	}
 
-	tool := FirstNonEmpty(params.ToolCall.Title, params.ToolCall.Kind, "Tool")
-	input := BoundedPermissionInput(params.ToolCall.RawInput)
+	tool := normalizePermissionToolName(s.redactText(FirstNonEmpty(params.ToolCall.Title, params.ToolCall.Kind, "Tool")))
+	input := BoundedPermissionInput(json.RawMessage(s.redactText(string(params.ToolCall.RawInput))))
 	permSessionID := FirstNonEmpty(params.SessionID, s.SessionID)
 	req := harness.PermissionRequest{
 		ID:    StablePermissionID(s.AttemptID, permSessionID, params.ToolCall.ToolCallID, tool),
@@ -277,14 +343,7 @@ func BoundedPermissionInput(raw json.RawMessage) string {
 	if text == "" || text == "null" {
 		return ""
 	}
-	if len(text) <= harness.MaxPermissionInputBytes {
-		return text
-	}
-	cut := harness.MaxPermissionInputBytes
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + "…[truncated]"
+	return harness.TruncateUTF8(text, harness.MaxPermissionInputBytes, "…[truncated]")
 }
 
 // StablePermissionID returns a deterministic permission request ID for one tool call.

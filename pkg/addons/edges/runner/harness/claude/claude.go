@@ -39,6 +39,7 @@ limitations under the License.
 package claude
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -394,17 +395,21 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []strin
 		}
 		cmd := exec.CommandContext(ctx, cliBin, "auth", "status", "--json") //nolint:gosec // operator-configured binary
 		cmd.Env = env
-		out, cliErr := cmd.CombinedOutput()
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		cliErr := cmd.Run()
 		var parsed struct {
-			LoggedIn bool `json:"loggedIn"`
+			LoggedIn *bool `json:"loggedIn"`
 		}
-		if json.Unmarshal(out, &parsed) == nil {
-			if parsed.LoggedIn {
+		if json.Unmarshal(stdout.Bytes(), &parsed) == nil && parsed.LoggedIn != nil {
+			if *parsed.LoggedIn {
 				return hostAuthReady, true
 			}
 			return hostAuthLoginRequired, true
 		}
-		if cliErr != nil && isAuthOutput(out) {
+		combined := append(append([]byte(nil), stdout.Bytes()...), stderr.Bytes()...)
+		if cliErr != nil && acp.IsAuthOutput(combined) {
 			return hostAuthLoginRequired, true
 		}
 	}
@@ -491,6 +496,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}
 	}()
 
+	expandedSecrets := acp.ExpandSecrets(prep.secrets)
 	state := &acp.RunState{
 		ShortName:    "claude",
 		DisplayName:  "Claude Code",
@@ -504,6 +510,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		Ctx:          ctx,
 		Conn:         procHandle.Conn,
 		HostAuth:     launch.Credential.Kind == harness.CredentialClaudeHost,
+		Secrets:      expandedSecrets,
 	}
 
 	initResp, callErr := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), state.Handle)
@@ -511,7 +518,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		if ctx.Err() != nil {
 			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
 		}
-		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
 		return state.ErrorResult(detailed), detailed
 	}
 	caps := acp.ParseCapabilities(initResp.Result)
@@ -535,7 +542,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		if launch.SessionID != "" && acp.IsMissingSessionError(callErr) {
 			return state.MissingSessionResult(callErr), nil
 		}
-		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
 		return state.ErrorResult(detailed), detailed
 	}
 
@@ -582,11 +589,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			} else if acp.IsAuthRPCError(modeErr) {
 				return nil, state.AuthResult(modeErr), true, nil
 			} else {
-				detailed := acp.WithStderr(modeErr, procHandle.Stderr)
+				detailed := acp.WithRedactedStderr(modeErr, procHandle.Stderr, state.Secrets)
 				return nil, state.ErrorResult(detailed), true, detailed
 			}
 		}
-		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
 		return nil, state.ErrorResult(detailed), true, detailed
 	}
 
@@ -648,7 +655,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		if acp.IsAuthRPCError(callErr) {
 			return state.AuthResult(callErr), nil
 		}
-		detailed := acp.WithStderr(callErr, procHandle.Stderr)
+		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
 		return state.ErrorResult(detailed), detailed
 	}
 
@@ -891,6 +898,9 @@ func (a *Adapter) validateWorkdir(workdir string) error {
 		return errWorkdirRejected
 	}
 	root = filepath.Clean(root)
+	if rootInfo, lerr := os.Lstat(root); lerr != nil || rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return errWorkdirRejected
+	}
 	if !filepath.IsAbs(workdir) || filepath.Clean(workdir) != workdir {
 		return errWorkdirRejected
 	}
@@ -899,7 +909,7 @@ func (a *Adapter) validateWorkdir(workdir string) error {
 		return errWorkdirRejected
 	}
 	parts := strings.FieldsFunc(rel, func(r rune) bool { return r == filepath.Separator })
-	validLayout := len(parts) == 2 || (len(parts) == 3 && parts[0] == ".environments" && isSHA256Hex(parts[1]))
+	validLayout := (len(parts) == 2 && parts[0] != ".environments") || (len(parts) == 3 && parts[0] == ".environments" && isSHA256Hex(parts[1]))
 	if !validLayout {
 		return errWorkdirRejected
 	}
@@ -937,11 +947,6 @@ func validateLaunch(launch harness.Launch) error {
 		return errors.New("claude launch instructions are required")
 	}
 	return nil
-}
-
-func isAuthOutput(out []byte) bool {
-	msg := strings.ToLower(string(out))
-	return strings.Contains(msg, "auth") || strings.Contains(msg, "sign in") || strings.Contains(msg, "login") || strings.Contains(msg, "not logged in")
 }
 
 func hostAuthFileSignature(home string) string {

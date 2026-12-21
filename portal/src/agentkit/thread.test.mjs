@@ -551,3 +551,99 @@ test('reasoning item settles preceding commentary message in chronological order
     ['reasoning', 'Second thought.'],
   ])
 })
+
+test('dedupeRenderUI drops redundant receipt-less render_ui ACP rows when a ui receipt exists', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-ui-dedupe')
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe', seq: 1, turnID: 't1', itemID: 'tc-acp', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe', seq: 1, id: 'tc-acp', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { name: 'mcp__platform__render_ui', arguments: '{}' } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe', seq: 2, turnID: 't1', itemID: 'tc-receipt', type: 'item.completed', createdAt: '2026-12-20T01:00:02Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe', seq: 2, id: 'tc-receipt', turnID: 't1', type: 'tool_call', status: 'completed', content: 'rendered', data: { name: 'render_ui', arguments: '{}', ui: { id: 'demo', title: 'Demo', html: '<div>hi</div>', placement: 'inline' } } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe', seq: 3, turnID: 't1', itemID: 'tc-failed', type: 'item.completed', createdAt: '2026-12-20T01:00:03Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe', seq: 3, id: 'tc-failed', turnID: 't1', type: 'tool_call', status: 'failed', content: 'bad html', data: { name: 'platform: render_ui', arguments: '{}' } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe', seq: 4, turnID: 't1', itemID: 'tc-pending', type: 'item.started', createdAt: '2026-12-20T01:00:04Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe', seq: 4, id: 'tc-pending', turnID: 't1', type: 'tool_call', status: 'in_progress', content: '', data: { name: 'Run render_ui', arguments: '{}' } } },
+  })
+  const messages = reducer.project(state)
+  const assistant = messages.find(m => m.role === 'assistant')
+  assert.ok(assistant)
+  assert.deepEqual(assistant.tools.map(t => t.id), ['tc-receipt', 'tc-failed', 'tc-pending'])
+  assert.deepEqual(assistant.progress.trace.filter(e => e.kind === 'tool').map(e => e.tool.id), ['tc-receipt', 'tc-failed', 'tc-pending'])
+})
+
+test('dedupeRenderUI preserves unmatched widget ids, cancelled calls, and non-platform render_ui', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-ui-dedupe-strict')
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-strict', seq: 1, turnID: 't1', itemID: 'tc-a', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-strict', seq: 1, id: 'tc-a', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { name: 'platform: render_ui', arguments: JSON.stringify({ id: 'a' }) } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-strict', seq: 2, turnID: 't1', itemID: 'tc-a-receipt', type: 'item.completed', createdAt: '2026-12-20T01:00:02Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-strict', seq: 2, id: 'tc-a-receipt', turnID: 't1', type: 'tool_call', status: 'completed', content: 'rendered', data: { name: 'render_ui', arguments: '{}', ui: { id: 'a', title: 'A', html: '<div>a</div>', placement: 'inline' } } } },
+  })
+  // Widget "b" has no live receipt event yet -> must NOT be dropped just because "a" exists.
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-strict', seq: 3, turnID: 't1', itemID: 'tc-b-no-receipt', type: 'item.completed', createdAt: '2026-12-20T01:00:03Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-strict', seq: 3, id: 'tc-b-no-receipt', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { name: 'mcp__platform__render_ui', arguments: JSON.stringify({ id: 'b' }) } } },
+  })
+  // Cancelled call -> must be preserved.
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-strict', seq: 4, turnID: 't1', itemID: 'tc-cancelled', type: 'item.completed', createdAt: '2026-12-20T01:00:04Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-strict', seq: 4, id: 'tc-cancelled', turnID: 't1', type: 'tool_call', status: 'cancelled', content: 'stopped', data: { name: 'render_ui', arguments: '{}' } } },
+  })
+  // Another MCP server's render_ui -> must be preserved.
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-strict', seq: 5, turnID: 't1', itemID: 'tc-other-server', type: 'item.completed', createdAt: '2026-12-20T01:00:05Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-strict', seq: 5, id: 'tc-other-server', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { name: 'other__render_ui', arguments: '{}' } } },
+  })
+  const messages = reducer.project(state)
+  const assistant = messages.find(m => m.role === 'assistant')
+  assert.ok(assistant)
+  assert.deepEqual(assistant.tools.map(t => t.id), ['tc-a-receipt', 'tc-b-no-receipt', 'tc-cancelled', 'tc-other-server'])
+})
+
+test('dedupeRenderUI unwraps outer envelope arguments.id and normalizes widget id', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-ui-dedupe-env')
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-env', seq: 1, turnID: 't1', itemID: 'tc-env', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-env', seq: 1, id: 'tc-env', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { name: 'platform: render_ui', arguments: JSON.stringify({ id: 'call_outer_123', arguments: { id: 'My Widget' } }) } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-env', seq: 2, turnID: 't1', itemID: 'tc-env-receipt', type: 'item.completed', createdAt: '2026-12-20T01:00:02Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-env', seq: 2, id: 'tc-env-receipt', turnID: 't1', type: 'tool_call', status: 'completed', content: 'rendered', data: { name: 'render_ui', arguments: '{}', ui: { id: 'my-widget', title: 'My Widget', html: '<div>ok</div>', placement: 'inline' } } } },
+  })
+  const messages = reducer.project(state)
+  const assistant = messages.find(m => m.role === 'assistant')
+  assert.ok(assistant)
+  assert.deepEqual(assistant.tools.map(t => t.id), ['tc-env-receipt'])
+})
+
+test('dedupeRenderUI handles Antigravity MCP Tool render_ui envelope and ignores other servers', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-ui-dedupe-agy')
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-agy', seq: 1, turnID: 't1', itemID: 'tc-agy-platform', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-agy', seq: 1, id: 'tc-agy-platform', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { name: 'MCP Tool render_ui', arguments: JSON.stringify({ ServerName: 'platform', ToolName: 'render_ui', Arguments: { id: 'smoke-antigravity' } }) } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-agy', seq: 2, turnID: 't1', itemID: 'tc-agy-other', type: 'item.completed', createdAt: '2026-12-20T01:00:02Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-agy', seq: 2, id: 'tc-agy-other', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { name: 'MCP Tool render_ui', arguments: JSON.stringify({ ServerName: 'other', ToolName: 'render_ui', Arguments: { id: 'smoke-antigravity' } }) } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-ui-dedupe-agy', seq: 3, turnID: 't1', itemID: 'tc-agy-receipt', type: 'item.completed', createdAt: '2026-12-20T01:00:03Z',
+    data: { item: { cluster: 'c1', sessionID: 's-ui-dedupe-agy', seq: 3, id: 'tc-agy-receipt', turnID: 't1', type: 'tool_call', status: 'completed', content: 'rendered', data: { name: 'render_ui', arguments: '{}', ui: { id: 'smoke-antigravity', title: 'Smoke antigravity', html: '<div>ok</div>', placement: 'inline' } } } },
+  })
+  const messages = reducer.project(state)
+  const assistant = messages.find(m => m.role === 'assistant')
+  assert.ok(assistant)
+  assert.deepEqual(assistant.tools.map(t => t.id), ['tc-agy-other', 'tc-agy-receipt'])
+})

@@ -127,9 +127,34 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	// The workspace's add-on tools and its skills reach a harness over MCP
 	// too (harness_workspace.go).
 	system := append(systemPrompt(tp, turn.Trigger), a.sideQuestionSystemPrompts(ctx, tc)...)
-	if servers := a.harnessWorkspaceMCP(tp, cluster, turn, token); len(servers) > 0 {
-		config.MCPServers = append(config.MCPServers, servers...)
-		system = append(system, harnessWorkspacePrompt)
+	wsServers := a.harnessWorkspaceMCP(tp, cluster, turn, token)
+	hasWorkspaceMCP := len(wsServers) > 0
+	if hasWorkspaceMCP {
+		config.MCPServers = append(config.MCPServers, wsServers...)
+		system = append(system, harnessWorkspacePrompt(chat(turn.Trigger)))
+	}
+	// Resolve pinned, /slash-selected, and tag-shortlisted skills into the
+	// harness prompt. Without Workspace MCP, omit tool hints and skip add-on
+	// skill fetching when workspacePermissions is None.
+	var skillAddons *addonEndpoints
+	if tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone {
+		skillAddons = a.addons
+	}
+	skillSrc, err := a.turnSkillsSource(tp, tc, skillAddons, func(context.Context) (string, error) { return token, nil }, !hasWorkspaceMCP)
+	if err != nil {
+		return assistantengine.Plan{}, err
+	}
+	skillSet, err := skillSrc.Open(ctx, tools.TurnInfo{Scope: tc.Session.Scope, SessionID: turn.SessionID, TurnID: turn.ID, Actor: turn.Actor})
+	if err != nil {
+		if ctx.Err() != nil {
+			return assistantengine.Plan{}, err
+		}
+		system = append(system, "Workspace skills could not be loaded for this turn: "+err.Error())
+	} else {
+		system = append(system, skillSet.Instructions...)
+		if skillSet.Close != nil {
+			_ = skillSet.Close()
+		}
 	}
 	if repositoryRun != nil {
 		// A repository attempt: a fresh clone of the approved commit, with a

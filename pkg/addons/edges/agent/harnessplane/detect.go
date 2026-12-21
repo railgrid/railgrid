@@ -17,6 +17,7 @@ limitations under the License.
 package harnessplane
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,6 +74,69 @@ type Blocked map[string]string
 // machine's harness status says what to move where.
 func Detect(account RunAsAccount) (Detection, Blocked) {
 	return DetectInStateRoot(account, "")
+}
+
+// ResolveAdapterStateRoot returns the directory under which managed ACP
+// adapters live. When running as root for an unprivileged runner account, it
+// isolates managed adapters under <real /var/lib>/railgrid-acp-adapters when
+// /var/lib is root-owned, non-group/world-writable, and traversable by the
+// runner account (and any existing adapter root passes the same checks),
+// failing closed with an explicit error rather than falling back to a
+// runner-owned StateRoot.
+func ResolveAdapterStateRoot(account RunAsAccount, stateRoot string) (string, error) {
+	return resolveAdapterStateRoot(os.Geteuid() == 0, "/var/lib", account, stateRoot, isRootOwnedDir, accessibleBy)
+}
+
+func resolveAdapterStateRoot(
+	isRoot bool,
+	varLibPath string,
+	account RunAsAccount,
+	stateRoot string,
+	isRootDir func(os.FileInfo) bool,
+	canAccess func(string, int, int) bool,
+) (string, error) {
+	if !isRoot || account.Inherited() {
+		return stateRoot, nil
+	}
+	realVarLib, err := filepath.EvalSymlinks(varLibPath)
+	if err != nil {
+		return "", fmt.Errorf("resolving %s for managed ACP adapters: %w", varLibPath, err)
+	}
+	info, err := os.Stat(realVarLib)
+	if err != nil {
+		return "", fmt.Errorf("stat %s for managed ACP adapters: %w", realVarLib, err)
+	}
+	if !isRootDir(info) {
+		return "", fmt.Errorf("refusing managed ACP adapter parent %s: must be a root-owned directory without group/world write permission", realVarLib)
+	}
+	if !canAccess(realVarLib, account.UID, account.GID) {
+		return "", fmt.Errorf("refusing managed ACP adapter parent %s: not traversable by runner account uid=%d gid=%d", realVarLib, account.UID, account.GID)
+	}
+	isolatedRoot := filepath.Join(realVarLib, "railgrid-acp-adapters")
+	if isoInfo, err := os.Lstat(isolatedRoot); err == nil {
+		if isoInfo.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("refusing managed ACP adapter root %s: must not be a symlink", isolatedRoot)
+		}
+		if !isRootDir(isoInfo) {
+			return "", fmt.Errorf("refusing managed ACP adapter root %s: must be a root-owned directory without group/world write permission", isolatedRoot)
+		}
+		if !canAccess(isolatedRoot, account.UID, account.GID) {
+			return "", fmt.Errorf("refusing managed ACP adapter root %s: not traversable by runner account uid=%d gid=%d", isolatedRoot, account.UID, account.GID)
+		}
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("checking managed ACP adapter root %s: %w", isolatedRoot, err)
+	}
+	return isolatedRoot, nil
+}
+
+// AdapterStateRoot returns the directory under which managed ACP adapters live,
+// or "" if the root-isolated adapter directory fails validation.
+func AdapterStateRoot(account RunAsAccount, stateRoot string) string {
+	root, err := ResolveAdapterStateRoot(account, stateRoot)
+	if err != nil {
+		return ""
+	}
+	return root
 }
 
 // DetectInStateRoot behaves like Detect, and when stateRoot is non-empty checks

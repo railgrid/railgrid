@@ -58,6 +58,9 @@ func (a *Adapter) AddonSkillsForAgent(ctx context.Context, cluster string, agent
 	if a == nil || a.addons == nil || a.hooks == nil || a.hooks.Identities == nil || agent == nil {
 		return nil, nil
 	}
+	if agent.Spec.Runtime.Type == agentsv1alpha1.RuntimeHarness && agent.Spec.EffectiveWorkspaceAccess() == agentsv1alpha1.WorkspaceAccessNone {
+		return nil, nil
+	}
 	if agent.Status.ServiceAccount == nil || strings.TrimSpace(agent.Status.ServiceAccount.Name) == "" {
 		return nil, nil
 	}
@@ -467,6 +470,8 @@ type agentSkillsSource struct {
 	selected []string
 	// tags is the turn's data.skillTags and the Agent's spec.skillTags.
 	tags []string
+	// withoutTools omits skills_search/skills_read tools, hints, and shortlist.
+	withoutTools bool
 }
 
 func (s agentSkillsSource) discoverAddonSources(ctx context.Context) []skills.Source {
@@ -491,5 +496,6 @@ func (s agentSkillsSource) Open(ctx context.Context, info tools.TurnInfo) (tools
 		Pinned:       s.pinned,
 		Selected:     s.selected,
 		Tags:         s.tags,
+		WithoutTools: s.withoutTools,
 	}.Open(ctx, info)
 }

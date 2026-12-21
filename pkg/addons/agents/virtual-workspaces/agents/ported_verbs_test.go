@@ -201,8 +201,8 @@ func TestHarnessInputCapabilities(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
 			t.Fatalf("decode %s: %v", tc.name, err)
 		}
-		if caps := list.InputCapabilities; caps == nil || caps.Attachments || caps.Skills || !caps.Resources || !caps.Steer || caps.Reason == "" {
-			t.Fatalf("%s harness InputCapabilities = %+v, want attachments=false skills=false resources=true steer=true reason!=\"\"", tc.name, caps)
+		if caps := list.InputCapabilities; caps == nil || caps.Attachments || !caps.Skills || !caps.Resources || !caps.Steer || caps.Reason == "" {
+			t.Fatalf("%s harness InputCapabilities = %+v, want attachments=false skills=true resources=true steer=true reason!=\"\"", tc.name, caps)
 		}
 	}
 
@@ -222,8 +222,8 @@ func TestHarnessInputCapabilities(t *testing.T) {
 	if err := json.Unmarshal(wMissing.Body.Bytes(), &missingList); err != nil {
 		t.Fatalf("decode missing: %v", err)
 	}
-	if caps := missingList.InputCapabilities; caps == nil || caps.Attachments || caps.Skills || !caps.Resources || caps.Steer {
-		t.Fatalf("missing-provider harness InputCapabilities = %+v, want attachments=false skills=false resources=true steer=false", caps)
+	if caps := missingList.InputCapabilities; caps == nil || caps.Attachments || !caps.Skills || !caps.Resources || caps.Steer {
+		t.Fatalf("missing-provider harness InputCapabilities = %+v, want attachments=false skills=true resources=true steer=false", caps)
 	}
 }
 
