@@ -671,6 +671,17 @@ func TestRunHostAuthOptInAndCredentialIsolation(t *testing.T) {
 		if err != nil || !strings.Contains(string(rawSettings), `"modelProvider": "gemini"`) {
 			t.Fatalf("apikey settings = %q, err=%v", rawSettings, err)
 		}
+		rawArgs, _ := os.ReadFile(filepath.Join(stateDir, "args.json"))
+		var launchArgs []string
+		if err := json.Unmarshal(rawArgs, &launchArgs); err != nil {
+			t.Fatalf("unmarshal args.json: %v", err)
+		}
+		if slices.Contains(launchArgs, "--sandbox") {
+			t.Fatalf("default launch args unexpectedly included --sandbox: %v", launchArgs)
+		}
+		if !slices.Contains(launchArgs, "--gemini-dir") || !slices.Contains(launchArgs, "--include-default-customizations=false") {
+			t.Fatalf("default launch args missing --gemini-dir or --include-default-customizations=false: %v", launchArgs)
+		}
 		for _, e := range events {
 			if strings.Contains(e.Message, "AIzaSuperSecretKey") || strings.Contains(string(e.Data), "AIzaSuperSecretKey") {
 				t.Fatalf("secret leaked in event: %+v", e)

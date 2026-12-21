@@ -32,8 +32,7 @@ limitations under the License.
 // Runner-owned execution policies are forwarded via CODEX_CONFIG:
 //
 //   - features: { apps: false, plugins: false, hooks: false, default_mode_request_user_input: true }
-//   - sandbox_mode and sandbox_workspace_write (network_access, writable_roots)
-//   - shell_environment_policy when GH_TOKEN/GITHUB_TOKEN are supplied
+//   - sandbox_mode ("danger-full-access") and shell_environment_policy (inherit: "all")
 //   - projects trust table from validated runner-owned config.toml
 //   - CODEX_ACP_APP_SERVER_CRASH_LIMIT=0 so codex-acp never respawns an orphan
 //     app-server during shutdown or mid-turn failure.
@@ -41,7 +40,6 @@ package codex
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,8 +52,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"k8s.io/klog/v2"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
@@ -108,8 +104,9 @@ const (
 	// only exposes "on-request" and "never" approval policies ("untrusted" was
 	// removed), so Codex maps both default and acceptEdits to "on-request".
 	PermissionDefault PermissionMode = harness.PermissionModeDefault
-	// PermissionAcceptEdits runs with Codex's workspace-write mode and
-	// on-request approvals forwarded to Launch.Permissions or denied unattended.
+	// PermissionAcceptEdits runs in host-workstation mode (sandbox_mode =
+	// "danger-full-access") with on-request approvals forwarded to
+	// Launch.Permissions or denied unattended.
 	PermissionAcceptEdits PermissionMode = harness.PermissionModeAcceptEdits
 	// PermissionBypass runs with Codex's agent-full-access mode so tool calls
 	// run without prompting. Suitable only when the edge owner opted into
@@ -139,13 +136,8 @@ type Config struct {
 	// AllowHostAuth permits CredentialCodexHost launches using cached
 	// credentials in Home. False (default) refuses host-auth launches.
 	AllowHostAuth bool
-
-	networkAccess bool
-	sandboxMode   string
-	// RegistryURLs are HTTPS endpoints checked before network-enabled launches.
+	// RegistryURLs are HTTPS endpoints checked before launches.
 	RegistryURLs []string
-	cacheDir     string
-	cacheScope   string
 }
 
 // Adapter is the Codex ACP implementation of harness.Adapter.
@@ -217,14 +209,10 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	}
 	// Clean up any stale ephemeral auth.json left behind by a crashed codex-auth turn.
 	_ = os.Remove(filepath.Join(filepath.Clean(a.cfg.Home)+".auth-home", "auth.json"))
-	policy, err := loadCodexConfig(a.cfg.Home, a.cfg.WorktreeRoot)
-	if err != nil {
+	if _, err := loadCodexConfig(a.cfg.Home, a.cfg.WorktreeRoot); err != nil {
 		return info, err
 	}
-	info.SandboxMode = "workspace-write"
-	if policy != nil && policy.SandboxMode != "" {
-		info.SandboxMode = policy.SandboxMode
-	}
+	info.SandboxMode = a.sandboxMode()
 	version, err := a.probeVersion(ctx)
 	if err != nil {
 		return info, err
@@ -550,26 +538,9 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err != nil {
 		return result, err
 	}
-	local := Adapter{cfg: a.cfg, hostHomeLock: a.ensureHostHomeLock()}
-	if policy != nil && policy.SandboxWorkspaceWrite != nil {
-		local.cfg.networkAccess = policy.SandboxWorkspaceWrite.NetworkAccess
-	}
-	if policy != nil {
-		local.cfg.sandboxMode = policy.SandboxMode
-	}
-	if local.sandboxMode() == "danger-full-access" {
-		local.cfg.networkAccess = true
-		klog.Warningf("Codex launching without OS sandbox (danger-full-access), attempt %q", launch.AttemptID)
-	}
-	local.cfg.cacheScope = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%t", filepath.Clean(launch.Workdir), local.sandboxMode(), local.cfg.networkAccess))))
-	a = &local
-
-	cacheDir, err := a.prepareEnvironment(ctx)
-	if err != nil {
+	if err := a.prepareEnvironment(ctx); err != nil {
 		return result, err
 	}
-	defer func() { _ = os.RemoveAll(cacheDir) }()
-	a.cfg.cacheDir = cacheDir
 
 	if writeEphemeralAuth {
 		authPath, authErr := writeAuthSession(targetHome, launch.Credential.Value)

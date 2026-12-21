@@ -93,7 +93,7 @@ func loadCodexConfig(home, worktreeRoot string) (*codexConfig, error) {
 	if err != nil || len(metadata.Undecoded()) != 0 || (len(parsed.Projects) == 0 && parsed.SandboxWorkspaceWrite == nil && !metadata.IsDefined("sandbox_mode")) {
 		return nil, errCodexConfigRejected
 	}
-	if metadata.IsDefined("sandbox_mode") && parsed.SandboxMode != "workspace-write" && parsed.SandboxMode != "danger-full-access" {
+	if metadata.IsDefined("sandbox_mode") && parsed.SandboxMode != "danger-full-access" {
 		return nil, errCodexConfigRejected
 	}
 	for projectPath, project := range parsed.Projects {

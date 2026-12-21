@@ -261,7 +261,7 @@ func TestSandboxModeConfiguration(t *testing.T) {
 			home, root, _ := trustFixture(t)
 			writeTrustConfig(t, home, fmt.Sprintf("sandbox_mode = %q\n", mode))
 			config, err := loadCodexConfig(home, root)
-			valid := mode == "workspace-write" || mode == "danger-full-access"
+			valid := mode == "danger-full-access"
 			if (err == nil) != valid {
 				t.Fatalf("mode %q: %v", mode, err)
 			}

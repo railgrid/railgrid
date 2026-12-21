@@ -19,7 +19,6 @@ package codex
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,26 +30,15 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
-func TestLaunchScratchIsIsolatedAndPackageCachesAreReused(t *testing.T) {
+func TestLaunchEnvPreservesHostAndIsolatesCodexHome(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	t.Setenv("HOME", "/real/alice")
 	t.Setenv("GOCACHE", "/host/gocache")
 	t.Setenv("RAILGRID_AGENT_SECRET", "must-strip")
-	a := &Adapter{cfg: Config{Home: home, cacheScope: "checkout-one"}}
-	first, err := a.prepareEnvironment(context.Background())
-	if err != nil {
+	a := &Adapter{cfg: Config{Home: home}}
+	if err := a.prepareEnvironment(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = os.RemoveAll(first) }()
-	second, err := a.prepareEnvironment(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.RemoveAll(second) }()
-	if first == second || strings.HasPrefix(first, home+string(os.PathSeparator)) {
-		t.Fatal("cache not isolated from other launches and home")
-	}
-	// Host workstation environment preserves real HOME and GOCACHE while isolating CODEX_HOME and stripping Railgrid secrets.
 	env := map[string]string{}
 	for _, item := range a.launchEnv() {
 		k, v, _ := strings.Cut(item, "=")
@@ -70,7 +58,7 @@ func TestLaunchScratchIsIsolatedAndPackageCachesAreReused(t *testing.T) {
 	}
 }
 
-func TestNetworkOptInAndCacheReachAppServer(t *testing.T) {
+func TestOperatorEnvironmentReachesAppServer(t *testing.T) {
 	stateDir := t.TempDir()
 	binary := makeFakeCodexScript(t, stateDir, "host-ready")
 	home, root, work := trustFixture(t)
@@ -80,7 +68,7 @@ func TestNetworkOptInAndCacheReachAppServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := New(Config{Binary: binary, Home: home, WorktreeRoot: root, RegistryURLs: []string{}, Environment: harness.EnvironmentConfig{PathPrepend: []string{tools}, Variables: map[string]string{"PLAYWRIGHT_BROWSERS_PATH": "/opt/browser-cache"}}})
-	_, err := a.Run(context.Background(), harness.Launch{AttemptID: "cache-test", Workdir: work, Instructions: "hello", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`}}, func(harness.Event) error { return nil })
+	_, err := a.Run(context.Background(), harness.Launch{AttemptID: "env-test", Workdir: work, Instructions: "hello", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`}}, func(harness.Event) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,23 +93,11 @@ func TestNetworkOptInAndCacheReachAppServer(t *testing.T) {
 	}
 }
 
-func TestPreflightRejectsUnavailableCacheAndInvalidRegistry(t *testing.T) {
-	parent := t.TempDir()
-	if err := os.WriteFile(filepath.Join(parent, "home.build-cache"), []byte("blocked"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	a := &Adapter{cfg: Config{Home: filepath.Join(parent, "home"), cacheScope: "checkout-one"}}
-	if _, err := a.prepareEnvironment(context.Background()); err == nil {
-		t.Fatal("unwritable cache accepted")
-	}
+func TestPreflightRejectsInvalidRegistry(t *testing.T) {
 	for _, endpoint := range []string{"http://example.com", "https://user:password@example.com", "https://example.com?token=secret"} {
 		if err := checkRegistry(context.Background(), endpoint); err == nil {
 			t.Fatal("unsafe registry accepted")
 		}
-	}
-	a.cfg.RegistryURLs = []string{"https://registry.npmjs.org"}
-	if _, err := a.prepareEnvironment(context.Background()); err == nil {
-		t.Fatal("registry preflight allowed with network disabled")
 	}
 }
 
@@ -138,71 +114,6 @@ func TestRegistryPreflightChecksHTTPSStatus(t *testing.T) {
 	status = http.StatusServiceUnavailable
 	if err := checkRegistry(context.Background(), server.URL); err == nil {
 		t.Fatal("unavailable registry accepted")
-	}
-}
-
-func TestCacheRootsArePrivateAndPerHome(t *testing.T) {
-	parent := t.TempDir()
-	a := &Adapter{cfg: Config{Home: filepath.Join(parent, "first"), cacheScope: "checkout-one"}}
-	b := &Adapter{cfg: Config{Home: filepath.Join(parent, "second"), cacheScope: "checkout-one"}}
-	if a.buildCacheRoot() == b.buildCacheRoot() {
-		t.Fatal("different homes share cache")
-	}
-	if err := os.Mkdir(filepath.Clean(a.cfg.Home)+".build-cache", 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(parent, a.buildCacheRoot()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.prepareEnvironment(t.Context()); err == nil {
-		t.Fatal("symlink root accepted")
-	}
-	if err := os.Mkdir(filepath.Clean(b.cfg.Home)+".build-cache", 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(b.buildCacheRoot(), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.prepareEnvironment(t.Context()); err == nil {
-		t.Fatal("nonprivate root accepted")
-	}
-}
-
-type registryTransportFunc func(*http.Request) (*http.Response, error)
-
-func (f registryTransportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func TestCacheScopeFollowsCheckoutAndPolicy(t *testing.T) {
-	previous := http.DefaultTransport
-	calls := 0
-	http.DefaultTransport = registryTransportFunc(func(*http.Request) (*http.Response, error) {
-		calls++
-		return nil, errors.New("no host registry network")
-	})
-	defer func() { http.DefaultTransport = previous }()
-	stateDir := t.TempDir()
-	binary := makeFakeCodexScript(t, stateDir, "host-ready")
-	home, root, work := trustFixture(t)
-	other := filepath.Join(root, "other", "checkout")
-	if err := os.MkdirAll(other, 0700); err != nil {
-		t.Fatal(err)
-	}
-	a := New(Config{Binary: binary, Home: home, WorktreeRoot: root})
-	if _, err := a.Run(t.Context(), harness.Launch{AttemptID: "cache-scope", Workdir: work, Instructions: "check", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`}}, func(harness.Event) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Run(t.Context(), harness.Launch{AttemptID: "cache-scope-2", Workdir: other, Instructions: "check", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`}}, func(harness.Event) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	entries, err := os.ReadDir(filepath.Clean(home) + ".build-cache")
-	if err != nil {
-		t.Fatalf("reading build-cache: %v", err)
-	}
-	if len(entries) != 2 {
-		t.Fatalf("expected 2 distinct checkout cache roots, got %d", len(entries))
-	}
-	if calls != 0 {
-		t.Fatalf("unconfigured registry preflight made %d calls", calls)
 	}
 }
 
@@ -227,7 +138,7 @@ func readEnvMap(t *testing.T, path string) map[string]string {
 }
 
 func TestLaunchEnvironmentIsDeterministic(t *testing.T) {
-	a := &Adapter{cfg: Config{Home: filepath.Join(t.TempDir(), "home"), cacheScope: "checkout", cacheDir: "/scratch"}}
+	a := &Adapter{cfg: Config{Home: filepath.Join(t.TempDir(), "home")}}
 	want := a.launchEnv()
 	for range 10 {
 		if !reflect.DeepEqual(want, a.launchEnv()) {
