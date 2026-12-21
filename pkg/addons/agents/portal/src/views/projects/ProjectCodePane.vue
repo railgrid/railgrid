@@ -43,7 +43,7 @@ const sidebarOpen = ref(true)
 const rootExpanded = ref(true)
 const expandedDirs = ref<Set<string>>(new Set())
 const focusedTreePath = ref('')
-const wordWrap = ref(false)
+const wordWrap = ref(true)
 
 const menuOpen = ref(false)
 const copiedKind = ref<'' | 'content' | 'path'>('')
