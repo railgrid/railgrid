@@ -74,6 +74,7 @@ const CLUSTER_ROLES: KubeResourceRef = { group: 'rbac.authorization.k8s.io', ver
 const CLUSTER_ROLE_BINDINGS: KubeResourceRef = { group: 'rbac.authorization.k8s.io', version: 'v1', resource: 'clusterrolebindings' }
 const LINUX_SERVERS: KubeResourceRef = { group: 'edges.railgrid.ai', version: 'v1alpha1', resource: 'linuxservers' }
 const MACOS_SERVERS: KubeResourceRef = { group: 'edges.railgrid.ai', version: 'v1alpha1', resource: 'macosservers' }
+const WINDOWS_SERVERS: KubeResourceRef = { group: 'edges.railgrid.ai', version: 'v1alpha1', resource: 'windowsservers' }
 
 let client: KubeClient | null = null
 // verbFetch is the console's fetch, kept for the verb, whose body is the
@@ -385,11 +386,12 @@ export function collectEdgeHarnessModels(edges: ReadonlyArray<{ status?: Record<
 export const api = {
   // ---- edge harness catalog -----------------------------------------------
   async listEdgeHarnessModels(): Promise<EdgeHarnessCatalog> {
-    const [linux, mac] = await Promise.all([
+    const [linux, mac, win] = await Promise.all([
       kube().listAll<Raw>(LINUX_SERVERS).catch(() => [] as Raw[]),
       kube().listAll<Raw>(MACOS_SERVERS).catch(() => [] as Raw[]),
+      kube().listAll<Raw>(WINDOWS_SERVERS).catch(() => [] as Raw[]),
     ])
-    return collectEdgeHarnessCatalog([...linux, ...mac])
+    return collectEdgeHarnessCatalog([...linux, ...mac, ...win])
   },
 
   // ---- providers ------------------------------------------------------------

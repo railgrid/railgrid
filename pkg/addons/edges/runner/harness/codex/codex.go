@@ -50,6 +50,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -1009,6 +1010,13 @@ func safeEnv(home string) []string {
 			"GIT_CONFIG_SYSTEM="+os.DevNull,
 			"GIT_CONFIG_NOSYSTEM=1",
 		)
+		if runtime.GOOS == "windows" {
+			env = append(env,
+				"USERPROFILE="+home,
+				"APPDATA="+filepath.Join(home, "AppData", "Roaming"),
+				"LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"),
+			)
+		}
 	}
 	return env
 }
@@ -1016,6 +1024,12 @@ func safeEnv(home string) []string {
 func blockedEnvKey(key string) bool {
 	if key == "HOME" || key == "CODEX_HOME" || strings.HasPrefix(key, "XDG_") {
 		return true
+	}
+	if runtime.GOOS == "windows" {
+		switch key {
+		case "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH":
+			return true
+		}
 	}
 	if strings.HasPrefix(key, "CODEX_ACP_") || key == "CODEX_CONFIG" || key == "CODEX_PATH" || key == "INITIAL_AGENT_MODE" || key == "APP_SERVER_LOGS" {
 		return true

@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261216-c63f720e1.windowsservers.edges.railgrid.ai
+  name: v261221-0b9baf51b.windowsservers.edges.railgrid.ai
 spec:
   group: edges.railgrid.ai
   names:
@@ -89,8 +89,22 @@ spec:
                     enum:
                     - claude
                     - codex
+                    - antigravity
                     type: string
                   maxItems: 8
+                  type: array
+                hostAuthHarnesses:
+                  description: |-
+                    HostAuthHarnesses lists harnesses on this machine that are allowed to use
+                    a host-cached login inside the runner's isolated home instead of a
+                    per-launch caller credential. Empty (default) forbids host auth everywhere.
+                  items:
+                    enum:
+                    - claude
+                    - codex
+                    - antigravity
+                    type: string
+                  maxItems: 4
                   type: array
                 mode:
                   default: auto
@@ -273,8 +287,56 @@ spec:
                     description: Enabled reports whether spec.harness asks for this
                       harness.
                     type: boolean
+                  hostAuth:
+                    description: |-
+                      HostAuth reports whether host-managed auth is enabled and signed in on
+                      this runner: "", "disabled", "login_required", or "ready".
+                    enum:
+                    - ""
+                    - disabled
+                    - login_required
+                    - ready
+                    type: string
+                  models:
+                    description: Models lists the model families advertised by the
+                      harness runner.
+                    items:
+                      description: HarnessModel describes one model family supported
+                        by a harness on an edge.
+                      properties:
+                        defaultReasoningEffort:
+                          description: DefaultReasoningEffort is what the harness
+                            uses when no effort is sent.
+                          maxLength: 32
+                          type: string
+                        displayName:
+                          description: DisplayName is a human-readable label for the
+                            model.
+                          maxLength: 128
+                          type: string
+                        id:
+                          description: |-
+                            ID is the canonical base model id used in Model.spec.model (e.g.
+                            "gemini-4-hydrogen", "gpt-5.4", "opus").
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        reasoningEfforts:
+                          description: |-
+                            ReasoningEfforts lists the thinking/effort levels this model accepts
+                            (e.g. ["low", "medium", "high", "xhigh"]).
+                          items:
+                            maxLength: 32
+                            type: string
+                          maxItems: 16
+                          type: array
+                      required:
+                      - id
+                      type: object
+                    maxItems: 64
+                    type: array
                   name:
-                    description: 'Name is the harness: "claude" or "codex".'
+                    description: 'Name is the harness: "claude", "codex", or "antigravity".'
                     type: string
                   ready:
                     description: |-

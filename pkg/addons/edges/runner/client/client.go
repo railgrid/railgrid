@@ -97,7 +97,7 @@ type EdgeRef struct {
 	// Cluster is the tenant logical cluster the edge lives in.
 	Cluster string
 	// Kind is the edge's kind: KindLinuxServer, which an empty Kind means,
-	// or KindMacOSServer.
+	// or KindMacOSServer, or KindWindowsServer.
 	Kind string
 	// Edge is the name of the server.
 	Edge string
@@ -194,7 +194,7 @@ func New(cfg *rest.Config, ref EdgeRef, opts ...Option) (*Client, error) {
 		}
 	}
 	if _, ok := resourceOf(ref.Kind); !ok {
-		return nil, fmt.Errorf("runner client: an edge of kind %q runs no harness; want %s or %s", ref.Kind, KindLinuxServer, KindMacOSServer)
+		return nil, fmt.Errorf("runner client: an edge of kind %q runs no harness; want %s, %s, or %s", ref.Kind, KindLinuxServer, KindMacOSServer, KindWindowsServer)
 	}
 	u, err := url.Parse(cfg.Host)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" || u.Path != "/clusters/"+ref.Cluster {

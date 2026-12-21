@@ -658,7 +658,7 @@ test('Home DashboardAgentComposer populates Harness agent models and edge-report
           }],
         }), { status: 200 })
       }
-      if (url.endsWith('/macosservers')) {
+      if (url.endsWith('/macosservers') || url.endsWith('/windowsservers')) {
         return new Response(JSON.stringify({ items: [] }), { status: 200 })
       }
       return new Response(JSON.stringify({ skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } }), { status: 200 })

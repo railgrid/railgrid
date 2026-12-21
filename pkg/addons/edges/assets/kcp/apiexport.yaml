@@ -89,7 +89,7 @@ spec:
       crd: {}
   - group: edges.railgrid.ai
     name: windowsservers
-    schema: v261216-c63f720e1.windowsservers.edges.railgrid.ai
+    schema: v261221-0b9baf51b.windowsservers.edges.railgrid.ai
     storage:
       crd: {}
   - group: edges.railgrid.ai
