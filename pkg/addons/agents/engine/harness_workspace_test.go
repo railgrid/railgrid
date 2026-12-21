@@ -210,11 +210,11 @@ func TestHarnessPlanInjectsSelectedAndPinnedSkills(t *testing.T) {
 	agent.Spec.Skills = []agentsv1alpha1.LocalObjectReference{{Name: "house-style"}}
 	c := fakes.Client(agent, pinned, selected, tagged)
 	adapter, err := New(Options{
-		Hooks:    &Hooks{Clusters: fakes.Manager{C: c}, Identities: allowAllIdentities{}, Store: storememory.New()},
-		Store:    assistantmemory.New(),
-		KCP:      &rest.Config{Host: kcp.URL + "/clusters/root"},
+		Hooks:          &Hooks{Clusters: fakes.Manager{C: c}, Identities: allowAllIdentities{}, Store: storememory.New()},
+		Store:          assistantmemory.New(),
+		KCP:            &rest.Config{Host: kcp.URL + "/clusters/root"},
 		HubExternalURL: "https://hub.example.test",
-		Runtimes: map[string]runtime.Runtime{harnessruntime.Name: modelruntime.New(modelruntime.Options{})},
+		Runtimes:       map[string]runtime.Runtime{harnessruntime.Name: modelruntime.New(modelruntime.Options{})},
 	})
 	if err != nil {
 		t.Fatal(err)

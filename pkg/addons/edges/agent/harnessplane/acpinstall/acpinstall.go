@@ -663,8 +663,10 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 		if err := os.WriteFile(dst, f.data, 0o644); err != nil {
 			return "", fmt.Errorf("acpinstall: writing %s: %w", f.name, err)
 		}
-		if err := chownTree(dst, opts.UID, opts.GID); err != nil {
-			return "", fmt.Errorf("acpinstall: setting ownership on %s: %w", f.name, err)
+		if os.Geteuid() == 0 && (opts.UID > 0 || opts.GID > 0) {
+			if err := chownTree(dst, opts.UID, opts.GID); err != nil {
+				return "", fmt.Errorf("acpinstall: setting ownership on %s: %w", f.name, err)
+			}
 		}
 	}
 

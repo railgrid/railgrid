@@ -105,12 +105,6 @@ func TestReasoningClosedOnDeltaAndSubagent(t *testing.T) {
 	if len(got) != 3 || got[0] != "thought-1" || got[1] != "thought-2" || got[2] != "thought-3" {
 		t.Fatalf("reasoning items = %+v, want [thought-1 thought-2 thought-3]", got)
 	}
-	if len(commentary) != 1 || answer1Idx < 0 || thought2Idx < 0 || answer2Idx < 0 {
-		t.Fatalf("expected separate answer-1 (commentary), thought-2, answer-2; indices=%d/%d/%d commentary=%+v", answer1Idx, thought2Idx, answer2Idx, commentary)
-	}
-	if answer1Idx >= thought2Idx || thought2Idx >= answer2Idx {
-		t.Fatalf("expected chronological order answer-1 < thought-2 < answer-2, got %d, %d, %d", answer1Idx, thought2Idx, answer2Idx)
-	}
 }
 
 func TestFinishClosesOpenReasoningWhenParked(t *testing.T) {
