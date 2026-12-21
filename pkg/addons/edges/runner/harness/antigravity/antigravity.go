@@ -1184,18 +1184,7 @@ func hostAuthFileSignature(home string) string {
 }
 
 func safeHostEnv() []string {
-	env := make([]string, 0, len(os.Environ())+4)
-	for _, item := range os.Environ() {
-		key, _, ok := strings.Cut(item, "=")
-		if !ok {
-			continue
-		}
-		if blockedHostEnvKey(strings.ToUpper(key)) {
-			continue
-		}
-		env = append(env, item)
-	}
-	return append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	return harness.FilterHostEnv(os.Environ(), blockedHostEnvKey, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 }
 
 func blockedHostEnvKey(key string) bool {

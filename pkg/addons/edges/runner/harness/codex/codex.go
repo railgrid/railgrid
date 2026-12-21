@@ -861,7 +861,7 @@ func (a *Adapter) buildCodexConfigJSON(workdir string, additionalDirs []string, 
 		writableRoots = append(writableRoots, additionalDirs...)
 		writableRoots = append(writableRoots, a.cacheRoots()...)
 		cfg["sandbox_workspace_write"] = map[string]any{
-			"network_access": a.cfg.networkAccess || a.cfg.HostEnvironment,
+			"network_access": a.cfg.networkAccess,
 			"writable_roots": writableRoots,
 		}
 	}
@@ -1106,21 +1106,11 @@ func (a *Adapter) baseEnv(home, logDir string) []string {
 }
 
 func safeHostEnv(home string) []string {
-	env := make([]string, 0, len(os.Environ())+4)
-	for _, item := range os.Environ() {
-		key, _, ok := strings.Cut(item, "=")
-		if !ok {
-			continue
-		}
-		if blockedHostEnvKey(strings.ToUpper(key)) {
-			continue
-		}
-		env = append(env, item)
-	}
+	var extra []string
 	if strings.TrimSpace(home) != "" {
-		env = append(env, "CODEX_HOME="+home)
+		extra = append(extra, "CODEX_HOME="+home)
 	}
-	return env
+	return harness.FilterHostEnv(os.Environ(), blockedHostEnvKey, extra...)
 }
 
 func blockedHostEnvKey(key string) bool {

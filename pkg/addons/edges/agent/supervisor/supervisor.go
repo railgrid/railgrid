@@ -48,6 +48,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 const (
@@ -134,7 +136,7 @@ func HostEnv(environ []string, overrideHome string, blockedPaths ...string) []st
 			continue
 		}
 		upper := strings.ToUpper(key)
-		if isRailgridInternalEnvKey(upper) {
+		if harness.IsRailgridInternalEnvKey(upper) {
 			continue
 		}
 		if upper == "HOME" {
@@ -168,17 +170,6 @@ func HostEnv(environ []string, overrideHome string, blockedPaths ...string) []st
 		out = append(out, "PATH="+DefaultPath)
 	}
 	return out
-}
-
-func isRailgridInternalEnvKey(upper string) bool {
-	if strings.HasPrefix(upper, "RAILGRID_") {
-		return true
-	}
-	switch upper {
-	case "RUNNER_TOKEN", "RUNNER_TOKEN_FILE", "AGENT_TOKEN", "AGENT_CREDENTIAL", "HUB_TOKEN":
-		return true
-	}
-	return false
 }
 
 func filterKubeconfigEnv(val string, blockedPaths []string) string {

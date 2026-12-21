@@ -110,26 +110,16 @@ func validateSecretValue(raw, label string) (string, string) {
 
 func (a *Adapter) baseEnv(home string) []string {
 	home = strings.TrimSpace(home)
-	env := make([]string, 0, len(os.Environ())+16)
-	for _, item := range os.Environ() {
-		key, _, ok := strings.Cut(item, "=")
-		if !ok {
-			continue
+	var env []string
+	if a.cfg.HostEnvironment {
+		var extra []string
+		if home != "" {
+			extra = append(extra, "CLAUDE_CONFIG_DIR="+home)
 		}
-		upper := strings.ToUpper(key)
-		if a.cfg.HostEnvironment {
-			if blockedHostEnvKey(upper) {
-				continue
-			}
-		} else if blockedEnvKey(upper) {
-			continue
-		}
-		env = append(env, item)
-	}
-	if home != "" {
-		if a.cfg.HostEnvironment {
-			env = append(env, "CLAUDE_CONFIG_DIR="+home)
-		} else {
+		env = harness.FilterHostEnv(os.Environ(), blockedHostEnvKey, extra...)
+	} else {
+		env = harness.FilterHostEnv(os.Environ(), blockedEnvKey)
+		if home != "" {
 			cacheHome := filepath.Join(home, "cache")
 			env = append(env,
 				"HOME="+home,
