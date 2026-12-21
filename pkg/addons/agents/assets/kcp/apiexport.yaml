@@ -361,6 +361,16 @@ spec:
           apiGroup: agents.ai.railgrid.ai
           kind: EndpointSlice
           name: agents
+  # Local folder workspace git status/diff and worktree discard on a harness session.
+  - group: agents.ai.railgrid.ai
+    name: agents/workspace
+    schema: v261220-9686cc1f9.workspace.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
   # The chat verbs, the assistant engine's: sessions, their transcript and
   # journal, turns, and the answers to what a turn waits on.
   - group: agents.ai.railgrid.ai

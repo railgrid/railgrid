@@ -26,9 +26,9 @@ import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import type { AgentTemplate } from './agent-template'
 import type {
-  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
-  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, Skill, SkillResourceRange, ToolConnection, Trigger,
-  TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, RailgridContext,
+  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, FolderBranchesResponse, FolderBrowseResponse, FolderWorktreesResponse, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
+  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, ToolConnection, Trigger,
+  TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, WorkspaceFileContent, WorkspaceFileList, WorkspaceGitDiff, RailgridContext,
 } from './types'
 import { readSSE } from './chat/sse'
 import { fetchMcpAppView } from './mcp-apps/attended'
@@ -475,6 +475,107 @@ export class ApiClient {
   editSession = (agent: string, input: { sessionID: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown>; archived?: boolean }) =>
     this.chat<Session>(agent, 'edit-session', input)
   discardSession = (agent: string, sessionID: string) => this.chat<Record<string, never>>(agent, 'discard-session', { sessionID })
+  sessionWorkspaceGitStatus = async (agent: string, sessionID: string): Promise<SessionWorkspaceGitStatus> => {
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}/git/status`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as SessionWorkspaceGitStatus
+  }
+  sessionWorkspaceGitDiff = async (
+    agent: string,
+    sessionID: string,
+    params: { folderId?: string; path?: string; scope?: 'working' | 'staged' | 'branch' } = {},
+  ): Promise<WorkspaceGitDiff> => {
+    const query = new URLSearchParams()
+    if (params.folderId) query.set('folderId', params.folderId)
+    if (params.path) query.set('path', params.path)
+    if (params.scope) query.set('scope', params.scope)
+    const qs = query.toString()
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}/git/diff${qs ? `?${qs}` : ''}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as WorkspaceGitDiff
+  }
+  sessionWorkspaceFilesList = async (
+    agent: string,
+    sessionID: string,
+    params: { folderId?: string; path?: string } = {},
+  ): Promise<WorkspaceFileList> => {
+    const query = new URLSearchParams()
+    if (params.folderId) query.set('folderId', params.folderId)
+    if (params.path) query.set('path', params.path)
+    const qs = query.toString()
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}/files/list${qs ? `?${qs}` : ''}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as WorkspaceFileList
+  }
+  sessionWorkspaceFileRead = async (
+    agent: string,
+    sessionID: string,
+    params: { folderId?: string; path: string },
+  ): Promise<WorkspaceFileContent> => {
+    const query = new URLSearchParams({ path: params.path })
+    if (params.folderId) query.set('folderId', params.folderId)
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}/files/read?${query.toString()}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as WorkspaceFileContent
+  }
+  discardSessionWorkspace = async (agent: string, sessionID: string): Promise<void> => {
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}`
+    const response = await this.ctx.fetch(path, { method: 'DELETE' })
+    if (!response.ok) throw await failure(response)
+  }
+  browseAgentEdgeFolders = async (agent: string, dirPath?: string): Promise<FolderBrowseResponse> => {
+    const query = new URLSearchParams()
+    if (dirPath && dirPath.trim()) query.set('path', dirPath.trim())
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/_edge/browse${suffix}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as FolderBrowseResponse
+  }
+  listAgentEdgeBranches = async (agent: string, folderId: string): Promise<FolderBranchesResponse> => {
+    const query = new URLSearchParams({ folderId })
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/_edge/branches?${query.toString()}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as FolderBranchesResponse
+  }
+  listAgentEdgeWorktrees = async (agent: string, primaryFolderId: string, additionalFolderIds: readonly string[] = []): Promise<FolderWorktreesResponse> => {
+    const query = new URLSearchParams({ primaryFolderId })
+    if (additionalFolderIds.length) query.set('additionalFolderIds', additionalFolderIds.join(','))
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/_edge/worktrees?${query.toString()}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as FolderWorktreesResponse
+  }
+  updateEdgeLocalProjects = async (
+    kind: string,
+    edgeName: string,
+    mutate: (spec: { folders: NonNullable<EdgeServer['spec']>['folders']; folderSets: NonNullable<EdgeServer['spec']>['folderSets'] }) => {
+      folders?: NonNullable<EdgeServer['spec']>['folders'] | null
+      folderSets?: NonNullable<EdgeServer['spec']>['folderSets'] | null
+    },
+  ): Promise<void> => {
+    const ref = kind === 'MacOSServer' ? R.macosservers : R.linuxservers
+    const current = await this.kube.get(ref, edgeName) as unknown as EdgeServer & { metadata: Record<string, unknown> & { name: string } }
+    const spec = { ...(current.spec ?? {}) }
+    const patch = mutate({
+      folders: spec.folders ? [...spec.folders] : [],
+      folderSets: spec.folderSets ? [...spec.folderSets] : [],
+    })
+    if ('folders' in patch && patch.folders !== undefined) {
+      if (patch.folders && patch.folders.length) spec.folders = patch.folders
+      else delete spec.folders
+    }
+    if ('folderSets' in patch && patch.folderSets !== undefined) {
+      if (patch.folderSets && patch.folderSets.length) spec.folderSets = patch.folderSets
+      else delete spec.folderSets
+    }
+    await this.kube.update(ref, { ...current, spec })
+  }
   // snapshot fetches an atomic session snapshot (the newest `limit` items when
   // neither `after` nor `before` is set, or cursor-paged in ascending order).
   snapshot = async (agent: string, input: { sessionID: string; after?: number; before?: number; limit?: number }, signal?: AbortSignal): Promise<SessionSnapshot> => {

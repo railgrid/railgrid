@@ -1196,3 +1196,93 @@ func TestCapabilitiesRefreshesModelsAndPreservesOnTransientError(t *testing.T) {
 	}
 	t.Fatalf("after sign-out = %+v, want login_required with empty Models", r.Capabilities().Harnesses[0])
 }
+
+type blockingHostAuthAdapter struct {
+	started chan struct{}
+	release chan struct{}
+	probes  atomic.Int32
+}
+
+func (a *blockingHostAuthAdapter) Probe(context.Context) (harness.Info, error) {
+	return harness.Info{Name: "claude-code", Version: "0.118.1", Ready: true, HostAuth: "ready"}, nil
+}
+
+func (a *blockingHostAuthAdapter) ProbeHostAuth(context.Context) string {
+	a.probes.Add(1)
+	return "ready"
+}
+
+func (a *blockingHostAuthAdapter) Run(ctx context.Context, launch harness.Launch, _ harness.Emit) (harness.Result, error) {
+	select {
+	case <-a.started:
+	default:
+		close(a.started)
+	}
+	select {
+	case <-a.release:
+		return harness.Result{Phase: "completed", SessionID: launch.SessionID}, nil
+	case <-ctx.Done():
+		return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
+	}
+}
+
+func TestCapabilitiesSkipsHostAuthRefreshDuringActiveHostAuthRun(t *testing.T) {
+	source, commit := testGitSource(t)
+	adapter := &blockingHostAuthAdapter{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	r, err := New(Config{
+		RunnerID: "skip-refresh-during-run",
+		StateDir: t.TempDir(),
+		Token:    "test-token",
+		Listen:   "127.0.0.1:0",
+		Repositories: map[string]RepositoryConfig{
+			"repo": {Source: source, BaseCommit: commit},
+		},
+	}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	req := testStartRequest(commit)
+	req.RequiredHarness = ""
+	req.HarnessCredential = &runner.HarnessCredential{Kind: string(harness.CredentialClaudeHost)}
+	if _, err := r.Start(context.Background(), req); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	select {
+	case <-adapter.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("host-auth run did not start")
+	}
+
+	_ = r.Capabilities()
+	time.Sleep(50 * time.Millisecond)
+	if got := adapter.probes.Load(); got != 0 {
+		t.Fatalf("ProbeHostAuth called %d times during active host-auth run, want 0", got)
+	}
+
+	close(adapter.release)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		r.mu.Lock()
+		active := r.hasActiveHostAuthRunLocked()
+		r.mu.Unlock()
+		if !active {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	_ = r.Capabilities()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if adapter.probes.Load() >= 1 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("ProbeHostAuth called %d times after host-auth run finished, want >= 1", adapter.probes.Load())
+}

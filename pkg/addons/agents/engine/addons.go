@@ -25,6 +25,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -123,7 +124,7 @@ func (d *addonEndpoints) workspace(cluster, bearer string) *rest.Config {
 // identity is meant to reach every add-on's endpoint (spec.workspacePermissions not None):
 // then one that refuses it is reported too, where otherwise an add-on the
 // Agent was not granted is left out in silence, as a person's choice.
-func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bool, token func(context.Context) (string, error)) []tools.Source {
+func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bool, token func(context.Context) (string, error), skipGroups ...string) []tools.Source {
 	bearer, err := token(ctx)
 	if err != nil {
 		return []tools.Source{failing(fmt.Errorf("the add-ons' tools: minting the agent's token: %w", err))}
@@ -134,6 +135,9 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bo
 	}
 	var out []tools.Source
 	for _, b := range bindings {
+		if slices.Contains(skipGroups, b.group) {
+			continue
+		}
 		version, err := d.version(ctx, cluster, b.group, bearer)
 		if err != nil {
 			out = append(out, failing(fmt.Errorf("the %s add-on's tools: %w", b.prefix, err)))

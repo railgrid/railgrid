@@ -91,6 +91,8 @@ var verbs = map[string]map[string]verb{
 		"skill-detail":  {methods: methodGet, handler: (*Server).skillDetail},
 		// An attended MCP App result view (mcp_app_verbs.go).
 		"mcp-app": {methods: methodPost, handler: (*Server).mcpApp},
+		// Local folder workspace git status/diff & worktree discard (edge_workspace_verbs.go).
+		"workspace": {methods: methodAny, tail: true, handler: (*Server).edgeWorkspace},
 	},
 	"runs": {
 		"cancel": {methods: methodPost, handler: (*Server).cancelRun},
@@ -170,6 +172,8 @@ type Options struct {
 	// AppViews reads a tool item and its MCP App for the mcp-app verb; nil
 	// answers it 501.
 	AppViews AppViews
+	// EdgeWorkspaces serves git status/diff and worktree discard for folder-bound sessions.
+	EdgeWorkspaces EdgeWorkspaces
 	// MCPAppDigests are the app HTML digests the operator reviewed, by
 	// ToolConnection; empty shows no app.
 	MCPAppDigests mcpapps.Approved

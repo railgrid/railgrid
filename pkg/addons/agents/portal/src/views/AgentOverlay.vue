@@ -269,7 +269,7 @@ function onDocumentFocusIn(event: FocusEvent): void {
 }
 
 onMounted(() => {
-  void props.store.refreshAll(['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills'])
+  void props.store.refreshAll(['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills', 'edges'])
   if (typeof document !== 'undefined') {
     document.addEventListener('pointerdown', onDocumentPointerDown, true)
     document.addEventListener('focusin', onDocumentFocusIn)
@@ -710,6 +710,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       :name="agent"
       :thread-id="threadID"
       :pending-project="activeProject || undefined"
+      :allow-hosted-project-switch="false"
       :projects="projectsList"
       :readiness="readiness"
       compact

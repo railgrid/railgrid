@@ -741,3 +741,193 @@ func validateMutation(requestID, taskID, attemptID string, epoch uint64) error {
 	}
 	return nil
 }
+
+// FolderGitStatus reads the bounded git status of one folder in a session workspace.
+func (c *Client) FolderGitStatus(ctx context.Context, workspaceKey, folderID, mode string) (runner.WorkspaceGitStatus, error) {
+	if !identifier.MatchString(workspaceKey) || !identifier.MatchString(folderID) {
+		return runner.WorkspaceGitStatus{}, errors.New("runner client: workspaceKey and folderID must be valid identifiers")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.WorkspaceGitStatus{}, err
+	}
+	q := url.Values{"folderId": {folderID}}
+	if mode != "" {
+		q.Set("mode", mode)
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/folder-workspaces/"+workspaceKey+"/git/status?"+q.Encode(), nil)
+	if err != nil {
+		return runner.WorkspaceGitStatus{}, err
+	}
+	var out runner.WorkspaceGitStatus
+	if err := readJSON(resp, &out); err != nil {
+		return runner.WorkspaceGitStatus{}, err
+	}
+	return out, nil
+}
+
+// FolderGitDiff reads a bounded unified diff for one folder (or file) in a session workspace.
+func (c *Client) FolderGitDiff(ctx context.Context, workspaceKey, folderID, mode, relPath, scope string) (runner.WorkspaceGitDiff, error) {
+	if !identifier.MatchString(workspaceKey) || !identifier.MatchString(folderID) {
+		return runner.WorkspaceGitDiff{}, errors.New("runner client: workspaceKey and folderID must be valid identifiers")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.WorkspaceGitDiff{}, err
+	}
+	q := url.Values{"folderId": {folderID}}
+	if mode != "" {
+		q.Set("mode", mode)
+	}
+	if relPath != "" {
+		q.Set("path", relPath)
+	}
+	if scope != "" {
+		q.Set("scope", scope)
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/folder-workspaces/"+workspaceKey+"/git/diff?"+q.Encode(), nil)
+	if err != nil {
+		return runner.WorkspaceGitDiff{}, err
+	}
+	var out runner.WorkspaceGitDiff
+	if err := readJSON(resp, &out); err != nil {
+		return runner.WorkspaceGitDiff{}, err
+	}
+	return out, nil
+}
+
+// FolderFilesList reads a bounded single-directory listing inside one folder of a session workspace.
+func (c *Client) FolderFilesList(ctx context.Context, workspaceKey, folderID, mode, relPath string) (runner.WorkspaceFileList, error) {
+	if !identifier.MatchString(workspaceKey) || !identifier.MatchString(folderID) {
+		return runner.WorkspaceFileList{}, errors.New("runner client: workspaceKey and folderID must be valid identifiers")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.WorkspaceFileList{}, err
+	}
+	q := url.Values{"folderId": {folderID}}
+	if mode != "" {
+		q.Set("mode", mode)
+	}
+	if relPath != "" {
+		q.Set("path", relPath)
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/folder-workspaces/"+workspaceKey+"/files/list?"+q.Encode(), nil)
+	if err != nil {
+		return runner.WorkspaceFileList{}, err
+	}
+	var out runner.WorkspaceFileList
+	if err := readJSON(resp, &out); err != nil {
+		return runner.WorkspaceFileList{}, err
+	}
+	return out, nil
+}
+
+// FolderFileRead reads a bounded preview of one file inside a folder of a session workspace.
+func (c *Client) FolderFileRead(ctx context.Context, workspaceKey, folderID, mode, relPath string) (runner.WorkspaceFileContent, error) {
+	if !identifier.MatchString(workspaceKey) || !identifier.MatchString(folderID) {
+		return runner.WorkspaceFileContent{}, errors.New("runner client: workspaceKey and folderID must be valid identifiers")
+	}
+	if strings.TrimSpace(relPath) == "" {
+		return runner.WorkspaceFileContent{}, errors.New("runner client: relPath is required")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.WorkspaceFileContent{}, err
+	}
+	q := url.Values{"folderId": {folderID}, "path": {relPath}}
+	if mode != "" {
+		q.Set("mode", mode)
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/folder-workspaces/"+workspaceKey+"/files/read?"+q.Encode(), nil)
+	if err != nil {
+		return runner.WorkspaceFileContent{}, err
+	}
+	var out runner.WorkspaceFileContent
+	if err := readJSON(resp, &out); err != nil {
+		return runner.WorkspaceFileContent{}, err
+	}
+	return out, nil
+}
+
+// DeleteFolderWorkspace removes managed git worktree(s) for workspaceKey on the runner.
+func (c *Client) DeleteFolderWorkspace(ctx context.Context, workspaceKey string) error {
+	if !identifier.MatchString(workspaceKey) {
+		return errors.New("runner client: workspaceKey must be a valid identifier")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return err
+	}
+	resp, err := c.do(ctx, http.MethodDelete, base+"/runner/v1/folder-workspaces/"+workspaceKey, nil)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
+// BrowseFolders lists subdirectories on the edge host (defaulting to $HOME).
+func (c *Client) BrowseFolders(ctx context.Context, dirPath string) (runner.FolderBrowseResponse, error) {
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.FolderBrowseResponse{}, err
+	}
+	u := base + "/runner/v1/folders/browse"
+	if strings.TrimSpace(dirPath) != "" {
+		u += "?" + url.Values{"path": {strings.TrimSpace(dirPath)}}.Encode()
+	}
+	resp, err := c.do(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return runner.FolderBrowseResponse{}, err
+	}
+	var out runner.FolderBrowseResponse
+	if err := readJSON(resp, &out); err != nil {
+		return runner.FolderBrowseResponse{}, err
+	}
+	return out, nil
+}
+
+// ListFolderBranches lists local and remote git branches for an enrolled folder.
+func (c *Client) ListFolderBranches(ctx context.Context, folderID string) (runner.FolderBranchesResponse, error) {
+	if !identifier.MatchString(folderID) {
+		return runner.FolderBranchesResponse{}, errors.New("runner client: folderID must be a valid identifier")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.FolderBranchesResponse{}, err
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/folders/"+url.PathEscape(folderID)+"/branches", nil)
+	if err != nil {
+		return runner.FolderBranchesResponse{}, err
+	}
+	var out runner.FolderBranchesResponse
+	if err := readJSON(resp, &out); err != nil {
+		return runner.FolderBranchesResponse{}, err
+	}
+	return out, nil
+}
+
+// ListFolderWorkspaces lists managed and external git worktrees eligible for reuse.
+func (c *Client) ListFolderWorkspaces(ctx context.Context, primaryFolderID string, additionalFolderIDs []string) (runner.FolderWorktreesResponse, error) {
+	if !identifier.MatchString(primaryFolderID) {
+		return runner.FolderWorktreesResponse{}, errors.New("runner client: primaryFolderID must be a valid identifier")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.FolderWorktreesResponse{}, err
+	}
+	q := url.Values{"primaryFolderId": {primaryFolderID}}
+	if len(additionalFolderIDs) > 0 {
+		q.Set("additionalFolderIds", strings.Join(additionalFolderIDs, ","))
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/folder-workspaces?"+q.Encode(), nil)
+	if err != nil {
+		return runner.FolderWorktreesResponse{}, err
+	}
+	var out runner.FolderWorktreesResponse
+	if err := readJSON(resp, &out); err != nil {
+		return runner.FolderWorktreesResponse{}, err
+	}
+	return out, nil
+}

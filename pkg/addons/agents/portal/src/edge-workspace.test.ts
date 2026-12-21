@@ -1,0 +1,367 @@
+import folderPickerSource from '@portal/portalkit/FolderPathPickerModal.vue?raw'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import appSource from './App.vue?raw'
+import branchesModalSource from './components/ConfigureBranchesModal.vue?raw'
+import localProjectModalSource from './components/LocalProjectModal.vue?raw'
+import traySource from './components/EdgeWorkspaceTray.vue?raw'
+import chatSource from './views/AgentChat.vue?raw'
+import launcherSource from './views/AgentWorkbenchLauncher.vue?raw'
+import threadsSource from './views/ThreadsWorkspace.vue?raw'
+import {
+  createDefaultAgentWorkbenchState,
+  EDGE_WORKSPACE_WORKBENCH_ORDER,
+  enrichWorkbenchForEdgeWorkspace,
+  isEdgeWorkspaceTab,
+  openAgentWorkbenchTab,
+  stripEdgeWorkspaceTabs,
+  stripProjectWorkbenchTabs,
+} from './agent-workbench'
+import {
+  deriveFolderSlug,
+  deriveProjectSlug,
+  edgeFolderCatalogForAgent,
+  edgeWorkspaceFromSession,
+  localProjectCatalogForEdges,
+  localProjectGroupKey,
+  localProjectIdentityForSession,
+} from './agent-config'
+import { loadEdgeWorkspaceDefault, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields } from './edgeWorkspaceStorage'
+import type { AppStore } from './store'
+import type { Agent, EdgeServer } from './types'
+
+function makeFixture() {
+  const edge: EdgeServer = {
+    kind: 'LinuxServer',
+    metadata: { name: 'dev-server' },
+    spec: {
+      folders: [
+        { id: 'railgrid', displayName: 'Railgrid', path: '/repos/railgrid', allowDirect: true, defaultMode: 'direct' },
+        { id: 'providers', displayName: 'Providers', path: '/repos/providers' },
+        { id: 'blocked', path: '/etc' },
+      ],
+      folderSets: [
+        { id: 'valid-set', displayName: 'Railgrid + Providers', primaryFolderId: 'railgrid', additionalFolderIds: ['providers'] },
+        { id: 'invalid-set', primaryFolderId: 'railgrid', additionalFolderIds: ['blocked'] },
+      ],
+    },
+    status: {
+      folders: [
+        { id: 'railgrid', path: '/repos/railgrid', ready: true, isGitRepo: true, currentBranch: 'main', allowDirect: true, defaultMode: 'direct' },
+        { id: 'providers', path: '/repos/providers', ready: true, isGitRepo: true, currentBranch: 'dev', allowDirect: false },
+        { id: 'blocked', path: '/etc', ready: false, reason: 'outside allowed roots' },
+      ],
+    },
+  }
+  const agent = {
+    metadata: { name: 'codex' },
+    spec: {
+      displayName: 'Codex',
+      runtime: {
+        type: 'Harness',
+        harness: { edgeRef: { kind: 'LinuxServer', name: 'dev-server' }, modelRef: { name: 'gpt' } },
+      },
+    },
+  } as Agent
+  const store = { edges: { data: [edge] } } as unknown as AppStore
+  return { edge, agent, store }
+}
+
+describe('edge workspace workbench tab', () => {
+  beforeEach(() => {
+    const map = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => { map.set(k, String(v)) },
+      removeItem: (k: string) => { map.delete(k) },
+      clear: () => { map.clear() },
+    })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('enriches, opens, and strips unified code tab cleanly for local projects', () => {
+    const base = createDefaultAgentWorkbenchState()
+    const enriched = enrichWorkbenchForEdgeWorkspace(base, 'code')
+    expect(enriched.activeTabID).toBe('code')
+    expect(enriched.tabs.some(t => isEdgeWorkspaceTab(t.kind))).toBe(true)
+
+    const opened = openAgentWorkbenchTab(base, 'code')
+    expect(opened.activeTabID).toBe('code')
+    expect(opened.tabs.some(t => isEdgeWorkspaceTab(t.kind))).toBe(true)
+
+    // Preserves code tab when leaving a hosted project if an edge workspace is active.
+    const kept = stripProjectWorkbenchTabs(opened, { keepEdgeWorkspaceTabs: true })
+    expect(kept.tabs.some(t => t.kind === 'code')).toBe(true)
+
+    const stripped = stripEdgeWorkspaceTabs(opened)
+    expect(stripped.tabs.some(t => isEdgeWorkspaceTab(t.kind))).toBe(false)
+
+    // Preserves code tab when hosted project is still active.
+    const keptForProject = stripEdgeWorkspaceTabs(opened, { keepProjectTabs: true })
+    expect(keptForProject.tabs.some(t => t.kind === 'code')).toBe(true)
+    expect(EDGE_WORKSPACE_WORKBENCH_ORDER).toEqual(['code'])
+  })
+
+  it('removes legacy header badge and wires LocalProjectOverviewPopover + EdgeWorkspaceCodePane', () => {
+    expect(chatSource).not.toContain('data-edge-workspace-badge')
+    expect(chatSource).not.toContain('open-changes')
+    expect(threadsSource).toContain('<LocalProjectOverviewPopover')
+    expect(threadsSource).toContain('<EdgeWorkspaceCodePane')
+    expect(launcherSource).toContain('EDGE_WORKSPACE_WORKBENCH_ORDER')
+    expect(launcherSource).toContain('Local Project (')
+  })
+
+  it('builds unified Local Projects and enforces all-member allowDirect on sets', () => {
+    const { store, agent } = makeFixture()
+    const catalog = edgeFolderCatalogForAgent(store, agent)!
+    expect(catalog.folders.map(f => f.id)).toEqual(['railgrid', 'providers'])
+    expect(catalog.folderSets.map(s => s.id)).toEqual(['valid-set'])
+
+    expect(catalog.projects.map(p => `${p.kind}:${p.id}`)).toEqual(['set:valid-set', 'folder:railgrid', 'folder:providers'])
+    const setProj = catalog.projects[0]
+    // Even though primary railgrid has defaultMode=direct and allowDirect=true,
+    // sibling providers has allowDirect=false so setProj must default to worktree.
+    expect(setProj.allowDirectAll).toBe(false)
+    expect(setProj.defaultMode).toBe('worktree')
+    expect(setProj.directBlockerName).toBe('Providers')
+
+    const railgridProj = catalog.projects[1]
+    expect(railgridProj.allowDirectAll).toBe(true)
+    expect(railgridProj.defaultMode).toBe('direct')
+  })
+
+  it('derives folder slugs from host paths', () => {
+    expect(deriveFolderSlug('/home/user/My_Repo/')).toBe('my_repo')
+    expect(deriveFolderSlug('/repos/railgrid')).toBe('railgrid')
+  })
+
+  it('persists last-used Local Project while stripping transient worktree/branch fields', () => {
+    const { store, agent } = makeFixture()
+    const catalog = edgeFolderCatalogForAgent(store, agent)!
+    saveEdgeWorkspaceDefault('c1', 'dev-server', {
+      folderSetId: 'valid-set',
+      primaryFolderId: 'railgrid',
+      additionalFolderIds: ['providers'],
+      mode: 'direct', // Disallowed by providers sibling; load must clamp to worktree.
+      reuseWorkspaceKey: 'ws-old',
+      externalWorktreePaths: { railgrid: '/repos/ext' },
+      baseRefs: { railgrid: 'feat-x' },
+      worktreeLabel: 'ext',
+    })
+    const loaded = loadEdgeWorkspaceDefault('c1', catalog)
+    expect(loaded).toEqual({
+      folderSetId: 'valid-set',
+      primaryFolderId: 'railgrid',
+      additionalFolderIds: ['providers'],
+      mode: 'worktree',
+    })
+
+    const stripped = stripTransientWorkspaceFields({
+      primaryFolderId: 'railgrid',
+      mode: 'worktree',
+      reuseWorkspaceKey: 'ws-old',
+      baseRefs: { railgrid: 'feat-x' },
+      worktreeLabel: 'old',
+    })
+    expect(stripped).toEqual({ primaryFolderId: 'railgrid', mode: 'worktree' })
+  })
+
+  it('declares harnessBacked before edgeFolderCatalog and its immediate watcher in AgentChat.vue', () => {
+    const harnessIdx = chatSource.indexOf('const harnessBacked = computed(')
+    const catalogIdx = chatSource.indexOf('const edgeFolderCatalog = computed(')
+    const watchIdx = chatSource.indexOf('edgeWorkspaceInitializedKey.value = key')
+    expect(harnessIdx).toBeGreaterThan(-1)
+    expect(catalogIdx).toBeGreaterThan(harnessIdx)
+    expect(watchIdx).toBeGreaterThan(catalogIdx)
+  })
+
+  it('loads the edges slice on /threads and tracks store revision in edgeFolderCatalog', () => {
+    const threadsCase = appSource.match(/case 'threads':\s*return \[[^\]]+\]/)?.[0] ?? ''
+    expect(threadsCase).toContain("'edges'")
+    const catalogBlock = chatSource.match(/const edgeFolderCatalog = computed\(\(\) => \{[\s\S]*?\}\)/)?.[0] ?? ''
+    expect(catalogBlock).toContain('revision.value')
+  })
+
+  it('uses ConfigureBranchesModal instead of a native select popover in EdgeWorkspaceTray', () => {
+    expect(traySource).toContain('<ConfigureBranchesModal')
+    expect(traySource).not.toContain('<select')
+    expect(branchesModalSource).toContain('Configure Branches')
+    expect(branchesModalSource).toContain('Done')
+    expect(branchesModalSource).not.toContain('<select')
+  })
+
+  it('resolves workspace Local Projects across edges and session settings', () => {
+    const { edge, agent } = makeFixture()
+    const localProjects = localProjectCatalogForEdges([edge])
+    expect(localProjects.map(p => p.key)).toEqual([
+      'lp:LinuxServer:dev-server:set:valid-set',
+      'lp:LinuxServer:dev-server:folder:railgrid',
+      'lp:LinuxServer:dev-server:folder:providers',
+    ])
+
+    const single = localProjectIdentityForSession(
+      { agentName: 'codex', session: { settings: { edgeWorkspace: { primaryFolderId: 'railgrid', mode: 'worktree' } } } },
+      [agent],
+      localProjects,
+    )
+    expect(single).toEqual({
+      key: 'lp:LinuxServer:dev-server:folder:railgrid',
+      projectId: 'railgrid',
+      displayName: 'Railgrid',
+      edgeName: 'dev-server',
+      edgeKind: 'LinuxServer',
+      isSet: false,
+    })
+
+    const setMatch = localProjectIdentityForSession(
+      { agentName: 'codex', session: { settings: { edgeWorkspace: { primaryFolderId: 'railgrid', folderSetId: 'valid-set', mode: 'worktree' } } } },
+      [agent],
+      localProjects,
+    )
+    expect(setMatch).toEqual({
+      key: 'lp:LinuxServer:dev-server:set:valid-set',
+      projectId: 'valid-set',
+      displayName: 'Railgrid + Providers',
+      edgeName: 'dev-server',
+      edgeKind: 'LinuxServer',
+      isSet: true,
+    })
+
+    expect(localProjectIdentityForSession(
+      { agentName: 'codex', session: { settings: { project: 'my-app' } } },
+      [agent],
+      localProjects,
+    )).toBeNull()
+  })
+
+  it('prevents set/folder and cross-edge key collisions and enforces non-git direct defaults', () => {
+    expect(localProjectGroupKey('dev-server', 'app', 'folder', 'LinuxServer'))
+      .not.toBe(localProjectGroupKey('dev-server', 'app', 'set', 'LinuxServer'))
+    expect(localProjectGroupKey('dev-server', 'app', 'folder', 'LinuxServer'))
+      .not.toBe(localProjectGroupKey('dev-server', 'app', 'folder', 'MacOSServer'))
+    expect(deriveProjectSlug('Platform / API')).toBe('platform-api')
+
+    const parsed = edgeWorkspaceFromSession({
+      settings: {
+        edgeWorkspace: {
+          primaryFolderId: 'railgrid',
+          additionalFolderIds: ['providers', 'railgrid', 'providers', '  '],
+          baseRefs: ['not-an-object'],
+          externalWorktreePaths: ['not-an-object'],
+        },
+      },
+    })
+    expect(parsed).toEqual({
+      primaryFolderId: 'railgrid',
+      additionalFolderIds: ['providers'],
+    })
+
+    // Cross-edge isolation: an agent bound to edge-b must NOT match a project on edge-a.
+    const { edge, agent } = makeFixture()
+    const agentOnEdgeB = {
+      ...agent,
+      metadata: { name: 'codex-b' },
+      spec: {
+        ...agent.spec,
+        runtime: {
+          type: 'Harness',
+          harness: { edgeRef: { kind: 'LinuxServer', name: 'edge-b' }, modelRef: { name: 'gpt' } },
+        },
+      },
+    } as Agent
+    const resolved = localProjectIdentityForSession(
+      { agentName: 'codex-b', session: { settings: { edgeWorkspace: { primaryFolderId: 'railgrid', mode: 'worktree' } } } },
+      [agentOnEdgeB],
+      localProjectCatalogForEdges([edge]),
+    )
+    expect(resolved?.edgeName).toBe('edge-b')
+    expect(resolved?.key).toBe('lp:LinuxServer:edge-b:folder:railgrid')
+
+    // Non-git primary folder (even with a git sibling) defaults to 'direct' and isGitProject=false.
+    const mixedEdge: EdgeServer = {
+      kind: 'LinuxServer',
+      metadata: { name: 'mixed' },
+      spec: {
+        folders: [
+          { id: 'notes', path: '/notes', allowDirect: true },
+          { id: 'repo', path: '/repo', allowDirect: true },
+        ],
+        folderSets: [
+          { id: 'notes-and-repo', primaryFolderId: 'notes', additionalFolderIds: ['repo'] },
+        ],
+      },
+      status: {
+        folders: [
+          { id: 'notes', path: '/notes', ready: true, isGitRepo: false, allowDirect: true },
+          { id: 'repo', path: '/repo', ready: true, isGitRepo: true, allowDirect: true },
+        ],
+      },
+    }
+    const mixedCat = edgeFolderCatalogForAgent(
+      { edges: { data: [mixedEdge] } } as unknown as AppStore,
+      {
+        metadata: { name: 'a' },
+        spec: { runtime: { type: 'Harness', harness: { edgeRef: { kind: 'LinuxServer', name: 'mixed' }, modelRef: { name: 'gpt' } } } },
+      } as Agent,
+    )!
+    const mixedSet = mixedCat.projects.find(p => p.kind === 'set')!
+    expect(mixedSet.isGitProject).toBe(false)
+    expect(mixedSet.defaultMode).toBe('direct')
+    expect(loadEdgeWorkspaceDefault('c1', mixedCat)).toBeNull()
+    saveEdgeWorkspaceDefault('c1', 'mixed', { primaryFolderId: 'notes', mode: 'worktree' }, 'LinuxServer')
+    expect(loadEdgeWorkspaceDefault('c1', mixedCat)).toEqual({ primaryFolderId: 'notes', mode: 'direct' })
+
+    // Mixed set where non-git primary has a sibling with allowDirect=false must NOT default to disabled 'direct'.
+    const blockedMixedEdge: EdgeServer = {
+      kind: 'LinuxServer',
+      metadata: { name: 'mixed-blocked' },
+      spec: {
+        folders: [
+          { id: 'notes', path: '/notes', allowDirect: true },
+          { id: 'repo', path: '/repo', allowDirect: false },
+        ],
+        folderSets: [
+          { id: 'notes-repo', primaryFolderId: 'notes', additionalFolderIds: ['repo'] },
+        ],
+      },
+      status: {
+        folders: [
+          { id: 'notes', path: '/notes', ready: true, isGitRepo: false, allowDirect: true },
+          { id: 'repo', path: '/repo', ready: true, isGitRepo: true, allowDirect: false },
+        ],
+      },
+    }
+    const blockedCat = edgeFolderCatalogForAgent(
+      { edges: { data: [blockedMixedEdge] } } as unknown as AppStore,
+      {
+        metadata: { name: 'a' },
+        spec: { runtime: { type: 'Harness', harness: { edgeRef: { kind: 'LinuxServer', name: 'mixed-blocked' }, modelRef: { name: 'gpt' } } } },
+      } as Agent,
+    )!
+    const blockedSet = blockedCat.projects.find(p => p.kind === 'set')!
+    expect(blockedSet.allowDirectAll).toBe(false)
+    expect(blockedSet.defaultMode).toBe('worktree')
+  })
+
+  it('supports unified Hosted and Local Projects in EdgeWorkspaceTray', () => {
+    expect(traySource).toContain('hostedProjects')
+    expect(traySource).toContain('select-hosted-project')
+    expect(traySource).toContain('select-local-project-on-edge')
+    expect(traySource).toContain('Hosted Projects')
+    expect(traySource).toContain('Local Projects')
+    expect(traySource).toContain('Railgrid App')
+    expect(traySource).toContain('ew-tray__gear')
+  })
+
+  it('uses progressive-disclosure Create/Edit Project flow in LocalProjectModal', () => {
+    expect(localProjectModalSource).toContain('Create Project')
+    expect(localProjectModalSource).toContain('Select Folder(s)')
+    expect(localProjectModalSource).toContain('Add Folder')
+    expect(localProjectModalSource).toContain('editingProject')
+    expect(localProjectModalSource).toContain('removeProject')
+    expect(localProjectModalSource).toContain('<FolderPathPickerModal')
+    expect(folderPickerSource).toContain('data-folder-picker-ok')
+    expect(folderPickerSource).not.toContain('>Add<')
+  })
+})

@@ -76,6 +76,8 @@ export interface EdgeObject {
       permissionMode?: HarnessPermissionMode | string
       allowedTools?: string[]
     }
+    folders?: EdgeFolderSpec[]
+    folderSets?: EdgeFolderSetSpec[]
   }
   status?: {
     phase?: string
@@ -88,8 +90,39 @@ export interface EdgeObject {
     sshHostKey?: string
     sshCredentials?: { username?: string }
     harnesses?: HarnessStatus[]
+    folders?: EdgeFolderStatus[]
     conditions?: Condition[]
   }
+}
+
+export type EdgeFolderMode = 'worktree' | 'direct'
+
+export interface EdgeFolderSpec {
+  id: string
+  displayName?: string
+  path: string
+  defaultMode?: EdgeFolderMode
+  allowDirect?: boolean
+  description?: string
+}
+
+export interface EdgeFolderSetSpec {
+  id: string
+  displayName?: string
+  primaryFolderId: string
+  additionalFolderIds?: string[]
+}
+
+export interface EdgeFolderStatus {
+  id: string
+  path?: string
+  ready: boolean
+  isGitRepo?: boolean
+  defaultBranch?: string
+  currentBranch?: string
+  allowDirect?: boolean
+  defaultMode?: EdgeFolderMode | ''
+  reason?: string
 }
 
 export type HarnessPermissionMode = 'acceptEdits' | 'bypassPermissions'

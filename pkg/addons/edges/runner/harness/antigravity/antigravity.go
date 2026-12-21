@@ -104,8 +104,11 @@ type Config struct {
 	// It must be absolute, non-symlink, and 0700.
 	Home string
 	// WorktreeRoot is the managed checkout root; Launch.Workdir must sit under it
-	// when configured.
+	// (or under AllowedWorkdirs) when configured.
 	WorktreeRoot string
+	// AllowedWorkdirs are additional host-validated enrolled directories allowed
+	// for direct folder-workspace launches and sibling folders.
+	AllowedWorkdirs []string
 	// Model is selected via session/set_config_option when Launch.Model is empty.
 	Model           string
 	ExpectedVersion string
@@ -120,6 +123,8 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
+	hostHomeLockOnce       sync.Once
+	hostHomeLock           *acp.HostHomeLock
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -127,6 +132,19 @@ type Adapter struct {
 	hostAuthCacheModels    []harness.Model
 	hostAuthCacheModelsSig string
 	hostAuthCacheModelsAt  time.Time
+}
+
+func (a *Adapter) ensureHostHomeLock() *acp.HostHomeLock {
+	a.hostHomeLockOnce.Do(func() {
+		if a.hostHomeLock == nil {
+			a.hostHomeLock = &acp.HostHomeLock{}
+		}
+	})
+	return a.hostHomeLock
+}
+
+func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
+	return a.ensureHostHomeLock().Acquire(ctx)
 }
 
 var (
@@ -147,7 +165,7 @@ func New(cfg Config) harness.Adapter {
 	}
 	cfg.Binary = harness.ResolveBinary(cfg.Binary)
 	cfg.ExpectedVersion = strings.TrimSpace(cfg.ExpectedVersion)
-	return &Adapter{cfg: cfg}
+	return &Adapter{cfg: cfg, hostHomeLock: &acp.HostHomeLock{}}
 }
 
 func (a *Adapter) permissionMode() (PermissionMode, error) {
@@ -188,6 +206,11 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	}
 	homeForProbe := probeHome
 	if a.cfg.AllowHostAuth {
+		releaseHostHome, lockErr := a.acquireHostHome(ctx)
+		if lockErr != nil {
+			return info, lockErr
+		}
+		defer releaseHostHome()
 		homeForProbe = a.cfg.Home
 	}
 	env := a.cfg.Environment.Apply(safeEnv(homeForProbe))
@@ -259,6 +282,22 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	}
 	a.hostAuthMu.Unlock()
 
+	releaseHostHome, lockErr := a.acquireHostHome(ctx)
+	if lockErr != nil {
+		return a.cachedOrIndeterminateHostAuthState(sig)
+	}
+	defer releaseHostHome()
+
+	// Re-check cache after acquiring the lock (double-checked locking).
+	a.hostAuthMu.Lock()
+	sig = hostAuthFileSignature(a.cfg.Home)
+	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
+		cached := a.hostAuthCacheState
+		a.hostAuthMu.Unlock()
+		return cached
+	}
+	a.hostAuthMu.Unlock()
+
 	state, definitive := "", false
 	var env []string
 	if err := ensureHomeDir(a.cfg.Home); err == nil {
@@ -277,12 +316,13 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	}
 
 	if definitive && ctx.Err() == nil {
+		sigAfter := hostAuthFileSignature(a.cfg.Home)
 		a.hostAuthMu.Lock()
 		prevSig := a.hostAuthCacheSig
 		a.hostAuthCacheState = state
-		a.hostAuthCacheSig = sig
+		a.hostAuthCacheSig = sigAfter
 		a.hostAuthCacheAt = time.Now()
-		if state != hostAuthReady || sig != prevSig {
+		if state != hostAuthReady || sigAfter != prevSig {
 			a.hostAuthCacheModels = nil
 			a.hostAuthCacheModelsSig = ""
 			a.hostAuthCacheModelsAt = time.Time{}
@@ -290,6 +330,19 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 		a.hostAuthMu.Unlock()
 		return state
 	}
+	return a.fallbackHostAuthState(sig)
+}
+
+func (a *Adapter) cachedOrIndeterminateHostAuthState(sig string) string {
+	a.hostAuthMu.Lock()
+	defer a.hostAuthMu.Unlock()
+	if a.hostAuthCacheSig == sig {
+		return a.hostAuthCacheState
+	}
+	return ""
+}
+
+func (a *Adapter) fallbackHostAuthState(sig string) string {
 	a.hostAuthMu.Lock()
 	cached := ""
 	if a.hostAuthCacheSig == sig {
@@ -320,6 +373,22 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	}
 	a.hostAuthMu.Unlock()
 
+	releaseHostHome, lockErr := a.acquireHostHome(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer releaseHostHome()
+
+	// Re-check cache after acquiring the lock (double-checked locking).
+	sig = hostAuthFileSignature(a.cfg.Home)
+	a.hostAuthMu.Lock()
+	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && !a.hostAuthCacheModelsAt.IsZero() {
+		cached := harness.CloneModels(a.hostAuthCacheModels)
+		a.hostAuthMu.Unlock()
+		return cached, nil
+	}
+	a.hostAuthMu.Unlock()
+
 	if err := ensureHomeDir(a.cfg.Home); err != nil {
 		return nil, err
 	}
@@ -329,10 +398,11 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 		return nil, err
 	}
 	if ctx.Err() == nil {
+		sigAfter := hostAuthFileSignature(a.cfg.Home)
 		a.hostAuthMu.Lock()
-		if a.hostAuthCacheState == hostAuthReady && hostAuthFileSignature(a.cfg.Home) == sig {
+		if a.hostAuthCacheState == hostAuthReady {
 			a.hostAuthCacheModels = harness.CloneModels(models)
-			a.hostAuthCacheModelsSig = sig
+			a.hostAuthCacheModelsSig = sigAfter
 			a.hostAuthCacheModelsAt = time.Now()
 		}
 		a.hostAuthMu.Unlock()
@@ -390,6 +460,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err := a.validateWorkdir(launch.Workdir); err != nil {
 		return result, err
 	}
+	for _, dir := range launch.AdditionalDirs {
+		if err := a.validateWorkdir(dir); err != nil {
+			return result, fmt.Errorf("additional directory %q rejected: %w", dir, err)
+		}
+	}
 	mode, err := a.effectivePermissionMode(launch)
 	if err != nil {
 		return result, err
@@ -425,11 +500,26 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}()
 
 	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
+	if len(launch.AdditionalDirs) > 0 {
+		launch.Instructions += "\n\nAdditional workspace folders attached to this session:\n- " + strings.Join(launch.AdditionalDirs, "\n- ")
+	}
 
 	args := a.acpArgs(mode, prep.logPath)
 	env := a.cfg.Environment.Apply(safeEnv(prep.home))
 	env = append(env, prep.env...)
 
+	releaseHostHome := func() {}
+	if launch.Credential.Kind == harness.CredentialAntigravityHost {
+		var lockErr error
+		releaseHostHome, lockErr = a.acquireHostHome(ctx)
+		if lockErr != nil {
+			if ctx.Err() != nil {
+				return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
+			}
+			return result, lockErr
+		}
+		defer releaseHostHome()
+	}
 	procHandle, err := a.startServer(ctx, launch.Workdir, args, env)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -507,6 +597,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 	state.SessionID = responseSessionID
 	state.sessionID = responseSessionID
+	releaseHostHome()
 
 	if err := state.EmitEvent(harness.Event{
 		Type:      "session",
@@ -971,8 +1062,14 @@ func isAllowedAgyLogSymlink(dir, rel, name string) bool {
 }
 
 func (a *Adapter) validateWorkdir(workdir string) error {
-	if strings.TrimSpace(a.cfg.WorktreeRoot) == "" {
+	if strings.TrimSpace(a.cfg.WorktreeRoot) == "" && len(a.cfg.AllowedWorkdirs) == 0 {
 		return nil
+	}
+	if _, ok := acp.MatchAllowedWorkdir(workdir, a.cfg.AllowedWorkdirs); ok {
+		return nil
+	}
+	if strings.TrimSpace(a.cfg.WorktreeRoot) == "" {
+		return errWorkdirRejected
 	}
 	root, err := filepath.Abs(a.cfg.WorktreeRoot)
 	if err != nil {
@@ -990,7 +1087,9 @@ func (a *Adapter) validateWorkdir(workdir string) error {
 		return errWorkdirRejected
 	}
 	parts := strings.FieldsFunc(rel, func(r rune) bool { return r == filepath.Separator })
-	validLayout := (len(parts) == 2 && parts[0] != ".environments") || (len(parts) == 3 && parts[0] == ".environments" && isSHA256Hex(parts[1]))
+	validLayout := (len(parts) == 2 && parts[0] != ".environments" && parts[0] != ".folder-worktrees") ||
+		(len(parts) == 3 && parts[0] == ".environments" && isSHA256Hex(parts[1])) ||
+		(len(parts) == 3 && parts[0] == ".folder-worktrees")
 	if !validLayout {
 		return errWorkdirRejected
 	}

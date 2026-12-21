@@ -233,6 +233,7 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 				OAuth:              signIn,
 				Repositories:       repos,
 				AppViews:           eng,
+				EdgeWorkspaces:     eng,
 				MCPAppDigests:      appDigests,
 				AddonSkills: func(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, allowGroup func(context.Context, string) (bool, error)) ([]skills.Source, error) {
 					return eng.AddonSkillsForAgent(ctx, cluster, agent, allowGroup)
