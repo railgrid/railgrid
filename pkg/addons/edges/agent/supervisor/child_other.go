@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix && !windows
 
 /*
 Copyright 2026 The Railgrid Authors.
@@ -21,15 +21,16 @@ package supervisor
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
-	"syscall"
+	"time"
 )
 
-// errUnsupported keeps `go build ./...` green for the platforms the CLI is
-// released for (the kubectl plugin ships a Windows build) without pretending
-// the guarantees hold there. Supervised harness runners are a Linux/macOS feature: the agent
-// refuses to allow one on any other platform before it ever reaches here.
-var errUnsupported = errors.New("supervised harness runners are only supported on Linux and macOS hosts")
+var errUnsupported = errors.New("supervised harness runners are only supported on Linux, macOS, and Windows hosts")
+
+type childHandle struct{}
+
+func (h *childHandle) Close() {}
 
 func configureChild(_ *exec.Cmd, uid, gid int) error {
 	if uid >= 0 || gid >= 0 {
@@ -38,6 +39,17 @@ func configureChild(_ *exec.Cmd, uid, gid int) error {
 	return errUnsupported
 }
 
-func signalProcessGroup(_ int, _ syscall.Signal) error {
-	return errUnsupported
+func prepareChildShutdown(_ *exec.Cmd) (*childHandle, error) {
+	return &childHandle{}, nil
+}
+
+func attachChild(_ *exec.Cmd, h *childHandle) (*childHandle, error) {
+	return h, nil
+}
+
+func stopChild(_ *childHandle, proc *os.Process, waited <-chan error, _ time.Duration) {
+	if proc != nil {
+		_ = proc.Kill()
+	}
+	<-waited
 }

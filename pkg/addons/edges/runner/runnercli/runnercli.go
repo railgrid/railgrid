@@ -189,8 +189,8 @@ func (o *Options) Validate() error {
 // root: the runner executes a coding harness, and the harness boundaries are
 // configuration isolation, not a privilege boundary.
 func Run(ctx context.Context, opts Options) (runErr error) {
-	if os.Geteuid() == 0 {
-		return errors.New("railgrid-runner must run as a non-root user")
+	if isPrivileged() {
+		return errors.New("railgrid-runner must run as a non-privileged user")
 	}
 	if err := opts.Validate(); err != nil {
 		return err
@@ -365,5 +365,7 @@ func Command(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	ctx, stopShutdown := withSupervisorShutdown(ctx)
+	defer stopShutdown()
 	return Run(ctx, opts)
 }

@@ -12,7 +12,7 @@
 //     {"input": …} answered with an envelope, and `events`, a GET that streams
 //     the session's journal as server-sent events.
 
-import { EDGE_RESOURCES, LINUX_SERVER, MACOS_SERVER, edgeRefOf, isEdgeKind } from './edges'
+import { EDGE_RESOURCES, LINUX_SERVER, MACOS_SERVER, WINDOWS_SERVER, edgeRefOf, isEdgeKind } from './edges'
 import { createKubeClient, isKubeNotFound, kubeResourcePath, type KubeClient, type KubeResourceRef } from '@portal/portalkit/kube'
 import {
   APP_BUILDER_ROLE,
@@ -59,6 +59,7 @@ export const R = {
   skills: ref(AI_GROUP, 'v1alpha1', 'skills'),
   linuxservers: ref(EDGES_GROUP, 'v1alpha1', 'linuxservers'),
   macosservers: ref(EDGES_GROUP, 'v1alpha1', 'macosservers'),
+  windowsservers: ref(EDGES_GROUP, 'v1alpha1', 'windowsservers'),
   secrets: { group: '', version: 'v1', resource: 'secrets' } as KubeResourceRef,
   clusterroles: ref('rbac.authorization.k8s.io', 'v1', 'clusterroles'),
   clusterrolebindings: ref('rbac.authorization.k8s.io', 'v1', 'clusterrolebindings'),
@@ -296,13 +297,18 @@ export class ApiClient {
   listSkills = () => this.kube.listAll(R.skills) as unknown as Promise<Skill[]>
   listLinuxServers = () => this.kube.listAll(R.linuxservers) as unknown as Promise<LinuxServer[]>
   // listEdgeServers is every machine a harness agent can run on, each with
-  // its kind: the LinuxServers and the MacOSServers.
+  // its kind: the LinuxServers, MacOSServers, and WindowsServers.
   listEdgeServers = async (): Promise<EdgeServer[]> => {
-    const [linux, mac] = await Promise.all([
+    const [linux, mac, windows] = await Promise.all([
       this.kube.listAll(R.linuxservers) as unknown as Promise<EdgeServer[]>,
       this.kube.listAll(R.macosservers) as unknown as Promise<EdgeServer[]>,
+      this.kube.listAll(R.windowsservers) as unknown as Promise<EdgeServer[]>,
     ])
-    return [...linux.map(edge => ({ ...edge, kind: LINUX_SERVER })), ...mac.map(edge => ({ ...edge, kind: MACOS_SERVER }))]
+    return [
+      ...linux.map(edge => ({ ...edge, kind: LINUX_SERVER })),
+      ...mac.map(edge => ({ ...edge, kind: MACOS_SERVER })),
+      ...windows.map(edge => ({ ...edge, kind: WINDOWS_SERVER })),
+    ]
   }
 
   // ---- the add-on's own verbs (plain JSON) ------------------------------------

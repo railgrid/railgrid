@@ -45,6 +45,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&LinuxServerList{},
 		&MacOSServer{},
 		&MacOSServerList{},
+		&WindowsServer{},
+		&WindowsServerList{},
 		&EndpointSlice{},
 		&EndpointSliceList{},
 	)

@@ -78,7 +78,7 @@ func EnsureRunnerAccount(name string) (localuser.Account, error) {
 		return localuser.Account{}, fmt.Errorf(
 			"no %q account on this %s host: name an existing non-root account with --runner-user", name, runtime.GOOS)
 	}
-	if os.Geteuid() != 0 {
+	if !isPrivileged() {
 		return localuser.Account{}, fmt.Errorf(
 			"account %q does not exist and only root can create it: run as root or name an existing account with --runner-user", name)
 	}
@@ -120,7 +120,33 @@ func createRunnerAccount(name string) error {
 // different account — it could not become one anyway.
 func (a *agent) resolveRunnerAccount() (harnessplane.RunAsAccount, error) {
 	requested := strings.TrimSpace(a.opts.RunnerUser)
-	if os.Geteuid() == 0 {
+	if runtime.GOOS == "windows" {
+		if isPrivileged() {
+			return harnessplane.RunAsAccount{}, fmt.Errorf(
+				"refusing to run harness runners elevated or as SYSTEM on Windows; run railgrid-agent.exe as a standard non-elevated user account")
+		}
+		if requested != "" {
+			current, err := user.Current()
+			if err != nil {
+				return harnessplane.RunAsAccount{}, fmt.Errorf("resolving the current account: %w", err)
+			}
+			_, shortUser, hasDomain := strings.Cut(current.Username, `\`)
+			if !strings.EqualFold(current.Username, requested) && (!hasDomain || !strings.EqualFold(shortUser, requested)) {
+				return harnessplane.RunAsAccount{}, fmt.Errorf(
+					"--runner-user=%q but this agent runs as %q and cannot switch users on Windows",
+					requested, current.Username)
+			}
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return harnessplane.RunAsAccount{}, fmt.Errorf("resolving the agent's home directory: %w", err)
+		}
+		if !filepath.IsAbs(home) || isRootDir(home) {
+			return harnessplane.RunAsAccount{}, fmt.Errorf("the agent's home directory %q cannot hold runner state", home)
+		}
+		return harnessplane.RunAsAccount{Home: home, UID: harnessplane.InheritUID, GID: harnessplane.InheritUID}, nil
+	}
+	if isPrivileged() {
 		account, err := EnsureRunnerAccount(requested)
 		if err != nil {
 			return harnessplane.RunAsAccount{}, err
@@ -142,10 +168,15 @@ func (a *agent) resolveRunnerAccount() (harnessplane.RunAsAccount, error) {
 	if err != nil {
 		return harnessplane.RunAsAccount{}, fmt.Errorf("resolving the agent's home directory: %w", err)
 	}
-	if !filepath.IsAbs(home) || home == "/" {
+	if !filepath.IsAbs(home) || isRootDir(home) {
 		return harnessplane.RunAsAccount{}, fmt.Errorf("the agent's home directory %q cannot hold runner state", home)
 	}
 	return harnessplane.RunAsAccount{Home: home, UID: harnessplane.InheritUID, GID: harnessplane.InheritUID}, nil
+}
+
+func isRootDir(path string) bool {
+	cleaned := filepath.Clean(path)
+	return filepath.Dir(cleaned) == cleaned
 }
 
 // startHarness starts the harness plane of a server's agent and returns it, or
@@ -157,8 +188,8 @@ func (a *agent) resolveRunnerAccount() (harnessplane.RunAsAccount, error) {
 // exists.
 func (a *agent) startHarness(ctx context.Context) *harnessplane.Manager {
 	log := a.log.WithName("harness")
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		log.Info("No harnesses: supervising one is a Linux and macOS feature", "os", runtime.GOOS)
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		log.Info("No harnesses: supervising one is a Linux, macOS, and Windows feature", "os", runtime.GOOS)
 		return nil
 	}
 	setting, err := harnessplane.ParseSetting(a.opts.Harness)

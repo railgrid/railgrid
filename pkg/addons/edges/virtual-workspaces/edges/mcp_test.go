@@ -143,6 +143,7 @@ func TestMCPListsTheCallersEdges(t *testing.T) {
 		connectedCluster("prod"),
 		edgeObject(linuxServerResource, "LinuxServer", "edge-1"),
 		edgeObject(macOSServerResource, "MacOSServer", "mac-1"),
+		edgeObject(windowsServerResource, "WindowsServer", "win-1"),
 	))
 	session := connect(t, s, testUser)
 
@@ -165,18 +166,20 @@ func TestMCPListsTheCallersEdges(t *testing.T) {
 	if err := json.Unmarshal(mustJSON(t, result.StructuredContent), &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Edges) != 3 || out.Edges[0].Kind != "KubernetesCluster" || out.Edges[0].Name != "prod" || !out.Edges[0].Connected ||
+	if len(out.Edges) != 4 || out.Edges[0].Kind != "KubernetesCluster" || out.Edges[0].Name != "prod" || !out.Edges[0].Connected ||
 		out.Edges[1].Kind != "LinuxServer" || out.Edges[1].Name != "edge-1" || out.Edges[1].Connected ||
-		out.Edges[2].Kind != "MacOSServer" || out.Edges[2].Name != "mac-1" || out.Edges[2].Connected {
+		out.Edges[2].Kind != "MacOSServer" || out.Edges[2].Name != "mac-1" || out.Edges[2].Connected ||
+		out.Edges[3].Kind != "WindowsServer" || out.Edges[3].Name != "win-1" || out.Edges[3].Connected {
 		t.Fatalf("list_edges = %+v", out.Edges)
 	}
 	srcs, err := mcpsources.FromMeta(result.Meta)
-	if err != nil || len(srcs) != 3 {
+	if err != nil || len(srcs) != 4 {
 		t.Fatalf("list_edges sources = %+v, err=%v", srcs, err)
 	}
 	if srcs[0].Object.Resource != kubernetesClusterResource || srcs[0].Object.UID != string(testUID("prod")) ||
 		srcs[1].Object.Resource != linuxServerResource || srcs[1].Object.UID != string(testUID("edge-1")) ||
-		srcs[2].Object.Resource != macOSServerResource || srcs[2].Object.UID != string(testUID("mac-1")) {
+		srcs[2].Object.Resource != macOSServerResource || srcs[2].Object.UID != string(testUID("mac-1")) ||
+		srcs[3].Object.Resource != windowsServerResource || srcs[3].Object.UID != string(testUID("win-1")) {
 		t.Fatalf("list_edges source objects = %+v", srcs)
 	}
 

@@ -65,12 +65,13 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
 )
 
-// LinuxServerGVK and MacOSServerGVK are the edges kinds a harness runs on.
-// They are read unstructured: the add-on only asks whether one is there and
-// what its agent reports.
+// LinuxServerGVK, MacOSServerGVK and WindowsServerGVK are the edges kinds a
+// harness runs on. They are read unstructured: the add-on only asks whether
+// one is there and what its agent reports.
 var (
-	LinuxServerGVK = schema.GroupVersionKind{Group: "edges.railgrid.ai", Version: "v1alpha1", Kind: "LinuxServer"}
-	MacOSServerGVK = schema.GroupVersionKind{Group: "edges.railgrid.ai", Version: "v1alpha1", Kind: "MacOSServer"}
+	LinuxServerGVK   = schema.GroupVersionKind{Group: "edges.railgrid.ai", Version: "v1alpha1", Kind: "LinuxServer"}
+	MacOSServerGVK   = schema.GroupVersionKind{Group: "edges.railgrid.ai", Version: "v1alpha1", Kind: "MacOSServer"}
+	WindowsServerGVK = schema.GroupVersionKind{Group: "edges.railgrid.ai", Version: "v1alpha1", Kind: "WindowsServer"}
 )
 
 // harnessEdges are the edges kinds a harness runs on, by kind, with their
@@ -79,8 +80,9 @@ var harnessEdges = map[string]struct {
 	gvk      schema.GroupVersionKind
 	resource string
 }{
-	LinuxServerGVK.Kind: {LinuxServerGVK, "linuxservers"},
-	MacOSServerGVK.Kind: {MacOSServerGVK, "macosservers"},
+	LinuxServerGVK.Kind:   {LinuxServerGVK, "linuxservers"},
+	MacOSServerGVK.Kind:   {MacOSServerGVK, "macosservers"},
+	WindowsServerGVK.Kind: {WindowsServerGVK, "windowsservers"},
 }
 
 var (
@@ -125,6 +127,8 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	linuxServer.SetGroupVersionKind(LinuxServerGVK)
 	macOSServer := &unstructured.Unstructured{}
 	macOSServer.SetGroupVersionKind(MacOSServerGVK)
+	windowsServer := &unstructured.Unstructured{}
+	windowsServer.SetGroupVersionKind(WindowsServerGVK)
 	ownerOf := mchandler.EnqueueRequestsFromMapFunc(workloadidentity.OwnerOf(agentsv1alpha1.SchemeGroupVersion.WithKind("Agent")))
 	return mcbuilder.ControllerManagedBy(mgr).
 		Named("agents-agent").
@@ -138,6 +142,7 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		Watches(&agentsv1alpha1.Channel{}, shared.AgentsNaming(channels)).
 		Watches(linuxServer, shared.AgentsNaming(edges)).
 		Watches(macOSServer, shared.AgentsNaming(edges)).
+		Watches(windowsServer, shared.AgentsNaming(edges)).
 		// Another Agent taking or releasing a Channel moves the conflict.
 		Watches(&agentsv1alpha1.Agent{}, otherAgentsOnChannels).
 		// A delegate coming, going or changing readiness moves
@@ -623,7 +628,7 @@ func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.Age
 	}
 	kind, ok := harnessEdges[h.EdgeRef.Kind]
 	if !ok {
-		return shared.Fail(agentsv1alpha1.ReasonNotFound, fmt.Sprintf("a harness runs on a LinuxServer or a MacOSServer, not a %s", h.EdgeRef.Kind)), nil
+		return shared.Fail(agentsv1alpha1.ReasonNotFound, fmt.Sprintf("a harness runs on a LinuxServer, a MacOSServer, or a WindowsServer, not a %s", h.EdgeRef.Kind)), nil
 	}
 	edge := &unstructured.Unstructured{}
 	edge.SetGroupVersionKind(kind.gvk)

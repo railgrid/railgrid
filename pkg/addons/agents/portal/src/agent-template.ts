@@ -219,8 +219,8 @@ export function instantiateTemplate(tmpl: AgentTemplate, inputs: TemplateInputs)
         const slash = v.indexOf('/')
         const kind = slash > 0 ? v.slice(0, slash) : ''
         const edgeName = slash > 0 ? v.slice(slash + 1) : ''
-        if (!kind || !edgeName) throw new TemplateInputError([`wiring "${w.key}" must be "LinuxServer/<name>" or "MacOSServer/<name>", got "${v}"`])
-        if (kind !== 'LinuxServer' && kind !== 'MacOSServer') throw new TemplateInputError([`wiring "${w.key}" names edge kind "${kind}"; a harness runs on a LinuxServer or a MacOSServer`])
+        if (!kind || !edgeName) throw new TemplateInputError([`wiring "${w.key}" must be "LinuxServer/<name>", "MacOSServer/<name>", or "WindowsServer/<name>", got "${v}"`])
+        if (kind !== 'LinuxServer' && kind !== 'MacOSServer' && kind !== 'WindowsServer') throw new TemplateInputError([`wiring "${w.key}" names edge kind "${kind}"; a harness runs on a LinuxServer, a MacOSServer, or a WindowsServer`])
         harness().edgeRef = { kind, name: edgeName }
         break
       }

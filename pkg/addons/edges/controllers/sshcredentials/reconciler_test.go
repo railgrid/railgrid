@@ -202,18 +202,28 @@ func TestReconcileDeletesTheLegacySecret(t *testing.T) {
 	}
 	server := &edgesv1alpha1.LinuxServer{ObjectMeta: metav1.ObjectMeta{Name: "box", UID: testUID}}
 	mac := &edgesv1alpha1.MacOSServer{ObjectMeta: metav1.ObjectMeta{Name: "mac", UID: testUID}}
-	workspace := clustertest.New("ws", clustertest.Reviews{}, server, mac,
+	win := &edgesv1alpha1.WindowsServer{ObjectMeta: metav1.ObjectMeta{Name: "win", UID: testUID}}
+	workspace := clustertest.New("ws", clustertest.Reviews{}, server, mac, win,
 		legacy("box-ssh-credentials", identity.Labels()),
 		legacy("mac-macos-ssh-credentials", nil),
+		legacy("win-ssh-credentials", identity.Labels()),
 	).Client
 	macKind, _ := edgesv1alpha1.ConnectableFor(edgesv1alpha1.MacOSServerResource)
+	winKind, _ := edgesv1alpha1.ConnectableFor(edgesv1alpha1.WindowsServerResource)
+	if _, err := (&Reconciler{kind: winKind}).reconcile(ctx, workspace, "win"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := (&Reconciler{kind: linuxKind()}).reconcile(ctx, workspace, "box"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := (&Reconciler{kind: macKind}).reconcile(ctx, workspace, "mac"); err != nil {
 		t.Fatal(err)
 	}
-	for name, wantGone := range map[string]bool{"box-ssh-credentials": true, "mac-macos-ssh-credentials": false} {
+	for name, wantGone := range map[string]bool{
+		"box-ssh-credentials":       true,
+		"mac-macos-ssh-credentials": false,
+		"win-ssh-credentials":       false,
+	} {
 		err := workspace.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, &corev1.Secret{})
 		if gone := err != nil; gone != wantGone {
 			t.Errorf("%s gone = %v, want %v", name, gone, wantGone)

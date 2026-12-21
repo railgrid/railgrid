@@ -16,7 +16,11 @@ limitations under the License.
 
 package harnessplane
 
-import "github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+import (
+	"runtime"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+)
 
 // knownToolchains are the executables a runner advertises as `toolchains` when
 // they are on the machine, in the order they are reported.
@@ -56,7 +60,7 @@ func detectToolchains() []string { return detect(harness.ResolveBinary) }
 func detect(resolve func(name string) string) []string {
 	var out []string
 	for _, name := range knownToolchains {
-		if resolve(name) != name {
+		if resolve(name) != name || (name == "python3" && runtime.GOOS == "windows" && resolve("python") != "python") {
 			out = append(out, name)
 		}
 	}

@@ -35,3 +35,5 @@ func configureCleanupProcess(cmd *exec.Cmd) error {
 	}
 	return nil
 }
+
+func trackCleanupProcess(_ *exec.Cmd) func() { return func() {} }

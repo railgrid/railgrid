@@ -44,8 +44,9 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/utils/safeio"
 )
 
 const (
@@ -97,19 +98,6 @@ type Config struct {
 	InitialBackoff time.Duration
 }
 
-// ChildEnv builds a child environment from scratch. It deliberately takes only
-// what a process needs to find its home and its tools — never os.Environ().
-func ChildEnv(home, path string) []string {
-	if path == "" {
-		path = DefaultPath
-	}
-	return []string{"HOME=" + home, "PATH=" + path}
-}
-
-// DefaultPath is the search path handed to runner children, with Homebrew's
-// so a Homebrew-installed Codex is found on macOS.
-const DefaultPath = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
-
 // Supervisor owns at most one running child at a time.
 type Supervisor struct {
 	cfg Config
@@ -137,8 +125,8 @@ func New(cfg Config) (*Supervisor, error) {
 		return nil, fmt.Errorf("supervisor %q: refusing to run a child as uid 0", cfg.Name)
 	case cfg.UID < 0 && cfg.GID >= 0, cfg.UID >= 0 && cfg.GID < 0:
 		return nil, fmt.Errorf("supervisor %q: uid and gid must both be set or both be inherited", cfg.Name)
-	case cfg.UID < 0 && os.Geteuid() == 0:
-		return nil, fmt.Errorf("supervisor %q: a root agent must name a non-root account to run the child as", cfg.Name)
+	case cfg.UID < 0 && isPrivileged():
+		return nil, fmt.Errorf("supervisor %q: a privileged agent must not run a child with inherited privileges", cfg.Name)
 	}
 	if cfg.MaxLogBytes <= 0 {
 		cfg.MaxLogBytes = DefaultMaxLogBytes
@@ -284,8 +272,20 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 	if err := configureChild(cmd, s.cfg.UID, s.cfg.GID); err != nil {
 		return fmt.Errorf("supervisor %q: %w", s.cfg.Name, err)
 	}
+	handle, err := prepareChildShutdown(cmd)
+	if err != nil {
+		return fmt.Errorf("supervisor %q: %w", s.cfg.Name, err)
+	}
 	if err := cmd.Start(); err != nil {
+		handle.Close()
 		return fmt.Errorf("supervisor %q: starting child: %w", s.cfg.Name, err)
+	}
+	handle, attachErr := attachChild(cmd, handle)
+	defer handle.Close()
+	if attachErr != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return fmt.Errorf("supervisor %q: %w", s.cfg.Name, attachErr)
 	}
 	s.setAlive(true)
 	defer s.setAlive(false)
@@ -300,30 +300,9 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 		}
 		return fmt.Errorf("supervisor %q: child exited unexpectedly with status 0", s.cfg.Name)
 	case <-ctx.Done():
-		stopChild(cmd.Process, waited, s.cfg.StopGrace)
+		stopChild(handle, cmd.Process, waited, s.cfg.StopGrace)
 		return ctx.Err()
 	}
-}
-
-// stopChild signals the child's whole process group, then escalates. The group
-// matters: the runner starts Codex, which starts git; a SIGTERM to the direct
-// child alone leaves those running and holding the runner's worktrees.
-func stopChild(proc *os.Process, waited <-chan error, grace time.Duration) {
-	if proc == nil {
-		return
-	}
-	if err := signalProcessGroup(proc.Pid, syscall.SIGTERM); err != nil {
-		_ = proc.Signal(syscall.SIGTERM)
-	}
-	select {
-	case <-waited:
-		return
-	case <-time.After(grace):
-	}
-	if err := signalProcessGroup(proc.Pid, syscall.SIGKILL); err != nil {
-		_ = proc.Kill()
-	}
-	<-waited
 }
 
 // boundedLog is an owner-only append log that truncates itself instead of
@@ -350,6 +329,10 @@ func openBoundedLog(path string, max int64, uid, gid int) (*boundedLog, error) {
 			_ = f.Close()
 			return nil, err
 		}
+	}
+	if err := safeio.RestrictOwnerOnly(path); err != nil {
+		_ = f.Close()
+		return nil, err
 	}
 	info, err := f.Stat()
 	if err != nil {

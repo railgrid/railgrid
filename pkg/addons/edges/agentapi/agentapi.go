@@ -56,12 +56,13 @@ const (
 	ResourceKubernetesClusters = "kubernetesclusters"
 	ResourceLinuxServers       = "linuxservers"
 	ResourceMacOSServers       = "macosservers"
+	ResourceWindowsServers     = "windowsservers"
 )
 
-// IsServer reports whether resource is a machine's kind: a Linux server or a
-// Mac, reached over SSH and offering coding harnesses.
+// IsServer reports whether resource is a machine's kind: a Linux server, a
+// Mac or a Windows host, reached over SSH and offering coding harnesses.
 func IsServer(resource string) bool {
-	return resource == ResourceLinuxServers || resource == ResourceMacOSServers
+	return resource == ResourceLinuxServers || resource == ResourceMacOSServers || resource == ResourceWindowsServers
 }
 
 // VerbPath is a verb on one edge, relative to kcp:

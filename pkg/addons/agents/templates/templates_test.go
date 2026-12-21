@@ -209,21 +209,30 @@ func TestInstantiateInputErrors(t *testing.T) {
 	}
 
 	reviewer, _ := Lookup("code-reviewer")
-	for _, edge := range []string{"box", "KubernetesCluster/prod", "/x", "LinuxServer/", "MacOSServer/"} {
+	for _, edge := range []string{"box", "KubernetesCluster/prod", "/x", "LinuxServer/", "MacOSServer/", "WindowsServer/"} {
 		_, err := Instantiate(reviewer, Inputs{Name: "r", Parameters: map[string]string{"repositories": "a/b"},
 			Wiring: map[string]string{"edge": edge, "harnessModel": "c", "githubConnection": "g"}})
 		if err == nil {
 			t.Errorf("edge %q accepted", edge)
 		}
 	}
-	// A harness runs on a Mac as well.
-	result, err := Instantiate(reviewer, Inputs{Name: "r", Parameters: map[string]string{"repositories": "a/b"},
-		Wiring: map[string]string{"edge": "MacOSServer/mini", "harnessModel": "c", "githubConnection": "g"}})
-	if err != nil {
-		t.Fatalf("a Mac's edge refused: %v", err)
-	}
-	if ref := result.Agent.Spec.Runtime.Harness.EdgeRef; ref.Kind != "MacOSServer" || ref.Name != "mini" {
-		t.Errorf("a Mac's edge wired as %+v", ref)
+	// A harness runs on a Mac and on Windows as well.
+	for _, tc := range []struct {
+		wiring string
+		kind   string
+		name   string
+	}{
+		{wiring: "MacOSServer/mini", kind: "MacOSServer", name: "mini"},
+		{wiring: "WindowsServer/winbox", kind: "WindowsServer", name: "winbox"},
+	} {
+		result, err := Instantiate(reviewer, Inputs{Name: "r", Parameters: map[string]string{"repositories": "a/b"},
+			Wiring: map[string]string{"edge": tc.wiring, "harnessModel": "c", "githubConnection": "g"}})
+		if err != nil {
+			t.Fatalf("%s edge refused: %v", tc.kind, err)
+		}
+		if ref := result.Agent.Spec.Runtime.Harness.EdgeRef; ref.Kind != tc.kind || ref.Name != tc.name {
+			t.Errorf("%s edge wired as %+v", tc.kind, ref)
+		}
 	}
 }
 

@@ -1,4 +1,4 @@
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 /*
 Copyright 2026 The Railgrid Authors.

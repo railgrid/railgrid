@@ -142,10 +142,13 @@ func testRoutes(t *testing.T, prefix string) {
 		// like the verbs.
 		api + "/linuxservers/edge-1/ssh":      http.StatusUnauthorized,
 		api + "/linuxservers/edge-1/proxy":    http.StatusUnauthorized,
-		api + "/macosservers/mac-1/ssh":       http.StatusUnauthorized,
-		api + "/macosservers/mac-1/harness/x": http.StatusUnauthorized,
-		api + "/macosservers/mac-1/proxy":     http.StatusUnauthorized,
-		api + "/ui/main.js":                   http.StatusUnauthorized,
+		api + "/macosservers/mac-1/ssh":          http.StatusUnauthorized,
+		api + "/macosservers/mac-1/harness/x":    http.StatusUnauthorized,
+		api + "/macosservers/mac-1/proxy":        http.StatusUnauthorized,
+		api + "/windowsservers/win-1/ssh":        http.StatusUnauthorized,
+		api + "/windowsservers/win-1/harness/x":  http.StatusUnauthorized,
+		api + "/windowsservers/win-1/proxy":      http.StatusUnauthorized,
+		api + "/ui/main.js":                      http.StatusUnauthorized,
 		// Nothing is served outside what kcp forwards.
 		"/agent/clusters/11tcw27t4rdtnacy/linuxservers/edge-1/proxy": http.StatusForbidden,
 		"/ui/main.js": http.StatusForbidden,

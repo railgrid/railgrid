@@ -1,0 +1,38 @@
+name: Windows Edge Tests
+
+on:
+  pull_request:
+    paths:
+      - 'pkg/addons/edges/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/windows-edge-test.yaml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'pkg/addons/edges/**'
+      - '.github/workflows/windows-edge-test.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-test:
+    name: Windows edge unit tests & build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build Windows edge agent and CLI
+        run: |
+          go build ./pkg/addons/edges/cmd/agent
+          go build ./cmd/railgrid
+
+      - name: Run Windows edge tests
+        run: |
+          go test -v ./pkg/addons/edges/agent/... ./pkg/addons/edges/runner/... ./pkg/addons/edges/utils/safeio/... ./pkg/addons/edges/cli/...

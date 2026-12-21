@@ -23,37 +23,7 @@ import (
 	"strings"
 )
 
-// WellKnownBinDirs are the directories a coding agent is commonly installed
-// into, searched in this order when PATH does not already resolve it.
-//
-// A managed runner is started by the Edge agent under a service account whose
-// PATH is whatever the init system gave it — usually /usr/bin:/bin, never the
-// interactive shell's. An operator who installed Claude Code or Codex the
-// normal way (a per-user install under ~/.local/bin, Homebrew on macOS, a
-// global npm prefix) then sees only `exec: "claude": executable file not found
-// in $PATH`, with nothing on the machine actually missing. Looking in these
-// places costs one stat each and turns that into a working runner.
-//
-// Entries beginning with "~/" are expanded against the RUNNER's home, which is
-// the account the harness process itself runs as.
-var WellKnownBinDirs = []string{
-	"~/.local/bin",
-	"~/bin",
-	"/usr/local/bin",
-	"/opt/homebrew/bin",
-	"/opt/local/bin",
-	"/usr/bin",
-	"/bin",
-	"/snap/bin",
-	"~/.npm-global/bin",
-	"~/.bun/bin",
-	"~/.volta/bin",
-	"~/.asdf/shims",
-	"~/.nvm/current/bin",
-	"~/node_modules/.bin",
-	// The Codex app for macOS carries the codex CLI, app-server included.
-	"/Applications/Codex.app/Contents/Resources",
-}
+const defaultWindowsPathExt = ".COM;.EXE;.BAT;.CMD"
 
 // ResolveBinary returns the path the harness should execute for name.
 //
@@ -65,7 +35,7 @@ var WellKnownBinDirs = []string{
 // reader can act on, and inventing a path would only move the failure.
 func ResolveBinary(name string) string {
 	trimmed := strings.TrimSpace(name)
-	if trimmed == "" || strings.ContainsRune(trimmed, os.PathSeparator) {
+	if trimmed == "" || strings.ContainsRune(trimmed, os.PathSeparator) || strings.ContainsRune(trimmed, '/') {
 		return name
 	}
 	if resolved, err := exec.LookPath(trimmed); err == nil {
@@ -78,22 +48,59 @@ func ResolveBinary(name string) string {
 			if home == "" {
 				continue
 			}
-			expanded = filepath.Join(home, after)
+			expanded = filepath.Join(home, filepath.FromSlash(after))
 		}
-		candidate := filepath.Join(expanded, trimmed)
-		if isExecutableFile(candidate) {
-			return candidate
+		for _, candidate := range ResolveCandidatesInDir(expanded, trimmed) {
+			if IsExecutableFile(candidate) {
+				return candidate
+			}
 		}
 	}
 	return name
 }
 
-// isExecutableFile reports whether path is a regular file this process may
-// execute. A directory or a mode without any execute bit is not a candidate.
-func isExecutableFile(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
+func windowsPathExts(pathext string) []string {
+	if strings.TrimSpace(pathext) == "" {
+		pathext = defaultWindowsPathExt
+	}
+	var exts []string
+	for _, raw := range strings.Split(pathext, ";") {
+		ext := strings.TrimSpace(raw)
+		if ext == "" {
+			continue
+		}
+		if !strings.HasPrefix(ext, ".") {
+			ext = "." + ext
+		}
+		exts = append(exts, strings.ToLower(ext))
+	}
+	if len(exts) == 0 {
+		return []string{".com", ".exe", ".bat", ".cmd"}
+	}
+	return exts
+}
+
+func expandWindowsCandidates(dir, name, pathext string) []string {
+	if filepath.Ext(name) != "" {
+		return []string{filepath.Join(dir, name)}
+	}
+	exts := windowsPathExts(pathext)
+	out := make([]string, 0, len(exts))
+	for _, ext := range exts {
+		out = append(out, filepath.Join(dir, name+ext))
+	}
+	return out
+}
+
+func hasWindowsExecutableExt(path, pathext string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == "" {
 		return false
 	}
-	return info.Mode().Perm()&0o111 != 0
+	for _, allowed := range windowsPathExts(pathext) {
+		if ext == allowed {
+			return true
+		}
+	}
+	return false
 }

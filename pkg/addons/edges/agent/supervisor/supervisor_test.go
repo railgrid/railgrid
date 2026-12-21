@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -142,8 +143,10 @@ func TestChildEnvIsBuiltFromScratch(t *testing.T) {
 	}
 
 	env := ChildEnv("/home/runner", "")
-	if len(env) != 2 || env[0] != "HOME=/home/runner" || env[1] != "PATH="+DefaultPath {
-		t.Fatalf("ChildEnv = %v, want exactly HOME and PATH", env)
+	if runtime.GOOS != "windows" {
+		if len(env) != 2 || env[0] != "HOME=/home/runner" || env[1] != "PATH="+DefaultPath {
+			t.Fatalf("ChildEnv = %v, want exactly HOME and PATH", env)
+		}
 	}
 
 	// End to end: what the child actually sees.
@@ -277,8 +280,10 @@ func TestBoundedLogTruncatesInsteadOfGrowing(t *testing.T) {
 	if info.Size() > 64 {
 		t.Errorf("log grew to %d bytes past its 64 byte budget", info.Size())
 	}
-	if perm := info.Mode().Perm(); perm != 0600 {
-		t.Errorf("log mode = %v, want 0600", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0600 {
+			t.Errorf("log mode = %v, want 0600", perm)
+		}
 	}
 }
 

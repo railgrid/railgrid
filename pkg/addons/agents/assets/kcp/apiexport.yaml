@@ -136,7 +136,7 @@ spec:
     - get
     - list
     - watch
-  # The machine a harness Agent runs on: a Linux server or a Mac.
+  # The machine a harness Agent runs on: a Linux server, a Mac, or a Windows host.
   - group: edges.railgrid.ai
     resource: linuxservers
     verbs:
@@ -145,6 +145,12 @@ spec:
     - watch
   - group: edges.railgrid.ai
     resource: macosservers
+    verbs:
+    - get
+    - list
+    - watch
+  - group: edges.railgrid.ai
+    resource: windowsservers
     verbs:
     - get
     - list

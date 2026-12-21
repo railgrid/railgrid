@@ -19,6 +19,8 @@ package harness
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -36,11 +38,26 @@ func write(t *testing.T, path string, mode os.FileMode) {
 // is the init system's. A per-user install then looks missing although the
 // machine has it, which is what "executable file not found in $PATH" meant on
 // a host where claude sat in ~/.local/bin.
+func setTestHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	}
+}
+
+func testExecutableName(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
 func TestResolveBinaryFindsAPerUserInstallOutsidePATH(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	t.Setenv("PATH", t.TempDir()) // a PATH that resolves nothing
-	installed := filepath.Join(home, ".local", "bin", "claude")
+	installed := filepath.Join(home, ".local", "bin", testExecutableName("claude"))
 	write(t, installed, 0o755)
 
 	if got := ResolveBinary("claude"); got != installed {
@@ -52,19 +69,20 @@ func TestResolveBinaryFindsAPerUserInstallOutsidePATH(t *testing.T) {
 // pinned build keeps exactly that.
 func TestResolveBinaryPrefersPATH(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	onPath := t.TempDir()
-	write(t, filepath.Join(onPath, "codex"), 0o755)
-	write(t, filepath.Join(home, ".local", "bin", "codex"), 0o755)
+	write(t, filepath.Join(onPath, testExecutableName("codex")), 0o755)
+	write(t, filepath.Join(home, ".local", "bin", testExecutableName("codex")), 0o755)
 	t.Setenv("PATH", onPath)
 
-	if got := ResolveBinary("codex"); got != filepath.Join(onPath, "codex") {
-		t.Fatalf("ResolveBinary(codex) = %q, want the PATH entry", got)
+	want := filepath.Join(onPath, testExecutableName("codex"))
+	if got := ResolveBinary("codex"); got != want {
+		t.Fatalf("ResolveBinary(codex) = %q, want the PATH entry %q", got, want)
 	}
 }
 
 func TestResolveBinaryLeavesExplicitPathsAndUnknownNamesAlone(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setTestHome(t, t.TempDir())
 	t.Setenv("PATH", t.TempDir())
 
 	explicit := filepath.Join("/opt", "vendor", "claude")
@@ -81,14 +99,32 @@ func TestResolveBinaryLeavesExplicitPathsAndUnknownNamesAlone(t *testing.T) {
 // A directory or a non-executable file with the right name is not a candidate.
 func TestResolveBinarySkipsNonExecutables(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	t.Setenv("PATH", t.TempDir())
 	write(t, filepath.Join(home, ".local", "bin", "claude"), 0o644)
-	if err := os.MkdirAll(filepath.Join(home, "bin", "claude"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, "bin", testExecutableName("claude")), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	if got := ResolveBinary("claude"); got != "claude" {
 		t.Fatalf("ResolveBinary(claude) = %q, want no match for a non-executable file or a directory", got)
+	}
+}
+
+func TestExpandWindowsCandidates(t *testing.T) {
+	got := expandWindowsCandidates("/tools", "claude", ".EXE;.CMD")
+	want := []string{filepath.Join("/tools", "claude.exe"), filepath.Join("/tools", "claude.cmd")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expandWindowsCandidates = %v, want %v", got, want)
+	}
+	explicit := expandWindowsCandidates("/tools", "claude.cmd", ".EXE;.CMD")
+	if !slices.Equal(explicit, []string{filepath.Join("/tools", "claude.cmd")}) {
+		t.Fatalf("explicit extension altered: %v", explicit)
+	}
+	if !hasWindowsExecutableExt(`C:\npm\claude.CMD`, "") {
+		t.Fatal("expected .CMD to be recognized under default PATHEXT")
+	}
+	if hasWindowsExecutableExt(`C:\npm\claude.txt`, "") {
+		t.Fatal("unexpected .txt match")
 	}
 }

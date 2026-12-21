@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
@@ -131,6 +132,13 @@ func (a *Adapter) baseEnv(home string) []string {
 			"GIT_CONFIG_SYSTEM="+os.DevNull,
 			"GIT_CONFIG_NOSYSTEM=1",
 		)
+		if runtime.GOOS == "windows" {
+			env = append(env,
+				"USERPROFILE="+home,
+				"APPDATA="+filepath.Join(home, "AppData", "Roaming"),
+				"LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"),
+			)
+		}
 	}
 	env = append(env,
 		"DISABLE_AUTOUPDATER=1",
@@ -154,6 +162,12 @@ func blockedEnvKey(key string) bool {
 	}
 	if key == "HOME" || strings.HasPrefix(key, "XDG_") {
 		return true
+	}
+	if runtime.GOOS == "windows" {
+		switch key {
+		case "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH":
+			return true
+		}
 	}
 	if key == "CODEX_HOME" || key == "CODEX_API_KEY" {
 		return true

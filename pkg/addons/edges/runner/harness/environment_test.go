@@ -145,7 +145,7 @@ func TestToolDirectoriesRejectTaskControl(t *testing.T) {
 }
 
 func TestAdditionalEnvironmentHooksAreReserved(t *testing.T) {
-	for _, key := range []string{"PYTHONHOME", "PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "SHELLOPTS", "BASH_FUNC_hook", "GOWORK", "GOEXPERIMENT", "GODEBUG", "CC", "CXX", "CGO_CFLAGS", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "http_proxy", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"} {
+	for _, key := range []string{"PYTHONHOME", "PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "SHELLOPTS", "BASH_FUNC_hook", "GOWORK", "GOEXPERIMENT", "GODEBUG", "CC", "CXX", "CGO_CFLAGS", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "http_proxy", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "COMSPEC", "SYSTEMROOT", "PSMODULEPATH"} {
 		if err := (EnvironmentConfig{Variables: map[string]string{key: "private-value"}}).Validate(); err == nil || strings.Contains(err.Error(), "private-value") {
 			t.Fatalf("accepted %s or leaked value", key)
 		}

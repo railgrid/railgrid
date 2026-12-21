@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -640,7 +641,11 @@ func makeGitResultArtifact(name, path, mediaType string) (gitResultArtifact, err
 func gitResultCommand(ctx context.Context, dir string, extraEnv map[string]string, stdin io.Reader, args ...string) (string, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	safeArgs := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "core.fsmonitor=false", "-c", "core.logAllRefUpdates=false"}, args...)
+	safeArgs := []string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "core.fsmonitor=false", "-c", "core.logAllRefUpdates=false"}
+	if runtime.GOOS == "windows" {
+		safeArgs = append(safeArgs, "-c", "core.longpaths=true")
+	}
+	safeArgs = append(safeArgs, args...)
 	cmd := exec.CommandContext(cmdCtx, "git", safeArgs...)
 	cmd.Env = sanitizedGitEnvironment()
 	for key, value := range extraEnv {
