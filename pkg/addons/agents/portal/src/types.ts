@@ -522,7 +522,7 @@ export interface WorkspaceFileContent {
 export type LinuxServer = KObject<
   {
     displayName?: string
-    harness?: { mode?: string; environmentMode?: 'isolated' | 'host' | string; permissionMode?: HarnessPermissionMode | string; hostAuthHarnesses?: string[] }
+    harness?: { mode?: string; permissionMode?: HarnessPermissionMode | string; hostAuthHarnesses?: string[] }
     folders?: EdgeFolderSpec[]
     folderSets?: EdgeFolderSetSpec[]
   },

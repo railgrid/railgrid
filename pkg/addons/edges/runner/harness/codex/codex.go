@@ -51,7 +51,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -140,11 +139,6 @@ type Config struct {
 	// AllowHostAuth permits CredentialCodexHost launches using cached
 	// credentials in Home. False (default) refuses host-auth launches.
 	AllowHostAuth bool
-	// HostEnvironment preserves the host user's real HOME, git identity,
-	// gh auth, SSH agent, private module configs, cloud/kubectl credentials,
-	// and ambient environment while keeping CODEX_HOME, LLM provider
-	// credentials, and Railgrid internal secrets isolated.
-	HostEnvironment bool
 
 	networkAccess bool
 	sandboxMode   string
@@ -606,7 +600,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 	baseEnv := a.baseEnv(targetHome, scratchDir)
-	codexConfigJSON, err := a.buildCodexConfigJSON(launch.Workdir, launch.AdditionalDirs, effectiveMode, policy, baseEnv, githubEnv)
+	codexConfigJSON, err := a.buildCodexConfigJSON(effectiveMode, policy)
 	if err != nil {
 		return result, err
 	}
@@ -839,7 +833,7 @@ func (a *Adapter) resolveLaunchAuth(cred harness.Credential) (home string, write
 	}
 }
 
-func (a *Adapter) buildCodexConfigJSON(workdir string, additionalDirs []string, mode PermissionMode, policy *codexConfig, inheritedEnv, githubEnv []string) (string, error) {
+func (a *Adapter) buildCodexConfigJSON(mode PermissionMode, policy *codexConfig) (string, error) {
 	approvalPolicy := "on-request"
 	if mode == PermissionBypass {
 		approvalPolicy = "never"
@@ -854,27 +848,10 @@ func (a *Adapter) buildCodexConfigJSON(workdir string, additionalDirs []string, 
 		"suppress_unstable_features_warning": true,
 		"approval_policy":                    approvalPolicy,
 		"sandbox_mode":                       a.sandboxMode(),
-	}
-	if a.sandboxMode() == "workspace-write" {
-		writableRoots := make([]string, 0, 1+len(additionalDirs)+len(a.cacheRoots()))
-		writableRoots = append(writableRoots, workdir)
-		writableRoots = append(writableRoots, additionalDirs...)
-		writableRoots = append(writableRoots, a.cacheRoots()...)
-		cfg["sandbox_workspace_write"] = map[string]any{
-			"network_access": a.cfg.networkAccess,
-			"writable_roots": writableRoots,
-		}
-	}
-	if a.cfg.HostEnvironment {
-		cfg["shell_environment_policy"] = map[string]any{
+		"shell_environment_policy": map[string]any{
 			"inherit":                 "all",
 			"ignore_default_excludes": true,
-		}
-	} else if len(githubEnv) > 0 {
-		cfg["shell_environment_policy"] = map[string]any{
-			"ignore_default_excludes": true,
-			"include_only":            shellEnvIncludeOnly(inheritedEnv, githubEnv),
-		}
+		},
 	}
 	if policy != nil && len(policy.Projects) > 0 {
 		projects := make(map[string]any, len(policy.Projects))
@@ -888,27 +865,6 @@ func (a *Adapter) buildCodexConfigJSON(workdir string, additionalDirs []string, 
 		return "", fmt.Errorf("encoding CODEX_CONFIG: %w", err)
 	}
 	return string(data), nil
-}
-
-func shellEnvIncludeOnly(inherited, githubEnv []string) []string {
-	names := make([]string, 0, len(inherited)+len(githubEnv))
-	for _, item := range inherited {
-		name, _, ok := strings.Cut(item, "=")
-		if !ok {
-			continue
-		}
-		upper := strings.ToUpper(name)
-		if strings.Contains(upper, "KEY") || strings.Contains(upper, "SECRET") || strings.Contains(upper, "TOKEN") {
-			continue
-		}
-		names = append(names, name)
-	}
-	for _, item := range githubEnv {
-		name, _, _ := strings.Cut(item, "=")
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 func (a *Adapter) startServer(ctx context.Context, workdir string, env []string, registerScope func(string) error) (*acp.Process, error) {
@@ -953,10 +909,7 @@ func (a *Adapter) acpAgentModeFor(mode PermissionMode) string {
 	if mode == PermissionBypass {
 		return "agent-full-access"
 	}
-	if a.sandboxMode() == "danger-full-access" {
-		return ""
-	}
-	return "workspace-write"
+	return ""
 }
 
 func (a *Adapter) permissionMode() (PermissionMode, error) {
@@ -970,10 +923,7 @@ func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode
 }
 
 func (a *Adapter) sandboxMode() string {
-	if a.cfg.HostEnvironment || a.cfg.sandboxMode == "danger-full-access" {
-		return "danger-full-access"
-	}
-	return "workspace-write"
+	return "danger-full-access"
 }
 
 func (a *Adapter) model(launch harness.Launch) string {
@@ -1124,56 +1074,6 @@ func blockedHostEnvKey(key string) bool {
 		return true
 	}
 	return key == "INITIAL_AGENT_MODE" || key == "APP_SERVER_LOGS"
-}
-
-func safeEnv(home string) []string {
-	env := make([]string, 0, len(os.Environ())+10)
-	for _, item := range os.Environ() {
-		key, _, ok := strings.Cut(item, "=")
-		if !ok {
-			continue
-		}
-		if blockedEnvKey(strings.ToUpper(key)) {
-			continue
-		}
-		env = append(env, item)
-	}
-	if strings.TrimSpace(home) != "" {
-		cacheHome := filepath.Join(home, "cache")
-		env = append(env,
-			"HOME="+home,
-			"CODEX_HOME="+home,
-			"XDG_CONFIG_HOME="+home,
-			"XDG_DATA_HOME="+home,
-			"XDG_CACHE_HOME="+cacheHome,
-			"GIT_CONFIG_GLOBAL="+os.DevNull,
-			"GIT_CONFIG_SYSTEM="+os.DevNull,
-			"GIT_CONFIG_NOSYSTEM=1",
-		)
-	}
-	return env
-}
-
-func blockedEnvKey(key string) bool {
-	if acp.IsRailgridInternalEnvKey(key) {
-		return true
-	}
-	if key == "HOME" || key == "CODEX_HOME" || strings.HasPrefix(key, "XDG_") {
-		return true
-	}
-	if strings.HasPrefix(key, "CODEX_ACP_") || key == "CODEX_CONFIG" || key == "CODEX_PATH" || key == "INITIAL_AGENT_MODE" || key == "APP_SERVER_LOGS" {
-		return true
-	}
-	if key == "GH_TOKEN" || strings.HasPrefix(key, "GH_") || key == "GITHUB_TOKEN" || strings.HasPrefix(key, "GITHUB_") {
-		return true
-	}
-	if key == "GIT_CONFIG_GLOBAL" || key == "GIT_CONFIG_SYSTEM" || key == "GIT_CONFIG_NOSYSTEM" || strings.HasPrefix(key, "GIT_CONFIG_") {
-		return true
-	}
-	if key == "GIT_SSH" || key == "GIT_SSH_COMMAND" || key == "GIT_ASKPASS" || key == "SSH_AUTH_SOCK" || key == "SSH_AGENT_PID" {
-		return true
-	}
-	return strings.HasPrefix(key, "OPENAI_") || strings.HasPrefix(key, "CODEX_") || key == "CHATGPT_API_KEY"
 }
 
 func validateLaunch(launch harness.Launch) error {

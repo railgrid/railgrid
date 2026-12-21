@@ -47,21 +47,8 @@ func TestCodexHostEnvironmentMode(t *testing.T) {
 		return m
 	}
 
-	// Isolated mode keeps sandbox workspace-write and strips host env.
-	isoAdapter := New(Config{Home: runnerHome, PermissionMode: PermissionAcceptEdits}).(*Adapter)
-	isoEnv := toMap(isoAdapter.baseEnv(runnerHome, ""))
-	if isoEnv["HOME"] != runnerHome || isoEnv["CODEX_HOME"] != runnerHome {
-		t.Fatalf("isolated HOME/CODEX_HOME = %q / %q", isoEnv["HOME"], isoEnv["CODEX_HOME"])
-	}
-	if _, ok := isoEnv["SSH_AUTH_SOCK"]; ok {
-		t.Fatalf("isolated mode leaked SSH_AUTH_SOCK")
-	}
-	if isoAdapter.sandboxMode() != "workspace-write" {
-		t.Fatalf("isolated sandboxMode = %q, want workspace-write", isoAdapter.sandboxMode())
-	}
-
-	// Host mode keeps real HOME/git/SSH/AWS, isolates CODEX_HOME & LLM keys, strips Railgrid secrets.
-	hostAdapter := New(Config{Home: runnerHome, PermissionMode: PermissionAcceptEdits, HostEnvironment: true}).(*Adapter)
+	// Default (host workstation) mode keeps real HOME/git/SSH/AWS, isolates CODEX_HOME & LLM keys, strips Railgrid secrets.
+	hostAdapter := New(Config{Home: runnerHome, PermissionMode: PermissionAcceptEdits}).(*Adapter)
 	base := hostAdapter.baseEnv(runnerHome, "")
 	env := acp.OverrideEnv(base, []string{"GH_TOKEN=explicit-gh-token"})
 	host := toMap(env)
@@ -86,7 +73,7 @@ func TestCodexHostEnvironmentMode(t *testing.T) {
 	}
 
 	// CODEX_CONFIG uses danger-full-access + shell_environment_policy inherit=all, while keeping approval_policy=on-request for acceptEdits.
-	rawCfg, err := hostAdapter.buildCodexConfigJSON(t.TempDir(), nil, PermissionAcceptEdits, nil, base, []string{"GH_TOKEN=explicit-gh-token"})
+	rawCfg, err := hostAdapter.buildCodexConfigJSON(PermissionAcceptEdits, nil)
 	if err != nil {
 		t.Fatalf("buildCodexConfigJSON: %v", err)
 	}

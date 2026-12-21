@@ -117,12 +117,6 @@ type Config struct {
 	// AllowHostAuth permits CredentialAntigravityHost launches using cached
 	// credentials in Home. False (default) refuses host-auth launches.
 	AllowHostAuth bool
-	// HostEnvironment preserves the host user's real HOME, git identity,
-	// gh auth, SSH agent, private module configs, cloud/kubectl credentials,
-	// and ambient environment while keeping Antigravity's config/auth dir
-	// (--gemini-dir), LLM provider credentials, and Railgrid internal secrets
-	// isolated.
-	HostEnvironment bool
 }
 
 // Adapter is the Antigravity ACP implementation of harness.Adapter.
@@ -511,11 +505,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 
 	args := a.acpArgs(mode, prep.logPath, prep.home)
-	baseEnv := safeEnv(prep.home)
-	if a.cfg.HostEnvironment {
-		baseEnv = safeHostEnv()
-	}
-	env := acp.OverrideEnv(a.cfg.Environment.Apply(baseEnv), prep.env)
+	env := acp.OverrideEnv(a.cfg.Environment.Apply(safeHostEnv()), prep.env)
 
 	releaseHostHome := func() {}
 	if launch.Credential.Kind == harness.CredentialAntigravityHost {
@@ -725,14 +715,10 @@ func (a *Adapter) acpArgs(mode PermissionMode, logPath, home string) []string {
 		"--process-per-session",
 		"--disable-telemetry",
 	}
-	if a.cfg.HostEnvironment {
-		if strings.TrimSpace(home) != "" {
-			args = append(args, "--gemini-dir", filepath.Join(home, ".gemini"))
-		}
-		args = append(args, "--include-default-customizations=false")
-	} else {
-		args = append(args, "--sandbox")
+	if strings.TrimSpace(home) != "" {
+		args = append(args, "--gemini-dir", filepath.Join(home, ".gemini"))
 	}
+	args = append(args, "--include-default-customizations=false")
 	if mode == PermissionBypass {
 		args = append(args, "--dangerously-skip-permissions")
 	}

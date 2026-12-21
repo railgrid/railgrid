@@ -110,30 +110,11 @@ func validateSecretValue(raw, label string) (string, string) {
 
 func (a *Adapter) baseEnv(home string) []string {
 	home = strings.TrimSpace(home)
-	var env []string
-	if a.cfg.HostEnvironment {
-		var extra []string
-		if home != "" {
-			extra = append(extra, "CLAUDE_CONFIG_DIR="+home)
-		}
-		env = harness.FilterHostEnv(os.Environ(), blockedHostEnvKey, extra...)
-	} else {
-		env = harness.FilterHostEnv(os.Environ(), blockedEnvKey)
-		if home != "" {
-			cacheHome := filepath.Join(home, "cache")
-			env = append(env,
-				"HOME="+home,
-				"CLAUDE_CONFIG_DIR="+home,
-				"XDG_CONFIG_HOME="+home,
-				"XDG_DATA_HOME="+home,
-				"XDG_STATE_HOME="+home,
-				"XDG_CACHE_HOME="+cacheHome,
-				"GIT_CONFIG_GLOBAL="+os.DevNull,
-				"GIT_CONFIG_SYSTEM="+os.DevNull,
-				"GIT_CONFIG_NOSYSTEM=1",
-			)
-		}
+	var extra []string
+	if home != "" {
+		extra = append(extra, "CLAUDE_CONFIG_DIR="+home)
 	}
+	env := harness.FilterHostEnv(os.Environ(), blockedHostEnvKey, extra...)
 	env = append(env,
 		"DISABLE_AUTOUPDATER=1",
 		"DISABLE_TELEMETRY=1",
@@ -161,32 +142,4 @@ func blockedHostEnvKey(key string) bool {
 		return true
 	}
 	return strings.HasPrefix(key, "DISABLE_")
-}
-
-func blockedEnvKey(key string) bool {
-	if acp.IsRailgridInternalEnvKey(key) {
-		return true
-	}
-	if strings.HasPrefix(key, "ANTHROPIC_") || strings.HasPrefix(key, "CLAUDE_") {
-		return true
-	}
-	if key == "HOME" || strings.HasPrefix(key, "XDG_") {
-		return true
-	}
-	if key == "CODEX_HOME" || key == "CODEX_API_KEY" {
-		return true
-	}
-	if key == "GH_TOKEN" || strings.HasPrefix(key, "GH_") || key == "GITHUB_TOKEN" || strings.HasPrefix(key, "GITHUB_") {
-		return true
-	}
-	if strings.HasPrefix(key, "GIT_CONFIG_") {
-		return true
-	}
-	if key == "GIT_SSH" || key == "GIT_SSH_COMMAND" || key == "GIT_ASKPASS" || key == "SSH_AUTH_SOCK" || key == "SSH_AGENT_PID" {
-		return true
-	}
-	if strings.HasPrefix(key, "DISABLE_") {
-		return true
-	}
-	return key == "OPENAI_API_KEY" || key == "CHATGPT_API_KEY" || key == "AWS_SECRET_ACCESS_KEY" || key == "AWS_SESSION_TOKEN"
 }

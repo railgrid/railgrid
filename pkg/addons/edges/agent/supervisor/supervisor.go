@@ -110,7 +110,7 @@ func ChildEnv(home, path string) []string {
 	return []string{"HOME=" + home, "PATH=" + path}
 }
 
-// HostEnv builds an opt-in "host workstation" environment for a runner child.
+// HostEnv builds the "host workstation" environment for a runner child.
 // It preserves the host user's ambient environment (git identity, gh auth, SSH
 // agent, private module configs, personal kubeconfig, cloud CLIs, toolchains)
 // while stripping Railgrid's own internal secrets and any kubeconfig/token/

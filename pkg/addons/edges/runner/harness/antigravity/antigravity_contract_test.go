@@ -85,12 +85,24 @@ func runFakeAgy(args []string) int {
 				_ = os.WriteFile(filepath.Join(stateDir, "seen-adc.json"), data, 0o600)
 			}
 		}
-		if home := os.Getenv("HOME"); home != "" {
-			settingsPath := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+		geminiDir := ""
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "--gemini-dir" {
+				geminiDir = args[i+1]
+				break
+			}
+		}
+		if geminiDir == "" {
+			if home := os.Getenv("HOME"); home != "" {
+				geminiDir = filepath.Join(home, ".gemini")
+			}
+		}
+		if geminiDir != "" {
+			settingsPath := filepath.Join(geminiDir, "antigravity-cli", "settings.json")
 			if data, err := os.ReadFile(settingsPath); err == nil {
 				_ = os.WriteFile(filepath.Join(stateDir, "seen-settings.json"), data, 0o600)
 			}
-			hostMarker := filepath.Join(home, "host-oauth-token.txt")
+			hostMarker := filepath.Join(filepath.Dir(geminiDir), "host-oauth-token.txt")
 			if _, err := os.Stat(hostMarker); err == nil {
 				_ = os.WriteFile(filepath.Join(stateDir, "saw-host-marker"), []byte("1"), 0o600)
 			}

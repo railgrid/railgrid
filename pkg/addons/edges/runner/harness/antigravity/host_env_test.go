@@ -48,24 +48,8 @@ func TestAntigravityHostEnvironmentMode(t *testing.T) {
 		return m
 	}
 
-	// Isolated mode stays sanitized and passes --sandbox with no --gemini-dir.
-	isoAdapter := New(Config{Home: runnerHome}).(*Adapter)
-	isoEnv := toMap(safeEnv(runnerHome))
-	if isoEnv["HOME"] != runnerHome {
-		t.Fatalf("isolated HOME = %q, want %q", isoEnv["HOME"], runnerHome)
-	}
-	for _, k := range []string{"SSH_AUTH_SOCK", "GH_TOKEN", "GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "RAILGRID_AGENT_SECRET"} {
-		if _, ok := isoEnv[k]; ok {
-			t.Fatalf("isolated mode leaked %s", k)
-		}
-	}
-	isoArgs := isoAdapter.acpArgs(PermissionAcceptEdits, "/tmp/acp.log", runnerHome)
-	if !slices.Contains(isoArgs, "--sandbox") || slices.Contains(isoArgs, "--gemini-dir") {
-		t.Fatalf("isolated acpArgs unexpected: %v", isoArgs)
-	}
-
-	// Host mode keeps workstation env, isolates --gemini-dir, omits --sandbox, strips LLM & Railgrid secrets.
-	hostAdapter := New(Config{Home: runnerHome, HostEnvironment: true}).(*Adapter)
+	// Default (host workstation) mode keeps workstation env, isolates --gemini-dir, omits --sandbox, strips LLM & Railgrid secrets.
+	hostAdapter := New(Config{Home: runnerHome}).(*Adapter)
 	hostEnv := toMap(acp.OverrideEnv(safeHostEnv(), []string{"GH_TOKEN=explicit-gh-token", "GEMINI_API_KEY=launch-gemini-key"}))
 	for k, want := range map[string]string{
 		"HOME":              "/real/alice",

@@ -64,11 +64,6 @@ const (
 	DefaultClaudeBinary = "claude"
 	// DefaultAntigravityBinary is the Antigravity CLI executable looked up on PATH.
 	DefaultAntigravityBinary = "agy"
-
-	// EnvironmentModeIsolated runs harnesses with a sanitized, isolated environment.
-	EnvironmentModeIsolated = "isolated"
-	// EnvironmentModeHost preserves the host user's real HOME and ambient environment.
-	EnvironmentModeHost = "host"
 )
 
 // Harnesses are the accepted --harness values.
@@ -91,8 +86,6 @@ type Options struct {
 
 	// Harness selects the adapter: "codex" (default) or "claude".
 	Harness string
-	// EnvironmentMode selects isolated (default) or host workstation environment.
-	EnvironmentMode string
 	// VersionPin optionally requires an exact version of the selected harness.
 	// Empty means no version pin.
 	VersionPin string
@@ -154,15 +147,6 @@ func (o *Options) Validate() error {
 		return fmt.Errorf("unknown --harness %q; must be one of %s", o.Harness, strings.Join(Harnesses, ", "))
 	}
 	o.Harness = harnessName
-
-	switch envMode := strings.TrimSpace(o.EnvironmentMode); envMode {
-	case "", EnvironmentModeIsolated:
-		o.EnvironmentMode = EnvironmentModeIsolated
-	case EnvironmentModeHost:
-		o.EnvironmentMode = EnvironmentModeHost
-	default:
-		return fmt.Errorf("--environment-mode must be %s or %s", EnvironmentModeIsolated, EnvironmentModeHost)
-	}
 
 	switch harnessName {
 	case HarnessCodex:
@@ -299,7 +283,6 @@ func (o Options) adapter(stateRoot string, enrolledFolders []server.EnrolledFold
 			PermissionMode:  claude.PermissionMode(o.ClaudePermissionMode),
 			AllowedTools:    o.ClaudeAllowedTools,
 			AllowHostAuth:   o.ClaudeHostAuth,
-			HostEnvironment: o.EnvironmentMode == EnvironmentModeHost,
 		}), nil
 	case HarnessCodex:
 		home := o.CodexHome
@@ -317,7 +300,6 @@ func (o Options) adapter(stateRoot string, enrolledFolders []server.EnrolledFold
 			ExpectedVersion: o.VersionPin,
 			PermissionMode:  codex.PermissionMode(o.CodexPermissionMode),
 			AllowHostAuth:   o.CodexHostAuth,
-			HostEnvironment: o.EnvironmentMode == EnvironmentModeHost,
 		}), nil
 	case HarnessAntigravity:
 		home := o.AntigravityHome
@@ -335,7 +317,6 @@ func (o Options) adapter(stateRoot string, enrolledFolders []server.EnrolledFold
 			PermissionMode:  antigravity.PermissionMode(o.AntigravityPermissionMode),
 			AllowedTools:    o.AntigravityAllowedTools,
 			AllowHostAuth:   o.AntigravityHostAuth,
-			HostEnvironment: o.EnvironmentMode == EnvironmentModeHost,
 		}), nil
 	default:
 		return nil, fmt.Errorf("unknown harness %q", o.Harness)
@@ -356,7 +337,6 @@ func Command(args []string) error {
 	fs.StringVar(&opts.Listen, "listen", "", "loopback listen address (default 127.0.0.1:8787)")
 	fs.StringVar(&opts.TokenFile, "token-file", "", "file containing the runner bearer token")
 	fs.StringVar(&opts.Harness, "harness", HarnessCodex, "coding harness to serve: "+strings.Join(Harnesses, " or ")+" (one per runner process)")
-	fs.StringVar(&opts.EnvironmentMode, "environment-mode", EnvironmentModeIsolated, "harness environment mode: isolated (default) or host")
 	fs.StringVar(&opts.VersionPin, "version-pin", "", "expected harness version; empty accepts any version")
 	fs.StringVar(&opts.CodexHome, "codex-home", "", "runner-owned CODEX_HOME directory")
 	fs.StringVar(&opts.CodexACPBinary, "codex-acp-binary", DefaultCodexACPBinary, "Codex ACP adapter (codex-acp) executable")

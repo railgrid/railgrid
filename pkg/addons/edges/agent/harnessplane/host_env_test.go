@@ -17,38 +17,29 @@ limitations under the License.
 package harnessplane
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
-func TestEnvironmentModeValidationAndCache(t *testing.T) {
-	if got := (Setting{Mode: ModeAuto}).ResolveEnvironmentMode(); got != EnvironmentIsolated {
-		t.Fatalf("default ResolveEnvironmentMode = %q, want %q", got, EnvironmentIsolated)
-	}
-	if got := (Setting{Mode: ModeAuto, EnvironmentMode: EnvironmentHost}).ResolveEnvironmentMode(); got != EnvironmentHost {
-		t.Fatalf("host ResolveEnvironmentMode = %q, want %q", got, EnvironmentHost)
-	}
-	if err := (Setting{Mode: ModeAuto, EnvironmentMode: "bogus"}).Validate(); err == nil {
-		t.Fatal("expected invalid environmentMode to fail validation")
-	}
-
+func TestLoadCacheIgnoresLegacyEnvironmentMode(t *testing.T) {
 	cachePath := filepath.Join(t.TempDir(), "edge.harness.json")
-	want := Setting{Mode: ModeAuto, EnvironmentMode: EnvironmentHost}
-	if err := WriteCache(cachePath, want); err != nil {
-		t.Fatalf("WriteCache: %v", err)
+	legacy := `{"mode":"auto","environmentMode":"isolated","updatedAt":"2026-12-20T00:00:00Z"}`
+	if err := os.WriteFile(cachePath, []byte(legacy), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
 	}
 	got, ok, err := LoadCache(cachePath)
 	if err != nil || !ok {
 		t.Fatalf("LoadCache = (%+v, %v, %v)", got, ok, err)
 	}
-	if got.EnvironmentMode != EnvironmentHost {
-		t.Fatalf("cached EnvironmentMode = %q, want %q", got.EnvironmentMode, EnvironmentHost)
+	if got.Mode != ModeAuto {
+		t.Fatalf("cached Mode = %q, want %q", got.Mode, ModeAuto)
 	}
 }
 
-func TestChildEnvAndArgsForEnvironmentMode(t *testing.T) {
+func TestChildEnvAndArgsHostWorkstation(t *testing.T) {
 	t.Setenv("HOME", "/real/alice")
 	t.Setenv("SSH_AUTH_SOCK", "/tmp/ssh.sock")
 	t.Setenv("GIT_AUTHOR_NAME", "Alice")
@@ -62,23 +53,9 @@ func TestChildEnvAndArgsForEnvironmentMode(t *testing.T) {
 		Account:   RunAsAccount{Home: "/fallback/home", UID: InheritUID, GID: InheritUID},
 		HubCA:     []byte("fake-ca"),
 	})
-
-	// Isolated mode: minimal env, no --environment-mode flag.
 	c.permissionMode = PermissionAcceptEdits
-	c.environmentMode = EnvironmentIsolated
-	isoEnv := envMap(c.childEnv())
-	if isoEnv["HOME"] != "/fallback/home" {
-		t.Fatalf("isolated HOME = %q, want /fallback/home", isoEnv["HOME"])
-	}
-	if _, ok := isoEnv["SSH_AUTH_SOCK"]; ok {
-		t.Fatalf("isolated env leaked SSH_AUTH_SOCK")
-	}
-	if slices.Contains(c.childArgs("/usr/bin/claude-agent-acp"), "--environment-mode") {
-		t.Fatalf("isolated childArgs unexpectedly included --environment-mode: %v", c.childArgs("/usr/bin/claude-agent-acp"))
-	}
 
-	// Host mode: inherits real HOME & SSH_AUTH_SOCK, strips RAILGRID_*, replaces NODE_EXTRA_CA_CERTS, passes --environment-mode host.
-	c.environmentMode = EnvironmentHost
+	// Inherited account preserves real HOME & ambient env, strips RAILGRID_*, replaces NODE_EXTRA_CA_CERTS, and never passes --environment-mode.
 	rawHostEnv := c.childEnv()
 	hostEnv := envMap(rawHostEnv)
 	if hostEnv["HOME"] != "/real/alice" {
@@ -100,9 +77,23 @@ func TestChildEnvAndArgsForEnvironmentMode(t *testing.T) {
 		t.Fatalf("expected exactly one NODE_EXTRA_CA_CERTS=%q, count=%d got=%q", c.hubCAPath(), caCount, hostEnv["NODE_EXTRA_CA_CERTS"])
 	}
 	args := c.childArgs("/usr/bin/claude-agent-acp")
-	idx := slices.Index(args, "--environment-mode")
-	if idx < 0 || idx+1 >= len(args) || args[idx+1] != EnvironmentHost {
-		t.Fatalf("host childArgs missing --environment-mode host: %v", args)
+	if slices.Contains(args, "--environment-mode") {
+		t.Fatalf("childArgs unexpectedly included --environment-mode: %v", args)
+	}
+
+	// Non-inherited account (e.g. dropping privileges from root) overrides HOME to Account.Home while still preserving ambient env.
+	dropped := newChild(HarnessClaude, 9002, childConfig{
+		EdgeName:  "workstation",
+		StateRoot: stateRoot,
+		Account:   RunAsAccount{Home: "/home/runner", UID: 1000, GID: 1000},
+		HubCA:     []byte("fake-ca"),
+	})
+	droppedEnv := envMap(dropped.childEnv())
+	if droppedEnv["HOME"] != "/home/runner" {
+		t.Fatalf("non-inherited HOME = %q, want /home/runner", droppedEnv["HOME"])
+	}
+	if droppedEnv["SSH_AUTH_SOCK"] != "/tmp/ssh.sock" {
+		t.Fatalf("non-inherited host env missing SSH_AUTH_SOCK: %v", droppedEnv)
 	}
 }
 

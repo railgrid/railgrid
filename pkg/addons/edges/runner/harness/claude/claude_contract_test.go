@@ -60,10 +60,15 @@ func runFakeClaudeACP(args []string) int {
 			_ = f.Close()
 		}
 		_ = os.WriteFile(filepath.Join(stateDir, "env.json"), mustJSON(os.Environ()), 0o600)
-		if home := os.Getenv("HOME"); home != "" {
-			if _, err := os.Stat(filepath.Join(home, "host-auth-marker")); err == nil {
-				_ = os.WriteFile(filepath.Join(stateDir, "saw-host-marker"), []byte("1"), 0o600)
+		if home := os.Getenv("CLAUDE_CONFIG_DIR"); home == "" {
+			home = os.Getenv("HOME")
+			if home != "" {
+				if _, err := os.Stat(filepath.Join(home, "host-auth-marker")); err == nil {
+					_ = os.WriteFile(filepath.Join(stateDir, "saw-host-marker"), []byte("1"), 0o600)
+				}
 			}
+		} else if _, err := os.Stat(filepath.Join(home, "host-auth-marker")); err == nil {
+			_ = os.WriteFile(filepath.Join(stateDir, "saw-host-marker"), []byte("1"), 0o600)
 		}
 	}
 

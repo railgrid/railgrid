@@ -23,8 +23,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 	"time"
 )
 
@@ -104,54 +102,12 @@ func checkRegistry(ctx context.Context, endpoint string) error {
 	return nil
 }
 
-func (a *Adapter) cacheRoots() []string {
-	if a.cfg.cacheDir == "" {
-		return nil
-	}
-	return []string{a.cfg.cacheDir, filepath.Join(a.buildCacheRoot(), "gomod"), filepath.Join(a.buildCacheRoot(), "go-build"), filepath.Join(a.buildCacheRoot(), "npm")}
-}
-
 func (a *Adapter) launchEnv() []string {
 	return a.launchEnvForHome(a.cfg.Home)
 }
 
 func (a *Adapter) launchEnvForHome(home string) []string {
-	if a.cfg.HostEnvironment {
-		return a.cfg.Environment.Apply(safeHostEnv(home))
-	}
-	env := a.cfg.Environment.Apply(safeEnv(home))
-	if a.cfg.cacheDir == "" {
-		return env
-	}
-	paths := map[string]string{
-		"GOPATH": "go", "GOBIN": "go/bin", "GOMODCACHE": "gomod", "GOCACHE": "go-build", "npm_config_cache": "npm",
-		"GOTMPDIR": "tmp", "TMPDIR": "tmp", "TMP": "tmp", "TEMP": "tmp", "XDG_CACHE_HOME": "xdg",
-	}
-	keys := make([]string, 0, len(paths))
-	reserved := map[string]bool{"GOFLAGS": true}
-	for key := range paths {
-		keys = append(keys, key)
-		reserved[strings.ToUpper(key)] = true
-	}
-	sort.Strings(keys)
-	filtered := make([]string, 0, len(env)+len(paths))
-	for _, item := range env {
-		key, _, _ := strings.Cut(item, "=")
-		override := false
-		_, override = reserved[strings.ToUpper(key)]
-		if !override {
-			filtered = append(filtered, item)
-		}
-	}
-	for _, key := range keys {
-		name := paths[key]
-		root := a.cfg.cacheDir
-		if name == "gomod" || name == "go-build" || name == "npm" {
-			root = a.buildCacheRoot()
-		}
-		filtered = append(filtered, key+"="+filepath.Join(root, name))
-	}
-	return append(filtered, "GOFLAGS=-modcacherw")
+	return a.cfg.Environment.Apply(safeHostEnv(home))
 }
 
 // Package-manager caches are retained per checkout and sandbox/network policy.

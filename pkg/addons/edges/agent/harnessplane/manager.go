@@ -557,7 +557,6 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 		if err := c.ensure(ctx, binary, permissionLimits{
 			mode:            setting.ResolvePermissionMode(),
 			allowedTools:    setting.AllowedTools,
-			environmentMode: setting.ResolveEnvironmentMode(),
 			hostAuth:        slices.Contains(setting.HostAuthHarnesses, name),
 			enrolledFolders: enrolledFolders,
 		}); err != nil {

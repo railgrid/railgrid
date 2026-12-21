@@ -95,30 +95,6 @@ type Setting struct {
 	// more. Mirrors v1alpha1.EdgeHarnessSpec.
 	PermissionMode string   `json:"permissionMode,omitempty"`
 	AllowedTools   []string `json:"allowedTools,omitempty"`
-	// EnvironmentMode controls whether harness turns run in a sanitized,
-	// isolated environment (default) or inherit the host user's real HOME and
-	// ambient environment. Mirrors v1alpha1.EdgeHarnessSpec.
-	EnvironmentMode string `json:"environmentMode,omitempty"`
-}
-
-// Environment modes, mirroring v1alpha1.HarnessEnvironmentMode.
-const (
-	// EnvironmentIsolated is the default: minimal environment, isolated HOME,
-	// and disabled git config.
-	EnvironmentIsolated = "isolated"
-	// EnvironmentHost preserves the host user's real HOME and ambient
-	// environment while keeping harness auth/config dirs, LLM keys, and
-	// Railgrid internal secrets isolated.
-	EnvironmentHost = "host"
-)
-
-// ResolveEnvironmentMode returns the effective environment mode for runners.
-// Anything unrecognised falls back to EnvironmentIsolated.
-func (s Setting) ResolveEnvironmentMode() string {
-	if s.EnvironmentMode == EnvironmentHost {
-		return EnvironmentHost
-	}
-	return EnvironmentIsolated
 }
 
 // Permission modes, mirroring v1alpha1.HarnessPermissionMode.
@@ -211,11 +187,6 @@ func (s Setting) Validate() error {
 		if !slices.Contains(Names, name) {
 			return fmt.Errorf("hostAuthHarnesses does not support harness %q (supported: %s)", name, strings.Join(Names, ", "))
 		}
-	}
-	switch s.EnvironmentMode {
-	case "", EnvironmentIsolated, EnvironmentHost:
-	default:
-		return fmt.Errorf("unknown environmentMode %q; must be %s or %s", s.EnvironmentMode, EnvironmentIsolated, EnvironmentHost)
 	}
 	return nil
 }

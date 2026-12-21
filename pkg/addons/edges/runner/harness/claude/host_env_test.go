@@ -47,23 +47,9 @@ func TestClaudeHostEnvironmentMode(t *testing.T) {
 
 	runnerHome := t.TempDir()
 
-	// Isolated mode stays sanitized.
-	iso := envToMap(New(Config{Home: runnerHome}).(*Adapter).baseEnv(runnerHome))
-	if iso["HOME"] != runnerHome || iso["CLAUDE_CONFIG_DIR"] != runnerHome {
-		t.Fatalf("isolated HOME/CLAUDE_CONFIG_DIR = %q / %q", iso["HOME"], iso["CLAUDE_CONFIG_DIR"])
-	}
-	if iso["GIT_CONFIG_GLOBAL"] == "/real/alice/.gitconfig" {
-		t.Fatalf("isolated mode leaked host GIT_CONFIG_GLOBAL")
-	}
-	for _, k := range []string{"SSH_AUTH_SOCK", "GH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "RAILGRID_AGENT_SECRET"} {
-		if _, ok := iso[k]; ok {
-			t.Fatalf("isolated mode leaked %s", k)
-		}
-	}
-
-	// Host mode preserves workstation env while keeping CLAUDE_CONFIG_DIR, LLM keys, and Railgrid secrets isolated.
+	// Default (host workstation) mode preserves workstation env while keeping CLAUDE_CONFIG_DIR, LLM keys, and Railgrid secrets isolated.
 	hostEnv := acp.OverrideEnv(
-		New(Config{Home: runnerHome, HostEnvironment: true}).(*Adapter).baseEnv(runnerHome),
+		New(Config{Home: runnerHome}).(*Adapter).baseEnv(runnerHome),
 		[]string{"GH_TOKEN=explicit-gh-token", "ANTHROPIC_API_KEY=launch-anthropic-key"},
 	)
 	host := envToMap(hostEnv)

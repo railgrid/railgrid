@@ -356,11 +356,11 @@ func TestCodexEphemeralAuthIsolationConfigAndRedaction(t *testing.T) {
 	if cfg["suppress_unstable_features_warning"] != true {
 		t.Fatalf("suppress_unstable_features_warning = %v, want true", cfg["suppress_unstable_features_warning"])
 	}
-	if cfg["sandbox_mode"] != "workspace-write" {
-		t.Fatalf("sandbox_mode = %v, want workspace-write", cfg["sandbox_mode"])
+	if cfg["sandbox_mode"] != "danger-full-access" {
+		t.Fatalf("sandbox_mode = %v, want danger-full-access", cfg["sandbox_mode"])
 	}
 	sep := cfg["shell_environment_policy"].(map[string]any)
-	if sep["ignore_default_excludes"] != true {
+	if sep["inherit"] != "all" || sep["ignore_default_excludes"] != true {
 		t.Fatalf("unexpected shell_environment_policy: %+v", sep)
 	}
 	// Verify only self-gated MCP server attached.

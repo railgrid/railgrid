@@ -36,7 +36,6 @@ type cacheRecord struct {
 	HostAuthHarnesses []string `json:"hostAuthHarnesses,omitempty"`
 	PermissionMode    string   `json:"permissionMode,omitempty"`
 	AllowedTools      []string `json:"allowedTools,omitempty"`
-	EnvironmentMode   string   `json:"environmentMode,omitempty"`
 	UpdatedAt         string   `json:"updatedAt"`
 }
 
@@ -70,7 +69,6 @@ func LoadCache(path string) (Setting, bool, error) {
 		HostAuthHarnesses: record.HostAuthHarnesses,
 		PermissionMode:    record.PermissionMode,
 		AllowedTools:      record.AllowedTools,
-		EnvironmentMode:   record.EnvironmentMode,
 	}
 	if err := setting.Validate(); err != nil {
 		return Setting{}, false, fmt.Errorf("%s: %w", path, err)
@@ -90,7 +88,6 @@ func WriteCache(path string, setting Setting) error {
 		HostAuthHarnesses: setting.HostAuthHarnesses,
 		PermissionMode:    setting.PermissionMode,
 		AllowedTools:      setting.AllowedTools,
-		EnvironmentMode:   setting.EnvironmentMode,
 		UpdatedAt:         time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
