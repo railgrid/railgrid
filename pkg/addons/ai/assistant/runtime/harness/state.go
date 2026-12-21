@@ -136,12 +136,8 @@ func (t *run) observeSession(ctx context.Context, pos dispatch.Position) {
 	_ = t.saveSession(ctx)
 }
 
-// state renders a checkpoint. A snapshot taken mid-stream carries the cursor
-// only; the attempt's coordinates are the turn's.
-func (t *run) state(snapshot dispatch.Snapshot, p *park) (json.RawMessage, error) {
-	return t.stateWithSteers(snapshot, p, nil)
-}
-
+// stateWithSteers renders a checkpoint. A snapshot taken mid-stream carries the
+// cursor only; the attempt's coordinates are the turn's.
 func (t *run) stateWithSteers(snapshot dispatch.Snapshot, p *park, pending []pendingSteer) (json.RawMessage, error) {
 	pos := &snapshot.Position
 	pos.TaskID = firstNonEmpty(pos.TaskID, t.pos.TaskID)

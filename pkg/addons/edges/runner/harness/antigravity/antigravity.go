@@ -873,17 +873,6 @@ func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requested
 	return model, "", nil
 }
 
-func initializeParams() map[string]any {
-	return map[string]any{
-		"protocolVersion":    1,
-		"clientCapabilities": map[string]any{},
-		"clientInfo": map[string]string{
-			"name":    "railgrid-runner",
-			"version": "0.1.0",
-		},
-	}
-}
-
 func ensureHomeDir(home string) error {
 	home = strings.TrimSpace(home)
 	if home == "" {

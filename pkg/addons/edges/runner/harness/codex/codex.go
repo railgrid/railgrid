@@ -830,11 +830,6 @@ func clientCapabilities() map[string]any {
 	}
 }
 
-func (a *Adapter) acpAgentMode() string {
-	mode, _ := a.permissionMode()
-	return a.acpAgentModeFor(mode)
-}
-
 func (a *Adapter) acpAgentModeFor(mode PermissionMode) string {
 	if mode == PermissionBypass {
 		return "agent-full-access"

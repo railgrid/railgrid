@@ -25,7 +25,7 @@ import (
 	"syscall"
 )
 
-// accessibleBy reports whether an account with exactly uid and primary gid can
+// AccessibleBy reports whether an account with exactly uid and primary gid can
 // execute path: every directory on the way must grant it search (x) and the
 // file itself execute (x). The agent runs as root and cannot simply try — root
 // passes every check — so this evaluates the classic owner/group/other bits
@@ -36,7 +36,6 @@ import (
 // needs search permission along the spelling the runner uses AND along the
 // target a symlink points at. A per-user Claude Code install is exactly that —
 // ~/.local/bin/claude -> ~/.local/share/claude/versions/<v>.
-// AccessibleBy reports whether uid/gid can traverse and execute path.
 func AccessibleBy(path string, uid, gid int) bool {
 	return accessibleBy(path, uid, gid)
 }

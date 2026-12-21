@@ -22,8 +22,5 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/proc"
 )
 
-// The process-group primitives are shared with the Claude adapter; these names
-// stay so the app-server call sites and their tests read unchanged.
-func configureProcess(cmd *exec.Cmd) { proc.Configure(cmd) }
-
+// killProcessGroup delegates to the shared process-group helper.
 func killProcessGroup(cmd *exec.Cmd) error { return proc.KillGroup(cmd) }
