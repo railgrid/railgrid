@@ -1,0 +1,40 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package server
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func TestStateStoreSaveAndLoadRoundTrip(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	store, err := newStateStore(dir)
+	if err != nil {
+		t.Fatalf("newStateStore: %v", err)
+	}
+	if err := store.save(emptyPersistedState()); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	loaded, err := store.load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if loaded.Version != stateVersion {
+		t.Fatalf("loaded.Version = %d, want %d", loaded.Version, stateVersion)
+	}
+}

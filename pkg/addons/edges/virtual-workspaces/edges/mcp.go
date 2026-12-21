@@ -131,7 +131,7 @@ func (p *Server) registerReads(srv *mcp.Server, cluster string, caller user.Info
 // mcpInstructions seeds a client with what this endpoint is.
 func mcpInstructions(targets []string) string {
 	var b strings.Builder
-	b.WriteString("This is the edges add-on of one railgrid workspace: the Kubernetes clusters, Linux servers and Macs connected to it through their agents. " +
+	b.WriteString("This is the edges add-on of one railgrid workspace: the Kubernetes clusters, Linux servers, Macs and Windows hosts connected to it through their agents. " +
 		"list_edges shows them, with whether each is connected; get_edge_status reads one. ")
 	switch len(targets) {
 	case 0:

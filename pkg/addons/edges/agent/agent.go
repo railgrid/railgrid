@@ -49,6 +49,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/crypto/ssh"
 	"k8s.io/klog/v2"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/agent/harnessplane"
@@ -173,4 +174,8 @@ type agent struct {
 	// when it has stopped its runners.
 	harness        *harnessplane.Manager
 	harnessStopped chan struct{}
+	// authorizeSSHKey and probeLocalSSHKeyLogin override SSH key authorization
+	// and loopback verification in tests; nil uses the package defaults.
+	authorizeSSHKey       func(string) error
+	probeLocalSSHKeyLogin func(context.Context, int, string, ssh.Signer) error
 }

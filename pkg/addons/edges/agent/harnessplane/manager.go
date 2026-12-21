@@ -443,7 +443,7 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 			if binary != "" || (setting.mode() == ModeExplicit && blocked[name] == "") {
 				acpBin, err := m.opts.EnsureACP(ctx, name)
 				if err != nil {
-					if binary != "" && filepath.Base(binary) == acpinstall.BinaryName(name) {
+					if binary != "" && acpinstall.IsAdapterBinary(name, binary) {
 						logger.Error(err, "managed ACP install failed; keeping accessible preinstalled adapter", "harness", name, "binary", binary)
 					} else {
 						if c, ok := children[name]; ok {

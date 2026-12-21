@@ -125,13 +125,11 @@ type Options struct {
 	Platform string
 }
 
-// BinaryName returns the ACP adapter executable name for a harness selector.
-func BinaryName(harnessName string) string {
+// BaseBinaryName returns the platform-independent ACP adapter executable stem
+// (without Windows extensions) for a harness selector.
+func BaseBinaryName(harnessName string) string {
 	switch harnessName {
 	case "claude":
-		if runtime.GOOS == "windows" {
-			return "claude-agent-acp.exe"
-		}
 		return "claude-agent-acp"
 	case "codex":
 		return "codex-acp"
@@ -140,6 +138,58 @@ func BinaryName(harnessName string) string {
 	default:
 		return ""
 	}
+}
+
+// BinaryName returns the expected managed ACP adapter executable name for a
+// harness selector on the current OS.
+func BinaryName(harnessName string) string {
+	return binaryNameForOS(runtime.GOOS, harnessName)
+}
+
+func binaryNameForOS(goos, harnessName string) string {
+	base := BaseBinaryName(harnessName)
+	if base == "" || goos != "windows" {
+		return base
+	}
+	switch harnessName {
+	case "claude":
+		return base + ".exe"
+	case "codex":
+		return base + ".cmd"
+	default:
+		return base
+	}
+}
+
+// IsAdapterBinary reports whether path names the ACP adapter executable for
+// harnessName on the current OS (accepting Windows executable extensions such
+// as .exe and .cmd case-insensitively).
+func IsAdapterBinary(harnessName, path string) bool {
+	return isAdapterBinaryForOS(runtime.GOOS, harnessName, path)
+}
+
+func isAdapterBinaryForOS(goos, harnessName, path string) bool {
+	base := BaseBinaryName(harnessName)
+	if base == "" || strings.TrimSpace(path) == "" {
+		return false
+	}
+	if goos != "windows" {
+		return filepath.Base(path) == base
+	}
+	// Split on both / and \ so Windows paths evaluate identically on non-Windows hosts/tests.
+	name := path
+	if idx := strings.LastIndexAny(path, `/\`); idx >= 0 {
+		name = path[idx+1:]
+	}
+	ext := filepath.Ext(name)
+	if ext == "" {
+		return false
+	}
+	stem := strings.TrimSuffix(name, ext)
+	if !strings.EqualFold(stem, base) {
+		return false
+	}
+	return harness.HasWindowsExecutableExt(name, os.Getenv("PATHEXT"))
 }
 
 // InstallDir returns the version-pinned directory for harnessName under stateRoot.
@@ -199,6 +249,10 @@ func existingAccessible(opts Options, harnessName string) string {
 }
 
 func npmInstallEnv(npmDir, npmHome, npmCache, tmpDir string) []string {
+	return npmInstallEnvForOS(runtime.GOOS, npmDir, npmHome, npmCache, tmpDir)
+}
+
+func npmInstallEnvForOS(goos, npmDir, npmHome, npmCache, tmpDir string) []string {
 	pathVal := npmDir
 	if cur := os.Getenv("PATH"); cur != "" {
 		pathVal = npmDir + string(os.PathListSeparator) + cur
@@ -208,6 +262,23 @@ func npmInstallEnv(npmDir, npmHome, npmCache, tmpDir string) []string {
 		"HOME=" + npmHome,
 		"npm_config_cache=" + npmCache,
 		"TMPDIR=" + tmpDir,
+	}
+	if goos == "windows" {
+		env = append(env,
+			"USERPROFILE="+npmHome,
+			"APPDATA="+filepath.Join(npmHome, "AppData", "Roaming"),
+			"LOCALAPPDATA="+filepath.Join(npmHome, "AppData", "Local"),
+			"TEMP="+tmpDir,
+			"TMP="+tmpDir,
+		)
+		for _, key := range []string{
+			"SystemRoot", "WINDIR", "ComSpec", "PATHEXT",
+			"ProgramFiles", "ProgramData",
+		} {
+			if val, ok := os.LookupEnv(key); ok && val != "" {
+				env = append(env, key+"="+val)
+			}
+		}
 	}
 	for _, key := range []string{
 		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
@@ -643,6 +714,13 @@ func installCodexACP(ctx context.Context, opts Options) (string, error) {
 	if err := os.MkdirAll(npmCache, 0o700); err != nil {
 		return "", fmt.Errorf("acpinstall: creating npm cache: %w", err)
 	}
+	if runtime.GOOS == "windows" {
+		for _, sub := range []string{"Roaming", "Local"} {
+			if err := os.MkdirAll(filepath.Join(npmHome, "AppData", sub), 0o700); err != nil {
+				return "", fmt.Errorf("acpinstall: creating npm AppData/%s: %w", sub, err)
+			}
+		}
+	}
 	if os.Geteuid() == 0 && opts.UID > 0 && opts.GID > 0 {
 		if err := chownTree(npmHome, opts.UID, opts.GID); err != nil {
 			return "", fmt.Errorf("acpinstall: setting npm home ownership: %w", err)
@@ -742,7 +820,7 @@ func resolveNPM() string {
 }
 
 func findPreinstalled(harnessName string, opts Options) string {
-	name := BinaryName(harnessName)
+	name := BaseBinaryName(harnessName)
 	if name == "" {
 		return ""
 	}
@@ -756,12 +834,14 @@ func findPreinstalled(harnessName string, opts Options) string {
 		return true
 	}
 	if home := strings.TrimSpace(opts.AccountHome); home != "" {
-		for _, cand := range []string{
-			filepath.Join(home, ".local", "bin", name),
-			filepath.Join(home, "bin", name),
+		for _, dir := range []string{
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, "bin"),
 		} {
-			if accessible(cand) {
-				return cand
+			for _, cand := range harness.ResolveCandidatesInDir(dir, name) {
+				if accessible(cand) {
+					return cand
+				}
 			}
 		}
 	}
@@ -934,11 +1014,7 @@ func chownTree(root string, uid, gid int) error {
 }
 
 func isExecutable(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
-		return false
-	}
-	return info.Mode().Perm()&0o111 != 0
+	return harness.IsExecutableFile(path)
 }
 
 func envTruthy(key string) bool {
