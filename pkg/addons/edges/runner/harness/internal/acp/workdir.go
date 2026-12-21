@@ -17,13 +17,13 @@ limitations under the License.
 package acp
 
 import (
-	"bytes"
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 // MatchAllowedWorkdir returns the matching canonical root from allowedWorkdirs
@@ -82,26 +82,12 @@ func MatchAllowedWorkdir(dir string, allowedWorkdirs []string) (string, bool) {
 func isRegisteredGitWorktreeOf(repoRoot, candidateResolved string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", repoRoot, "worktree", "list", "--porcelain") //nolint:gosec // fixed git binary, canonical root
-	var env []string
-	for _, e := range os.Environ() {
-		if !strings.HasPrefix(e, "GIT_") {
-			env = append(env, e)
-		}
-	}
-	cmd.Env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	if err := cmd.Run(); err != nil {
+	wts, err := harness.ListGitWorktrees(ctx, repoRoot)
+	if err != nil {
 		return false
 	}
-	for _, raw := range strings.Split(stdout.String(), "\n") {
-		line := strings.TrimSpace(raw)
-		if !strings.HasPrefix(line, "worktree ") {
-			continue
-		}
-		wtPath := strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
-		wtResolved, err := filepath.EvalSymlinks(wtPath)
+	for _, wt := range wts {
+		wtResolved, err := filepath.EvalSymlinks(wt.Path)
 		if err == nil && wtResolved == candidateResolved {
 			return true
 		}

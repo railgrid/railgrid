@@ -117,4 +117,24 @@ func TestEvaluateFoldersSecurityAndGit(t *testing.T) {
 			t.Fatalf("unexpected enrolled folders: %+v", enrolled)
 		}
 	})
+
+	t.Run("subdirectory of git repo is not treated as repo root", func(t *testing.T) {
+		subDir := filepath.Join(repoDir, "sub")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		statuses, enrolled := EvaluateFolders(t.Context(), acct, []FolderSpec{
+			{ID: "sub-worktree", Path: subDir, DefaultMode: FolderModeWorktree},
+			{ID: "sub-direct", Path: subDir, DefaultMode: FolderModeDirect, AllowDirect: true},
+		})
+		if statuses[0].Ready || statuses[0].IsGitRepo {
+			t.Fatalf("expected repo subdir worktree rejected and IsGitRepo=false, got %+v", statuses[0])
+		}
+		if !statuses[1].Ready || statuses[1].IsGitRepo {
+			t.Fatalf("expected repo subdir direct allowed with IsGitRepo=false, got %+v", statuses[1])
+		}
+		if len(enrolled) != 1 || enrolled[0].IsGitRepo {
+			t.Fatalf("unexpected enrolled entries: %+v", enrolled)
+		}
+	})
 }

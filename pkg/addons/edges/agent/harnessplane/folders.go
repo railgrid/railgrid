@@ -192,8 +192,16 @@ func probeGitMetadata(ctx context.Context, account RunAsAccount, dir string) (is
 	pCtx, cancel := context.WithTimeout(ctx, gitProbeTimeout)
 	defer cancel()
 
-	out, err := gitReadOnly(pCtx, account, dir, "rev-parse", "--is-inside-work-tree")
-	if err != nil || strings.TrimSpace(out) != "true" {
+	topOut, err := gitReadOnly(pCtx, account, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return false, "", ""
+	}
+	topResolved, err := filepath.EvalSymlinks(strings.TrimSpace(topOut))
+	if err != nil {
+		return false, "", ""
+	}
+	dirResolved, err := filepath.EvalSymlinks(dir)
+	if err != nil || topResolved != dirResolved {
 		return false, "", ""
 	}
 	isGit = true

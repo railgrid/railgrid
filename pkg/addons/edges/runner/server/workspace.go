@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 var commitPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
@@ -423,6 +424,9 @@ func verifyOneFolderWorkdir(ctx context.Context, cfg Config, folderID, mode, ext
 		if efErr != nil || efResolved != filepath.Clean(enrolled.Path) {
 			return fmt.Errorf("enrolled folder %q path changed since start", enrolled.ID)
 		}
+		if !isEnrolledGitRepoTopLevel(ctx, efResolved) {
+			return fmt.Errorf("enrolled folder %q is not a git repository top-level", enrolled.ID)
+		}
 		managedRoot := folderManagedWorktreesRoot(cfg.StateDir)
 		if resolved == efResolved || isPathWithinOrEqual(resolved, managedRoot) {
 			return errors.New("external worktree path is no longer allowed")
@@ -509,15 +513,7 @@ func refreshEnrolledSource(ctx context.Context, source string) error {
 // operatorGitEnvironment is the process environment with git's own overrides
 // removed, so the operator's global configuration applies, and prompts off.
 func operatorGitEnvironment() []string {
-	env := make([]string, 0, len(os.Environ())+1)
-	for _, value := range os.Environ() {
-		key, _, ok := strings.Cut(value, "=")
-		if ok && strings.HasPrefix(key, "GIT_") {
-			continue
-		}
-		env = append(env, value)
-	}
-	return append(env, "GIT_TERMINAL_PROMPT=0")
+	return harness.CleanGitEnv()
 }
 
 func verifyTaskPath(stateDir, workdir string) error {

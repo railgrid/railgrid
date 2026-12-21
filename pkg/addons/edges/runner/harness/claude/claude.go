@@ -497,7 +497,6 @@ func (a *Adapter) probeHostAuthCLI(ctx context.Context, env []string) (string, b
 
 func probeHostAuthCredentialFiles(home string) (string, bool) {
 	now := time.Now()
-	foundAny := false
 	for _, name := range []string{".credentials.json", "credentials.json"} {
 		data, err := os.ReadFile(filepath.Join(home, name))
 		if err != nil {
@@ -506,7 +505,6 @@ func probeHostAuthCredentialFiles(home string) (string, bool) {
 			}
 			return "", false
 		}
-		foundAny = true
 		if len(data) == 0 || len(data) > maxCredentialBytes {
 			return hostAuthLoginRequired, true
 		}
@@ -547,10 +545,8 @@ func probeHostAuthCredentialFiles(home string) (string, bool) {
 		}
 		return hostAuthReady, true
 	}
-	if !foundAny {
-		if claudeAccountSignature(filepath.Join(home, ".claude.json")) == "0;" {
-			return hostAuthLoginRequired, true
-		}
+	if claudeAccountSignature(filepath.Join(home, ".claude.json")) == "0;" {
+		return hostAuthLoginRequired, true
 	}
 	return "", false
 }

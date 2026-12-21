@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 const (
@@ -104,28 +105,29 @@ func (r *Runner) defaultBrowseRoot() string {
 	return ""
 }
 
-func (r *Runner) isWorkspaceBusyLocked(workspaceKey string) bool {
+func (r *Runner) busyWorkspaceKeysLocked() map[string]bool {
+	busy := make(map[string]bool)
 	for _, attempt := range r.state.Attempts {
-		if attempt.Receipt.Phase.IsTerminal() {
+		if attempt == nil || attempt.Receipt.Phase.IsTerminal() {
 			continue
 		}
-		if fw := attempt.Receipt.FolderWorkspace; fw != nil && fw.WorkspaceKey == workspaceKey {
-			return true
+		if fw := attempt.Receipt.FolderWorkspace; fw != nil {
+			if key := strings.TrimSpace(fw.WorkspaceKey); key != "" {
+				busy[key] = true
+			}
 		}
-		if fw := attempt.Start.FolderWorkspace; fw != nil {
-			key := strings.TrimSpace(fw.ReuseWorkspaceKey)
-			if key == "" {
-				key = strings.TrimSpace(fw.WorkspaceKey)
-			}
-			if key == "" {
-				key = attempt.Start.TaskID
-			}
-			if key == workspaceKey {
-				return true
-			}
+		if key := folderWorkspaceKey(attempt.Start.FolderWorkspace, attempt.Start.TaskID); key != "" {
+			busy[key] = true
 		}
 	}
-	return false
+	return busy
+}
+
+func (r *Runner) isWorkspaceBusyLocked(workspaceKey string) bool {
+	if workspaceKey == "" {
+		return false
+	}
+	return r.busyWorkspaceKeysLocked()[workspaceKey]
 }
 
 func (r *Runner) serveFolderBrowse(w http.ResponseWriter, request *http.Request) {
@@ -265,7 +267,7 @@ func (r *Runner) serveFolderBranches(w http.ResponseWriter, request *http.Reques
 		refName := parts[0]
 		isHead := len(parts) > 1 && strings.TrimSpace(parts[1]) == "*"
 		remote := false
-		short := refName
+		var short string
 		if strings.HasPrefix(refName, "refs/heads/") {
 			short = strings.TrimPrefix(refName, "refs/heads/")
 		} else if strings.HasPrefix(refName, "refs/remotes/") {
@@ -299,41 +301,8 @@ func (r *Runner) serveFolderBranches(w http.ResponseWriter, request *http.Reques
 	})
 }
 
-type gitWorktreeEntry struct {
-	Path   string
-	Branch string
-}
-
-func listGitWorktrees(ctx context.Context, repoDir string) ([]gitWorktreeEntry, error) {
-	out, err := runFolderGit(ctx, repoDir, "worktree", "list", "--porcelain")
-	if err != nil {
-		return nil, err
-	}
-	var entries []gitWorktreeEntry
-	var cur gitWorktreeEntry
-	flush := func() {
-		if cur.Path != "" {
-			entries = append(entries, cur)
-			cur = gitWorktreeEntry{}
-		}
-	}
-	for _, rawLine := range strings.Split(out, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			flush()
-			continue
-		}
-		switch {
-		case strings.HasPrefix(line, "worktree "):
-			flush()
-			cur.Path = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
-		case strings.HasPrefix(line, "branch "):
-			b := strings.TrimSpace(strings.TrimPrefix(line, "branch "))
-			cur.Branch = strings.TrimPrefix(b, "refs/heads/")
-		}
-	}
-	flush()
-	return entries, nil
+func listGitWorktrees(ctx context.Context, repoDir string) ([]harness.GitWorktree, error) {
+	return harness.ListGitWorktrees(ctx, repoDir)
 }
 
 func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.Request) {
@@ -365,23 +334,7 @@ func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.
 	r.mu.Lock()
 	cfg := r.cfg
 	// Snapshot busy keys from in-memory attempts under lock (no filesystem I/O under r.mu).
-	busyKeys := make(map[string]bool)
-	for _, attempt := range r.state.Attempts {
-		if attempt == nil || attempt.Start.FolderWorkspace == nil || attempt.Receipt.Phase.IsTerminal() {
-			continue
-		}
-		fw := attempt.Start.FolderWorkspace
-		key := strings.TrimSpace(fw.ReuseWorkspaceKey)
-		if key == "" {
-			key = strings.TrimSpace(fw.WorkspaceKey)
-		}
-		if key == "" {
-			key = attempt.Start.TaskID
-		}
-		if key != "" {
-			busyKeys[key] = true
-		}
-	}
+	busyKeys := r.busyWorkspaceKeysLocked()
 	r.mu.Unlock()
 
 	primaryEnrolled, ok := cfg.findEnrolledFolder(primaryID)
@@ -450,7 +403,7 @@ func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.
 		managedRootClean := folderManagedWorktreesRoot(cfg.StateDir)
 
 		// Pre-fetch sibling external worktrees for multi-folder matching.
-		siblingWorktrees := make(map[string][]gitWorktreeEntry)
+		siblingWorktrees := make(map[string][]harness.GitWorktree)
 		for _, sid := range additionalIDs {
 			sef, found := cfg.findEnrolledFolder(sid)
 			if !found || !sef.IsGitRepo {
@@ -472,7 +425,7 @@ func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.
 				if strings.HasPrefix(wtResolved, managedRootClean+string(os.PathSeparator)) {
 					continue
 				}
-				siblingWorktrees[sid] = append(siblingWorktrees[sid], gitWorktreeEntry{Path: wtResolved, Branch: wt.Branch})
+				siblingWorktrees[sid] = append(siblingWorktrees[sid], harness.GitWorktree{Path: wtResolved, Branch: wt.Branch})
 			}
 		}
 
