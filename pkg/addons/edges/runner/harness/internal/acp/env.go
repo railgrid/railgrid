@@ -16,43 +16,18 @@ limitations under the License.
 
 package acp
 
-import "strings"
+import "github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 
 // IsRailgridInternalEnvKey reports whether an upper-cased environment variable
 // name belongs to Railgrid's own agent/runner control plane and must never be
 // exposed to harness child processes, even in host workstation mode.
 func IsRailgridInternalEnvKey(upper string) bool {
-	if strings.HasPrefix(upper, "RAILGRID_") {
-		return true
-	}
-	switch upper {
-	case "RUNNER_TOKEN", "RUNNER_TOKEN_FILE", "AGENT_TOKEN", "AGENT_CREDENTIAL", "HUB_TOKEN":
-		return true
-	}
-	return false
+	return harness.IsRailgridInternalEnvKey(upper)
 }
 
 // OverrideEnv returns base with any keys present in overrides removed (matched
 // case-insensitively), followed by overrides. This guarantees explicit launch
 // credentials and config variables replace host values without duplicate keys.
 func OverrideEnv(base, overrides []string) []string {
-	if len(overrides) == 0 {
-		return base
-	}
-	replaced := make(map[string]struct{}, len(overrides))
-	for _, item := range overrides {
-		if k, _, ok := strings.Cut(item, "="); ok {
-			replaced[strings.ToUpper(k)] = struct{}{}
-		}
-	}
-	out := make([]string, 0, len(base)+len(overrides))
-	for _, item := range base {
-		if k, _, ok := strings.Cut(item, "="); ok {
-			if _, drop := replaced[strings.ToUpper(k)]; drop {
-				continue
-			}
-		}
-		out = append(out, item)
-	}
-	return append(out, overrides...)
+	return harness.OverrideEnv(base, overrides)
 }
