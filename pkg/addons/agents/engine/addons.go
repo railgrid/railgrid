@@ -77,7 +77,7 @@ type addonEndpoints struct {
 	base   *url.URL
 	client *http.Client
 	// anonymous is the add-on's kcp config without its credential.
-	anonymous     *rest.Config
+	anonymous         *rest.Config
 	bindingsCache     *utilcache.LRUExpireCache
 	versionsCache     *utilcache.LRUExpireCache
 	instructionsCache *utilcache.LRUExpireCache
@@ -106,9 +106,9 @@ func newAddonEndpoints(config *rest.Config) (*addonEndpoints, error) {
 	}
 	base.Path = strings.TrimSuffix(base.Path, "/")
 	return &addonEndpoints{
-		base:          base,
-		client:        &http.Client{Transport: transport, Timeout: 60 * time.Second},
-		anonymous:     anonymous,
+		base:              base,
+		client:            &http.Client{Transport: transport, Timeout: 60 * time.Second},
+		anonymous:         anonymous,
 		bindingsCache:     utilcache.NewLRUExpireCache(512),
 		versionsCache:     utilcache.NewLRUExpireCache(1024),
 		instructionsCache: utilcache.NewLRUExpireCache(512),
