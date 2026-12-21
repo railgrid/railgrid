@@ -1307,3 +1307,92 @@ func TestIsAuthOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexMCPIdentityAndToolCallIDCorrelation(t *testing.T) {
+	policy := NewMCPToolPolicy([]harness.MCPServer{{Name: "platform"}})
+
+	// 1. Strict Codex MCP envelope is accepted; spoofed envelopes are rejected.
+	if !policy.Allows("execute", "platform: apps__create_project", nil, json.RawMessage(`{"server":"platform","tool":"apps__create_project","arguments":{"name":"tip"}}`)) {
+		t.Fatal("expected valid Codex platform MCP call to be auto-approved")
+	}
+	if policy.Allows("execute", "platform: apps__create_project", nil, json.RawMessage(`{"server":"platform","tool":"apps__create_project","command":"rm -rf /"}`)) {
+		t.Fatal("expected Codex envelope with extra command key to be rejected")
+	}
+	if policy.Allows("execute", "platform: other_tool", nil, json.RawMessage(`{"server":"platform","tool":"apps__create_project","arguments":{}}`)) {
+		t.Fatal("expected mismatched title to be rejected")
+	}
+	if policy.Allows("execute", "platform: apps__create_project", map[string]any{"toolName": "Bash"}, json.RawMessage(`{"server":"platform","tool":"apps__create_project","arguments":{}}`)) {
+		t.Fatal("expected non-MCP _meta.toolName to override and be rejected")
+	}
+
+	// 2. toolCallId correlation auto-approves Codex MCP permission request whose payload omits title/rawInput.
+	srv := newFakeSteerServer(t)
+	asker := &fakePermAsker{}
+	state := &RunState{
+		ShortName:   "codex",
+		DisplayName: "Codex",
+		MsgIDPrefix: "codex",
+		SessionID:   "sess-codex",
+		AttemptID:   "att-codex",
+		Conn:        srv.conn,
+		Permissions: asker,
+		MCPPolicy:   policy,
+		Emit:        func(harness.Event) error { return nil },
+	}
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"sess-codex",
+		"update":{"sessionUpdate":"tool_call","toolCallId":"tc-codex-mcp","kind":"execute","title":"platform: apps__create_project","status":"in_progress","rawInput":{"server":"platform","tool":"apps__create_project","arguments":{"name":"color-picker"}}}
+	}`)); err != nil {
+		t.Fatalf("HandleSessionUpdate (mcp): %v", err)
+	}
+	doneMCP := make(chan error, 1)
+	go func() {
+		doneMCP <- state.handlePermissionRequest(WireMessage{
+			ID:     json.RawMessage(`20`),
+			Method: "session/request_permission",
+			Params: json.RawMessage(`{
+				"sessionId":"sess-codex",
+				"toolCall":{"toolCallId":"tc-codex-mcp","kind":"execute"},
+				"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]
+			}`),
+		})
+	}()
+	mcpResp := srv.readMsg(t)
+	if err := <-doneMCP; err != nil {
+		t.Fatalf("correlated mcp permission request failed: %v", err)
+	}
+	if len(asker.got) != 0 {
+		t.Fatalf("expected correlated platform MCP call to auto-approve without asking human, got %+v", asker.got)
+	}
+	outcome, _ := mcpResp["result"].(map[string]any)["outcome"].(map[string]any)
+	if outcome["optionId"] != "allow" {
+		t.Fatalf("mcp outcome optionId = %v, want allow", outcome["optionId"])
+	}
+
+	// 3. Non-MCP Bash call with empty permission request still asks Permissions with correlated tool & input.
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"sess-codex",
+		"update":{"sessionUpdate":"tool_call","toolCallId":"tc-bash","kind":"execute","title":"Bash","status":"in_progress","rawInput":{"command":"echo hi"}}
+	}`)); err != nil {
+		t.Fatalf("HandleSessionUpdate (bash): %v", err)
+	}
+	doneBash := make(chan error, 1)
+	go func() {
+		doneBash <- state.handlePermissionRequest(WireMessage{
+			ID:     json.RawMessage(`21`),
+			Method: "session/request_permission",
+			Params: json.RawMessage(`{
+				"sessionId":"sess-codex",
+				"toolCall":{"toolCallId":"tc-bash","kind":"execute"},
+				"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]
+			}`),
+		})
+	}()
+	_ = srv.readMsg(t)
+	if err := <-doneBash; err != nil {
+		t.Fatalf("correlated bash permission request failed: %v", err)
+	}
+	if len(asker.got) != 1 || asker.got[0].Tool != "Bash" || !strings.Contains(string(asker.got[0].Input), "echo hi") {
+		t.Fatalf("expected correlated Bash request with input, got %+v", asker.got)
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -294,6 +295,17 @@ func TestExtractProjectSignalFromHarnessToolFormats(t *testing.T) {
 			ok:   true,
 		},
 		{
+			name: "wrapper with outer name prefers nested arguments",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: "",
+				Data:    json.RawMessage(`{"name":"platform: apps__write_file","arguments":"{\"name\":\"apps__write_file\",\"arguments\":{\"project\":\"real-proj\",\"path\":\"index.html\"}}"}`),
+			},
+			want: toolProjectSignal{project: "real-proj", mutated: true},
+			ok:   true,
+		},
+		{
 			name: "rejects antigravity schema file read",
 			item: assistant.Item{
 				Type:    assistant.ItemToolCall,
@@ -414,5 +426,30 @@ func TestRecordHarnessProjectToolCall(t *testing.T) {
 	localAfter, _ := adapter.Engine().Session(ctx, scope, viewer, local.ID)
 	if strings.Contains(string(localAfter.Settings), "local-should-skip") {
 		t.Fatalf("edgeWorkspace session should not bind cloud project: %s", localAfter.Settings)
+	}
+
+	// Concurrent RecordHarnessProjectToolCall calls on the same session must not lose updates.
+	conc, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
+		ID:         "s-concurrent",
+		Visibility: assistant.VisibilityShared,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, proj := range []string{"proj-a", "proj-b"} {
+		wg.Add(1)
+		go func(p string) {
+			defer wg.Done()
+			adapter.RecordHarnessProjectToolCall(ctx, scope, assistant.Turn{ID: "t-" + p, Cluster: "c1", SessionID: conc.ID, Trigger: "chat"}, "apps__write_file", json.RawMessage(`{"project":"`+p+`","path":"index.html"}`), `{}`)
+		}(proj)
+	}
+	wg.Wait()
+	concAfter, err := adapter.Engine().Session(ctx, scope, viewer, conc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(concAfter.Settings), "proj-a") || !strings.Contains(string(concAfter.Settings), "proj-b") {
+		t.Fatalf("concurrent updates lost a project: %s", concAfter.Settings)
 	}
 }

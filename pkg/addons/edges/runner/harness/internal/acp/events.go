@@ -121,6 +121,7 @@ type RunState struct {
 	Usage                UsageCounts
 	ToolNames            map[string]string
 	ToolOutputs          map[string]*strings.Builder
+	toolCalls            map[string]toolCallSnapshot
 	ManageSubagentInputs map[string]json.RawMessage
 	Subagents            map[string]*Subagent
 	SubagentOrder        []string
@@ -353,6 +354,13 @@ func (s *RunState) FlushCommentary() error {
 	})
 }
 
+type toolCallSnapshot struct {
+	Kind     string
+	Title    string
+	RawInput json.RawMessage
+	Meta     map[string]any
+}
+
 func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error {
 	var tc struct {
 		ToolCallID string          `json:"toolCallId"`
@@ -377,6 +385,27 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 	if s.ToolOutputs == nil {
 		s.ToolOutputs = map[string]*strings.Builder{}
 	}
+	if s.toolCalls == nil {
+		s.toolCalls = map[string]toolCallSnapshot{}
+	}
+	snap := s.toolCalls[id]
+	if k := strings.TrimSpace(tc.Kind); k != "" {
+		snap.Kind = k
+	}
+	if t := strings.TrimSpace(tc.Title); t != "" {
+		snap.Title = t
+	}
+	if !isJSONEmptyOrNull(tc.RawInput) {
+		snap.RawInput = append(json.RawMessage(nil), tc.RawInput...)
+	}
+	if len(tc.Meta) > 0 {
+		copied := make(map[string]any, len(tc.Meta))
+		for k, v := range tc.Meta {
+			copied[k] = v
+		}
+		snap.Meta = copied
+	}
+	s.toolCalls[id] = snap
 	_, known := s.ToolNames[id]
 	if kind == "tool_call" || !known {
 		s.ActiveReasoningID = ""
@@ -410,6 +439,7 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 			}
 		}
 		delete(s.ToolOutputs, id)
+		delete(s.toolCalls, id)
 	}
 	if s.OnToolCall != nil {
 		handled, err := s.OnToolCall(s, ToolCallUpdate{

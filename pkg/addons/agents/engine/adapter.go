@@ -96,6 +96,14 @@ type Adapter struct {
 	titleClosed   bool
 	titleInFlight map[string]struct{}
 	titleWG       sync.WaitGroup
+
+	projectLockMu sync.Mutex
+	projectLocks  map[string]*sessionProjectLock
+}
+
+type sessionProjectLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 var _ Engine = (*Adapter)(nil)

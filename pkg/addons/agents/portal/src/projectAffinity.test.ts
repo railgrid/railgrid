@@ -109,6 +109,20 @@ describe('projectAffinity', () => {
       data: { name: 'mcp__platform__apps__create_project', arguments: '{}' },
     })).toEqual({ project: 'notes-app', mutated: true, created: true })
 
+    // Outer wrapper with "name" field must still unwrap nested .arguments first
+    expect(extractProjectFromToolItem({
+      type: 'tool_call',
+      status: 'completed',
+      content: '',
+      data: {
+        name: 'platform: apps__write_file',
+        arguments: JSON.stringify({
+          name: 'apps__write_file',
+          arguments: { project: 'real-proj', path: 'index.html' },
+        }),
+      },
+    })).toEqual({ project: 'real-proj', mutated: true, created: false })
+
     // Antigravity schema file read must NOT match
     expect(extractProjectFromToolItem({
       type: 'tool_call',
