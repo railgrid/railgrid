@@ -646,8 +646,9 @@ func TestSessionTitleSkipsBackgroundRunsAndHarnessUsesFirstLine(t *testing.T) {
 		s.Runtime = agentsv1alpha1.AgentRuntime{
 			Type: agentsv1alpha1.RuntimeHarness,
 			Harness: &agentsv1alpha1.AgentHarnessRuntime{
-				EdgeRef:  agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
-				ModelRef: agentsv1alpha1.LocalObjectReference{Name: "sonnet"},
+				EdgeRef:     agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+				Harness:     agentsv1alpha1.HarnessClaude,
+				ProviderRef: &agentsv1alpha1.LocalObjectReference{Name: "claude"},
 			},
 		}
 	})

@@ -16,20 +16,20 @@ import { mutate } from '../mutate'
 import type { AppStore } from '../store'
 import { condition, type Agent, type AgentChannelBinding, type Autonomy, type HarnessPermissionMode, type ToolConnection, type WorkspacePermissions } from '../types'
 import {
-  MAX_HARNESS_MODELS,
+  HARNESS_NAMES,
   WORKSPACE_MODES,
   agentModels,
   agentToolConnections,
   chatModels,
+  edgeHarness,
   edgeHarnessSummary,
-  harnessLabel,
-  harnessModels,
+  harnessDisplayName,
   harnessProblem,
+  harnessProvidersFor,
   modelLabel,
   modelUnreadyMessage,
   orderedConditions,
-  providerAuthModeOf,
-  providerTypeOf,
+  type HarnessName,
 } from '../agent-config'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from './runtime'
 
@@ -100,9 +100,10 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const fallbacks = ref<string[]>([])
   const backendType = ref<BackendType>('model')
   const harnessEdge = ref('')
-  const harnessCredential = ref('')
+  const harnessNameRef = ref<HarnessName | ''>('')
+  const harnessProviderRef = ref('')
+  const harnessDefaultModel = ref('')
   const harnessBackgroundModel = ref('')
-  const harnessAdditionalModels = ref<string[]>([])
   const harnessWorkspace = ref<'persistent' | 'ephemeral'>('persistent')
   const harnessGitHubConnection = ref('')
   const harnessError = ref('')
@@ -138,7 +139,6 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const channelSlice = computed(() => { revision.value; return options.store().channels })
   const edgeSlice = computed(() => { revision.value; return options.store().edges })
   const chatModelList = computed(() => { revision.value; return chatModels(options.store()) })
-  const harnessModelList = computed(() => { revision.value; return harnessModels(options.store()) })
   const toolConnections = computed(() => toolSlice.value.data)
   const channelObjects = computed(() => channelSlice.value.data)
   const harnessStored = computed(() => agent.value?.spec.runtime?.type === 'Harness')
@@ -194,48 +194,68 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       label: `${edge.spec?.displayName || edge.metadata.name}${edge.kind === MACOS_SERVER ? ', Mac' : ''} (${edgeHarnessSummary(edge)})`,
     })),
   ])
-  const harnessCredentialOptions = computed<FormSelectOption[]>(() => [
-    { value: '', label: '— pick a harness credential —' },
-    ...harnessModelList.value.map(model => ({
-      value: model.metadata.name,
-      label: `${modelLabel(model)} (${harnessLabel(providerTypeOf(options.store(), model))})`,
+  const harnessOptions = computed<FormSelectOption[]>(() => [
+    { value: '', label: '— pick a harness —' },
+    ...HARNESS_NAMES.map(h => {
+      const st = edgeHarness(selectedEdge.value, h)
+      const state = !selectedEdge.value
+        ? ''
+        : !st
+          ? ' (not reported)'
+          : st.ready
+            ? st.hostAuth === 'ready'
+              ? ' (ready, host login)'
+              : ' (ready)'
+            : st.detected
+              ? st.enabled
+                ? ' (not ready)'
+                : ' (off)'
+              : ' (not installed)'
+      return { value: h, label: `${harnessDisplayName(h)}${state}` }
+    }),
+  ])
+  const matchingHarnessProviders = computed(() => {
+    revision.value
+    return harnessProvidersFor(options.store(), harnessNameRef.value)
+  })
+  const harnessProviderOptions = computed<FormSelectOption[]>(() => [
+    { value: '', label: 'Host login on machine' },
+    ...(harnessProviderRef.value && !matchingHarnessProviders.value.some(p => p.metadata.name === harnessProviderRef.value)
+      ? options.store().modelProviders.hasSnapshot
+        ? [{ value: harnessProviderRef.value, label: `${harnessProviderRef.value} — unavailable`, disabled: true }]
+        : [{ value: harnessProviderRef.value, label: harnessProviderRef.value }]
+      : []),
+    ...matchingHarnessProviders.value.map(p => ({
+      value: p.metadata.name,
+      label: `${p.metadata.name} (${p.spec.authMode === 'host' ? 'host' : 'workspace secret'})`,
     })),
   ])
+  const selectedHarnessProviderObj = computed(() =>
+    harnessProviderRef.value ? matchingHarnessProviders.value.find(p => p.metadata.name === harnessProviderRef.value) : undefined,
+  )
+  const selectedHarnessHostAuth = computed(() =>
+    !harnessProviderRef.value || selectedHarnessProviderObj.value?.spec.authMode === 'host',
+  )
   const workspaceOptions = computed<FormSelectOption[]>(() => WORKSPACE_MODES.map(mode => ({ value: mode.id, label: mode.label })))
-  const selectedHarnessModel = computed(() => harnessModelList.value.find(model => model.metadata.name === harnessCredential.value))
-  const selectedHarnessProvider = computed(() => providerTypeOf(options.store(), selectedHarnessModel.value))
-  const selectedHarnessHostAuth = computed(() => {
-    const names = [harnessCredential.value, ...harnessAdditionalModels.value, harnessBackgroundModel.value].filter(Boolean)
-    return names.some(name => {
-      const model = harnessModelList.value.find(m => m.metadata.name === name)
-      return providerAuthModeOf(options.store(), model) === 'host'
-    })
-  })
-  const selectedHarness = computed(() => harnessLabel(selectedHarnessProvider.value))
-  const availableHarnessModels = computed(() =>
-    harnessAdditionalModels.value.length >= MAX_HARNESS_MODELS
-      ? []
-      : harnessModelList.value.filter(model =>
-          model.metadata.name !== harnessCredential.value
-          && !harnessAdditionalModels.value.includes(model.metadata.name)
-          && (!selectedHarnessProvider.value || providerTypeOf(options.store(), model) === selectedHarnessProvider.value)))
-  const harnessAdditionalModelOptions = computed<FormSelectOption[]>(() => [
-    { value: '', label: '+ add model…' },
-    ...availableHarnessModels.value.map(model => ({ value: model.metadata.name, label: modelLabel(model) })),
+  const selectedHarness = computed(() => harnessDisplayName(harnessNameRef.value))
+  const selectedEdgeHarnessModels = computed(() =>
+    harnessNameRef.value ? (edgeHarness(selectedEdge.value, harnessNameRef.value)?.models ?? []) : [],
+  )
+  const harnessDefaultModelOptions = computed<FormSelectOption[]>(() => [
+    { value: '', label: 'Harness default (automatic)' },
+    ...(harnessDefaultModel.value && !selectedEdgeHarnessModels.value.some(m => m.id === harnessDefaultModel.value)
+      ? [{ value: harnessDefaultModel.value, label: harnessDefaultModel.value }]
+      : []),
+    ...selectedEdgeHarnessModels.value.map(m => ({ value: m.id, label: m.displayName?.trim() || m.id })),
   ])
-  const missingHarnessAdditionalModels = computed(() => modelSlice.value.hasSnapshot
-    ? harnessAdditionalModels.value.filter(name => !harnessModelList.value.some(model => model.metadata.name === name))
-    : [])
-  const sameProviderHarnessModels = computed(() => harnessModelList.value.filter(model =>
-    !selectedHarnessProvider.value || providerTypeOf(options.store(), model) === selectedHarnessProvider.value))
-  const missingHarnessBackground = computed(() =>
-    Boolean(harnessBackgroundModel.value && modelSlice.value.hasSnapshot && !sameProviderHarnessModels.value.some(model => model.metadata.name === harnessBackgroundModel.value)))
   const harnessBackgroundOptions = computed<FormSelectOption[]>(() => [
     { value: '', label: 'Same as default model' },
-    ...(missingHarnessBackground.value ? [{ value: harnessBackgroundModel.value, label: `${harnessBackgroundModel.value} — unavailable`, disabled: true }] : []),
-    ...sameProviderHarnessModels.value.map(model => ({ value: model.metadata.name, label: modelLabel(model) })),
+    ...(harnessBackgroundModel.value && !selectedEdgeHarnessModels.value.some(m => m.id === harnessBackgroundModel.value)
+      ? [{ value: harnessBackgroundModel.value, label: harnessBackgroundModel.value }]
+      : []),
+    ...selectedEdgeHarnessModels.value.map(m => ({ value: m.id, label: m.displayName?.trim() || m.id })),
   ])
-  const harnessWarning = computed(() => harnessProblem(selectedEdge.value, selectedHarnessProvider.value, selectedHarnessHostAuth.value))
+  const harnessWarning = computed(() => harnessProblem(selectedEdge.value, harnessNameRef.value, selectedHarnessHostAuth.value))
   const githubConnectionOptions = computed<FormSelectOption[]>(() => [
     { value: '', label: '— none —' },
     ...toolConnections.value.filter(c => c.spec.type === 'github').map(c => ({ value: c.metadata.name, label: c.spec.displayName || c.metadata.name })),
@@ -284,13 +304,26 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     }
   }
   function snapshotBackend(a: Agent) {
+    if (a.spec.runtime?.type !== 'Harness') {
+      return {
+        type: 'model' as BackendType,
+        edge: '',
+        harness: '' as HarnessName | '',
+        providerRef: '',
+        defaultModel: '',
+        backgroundModel: '',
+        workspace: 'persistent' as 'persistent' | 'ephemeral',
+        github: '',
+      }
+    }
     const h = a.spec.runtime?.harness
     return {
-      type: (a.spec.runtime?.type === 'Harness' ? 'harness' : 'model') as BackendType,
+      type: 'harness' as BackendType,
       edge: edgeKey(h?.edgeRef?.kind, h?.edgeRef?.name || ''),
-      credential: h?.modelRef?.name || '',
-      background: h?.background?.name || '',
-      models: (h?.models || []).map(m => m.name),
+      harness: (h?.harness || '') as HarnessName | '',
+      providerRef: h?.providerRef?.name || '',
+      defaultModel: h?.defaultModel || '',
+      backgroundModel: h?.backgroundModel || '',
       workspace: (h?.workspace === 'ephemeral' ? 'ephemeral' : 'persistent') as 'persistent' | 'ephemeral',
       github: h?.githubConnectionRef?.name || '',
     }
@@ -302,12 +335,27 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const draftPersona = computed(() => ({ displayName: displayName.value.trim(), description: description.value.trim(), systemPrompt: systemPrompt.value }))
   const draftModel = computed(() => ({ modelRef: modelRef.value, background: backgroundModel.value, fallbacks: [...fallbacks.value] }))
   const draftPolicy = computed(() => ({ autonomy: autonomy.value, maxToolTurns: maxToolTurns.value.trim(), timeoutSeconds: timeoutSeconds.value.trim(), memoryEnabled: memoryEnabled.value, maxNotes: maxNotes.value.trim() }))
-  const draftBackend = computed(() => ({
-    type: backendType.value, edge: harnessEdge.value, credential: harnessCredential.value,
-    background: harnessBackgroundModel.value,
-    models: [...harnessAdditionalModels.value],
-    workspace: harnessWorkspace.value, github: harnessGitHubConnection.value,
-  }))
+  const draftBackend = computed(() => backendType.value === 'harness'
+    ? {
+        type: 'harness' as BackendType,
+        edge: harnessEdge.value,
+        harness: harnessNameRef.value,
+        providerRef: harnessProviderRef.value,
+        defaultModel: harnessDefaultModel.value,
+        backgroundModel: harnessBackgroundModel.value,
+        workspace: harnessWorkspace.value,
+        github: harnessGitHubConnection.value,
+      }
+    : {
+        type: 'model' as BackendType,
+        edge: '',
+        harness: '' as HarnessName | '',
+        providerRef: '',
+        defaultModel: '',
+        backgroundModel: '',
+        workspace: 'persistent' as 'persistent' | 'ephemeral',
+        github: '',
+      })
   const draftChannels = computed(() => channels.value.map(({ key: _key, ...rest }) => ({ name: rest.name, channelRef: { name: rest.channelRef.name }, ...(rest.primary ? { primary: true } : {}) })))
 
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -332,11 +380,20 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       memoryEnabled.value = p.memoryEnabled; maxNotes.value = p.maxNotes
     }
     if (regions.backend) {
-      const b = snapshotBackend(a)
-      backendType.value = b.type; harnessEdge.value = b.edge; harnessCredential.value = b.credential
-      harnessBackgroundModel.value = b.background
-      harnessAdditionalModels.value = [...b.models]
-      harnessWorkspace.value = b.workspace; harnessGitHubConnection.value = b.github
+      hydratingBackend = true
+      try {
+        const b = snapshotBackend(a)
+        backendType.value = b.type
+        harnessEdge.value = b.edge
+        harnessNameRef.value = b.harness
+        harnessProviderRef.value = b.providerRef
+        harnessDefaultModel.value = b.defaultModel
+        harnessBackgroundModel.value = b.backgroundModel
+        harnessWorkspace.value = b.workspace
+        harnessGitHubConnection.value = b.github
+      } finally {
+        hydratingBackend = false
+      }
     }
     if (regions.channels) {
       channels.value = snapshotChannels(a).map(c => ({ ...c, key: ++rowKey }))
@@ -352,6 +409,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const approvalsDirtyAtEdit = ref(false)
   // A section the person has not touched follows the server; one they are
   // editing keeps their draft.
+  let hydratingBackend = false
   let hydratedVersion = ''
   watch(agent, current => {
     if (!current) return
@@ -465,34 +523,17 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   function removeFallback(index: number): void {
     fallbacks.value = fallbacks.value.filter((_, i) => i !== index)
   }
-  function addHarnessModel(value: string): void {
-    if (value && value !== harnessCredential.value && !harnessAdditionalModels.value.includes(value) && harnessAdditionalModels.value.length < MAX_HARNESS_MODELS) {
-      harnessAdditionalModels.value = [...harnessAdditionalModels.value, value]
+  watch(harnessNameRef, (next, prev) => {
+    if (hydratingBackend) return
+    if (prev && next !== prev && harnessProviderRef.value) {
+      const matched = matchingHarnessProviders.value.some(p => p.metadata.name === harnessProviderRef.value)
+      if (!matched) harnessProviderRef.value = ''
     }
-  }
-  function removeHarnessModel(index: number): void {
-    harnessAdditionalModels.value = harnessAdditionalModels.value.filter((_, i) => i !== index)
-  }
-
-  watch([harnessCredential, selectedHarnessProvider], ([credential, provider]) => {
-    if (harnessAdditionalModels.value.length > 0) {
-      const filtered = harnessAdditionalModels.value.filter(name => {
-        if (name === credential) return false
-        if (!provider) return true
-        const m = harnessModelList.value.find(model => model.metadata.name === name)
-        return !m || providerTypeOf(options.store(), m) === provider
-      })
-      if (filtered.length !== harnessAdditionalModels.value.length) {
-        harnessAdditionalModels.value = filtered
-      }
+    if (prev && next !== prev) {
+      harnessDefaultModel.value = ''
+      harnessBackgroundModel.value = ''
     }
-    if (harnessBackgroundModel.value && provider) {
-      const bg = harnessModelList.value.find(model => model.metadata.name === harnessBackgroundModel.value)
-      if (bg && providerTypeOf(options.store(), bg) !== provider) {
-        harnessBackgroundModel.value = ''
-      }
-    }
-  })
+  }, { flush: 'sync' })
 
   function validateLimit(raw: string): string {
     const v = raw.trim()
@@ -525,16 +566,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
 
   function validateHarnessFields(): { ok: boolean; error: string } {
     if (!harnessEdge.value) return { ok: false, error: 'Pick the machine this agent runs its turns on.' }
-    if (!harnessCredential.value) return { ok: false, error: 'Pick the harness credential its turns run with.' }
-    if (missingHarnessBackground.value) {
-      return { ok: false, error: 'Choose an available background model or clear it before saving.' }
-    }
-    if (missingHarnessAdditionalModels.value.length > 0) {
-      return { ok: false, error: 'Remove unavailable additional models before saving.' }
-    }
-    if (harnessAdditionalModels.value.length > MAX_HARNESS_MODELS) {
-      return { ok: false, error: `Choose at most ${MAX_HARNESS_MODELS} additional models.` }
-    }
+    if (!harnessNameRef.value) return { ok: false, error: 'Pick the coding harness this agent runs on.' }
     return { ok: true, error: '' }
   }
 
@@ -573,9 +605,10 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
         model: null,
         harness: {
           edgeRef: edgeRefOf(submitted.edge),
-          modelRef: { name: submitted.credential },
-          background: submitted.background ? { name: submitted.background } : null,
-          models: submitted.models.length ? submitted.models.map(name => ({ name })) : null,
+          harness: submitted.harness,
+          providerRef: submitted.providerRef ? { name: submitted.providerRef } : null,
+          defaultModel: submitted.defaultModel || null,
+          backgroundModel: submitted.backgroundModel || null,
           workspace: submitted.workspace,
           githubConnectionRef: submitted.github ? { name: submitted.github } : null,
         },
@@ -852,9 +885,10 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
           model: null,
           harness: {
             edgeRef: edgeRefOf(savedBackend.edge),
-            modelRef: { name: savedBackend.credential },
-            background: savedBackend.background ? { name: savedBackend.background } : null,
-            models: savedBackend.models.length ? savedBackend.models.map(name => ({ name })) : null,
+            harness: savedBackend.harness,
+            providerRef: savedBackend.providerRef ? { name: savedBackend.providerRef } : null,
+            defaultModel: savedBackend.defaultModel || null,
+            backgroundModel: savedBackend.backgroundModel || null,
             workspace: savedBackend.workspace,
             githubConnectionRef: savedBackend.github ? { name: savedBackend.github } : null,
           },
@@ -1178,9 +1212,10 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     fallbacks.value = []
     backendType.value = 'model'
     harnessEdge.value = ''
-    harnessCredential.value = ''
+    harnessNameRef.value = ''
+    harnessProviderRef.value = ''
+    harnessDefaultModel.value = ''
     harnessBackgroundModel.value = ''
-    harnessAdditionalModels.value = []
     harnessWorkspace.value = 'persistent'
     harnessGitHubConnection.value = ''
     autonomy.value = 'ask'
@@ -1204,16 +1239,14 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     fallbacks,
     backendType,
     harnessEdge,
-    harnessCredential,
+    harnessNameRef,
+    harnessOptions,
+    harnessProviderRef,
+    harnessProviderOptions,
+    harnessDefaultModel,
+    harnessDefaultModelOptions,
     harnessBackgroundModel,
     harnessBackgroundOptions,
-    missingHarnessBackground,
-    harnessAdditionalModels,
-    availableHarnessModels,
-    harnessAdditionalModelOptions,
-    missingHarnessAdditionalModels,
-    addHarnessModel,
-    removeHarnessModel,
     harnessWorkspace,
     harnessGitHubConnection,
     harnessError,
@@ -1236,7 +1269,6 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     channelSlice,
     edgeSlice,
     chatModelList,
-    harnessModelList,
     toolConnections,
     channelObjects,
     harnessStored,
@@ -1255,9 +1287,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     selectedEdgePath,
     harnessAutoCapped,
     edgeOptions,
-    harnessCredentialOptions,
     workspaceOptions,
-    selectedHarnessProvider,
     selectedHarness,
     harnessWarning,
     githubConnectionOptions,

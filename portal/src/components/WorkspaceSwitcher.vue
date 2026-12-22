@@ -438,7 +438,7 @@ onMounted(() => { void ensureContextLoaded() })
         />
       </span>
       <span v-if="variant === 'horizontal'" class="flex min-w-0 flex-1 items-baseline gap-1 overflow-hidden whitespace-nowrap">
-        <span class="min-w-0 flex-1 truncate font-mono text-[11px] leading-4 text-text-primary" :title="workspaceLabel">{{ workspaceLabel }}</span>
+        <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-text-primary" :title="workspaceLabel">{{ workspaceLabel }}</span>
         <span
           class="min-w-0 max-w-[44%] shrink-0 truncate border-l border-border-subtle/70 pl-1 text-[10px] leading-3 text-text-secondary"
           :title="orgContextLabel"
@@ -458,9 +458,9 @@ onMounted(() => { void ensureContextLoaded() })
             class="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
             aria-hidden="true"
           />
-          <span class="block truncate font-mono text-[11px] font-semibold text-text-primary" :title="workspaceLabel">{{ workspaceLabel }}</span>
+          <span class="block truncate text-[11px] font-semibold text-text-primary" :title="workspaceLabel">{{ workspaceLabel }}</span>
         </span>
-        <span class="block truncate font-mono text-[10px] text-text-secondary">
+        <span class="block truncate text-[10px] text-text-secondary">
           {{ orgContextLabel }}
         </span>
       </span>
@@ -545,8 +545,8 @@ onMounted(() => { void ensureContextLoaded() })
                 <FolderTree class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
               </span>
               <span class="min-w-0 flex-1">
-                <span class="block truncate font-mono text-[11px] text-text-primary">{{ workspaceName(workspace) }}</span>
-                <span v-if="workspaceIdentifier(workspace)" class="mt-0.5 block truncate font-mono text-[9px] text-text-secondary">{{ workspaceIdentifier(workspace) }}</span>
+                <span class="block truncate text-[11px] text-text-primary">{{ workspaceName(workspace) }}</span>
+                <span v-if="workspaceIdentifier(workspace)" class="mt-0.5 block truncate text-[9px] text-text-secondary">{{ workspaceIdentifier(workspace) }}</span>
               </span>
               <span v-if="workspace.type === 'Addon'" class="k-badge k-badge--muted k-badge--label shrink-0">add-on</span>
               <StatusBadge

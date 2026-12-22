@@ -199,7 +199,8 @@ func TestUses(t *testing.T) {
 		Type: agentsv1alpha1.RuntimeHarness,
 		Harness: &agentsv1alpha1.AgentHarnessRuntime{
 			EdgeRef:             agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
-			ModelRef:            agentsv1alpha1.LocalObjectReference{Name: "sonnet"},
+			Harness:             agentsv1alpha1.HarnessClaude,
+			ProviderRef:         &agentsv1alpha1.LocalObjectReference{Name: "claude-oauth"},
 			GitHubConnectionRef: &agentsv1alpha1.LocalObjectReference{Name: "gh"},
 		},
 	}}}
@@ -208,7 +209,7 @@ func TestUses(t *testing.T) {
 		t.Fatal(err)
 	}
 	want = []rbacv1.PolicyRule{
-		{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"models"}, ResourceNames: []string{"sonnet"}, Verbs: []string{"use"}},
+		{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"modelproviders"}, ResourceNames: []string{"claude-oauth"}, Verbs: []string{"use"}},
 		{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"toolconnections"}, ResourceNames: []string{"gh"}, Verbs: []string{"use"}},
 		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apibindings"}, Verbs: []string{"get", "list"}},
 		{APIGroups: []string{"edges.railgrid.ai"}, Resources: []string{"linuxservers"}, ResourceNames: []string{"box"}, Verbs: []string{"get"}},
@@ -216,6 +217,18 @@ func TestUses(t *testing.T) {
 	}
 	if rules := workloadidentity.Rules(grants); !equality.Semantic.DeepEqual(rules, want) {
 		t.Errorf("harness rules = %+v, want %+v", rules, want)
+	}
+
+	hostHarness := harness.DeepCopy()
+	hostHarness.Spec.Runtime.Harness.ProviderRef = nil
+	grants, err = Uses(context.Background(), nil, hostHarness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range workloadidentity.Rules(grants) {
+		if slices.Contains(rule.Resources, "modelproviders") || slices.Contains(rule.Resources, "models") {
+			t.Errorf("host-auth harness should not grant model or modelprovider access: %+v", rule)
+		}
 	}
 }
 
@@ -235,26 +248,53 @@ func TestMissingThingsAndPendingIdentity(t *testing.T) {
 	}
 }
 
+func readyProvider(name string, ptype aiv1alpha1.ModelProviderType, authMode aiv1alpha1.ModelProviderAuthMode) *aiv1alpha1.ModelProvider {
+	return &aiv1alpha1.ModelProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       aiv1alpha1.ModelProviderSpec{Type: ptype, AuthMode: authMode},
+		Status: aiv1alpha1.ModelProviderStatus{Conditions: []metav1.Condition{{
+			Type: aiv1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Ready", Message: "ok", LastTransitionTime: metav1.Now(),
+		}}},
+	}
+}
+
 func TestAHarnessNeedsAHarnessCredentialAndItsEdge(t *testing.T) {
 	agent := &agentsv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"},
 		Spec: agentsv1alpha1.AgentSpec{DisplayName: "Coder", Runtime: agentsv1alpha1.AgentRuntime{
 			Type: agentsv1alpha1.RuntimeHarness,
 			Harness: &agentsv1alpha1.AgentHarnessRuntime{
-				EdgeRef:  agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
-				ModelRef: agentsv1alpha1.LocalObjectReference{Name: "smart"},
+				EdgeRef:     agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+				Harness:     agentsv1alpha1.HarnessClaude,
+				ProviderRef: &agentsv1alpha1.LocalObjectReference{Name: "openai"},
 			},
 		}},
 		Status: agentsv1alpha1.AgentStatus{ServiceAccount: &agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "sa"}},
 	}
-	provider := &aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "openai"}, Spec: aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAI}}
-	c := fakes.Client(agent, readyModel("smart", "openai"), provider)
+	provider := readyProvider("openai", aiv1alpha1.ModelProviderOpenAI, "")
+	c := fakes.Client(agent, provider)
 	got, _ := reconcileAgent(t, c)
 	if cond := condition(got, agentsv1alpha1.ConditionModelUsable); cond.Reason != agentsv1alpha1.ReasonNotAHarnessCredential {
 		t.Errorf("ModelUsable = %+v", cond)
 	}
 	if cond := condition(got, agentsv1alpha1.ConditionBackendReady); cond.Reason != agentsv1alpha1.ReasonNotFound {
 		t.Errorf("BackendReady = %+v", cond)
+	}
+
+	// Host-auth harness requires no Model or ModelProvider CR at all.
+	hostOnly := agent.DeepCopy()
+	hostOnly.Spec.Runtime.Harness.ProviderRef = nil
+	edge := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "box"},
+		"status":   map[string]any{"harnesses": []any{map[string]any{"name": "claude", "ready": true, "hostAuth": "ready"}}},
+	}}
+	edge.SetGroupVersionKind(LinuxServerGVK)
+	got, _ = reconcileAgent(t, fakes.Client(hostOnly, edge))
+	if cond := condition(got, agentsv1alpha1.ConditionModelUsable); cond.Status != metav1.ConditionTrue {
+		t.Errorf("host-only ModelUsable = %+v, want True", cond)
+	}
+	if cond := condition(got, agentsv1alpha1.ConditionBackendReady); cond.Status != metav1.ConditionTrue {
+		t.Errorf("host-only BackendReady = %+v, want True", cond)
 	}
 }
 
@@ -273,21 +313,22 @@ func TestAChannelBelongsToTheOldestAgent(t *testing.T) {
 	}
 }
 
-// A harness Agent's backend is ready when its edge reports the harness its
-// Model logs in to ready.
+// A harness Agent's backend is ready when its edge reports the configured
+// harness ready.
 func TestAHarnessAgentWaitsForItsHarness(t *testing.T) {
 	agent := &agentsv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"},
 		Spec: agentsv1alpha1.AgentSpec{DisplayName: "Coder", Runtime: agentsv1alpha1.AgentRuntime{
 			Type: agentsv1alpha1.RuntimeHarness,
 			Harness: &agentsv1alpha1.AgentHarnessRuntime{
-				EdgeRef:  agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
-				ModelRef: agentsv1alpha1.LocalObjectReference{Name: "sonnet"},
+				EdgeRef:     agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+				Harness:     agentsv1alpha1.HarnessClaude,
+				ProviderRef: &agentsv1alpha1.LocalObjectReference{Name: "claude"},
 			},
 		}},
 		Status: agentsv1alpha1.AgentStatus{ServiceAccount: &agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "sa"}},
 	}
-	provider := &aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "claude"}, Spec: aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderClaudeCode}}
+	provider := readyProvider("claude", aiv1alpha1.ModelProviderClaudeCode, "")
 	edge := func(ready bool) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "box"},
 			"status": map[string]any{"harnesses": []any{
@@ -298,7 +339,7 @@ func TestAHarnessAgentWaitsForItsHarness(t *testing.T) {
 		return u
 	}
 	for _, ready := range []bool{false, true} {
-		c := fakes.Client(agent.DeepCopy(), readyModel("sonnet", "claude"), provider.DeepCopy(), edge(ready))
+		c := fakes.Client(agent.DeepCopy(), provider.DeepCopy(), edge(ready))
 		got, _ := reconcileAgent(t, c)
 		cond := condition(got, agentsv1alpha1.ConditionBackendReady)
 		if ready && cond.Status != metav1.ConditionTrue {
@@ -312,31 +353,27 @@ func TestAHarnessAgentWaitsForItsHarness(t *testing.T) {
 
 func TestHarnessHostAuthBackendReadiness(t *testing.T) {
 	for _, hcase := range []struct {
-		harnessName  string
+		harnessName  agentsv1alpha1.HarnessName
 		providerType aiv1alpha1.ModelProviderType
 	}{
-		{"claude", aiv1alpha1.ModelProviderClaudeCode},
-		{"codex", aiv1alpha1.ModelProviderCodex},
-		{"antigravity", aiv1alpha1.ModelProviderAntigravity},
+		{agentsv1alpha1.HarnessClaude, aiv1alpha1.ModelProviderClaudeCode},
+		{agentsv1alpha1.HarnessCodex, aiv1alpha1.ModelProviderCodex},
+		{agentsv1alpha1.HarnessAntigravity, aiv1alpha1.ModelProviderAntigravity},
 	} {
-		t.Run(hcase.harnessName, func(t *testing.T) {
+		t.Run(string(hcase.harnessName), func(t *testing.T) {
 			agent := &agentsv1alpha1.Agent{
 				ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"},
 				Spec: agentsv1alpha1.AgentSpec{DisplayName: "Coder", Runtime: agentsv1alpha1.AgentRuntime{
 					Type: agentsv1alpha1.RuntimeHarness,
 					Harness: &agentsv1alpha1.AgentHarnessRuntime{
-						EdgeRef:  agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
-						ModelRef: agentsv1alpha1.LocalObjectReference{Name: "m"},
+						EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+						Harness: hcase.harnessName,
 					},
 				}},
 				Status: agentsv1alpha1.AgentStatus{ServiceAccount: &agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "sa"}},
 			}
-			provider := &aiv1alpha1.ModelProvider{
-				ObjectMeta: metav1.ObjectMeta{Name: "host-prov"},
-				Spec:       aiv1alpha1.ModelProviderSpec{Type: hcase.providerType, AuthMode: aiv1alpha1.ModelProviderAuthHost},
-			}
 			makeEdge := func(hostAuth string) *unstructured.Unstructured {
-				entry := map[string]any{"name": hcase.harnessName, "ready": true}
+				entry := map[string]any{"name": string(hcase.harnessName), "ready": true}
 				if hostAuth != "" {
 					entry["hostAuth"] = hostAuth
 				}
@@ -357,11 +394,21 @@ func TestHarnessHostAuthBackendReadiness(t *testing.T) {
 				{"login_required", metav1.ConditionFalse, agentsv1alpha1.ReasonHarnessHostAuthRequired},
 				{"ready", metav1.ConditionTrue, ""},
 			} {
-				c := fakes.Client(agent.DeepCopy(), readyModel("m", "host-prov"), provider.DeepCopy(), makeEdge(tc.hostAuth))
+				// Without providerRef (implicit host auth).
+				c := fakes.Client(agent.DeepCopy(), makeEdge(tc.hostAuth))
 				got, _ := reconcileAgent(t, c)
 				cond := condition(got, agentsv1alpha1.ConditionBackendReady)
 				if cond.Status != tc.want || (tc.reason != "" && cond.Reason != tc.reason) {
-					t.Errorf("hostAuth=%q: BackendReady = %+v, want status=%s reason=%q", tc.hostAuth, cond, tc.want, tc.reason)
+					t.Errorf("implicit hostAuth=%q: BackendReady = %+v, want status=%s reason=%q", tc.hostAuth, cond, tc.want, tc.reason)
+				}
+				// With explicit host-auth providerRef.
+				withProv := agent.DeepCopy()
+				withProv.Spec.Runtime.Harness.ProviderRef = &agentsv1alpha1.LocalObjectReference{Name: "host-prov"}
+				prov := readyProvider("host-prov", hcase.providerType, aiv1alpha1.ModelProviderAuthHost)
+				got, _ = reconcileAgent(t, fakes.Client(withProv, prov, makeEdge(tc.hostAuth)))
+				cond = condition(got, agentsv1alpha1.ConditionBackendReady)
+				if cond.Status != tc.want || (tc.reason != "" && cond.Reason != tc.reason) {
+					t.Errorf("explicit hostAuth=%q: BackendReady = %+v, want status=%s reason=%q", tc.hostAuth, cond, tc.want, tc.reason)
 				}
 			}
 		})
@@ -372,8 +419,12 @@ func TestRequestsForModelProvider(t *testing.T) {
 	a1 := &agentsv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "a1"},
 		Spec: agentsv1alpha1.AgentSpec{Runtime: agentsv1alpha1.AgentRuntime{
-			Type:    agentsv1alpha1.RuntimeHarness,
-			Harness: &agentsv1alpha1.AgentHarnessRuntime{EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"}, ModelRef: agentsv1alpha1.LocalObjectReference{Name: "neon"}},
+			Type: agentsv1alpha1.RuntimeHarness,
+			Harness: &agentsv1alpha1.AgentHarnessRuntime{
+				EdgeRef:     agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+				Harness:     agentsv1alpha1.HarnessAntigravity,
+				ProviderRef: &agentsv1alpha1.LocalObjectReference{Name: "agy-host"},
+			},
 		}},
 	}
 	a2 := &agentsv1alpha1.Agent{
@@ -383,10 +434,14 @@ func TestRequestsForModelProvider(t *testing.T) {
 			Model: &agentsv1alpha1.AgentModelRuntime{ModelRef: agentsv1alpha1.LocalObjectReference{Name: "gpt"}},
 		}},
 	}
-	c := fakes.Client(a1, a2, readyModel("neon", "agy-host"), readyModel("gpt", "openai"))
+	c := fakes.Client(a1, a2, readyModel("gpt", "openai"))
 	reqs := requestsForModelProvider(context.Background(), c, "agy-host")
 	if len(reqs) != 1 || reqs[0].Name != "a1" {
 		t.Fatalf("requestsForModelProvider(agy-host) = %+v, want [a1]", reqs)
+	}
+	reqs = requestsForModelProvider(context.Background(), c, "openai")
+	if len(reqs) != 1 || reqs[0].Name != "a2" {
+		t.Fatalf("requestsForModelProvider(openai) = %+v, want [a2]", reqs)
 	}
 	if empty := requestsForModelProvider(context.Background(), c, "unused"); len(empty) != 0 {
 		t.Fatalf("requestsForModelProvider(unused) = %+v, want empty", empty)
@@ -612,6 +667,94 @@ func TestModelUsablePartialReadiness(t *testing.T) {
 		}
 		if ready := condition(got, agentsv1alpha1.ConditionReady); ready.Status != metav1.ConditionTrue {
 			t.Errorf("Ready = %+v, want True", ready)
+		}
+	})
+}
+
+func TestHarnessValidationAndProviderFreshness(t *testing.T) {
+	readyLinuxEdge := func(name string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": name},
+			"status":   map[string]any{"harnesses": []any{map[string]any{"name": "claude", "ready": true}}},
+		}}
+		u.SetGroupVersionKind(LinuxServerGVK)
+		return u
+	}
+	baseHarness := func() *agentsv1alpha1.Agent {
+		a := &agentsv1alpha1.Agent{
+			ObjectMeta: metav1.ObjectMeta{Name: "helper"},
+			Spec: agentsv1alpha1.AgentSpec{
+				DisplayName: "Coder",
+				Runtime: agentsv1alpha1.AgentRuntime{
+					Type: agentsv1alpha1.RuntimeHarness,
+					Harness: &agentsv1alpha1.AgentHarnessRuntime{
+						EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+						Harness: agentsv1alpha1.HarnessClaude,
+					},
+				},
+			},
+		}
+		return a
+	}
+
+	t.Run("rejects whitespace providerRef instead of falling back to host auth", func(t *testing.T) {
+		a := baseHarness()
+		a.Spec.Runtime.Harness.ProviderRef = &agentsv1alpha1.LocalObjectReference{Name: "   "}
+		got, _ := reconcileAgent(t, fakes.Client(a, readyLinuxEdge("box")))
+		if c := condition(got, agentsv1alpha1.ConditionValidated); c.Status != metav1.ConditionFalse || c.Reason != agentsv1alpha1.ReasonInvalidSpec {
+			t.Errorf("Validated = %+v, want False/InvalidSpec", c)
+		}
+		if c := condition(got, agentsv1alpha1.ConditionModelUsable); c.Status != metav1.ConditionFalse || c.Reason != agentsv1alpha1.ReasonInvalidSpec {
+			t.Errorf("ModelUsable = %+v, want False/InvalidSpec", c)
+		}
+		if c := condition(got, agentsv1alpha1.ConditionBackendReady); c.Status != metav1.ConditionFalse || c.Reason != agentsv1alpha1.ReasonInvalidSpec {
+			t.Errorf("BackendReady = %+v, want False/InvalidSpec", c)
+		}
+	})
+
+	t.Run("rejects control characters in defaultModel and backgroundModel", func(t *testing.T) {
+		a := baseHarness()
+		a.Spec.Runtime.Harness.DefaultModel = "opus\n--bad"
+		got, _ := reconcileAgent(t, fakes.Client(a, readyLinuxEdge("box")))
+		if c := condition(got, agentsv1alpha1.ConditionValidated); c.Status != metav1.ConditionFalse || c.Reason != agentsv1alpha1.ReasonInvalidSpec {
+			t.Errorf("defaultModel Validated = %+v, want False/InvalidSpec", c)
+		}
+		b := baseHarness()
+		b.Spec.Runtime.Harness.BackgroundModel = "haiku\x00x"
+		gotB, _ := reconcileAgent(t, fakes.Client(b, readyLinuxEdge("box")))
+		if c := condition(gotB, agentsv1alpha1.ConditionValidated); c.Status != metav1.ConditionFalse || c.Reason != agentsv1alpha1.ReasonInvalidSpec {
+			t.Errorf("backgroundModel Validated = %+v, want False/InvalidSpec", c)
+		}
+	})
+
+	t.Run("rejects stale ModelProvider generation and deleting ModelProvider", func(t *testing.T) {
+		a := baseHarness()
+		a.Spec.Runtime.Harness.ProviderRef = &agentsv1alpha1.LocalObjectReference{Name: "claude-cred"}
+		staleProvider := &aiv1alpha1.ModelProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: "claude-cred", Generation: 2},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderClaudeCode},
+			Status: aiv1alpha1.ModelProviderStatus{
+				ObservedGeneration: 1,
+				Conditions: []metav1.Condition{{
+					Type:               aiv1alpha1.ConditionReady,
+					Status:             metav1.ConditionTrue,
+					ObservedGeneration: 1,
+					Reason:             "Ready",
+				}},
+			},
+		}
+		got, _ := reconcileAgent(t, fakes.Client(a, staleProvider, readyLinuxEdge("box")))
+		if c := condition(got, agentsv1alpha1.ConditionModelUsable); c.Status != metav1.ConditionFalse || c.Reason != agentsv1alpha1.ReasonModelNotReady {
+			t.Errorf("stale provider ModelUsable = %+v, want False/ModelNotReady", c)
+		}
+
+		now := metav1.Now()
+		deletingProvider := staleProvider.DeepCopy()
+		deletingProvider.Finalizers = []string{"railgrid.ai/test"}
+		deletingProvider.DeletionTimestamp = &now
+		gotDel, _ := reconcileAgent(t, fakes.Client(a, deletingProvider, readyLinuxEdge("box")))
+		if c := condition(gotDel, agentsv1alpha1.ConditionModelUsable); c.Status != metav1.ConditionFalse || c.Reason != agentsv1alpha1.ReasonNotFound {
+			t.Errorf("deleting provider ModelUsable = %+v, want False/NotFound", c)
 		}
 	})
 }

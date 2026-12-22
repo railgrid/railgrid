@@ -165,33 +165,23 @@ func TestHarnessInputCapabilities(t *testing.T) {
 		t.Fatalf("model InputCapabilities = %+v, want all true", caps)
 	}
 
-	// All ACP harness agents (claude-code, codex, antigravity) enable steering.
+	// All ACP harness agents (claude, codex, antigravity) enable steering.
 	for _, tc := range []struct {
-		name         string
-		providerType aiv1alpha1.ModelProviderType
+		name    string
+		harness agentsv1alpha1.HarnessName
 	}{
-		{"claude-code", aiv1alpha1.ModelProviderClaudeCode},
-		{"codex", aiv1alpha1.ModelProviderCodex},
-		{"antigravity", aiv1alpha1.ModelProviderAntigravity},
+		{"claude", agentsv1alpha1.HarnessClaude},
+		{"codex", agentsv1alpha1.HarnessCodex},
+		{"antigravity", agentsv1alpha1.HarnessAntigravity},
 	} {
 		hAgent := agent()
 		hAgent.Spec.Runtime = agentsv1alpha1.AgentRuntime{
 			Type: agentsv1alpha1.RuntimeHarness,
 			Harness: &agentsv1alpha1.AgentHarnessRuntime{
-				ModelRef: agentsv1alpha1.LocalObjectReference{Name: tc.name + "-model"},
+				Harness: tc.harness,
 			},
 		}
-		f := newFixture(
-			hAgent,
-			&aiv1alpha1.Model{
-				ObjectMeta: metav1.ObjectMeta{Name: tc.name + "-model"},
-				Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: tc.name + "-prov"}},
-			},
-			&aiv1alpha1.ModelProvider{
-				ObjectMeta: metav1.ObjectMeta{Name: tc.name + "-prov"},
-				Spec:       aiv1alpha1.ModelProviderSpec{Type: tc.providerType},
-			},
-		)
+		f := newFixture(hAgent)
 		f.server.opts.Attachments = &policy.Service{Turns: f.turns, Blobs: objectstore.NewMemory()}
 		w := f.as(t, "alice", http.MethodGet, "agents", "helper", "attachments", "", "sessionID=s1", nil, "")
 		if w.Code != http.StatusOK {
@@ -351,5 +341,22 @@ func TestRunTakesOptionsAndWaits(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
 	if w.Code != http.StatusOK || out.Run == nil || out.Phase != agentsv1alpha1.RunPhaseSucceeded {
 		t.Errorf("a waited run: %d %s", w.Code, w.Body)
+	}
+
+	// Harness run rejects invalid model IDs at admission.
+	hAgent := agent()
+	hAgent.Spec.Runtime = agentsv1alpha1.AgentRuntime{
+		Type: agentsv1alpha1.RuntimeHarness,
+		Harness: &agentsv1alpha1.AgentHarnessRuntime{
+			EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+			Harness: agentsv1alpha1.HarnessClaude,
+		},
+	}
+	fh := newFixture(hAgent)
+	if w := fh.call(t, http.MethodPost, "agents", "helper", "run", "", `{"task":"x","model":"opus\nbad"}`); w.Code != http.StatusBadRequest {
+		t.Errorf("invalid harness run model: %d %s, want 400", w.Code, w.Body)
+	}
+	if w := fh.call(t, http.MethodPost, "agents", "helper", "run", "", `{"task":"x","model":"`+strings.Repeat("a", 254)+`"}`); w.Code != http.StatusBadRequest {
+		t.Errorf("oversized harness run model: %d %s, want 400", w.Code, w.Body)
 	}
 }

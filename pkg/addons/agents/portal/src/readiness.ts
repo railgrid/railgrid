@@ -67,10 +67,11 @@ function stale(agent: Agent, c: Condition | undefined): boolean {
   return !!c?.observedGeneration && !!generation && c.observedGeneration < generation
 }
 
-function fixFor(type: string, reason: string): { fix: ReadinessFix; fixLabel: string } {
+function fixFor(type: string, reason: string, isHarness = false): { fix: ReadinessFix; fixLabel: string } {
   // A Model that is there but not usable is fixed on the ai add-on's models
-  // page; naming another one (or none) is the agent's configuration.
-  if (type === 'ModelUsable' && (reason === 'NotFound' || reason === 'ModelNotReady')) {
+  // page; naming another one (or none) is the agent's configuration. Harness
+  // agents do not use Model CRs, so their ModelUsable blockers point to config.
+  if (!isHarness && type === 'ModelUsable' && (reason === 'NotFound' || reason === 'ModelNotReady')) {
     return { fix: 'models', fixLabel: 'Open models' }
   }
   return { fix: 'config', fixLabel: 'Open configuration' }
@@ -90,7 +91,7 @@ export function agentReadiness(agent: Agent | null | undefined): AgentReadiness 
         ready: false, state: 'blocked', condition: step.type,
         reason: c.reason,
         line: c.message?.trim() || `${step.type}: ${c.reason}`,
-        ...fixFor(step.type, c.reason ?? ''),
+        ...fixFor(step.type, c.reason ?? '', agent.spec.runtime?.type === 'Harness'),
       }
     }
   }

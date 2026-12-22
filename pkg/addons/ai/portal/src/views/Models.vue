@@ -20,7 +20,7 @@ import ModelCollection from '@portal/agentkit/ModelCollection.vue'
 import ModelConnectionCard from '@portal/agentkit/ModelConnectionCard.vue'
 import { addonHref } from '../links'
 import { reasoningEffortLabel } from '../reasoning'
-import type { Model, ModelProvider } from '../types'
+import { isHarness, type Model, type ModelProvider } from '../types'
 import { useRead } from '../useRead'
 
 const emit = defineEmits<{ navigate: [subPath: string] }>()
@@ -31,8 +31,9 @@ const busy = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 
 const providerByName = computed(() => new Map((providers.value.value ?? []).map(p => [p.name, p])))
-const showFirstRun = computed(() => providers.loaded.value && models.loaded.value && !(providers.value.value ?? []).length && !(models.value.value ?? []).length)
-const showFirstModel = computed(() => models.loaded.value && !(models.value.value ?? []).length && (providers.value.value ?? []).length > 0)
+const chatProviders = computed(() => (providers.value.value ?? []).filter(p => !isHarness(p.type)))
+const showFirstRun = computed(() => providers.loaded.value && models.loaded.value && !chatProviders.value.length && !(models.value.value ?? []).length)
+const showFirstModel = computed(() => models.loaded.value && !(models.value.value ?? []).length && chatProviders.value.length > 0)
 
 // statusLabel is what a model says before anyone looks closer: its
 // reconciler's verdict. Undefined is "not looked yet", not a failure.

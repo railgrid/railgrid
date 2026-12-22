@@ -260,37 +260,18 @@ func TestAdapterPrepareHarnessSessionModelAndReasoningOverrides(t *testing.T) {
 			Runtime: agentsv1alpha1.AgentRuntime{
 				Type: agentsv1alpha1.RuntimeHarness,
 				Harness: &agentsv1alpha1.AgentHarnessRuntime{
-					EdgeRef:    agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
-					ModelRef:   agentsv1alpha1.LocalObjectReference{Name: "agy-hydrogen"},
-					Background: &agentsv1alpha1.LocalObjectReference{Name: "agy-flash"},
-					Models:     []agentsv1alpha1.LocalObjectReference{{Name: "agy-neon"}},
+					EdgeRef:         agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+					Harness:         agentsv1alpha1.HarnessAntigravity,
+					DefaultModel:    "gemini-4-hydrogen",
+					BackgroundModel: "gemini-4-carbon",
 				},
 			},
 		},
 	}
-	agyProvider := &aiv1alpha1.ModelProvider{
-		ObjectMeta: metav1.ObjectMeta{Name: "antigravity"},
-		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAntigravity, AuthMode: aiv1alpha1.ModelProviderAuthHost},
-	}
-	hydrogen := &aiv1alpha1.Model{
-		ObjectMeta: metav1.ObjectMeta{Name: "agy-hydrogen"},
-		Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "antigravity"}, Model: "gemini-4-hydrogen"},
-	}
-	neon := &aiv1alpha1.Model{
-		ObjectMeta: metav1.ObjectMeta{Name: "agy-neon"},
-		Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "antigravity"}, Model: "gemini-4-neon"},
-	}
-	flash := &aiv1alpha1.Model{
-		ObjectMeta: metav1.ObjectMeta{Name: "agy-flash"},
-		Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "antigravity"}, Model: "gemini-4-carbon", ReasoningEffort: "low"},
-	}
-	ungranted := &aiv1alpha1.Model{
-		ObjectMeta: metav1.ObjectMeta{Name: "agy-other"},
-		Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "antigravity"}, Model: "gemini-4-argon"},
-	}
 
 	id := &recordingModelIdentities{}
-	c := fakes.Client(agentObj, agyProvider, hydrogen, neon, flash, ungranted)
+	// Host-auth harness requires no Model or ModelProvider CRs at all.
+	c := fakes.Client(agentObj)
 	hooks := &Hooks{Clusters: fakes.Manager{C: c}, Identities: id, Store: storememory.New()}
 	adapter, err := New(Options{
 		Hooks:    hooks,
@@ -304,48 +285,101 @@ func TestAdapterPrepareHarnessSessionModelAndReasoningOverrides(t *testing.T) {
 
 	settingsRaw, _ := json.Marshal(map[string]any{
 		"reasoningEffortByModel": map[string]string{
-			"agy-neon": "xhigh",
+			"gemini-4-neon": "xhigh",
 		},
 	})
 	plan, err := adapter.prepare(ctx, assistantengine.TurnContext{
-		Session: assistant.Session{ID: "s1", Scope: scope, Model: "agy-neon", Settings: settingsRaw},
+		Session: assistant.Session{ID: "s1", Scope: scope, Model: "gemini-4-neon", Settings: settingsRaw},
 		Turn:    assistant.Turn{ID: "t1", Trigger: ""},
 	})
 	if err != nil {
 		t.Fatalf("prepare interactive harness: %v", err)
 	}
-	if plan.Model != "agy-neon" {
-		t.Fatalf("plan.Model = %q, want agy-neon", plan.Model)
+	if plan.Model != "gemini-4-neon" {
+		t.Fatalf("plan.Model = %q, want gemini-4-neon", plan.Model)
 	}
 	cfg, ok := plan.RuntimeConfig.(harnessruntime.Config)
-	if !ok || cfg.ReasoningEffort != "xhigh" {
-		t.Fatalf("RuntimeConfig.ReasoningEffort = %q, want xhigh", cfg.ReasoningEffort)
+	if !ok || cfg.ReasoningEffort != "xhigh" || cfg.Edge.Harness != "antigravity" {
+		t.Fatalf("RuntimeConfig = %+v, want ReasoningEffort=xhigh Harness=antigravity", cfg)
 	}
-	if !slices.Contains(id.usedModels, "agy-neon") {
-		t.Fatalf("expected CanUse check for agy-neon, got %v", id.usedModels)
+	if len(id.usedModels) != 0 {
+		t.Fatalf("host-auth harness should not check Model CR CanUse, got %v", id.usedModels)
+	}
+	if res, err := plan.Resolve(ctx, "gemini-4-neon"); err != nil || res.Type != aiv1alpha1.ModelProviderAntigravity || res.AuthMode != aiv1alpha1.ModelProviderAuthHost || res.ModelID != "gemini-4-neon" {
+		t.Fatalf("Resolve(gemini-4-neon) = %+v, err=%v", res, err)
 	}
 
-	// Unconfigured session model stays on default; background trigger uses Background model and ignores session override.
+	// Background trigger uses BackgroundModel and ignores session override.
 	planBg, err := adapter.prepare(ctx, assistantengine.TurnContext{
-		Session: assistant.Session{ID: "s2", Scope: scope, Model: "agy-neon", Settings: settingsRaw},
+		Session: assistant.Session{ID: "s2", Scope: scope, Model: "gemini-4-neon", Settings: settingsRaw},
 		Turn:    assistant.Turn{ID: "t2", Trigger: "schedule"},
 	})
 	if err != nil {
 		t.Fatalf("prepare schedule harness: %v", err)
 	}
-	if planBg.Model != "agy-flash" {
-		t.Fatalf("schedule plan.Model = %q, want agy-flash", planBg.Model)
+	if planBg.Model != "gemini-4-carbon" {
+		t.Fatalf("schedule plan.Model = %q, want gemini-4-carbon", planBg.Model)
 	}
 	if cfgBg, _ := planBg.RuntimeConfig.(harnessruntime.Config); cfgBg.ReasoningEffort != "" {
-		t.Fatalf("schedule RuntimeConfig.ReasoningEffort = %q, want empty (resolved from Model CR)", cfgBg.ReasoningEffort)
+		t.Fatalf("schedule RuntimeConfig.ReasoningEffort = %q, want empty", cfgBg.ReasoningEffort)
 	}
-	if resBg, err := planBg.Resolve(ctx, "agy-flash"); err != nil || resBg.ReasoningEffort != "low" {
-		t.Fatalf("Resolve(agy-flash) = %+v, err=%v, want ReasoningEffort=low", resBg, err)
+	if resBg, err := planBg.Resolve(ctx, "gemini-4-carbon"); err != nil || resBg.ModelID != "gemini-4-carbon" || resBg.AuthMode != aiv1alpha1.ModelProviderAuthHost {
+		t.Fatalf("Resolve(gemini-4-carbon) = %+v, err=%v", resBg, err)
 	}
 
-	// Resolve preserves harness check.
-	if res, err := plan.Resolve(ctx, "agy-neon"); err != nil || res.Type != aiv1alpha1.ModelProviderAntigravity || res.ModelID != "gemini-4-neon" {
-		t.Fatalf("Resolve(agy-neon) = %+v, err=%v", res, err)
+	// Empty defaultModel falls back to harness name for plan.Model while passing empty ModelID to Resolve.
+	emptyDefault := agentObj.DeepCopy()
+	emptyDefault.Spec.Runtime.Harness.DefaultModel = ""
+	emptyAdapter, _ := New(Options{
+		Hooks:    &Hooks{Clusters: fakes.Manager{C: fakes.Client(emptyDefault)}, Identities: id, Store: storememory.New()},
+		Store:    assistantmemory.New(),
+		KCP:      &rest.Config{Host: "https://kcp.example"},
+		Runtimes: map[string]runtime.Runtime{harnessruntime.Name: harnessruntime.New(harnessruntime.Options{})},
+	})
+	planEmpty, err := emptyAdapter.prepare(ctx, assistantengine.TurnContext{
+		Session: assistant.Session{ID: "s3", Scope: scope},
+		Turn:    assistant.Turn{ID: "t3", Trigger: ""},
+	})
+	if err != nil {
+		t.Fatalf("prepare empty-default harness: %v", err)
+	}
+	if planEmpty.Model != "antigravity" {
+		t.Fatalf("planEmpty.Model = %q, want antigravity", planEmpty.Model)
+	}
+	if resEmpty, err := planEmpty.Resolve(ctx, planEmpty.Model); err != nil || resEmpty.ModelID != "" || resEmpty.AuthMode != aiv1alpha1.ModelProviderAuthHost {
+		t.Fatalf("Resolve(empty) = %+v, err=%v", resEmpty, err)
+	}
+
+	// Whitespace-only providerRef must fail rather than falling back to host auth.
+	wsProvider := agentObj.DeepCopy()
+	wsProvider.Spec.Runtime.Harness.ProviderRef = &agentsv1alpha1.LocalObjectReference{Name: "   "}
+	wsAdapter, _ := New(Options{
+		Hooks:    &Hooks{Clusters: fakes.Manager{C: fakes.Client(wsProvider)}, Identities: id, Store: storememory.New()},
+		Store:    assistantmemory.New(),
+		KCP:      &rest.Config{Host: "https://kcp.example"},
+		Runtimes: map[string]runtime.Runtime{harnessruntime.Name: harnessruntime.New(harnessruntime.Options{})},
+	})
+	if _, err := wsAdapter.prepare(ctx, assistantengine.TurnContext{
+		Session: assistant.Session{ID: "s4", Scope: scope},
+		Turn:    assistant.Turn{ID: "t4", Trigger: ""},
+	}); err == nil {
+		t.Fatal("expected whitespace providerRef to fail instead of falling back to host auth")
+	}
+
+	// Control characters in defaultModel must fail before reaching the runner.
+	badDefault := agentObj.DeepCopy()
+	badDefault.Spec.Runtime.Harness.DefaultModel = "gemini\nbad"
+	badAdapter, _ := New(Options{
+		Hooks:    &Hooks{Clusters: fakes.Manager{C: fakes.Client(badDefault)}, Identities: id, Store: storememory.New()},
+		Store:    assistantmemory.New(),
+		KCP:      &rest.Config{Host: "https://kcp.example"},
+		Runtimes: map[string]runtime.Runtime{harnessruntime.Name: harnessruntime.New(harnessruntime.Options{})},
+	})
+	if _, err := badAdapter.prepare(ctx, assistantengine.TurnContext{
+		Session: assistant.Session{ID: "s5", Scope: scope},
+		Turn:    assistant.Turn{ID: "t5", Trigger: ""},
+	}); err == nil {
+		t.Fatal("expected control character in defaultModel to fail")
 	}
 	var _ = resolve.Settings{}
 }

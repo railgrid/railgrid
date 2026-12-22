@@ -98,7 +98,7 @@ func harnessAgent(name string) *agentsv1alpha1.Agent {
 			Autonomy: agentsv1alpha1.AutonomyAsk,
 			Runtime: agentsv1alpha1.AgentRuntime{
 				Type:    agentsv1alpha1.RuntimeHarness,
-				Harness: &agentsv1alpha1.AgentHarnessRuntime{},
+				Harness: &agentsv1alpha1.AgentHarnessRuntime{Harness: agentsv1alpha1.HarnessClaude},
 			},
 			Tools: agentsv1alpha1.AgentTools{Interactive: agentsv1alpha1.ToolGrant{RequireApproval: []string{"shop:create_order"}}},
 		},

@@ -1,7 +1,8 @@
 import { computed, ref } from 'vue'
 import { describe, expect, it } from 'vitest'
+import { providerTypeForHarness } from '@portal/agentkit/modelBrand'
 import { isHarnessProviderType } from '../agent-config'
-import type { InputCapabilities, Model, ModelProvider } from '../types'
+import type { InputCapabilities } from '../types'
 
 const fsSpec = ['node', 'fs'].join(':')
 const { readFileSync } = await import(/* @vite-ignore */ fsSpec) as { readFileSync: (p: URL, enc: string) => string }
@@ -11,19 +12,19 @@ const agentChatSource = readFileSync(new URL('./AgentChat.vue', import.meta.url)
 function buildSteerState(opts: {
   harnessBacked: boolean
   activeRun: boolean
-  selectedModelID?: string
-  agentDefaultModelName?: string
-  models?: Model[]
-  providers?: ModelProvider[]
+  harnessName?: string
   inputCapabilities?: InputCapabilities
   skillInputCapabilities?: InputCapabilities
 }) {
   const harnessBacked = ref(opts.harnessBacked)
   const composerHasActiveRun = ref(opts.activeRun)
-  const selectedModelID = ref(opts.selectedModelID ?? '')
-  const agentDefaultModelName = ref(opts.agentDefaultModelName ?? '')
-  const modelSlice = ref({ data: opts.models ?? [] })
-  const modelProviderSlice = ref({ data: opts.providers ?? [] })
+  const agent = ref({
+    spec: {
+      runtime: opts.harnessBacked
+        ? { type: 'Harness', harness: opts.harnessName ? { edgeRef: { kind: 'LinuxServer', name: 'box' }, harness: opts.harnessName } : undefined }
+        : { type: 'Model' },
+    },
+  })
   const inputCapabilities = ref(opts.inputCapabilities)
   const skillInputCapabilities = ref(opts.skillInputCapabilities)
 
@@ -33,26 +34,22 @@ function buildSteerState(opts: {
   if (!match) throw new Error('Could not find steerUnsupported block in AgentChat.vue')
   const fn = new Function(
     'computed',
+    'providerTypeForHarness',
     'isHarnessProviderType',
     'harnessBacked',
     'composerHasActiveRun',
-    'selectedModelID',
-    'agentDefaultModelName',
-    'modelSlice',
-    'modelProviderSlice',
+    'agent',
     'inputCapabilities',
     'skillInputCapabilities',
     `${match[0]}; return { harnessProviderType, steerSupported, steerUnsupported }`,
   )
   return fn(
     computed,
+    providerTypeForHarness,
     isHarnessProviderType,
     harnessBacked,
     composerHasActiveRun,
-    selectedModelID,
-    agentDefaultModelName,
-    modelSlice,
-    modelProviderSlice,
+    agent,
     inputCapabilities,
     skillInputCapabilities,
   ) as {
@@ -62,53 +59,39 @@ function buildSteerState(opts: {
   }
 }
 
-const model = (name: string, provider: string): Model => ({
-  apiVersion: 'ai.railgrid.ai/v1alpha1',
-  kind: 'Model',
-  metadata: { name },
-  spec: { providerRef: { name: provider }, model: name },
-})
-
-const provider = (name: string, type: string): ModelProvider => ({
-  apiVersion: 'ai.railgrid.ai/v1alpha1',
-  kind: 'ModelProvider',
-  metadata: { name },
-  spec: { type },
-})
-
 describe('AgentChat capability-gated steering', () => {
-  it('enables steering for model agents and all ACP harness agents', () => {
+  it('enables steering for model agents and all ACP harness agents directly from harness name', () => {
     const modelState = buildSteerState({ harnessBacked: false, activeRun: true })
     expect(modelState.steerSupported.value).toBe(true)
     expect(modelState.steerUnsupported.value).toBe(false)
 
-    for (const type of ['antigravity', 'claude-code', 'codex']) {
+    for (const [harnessName, expectedType] of [
+      ['antigravity', 'antigravity'],
+      ['claude', 'claude-code'],
+      ['codex', 'codex'],
+    ] as const) {
       const state = buildSteerState({
         harnessBacked: true,
         activeRun: true,
-        selectedModelID: 'm',
-        models: [model('m', 'p')],
-        providers: [provider('p', type)],
+        harnessName,
       })
-      expect(state.harnessProviderType.value).toBe(type)
+      expect(state.harnessProviderType.value).toBe(expectedType)
       expect(state.steerSupported.value).toBe(true)
       expect(state.steerUnsupported.value).toBe(false)
     }
   })
 
-  it('disables steering for unknown harness provider types', () => {
+  it('disables steering for unknown harness names', () => {
     const state = buildSteerState({
       harnessBacked: true,
       activeRun: true,
-      selectedModelID: 'm',
-      models: [model('m', 'p')],
-      providers: [provider('p', 'custom-unknown')],
+      harnessName: 'custom-unknown',
     })
     expect(state.steerSupported.value).toBe(false)
     expect(state.steerUnsupported.value).toBe(true)
   })
 
-  it('falls back to server inputCapabilities.steer when provider slices are not loaded and fails closed', () => {
+  it('falls back to server inputCapabilities.steer when harness name is unset and fails closed', () => {
     const withCap = buildSteerState({
       harnessBacked: true,
       activeRun: true,
@@ -127,9 +110,7 @@ describe('AgentChat capability-gated steering', () => {
     const serverDisabled = buildSteerState({
       harnessBacked: true,
       activeRun: true,
-      selectedModelID: 'm',
-      models: [model('m', 'p')],
-      providers: [provider('p', 'codex')],
+      harnessName: 'codex',
       inputCapabilities: { attachments: false, skills: false, resources: true, steer: false },
     })
     expect(serverDisabled.steerSupported.value).toBe(false)

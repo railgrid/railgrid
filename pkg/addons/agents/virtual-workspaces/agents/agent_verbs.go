@@ -138,7 +138,12 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		harness = &agentsv1alpha1.RunHarnessSettings{}
 		if in.Model != nil {
-			harness.Model = *in.Model
+			m := strings.TrimSpace(*in.Model)
+			if m != "" && !agentsv1alpha1.ValidHarnessModelID(m) {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "model is not a valid harness model ID")
+				return
+			}
+			harness.Model = m
 		}
 		if in.ReasoningEffort != nil {
 			harness.ReasoningEffort = *in.ReasoningEffort

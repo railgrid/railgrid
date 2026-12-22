@@ -97,6 +97,60 @@ func (s Settings) String() string {
 	return fmt.Sprintf("model %s (%s %q on provider %s at %q, credential redacted)", s.Model, s.Type, s.ModelID, s.Provider, s.BaseURL)
 }
 
+// Provider resolves a ModelProvider name directly (for coding harnesses that
+// select raw model IDs from their edge rather than through Model CRs).
+func Provider(ctx context.Context, c client.Reader, name string) (Settings, error) {
+	var provider aiv1alpha1.ModelProvider
+	if err := get(ctx, c, types.NamespacedName{Name: name}, &provider, "model provider"); err != nil {
+		return Settings{}, err
+	}
+	if provider.DeletionTimestamp != nil {
+		return Settings{}, fmt.Errorf("model provider %q is being deleted: %w", name, ErrNotFound)
+	}
+	if ready := apimeta.FindStatusCondition(provider.Status.Conditions, aiv1alpha1.ConditionReady); ready != nil &&
+		ready.Status == metav1.ConditionFalse && ready.ObservedGeneration == provider.Generation {
+		return Settings{}, fmt.Errorf("model provider %q: %s: %w", name, ready.Message, ErrNotReady)
+	}
+	credential, secretKey, err := resolveProvider(ctx, c, &provider, fmt.Sprintf("provider %q", provider.Name))
+	if err != nil {
+		return Settings{}, err
+	}
+	return Settings{
+		Provider:  provider.Name,
+		Type:      provider.Spec.Type,
+		AuthMode:  provider.Spec.AuthMode,
+		BaseURL:   provider.Spec.Endpoint(),
+		Wire:      provider.Spec.Type.DefaultWire(),
+		SecretKey: secretKey,
+		APIKey:    credential,
+	}, nil
+}
+
+func resolveProvider(ctx context.Context, c client.Reader, provider *aiv1alpha1.ModelProvider, errPrefix string) (string, string, error) {
+	if provider.Spec.AuthMode == aiv1alpha1.ModelProviderAuthHost && !provider.Spec.Type.Harness() {
+		return "", "", fmt.Errorf("%s: authMode %q is only supported for harness providers: %w", errPrefix, provider.Spec.AuthMode, ErrNotReady)
+	}
+	if provider.Spec.HostAuth() {
+		return "", "", nil
+	}
+	if provider.Spec.SecretRef == nil || provider.Spec.SecretRef.Name == "" {
+		return "", "", fmt.Errorf("%s: secretRef is unset: %w", errPrefix, ErrNotReady)
+	}
+	var secret corev1.Secret
+	key := types.NamespacedName{Namespace: aiv1alpha1.SecretNamespace, Name: provider.Spec.SecretRef.Name}
+	if err := get(ctx, c, key, &secret, "secret"); err != nil {
+		return "", "", fmt.Errorf("%s: %w", errPrefix, err)
+	}
+	if err := aiv1alpha1.SecretAllowedForModelProvider(&secret, provider.Name, provider.UID); err != nil {
+		return "", "", fmt.Errorf("%s: %s: %w", errPrefix, err.Error(), ErrNotReady)
+	}
+	credential, err := probe.Credential(provider.Spec, &secret)
+	if err != nil {
+		return "", "", fmt.Errorf("%s: %s: %w", errPrefix, err.Error(), ErrNotReady)
+	}
+	return credential, provider.Spec.SecretKey(), nil
+}
+
 // Model resolves the Model name to the settings of a request to it.
 func Model(ctx context.Context, c client.Reader, name string) (Settings, error) {
 	var model aiv1alpha1.Model
@@ -117,31 +171,9 @@ func Model(ctx context.Context, c client.Reader, name string) (Settings, error) 
 	if err := get(ctx, c, types.NamespacedName{Name: model.Spec.ProviderRef.Name}, &provider, "model provider"); err != nil {
 		return Settings{}, fmt.Errorf("model %q: %w", name, err)
 	}
-	var (
-		credential string
-		secretKey  string
-	)
-	if provider.Spec.AuthMode == aiv1alpha1.ModelProviderAuthHost && !provider.Spec.Type.Harness() {
-		return Settings{}, fmt.Errorf("model %q, provider %q: authMode %q is only supported for harness providers: %w", name, provider.Name, provider.Spec.AuthMode, ErrNotReady)
-	}
-	if !provider.Spec.HostAuth() {
-		if provider.Spec.SecretRef == nil || provider.Spec.SecretRef.Name == "" {
-			return Settings{}, fmt.Errorf("model %q, provider %q: secretRef is unset: %w", name, provider.Name, ErrNotReady)
-		}
-		var secret corev1.Secret
-		key := types.NamespacedName{Namespace: aiv1alpha1.SecretNamespace, Name: provider.Spec.SecretRef.Name}
-		if err := get(ctx, c, key, &secret, "secret"); err != nil {
-			return Settings{}, fmt.Errorf("model %q, provider %q: %w", name, provider.Name, err)
-		}
-		if err := aiv1alpha1.SecretAllowedForModelProvider(&secret, provider.Name, provider.UID); err != nil {
-			return Settings{}, fmt.Errorf("model %q, provider %q: %s: %w", name, provider.Name, err.Error(), ErrNotReady)
-		}
-		var err error
-		credential, err = probe.Credential(provider.Spec, &secret)
-		if err != nil {
-			return Settings{}, fmt.Errorf("model %q, provider %q: %s: %w", name, provider.Name, err.Error(), ErrNotReady)
-		}
-		secretKey = provider.Spec.SecretKey()
+	credential, secretKey, err := resolveProvider(ctx, c, &provider, fmt.Sprintf("model %q, provider %q", name, provider.Name))
+	if err != nil {
+		return Settings{}, err
 	}
 	settings := Settings{
 		Model:           model.Name,

@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35d1.runs.agents.ai.railgrid.ai
+  name: v261222-ce129a1801.runs.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -104,6 +104,8 @@ spec:
                 run uses.
               properties:
                 model:
+                  description: Model is an optional ACP model ID reported by the harness
+                    on the edge.
                   maxLength: 253
                   type: string
                 reasoningEffort:

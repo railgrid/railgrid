@@ -21,7 +21,7 @@ test('horizontal switcher keeps workspace primary and organization provenance vi
 
   assert.match(trigger, /variant === 'horizontal'/)
   assert.match(trigger, /v-if="variant === 'horizontal'"/)
-  assert.match(trigger, /font-mono text-\[11px\] leading-4 text-text-primary/) // workspace is primary
+  assert.match(trigger, /text-\[11px\] leading-4 text-text-primary/) // workspace is primary
   assert.match(trigger, /max-w-\[44%\] shrink-0 truncate border-l border-border-subtle\/70 pl-1 text-\[10px\] leading-3 text-text-secondary/)
   assert.match(trigger, /\{\{ orgContextLabel \}\}/)
   assert.match(trigger, /:title="orgContextLabel"/)
@@ -84,6 +84,10 @@ test('first-load completion moves focus from the dialog to the selected or first
   const postLoadTick = openWatch.indexOf('await nextTick()', load)
   const postLoadFocus = openWatch.indexOf('focusInitialPanelControl()', load)
   assert.ok(load >= 0 && postLoadTick > load && postLoadFocus > postLoadTick)
+})
+
+test('workspace picker uses default sans font instead of monospace', () => {
+  assert.doesNotMatch(source, /\bfont-mono\b/)
 })
 
 test('workspace picker opens name-entry creation instead of navigating to management', () => {

@@ -84,6 +84,8 @@ export interface AgentChoice {
   name: string
   displayName: string
   runtimeType?: 'Model' | 'Harness'
+  harness?: 'claude' | 'codex' | 'antigravity'
+  harnessProviderRef?: string
   defaultModel?: string
   models?: string[]
   harnessEdgeRef?: { kind: string; name: string }
@@ -336,9 +338,10 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
                 }
                 harness?: {
                   edgeRef?: { kind?: string; name?: string }
-                  modelRef?: { name?: string }
-                  background?: { name?: string }
-                  models?: Array<{ name?: string }>
+                  harness?: string
+                  providerRef?: { name?: string }
+                  defaultModel?: string
+                  backgroundModel?: string
                 }
               }
             }
@@ -353,8 +356,16 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
               : runtime?.type === 'Model'
                 ? 'Model'
                 : undefined
+            const rawHarness = runtime?.harness?.harness?.trim()
+            const harnessName: 'claude' | 'codex' | 'antigravity' | undefined =
+              rawHarness === 'claude' || rawHarness === 'codex' || rawHarness === 'antigravity'
+                ? rawHarness
+                : undefined
+            const harnessProviderRef = runtimeType === 'Harness'
+              ? runtime?.harness?.providerRef?.name?.trim() || undefined
+              : undefined
             const defaultModel = runtimeType === 'Harness'
-              ? runtime?.harness?.modelRef?.name?.trim() || ''
+              ? runtime?.harness?.defaultModel?.trim() || ''
               : runtimeType === 'Model'
                 ? runtime?.model?.modelRef?.name?.trim() || ''
                 : ''
@@ -363,11 +374,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
               const clean = typeof candidate === 'string' ? candidate.trim() : ''
               if (clean && !models.includes(clean)) models.push(clean)
             }
-            if (runtimeType === 'Harness' && runtime?.harness) {
-              addModel(runtime.harness.modelRef?.name)
-              addModel(runtime.harness.background?.name)
-              for (const m of runtime.harness.models ?? []) addModel(m?.name)
-            } else if (runtimeType === 'Model' && runtime?.model) {
+            if (runtimeType === 'Model' && runtime?.model) {
               addModel(runtime.model.modelRef?.name)
               addModel(runtime.model.background?.name)
               for (const f of runtime.model.fallbacks ?? []) addModel(f?.name)
@@ -381,6 +388,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
               name: item.metadata?.name ?? '',
               displayName: item.spec?.displayName?.trim() || item.metadata?.name || '',
               ...(runtimeType ? { runtimeType } : {}),
+              ...(runtimeType === 'Harness' && harnessName ? { harness: harnessName } : {}),
+              ...(harnessProviderRef ? { harnessProviderRef } : {}),
               ...(defaultModel ? { defaultModel } : {}),
               ...(models.length ? { models } : {}),
               ...(harnessEdgeRef ? { harnessEdgeRef } : {}),

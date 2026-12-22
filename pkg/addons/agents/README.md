@@ -75,8 +75,9 @@ ServiceAccount, labelled `railgrid.ai/owner: agents` and owned by the Agent
 (kcp's garbage collector removes them with it). The role grants, by name and
 nothing else:
 
-- `use` on every Model the Agent names (`runtime.model.modelRef`,
-  `background`, `fallbacks`, `runtime.harness.modelRef`);
+- `use` on every Model the `Model` Agent names (`runtime.model.modelRef`,
+  `background`, `fallbacks`), or on `runtime.harness.providerRef`
+  (`ModelProvider`) when a `Harness` Agent names one;
 - `use` on every ToolConnection it names (`tools.interactive` and
   `tools.background` connections, `runtime.harness.githubConnectionRef`);
 - for a harness Agent, `get` on its LinuxServer or MacOSServer and `get`,
@@ -252,10 +253,12 @@ Agent as it is then:
 
 A `Harness` Agent's turn runs on the assistant's harness runtime
 (`pkg/addons/ai/assistant/runtime/harness`): Claude Code, Codex, or Antigravity on the
-LinuxServer or MacOSServer `runtime.harness.edgeRef` names, running with
-`runtime.harness.modelRef` (a Model of a `claude-code`, `codex`, or `antigravity`
-provider; optional `background` for unattended turns and `models` for chat switching;
-a Run's `harnessSettings` may override model or reasoning effort for a single run),
+LinuxServer or MacOSServer `runtime.harness.edgeRef` names, selected by
+`runtime.harness.harness` (`claude`, `codex`, or `antigravity`), with optional
+`providerRef` (a `ModelProvider` of the matching harness type; omit for the
+edge's host login), optional `defaultModel` and `backgroundModel` (model IDs
+from the edge's live `status.harnesses[].models[]` catalog; a Run's
+`harnessSettings` may override model or reasoning effort for a single run),
 `workspace`, and the `githubConnectionRef`'s token as `GH_TOKEN` and
 `GITHUB_TOKEN`. The turn reaches the edge as the Agent, with a token of its
 ServiceAccount, which the add-on grants `get` on the edge and `get`,
@@ -364,7 +367,8 @@ slots fill exactly one field each:
 | `channel` | `channels`: one `primary` role on a Channel |
 | `connection` | both tool grants' `connections`: a ToolConnection of `connectionType` |
 | `edge` | `runtime.harness.edgeRef`: `LinuxServer/<name>` or `MacOSServer/<name>` (Harness runtime) |
-| `harnessModel` | `runtime.harness.modelRef`: a claude-code or codex Model |
+| `harness` | `runtime.harness.harness`: `claude`, `codex`, or `antigravity` |
+| `harnessProvider` | optional `runtime.harness.providerRef`: a matching `claude-code`, `codex`, or `antigravity` ModelProvider |
 | `githubConnection` | `runtime.harness.githubConnectionRef`: a github ToolConnection |
 
 The create page instantiates one (`templates.Instantiate` is the same

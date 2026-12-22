@@ -87,6 +87,7 @@ var harnessEdges = map[string]struct {
 
 var (
 	modelsResource          = aiv1alpha1.SchemeGroupVersion.WithResource("models").GroupResource()
+	modelProvidersResource  = aiv1alpha1.SchemeGroupVersion.WithResource("modelproviders").GroupResource()
 	toolConnectionsResource = aiv1alpha1.SchemeGroupVersion.WithResource("toolconnections").GroupResource()
 )
 
@@ -183,18 +184,17 @@ func agentsForModelProvider(name multicluster.ClusterName, cl cluster.Cluster) m
 }
 
 func requestsForModelProvider(ctx context.Context, c client.Reader, providerName string) []reconcile.Request {
-	var models aiv1alpha1.ModelList
-	if err := c.List(ctx, &models); err != nil {
+	if strings.TrimSpace(providerName) == "" {
 		return nil
 	}
 	matchedModels := make(map[string]struct{})
-	for i := range models.Items {
-		if models.Items[i].Spec.ProviderRef.Name == providerName {
-			matchedModels[models.Items[i].Name] = struct{}{}
+	var models aiv1alpha1.ModelList
+	if err := c.List(ctx, &models); err == nil {
+		for i := range models.Items {
+			if models.Items[i].Spec.ProviderRef.Name == providerName {
+				matchedModels[models.Items[i].Name] = struct{}{}
+			}
 		}
-	}
-	if len(matchedModels) == 0 {
-		return nil
 	}
 	var agents agentsv1alpha1.AgentList
 	if err := c.List(ctx, &agents); err != nil {
@@ -202,9 +202,16 @@ func requestsForModelProvider(ctx context.Context, c client.Reader, providerName
 	}
 	var requests []reconcile.Request
 	for i := range agents.Items {
-		for _, ref := range agents.Items[i].Spec.Models() {
+		a := &agents.Items[i]
+		if a.Spec.HarnessBacked() {
+			if a.Spec.HarnessProvider() == providerName {
+				requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: a.Name}})
+			}
+			continue
+		}
+		for _, ref := range a.Spec.Models() {
 			if _, ok := matchedModels[ref]; ok {
-				requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: agents.Items[i].Name}})
+				requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: a.Name}})
 				break
 			}
 		}
@@ -410,6 +417,21 @@ func validate(spec *agentsv1alpha1.AgentSpec) shared.Verdict {
 		if spec.Runtime.Harness == nil {
 			return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.runtime.harness is required for a Harness runtime")
 		}
+		if strings.TrimSpace(spec.Runtime.Harness.EdgeRef.Kind) == "" || strings.TrimSpace(spec.Runtime.Harness.EdgeRef.Name) == "" {
+			return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.runtime.harness.edgeRef must name a server edge")
+		}
+		if !spec.Runtime.Harness.Harness.Valid() {
+			return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, fmt.Sprintf("spec.runtime.harness.harness %q must be claude, codex, or antigravity", spec.Runtime.Harness.Harness))
+		}
+		if spec.Runtime.Harness.ProviderRef != nil && strings.TrimSpace(spec.Runtime.Harness.ProviderRef.Name) == "" {
+			return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "runtime.harness.providerRef.name is empty")
+		}
+		if spec.Runtime.Harness.DefaultModel != "" && !agentsv1alpha1.ValidHarnessModelID(spec.Runtime.Harness.DefaultModel) {
+			return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, fmt.Sprintf("spec.runtime.harness.defaultModel %q is not a valid harness model ID", spec.Runtime.Harness.DefaultModel))
+		}
+		if spec.Runtime.Harness.BackgroundModel != "" && !agentsv1alpha1.ValidHarnessModelID(spec.Runtime.Harness.BackgroundModel) {
+			return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, fmt.Sprintf("spec.runtime.harness.backgroundModel %q is not a valid harness model ID", spec.Runtime.Harness.BackgroundModel))
+		}
 		// A harness brings its own tools: a grant here would read as granted
 		// and do nothing.
 		if len(spec.Tools.Interactive.Connections)+len(spec.Tools.Background.Connections) > 0 {
@@ -445,10 +467,49 @@ type modelState struct {
 	why      string
 }
 
-// models checks every Model the Agent names: it ensures the primary model (or
-// a configured fallback for Model runtimes) is ready, while verifying all named
-// models on a Harness runtime share one coding-harness provider type.
+// models checks every Model the Agent names (for Model runtimes) or its
+// optional ModelProvider (for Harness runtimes).
 func (r *Reconciler) models(ctx context.Context, c client.Client, agent *agentsv1alpha1.Agent) (shared.Verdict, error) {
+	if agent.Spec.HarnessBacked() {
+		h := agent.Spec.Runtime.Harness
+		if h == nil || !h.Harness.Valid() {
+			return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "the agent names no valid coding harness"), nil
+		}
+		if h.ProviderRef != nil && strings.TrimSpace(h.ProviderRef.Name) == "" {
+			return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "runtime.harness.providerRef.name is empty"), nil
+		}
+		providerName := agent.Spec.HarnessProvider()
+		if providerName == "" {
+			return shared.OK("the agent uses host login on its edge"), nil
+		}
+		var provider aiv1alpha1.ModelProvider
+		err := c.Get(ctx, types.NamespacedName{Name: providerName}, &provider)
+		if apierrors.IsNotFound(err) || (err == nil && provider.DeletionTimestamp != nil) {
+			msg := fmt.Sprintf("ModelProvider %q is not there", providerName)
+			if err == nil && provider.DeletionTimestamp != nil {
+				msg = fmt.Sprintf("ModelProvider %q is being deleted", providerName)
+			}
+			return shared.Fail(agentsv1alpha1.ReasonNotFound, msg), nil
+		}
+		if err != nil {
+			return shared.Verdict{}, err
+		}
+		wantType := h.Harness.ProviderType()
+		if provider.Spec.Type != wantType {
+			return shared.Fail(agentsv1alpha1.ReasonNotAHarnessCredential,
+				fmt.Sprintf("ModelProvider %q is type %s; harness %q requires %s", providerName, provider.Spec.Type, h.Harness, wantType)), nil
+		}
+		ready := apimeta.FindStatusCondition(provider.Status.Conditions, aiv1alpha1.ConditionReady)
+		if ready == nil || ready.Status != metav1.ConditionTrue || provider.Status.ObservedGeneration != provider.Generation {
+			why := "it has not been checked yet"
+			if ready != nil && ready.Status == metav1.ConditionFalse && ready.ObservedGeneration == provider.Generation && strings.TrimSpace(ready.Message) != "" {
+				why = ready.Message
+			}
+			return shared.Fail(agentsv1alpha1.ReasonModelNotReady, fmt.Sprintf("ModelProvider %q is not ready: %s", providerName, why)), nil
+		}
+		return shared.OK(fmt.Sprintf("ModelProvider %q is ready", providerName)), nil
+	}
+
 	names := agent.Spec.Models()
 	if len(names) == 0 {
 		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "the agent names no Model"), nil
@@ -460,7 +521,6 @@ func (r *Reconciler) models(ctx context.Context, c client.Client, agent *agentsv
 
 	states := make([]modelState, 0, len(names))
 	byName := make(map[string]modelState, len(names))
-	var primaryProviderType aiv1alpha1.ModelProviderType
 	for _, name := range names {
 		var model aiv1alpha1.Model
 		err := c.Get(ctx, types.NamespacedName{Name: name}, &model)
@@ -486,26 +546,6 @@ func (r *Reconciler) models(ctx context.Context, c client.Client, agent *agentsv
 		}
 		states = append(states, st)
 		byName[name] = st
-
-		if agent.Spec.HarnessBacked() {
-			var provider aiv1alpha1.ModelProvider
-			if err := c.Get(ctx, types.NamespacedName{Name: model.Spec.ProviderRef.Name}, &provider); err != nil {
-				if !apierrors.IsNotFound(err) {
-					return shared.Verdict{}, err
-				}
-			} else {
-				if !provider.Spec.Type.Harness() {
-					return shared.Fail(agentsv1alpha1.ReasonNotAHarnessCredential,
-						fmt.Sprintf("Model %q is served by a %s provider; a Harness runtime needs a claude-code, codex, or antigravity one", name, provider.Spec.Type)), nil
-				}
-				if primaryProviderType == "" {
-					primaryProviderType = provider.Spec.Type
-				} else if provider.Spec.Type != primaryProviderType {
-					return shared.Fail(agentsv1alpha1.ReasonInvalidSpec,
-						fmt.Sprintf("Model %q uses %s, which does not match the agent's %s harness", name, provider.Spec.Type, primaryProviderType)), nil
-				}
-			}
-		}
 	}
 
 	primaryState := byName[primary]
@@ -526,16 +566,6 @@ func (r *Reconciler) models(ctx context.Context, c client.Client, agent *agentsv
 			}
 		}
 		return issues
-	}
-
-	if agent.Spec.HarnessBacked() {
-		if !primaryState.ready {
-			return shared.Fail(agentsv1alpha1.ReasonModelNotReady, fmt.Sprintf("Model %q is not ready: %s", primary, primaryState.why)), nil
-		}
-		if issues := secondaryIssues(); len(issues) > 0 {
-			return shared.OK(fmt.Sprintf("Model %q is ready (%s)", primary, strings.Join(issues, "; "))), nil
-		}
-		return shared.OK("every Model the agent names is ready"), nil
 	}
 
 	if primaryState.ready {
@@ -617,10 +647,9 @@ func resolveChannels(ctx context.Context, c client.Client, agent *agentsv1alpha1
 }
 
 // backendReady is whether a harness Agent's edge is there and reports the
-// harness its Model logs in to (claude for claude-code, codex for codex,
-// antigravity for antigravity) ready in status.harnesses. When the Model uses
-// host-managed auth, the edge must also report hostAuth == "ready". A Model
-// that is no harness credential is ModelUsable's to report.
+// configured harness ready in status.harnesses. When the agent uses host login
+// (no providerRef, or a ModelProvider with authMode=host), the edge must also
+// report hostAuth == "ready".
 func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.AgentSpec) (shared.Verdict, error) {
 	h := spec.Runtime.Harness
 	if h == nil {
@@ -639,9 +668,24 @@ func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.Age
 	if err != nil {
 		return shared.Verdict{}, err
 	}
-	want, hostAuth, err := harnessOfModels(ctx, c, spec.Models())
-	if err != nil || want == "" {
-		return shared.OK(fmt.Sprintf("the agent runs on %s %q", h.EdgeRef.Kind, h.EdgeRef.Name)), err
+	if !h.Harness.Valid() {
+		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, fmt.Sprintf("spec.runtime.harness.harness %q must be claude, codex, or antigravity", h.Harness)), nil
+	}
+	if h.ProviderRef != nil && strings.TrimSpace(h.ProviderRef.Name) == "" {
+		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "runtime.harness.providerRef.name is empty"), nil
+	}
+	want := string(h.Harness)
+	hostAuth := true
+	if providerName := spec.HarnessProvider(); providerName != "" {
+		var provider aiv1alpha1.ModelProvider
+		if err := c.Get(ctx, types.NamespacedName{Name: providerName}, &provider); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return shared.Verdict{}, err
+			}
+			hostAuth = false
+		} else {
+			hostAuth = provider.Spec.HostAuth()
+		}
 	}
 	harnesses, _, _ := unstructured.NestedSlice(edge.Object, "status", "harnesses")
 	for _, raw := range harnesses {
@@ -668,47 +712,6 @@ func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.Age
 	}
 	return shared.Fail(agentsv1alpha1.ReasonHarnessNotReady,
 		fmt.Sprintf("%s %q does not report the %s harness ready (status.harnesses): enable it on the machine and check its runner", h.EdgeRef.Kind, h.EdgeRef.Name, want)), nil
-}
-
-// harnessOfModels resolves the harness name across the agent's models, and
-// whether any of those models uses host-managed auth.
-func harnessOfModels(ctx context.Context, c client.Reader, models []string) (string, bool, error) {
-	var want string
-	hostAuth := false
-	for _, model := range models {
-		h, ha, err := harnessOf(ctx, c, model)
-		if err != nil {
-			return "", false, err
-		}
-		if want == "" {
-			want = h
-		}
-		hostAuth = hostAuth || ha
-	}
-	return want, hostAuth, nil
-}
-
-// harnessOf is the harness a Model's credential is for: "claude", "codex",
-// "antigravity", or "" for a Model that is not there or is no harness
-// credential, along with whether the provider uses host-managed auth.
-func harnessOf(ctx context.Context, c client.Reader, model string) (string, bool, error) {
-	var m aiv1alpha1.Model
-	if err := c.Get(ctx, types.NamespacedName{Name: model}, &m); err != nil {
-		return "", false, client.IgnoreNotFound(err)
-	}
-	var provider aiv1alpha1.ModelProvider
-	if err := c.Get(ctx, types.NamespacedName{Name: m.Spec.ProviderRef.Name}, &provider); err != nil {
-		return "", false, client.IgnoreNotFound(err)
-	}
-	switch provider.Spec.Type {
-	case aiv1alpha1.ModelProviderClaudeCode:
-		return "claude", provider.Spec.HostAuth(), nil
-	case aiv1alpha1.ModelProviderCodex:
-		return "codex", provider.Spec.HostAuth(), nil
-	case aiv1alpha1.ModelProviderAntigravity:
-		return "antigravity", provider.Spec.HostAuth(), nil
-	}
-	return "", false, nil
 }
 
 // equalStatus reports whether writing b over a changes nothing.

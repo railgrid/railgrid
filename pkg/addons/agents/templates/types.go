@@ -113,9 +113,12 @@ const (
 	// "MacOSServer/<name>", or "WindowsServer/<name>".
 	// Harness runtime only.
 	SlotEdge = "edge"
-	// SlotHarnessModel fills runtime.harness.modelRef with a Model of a
-	// claude-code or codex provider. Harness runtime only.
-	SlotHarnessModel = "harnessModel"
+	// SlotHarness fills runtime.harness.harness with claude, codex, or
+	// antigravity. Harness runtime only.
+	SlotHarness = "harness"
+	// SlotHarnessProvider optionally fills runtime.harness.providerRef with a
+	// ModelProvider of matching type. Harness runtime only.
+	SlotHarnessProvider = "harnessProvider"
 	// SlotGitHubConnection fills runtime.harness.githubConnectionRef with a
 	// github ToolConnection. Harness runtime only.
 	SlotGitHubConnection = "githubConnection"
