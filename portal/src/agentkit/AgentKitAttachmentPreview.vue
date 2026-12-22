@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Image, Loader2, RotateCcw, X } from 'lucide-vue-next'
 import { assistantAttachmentIsImage, type AssistantAttachmentStatus } from './composerAttachments'
 
@@ -21,16 +21,45 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   remove: []
   retry: []
+  open: []
 }>()
 
 const previewURL = ref('')
+const previewLoadError = ref(false)
 let previewFile: File | null = null
+const canOpenGallery = computed(() => props.status === 'ready' && Boolean(previewURL.value) && !previewLoadError.value)
+
+function isCoarsePointer(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(hover: none), (any-pointer: coarse)').matches
+}
+
+function onDblClick(event: MouseEvent): void {
+  if (!canOpenGallery.value) return
+  event.preventDefault()
+  emit('open')
+}
+
+function onClick(): void {
+  if (!canOpenGallery.value || !isCoarsePointer()) return
+  emit('open')
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!canOpenGallery.value || event.target !== event.currentTarget) return
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    emit('open')
+  }
+}
 
 function revokePreview() {
   if (previewURL.value && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
     URL.revokeObjectURL(previewURL.value)
   }
   previewURL.value = ''
+  previewLoadError.value = false
   previewFile = null
 }
 
@@ -57,14 +86,33 @@ onBeforeUnmount(revokePreview)
 <template>
   <div
     class="k-agentkit-attachment-preview"
-    :class="status === 'error' ? 'k-agentkit-attachment-preview--error' : undefined"
+    :class="{
+      'k-agentkit-attachment-preview--error': status === 'error',
+      'k-agentkit-attachment-preview--interactive': canOpenGallery,
+    }"
     role="group"
     :aria-label="statusLabel() ? `${label}, ${statusLabel()}` : label"
     :aria-describedby="status === 'error' && error && errorId ? errorId : undefined"
     :title="error || label"
   >
-    <div class="k-agentkit-attachment-preview__frame">
-      <img v-if="previewURL" :src="previewURL" :alt="label" class="k-agentkit-attachment-preview__image" />
+    <div
+      class="k-agentkit-attachment-preview__frame"
+      :class="{ 'k-agentkit-attachment-preview__frame--interactive': canOpenGallery }"
+      :role="canOpenGallery ? 'button' : undefined"
+      :tabindex="canOpenGallery ? 0 : undefined"
+      :aria-label="canOpenGallery ? `Open ${label} in image viewer` : undefined"
+      :title="canOpenGallery ? `${label} · Double-click to view` : undefined"
+      @dblclick="onDblClick"
+      @click="onClick"
+      @keydown="onKeydown"
+    >
+      <img
+        v-if="previewURL"
+        :src="previewURL"
+        :alt="label"
+        class="k-agentkit-attachment-preview__image"
+        @error="previewLoadError = true"
+      />
       <div v-else class="k-agentkit-attachment-preview__placeholder" aria-hidden="true">
         <Image class="k-agentkit-attachment-preview__placeholder-icon" :stroke-width="1.6" />
       </div>

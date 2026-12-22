@@ -9,7 +9,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { followAddonTarget } from '../addons/addonLinks'
 import AIResourceReferences from './AIResourceReferences.vue'
-import { attachCodeCopy, renderAssistantReply } from './markdown'
+import { attachCodeCopy, attachMarkdownImages, renderAssistantReply } from './markdown'
 import type { CitedObject, CitedResource, ResourceCitationContext } from './resourceCitations'
 import { ensureAgentUIStyles } from './styles'
 import { useResourceRouteCatalog } from './useResourceRouteCatalog'
@@ -68,8 +68,9 @@ function onBodyClick(event: MouseEvent): void {
 }
 
 function syncCodeCopy(): void {
-  if (!props.codeCopy || !wrapRef.value) return
-  attachCodeCopy(wrapRef.value, '.k-ai-markdown pre')
+  if (!wrapRef.value) return
+  if (props.codeCopy) attachCodeCopy(wrapRef.value, '.k-ai-markdown pre')
+  attachMarkdownImages(wrapRef.value, '.k-ai-markdown img')
 }
 
 onMounted(() => {
