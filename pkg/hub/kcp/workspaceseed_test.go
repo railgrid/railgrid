@@ -21,8 +21,10 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -31,6 +33,7 @@ import (
 	"k8s.io/client-go/dynamic/fake"
 	kubetesting "k8s.io/client-go/testing"
 
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 )
 
@@ -127,7 +130,7 @@ func TestSeedCreatesTheBindingAndHoldsObjectsUntilBound(t *testing.T) {
 	dyn, applies := newSeedTestClient(t)
 	seed := testSeed()
 
-	result, err := reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec)
+	result, err := reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +154,7 @@ func TestSeedCreatesTheBindingAndHoldsObjectsUntilBound(t *testing.T) {
 	}
 
 	// Still unbound: nothing is applied, and nothing is created twice.
-	if result, err = reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec); err != nil || result.created != 0 || result.unbound != 1 || len(*applies) != 0 {
+	if result, err = reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil, nil); err != nil || result.created != 0 || result.unbound != 1 || len(*applies) != 0 {
 		t.Fatalf("second pass = %+v, %v, applies %v; want it to wait", result, err, *applies)
 	}
 
@@ -162,7 +165,7 @@ func TestSeedCreatesTheBindingAndHoldsObjectsUntilBound(t *testing.T) {
 	if _, err := dyn.Resource(apiBindingGVR).Update(ctx, bound, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if result, err = reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec); err != nil || result.unbound != 0 {
+	if result, err = reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil, nil); err != nil || result.unbound != 0 {
 		t.Fatalf("bound pass = %+v, %v", result, err)
 	}
 	if len(*applies) != 1 || (*applies)[0].gvr.Resource != "requests" || (*applies)[0].namespace != "default" || (*applies)[0].name != "free" ||
@@ -176,7 +179,7 @@ func TestSeedCreatesTheBindingAndHoldsObjectsUntilBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	*applies = nil
-	if result, err = reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec); err != nil || result.binding != 1 || result.unbound != 0 || len(*applies) != 1 {
+	if result, err = reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil, nil); err != nil || result.binding != 1 || result.unbound != 0 || len(*applies) != 1 {
 		t.Fatalf("while the add-on binds = %+v, %v, applies %v; want the ModelProvider waited for", result, err, *applies)
 	}
 	if err := seedWorkspaceWith(ctx, dyn, seed, 0); err == nil || !strings.Contains(err.Error(), "ai.providers.railgrid.ai to be Bound") {
@@ -207,7 +210,7 @@ func TestSeedLeavesBindingsItDoesNotOwn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dyn, applies := newSeedTestClient(t, existing)
-			_, err := reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec)
+			_, err := reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil, nil)
 			if err == nil || !strings.Contains(err.Error(), "left alone") {
 				t.Fatalf("err = %v, want the binding left alone", err)
 			}
@@ -223,7 +226,7 @@ func TestSeedBringsItsBindingBackToTheSeed(t *testing.T) {
 	ctx := context.Background()
 	seed := testSeed()
 	dyn, _ := newSeedTestClient(t, ownedSeedBinding("Bound", "ReadWrite"))
-	if _, err := reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec); err != nil {
+	if _, err := reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	binding, _ := dyn.Resource(apiBindingGVR).Get(ctx, "seed-switchboard", metav1.GetOptions{})
@@ -288,5 +291,276 @@ func TestSeedBindingRulesFollowTenantAccess(t *testing.T) {
 	// A binding no seed made says nothing here.
 	if got := rulesFor(t, seedTestBinding("ai", seedServiceExport, "Bound", nil, map[string]string{managementv1alpha1.TenantAccessAnnotation: "ReadWrite"})); len(got) != 0 {
 		t.Errorf("an unlabelled binding = %v, want no rule", got)
+	}
+}
+
+func testAddonBinding(name, export string) resolvedSeedAddon {
+	b := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "apis.kcp.io/v1alpha2",
+		"kind":       "APIBinding",
+		"metadata": map[string]interface{}{
+			"name":   name,
+			"labels": map[string]interface{}{extensionsv1alpha1.AddonLabel: name},
+		},
+		"spec": map[string]interface{}{
+			"reference": map[string]interface{}{
+				"export": map[string]interface{}{"path": addonPath("", name), "name": export},
+			},
+		},
+	}}
+	return resolvedSeedAddon{name: name, export: export, binding: b}
+}
+
+func TestOrderSeedAddonsTopological(t *testing.T) {
+	byName := map[string]*extensionsv1alpha1.Addon{
+		"ai":    {ObjectMeta: metav1.ObjectMeta{Name: "ai"}},
+		"edges": {ObjectMeta: metav1.ObjectMeta{Name: "edges"}},
+		"agents": {
+			ObjectMeta: metav1.ObjectMeta{Name: "agents"},
+			Spec: extensionsv1alpha1.AddonSpec{
+				Requires: []extensionsv1alpha1.AddonRequirement{
+					{Name: "ai"},
+					{Name: "edges"},
+					{Name: "code", Optional: true},
+				},
+			},
+		},
+	}
+	listed := map[string]bool{"agents": true, "edges": true, "ai": true}
+	got := orderSeedAddons([]string{"agents", "edges", "ai"}, byName, listed)
+	if len(got) != 3 || got[2] != "agents" {
+		t.Fatalf("order = %v, want ai and edges before agents", got)
+	}
+	// Cycle falls back without looping.
+	cyc := map[string]*extensionsv1alpha1.Addon{
+		"a": {Spec: extensionsv1alpha1.AddonSpec{Requires: []extensionsv1alpha1.AddonRequirement{{Name: "b"}}}},
+		"b": {Spec: extensionsv1alpha1.AddonSpec{Requires: []extensionsv1alpha1.AddonRequirement{{Name: "a"}}}},
+	}
+	gotCyc := orderSeedAddons([]string{"a", "b"}, cyc, map[string]bool{"a": true, "b": true})
+	if len(gotCyc) != 2 {
+		t.Fatalf("cycle order = %v, want 2 items", gotCyc)
+	}
+}
+
+func TestInitialWorkspaceSeedBindsRealAddonsOnce(t *testing.T) {
+	ctx := context.Background()
+	hubBinding := seedTestBinding("hub-generated-1234", managementv1alpha1.SeedExportReference{
+		Path: systemControllersPath,
+		Name: HubExportName,
+	}, "Bound", nil, nil)
+	existingCM := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]interface{}{"name": "keep-existing", "namespace": "default"},
+		"data":     map[string]interface{}{"owner": "tenant"},
+	}}
+	dyn := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		apiBindingGVR: "APIBindingList",
+		configMapGVR:  "ConfigMapList",
+	}, hubBinding, existingCM)
+
+	seedTime := metav1.NewTime(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
+	seed := &managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: "starter-agents", Generation: 1, CreationTimestamp: seedTime},
+		Spec: managementv1alpha1.WorkspaceSeedSpec{
+			InitialWorkspacesOnly: true,
+			Addons:                []string{"agents", "ai"},
+			Objects: []managementv1alpha1.SeedObject{
+				{Resource: "configmaps", Manifest: runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"starter","namespace":"default"},"data":{"k":"v"}}`)}},
+				{Resource: "configmaps", Manifest: runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"keep-existing","namespace":"default"},"data":{"owner":"seed"}}`)}},
+			},
+		},
+		Status: managementv1alpha1.WorkspaceSeedStatus{ObservedGeneration: 1},
+	}
+	eligible := func(context.Context, time.Time) (bool, error) { return true, nil }
+	resolve := func(context.Context, *managementv1alpha1.WorkspaceSeedSpec) ([]resolvedSeedAddon, error) {
+		return []resolvedSeedAddon{
+			testAddonBinding("ai", "ai.providers.railgrid.ai"),
+			testAddonBinding("agents", "agents.providers.railgrid.ai"),
+		}, nil
+	}
+
+	// First pass creates real add-on bindings (no seed- prefix, no WorkspaceSeedLabel)
+	// and waits for them to become Bound before creating objects or marking complete.
+	err := syncWorkspaceSeeds(ctx, dyn, []managementv1alpha1.WorkspaceSeed{*seed}, current(seed), eligible, resolve)
+	if err == nil || !strings.Contains(err.Error(), "not there yet") {
+		t.Fatalf("first pass err = %v, want waiting for add-ons", err)
+	}
+	for _, name := range []string{"ai", "agents"} {
+		b, getErr := dyn.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
+		if getErr != nil {
+			t.Fatalf("binding %s missing: %v", name, getErr)
+		}
+		if b.GetLabels()[extensionsv1alpha1.AddonLabel] != name {
+			t.Fatalf("binding %s labels = %v, want AddonLabel=%s", name, b.GetLabels(), name)
+		}
+		if b.GetLabels()[managementv1alpha1.WorkspaceSeedLabel] != "" {
+			t.Fatalf("binding %s must not carry WorkspaceSeedLabel: %v", name, b.GetLabels())
+		}
+		bound := b.DeepCopy()
+		_ = unstructured.SetNestedField(bound.Object, "Bound", "status", "phase")
+		if _, err := dyn.Resource(apiBindingGVR).Update(ctx, bound, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := dyn.Resource(configMapGVR).Namespace("default").Get(ctx, "starter", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("starter ConfigMap created before bindings Bound: %v", err)
+	}
+
+	// Second pass creates starter object without WorkspaceSeedLabel, preserves
+	// existing tenant object, and records completion marker on kcp-named hub binding.
+	if err := syncWorkspaceSeeds(ctx, dyn, []managementv1alpha1.WorkspaceSeed{*seed}, current(seed), eligible, resolve); err != nil {
+		t.Fatalf("second pass err = %v", err)
+	}
+	starter, err := dyn.Resource(configMapGVR).Namespace("default").Get(ctx, "starter", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("starter ConfigMap missing: %v", err)
+	}
+	if starter.GetLabels()[managementv1alpha1.WorkspaceSeedLabel] != "" {
+		t.Fatalf("starter object must not carry WorkspaceSeedLabel: %v", starter.GetLabels())
+	}
+	kept, err := dyn.Resource(configMapGVR).Namespace("default").Get(ctx, "keep-existing", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner, _, _ := unstructured.NestedString(kept.Object, "data", "owner"); owner != "tenant" {
+		t.Fatalf("existing object overwritten: owner=%q, want tenant", owner)
+	}
+	hubAfter, err := dyn.Resource(apiBindingGVR).Get(ctx, "hub-generated-1234", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hubAfter.GetAnnotations()[initialSeedMarker(seed.Name)] != "true" {
+		t.Fatalf("completion marker missing on hub binding: %v", hubAfter.GetAnnotations())
+	}
+
+	// Once marked complete, unbinding agents and deleting starter stays undone.
+	if err := dyn.Resource(apiBindingGVR).Delete(ctx, "agents", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dyn.Resource(configMapGVR).Namespace("default").Delete(ctx, "starter", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncWorkspaceSeeds(ctx, dyn, []managementv1alpha1.WorkspaceSeed{*seed}, current(seed), eligible, resolve); err != nil {
+		t.Fatalf("third pass err = %v", err)
+	}
+	if _, err := dyn.Resource(apiBindingGVR).Get(ctx, "agents", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("unbound agents was re-bound after completion: %v", err)
+	}
+	if _, err := dyn.Resource(configMapGVR).Namespace("default").Get(ctx, "starter", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("deleted starter ConfigMap was recreated after completion: %v", err)
+	}
+}
+
+func TestInitialWorkspaceEligibilityAndSeedReady(t *testing.T) {
+	cutoff := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	org := func(created time.Time, defaultWS string) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "tenants.railgrid.ai/v1alpha1",
+			"kind":       "Organization",
+			"metadata":   map[string]interface{}{"name": "o1"},
+		}}
+		o.SetCreationTimestamp(metav1.NewTime(created))
+		if defaultWS != "" {
+			_ = unstructured.SetNestedField(o.Object, defaultWS, "status", "defaultWorkspace")
+		}
+		return o
+	}
+
+	if ok, settled, err := initialWorkspaceEligibility(org(cutoff.Add(-time.Second), "ws-1"), "ws-1", cutoff); err != nil || ok || !settled {
+		t.Fatalf("older org: ok=%v settled=%v err=%v", ok, settled, err)
+	}
+	if ok, settled, err := initialWorkspaceEligibility(org(cutoff, "ws-1"), "ws-1", cutoff); err != nil || !ok || !settled {
+		t.Fatalf("new org default ws: ok=%v settled=%v err=%v", ok, settled, err)
+	}
+	if ok, settled, err := initialWorkspaceEligibility(org(cutoff, "ws-1"), "ws-2", cutoff); err != nil || ok || !settled {
+		t.Fatalf("new org second ws: ok=%v settled=%v err=%v", ok, settled, err)
+	}
+	if ok, settled, err := initialWorkspaceEligibility(org(cutoff, ""), "ws-1", cutoff); err != nil || ok || settled {
+		t.Fatalf("unset defaultWorkspace: ok=%v settled=%v err=%v", ok, settled, err)
+	}
+
+	refused := &managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: "s", Generation: 1},
+		Spec:       managementv1alpha1.WorkspaceSeedSpec{InitialWorkspacesOnly: true},
+		Status: managementv1alpha1.WorkspaceSeedStatus{
+			ObservedGeneration: 1,
+			Conditions:         []metav1.Condition{{Type: managementv1alpha1.ConditionAccepted, Status: metav1.ConditionFalse}},
+		},
+	}
+	if seedReady(refused) {
+		t.Fatal("seedReady returned true when Accepted=False")
+	}
+}
+
+func TestInitialSeedWaitsForContinuousSeedExport(t *testing.T) {
+	ctx := context.Background()
+	hubBinding := seedTestBinding("hub-generated-9999", managementv1alpha1.SeedExportReference{
+		Path: systemControllersPath,
+		Name: HubExportName,
+	}, "Bound", nil, nil)
+	dyn := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		apiBindingGVR: "APIBindingList",
+		configMapGVR:  "ConfigMapList",
+	}, hubBinding)
+
+	now := metav1.NewTime(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
+	// Starter seed sorts alphabetically BEFORE continuous seed.
+	starter := managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: "a-starter", Generation: 1, CreationTimestamp: now},
+		Spec: managementv1alpha1.WorkspaceSeedSpec{
+			InitialWorkspacesOnly: true,
+			Objects: []managementv1alpha1.SeedObject{{
+				Resource:  "configmaps",
+				WhenBound: []managementv1alpha1.SeedExportReference{seedServiceExport},
+				Manifest:  runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"needs-switchboard","namespace":"default"}}`)},
+			}},
+		},
+		Status: managementv1alpha1.WorkspaceSeedStatus{ObservedGeneration: 1},
+	}
+	continuous := managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: "z-switchboard", Generation: 1, CreationTimestamp: now},
+		Spec: managementv1alpha1.WorkspaceSeedSpec{
+			Bindings: []managementv1alpha1.SeedBinding{{Name: "switchboard", Export: seedServiceExport}},
+		},
+		Status: managementv1alpha1.WorkspaceSeedStatus{ObservedGeneration: 1},
+	}
+	seeds := []managementv1alpha1.WorkspaceSeed{starter, continuous}
+	eligible := func(context.Context, time.Time) (bool, error) { return true, nil }
+
+	// First pass creates seed-switchboard and holds a-starter back instead of marking complete.
+	err := syncWorkspaceSeeds(ctx, dyn, seeds, current(&seeds[0], &seeds[1]), eligible, nil)
+	if err == nil || !strings.Contains(err.Error(), "switchboard.railgrid.ai to be Bound") {
+		t.Fatalf("first pass err = %v, want starter seed waiting for continuous export", err)
+	}
+	hubAfter, err := dyn.Resource(apiBindingGVR).Get(ctx, "hub-generated-9999", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hubAfter.GetAnnotations()[initialSeedMarker(starter.Name)] != "" {
+		t.Fatalf("starter seed marked complete before continuous export bound: %v", hubAfter.GetAnnotations())
+	}
+
+	// Mark seed-switchboard Bound; next pass creates needs-switchboard and marks complete.
+	sb, err := dyn.Resource(apiBindingGVR).Get(ctx, "seed-switchboard", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("continuous seed binding missing: %v", err)
+	}
+	bound := sb.DeepCopy()
+	_ = unstructured.SetNestedField(bound.Object, "Bound", "status", "phase")
+	if _, err := dyn.Resource(apiBindingGVR).Update(ctx, bound, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncWorkspaceSeeds(ctx, dyn, seeds, current(&seeds[0], &seeds[1]), eligible, nil); err != nil {
+		t.Fatalf("second pass err = %v", err)
+	}
+	if _, err := dyn.Resource(configMapGVR).Namespace("default").Get(ctx, "needs-switchboard", metav1.GetOptions{}); err != nil {
+		t.Fatalf("needs-switchboard missing after continuous export bound: %v", err)
+	}
+	hubAfter, err = dyn.Resource(apiBindingGVR).Get(ctx, "hub-generated-9999", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hubAfter.GetAnnotations()[initialSeedMarker(starter.Name)] != "true" {
+		t.Fatalf("completion marker missing on hub binding: %v", hubAfter.GetAnnotations())
 	}
 }

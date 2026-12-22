@@ -132,6 +132,9 @@ type Ops interface {
 	// GetAddon reads the Addon of the add-on the organization knows as name;
 	// orgUUID "" for a core one.
 	GetAddon(ctx context.Context, orgUUID, name string) (*extensionsv1alpha1.Addon, error)
+	// AddonExportExists reports whether the workspace of the add-on name
+	// holds an APIExport called export; orgUUID "" for a core one.
+	AddonExportExists(ctx context.Context, orgUUID, name, export string) (bool, error)
 }
 
 // Workspaces reads an organization's workspaces the way the tenancy virtual

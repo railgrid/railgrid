@@ -18,6 +18,7 @@ package kcp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,16 +29,20 @@ import (
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	k8scache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/klog/v2"
 
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
+	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/workspaceseeds"
 )
 
@@ -98,13 +103,18 @@ func (b *Bootstrapper) getWorkspaceSeed(ctx context.Context, name string) (*mana
 }
 
 // seedReady reports whether seed may be applied on its own terms: it is not
-// being deleted, its spec is valid, and the seed controller has recorded the
-// resources of this generation's objects (status.resources), which is what
-// makes everything it applies findable again.
+// being deleted, its Accepted condition is not False, its spec is valid, and
+// the seed controller has recorded this generation (status.observedGeneration,
+// and status.resources for continuous seeds), which is what makes everything
+// a continuous seed applies findable again.
 func seedReady(seed *managementv1alpha1.WorkspaceSeed) bool {
-	return seed.DeletionTimestamp == nil &&
-		seed.Status.ObservedGeneration == seed.Generation &&
-		workspaceseeds.Validate(&seed.Spec) == nil
+	if seed.DeletionTimestamp != nil || seed.Status.ObservedGeneration != seed.Generation {
+		return false
+	}
+	if accepted := meta.FindStatusCondition(seed.Status.Conditions, managementv1alpha1.ConditionAccepted); accepted != nil && accepted.Status == metav1.ConditionFalse {
+		return false
+	}
+	return workspaceseeds.Validate(&seed.Spec) == nil
 }
 
 // applyingSeeds names the seeds the hub applies, and prunes what their specs
@@ -174,6 +184,130 @@ func SeedResources(recorded []managementv1alpha1.SeedResource, spec *managementv
 // seedLookup reads one seed as it is now, NotFound when it is gone.
 type seedLookup func(ctx context.Context, name string) (*managementv1alpha1.WorkspaceSeed, error)
 
+// resolvedSeedAddon is one core add-on resolved to its standard APIBinding.
+type resolvedSeedAddon struct {
+	name    string
+	export  string
+	binding *unstructured.Unstructured
+}
+
+// seedAddonResolver resolves and topologically orders spec.addons into real
+// add-on APIBindings.
+type seedAddonResolver func(ctx context.Context, spec *managementv1alpha1.WorkspaceSeedSpec) ([]resolvedSeedAddon, error)
+
+// initialEligibility reports whether the target workspace is the initial/default
+// workspace of an organization created at or after after.
+type initialEligibility func(ctx context.Context, after time.Time) (bool, error)
+
+type ineligibleSeedKey struct {
+	org, ws string
+	cutoff  int64
+}
+
+func initialSeedMarker(seedName string) string {
+	sum := sha256.Sum256([]byte(seedName))
+	return fmt.Sprintf("%s%x", managementv1alpha1.InitialSeedCompleteAnnotationPrefix, sum[:10])
+}
+
+func initialWorkspaceEligibility(org *unstructured.Unstructured, wsUUID string, after time.Time) (eligible, settled bool, err error) {
+	if org.GetCreationTimestamp().Time.Before(after) {
+		return false, true, nil
+	}
+	if org.GetDeletionTimestamp() != nil {
+		return false, false, nil
+	}
+	initial, _, err := unstructured.NestedString(org.Object, "status", "defaultWorkspace")
+	if err != nil || initial == "" {
+		return false, false, err
+	}
+	return initial == wsUUID, true, nil
+}
+
+func (b *Bootstrapper) initialWorkspaceEligible(ctx context.Context, orgUUID, wsUUID string, after time.Time) (bool, error) {
+	if after.IsZero() {
+		return false, nil
+	}
+	b.ineligibleSeedsOnce.Do(func() {
+		b.ineligibleSeeds = k8scache.NewLRUExpireCache(16384)
+	})
+	key := ineligibleSeedKey{org: orgUUID, ws: wsUUID, cutoff: after.UnixNano()}
+	if _, found := b.ineligibleSeeds.Get(key); found {
+		return false, nil
+	}
+	tenants, err := dynamic.NewForConfig(b.UsersConfig())
+	if err != nil {
+		return false, fmt.Errorf("creating tenants client: %w", err)
+	}
+	orgGVR := tenancyv1alpha1.SchemeGroupVersion.WithResource("organizations")
+	org, err := tenants.Resource(orgGVR).Get(ctx, orgUUID, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading Organization %s: %w", orgUUID, err)
+	}
+	eligible, settled, err := initialWorkspaceEligibility(org, wsUUID, after)
+	if err == nil && settled && !eligible {
+		b.ineligibleSeeds.Add(key, true, 30*time.Minute)
+	}
+	return eligible, err
+}
+
+func (b *Bootstrapper) resolveSeedAddons(ctx context.Context, spec *managementv1alpha1.WorkspaceSeedSpec) ([]resolvedSeedAddon, error) {
+	if len(spec.Addons) == 0 {
+		return nil, nil
+	}
+	addonsByName, invalid, err := workspaceseeds.ResolveAddons(ctx, spec, b)
+	if err != nil {
+		return nil, err
+	}
+	if invalid != nil {
+		return nil, invalid
+	}
+	listed := make(map[string]bool, len(spec.Addons))
+	for _, name := range spec.Addons {
+		listed[name] = true
+	}
+	ordered := orderSeedAddons(spec.Addons, addonsByName, listed)
+	out := make([]resolvedSeedAddon, 0, len(ordered))
+	for _, name := range ordered {
+		export := addonsByName[name].Spec.Export.Name
+		binding, err := b.addonBinding(ctx, "", name, export)
+		if err != nil {
+			return nil, fmt.Errorf("building binding for core add-on %q: %w", name, err)
+		}
+		out = append(out, resolvedSeedAddon{name: name, export: export, binding: binding})
+	}
+	return out, nil
+}
+
+// orderSeedAddons sorts add-ons topologically so non-optional prerequisites
+// are bound before their dependents. Cycles fall back to listed order.
+func orderSeedAddons(names []string, byName map[string]*extensionsv1alpha1.Addon, listed map[string]bool) []string {
+	state := make(map[string]int, len(names)) // 0=unvisited, 1=visiting, 2=done
+	out := make([]string, 0, len(names))
+	var visit func(name string)
+	visit = func(name string) {
+		if state[name] != 0 {
+			return
+		}
+		state[name] = 1
+		if addon := byName[name]; addon != nil {
+			for _, req := range addon.Spec.Requires {
+				if !req.Optional && listed[req.Name] {
+					visit(req.Name)
+				}
+			}
+		}
+		state[name] = 2
+		out = append(out, name)
+	}
+	for _, name := range names {
+		visit(name)
+	}
+	return out
+}
+
 // syncWorkspaceSeeds brings the team workspace client targets to seeds, all
 // of them as listed: what no applying seed declares is pruned first, then
 // the applying seeds are applied, without waiting for a binding kcp has not
@@ -184,30 +318,102 @@ type seedLookup func(ctx context.Context, name string) (*managementv1alpha1.Work
 // unless it still applies at the generation listed: a seed deleted since the
 // list is not applied after its finalizer's pass has been through this
 // workspace. What remains is the moment between that read and the apply.
-func syncWorkspaceSeeds(ctx context.Context, client dynamic.Interface, seeds []managementv1alpha1.WorkspaceSeed, current seedLookup) error {
+func syncWorkspaceSeeds(ctx context.Context, client dynamic.Interface, seeds []managementv1alpha1.WorkspaceSeed, current seedLookup, eligible initialEligibility, resolveAddons seedAddonResolver) error {
 	errs := []error{pruneWorkspaceSeeds(ctx, client, seeds)}
 	applying := applyingSeeds(seeds)
+	// Collect exports declared by applying continuous seeds so starter seeds
+	// whose objects gate on them via whenBound wait instead of completing early.
+	pendingSeedExports := map[managementv1alpha1.SeedExportReference]bool{}
 	for i := range seeds {
-		if !applying[seeds[i].Name] {
+		if !applying[seeds[i].Name] || seeds[i].Spec.InitialWorkspacesOnly {
 			continue
 		}
-		now, err := current(ctx, seeds[i].Name)
-		if apierrors.IsNotFound(err) {
-			continue
+		for j := range seeds[i].Spec.Bindings {
+			pendingSeedExports[seeds[i].Spec.Bindings[j].Export] = true
 		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("seed %s: %w", seeds[i].Name, err))
-			continue
-		}
-		if !seedReady(now) || now.Generation != seeds[i].Generation {
-			// Changed or going since the list: its own event comes back.
-			continue
-		}
-		if err := seedWorkspaceWith(ctx, client, &seeds[i], 0); err != nil {
-			errs = append(errs, fmt.Errorf("seed %s: %w", seeds[i].Name, err))
+	}
+	// Apply continuous seeds first, then starter seeds.
+	for _, starterPass := range []bool{false, true} {
+		for i := range seeds {
+			if !applying[seeds[i].Name] || seeds[i].Spec.InitialWorkspacesOnly != starterPass {
+				continue
+			}
+			now, err := current(ctx, seeds[i].Name)
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				errs = append(errs, fmt.Errorf("seed %s: %w", seeds[i].Name, err))
+				continue
+			}
+			if !seedReady(now) || now.Generation != seeds[i].Generation {
+				// Changed or going since the list: its own event comes back.
+				continue
+			}
+			if starterPass {
+				err = syncInitialWorkspaceSeed(ctx, client, &seeds[i], eligible, resolveAddons, pendingSeedExports)
+			} else {
+				err = seedWorkspaceWith(ctx, client, &seeds[i], 0)
+			}
+			if err != nil {
+				errs = append(errs, fmt.Errorf("seed %s: %w", seeds[i].Name, err))
+			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func syncInitialWorkspaceSeed(ctx context.Context, client dynamic.Interface, seed *managementv1alpha1.WorkspaceSeed, eligible initialEligibility, resolveAddons seedAddonResolver, pendingSeedExports map[managementv1alpha1.SeedExportReference]bool) error {
+	if eligible == nil {
+		return nil
+	}
+	bindings := client.Resource(apiBindingGVR)
+	list, err := bindings.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("listing APIBindings: %w", err)
+	}
+	var hubBinding *unstructured.Unstructured
+	for i := range list.Items {
+		item := &list.Items[i]
+		if item.GetDeletionTimestamp() != nil {
+			continue
+		}
+		if ref := bindingExport(item); ref.Path == systemControllersPath && ref.Name == HubExportName {
+			hubBinding = item
+			break
+		}
+	}
+	if hubBinding == nil {
+		return fmt.Errorf("not there yet: hub APIBinding %s is not present", HubExportName)
+	}
+	marker := initialSeedMarker(seed.Name)
+	if hubBinding.GetAnnotations()[marker] == "true" {
+		return nil
+	}
+	ok, err := eligible(ctx, seed.CreationTimestamp.Time)
+	if err != nil || !ok {
+		return err
+	}
+	var addons []resolvedSeedAddon
+	if len(seed.Spec.Addons) > 0 && resolveAddons != nil {
+		addons, err = resolveAddons(ctx, &seed.Spec)
+		if err != nil {
+			return err
+		}
+	}
+	result, err := reconcileWorkspaceSeed(ctx, client, seed.Name, &seed.Spec, true, addons, pendingSeedExports)
+	if err != nil {
+		return err
+	}
+	if result.unbound > 0 || result.binding > 0 {
+		return fmt.Errorf("not there yet: %s", strings.Join(result.waiting, "; "))
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{marker: "true"}}})
+	if err != nil {
+		return err
+	}
+	_, err = bindings.Patch(ctx, hubBinding.GetName(), types.MergePatchType, patch, metav1.PatchOptions{})
+	return err
 }
 
 // pruneWorkspaceSeeds removes from the workspace client targets what the
@@ -230,7 +436,7 @@ func pruneWorkspaceSeeds(ctx context.Context, client dynamic.Interface, seeds []
 	for i := range seeds {
 		seed := &seeds[i]
 		byName[seed.Name] = seed
-		if seed.DeletionTimestamp != nil {
+		if seed.DeletionTimestamp != nil || seed.Spec.InitialWorkspacesOnly {
 			continue
 		}
 		bindings, objects := workspaceseeds.Declared(&seed.Spec)
@@ -244,6 +450,9 @@ func pruneWorkspaceSeeds(ctx context.Context, client dynamic.Interface, seeds []
 	var errs []error
 	for i := range seeds {
 		seed := &seeds[i]
+		if seed.Spec.InitialWorkspacesOnly {
+			continue
+		}
 		if seed.DeletionTimestamp != nil || applying[seed.Name] {
 			errs = append(errs, pruneSeedObjects(ctx, client, seed, keepObjects))
 		}
@@ -255,7 +464,7 @@ func pruneWorkspaceSeeds(ctx context.Context, client dynamic.Interface, seeds []
 	for i := range bindings.Items {
 		binding := &bindings.Items[i]
 		seed, ok := byName[binding.GetLabels()[managementv1alpha1.WorkspaceSeedLabel]]
-		if !ok || binding.GetDeletionTimestamp() != nil || keepBindings[binding.GetName()] {
+		if !ok || seed.Spec.InitialWorkspacesOnly || binding.GetDeletionTimestamp() != nil || keepBindings[binding.GetName()] {
 			continue
 		}
 		if seed.DeletionTimestamp != nil || applying[seed.Name] {
@@ -266,8 +475,11 @@ func pruneWorkspaceSeeds(ctx context.Context, client dynamic.Interface, seeds []
 }
 
 // pruneSeed removes everything seed created from the workspace client
-// targets: its objects, then its bindings.
+// targets: its objects, then its bindings. Starter seeds never prune.
 func pruneSeed(ctx context.Context, client dynamic.Interface, seed *managementv1alpha1.WorkspaceSeed) error {
+	if seed.Spec.InitialWorkspacesOnly {
+		return nil
+	}
 	if err := pruneSeedObjects(ctx, client, seed, nil); err != nil {
 		return err
 	}
@@ -335,7 +547,7 @@ func deleteSeeded(ctx context.Context, resource dynamic.ResourceInterface, objec
 }
 
 func seedWorkspaceWith(ctx context.Context, client dynamic.Interface, seed *managementv1alpha1.WorkspaceSeed, boundWait time.Duration) error {
-	result, err := reconcileWorkspaceSeed(ctx, client, seed.Name, &seed.Spec)
+	result, err := reconcileWorkspaceSeed(ctx, client, seed.Name, &seed.Spec, false, nil, nil)
 	if (result.created > 0 || result.binding > 0) && boundWait > 0 {
 		// What is waited for is a binding kcp is about to bind: one of the
 		// seed's own that this call created, or the binding of an add-on an
@@ -349,7 +561,7 @@ func seedWorkspaceWith(ctx context.Context, client dynamic.Interface, seed *mana
 		// moment after it reports the binding Bound, and the object applied
 		// in between is refused.
 		_ = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, boundWait, false, func(ctx context.Context) (bool, error) {
-			result, err = reconcileWorkspaceSeed(ctx, client, seed.Name, &seed.Spec)
+			result, err = reconcileWorkspaceSeed(ctx, client, seed.Name, &seed.Spec, false, nil, nil)
 			return err == nil && result.unbound == 0 && result.binding == 0, nil
 		})
 	}
@@ -374,7 +586,7 @@ type seedResult struct {
 	waiting []string
 }
 
-func reconcileWorkspaceSeed(ctx context.Context, client dynamic.Interface, seedName string, spec *managementv1alpha1.WorkspaceSeedSpec) (seedResult, error) {
+func reconcileWorkspaceSeed(ctx context.Context, client dynamic.Interface, seedName string, spec *managementv1alpha1.WorkspaceSeedSpec, initialOnly bool, addons []resolvedSeedAddon, pendingSeedExports map[managementv1alpha1.SeedExportReference]bool) (seedResult, error) {
 	var (
 		result seedResult
 		errs   []error
@@ -389,6 +601,23 @@ func reconcileWorkspaceSeed(ctx context.Context, client dynamic.Interface, seedN
 	}
 
 	ownBound := true
+	for i := range addons {
+		addon := addons[i]
+		bound, created, err := ensureSeededAddon(ctx, client, addon, byName[addon.name])
+		if created {
+			result.created++
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("addon %q: %w", addon.name, err))
+			ownBound = false
+			continue
+		}
+		if !bound {
+			ownBound = false
+			result.unbound++
+			result.waiting = append(result.waiting, fmt.Sprintf("APIBinding %s is not Bound", addon.name))
+		}
+	}
 	for i := range spec.Bindings {
 		sb := &spec.Bindings[i]
 		bound, created, err := ensureSeedBinding(ctx, client, seedName, sb, byName[seedBindingName(sb.Name)])
@@ -427,20 +656,22 @@ func reconcileWorkspaceSeed(ctx context.Context, client dynamic.Interface, seedN
 			errs = append(errs, fmt.Errorf("object %d: %w", i, err))
 			continue
 		}
-		labels := obj.GetLabels()
-		if labels == nil {
-			labels = map[string]string{}
+		if !initialOnly {
+			labels := obj.GetLabels()
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			// What finds the object again, to remove it with the seed.
+			labels[managementv1alpha1.WorkspaceSeedLabel] = seedName
+			obj.SetLabels(labels)
 		}
-		// What finds the object again, to remove it with the seed.
-		labels[managementv1alpha1.WorkspaceSeedLabel] = seedName
-		obj.SetLabels(labels)
 		label := fmt.Sprintf("%s %s", gvr.Resource, obj.GetName())
 		if !ownBound {
 			result.waiting = append(result.waiting, label+" waits for the seed's bindings")
 			continue
 		}
 		if missing := firstUnbound(so.WhenBound, boundExports); missing != nil {
-			if bindingExports[*missing] {
+			if bindingExports[*missing] || pendingSeedExports[*missing] {
 				result.binding++
 				result.waiting = append(result.waiting, fmt.Sprintf("%s waits for the binding of %s:%s to be Bound", label, missing.Path, missing.Name))
 				continue
@@ -449,11 +680,30 @@ func reconcileWorkspaceSeed(ctx context.Context, client dynamic.Interface, seedN
 			klog.FromContext(ctx).V(4).Info("Seed object held back", "seed", seedName, "object", label, "export", missing.Path+":"+missing.Name)
 			continue
 		}
-		if err := applySeedObject(ctx, client, gvr, obj); err != nil {
+		if initialOnly {
+			err = createSeedObject(ctx, client, gvr, obj)
+		} else {
+			err = applySeedObject(ctx, client, gvr, obj)
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("applying %s: %w", label, err))
 		}
 	}
 	return result, errors.Join(errs...)
+}
+
+func ensureSeededAddon(ctx context.Context, client dynamic.Interface, addon resolvedSeedAddon, existing *unstructured.Unstructured) (bound, created bool, err error) {
+	if existing == nil {
+		created, err = createAddonBinding(ctx, client, addon.binding.DeepCopy())
+		return false, created, err
+	}
+	if existing.GetDeletionTimestamp() != nil {
+		return false, false, nil
+	}
+	if existing.GetLabels()[extensionsv1alpha1.AddonLabel] != addon.name || bindingExport(existing).Path != addonPath("", addon.name) {
+		return false, false, fmt.Errorf("APIBinding %s exists and does not belong to core add-on %q; it is left alone", addon.name, addon.name)
+	}
+	return bindingBound(existing), false, nil
 }
 
 func bindingBound(binding *unstructured.Unstructured) bool {
@@ -585,6 +835,20 @@ func firstUnbound(refs []managementv1alpha1.SeedExportReference, bound map[manag
 		}
 	}
 	return nil
+}
+
+// createSeedObject creates obj once, ignoring AlreadyExists so existing
+// tenant objects are preserved.
+func createSeedObject(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, obj *unstructured.Unstructured) error {
+	var resource dynamic.ResourceInterface = client.Resource(gvr)
+	if namespace := obj.GetNamespace(); namespace != "" {
+		resource = client.Resource(gvr).Namespace(namespace)
+	}
+	_, err := resource.Create(ctx, obj, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		return nil
+	}
+	return err
 }
 
 // applySeedObject server-side applies the object with force under the seed

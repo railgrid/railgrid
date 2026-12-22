@@ -31,6 +31,9 @@ metadata:
   name: ${name}
 spec:
   # Applied to EVERY team workspace once saved and accepted.
+  # For one-shot starter-workspace provisioning (including core add-ons):
+  # initialWorkspacesOnly: true
+  # addons: ["ai", "edges", "agents"]  # list all required dependencies
   bindings:
   - name: ${name}
     export:

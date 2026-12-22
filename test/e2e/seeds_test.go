@@ -21,9 +21,11 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -32,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/yaml"
@@ -40,6 +43,7 @@ import (
 	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 	railgridclientset "github.com/railgrid/railgrid/pkg/client/clientset/versioned"
 	managementclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/management/v1alpha1"
+	hubkcp "github.com/railgrid/railgrid/pkg/hub/kcp"
 )
 
 var (
@@ -449,4 +453,211 @@ func TestWorkspaceSeed(t *testing.T) {
 		_, err = kcpWorkspaces(t, "root:railgrid:system:services").Get(ctx, service, metav1.GetOptions{})
 		return apierrors.IsNotFound(err), nil
 	})
+}
+
+// TestInitialWorkspaceSeedAddons verifies one-shot starter-workspace add-on
+// seeding: explicit prerequisites are enforced, only the initial/default
+// workspace of organizations created after the seed receives the core add-ons
+// (as real catalog AddonBindings) and starter objects, tenants retain full
+// ownership (unbinds/deletions stick), and deleting the seed prunes nothing.
+func TestInitialWorkspaceSeedAddons(t *testing.T) {
+	ctx := t.Context()
+	manager := as(t, managerToken)
+	dave := as(t, "e2e-dave")
+	kinds := manager.managementKinds(t)
+
+	deleteAfter := func(org string) {
+		t.Cleanup(func() {
+			if err := dave.tenancy(t, "").Organizations().Delete(context.Background(), org, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+				t.Errorf("deleting the organization %s: %v", org, err)
+			}
+		})
+	}
+
+	// Publish minimal core add-ons in the hub's existing ai and agents
+	// workspaces, where agents requires ai.
+	publishCoreAddon := func(addon, exportName, group, kind, resource string, requires []any) {
+		wsPath := "root:railgrid:system:addons:" + addon
+		admin := kcpAdmin(t, wsPath)
+		schemaName := "v1." + resource + "." + group
+		if _, err := admin.Resource(apiResourceSchemasGVR).Create(ctx, fromYAML(t, schemaFile(schemaName, group, kind, resource)), metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+			t.Fatalf("creating schema for %s: %v", addon, err)
+		}
+		if _, err := admin.Resource(apiExportsGVR).Create(ctx, object("apis.kcp.io/v1alpha2", "APIExport", exportName, map[string]any{
+			"resources": []any{map[string]any{
+				"group": group, "name": resource, "schema": schemaName,
+				"storage": map[string]any{"crd": map[string]any{}},
+			}},
+		}), metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+			t.Fatalf("creating APIExport for %s: %v", addon, err)
+		}
+		patch := map[string]any{"spec": map[string]any{
+			"displayName": strings.ToUpper(addon[:1]) + addon[1:],
+			"export":      map[string]any{"name": exportName},
+			"requires":    requires,
+		}}
+		body, _ := json.Marshal(patch)
+		if _, err := admin.Resource(addonsGVR).Patch(ctx, addon, types.MergePatchType, body, metav1.PatchOptions{}); err != nil {
+			t.Fatalf("publishing core add-on %s: %v", addon, err)
+		}
+		t.Cleanup(func() {
+			bg := context.Background()
+			_, _ = admin.Resource(addonsGVR).Patch(bg, addon, types.MergePatchType, []byte(`{"spec":{"export":null,"requires":null}}`), metav1.PatchOptions{})
+			_ = admin.Resource(apiExportsGVR).Delete(bg, exportName, metav1.DeleteOptions{})
+		})
+	}
+	publishCoreAddon(aiAddon, "ai.seed-e2e.railgrid.ai", "ai-seed-e2e.example.dev", "SeedModel", "seedmodels", nil)
+	publishCoreAddon(agentsAddon, "agents.seed-e2e.railgrid.ai", "agents-seed-e2e.example.dev", "SeedAgent", "seedagents", []any{
+		map[string]any{"name": aiAddon},
+	})
+
+	// Reject addons without initialWorkspacesOnly.
+	const seedName = "starter-agents-e2e"
+	if _, err := kinds.WorkspaceSeeds().Create(ctx, &managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: seedName},
+		Spec:       managementv1alpha1.WorkspaceSeedSpec{Addons: []string{aiAddon}},
+	}, metav1.CreateOptions{}); !apierrors.IsBadRequest(err) || !strings.Contains(err.Error(), "initialWorkspacesOnly") {
+		t.Fatalf("addons without initialWorkspacesOnly: got %v, want 400", err)
+	}
+	// Reject agents without required ai.
+	if _, err := kinds.WorkspaceSeeds().Create(ctx, &managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: seedName},
+		Spec: managementv1alpha1.WorkspaceSeedSpec{
+			InitialWorkspacesOnly: true,
+			Addons:                []string{agentsAddon},
+		},
+	}, metav1.CreateOptions{}); !apierrors.IsBadRequest(err) || !strings.Contains(err.Error(), "requires "+aiAddon) {
+		t.Fatalf("agents without required ai: got %v, want 400 naming ai", err)
+	}
+
+	// An organization created strictly before the seed (cross the 1-second RFC3339 boundary).
+	before := createOrganization(t, dave, "Before starter seed")
+	deleteAfter(before)
+	beforeTeam, beforeCluster := firstWorkspace(t, dave, before)
+	time.Sleep(1500 * time.Millisecond)
+
+	if _, err := kinds.WorkspaceSeeds().Create(ctx, &managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: seedName},
+		Spec: managementv1alpha1.WorkspaceSeedSpec{
+			InitialWorkspacesOnly: true,
+			Addons:                []string{agentsAddon, aiAddon},
+			Objects: []managementv1alpha1.SeedObject{{
+				Resource: "configmaps",
+				Manifest: runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"starter-cm","namespace":"default"},"data":{"from":"starter"}}`)},
+			}},
+		},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("creating starter WorkspaceSeed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = kinds.WorkspaceSeeds().Delete(context.WithoutCancel(ctx), seedName, metav1.DeleteOptions{})
+	})
+	wait(t, "starter WorkspaceSeed to be Accepted", func(ctx context.Context) (bool, error) {
+		s, err := kinds.WorkspaceSeeds().Get(ctx, seedName, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		return meta.IsStatusConditionTrue(s.Status.Conditions, managementv1alpha1.ConditionAccepted) && s.Status.Addons == 2, nil
+	})
+
+	// An organization created after the seed gets both core add-ons and the
+	// starter ConfigMap in its initial workspace, and not in a second workspace.
+	after := createOrganization(t, dave, "After starter seed")
+	deleteAfter(after)
+	afterTeam, afterCluster := firstWorkspace(t, dave, after)
+	secondTeam, secondCluster := createWorkspace(t, dave, after, "Second workspace")
+
+	cmGVR := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	wait(t, "starter workspace to receive agents and ai add-ons and ConfigMap", func(ctx context.Context) (bool, error) {
+		a1, err := dave.extensions(t, after+":"+afterTeam).Addons().Get(ctx, aiAddon, metav1.GetOptions{})
+		if err != nil || a1.Annotations[extensionsv1alpha1.BoundAnnotation] != "true" {
+			return false, nil
+		}
+		a2, err := dave.extensions(t, after+":"+afterTeam).Addons().Get(ctx, agentsAddon, metav1.GetOptions{})
+		if err != nil || a2.Annotations[extensionsv1alpha1.BoundAnnotation] != "true" {
+			return false, nil
+		}
+		_, err = kcpAdmin(t, afterCluster).Resource(cmGVR).Namespace("default").Get(ctx, "starter-cm", metav1.GetOptions{})
+		return err == nil, nil
+	})
+
+	// Verify completion marker is recorded on the hub.railgrid.ai APIBinding.
+	bindings, err := kcpAdmin(t, afterCluster).Resource(apiBindingsGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked := false
+	for i := range bindings.Items {
+		name, _, _ := unstructured.NestedString(bindings.Items[i].Object, "spec", "reference", "export", "name")
+		if name == hubkcp.HubExportName {
+			for k, v := range bindings.Items[i].GetAnnotations() {
+				if strings.HasPrefix(k, managementv1alpha1.InitialSeedCompleteAnnotationPrefix) && v == "true" {
+					marked = true
+				}
+			}
+		}
+	}
+	if !marked {
+		t.Fatalf("expected completion marker annotation on hub APIBinding in %s", afterCluster)
+	}
+
+	// Older org and second workspace must not be seeded.
+	if _, err := dave.addonBindings(t, before+":"+beforeTeam).Get(ctx, agentsAddon, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("older org got agents binding: %v", err)
+	}
+	if _, err := kcpAdmin(t, beforeCluster).Resource(cmGVR).Namespace("default").Get(ctx, "starter-cm", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("older org got starter-cm: %v", err)
+	}
+	if _, err := dave.addonBindings(t, after+":"+secondTeam).Get(ctx, agentsAddon, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("second workspace got agents binding: %v", err)
+	}
+	if _, err := kcpAdmin(t, secondCluster).Resource(cmGVR).Namespace("default").Get(ctx, "starter-cm", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("second workspace got starter-cm: %v", err)
+	}
+
+	// Tenant unbinding agents and deleting starter-cm must stick.
+	if err := dave.addonBindings(t, after+":"+afterTeam).Delete(ctx, agentsAddon, metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("unbinding agents: %v", err)
+	}
+	if err := kcpAdmin(t, afterCluster).Resource(cmGVR).Namespace("default").Delete(ctx, "starter-cm", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("deleting starter-cm: %v", err)
+	}
+	wait(t, "agents binding to be removed", func(ctx context.Context) (bool, error) {
+		_, err := dave.addonBindings(t, after+":"+afterTeam).Get(ctx, agentsAddon, metav1.GetOptions{})
+		return apierrors.IsNotFound(err), nil
+	})
+	// Trigger a re-reconcile by updating the seed object.
+	currentSeed, err := kinds.WorkspaceSeeds().Get(ctx, seedName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentSeed.Spec.Objects = append(currentSeed.Spec.Objects, managementv1alpha1.SeedObject{
+		Resource: "configmaps",
+		Manifest: runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"after-complete","namespace":"default"}}`)},
+	})
+	if _, err := kinds.WorkspaceSeeds().Update(ctx, currentSeed, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if _, err := dave.addonBindings(t, after+":"+afterTeam).Get(ctx, agentsAddon, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("unbound agents was re-bound after seed update: %v", err)
+	}
+	if _, err := kcpAdmin(t, afterCluster).Resource(cmGVR).Namespace("default").Get(ctx, "starter-cm", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("deleted starter-cm was recreated after seed update: %v", err)
+	}
+	if _, err := kcpAdmin(t, afterCluster).Resource(cmGVR).Namespace("default").Get(ctx, "after-complete", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("completed starter workspace received new seed object: %v", err)
+	}
+
+	// Deleting the starter seed leaves ai bound.
+	if err := kinds.WorkspaceSeeds().Delete(ctx, seedName, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "starter WorkspaceSeed to be gone", func(ctx context.Context) (bool, error) {
+		_, err := kinds.WorkspaceSeeds().Get(ctx, seedName, metav1.GetOptions{})
+		return apierrors.IsNotFound(err), nil
+	})
+	if _, err := dave.addonBindings(t, after+":"+afterTeam).Get(ctx, aiAddon, metav1.GetOptions{}); err != nil {
+		t.Errorf("deleting starter seed removed ai binding: %v", err)
+	}
 }
