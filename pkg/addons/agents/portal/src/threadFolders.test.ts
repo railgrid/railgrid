@@ -175,6 +175,7 @@ describe('threadFolders', () => {
   })
 
   it('reads, validates, and persists thread sidebar preferences', () => {
+    expect(DEFAULT_THREAD_SIDEBAR_PREFS.showProviderIcon).toBe(false)
     expect(readThreadSidebarPrefs('c-prefs', 'u-1')).toEqual(DEFAULT_THREAD_SIDEBAR_PREFS)
     writeThreadSidebarPrefs('c-prefs', 'u-1', {
       groupBy: 'agent',

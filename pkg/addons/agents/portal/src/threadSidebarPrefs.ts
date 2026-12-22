@@ -14,7 +14,7 @@ export const DEFAULT_THREAD_SIDEBAR_PREFS: ThreadSidebarPrefs = {
   groupBy: 'project',
   sortBy: 'updated',
   subtitle: 'agent',
-  showProviderIcon: true,
+  showProviderIcon: false,
   showTimestamp: true,
 }
 
