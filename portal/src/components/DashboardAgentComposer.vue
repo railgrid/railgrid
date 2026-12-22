@@ -44,7 +44,7 @@ import {
 } from 'lucide-vue-next'
 import AIComposer from '@/agentkit/AIComposer.vue'
 import AIPrimaryAction from '@/agentkit/AIPrimaryAction.vue'
-import AIConversationComposer from '@/agentkit/AIConversationComposer.vue'
+import AIConversationComposer, { type AgentKitAttachmentTransport } from '@/agentkit/AIConversationComposer.vue'
 import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@/agentkit/AIAgentModelMenu.vue'
 import EdgeWorkspaceTray from '@/agentkit/EdgeWorkspaceTray.vue'
 import {
@@ -68,6 +68,7 @@ import AINoModelsSetupCard from '@/agentkit/AINoModelsSetupCard.vue'
 import AIWelcomeCanvas from '@/agentkit/AIWelcomeCanvas.vue'
 import { welcomeFirstName, welcomeGreeting } from '@/agentkit/welcome'
 import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
+import { draftReceipts, newSessionID } from '@/agentkit/thread/view'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
 import { detectAIModelBrand, harnessNameForProvider, isHarnessProviderType } from '@/agentkit/modelBrand'
 import { modelUnreadyMessage } from '@/agentkit/modelReadiness'
@@ -103,6 +104,11 @@ const contentParts = ref<AgentKitComposerPart[]>([])
 const selectedSkills = ref<AgentKitSkill[]>([])
 const enabledSkills = ref<AgentKitSkill[]>([])
 const skillsSupported = ref(true)
+const attachmentsSupported = ref(true)
+const capabilitiesReason = ref('')
+const attachmentStorageUnavailableReason = ref('')
+const pendingSessionID = ref(newSessionID())
+const attachmentsPending = ref(false)
 const workspaceModels = computed(() => overlay.homeModels)
 const workspaceModelProviders = computed(() => overlay.homeModelProviders)
 const workspaceEdges = computed(() => overlay.homeEdges)
@@ -132,6 +138,11 @@ watch(() => overlay.scope, () => {
   pendingEdgeWorkspace.value = null
   edgeWorkspaceInitializedKey.value = ''
   pendingCrossEdgePreset = null
+  attachmentsPending.value = false
+  attachmentStorageUnavailableReason.value = ''
+  capabilitiesReason.value = ''
+  attachmentsSupported.value = true
+  pendingSessionID.value = newSessionID()
 }, { immediate: true })
 
 const userName = computed(() =>
@@ -379,15 +390,82 @@ watch(agent, (next, prev) => {
   if (prev && next !== prev) {
     draftModel.value = ''
     draftReasoningEffortByModel.value = {}
+    attachmentStorageUnavailableReason.value = ''
+    attachmentsPending.value = false
+    pendingSessionID.value = newSessionID()
+    if (contentParts.value.some(part => part.type === 'attachment')) {
+      contentParts.value = contentParts.value.filter(part => part.type !== 'attachment')
+    }
   }
 })
+const HOME_ATTACHMENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const homeUserKey = computed(() => auth.user?.userId || auth.user?.email || '')
+const homeAttachmentOwnerKey = computed(() =>
+  overlay.cluster && agent.value ? JSON.stringify([overlay.cluster, homeUserKey.value, agent.value]) : '',
+)
+const homeAttachmentsAvailable = computed(() =>
+  Boolean(overlay.cluster && agent.value) && attachmentsSupported.value && !attachmentStorageUnavailableReason.value,
+)
+const homeAttachmentsUnavailableLabel = computed(() =>
+  !skillsAvailable.value && !attachmentsSupported.value ? 'Files & skills' : 'Files',
+)
+const homeAttachmentsUnavailableReason = computed(() => {
+  if (!agent.value) return ''
+  const storage = attachmentStorageUnavailableReason.value.trim()
+  const cap = (!attachmentsSupported.value || !skillsAvailable.value) ? capabilitiesReason.value.trim() : ''
+  if (storage && cap && storage !== cap) return `${storage} ${cap}`
+  return storage || cap
+})
+async function readHomeAttachmentError(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as { message?: string; error?: { message?: string } }
+    return body?.error?.message || body?.message || `Attachment request failed (${response.status}).`
+  } catch {
+    return `Attachment request failed (${response.status}).`
+  }
+}
+const homeAttachmentTransport = computed<AgentKitAttachmentTransport | null>(() => {
+  if (!homeAttachmentsAvailable.value || !pendingSessionID.value) return null
+  const clusterName = overlay.cluster
+  const agentName = agent.value
+  const sessionID = pendingSessionID.value
+  const baseURL = `/clusters/${encodeURIComponent(clusterName)}/apis/agents.ai.railgrid.ai/v1alpha1/agents/${encodeURIComponent(agentName)}/attachments`
+  return {
+    upload: async (file, signal, clientID) => {
+      const form = new FormData()
+      form.set('sessionID', sessionID)
+      form.set('draft', 'true')
+      if (clientID && HOME_ATTACHMENT_ID_RE.test(clientID)) form.set('clientAttachmentID', clientID)
+      form.set('file', file, file.name)
+      const response = await authFetch(baseURL, { method: 'POST', headers: { Accept: 'application/json' }, body: form, signal })
+      if (!response.ok) {
+        if (response.status === 501) {
+          const message = 'File attachments are not available: the agents add-on has no attachment storage configured.'
+          attachmentStorageUnavailableReason.value = message
+          throw new Error(message)
+        }
+        throw new Error(await readHomeAttachmentError(response))
+      }
+      return await response.json()
+    },
+    delete: async (attachmentID) => {
+      const url = `${baseURL}/${encodeURIComponent(attachmentID)}?sessionID=${encodeURIComponent(sessionID)}`
+      const response = await authFetch(url, { method: 'DELETE', headers: { Accept: 'application/json' } })
+      if (!response.ok && response.status !== 404) {
+        throw new Error(await readHomeAttachmentError(response))
+      }
+    },
+    isNotFoundError: (error) => error instanceof Error && /\(404\)/.test(error.message),
+  }
+})
+const draftAttachments = computed(() => draftReceipts(contentParts.value))
 const skillsAvailable = computed(() => Boolean(agent.value) && skillsSupported.value)
 const composerCommands = computed<AgentKitSlashCommand[]>(() =>
   skillsAvailable.value
     ? [{ id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' }]
     : [],
 )
-const canSend = computed(() => (!!draft.value.trim() || selectedSkills.value.length > 0) && !sending.value && !!overlay.cluster)
+const canSend = computed(() => (!!draft.value.trim() || selectedSkills.value.length > 0 || draftAttachments.value.length > 0) && !sending.value && !attachmentsPending.value && !!overlay.cluster)
 const hasPausedSideChat = computed(() => overlay.available && overlay.open)
 const pausedSession = computed(() => overlay.activeSession)
 const pausedSessionAgent = computed(() => pausedSession.value?.agent || agent.value)
@@ -407,6 +485,8 @@ async function loadAgentSkills(clusterName: string, agentName: string): Promise<
   if (!clusterName || !agentName || !overlay.available) {
     enabledSkills.value = []
     skillsSupported.value = true
+    attachmentsSupported.value = true
+    capabilitiesReason.value = ''
     return
   }
   try {
@@ -416,14 +496,18 @@ async function loadAgentSkills(clusterName: string, agentName: string): Promise<
     if (!response.ok) {
       enabledSkills.value = []
       skillsSupported.value = true
+      attachmentsSupported.value = true
+      capabilitiesReason.value = ''
       return
     }
     const payload = (await response.json()) as {
       skills?: Array<{ id?: string; name?: string; description?: string; scope?: string; icon?: string; enabled?: boolean }>
-      inputCapabilities?: { skills?: boolean }
+      inputCapabilities?: { attachments?: boolean; skills?: boolean; reason?: string }
     }
     if (serial !== skillCatalogSerial || overlay.cluster !== clusterName || agent.value !== agentName) return
     skillsSupported.value = payload.inputCapabilities?.skills !== false
+    attachmentsSupported.value = payload.inputCapabilities?.attachments !== false
+    capabilitiesReason.value = payload.inputCapabilities?.reason?.trim() || ''
     enabledSkills.value = skillsSupported.value
       ? (payload.skills ?? [])
         .filter(skill => skill.enabled !== false && typeof skill.id === 'string' && skill.id)
@@ -437,6 +521,9 @@ async function loadAgentSkills(clusterName: string, agentName: string): Promise<
         }))
       : []
     const allowedIDs = new Set(enabledSkills.value.map(skill => skill.id))
+    if (!attachmentsSupported.value && contentParts.value.some(part => part.type === 'attachment')) {
+      contentParts.value = contentParts.value.filter(part => part.type !== 'attachment')
+    }
     if (!skillsSupported.value) {
       if (selectedSkills.value.length) selectedSkills.value = []
       if (contentParts.value.some(part => part.type === 'skill')) {
@@ -450,6 +537,8 @@ async function loadAgentSkills(clusterName: string, agentName: string): Promise<
     if (serial !== skillCatalogSerial || overlay.cluster !== clusterName || agent.value !== agentName) return
     enabledSkills.value = []
     skillsSupported.value = true
+    attachmentsSupported.value = true
+    capabilitiesReason.value = ''
   }
 }
 
@@ -522,7 +611,10 @@ function openManageSkills() {
 async function send() {
   const prompt = draft.value.trim()
   const skillIDs = selectedSkills.value.map(skill => skill.id).filter(Boolean)
-  if ((!prompt && !skillIDs.length) || sending.value || !overlay.cluster) return
+  const attachedReceipts = draftAttachments.value
+  const draftSessionID = pendingSessionID.value
+  const ownerKey = homeAttachmentOwnerKey.value
+  if ((!prompt && !skillIDs.length && !attachedReceipts.length) || sending.value || attachmentsPending.value || !overlay.cluster) return
   sending.value = true
   sendError.value = ''
   try {
@@ -538,7 +630,10 @@ async function send() {
       && activeEdgeCatalog.value
       ? pendingEdgeWorkspace.value
       : null
-    const hasPrefs = Boolean(chosenModel || Object.keys(effortSnapshot).length || chosenProject || chosenEdgeWorkspace)
+    const hasPrefs = Boolean(chosenModel || Object.keys(effortSnapshot).length || chosenProject || chosenEdgeWorkspace || attachedReceipts.length)
+    if (attachedReceipts.length) {
+      input.value?.commitAttachments(attachedReceipts.map(receipt => receipt.id), draftSessionID, ownerKey)
+    }
     if (skillIDs.length || hasPrefs) {
       offerChatHandoff(
         key,
@@ -552,6 +647,7 @@ async function send() {
               ...(Object.keys(effortSnapshot).length ? { reasoningEffortByModel: effortSnapshot } : {}),
               ...(chosenProject ? { project: chosenProject } : {}),
               ...(chosenEdgeWorkspace ? { edgeWorkspace: chosenEdgeWorkspace } : {}),
+              ...(attachedReceipts.length ? { sessionID: draftSessionID, attachments: attachedReceipts } : {}),
             }
           : undefined,
       )
@@ -564,6 +660,8 @@ async function send() {
     selectedSkills.value = []
     draftModel.value = ''
     draftReasoningEffortByModel.value = {}
+    attachmentsPending.value = false
+    pendingSessionID.value = newSessionID()
     if (chosenEdgeWorkspace && pendingEdgeWorkspace.value === chosenEdgeWorkspace) {
       pendingEdgeWorkspace.value = stripTransientWorkspaceFields(chosenEdgeWorkspace)
     }
@@ -724,10 +822,15 @@ async function send() {
               ref="input"
               :model-value="draft"
               :content-parts="contentParts"
+              :draft-scope-key="pendingSessionID"
+              :attachment-owner-key="homeAttachmentOwnerKey"
+              :attachment-transport="homeAttachmentTransport"
               :skills="enabledSkills"
               :selected-skills="selectedSkills"
               :commands="composerCommands"
-              :attachments-available="false"
+              :attachments-available="homeAttachmentsAvailable"
+              :attachments-unavailable-reason="homeAttachmentsUnavailableReason"
+              :attachments-unavailable-label="homeAttachmentsUnavailableLabel"
               :disabled="sending"
               :submitting="false"
               :queueing-enabled="false"
@@ -736,6 +839,8 @@ async function send() {
               @update:model-value="draft = $event"
               @update:content-parts="contentParts = $event"
               @update:selected-skills="selectedSkills = $event"
+              @update:attachments-pending="attachmentsPending = $event"
+              @attachment-unavailable="sendError = $event"
               @manage-skills="openManageSkills"
               @submit="send"
             >

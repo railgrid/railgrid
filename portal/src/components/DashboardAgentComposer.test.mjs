@@ -206,6 +206,9 @@ function mountComposer(options = {}) {
     if (preferred && existing.some(a => a.name === preferred)) return preferred
     return existing[0]?.name || 'workspace-assistant'
   }
+  let sessionSeq = 0
+  const draftReceipts = (parts) => (Array.isArray(parts) ? parts.filter(part => part && part.type === 'attachment' && part.attachment).map(part => part.attachment) : [])
+  const newSessionID = () => `chat-test-${++sessionSeq}`
   const res = new Function(
     'computed', 'ref', 'watch', 'useRouter',
     'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal', 'X',
@@ -213,12 +216,13 @@ function mountComposer(options = {}) {
     'createClusterEdgeWorkspaceClient', 'edgeFolderCatalogForEdge', 'loadEdgeWorkspaceDefault', 'localProjectCatalogForEdges', 'saveEdgeWorkspaceDefault', 'stripTransientWorkspaceFields',
     'selectWorkspaceActions', 'AINoModelsSetupCard', 'AIWelcomeCanvas', 'DashboardHomeEmptyState',
     'welcomeFirstName', 'welcomeGreeting',
+    'draftReceipts', 'newSessionID',
     'detectAIModelBrand', 'harnessNameForProvider', 'isHarnessProviderType', 'modelUnreadyMessage',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, activeEdgeCatalog, workspaceLocalProjects, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
+    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, attachmentsSupported, pendingSessionID, attachmentsPending, homeAttachmentOwnerKey, homeAttachmentsAvailable, homeAttachmentsUnavailableLabel, homeAttachmentsUnavailableReason, homeAttachmentTransport, draftAttachments, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, activeEdgeCatalog, workspaceLocalProjects, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
   )(
     computed, ref, watch, () => ({ push: async to => { pushed.push(to) } }),
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
@@ -226,6 +230,7 @@ function mountComposer(options = {}) {
     createClusterEdgeWorkspaceClient, edgeFolderCatalogForEdge, loadEdgeWorkspaceDefault, localProjectCatalogForEdges, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields,
     selectWorkspaceActions, {}, {}, {},
     welcomeFirstName, welcomeGreeting,
+    draftReceipts, newSessionID,
     detectAIModelBrand, harnessNameForProvider, isHarnessProviderType, modelUnreadyMessage,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
     authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
@@ -238,6 +243,8 @@ function mountComposer(options = {}) {
         ...(modelPrefs?.reasoningEffortByModel ? { reasoningEffortByModel: modelPrefs.reasoningEffortByModel } : {}),
         ...(modelPrefs?.project ? { project: modelPrefs.project } : {}),
         ...(modelPrefs?.edgeWorkspace ? { edgeWorkspace: modelPrefs.edgeWorkspace } : {}),
+        ...(modelPrefs?.sessionID ? { sessionID: modelPrefs.sessionID } : {}),
+        ...(modelPrefs?.attachments?.length ? { attachments: modelPrefs.attachments } : {}),
       })
     },
     ensureWorkspaceAgent,
@@ -1013,4 +1020,63 @@ test('Home store and edgeWorkspace client include and route WindowsServer edges'
     seenRequests.map(r => [r.method, r.url.endsWith('/apis/edges.railgrid.ai/v1alpha1/windowsservers/win-box')]),
     [['GET', true], ['PUT', true]],
   )
+})
+
+test('Home DashboardAgentComposer enables attachments for Model agents, commits and hands them off, and gates Harness agents', async () => {
+  const receipt = {
+    id: 'att-home-1',
+    filename: 'notes.txt',
+    contentType: 'text/plain',
+    sizeBytes: 18,
+    sha256: 'a'.repeat(64),
+    createdAt: '2026-12-22T00:00:00Z',
+  }
+  const mounted = mountComposer({ email: 'craig@railgrid.ai' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(mounted.homeAttachmentsAvailable.value, true)
+  assert.ok(mounted.homeAttachmentTransport.value)
+  assert.equal(mounted.homeAttachmentsUnavailableReason.value, '')
+
+  const commits = []
+  mounted.input.value = {
+    commitAttachments: (ids, scope, owner) => {
+      commits.push({ ids, scope, owner })
+    },
+  }
+  const originalSession = mounted.pendingSessionID.value
+  const expectedOwner = mounted.homeAttachmentOwnerKey.value
+  mounted.contentParts.value = [{ type: 'attachment', attachment: receipt }]
+  assert.equal(mounted.draftAttachments.value.length, 1)
+  assert.equal(mounted.canSend.value, true)
+
+  // Block send while an upload is still pending.
+  mounted.attachmentsPending.value = true
+  assert.equal(mounted.canSend.value, false)
+  mounted.attachmentsPending.value = false
+  assert.equal(mounted.canSend.value, true)
+
+  await mounted.send()
+  assert.deepEqual(commits, [{ ids: ['att-home-1'], scope: originalSession, owner: expectedOwner }])
+  assert.deepEqual(mounted.handoffs[0], {
+    key: 'c-1:u-1:general-assistant',
+    prompt: '',
+    sessionID: originalSession,
+    attachments: [receipt],
+  })
+  assert.notEqual(mounted.pendingSessionID.value, originalSession)
+  assert.deepEqual(mounted.contentParts.value, [])
+
+  const harnessMounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    initialAgents: [{ name: 'codex-bot', displayName: 'Codex Bot', runtimeType: 'Harness' }],
+    skillCatalog: {
+      skills: [],
+      inputCapabilities: { attachments: false, skills: false, resources: false, reason: 'Harness agents cannot receive files yet.' },
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(harnessMounted.homeAttachmentsAvailable.value, false)
+  assert.equal(harnessMounted.homeAttachmentTransport.value, null)
+  assert.equal(harnessMounted.homeAttachmentsUnavailableLabel.value, 'Files & skills')
+  assert.equal(harnessMounted.homeAttachmentsUnavailableReason.value, 'Harness agents cannot receive files yet.')
 })

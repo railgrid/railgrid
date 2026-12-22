@@ -12,6 +12,7 @@
 //     person, so it is never sent for them.
 
 import { normalizeEdgeWorkspaceSetting, type EdgeWorkspaceSetting } from '../agentkit/edgeWorkspace'
+import type { AgentKitAttachmentReceipt } from '../agentkit/composer'
 
 export type ChatHandoffInlinePart =
   | { type: 'text'; text: string }
@@ -22,6 +23,8 @@ export interface ChatHandoffModelPreferences {
   reasoningEffortByModel?: Record<string, string>
   project?: string
   edgeWorkspace?: EdgeWorkspaceSetting
+  sessionID?: string
+  attachments?: AgentKitAttachmentReceipt[]
 }
 
 export interface ChatHandoffPayload {
@@ -32,12 +35,17 @@ export interface ChatHandoffPayload {
   reasoningEffortByModel?: Record<string, string>
   project?: string
   edgeWorkspace?: EdgeWorkspaceSetting
+  sessionID?: string
+  attachments?: AgentKitAttachmentReceipt[]
 }
 
 const TTL_MS = 30_000
 const MAX_HANDOFF_SKILLS = 8
 const MAX_HANDOFF_PARTS = 64
+const MAX_HANDOFF_ATTACHMENTS = 8
 const EFFORT_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/
+const SESSION_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
+const SHA256_PATTERN = /^[a-f0-9]{64}$/i
 
 let pending: {
   key: string
@@ -48,6 +56,8 @@ let pending: {
   reasoningEffortByModel?: Record<string, string>
   project?: string
   edgeWorkspace?: EdgeWorkspaceSetting
+  sessionID?: string
+  attachments?: AgentKitAttachmentReceipt[]
   expires: number
 } | null = null
 
@@ -111,6 +121,33 @@ function normalizeHandoffEfforts(raw: unknown): Record<string, string> | undefin
   return Object.keys(out).length ? out : undefined
 }
 
+function normalizeHandoffSessionID(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return SESSION_ID_PATTERN.test(trimmed) ? trimmed : undefined
+}
+
+function normalizeHandoffAttachments(raw: unknown): AgentKitAttachmentReceipt[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined
+  const seen = new Set<string>()
+  const out: AgentKitAttachmentReceipt[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    const item = entry as Record<string, unknown>
+    const id = typeof item.id === 'string' ? item.id.trim() : ''
+    const filename = typeof item.filename === 'string' ? item.filename.trim() : ''
+    const contentType = typeof item.contentType === 'string' ? item.contentType.trim().toLowerCase() : ''
+    const sizeBytes = typeof item.sizeBytes === 'number' && Number.isSafeInteger(item.sizeBytes) && item.sizeBytes > 0 ? item.sizeBytes : -1
+    const sha256 = typeof item.sha256 === 'string' ? item.sha256.trim().toLowerCase() : ''
+    const createdAt = typeof item.createdAt === 'string' ? item.createdAt.trim() : ''
+    if (!id || seen.has(id) || !filename || !contentType || sizeBytes <= 0 || !SHA256_PATTERN.test(sha256) || !createdAt) continue
+    seen.add(id)
+    out.push({ id, filename, contentType, sizeBytes, sha256, createdAt })
+    if (out.length >= MAX_HANDOFF_ATTACHMENTS) break
+  }
+  return out.length ? out : undefined
+}
+
 export function offerChatHandoff(
   key: string,
   draft: string,
@@ -125,7 +162,9 @@ export function offerChatHandoff(
   const reasoningEffortByModel = normalizeHandoffEfforts(modelPrefs?.reasoningEffortByModel)
   const project = typeof modelPrefs?.project === 'string' ? modelPrefs.project.trim() : ''
   const edgeWorkspace = project ? undefined : normalizeEdgeWorkspaceSetting(modelPrefs?.edgeWorkspace)
-  pending = draft.trim() || normalizedSkills?.length || normalizedParts?.length
+  const sessionID = normalizeHandoffSessionID(modelPrefs?.sessionID)
+  const attachments = normalizeHandoffAttachments(modelPrefs?.attachments)
+  pending = draft.trim() || normalizedSkills?.length || normalizedParts?.length || attachments?.length
     ? {
         key,
         draft,
@@ -135,6 +174,8 @@ export function offerChatHandoff(
         ...(reasoningEffortByModel ? { reasoningEffortByModel } : {}),
         ...(project ? { project } : {}),
         ...(edgeWorkspace ? { edgeWorkspace } : {}),
+        ...(sessionID ? { sessionID } : {}),
+        ...(attachments ? { attachments } : {}),
         expires: now + TTL_MS,
       }
     : null
@@ -154,6 +195,8 @@ export function takeChatHandoffPayload(key: string, now = Date.now()): ChatHando
     ...(value.reasoningEffortByModel ? { reasoningEffortByModel: value.reasoningEffortByModel } : {}),
     ...(value.project ? { project: value.project } : {}),
     ...(value.edgeWorkspace ? { edgeWorkspace: value.edgeWorkspace } : {}),
+    ...(value.sessionID ? { sessionID: value.sessionID } : {}),
+    ...(value.attachments?.length ? { attachments: value.attachments } : {}),
   }
 }
 

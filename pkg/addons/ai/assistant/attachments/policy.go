@@ -38,7 +38,7 @@ import (
 const (
 	MaxBytes         = 25 << 20
 	MaxImageBytes    = 8 << 20
-	MaxTextBytes     = 1 << 20
+	MaxTextBytes     = 10 << 20
 	MaxFilenameBytes = 255
 	MaxIDBytes       = 128
 	// MaxPerTurn and MaxBytesPerTurn bound what one message carries.
@@ -84,16 +84,122 @@ func ReceiptOf(a assistant.Attachment) Receipt {
 	return Receipt{ID: a.ID, Filename: a.Filename, ContentType: a.MediaType, SizeBytes: a.Size, SHA256: a.SHA256, CreatedAt: a.CreatedAt}
 }
 
+var supportedTextExtensions = map[string]bool{
+	// Docs/plain
+	".txt": true, ".md": true, ".markdown": true, ".rst": true, ".adoc": true, ".tex": true, ".org": true,
+	// Config/data/logs
+	".json": true, ".jsonc": true, ".jsonl": true, ".ndjson": true, ".yaml": true, ".yml": true,
+	".toml": true, ".ini": true, ".cfg": true, ".conf": true, ".env": true, ".properties": true,
+	".csv": true, ".tsv": true, ".log": true, ".xml": true, ".graphql": true, ".gql": true,
+	".proto": true, ".tf": true, ".tfvars": true, ".hcl": true,
+	// Diff/shell
+	".diff": true, ".patch": true, ".sh": true, ".bash": true, ".zsh": true, ".fish": true,
+	".ps1": true, ".bat": true, ".cmd": true,
+	// Web/markup
+	".html": true, ".htm": true, ".css": true, ".scss": true, ".sass": true, ".less": true,
+	".vue": true, ".svelte": true,
+	// Source code
+	".go": true, ".mod": true, ".sum": true,
+	".ts": true, ".tsx": true, ".mts": true, ".cts": true,
+	".js": true, ".jsx": true, ".mjs": true, ".cjs": true,
+	".py": true, ".pyi": true, ".rb": true, ".rs": true, ".java": true, ".kt": true, ".kts": true,
+	".scala": true, ".c": true, ".h": true, ".cc": true, ".cpp": true, ".cxx": true, ".hpp": true, ".hh": true,
+	".cs": true, ".swift": true, ".m": true, ".php": true, ".lua": true, ".pl": true, ".r": true,
+	".sql": true, ".dockerfile": true, ".makefile": true, ".mk": true, ".cmake": true, ".gradle": true,
+	".nix": true, ".zig": true, ".ex": true, ".exs": true, ".erl": true, ".hs": true, ".clj": true, ".dart": true,
+	// Dotfiles with no secondary extension
+	".gitignore": true, ".dockerignore": true, ".editorconfig": true,
+}
+
+var supportedTextBasenames = map[string]bool{
+	"dockerfile": true, "makefile": true, "procfile": true, "justfile": true,
+	"jenkinsfile": true, "vagrantfile": true, "gemfile": true, "rakefile": true,
+	"readme": true, "license": true, "changelog": true,
+}
+
+var supportedTextApplicationTypes = map[string]bool{
+	"application/json":          true,
+	"application/ld+json":       true,
+	"application/ndjson":        true,
+	"application/x-ndjson":      true,
+	"application/xml":           true,
+	"application/xhtml+xml":     true,
+	"application/yaml":          true,
+	"application/x-yaml":        true,
+	"application/toml":          true,
+	"application/x-toml":        true,
+	"application/javascript":    true,
+	"application/x-javascript":  true,
+	"application/ecmascript":    true,
+	"application/typescript":    true,
+	"application/x-typescript":  true,
+	"application/sql":           true,
+	"application/x-sql":         true,
+	"application/x-sh":          true,
+	"application/x-shellscript": true,
+	"application/graphql":       true,
+	"application/x-httpd-php":   true,
+}
+
+// IsTextFilename reports whether filename names a supported UTF-8 text,
+// config, data, log, or source-code file.
+func IsTextFilename(filename string) bool {
+	name := strings.TrimSpace(filename)
+	if name == "" || strings.ContainsAny(name, "/\\\x00\r\n") || name == "." || name == ".." || path.Base(name) != name {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(name))
+	if ext != "" && supportedTextExtensions[ext] {
+		return true
+	}
+	if ext == "" {
+		return supportedTextBasenames[strings.ToLower(name)]
+	}
+	return false
+}
+
+func textContentTypeForFilename(filename string) string {
+	switch strings.ToLower(path.Ext(strings.TrimSpace(filename))) {
+	case ".md", ".markdown":
+		return "text/markdown"
+	case ".json", ".jsonc":
+		return "application/json"
+	case ".yaml", ".yml":
+		return "application/yaml"
+	case ".toml":
+		return "application/toml"
+	case ".csv":
+		return "text/csv"
+	case ".tsv":
+		return "text/tab-separated-values"
+	case ".html", ".htm":
+		return "text/html"
+	case ".css":
+		return "text/css"
+	case ".xml":
+		return "application/xml"
+	case ".sql":
+		return "application/sql"
+	case ".ts", ".tsx", ".mts", ".cts":
+		return "text/typescript"
+	case ".js", ".jsx", ".mjs", ".cjs":
+		return "text/javascript"
+	default:
+		return "text/plain"
+	}
+}
+
 // Kind classifies a normalized content type.
 func Kind(contentType string) string {
-	switch strings.ToLower(strings.TrimSpace(contentType)) {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	switch ct {
 	case "image/png", "image/jpeg", "image/webp":
 		return KindImage
-	case "text/plain", "text/markdown":
-		return KindText
-	default:
-		return KindFile
 	}
+	if strings.HasPrefix(ct, "text/") || supportedTextApplicationTypes[ct] {
+		return KindText
+	}
+	return KindFile
 }
 
 // KindFor classifies an attachment by type and size: an image or text file
@@ -151,8 +257,9 @@ func ValidateID(id string) error {
 
 // ValidateContent checks a file's name, size and bytes against its type:
 // an image has its format's magic bytes, so a mislabeled executable never
-// becomes a downloadable image, and text is UTF-8 with a .txt or .md name.
-// Any other type is opaque: only its name and size are checked.
+// becomes a downloadable image, and text is UTF-8 with a supported text,
+// config, data, log, or source-code filename. Any other type is opaque: only
+// its name and size are checked.
 func ValidateContent(filename, contentType string, data []byte) error {
 	contentType, err := NormalizeContentType(contentType)
 	if err != nil {
@@ -191,12 +298,14 @@ func ValidateContent(filename, contentType string, data []byte) error {
 		if len(data) < 12 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
 			return fmt.Errorf("attachment data is not a WebP image")
 		}
-	case "text/plain", "text/markdown":
-		if ext := strings.ToLower(path.Ext(filename)); ext != ".txt" && ext != ".md" {
-			return fmt.Errorf("text attachments must use a .txt or .md filename")
-		}
-		if !utf8.Valid(data) {
-			return fmt.Errorf("text attachment must be valid UTF-8")
+	default:
+		if kind == KindText {
+			if !IsTextFilename(filename) {
+				return fmt.Errorf("text attachment %q does not use a supported text filename", filename)
+			}
+			if !utf8.Valid(data) {
+				return fmt.Errorf("text attachment must be valid UTF-8")
+			}
 		}
 	}
 	return nil
@@ -204,31 +313,41 @@ func ValidateContent(filename, contentType string, data []byte) error {
 
 // DetectContentType is the type an upload is stored as: what the client
 // declared unless it is the generic octet-stream, else what the bytes or
-// the name say. Text that does not carry a .txt or .md name is stored as
-// the file type its name says, else as opaque bytes.
+// the name say. Text that does not carry a supported text filename is stored
+// as the file type its name says, else as opaque bytes.
 func DetectContentType(filename, declared string, data []byte) string {
+	cleanName := strings.TrimSpace(filename)
 	candidate := ""
 	if declared = strings.TrimSpace(declared); declared != "" {
 		if parsed, _, err := mime.ParseMediaType(declared); err == nil && parsed != "application/octet-stream" && parsed != "binary/octet-stream" {
-			candidate = declared
+			// Browsers often label TypeScript source files as MPEG transport stream.
+			if strings.EqualFold(parsed, "video/mp2t") && strings.EqualFold(path.Ext(cleanName), ".ts") && utf8.Valid(data) {
+				candidate = ""
+			} else {
+				candidate = declared
+			}
 		}
 	}
 	if candidate == "" {
 		switch detected := http.DetectContentType(data); {
 		case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
 			candidate = "image/webp"
+		case Kind(detected) == KindImage:
+			candidate = detected
+		case IsTextFilename(cleanName) && utf8.Valid(data):
+			candidate = textContentTypeForFilename(cleanName)
 		case detected != "application/octet-stream":
 			candidate = detected
 		default:
-			candidate = mime.TypeByExtension(path.Ext(strings.TrimSpace(filename)))
+			candidate = mime.TypeByExtension(path.Ext(cleanName))
 		}
 	}
 	normalized, err := NormalizeContentType(candidate)
 	if err != nil {
 		return "application/octet-stream"
 	}
-	ext := strings.ToLower(path.Ext(strings.TrimSpace(filename)))
-	if Kind(normalized) == KindText && ext != ".txt" && ext != ".md" {
+	ext := strings.ToLower(path.Ext(cleanName))
+	if Kind(normalized) == KindText && !IsTextFilename(cleanName) {
 		if byExt, err := NormalizeContentType(mime.TypeByExtension(ext)); err == nil && Kind(byExt) == KindFile {
 			return byExt
 		}

@@ -173,3 +173,73 @@ test('the palette and the catalog list mark a pinned skill and show its tags', a
   assert.match(listSource, /aria-label="Filter skills by tag"/)
   assert.match(listSource, /toggleSkillTagQuery\(query, tag\)/)
 })
+
+test('attachment strip uses unified 48px tiles, hover preview card, direct file picker, and removes legacy preview cards', async () => {
+  const attachments = await loadTS('composerAttachments.ts')
+  assert.equal(attachments.assistantAttachmentTypeLabel('test.txt', 'text/plain'), 'TXT')
+  assert.equal(attachments.assistantAttachmentTypeLabel('archive.tar.gz', 'application/gzip'), 'GZ')
+  assert.equal(attachments.assistantAttachmentTypeLabel('photo', 'image/png'), 'PNG')
+  assert.equal(attachments.assistantAttachmentTypeLabel('blob', 'application/octet-stream'), 'FILE')
+  assert.equal(attachments.assistantAttachmentMetaLabel('test.txt', 'text/plain', 12), 'TXT · 12 B')
+  assert.equal(attachments.assistantAttachmentMetaLabel('notes.md', 'text/markdown', undefined), 'MD')
+
+  const previewSource = await readFile(path.join(here, 'AgentKitAttachmentPreview.vue'), 'utf8')
+  const receiptSource = await readFile(path.join(here, 'AIAttachmentReceipts.vue'), 'utf8')
+  const cssSource = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
+
+  assert.doesNotMatch(composerSource, /AgentKitAttachmentTextPreview/)
+  assert.doesNotMatch(composerSource, /Ready to attach/)
+  assert.doesNotMatch(composerSource, /Stored file; contents unavailable for analysis/)
+  assert.match(composerSource, /k-ai-composer__chips-wrap/)
+  assert.match(composerSource, /k-ai-attachment-dismiss/)
+  assert.match(composerSource, /directFilePickerOnly/)
+  assert.match(composerSource, /kind:\s*'attachment'/)
+
+  assert.match(previewSource, /k-agentkit-attachment-preview__frame/)
+  assert.match(previewSource, /k-ai-attachment-dismiss/)
+  assert.doesNotMatch(receiptSource, /Stored file; contents unavailable for analysis/)
+
+  assert.doesNotMatch(cssSource, /k-agentkit-attachment-preview--ready/)
+  assert.doesNotMatch(cssSource, /k-ai-composer__file-chip--ready/)
+  assert.match(cssSource, /\.k-ai-composer__file-chip\s*\{[\s\S]*height:\s*48px;/)
+  assert.match(cssSource, /\.k-agentkit-attachment-preview\s*\{[\s\S]*width:\s*48px;[\s\S]*height:\s*48px;/)
+})
+
+test('expanded text attachment policy allows 10 MiB and common UTF-8 config, data, log, and source formats', async () => {
+  const attachments = await loadTS('composerAttachments.ts')
+  assert.equal(attachments.MAX_ASSISTANT_TEXT_ATTACHMENT_BYTES, 10 << 20)
+
+  for (const file of [
+    { name: 'config.json', type: 'application/json' },
+    { name: 'deploy.yaml', type: 'application/yaml' },
+    { name: 'main.go', type: '' },
+    { name: 'app.ts', type: 'video/mp2t' },
+    { name: 'script.py', type: 'application/octet-stream' },
+    { name: 'server.log', type: 'text/plain' },
+    { name: 'rows.csv', type: 'text/csv' },
+    { name: 'Dockerfile', type: '' },
+    { name: '.gitignore', type: '' },
+  ]) {
+    assert.equal(attachments.assistantAttachmentIsText(file), true, `${file.name} should be text`)
+    assert.equal(attachments.assistantAttachmentKind(file), 'text', `${file.name} kind should be text`)
+  }
+
+  for (const opaque of [
+    { name: 'report.pdf', type: 'application/pdf' },
+    { name: 'archive.zip', type: 'application/zip' },
+  ]) {
+    assert.equal(attachments.assistantAttachmentIsText(opaque), false, `${opaque.name} should stay opaque`)
+    assert.equal(attachments.assistantAttachmentKind(opaque), 'file', `${opaque.name} kind should be file`)
+  }
+
+  assert.equal(attachments.assistantAttachmentContentTypeKind('application/json', 10 << 20), 'text')
+  assert.equal(attachments.assistantAttachmentContentTypeKind('application/json', (10 << 20) + 1), 'file')
+  assert.equal(attachments.assistantAttachmentContentTypeKind('application/pdf', 1024), 'file')
+  assert.equal(attachments.assistantAttachmentContentTypeKind('text/csv', 512), 'text')
+
+  assert.equal(attachments.assistantAttachmentValidationError({ name: 'big.log', type: 'text/plain', size: 2 << 20 }), null)
+  assert.match(
+    attachments.assistantAttachmentValidationError({ name: 'huge.log', type: 'text/plain', size: 11 << 20 }),
+    /10 MiB/,
+  )
+})

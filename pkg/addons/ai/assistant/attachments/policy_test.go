@@ -1,0 +1,170 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package attachments
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+)
+
+func TestTextPolicyConstantsAndClassification(t *testing.T) {
+	if MaxTextBytes != 10<<20 {
+		t.Fatalf("MaxTextBytes = %d, want %d", MaxTextBytes, 10<<20)
+	}
+	if InlineTextMaxBytes != 32<<10 {
+		t.Fatalf("InlineTextMaxBytes = %d, want %d", InlineTextMaxBytes, 32<<10)
+	}
+	if ReadTextMaxBytes != 64<<10 {
+		t.Fatalf("ReadTextMaxBytes = %d, want %d", ReadTextMaxBytes, 64<<10)
+	}
+
+	if got := KindFor("application/json", 10<<20); got != KindText {
+		t.Errorf("10 MiB JSON KindFor = %q, want %q", got, KindText)
+	}
+	if got := KindFor("application/json", (10<<20)+1); got != KindFile {
+		t.Errorf(">10 MiB JSON KindFor = %q, want %q", got, KindFile)
+	}
+	for _, ct := range []string{"text/plain", "text/markdown", "text/csv", "application/json", "application/yaml", "application/toml", "application/sql", "application/x-sh", "application/typescript"} {
+		if got := Kind(ct); got != KindText {
+			t.Errorf("Kind(%q) = %q, want %q", ct, got, KindText)
+		}
+	}
+	for _, ct := range []string{"application/pdf", "application/zip", "application/octet-stream"} {
+		if got := Kind(ct); got != KindFile {
+			t.Errorf("Kind(%q) = %q, want %q", ct, got, KindFile)
+		}
+	}
+}
+
+func TestDetectContentTypeExpandedText(t *testing.T) {
+	cases := []struct {
+		name     string
+		filename string
+		declared string
+		data     []byte
+		want     string
+	}{
+		{"json", "config.json", "", []byte(`{"ok":true}`), "application/json"},
+		{"yaml", "deploy.yaml", "", []byte("kind: Pod\n"), "application/yaml"},
+		{"go", "main.go", "", []byte("package main\nfunc main() {}\n"), "text/plain"},
+		{"python", "script.py", "", []byte("print('hi')\n"), "text/plain"},
+		{"log", "server.log", "", []byte("INFO started\n"), "text/plain"},
+		{"csv", "rows.csv", "", []byte("a,b\n1,2\n"), "text/csv"},
+		{"diff", "fix.diff", "", []byte("--- a\n+++ b\n"), "text/plain"},
+		{"shell", "run.sh", "", []byte("#!/bin/sh\necho ok\n"), "text/plain"},
+		{"dockerfile", "Dockerfile", "", []byte("FROM alpine:3.20\n"), "text/plain"},
+		{"makefile", "Makefile", "", []byte("all:\n\techo hi\n"), "text/plain"},
+		{"gitignore", ".gitignore", "", []byte("node_modules/\n"), "text/plain"},
+		{"ts-mp2t-utf8", "app.ts", "video/mp2t", []byte("export const x: number = 1\n"), "text/typescript"},
+		{"ts-mp2t-binary", "stream.ts", "video/mp2t", []byte{0x47, 0xff, 0x00, 0xfe}, "video/mp2t"},
+		{"unsupported-text-ext", "report.bin", "text/plain", []byte("plain"), "application/octet-stream"},
+		{"zip-stays-opaque", "archive.zip", "application/zip", []byte("PK\x03\x04"), "application/zip"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DetectContentType(tc.filename, tc.declared, tc.data); got != tc.want {
+				t.Errorf("DetectContentType(%q, %q) = %q, want %q", tc.filename, tc.declared, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateContentExpandedText(t *testing.T) {
+	if err := ValidateContent("config.json", "application/json", []byte(`{"a":1}`)); err != nil {
+		t.Errorf("valid json rejected: %v", err)
+	}
+	if err := ValidateContent("main.go", "text/plain", []byte("package main\n")); err != nil {
+		t.Errorf("valid go rejected: %v", err)
+	}
+	if err := ValidateContent("Dockerfile", "text/plain", []byte("FROM scratch\n")); err != nil {
+		t.Errorf("valid Dockerfile rejected: %v", err)
+	}
+	// Invalid UTF-8 rejected for text attachments.
+	if err := ValidateContent("bad.json", "application/json", []byte{0xff, 0xfe, 0xfd}); err == nil {
+		t.Error("invalid UTF-8 json was accepted")
+	}
+	// Unsupported filename labelled text/plain rejected.
+	if err := ValidateContent("program.exe", "text/plain", []byte("MZ")); err == nil {
+		t.Error("unsupported filename labelled text/plain was accepted")
+	}
+	// Path traversal remains rejected.
+	if err := ValidateContent("../secret.env", "text/plain", []byte("A=1")); err == nil {
+		t.Error("path traversal filename was accepted")
+	}
+	// Up to 10 MiB valid UTF-8 text passes as KindText.
+	twoMiB := bytes.Repeat([]byte("a"), 2<<20)
+	if err := ValidateContent("big.log", "text/plain", twoMiB); err != nil {
+		t.Errorf("2 MiB log rejected: %v", err)
+	}
+}
+
+func TestLargeSourceAndConfigTextUseReadTool(t *testing.T) {
+	ctx := context.Background()
+	s, turns := newService(t)
+	twoMiB := []byte(strings.Repeat("line=ok\n", 262144)) // 2 MiB
+	a, _, err := s.Upload(ctx, scope, "alice", Upload{Filename: "server.log", Data: twoMiB})
+	if err != nil {
+		t.Fatalf("upload 2 MiB log: %v", err)
+	}
+	if a.MediaType != "text/plain" {
+		t.Fatalf("mediaType = %q, want text/plain", a.MediaType)
+	}
+	cfg, _, err := s.Upload(ctx, scope, "alice", Upload{Filename: "config.json", Data: []byte(`{"env":"prod"}`)})
+	if err != nil {
+		t.Fatalf("upload config.json: %v", err)
+	}
+	if cfg.MediaType != "application/json" {
+		t.Fatalf("config mediaType = %q, want application/json", cfg.MediaType)
+	}
+
+	h, err := s.Hydrate(scope, "alice")(ctx, []string{a.ID, cfg.ID})
+	if err != nil {
+		t.Fatalf("hydrate: %v", err)
+	}
+	if !strings.Contains(h.Text, `{"env":"prod"}`) {
+		t.Errorf("small json was not inlined:\n%s", h.Text)
+	}
+	if !strings.Contains(h.Text, ReadToolName) || !strings.Contains(h.Text, "server.log") {
+		t.Errorf("2 MiB log did not instruct lazy read via %s:\n%s", ReadToolName, h.Text)
+	}
+
+	session, _ := turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+	turn, _, _ := turns.CreateTurn(ctx, assistant.Turn{Cluster: scope.Cluster, SessionID: session.ID, Actor: "alice", Status: assistant.TurnQueued})
+	if _, err := turns.BindAttachment(ctx, scope, a.ID, session.ID, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	info := tools.TurnInfo{Scope: scope, SessionID: session.ID, TurnID: turn.ID, Actor: "alice"}
+	set, _ := s.ReadTool().Open(ctx, info)
+	out, err := set.Tools[0].Exec(ctx, json.RawMessage(`{"attachmentID":"`+a.ID+`","offset":0,"limit":16}`))
+	if err != nil {
+		t.Fatalf("read tool: %v", err)
+	}
+	var got struct {
+		Content   string `json:"content"`
+		Truncated bool   `json:"truncated"`
+	}
+	_ = json.Unmarshal([]byte(out), &got)
+	if got.Content != "line=ok\nline=ok\n" || !got.Truncated {
+		t.Errorf("unexpected read tool result: %+v", got)
+	}
+}

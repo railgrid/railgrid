@@ -8,10 +8,12 @@ const props = withDefaults(defineProps<{
   label: string
   status: AssistantAttachmentStatus
   error?: string
+  errorId?: string
   retryable?: boolean
   retryAction?: 'upload' | 'delete'
 }>(), {
   error: '',
+  errorId: '',
   retryable: false,
   retryAction: undefined,
 })
@@ -21,7 +23,6 @@ const emit = defineEmits<{
   retry: []
 }>()
 
-const errorID = crypto.randomUUID()
 const previewURL = ref('')
 let previewFile: File | null = null
 
@@ -42,8 +43,8 @@ function syncPreview(file: File) {
 }
 
 function statusLabel(): string {
-  if (props.status === 'uploading') return 'Uploading'
-  if (props.status === 'deleting') return 'Removing'
+  if (props.status === 'uploading') return 'Uploading…'
+  if (props.status === 'deleting') return 'Removing…'
   if (props.status === 'error') return props.retryAction === 'delete' ? 'Removal failed' : props.retryAction === 'upload' ? 'Upload failed' : 'Cannot attach'
   return ''
 }
@@ -54,47 +55,52 @@ onBeforeUnmount(revokePreview)
 </script>
 
 <template>
-  <div class="k-agentkit-attachment-draft" role="group" :aria-label="statusLabel() ? `${label}, ${statusLabel()}` : label" :aria-describedby="status === 'error' && error ? errorID : undefined">
-    <div
-      class="k-agentkit-attachment-preview"
-      :class="status === 'error' ? 'k-agentkit-attachment-preview--error' : status === 'ready' ? 'k-agentkit-attachment-preview--ready' : ''"
-      :title="error || label"
-    >
+  <div
+    class="k-agentkit-attachment-preview"
+    :class="status === 'error' ? 'k-agentkit-attachment-preview--error' : undefined"
+    role="group"
+    :aria-label="statusLabel() ? `${label}, ${statusLabel()}` : label"
+    :aria-describedby="status === 'error' && error && errorId ? errorId : undefined"
+    :title="error || label"
+  >
+    <div class="k-agentkit-attachment-preview__frame">
       <img v-if="previewURL" :src="previewURL" :alt="label" class="k-agentkit-attachment-preview__image" />
       <div v-else class="k-agentkit-attachment-preview__placeholder" aria-hidden="true">
-        <Image class="k-agentkit-attachment-preview__placeholder-icon" :stroke-width="1.5" />
+        <Image class="k-agentkit-attachment-preview__placeholder-icon" :stroke-width="1.6" />
       </div>
-      <div v-if="status !== 'staged' && status !== 'ready'" class="k-agentkit-attachment-preview__overlay" aria-hidden="true" />
+      <div
+        v-if="status === 'uploading' || status === 'deleting' || status === 'error'"
+        class="k-agentkit-attachment-preview__overlay"
+        :class="{ 'k-agentkit-attachment-preview__overlay--error': status === 'error' }"
+        aria-hidden="true"
+      />
       <Loader2
         v-if="status === 'uploading' || status === 'deleting'"
         class="k-agentkit-attachment-preview__spinner k-ai-spin"
-        :stroke-width="1.75"
+        :stroke-width="2"
         aria-hidden="true"
       />
-      <div v-if="statusLabel()" class="k-agentkit-attachment-preview__status" aria-live="polite">
-        <span>{{ statusLabel() }}</span>
-      </div>
       <button
         v-if="status === 'error' && retryable"
         type="button"
-        class="k-agentkit-attachment-preview__button k-agentkit-attachment-preview__retry k-agentkit-touch-target"
+        class="k-agentkit-attachment-preview__retry"
         :aria-label="retryAction === 'delete' ? `Retry attachment removal ${label}` : `Retry attachment upload ${label}`"
         :title="retryAction === 'delete' ? 'Retry removal' : 'Retry upload'"
-        @click="emit('retry')"
+        @click.stop="emit('retry')"
       >
-        <RotateCcw class="k-agentkit-attachment-preview__icon" :stroke-width="1.75" aria-hidden="true" />
+        <RotateCcw class="k-agentkit-attachment-preview__retry-icon" :stroke-width="2" aria-hidden="true" />
       </button>
-      <button
-        type="button"
-        class="k-agentkit-attachment-preview__button k-agentkit-attachment-preview__remove k-agentkit-touch-target"
-        :disabled="status === 'deleting'"
-        :aria-label="`Remove attachment ${label}`"
-        title="Remove attachment"
-        @click="emit('remove')"
-      >
-        <X class="k-agentkit-attachment-preview__icon" :stroke-width="1.75" aria-hidden="true" />
-      </button>
+      <span v-if="statusLabel()" class="k-ai-sr-only" aria-live="polite">{{ statusLabel() }}</span>
     </div>
-    <p v-if="status === 'error' && error" :id="errorID" class="k-agentkit-attachment-error" role="status">{{ error }}</p>
+    <button
+      type="button"
+      class="k-ai-attachment-dismiss"
+      :disabled="status === 'deleting'"
+      :aria-label="`Remove attachment ${label}`"
+      title="Remove attachment"
+      @click.stop="emit('remove')"
+    >
+      <X class="k-ai-attachment-dismiss__icon" :stroke-width="2" aria-hidden="true" />
+    </button>
   </div>
 </template>

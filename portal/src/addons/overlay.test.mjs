@@ -171,6 +171,31 @@ test('a handoff is taken once, by its own key, within its time', () => {
     model: 'claude-sonnet',
     reasoningEffortByModel: { 'claude-sonnet': 'max' },
   })
+
+  const validReceipt = {
+    id: 'att-1',
+    filename: 'spec.txt',
+    contentType: 'text/plain',
+    sizeBytes: 42,
+    sha256: 'b'.repeat(64),
+    createdAt: '2026-12-22T00:00:00Z',
+  }
+  const badReceipt = { id: 'att-bad', filename: 'x.txt', contentType: 'text/plain', sizeBytes: 0, sha256: 'not-hex', createdAt: '2026-12-22T00:00:00Z' }
+  handoff.offerChatHandoff(key, '', 1000, undefined, undefined, {
+    sessionID: ' chat-abc-123 ',
+    attachments: [validReceipt, validReceipt, badReceipt],
+  })
+  assert.deepEqual(handoff.takeChatHandoffPayload(key, 1000), {
+    text: '',
+    sessionID: 'chat-abc-123',
+    attachments: [validReceipt],
+  })
+
+  handoff.offerChatHandoff(key, '', 1000, undefined, undefined, {
+    sessionID: 'bad session!',
+    attachments: [badReceipt],
+  })
+  assert.equal(handoff.takeChatHandoffPayload(key, 1000), undefined)
 })
 
 test('a page asks for skills by tag, in the turn\'s data and not in the envelope', () => {

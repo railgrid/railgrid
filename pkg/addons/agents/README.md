@@ -586,8 +586,9 @@ arguments) in that turn.
 ## Attachments
 
 A file attached to a chat is uploaded with the `attachments` verb (25 MiB at
-most; a PNG, JPEG or WebP image up to 8 MiB, a `.txt`/`.md` text file up to
-1 MiB, any other file opaque) and kept as a draft for a day: a receipt in
+most; a PNG, JPEG or WebP image up to 8 MiB, a UTF-8 text, config, data, log,
+or source-code file up to 10 MiB, any other file opaque) and kept as a draft
+for a day: a receipt in
 the assistant store (`PutAttachment`) and the bytes in the blob store. A
 turn whose message names it (`turn`'s `attachments`) binds it to the
 session, which keeps it until the session is deleted; at most 8 per message.
