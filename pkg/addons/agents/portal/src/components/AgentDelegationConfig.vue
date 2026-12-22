@@ -9,6 +9,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { Check, ChevronRight } from 'lucide-vue-next'
 import { errorMessage, type ApiClient } from '../api'
 import { mutate } from '../mutate'
+import { pickFreshAgent } from '../resource-version'
 import type { AppStore } from '../store'
 import { condition, type Agent, type AgentSelfConfiguration, type SelfConfigApproval, type SelfConfigScope } from '../types'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
@@ -57,24 +58,6 @@ const localLimitsDirty = ref(false)
 let localHydrated = false
 let localHydratedVersion = ''
 let scopeGeneration = 0
-
-function pickFreshAgent(patched: Agent): Agent {
-  const stored = agent.value
-  if (!stored) return patched
-  const sGen = stored.metadata.generation
-  const pGen = patched.metadata.generation
-  if (typeof sGen === 'number' && typeof pGen === 'number' && sGen !== pGen) {
-    return pGen > sGen ? patched : stored
-  }
-  const sVer = stored.metadata.resourceVersion || ''
-  const pVer = patched.metadata.resourceVersion || ''
-  if (!sVer) return patched
-  if (!pVer) return stored
-  if (/^\d+$/.test(sVer) && /^\d+$/.test(pVer)) {
-    try { return BigInt(pVer) > BigInt(sVer) ? patched : stored } catch { /* fall through */ }
-  }
-  return pVer === sVer ? stored : patched
-}
 
 watch([() => props.store, () => props.name], () => {
   scopeGeneration += 1
@@ -163,7 +146,7 @@ async function save(region: Region, spec: Record<string, unknown>, label: string
       const unchanged = localMaxSpawnsPerRun.value === submitted.maxSpawnsPerRun
         && localMaxConcurrentSpawns.value === submitted.maxConcurrentSpawns
       if (unchanged) {
-        const latest = pickFreshAgent(result)
+        const latest = pickFreshAgent(agent.value, result)
         localMaxSpawnsPerRun.value = latest.spec.limits?.maxSpawnsPerRun ? String(latest.spec.limits.maxSpawnsPerRun) : ''
         localMaxConcurrentSpawns.value = latest.spec.limits?.maxConcurrentSpawns ? String(latest.spec.limits.maxConcurrentSpawns) : ''
         localLimitsDirty.value = false

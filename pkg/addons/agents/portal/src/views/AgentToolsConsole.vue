@@ -45,6 +45,7 @@ const {
 
 const searchQuery = ref('')
 const searchInput = ref<HTMLInputElement | null>(null)
+const chatApprovalInput = ref<HTMLInputElement | null>(null)
 const customPatternsOpen = ref(false)
 watch([() => props.store, () => props.name], () => {
   customPatternsOpen.value = false
@@ -52,6 +53,11 @@ watch([() => props.store, () => props.name], () => {
 watch(approvalsDirty, (dirty) => {
   if (dirty) customPatternsOpen.value = true
 }, { immediate: true })
+
+function openCustomPatterns(): void {
+  customPatternsOpen.value = true
+  void nextTick(() => chatApprovalInput.value?.focus())
+}
 
 const APPROVAL_OPTIONS: readonly { id: 'allow' | 'ask'; label: string }[] = [
   { id: 'allow', label: 'Allow' },
@@ -269,12 +275,16 @@ const toolRows = computed(() => filteredConnections.value.map(connection => ({ i
                   class="agents-approval-note"
                   title="Global * rule is set in Custom approval patterns"
                 >Ask (global *)</span>
+                <button
+                  v-else-if="toolApprovalState(agent, (row.connection as ToolConnection).metadata.name) === 'custom'"
+                  type="button"
+                  class="k-btn k-btn--ghost agents-approval-custom-btn"
+                  title="Managed by custom rules in Custom approval patterns"
+                  @click="openCustomPatterns"
+                >
+                  Custom rules
+                </button>
                 <template v-else>
-                  <span
-                    v-if="toolApprovalState(agent, (row.connection as ToolConnection).metadata.name) === 'custom'"
-                    class="k-badge k-badge--muted k-badge--label"
-                    title="Specific tool rules are set in Custom approval patterns"
-                  >Custom</span>
                   <div
                     class="agents-segmented agents-segmented--compact"
                     role="radiogroup"
@@ -332,7 +342,7 @@ const toolRows = computed(() => filteredConnections.value.map(connection => ({ i
             <div class="agents-grid2">
               <label>
                 <span :id="domID('agent-approval-chat-label')">In chat</span>
-                <input v-model="approvalDrafts.interactive" class="k-input mono" placeholder="github:*" :aria-labelledby="domID('agent-approval-chat-label')" />
+                <input ref="chatApprovalInput" v-model="approvalDrafts.interactive" class="k-input mono" placeholder="github:*" :aria-labelledby="domID('agent-approval-chat-label')" />
               </label>
               <label>
                 <span :id="domID('agent-approval-bg-label')">In background</span>

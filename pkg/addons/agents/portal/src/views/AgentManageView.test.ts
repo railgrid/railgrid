@@ -949,7 +949,48 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
 
     // Custom granular rule is reported as 'custom', not silently 'allow'.
     expect(cfg.toolApprovalState(target, 'github-prod')).toBe('custom')
-    expect(cfg.toolApprovalMode(target, 'github-prod')).toBe('allow')
+    expect(cfg.toolApprovalMode(target, 'github-prod')).toBe('custom')
+
+    // Prefix wildcards, bare tool names, and sanitized connection prefixes match Go's NeedsApproval.
+    const wildcardPrefix = makeAgent({
+      tools: {
+        interactive: { connections: [{ name: 'github-prod' }, { name: 'my.github' }], requireApproval: ['github-prod__*'] },
+        background: { connections: [], requireApproval: [] },
+      },
+    })
+    expect(cfg.toolApprovalState(wildcardPrefix, 'github-prod')).toBe('custom')
+    expect(cfg.toolApprovalMode(wildcardPrefix, 'github-prod')).toBe('custom')
+    cfg.setToolApprovalMode(wildcardPrefix, 'github-prod', 'allow')
+    expect(patchAgent).toHaveBeenCalledTimes(0)
+
+    const sanitizedAndBare = makeAgent({
+      tools: {
+        interactive: { connections: [{ name: 'github-prod' }, { name: 'my.github' }], requireApproval: ['my_github__*', 'my_github__merge_pr', 'github-prod__merge_pr', 'slack__post_message', 'run_command'] },
+        background: { connections: [], requireApproval: [] },
+      },
+    })
+    expect(cfg.toolApprovalState(sanitizedAndBare, 'my.github')).toBe('custom')
+    expect(cfg.toolApprovalMode(sanitizedAndBare, 'my.github')).toBe('custom')
+    expect(cfg.toolApprovalState(sanitizedAndBare, 'github-prod')).toBe('custom')
+    expect(cfg.toolApprovalMode(sanitizedAndBare, 'github-prod')).toBe('custom')
+
+    const unrelatedOnly = makeAgent({
+      tools: {
+        interactive: { connections: [{ name: 'github-prod' }], requireApproval: ['slack__post_message', 'run_command'] },
+        background: { connections: [], requireApproval: [] },
+      },
+    })
+    expect(cfg.toolApprovalState(unrelatedOnly, 'github-prod')).toBe('allow')
+    expect(cfg.toolApprovalMode(unrelatedOnly, 'github-prod')).toBe('allow')
+
+    const broadGlob = makeAgent({
+      tools: {
+        interactive: { connections: [{ name: 'github-prod' }], requireApproval: ['git*'] },
+        background: { connections: [], requireApproval: [] },
+      },
+    })
+    expect(cfg.toolApprovalState(broadGlob, 'github-prod')).toBe('custom')
+    expect(cfg.toolApprovalMode(broadGlob, 'github-prod')).toBe('custom')
 
     // Keep an unsaved background draft — toggling interactive approval must NOT clobber it.
     cfg.approvalDrafts.background = 'custom-bg:*'
@@ -974,6 +1015,7 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
       },
     })
     expect(cfg.toolApprovalState(globalAsk, 'github-prod')).toBe('global-ask')
+    expect(cfg.toolApprovalMode(globalAsk, 'github-prod')).toBe('ask')
     cfg.setToolApprovalMode(globalAsk, 'github-prod', 'allow')
     expect(patchAgent).toHaveBeenCalledTimes(1)
 

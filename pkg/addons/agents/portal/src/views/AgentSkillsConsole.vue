@@ -13,6 +13,7 @@ import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, followAddonLink, type ApiClient } from '../api'
 import ConfigSaveFeedback, { type ConfigSaveStatus } from '../components/ConfigSaveFeedback.vue'
 import { mutate } from '../mutate'
+import { isNewerResourceVersion } from '../resource-version'
 import type { AppStore } from '../store'
 import type { AgentSkill, AgentSkillCatalog, AgentSkillDetail } from '../types'
 import { useAuthorityGuard, useStoreRevision } from '../vue/runtime'
@@ -128,15 +129,6 @@ async function load(): Promise<void> {
   }
 }
 
-function isNewerVersion(candidate: string, current: string): boolean {
-  if (!candidate) return false
-  if (!current) return true
-  if (/^\d+$/.test(candidate) && /^\d+$/.test(current)) {
-    try { return BigInt(candidate) > BigInt(current) } catch { /* fall through */ }
-  }
-  return candidate !== current
-}
-
 async function drainQueue(): Promise<void> {
   if (drainingQueue) return
   drainingQueue = true
@@ -159,7 +151,7 @@ async function drainQueue(): Promise<void> {
       }
       const operationSerial = ++mutationSerial
       const storeVersion = current.metadata.resourceVersion || ''
-      const baseSkills: string[] = carriedSkills && !isNewerVersion(storeVersion, carriedVersion)
+      const baseSkills: string[] = carriedSkills && !isNewerResourceVersion(storeVersion, carriedVersion)
         ? carriedSkills
         : (current.spec.skills || []).map(entry => entry.name)
       const names: string[] = baseSkills.filter((entry: string) => entry !== item.skillName)

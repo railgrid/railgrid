@@ -14,6 +14,7 @@ import { validateSpawnLimit } from '../components/delegation-config'
 import type { ConfigSaveStatus } from '../components/ConfigSaveFeedback.vue'
 import { MACOS_SERVER, edgeDetailPath, edgeKey, edgeKeyOf, edgeLabel, edgeRefOf } from '../edges'
 import { mutate } from '../mutate'
+import { pickFreshAgent } from '../resource-version'
 import type { AppStore } from '../store'
 import { condition, type Agent, type AgentChannelBinding, type Autonomy, type HarnessPermissionMode, type ToolConnection, type WorkspacePermissions } from '../types'
 import {
@@ -79,6 +80,32 @@ export interface ChannelRow extends AgentChannelBinding { key: number }
 
 export type SaveRegion = 'persona' | 'model' | 'policy' | 'backend' | 'tools' | 'channels' | 'identity'
 export type ToolApprovalState = 'allow' | 'ask' | 'global-ask' | 'custom'
+
+const UNSAFE_TOOL_SOURCE_RE = /[^A-Za-z0-9_-]+/g
+
+function sanitizeToolSource(name: string): string {
+  return name.replace(UNSAFE_TOOL_SOURCE_RE, '_')
+}
+
+function normalizeApprovalPattern(raw: string): string {
+  const p = raw.trim()
+  const colon = p.indexOf(':')
+  if (colon !== -1) {
+    return `${sanitizeToolSource(p.slice(0, colon))}__${p.slice(colon + 1)}`
+  }
+  return p
+}
+
+function approvalRuleMatchesConnection(raw: string, connectionName: string): boolean {
+  const p = normalizeApprovalPattern(raw)
+  if (!p || p === '*') return false
+  const prefix = `${sanitizeToolSource(connectionName)}__`
+  if (p.endsWith('*')) {
+    const stem = p.slice(0, -1)
+    return Boolean(stem) && (prefix.startsWith(stem) || stem.startsWith(prefix))
+  }
+  return p.startsWith(prefix)
+}
 
 export interface UseAgentConfigOptions {
   store: () => AppStore
@@ -515,28 +542,6 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     }
   }
 
-  function pickFreshAgent(patched: Agent): Agent {
-    const stored = agent.value
-    if (!stored) return patched
-    const sGen = stored.metadata.generation
-    const pGen = patched.metadata.generation
-    if (typeof sGen === 'number' && typeof pGen === 'number' && sGen !== pGen) {
-      return pGen > sGen ? patched : stored
-    }
-    const sVer = stored.metadata.resourceVersion || ''
-    const pVer = patched.metadata.resourceVersion || ''
-    if (!sVer) return patched
-    if (!pVer) return stored
-    if (/^\d+$/.test(sVer) && /^\d+$/.test(pVer)) {
-      try {
-        const sBig = BigInt(sVer)
-        const pBig = BigInt(pVer)
-        return pBig > sBig ? patched : stored
-      } catch { /* fall through */ }
-    }
-    return pVer === sVer ? stored : patched
-  }
-
   function syncCleanRegions(latest: Agent, force: { persona?: boolean; model?: boolean; policy?: boolean; delegationLimits?: boolean; backend?: boolean; channels?: boolean }): void {
     hydrate(latest, {
       persona: Boolean(force.persona || (!personaDirtyAtEdit.value && !inFlightRegions.has('persona'))),
@@ -558,7 +563,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     }, 'persona', (patched) => {
       const clean = same(draftPersona.value, submitted)
       if (clean) {
-        const latest = pickFreshAgent(patched)
+        const latest = pickFreshAgent(agent.value, patched)
         syncCleanRegions(latest, { persona: true })
       }
       personaDirtyAtEdit.value = clean ? false : personaDirty.value
@@ -585,7 +590,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     }, 'model', (patched) => {
       const clean = same(draftModel.value, submitted)
       if (clean) {
-        const latest = pickFreshAgent(patched)
+        const latest = pickFreshAgent(agent.value, patched)
         syncCleanRegions(latest, { model: true })
       }
       modelDirtyAtEdit.value = clean ? false : modelDirty.value
@@ -641,7 +646,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     }, 'autonomy, memory and limits', (patched) => {
       const clean = same(draftPolicy.value, submitted)
       if (clean) {
-        const latest = pickFreshAgent(patched)
+        const latest = pickFreshAgent(agent.value, patched)
         syncCleanRegions(latest, { policy: true })
       }
       policyDirtyAtEdit.value = clean ? false : policyDirty.value
@@ -670,7 +675,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       }, 'the backend', (patched) => {
         const clean = same(draftBackend.value, submitted)
         if (clean) {
-          const latest = pickFreshAgent(patched)
+          const latest = pickFreshAgent(agent.value, patched)
           syncCleanRegions(latest, { backend: true })
         }
         backendDirtyAtEdit.value = clean ? false : backendDirty.value
@@ -700,7 +705,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     }, 'the backend', (patched) => {
       const clean = same(draftBackend.value, submitted)
       if (clean) {
-        const latest = pickFreshAgent(patched)
+        const latest = pickFreshAgent(agent.value, patched)
         syncCleanRegions(latest, { backend: true })
       }
       backendDirtyAtEdit.value = clean ? false : backendDirty.value
@@ -794,12 +799,14 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     const rules = (a.spec.tools?.interactive?.requireApproval || []).map(rule => rule.trim()).filter(Boolean)
     if (rules.includes('*')) return 'global-ask'
     if (rules.includes(`${name}:*`)) return 'ask'
-    if (rules.some(rule => rule.startsWith(`${name}:`))) return 'custom'
+    if (rules.some(rule => approvalRuleMatchesConnection(rule, name))) return 'custom'
     return 'allow'
   }
-  function toolApprovalMode(a: Agent, name: string): 'allow' | 'ask' {
+  function toolApprovalMode(a: Agent, name: string): 'allow' | 'ask' | 'custom' {
     const state = toolApprovalState(a, name)
-    return (state === 'ask' || state === 'global-ask') ? 'ask' : 'allow'
+    if (state === 'ask' || state === 'global-ask') return 'ask'
+    if (state === 'custom') return 'custom'
+    return 'allow'
   }
   function setToolApprovalMode(a: Agent, name: string, mode: 'allow' | 'ask'): void {
     if (saveState.tools.status === 'pending' || !agent.value) return
@@ -817,7 +824,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       next,
       a.spec.tools?.background?.requireApproval || [],
       (patched) => {
-        const latest = pickFreshAgent(patched)
+        const latest = pickFreshAgent(agent.value, patched)
         const interactiveStillClean = JSON.stringify(patterns(approvalDrafts.interactive)) === JSON.stringify(existing)
         const backgroundStillClean = JSON.stringify(patterns(approvalDrafts.background)) === JSON.stringify(existingBg)
         if (interactiveStillClean) {
@@ -845,7 +852,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
         const clean = approvalDrafts.interactive === submitted.interactive
           && approvalDrafts.background === submitted.background
         if (clean) {
-          const latest = pickFreshAgent(patched)
+          const latest = pickFreshAgent(agent.value, patched)
           hydrateApprovals(latest)
           approvalsHydratedVersion = latest.metadata.resourceVersion || approvalsHydratedVersion
         }
@@ -895,7 +902,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     }, 'channels', (patched) => {
       const clean = same(draftChannels.value, submitted)
       if (clean) {
-        const latest = pickFreshAgent(patched)
+        const latest = pickFreshAgent(agent.value, patched)
         syncCleanRegions(latest, { channels: true })
       }
       channelsDirtyAtEdit.value = clean ? false : channelsDirty.value
@@ -1105,7 +1112,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
         },
       })
       if (!isCurrentScope(authority, name, gen) || !result) return false
-      const current = pickFreshAgent(result)
+      const current = pickFreshAgent(agent.value, result)
       const toHydrate: { persona?: boolean; model?: boolean; policy?: boolean; delegationLimits?: boolean; backend?: boolean; channels?: boolean } = {}
       const cleanPersona = savedPersona ? same(draftPersona.value, savedPersona) : false
       const cleanModel = savedModel ? same(draftModel.value, savedModel) : false

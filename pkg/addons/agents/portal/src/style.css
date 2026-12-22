@@ -7110,6 +7110,12 @@ railgrid-addon-agents .agents-approval-note {
   color: var(--color-text-secondary);
   white-space: nowrap;
 }
+railgrid-addon-agents .agents-approval-custom-btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
 railgrid-addon-agents .agents-inbound-line > .k-action-menu {
   margin-inline-start: auto;
 }
