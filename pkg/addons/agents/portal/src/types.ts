@@ -318,25 +318,10 @@ export type ModelProvider = KObject<ModelProviderSpec, { conditions?: Condition[
 
 // What the AI add-on's usage verb answers for a ModelProvider: one window per
 // limit the provider keeps on the credential.
-export interface ProviderUsageWindow {
-  name: string
-  unit: string
-  limit?: number
-  used?: number
-  remaining?: number
-  renewal: 'none' | 'fixed' | 'continuous' | (string & {})
-  periodSeconds?: number
-  resetTime?: string
-}
-
-export interface ProviderUsage {
-  supported: boolean
-  source?: string
-  message?: string
-  observedTime?: string
-  windows?: ProviderUsageWindow[]
-  expiresAt?: string
-}
+export type {
+  AIProviderUsage as ProviderUsage,
+  AIProviderUsageWindow as ProviderUsageWindow,
+} from '@portal/agentkit/providerUsage'
 
 export type ToolConnection = KObject<
   {

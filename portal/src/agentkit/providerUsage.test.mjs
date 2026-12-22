@@ -250,9 +250,36 @@ test('fetchClusterProviderUsage posts empty input and handles failures cleanly',
   assert.equal(failed, null)
 })
 
-test('AIAgentModelMenu and agent-ui.css expose minimal Usage flyout without internal dividers', async () => {
-  const [menuSource, cssSource] = await Promise.all([
+test('shared helper exports parseSupportedProviderUsage, resolveUsageWindowNumbers, and formatUsageDuration', () => {
+  assert.equal(providerUsage.formatUsageDuration(20_000), 'less than a minute')
+  assert.equal(providerUsage.formatUsageDuration(20_000, '<1m'), '<1m')
+  assert.equal(providerUsage.formatUsageDuration((3 * 60 + 12) * 60_000), '3h 12m')
+  assert.equal(providerUsage.formatUsageWait(20_000), '<1m')
+
+  assert.deepEqual(providerUsage.resolveUsageWindowNumbers({ name: 'allowance', unit: 'tokens', renewal: 'fixed', limit: 1000, remaining: 250 }), {
+    limit: 1000,
+    used: 750,
+    remaining: 250,
+    spent: false,
+  })
+  assert.deepEqual(providerUsage.resolveUsageWindowNumbers({ name: 'allowance', unit: 'tokens', renewal: 'fixed', limit: 1000, used: 1000 }), {
+    limit: 1000,
+    used: 1000,
+    remaining: 0,
+    spent: true,
+  })
+
+  assert.equal(providerUsage.parseSupportedProviderUsage(null), null)
+  assert.equal(providerUsage.parseSupportedProviderUsage({ supported: false, windows: [] }), null)
+  assert.equal(providerUsage.parseSupportedProviderUsage({ supported: true, windows: 'nope' }), null)
+  const parsed = providerUsage.parseSupportedProviderUsage({ supported: true, source: 'switchboard', windows: [] })
+  assert.deepEqual(parsed, { supported: true, source: 'switchboard', windows: [] })
+})
+
+test('AIAgentModelMenu delegates inline and desktop usage rendering to AIProviderUsageList without internal dividers', async () => {
+  const [menuSource, listSource, cssSource] = await Promise.all([
     readFile(path.join(here, 'AIAgentModelMenu.vue'), 'utf8'),
+    readFile(path.join(here, 'AIProviderUsageList.vue'), 'utf8'),
     readFile(path.join(here, 'agent-ui.css'), 'utf8'),
   ])
   assert.match(menuSource, /View Usage/)
@@ -262,6 +289,11 @@ test('AIAgentModelMenu and agent-ui.css expose minimal Usage flyout without inte
   assert.match(menuSource, /data-testid="agent-model-menu-inline-refresh-usage"/)
   assert.match(menuSource, /aria-haspopup="true"/)
   assert.match(menuSource, /emit\('refresh-usage'\)/)
+  assert.equal((menuSource.match(/<AIProviderUsageList\s+:groups="usageGroups"\s*\/>/g) ?? []).length, 2)
+  assert.match(listSource, /k-ai-model-menu__usage-group/)
+  assert.match(listSource, /k-ai-model-menu__usage-row/)
+  assert.match(listSource, /k-ai-model-menu__usage-ring/)
+  assert.doesNotMatch(listSource, /k-ai-model-menu__divider/)
   assert.match(cssSource, /\.k-ai-model-menu__usage-panel\s*\{/)
   assert.match(cssSource, /\.k-ai-model-menu__subhead-refresh\s*\{/)
   const usagePanelBlock = menuSource.match(/data-testid="agent-model-menu-usage-panel"[\s\S]*?<\/aside>/)?.[0] ?? ''

@@ -180,27 +180,10 @@ export interface ProbeResult {
 // allowance is left, one window per limit the provider keeps. supported false
 // is a provider that reports nothing; supported with no windows and a message
 // is one that should have answered and could not be asked.
-export interface ProviderUsageWindow {
-  name: 'allowance' | 'credits' | (string & {})
-  unit: 'tokens' | 'usd' | (string & {})
-  limit?: number
-  used?: number
-  remaining?: number
-  renewal: 'none' | 'fixed' | 'continuous' | (string & {})
-  periodSeconds?: number
-  // resetTime is the window's end when renewal is fixed, and when the
-  // allowance is full again when it is continuous.
-  resetTime?: string
-}
-
-export interface ProviderUsage {
-  supported: boolean
-  source: 'switchboard' | 'openrouter' | '' | (string & {})
-  message?: string
-  observedTime?: string
-  windows?: ProviderUsageWindow[]
-  expiresAt?: string
-}
+export type {
+  AIProviderUsage as ProviderUsage,
+  AIProviderUsageWindow as ProviderUsageWindow,
+} from '@portal/agentkit/providerUsage'
 
 export interface HarnessModelCatalogEntry {
   id: string

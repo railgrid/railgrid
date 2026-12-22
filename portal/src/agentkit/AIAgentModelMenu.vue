@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { ArrowLeft, Check, ChevronDown, ChevronRight, Gauge, Info, LoaderCircle, RefreshCw, SlidersHorizontal } from 'lucide-vue-next'
 import AIProviderBrandIcon from './AIProviderBrandIcon.vue'
+import AIProviderUsageList from './AIProviderUsageList.vue'
 import type { AIProviderBrand } from './modelBrand'
 import { reasoningEffortLabel, type EffortOption } from './modelReasoning'
 import {
@@ -11,7 +12,6 @@ import {
   type AIProviderUsageEntry,
 } from './providerUsage'
 import { ensureAgentUIStyles } from './styles'
-import { formatFullTimestamp } from '../portalkit/timestamp'
 import { useReactiveTimestampNow } from '../portalkit/timestampClock'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
 
@@ -103,14 +103,6 @@ const usageFlyoutStyle = ref<Record<string, string>>({})
 const desktopViewport = ref(false)
 let submenuCloseTimer: ReturnType<typeof setTimeout> | undefined
 let viewportQuery: MediaQueryList | null = null
-
-const USAGE_RING_RADIUS = 9
-const USAGE_RING_CIRCUMFERENCE = 2 * Math.PI * USAGE_RING_RADIUS
-
-function usageRingDashOffset(pct: number): string {
-  const clamped = Math.max(0, Math.min(100, pct))
-  return (USAGE_RING_CIRCUMFERENCE * (1 - clamped / 100)).toFixed(2)
-}
 
 const clock = useReactiveTimestampNow()
 const now = computed(() => Math.floor(clock.value / 30_000) * 30_000)
@@ -525,45 +517,7 @@ onBeforeUnmount(() => {
             </button>
           </header>
           <div class="k-ai-model-menu__usage-inline">
-            <div v-for="group in usageGroups" :key="group.provider" class="k-ai-model-menu__usage-group">
-              <div class="k-ai-model-menu__usage-group-title">{{ group.label }}</div>
-              <div v-for="win in group.windows" :key="win.key" class="k-ai-model-menu__usage-row">
-                <div class="k-ai-model-menu__usage-meta">
-                  <div class="k-ai-model-menu__usage-label">{{ win.label }}</div>
-                  <div
-                    v-if="win.resetText"
-                    class="k-ai-model-menu__usage-reset"
-                    :class="{ 'is-danger': win.tone === 'danger' }"
-                    :title="win.resetTime ? formatFullTimestamp(win.resetTime) : undefined"
-                  >
-                    {{ win.resetText }}
-                  </div>
-                </div>
-                <div class="k-ai-model-menu__usage-right">
-                  <span class="k-ai-model-menu__usage-pct" :class="`is-${win.tone}`">{{ win.percentText }}</span>
-                  <svg
-                    v-if="win.remainingPercent !== null"
-                    class="k-ai-model-menu__usage-ring"
-                    viewBox="0 0 20 20"
-                    aria-hidden="true"
-                  >
-                    <circle class="k-ai-model-menu__usage-ring-track" cx="10" cy="10" :r="USAGE_RING_RADIUS" fill="none" stroke-width="2" />
-                    <circle
-                      class="k-ai-model-menu__usage-ring-arc"
-                      :class="`is-${win.tone}`"
-                      cx="10"
-                      cy="10"
-                      :r="USAGE_RING_RADIUS"
-                      fill="none"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      :stroke-dasharray="USAGE_RING_CIRCUMFERENCE.toFixed(2)"
-                      :stroke-dashoffset="usageRingDashOffset(win.remainingPercent)"
-                    />
-                  </svg>
-                </div>
-              </div>
-            </div>
+            <AIProviderUsageList :groups="usageGroups" />
           </div>
         </template>
 
@@ -781,45 +735,7 @@ onBeforeUnmount(() => {
         @mouseleave="scheduleSubmenuClose"
       >
         <div class="k-ai-model-menu__usage-title">Usage</div>
-        <div v-for="group in usageGroups" :key="group.provider" class="k-ai-model-menu__usage-group">
-          <div class="k-ai-model-menu__usage-group-title">{{ group.label }}</div>
-          <div v-for="win in group.windows" :key="win.key" class="k-ai-model-menu__usage-row">
-            <div class="k-ai-model-menu__usage-meta">
-              <div class="k-ai-model-menu__usage-label">{{ win.label }}</div>
-              <div
-                v-if="win.resetText"
-                class="k-ai-model-menu__usage-reset"
-                :class="{ 'is-danger': win.tone === 'danger' }"
-                :title="win.resetTime ? formatFullTimestamp(win.resetTime) : undefined"
-              >
-                {{ win.resetText }}
-              </div>
-            </div>
-            <div class="k-ai-model-menu__usage-right">
-              <span class="k-ai-model-menu__usage-pct" :class="`is-${win.tone}`">{{ win.percentText }}</span>
-              <svg
-                v-if="win.remainingPercent !== null"
-                class="k-ai-model-menu__usage-ring"
-                viewBox="0 0 20 20"
-                aria-hidden="true"
-              >
-                <circle class="k-ai-model-menu__usage-ring-track" cx="10" cy="10" :r="USAGE_RING_RADIUS" fill="none" stroke-width="2" />
-                <circle
-                  class="k-ai-model-menu__usage-ring-arc"
-                  :class="`is-${win.tone}`"
-                  cx="10"
-                  cy="10"
-                  :r="USAGE_RING_RADIUS"
-                  fill="none"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  :stroke-dasharray="USAGE_RING_CIRCUMFERENCE.toFixed(2)"
-                  :stroke-dashoffset="usageRingDashOffset(win.remainingPercent)"
-                />
-              </svg>
-            </div>
-          </div>
-        </div>
+        <AIProviderUsageList :groups="usageGroups" />
       </aside>
     </Teleport>
   </div>

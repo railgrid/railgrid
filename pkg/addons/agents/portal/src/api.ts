@@ -24,6 +24,7 @@ import {
 } from '@portal/portalkit/agentIdentity'
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
+import { parseSupportedProviderUsage } from '@portal/agentkit/providerUsage'
 import type { AgentTemplate } from './agent-template'
 import type {
   Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, FolderBranchesResponse, FolderBrowseResponse, FolderWorktreesResponse, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
@@ -347,10 +348,8 @@ export class ApiClient {
   // nothing is null, and the chat shows nothing.
   providerUsage = async (name: string): Promise<ProviderUsage | null> => {
     try {
-      const out = await this.verb<{ result?: ProviderUsage }>('modelproviders', name, 'usage', { body: { input: {} } })
-      const result = out.result
-      if (!result || typeof result !== 'object' || result.supported !== true || !Array.isArray(result.windows)) return null
-      return result
+      const out = await this.verb<{ result?: unknown }>('modelproviders', name, 'usage', { body: { input: {} } })
+      return parseSupportedProviderUsage(out.result)
     } catch {
       return null
     }

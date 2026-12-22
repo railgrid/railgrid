@@ -4,7 +4,22 @@
 // what they look like: Switchboard's tokens are weighted quota units. Nothing
 // here reads a clock or a locale, so the same answer always reads the same.
 
+import {
+  formatUsageAmount,
+  formatUsageCount,
+  formatUsageDuration,
+  mayReportProviderUsage,
+  parseUsageInstant,
+  resolveUsageWindowNumbers,
+  usageQuantity,
+} from '@portal/agentkit/providerUsage'
 import type { ProviderUsage, ProviderUsageWindow } from './types'
+
+export {
+  formatUsageAmount as formatAmount,
+  formatUsageCount as formatCount,
+  mayReportProviderUsage as mayReportUsage,
+}
 
 export type UsageTone = 'neutral' | 'warning' | 'danger'
 
@@ -49,65 +64,13 @@ export interface UsageSummary {
   tone: UsageTone
 }
 
-/**
- * mayReportUsage is whether a provider of this type can report usage at all.
- * Today only an OpenAI-compatible endpoint can (Switchboard, OpenRouter); the
- * others would only ever answer "unsupported", so they are not asked.
- */
-export function mayReportUsage(type: string | undefined): boolean {
-  return type === 'openai-compatible'
-}
-
-function quantity(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
-}
-
-function instant(value: string | undefined): number | undefined {
-  if (!value) return undefined
-  const ms = Date.parse(value)
-  return Number.isFinite(ms) ? ms : undefined
-}
-
-function trimZeros(text: string): string {
-  return text.includes('.') ? text.replace(/\.?0+$/, '') : text
-}
-
-/** formatCount is a count in at most three significant digits: 950, 1.2K, 380K, 1.25M. */
-export function formatCount(value: number): string {
-  const units = ['', 'K', 'M', 'B', 'T']
-  let scaled = Math.abs(value)
-  let unit = 0
-  const round = (n: number) => Number(n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0))
-  while (unit < units.length - 1 && round(scaled) >= 1000) {
-    scaled /= 1000
-    unit++
-  }
-  const text = unit === 0 ? String(Math.round(scaled)) : trimZeros(scaled.toFixed(scaled < 10 ? 2 : scaled < 100 ? 1 : 0))
-  return `${value < 0 ? '-' : ''}${text}${units[unit]}`
-}
-
-/** formatAmount is a quantity in its unit, without the unit's word: "380K", "$3.20". */
-export function formatAmount(value: number, unit: string): string {
-  if (unit !== 'usd') return formatCount(value)
-  if (value >= 100_000) return `$${formatCount(value)}`
-  const [whole, cents] = value.toFixed(2).split('.')
-  return `$${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${cents}`
-}
-
 function unitWord(unit: string): string {
   return unit === 'usd' || !unit ? '' : ` ${unit}`
 }
 
 /** formatDuration is a span in at most two units: "3h 12m", "2d 4h", "40m". */
 export function formatDuration(ms: number): string {
-  const minutes = Math.floor(ms / 60_000)
-  if (minutes < 1) return 'less than a minute'
-  const days = Math.floor(minutes / 1440)
-  const hours = Math.floor((minutes % 1440) / 60)
-  const rest = minutes % 60
-  if (days > 0) return hours ? `${days}d ${hours}h` : `${days}d`
-  if (hours > 0) return rest ? `${hours}h ${rest}m` : `${hours}h`
-  return `${rest}m`
+  return formatUsageDuration(ms, 'less than a minute')
 }
 
 /** formatShortDuration is the span's largest unit alone: "3h", "40m", "<1m". */
@@ -131,13 +94,7 @@ function windowLabel(name: string): string {
  */
 export function presentUsageWindow(window: ProviderUsageWindow, nowMs: number): UsageWindowView {
   const unit = window.unit || ''
-  const limit = quantity(window.limit)
-  let used = quantity(window.used)
-  let remaining = quantity(window.remaining)
-  if (used === undefined && limit !== undefined && remaining !== undefined) used = Math.max(0, limit - remaining)
-  if (remaining === undefined && limit !== undefined && used !== undefined) remaining = Math.max(0, limit - used)
-
-  const spent = remaining === 0 || (limit !== undefined && used !== undefined && used >= limit)
+  const { limit, used, remaining, spent } = resolveUsageWindowNumbers(window)
   const ratio = limit !== undefined && used !== undefined ? (limit > 0 ? Math.min(1, used / limit) : 1) : null
   // 100% is said only of an allowance that is spent, and 0% only of one
   // nothing was taken from.
@@ -151,20 +108,20 @@ export function presentUsageWindow(window: ProviderUsageWindow, nowMs: number): 
   if (percent !== null && limit !== undefined && used !== undefined) {
     figure = underOne ? '<1%' : `${percent}%`
     headline = underOne ? 'Less than 1% used' : `${percent}% used`
-    detail = `${formatAmount(used, unit)} of ${formatAmount(limit, unit)}${unitWord(unit)}`
+    detail = `${formatUsageAmount(used, unit)} of ${formatUsageAmount(limit, unit)}${unitWord(unit)}`
   } else if (used !== undefined) {
-    figure = `${formatAmount(used, unit)} used`
-    headline = `${formatAmount(used, unit)}${unitWord(unit)} used`
+    figure = `${formatUsageAmount(used, unit)} used`
+    headline = `${formatUsageAmount(used, unit)}${unitWord(unit)} used`
   } else if (remaining !== undefined) {
-    figure = `${formatAmount(remaining, unit)} left`
-    headline = `${formatAmount(remaining, unit)}${unitWord(unit)} left`
+    figure = `${formatUsageAmount(remaining, unit)} left`
+    headline = `${formatUsageAmount(remaining, unit)}${unitWord(unit)} left`
   }
 
   const label = windowLabel(window.name || '')
-  const resetMs = instant(window.resetTime)
+  const resetMs = parseUsageInstant(window.resetTime)
   const wait = resetMs !== undefined && resetMs > nowMs ? resetMs - nowMs : null
   const passed = resetMs !== undefined && wait === null
-  const period = quantity(window.periodSeconds)
+  const period = usageQuantity(window.periodSeconds)
   const every = period ? `every ${formatDuration(period * 1000)}` : ''
 
   let renewal = ''
@@ -203,7 +160,7 @@ export function presentUsageWindow(window: ProviderUsageWindow, nowMs: number): 
 
 /** presentExpiry is when the key itself stops working: "Key expires in 3d 4h". */
 export function presentExpiry(expiresAt: string | undefined, nowMs: number): UsageExpiry | null {
-  const ms = instant(expiresAt)
+  const ms = parseUsageInstant(expiresAt)
   if (ms === undefined || !expiresAt) return null
   if (ms <= nowMs) return { text: 'Key expired', expired: true, time: expiresAt }
   return { text: `Key expires in ${formatDuration(ms - nowMs)}`, expired: false, time: expiresAt }

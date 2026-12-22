@@ -6,8 +6,8 @@
 // load it directly.
 
 export interface AIProviderUsageWindow {
-  name: string
-  unit: string
+  name: 'allowance' | 'credits' | (string & {})
+  unit: 'tokens' | 'usd' | (string & {})
   limit?: number
   used?: number
   remaining?: number
@@ -18,7 +18,7 @@ export interface AIProviderUsageWindow {
 
 export interface AIProviderUsage {
   supported: boolean
-  source?: string
+  source?: 'switchboard' | 'openrouter' | '' | (string & {})
   message?: string
   observedTime?: string
   windows?: AIProviderUsageWindow[]
@@ -29,6 +29,13 @@ export interface AIProviderUsageEntry {
   provider: string
   label?: string
   usage: AIProviderUsage
+}
+
+export interface AIResolvedUsageWindowNumbers {
+  limit?: number
+  used?: number
+  remaining?: number
+  spent: boolean
 }
 
 export type AIUsageTone = 'healthy' | 'warning' | 'danger'
@@ -68,11 +75,13 @@ export function mayReportProviderUsage(providerType: string | undefined): boolea
   return providerType === 'openai-compatible'
 }
 
-function finiteNonNegative(value: unknown): number | undefined {
+/** usageQuantity returns value when it is a finite non-negative number. */
+export function usageQuantity(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
-function parseInstant(value: string | undefined): number | undefined {
+/** parseUsageInstant parses an RFC 3339 / ISO timestamp into epoch milliseconds. */
+export function parseUsageInstant(value: string | undefined): number | undefined {
   if (!value) return undefined
   const ms = Date.parse(value)
   return Number.isFinite(ms) ? ms : undefined
@@ -82,7 +91,8 @@ function trimZeros(text: string): string {
   return text.includes('.') ? text.replace(/\.?0+$/, '') : text
 }
 
-function formatCompactCount(value: number): string {
+/** formatUsageCount formats a count in at most three significant digits: 950, 1.2K, 380K, 1.25M. */
+export function formatUsageCount(value: number): string {
   const units = ['', 'K', 'M', 'B', 'T']
   let scaled = Math.abs(value)
   let unit = 0
@@ -95,17 +105,18 @@ function formatCompactCount(value: number): string {
   return `${value < 0 ? '-' : ''}${text}${units[unit]}`
 }
 
-function formatCompactAmount(value: number, unit: string): string {
-  if (unit !== 'usd') return formatCompactCount(value)
-  if (value >= 100_000) return `$${formatCompactCount(value)}`
+/** formatUsageAmount formats a quantity in its unit, without the unit word: "380K", "$3.20". */
+export function formatUsageAmount(value: number, unit: string): string {
+  if (unit !== 'usd') return formatUsageCount(value)
+  if (value >= 100_000) return `$${formatUsageCount(value)}`
   const [whole, cents] = value.toFixed(2).split('.')
   return `$${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${cents}`
 }
 
-/** formatUsageWait formats a duration span in at most two units: "11h 31m", "5d 4h", "40m", "<1m". */
-export function formatUsageWait(ms: number): string {
+/** formatUsageDuration formats a duration span in at most two units: "3h 12m", "2d 4h", "40m". */
+export function formatUsageDuration(ms: number, underOneMinute = 'less than a minute'): string {
   const minutes = Math.floor(ms / 60_000)
-  if (minutes < 1) return '<1m'
+  if (minutes < 1) return underOneMinute
   const days = Math.floor(minutes / 1440)
   const hours = Math.floor((minutes % 1440) / 60)
   const rest = minutes % 60
@@ -114,10 +125,34 @@ export function formatUsageWait(ms: number): string {
   return `${rest}m`
 }
 
+/** formatUsageWait formats a compact wait span: "11h 31m", "5d 4h", "40m", "<1m". */
+export function formatUsageWait(ms: number): string {
+  return formatUsageDuration(ms, '<1m')
+}
+
+/** resolveUsageWindowNumbers normalizes a window's numeric fields and derives any missing one. */
+export function resolveUsageWindowNumbers(window: AIProviderUsageWindow): AIResolvedUsageWindowNumbers {
+  const limit = usageQuantity(window.limit)
+  let used = usageQuantity(window.used)
+  let remaining = usageQuantity(window.remaining)
+  if (used === undefined && limit !== undefined && remaining !== undefined) used = Math.max(0, limit - remaining)
+  if (remaining === undefined && limit !== undefined && used !== undefined) remaining = Math.max(0, limit - used)
+  const spent = remaining === 0 || (limit !== undefined && used !== undefined && used >= limit)
+  return { limit, used, remaining, spent }
+}
+
+/** parseSupportedProviderUsage validates a usage verb result payload. */
+export function parseSupportedProviderUsage(raw: unknown): AIProviderUsage | null {
+  if (!raw || typeof raw !== 'object') return null
+  const result = raw as AIProviderUsage
+  if (result.supported !== true || !Array.isArray(result.windows)) return null
+  return result
+}
+
 /** usageWindowLabel turns a window name/period into a short display label. */
 export function usageWindowLabel(window: AIProviderUsageWindow): string {
   const name = (window.name || '').trim().toLowerCase()
-  const period = finiteNonNegative(window.periodSeconds)
+  const period = usageQuantity(window.periodSeconds)
   if ((!name || name === 'allowance') && period && period > 0) {
     if (period === 604_800) return 'Weekly limit'
     if (period === 2_592_000) return 'Monthly limit'
@@ -137,15 +172,9 @@ export function presentUsageWindow(
   index = 0,
 ): AIUsageWindowDisplay | null {
   const unit = window.unit || ''
-  const limit = finiteNonNegative(window.limit)
-  let used = finiteNonNegative(window.used)
-  let remaining = finiteNonNegative(window.remaining)
-  if (used === undefined && limit !== undefined && remaining !== undefined) used = Math.max(0, limit - remaining)
-  if (remaining === undefined && limit !== undefined && used !== undefined) remaining = Math.max(0, limit - used)
+  const { limit, used, remaining, spent } = resolveUsageWindowNumbers(window)
   if (limit === undefined && used === undefined && remaining === undefined) return null
   if (used === undefined && remaining === undefined) return null
-
-  const spent = remaining === 0 || (limit !== undefined && used !== undefined && used >= limit)
 
   let remainingPercent: number | null = null
   let percentText = ''
@@ -168,18 +197,18 @@ export function presentUsageWindow(
     }
   } else if (remaining !== undefined) {
     const suffix = unit === 'usd' || !unit ? '' : ` ${unit}`
-    percentText = `${formatCompactAmount(remaining, unit)}${suffix} left`
+    percentText = `${formatUsageAmount(remaining, unit)}${suffix} left`
   } else if (used !== undefined) {
     const suffix = unit === 'usd' || !unit ? '' : ` ${unit}`
-    percentText = `${formatCompactAmount(used, unit)}${suffix} used`
+    percentText = `${formatUsageAmount(used, unit)}${suffix} used`
   }
 
   let resetText = ''
   let activeResetTime: string | undefined
   if (remainingPercent !== 100) {
-    const resetMs = parseInstant(window.resetTime)
+    const resetMs = parseUsageInstant(window.resetTime)
     const wait = resetMs !== undefined && resetMs > nowMs ? resetMs - nowMs : null
-    const period = finiteNonNegative(window.periodSeconds)
+    const period = usageQuantity(window.periodSeconds)
     if (wait !== null) {
       activeResetTime = window.resetTime
       if (window.renewal === 'continuous') {
@@ -291,10 +320,8 @@ export async function fetchClusterProviderUsage(
       body: JSON.stringify({ input: {} }),
     })
     if (!response.ok) return null
-    const body = await response.json() as { result?: AIProviderUsage }
-    const result = body?.result
-    if (!result || typeof result !== 'object' || result.supported !== true || !Array.isArray(result.windows)) return null
-    return result
+    const body = await response.json() as { result?: unknown }
+    return parseSupportedProviderUsage(body?.result)
   } catch {
     return null
   }
