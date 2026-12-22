@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { AlertCircle, Ban, CheckCircle2, Loader2 } from 'lucide-vue-next'
+import { AlertCircle, Ban, CheckCircle2, Loader2, MessageSquare, SlidersHorizontal } from 'lucide-vue-next'
 import AIWorkbenchLauncher from '@portal/agentkit/AIWorkbenchLauncher.vue'
 import type { AIWorkbenchLauncherItemView } from '@portal/agentkit/ai'
-import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import {
   AGENT_WORKBENCH_ORDER,
   EDGE_WORKSPACE_WORKBENCH_ORDER,
@@ -65,10 +64,10 @@ const emit = defineEmits<{
   'open-ui-mock': [uiId: string]
   'open-subagent': [subagentId: string]
   'configure-agent': [tab?: AgentBuiltInTab]
+  dismiss: []
 }>()
 
 const NEW_SIDE_QUESTION_ID = '__new-side-question__'
-const DRILL_PROJECT_SETTINGS_ID = '__drill:project-settings__'
 const CONFIGURE_AGENT_ID = '__configure-agent__'
 const OPEN_EXISTING_PREFIX = 'open-existing:'
 const OPEN_SIDE_QUESTION_PREFIX = 'open-sq:'
@@ -84,45 +83,48 @@ const ADMIN_KEYWORD_TAB_MAP: ReadonlyArray<{ keywords: readonly string[]; tab: A
 ]
 
 const query = ref('')
-const drilldown = ref<'project-settings' | null>(null)
 const normalizedQuery = computed(() => query.value.trim().toLowerCase())
 
 watch(() => props.active, active => {
-  if (active) {
-    query.value = ''
-    drilldown.value = null
-  }
+  if (active) query.value = ''
 }, { immediate: true })
-
-watch(() => props.projectName, () => {
-  drilldown.value = null
-})
-
-watch(normalizedQuery, q => {
-  if (q) drilldown.value = null
-})
 
 const searchPlaceholder = computed(() =>
   props.projectName || props.hasEdgeWorkspace
-    ? 'Search tabs, files and more'
-    : 'Search tabs, artifacts and more',
+    ? 'Filter tools, artifacts, and subagents…'
+    : 'Filter artifacts, questions, and subagents…',
 )
 
-const overflowMenuItems = computed<ActionMenuItem[]>(() => {
-  if (props.includeAgentTabs || !props.canConfigureAgent) return []
-  return [
-    {
-      id: 'configure-agent',
-      label: props.agentName ? `Configure ${props.agentName}` : 'Configure agent',
-    },
-  ]
+const showConfigureButton = computed(() => !props.includeAgentTabs && props.canConfigureAgent)
+const configureAgentLabel = computed(() =>
+  props.agentName ? `Configure ${props.agentName}` : 'Configure agent',
+)
+
+const openTabIDs = computed(() => new Set(props.tabs.map(tab => tab.id)))
+
+const openMockTabByID = computed(() => {
+  const map = new Map<string, string>()
+  for (const tab of props.tabs) {
+    if (tab.uiMock?.uiId) map.set(tab.uiMock.uiId, tab.id)
+  }
+  return map
 })
 
-function onOverflowSelect(id: string): void {
-  if (id === 'configure-agent') {
-    emit('configure-agent', 'config')
+const openSideQuestionTabByID = computed(() => {
+  const map = new Map<string, string>()
+  for (const tab of props.tabs) {
+    if (tab.sideQuestion?.sessionId) map.set(tab.sideQuestion.sessionId, tab.id)
   }
-}
+  return map
+})
+
+const openSubagentTabByID = computed(() => {
+  const map = new Map<string, string>()
+  for (const tab of props.tabs) {
+    if (tab.subagent?.subagentId) map.set(tab.subagent.subagentId, tab.id)
+  }
+  return map
+})
 
 function matchedAdminTab(q: string): AgentBuiltInTab | null {
   if (!q || q.length < 2) return null
@@ -140,10 +142,13 @@ function matchesQuery(tab: AgentWorkbenchTabDescriptor): boolean {
 }
 
 function launcherItem(tab: AgentWorkbenchTabDescriptor, group?: string, extra: Partial<AIWorkbenchLauncherItemView> = {}): AIWorkbenchLauncherItemView {
+  const isOpen = openTabIDs.value.has(tab.id)
   return {
     id: tab.id,
     title: tab.title,
+    ...(tab.subtitle ? { subtitle: tab.subtitle } : {}),
     ...(group ? { group } : {}),
+    ...(isOpen ? { badge: 'Open', badgeTone: 'accent' as const } : {}),
     icon: agentWorkbenchIcons[tab.kind],
     ...extra,
   }
@@ -181,86 +186,59 @@ const suggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => {
   const q = normalizedQuery.value
   const out: AIWorkbenchLauncherItemView[] = []
 
-  // Drill-in submenu for secondary project tabs (Integrations, Project Settings).
-  if (!q && drilldown.value === 'project-settings' && props.projectName) {
-    for (const kind of SECONDARY_PROJECT_WORKBENCH_ORDER) {
-      out.push(launcherItem(canonicalAgentWorkbenchTab(kind)))
-    }
-    return out
-  }
-
-  // Primary ungrouped actions (no "Suggested" heading in palette variant).
+  // Primary workspace tools (≤4 items per group).
   if (props.projectName) {
-    const projectKinds = q ? PROJECT_WORKBENCH_ORDER : PRIMARY_PROJECT_WORKBENCH_ORDER
-    for (const kind of projectKinds) {
+    for (const kind of PRIMARY_PROJECT_WORKBENCH_ORDER) {
       const tab = canonicalAgentWorkbenchTab(kind)
-      if (matchesQuery(tab)) out.push(launcherItem(tab))
+      if (matchesQuery(tab)) out.push(launcherItem(tab, 'Workspace'))
+    }
+    for (const kind of SECONDARY_PROJECT_WORKBENCH_ORDER) {
+      const tab = canonicalAgentWorkbenchTab(kind)
+      if (matchesQuery(tab)) out.push(launcherItem(tab, 'Project'))
     }
   } else if (props.hasEdgeWorkspace) {
     for (const kind of EDGE_WORKSPACE_WORKBENCH_ORDER) {
       const tab = canonicalAgentWorkbenchTab(kind)
-      if (matchesQuery(tab)) out.push(launcherItem(tab))
+      if (matchesQuery(tab)) out.push(launcherItem(tab, 'Workspace'))
     }
   }
 
+  // Ephemeral thread action grouped separately from workspace views.
   if (props.canCreateSideQuestion) {
-    const label = 'Side Question'
-    if (!q || `${label} ask a quick question btw`.toLowerCase().includes(q)) {
+    const label = 'New Side Question'
+    const subtitle = 'Ask a quick question without interrupting the chat'
+    if (!q || `${label} side question ask a quick question btw`.toLowerCase().includes(q)) {
       out.push({
         id: NEW_SIDE_QUESTION_ID,
         title: label,
+        subtitle,
+        group: 'Thread',
         icon: agentWorkbenchIcons['side-question'],
       })
     }
   }
 
-  if (!q && props.projectName) {
-    out.push({
-      id: DRILL_PROJECT_SETTINGS_ID,
-      title: 'Project Settings',
-      icon: agentWorkbenchIcons['project-settings'],
-      trailing: 'chevron',
-    })
-  }
-
   if (props.includeAgentTabs) {
     for (const kind of AGENT_WORKBENCH_ORDER) {
       const tab = canonicalAgentWorkbenchTab(kind)
-      if (matchesQuery(tab)) out.push(launcherItem(tab))
+      if (matchesQuery(tab)) out.push(launcherItem(tab, 'Agent'))
     }
   }
 
-  // When searching, also surface already-open dynamic tabs so keyboard search can jump to them.
-  if (q) {
-    const listedSubagentIDs = new Set((props.subagents ?? []).map(sub => sub.id))
-    for (const tab of props.tabs) {
-      if (tab.kind !== 'side-question' && tab.kind !== 'ui-mock' && tab.kind !== 'subagent') continue
-      if (tab.kind === 'subagent' && tab.subagent?.subagentId && listedSubagentIDs.has(tab.subagent.subagentId)) continue
-      if (!matchesQuery(tab)) continue
-      out.push({
-        id: `${OPEN_EXISTING_PREFIX}${tab.id}`,
-        title: tab.title,
-        meta: 'Open tab',
-        icon: agentWorkbenchIcons[tab.kind],
-      })
-    }
-  }
-
-  // Unified counted Artifacts section (Interactive Mocks).
+  // Counted Artifacts section (Interactive Mocks).
   if (props.uiMocks?.length) {
-    const openMockIDs = new Set(
-      props.tabs.map(tab => tab.uiMock?.uiId).filter((id): id is string => Boolean(id)),
-    )
-    const closedMocks = props.uiMocks.filter(mock => !openMockIDs.has(mock.id))
-    const matchedMocks = closedMocks.filter(mock => {
+    const matchedMocks = props.uiMocks.filter(mock => {
       if (!q) return true
       const title = mock.title?.trim() || 'Interactive Mock'
       return `${title} ${mock.summary ?? ''} artifact mock`.toLowerCase().includes(q)
     })
     matchedMocks.forEach((mock, idx) => {
+      const existingTabID = openMockTabByID.value.get(mock.id)
       out.push({
-        id: `${OPEN_UI_MOCK_PREFIX}${mock.id}`,
+        id: existingTabID ? `${OPEN_EXISTING_PREFIX}${existingTabID}` : `${OPEN_UI_MOCK_PREFIX}${mock.id}`,
         title: mock.title?.trim() || 'Interactive Mock',
+        ...(mock.summary ? { subtitle: mock.summary } : {}),
+        ...(existingTabID ? { badge: 'Open', badgeTone: 'accent' as const } : {}),
         group: 'Artifacts',
         ...(idx === 0 ? { groupBadge: matchedMocks.length } : {}),
         icon: agentWorkbenchIcons['ui-mock'],
@@ -268,29 +246,27 @@ const suggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => {
     })
   }
 
-  // Counted Side Questions section (closed side questions for this thread).
+  // Counted Side Questions section (existing side questions for this thread).
   if (props.sideQuestions?.length) {
-    const openSessionIDs = new Set(
-      props.tabs.map(tab => tab.sideQuestion?.sessionId).filter((id): id is string => Boolean(id)),
-    )
-    const closedSQs = props.sideQuestions.filter(sq => !openSessionIDs.has(sq.id))
-    const matchedSQs = closedSQs.filter(sq => {
+    const matchedSQs = props.sideQuestions.filter(sq => {
       if (!q) return true
       const title = sq.title?.trim() || 'Side Question'
       return `${title} side question btw`.toLowerCase().includes(q)
     })
     matchedSQs.forEach((sq, idx) => {
+      const existingTabID = openSideQuestionTabByID.value.get(sq.id)
       out.push({
-        id: `${OPEN_SIDE_QUESTION_PREFIX}${sq.id}`,
+        id: existingTabID ? `${OPEN_EXISTING_PREFIX}${existingTabID}` : `${OPEN_SIDE_QUESTION_PREFIX}${sq.id}`,
         title: sq.title?.trim() || 'Side Question',
+        ...(existingTabID ? { badge: 'Open', badgeTone: 'accent' as const } : {}),
         group: 'Side Questions',
         ...(idx === 0 ? { groupBadge: matchedSQs.length } : {}),
-        icon: agentWorkbenchIcons['side-question'],
+        icon: MessageSquare,
       })
     })
   }
 
-  // Counted Subagents section (tree-indented).
+  // Counted Subagents section (tree-indented with semantic status tones).
   if (props.subagents?.length) {
     const ordered = orderedSubagents(props.subagents)
     const matchedSubagents = ordered.filter(({ sub }) => {
@@ -305,24 +281,50 @@ const suggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => {
       const metaParts = [statusLabel]
       if (sub.stepCount > 0) metaParts.push(`${sub.stepCount} ${sub.stepCount === 1 ? 'step' : 'steps'}`)
       const icon = sub.status === 'running' ? Loader2 : sub.status === 'failed' ? AlertCircle : sub.status === 'cancelled' ? Ban : CheckCircle2
+      const iconTone = sub.status === 'running' ? 'accent' : sub.status === 'failed' ? 'danger' : sub.status === 'cancelled' ? 'muted' : 'success'
+      const existingTabID = openSubagentTabByID.value.get(sub.id)
       out.push({
-        id: `${OPEN_SUBAGENT_PREFIX}${sub.id}`,
+        id: existingTabID ? `${OPEN_EXISTING_PREFIX}${existingTabID}` : `${OPEN_SUBAGENT_PREFIX}${sub.id}`,
         title,
         meta: metaParts.join(' · '),
+        ...(existingTabID ? { badge: 'Open', badgeTone: 'accent' as const } : {}),
         group: 'Subagents',
         ...(idx === 0 ? { groupBadge: matchedSubagents.length } : {}),
         ...(indent > 0 ? { indent } : {}),
         icon,
+        iconTone,
         ...(sub.status === 'running' ? { iconClass: 'k-spin' } : {}),
       })
     })
+  }
+
+  // Fallback for open dynamic tabs not represented in the summary lists above.
+  if (q) {
+    const listedMockIDs = new Set((props.uiMocks ?? []).map(mock => mock.id))
+    const listedSQIDs = new Set((props.sideQuestions ?? []).map(sq => sq.id))
+    const listedSubagentIDs = new Set((props.subagents ?? []).map(sub => sub.id))
+    for (const tab of props.tabs) {
+      if (tab.kind !== 'side-question' && tab.kind !== 'ui-mock' && tab.kind !== 'subagent') continue
+      if (tab.kind === 'ui-mock' && tab.uiMock?.uiId && listedMockIDs.has(tab.uiMock.uiId)) continue
+      if (tab.kind === 'side-question' && tab.sideQuestion?.sessionId && listedSQIDs.has(tab.sideQuestion.sessionId)) continue
+      if (tab.kind === 'subagent' && tab.subagent?.subagentId && listedSubagentIDs.has(tab.subagent.subagentId)) continue
+      if (!matchesQuery(tab)) continue
+      out.push({
+        id: `${OPEN_EXISTING_PREFIX}${tab.id}`,
+        title: tab.title,
+        badge: 'Open',
+        badgeTone: 'accent',
+        group: tab.kind === 'ui-mock' ? 'Artifacts' : tab.kind === 'side-question' ? 'Side Questions' : 'Subagents',
+        icon: tab.kind === 'side-question' ? MessageSquare : agentWorkbenchIcons[tab.kind],
+      })
+    }
   }
 
   // Subtle agent-settings fallback when searching for agent-admin keywords.
   if (q && !props.includeAgentTabs && props.canConfigureAgent && matchedAdminTab(q)) {
     out.push({
       id: CONFIGURE_AGENT_ID,
-      title: props.agentName ? `Configure ${props.agentName}` : 'Configure agent',
+      title: configureAgentLabel.value,
       meta: 'Agent settings',
       group: 'Agent',
       icon: agentWorkbenchIcons.config,
@@ -335,8 +337,8 @@ const suggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => {
 
 const emptyLabel = computed(() =>
   normalizedQuery.value
-    ? 'No matching items.'
-    : 'Start a conversation to ask side questions or open previews and mocks here.',
+    ? `No workbench tools or thread items match "${query.value.trim()}".`
+    : 'Start a conversation to ask side questions or open previews and artifacts here.',
 )
 
 const allKnownTabs: readonly AgentWorkbenchBuiltInTab[] = [...PROJECT_WORKBENCH_ORDER, ...AGENT_WORKBENCH_ORDER]
@@ -350,10 +352,6 @@ function selectExisting(id: string): void {
 }
 
 function select(id: string): void {
-  if (id === DRILL_PROJECT_SETTINGS_ID) {
-    drilldown.value = 'project-settings'
-    return
-  }
   if (id === CONFIGURE_AGENT_ID) {
     emit('configure-agent', matchedAdminTab(normalizedQuery.value) ?? 'config')
     return
@@ -393,23 +391,25 @@ function select(id: string): void {
     hide-header
     auto-focus
     :active="active"
-    :back-label="drilldown === 'project-settings' && !normalizedQuery ? 'Project Settings' : undefined"
-    search-label="Search workbench tabs"
+    search-label="Search workbench tools"
     :search-placeholder="searchPlaceholder"
     :suggested-items="suggestedItems"
     :empty-label="emptyLabel"
     @select-existing="selectExisting"
     @select="select"
-    @back="drilldown = null"
+    @dismiss="emit('dismiss')"
   >
-    <template v-if="overflowMenuItems.length" #search-actions>
-      <ActionMenu
-        orientation="vertical"
-        quiet
-        label="More workbench actions"
-        :items="overflowMenuItems"
-        @select="onOverflowSelect"
-      />
+    <template v-if="showConfigureButton" #search-actions>
+      <button
+        type="button"
+        class="k-btn k-btn--ghost k-ai-launcher__configure-btn"
+        :title="configureAgentLabel"
+        :aria-label="configureAgentLabel"
+        @click="emit('configure-agent', 'config')"
+      >
+        <SlidersHorizontal :size="14" :stroke-width="1.75" aria-hidden="true" />
+        <span>Configure</span>
+      </button>
     </template>
   </AIWorkbenchLauncher>
 </template>

@@ -4,6 +4,7 @@ import {
   Bot,
   CalendarClock,
   Code2,
+  FileCode2,
   Gauge,
   History,
   Link2,
@@ -29,7 +30,7 @@ export type AgentWorkbenchTabID = string
 
 export const agentWorkbenchIcons: Record<AgentWorkbenchTabKind, typeof AppWindow> = {
   preview: AppWindow,
-  code: Code2,
+  code: FileCode2,
   publishing: Rocket,
   history: History,
   integrations: Link2,

@@ -285,33 +285,40 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workbench.value.activeTabID).toBe('launcher')
   })
 
-  it('keeps /threads workbench thread-scoped, hides duplicate +, and configures Antigravity palette launcher', () => {
+  it('keeps /threads workbench thread-scoped, hides duplicate +, and configures Violet Circuit palette launcher', () => {
     // AgentWorkbenchHeader hides the strip '+' launcher button when a launcher tab is already open.
     expect(workbenchHeaderSource).toContain("const showLauncherButton = computed(() => !props.tabs.some(tab => tab.kind === 'launcher'))")
     expect(workbenchHeaderSource).toContain(':launcher="showLauncherButton"')
 
-    // ThreadsWorkspace does not mount agent-admin panels or follow admin slices.
+    // ThreadsWorkspace does not mount agent-admin panels; it only follows toolConnections when a project workbench is open.
     expect(workspaceSource).not.toContain('<AgentConfig')
     expect(workspaceSource).not.toContain('<AgentSkillsWorkbench')
     expect(workspaceSource).not.toContain('<Activity')
     expect(workspaceSource).not.toContain('<RunDetail')
-    expect(workspaceSource).not.toContain('WORKBENCH_SLICES')
+    expect(workspaceSource).not.toContain('const WORKBENCH_SLICES')
+    expect(workspaceSource).toContain("const PROJECT_WORKBENCH_SLICES: SliceKey[] = ['toolConnections']")
     expect(workspaceSource).toContain('@open-skills="openSkillsRoute"')
     expect(workspaceSource).toContain('@configure-agent="openAgentConfigFromWorkbench"')
     expect(workspaceSource).toContain("navigateWithThreadReturn({ kind: 'agent', name: activeAgent, tab: 'config' })")
+    expect(workspaceSource).toContain('return `/addons/agents/${pathFor({ kind: \'threads\', agent: activeAgent.value, threadID: activeSessionID.value || undefined })}`')
 
-    // AgentWorkbenchLauncher defaults to palette mode with no Jump to existing tab, drill-in Project Settings, and Artifacts section.
+    // AgentWorkbenchLauncher uses Violet Circuit palette mode with flattened Workspace/Project/Thread/Artifacts groups, Open badges, and a direct Configure button.
     expect(workspaceSource).toContain(":active=\"workbenchVisible && workbenchTab === 'launcher'\"")
+    expect(workspaceSource).toContain(':tabs="workbench.tabs"')
+    expect(workspaceSource).toContain('@dismiss="dismissWorkbenchLauncher"')
     expect(workbenchLauncherSource).toContain('variant="palette"')
     expect(workbenchLauncherSource).toContain('hide-header')
     expect(workbenchLauncherSource).toContain('auto-focus')
     expect(workbenchLauncherSource).not.toContain('existing-tabs=')
+    expect(workbenchLauncherSource).not.toContain('__drill:project-settings__')
     expect(workbenchLauncherSource).toContain("group: 'Artifacts'")
-    expect(workbenchLauncherSource).toContain('__drill:project-settings__')
+    expect(workbenchLauncherSource).toContain('k-ai-launcher__configure-btn')
     expect(workbenchLauncherSource).toContain('__configure-agent__')
     expect(workbenchLauncherSource).toContain('includeAgentTabs: false')
+    expect(workbenchLauncherSource).toContain('Filter tools, artifacts, and subagents…')
+    expect(workbenchLauncherSource).not.toContain('Search tabs, files and more')
 
-    // Regression: launcher search matches admin keywords strictly, places fallback under Agent group, and avoids duplicating open subagents.
+    // Regression: launcher search matches admin keywords strictly, places fallback under Agent group, labels open items, and avoids duplicating open subagents.
     const launcherScript = workbenchLauncherSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
     const compiledLauncher = ts.transpileModule(
       launcherScript
@@ -323,6 +330,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       const emits: Array<{ event: string; args: unknown[] }> = []
       const props = reactive({
         tabs: [
+          { id: 'preview', kind: 'preview', title: 'Preview', closeable: true },
           { id: 'subagent:sub-1', kind: 'subagent', title: 'Researcher', closeable: true, subagent: { parentSessionId: 's1', subagentId: 'sub-1', title: 'Researcher' } },
           { id: 'launcher', kind: 'launcher', title: 'New tab', closeable: true },
         ],
@@ -355,7 +363,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       }
       const state = new Function(
         'computed', 'ref', 'watch', 'defineProps', 'defineEmits', 'withDefaults',
-        'AlertCircle', 'Ban', 'CheckCircle2', 'Loader2',
+        'AlertCircle', 'Ban', 'CheckCircle2', 'Loader2', 'MessageSquare', 'SlidersHorizontal',
         'AGENT_WORKBENCH_ORDER', 'EDGE_WORKSPACE_WORKBENCH_ORDER', 'PRIMARY_PROJECT_WORKBENCH_ORDER',
         'PROJECT_WORKBENCH_ORDER', 'SECONDARY_PROJECT_WORKBENCH_ORDER',
         'agentWorkbenchIcons', 'canonicalAgentWorkbenchTab',
@@ -366,7 +374,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         () => props,
         () => (event: string, ...args: unknown[]) => { emits.push({ event, args }) },
         (p: unknown) => p,
-        dummyIcon, dummyIcon, dummyIcon, dummyIcon,
+        dummyIcon, dummyIcon, dummyIcon, dummyIcon, dummyIcon, dummyIcon,
         ['config', 'tools', 'automation', 'runs', 'skills'],
         ['code'],
         ['preview', 'code', 'publishing', 'history'],
@@ -376,13 +384,20 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         (kind: string) => builtIn[kind],
       ) as {
         query: { value: string }
-        suggestedItems: { value: Array<{ id: string; title: string; group?: string }> }
+        suggestedItems: { value: Array<{ id: string; title: string; group?: string; badge?: string; iconTone?: string }> }
         select: (id: string) => void
       }
       return { state, emits }
     }
 
     const { state, emits } = makeLauncherState()
+    // Root groups flatten Project Settings & Integrations under Project, and mark open Preview tab with Open badge.
+    expect(state.suggestedItems.value.find(i => i.id === 'preview')?.badge).toBe('Open')
+    expect(state.suggestedItems.value.find(i => i.id === 'preview')?.group).toBe('Workspace')
+    expect(state.suggestedItems.value.find(i => i.id === 'integrations')?.group).toBe('Project')
+    expect(state.suggestedItems.value.find(i => i.id === 'project-settings')?.group).toBe('Project')
+    expect(state.suggestedItems.value.find(i => i.id === '__new-side-question__')?.group).toBe('Thread')
+
     // Searching "pr" should match Preview/Project Settings, NOT falsely trigger Configure agent via "approval".
     state.query.value = 'pr'
     expect(state.suggestedItems.value.some(i => i.id === '__configure-agent__')).toBe(false)
@@ -396,10 +411,13 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     state.select('__configure-agent__')
     expect(emits).toContainEqual({ event: 'configure-agent', args: ['skills'] })
 
-    // Open subagent tab is NOT duplicated during search (shown only under Subagents, not also as Open tab).
+    // Open subagent tab is NOT duplicated during search and carries Open badge + semantic iconTone.
     state.query.value = 'research'
-    expect(state.suggestedItems.value.filter(i => i.id === 'open-existing:subagent:sub-1')).toHaveLength(0)
-    expect(state.suggestedItems.value.filter(i => i.id === 'open-sa:sub-1')).toHaveLength(1)
+    const openSub = state.suggestedItems.value.filter(i => i.id === 'open-existing:subagent:sub-1')
+    expect(openSub).toHaveLength(1)
+    expect(openSub[0].badge).toBe('Open')
+    expect(openSub[0].iconTone).toBe('success')
+    expect(state.suggestedItems.value.filter(i => i.id === 'open-sa:sub-1')).toHaveLength(0)
   })
 
   it('guards 0-agent empty state, agentless threads/<id> loading, unresolved threads, agent load errors, workbenchVisible, and submitNewFolder', async () => {
@@ -3065,8 +3083,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workspaceSource).toContain("group.kind === 'project'\n    ? entryProjects.includes(group.label)")
   })
 
-  it('does not refresh or follow agent-admin workbench slices in /threads', () => {
-    expect(workspaceSource).not.toContain('WORKBENCH_SLICES')
+  it('follows only toolConnections when a project workbench is open in /threads', () => {
+    expect(workspaceSource).not.toContain('const WORKBENCH_SLICES')
+    expect(workspaceSource).toContain("const PROJECT_WORKBENCH_SLICES: SliceKey[] = ['toolConnections']")
     expect(workspaceSource).not.toContain('stopWorkbenchFollow')
     expect(workspaceSource).not.toContain('clearWorkbenchFollow')
     expect(workspaceSource).not.toContain('ensureWorkbenchSurfaceMounted')

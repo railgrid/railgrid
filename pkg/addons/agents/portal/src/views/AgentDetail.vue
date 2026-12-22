@@ -545,6 +545,16 @@ function selectWorkbenchLauncherTab(tab: AgentWorkbenchBuiltInTab): void {
   navigateToTab(tab)
 }
 
+function dismissWorkbenchLauncher(): void {
+  const fallback = workbench.value.tabs.find(tab => tab.id !== 'launcher')
+  if (!fallback) return
+  workbench.value = activateAgentWorkbenchTab(workbench.value, fallback.id)
+  if (!isSubagentTab(fallback)) {
+    ensureWorkbenchSurfaceMounted(fallback.id)
+    navigateToTab(fallback.id)
+  }
+}
+
 function closeWorkbenchTab(tab: WorkbenchTab): void {
   workbenchExplicitlyOpened.value = true
   const wasActive = workbench.value.activeTabID === tab
@@ -769,7 +779,7 @@ async function remove(): Promise<void> {
               />
             </template>
             <template #workbench>
-              <AgentWorkbench :active="workbenchTab" :has-project="!!activeProjectName" include-agent-tabs :subagent-tabs="openSubagentTabs">
+              <AgentWorkbench :active="workbenchTab" :tabs="workbench.tabs" :has-project="!!activeProjectName" include-agent-tabs :subagent-tabs="openSubagentTabs">
                 <template v-if="activeProjectName" #preview>
                   <ProjectPreviewPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'preview'" :refresh-tick="projectRefreshTick" @open-tab="selectWorkbenchTab($event as WorkbenchTab)" />
                 </template>
@@ -860,6 +870,7 @@ async function remove(): Promise<void> {
                     @select="selectWorkbenchLauncherTab"
                     @select-existing-tab="selectWorkbenchTab"
                     @open-subagent="openSubagentByID"
+                    @dismiss="dismissWorkbenchLauncher"
                   />
                 </template>
               </AgentWorkbench>

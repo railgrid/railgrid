@@ -112,7 +112,7 @@ import {
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
 import { isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
 import { pathFor, type Route } from '../routes'
-import type { AppStore } from '../store'
+import type { AppStore, SliceKey } from '../store'
 import {
   addCustomFolder,
   folderFromSession,
@@ -2183,6 +2183,32 @@ function openAIModels(path = 'models', event?: MouseEvent): void {
 }
 
 const workspaceOpen = ref(false)
+const PROJECT_WORKBENCH_SLICES: SliceKey[] = ['toolConnections']
+let stopProjectWorkbenchFollow: (() => void) | null = null
+let projectWorkbenchFollowedStore: AppStore | null = null
+function clearProjectWorkbenchFollow(): void {
+  stopProjectWorkbenchFollow?.()
+  stopProjectWorkbenchFollow = null
+  projectWorkbenchFollowedStore = null
+}
+watch(
+  [() => props.store, workspaceOpen, () => Boolean(activeProjectName.value)],
+  ([store, open, hasProject]) => {
+    const shouldFollow = Boolean(open && hasProject && store)
+    if (projectWorkbenchFollowedStore && (!shouldFollow || projectWorkbenchFollowedStore !== store)) {
+      clearProjectWorkbenchFollow()
+    }
+    if (shouldFollow && store && projectWorkbenchFollowedStore !== store) {
+      projectWorkbenchFollowedStore = store
+      void store.refreshAll?.(PROJECT_WORKBENCH_SLICES)
+      stopProjectWorkbenchFollow = store.follow?.(PROJECT_WORKBENCH_SLICES) ?? null
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  clearProjectWorkbenchFollow()
+})
 const workbenchMaximized = ref(false)
 const defaultBaseState = createDefaultAgentWorkbenchState()
 const workbench = ref<AgentWorkbenchState>(defaultBaseState)
@@ -2696,19 +2722,19 @@ function selectWorkbenchLauncherTab(tab: AgentWorkbenchBuiltInTab): void {
   workspaceOpen.value = true
 }
 
+function dismissWorkbenchLauncher(): void {
+  const fallback = workbench.value.tabs.find(tab => tab.id !== 'launcher')
+  if (fallback) workbench.value = activateAgentWorkbenchTab(workbench.value, fallback.id)
+}
+
 // ---- AgentChat integration --------------------------------------------------
 
 const { readiness, rearm: rearmReadiness } = useAgentReadiness(() => props.store, () => props.api, () => activeAgent.value)
 const chatMountKey = computed(() => `${props.api.cluster}:${activeAgent.value}`)
 
 function currentThreadReturnPath(): string {
-  if (activeSessionID.value && activeAgent.value) {
-    return `/addons/agents/threads/${encodeURIComponent(activeAgent.value)}/${encodeURIComponent(activeSessionID.value)}`
-  }
-  if (activeAgent.value) {
-    return `/addons/agents/threads/~agent/${encodeURIComponent(activeAgent.value)}`
-  }
-  return ''
+  if (!activeAgent.value) return ''
+  return `/addons/agents/${pathFor({ kind: 'threads', agent: activeAgent.value, threadID: activeSessionID.value || undefined })}`
 }
 
 function navigateWithThreadReturn(route: Route, mode?: NavMode): void {
@@ -4106,6 +4132,7 @@ function isGroupExpanded(key: string): boolean {
       <template #workbench>
         <AgentWorkbench
           :active="workbenchTab"
+          :tabs="workbench.tabs"
           :has-project="!!activeProjectName"
           :has-edge-workspace="activeSessionHasEdgeWorkspace"
           :side-question-tabs="openSideQuestionTabs"
@@ -4296,6 +4323,7 @@ function isGroupExpanded(key: string): boolean {
               @open-ui-mock="openUIMockByID"
               @open-subagent="openSubagentByID"
               @configure-agent="openAgentConfigFromWorkbench"
+              @dismiss="dismissWorkbenchLauncher"
             />
           </template>
         </AgentWorkbench>
