@@ -43,6 +43,8 @@ import AIHoverDetailCard from './AIHoverDetailCard.vue'
 import { useHoverDetailCard } from './useHoverDetailCard'
 import { useDismissibleAddMenu } from './useDismissibleAddMenu'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
+import ImageGalleryViewer from '../portalkit/ImageGalleryViewer.vue'
+import type { ImageGalleryItem } from '../portalkit/imageGallery'
 import { useAssistantFilePickerFocus } from './useAssistantFilePickerFocus'
 import { removeScopedAttachment, shouldCleanupAttachmentOnScopeSwitch } from './attachmentDeletion'
 import { ensureAgentUIStyles } from '../agentkit/styles'
@@ -166,6 +168,40 @@ interface AssistantAttachmentChip {
 const attachmentChips = ref<AssistantAttachmentChip[]>([])
 const visibleAttachmentChips = computed(() => attachmentChips.value.filter((chip) => chip.draftScopeKey === props.draftScopeKey))
 const visibleAttachmentErrors = computed(() => visibleAttachmentChips.value.filter((chip) => chip.status === 'error' && Boolean(chip.error)))
+const composerGalleryOpen = ref(false)
+const composerGalleryIndex = ref(0)
+const readyComposerGalleryImages = computed<ImageGalleryItem[]>(() =>
+  visibleAttachmentChips.value
+    .filter((chip): chip is AssistantAttachmentChip & { file: File } =>
+      chip.status === 'ready' && chip.file !== undefined && assistantAttachmentIsImage(chip.file),
+    )
+    .map((chip) => ({
+      id: chip.clientID,
+      file: chip.file,
+      filename: attachmentLabel(chip),
+      alt: attachmentLabel(chip),
+      meta: assistantAttachmentMetaLabel(
+        attachmentLabel(chip),
+        chip.receipt?.contentType || chip.file.type,
+        chip.receipt?.sizeBytes ?? chip.file.size,
+      ),
+      sourceLabel: 'Composer draft',
+      downloadFilename: attachmentLabel(chip),
+    })),
+)
+function openComposerGallery(chip: AssistantAttachmentChip): void {
+  if (chip.status !== 'ready') return
+  const index = readyComposerGalleryImages.value.findIndex((item) => item.id === chip.clientID)
+  if (index < 0) return
+  composerGalleryIndex.value = index
+  composerGalleryOpen.value = true
+}
+watch(() => props.draftScopeKey, () => {
+  composerGalleryOpen.value = false
+})
+watch(() => props.submitting, (isSubmitting) => {
+  if (isSubmitting) composerGalleryOpen.value = false
+})
 const attachmentTextPreviews = ref<Record<string, AssistantAttachmentTextPreview | 'loading' | 'failed'>>({})
 const attachmentTextPreviewFiles = new Map<string, File>()
 
@@ -1740,6 +1776,7 @@ defineExpose({
               :retry-action="chip.retryAction"
               @retry="retryAttachment(chip)"
               @remove="removeAttachment(chip)"
+              @open="openComposerGallery(chip)"
             />
           </div>
           <div
@@ -1942,6 +1979,12 @@ defineExpose({
       @focusout="skillHover.scheduleClose"
       @action="triggerOpenHoveredSkill"
       @close="skillHover.close"
+    />
+    <ImageGalleryViewer
+      :open="composerGalleryOpen"
+      :images="readyComposerGalleryImages"
+      :initial-index="composerGalleryIndex"
+      @close="composerGalleryOpen = false"
     />
   </div>
 </template>

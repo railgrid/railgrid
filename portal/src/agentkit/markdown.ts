@@ -11,6 +11,7 @@ import {
   type RenderedResourceCitations,
   type RenderResourceCitationsOptions,
 } from './resourceCitations'
+import { sanitizeGalleryImageURL } from '../portalkit/imageGallery'
 
 const markdown = new Marked({ gfm: true, breaks: true })
 const registeredPurifiers = new WeakSet<object>()
@@ -93,6 +94,86 @@ export function attachCodeCopy(root: ParentNode, selector = '.agents-body pre, .
 // renderAssistantMarkdown renders an assistant reply.
 export function renderAssistantMarkdown(source: string): string {
   return sanitizedMarkdown(source)
+}
+
+function createExpandIconSVG(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('width', '13')
+  svg.setAttribute('height', '13')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '2')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  const paths: Array<[string, Record<string, string>]> = [
+    ['polyline', { points: '15 3 21 3 21 9' }],
+    ['polyline', { points: '9 21 3 21 3 15' }],
+    ['line', { x1: '21', y1: '3', x2: '14', y2: '10' }],
+    ['line', { x1: '3', y1: '21', x2: '10', y2: '14' }],
+  ]
+  for (const [tag, attrs] of paths) {
+    const el = document.createElementNS(ns, tag)
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v)
+    svg.appendChild(el)
+  }
+  return svg
+}
+
+// Enhance rendered assistant markdown images with gallery hooks and a subtle
+// hover expand trigger. Excludes trace commentary, reasoning blocks, linked images,
+// and unsafe URLs so zero nested interactive controls are created.
+export function attachMarkdownImages(
+  root: ParentNode,
+  selector = '.agents-body:not(.agents-trace-commentary):not(.agents-trace-reasoning) img, .k-ai-markdown img',
+): void {
+  const imgs = root.querySelectorAll<HTMLImageElement>(selector)
+  imgs.forEach((img, index) => {
+    if (img.dataset.galleryWired) return
+    if (img.closest('.agents-trace-commentary, .agents-trace-reasoning')) return
+    if (img.closest('a[href]')) return
+    if (img.closest('.k-ai-markdown-image-frame')) return
+    const rawSrc = img.getAttribute('src') || ''
+    if (!sanitizeGalleryImageURL(rawSrc)) return
+
+    img.dataset.galleryWired = '1'
+    img.dataset.kGalleryImage = 'assistant'
+    if (!img.dataset.kGalleryId) {
+      img.dataset.kGalleryId = `md-img-${index}-${Math.random().toString(36).slice(2, 8)}`
+    }
+
+    const frame = document.createElement('span')
+    frame.className = 'k-ai-markdown-image-frame'
+    const label = (img.alt || 'Image').trim()
+    frame.title = `${label} · Double-click to view`
+
+    const expand = document.createElement('button')
+    expand.type = 'button'
+    expand.className = 'k-ai-image-expand'
+    expand.setAttribute('aria-label', `Open ${label} in image viewer`)
+    expand.title = 'Expand image'
+    expand.appendChild(createExpandIconSVG())
+
+    const markError = () => {
+      frame.dataset.galleryState = 'error'
+      expand.disabled = true
+    }
+    const markLoaded = () => {
+      if (frame.dataset.galleryState === 'error') delete frame.dataset.galleryState
+      expand.disabled = false
+    }
+    img.addEventListener('error', markError)
+    img.addEventListener('load', markLoaded)
+    if (img.complete && img.naturalWidth === 0) {
+      markError()
+    }
+
+    img.replaceWith(frame)
+    frame.appendChild(img)
+    frame.appendChild(expand)
+  })
 }
 
 const SUBAGENT_LINK_PREFIX = '#subagent='

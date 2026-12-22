@@ -1,5 +1,6 @@
 export {
   attachCodeCopy,
+  attachMarkdownImages,
   renderAssistantMarkdown,
   renderAssistantReply,
   sanitizedMarkdown,
