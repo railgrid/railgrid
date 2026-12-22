@@ -29,6 +29,8 @@ const props = defineProps<{
   agentName: string
   catalog?: EdgeFolderCatalog | null
   canCreateHosted?: boolean
+  connectEdgeHref?: string
+  hasConnectedEdge?: boolean
   editingProject?: LocalProjectEntry | null
 }>()
 
@@ -43,6 +45,7 @@ const emit = defineEmits<{
   created: [setting: EdgeWorkspaceSetting]
   'created-hosted': [projectName: string]
   removed: [payload: RemovedLocalProjectEvent]
+  'connect-edge': [event: MouseEvent]
 }>()
 
 const cardRef = ref<HTMLElement | null>(null)
@@ -58,11 +61,10 @@ const formError = ref('')
 let previousFocus: HTMLElement | null = null
 
 const isEditing = computed(() => Boolean(props.editingProject))
-const showTargetSwitch = computed(() => !isEditing.value && Boolean(props.canCreateHosted) && Boolean(props.catalog))
+const showTargetSwitch = computed(() => !isEditing.value && Boolean(props.canCreateHosted))
 const effectiveMode = computed<'cloud' | 'local'>(() => {
   if (isEditing.value) return 'local'
-  if (props.canCreateHosted && props.catalog) return createMode.value
-  if (props.canCreateHosted) return 'cloud'
+  if (props.canCreateHosted) return createMode.value
   return 'local'
 })
 const cloudSlugPreview = computed(() => {
@@ -95,6 +97,18 @@ function uniqueClampedId(baseSlug: string, used: ReadonlySet<string>): string {
 function requestClose() {
   if (busy.value) return
   emit('close')
+}
+
+function onConnectEdgeClick(event: MouseEvent) {
+  if (busy.value) {
+    event.preventDefault()
+    return
+  }
+  emit('connect-edge', event)
+  if (event.defaultPrevented) {
+    previousFocus = null
+    emit('close')
+  }
 }
 
 function openPicker() {
@@ -444,7 +458,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
         </header>
 
         <div class="lp-body">
-          <div v-if="showTargetSwitch && catalog" class="lp-seg" role="tablist" aria-label="Project location">
+          <div v-if="showTargetSwitch" class="lp-seg" role="tablist" aria-label="Project location">
             <button
               type="button"
               role="tab"
@@ -469,7 +483,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
               @click="createMode = 'local'; formError = ''"
             >
               <Monitor :size="13" aria-hidden="true" />
-              <span>Local · {{ catalog.edgeName }}</span>
+              <span>{{ catalog ? `Local · ${catalog.edgeName}` : 'Local' }}</span>
             </button>
           </div>
 
@@ -568,6 +582,57 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
               </div>
             </details>
           </template>
+
+          <div v-else class="lp-empty" data-local-edge-empty>
+            <div class="lp-empty__icon" aria-hidden="true">
+              <Monitor :size="18" />
+            </div>
+            <p class="lp-empty__title">
+              {{ hasConnectedEdge ? 'No Edge attached to this agent' : 'No Edge connected' }}
+            </p>
+            <p class="lp-empty__copy">
+              <template v-if="hasConnectedEdge">
+                Local projects run through a Harness agent on a connected Edge. Use a Harness agent, or
+                <a
+                  v-if="connectEdgeHref"
+                  :href="connectEdgeHref"
+                  class="lp-empty__link"
+                  :aria-disabled="busy ? 'true' : undefined"
+                  :tabindex="busy ? -1 : undefined"
+                  data-connect-edge-link
+                  @click="onConnectEdgeClick"
+                >connect a new Edge</a><button
+                  v-else
+                  type="button"
+                  class="lp-empty__link lp-empty__link--btn"
+                  :disabled="busy"
+                  data-connect-edge-link
+                  @click="onConnectEdgeClick"
+                >connect a new Edge</button>.
+              </template>
+              <template v-else>
+                Local projects run on folders from your own machine.
+                <a
+                  v-if="connectEdgeHref"
+                  :href="connectEdgeHref"
+                  class="lp-empty__link"
+                  :aria-disabled="busy ? 'true' : undefined"
+                  :tabindex="busy ? -1 : undefined"
+                  data-connect-edge-link
+                  @click="onConnectEdgeClick"
+                >Connect an Edge</a>
+                <button
+                  v-else
+                  type="button"
+                  class="lp-empty__link lp-empty__link--btn"
+                  :disabled="busy"
+                  data-connect-edge-link
+                  @click="onConnectEdgeClick"
+                >Connect an Edge</button>
+                to get started.
+              </template>
+            </p>
+          </div>
         </div>
 
         <footer class="lp-foot" :class="{ 'lp-foot--split': isEditing }">

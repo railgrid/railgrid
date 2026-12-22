@@ -374,6 +374,14 @@ const activeEdgeCatalog = computed<EdgeFolderCatalog | null>(() => {
 const workspaceLocalProjects = computed<WorkspaceLocalProject[]>(() =>
   localProjectCatalogForEdges(workspaceEdges.value),
 )
+const hasConnectedEdge = computed(() => workspaceEdges.value.length > 0)
+const connectEdgePath = computed(() => scopePath('/addons/edges/connect'))
+function openConnectEdge(event: MouseEvent): void {
+  if (!connectEdgePath.value) return
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  void router.push(connectEdgePath.value)
+}
 const showHomeWorkspaceTray = computed(() => Boolean(
   (activeAgentChoice.value?.runtimeType === 'Harness' && activeEdgeCatalog.value)
   || overlay.homeProjectsAvailable
@@ -969,6 +977,8 @@ async function send() {
               :selected-hosted-project="pendingHostedProject"
               :allow-hosted-project-switch="true"
               :can-create-hosted-project="overlay.homeProjectsAvailable"
+              :connect-edge-href="connectEdgePath"
+              :has-connected-edge="hasConnectedEdge"
               :all-local-projects="workspaceLocalProjects"
               :can-switch-agent="homeAgentChoices.length > 1"
               :model-value="pendingEdgeWorkspace"
@@ -976,6 +986,7 @@ async function send() {
               @update:model-value="updateHomeEdgeWorkspace"
               @select-hosted-project="selectHomeHostedProject"
               @select-local-project-on-edge="selectHomeLocalProjectOnEdge"
+              @connect-edge="openConnectEdge"
             />
           </template>
           <template #editor>

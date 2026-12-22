@@ -67,7 +67,7 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
-import { aiPageHref, ApiError, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
+import { aiPageHref, ApiError, edgesPageHref, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
 import { edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, isHarnessProviderType, localProjectCatalogForEdges, modelUnreadyMessage, type WorkspaceLocalProject } from '../agent-config'
 import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
@@ -2045,6 +2045,14 @@ const workspaceLocalProjects = computed(() => {
   revision.value
   return localProjectCatalogForEdges(props.store.edges?.data ?? [])
 })
+const hasConnectedEdge = computed(() => {
+  revision.value
+  return (props.store.edges?.data?.length ?? 0) > 0
+})
+const connectEdgeHref = computed(() => edgesPageHref(props.api.ctx, 'connect'))
+function openConnectEdge(event: MouseEvent): void {
+  followAddonLink(props.api.ctx, 'edges', 'connect', event)
+}
 const edgeWorkspaceClient = computed<EdgeWorkspaceClient>(() => ({
   listWorktrees: (agentName, primaryFolderId, additionalFolderIds) =>
     props.api.listAgentEdgeWorktrees(agentName, primaryFolderId, additionalFolderIds),
@@ -2075,6 +2083,11 @@ const showEdgeWorkspaceTray = computed(() => Boolean(
     || (props.canSwitchAgent && workspaceLocalProjects.value.length > 0)
   ),
 ))
+watch(showEdgeWorkspaceTray, (show) => {
+  if (show && props.store.edges && !props.store.edges.loaded && !props.store.edges.loading) {
+    void props.store.ensure?.(['edges'])
+  }
+}, { immediate: true })
 let lastAppliedEdgePreset: EdgeWorkspaceSetting | null = null
 watch([() => props.pendingEdgeWorkspacePreset, () => sessionID.value], ([preset, sessID]) => {
   if (sessID || !preset || preset === lastAppliedEdgePreset) return
@@ -3493,6 +3506,8 @@ onBeforeUnmount(() => {
                     :selected-hosted-project="pendingProject || ''"
                     :allow-hosted-project-switch="allowHostedProjectSwitch"
                     :can-create-hosted-project="projectsAvailable && allowHostedProjectSwitch"
+                    :connect-edge-href="connectEdgeHref"
+                    :has-connected-edge="hasConnectedEdge"
                     :all-local-projects="workspaceLocalProjects"
                     :can-switch-agent="canSwitchAgent"
                     :model-value="pendingEdgeWorkspace"
@@ -3500,6 +3515,7 @@ onBeforeUnmount(() => {
                     @update:model-value="updatePendingEdgeWorkspace"
                     @select-hosted-project="emit('select-pending-project', $event)"
                     @select-local-project-on-edge="emit('select-local-project-on-edge', $event)"
+                    @connect-edge="openConnectEdge"
                   />
                 </template>
                 <template #editor>

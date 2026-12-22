@@ -244,7 +244,7 @@ function mountComposer(options = {}) {
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, attachmentsSupported, pendingSessionID, attachmentsPending, homeAttachmentOwnerKey, homeAttachmentsAvailable, homeAttachmentsUnavailableLabel, homeAttachmentsUnavailableReason, homeAttachmentTransport, draftAttachments, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, homeActiveProviderName, homeUsageProviderNames, homeProviderUsage, loadHomeProviderUsage, activeEdgeCatalog, workspaceLocalProjects, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
+    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, attachmentsSupported, pendingSessionID, attachmentsPending, homeAttachmentOwnerKey, homeAttachmentsAvailable, homeAttachmentsUnavailableLabel, homeAttachmentsUnavailableReason, homeAttachmentTransport, draftAttachments, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, homeActiveProviderName, homeUsageProviderNames, homeProviderUsage, loadHomeProviderUsage, activeEdgeCatalog, workspaceLocalProjects, hasConnectedEdge, connectEdgePath, openConnectEdge, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
   )(
     computed, ref, shallowRef, watch, () => ({ push: async to => { pushed.push(to) } }),
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
@@ -1315,4 +1315,61 @@ test('Home DashboardAgentComposer fetches usage only for openai-compatible provi
   mounted.tenant.activeWorkspace = { uuid: 'ws-2', clusterName: 'c-2' }
   await nextTick()
   assert.deepEqual(mounted.homeProviderUsage.value, [])
+})
+
+test('Home DashboardAgentComposer wires Connect Edge link and edge status into EdgeWorkspaceTray', async () => {
+  assert.match(composerSFC.template, /:connect-edge-href="connectEdgePath"/)
+  assert.match(composerSFC.template, /:has-connected-edge="hasConnectedEdge"/)
+  assert.match(composerSFC.template, /@connect-edge="openConnectEdge"/)
+
+  const mounted = mountComposer({
+    initialAgents: [{
+      name: 'workspace-assistant',
+      displayName: 'Workspace Assistant',
+      runtimeType: 'Model',
+      defaultModel: 'gpt-primary',
+      models: ['gpt-primary'],
+    }],
+    authFetchImpl: async url => {
+      if (url.endsWith('/projects')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (url.endsWith('/linuxservers') || url.endsWith('/macosservers') || url.endsWith('/models') || url.endsWith('/modelproviders')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  assert.equal(mounted.connectEdgePath.value, '/org-1/ws-1/addons/edges/connect')
+  assert.equal(mounted.hasConnectedEdge.value, false)
+
+  mounted.overlay.homeEdges = [{ kind: 'LinuxServer', metadata: { name: 'dev-box' }, spec: {}, status: {} }]
+  await nextTick()
+  assert.equal(mounted.hasConnectedEdge.value, true)
+
+  const makeEvent = (overrides = {}) => {
+    let prevented = false
+    return {
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      ...overrides,
+      preventDefault() { prevented = true },
+      get defaultPrevented() { return prevented },
+    }
+  }
+
+  for (const mod of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+    const ev = makeEvent(mod)
+    mounted.openConnectEdge(ev)
+    assert.equal(ev.defaultPrevented, false)
+  }
+  assert.equal(mounted.pushed.length, 0)
+
+  const plainClick = makeEvent()
+  mounted.openConnectEdge(plainClick)
+  assert.equal(plainClick.defaultPrevented, true)
+  assert.deepEqual(mounted.pushed, ['/org-1/ws-1/addons/edges/connect'])
 })
