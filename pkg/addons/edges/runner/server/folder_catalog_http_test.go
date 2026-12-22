@@ -312,6 +312,71 @@ func TestExternalAndManagedWorktreesLifecycle(t *testing.T) {
 	}
 }
 
+func TestIsBlockedHostPath(t *testing.T) {
+	t.Run("unix", func(t *testing.T) {
+		cases := []struct {
+			path string
+			want bool
+		}{
+			{"/", true},
+			{".", true},
+			{"/etc", true},
+			{"/etc/ssh", true},
+			{"/home/alice/.ssh", true},
+			{"/home/alice/.AWS/config", true},
+			{"/home/alice/repos/app", false},
+		}
+		for _, tc := range cases {
+			if got := isBlockedHostPathForOS("linux", tc.path, nil); got != tc.want {
+				t.Errorf("isBlockedHostPathForOS(linux, %q) = %v, want %v", tc.path, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("windows", func(t *testing.T) {
+		defaultEnv := func(string) (string, bool) { return "", false }
+		customEnv := func(key string) (string, bool) {
+			if key == "SystemRoot" {
+				return `D:\Win`, true
+			}
+			return "", false
+		}
+		cases := []struct {
+			path   string
+			lookup func(string) (string, bool)
+			want   bool
+		}{
+			{`C:\`, defaultEnv, true},
+			{`c:/`, defaultEnv, true},
+			{`D:\`, defaultEnv, true},
+			{`C:`, defaultEnv, true},
+			{`\\server`, defaultEnv, true},
+			{`\\server\share`, defaultEnv, true},
+			{`\\server\share\`, defaultEnv, true},
+			{`C:\Windows`, defaultEnv, true},
+			{`C:\Windows\System32`, defaultEnv, true},
+			{`c:/windows/system32/drivers`, defaultEnv, true},
+			{`C:\Program Files`, defaultEnv, true},
+			{`C:\Program Files (x86)\App`, defaultEnv, true},
+			{`C:\ProgramData\Secrets`, defaultEnv, true},
+			{`D:\Win`, customEnv, true},
+			{`D:\win\System32`, customEnv, true},
+			{`C:\Users\alice\.ssh`, defaultEnv, true},
+			{`C:\Users\alice\.AWS\creds`, defaultEnv, true},
+			{`C:\Users\alice\repos\app`, defaultEnv, false},
+			{`\\server\share\repo`, defaultEnv, false},
+		}
+		for _, tc := range cases {
+			if got := isBlockedHostPathForOS("windows", tc.path, tc.lookup); got != tc.want {
+				t.Errorf("isBlockedHostPathForOS(windows, %q) = %v, want %v", tc.path, got, tc.want)
+			}
+		}
+		if !isHiddenBrowseDir(".SSH") || !isHiddenBrowseDir(".GIT") {
+			t.Errorf("expected case-insensitive hidden browse dirs to be hidden")
+		}
+	})
+}
+
 func trimNL(s string) string {
 	for len(s) > 0 && (s[len(s)-1] == '\n' || s[len(s)-1] == '\r') {
 		s = s[:len(s)-1]

@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -57,6 +58,114 @@ var blockedSensitiveComponents = map[string]bool{ //nolint:gochecknoglobals // i
 // filesystem root, a system directory, or inside a sensitive credential
 // directory (.ssh, .aws, .gnupg, .kube).
 func IsBlockedHostPath(resolved string) bool {
+	return isBlockedHostPathForOS(runtime.GOOS, resolved, os.LookupEnv)
+}
+
+func normalizeWindowsPath(raw string) string {
+	p := strings.TrimSpace(strings.ReplaceAll(raw, "/", `\`))
+	if p == "" {
+		return ""
+	}
+	isUNC := strings.HasPrefix(p, `\\`)
+	body := p
+	if isUNC {
+		body = strings.TrimLeft(p, `\`)
+	}
+	var b strings.Builder
+	if isUNC {
+		b.WriteString(`\\`)
+	}
+	prevSep := false
+	for _, r := range body {
+		if r == '\\' {
+			if prevSep {
+				continue
+			}
+			prevSep = true
+		} else {
+			prevSep = false
+		}
+		b.WriteRune(r)
+	}
+	clean := b.String()
+	// Keep drive roots (C:\) and bare root (\) intact; trim trailing separators elsewhere.
+	for len(clean) > 1 && strings.HasSuffix(clean, `\`) {
+		if len(clean) == 3 && clean[1] == ':' && isASCIIAlpha(clean[0]) {
+			break
+		}
+		if isUNC && clean == `\\` {
+			break
+		}
+		clean = strings.TrimSuffix(clean, `\`)
+	}
+	return clean
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isWindowsVolumeOrUNCRoot(clean string) bool {
+	if clean == `\` || clean == `\\` {
+		return true
+	}
+	// Drive root or bare drive specifier: C:\ or C:
+	if (len(clean) == 2 || (len(clean) == 3 && clean[2] == '\\')) && clean[1] == ':' && isASCIIAlpha(clean[0]) {
+		return true
+	}
+	// UNC root: \\server or \\server\share
+	if strings.HasPrefix(clean, `\\`) {
+		rest := strings.TrimPrefix(clean, `\\`)
+		parts := strings.Split(rest, `\`)
+		return len(parts) <= 2
+	}
+	return false
+}
+
+func windowsBlockedSystemDirs(lookupEnv func(string) (string, bool)) []string {
+	defaults := []struct {
+		env string
+		def string
+	}{
+		{env: "SystemRoot", def: `C:\Windows`},
+		{env: "ProgramFiles", def: `C:\Program Files`},
+		{env: "ProgramFiles(x86)", def: `C:\Program Files (x86)`},
+		{env: "ProgramData", def: `C:\ProgramData`},
+	}
+	out := make([]string, 0, len(defaults))
+	for _, entry := range defaults {
+		val := entry.def
+		if lookupEnv != nil {
+			if envVal, ok := lookupEnv(entry.env); ok && strings.TrimSpace(envVal) != "" {
+				val = envVal
+			}
+		}
+		if norm := normalizeWindowsPath(val); norm != "" {
+			out = append(out, strings.ToLower(norm))
+		}
+	}
+	return out
+}
+
+func isBlockedHostPathForOS(goos, resolved string, lookupEnv func(string) (string, bool)) bool {
+	if goos == "windows" {
+		clean := normalizeWindowsPath(resolved)
+		if clean == "" || clean == "." || isWindowsVolumeOrUNCRoot(clean) {
+			return true
+		}
+		lowerClean := strings.ToLower(clean)
+		for _, sysLow := range windowsBlockedSystemDirs(lookupEnv) {
+			if lowerClean == sysLow || strings.HasPrefix(lowerClean, sysLow+`\`) {
+				return true
+			}
+		}
+		for _, part := range strings.Split(lowerClean, `\`) {
+			if blockedSensitiveComponents[part] {
+				return true
+			}
+		}
+		return false
+	}
 	clean := filepath.Clean(resolved)
 	sep := string(os.PathSeparator)
 	if clean == sep || clean == "." {
@@ -78,7 +187,8 @@ func IsBlockedHostPath(resolved string) bool {
 }
 
 func isHiddenBrowseDir(name string) bool {
-	return name == ".git" || blockedSensitiveComponents[name]
+	low := strings.ToLower(name)
+	return low == ".git" || blockedSensitiveComponents[low]
 }
 
 func (r *Runner) defaultBrowseRoot() string {
