@@ -180,6 +180,7 @@ type RunSpec struct {
 
 // RunHarnessSettings records choices resolved before execution.
 type RunHarnessSettings struct {
+	// Model is an optional ACP model ID reported by the harness on the edge.
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	Model string `json:"model,omitempty"`
