@@ -19,6 +19,8 @@ const switchboardUsage = (remaining: number): AIProviderUsage => ({
 })
 
 function setupUsage(options: {
+  harnessBacked?: boolean
+  harnessProviderRef?: string
   selectedModelID?: string
   agentModelNames?: string[]
   models?: Array<{ metadata: { name: string }; spec: { providerRef?: { name?: string } } }>
@@ -33,6 +35,10 @@ function setupUsage(options: {
     name: 'cloud-assistant',
     api: { providerUsage: providerUsageApi },
   }
+  const harnessBacked = ref(options.harnessBacked ?? false)
+  const agent = ref(options.harnessBacked
+    ? { spec: { runtime: { harness: { providerRef: options.harnessProviderRef ? { name: options.harnessProviderRef } : undefined } } } }
+    : { spec: { runtime: {} } })
   const sessionID = ref(options.sessionID ?? 'sess-1')
   const composerHasActiveRun = ref(options.composerHasActiveRun ?? false)
   const selectedModelID = ref(options.selectedModelID ?? 'gemini-cloud')
@@ -54,16 +60,16 @@ function setupUsage(options: {
   })
 
   const state = new Function(
-    'computed', 'ref', 'shallowRef', 'watch', 'props', 'sessionID', 'composerHasActiveRun',
+    'computed', 'ref', 'shallowRef', 'watch', 'props', 'harnessBacked', 'agent', 'sessionID', 'composerHasActiveRun',
     'selectedModelID', 'agentModelNames', 'modelSlice', 'modelProviderSlice', 'mayReportProviderUsage',
     `${compiled}
     return { activeProviderName, usageProviderNames, providerUsageEntries, providerUsageRefreshing, providerUsage, loadProviderUsage }`,
   )(
-    computed, ref, shallowRef, watch, props, sessionID, composerHasActiveRun,
+    computed, ref, shallowRef, watch, props, harnessBacked, agent, sessionID, composerHasActiveRun,
     selectedModelID, agentModelNames, modelSlice, modelProviderSlice, mayReportProviderUsage,
   )
 
-  return { providerUsageApi, sessionID, composerHasActiveRun, selectedModelID, modelSlice, modelProviderSlice, ...state }
+  return { providerUsageApi, harnessBacked, agent, sessionID, composerHasActiveRun, selectedModelID, modelSlice, modelProviderSlice, ...state }
 }
 
 async function flush() {
@@ -161,5 +167,18 @@ describe('AgentChat provider usage loading', () => {
     await flush()
     // Exactly one refresh per provider (from the sessionID watcher), not two.
     expect(ctx.providerUsageApi.mock.calls).toEqual([['railgrid-cloud'], ['openrouter']])
+  })
+
+  it('uses runtime.harness.providerRef.name for harness-backed agents', async () => {
+    const ctx = setupUsage({
+      harnessBacked: true,
+      harnessProviderRef: 'railgrid-cloud',
+      agentModelNames: [],
+    })
+    await flush()
+
+    expect(ctx.activeProviderName.value).toBe('railgrid-cloud')
+    expect(ctx.usageProviderNames.value).toEqual(['railgrid-cloud'])
+    expect(ctx.providerUsageApi.mock.calls).toEqual([['railgrid-cloud']])
   })
 })
