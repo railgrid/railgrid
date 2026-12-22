@@ -30,7 +30,7 @@ export function reasoningOptionsForModel(input: { providerType?: string; modelID
   const provider = (input.providerType ?? '').trim().toLowerCase()
   const model = (input.modelID ?? '').trim().toLowerCase()
   let levels: readonly string[]
-  if (provider === 'anthropic' || /^claude-/.test(model)) {
+  if (provider === 'anthropic' || provider === 'claude-code' || /^claude-/.test(model)) {
     levels = ['low', 'medium', 'high', 'max']
   } else if (provider === 'openai' || /^(?:o[1-9]|gpt-5)/.test(model)) {
     levels = ['minimal', 'low', 'medium', 'high', 'xhigh']

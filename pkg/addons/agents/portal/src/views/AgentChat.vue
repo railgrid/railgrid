@@ -40,7 +40,7 @@ import {
   reasoningOptionsForModel,
 } from '@portal/agentkit/modelReasoning'
 import { pageContextEnvelope } from '@portal/addons/pageContext'
-import { projectStatusTag, type ProjectSummary } from '../projectsApi'
+import { createProject, projectStatusTag, type ProjectSummary } from '../projectsApi'
 import {
   extractProjectFromPageContext,
   extractProjectFromToolItem,
@@ -85,7 +85,8 @@ import AgentRichComposer from '../components/AgentRichComposer.vue'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
 import AgentBlockedState from '../components/AgentBlockedState.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
-import EdgeWorkspaceTray from '../components/EdgeWorkspaceTray.vue'
+import EdgeWorkspaceTray from '@portal/agentkit/EdgeWorkspaceTray.vue'
+import type { EdgeWorkspaceClient } from '@portal/agentkit/edgeWorkspace'
 import { loadEdgeWorkspaceDefault, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields } from '../edgeWorkspaceStorage'
 import ProviderUsageHint from '../components/ProviderUsageHint.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
@@ -111,7 +112,9 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 // pageSkillTags are the skill tags that page wants, sent as the turn's
 // data.skillTags.
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>()
+const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>(), {
+  allowHostedProjectSwitch: true,
+})
 const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
@@ -228,7 +231,13 @@ const followStatus = ref<FollowStatus>('closed')
 const loadError = ref('')
 const messagesHasSnapshot = ref(false)
 const optimistic = ref<OptimisticMessage[]>([])
-type PendingHandoff = { text: string; skills: string[]; contentParts?: AgentKitComposerPart[] }
+type PendingHandoff = {
+  text: string
+  skills: string[]
+  contentParts?: AgentKitComposerPart[]
+  project?: string
+  edgeWorkspace?: EdgeWorkspaceSetting
+}
 const pendingHandoff = ref<PendingHandoff | null>(null)
 const handoffOptimistic = ref<OptimisticMessage | null>(null)
 const handoffSending = ref(false)
@@ -1298,7 +1307,10 @@ const sessionEffortMap = computed(() =>
     ? normalizeReasoningEffortMap(effectiveActiveSession.value?.settings?.reasoningEffortByModel)
     : draftReasoningEffortByModel.value,
 )
-const harnessEdgeCatalog = computed(() => (harnessBacked.value ? edgeHarnessModelsForAgent(props.store, agent.value) : []))
+const harnessEdgeCatalog = computed(() => {
+  revision.value
+  return harnessBacked.value ? edgeHarnessModelsForAgent(props.store, agent.value) : []
+})
 const menuModels = computed<AIModelMenuChoice[]>(() =>
   agentModelNames.value.flatMap(id => {
     const modelCR = modelSlice.value.data.find(m => m.metadata.name === id)
@@ -1309,9 +1321,7 @@ const menuModels = computed<AIModelMenuChoice[]>(() =>
     const edgeEntry = harnessBacked.value ? harnessEdgeCatalog.value.find(entry => entry.id === modelID) : undefined
     const effortOptions = edgeEntry
       ? (edgeEntry.reasoningEfforts ?? []).map(value => ({ value, label: reasoningEffortLabel(value) }))
-      : provider?.spec.type === 'claude-code'
-        ? []
-        : reasoningOptionsForModel({ providerType: provider?.spec.type, modelID })
+      : reasoningOptionsForModel({ providerType: provider?.spec.type, modelID })
     const effort = effectiveEffortForModel(sessionEffortMap.value, id)
     const baseline = modelCR?.spec.reasoningEffort?.trim()
       || (harnessBacked.value ? edgeEntry?.defaultReasoningEffort || '' : '')
@@ -1965,9 +1975,32 @@ const workspaceLocalProjects = computed(() => {
   revision.value
   return localProjectCatalogForEdges(props.store.edges?.data ?? [])
 })
+const edgeWorkspaceClient = computed<EdgeWorkspaceClient>(() => ({
+  listWorktrees: (agentName, primaryFolderId, additionalFolderIds) =>
+    props.api.listAgentEdgeWorktrees(agentName, primaryFolderId, additionalFolderIds),
+  listBranches: (agentName, folderId) =>
+    props.api.listAgentEdgeBranches(agentName, folderId),
+  browseFolders: (agentName, dirPath) =>
+    props.api.browseAgentEdgeFolders(agentName, dirPath),
+  updateLocalProjects: (edgeKind, edgeName, mutate) =>
+    props.api.updateEdgeLocalProjects(edgeKind, edgeName, spec =>
+      mutate({ folders: spec.folders ?? [], folderSets: spec.folderSets ?? [] }),
+    ),
+  refreshEdges: () => props.store.refresh('edges'),
+  createHostedProject: async (displayName: string) => {
+    const view = await createProject(props.api.ctx, { displayName })
+    return { name: view.name, displayName: view.displayName || displayName }
+  },
+  refreshProjects: () => props.store.refresh('projects'),
+}))
+const projectsAvailable = computed(() => {
+  revision.value
+  return props.store.projectsAvailable
+})
 const showEdgeWorkspaceTray = computed(() => Boolean(
   !sessionID.value && !props.sideQuestion && (
     (harnessBacked.value && edgeFolderCatalog.value)
+    || (projectsAvailable.value && props.allowHostedProjectSwitch)
     || (props.projects?.length ?? 0) > 0
     || (props.canSwitchAgent && workspaceLocalProjects.value.length > 0)
   ),
@@ -2079,12 +2112,17 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
   try {
     if (!session) {
       const initialSettings: Record<string, unknown> = {}
-      if (props.pendingProject) initialSettings.project = props.pendingProject
+      const effectivePendingProject = handoff?.project || props.pendingProject || ''
+      if (effectivePendingProject) initialSettings.project = effectivePendingProject
       if (props.pendingFolder) initialSettings.folder = props.pendingFolder
       let submittedEdgeWorkspace: EdgeWorkspaceSetting | undefined
-      if (!props.sideQuestion && !props.pendingProject && harnessBacked.value && edgeFolderCatalog.value && pendingEdgeWorkspace.value) {
-        submittedEdgeWorkspace = pendingEdgeWorkspace.value
-        initialSettings.edgeWorkspace = submittedEdgeWorkspace
+      if (!props.sideQuestion && !effectivePendingProject) {
+        const chosenEdgeWorkspace = handoff?.edgeWorkspace
+          ?? (harnessBacked.value && edgeFolderCatalog.value ? pendingEdgeWorkspace.value : null)
+        if (chosenEdgeWorkspace) {
+          submittedEdgeWorkspace = chosenEdgeWorkspace
+          initialSettings.edgeWorkspace = submittedEdgeWorkspace
+        }
       }
       if (props.sideQuestion) {
         initialSettings.kind = 'side-question'
@@ -2129,9 +2167,9 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       } else if (previewTitle) {
         pendingTitles.value = { ...pendingTitles.value, [session]: previewTitle }
       }
-      if (props.pendingProject) {
-        setSessionProjectCache(authority.api.cluster, name, session, props.pendingProject)
-        emitSessionProjects(session, [props.pendingProject])
+      if (effectivePendingProject) {
+        setSessionProjectCache(authority.api.cluster, name, session, effectivePendingProject)
+        emitSessionProjects(session, [effectivePendingProject])
       }
       if (props.pendingFolder) {
         setSessionFolderCache(authority.api.cluster, name, session, props.pendingFolder)
@@ -2141,7 +2179,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
         id: session,
         title: created.title?.trim() || previewTitle,
         agent: name,
-        project: props.pendingProject || '',
+        project: effectivePendingProject,
         folder: props.pendingFolder || '',
         visibility: created.visibility ?? chosenVisibility,
         createdBy: created.createdBy,
@@ -2162,7 +2200,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       ?? (chat.value?.session?.id === session ? chat.value.session : { id: session })
     const boundProjectForContext = props.activeProject?.trim()
       || resolveSessionProject(authority.api.cluster, name, existingSession)
-      || (newlyCreatedSession ? props.pendingProject || '' : '')
+      || (newlyCreatedSession ? (handoff?.project || props.pendingProject || '') : '')
     if (boundProjectForContext && !props.pageContext) {
       turnContent += pageContextEnvelope({
         workspace: authority.api.cluster,
@@ -2571,6 +2609,8 @@ let handoffPayload: {
   contentParts?: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>
   model?: string
   reasoningEffortByModel?: Record<string, string>
+  project?: string
+  edgeWorkspace?: EdgeWorkspaceSetting
 } | undefined = rawHandoffPayload
   ? {
       text: rawHandoffPayload.text ?? '',
@@ -2578,6 +2618,8 @@ let handoffPayload: {
       ...(rawHandoffPayload.contentParts?.length ? { contentParts: rawHandoffPayload.contentParts } : {}),
       ...(rawHandoffPayload.model ? { model: rawHandoffPayload.model } : {}),
       ...(rawHandoffPayload.reasoningEffortByModel ? { reasoningEffortByModel: rawHandoffPayload.reasoningEffortByModel } : {}),
+      ...(rawHandoffPayload.project ? { project: rawHandoffPayload.project } : {}),
+      ...(rawHandoffPayload.edgeWorkspace ? { edgeWorkspace: rawHandoffPayload.edgeWorkspace } : {}),
     }
   : (() => {
     const legacy = props.threadId || props.sideQuestion
@@ -2619,6 +2661,14 @@ if (handoffPayload) {
   if (handoffPayload.reasoningEffortByModel) {
     draftReasoningEffortByModel.value = normalizeReasoningEffortMap(handoffPayload.reasoningEffortByModel)
   }
+  const handedProject = handoffPayload.project?.trim() || ''
+  const handedEdgeWorkspace = !handedProject ? handoffPayload.edgeWorkspace : undefined
+  if (handedProject) {
+    emit('select-pending-project', handedProject)
+  } else if (handedEdgeWorkspace) {
+    pendingEdgeWorkspace.value = handedEdgeWorkspace
+    lastAppliedEdgePreset = handedEdgeWorkspace
+  }
   const handedParts: AgentKitComposerPart[] = handoffPayload.contentParts?.length
     ? handoffPayload.contentParts
     : [
@@ -2637,6 +2687,8 @@ if (handoffPayload) {
       text: handoffPayload.text,
       skills: handedSkills,
       contentParts: handedParts,
+      ...(handedProject ? { project: handedProject } : {}),
+      ...(handedEdgeWorkspace ? { edgeWorkspace: handedEdgeWorkspace } : {}),
     }
     handoffOptimistic.value = {
       id: 'u-handoff-pending',
@@ -3249,13 +3301,13 @@ onBeforeUnmount(() => {
               >
                 <template v-if="showEdgeWorkspaceTray" #tray>
                   <EdgeWorkspaceTray
-                    :api="api"
-                    :store="store"
+                    :client="edgeWorkspaceClient"
                     :agent-name="name"
                     :catalog="edgeFolderCatalog"
                     :hosted-projects="projects"
                     :selected-hosted-project="pendingProject || ''"
                     :allow-hosted-project-switch="allowHostedProjectSwitch"
+                    :can-create-hosted-project="projectsAvailable && allowHostedProjectSwitch"
                     :all-local-projects="workspaceLocalProjects"
                     :can-switch-agent="canSwitchAgent"
                     :model-value="pendingEdgeWorkspace"

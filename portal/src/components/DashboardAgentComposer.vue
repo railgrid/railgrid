@@ -46,6 +46,19 @@ import AIComposer from '@/agentkit/AIComposer.vue'
 import AIPrimaryAction from '@/agentkit/AIPrimaryAction.vue'
 import AIConversationComposer from '@/agentkit/AIConversationComposer.vue'
 import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@/agentkit/AIAgentModelMenu.vue'
+import EdgeWorkspaceTray from '@/agentkit/EdgeWorkspaceTray.vue'
+import {
+  createClusterEdgeWorkspaceClient,
+  edgeFolderCatalogForEdge,
+  loadEdgeWorkspaceDefault,
+  localProjectCatalogForEdges,
+  saveEdgeWorkspaceDefault,
+  stripTransientWorkspaceFields,
+  type EdgeFolderCatalog,
+  type EdgeWorkspaceClient,
+  type EdgeWorkspaceSetting,
+  type WorkspaceLocalProject,
+} from '@/agentkit/edgeWorkspace'
 import {
   selectWorkspaceActions,
   type WorkspaceActionDefinition,
@@ -93,9 +106,14 @@ const skillsSupported = ref(true)
 const workspaceModels = computed(() => overlay.homeModels)
 const workspaceModelProviders = computed(() => overlay.homeModelProviders)
 const workspaceEdges = computed(() => overlay.homeEdges)
+const homeHostedProjects = computed(() => overlay.homeProjects)
 const modelsSettled = computed(() => overlay.homeModelsScope === overlay.scope && overlay.homeModelsSettled)
 const draftModel = ref('')
 const draftReasoningEffortByModel = ref<Record<string, string>>({})
+const pendingHostedProject = ref('')
+const pendingEdgeWorkspace = ref<EdgeWorkspaceSetting | null>(null)
+const edgeWorkspaceInitializedKey = ref('')
+let pendingCrossEdgePreset: EdgeWorkspaceSetting | null = null
 const sending = ref(false)
 const sendError = ref('')
 let skillCatalogSerial = 0
@@ -110,6 +128,10 @@ watch(() => overlay.scope, () => {
   selectedSkills.value = []
   draftModel.value = ''
   draftReasoningEffortByModel.value = {}
+  pendingHostedProject.value = ''
+  pendingEdgeWorkspace.value = null
+  edgeWorkspaceInitializedKey.value = ''
+  pendingCrossEdgePreset = null
 }, { immediate: true })
 
 const userName = computed(() =>
@@ -167,9 +189,7 @@ const homeMenuModels = computed<AIModelMenuChoice[]>(() => {
       : undefined
     const effortOptions = edgeEntry
       ? (edgeEntry.reasoningEfforts ?? []).map(value => ({ value, label: reasoningEffortLabel(value) }))
-      : providerType === 'claude-code'
-        ? []
-        : reasoningOptionsForModel({ providerType, modelID })
+      : reasoningOptionsForModel({ providerType, modelID })
     const effort = effectiveEffortForModel(draftReasoningEffortByModel.value, id)
     const baseline = modelCR?.spec?.reasoningEffort?.trim()
       || (harnessBacked ? edgeEntry?.defaultReasoningEffort || '' : '')
@@ -196,6 +216,86 @@ const selectedModelID = computed(() => {
   if (chosen && pickerModels.value.some(m => m.id === chosen)) return chosen
   return activeAgentChoice.value?.defaultModel || pickerModels.value[0]?.id || ''
 })
+
+// Unified Hosted + Local Project tray (mirrors /threads AgentChat.vue).
+const activeEdgeCatalog = computed<EdgeFolderCatalog | null>(() => {
+  const active = activeAgentChoice.value
+  if (!active || active.runtimeType !== 'Harness' || !active.harnessEdgeRef?.name) return null
+  const wantKind = active.harnessEdgeRef.kind || 'LinuxServer'
+  const matchedEdge = workspaceEdges.value.find(
+    e => e.metadata?.name === active.harnessEdgeRef!.name && (e.kind || 'LinuxServer') === wantKind,
+  )
+  return matchedEdge ? edgeFolderCatalogForEdge(matchedEdge) : null
+})
+const workspaceLocalProjects = computed<WorkspaceLocalProject[]>(() =>
+  localProjectCatalogForEdges(workspaceEdges.value),
+)
+const showHomeWorkspaceTray = computed(() => Boolean(
+  (activeAgentChoice.value?.runtimeType === 'Harness' && activeEdgeCatalog.value)
+  || overlay.homeProjectsAvailable
+  || homeHostedProjects.value.length > 0
+  || (homeAgentChoices.value.length > 1 && workspaceLocalProjects.value.length > 0),
+))
+const homeEdgeWorkspaceClient = computed<EdgeWorkspaceClient>(() =>
+  createClusterEdgeWorkspaceClient(
+    overlay.cluster,
+    authFetch,
+    () => overlay.refreshHomeEdges(),
+    () => overlay.refreshHomeProjects(),
+  ),
+)
+
+watch([agent, activeEdgeCatalog, () => overlay.cluster], ([agentName, cat, clusterName]) => {
+  if (!clusterName || !cat) {
+    if (!pendingCrossEdgePreset) pendingEdgeWorkspace.value = null
+    return
+  }
+  const key = `${clusterName}:${cat.edgeKind}:${cat.edgeName}:${agentName}`
+  if (pendingCrossEdgePreset) {
+    pendingEdgeWorkspace.value = pendingCrossEdgePreset
+    pendingCrossEdgePreset = null
+    edgeWorkspaceInitializedKey.value = key
+    return
+  }
+  if (edgeWorkspaceInitializedKey.value === key) return
+  edgeWorkspaceInitializedKey.value = key
+  pendingEdgeWorkspace.value = loadEdgeWorkspaceDefault(clusterName, cat)
+}, { immediate: true })
+
+function updateHomeEdgeWorkspace(next: EdgeWorkspaceSetting | null): void {
+  pendingEdgeWorkspace.value = next
+  const cat = activeEdgeCatalog.value
+  if (cat && overlay.cluster) {
+    saveEdgeWorkspaceDefault(overlay.cluster, cat.edgeName, next, cat.edgeKind)
+  }
+}
+
+function selectHomeHostedProject(projectName: string): void {
+  pendingHostedProject.value = projectName.trim()
+}
+
+function selectHomeLocalProjectOnEdge(project: WorkspaceLocalProject): void {
+  const targetAgent = overlay.agents.find(a =>
+    a.runtimeType === 'Harness'
+    && a.harnessEdgeRef?.name === project.edgeName
+    && (a.harnessEdgeRef.kind || 'LinuxServer') === (project.edgeKind || 'LinuxServer'),
+  )
+  if (!targetAgent) return
+  const preset: EdgeWorkspaceSetting = {
+    ...(project.kind === 'set' ? { folderSetId: project.id } : {}),
+    primaryFolderId: project.primaryFolderId,
+    ...(project.additionalFolderIds.length ? { additionalFolderIds: [...project.additionalFolderIds] } : {}),
+    mode: project.isGitProject ? project.defaultMode : (project.allowDirectAll ? 'direct' : 'worktree'),
+  }
+  pendingHostedProject.value = ''
+  saveEdgeWorkspaceDefault(overlay.cluster, project.edgeName, preset, project.edgeKind)
+  if (targetAgent.name === agent.value) {
+    pendingEdgeWorkspace.value = preset
+  } else {
+    pendingCrossEdgePreset = preset
+    overlay.select(targetAgent.name)
+  }
+}
 
 function selectHomeAgent(agentName: string): void {
   const clean = agentName.trim()
@@ -432,15 +532,28 @@ async function send() {
     const key = chatHandoffKey(overlay.cluster, auth.user?.userId || auth.user?.email || '', targetName)
     const effortSnapshot = normalizeReasoningEffortMap(draftReasoningEffortByModel.value)
     const chosenModel = draftModel.value.trim()
-    const hasModelPrefs = Boolean(chosenModel || Object.keys(effortSnapshot).length)
-    if (skillIDs.length || hasModelPrefs) {
+    const chosenProject = pendingHostedProject.value.trim()
+    const chosenEdgeWorkspace = !chosenProject
+      && activeAgentChoice.value?.runtimeType === 'Harness'
+      && activeEdgeCatalog.value
+      ? pendingEdgeWorkspace.value
+      : null
+    const hasPrefs = Boolean(chosenModel || Object.keys(effortSnapshot).length || chosenProject || chosenEdgeWorkspace)
+    if (skillIDs.length || hasPrefs) {
       offerChatHandoff(
         key,
         prompt,
         Date.now(),
         skillIDs.length ? skillIDs : undefined,
         skillIDs.length ? contentParts.value : undefined,
-        hasModelPrefs ? { ...(chosenModel ? { model: chosenModel } : {}), ...(Object.keys(effortSnapshot).length ? { reasoningEffortByModel: effortSnapshot } : {}) } : undefined,
+        hasPrefs
+          ? {
+              ...(chosenModel ? { model: chosenModel } : {}),
+              ...(Object.keys(effortSnapshot).length ? { reasoningEffortByModel: effortSnapshot } : {}),
+              ...(chosenProject ? { project: chosenProject } : {}),
+              ...(chosenEdgeWorkspace ? { edgeWorkspace: chosenEdgeWorkspace } : {}),
+            }
+          : undefined,
       )
     } else {
       offerChatHandoff(key, prompt)
@@ -451,6 +564,9 @@ async function send() {
     selectedSkills.value = []
     draftModel.value = ''
     draftReasoningEffortByModel.value = {}
+    if (chosenEdgeWorkspace && pendingEdgeWorkspace.value === chosenEdgeWorkspace) {
+      pendingEdgeWorkspace.value = stripTransientWorkspaceFields(chosenEdgeWorkspace)
+    }
   } catch (e) {
     sendError.value = e instanceof Error ? e.message : 'Could not start chat.'
   } finally {
@@ -584,6 +700,24 @@ async function send() {
           :class="{ 'k-ai-composer--adaptive': !showHomeUnifiedMenu }"
           :disabled="sending"
         >
+          <template v-if="showHomeWorkspaceTray" #tray>
+            <EdgeWorkspaceTray
+              :client="homeEdgeWorkspaceClient"
+              :agent-name="agent"
+              :catalog="activeEdgeCatalog"
+              :hosted-projects="homeHostedProjects"
+              :selected-hosted-project="pendingHostedProject"
+              :allow-hosted-project-switch="true"
+              :can-create-hosted-project="overlay.homeProjectsAvailable"
+              :all-local-projects="workspaceLocalProjects"
+              :can-switch-agent="homeAgentChoices.length > 1"
+              :model-value="pendingEdgeWorkspace"
+              :disabled="sending"
+              @update:model-value="updateHomeEdgeWorkspace"
+              @select-hosted-project="selectHomeHostedProject"
+              @select-local-project-on-edge="selectHomeLocalProjectOnEdge"
+            />
+          </template>
           <template #editor>
             <AIConversationComposer
               id="dashboard-agent-composer"

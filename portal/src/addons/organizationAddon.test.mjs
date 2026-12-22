@@ -7,6 +7,12 @@ import ts from 'typescript'
 
 const here = path.resolve(new URL('.', import.meta.url).pathname)
 
+const edgeWorkspaceSource = await readFile(path.join(here, '../agentkit/edgeWorkspace.ts'), 'utf8')
+const edgeWorkspaceMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(edgeWorkspaceSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(edgeWorkspaceMod, edgeWorkspaceMod.exports)
+
 async function load(file) {
   const source = await readFile(path.join(here, file), 'utf8')
   const { outputText } = ts.transpileModule(source, {
@@ -16,6 +22,7 @@ async function load(file) {
   new Function('module', 'exports', 'require', outputText)(mod, mod.exports, name => {
     // The API origin the console learned from the hub; in these tests the console's own.
     if (name.endsWith('/lib/apiOrigin')) return { apiOrigin: () => 'https://console.example' }
+    if (name.endsWith('/agentkit/edgeWorkspace')) return edgeWorkspaceMod.exports
     throw new Error(`unexpected import ${name}`)
   })
   return mod.exports

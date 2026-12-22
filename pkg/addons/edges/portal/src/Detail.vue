@@ -7,8 +7,8 @@
   this edge. The page never holds the user's token.
 -->
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue'
-import { Cable, ChevronDown, ChevronUp, Cloud, Cpu, Download, Globe2, Loader2, RefreshCw, TerminalSquare } from 'lucide-vue-next'
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { AlertTriangle, Asterisk, Boxes, Cable, Check, ChevronDown, ChevronUp, Cloud, Code2, Copy, Cpu, Download, Globe2, Loader2, Plug, RefreshCw, TerminalSquare, Triangle } from 'lucide-vue-next'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
@@ -21,10 +21,10 @@ import ResourceStatCards, { type ResourceStatCard } from '@portal/portalkit/Reso
 import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { toast } from '@portal/portalkit/toast'
+import { useClipboardFeedback } from '@portal/portalkit/useClipboardFeedback'
 import { deleteEdge, edgeWatch, getEdge, isStale, patchEdge } from './api'
 import { MASKED, agentCommand, agentCredential, helmCommand, verbPath } from './config'
 import { href } from './links'
-import Snippet from './Snippet.vue'
 import { EDGE_DELETE_MESSAGE, KINDS, KIND_ICONS, edgeStatus, isServer, offersSSH, statusTone, type EdgeKind, type EdgesContext, type HarnessPermissionMode, type HarnessStatus } from './types'
 import { usePolled } from './useEdges'
 import { toYaml } from './yaml'
@@ -123,10 +123,13 @@ async function setPermissionMode(next: HarnessPermissionMode) {
 }
 
 const HOST_AUTH_HARNESSES = [
-  { name: 'claude', label: 'Claude Code' },
-  { name: 'codex', label: 'Codex' },
-  { name: 'antigravity', label: 'Antigravity' },
+  { name: 'claude', label: 'Claude Code', icon: Asterisk },
+  { name: 'codex', label: 'Codex', icon: Code2 },
+  { name: 'antigravity', label: 'Antigravity', icon: Triangle },
 ] as const
+const harnessClipboard = useClipboardFeedback(() => edge.value?.uid)
+const revokeOpen = ref<Record<string, boolean>>({})
+watch(() => edge.value?.uid, () => { revokeOpen.value = {} })
 const hostAuthHarnesses = computed(() => {
   const harnessSpec = edge.value?.object.spec?.harness
   const mode = harnessSpec?.mode
@@ -135,19 +138,47 @@ const hostAuthHarnesses = computed(() => {
     const status = edge.value?.object.status?.harnesses?.find(h => h.name === entry.name)
     const enabled = (harnessSpec?.hostAuthHarnesses ?? []).includes(entry.name)
     const state = !enabled ? 'disabled' : status?.hostAuth === 'ready' ? 'ready' : 'login_required'
+    const runnerState = status?.ready ? 'ready' : status?.detected || status?.enabled ? 'not_ready' : 'absent'
+    const runnerLabel = runnerState === 'ready' ? 'Runner ready' : runnerState === 'not_ready' ? 'Runner not ready' : 'Not installed'
     const allowedByMode = mode === 'none'
       ? false
       : mode === 'explicit'
         ? explicitEnabled.includes(entry.name)
         : true
     const show = isServer(props.kind) && !!edge.value && (enabled || (allowedByMode && (!!status?.detected || !!status?.enabled)))
-    return { ...entry, status, enabled, state, show }
+    return {
+      ...entry,
+      status,
+      enabled,
+      state,
+      runnerState,
+      runnerLabel,
+      version: status?.version ?? '',
+      reason: runnerState !== 'ready' ? (status?.reasons?.[0] ?? '') : '',
+      show,
+    }
   }).filter(entry => entry.show)
 })
-const anyHostAuthEnabled = computed(() => hostAuthHarnesses.value.some(h => h.enabled))
+const harnessSummary = computed(() => {
+  const list = hostAuthHarnesses.value
+  if (!list.length) return ''
+  const needsLogin = list.filter(h => h.state === 'login_required').length
+  if (needsLogin > 0) {
+    const signedIn = list.filter(h => h.state === 'ready').length
+    return `${signedIn} signed in · ${needsLogin} awaiting login`
+  }
+  const ready = list.filter(h => h.runnerState === 'ready').length
+  return `${ready} of ${list.length} ready`
+})
 const hostAuthBusy = ref<Record<string, boolean>>({})
 const anyHostAuthBusy = computed(() => Object.values(hostAuthBusy.value).some(Boolean))
 const hostAuthError = ref('')
+async function copyHarnessCommand(field: string, command: string, label: string) {
+  await harnessClipboard.copy(command, field, `Could not copy the ${label}. Select the command and copy it by hand.`)
+}
+function toggleRevoke(harnessName: string) {
+  revokeOpen.value = { ...revokeOpen.value, [harnessName]: !revokeOpen.value[harnessName] }
+}
 async function toggleHostAuth(harnessName: string, label: string) {
   const current = edge.value
   if (!current || deleting.value || anyHostAuthBusy.value) return
@@ -156,6 +187,11 @@ async function toggleHostAuth(harnessName: string, label: string) {
   const existing = current.object.spec?.harness?.hostAuthHarnesses ?? []
   const enabling = !existing.includes(harnessName)
   const next = enabling ? [...existing, harnessName] : existing.filter(name => name !== harnessName)
+  if (!enabling && revokeOpen.value[harnessName]) {
+    const updated = { ...revokeOpen.value }
+    delete updated[harnessName]
+    revokeOpen.value = updated
+  }
   try {
     await patchEdge(props.ctx, props.kind, props.name, {
       spec: {
@@ -191,31 +227,86 @@ async function downloadKubeconfig() {
 }
 
 // The agent credential is read only when the person opens the command, and
-// forgotten when they close it.
+// forgotten when they close it or leave the edge.
+const installOpen = ref(false)
+const installLoading = ref(false)
+const k8sInstallMethod = ref<'helm' | 'binary'>('helm')
 const credential = ref('')
 const release = ref('')
 const credentialError = ref('')
-async function toggleAgentCommand(event: Event) {
-  const open = (event.target as HTMLDetailsElement).open
+let credentialReq = 0
+
+function resetInstallCommand() {
+  credentialReq++
+  installOpen.value = false
+  installLoading.value = false
   credential.value = ''
+  release.value = ''
   credentialError.value = ''
-  if (!open) return
+}
+
+watch(() => [edge.value?.uid, edge.value?.connected], () => {
+  resetInstallCommand()
+})
+
+async function toggleInstallCommand() {
+  if (installOpen.value) {
+    resetInstallCommand()
+    return
+  }
+  const req = ++credentialReq
+  installOpen.value = true
+  installLoading.value = true
+  credential.value = ''
+  release.value = ''
+  credentialError.value = ''
   try {
     const issued = await agentCredential(props.ctx, info.value.resource, props.name)
+    if (req !== credentialReq || !installOpen.value) return
     if (issued) {
       credential.value = issued.credential
       release.value = issued.release
+    } else {
+      credentialError.value = 'This edge has no agent credential yet. Close and open this again in a moment.'
     }
-    else credentialError.value = 'This edge has no agent credential yet. Close and open this again in a moment.'
   } catch (e) {
+    if (req !== credentialReq || !installOpen.value) return
     if (!isStale(e)) credentialError.value = e instanceof Error ? e.message : 'Could not read the agent credential.'
+  } finally {
+    if (req === credentialReq) installLoading.value = false
   }
 }
-onUnmounted(() => { credential.value = '' })
-const joinShown = computed(() => agentCommand(MASKED, release.value, props.kind))
+onUnmounted(() => { resetInstallCommand() })
+
+const connectClipboard = useClipboardFeedback(() => [edge.value?.uid, k8sInstallMethod.value, release.value])
+async function copyConnectCommand(field: string, command: string, label: string) {
+  await connectClipboard.copy(command, field, `Could not copy the ${label}. Select the command and copy it by hand.`)
+}
+
+const sshUser = computed(() => edge.value?.object.status?.sshCredentials?.username || '')
+const sshPort = computed(() => edge.value?.object.spec?.sshPort ?? 22)
+const sshMeta = computed(() => (sshUser.value ? `${sshUser.value} · port ${sshPort.value}` : `port ${sshPort.value}`))
+
+const joinShown = computed(() => {
+  const base = agentCommand(MASKED, release.value, props.kind)
+  return props.kind === 'kubernetes' ? `${base} [--kubeconfig <path>]` : base
+})
 const joinCopied = computed(() => agentCommand(credential.value, release.value, props.kind))
 const helmShown = computed(() => helmCommand(MASKED, release.value))
 const helmCopied = computed(() => helmCommand(credential.value, release.value))
+const activeInstallShown = computed(() =>
+  props.kind === 'kubernetes' && k8sInstallMethod.value === 'helm' ? helmShown.value : joinShown.value,
+)
+const activeInstallCopied = computed(() =>
+  props.kind === 'kubernetes' && k8sInstallMethod.value === 'helm' ? helmCopied.value : joinCopied.value,
+)
+const activeInstallField = computed(() =>
+  props.kind === 'kubernetes' ? `install-${k8sInstallMethod.value}` : 'install-host',
+)
+const activeInstallLabel = computed(() =>
+  props.kind === 'kubernetes' && k8sInstallMethod.value === 'helm' ? 'Helm install command' : 'agent command',
+)
+const kubectlCommand = computed(() => `kubectl --kubeconfig ${kubeconfigFile.value} get nodes`)
 
 // ─── What the page shows ─────────────────────────────────────────────
 const stats = computed<ResourceStatCard[]>(() => [
@@ -357,204 +448,361 @@ const yaml = computed(() => {
           <div v-if="deleting" class="waiting" role="status">Requesting deletion of this edge…</div>
 
           <div class="edge-detail__sections">
-            <ResourceSectionCard id="edge-connectivity" eyebrow="Access" title="Connectivity" description="Connect the agent and reach the edge.">
+            <ResourceSectionCard
+              id="edge-connectivity"
+              title="Connectivity"
+              :description="kind === 'kubernetes' ? 'Agent connection and cluster access for this edge.' : 'Agent connection and remote access for this host.'"
+            >
               <template #actions>
-                <StatusBadge :status="status" :tone="tone" :connected="edge?.connected ?? null" />
+                <span v-if="edge?.connected" class="edge-harnesses__summary">
+                  Outbound tunnel<template v-if="edge.lastHeartbeat"> · Heartbeat <ResourceTimestamp :value="edge.lastHeartbeat" label="Last heartbeat" :mono="false" :interactive="false" /></template>
+                </span>
+                <span v-else-if="edge" class="edge-harnesses__summary edge-conn__summary--warn">Waiting for agent</span>
               </template>
 
-              <div v-if="edge" class="edge-connectivity-content">
-                <!-- Collapsed, so the credential is not the default read. -->
-                <details v-if="!edge.connected" class="k-resource-technical" @toggle="toggleAgentCommand">
-                  <summary class="k-resource-technical__summary">
-                    <span class="k-resource-technical__summary-copy">
-                      <span class="k-resource-technical__summary-label">Connect the agent</span>
-                      <span class="k-resource-technical__summary-context">Show agent command</span>
-                    </span>
-                    <ChevronDown class="k-resource-technical__chevron" :size="16" aria-hidden="true" />
-                  </summary>
-                  <div class="k-resource-technical__body edge-disclosure__body">
-                    <p class="muted">This edge is waiting for its agent. Run on the target {{ info.target }}:</p>
-                    <InlineNotification v-if="credentialError" tone="warning" announce="polite" :message="credentialError" />
-                    <div v-else-if="!credential" class="muted"><Loader2 :size="14" class="k-spin" aria-hidden="true" /> Reading the agent credential…</div>
-                    <template v-else-if="kind === 'kubernetes'">
-                      <Snippet title="Helm: in the cluster" label="Helm install command" :text="helmShown" :copy-text="helmCopied" />
-                      <p class="muted">The agent acts in the cluster as cluster-admin; set <code>rbac.clusterRole</code> to bind less.</p>
-                      <Snippet title="railgrid-agent: outside the cluster" label="agent command" :text="`${joinShown} [--kubeconfig <path>]`" :copy-text="joinCopied" />
-                      <p class="muted">The credential is shown masked and is in what you copy. It is this edge's own and stops working when the edge is deleted.</p>
-                    </template>
+              <template v-if="edge">
+                <!-- Disconnected: lazy credential fetch behind an explicit primary action. -->
+                <template v-if="!edge.connected">
+                  <div class="edge-conn-row">
+                    <div class="edge-conn-row__ident">
+                      <div class="edge-conn-row__icon edge-conn-row__icon--warn" aria-hidden="true">
+                        <Plug :size="14" :stroke-width="1.75" />
+                      </div>
+                      <div class="edge-conn-row__copy">
+                        <div class="edge-conn-row__title-line">
+                          <span class="edge-conn-row__title">Install &amp; connect agent</span>
+                        </div>
+                        <p class="edge-conn-row__desc">Run on the target {{ info.target }}. The credential is fetched only when opened and masked on screen.</p>
+                      </div>
+                    </div>
+                    <div class="edge-conn-row__action">
+                      <button
+                        type="button"
+                        class="k-btn k-btn--sm"
+                        :class="installOpen ? 'k-btn--ghost' : 'k-btn--primary'"
+                        :aria-expanded="installOpen"
+                        @click="toggleInstallCommand"
+                      >
+                        {{ installOpen ? 'Hide command' : 'Show install command' }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div v-if="installOpen" class="edge-install-panel">
+                    <div v-if="installLoading" class="edge-install-panel__loading" role="status">
+                      <Loader2 :size="13" class="k-spin" aria-hidden="true" />
+                      <span>Reading agent credential…</span>
+                    </div>
+                    <InlineNotification v-else-if="credentialError" tone="warning" announce="polite" :message="credentialError" />
                     <template v-else>
-                      <Snippet title="railgrid-agent" label="agent command" :text="joinShown" :copy-text="joinCopied" />
-                      <p class="muted">The credential is shown masked and is in what you copy. It is this edge's own and stops working when the edge is deleted.</p>
+                      <div class="edge-install-panel__bar">
+                        <div v-if="kind === 'kubernetes'" class="edge-segmented edge-segmented--raised" role="group" aria-label="Install method">
+                          <button
+                            type="button"
+                            class="edge-segmented__btn"
+                            :aria-pressed="k8sInstallMethod === 'helm'"
+                            @click="k8sInstallMethod = 'helm'"
+                          >Helm (in-cluster)</button>
+                          <button
+                            type="button"
+                            class="edge-segmented__btn"
+                            :aria-pressed="k8sInstallMethod === 'binary'"
+                            @click="k8sInstallMethod = 'binary'"
+                          >Binary (outside cluster)</button>
+                        </div>
+                        <span v-else class="edge-install-panel__label">Run on {{ info.target }}</span>
+                        <button
+                          type="button"
+                          class="k-btn k-btn--ghost k-btn--sm edge-harness-cmd__btn"
+                          :aria-busy="connectClipboard.pendingField.value === activeInstallField || undefined"
+                          @click="copyConnectCommand(activeInstallField, activeInstallCopied, activeInstallLabel)"
+                        >
+                          <Check v-if="connectClipboard.copiedField.value === activeInstallField" :size="12" class="edge-harness-cmd__ok" aria-hidden="true" />
+                          <Copy v-else :size="12" aria-hidden="true" />
+                          {{ connectClipboard.copiedField.value === activeInstallField ? 'Copied' : 'Copy command' }}
+                        </button>
+                      </div>
+                      <pre class="edge-install-panel__pre mono">{{ activeInstallShown }}</pre>
+                      <p v-if="connectClipboard.errors.value[activeInstallField]" class="edge-copy-feedback edge-copy-feedback--error" role="status" aria-live="polite" style="margin: 0;">
+                        {{ connectClipboard.errors.value[activeInstallField] }}
+                      </p>
+                      <p class="edge-install-panel__note">
+                        <template v-if="kind === 'kubernetes' && k8sInstallMethod === 'helm'">The agent acts in the cluster as <code>cluster-admin</code>; set <code>rbac.clusterRole</code> to bind less. </template>Credential is masked on screen, included when copied, and revoked when this edge is deleted.
+                      </p>
                     </template>
                   </div>
-                </details>
+                </template>
 
-                <!-- Kubernetes: a kubeconfig that reaches the cluster through the edge. -->
-                <details v-if="kind === 'kubernetes' && edge.connected" class="k-resource-technical" open>
-                  <summary class="k-resource-technical__summary">
-                    <span class="k-resource-technical__summary-copy">
-                      <span class="k-resource-technical__summary-label">Connect to this cluster</span>
-                      <span class="k-resource-technical__summary-context">Edge kubeconfig and kubectl</span>
-                    </span>
-                    <ChevronDown class="k-resource-technical__chevron" :size="16" aria-hidden="true" />
-                  </summary>
-                  <div class="k-resource-technical__body edge-disclosure__body">
-                    <p class="muted">
-                      Download a kubeconfig for this edge and use kubectl through its tunnel. It signs in as you, the
-                      way this workspace's kubeconfig does, and reaches the cluster as the edge's agent.
-                    </p>
-                    <div class="edge-connect-actions">
-                      <button type="button" class="k-btn k-btn--ghost" :disabled="kubeconfigBusy || deleting" @click="downloadKubeconfig">
+                <!-- Kubernetes connected: kubeconfig download + flush kubectl verify strip. -->
+                <template v-else-if="kind === 'kubernetes'">
+                  <div class="edge-conn-row">
+                    <div class="edge-conn-row__ident">
+                      <div class="edge-conn-row__icon" aria-hidden="true">
+                        <Boxes :size="14" :stroke-width="1.75" />
+                      </div>
+                      <div class="edge-conn-row__copy">
+                        <div class="edge-conn-row__title-line">
+                          <span class="edge-conn-row__title">Edge kubeconfig</span>
+                          <span class="edge-conn-row__meta mono">{{ kubeconfigFile }}</span>
+                        </div>
+                        <p class="edge-conn-row__desc">Signs in as you and routes kubectl through this edge’s tunnel.</p>
+                      </div>
+                    </div>
+                    <div class="edge-conn-row__action">
+                      <button type="button" class="k-btn k-btn--ghost k-btn--sm" :disabled="kubeconfigBusy || deleting" @click="downloadKubeconfig">
                         <component :is="kubeconfigBusy ? Loader2 : Download" :size="14" :class="{ 'k-spin': kubeconfigBusy }" aria-hidden="true" />
-                        {{ kubeconfigBusy ? 'Preparing…' : `Download ${kubeconfigFile}` }}
+                        {{ kubeconfigBusy ? 'Preparing…' : 'Download kubeconfig' }}
                       </button>
                     </div>
-                    <InlineNotification v-if="kubeconfigError" tone="error" title="Could not write the kubeconfig" :message="kubeconfigError" />
-                    <Snippet title="kubectl" label="kubectl command" :text="`kubectl --kubeconfig ${kubeconfigFile} get nodes`" />
                   </div>
-                </details>
-
-                <!-- A Linux host, or a Mac with Remote Login on: a shell in the browser. -->
-                <details v-if="shell" class="k-resource-technical" open>
-                  <summary class="k-resource-technical__summary">
-                    <span class="k-resource-technical__summary-copy">
-                      <span class="k-resource-technical__summary-label">SSH access</span>
-                      <span class="k-resource-technical__summary-context">Terminal in the browser</span>
-                    </span>
-                    <ChevronDown class="k-resource-technical__chevron" :size="16" aria-hidden="true" />
-                  </summary>
-                  <div class="k-resource-technical__body edge-disclosure__body">
-                    <p class="muted">
-                      Open an interactive shell on this host. The session runs through the edge's tunnel and stays open
-                      in the dock at the bottom while you move around the console.
+                  <div v-if="kubeconfigError" class="edge-conn-alerts">
+                    <InlineNotification tone="error" title="Could not write the kubeconfig" :message="kubeconfigError" />
+                  </div>
+                  <div class="edge-harness-cmd">
+                    <div class="edge-harness-cmd__left">
+                      <span class="edge-harness-cmd__hint">Verify access:</span>
+                      <code class="edge-harness-cmd__code mono">{{ kubectlCommand }}</code>
+                    </div>
+                    <div class="edge-harness-cmd__actions">
+                      <button
+                        type="button"
+                        class="k-btn k-btn--ghost k-btn--sm edge-harness-cmd__btn"
+                        :aria-busy="connectClipboard.pendingField.value === 'kubectl' || undefined"
+                        @click="copyConnectCommand('kubectl', kubectlCommand, 'kubectl command')"
+                      >
+                        <Check v-if="connectClipboard.copiedField.value === 'kubectl'" :size="12" class="edge-harness-cmd__ok" aria-hidden="true" />
+                        <Copy v-else :size="12" aria-hidden="true" />
+                        {{ connectClipboard.copiedField.value === 'kubectl' ? 'Copied' : 'Copy' }}
+                      </button>
+                    </div>
+                    <p v-if="connectClipboard.errors.value.kubectl" class="edge-copy-feedback edge-copy-feedback--error edge-harness-cmd__error" role="status" aria-live="polite">
+                      {{ connectClipboard.errors.value.kubectl }}
                     </p>
-                    <div class="edge-connect-actions">
-                      <button type="button" class="k-btn k-btn--ghost" :disabled="deleting" @click="openTerminal">
-                        <TerminalSquare :size="14" aria-hidden="true" /> Open terminal
-                      </button>
+                  </div>
+                </template>
+
+                <!-- Linux or macOS connected with SSH: flat single row. -->
+                <div v-else-if="shell" class="edge-conn-row">
+                  <div class="edge-conn-row__ident">
+                    <div class="edge-conn-row__icon" aria-hidden="true">
+                      <TerminalSquare :size="14" :stroke-width="1.75" />
+                    </div>
+                    <div class="edge-conn-row__copy">
+                      <div class="edge-conn-row__title-line">
+                        <span class="edge-conn-row__title">SSH terminal</span>
+                        <span class="edge-conn-row__meta mono">{{ sshMeta }}</span>
+                      </div>
+                      <p class="edge-conn-row__desc">Interactive shell over this edge’s tunnel. Stays open in the browser dock as you navigate.</p>
                     </div>
                   </div>
-                </details>
+                  <div class="edge-conn-row__action">
+                    <button type="button" class="k-btn k-btn--ghost k-btn--sm" :disabled="deleting" @click="openTerminal">
+                      <TerminalSquare :size="14" aria-hidden="true" /> Open terminal
+                    </button>
+                  </div>
+                </div>
 
-                <p v-else-if="kind === 'mac' && edge.connected" class="muted" style="margin: 0;">
-                  Connected over the outbound tunnel. Enable Remote Login on this Mac to open a terminal here.
-                </p>
-              </div>
+                <!-- macOS connected without Remote Login: structured guidance row. -->
+                <div v-else-if="kind === 'mac'" class="edge-conn-row">
+                  <div class="edge-conn-row__ident">
+                    <div class="edge-conn-row__icon" aria-hidden="true">
+                      <TerminalSquare :size="14" :stroke-width="1.75" />
+                    </div>
+                    <div class="edge-conn-row__copy">
+                      <div class="edge-conn-row__title-line">
+                        <span class="edge-conn-row__title">SSH terminal</span>
+                        <StatusBadge status="Remote Login off" tone="muted" />
+                      </div>
+                      <p class="edge-conn-row__desc">Enable Remote Login in macOS System Settings → General → Sharing to open a browser shell.</p>
+                    </div>
+                  </div>
+                </div>
+              </template>
             </ResourceSectionCard>
 
             <ResourceSectionCard
               v-if="edge && (showHarnessPermissions || hostAuthHarnesses.length)"
               id="edge-harnesses"
-              eyebrow="Harnesses"
               title="Coding harnesses"
-              description="Permission ceiling and host login for Claude Code, Codex, and Antigravity on this machine."
+              description="Manage host logins and tool approval limits on this machine."
             >
-              <template v-if="showHarnessPermissions" #actions>
-                <StatusBadge
-                  :status="permissionMode === 'bypassPermissions' ? 'Auto-approve allowed' : 'Ask before commands'"
-                  :tone="permissionMode === 'bypassPermissions' ? 'warning' : 'success'"
-                />
+              <template v-if="harnessSummary" #actions>
+                <span class="edge-harnesses__summary">{{ harnessSummary }}</span>
               </template>
 
-              <div class="edge-connectivity-content">
-                <!-- Harness permissions: always-visible machine-wide ceiling (acceptEdits vs bypassPermissions). -->
-                <div v-if="showHarnessPermissions" class="edge-permission-section">
-                  <fieldset class="types" :aria-busy="permissionBusy ? 'true' : undefined">
-                    <legend class="lbl">Harness permission ceiling</legend>
-                    <button
-                      type="button"
-                      class="type"
-                      :class="{ sel: permissionMode === 'acceptEdits' }"
-                      :aria-pressed="permissionMode === 'acceptEdits'"
-                      :disabled="deleting || permissionBusy"
-                      @click="setPermissionMode('acceptEdits')"
-                    >
-                      <span>
-                        <b>Ask before commands (<span class="mono">acceptEdits</span>)</b>
-                        <small>Default ceiling. File edits in the workspace run automatically; commands and other tools prompt, even for agents in Auto mode.</small>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      class="type"
-                      :class="{ sel: permissionMode === 'bypassPermissions' }"
-                      :aria-pressed="permissionMode === 'bypassPermissions'"
-                      :disabled="deleting || permissionBusy"
-                      @click="setPermissionMode('bypassPermissions')"
-                    >
-                      <span>
-                        <b>Allow auto-approve (<span class="mono">bypassPermissions</span>)</b>
-                        <small>Raises the ceiling so agents in Auto mode run tools without prompting. Agents in Ask or Suggest mode still prompt.</small>
-                      </span>
-                    </button>
-                  </fieldset>
-                  <InlineNotification v-if="permissionError" tone="error" :message="permissionError" />
-                  <InlineNotification
-                    v-if="permissionMode === 'bypassPermissions'"
-                    tone="warning"
-                    title="Auto-approve ceiling enabled"
-                    message="Agents in Auto mode on this edge can run commands and tools without prompting (Ask and Suggest agents still prompt). Only the runner account and working directory isolate turns."
-                  />
-                  <p class="muted edge-permission-hint">
-                    <Loader2 v-if="permissionBusy" :size="14" class="k-spin" aria-hidden="true" />
-                    <span v-if="permissionBusy">Updating permission ceiling…</span>
-                    <span v-else>Changing the ceiling restarts active harness runners automatically.</span>
-                  </p>
+              <div v-if="hostAuthError || permissionError" class="edge-harnesses__alerts">
+                <InlineNotification v-if="hostAuthError" tone="error" :message="hostAuthError" />
+                <InlineNotification v-if="permissionError" tone="error" :message="permissionError" />
+              </div>
+
+              <!-- Zone 1: Flat hairline-divided harness roster -->
+              <template v-if="hostAuthHarnesses.length">
+                <div class="edge-harnesses__head" aria-hidden="true">
+                  <span>Harness</span>
+                  <span>Host login</span>
+                  <span>Actions</span>
+                  <span>Enabled</span>
                 </div>
 
-                <!-- Harness host logins: opt-in per harness on this edge + CLI sign-in commands. -->
-                <details v-if="hostAuthHarnesses.length" class="k-resource-technical" :open="anyHostAuthEnabled">
-                  <summary class="k-resource-technical__summary">
-                    <span class="k-resource-technical__summary-copy">
-                      <span class="k-resource-technical__summary-label">Harness host logins</span>
-                      <span class="k-resource-technical__summary-context">
-                        {{ hostAuthHarnesses.filter(h => h.state === 'ready').length }} signed in · {{ hostAuthHarnesses.filter(h => h.enabled).length }} enabled (opt-in)
-                      </span>
-                    </span>
-                    <ChevronDown class="k-resource-technical__chevron" :size="16" aria-hidden="true" />
-                  </summary>
-                  <div class="k-resource-technical__body edge-disclosure__body">
-                    <InlineNotification v-if="hostAuthError" tone="error" :message="hostAuthError" />
-                    <InlineNotification
-                      tone="warning"
-                      title="Explicit opt-in"
-                      message="When enabled for a harness, agents using host login consume this host's cached CLI session in the runner's isolated home and its subscription or billing quota."
-                    />
-                    <div v-for="item in hostAuthHarnesses" :key="item.name" class="edge-disclosure__body">
-                      <div class="edge-connect-actions">
-                        <strong>{{ item.label }}</strong>
+                <div class="edge-harnesses__list">
+                  <div v-for="item in hostAuthHarnesses" :key="item.name" class="edge-harness-row">
+                    <div class="edge-harness-row__main">
+                      <div class="edge-harness-ident">
+                        <div class="edge-harness-ident__icon" aria-hidden="true">
+                          <component :is="item.icon" :size="14" :stroke-width="1.75" />
+                        </div>
+                        <div class="edge-harness-ident__text">
+                          <div class="edge-harness-ident__name-line">
+                            <span class="edge-harness-ident__name">{{ item.label }}</span>
+                            <span v-if="item.version" class="edge-harness-ident__ver mono">{{ item.version }}</span>
+                          </div>
+                          <div class="edge-harness-ident__runner">
+                            <span class="edge-harness-dot" :class="`edge-harness-dot--${item.runnerState}`" aria-hidden="true" />
+                            <span>{{ item.runnerLabel }}</span>
+                            <span v-if="item.reason" class="edge-harness-ident__reason" :title="item.reason">· {{ item.reason }}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="edge-harness-status">
                         <StatusBadge
-                          :status="item.state === 'ready' ? 'Ready' : item.state === 'login_required' ? 'Login required' : 'Disabled'"
+                          :status="item.state === 'ready' ? 'Signed in' : item.state === 'login_required' ? 'Login required' : 'Off'"
                           :tone="item.state === 'ready' ? 'success' : item.state === 'login_required' ? 'warning' : 'muted'"
                         />
+                      </div>
+
+                      <div class="edge-harness-actions">
+                        <button
+                          v-if="item.enabled && item.state === 'ready'"
+                          type="button"
+                          class="k-btn k-btn--text k-btn--sm edge-harness-revoke"
+                          :aria-expanded="Boolean(revokeOpen[item.name])"
+                          @click="toggleRevoke(item.name)"
+                        >
+                          {{ revokeOpen[item.name] ? 'Close' : 'Revoke' }}
+                        </button>
+                      </div>
+
+                      <div class="edge-harness-toggle">
+                        <Loader2 v-if="hostAuthBusy[item.name]" :size="14" class="k-spin edge-harness-busy" aria-hidden="true" />
                         <button
                           type="button"
-                          class="k-btn k-btn--ghost"
+                          role="switch"
+                          class="k-toggle"
+                          :aria-checked="item.enabled ? 'true' : 'false'"
+                          :aria-label="`Enable host login for ${item.label}`"
+                          :aria-busy="hostAuthBusy[item.name] ? 'true' : undefined"
                           :disabled="deleting || anyHostAuthBusy"
                           @click="toggleHostAuth(item.name, item.label)"
                         >
-                          <Loader2 v-if="hostAuthBusy[item.name]" :size="14" class="k-spin" aria-hidden="true" />
-                          {{ item.enabled ? 'Disable host login' : 'Enable host login' }}
-                        </button>
-                        <button v-if="shell" type="button" class="k-btn k-btn--ghost" :disabled="deleting" @click="openTerminal">
-                          <TerminalSquare :size="14" aria-hidden="true" /> Open terminal
+                          <span class="k-toggle__knob" />
                         </button>
                       </div>
-                      <template v-if="item.enabled && item.state !== 'ready'">
-                        <p class="muted">Sign in once on this host (over SSH or Open terminal above), then the runner reports ready:</p>
-                        <Snippet :title="`${item.name} login`" :label="`${item.label} host login command`" :text="`railgrid-agent harness login ${item.name}`" />
-                      </template>
-                      <template v-else-if="item.enabled && item.state === 'ready'">
-                        <p class="muted">{{ item.label }} host login is signed in on this edge. To revoke the cached session on the host:</p>
-                        <Snippet :title="`${item.name} logout`" :label="`${item.label} host logout command`" :text="`railgrid-agent harness logout ${item.name}`" />
-                      </template>
+                    </div>
+
+                    <!-- Progressive-disclosure CLI strip: auto-shown when login is required -->
+                    <div v-if="item.enabled && item.state !== 'ready'" class="edge-harness-cmd edge-harness-cmd--warn">
+                      <div class="edge-harness-cmd__left">
+                        <span class="edge-harness-cmd__hint">Run on host:</span>
+                        <code class="edge-harness-cmd__code mono">railgrid-agent harness login {{ item.name }}</code>
+                      </div>
+                      <div class="edge-harness-cmd__actions">
+                        <button
+                          type="button"
+                          class="k-btn k-btn--ghost k-btn--sm edge-harness-cmd__btn"
+                          :aria-busy="harnessClipboard.pendingField.value === `login-${item.name}` || undefined"
+                          @click="copyHarnessCommand(`login-${item.name}`, `railgrid-agent harness login ${item.name}`, `${item.label} host login command`)"
+                        >
+                          <Check v-if="harnessClipboard.copiedField.value === `login-${item.name}`" :size="12" class="edge-harness-cmd__ok" aria-hidden="true" />
+                          <Copy v-else :size="12" aria-hidden="true" />
+                          {{ harnessClipboard.copiedField.value === `login-${item.name}` ? 'Copied' : 'Copy' }}
+                        </button>
+                        <button
+                          v-if="shell"
+                          type="button"
+                          class="k-btn k-btn--ghost k-btn--sm edge-harness-cmd__btn"
+                          :disabled="deleting"
+                          @click="openTerminal"
+                        >
+                          <TerminalSquare :size="12" aria-hidden="true" /> Open terminal
+                        </button>
+                      </div>
+                      <p v-if="harnessClipboard.errors.value[`login-${item.name}`]" class="edge-copy-feedback edge-copy-feedback--error edge-harness-cmd__error" role="status" aria-live="polite">
+                        {{ harnessClipboard.errors.value[`login-${item.name}`] }}
+                      </p>
+                    </div>
+
+                    <!-- Progressive-disclosure CLI strip: shown on demand via Revoke -->
+                    <div v-else-if="item.enabled && item.state === 'ready' && revokeOpen[item.name]" class="edge-harness-cmd">
+                      <div class="edge-harness-cmd__left">
+                        <span class="edge-harness-cmd__hint">Clear cached CLI session:</span>
+                        <code class="edge-harness-cmd__code mono">railgrid-agent harness logout {{ item.name }}</code>
+                      </div>
+                      <div class="edge-harness-cmd__actions">
+                        <button
+                          type="button"
+                          class="k-btn k-btn--ghost k-btn--sm edge-harness-cmd__btn"
+                          :aria-busy="harnessClipboard.pendingField.value === `logout-${item.name}` || undefined"
+                          @click="copyHarnessCommand(`logout-${item.name}`, `railgrid-agent harness logout ${item.name}`, `${item.label} host logout command`)"
+                        >
+                          <Check v-if="harnessClipboard.copiedField.value === `logout-${item.name}`" :size="12" class="edge-harness-cmd__ok" aria-hidden="true" />
+                          <Copy v-else :size="12" aria-hidden="true" />
+                          {{ harnessClipboard.copiedField.value === `logout-${item.name}` ? 'Copied' : 'Copy' }}
+                        </button>
+                        <button
+                          v-if="shell"
+                          type="button"
+                          class="k-btn k-btn--ghost k-btn--sm edge-harness-cmd__btn"
+                          :disabled="deleting"
+                          @click="openTerminal"
+                        >
+                          <TerminalSquare :size="12" aria-hidden="true" /> Open terminal
+                        </button>
+                      </div>
+                      <p v-if="harnessClipboard.errors.value[`logout-${item.name}`]" class="edge-copy-feedback edge-copy-feedback--error edge-harness-cmd__error" role="status" aria-live="polite">
+                        {{ harnessClipboard.errors.value[`logout-${item.name}`] }}
+                      </p>
                     </div>
                   </div>
-                </details>
+                </div>
+
+                <p class="edge-harnesses__footnote">Host login uses this machine’s cached CLI session and subscription quota.</p>
+              </template>
+              <p v-else class="edge-harnesses__empty">No coding harnesses detected on this machine yet.</p>
+
+              <!-- Zone 2: Tool approval ceiling (compact row separated by hairline divider) -->
+              <div v-if="showHarnessPermissions" class="edge-policy-row" :aria-busy="permissionBusy ? 'true' : undefined">
+                <div class="edge-policy-row__copy">
+                  <div class="edge-policy-row__label">Tool approval ceiling</div>
+                  <p class="edge-policy-row__help">File edits run automatically. Choose whether shell commands prompt or auto-approve for Auto-mode agents.</p>
+                  <p v-if="permissionBusy" class="edge-policy-row__status">
+                    <Loader2 :size="13" class="k-spin" aria-hidden="true" /> Updating approval ceiling…
+                  </p>
+                  <p v-else-if="permissionMode === 'bypassPermissions'" class="edge-policy-row__caution">
+                    <AlertTriangle :size="13" aria-hidden="true" />
+                    <span>Auto-mode agents run tools without prompting. Changing this restarts active runners.</span>
+                  </p>
+                </div>
+                <div class="edge-segmented" role="group" aria-label="Tool approval ceiling">
+                  <button
+                    type="button"
+                    class="edge-segmented__btn"
+                    :aria-pressed="permissionMode === 'acceptEdits'"
+                    :disabled="deleting || permissionBusy"
+                    @click="setPermissionMode('acceptEdits')"
+                  >Ask before commands</button>
+                  <button
+                    type="button"
+                    class="edge-segmented__btn edge-segmented__btn--warn"
+                    :aria-pressed="permissionMode === 'bypassPermissions'"
+                    :disabled="deleting || permissionBusy"
+                    @click="setPermissionMode('bypassPermissions')"
+                  >Allow auto-approve</button>
+                </div>
               </div>
             </ResourceSectionCard>
 
-            <ResourceSectionCard id="edge-technical" eyebrow="Diagnostics" title="Technical details" description="Configuration, health, metadata, and the read-only object snapshot.">
+            <ResourceSectionCard id="edge-technical" title="Technical details" description="Configuration, health, metadata, and the read-only object snapshot.">
               <template #actions>
                 <button
                   type="button"

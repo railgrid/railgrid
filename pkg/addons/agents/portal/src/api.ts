@@ -299,16 +299,28 @@ export class ApiClient {
   // listEdgeServers is every machine a harness agent can run on, each with
   // its kind: the LinuxServers, MacOSServers, and WindowsServers.
   listEdgeServers = async (): Promise<EdgeServer[]> => {
-    const [linux, mac, windows] = await Promise.all([
+    const [linux, mac, windows] = await Promise.allSettled([
       this.kube.listAll(R.linuxservers) as unknown as Promise<EdgeServer[]>,
       this.kube.listAll(R.macosservers) as unknown as Promise<EdgeServer[]>,
       this.kube.listAll(R.windowsservers) as unknown as Promise<EdgeServer[]>,
     ])
-    return [
-      ...linux.map(edge => ({ ...edge, kind: LINUX_SERVER })),
-      ...mac.map(edge => ({ ...edge, kind: MACOS_SERVER })),
-      ...windows.map(edge => ({ ...edge, kind: WINDOWS_SERVER })),
-    ]
+    const out: EdgeServer[] = []
+    let firstError: unknown
+    let succeeded = 0
+    for (const [res, kind] of [
+      [linux, LINUX_SERVER],
+      [mac, MACOS_SERVER],
+      [windows, WINDOWS_SERVER],
+    ] as const) {
+      if (res.status === 'fulfilled') {
+        succeeded += 1
+        out.push(...res.value.map(edge => ({ ...edge, kind })))
+      } else if (firstError === undefined) {
+        firstError = res.reason
+      }
+    }
+    if (succeeded === 0 && firstError !== undefined) throw firstError
+    return out
   }
 
   // ---- the add-on's own verbs (plain JSON) ------------------------------------

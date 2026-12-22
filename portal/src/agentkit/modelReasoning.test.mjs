@@ -27,6 +27,10 @@ test('reasoningOptionsForModel provides provider/model-aware slider stops', () =
     ['low', 'medium', 'high', 'max'],
   )
   assert.deepEqual(
+    modelReasoning.reasoningOptionsForModel({ providerType: 'claude-code', modelID: 'opus' }).map(o => o.value),
+    ['low', 'medium', 'high', 'max'],
+  )
+  assert.deepEqual(
     modelReasoning.reasoningOptionsForModel({ providerType: '', modelID: 'claude-sonnet-4-6' }).map(o => o.value),
     ['low', 'medium', 'high', 'max'],
   )

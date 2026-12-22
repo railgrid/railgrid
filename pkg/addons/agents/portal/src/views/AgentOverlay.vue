@@ -23,16 +23,22 @@ import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
 import type { Agent, RailgridContext } from '../types'
 import { useAgentReadiness } from '../vue/agentReadiness'
+import { useStoreRevision } from '../vue/runtime'
 import { bootstrapWorkspaceAssistant } from '../workspaceBootstrap'
 import AgentChat from './AgentChat.vue'
 
 const props = defineProps<{ store: AppStore; api: ApiClient; ctx: RailgridContext }>()
+const revision = useStoreRevision(() => props.store)
 
-const agents = computed(() => props.store.agents.data)
-const projectsList = computed(() => props.store.projects?.data ?? [])
-const loaded = computed(() => props.store.agents.hasSnapshot || props.store.agents.loaded)
+const agents = computed(() => { revision.value; return props.store.agents.data })
+const projectsList = computed(() => { revision.value; return props.store.projects?.data ?? [] })
+const loaded = computed(() => { revision.value; return props.store.agents.hasSnapshot || props.store.agents.loaded })
 const overlay = computed(() => props.ctx.overlay)
 const activeProject = computed(() => overlay.value?.project || '')
+const pendingProjectOverride = ref<string | null>(null)
+const effectivePendingProject = computed(() =>
+  pendingProjectOverride.value !== null ? pendingProjectOverride.value : activeProject.value,
+)
 // The chosen agent, while it exists; when inspecting a project overlay,
 // default to workspace-assistant (or the first agent) so help works immediately.
 const agent = computed(() => {
@@ -118,10 +124,14 @@ watch(agent, nextAgent => {
   }
 })
 watch(activeProject, () => {
+  pendingProjectOverride.value = null
   threadID.value = rememberedThread(agent.value)
   activeSessionTitle.value = ''
   chatsOpen.value = false
   agentMenuOpen.value = false
+})
+watch(agent, () => {
+  pendingProjectOverride.value = null
 })
 watch(
   [() => props.api?.cluster ?? '', memoryUserKey],
@@ -709,8 +719,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       :api="api"
       :name="agent"
       :thread-id="threadID"
-      :pending-project="activeProject || undefined"
-      :allow-hosted-project-switch="false"
+      :pending-project="effectivePendingProject || undefined"
       :projects="projectsList"
       :readiness="readiness"
       compact
@@ -718,6 +727,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       :page-context="pageContext"
       :page-skill-tags="pageTags"
       @not-ready="rearmReadiness"
+      @select-pending-project="pendingProjectOverride = $event"
       @session-change="onSessionChange"
       @session-unavailable="onSessionUnavailable"
       @visibility-state="chatVisibilityState = $event"
