@@ -390,22 +390,15 @@ watch(contextPopoverOpen, open => {
   syncContextListeners(open && Boolean(userPageContext.value))
 })
 
-const messageUsage = computed(() => {
-  const { role, progress, streaming, usage, tools } = props.message
-  if (role !== 'assistant' || !usage) return null
-  if (streaming || (progress ? progressIsActive(progress.status) : tools.some(tool => tool.pending))) return null
-  return usage
-})
-
 watch(usagePopoverOpen, open => {
-  syncUsageListeners(open && Boolean(messageUsage.value))
+  syncUsageListeners(open && Boolean(props.message.usage))
 })
 
 watch([() => props.message.id, userPageContext], ([, nextCtx]) => {
   if (!nextCtx || contextPopoverOpen.value) closeContextPopover()
 })
 
-watch([() => props.message.id, messageUsage], ([, nextUsage]) => {
+watch([() => props.message.id, () => props.message.usage], ([, nextUsage]) => {
   if (!nextUsage || usagePopoverOpen.value) closeUsagePopover()
 })
 watch(() => props.message.id, () => {
@@ -922,7 +915,7 @@ onBeforeUnmount(() => {
         />
       </template>
 
-      <template v-if="message.role === 'user' || (message.runID && showRunLink) || messageUsage || citedResources.length || isValidTimestamp(messageCreatedAt)" #after>
+      <template v-if="message.role === 'user' || (message.runID && showRunLink) || message.usage || citedResources.length || isValidTimestamp(messageCreatedAt)" #after>
         <AIResourceReferences v-if="citedResources.length" :references="citedResources" @navigate="openCitation" />
         <div v-if="message.runID && showRunLink && !(progressVisible && progressIsActive(progressStatus))" class="k-ai-message-metadata agents-message-footer">
           <button :id="`agents-view-run-${message.id}`" class="k-ai-message-metadata__button k-ai-message-hover-action agents-message-run-link" type="button" @click="emit('view-run', message.runID!)">View run</button>
@@ -930,7 +923,7 @@ onBeforeUnmount(() => {
         <span v-if="message.role === 'user'" class="k-ai-message-metadata k-ai-message-author">{{ message.steer ? `${messageAuthor} · sent while working` : messageAuthor }}</span>
         <AITimestamp v-if="isValidTimestamp(messageCreatedAt)" :value="messageCreatedAt" />
         <button
-          v-if="messageUsage"
+          v-if="message.usage"
           ref="usageBtnRef"
           type="button"
           class="k-ai-message-copy k-ai-message-hover-action agents-turn-usage-btn"
@@ -980,7 +973,7 @@ onBeforeUnmount(() => {
         <div class="agents-page-context-popover__path">{{ userPageContext.path }}</div>
       </aside>
       <aside
-        v-if="usagePopoverOpen && messageUsage && usagePopoverStyle"
+        v-if="usagePopoverOpen && message.usage && usagePopoverStyle"
         ref="usagePopoverRef"
         class="agents-page-context-popover agents-usage-popover"
         :style="usagePopoverStyle"
@@ -995,15 +988,15 @@ onBeforeUnmount(() => {
         <dl class="agents-usage-popover__list">
           <div class="agents-usage-popover__row">
             <dt>Input</dt>
-            <dd>{{ fmtTokens(messageUsage.inputTokens) }} tokens</dd>
+            <dd>{{ fmtTokens(message.usage.inputTokens) }} tokens</dd>
           </div>
           <div class="agents-usage-popover__row">
             <dt>Output</dt>
-            <dd>{{ fmtTokens(messageUsage.outputTokens) }} tokens</dd>
+            <dd>{{ fmtTokens(message.usage.outputTokens) }} tokens</dd>
           </div>
           <div class="agents-usage-popover__row">
             <dt>Cost</dt>
-            <dd>{{ fmtUSD(messageUsage.usdMicros) }}</dd>
+            <dd>{{ fmtUSD(message.usage.usdMicros) }}</dd>
           </div>
         </dl>
       </aside>
