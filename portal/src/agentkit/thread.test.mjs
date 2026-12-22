@@ -258,8 +258,10 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 88\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*88;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 89\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*89;/)
+  assert.match(agentUICss, /\.k-ai-message:has\(\.k-ai-timestamp :focus-visible, \.k-ai-message-hover-action:focus-visible\)/)
+  assert.doesNotMatch(agentUICss, /\.k-ai-message:focus-within\s+\.k-ai-message-hover-action\b/)
   assert.match(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow:\s*visible;/)
   assert.doesNotMatch(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow-x:\s*auto/)
   assert.match(threadCss, /\.k-ai-thread-workspace--full-bleed\b/)
