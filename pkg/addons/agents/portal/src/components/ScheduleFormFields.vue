@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { Activity, ChevronDown, ChevronRight, Clock, Repeat, X } from 'lucide-vue-next'
 import FormSelect from '@portal/portalkit/FormSelect.vue'
+import { usePopupHosting } from '@portal/portalkit/useAnchoredPopover'
 import { knownTimeZone, validDigestCron } from '../agent-digest-cron'
 import {
   buildCronFromBuilderState,
@@ -47,6 +48,7 @@ const props = withDefaults(defineProps<{
   timeZoneError?: string
   runAtError?: string
   cronError?: string
+  validationNonce?: number
   domPrefix: string
 }>(), {
   autofocusName: false,
@@ -54,6 +56,7 @@ const props = withDefaults(defineProps<{
   timeZoneError: '',
   runAtError: '',
   cronError: '',
+  validationNonce: 0,
 })
 
 const emit = defineEmits<{
@@ -106,13 +109,64 @@ const disclosureOpen = ref(false)
 const rawCronInput = ref<HTMLInputElement | null>(null)
 const tzInput = ref<HTMLInputElement | null>(null)
 const tzListbox = ref<HTMLElement | null>(null)
+const tzMenuStyle = ref<Record<string, string>>({})
+const { host: tzHost, reset: resetTzHost } = usePopupHosting(tzInput)
 const typeGroup = ref<HTMLElement | null>(null)
 let tzBlurTimer: ReturnType<typeof setTimeout> | null = null
+
+function updateTzMenuPosition(): void {
+  const input = tzInput.value
+  if (!input || typeof window === 'undefined') return
+  const rect = input.getBoundingClientRect()
+  const viewportHeight = window.innerHeight
+  const viewportWidth = window.innerWidth
+  const gap = 4
+  const edge = 8
+  const width = Math.min(rect.width, Math.max(viewportWidth - edge * 2, 0))
+  const left = Math.min(Math.max(rect.left, edge), Math.max(viewportWidth - width - edge, edge))
+  const roomBelow = viewportHeight - rect.bottom - gap - edge
+  const roomAbove = rect.top - gap - edge
+  const openAbove = roomBelow < 200 && roomAbove > roomBelow
+  const maxHeight = Math.min(208, Math.max(openAbove ? roomAbove : roomBelow, 80))
+  tzMenuStyle.value = openAbove
+    ? {
+        position: 'fixed',
+        left: `${Math.round(left)}px`,
+        bottom: `${Math.round(viewportHeight - rect.top + gap)}px`,
+        width: `${Math.round(width)}px`,
+        maxHeight: `${Math.round(maxHeight)}px`,
+      }
+    : {
+        position: 'fixed',
+        left: `${Math.round(left)}px`,
+        top: `${Math.round(rect.bottom + gap)}px`,
+        width: `${Math.round(width)}px`,
+        maxHeight: `${Math.round(maxHeight)}px`,
+      }
+}
+
+watch(tzOpen, (open) => {
+  if (typeof window === 'undefined') return
+  if (open) {
+    resetTzHost()
+    updateTzMenuPosition()
+    window.addEventListener('resize', updateTzMenuPosition, { passive: true })
+    window.addEventListener('scroll', updateTzMenuPosition, { capture: true, passive: true })
+    void nextTick(() => updateTzMenuPosition())
+  } else {
+    window.removeEventListener('resize', updateTzMenuPosition)
+    window.removeEventListener('scroll', updateTzMenuPosition, true)
+  }
+})
 
 onBeforeUnmount(() => {
   if (tzBlurTimer) {
     clearTimeout(tzBlurTimer)
     tzBlurTimer = null
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('resize', updateTzMenuPosition)
+    window.removeEventListener('scroll', updateTzMenuPosition, true)
   }
 })
 
@@ -164,7 +218,7 @@ const readoutSummary = computed(() => {
 })
 
 const readoutNext = computed(() => {
-  if (!tzValid.value) return 'Pick a valid IANA time zone above'
+  if (!tzValid.value) return 'Pick a valid IANA time zone in Delivery & options below'
   if (isWakeup.value) {
     if (!wakeupValid.value) return ''
     if (wakeupInPast.value) return 'Scheduled time is in the past'
@@ -189,7 +243,13 @@ const disclosureSummary = computed(() => {
   const stateLabel = props.editing
     ? (props.suspend ? 'Paused' : 'Active')
     : (props.suspend ? 'Starts paused' : 'Starts active')
-  return `${compactChannel} · ${stateLabel}`
+  return `${activeTimeZone.value} · ${compactChannel} · ${stateLabel}`
+})
+
+const CADENCE_SELECT_OPTIONS = computed(() => CADENCE_OPTIONS.map(item => ({ value: item.value, label: item.label })))
+
+watch([() => props.timeZoneError, () => props.validationNonce], ([err]) => {
+  if (err) disclosureOpen.value = true
 })
 
 function syncFromProps(): void {
@@ -552,16 +612,19 @@ const idFor = (suffix: string) => `${props.domPrefix}-${suffix}`
 
       <!-- Recurring / Heartbeat visual cadence builder -->
       <div v-if="!isWakeup" class="agents-sched-when__section">
-        <div class="agents-sched-cadence" role="group" aria-label="Recurrence cadence">
-          <button
-            v-for="item in CADENCE_OPTIONS"
-            :key="item.value"
-            type="button"
-            class="agents-sched-cadence__btn"
-            :aria-pressed="builder.cadence === item.value"
-            :disabled="disabled"
-            @click="selectCadence(item.value)"
-          >{{ item.label }}</button>
+        <div class="agents-sched-row">
+          <div class="agents-sched-sublabel">
+            <label :id="idFor('cadence-label')" :for="idFor('cadence')">Repeat</label>
+            <FormSelect
+              :id="idFor('cadence')"
+              class="agents-sched-select-sm"
+              :model-value="builder.cadence"
+              :options="CADENCE_SELECT_OPTIONS"
+              :disabled="disabled"
+              :labelledby="idFor('cadence-label')"
+              @update:model-value="selectCadence($event as ScheduleCadence)"
+            />
+          </div>
         </div>
 
         <div v-if="builder.cadence === 'interval'" class="agents-sched-row">
@@ -738,86 +801,6 @@ const idFor = (suffix: string) => `${props.domPrefix}-${suffix}`
         <span v-if="runAtError" :id="idFor('run-at-error')" class="agents-fielderr" role="alert">{{ runAtError }}</span>
       </div>
 
-      <!-- Searchable IANA Time Zone combobox -->
-      <div class="agents-sched-tz">
-        <div class="agents-sched-label-row">
-          <label :for="idFor('tz')" class="agents-sched-sublabel-text">Time zone</label>
-          <span v-if="!isWakeup && !isUTC" class="agents-hint">DST shifts may skip or repeat a local hour</span>
-        </div>
-        <div class="agents-sched-tz__control">
-          <input
-            :id="idFor('tz')"
-            ref="tzInput"
-            type="text"
-            name="timeZone"
-            role="combobox"
-            class="k-input agents-sched-tz__input"
-            :value="tzQuery"
-            placeholder="Search IANA zone (e.g. Europe/Vilnius, UTC)"
-            autocomplete="off"
-            :disabled="disabled"
-            :aria-expanded="tzOpen"
-            aria-autocomplete="list"
-            :aria-controls="idFor('tz-listbox')"
-            :aria-activedescendant="tzOpen && filteredZones.length ? idFor(`tz-opt-${tzHighlightedIndex}`) : undefined"
-            :aria-invalid="timeZoneError ? 'true' : undefined"
-            :aria-describedby="timeZoneError ? idFor('tz-error') : undefined"
-            @focus="openTzList"
-            @blur="onTzBlur"
-            @input="onTzInput"
-            @keydown="onTzKeydown"
-          />
-          <button
-            v-if="!isUTC"
-            type="button"
-            class="k-icon-action k-icon-action--quiet agents-sched-tz__clear"
-            aria-label="Reset time zone to UTC"
-            title="Use UTC"
-            :disabled="disabled"
-            @mousedown.prevent
-            @click="selectTimeZone('UTC')"
-          >
-            <X :size="12" :stroke-width="2" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            class="k-icon-action k-icon-action--quiet agents-sched-tz__toggle"
-            tabindex="-1"
-            aria-label="Toggle time zone list"
-            :disabled="disabled"
-            @mousedown.prevent
-            @click="toggleTzDropdown"
-          >
-            <ChevronDown :size="14" :stroke-width="1.75" aria-hidden="true" />
-          </button>
-        </div>
-        <div
-          v-if="tzOpen"
-          :id="idFor('tz-listbox')"
-          ref="tzListbox"
-          role="listbox"
-          class="agents-sched-tz__menu k-menu"
-        >
-          <button
-            v-for="(zone, index) in filteredZones"
-            :id="idFor(`tz-opt-${index}`)"
-            :key="zone"
-            type="button"
-            role="option"
-            class="agents-sched-tz__option k-menu-item"
-            :class="{ 'is-selected': zone === activeTimeZone, 'is-highlighted': index === tzHighlightedIndex }"
-            :aria-selected="zone === activeTimeZone"
-            @mousedown.prevent
-            @click="selectTimeZone(zone)"
-          >
-            <span class="agents-sched-tz__name">{{ zone }}</span>
-            <span class="mono agents-sched-tz__offset">{{ tzOffsetLabel(zone) }}</span>
-          </button>
-          <div v-if="!filteredZones.length" class="agents-sched-tz__empty">No matching IANA time zone</div>
-        </div>
-        <span v-if="timeZoneError" :id="idFor('tz-error')" class="agents-fielderr" role="alert">{{ timeZoneError }}</span>
-      </div>
-
       <!-- Live Precision Schedule Readout Strip -->
       <div class="agents-sched-readout">
         <div class="agents-sched-readout__copy" aria-live="polite">
@@ -865,7 +848,7 @@ const idFor = (suffix: string) => `${props.domPrefix}-${suffix}`
       <span v-if="isHeartbeat" :id="idFor('checklist-hint')" class="agents-hint">The agent stays quiet unless something is actionable.</span>
     </div>
 
-    <!-- 5. Delivery & options (Progressive disclosure) -->
+    <!-- 5. Delivery & options (Progressive disclosure — includes Time zone) -->
     <div class="agents-sched-disclosure">
       <button
         type="button"
@@ -887,6 +870,90 @@ const idFor = (suffix: string) => `${props.domPrefix}-${suffix}`
         <span class="agents-sched-disclosure__summary">{{ disclosureSummary }}</span>
       </button>
       <div v-show="disclosureOpen" :id="idFor('disclosure-panel')" class="agents-sched-disclosure__body">
+        <!-- Searchable IANA Time Zone combobox -->
+        <div class="agents-sched-tz">
+          <div class="agents-sched-label-row">
+            <label :for="idFor('tz')" class="agents-sched-sublabel-text">Time zone</label>
+            <span v-if="!isWakeup && !isUTC" class="agents-hint">DST shifts may skip or repeat a local hour</span>
+          </div>
+          <div class="agents-sched-tz__control">
+            <input
+              :id="idFor('tz')"
+              ref="tzInput"
+              type="text"
+              name="timeZone"
+              role="combobox"
+              class="k-input agents-sched-tz__input"
+              :value="tzQuery"
+              placeholder="Search IANA zone (e.g. Europe/Vilnius, UTC)"
+              autocomplete="off"
+              :disabled="disabled"
+              :aria-expanded="tzOpen"
+              aria-autocomplete="list"
+              :aria-controls="idFor('tz-listbox')"
+              :aria-activedescendant="tzOpen && filteredZones.length ? idFor(`tz-opt-${tzHighlightedIndex}`) : undefined"
+              :aria-invalid="timeZoneError ? 'true' : undefined"
+              :aria-describedby="timeZoneError ? idFor('tz-error') : undefined"
+              @focus="openTzList"
+              @blur="onTzBlur"
+              @input="onTzInput"
+              @keydown="onTzKeydown"
+            />
+            <button
+              v-if="!isUTC"
+              type="button"
+              class="k-icon-action k-icon-action--quiet agents-sched-tz__clear"
+              aria-label="Reset time zone to UTC"
+              title="Use UTC"
+              :disabled="disabled"
+              @mousedown.prevent
+              @click="selectTimeZone('UTC')"
+            >
+              <X :size="12" :stroke-width="2" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="k-icon-action k-icon-action--quiet agents-sched-tz__toggle"
+              tabindex="-1"
+              aria-label="Toggle time zone list"
+              :disabled="disabled"
+              @mousedown.prevent
+              @click="toggleTzDropdown"
+            >
+              <ChevronDown :size="14" :stroke-width="1.75" aria-hidden="true" />
+            </button>
+          </div>
+          <Teleport :to="tzHost">
+            <div
+              v-if="tzOpen"
+              :id="idFor('tz-listbox')"
+              ref="tzListbox"
+              role="listbox"
+              class="agents-sched-tz__menu k-menu"
+              :style="tzMenuStyle"
+              @mousedown.prevent
+            >
+              <button
+                v-for="(zone, index) in filteredZones"
+                :id="idFor(`tz-opt-${index}`)"
+                :key="zone"
+                type="button"
+                role="option"
+                class="agents-sched-tz__option k-menu-item"
+                :class="{ 'is-selected': zone === activeTimeZone, 'is-highlighted': index === tzHighlightedIndex }"
+                :aria-selected="zone === activeTimeZone"
+                @mousedown.prevent
+                @click="selectTimeZone(zone)"
+              >
+                <span class="agents-sched-tz__name">{{ zone }}</span>
+                <span class="mono agents-sched-tz__offset">{{ tzOffsetLabel(zone) }}</span>
+              </button>
+              <div v-if="!filteredZones.length" class="agents-sched-tz__empty">No matching IANA time zone</div>
+            </div>
+          </Teleport>
+          <span v-if="timeZoneError" :id="idFor('tz-error')" class="agents-fielderr" role="alert">{{ timeZoneError }}</span>
+        </div>
+
         <div class="agents-sched-group">
           <span :id="idFor('channel-label')" class="agents-sched-sublabel-text">Delivery channel</span>
           <FormSelect

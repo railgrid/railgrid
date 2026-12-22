@@ -55,7 +55,7 @@
   --color-accent-subtle: rgba(139, 107, 255, 0.14);
   --color-accent-glow: rgba(139, 107, 255, 0.3);
   --color-text-primary: #e9e9f2;
-  --color-text-secondary: #8a8ca6;
+  --color-text-secondary: #a7a9c2;
   --color-text-muted: #8587a1;
   --color-success: #2fd6a0;
   --color-success-subtle: rgba(47, 214, 160, 0.12);
@@ -111,7 +111,7 @@ html.light {
   --color-accent-subtle: rgba(107, 72, 232, 0.1);
   --color-accent-glow: rgba(107, 72, 232, 0.18);
   --color-text-primary: #14152a;
-  --color-text-secondary: #565975;
+  --color-text-secondary: #454866;
   --color-text-muted: #60637b;
   --color-success: #067246;
   --color-success-subtle: #e5f6ef;

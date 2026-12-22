@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { ExternalLink, Loader2, Search, TriangleAlert, X } from 'lucide-vue-next'
 import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import { filterAssistantSkills } from '@portal/agentkit/composerSkillsSearch'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
+import ModalDialog from '@portal/portalkit/ModalDialog.vue'
 import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
@@ -14,7 +15,7 @@ import ConfigSaveFeedback, { type ConfigSaveStatus } from '../components/ConfigS
 import { mutate } from '../mutate'
 import type { AppStore } from '../store'
 import type { AgentSkill, AgentSkillCatalog, AgentSkillDetail } from '../types'
-import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
+import { useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 
 const props = withDefaults(defineProps<{
   store: AppStore
@@ -34,26 +35,34 @@ const skillColumns = [
   { key: 'skill', label: 'Skill', primary: true },
   { key: 'scope', label: 'Scope' },
   { key: 'description', label: 'Description' },
-  { key: 'status', label: 'Status', align: 'end' as const },
+  { key: 'status', label: 'Enabled', align: 'end' as const },
 ]
 
-const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
 
+const rootEl = ref<HTMLElement | null>(null)
 const catalog = ref<AgentSkillCatalog>({ skills: [], warnings: [] })
 const query = ref('')
-const filterMode = ref<'all' | 'enabled' | 'available'>('all')
+const enabledOnly = ref(false)
 const searchInput = ref<HTMLInputElement | null>(null)
 const loading = ref(false)
 const catalogHasSnapshot = ref(false)
 const catalogIncomplete = computed(() => catalogHasSnapshot.value && Boolean(catalog.value.warnings?.length))
 const error = ref('')
-const busySkill = ref('')
+const busySkills = reactive(new Set<string>())
 const saveStatus = ref<ConfigSaveStatus>('idle')
 const saveError = ref('')
 let requestSerial = 0
 let mutationSerial = 0
+let paneGeneration = 0
+let reloadQueued = false
+let drainingQueue = false
+const pendingQueue: Array<{ skillName: string; label: string; enabled: boolean }> = []
+
+function isRowBusy(skillKey: string): boolean {
+  return busySkills.has(skillKey)
+}
 
 function clearSearch(): void {
   query.value = ''
@@ -72,82 +81,144 @@ const unverifiedEnabledNames = computed(() => catalogIncomplete.value
 const enabledCount = computed(() => catalogHasSnapshot.value
   ? catalog.value.skills.filter(isEnabled).length + missingSkillNames.value.length + unverifiedEnabledNames.value.length
   : enabledNames.value.size)
-const availableSkills = computed(() => catalog.value.skills.filter(skill => !isEnabled(skill)))
-const totalCount = computed(() => catalog.value.skills.length + missingSkillNames.value.length + unverifiedEnabledNames.value.length)
 
 const filteredSkills = computed(() => {
   const listed = [...catalog.value.skills]
-    .filter(skill => {
-      if (filterMode.value === 'enabled') return isEnabled(skill)
-      if (filterMode.value === 'available') return !isEnabled(skill)
-      return true
-    })
+    .filter(skill => enabledOnly.value ? isEnabled(skill) : true)
     .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
   const matched = new Set(filterAssistantSkills(listed, query.value).map(skill => skill.id))
   return listed.filter(skill => matched.has(skill.id))
 })
 const matchesQuery = (name: string) => !query.value.trim() || name.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase())
-const filteredMissing = computed(() => filterMode.value !== 'available' ? missingSkillNames.value.filter(matchesQuery) : [])
-const filteredUnverified = computed(() => filterMode.value !== 'available' ? unverifiedEnabledNames.value.filter(matchesQuery) : [])
+const filteredMissing = computed(() => missingSkillNames.value.filter(matchesQuery))
+const filteredUnverified = computed(() => unverifiedEnabledNames.value.filter(matchesQuery))
 const catalogWarningMessage = 'Catalog needs attention. Returned skills remain usable, but the list may be incomplete. Review the warning details below.'
 
 async function load(): Promise<void> {
-  if (loading.value) return
+  if (loading.value) {
+    reloadQueued = true
+    return
+  }
   const serial = ++requestSerial
+  const gen = paneGeneration
   const name = props.name
   const api = props.api
   const authority = captureAuthority()
   loading.value = true
   try {
     const result = await api.skillCatalog(name)
-    if (serial !== requestSerial || props.name !== name || props.api !== api || !authorityIsCurrent(authority)) return
+    if (serial !== requestSerial || gen !== paneGeneration || props.name !== name || props.api !== api || !authorityIsCurrent(authority, { ignoreRoute: true })) return
     catalog.value = result
     catalogHasSnapshot.value = true
     error.value = ''
   } catch (reason) {
-    if (serial === requestSerial && props.name === name && props.api === api && authorityIsCurrent(authority)) {
+    if (serial === requestSerial && gen === paneGeneration && props.name === name && props.api === api && authorityIsCurrent(authority, { ignoreRoute: true })) {
       error.value = (reason as Error).message
     }
   } finally {
-    if (serial === requestSerial) loading.value = false
+    if (serial === requestSerial) {
+      loading.value = false
+      if (reloadQueued && gen === paneGeneration) {
+        reloadQueued = false
+        void load()
+      } else {
+        reloadQueued = false
+      }
+    }
+  }
+}
+
+function isNewerVersion(candidate: string, current: string): boolean {
+  if (!candidate) return false
+  if (!current) return true
+  if (/^\d+$/.test(candidate) && /^\d+$/.test(current)) {
+    try { return BigInt(candidate) > BigInt(current) } catch { /* fall through */ }
+  }
+  return candidate !== current
+}
+
+async function drainQueue(): Promise<void> {
+  if (drainingQueue) return
+  drainingQueue = true
+  const gen = paneGeneration
+  const name = props.name
+  const authority = captureAuthority()
+  const ownsPane = () => gen === paneGeneration && authorityIsCurrent(authority, { ignoreRoute: true }) && props.name === name
+  let anyUpdated = false
+  const errors: string[] = []
+  let carriedSkills: string[] | null = null
+  let carriedVersion = ''
+  try {
+    while (pendingQueue.length > 0) {
+      if (!ownsPane()) break
+      const item = pendingQueue.shift()!
+      const current = agent.value
+      if (!current) {
+        if (gen === paneGeneration) busySkills.delete(item.skillName)
+        continue
+      }
+      const operationSerial = ++mutationSerial
+      const storeVersion = current.metadata.resourceVersion || ''
+      const baseSkills: string[] = carriedSkills && !isNewerVersion(storeVersion, carriedVersion)
+        ? carriedSkills
+        : (current.spec.skills || []).map(entry => entry.name)
+      const names: string[] = baseSkills.filter((entry: string) => entry !== item.skillName)
+      if (item.enabled) names.push(item.skillName)
+      saveStatus.value = 'pending'
+      try {
+        const updated = await mutate(authority.store, {
+          run: () => authority.api.patchAgent(name, { spec: { skills: names.length ? names.map((entry: string) => ({ name: entry })) : null } }),
+          failure: 'Could not update agent skills',
+          reload: ['agents'],
+          awaitReload: true,
+          onFailure: reason => {
+            if (!ownsPane()) return false
+            errors.push(`Could not ${item.enabled ? 'enable' : 'disable'} “${item.label}”. ${(reason as Error).message}`)
+            saveError.value = errors.join(' ')
+            saveStatus.value = 'error'
+            return Boolean(props.active)
+          },
+        })
+        if (ownsPane()) {
+          if (updated) {
+            anyUpdated = true
+            carriedSkills = (updated.spec.skills || []).map((entry: { name: string }) => entry.name)
+            carriedVersion = updated.metadata.resourceVersion || carriedVersion
+            if (!props.active) toast('ok', `${item.enabled ? 'Enabled' : 'Disabled'} “${item.label}” for this agent.`)
+          }
+        }
+      } finally {
+        if (gen === paneGeneration) busySkills.delete(item.skillName)
+        if (gen === paneGeneration && operationSerial === mutationSerial && pendingQueue.length === 0 && busySkills.size === 0 && saveStatus.value === 'pending') {
+          saveStatus.value = errors.length > 0 ? 'error' : (anyUpdated ? 'saved' : 'idle')
+        }
+      }
+    }
+    if (ownsPane()) {
+      if (errors.length > 0) {
+        saveError.value = errors.join(' ')
+        saveStatus.value = 'error'
+      } else if (anyUpdated && props.active) {
+        saveError.value = ''
+        saveStatus.value = 'saved'
+      } else if (saveStatus.value === 'pending') {
+        saveStatus.value = 'idle'
+      }
+      if (anyUpdated) await load()
+    }
+  } finally {
+    if (gen === paneGeneration) {
+      drainingQueue = false
+      if (pendingQueue.length > 0 && ownsPane()) void drainQueue()
+    }
   }
 }
 
 async function updateEnabled(skillName: string, label: string, enabled: boolean): Promise<void> {
-  const current = agent.value
-  if (busySkill.value || loading.value || !current) return
-  const authority = captureAuthority()
-  const name = props.name
-  const operationSerial = ++mutationSerial
-  const ownsPane = () => authorityIsCurrent(authority) && props.name === name
-  const names = (current.spec.skills || []).map(item => item.name).filter(item => item !== skillName)
-  if (enabled) names.push(skillName)
-  busySkill.value = skillName
-  saveStatus.value = 'pending'
-  saveError.value = ''
-  try {
-    const updated = await mutate(authority.store, {
-      run: () => authority.api.patchAgent(name, { spec: { skills: names.length ? names.map(item => ({ name: item })) : null } }),
-      failure: 'Could not update agent skills',
-      reload: ['agents'],
-      awaitReload: true,
-      onFailure: reason => {
-        if (!props.active || !ownsPane()) return false
-        saveError.value = `Could not ${enabled ? 'enable' : 'disable'} “${label}”. ${(reason as Error).message}`
-        saveStatus.value = 'error'
-        return true
-      },
-    })
-    if (!updated || !authorityIsCurrent(authority)) return
-    if (props.active && ownsPane()) saveStatus.value = 'saved'
-    else toast('ok', `${enabled ? 'Enabled' : 'Disabled'} “${label}” for this agent.`)
-    if (ownsPane()) await load()
-  } finally {
-    if (operationSerial === mutationSerial && busySkill.value === skillName) {
-      busySkill.value = ''
-      if (saveStatus.value === 'pending') saveStatus.value = 'idle'
-    }
-  }
+  if (busySkills.has(skillName) || !agent.value) return
+  busySkills.add(skillName)
+  pendingQueue.push({ skillName, label, enabled })
+  void drainQueue()
 }
 
 // ---- skill inspector dialog -------------------------------------------------
@@ -156,7 +227,6 @@ const selected = ref<AgentSkill | null>(null)
 const detail = ref<AgentSkillDetail | null>(null)
 const detailLoading = ref(false)
 const detailError = ref('')
-const modalCard = ref<HTMLElement | null>(null)
 let detailSerial = 0
 let handledRequestedSkillNonce = 0
 
@@ -196,7 +266,6 @@ function openSkill(skill: AgentSkill): void {
   }
   selected.value = skill
   void loadDetail(skill)
-  void nextTick(() => modalCard.value?.focus())
 }
 
 function closeSkill(): void {
@@ -206,19 +275,10 @@ function closeSkill(): void {
   detail.value = null
   detailError.value = ''
   void nextTick(() => {
-    if (id) document.querySelector<HTMLElement>(`[data-skill-open="${CSS.escape(id)}"]`)?.focus()
+    const opener = id ? rootEl.value?.querySelector<HTMLElement>(`[data-skill-open="${CSS.escape(id)}"]`) : null
+    ;(opener ?? searchInput.value)?.focus()
   })
 }
-
-function onWindowKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && selected.value) {
-    event.preventDefault()
-    closeSkill()
-  }
-}
-
-onMounted(() => window.addEventListener('keydown', onWindowKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
 
 watch(() => props.active, active => {
   if (!active && selected.value) closeSkill()
@@ -240,14 +300,18 @@ watch([() => props.requestedSkill, catalogHasSnapshot, catalogIncomplete, () => 
 }, { immediate: true })
 
 watch([() => props.name, () => props.api], () => {
+  paneGeneration += 1
   requestSerial += 1
   mutationSerial += 1
   detailSerial += 1
+  reloadQueued = false
+  drainingQueue = false
+  pendingQueue.length = 0
   catalog.value = { skills: [], warnings: [] }
   catalogHasSnapshot.value = false
   loading.value = false
   error.value = ''
-  busySkill.value = ''
+  busySkills.clear()
   saveStatus.value = 'idle'
   saveError.value = ''
   selected.value = null
@@ -257,10 +321,11 @@ watch([() => props.name, () => props.api], () => {
 </script>
 
 <template>
+  <div ref="rootEl">
   <ResourceSectionCard
     eyebrow="Capabilities"
-    title="Agent skills"
-    description="Choose which skills this agent can load on demand. Changes save automatically."
+    title="Skills"
+    description="Toggle which workspace skills this agent can load on demand. Changes save instantly."
   >
     <template #actions>
       <a
@@ -294,35 +359,15 @@ watch([() => props.name, () => props.api], () => {
         </button>
       </label>
 
-      <div class="agents-console-segmented" role="group" aria-label="Filter skills by state">
-        <button
-          type="button"
-          class="agents-console-segmented__btn"
-          :class="{ 'is-active': filterMode === 'all' }"
-          :aria-pressed="filterMode === 'all'"
-          @click="filterMode = 'all'"
-        >
-          All{{ catalogHasSnapshot ? ` (${totalCount})` : ` (${enabledCount})` }}
-        </button>
-        <button
-          type="button"
-          class="agents-console-segmented__btn"
-          :class="{ 'is-active': filterMode === 'enabled' }"
-          :aria-pressed="filterMode === 'enabled'"
-          @click="filterMode = 'enabled'"
-        >
-          Enabled ({{ enabledCount }})
-        </button>
-        <button
-          type="button"
-          class="agents-console-segmented__btn"
-          :class="{ 'is-active': filterMode === 'available' }"
-          :aria-pressed="filterMode === 'available'"
-          @click="filterMode = 'available'"
-        >
-          Available{{ catalogHasSnapshot && !catalogIncomplete ? ` (${availableSkills.length})` : '' }}
-        </button>
-      </div>
+      <button
+        type="button"
+        class="agents-chip-toggle"
+        :class="{ 'is-active': enabledOnly }"
+        :aria-pressed="enabledOnly"
+        @click="enabledOnly = !enabledOnly"
+      >
+        Enabled only <span class="agents-chip-toggle__count">{{ enabledCount }}</span>
+      </button>
     </div>
 
     <ConfigSaveFeedback action="skills" :status="saveStatus" :error="saveError" />
@@ -410,30 +455,32 @@ watch([() => props.name, () => props.api], () => {
             <button
               type="button"
               class="k-btn k-btn--ghost k-btn--sm"
-              :disabled="Boolean(busySkill) || loading"
-              :aria-busy="busySkill === String(row.id) ? 'true' : undefined"
+              :disabled="isRowBusy(String(row.id)) || loading"
+              :aria-busy="isRowBusy(String(row.id)) ? 'true' : undefined"
               @click="updateEnabled(String(row.id), String(row.id), false)"
             >
-              <Loader2 v-if="busySkill === String(row.id)" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
-              {{ busySkill === String(row.id) ? 'Saving…' : 'Remove' }}
+              <Loader2 v-if="isRowBusy(String(row.id))" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
+              {{ isRowBusy(String(row.id)) ? 'Saving…' : 'Remove' }}
             </button>
           </template>
           <template v-else-if="(row as SkillConsoleRow).kind === 'skill'">
             <StatusBadge v-if="(row as SkillConsoleRow).skill!.scope === 'system'" status="Built-in" tone="muted" />
             <StatusBadge v-else-if="(row as SkillConsoleRow).skill!.scope === 'addon'" status="Add-on" tone="muted" />
-            <button
-              v-else-if="(row as SkillConsoleRow).skill!.scope === 'workspace'"
-              type="button"
-              class="k-btn k-btn--sm"
-              :class="isEnabled((row as SkillConsoleRow).skill!) ? 'k-btn--ghost' : 'k-btn--primary'"
-              :disabled="Boolean(busySkill) || loading"
-              :aria-label="`${isEnabled((row as SkillConsoleRow).skill!) ? 'Disable' : 'Enable'} ${(row as SkillConsoleRow).skill!.name} for ${name}`"
-              :aria-busy="busySkill === (row as SkillConsoleRow).skill!.packagePath ? 'true' : undefined"
-              @click="updateEnabled((row as SkillConsoleRow).skill!.packagePath, (row as SkillConsoleRow).skill!.name, !isEnabled((row as SkillConsoleRow).skill!))"
-            >
-              <Loader2 v-if="busySkill === (row as SkillConsoleRow).skill!.packagePath" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
-              {{ busySkill === (row as SkillConsoleRow).skill!.packagePath ? 'Saving…' : isEnabled((row as SkillConsoleRow).skill!) ? 'Disable' : 'Enable' }}
-            </button>
+            <div v-else-if="(row as SkillConsoleRow).skill!.scope === 'workspace'" class="agents-console-switch-cell agents-console-switch-cell--end">
+              <Loader2 v-if="isRowBusy((row as SkillConsoleRow).skill!.packagePath)" class="k-spin" :size="13" :stroke-width="1.75" aria-hidden="true" />
+              <button
+                type="button"
+                class="k-toggle"
+                role="switch"
+                :aria-checked="isEnabled((row as SkillConsoleRow).skill!)"
+                :disabled="isRowBusy((row as SkillConsoleRow).skill!.packagePath) || loading"
+                :aria-label="`${isEnabled((row as SkillConsoleRow).skill!) ? 'Disable' : 'Enable'} ${(row as SkillConsoleRow).skill!.name} for ${name}`"
+                :aria-busy="isRowBusy((row as SkillConsoleRow).skill!.packagePath) ? 'true' : undefined"
+                @click="updateEnabled((row as SkillConsoleRow).skill!.packagePath, (row as SkillConsoleRow).skill!.name, !isEnabled((row as SkillConsoleRow).skill!))"
+              >
+                <span class="k-toggle__knob" />
+              </button>
+            </div>
             <span v-else class="k-badge k-badge--muted k-badge--label">Bundled</span>
           </template>
         </div>
@@ -442,97 +489,99 @@ watch([() => props.name, () => props.api], () => {
     <p v-else-if="error && !catalogHasSnapshot" class="agents-hint" role="status">Skill availability is unknown until this catalog can be loaded.</p>
     <p v-else-if="catalogHasSnapshot && query.trim()" class="agents-hint" role="status">No skills match this search.</p>
     <div v-else-if="catalogHasSnapshot" class="agents-state agents-state-empty" role="status">
-      <p>{{ filterMode === 'enabled' ? 'No skills are enabled for this agent.' : filterMode === 'available' ? 'No additional skills are available.' : 'No skills found in this workspace.' }}</p>
-      <p>{{ filterMode === 'enabled' ? 'Switch to Available to enable workspace skills for this agent.' : 'Create or import reusable skills in the AI add-on’s Skills library.' }}</p>
+      <p>{{ enabledOnly ? 'No skills are enabled for this agent.' : 'No skills found in this workspace.' }}</p>
+      <p>{{ enabledOnly ? 'Turn off Enabled only to browse workspace skills.' : 'Create or import reusable skills in the AI add-on’s Skills library.' }}</p>
     </div>
     <p v-for="warning in catalog.warnings || []" :key="warning" class="agents-hint" role="status">{{ warning }}</p>
 
-    <Teleport to="body">
-      <div
-        v-if="selected && active"
-        class="agents-console-modal-backdrop"
-        @click.self="closeSkill"
-      >
-        <div
-          ref="modalCard"
-          class="agents-console-modal k-card"
-          role="dialog"
-          aria-modal="true"
-          :aria-labelledby="domID('skill-modal-title')"
-          tabindex="-1"
-        >
-          <header class="agents-console-modal__header">
-            <div class="agents-console-modal__heading">
-              <div class="agents-skill-activation__name">
-                <AISkillIcon :skill="selected" :size="16" />
-                <h3 :id="domID('skill-modal-title')">{{ selected.name }}</h3>
-                <StatusBadge v-if="selected.scope === 'system'" status="Built-in" tone="muted" />
-                <StatusBadge v-else-if="selected.scope === 'addon'" status="Add-on" tone="muted" />
-                <span v-else class="k-badge k-badge--muted k-badge--label">{{ selected.scope }}</span>
-              </div>
-              <p v-if="selected.description" class="agents-console-modal__desc">{{ selected.description }}</p>
-            </div>
-            <div class="agents-console-modal__actions">
-              <button
-                v-if="selected.scope === 'workspace'"
-                type="button"
-                class="k-btn k-btn--sm"
-                :class="isEnabled(selected) ? 'k-btn--ghost' : 'k-btn--primary'"
-                :disabled="Boolean(busySkill) || loading"
-                :aria-busy="busySkill === selected.packagePath ? 'true' : undefined"
-                @click="updateEnabled(selected.packagePath, selected.name, !isEnabled(selected))"
-              >
-                <Loader2 v-if="busySkill === selected.packagePath" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
-                {{ busySkill === selected.packagePath ? 'Saving…' : isEnabled(selected) ? 'Disable' : 'Enable' }}
-              </button>
-              <button type="button" class="k-icon-action" aria-label="Close skill details" @click="closeSkill">
-                <X :size="16" :stroke-width="1.75" aria-hidden="true" />
-              </button>
-            </div>
-          </header>
-
-          <div class="agents-console-modal__body">
-            <p class="agents-console-modal__meta">
-              <span>{{ selected.scope === 'system' ? 'Built-in skill' : selected.scope === 'addon' ? 'Add-on skill' : selected.scope === 'workspace' ? 'Workspace skill' : 'Project skill' }}{{ selected.editable ? '' : ' · Read-only' }}</span>
-              <template v-if="selected.packagePath && selected.packagePath !== selected.name">
-                · <code class="break-all">{{ selected.packagePath }}</code>
-              </template>
-              <template v-if="selected.version"> · version {{ selected.version }}</template>
-            </p>
-            <InlineNotification
-              v-if="detailError"
-              :tone="detail ? 'warning' : 'error'"
-              :message="detail ? `Could not refresh this skill detail. Showing the last loaded details. ${detailError}` : `Could not load skill detail. ${detailError}`"
-              action-label="Retry"
-              action-busy-label="Retrying detail…"
-              :action-busy="detailLoading"
-              @action="selected && loadDetail(selected)"
-            />
-            <LoadingSkeleton v-if="detailLoading && !detail" label="Loading skill…" compact />
-            <template v-else-if="detail">
-              <div>
-                <h4 class="agents-skill-detail__heading">Instructions</h4>
-                <pre class="agents-skill-detail__pre">{{ detail.instructions }}</pre>
-              </div>
-              <div v-if="detail.resources?.length">
-                <h4 class="agents-skill-detail__heading">Supporting files</h4>
-                <details v-for="resource in detail.resources" :key="resource.path" class="agents-skill-detail__resource">
-                  <summary><code>{{ resource.path }}</code> <span class="agents-console-modal__muted">· {{ resource.size }} bytes</span></summary>
-                  <pre class="agents-skill-detail__pre agents-skill-detail__pre--file">{{ resource.content }}</pre>
-                </details>
-              </div>
-            </template>
+    <ModalDialog
+      v-if="selected && active"
+      :open="true"
+      :teleport-to="false"
+      :restore-focus-on-close="false"
+      size="lg"
+      panel-class="agents-skill-modal"
+      :title="selected.name"
+      :description="selected.description || undefined"
+      @close="closeSkill"
+    >
+      <template #icon>
+        <AISkillIcon :skill="selected" :size="18" />
+      </template>
+      <template #header-extra>
+        <div class="agents-skill-modal__header-actions">
+          <div v-if="selected.scope === 'workspace'" class="agents-console-switch-cell">
+            <span class="agents-hint">{{ isEnabled(selected) ? 'Enabled' : 'Off' }}</span>
+            <button
+              type="button"
+              class="k-toggle"
+              role="switch"
+              :aria-checked="isEnabled(selected)"
+              :disabled="isRowBusy(selected.packagePath) || loading"
+              :aria-label="`${isEnabled(selected) ? 'Disable' : 'Enable'} ${selected.name} for ${name}`"
+              :aria-busy="isRowBusy(selected.packagePath) ? 'true' : undefined"
+              @click="updateEnabled(selected.packagePath, selected.name, !isEnabled(selected))"
+            >
+              <span class="k-toggle__knob" />
+            </button>
           </div>
+          <StatusBadge v-else-if="selected.scope === 'system'" status="Built-in" tone="muted" />
+          <StatusBadge v-else-if="selected.scope === 'addon'" status="Add-on" tone="muted" />
+          <span v-else class="k-badge k-badge--muted k-badge--label">{{ selected.scope }}</span>
+          <button type="button" class="k-icon-action k-icon-action--quiet" aria-label="Close skill details" @click="closeSkill">
+            <X :size="16" :stroke-width="1.75" aria-hidden="true" />
+          </button>
         </div>
+      </template>
+
+      <div class="agents-console-modal__body">
+        <InlineNotification
+          v-if="saveError"
+          tone="error"
+          :message="saveError"
+          dismissible
+          @dismiss="saveError = ''"
+        />
+        <p class="agents-console-modal__meta">
+          <span>{{ selected.scope === 'system' ? 'Built-in skill' : selected.scope === 'addon' ? 'Add-on skill' : selected.scope === 'workspace' ? 'Workspace skill' : 'Project skill' }}{{ selected.editable ? '' : ' · Read-only' }}</span>
+          <template v-if="selected.packagePath && selected.packagePath !== selected.name">
+            · <code class="break-all">{{ selected.packagePath }}</code>
+          </template>
+          <template v-if="selected.version"> · version {{ selected.version }}</template>
+        </p>
+        <InlineNotification
+          v-if="detailError"
+          :tone="detail ? 'warning' : 'error'"
+          :message="detail ? `Could not refresh this skill detail. Showing the last loaded details. ${detailError}` : `Could not load skill detail. ${detailError}`"
+          action-label="Retry"
+          action-busy-label="Retrying detail…"
+          :action-busy="detailLoading"
+          @action="selected && loadDetail(selected)"
+        />
+        <LoadingSkeleton v-if="detailLoading && !detail" label="Loading skill…" compact />
+        <template v-else-if="detail">
+          <div>
+            <h3 class="agents-skill-detail__heading">Instructions</h3>
+            <pre class="agents-skill-detail__pre">{{ detail.instructions }}</pre>
+          </div>
+          <div v-if="detail.resources?.length">
+            <h3 class="agents-skill-detail__heading">Supporting files</h3>
+            <details v-for="resource in detail.resources" :key="resource.path" class="agents-skill-detail__resource">
+              <summary><code>{{ resource.path }}</code> <span class="agents-console-modal__muted">· {{ resource.size }} bytes</span></summary>
+              <pre class="agents-skill-detail__pre agents-skill-detail__pre--file">{{ resource.content }}</pre>
+            </details>
+          </div>
+        </template>
       </div>
-    </Teleport>
+    </ModalDialog>
   </ResourceSectionCard>
+  </div>
 </template>
 
 <style scoped>
-.agents-skill-activation__open { padding: 0; border: 0; background: none; text-align: left; cursor: pointer; }
 .agents-skill-activation__icon { flex: none; }
 .agents-skill-activation__name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.agents-skill-modal__header-actions { display: inline-flex; align-items: center; gap: 10px; flex: none; }
 .agents-skill-detail__heading { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .agents-skill-detail__pre { max-height: 50vh; overflow: auto; margin: 0; padding: 12px; border-radius: 6px; background: var(--color-surface-overlay, var(--color-surface-raised)); color: var(--color-text-secondary); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .agents-skill-detail__pre--file { max-height: 16rem; margin-top: 8px; }

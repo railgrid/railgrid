@@ -50,11 +50,18 @@ function makeSlice<T>(data: T[]) {
 }
 
 describe('Console AgentManageView and Console subviews', () => {
-  it('uses ResourcePage #meta, #status, #summary, ActionMenu, and top-of-body delete failures without workbench chrome', () => {
-    expect(agentManageSource).toContain('<ResourceStatCards')
+  it('uses ResourcePage #meta summary, #status, 5 tabs, ActionMenu, and top-of-body delete failures without workbench chrome or stat cards', () => {
+    expect(agentManageSource).not.toContain('<ResourceStatCards')
+    expect(agentManageSource).toContain('agents-manage-meta')
     expect(agentManageSource).toContain('<ActionMenu')
     expect(agentManageSource).toContain('#meta')
     expect(agentManageSource).toContain('#status')
+    expect(agentManageSource).toContain("label: 'Settings'")
+    expect(agentManageSource).toContain("label: 'Tools'")
+    expect(agentManageSource).toContain("label: 'Skills'")
+    expect(agentManageSource).toContain("label: 'Automations'")
+    expect(agentManageSource).toContain("label: 'Runs'")
+    expect(agentManageSource).toContain("countTone: pendingReviewCount.value > 0 ? 'attention' : undefined")
     expect(agentManageSource).toContain('<ResourceDeleteFailure')
     expect(agentManageSource).toContain(':workbench="false"')
     expect(agentManageSource).toContain('<AgentConfigConsole')
@@ -70,6 +77,7 @@ describe('Console AgentManageView and Console subviews', () => {
     expect(agentConfigConsoleSource).not.toContain('<Teleport')
     expect(agentToolsConsoleSource).not.toContain('AIWorkbenchPane')
     expect(agentToolsConsoleSource).not.toContain('<Teleport')
+    expect(agentSkillsConsoleSource).not.toContain('<Teleport')
   })
 
   it('decouples Activity workbench layout from agent scoping while preserving workbench default', () => {
@@ -79,26 +87,36 @@ describe('Console AgentManageView and Console subviews', () => {
     expect(activitySource).toContain(":is=\"isWorkbench ? AIWorkbenchPane : agent ? 'div' : ResourcePage\"")
     expect(activitySource).toContain(":is=\"isWorkbench ? AgentsWorkbenchSection : agent ? ResourceSectionCard : 'div'\"")
     expect(activitySource).toContain('v-if="viewingInbox || inboxSlice.error || pending.length"')
+    expect(activitySource).toContain('agents-live-pill')
   })
 
-  it('fixes Console table wrapping, skills modal lifecycle, sticky savebar placement, and tool checkboxes', async () => {
+  it('uses .k-toggle switches on Tools & Skills, ModalDialog on Skills, unified Delegation limits, and preserves Diagnostics before savebar', async () => {
     expect(agentSkillsConsoleSource).toContain('<ResourceTable')
     expect(agentSkillsConsoleSource).toContain('class="agents-console-table"')
     expect(agentSkillsConsoleSource).toContain('agents-console-table__wrap')
     expect(agentSkillsConsoleSource).toContain('agents-console-table__skill-btn')
     expect(agentSkillsConsoleSource).toContain('v-if="selected && active"')
     expect(agentSkillsConsoleSource).toContain('watch(() => props.active')
-    expect(agentSkillsConsoleSource).toContain("Available{{ catalogHasSnapshot && !catalogIncomplete ? ` (${availableSkills.length})` : '' }}")
-    expect(agentSkillsConsoleSource).not.toContain('Available ({{')
+    expect(agentSkillsConsoleSource).toContain('<ModalDialog')
+    expect(agentSkillsConsoleSource).toContain(':teleport-to="false"')
+    expect(agentSkillsConsoleSource).toContain('role="switch"')
+    expect(agentSkillsConsoleSource).toContain('class="k-toggle"')
+    expect(agentSkillsConsoleSource).toContain('Enabled only')
 
     expect(agentToolsConsoleSource).toContain('<ResourceTable')
     expect(agentToolsConsoleSource).toContain('class="agents-console-table"')
-    expect(agentToolsConsoleSource).toContain('agents-console-check k-checkbox-hit')
+    expect(agentToolsConsoleSource).toContain('role="switch"')
+    expect(agentToolsConsoleSource).toContain('class="k-toggle"')
+    expect(agentToolsConsoleSource).toContain('toolApprovalMode')
+    expect(agentToolsConsoleSource).toContain('Custom approval patterns (Advanced)')
 
     const diagnosticsIdx = agentConfigConsoleSource.indexOf('eyebrow="Diagnostics"')
     const savebarIdx = agentConfigConsoleSource.indexOf('class="agents-console-savebar k-card"')
     expect(diagnosticsIdx).toBeGreaterThan(-1)
     expect(savebarIdx).toBeGreaterThan(diagnosticsIdx)
+    expect(agentConfigConsoleSource).toContain('unified-limits')
+    expect(agentConfigConsoleSource).toContain('agents-advanced-disclosure')
+    expect(agentConfigConsoleSource).toContain('agents-segmented')
     expect(agentConfigConsoleSource).toContain("serviceAccount.namespace || 'default'")
     expect(agentConfigConsoleSource).toContain('<ResourceTable')
     expect(agentConfigConsoleSource).toContain('class="agents-console-table"')
@@ -111,6 +129,7 @@ describe('Console AgentManageView and Console subviews', () => {
     expect(agentManageSource).toContain(':requested-skill="requestedSkill"')
 
     expect(agentDelegationSource).toContain("surface === 'console' ? 'agents-console-form' : undefined")
+    expect(agentDelegationSource).toContain('!unifiedLimits')
     expect(agentManageSource).toContain("sa.namespace || 'default'")
     expect(agentManageSource).toContain('navigator.clipboard')
     expect(agentManageSource).toContain('let refreshOperation = 0')
@@ -125,9 +144,10 @@ describe('Console AgentManageView and Console subviews', () => {
     expect(styleSource).toContain('white-space: normal;')
   })
 
-  it('uses ResourceSectionCard and segmented filters without nested Tabs in AgentSkillsConsole', () => {
+  it('uses ResourceSectionCard and single Enabled only toggle chip without nested Tabs in AgentSkillsConsole', () => {
     expect(agentSkillsConsoleSource).toContain('<ResourceSectionCard')
-    expect(agentSkillsConsoleSource).toContain('agents-console-segmented')
+    expect(agentSkillsConsoleSource).toContain('agents-chip-toggle')
+    expect(agentSkillsConsoleSource).not.toContain('agents-console-segmented')
     expect(agentSkillsConsoleSource).not.toContain('AIWorkbenchPane')
     expect(agentSkillsConsoleSource).not.toContain('<Tabs')
   })
@@ -182,9 +202,9 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
     cfg.approvalDrafts.interactive = 'github-prod:*'
 
     expect(cfg.specDirtySections.value).toEqual([
-      'Profile & instructions',
-      'Runtime configuration',
-      'Autonomy, memory & limits',
+      'Profile & behavior',
+      'Runtime',
+      'Memory & limits',
     ])
     expect(cfg.hasDirtySpec.value).toBe(true)
     expect(cfg.approvalsDirty.value).toBe(true)
@@ -712,6 +732,259 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
       expect(source).toContain("followAddonLink(api.ctx, 'edges', selectedEdgePath, $event)")
       expect(source).not.toContain('Autonomy and approval patterns do not apply to it.')
     }
+
+    scope.stop()
+  })
+
+  it('folds Delegation limits into saveAllDirtySpec, validates spawn limits, and gates hidden invalid fields', async () => {
+    const patchAgent = vi.fn(async () => makeAgent({
+      delegates: [{ name: 'worker' }],
+      limits: { maxToolTurns: 40, timeoutSeconds: 300, maxSpawnsPerRun: 12, maxConcurrentSpawns: 4 },
+    }))
+    const store = reactive({
+      agents: makeSlice([makeAgent({
+        delegates: [{ name: 'worker' }],
+        limits: { maxToolTurns: 20, timeoutSeconds: 300, maxSpawnsPerRun: 5, maxConcurrentSpawns: 2 },
+      })]),
+      models: makeSlice([]),
+      modelProviders: makeSlice([]),
+      toolConnections: makeSlice([]),
+      channels: makeSlice([]),
+      edges: makeSlice([]),
+      agent: (name: string) => store.agents.data.find(a => a.metadata.name === name),
+      refresh: vi.fn(async () => {}),
+      invalidate: vi.fn(),
+    }) as unknown as AppStore
+    const api = {
+      ctx: { cluster: 'c-1', basePath: '/org/ws/addons/agents' },
+      patchAgent,
+      agentAccess: vi.fn(async () => ({ uses: [], edge: false, workspaceAccess: true })),
+    } as unknown as ApiClient
+
+    const scope = effectScope()
+    const cfg = scope.run(() => useAgentConfig({
+      store: () => store,
+      api: () => api,
+      name: () => 'workspace-assistant',
+      domID: id => id,
+      authorityGuard: {
+        captureAuthority: () => ({ store, api, epoch: 1, routeKey: 'agents/workspace-assistant/config' }),
+        authorityIsCurrent: () => true,
+      },
+    }))!
+
+    expect(cfg.hasDelegates.value).toBe(true)
+    expect(cfg.maxSpawnsPerRun.value).toBe('5')
+    expect(cfg.maxConcurrentSpawns.value).toBe('2')
+    expect(cfg.delegationLimitsDirty.value).toBe(false)
+
+    // Invalid spawns & concurrent values block save.
+    cfg.maxSpawnsPerRun.value = '25'
+    expect(cfg.spawnsError.value).not.toBe('')
+    expect(cfg.specDirtySections.value).toContain('Delegation limits')
+    expect(await cfg.saveAllDirtySpec()).toBe(false)
+    expect(patchAgent).not.toHaveBeenCalled()
+
+    cfg.maxSpawnsPerRun.value = '5'
+    cfg.maxConcurrentSpawns.value = '9'
+    expect(cfg.concurrentError.value).not.toBe('')
+    expect(await cfg.saveAllDirtySpec()).toBe(false)
+    expect(patchAgent).not.toHaveBeenCalled()
+
+    cfg.maxConcurrentSpawns.value = '0'
+    expect(cfg.concurrentError.value).not.toBe('')
+    expect(await cfg.saveAllDirtySpec()).toBe(false)
+
+    cfg.discardSpecChanges()
+    expect(cfg.maxSpawnsPerRun.value).toBe('5')
+    expect(cfg.maxConcurrentSpawns.value).toBe('2')
+    expect(cfg.hasDirtySpec.value).toBe(false)
+
+    // Hidden invalid maxNotes does NOT block Save changes when memoryEnabled is false.
+    cfg.maxNotes.value = 'abc'
+    expect(cfg.maxNotesError.value).not.toBe('')
+    cfg.memoryEnabled.value = false
+    await nextTick()
+    expect(cfg.maxNotesError.value).toBe('')
+    expect(cfg.policyInvalid.value).toBe(false)
+    cfg.memoryEnabled.value = true
+    cfg.maxNotes.value = '12'
+    await nextTick()
+
+    // Phantom runtime dirty clears when toggling Model -> Harness (edit) -> Model.
+    cfg.backendType.value = 'harness'
+    cfg.harnessEdge.value = 'LinuxServer/temp-edge'
+    await nextTick()
+    expect(cfg.backendDirty.value).toBe(true)
+    cfg.backendType.value = 'model'
+    await nextTick()
+    expect(cfg.backendDirty.value).toBe(false)
+    expect(cfg.modelDirty.value).toBe(false)
+
+    // Combined policy + delegation limits save in one merge-patch.
+    cfg.maxToolTurns.value = '40'
+    cfg.maxSpawnsPerRun.value = '12'
+    cfg.maxConcurrentSpawns.value = '4'
+    expect(await cfg.saveAllDirtySpec()).toBe(true)
+    expect(patchAgent).toHaveBeenCalledWith('workspace-assistant', {
+      spec: expect.objectContaining({
+        limits: { maxToolTurns: 40, timeoutSeconds: 300, maxSpawnsPerRun: 12, maxConcurrentSpawns: 4 },
+      }),
+    })
+
+    // Solo delegation limit clear sends only spawn keys as null.
+    patchAgent.mockClear()
+    cfg.maxSpawnsPerRun.value = ''
+    cfg.maxConcurrentSpawns.value = ''
+    expect(cfg.specDirtySections.value).toEqual(['Delegation limits'])
+    expect(await cfg.saveAllDirtySpec()).toBe(true)
+    expect(patchAgent).toHaveBeenCalledWith('workspace-assistant', {
+      spec: { limits: { maxSpawnsPerRun: null, maxConcurrentSpawns: null } },
+    })
+
+    // Removing the last delegate gates hidden spawn limits cleanly.
+    store.agents.data[0].spec.delegates = []
+    await nextTick()
+    expect(cfg.hasDelegates.value).toBe(false)
+    cfg.maxSpawnsPerRun.value = '99'
+    expect(cfg.spawnsError.value).toBe('')
+    expect(cfg.delegationLimitsInvalid.value).toBe(false)
+    expect(cfg.delegationLimitsDirty.value).toBe(false)
+
+    scope.stop()
+  })
+
+  it('clears specSaving when switching tabs mid-save (ignoreRoute: true)', async () => {
+    let resolvePatch!: (value: Agent) => void
+    const patchAgent = vi.fn(() => new Promise<Agent>(resolve => { resolvePatch = resolve }))
+    const authorityIsCurrent = vi.fn((_auth: unknown, opts?: { ignoreRoute?: boolean }) => Boolean(opts?.ignoreRoute))
+    const store = reactive({
+      agents: makeSlice([makeAgent()]),
+      models: makeSlice([]),
+      modelProviders: makeSlice([]),
+      toolConnections: makeSlice([]),
+      channels: makeSlice([]),
+      edges: makeSlice([]),
+      agent: (name: string) => store.agents.data.find(a => a.metadata.name === name),
+      refresh: vi.fn(async () => {}),
+      invalidate: vi.fn(),
+    }) as unknown as AppStore
+    const api = {
+      ctx: { cluster: 'c-1', basePath: '/org/ws/addons/agents' },
+      patchAgent,
+      agentAccess: vi.fn(async () => ({ uses: [], edge: false, workspaceAccess: true })),
+    } as unknown as ApiClient
+
+    const scope = effectScope()
+    const cfg = scope.run(() => useAgentConfig({
+      store: () => store,
+      api: () => api,
+      name: () => 'workspace-assistant',
+      domID: id => id,
+      authorityGuard: {
+        captureAuthority: () => ({ store, api, epoch: 1, routeKey: 'agents/workspace-assistant/config' }),
+        authorityIsCurrent,
+      },
+    }))!
+
+    cfg.displayName.value = 'Renamed Assistant'
+    const savePromise = cfg.saveAllDirtySpec()
+    expect(cfg.specSaving.value).toBe(true)
+    resolvePatch(makeAgent({ displayName: 'Renamed Assistant' }))
+    expect(await savePromise).toBe(true)
+    expect(cfg.specSaving.value).toBe(false)
+    expect(authorityIsCurrent).toHaveBeenCalledWith(expect.anything(), { ignoreRoute: true })
+    scope.stop()
+  })
+
+  it('handles per-tool approval states, global *, no-ops, and preserves dirty background draft', async () => {
+    const patchAgent = vi.fn(async () => makeAgent())
+    const target = makeAgent({
+      tools: {
+        interactive: { connections: [{ name: 'github-prod' }], requireApproval: ['github-prod:create_issue'] },
+        background: { connections: [], requireApproval: ['*'] },
+      },
+    })
+    const store = reactive({
+      agents: makeSlice([target]),
+      models: makeSlice([]),
+      modelProviders: makeSlice([]),
+      toolConnections: makeSlice([]),
+      channels: makeSlice([]),
+      edges: makeSlice([]),
+      agent: (name: string) => store.agents.data.find(a => a.metadata.name === name),
+      refresh: vi.fn(async () => {}),
+      invalidate: vi.fn(),
+    }) as unknown as AppStore
+    const api = {
+      ctx: { cluster: 'c-1', basePath: '/org/ws/addons/agents' },
+      patchAgent,
+      agentAccess: vi.fn(async () => ({ uses: [], edge: false, workspaceAccess: true })),
+    } as unknown as ApiClient
+
+    const scope = effectScope()
+    const cfg = scope.run(() => useAgentConfig({
+      store: () => store,
+      api: () => api,
+      name: () => 'workspace-assistant',
+      domID: id => id,
+      authorityGuard: {
+        captureAuthority: () => ({ store, api, epoch: 1, routeKey: 'agents/workspace-assistant/tools' }),
+        authorityIsCurrent: () => true,
+      },
+    }))!
+
+    // Custom granular rule is reported as 'custom', not silently 'allow'.
+    expect(cfg.toolApprovalState(target, 'github-prod')).toBe('custom')
+    expect(cfg.toolApprovalMode(target, 'github-prod')).toBe('allow')
+
+    // Keep an unsaved background draft — toggling interactive approval must NOT clobber it.
+    cfg.approvalDrafts.background = 'custom-bg:*'
+    cfg.setToolApprovalMode(target, 'github-prod', 'ask')
+    await vi.waitFor(() => expect(cfg.saveState.tools.status).toBe('saved'))
+    expect(patchAgent).toHaveBeenCalledTimes(1)
+    expect(cfg.approvalDrafts.background).toBe('custom-bg:*')
+    expect(patchAgent).toHaveBeenCalledWith('workspace-assistant', {
+      spec: {
+        tools: {
+          interactive: { connections: [{ name: 'github-prod' }], requireApproval: ['github-prod:create_issue', 'github-prod:*'] },
+          background: { connections: [], requireApproval: ['*'] },
+        },
+      },
+    })
+
+    // Global '*' reports 'global-ask' and clicking Allow is a no-op (zero PATCHes).
+    const globalAsk = makeAgent({
+      tools: {
+        interactive: { connections: [{ name: 'github-prod' }], requireApproval: ['*'] },
+        background: { connections: [], requireApproval: ['*'] },
+      },
+    })
+    expect(cfg.toolApprovalState(globalAsk, 'github-prod')).toBe('global-ask')
+    cfg.setToolApprovalMode(globalAsk, 'github-prod', 'allow')
+    expect(patchAgent).toHaveBeenCalledTimes(1)
+
+    // Clicking the already-active state is a no-op (zero PATCHes).
+    const updated = makeAgent({
+      tools: {
+        interactive: { connections: [{ name: 'github-prod' }], requireApproval: ['github-prod:create_issue', 'github-prod:*'] },
+        background: { connections: [], requireApproval: ['*'] },
+      },
+    })
+    cfg.setToolApprovalMode(updated, 'github-prod', 'ask')
+    expect(patchAgent).toHaveBeenCalledTimes(1)
+
+    expect(cfg.toolApprovalMode(updated, 'github-prod')).toBe('ask')
+    cfg.setToolApprovalMode(updated, 'github-prod', 'allow')
+    await vi.waitFor(() => expect(patchAgent).toHaveBeenCalledTimes(2))
+    expect(patchAgent).toHaveBeenLastCalledWith('workspace-assistant', {
+      spec: {
+        tools: {
+          interactive: { connections: [{ name: 'github-prod' }], requireApproval: ['github-prod:create_issue'] },
+          background: { connections: [], requireApproval: ['*'] },
+        },
+      },
+    })
 
     scope.stop()
   })

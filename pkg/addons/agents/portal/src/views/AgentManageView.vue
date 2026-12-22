@@ -3,11 +3,8 @@ import { computed, ref, watch } from 'vue'
 import {
   BookOpen,
   CalendarClock,
-  Cpu,
   Gauge,
   MessageSquare,
-  RefreshCw,
-  ShieldCheck,
   SlidersHorizontal,
   Wrench,
 } from 'lucide-vue-next'
@@ -17,7 +14,6 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
 import ResourceDeleteFailure from '@portal/portalkit/ResourceDeleteFailure.vue'
 import ResourcePage from '@portal/portalkit/ResourcePage.vue'
-import ResourceStatCards, { type ResourceStatCard } from '@portal/portalkit/ResourceStatCards.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import Tabs, { type PortalTabItem } from '@portal/portalkit/Tabs.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
@@ -136,53 +132,51 @@ const pendingReviewCount = computed(() => {
   return props.store.pendingInbox().filter(item => item.agentName === props.name).length
 })
 
-const summaryCards = computed<ResourceStatCard[]>(() => {
+const runtimeMetaLabel = computed(() => {
   const a = agent.value
-  if (!a) return []
+  if (!a) return ''
   const harness = isHarnessAgent(a)
   const runtime = runtimeSummary(props.store, a)
-  const runtimeValue = runtime.label || a.spec.runtime?.model?.modelRef?.name || 'Not configured'
-  const sa = a.status?.serviceAccount
-  const workspacePermissions = a.spec.workspacePermissions || 'Write'
-  const channelCount = a.spec.channels?.length ?? 0
-  const autoTotal = scheduleCount.value + triggerCount.value
-  return [
-    {
-      id: 'runtime',
-      label: 'Runtime & model',
-      value: runtimeValue,
-      detail: runtime.blocker || (harness ? 'Coding harness' : 'Model runtime'),
-      icon: Cpu,
-      tone: runtime.blocker ? 'warning' : 'default',
-      mono: !harness && Boolean(runtime.label),
-    },
-    {
-      id: 'access',
-      label: 'Identity & access',
-      value: workspacePermissions === 'None' ? 'Scoped grants only' : `Workspace ${workspacePermissions.toLowerCase()} access`,
-      detail: sa?.name ? `${sa.namespace || 'default'}/${sa.name}` : 'Provisioning ServiceAccount…',
-      icon: ShieldCheck,
-      tone: sa?.name ? 'success' : 'default',
-    },
-    {
-      id: 'automation',
-      label: 'Channels & automation',
-      value: `${channelCount} ${channelCount === 1 ? 'channel' : 'channels'} · ${autoTotal} ${autoTotal === 1 ? 'automation' : 'automations'}`,
-      detail: pendingReviewCount.value > 0
-        ? `${pendingReviewCount.value} pending review`
-        : `${enabledSkillsCount.value ?? 0} workspace ${(enabledSkillsCount.value ?? 0) === 1 ? 'skill' : 'skills'} configured`,
-      icon: CalendarClock,
-      tone: pendingReviewCount.value > 0 ? 'warning' : 'default',
-    },
-  ]
+  return runtime.label || a.spec.runtime?.model?.modelRef?.name || (harness ? 'Coding harness' : 'Model runtime')
+})
+const runtimeMetaBlocker = computed(() => {
+  const a = agent.value
+  if (!a) return ''
+  return runtimeSummary(props.store, a).blocker || ''
+})
+const workspaceAccessMeta = computed(() => {
+  const a = agent.value
+  if (!a) return ''
+  const level = a.spec.workspacePermissions || 'Write'
+  if (level === 'None') return 'Scoped grants only'
+  if (level === 'Read') return 'Workspace read-only'
+  return 'Workspace read & write'
+})
+const serviceAccountTitle = computed(() => {
+  const sa = agent.value?.status?.serviceAccount
+  return sa?.name ? `${sa.namespace || 'default'}/${sa.name}` : undefined
+})
+const automationMetaLabel = computed(() => {
+  const s = scheduleCount.value
+  const t = triggerCount.value
+  const total = s + t
+  if (!total) return 'No automations'
+  return `${total} ${total === 1 ? 'automation' : 'automations'}`
 })
 
 const tabs = computed<PortalTabItem[]>(() => [
-  { id: 'config', label: 'Config', icon: SlidersHorizontal, href: href({ kind: 'agent', name: props.name, tab: 'config' }) },
+  { id: 'config', label: 'Settings', icon: SlidersHorizontal, href: href({ kind: 'agent', name: props.name, tab: 'config' }) },
   { id: 'tools', label: 'Tools', icon: Wrench, count: interactiveToolCount.value, href: href({ kind: 'agent', name: props.name, tab: 'tools' }) },
-  { id: 'automation', label: 'Schedules & triggers', icon: CalendarClock, count: automationCount.value, href: href({ kind: 'agent', name: props.name, tab: 'automation' }) },
-  { id: 'runs', label: 'Runs', icon: Gauge, count: pendingReviewCount.value || undefined, href: href({ kind: 'agent', name: props.name, tab: 'runs' }) },
   { id: 'skills', label: 'Skills', icon: BookOpen, count: enabledSkillsCount.value, href: href({ kind: 'agent', name: props.name, tab: 'skills' }) },
+  { id: 'automation', label: 'Automations', icon: CalendarClock, count: automationCount.value, href: href({ kind: 'agent', name: props.name, tab: 'automation' }) },
+  {
+    id: 'runs',
+    label: 'Runs',
+    icon: Gauge,
+    count: pendingReviewCount.value || undefined,
+    countTone: pendingReviewCount.value > 0 ? 'attention' : undefined,
+    href: href({ kind: 'agent', name: props.name, tab: 'runs' }),
+  },
 ])
 
 function selectTab(id: string): void {
@@ -234,6 +228,7 @@ watch([() => props.store, () => props.name], () => {
 }, { flush: 'sync' })
 
 const actionItems = computed<ActionMenuItem[]>(() => [
+  { id: 'refresh', label: refreshing.value ? 'Refreshing…' : 'Refresh snapshot', disabled: !agent.value || deleteBusy.value || refreshing.value, busy: refreshing.value },
   { id: 'copy-name', label: 'Copy resource name', disabled: !agent.value },
   {
     id: 'delete',
@@ -260,6 +255,10 @@ async function copyResourceName(): Promise<void> {
 }
 
 function selectHeaderAction(id: string): void {
+  if (id === 'refresh') {
+    void refreshAll()
+    return
+  }
   if (id === 'copy-name') {
     void copyResourceName()
     return
@@ -331,11 +330,17 @@ async function remove(): Promise<void> {
       @retry="store.refresh('agents')"
     >
       <template v-if="agent" #meta>
-        <template v-if="agent.spec.displayName && agent.spec.displayName !== agent.metadata.name">
-          <code>{{ agent.metadata.name }}</code>
+        <div class="agents-manage-meta">
+          <template v-if="agent.spec.displayName && agent.spec.displayName !== agent.metadata.name">
+            <code>{{ agent.metadata.name }}</code>
+            <span class="k-resource-page__separator" aria-hidden="true">·</span>
+          </template>
+          <span :class="{ mono: !isHarnessAgent(agent) }" :title="runtimeMetaBlocker || undefined">{{ runtimeMetaLabel }}</span>
           <span class="k-resource-page__separator" aria-hidden="true">·</span>
-        </template>
-        <span>{{ isHarnessAgent(agent) ? 'Coding harness runtime' : 'Model runtime' }}</span>
+          <span :title="serviceAccountTitle">{{ workspaceAccessMeta }}</span>
+          <span class="k-resource-page__separator" aria-hidden="true">·</span>
+          <span>{{ automationMetaLabel }}</span>
+        </div>
       </template>
 
       <template v-if="agent" #status>
@@ -351,36 +356,21 @@ async function remove(): Promise<void> {
           v-if="agent"
           type="button"
           class="k-btn k-btn--primary"
+          :disabled="deleteBusy"
           @click="openChat"
         >
           <MessageSquare :size="14" :stroke-width="1.75" aria-hidden="true" />
-          Chat in Threads
-        </button>
-        <button
-          v-if="agent"
-          type="button"
-          class="k-btn k-btn--ghost"
-          aria-label="Refresh agent"
-          :disabled="deleteBusy"
-          :aria-busy="refreshing || undefined"
-          @click="refreshAll"
-        >
-          <RefreshCw :size="14" :class="{ 'k-spin': refreshing }" :stroke-width="1.75" aria-hidden="true" />
-          {{ refreshing ? 'Refreshing…' : 'Refresh' }}
+          Open chat
         </button>
         <ActionMenu
           v-if="agent"
           label="More agent actions"
           :items="actionItems"
-          :busy="deleteBusy"
-          busy-label="Deleting agent…"
+          :busy="deleteBusy || refreshing"
+          :busy-label="deleteBusy ? 'Deleting agent…' : 'Refreshing…'"
           :disabled="!agent || deleteBusy"
           @select="selectHeaderAction"
         />
-      </template>
-
-      <template v-if="agent" #summary>
-        <ResourceStatCards :cards="summaryCards" density="compact" aria-label="Agent summary" />
       </template>
 
       <template #body>

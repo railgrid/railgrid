@@ -2950,35 +2950,33 @@ railgrid-addon-agents .agents-sched-tz__clear {
 railgrid-addon-agents .agents-sched-tz__toggle {
   inset-inline-end: 6px;
 }
-railgrid-addon-agents .agents-sched-tz__menu {
-  position: absolute;
-  inset-block-start: calc(100% + 4px);
-  inset-inline: 0;
+.agents-sched-tz__menu {
+  position: fixed;
   max-height: 208px;
   overflow-y: auto;
-  z-index: 40;
+  z-index: var(--k-layer-menu, 1000);
 }
-railgrid-addon-agents .agents-sched-tz__option {
+.agents-sched-tz__option {
   justify-content: space-between;
   gap: 10px;
 }
-railgrid-addon-agents .agents-sched-tz__option.is-highlighted:not(.is-selected) {
-  background: var(--color-surface-overlay);
+.agents-sched-tz__option.is-highlighted:not(.is-selected) {
+  background: var(--color-surface-hover, #1e2033);
   color: var(--color-text-primary);
 }
-railgrid-addon-agents .agents-sched-tz__name {
+.agents-sched-tz__name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-railgrid-addon-agents .agents-sched-tz__offset {
+.agents-sched-tz__offset {
   flex: none;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-muted);
 }
-railgrid-addon-agents .agents-sched-tz__empty {
+.agents-sched-tz__empty {
   padding: 8px 10px;
   font-size: 12px;
   color: var(--color-text-muted);
@@ -3066,7 +3064,6 @@ railgrid-addon-agents .agents-sched-disclosure {
   border-radius: 6px;
   border: 1px solid var(--color-border-subtle);
   background: var(--color-surface-raised);
-  overflow: hidden;
 }
 railgrid-addon-agents .agents-sched-disclosure__head {
   display: flex;
@@ -3076,6 +3073,7 @@ railgrid-addon-agents .agents-sched-disclosure__head {
   width: 100%;
   padding: 10px 14px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--color-text-primary);
   text-align: left;
@@ -6588,6 +6586,323 @@ railgrid-addon-agents .agents-manage-stack {
   gap: 16px;
   min-width: 0;
 }
+railgrid-addon-agents .agents-manage-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  width: fit-content;
+  padding: 2px;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  border-radius: 4px;
+  background: var(--color-surface, #0a0b12);
+}
+railgrid-addon-agents .agents-segmented--compact {
+  padding: 1px;
+}
+railgrid-addon-agents .agents-segmented__btn {
+  border: 0;
+  border-radius: 3px;
+  padding: 5px 12px;
+  background: transparent;
+  color: var(--color-text-secondary, #8a8ca6);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+railgrid-addon-agents .agents-segmented--compact .agents-segmented__btn {
+  padding: 4px 8px;
+}
+railgrid-addon-agents .agents-segmented__btn:hover:not(:disabled) {
+  color: var(--color-text-primary, #e9e9f2);
+}
+railgrid-addon-agents .agents-segmented__btn:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 1px;
+}
+railgrid-addon-agents .agents-segmented__btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+railgrid-addon-agents .agents-segmented__btn.is-active {
+  background: var(--color-surface-raised, #111320);
+  color: var(--color-text-primary, #e9e9f2);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-surface, #0a0b12) 28%, transparent);
+}
+html.light railgrid-addon-agents .agents-segmented__btn.is-active {
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text-primary, #14152a) 12%, transparent);
+}
+railgrid-addon-agents .agents-inline-disclosure {
+  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-surface-overlay, #171927) 45%, var(--color-surface-raised, #111320));
+}
+railgrid-addon-agents .agents-inline-disclosure__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 12.5px;
+  border-radius: 6px;
+}
+railgrid-addon-agents .agents-inline-disclosure__summary::-webkit-details-marker {
+  display: none;
+}
+railgrid-addon-agents .agents-inline-disclosure__summary:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: -2px;
+}
+railgrid-addon-agents .agents-inline-disclosure__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-inline-disclosure__meta {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+railgrid-addon-agents .agents-inline-disclosure__chevron {
+  color: var(--color-text-muted);
+  transition: transform 140ms ease;
+}
+railgrid-addon-agents .agents-inline-disclosure[open] .agents-inline-disclosure__chevron {
+  transform: rotate(90deg);
+}
+railgrid-addon-agents .agents-inline-disclosure__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 12px 12px;
+  border-top: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.08));
+  padding-top: 12px;
+}
+railgrid-addon-agents .agents-advanced-disclosure {
+  padding: 0;
+}
+railgrid-addon-agents .agents-advanced-disclosure__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 14px 18px;
+  list-style: none;
+  cursor: pointer;
+  border-radius: 6px;
+}
+railgrid-addon-agents .agents-advanced-disclosure[open] .agents-advanced-disclosure__summary {
+  border-radius: 6px 6px 0 0;
+}
+railgrid-addon-agents .agents-advanced-disclosure__summary::-webkit-details-marker {
+  display: none;
+}
+railgrid-addon-agents .agents-advanced-disclosure__summary:hover {
+  background: var(--color-surface-hover, rgba(255, 255, 255, 0.03));
+}
+railgrid-addon-agents .agents-advanced-disclosure__summary:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: -2px;
+}
+railgrid-addon-agents .agents-advanced-disclosure__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-advanced-disclosure__meta {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+railgrid-addon-agents .agents-advanced-disclosure__chevron {
+  color: var(--color-text-muted);
+  transition: transform 140ms ease;
+}
+railgrid-addon-agents .agents-advanced-disclosure[open] .agents-advanced-disclosure__chevron {
+  transform: rotate(90deg);
+}
+railgrid-addon-agents .agents-advanced-disclosure__body {
+  display: grid;
+  gap: 16px;
+  padding: 16px;
+  border-top: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 0 0 6px 6px;
+  background: color-mix(in srgb, var(--color-surface, #0a0b12) 45%, transparent);
+}
+html.light railgrid-addon-agents .agents-advanced-disclosure__body {
+  background: color-mix(in srgb, var(--color-surface, #f1f1f6) 80%, var(--color-surface-raised, #ffffff));
+}
+railgrid-addon-agents .agents-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+railgrid-addon-agents .agents-chip-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  border-radius: 4px;
+  background: var(--color-surface-raised, #111320);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  list-style: none;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+railgrid-addon-agents .agents-chip-toggle::-webkit-details-marker {
+  display: none;
+}
+railgrid-addon-agents .agents-chip-toggle:hover:not(:disabled) {
+  border-color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-chip-toggle:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 2px;
+}
+railgrid-addon-agents .agents-chip-toggle.is-active {
+  border-color: var(--color-accent, #8b6bff);
+  background: color-mix(in srgb, var(--color-accent, #8b6bff) 14%, var(--color-surface-raised, #111320));
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-chip-toggle__count {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-chip-toggle.is-active .agents-chip-toggle__count {
+  color: var(--color-accent-ink, #c2b2ff);
+}
+railgrid-addon-agents .agents-console-switch-list {
+  display: grid;
+  gap: 12px;
+}
+railgrid-addon-agents .agents-console-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 36px;
+}
+railgrid-addon-agents .agents-console-switch-row__label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+railgrid-addon-agents .agents-console-switch-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 28px;
+}
+railgrid-addon-agents .agents-console-switch-cell--end {
+  justify-content: flex-end;
+}
+railgrid-addon-agents .agents-console-approval-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 28px;
+}
+railgrid-addon-agents .agents-approval-note {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+railgrid-addon-agents .agents-inbound-line > .k-action-menu {
+  margin-inline-start: auto;
+}
+railgrid-addon-agents .agents-automation-status-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px 10px;
+  flex-wrap: wrap;
+}
+railgrid-addon-agents .agents-live-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+railgrid-addon-agents .agents-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-live-pill__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--color-success, #2fd6a0);
+}
+railgrid-addon-agents .agents-live-pill__dot--warn {
+  background: var(--color-warning, #f0a63a);
+}
+railgrid-addon-agents .agents-live-pill__dot--error {
+  background: var(--color-danger, #ff5d5d);
+}
+.agents-more-filters__panel {
+  display: grid;
+  gap: 10px;
+  width: 236px;
+  padding: 12px;
+}
+.agents-more-filters__field {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+@media (prefers-reduced-motion: reduce) {
+  railgrid-addon-agents .agents-segmented__btn,
+  railgrid-addon-agents .agents-inline-disclosure__chevron,
+  railgrid-addon-agents .agents-advanced-disclosure__chevron,
+  railgrid-addon-agents .agents-chip-toggle {
+    transition: none;
+  }
+}
+@media (pointer: coarse) {
+  railgrid-addon-agents .agents-console-switch-row {
+    min-height: 44px;
+  }
+  railgrid-addon-agents .agents-console-switch-cell,
+  railgrid-addon-agents .agents-console-approval-cell {
+    min-height: 40px;
+  }
+  railgrid-addon-agents .agents-segmented__btn,
+  railgrid-addon-agents .agents-chip-toggle {
+    min-height: 36px;
+  }
+}
 railgrid-addon-agents .agents-console-form {
   display: flex;
   flex-direction: column;
@@ -6636,33 +6951,6 @@ railgrid-addon-agents .agents-console-toolbar {
   align-items: center;
   justify-content: space-between;
   gap: 10px 16px;
-}
-railgrid-addon-agents .agents-console-segmented {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
-  border-radius: 4px;
-  background: var(--color-surface, #0a0b12);
-}
-railgrid-addon-agents .agents-console-segmented__btn {
-  border: 0;
-  border-radius: 3px;
-  padding: 5px 10px;
-  background: transparent;
-  color: var(--color-text-secondary, #8a8ca6);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-railgrid-addon-agents .agents-console-segmented__btn:hover {
-  color: var(--color-text-primary, #e9e9f2);
-}
-railgrid-addon-agents .agents-console-segmented__btn.is-active {
-  background: var(--color-surface-raised, #111320);
-  color: var(--color-text-primary, #e9e9f2);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-surface, #0a0b12) 25%, transparent);
 }
 railgrid-addon-agents .agents-console-table table {
   table-layout: auto;
@@ -6746,67 +7034,19 @@ railgrid-addon-agents .agents-console-table .agents-console-table-actions {
   text-align: end;
   white-space: nowrap;
 }
-.agents-console-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--k-layer-modal, 2147483000);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgba(10, 11, 18, 0.6);
-}
-.agents-console-modal {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  width: 100%;
-  max-width: 680px;
-  max-height: 85vh;
-  padding: 20px;
-  overflow: hidden;
-  color: var(--color-text-primary, #e9e9f2);
-}
-.agents-console-modal:focus {
-  outline: none;
-}
-.agents-console-modal__header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-.agents-console-modal__heading {
-  min-width: 0;
-  display: grid;
-  gap: 4px;
-}
-.agents-console-modal__heading h3 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-}
-.agents-console-modal__actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-}
 .agents-console-modal__body {
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-height: 0;
-  overflow-y: auto;
 }
 
-.agents-console-modal__desc,
 .agents-console-modal__meta,
 .agents-console-modal__muted {
   margin: 0;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--color-text-secondary, #9c9cae);
+  color: var(--color-text-secondary);
 }
 railgrid-addon-agents .agents-manage-workbench .agents-workbench-panel {
   overflow: visible;

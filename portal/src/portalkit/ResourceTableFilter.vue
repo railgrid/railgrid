@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { usePopupHosting } from './useAnchoredPopover'
 import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, useId, watch } from 'vue'
-import { Check, ChevronDown, Search } from 'lucide-vue-next'
+import { Check, ChevronDown, Search, X } from 'lucide-vue-next'
 
 import type { TableFilterDefinition, TableFilterOption } from './table'
 
@@ -141,6 +141,12 @@ function toggleFilter() {
 function selectOption(option: TableFilterOption) {
   emit('update:modelValue', option.value)
   closeFilter(true)
+}
+
+function clearFilter() {
+  emit('update:modelValue', '')
+  if (open.value) closeFilter(true)
+  else nextTick(() => trigger.value?.focus())
 }
 
 function moveActive(delta: number) {
@@ -283,7 +289,16 @@ onBeforeUnmount(() => {
     >
       <span :id="labelID" class="k-table__filter-label">{{ definition.label }}</span>
       <span :id="valueID" class="k-table__filter-value">{{ selectedLabel }}</span>
-      <ChevronDown :stroke-width="1.75" aria-hidden="true" />
+      <ChevronDown v-if="!modelValue" :stroke-width="1.75" aria-hidden="true" />
+    </button>
+    <button
+      v-if="modelValue"
+      type="button"
+      class="k-table__filter-clear"
+      :aria-label="`Clear ${definition.label} filter`"
+      @click.stop="clearFilter"
+    >
+      <X :size="12" :stroke-width="1.75" aria-hidden="true" />
     </button>
 
     <Teleport v-if="open" :to="popupHost">
