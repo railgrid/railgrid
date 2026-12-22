@@ -4658,17 +4658,9 @@ button.k-workbench-tab {
   outline-offset: 2px;
   border-radius: 2px;
 }
-.lp-empty__link[aria-disabled='true'],
-.lp-empty__link--btn:disabled {
+.lp-empty__link[aria-disabled='true'] {
   opacity: 0.45;
   cursor: not-allowed;
-}
-.lp-empty__link--btn {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  cursor: pointer;
 }
 .lp-foot {
   display: flex;

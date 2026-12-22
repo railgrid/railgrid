@@ -93,6 +93,12 @@ const {
   saveEdgeWorkspaceDefault,
   stripTransientWorkspaceFields,
 } = edgeWorkspaceMod.exports
+const addonLinksSource = readFileSync(new URL('../addons/addonLinks.ts', import.meta.url), 'utf8')
+const addonLinksMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(addonLinksSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(addonLinksMod, addonLinksMod.exports)
+const { isPlainClick } = addonLinksMod.exports
 
 function mountComposer(options = {}) {
   const {
@@ -241,7 +247,7 @@ function mountComposer(options = {}) {
     'detectAIModelBrand', 'harnessLabelForName', 'isHarnessProviderType', 'providerTypeForHarness', 'loadAgentModelPreference', 'saveAgentModelPreference', 'modelUnreadyMessage',
     'fetchClusterProviderUsage', 'mayReportProviderUsage',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
-    'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
+    'authFetch', 'isPlainClick', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
     return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, attachmentsSupported, pendingSessionID, attachmentsPending, homeAttachmentOwnerKey, homeAttachmentsAvailable, homeAttachmentsUnavailableLabel, homeAttachmentsUnavailableReason, homeAttachmentTransport, draftAttachments, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, homeActiveProviderName, homeUsageProviderNames, homeProviderUsage, loadHomeProviderUsage, activeEdgeCatalog, workspaceLocalProjects, hasConnectedEdge, connectEdgePath, openConnectEdge, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
@@ -256,7 +262,7 @@ function mountComposer(options = {}) {
     detectAIModelBrand, harnessLabelForName, isHarnessProviderType, providerTypeForHarness, loadAgentModelPreference, saveAgentModelPreference, modelUnreadyMessage,
     fetchClusterProviderUsage, mayReportProviderUsage,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
-    authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
+    authFetchMock, isPlainClick, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
       handoffs.push({
         key,
         prompt,
@@ -1366,6 +1372,9 @@ test('Home DashboardAgentComposer wires Connect Edge link and edge status into E
     mounted.openConnectEdge(ev)
     assert.equal(ev.defaultPrevented, false)
   }
+  const alreadyPrevented = makeEvent()
+  alreadyPrevented.preventDefault()
+  mounted.openConnectEdge(alreadyPrevented)
   assert.equal(mounted.pushed.length, 0)
 
   const plainClick = makeEvent()

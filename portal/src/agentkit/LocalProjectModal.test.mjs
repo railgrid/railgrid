@@ -51,7 +51,7 @@ function mountModalScript(initialProps = {}) {
     'props', 'emit', 'defineProps', 'defineEmits',
     'deriveFolderSlug', 'deriveProjectSlug',
     `${body}
-    return { createMode, showTargetSwitch, effectiveMode, saving, removing, busy, onConnectEdgeClick, requestClose }`,
+    return { createMode, showTargetSwitch, effectiveMode, saving, removing, busy, emptyCopyLead, emptyLinkPrefix, emptyLinkLabel, emptyLinkSuffix, emptyFallbackText, onConnectEdgeClick, requestClose }`,
   )(
     computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
     props, emit, defineProps, defineEmits,
@@ -124,35 +124,47 @@ test('LocalProjectModal hides target switch when hosted creation is unavailable 
 })
 
 test('onConnectEdgeClick emits connect-edge, closes only when defaultPrevented, and blocks while busy', () => {
-  const m = mountModalScript({ canCreateHosted: true, catalog: null })
-
   // Plain click intercepted by parent -> emits connect-edge AND close.
-  const plain = makeClickEvent(false)
   const intercepting = mountModalScript({ canCreateHosted: true, catalog: null })
-  const evPlain = {
-    preventDefault() { this.defaultPrevented = true },
-    defaultPrevented: true,
-  }
-  intercepting.onConnectEdgeClick(evPlain)
+  const interceptedClick = makeClickEvent(true)
+  intercepting.onConnectEdgeClick(interceptedClick)
   assert.deepEqual(intercepting.emitted.map(e => e.event), ['connect-edge', 'close'])
 
   // Modified / middle click NOT intercepted by parent -> emits connect-edge, stays open.
-  m.onConnectEdgeClick(plain)
-  assert.deepEqual(m.emitted.map(e => e.event), ['connect-edge'])
+  const passive = mountModalScript({ canCreateHosted: true, catalog: null })
+  const uninterceptedClick = makeClickEvent(false)
+  passive.onConnectEdgeClick(uninterceptedClick)
+  assert.deepEqual(passive.emitted.map(e => e.event), ['connect-edge'])
 
   // Busy (saving) -> prevents default and does not emit connect-edge or close.
   const busyModal = mountModalScript({ canCreateHosted: true, catalog: null })
   busyModal.saving.value = true
-  const evBusy = makeClickEvent(false)
-  busyModal.onConnectEdgeClick(evBusy)
-  assert.equal(evBusy.defaultPrevented, true)
+  const busyClick = makeClickEvent(false)
+  busyModal.onConnectEdgeClick(busyClick)
+  assert.equal(busyClick.defaultPrevented, true)
   assert.equal(busyModal.emitted.length, 0)
 })
 
-test('LocalProjectModal template keeps punctuation adjacent to connect-edge controls and sets busy a11y attrs', () => {
+test('LocalProjectModal composes empty-state copy cleanly and renders a single link only when href is present', () => {
+  const noEdge = mountModalScript({ canCreateHosted: true, catalog: null, hasConnectedEdge: false })
+  assert.equal(
+    `${noEdge.emptyCopyLead.value}${noEdge.emptyLinkPrefix.value}${noEdge.emptyLinkLabel.value}${noEdge.emptyLinkSuffix.value}`,
+    'Local projects run on folders from your own machine. Connect an Edge to get started.',
+  )
+  assert.equal(noEdge.emptyFallbackText.value, 'Connect an Edge from your workspace to get started.')
+
+  const withEdge = mountModalScript({ canCreateHosted: true, catalog: null, hasConnectedEdge: true })
+  assert.equal(
+    `${withEdge.emptyCopyLead.value}${withEdge.emptyLinkPrefix.value}${withEdge.emptyLinkLabel.value}${withEdge.emptyLinkSuffix.value}`,
+    'Local projects run through a Harness agent on a connected Edge. Use a Harness agent, or connect a new Edge.',
+  )
+  assert.equal(withEdge.emptyFallbackText.value, 'Use a Harness agent to get started.')
+
   assert.match(modalSFC.template, /v-if="showTargetSwitch"/)
   assert.doesNotMatch(modalSFC.template, /v-if="showTargetSwitch && catalog"/)
-  assert.match(modalSFC.template, />connect a new Edge<\/a><button[\s\S]*?>connect a new Edge<\/button>\./)
+  assert.equal((modalSFC.template.match(/data-connect-edge-link/g) ?? []).length, 1)
+  assert.match(modalSFC.template, /<template v-if="connectEdgeHref">[\s\S]*?<a[\s\S]*?data-connect-edge-link[\s\S]*?<\/a>\{\{ emptyLinkSuffix \}\}<\/template><template v-else>\{\{ emptyFallbackText \}\}<\/template>/)
+  assert.doesNotMatch(modalSFC.template, /lp-empty__link--btn/)
   assert.match(modalSFC.template, /:aria-disabled="busy \? 'true' : undefined"/)
   assert.match(modalSFC.template, /:tabindex="busy \? -1 : undefined"/)
 })

@@ -92,6 +92,7 @@ import {
   reasoningOptionsForModel,
 } from '@/agentkit/modelReasoning'
 import { authFetch } from '@/auth/session'
+import { isPlainClick } from '@/addons/addonLinks'
 import { coreAddonScript, loadAddonScript } from '@/addons/addonScript'
 import { chatHandoffKey, offerChatHandoff } from '@/addons/chatHandoff'
 import { ensureWorkspaceAgent } from '@/addons/workspaceAgentBootstrap'
@@ -377,8 +378,7 @@ const workspaceLocalProjects = computed<WorkspaceLocalProject[]>(() =>
 const hasConnectedEdge = computed(() => workspaceEdges.value.length > 0)
 const connectEdgePath = computed(() => scopePath('/addons/edges/connect'))
 function openConnectEdge(event: MouseEvent): void {
-  if (!connectEdgePath.value) return
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  if (!connectEdgePath.value || !isPlainClick(event)) return
   event.preventDefault()
   void router.push(connectEdgePath.value)
 }

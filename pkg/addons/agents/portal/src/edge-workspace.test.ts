@@ -1,3 +1,4 @@
+import { computed, nextTick, ref, watch } from 'vue'
 import folderPickerSource from '@portal/portalkit/FolderPathPickerModal.vue?raw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import appSource from './App.vue?raw'
@@ -382,6 +383,8 @@ describe('edge workspace workbench tab', () => {
     expect(localProjectModalSource).toContain('No Edge connected')
     expect(localProjectModalSource).toContain('No Edge attached to this agent')
     expect(localProjectModalSource).toContain('connect a new Edge')
+    expect(localProjectModalSource).toContain('emptyFallbackText')
+    expect(localProjectModalSource).not.toContain('lp-empty__link--btn')
     expect(localProjectModalSource).toContain("emit('connect-edge', event)")
     expect(localProjectModalSource).toContain('previousFocus = null')
 
@@ -398,5 +401,58 @@ describe('edge workspace workbench tab', () => {
     expect(chatSource).toContain(':connect-edge-href="connectEdgeHref"')
     expect(chatSource).toContain(':has-connected-edge="hasConnectedEdge"')
     expect(chatSource).toContain('@connect-edge="openConnectEdge"')
+  })
+
+  it('ensures edges once when the tray appears and updates hasConnectedEdge reactively in AgentChat.vue', async () => {
+    const hasConnectedBlock = chatSource.match(/const hasConnectedEdge = computed\(\(\) => \{[\s\S]*?\n\}\)/)?.[0]
+    const watchBlock = chatSource.match(/watch\(showEdgeWorkspaceTray,[\s\S]*?\{ immediate: true \}\)/)?.[0]
+    expect(hasConnectedBlock).toBeTruthy()
+    expect(watchBlock).toBeTruthy()
+
+    const mountWatcher = (opts: { show: boolean; loaded: boolean; loading: boolean; edges?: EdgeServer[] }) => {
+      const revision = ref(0)
+      const showEdgeWorkspaceTray = ref(opts.show)
+      const ensure = vi.fn(async () => {})
+      const props = {
+        store: {
+          edges: {
+            loaded: opts.loaded,
+            loading: opts.loading,
+            data: opts.edges ?? [],
+          },
+          ensure,
+        },
+      }
+      const hasConnectedEdge = new Function(
+        'computed', 'watch', 'revision', 'showEdgeWorkspaceTray', 'props',
+        `${hasConnectedBlock}\n${watchBlock}\nreturn hasConnectedEdge`,
+      )(computed, watch, revision, showEdgeWorkspaceTray, props) as { value: boolean }
+      return { revision, showEdgeWorkspaceTray, ensure, props, hasConnectedEdge }
+    }
+
+    // 1. Starts hidden -> does not call ensure; flipping true calls ensure(['edges']) once.
+    const hidden = mountWatcher({ show: false, loaded: false, loading: false })
+    expect(hidden.ensure).not.toHaveBeenCalled()
+    hidden.showEdgeWorkspaceTray.value = true
+    await nextTick()
+    expect(hidden.ensure).toHaveBeenCalledTimes(1)
+    expect(hidden.ensure).toHaveBeenCalledWith(['edges'])
+
+    // 2. Starts visible and unloaded -> calls ensure(['edges']) immediately.
+    const immediate = mountWatcher({ show: true, loaded: false, loading: false })
+    expect(immediate.ensure).toHaveBeenCalledTimes(1)
+    expect(immediate.ensure).toHaveBeenCalledWith(['edges'])
+
+    // 3. Skips ensure while loading or already loaded.
+    const loading = mountWatcher({ show: true, loaded: false, loading: true })
+    expect(loading.ensure).not.toHaveBeenCalled()
+    const loaded = mountWatcher({ show: true, loaded: true, loading: false })
+    expect(loaded.ensure).not.toHaveBeenCalled()
+
+    // 4. hasConnectedEdge flips from false to true once edges slice populates.
+    expect(immediate.hasConnectedEdge.value).toBe(false)
+    immediate.props.store.edges.data = [{ kind: 'LinuxServer', metadata: { name: 'dev-box' }, spec: {}, status: {} }]
+    immediate.revision.value += 1
+    expect(immediate.hasConnectedEdge.value).toBe(true)
   })
 })

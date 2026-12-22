@@ -73,6 +73,25 @@ const cloudSlugPreview = computed(() => {
 })
 const showNameInput = computed(() => dirs.value.length > 1 || isEditing.value)
 const busy = computed(() => saving.value || removing.value)
+const emptyCopyLead = computed(() =>
+  props.hasConnectedEdge
+    ? 'Local projects run through a Harness agent on a connected Edge. '
+    : 'Local projects run on folders from your own machine. ',
+)
+const emptyLinkPrefix = computed(() =>
+  props.hasConnectedEdge ? 'Use a Harness agent, or ' : '',
+)
+const emptyLinkLabel = computed(() =>
+  props.hasConnectedEdge ? 'connect a new Edge' : 'Connect an Edge',
+)
+const emptyLinkSuffix = computed(() =>
+  props.hasConnectedEdge ? '.' : ' to get started.',
+)
+const emptyFallbackText = computed(() =>
+  props.hasConnectedEdge
+    ? 'Use a Harness agent to get started.'
+    : 'Connect an Edge from your workspace to get started.',
+)
 
 function normalizePath(raw: string): string {
   const trimmed = raw.trim()
@@ -590,48 +609,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
             <p class="lp-empty__title">
               {{ hasConnectedEdge ? 'No Edge attached to this agent' : 'No Edge connected' }}
             </p>
-            <p class="lp-empty__copy">
-              <template v-if="hasConnectedEdge">
-                Local projects run through a Harness agent on a connected Edge. Use a Harness agent, or
-                <a
-                  v-if="connectEdgeHref"
-                  :href="connectEdgeHref"
-                  class="lp-empty__link"
-                  :aria-disabled="busy ? 'true' : undefined"
-                  :tabindex="busy ? -1 : undefined"
-                  data-connect-edge-link
-                  @click="onConnectEdgeClick"
-                >connect a new Edge</a><button
-                  v-else
-                  type="button"
-                  class="lp-empty__link lp-empty__link--btn"
-                  :disabled="busy"
-                  data-connect-edge-link
-                  @click="onConnectEdgeClick"
-                >connect a new Edge</button>.
-              </template>
-              <template v-else>
-                Local projects run on folders from your own machine.
-                <a
-                  v-if="connectEdgeHref"
-                  :href="connectEdgeHref"
-                  class="lp-empty__link"
-                  :aria-disabled="busy ? 'true' : undefined"
-                  :tabindex="busy ? -1 : undefined"
-                  data-connect-edge-link
-                  @click="onConnectEdgeClick"
-                >Connect an Edge</a>
-                <button
-                  v-else
-                  type="button"
-                  class="lp-empty__link lp-empty__link--btn"
-                  :disabled="busy"
-                  data-connect-edge-link
-                  @click="onConnectEdgeClick"
-                >Connect an Edge</button>
-                to get started.
-              </template>
-            </p>
+            <p class="lp-empty__copy">{{ emptyCopyLead }}<template v-if="connectEdgeHref">{{ emptyLinkPrefix }}<a
+              :href="connectEdgeHref"
+              class="lp-empty__link"
+              :aria-disabled="busy ? 'true' : undefined"
+              :tabindex="busy ? -1 : undefined"
+              data-connect-edge-link
+              @click="onConnectEdgeClick"
+            >{{ emptyLinkLabel }}</a>{{ emptyLinkSuffix }}</template><template v-else>{{ emptyFallbackText }}</template></p>
           </div>
         </div>
 
