@@ -27,6 +27,9 @@ import workbenchHeaderSource from './AgentWorkbenchHeader.vue?raw'
 import workbenchLauncherSource from './AgentWorkbenchLauncher.vue?raw'
 import subagentRowSource from '../components/SubagentCallRow.vue?raw'
 import subagentViewSource from '../components/SubagentWorkbenchView.vue?raw'
+const fsSpec = ['node', 'fs'].join(':')
+const { readFileSync } = await import(/* @vite-ignore */ fsSpec) as { readFileSync: (p: URL, enc: string) => string }
+const portalStyleSource = readFileSync(new URL('../style.css', import.meta.url), 'utf8')
 
 const filterSlice = workspaceSource.match(
   /const agentFilter =[\s\S]*?(?=\nfunction clearAgentFilter)/,
@@ -610,6 +613,14 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(railItemSource).toContain('data-testid="thread-row-menu-btn"')
     expect(railItemSource).toContain('aria-label="Rename thread"')
     expect(railItemSource).toContain('@contextmenu="onContextMenu"')
+    expect(railItemSource).not.toContain('agents-threads-item__dot')
+    expect(railItemSource).not.toContain('agentToneClass')
+    expect(railItemSource).toContain('agents-threads-item__status-slot')
+    expect(railItemSource).toContain('role="img"')
+    expect(railItemSource).toContain("'is-unread': unread && !active && !running")
+    expect(portalStyleSource).toMatch(/\.agents-threads-item\.is-unread \.agents-threads-item__title\s*\{[^}]*color:\s*var\(--color-text-primary\)[^}]*font-weight:\s*600/s)
+    expect(portalStyleSource).toMatch(/\.agents-threads-item__meta\s*\{[^}]*padding-left:\s*18px/s)
+    expect(portalStyleSource).toMatch(/\.agents-threads-show-more\s*\{[^}]*padding:\s*0 8px 0 24px/s)
 
     expect(rowMenuSource).toContain('<Teleport to="body">')
     expect(rowMenuSource).toContain('Move to…')

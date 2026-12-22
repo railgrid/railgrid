@@ -25,7 +25,6 @@ function mountThreadRailItem(initial: { title?: string; renaming?: boolean; busy
     menuOpen: false,
     renaming: initial.renaming ?? false,
     busy: initial.busy ?? false,
-    agentToneClass: 'is-tone-0',
     providerBrand: null,
     relativeTime: '2m',
     title: initial.title ?? 'Original thread',
