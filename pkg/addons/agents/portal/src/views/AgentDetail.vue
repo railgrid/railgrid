@@ -769,7 +769,7 @@ async function remove(): Promise<void> {
               />
             </template>
             <template #workbench>
-              <AgentWorkbench :active="workbenchTab" :has-project="!!activeProjectName" :subagent-tabs="openSubagentTabs">
+              <AgentWorkbench :active="workbenchTab" :has-project="!!activeProjectName" include-agent-tabs :subagent-tabs="openSubagentTabs">
                 <template v-if="activeProjectName" #preview>
                   <ProjectPreviewPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'preview'" :refresh-tick="projectRefreshTick" @open-tab="selectWorkbenchTab($event as WorkbenchTab)" />
                 </template>
@@ -844,9 +844,10 @@ async function remove(): Promise<void> {
                 <template #launcher>
                   <AgentWorkbenchLauncher
                     :tabs="workbench.tabs"
-                    :active="workbenchTab === 'launcher'"
+                    :active="workspaceOpen && workbenchTab === 'launcher'"
                     :project-name="activeProjectName || undefined"
                     :agent-name="title"
+                    include-agent-tabs
                     :subagents="activeThreadSubagents.map(sub => ({
                       id: sub.id,
                       parentSubagentID: sub.parentSubagentID,

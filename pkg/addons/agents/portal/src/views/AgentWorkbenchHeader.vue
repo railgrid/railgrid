@@ -36,6 +36,8 @@ const tabKindByID = computed(() => {
   return map
 })
 
+const showLauncherButton = computed(() => !props.tabs.some(tab => tab.kind === 'launcher'))
+
 function isActive(tab: AgentWorkbenchTabID): boolean {
   return props.active === tab
 }
@@ -182,7 +184,7 @@ function dropPlacement(event: DragEvent): AgentWorkbenchTabDropPlacement {
       class="agents-workbench-tabstrip"
       data-agent-workbench-tablist
       aria-label="Agent workbench sections"
-      launcher
+      :launcher="showLauncherButton"
       fit-viewport
       :launcher-active="active === 'launcher'"
       @dragstart="startDrag"

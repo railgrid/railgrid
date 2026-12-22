@@ -87,13 +87,21 @@ export interface AgentWorkbenchState {
 
 export type AgentWorkbenchTabDropPlacement = 'before' | 'after'
 
-export const PROJECT_WORKBENCH_ORDER: readonly ProjectBuiltInTab[] = [
+export const PRIMARY_PROJECT_WORKBENCH_ORDER: readonly ProjectBuiltInTab[] = [
   'preview',
   'code',
   'publishing',
   'history',
+]
+
+export const SECONDARY_PROJECT_WORKBENCH_ORDER: readonly ProjectBuiltInTab[] = [
   'integrations',
   'project-settings',
+]
+
+export const PROJECT_WORKBENCH_ORDER: readonly ProjectBuiltInTab[] = [
+  ...PRIMARY_PROJECT_WORKBENCH_ORDER,
+  ...SECONDARY_PROJECT_WORKBENCH_ORDER,
 ]
 
 export const DEFAULT_ENRICHED_PROJECT_TABS: readonly ProjectBuiltInTab[] = [

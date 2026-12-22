@@ -11,6 +11,7 @@ vi.mock('@portal/portalkit/confirm', () => ({ confirmDialog: vi.fn(async () => t
 vi.mock('dompurify', () => ({ default: { addHook: () => {}, sanitize: (html: string) => html } }))
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { isSessionProjectUnlinked, syncSessionProjectFromServer } from '../projectAffinity'
+import { pathFor } from '../routes'
 import { activateAgentWorkbenchTab, enrichWorkbenchForProject } from '../agent-workbench'
 import { resetNotificationAudioContextForTest } from '../threadNotifications'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
@@ -22,6 +23,8 @@ import hoverCardSource from '../components/ThreadHoverCard.vue?raw'
 import chatSource from './AgentChat.vue?raw'
 import chatMessageSource from './ChatMessage.vue?raw'
 import agentDetailSource from './AgentDetail.vue?raw'
+import workbenchHeaderSource from './AgentWorkbenchHeader.vue?raw'
+import workbenchLauncherSource from './AgentWorkbenchLauncher.vue?raw'
 import subagentRowSource from '../components/SubagentCallRow.vue?raw'
 import subagentViewSource from '../components/SubagentWorkbenchView.vue?raw'
 
@@ -38,7 +41,7 @@ const chooseSlice = workspaceSource.match(
   /function selectComposeAgent[\s\S]*?(?=\n\/\/ ---- responsive)/,
 )?.[0] ?? ''
 const workbenchSlice = workspaceSource.match(
-  /function handleChatNavigate[\s\S]*?(?=\nwatch\(\(\) => props\.threadId)/,
+  /function currentThreadReturnPath[\s\S]*?(?=\nwatch\(\(\) => props\.threadId)/,
 )?.[0] ?? ''
 
 const compiled = ts.transpileModule(
@@ -175,14 +178,14 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(s.agentFilter.value).toBe('')
   })
 
-  it('sets and clears runId in handleChatNavigate and avoids fabricating sessions on onSessionChange', () => {
+  it('routes agent config/runs/skills out of /threads with fromThread and avoids fabricating sessions on onSessionChange', () => {
     const compiledWorkbench = ts.transpileModule(workbenchSlice, {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
     }).outputText
-    const runId = ref<string | undefined>(undefined)
-    const workbench = ref({ tabs: [{ id: 'config', kind: 'config' }, { id: 'launcher', kind: 'launcher' }], activeTabID: 'config' })
+    const workbench = ref({ tabs: [{ id: 'launcher', kind: 'launcher' }], activeTabID: 'launcher' })
     const workspaceOpen = ref(false)
     const activeAgent = ref('another-bot')
+    const activeSessionID = ref('sess-123')
     const activeProjectName = ref('')
     const activeEntries = ref<Array<{ agentName: string; agentDisplayName: string; session: { id: string; title?: string } }>>([])
     const settledEntries = ref<Array<{ agentName: string; agentDisplayName: string; session: { id: string; title?: string } }>>([])
@@ -192,8 +195,8 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const loadAllThreads = vi.fn()
     const setSessionProjectCache = vi.fn()
     const setSessionFolderCache = vi.fn()
-    const ensureWorkbenchSurfaceMounted = vi.fn()
     const emit = vi.fn()
+    const navigateTo = vi.fn(() => true)
     const pendingTitles = ref<Record<string, string>>({})
     const clearPendingTitle = (id: string) => {
       if (!(id in pendingTitles.value)) return
@@ -202,20 +205,20 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       pendingTitles.value = next
     }
     const hooks = new Function(
-      'emit', 'runId', 'workbench', 'workspaceOpen', 'activeAgent', 'activeProjectName',
+      'emit', 'workbench', 'workspaceOpen', 'activeAgent', 'activeSessionID', 'activeProjectName',
       'activeEntries', 'settledEntries', 'pendingProject', 'pendingFolder', 'agentsList',
       'props', 'userKey', 'loadAllThreads', 'setSessionProjectCache', 'setSessionFolderCache',
-      'ensureWorkbenchSurfaceMounted', 'openAgentWorkbenchTab', 'isProjectWorkbenchTab',
+      'openAgentWorkbenchTab', 'isProjectWorkbenchTab', 'pathFor',
       'pendingTitles', 'clearPendingTitle',
       `${compiledWorkbench}
-      return { handleChatNavigate, onSessionChange, onSessionCreated }`,
+      return { handleChatNavigate, openAgentConfigFromWorkbench, currentThreadReturnPath, onSessionChange, onSessionCreated }`,
     )(
-      emit, runId, workbench, workspaceOpen, activeAgent, activeProjectName,
+      emit, workbench, workspaceOpen, activeAgent, activeSessionID, activeProjectName,
       activeEntries, settledEntries, pendingProject, pendingFolder, agentsList,
-      { api: { cluster: 'c-1' } }, ref('u-1'), loadAllThreads, setSessionProjectCache, setSessionFolderCache,
-      ensureWorkbenchSurfaceMounted,
+      { api: { cluster: 'c-1', ctx: { navigateTo } } }, ref('u-1'), loadAllThreads, setSessionProjectCache, setSessionFolderCache,
       (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
       (tab: string) => ['preview', 'code', 'publishing', 'history', 'integrations', 'project-settings'].includes(tab),
+      pathFor,
       pendingTitles, clearPendingTitle,
     )
 
@@ -256,15 +259,147 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(pendingTitles.value['s-fail']).toBeUndefined()
     expect(activeEntries.value.find(e => e.session.id === 's-fail')?.session.title).toBeUndefined()
 
-    // handleChatNavigate sets runId for run drilldown and clears it for Back to Runs.
+    // handleChatNavigate routes runs, config, and skills out to AgentManageView with fromThread.
+    const expectedFrom = encodeURIComponent('/addons/agents/threads/another-bot/sess-123')
     hooks.handleChatNavigate({ kind: 'agent', name: 'another-bot', tab: 'runs', runID: 'run-42' })
-    expect(runId.value).toBe('run-42')
-    hooks.handleChatNavigate({ kind: 'agent', name: 'another-bot', tab: 'runs' })
-    expect(runId.value).toBeUndefined()
+    expect(navigateTo).toHaveBeenCalledWith(
+      { addon: 'agents', path: `agents/another-bot/runs/run-42?fromThread=${expectedFrom}` },
+      undefined,
+    )
+    expect(workspaceOpen.value).toBe(false)
+
+    hooks.handleChatNavigate({ kind: 'run', id: 'run-99' })
+    expect(navigateTo).toHaveBeenCalledWith(
+      { addon: 'agents', path: `agents/another-bot/runs/run-99?fromThread=${expectedFrom}` },
+      undefined,
+    )
+
+    hooks.openAgentConfigFromWorkbench('config')
+    expect(navigateTo).toHaveBeenCalledWith(
+      { addon: 'agents', path: `agents/another-bot/config?fromThread=${expectedFrom}` },
+      undefined,
+    )
 
     // Ignoring project-only tab when no project is bound.
     hooks.handleChatNavigate({ kind: 'agent', name: 'another-bot', tab: 'preview' })
-    expect(workbench.value.activeTabID).toBe('runs')
+    expect(workbench.value.activeTabID).toBe('launcher')
+  })
+
+  it('keeps /threads workbench thread-scoped, hides duplicate +, and configures Antigravity palette launcher', () => {
+    // AgentWorkbenchHeader hides the strip '+' launcher button when a launcher tab is already open.
+    expect(workbenchHeaderSource).toContain("const showLauncherButton = computed(() => !props.tabs.some(tab => tab.kind === 'launcher'))")
+    expect(workbenchHeaderSource).toContain(':launcher="showLauncherButton"')
+
+    // ThreadsWorkspace does not mount agent-admin panels or follow admin slices.
+    expect(workspaceSource).not.toContain('<AgentConfig')
+    expect(workspaceSource).not.toContain('<AgentSkillsWorkbench')
+    expect(workspaceSource).not.toContain('<Activity')
+    expect(workspaceSource).not.toContain('<RunDetail')
+    expect(workspaceSource).not.toContain('WORKBENCH_SLICES')
+    expect(workspaceSource).toContain('@open-skills="openSkillsRoute"')
+    expect(workspaceSource).toContain('@configure-agent="openAgentConfigFromWorkbench"')
+    expect(workspaceSource).toContain("navigateWithThreadReturn({ kind: 'agent', name: activeAgent, tab: 'config' })")
+
+    // AgentWorkbenchLauncher defaults to palette mode with no Jump to existing tab, drill-in Project Settings, and Artifacts section.
+    expect(workspaceSource).toContain(":active=\"workbenchVisible && workbenchTab === 'launcher'\"")
+    expect(workbenchLauncherSource).toContain('variant="palette"')
+    expect(workbenchLauncherSource).toContain('hide-header')
+    expect(workbenchLauncherSource).toContain('auto-focus')
+    expect(workbenchLauncherSource).not.toContain('existing-tabs=')
+    expect(workbenchLauncherSource).toContain("group: 'Artifacts'")
+    expect(workbenchLauncherSource).toContain('__drill:project-settings__')
+    expect(workbenchLauncherSource).toContain('__configure-agent__')
+    expect(workbenchLauncherSource).toContain('includeAgentTabs: false')
+
+    // Regression: launcher search matches admin keywords strictly, places fallback under Agent group, and avoids duplicating open subagents.
+    const launcherScript = workbenchLauncherSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiledLauncher = ts.transpileModule(
+      launcherScript
+        .replace(/^import\s+(?:type\s+)?(?:\{[\s\S]*?\}|[^\n]+)\s+from\s+['"][^'"]+['"]\s*;?\s*$/gm, '')
+        .replace(/^export\s+interface\s+[\s\S]*?^\}/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+    const makeLauncherState = (overrides: Record<string, unknown> = {}) => {
+      const emits: Array<{ event: string; args: unknown[] }> = []
+      const props = reactive({
+        tabs: [
+          { id: 'subagent:sub-1', kind: 'subagent', title: 'Researcher', closeable: true, subagent: { parentSessionId: 's1', subagentId: 'sub-1', title: 'Researcher' } },
+          { id: 'launcher', kind: 'launcher', title: 'New tab', closeable: true },
+        ],
+        active: true,
+        projectName: 'customer-portal',
+        hasEdgeWorkspace: false,
+        agentName: 'Workspace Assistant',
+        canCreateSideQuestion: true,
+        sideQuestions: [],
+        uiMocks: [],
+        subagents: [{ id: 'sub-1', role: 'Researcher', status: 'completed', stepCount: 3 }],
+        includeAgentTabs: false,
+        canConfigureAgent: true,
+        ...overrides,
+      })
+      const dummyIcon = { name: 'DummyIcon' }
+      const icons = new Proxy({}, { get: () => dummyIcon })
+      const builtIn: Record<string, { id: string; kind: string; title: string; subtitle: string; closeable: boolean }> = {
+        preview: { id: 'preview', kind: 'preview', title: 'Preview', subtitle: 'Live dev runtime', closeable: true },
+        code: { id: 'code', kind: 'code', title: 'Code', subtitle: 'Browse files', closeable: true },
+        publishing: { id: 'publishing', kind: 'publishing', title: 'Publishing', subtitle: 'Deploy app', closeable: true },
+        history: { id: 'history', kind: 'history', title: 'History', subtitle: 'Git history', closeable: true },
+        integrations: { id: 'integrations', kind: 'integrations', title: 'Integrations', subtitle: 'Manage access', closeable: true },
+        'project-settings': { id: 'project-settings', kind: 'project-settings', title: 'Project Settings', subtitle: 'Identity & visibility', closeable: true },
+        config: { id: 'config', kind: 'config', title: 'Config', subtitle: 'Edit instructions', closeable: true },
+        tools: { id: 'tools', kind: 'tools', title: 'Tools', subtitle: 'Tool connections', closeable: true },
+        automation: { id: 'automation', kind: 'automation', title: 'Schedules & triggers', subtitle: 'When it runs', closeable: true },
+        runs: { id: 'runs', kind: 'runs', title: 'Runs', subtitle: 'Past runs', closeable: true },
+        skills: { id: 'skills', kind: 'skills', title: 'Skills', subtitle: 'Skills', closeable: true },
+      }
+      const state = new Function(
+        'computed', 'ref', 'watch', 'defineProps', 'defineEmits', 'withDefaults',
+        'AlertCircle', 'Ban', 'CheckCircle2', 'Loader2',
+        'AGENT_WORKBENCH_ORDER', 'EDGE_WORKSPACE_WORKBENCH_ORDER', 'PRIMARY_PROJECT_WORKBENCH_ORDER',
+        'PROJECT_WORKBENCH_ORDER', 'SECONDARY_PROJECT_WORKBENCH_ORDER',
+        'agentWorkbenchIcons', 'canonicalAgentWorkbenchTab',
+        `${compiledLauncher}
+        return { query, suggestedItems, select }`,
+      )(
+        computed, ref, watch,
+        () => props,
+        () => (event: string, ...args: unknown[]) => { emits.push({ event, args }) },
+        (p: unknown) => p,
+        dummyIcon, dummyIcon, dummyIcon, dummyIcon,
+        ['config', 'tools', 'automation', 'runs', 'skills'],
+        ['code'],
+        ['preview', 'code', 'publishing', 'history'],
+        ['preview', 'code', 'publishing', 'history', 'integrations', 'project-settings'],
+        ['integrations', 'project-settings'],
+        icons,
+        (kind: string) => builtIn[kind],
+      ) as {
+        query: { value: string }
+        suggestedItems: { value: Array<{ id: string; title: string; group?: string }> }
+        select: (id: string) => void
+      }
+      return { state, emits }
+    }
+
+    const { state, emits } = makeLauncherState()
+    // Searching "pr" should match Preview/Project Settings, NOT falsely trigger Configure agent via "approval".
+    state.query.value = 'pr'
+    expect(state.suggestedItems.value.some(i => i.id === '__configure-agent__')).toBe(false)
+    expect(state.suggestedItems.value.some(i => i.id === 'preview')).toBe(true)
+
+    // Searching "sk" triggers Configure fallback in its own Agent group routing to skills.
+    state.query.value = 'sk'
+    const fallback = state.suggestedItems.value.find(i => i.id === '__configure-agent__')
+    expect(fallback).toBeDefined()
+    expect(fallback?.group).toBe('Agent')
+    state.select('__configure-agent__')
+    expect(emits).toContainEqual({ event: 'configure-agent', args: ['skills'] })
+
+    // Open subagent tab is NOT duplicated during search (shown only under Subagents, not also as Open tab).
+    state.query.value = 'research'
+    expect(state.suggestedItems.value.filter(i => i.id === 'open-existing:subagent:sub-1')).toHaveLength(0)
+    expect(state.suggestedItems.value.filter(i => i.id === 'open-sa:sub-1')).toHaveLength(1)
   })
 
   it('guards 0-agent empty state, agentless threads/<id> loading, unresolved threads, agent load errors, workbenchVisible, and submitNewFolder', async () => {
@@ -2723,7 +2858,6 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workbench.value.activeTabID).toBe('preview')
     expect(workbench.value.tabs.some(t => t.id === 'preview')).toBe(true)
     expect(workspaceOpen.value).toBe(true)
-    expect(ensureWorkbenchSurfaceMounted).toHaveBeenCalledWith('preview')
 
     // Subsequent session-project echoes from AgentChat must NOT revert an explicit user/folder anchor.
     fn.onSessionProject('chicago-weather')
@@ -2931,78 +3065,11 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workspaceSource).toContain("group.kind === 'project'\n    ? entryProjects.includes(group.label)")
   })
 
-  it('refreshes and follows workbench slices only while open, and stops on close, store switch, or unmount', async () => {
-    const snippet = workspaceSource.match(
-      /const workspaceOpen = ref\(false\)[\s\S]*?onBeforeUnmount\(\(\) => \{\n  clearWorkbenchFollow\(\)\n\}\)/,
-    )?.[0] ?? ''
-    expect(snippet).toContain('store.refreshAll?.(WORKBENCH_SLICES)')
-    expect(snippet).not.toContain('store.ensure?.(WORKBENCH_SLICES)')
-
-    const compiled = ts.transpileModule(snippet, {
-      compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext },
-    }).outputText
-
-    const makeFakeStore = () => {
-      const refreshAllCalls: string[][] = []
-      const followCalls: string[][] = []
-      let stopCount = 0
-      return {
-        refreshAllCalls,
-        followCalls,
-        getStopCount: () => stopCount,
-        store: {
-          refreshAll: async (keys: string[]) => { refreshAllCalls.push([...keys]) },
-          follow: (keys: string[]) => {
-            followCalls.push([...keys])
-            return () => { stopCount += 1 }
-          },
-        },
-      }
-    }
-
-    const storeA = makeFakeStore()
-    const storeB = makeFakeStore()
-    const props = reactive({ store: storeA.store })
-    const unmountHandlers: Array<() => void> = []
-
-    const runner = new Function(
-      'ref', 'watch', 'onBeforeUnmount', 'props',
-      `${compiled}\nreturn { workspaceOpen, WORKBENCH_SLICES }`,
-    )(ref, watch, (fn: () => void) => { unmountHandlers.push(fn) }, props) as {
-      workspaceOpen: { value: boolean }
-      WORKBENCH_SLICES: string[]
-    }
-
-    await nextTick()
-    expect(storeA.refreshAllCalls).toEqual([])
-    expect(storeA.followCalls).toEqual([])
-
-    runner.workspaceOpen.value = true
-    await nextTick()
-    expect(storeA.refreshAllCalls).toEqual([runner.WORKBENCH_SLICES])
-    expect(storeA.followCalls).toEqual([runner.WORKBENCH_SLICES])
-    expect(storeA.getStopCount()).toBe(0)
-
-    runner.workspaceOpen.value = false
-    await nextTick()
-    expect(storeA.getStopCount()).toBe(1)
-
-    runner.workspaceOpen.value = true
-    await nextTick()
-    expect(storeA.refreshAllCalls).toHaveLength(2)
-    expect(storeA.followCalls).toHaveLength(2)
-    expect(storeA.getStopCount()).toBe(1)
-
-    props.store = storeB.store
-    await nextTick()
-    expect(storeA.getStopCount()).toBe(2)
-    expect(storeB.refreshAllCalls).toEqual([runner.WORKBENCH_SLICES])
-    expect(storeB.followCalls).toEqual([runner.WORKBENCH_SLICES])
-    expect(storeB.getStopCount()).toBe(0)
-
-    expect(unmountHandlers).toHaveLength(1)
-    for (const fn of unmountHandlers) fn()
-    expect(storeB.getStopCount()).toBe(1)
+  it('does not refresh or follow agent-admin workbench slices in /threads', () => {
+    expect(workspaceSource).not.toContain('WORKBENCH_SLICES')
+    expect(workspaceSource).not.toContain('stopWorkbenchFollow')
+    expect(workspaceSource).not.toContain('clearWorkbenchFollow')
+    expect(workspaceSource).not.toContain('ensureWorkbenchSurfaceMounted')
   })
 
   it('hides removed cloud and local project groups by default with search, multi-project, and active-URL escape hatches', async () => {
