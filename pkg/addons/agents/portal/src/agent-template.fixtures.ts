@@ -39,10 +39,16 @@ export const fixtures: unknown = [
             "description": "The LinuxServer the harness runs on."
           },
           {
-            "key": "harnessModel",
-            "slot": "harnessModel",
+            "key": "harness",
+            "slot": "harness",
             "required": true,
-            "description": "The Model of a claude-code or codex provider its turns run as."
+            "description": "The coding harness to run (claude, codex, or antigravity)."
+          },
+          {
+            "key": "harnessProvider",
+            "slot": "harnessProvider",
+            "required": false,
+            "description": "Optional ModelProvider matching the harness when using a workspace secret instead of the edge's host login."
           },
           {
             "key": "githubConnection",
@@ -61,9 +67,7 @@ export const fixtures: unknown = [
                 "kind": "",
                 "name": ""
               },
-              "modelRef": {
-                "name": ""
-              },
+              "harness": "",
               "workspace": "persistent"
             }
           },
@@ -85,7 +89,7 @@ export const fixtures: unknown = [
       "wiring": {
         "edge": "LinuxServer/box",
         "githubConnection": "gh",
-        "harnessModel": "claude"
+        "harness": "claude"
       }
     },
     "agent": {
@@ -101,9 +105,7 @@ export const fixtures: unknown = [
               "kind": "LinuxServer",
               "name": "box"
             },
-            "modelRef": {
-              "name": "claude"
-            },
+            "harness": "claude",
             "workspace": "persistent",
             "githubConnectionRef": {
               "name": "gh"

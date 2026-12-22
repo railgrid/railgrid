@@ -70,9 +70,10 @@ export interface AgentSpec {
     model?: { modelRef: LocalRef; background?: LocalRef; fallbacks?: LocalRef[] }
     harness?: {
       edgeRef: { kind: string; name: string }
-      modelRef: LocalRef
-      background?: LocalRef
-      models?: LocalRef[]
+      harness: 'claude' | 'codex' | 'antigravity' | string
+      providerRef?: LocalRef
+      defaultModel?: string
+      backgroundModel?: string
       workspace?: string
       githubConnectionRef?: LocalRef
     }

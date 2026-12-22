@@ -39,8 +39,9 @@ func windowsHarnessAgent() *agentsv1alpha1.Agent {
 		Spec: agentsv1alpha1.AgentSpec{DisplayName: "Coder", Runtime: agentsv1alpha1.AgentRuntime{
 			Type: agentsv1alpha1.RuntimeHarness,
 			Harness: &agentsv1alpha1.AgentHarnessRuntime{
-				EdgeRef:  agentsv1alpha1.HarnessEdgeRef{Kind: "WindowsServer", Name: "winbox"},
-				ModelRef: agentsv1alpha1.LocalObjectReference{Name: "sonnet"},
+				EdgeRef:     agentsv1alpha1.HarnessEdgeRef{Kind: "WindowsServer", Name: "winbox"},
+				Harness:     agentsv1alpha1.HarnessClaude,
+				ProviderRef: &agentsv1alpha1.LocalObjectReference{Name: "claude"},
 			},
 		}},
 		Status: agentsv1alpha1.AgentStatus{ServiceAccount: &agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "sa"}},
@@ -79,7 +80,7 @@ func TestUsesOnWindows(t *testing.T) {
 // A Windows host's harness is ready when the WindowsServer reports it ready.
 // A Linux server of the same name says nothing about it.
 func TestAHarnessAgentOnWindowsWaitsForItsHarness(t *testing.T) {
-	provider := &aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "claude"}, Spec: aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderClaudeCode}}
+	provider := readyProvider("claude", aiv1alpha1.ModelProviderClaudeCode, "")
 	edge := func(gvk string, ready bool) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "winbox"},
 			"status": map[string]any{"harnesses": []any{map[string]any{"name": "claude", "ready": ready}}}}}
@@ -91,14 +92,14 @@ func TestAHarnessAgentOnWindowsWaitsForItsHarness(t *testing.T) {
 		return u
 	}
 
-	c := fakes.Client(windowsHarnessAgent(), readyModel("sonnet", "claude"), provider.DeepCopy(), edge("LinuxServer", true))
+	c := fakes.Client(windowsHarnessAgent(), provider.DeepCopy(), edge("LinuxServer", true))
 	got, _ := reconcileAgent(t, c)
 	if cond := condition(got, agentsv1alpha1.ConditionBackendReady); cond.Reason != agentsv1alpha1.ReasonNotFound || !strings.Contains(cond.Message, "WindowsServer") {
 		t.Errorf("with no WindowsServer, BackendReady = %+v", cond)
 	}
 
 	for _, ready := range []bool{false, true} {
-		c := fakes.Client(windowsHarnessAgent(), readyModel("sonnet", "claude"), provider.DeepCopy(), edge("WindowsServer", ready))
+		c := fakes.Client(windowsHarnessAgent(), provider.DeepCopy(), edge("WindowsServer", ready))
 		got, _ := reconcileAgent(t, c)
 		cond := condition(got, agentsv1alpha1.ConditionBackendReady)
 		if ready && cond.Status != metav1.ConditionTrue {

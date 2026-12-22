@@ -443,14 +443,8 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
     scope.stop()
   })
 
-  it('deduplicates same-provider harness models, clears cross-provider background/models, and caps additional models at 16', async () => {
+  it('hydrates direct harness fields, clears incompatible provider/models on harness change, and patches new schema in saveAllDirtySpec', async () => {
     const patchAgent = vi.fn(async () => makeAgent())
-    const extraCodexModels = Array.from({ length: 18 }, (_, i) => ({
-      apiVersion: 'ai.railgrid.ai/v1alpha1',
-      kind: 'Model',
-      metadata: { name: `codex-m${i}` },
-      spec: { displayName: `Codex M${i}`, providerRef: { name: 'codex' }, model: `gpt-6-${i}` },
-    }))
     const harnessAgent = {
       ...makeAgent(),
       metadata: { name: 'codex-smoke', resourceVersion: '1', generation: 1 },
@@ -460,9 +454,10 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
           type: 'Harness',
           harness: {
             edgeRef: { kind: 'LinuxServer', name: 'dev-server' },
-            modelRef: { name: 'codex-m0' },
-            background: { name: 'codex-m1' },
-            models: [{ name: 'codex-m2' }],
+            harness: 'codex',
+            providerRef: { name: 'codex-secret' },
+            defaultModel: 'gpt-5-codex',
+            backgroundModel: 'gpt-5-codex-mini',
             workspace: 'persistent',
           },
         },
@@ -470,13 +465,10 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
     }
     const store = reactive({
       agents: makeSlice([harnessAgent]),
-      models: makeSlice([
-        ...extraCodexModels,
-        { apiVersion: 'ai.railgrid.ai/v1alpha1', kind: 'Model', metadata: { name: 'agy-hydrogen' }, spec: { displayName: 'Hydrogen', providerRef: { name: 'antigravity' }, model: 'gemini-4-hydrogen' } },
-      ]),
+      models: makeSlice([]),
       modelProviders: makeSlice([
-        { apiVersion: 'ai.railgrid.ai/v1alpha1', kind: 'ModelProvider', metadata: { name: 'codex' }, spec: { type: 'codex' } },
-        { apiVersion: 'ai.railgrid.ai/v1alpha1', kind: 'ModelProvider', metadata: { name: 'antigravity' }, spec: { type: 'antigravity', authMode: 'host' } },
+        { apiVersion: 'ai.railgrid.ai/v1alpha1', kind: 'ModelProvider', metadata: { name: 'codex-secret' }, spec: { type: 'codex' } },
+        { apiVersion: 'ai.railgrid.ai/v1alpha1', kind: 'ModelProvider', metadata: { name: 'antigravity-host' }, spec: { type: 'antigravity', authMode: 'host' } },
       ]),
       toolConnections: makeSlice([]),
       channels: makeSlice([]),
@@ -504,47 +496,68 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
       },
     }))!
 
-    expect(cfg.harnessCredential.value).toBe('codex-m0')
-    expect(cfg.harnessBackgroundModel.value).toBe('codex-m1')
-    expect(cfg.harnessAdditionalModels.value).toEqual(['codex-m2'])
+    expect(cfg.harnessNameRef.value).toBe('codex')
+    expect(cfg.harnessProviderRef.value).toBe('codex-secret')
+    expect(cfg.harnessDefaultModel.value).toBe('gpt-5-codex')
+    expect(cfg.harnessBackgroundModel.value).toBe('gpt-5-codex-mini')
+    expect(cfg.hasDirtySpec.value).toBe(false)
 
-    // Switching primary model to a model already in additional models (same provider) must remove it from additional models.
-    cfg.harnessCredential.value = 'codex-m2'
-    await nextTick()
-    expect(cfg.harnessAdditionalModels.value).toEqual([])
-    expect(cfg.harnessBackgroundModel.value).toBe('codex-m1')
-
-    // Adding more than 16 models is capped at 16.
-    for (let i = 0; i < 18; i++) cfg.addHarnessModel(`codex-m${i}`)
-    expect(cfg.harnessAdditionalModels.value).toHaveLength(16)
-    expect(cfg.availableHarnessModels.value).toEqual([])
-
-    // Switching provider clears cross-provider background and additional models.
-    cfg.harnessCredential.value = 'agy-hydrogen'
-    await nextTick()
+    // Switching harness clears incompatible providerRef and model IDs synchronously.
+    cfg.harnessNameRef.value = 'antigravity'
+    expect(cfg.harnessProviderRef.value).toBe('')
+    expect(cfg.harnessDefaultModel.value).toBe('')
     expect(cfg.harnessBackgroundModel.value).toBe('')
-    expect(cfg.harnessAdditionalModels.value).toEqual([])
 
-    // Unavailable stored background or additional models block saving until cleared/removed.
-    cfg.harnessBackgroundModel.value = 'deleted-model'
+    cfg.harnessDefaultModel.value = 'gemini-4-hydrogen'
     await nextTick()
-    cfg.saveBackend()
-    expect(cfg.harnessError.value).toContain('background model')
-    expect(patchAgent).not.toHaveBeenCalled()
+    const ok = await cfg.saveAllDirtySpec()
+    expect(ok).toBe(true)
+    expect(patchAgent).toHaveBeenCalledTimes(1)
+    expect(patchAgent).toHaveBeenCalledWith('codex-smoke', {
+      spec: {
+        runtime: {
+          type: 'Harness',
+          model: null,
+          harness: {
+            edgeRef: { kind: 'LinuxServer', name: 'dev-server' },
+            harness: 'antigravity',
+            providerRef: null,
+            defaultModel: 'gemini-4-hydrogen',
+            backgroundModel: null,
+            workspace: 'persistent',
+            githubConnectionRef: null,
+          },
+        },
+      },
+    })
 
-    cfg.harnessBackgroundModel.value = ''
-    cfg.harnessAdditionalModels.value = ['deleted-extra']
+    // Toggling Model -> Harness -> Model leaves backendDirty false.
+    cfg.backendType.value = 'model'
     await nextTick()
-    cfg.saveBackend()
-    expect(cfg.harnessError.value).toContain('unavailable additional models')
-    expect(patchAgent).not.toHaveBeenCalled()
-
-    cfg.harnessAdditionalModels.value = []
-    await nextTick()
-    cfg.saveBackend()
-    await vi.waitFor(() => expect(patchAgent).toHaveBeenCalledTimes(1))
-
+    const cleanModelAgent = makeAgent()
+    store.agents = makeSlice([cleanModelAgent])
     scope.stop()
+
+    const modelScope = effectScope()
+    const modelCfg = modelScope.run(() => useAgentConfig({
+      store: () => store,
+      api: () => api,
+      name: () => 'workspace-assistant',
+      domID: id => id,
+      authorityGuard: {
+        captureAuthority: () => ({ store, api, epoch: 1, routeKey: 'agents/workspace-assistant/config' }),
+        authorityIsCurrent: () => true,
+      },
+    }))!
+    modelCfg.backendType.value = 'harness'
+    modelCfg.harnessEdge.value = 'LinuxServer/dev-server'
+    modelCfg.harnessNameRef.value = 'claude'
+    await nextTick()
+    expect(modelCfg.backendDirty.value).toBe(true)
+    modelCfg.backendType.value = 'model'
+    await nextTick()
+    expect(modelCfg.backendDirty.value).toBe(false)
+    modelScope.stop()
   })
 
   it('tracks unreadyFallbacks from Ready=False models without blocking model saving', async () => {
@@ -648,7 +661,7 @@ describe('useAgentConfig unified dirty tracking, discard, and merge-patch save',
         type: 'Harness',
         harness: {
           edgeRef: { kind: 'LinuxServer', name: 'dev-server' },
-          modelRef: { name: 'claude-sonnet' },
+          harness: 'claude',
         },
       },
     })

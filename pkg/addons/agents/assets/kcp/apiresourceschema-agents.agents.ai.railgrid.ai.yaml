@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261221-0b9baf51b.agents.agents.ai.railgrid.ai
+  name: v261222-d091991cf1.agents.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -202,19 +202,18 @@ spec:
                 harness:
                   description: Harness configures a Harness runtime.
                   properties:
-                    background:
+                    backgroundModel:
                       description: |-
-                        Background is the Model unattended turns (schedules, triggers) run on.
-                        Must be served by the same harness provider type as ModelRef.
-                      properties:
-                        name:
-                          description: Name is the object's name.
-                          maxLength: 253
-                          minLength: 1
-                          type: string
-                      required:
-                      - name
-                      type: object
+                        BackgroundModel is an optional ACP model ID used for unattended turns
+                        (schedules, triggers). Falls back to DefaultModel when empty.
+                      maxLength: 253
+                      type: string
+                    defaultModel:
+                      description: |-
+                        DefaultModel is an optional ACP model ID reported by the harness on the
+                        edge. When empty, the harness's own default model is used.
+                      maxLength: 253
+                      type: string
                     edgeRef:
                       description: EdgeRef names the machine whose runner executes
                         the agent's turns.
@@ -249,10 +248,18 @@ spec:
                       required:
                       - name
                       type: object
-                    modelRef:
+                    harness:
+                      description: 'Harness names the coding harness on the edge:
+                        claude, codex, or antigravity.'
+                      enum:
+                      - claude
+                      - codex
+                      - antigravity
+                      type: string
+                    providerRef:
                       description: |-
-                        ModelRef names an ai.railgrid.ai Model whose provider is claude-code,
-                        codex, or antigravity: the default Model interactive turns run on.
+                        ProviderRef optionally names an ai.railgrid.ai ModelProvider whose type
+                        matches Harness. When omitted, turns use the edge's host login for Harness.
                       properties:
                         name:
                           description: Name is the object's name.
@@ -262,27 +269,6 @@ spec:
                       required:
                       - name
                       type: object
-                    models:
-                      description: |-
-                        Models are additional Models (same harness provider type as ModelRef)
-                        that interactive chats may switch to.
-                      items:
-                        description: LocalObjectReference names an object in the same
-                          workspace.
-                        properties:
-                          name:
-                            description: Name is the object's name.
-                            maxLength: 253
-                            minLength: 1
-                            type: string
-                        required:
-                        - name
-                        type: object
-                      maxItems: 16
-                      type: array
-                      x-kubernetes-list-map-keys:
-                      - name
-                      x-kubernetes-list-type: map
                     workspace:
                       default: persistent
                       description: |-
@@ -295,7 +281,7 @@ spec:
                       type: string
                   required:
                   - edgeRef
-                  - modelRef
+                  - harness
                   type: object
                 model:
                   description: Model configures a Model runtime.

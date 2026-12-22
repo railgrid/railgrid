@@ -3028,7 +3028,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
             displayName: 'Codex',
             runtime: {
               type: 'Harness',
-              harness: { edgeRef: { kind: 'LinuxServer', name: 'dev-server' }, modelRef: { name: 'gpt' } },
+              harness: { edgeRef: { kind: 'LinuxServer', name: 'dev-server' }, harness: 'codex' },
             },
           },
         },

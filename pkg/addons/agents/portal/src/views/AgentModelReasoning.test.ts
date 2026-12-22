@@ -3,7 +3,8 @@ import { computed, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import chatSource from './AgentChat.vue?raw'
 import threadsSource from './ThreadsWorkspace.vue?raw'
-import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
+import { detectAIModelBrand, harnessLabelForName, providerTypeForHarness } from '@portal/agentkit/modelBrand'
+import { loadAgentModelPreference, saveAgentModelPreference } from '@portal/agentkit/modelPreference'
 import {
   effectiveEffortForModel,
   isUnsupportedReasoningEffort,
@@ -24,8 +25,9 @@ const compiled = ts.transpileModule(section, {
 function setupModelPicker(options: {
   runtimeType?: 'Model' | 'Harness'
   modelRefName?: string
+  harnessName?: 'claude' | 'codex' | 'antigravity' | ''
+  defaultModel?: string
   fallbacks?: Array<{ name: string }>
-  harnessModels?: Array<{ name: string }>
   harnessEdgeModels?: Array<{ id: string; displayName?: string; reasoningEfforts?: string[]; defaultReasoningEffort?: string }>
   extraModels?: Array<Record<string, unknown>>
   extraProviders?: Array<Record<string, unknown>>
@@ -33,17 +35,22 @@ function setupModelPicker(options: {
   sessionModel?: string
   sessionSettings?: Record<string, unknown>
 } = {}) {
+  const storage = new Map<string, string>()
+  ;(globalThis as Record<string, unknown>).localStorage = {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => { storage.set(k, String(v)) },
+    removeItem: (k: string) => { storage.delete(k) },
+  }
   const revision = ref(0)
   const props = ref({
     name: 'helper',
+    api: { cluster: 'c-1' },
     store: {
       models: {
         data: [
           { metadata: { name: 'gpt-primary' }, spec: { displayName: 'GPT-5.2', providerRef: { name: 'openai' }, model: 'gpt-5.2', reasoningEffort: 'medium' } },
           { metadata: { name: 'claude-sonnet' }, spec: { displayName: 'Claude Sonnet 4.6', providerRef: { name: 'anthropic' }, model: 'claude-sonnet-4-6' } },
           { metadata: { name: 'other-model' }, spec: { displayName: 'Other Model', providerRef: { name: 'openai' }, model: 'gpt-5' } },
-          { metadata: { name: 'agy-hydrogen' }, spec: { displayName: 'Gemini 4 Hydrogen', providerRef: { name: 'antigravity' }, model: 'gemini-4-hydrogen' } },
-          { metadata: { name: 'agy-neon' }, spec: { displayName: 'Gemini 4 Neon', providerRef: { name: 'antigravity' }, model: 'gemini-4-neon', reasoningEffort: 'xhigh' } },
           ...(options.extraModels ?? []),
         ],
       },
@@ -51,7 +58,6 @@ function setupModelPicker(options: {
         data: [
           { metadata: { name: 'openai' }, spec: { type: 'openai' } },
           { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
-          { metadata: { name: 'antigravity' }, spec: { type: 'antigravity', authMode: 'host' } },
           ...(options.extraProviders ?? []),
         ],
       },
@@ -82,14 +88,14 @@ function setupModelPicker(options: {
     metadata: { name: 'helper' },
     spec: {
       runtime: options.runtimeType === 'Harness'
-        ? (options.modelRefName === ''
+        ? (options.harnessName === ''
             ? { type: 'Harness' }
             : {
                 type: 'Harness',
                 harness: {
                   edgeRef: { kind: 'LinuxServer', name: 'box' },
-                  modelRef: { name: options.modelRefName ?? 'agy-hydrogen' },
-                  models: options.harnessModels ?? [{ name: 'agy-neon' }],
+                  harness: options.harnessName ?? 'antigravity',
+                  ...(options.defaultModel ? { defaultModel: options.defaultModel } : {}),
                 },
               })
         : {
@@ -119,22 +125,23 @@ function setupModelPicker(options: {
     ...(input.settings ? { settings: input.settings } : {}),
   }))
 
+  const user = ref({ id: 'u-1', email: 'u1@example.com' })
   const propsProxy = new Proxy({}, { get: (_t, k) => (props.value as Record<string, unknown>)[k as string] })
   const state = new Function(
-    'computed', 'ref', 'revision', 'props', 'propsProxy', 'slots', 'agent', 'harnessBacked',
+    'computed', 'ref', 'revision', 'props', 'propsProxy', 'slots', 'agent', 'harnessBacked', 'user',
     'sessionID', 'sessions', 'activeSession', 'chat', 'chatVersion',
-    'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel', 'detectAIModelBrand', 'edgeHarnessModelsForAgent', 'modelUnreadyMessage',
+    'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel', 'detectAIModelBrand', 'harnessLabelForName', 'providerTypeForHarness', 'loadAgentModelPreference', 'saveAgentModelPreference', 'edgeHarnessModelsForAgent', 'modelUnreadyMessage',
     'captureAuthority', 'authorityIsCurrent',
     `${compiled.replace(/props\./g, 'propsProxy.')}
     return {
       draftModel, draftReasoningEffortByModel, menuModels, showModelReasoningPicker, showUnifiedModelMenu, harnessDisplayLabel, hasComposerActions,
       selectedModelID,
-      selectSessionModel, selectModelAndEffort, modelSaveError, retryModelSave,
+      loadDraftModelPreference, selectSessionModel, selectModelAndEffort, modelSaveError, retryModelSave,
     }`,
   )(
-    computed, ref, revision, props, propsProxy, slots, agent, harnessBacked,
+    computed, ref, revision, props, propsProxy, slots, agent, harnessBacked, user,
     sessionID, sessions, activeSession, chat, chatVersion,
-    effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel, detectAIModelBrand, edgeHarnessModelsForAgent, modelUnreadyMessage,
+    effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel, detectAIModelBrand, harnessLabelForName, providerTypeForHarness, loadAgentModelPreference, saveAgentModelPreference, edgeHarnessModelsForAgent, modelUnreadyMessage,
     () => ({ api: { editSession } }), () => true,
   )
 
@@ -153,22 +160,22 @@ describe('AgentChat per-thread model and reasoning effort picker', () => {
     expect(threadsSource).toContain('@select-agent="selectComposeAgent"')
     expect(threadsSource).not.toContain('agents-composer-agent-picker')
 
-    const emptyHarness = setupModelPicker({ runtimeType: 'Harness', modelRefName: '' })
+    const emptyHarness = setupModelPicker({ runtimeType: 'Harness', harnessName: '' })
     expect(emptyHarness.showModelReasoningPicker.value).toBe(false)
     expect(emptyHarness.menuModels.value).toEqual([])
     expect(emptyHarness.harnessDisplayLabel.value).toBe('Harness')
 
-    const harness = setupModelPicker({ runtimeType: 'Harness' })
+    const harness = setupModelPicker({ runtimeType: 'Harness', harnessName: 'antigravity', defaultModel: 'gemini-4-hydrogen' })
     expect(harness.showModelReasoningPicker.value).toBe(true)
     expect(harness.menuModels.value.map((m: { id: string; brand: string | null }) => ({ id: m.id, brand: m.brand }))).toEqual([
-      { id: 'agy-hydrogen', brand: 'google' },
-      { id: 'agy-neon', brand: 'google' },
+      { id: 'gemini-4-hydrogen', brand: 'google' },
+      { id: 'gemini-4-neon', brand: 'google' },
     ])
-    const hydrogen = harness.menuModels.value.find((m: { id: string }) => m.id === 'agy-hydrogen')
+    const hydrogen = harness.menuModels.value.find((m: { id: string }) => m.id === 'gemini-4-hydrogen')
     expect(hydrogen?.effortOptions.map((o: { value: string }) => o.value)).toEqual(['low', 'medium', 'high', 'xhigh'])
     expect(hydrogen?.defaultEffortLabel).toBe('High')
-    const neon = harness.menuModels.value.find((m: { id: string }) => m.id === 'agy-neon')
-    expect(neon?.defaultEffortLabel).toBe('Extra high')
+    const neon = harness.menuModels.value.find((m: { id: string }) => m.id === 'gemini-4-neon')
+    expect(neon?.defaultEffortLabel).toBe('High')
   })
 
   it('scopes menuModels with brand metadata to Agent CR models and selects provider/model-aware effort stops', () => {
@@ -236,22 +243,17 @@ describe('AgentChat per-thread model and reasoning effort picker', () => {
   it('tracks revision.value when edges arrive later and falls back cleanly for claude-code harness models', () => {
     const s = setupModelPicker({
       runtimeType: 'Harness',
-      modelRefName: 'claude-opus-host',
-      harnessModels: [{ name: 'claude-haiku-host' }],
-      extraProviders: [{ metadata: { name: 'claude-host' }, spec: { type: 'claude-code', authMode: 'host' } }],
-      extraModels: [
-        { metadata: { name: 'claude-opus-host' }, spec: { displayName: 'Claude Opus', providerRef: { name: 'claude-host' }, model: 'opus' } },
-        { metadata: { name: 'claude-haiku-host' }, spec: { displayName: 'Claude Haiku', providerRef: { name: 'claude-host' }, model: 'haiku' } },
-      ],
+      harnessName: 'claude',
+      defaultModel: 'opus',
     })
     // Before the edge reports claude harness models, fallback gives standard Claude effort stops.
     s.props.value.store.edges.data = []
     s.revision.value += 1
     expect(
-      s.menuModels.value.find((m: { id: string }) => m.id === 'claude-haiku-host')?.effortOptions.map((o: { value: string }) => o.value),
+      s.menuModels.value.find((m: { id: string }) => m.id === 'opus')?.effortOptions.map((o: { value: string }) => o.value),
     ).toEqual(['low', 'medium', 'high', 'max'])
 
-    // Once edges load and revision bumps (without changing agent ref), menuModels picks up edge-reported efforts.
+    // Once edges load and revision bumps (without changing agent ref), menuModels picks up all edge models and efforts.
     s.props.value.store.edges.data = [
       {
         kind: 'LinuxServer',
@@ -271,8 +273,26 @@ describe('AgentChat per-thread model and reasoning effort picker', () => {
       },
     ]
     s.revision.value += 1
+    expect(s.menuModels.value.map((m: { id: string }) => m.id)).toEqual(['opus', 'haiku'])
     expect(
-      s.menuModels.value.find((m: { id: string }) => m.id === 'claude-haiku-host')?.effortOptions.map((o: { value: string }) => o.value),
+      s.menuModels.value.find((m: { id: string }) => m.id === 'haiku')?.effortOptions.map((o: { value: string }) => o.value),
     ).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+  })
+
+  it('persists selected model and effort to localStorage and restores via loadDraftModelPreference', async () => {
+    const s = setupModelPicker({
+      runtimeType: 'Harness',
+      harnessName: 'antigravity',
+      defaultModel: 'gemini-4-hydrogen',
+    })
+    await s.selectModelAndEffort({ modelID: 'gemini-4-neon', effort: 'xhigh' })
+    expect(s.selectedModelID.value).toBe('gemini-4-neon')
+
+    s.draftModel.value = ''
+    s.draftReasoningEffortByModel.value = {}
+    s.loadDraftModelPreference()
+    expect(s.draftModel.value).toBe('gemini-4-neon')
+    expect(s.draftReasoningEffortByModel.value).toEqual({ 'gemini-4-neon': 'xhigh' })
+    expect(s.selectedModelID.value).toBe('gemini-4-neon')
   })
 })

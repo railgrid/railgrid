@@ -445,41 +445,14 @@ func (a *Adapter) sessionRunnerClient(ctx context.Context, cluster string, agent
 		return nil, agentsv1alpha1.HarnessEdgeRef{}, fmt.Errorf("runner client is not configured on this server")
 	}
 	h := agent.Spec.Runtime.Harness
+	if !h.Harness.Valid() {
+		return nil, h.EdgeRef, fmt.Errorf("could not determine harness name for agent %s", agent.Name)
+	}
 	token, _, err := a.hooks.Identities.Mint(ctx, cluster, agent)
 	if err != nil {
 		return nil, agentsv1alpha1.HarnessEdgeRef{}, fmt.Errorf("minting agent token: %w", err)
 	}
-	ref := runnerclient.EdgeRef{Cluster: cluster, Kind: h.EdgeRef.Kind, Edge: h.EdgeRef.Name}
-	// Determine harness name from agent's primary model if possible; fall back to probing via model lookup.
-	c, err := a.hooks.workspace(ctx, cluster)
-	if err == nil {
-		modelName := strings.TrimSpace(h.ModelRef.Name)
-		if modelName != "" {
-			var m unstructured.Unstructured
-			m.SetGroupVersionKind(schema.GroupVersionKind{Group: "ai.railgrid.ai", Version: "v1alpha1", Kind: "Model"})
-			if gErr := c.Get(ctx, types.NamespacedName{Name: modelName}, &m); gErr == nil {
-				provName, _, _ := unstructured.NestedString(m.Object, "spec", "providerRef", "name")
-				if provName != "" {
-					var p unstructured.Unstructured
-					p.SetGroupVersionKind(schema.GroupVersionKind{Group: "ai.railgrid.ai", Version: "v1alpha1", Kind: "ModelProvider"})
-					if pErr := c.Get(ctx, types.NamespacedName{Name: provName}, &p); pErr == nil {
-						pType, _, _ := unstructured.NestedString(p.Object, "spec", "type")
-						switch pType {
-						case "claude-code":
-							ref.Harness = "claude"
-						case "codex":
-							ref.Harness = "codex"
-						case "antigravity":
-							ref.Harness = "antigravity"
-						}
-					}
-				}
-			}
-		}
-	}
-	if ref.Harness == "" {
-		return nil, h.EdgeRef, fmt.Errorf("could not determine harness name for agent %s", agent.Name)
-	}
+	ref := runnerclient.EdgeRef{Cluster: cluster, Kind: h.EdgeRef.Kind, Edge: h.EdgeRef.Name, Harness: string(h.Harness)}
 	rc, err := runnerclient.New(a.addons.workspace(cluster, token), ref)
 	if err != nil {
 		return nil, h.EdgeRef, err

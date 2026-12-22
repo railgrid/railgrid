@@ -47,6 +47,20 @@ export function providerTypeForHarness(harness?: string): HarnessProviderType | 
   return HARNESS_TO_PROVIDER[(harness ?? '').trim().toLowerCase()]
 }
 
+const HARNESS_LABELS: Record<string, string> = {
+  claude: 'Claude Code',
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+}
+
+/**
+ * Returns the human-readable label for a coding harness name or provider type.
+ */
+export function harnessLabelForName(harness?: string): string {
+  return HARNESS_LABELS[(harness ?? '').trim().toLowerCase()] ?? ''
+}
+
 const BRAND_LABELS: Record<AIProviderBrand, string> = {
   openai: 'OpenAI',
   anthropic: 'Claude',
@@ -68,6 +82,7 @@ function brandFromProviderType(type?: string): AIProviderBrand | null {
     case 'codex':
       return 'openai'
     case 'anthropic':
+    case 'claude':
     case 'claude-code':
       return 'anthropic'
     case 'google':

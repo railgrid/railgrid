@@ -18,8 +18,11 @@ package v1alpha1
 
 import (
 	"strings"
+	"unicode"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 )
 
 // Autonomy postures: suggest gates every consequential tool behind approval,
@@ -389,33 +392,83 @@ type AgentModelRuntime struct {
 	Fallbacks []LocalObjectReference `json:"fallbacks,omitempty"`
 }
 
+// HarnessName identifies a coding harness on an edge.
+// +kubebuilder:validation:Enum=claude;codex;antigravity
+type HarnessName string
+
+const (
+	// HarnessClaude runs Claude Code on an edge.
+	HarnessClaude HarnessName = "claude"
+	// HarnessCodex runs Codex on an edge.
+	HarnessCodex HarnessName = "codex"
+	// HarnessAntigravity runs Antigravity on an edge.
+	HarnessAntigravity HarnessName = "antigravity"
+)
+
+// Valid reports whether h is a supported coding harness name.
+func (h HarnessName) Valid() bool {
+	return h == HarnessClaude || h == HarnessCodex || h == HarnessAntigravity
+}
+
+// ProviderType returns the ai.railgrid.ai ModelProviderType matching h.
+func (h HarnessName) ProviderType() aiv1alpha1.ModelProviderType {
+	switch h {
+	case HarnessClaude:
+		return aiv1alpha1.ModelProviderClaudeCode
+	case HarnessCodex:
+		return aiv1alpha1.ModelProviderCodex
+	case HarnessAntigravity:
+		return aiv1alpha1.ModelProviderAntigravity
+	default:
+		return ""
+	}
+}
+
+// ValidHarnessModelID reports whether id is a safe, non-empty ACP model ID:
+// at most 253 bytes, no leading or trailing whitespace, and no control characters.
+func ValidHarnessModelID(id string) bool {
+	if id == "" || len(id) > 253 || strings.TrimSpace(id) != id {
+		return false
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
 // AgentHarnessRuntime points an agent at a coding harness on an edge.
 //
-// Which harness answers follows from modelRef's provider: a claude-code
-// credential drives Claude Code, a codex one Codex, and an antigravity one
-// Antigravity.
+// Models are discovered dynamically from the edge's status.harnesses[].models[]
+// catalog rather than through ai.railgrid.ai Model CRs. Omit ProviderRef to
+// authenticate with the edge's host login; set ProviderRef to a matching
+// ModelProvider to authenticate with a workspace Secret instead.
 type AgentHarnessRuntime struct {
 	// EdgeRef names the machine whose runner executes the agent's turns.
 	// +kubebuilder:validation:Required
 	EdgeRef HarnessEdgeRef `json:"edgeRef"`
 
-	// ModelRef names an ai.railgrid.ai Model whose provider is claude-code,
-	// codex, or antigravity: the default Model interactive turns run on.
+	// Harness names the coding harness on the edge: claude, codex, or antigravity.
 	// +kubebuilder:validation:Required
-	ModelRef LocalObjectReference `json:"modelRef"`
+	Harness HarnessName `json:"harness"`
 
-	// Background is the Model unattended turns (schedules, triggers) run on.
-	// Must be served by the same harness provider type as ModelRef.
+	// ProviderRef optionally names an ai.railgrid.ai ModelProvider whose type
+	// matches Harness. When omitted, turns use the edge's host login for Harness.
 	// +optional
-	Background *LocalObjectReference `json:"background,omitempty"`
+	ProviderRef *LocalObjectReference `json:"providerRef,omitempty"`
 
-	// Models are additional Models (same harness provider type as ModelRef)
-	// that interactive chats may switch to.
+	// DefaultModel is an optional ACP model ID reported by the harness on the
+	// edge. When empty, the harness's own default model is used.
 	// +optional
-	// +listType=map
-	// +listMapKey=name
-	// +kubebuilder:validation:MaxItems=16
-	Models []LocalObjectReference `json:"models,omitempty"`
+	// +kubebuilder:validation:MaxLength=253
+	DefaultModel string `json:"defaultModel,omitempty"`
+
+	// BackgroundModel is an optional ACP model ID used for unattended turns
+	// (schedules, triggers). Falls back to DefaultModel when empty.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	BackgroundModel string `json:"backgroundModel,omitempty"`
 
 	// Workspace decides whether consecutive turns share the runner's working
 	// directory: persistent (the default) keeps one per agent, ephemeral
@@ -580,26 +633,44 @@ func (a *Agent) SetServiceAccount(namespace, name string) {
 // HarnessBacked reports whether the agent's turns run on an edge harness.
 func (s *AgentSpec) HarnessBacked() bool { return s.Runtime.Type == RuntimeHarness }
 
-// ModelFor is the Model a turn runs on: background for an unattended turn
-// when one is set, else the agent's model. A harness agent's is its
-// credential's Model.
+// ModelFor is the ai.railgrid.ai Model CR a turn runs on: background for an
+// unattended turn when one is set, else the agent's model. Harness agents do
+// not use Model CRs and return "".
 func (s *AgentSpec) ModelFor(background bool) string {
-	switch {
-	case s.Runtime.Harness != nil:
-		if background && s.Runtime.Harness.Background != nil {
-			return s.Runtime.Harness.Background.Name
-		}
-		return s.Runtime.Harness.ModelRef.Name
-	case s.Runtime.Model == nil:
+	if s.Runtime.Type == RuntimeHarness || s.Runtime.Model == nil {
 		return ""
-	case background && s.Runtime.Model.Background != nil:
-		return s.Runtime.Model.Background.Name
-	default:
-		return s.Runtime.Model.ModelRef.Name
 	}
+	if background && s.Runtime.Model.Background != nil {
+		return s.Runtime.Model.Background.Name
+	}
+	return s.Runtime.Model.ModelRef.Name
 }
 
-// Models is every Model the agent names, once each, in the order named.
+// HarnessModelFor returns the configured ACP model ID for a Harness agent:
+// BackgroundModel for unattended turns when set, else DefaultModel ("" means
+// the harness's own default).
+func (s *AgentSpec) HarnessModelFor(background bool) string {
+	h := s.Runtime.Harness
+	if h == nil {
+		return ""
+	}
+	if background && strings.TrimSpace(h.BackgroundModel) != "" {
+		return strings.TrimSpace(h.BackgroundModel)
+	}
+	return strings.TrimSpace(h.DefaultModel)
+}
+
+// HarnessProvider returns the ModelProvider name referenced by a Harness agent,
+// or "" when the agent uses host login on its edge.
+func (s *AgentSpec) HarnessProvider() string {
+	if h := s.Runtime.Harness; h != nil && h.ProviderRef != nil {
+		return strings.TrimSpace(h.ProviderRef.Name)
+	}
+	return ""
+}
+
+// Models is every ai.railgrid.ai Model CR the agent names, once each, in the
+// order named. Harness agents do not reference Model CRs.
 func (s *AgentSpec) Models() []string {
 	var out []string
 	add := func(name string) {
@@ -620,15 +691,6 @@ func (s *AgentSpec) Models() []string {
 		}
 		for _, f := range m.Fallbacks {
 			add(f.Name)
-		}
-	}
-	if h := s.Runtime.Harness; h != nil {
-		add(h.ModelRef.Name)
-		if h.Background != nil {
-			add(h.Background.Name)
-		}
-		for _, m := range h.Models {
-			add(m.Name)
 		}
 	}
 	return out

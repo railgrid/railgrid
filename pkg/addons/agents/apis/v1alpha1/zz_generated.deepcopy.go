@@ -56,16 +56,10 @@ func (in *AgentChannel) DeepCopy() *AgentChannel {
 func (in *AgentHarnessRuntime) DeepCopyInto(out *AgentHarnessRuntime) {
 	*out = *in
 	out.EdgeRef = in.EdgeRef
-	out.ModelRef = in.ModelRef
-	if in.Background != nil {
-		in, out := &in.Background, &out.Background
+	if in.ProviderRef != nil {
+		in, out := &in.ProviderRef, &out.ProviderRef
 		*out = new(LocalObjectReference)
 		**out = **in
-	}
-	if in.Models != nil {
-		in, out := &in.Models, &out.Models
-		*out = make([]LocalObjectReference, len(*in))
-		copy(*out, *in)
 	}
 	if in.GitHubConnectionRef != nil {
 		in, out := &in.GitHubConnectionRef, &out.GitHubConnectionRef

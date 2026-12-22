@@ -896,7 +896,10 @@ func TestAnUnattendedApprovalWaitsAndCancels(t *testing.T) {
 func TestAHarnessAgentRunsOnTheHarness(t *testing.T) {
 	f := newFixture(t, agent(func(s *agentsv1alpha1.AgentSpec) {
 		s.Runtime = agentsv1alpha1.AgentRuntime{Type: agentsv1alpha1.RuntimeHarness, Harness: &agentsv1alpha1.AgentHarnessRuntime{
-			EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"}, ModelRef: agentsv1alpha1.LocalObjectReference{Name: "sonnet"},
+			EdgeRef:             agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+			Harness:             agentsv1alpha1.HarnessClaude,
+			ProviderRef:         &agentsv1alpha1.LocalObjectReference{Name: "claude"},
+			DefaultModel:        "sonnet",
 			Workspace:           agentsv1alpha1.HarnessWorkspaceEphemeral,
 			GitHubConnectionRef: &agentsv1alpha1.LocalObjectReference{Name: "gh"},
 		}}
@@ -944,7 +947,9 @@ func TestHarnessAutonomyMapsToPermissionMode(t *testing.T) {
 			f := newFixture(t, agent(func(s *agentsv1alpha1.AgentSpec) {
 				s.Autonomy = tc.autonomy
 				s.Runtime = agentsv1alpha1.AgentRuntime{Type: agentsv1alpha1.RuntimeHarness, Harness: &agentsv1alpha1.AgentHarnessRuntime{
-					EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"}, ModelRef: agentsv1alpha1.LocalObjectReference{Name: "sonnet"},
+					EdgeRef:     agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+					Harness:     agentsv1alpha1.HarnessClaude,
+					ProviderRef: &agentsv1alpha1.LocalObjectReference{Name: "claude"},
 				}}
 			}))
 			run := createRun(t, f, "helper-pm-"+tc.name, agentsv1alpha1.RunTriggerAPI, "fix the build", nil)
@@ -962,17 +967,19 @@ func TestHarnessAutonomyMapsToPermissionMode(t *testing.T) {
 	}
 }
 
-// A Harness agent on a Model whose provider is no harness's fails, saying so.
+// A Harness agent referencing a ModelProvider whose type does not match its harness fails, saying so.
 func TestAHarnessAgentNeedsAHarnessCredential(t *testing.T) {
 	f := newFixture(t, agent(func(s *agentsv1alpha1.AgentSpec) {
 		s.Runtime = agentsv1alpha1.AgentRuntime{Type: agentsv1alpha1.RuntimeHarness, Harness: &agentsv1alpha1.AgentHarnessRuntime{
-			EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"}, ModelRef: agentsv1alpha1.LocalObjectReference{Name: "gpt"},
+			EdgeRef:     agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+			Harness:     agentsv1alpha1.HarnessClaude,
+			ProviderRef: &agentsv1alpha1.LocalObjectReference{Name: "gateway"},
 		}}
 	}))
 	run := createRun(t, f, "helper-api-3", agentsv1alpha1.RunTriggerAPI, "fix the build", nil)
 	f.reconcileRun(run.Name)
 	failed := f.waitRun(run.Name, agentsv1alpha1.RunPhaseFailed)
-	if !strings.Contains(failed.Status.Message, "claude-code, codex, or antigravity") {
+	if !strings.Contains(failed.Status.Message, "claude-code") {
 		t.Errorf("status = %+v", failed.Status)
 	}
 }

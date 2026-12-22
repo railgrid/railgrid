@@ -130,17 +130,17 @@ const (
 	ReasonNotFound = "NotFound"
 	// ReasonModelNotReady: a referenced Model's Ready is not True.
 	ReasonModelNotReady = "ModelNotReady"
-	// ReasonNotAHarnessCredential: a harness Agent's Model is not served by a
-	// claude-code, codex, or antigravity provider.
+	// ReasonNotAHarnessCredential: a harness Agent's ModelProvider does not
+	// match its configured harness type (claude-code, codex, or antigravity).
 	ReasonNotAHarnessCredential = "NotAHarnessCredential"
 	// ReasonHarnessNotReady: a harness Agent's server does not report
-	// the harness its Model logs in to ready in status.harnesses.
+	// the configured harness ready in status.harnesses.
 	ReasonHarnessNotReady = "HarnessNotReady"
-	// ReasonHarnessHostAuthDisabled: an Agent using a host-auth harness Model
-	// targets an edge that has not enabled hostAuthHarnesses for that harness.
+	// ReasonHarnessHostAuthDisabled: an Agent using host-authenticated harness
+	// auth targets an edge that has not enabled hostAuthHarnesses for that harness.
 	ReasonHarnessHostAuthDisabled = "HarnessHostAuthDisabled"
-	// ReasonHarnessHostAuthRequired: an Agent using a host-auth harness Model
-	// targets an edge whose runner is not signed in.
+	// ReasonHarnessHostAuthRequired: an Agent using host-authenticated harness
+	// auth targets an edge whose runner is not signed in.
 	ReasonHarnessHostAuthRequired = "HarnessHostAuthRequired"
 	// ReasonChannelConflict: a Channel another Agent already talks on.
 	ReasonChannelConflict = "ChannelConflict"

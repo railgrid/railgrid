@@ -79,7 +79,7 @@ func TestTheRoleRulesMatchTheSpec(t *testing.T) {
 	// A harness agent reaches its tools on the add-on's mcp resource.
 	agent.Spec.SelfConfiguration = &agentsv1alpha1.AgentSelfConfiguration{Enabled: true}
 	agent.Spec.Runtime = agentsv1alpha1.AgentRuntime{Type: agentsv1alpha1.RuntimeHarness, Harness: &agentsv1alpha1.AgentHarnessRuntime{
-		EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"}, ModelRef: agentsv1alpha1.LocalObjectReference{Name: "claude"}}}
+		EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"}, Harness: agentsv1alpha1.HarnessClaude}}
 	var mcp, self *rbacv1.PolicyRule
 	for _, rule := range rulesFor(t, agent) {
 		switch rule.Resources[0] {

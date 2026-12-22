@@ -25,7 +25,7 @@ import { followAddonTarget } from '@portal/addons/addonLinks'
 import { type AIAgentMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
-import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
+import { detectAIModelBrand, harnessLabelForName, providerTypeForHarness } from '@portal/agentkit/modelBrand'
 import {
   effectiveEffortForModel,
   normalizeReasoningEffortMap,
@@ -160,6 +160,7 @@ import {
 } from '../threadActions'
 import {
   declaredLocalProjectKeysForEdges,
+  edgeHarnessModelsForAgent,
   edgeNameForAgent,
   localProjectCatalogForEdges,
   localProjectIdentityForSession,
@@ -3376,14 +3377,17 @@ const hoveredCardData = computed(() => {
   const groupLabel = projName ? (projObj?.displayName?.trim() || projName) : (folderName || '')
 
   const ag = agentsList.value.find(a => a.metadata.name === entry.agentName)
-  const defaultModelName = ag?.spec.runtime.type === 'Harness'
-    ? (ag.spec.runtime.harness?.modelRef?.name?.trim() ?? '')
+  const isHarness = ag?.spec.runtime.type === 'Harness'
+  const defaultModelName = isHarness
+    ? (ag?.spec.runtime.harness?.defaultModel?.trim() ?? '')
     : (ag?.spec.runtime.model?.modelRef?.name?.trim() ?? '')
   const modelName = (entry.session.model ?? '').trim() || defaultModelName
-  const modelCR = modelName ? (props.store.models.data ?? []).find(m => m.metadata.name === modelName) : undefined
+  const edgeModels = isHarness ? edgeHarnessModelsForAgent(props.store, ag) : []
+  const edgeEntry = modelName ? edgeModels.find(m => m.id === modelName) : undefined
+  const modelCR = !isHarness && modelName ? (props.store.models.data ?? []).find(m => m.metadata.name === modelName) : undefined
   const effortMap = normalizeReasoningEffortMap(entry.session.settings?.reasoningEffortByModel)
   const overrideEffort = modelName ? effectiveEffortForModel(effortMap, modelName) : ''
-  const rawEffort = overrideEffort || modelCR?.spec.reasoningEffort?.trim() || ''
+  const rawEffort = overrideEffort || (isHarness ? (edgeEntry?.defaultReasoningEffort || '') : (modelCR?.spec.reasoningEffort?.trim() || ''))
   const effortText = rawEffort ? reasoningEffortLabel(rawEffort) : ''
 
   return {
@@ -3392,7 +3396,9 @@ const hoveredCardData = computed(() => {
     groupLabel,
     agentDisplayName: entry.agentDisplayName,
     agentToneClass: agentToneClass(entry.agentName),
-    modelLabel: modelCR?.spec.displayName?.trim() || modelName,
+    modelLabel: isHarness
+      ? (edgeEntry?.displayName?.trim() || modelName || harnessLabelForName(ag?.spec.runtime.harness?.harness))
+      : (modelCR?.spec.displayName?.trim() || modelName),
     effortLabel: effortText && effortText !== 'Model default' ? effortText : '',
     providerBrand: providerByEntryKey.value.get(threadKey(entry.agentName, entry.session.id)) ?? null,
     updatedLabel: formatHoverUpdatedTime(entry.session.updatedAt),
@@ -3408,9 +3414,24 @@ const composerAgentChoices = computed<AIAgentMenuChoice[]>(() => {
   const providers = props.store.modelProviders.data ?? []
   return agentsList.value.map(ag => {
     const isHarness = ag.spec.runtime.type === 'Harness'
-    const defaultModelName = isHarness
-      ? (ag.spec.runtime.harness?.modelRef?.name?.trim() ?? '')
-      : (ag.spec.runtime.model?.modelRef?.name?.trim() ?? '')
+    if (isHarness) {
+      const h = ag.spec.runtime.harness
+      const defaultModelName = h?.defaultModel?.trim() ?? ''
+      const edgeModels = edgeHarnessModelsForAgent(props.store, ag)
+      const edgeEntry = defaultModelName ? edgeModels.find(m => m.id === defaultModelName) : undefined
+      return {
+        name: ag.metadata.name,
+        displayName: ag.spec.displayName || ag.metadata.name,
+        runtimeType: 'Harness',
+        defaultModelLabel: edgeEntry?.displayName?.trim() || defaultModelName || harnessLabelForName(h?.harness),
+        brand: detectAIModelBrand({
+          providerType: providerTypeForHarness(h?.harness),
+          modelID: defaultModelName,
+          modelName: h?.harness,
+        }),
+      }
+    }
+    const defaultModelName = ag.spec.runtime.model?.modelRef?.name?.trim() ?? ''
     const modelCR = defaultModelName ? models.find(m => m.metadata.name === defaultModelName) : undefined
     const provider = modelCR?.spec.providerRef?.name
       ? providers.find(p => p.metadata.name === modelCR.spec.providerRef.name)
@@ -3418,7 +3439,7 @@ const composerAgentChoices = computed<AIAgentMenuChoice[]>(() => {
     return {
       name: ag.metadata.name,
       displayName: ag.spec.displayName || ag.metadata.name,
-      runtimeType: isHarness ? 'Harness' : 'Model',
+      runtimeType: 'Model',
       defaultModelLabel: modelCR?.spec.displayName?.trim() || (defaultModelName === 'default' ? '' : defaultModelName),
       brand: detectAIModelBrand({
         providerType: provider?.spec.type,

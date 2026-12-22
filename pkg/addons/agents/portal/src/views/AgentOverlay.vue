@@ -11,6 +11,7 @@ import { ArrowLeft, Check, ChevronDown, History, Maximize2, PanelRightClose, Pen
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import type { AddonTarget } from '@portal/addons/addonContext'
 import { formatPageContextLabel, pageContextEnvelope, pageSkillTags } from '@portal/addons/pageContext'
+import { harnessLabelForName } from '@portal/agentkit/modelBrand'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import type { ApiClient } from '../api'
@@ -213,7 +214,9 @@ function selectAgentChoice(name: string): void {
 
 function agentModelHint(candidate: Agent): string {
   return candidate.spec?.runtime?.model?.modelRef?.name?.trim()
-    || candidate.spec?.runtime?.harness?.modelRef?.name?.trim()
+    || candidate.spec?.runtime?.harness?.defaultModel?.trim()
+    || harnessLabelForName(candidate.spec?.runtime?.harness?.harness)
+    || candidate.spec?.runtime?.harness?.harness?.trim()
     || ''
 }
 

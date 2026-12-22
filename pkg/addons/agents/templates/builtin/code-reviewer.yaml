@@ -4,7 +4,7 @@ metadata:
   name: code-reviewer
 spec:
   displayName: Code reviewer
-  description: Reviews pull requests in the repositories you name, running Claude Code or Codex on one of your machines with a GitHub connection. It comments; it never merges.
+  description: Reviews pull requests in the repositories you name, running Claude Code, Codex, or Antigravity on one of your machines with a GitHub connection. It comments; it never merges.
   category: engineering
   suggestedName: code-reviewer
   parameters:
@@ -22,11 +22,15 @@ spec:
     - key: edge
       slot: edge
       required: true
-      description: The LinuxServer the harness runs on.
-    - key: harnessModel
-      slot: harnessModel
+      description: The LinuxServer, MacOSServer, or WindowsServer the harness runs on.
+    - key: harness
+      slot: harness
       required: true
-      description: The Model of a claude-code or codex provider its turns run as.
+      description: The coding harness to run (claude, codex, or antigravity).
+    - key: harnessProvider
+      slot: harnessProvider
+      required: false
+      description: Optional ModelProvider matching the harness when using a workspace secret instead of the edge's host login.
     - key: githubConnection
       slot: githubConnection
       required: true

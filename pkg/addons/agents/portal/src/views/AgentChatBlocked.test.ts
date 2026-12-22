@@ -45,7 +45,7 @@ function mountChatBlockedLogic({
     spec: {
       displayName: agentName === 'workspace-assistant' ? 'Workspace Assistant' : 'Custom Agent',
       runtime: runtimeType === 'Harness'
-        ? { type: 'Harness', harness: { type: 'claude-code', modelRef: { name: modelRef } } }
+        ? { type: 'Harness', harness: { edgeRef: { kind: 'LinuxServer', name: 'box' }, harness: 'claude' } }
         : { type: 'Model', model: { modelRef: { name: modelRef } } },
     },
     status: {
