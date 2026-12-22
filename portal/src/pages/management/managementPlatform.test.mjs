@@ -149,6 +149,16 @@ test('a seed row says what it binds, what it creates and whether the hub applies
 
   assert.deepEqual(api.seedsOfService({ name: 'switchboard', workspacePath: '' }, [row, api.seedRow({ metadata: { name: 'other' } })]), ['switchboard'])
   assert.deepEqual(api.seedsOfService({ name: 'gadgets', workspacePath: 'root:railgrid:system:services:gadgets' }, [row]), [])
+
+  const starter = api.seedRow({
+    metadata: { name: 'starter-agents', generation: 1 },
+    spec: { initialWorkspacesOnly: true, addons: ['ai', 'edges', 'agents'] },
+    status: { conditions: [{ type: 'Accepted', status: 'True', observedGeneration: 1 }] },
+  })
+  assert.equal(starter.initialWorkspacesOnly, true)
+  assert.deepEqual(starter.addons, ['ai', 'edges', 'agents'])
+  assert.equal(row.initialWorkspacesOnly, false)
+  assert.deepEqual(row.addons, [])
 })
 
 test('a service row reads the SystemWorkspace', () => {

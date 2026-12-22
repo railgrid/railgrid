@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -314,7 +315,10 @@ func (b *Bootstrapper) ReconcileWorkspace(ctx context.Context, cluster string) e
 	var errs []error
 	seeds, err := b.ListWorkspaceSeeds(ctx)
 	if err == nil {
-		err = syncWorkspaceSeeds(ctx, client, seeds, b.getWorkspaceSeed)
+		eligible := func(ctx context.Context, after time.Time) (bool, error) {
+			return b.initialWorkspaceEligible(ctx, orgUUID, wsUUID, after)
+		}
+		err = syncWorkspaceSeeds(ctx, client, seeds, b.getWorkspaceSeed, eligible, b.resolveSeedAddons)
 	}
 	if err != nil {
 		errs = append(errs, fmt.Errorf("seeds: %w", err))

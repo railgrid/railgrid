@@ -42,10 +42,12 @@ const saving = ref(false)
 const saveError = ref('')
 const deleting = ref('')
 
-const searchKeys = ['name', 'status', 'exports']
+const searchKeys = ['name', 'scopeLabel', 'status', 'exports', 'addonsText']
 const columns = [
   { key: 'expand', label: '', ariaLabel: 'Details' },
   { key: 'name', label: 'Seed', primary: true, sortable: true },
+  { key: 'scopeLabel', label: 'Scope', sortable: true },
+  { key: 'addonCount', label: 'Add-ons', align: 'end' as const, sortable: true },
   { key: 'bindingCount', label: 'Bindings', align: 'end' as const, sortable: true },
   { key: 'objectCount', label: 'Objects', align: 'end' as const, sortable: true },
   { key: 'status', label: 'Status', sortable: true },
@@ -68,6 +70,9 @@ const objectColumns = [
 
 const rows = computed(() => store.seeds.rows.map(seed => ({
   ...seed,
+  scopeLabel: seed.initialWorkspacesOnly ? 'Starter workspaces' : 'Every workspace',
+  addonCount: seed.addons.length,
+  addonsText: seed.addons.join(' '),
   bindingCount: seed.bindings.length,
   objectCount: seed.objects.length,
   exports: seed.exportPaths.join(' '),
@@ -149,7 +154,11 @@ async function save() {
       saveError.value = await statusMessage(resp, 'The hub refused the seed')
       return
     }
-    toast('ok', name ? `${name} is saved. The hub applies it to every team workspace.` : 'The seed is created. The hub applies it to every team workspace.')
+    const saved = await resp.clone().json().catch(() => null) as { spec?: { initialWorkspacesOnly?: boolean } } | null
+    const scopeText = saved?.spec?.initialWorkspacesOnly
+      ? "once to each new organization's starter workspace."
+      : 'to every team workspace.'
+    toast('ok', name ? `${name} is saved. The hub applies it ${scopeText}` : `The seed is created. The hub applies it ${scopeText}`)
     cancel()
     await store.loadSeeds()
     // The hub's verdict follows within a moment.
@@ -164,9 +173,12 @@ async function save() {
 async function remove(row: Record<string, unknown>) {
   const name = String(row.name)
   if (deleting.value) return
+  const message = row.initialWorkspacesOnly
+    ? 'New organizations no longer get what this seed declares. Add-ons and objects already created in existing starter workspaces stay there.'
+    : 'What this seed bound and created is removed from every team workspace before the seed is deleted.'
   const confirmed = await confirmDialog({
     title: `Delete ${name}?`,
-    message: 'New team workspaces no longer get what this seed declares. What it already bound and created in existing workspaces stays there.',
+    message,
     confirmLabel: 'Delete',
     danger: true,
   })
@@ -216,7 +228,7 @@ onMounted(() => {
         New seed
       </button>
       <p class="min-w-0 flex-1 text-[11px] text-text-muted">
-        A seed applies to every team workspace of every organization, with the permission claims it lists accepted.
+        A seed applies to every team workspace, or once to each new organization's starter workspace when initialWorkspacesOnly is set.
       </p>
     </div>
 
@@ -251,6 +263,10 @@ onMounted(() => {
         />
       </template>
       <template #name="{ value }"><span class="k-cell-mono">{{ value }}</span></template>
+      <template #scopeLabel="{ value }">
+        <span class="k-badge k-badge--muted k-badge--label">{{ value }}</span>
+      </template>
+      <template #addonCount="{ value }"><span class="k-cell-mono">{{ value }}</span></template>
       <template #bindingCount="{ value }"><span class="k-cell-mono">{{ value }}</span></template>
       <template #objectCount="{ value }"><span class="k-cell-mono">{{ value }}</span></template>
       <template #status="{ row }">
@@ -277,8 +293,20 @@ onMounted(() => {
                 title="The hub does not apply this seed"
                 :message="String(row.statusMessage || 'Its spec is not valid.')"
               />
+              <div v-if="seed(row).initialWorkspacesOnly || seed(row).addons.length > 0" class="min-w-0">
+                <h3 class="k-eyebrow mb-2">Add-ons bound in new starter workspaces</h3>
+                <div v-if="seed(row).addons.length > 0" class="flex flex-wrap gap-2">
+                  <RouterLink
+                    v-for="addon in seed(row).addons"
+                    :key="addon"
+                    class="k-badge k-badge--muted k-cell-mono normal-case tracking-normal text-accent hover:underline"
+                    :to="{ path: '/management/addons', query: { q: addon } }"
+                  >{{ addon }}</RouterLink>
+                </div>
+                <p v-else class="text-[12px] text-text-muted">This seed binds no add-ons.</p>
+              </div>
               <div class="min-w-0">
-                <h3 class="k-eyebrow mb-2">Bound into every team workspace</h3>
+                <h3 class="k-eyebrow mb-2">{{ seed(row).initialWorkspacesOnly ? 'Bound in new starter workspaces' : 'Bound into every team workspace' }}</h3>
                 <ResourceTable
                   variant="simple"
                   :columns="bindingColumns"
@@ -303,7 +331,7 @@ onMounted(() => {
                 </ResourceTable>
               </div>
               <div class="min-w-0">
-                <h3 class="k-eyebrow mb-2">Created in every team workspace</h3>
+                <h3 class="k-eyebrow mb-2">{{ seed(row).initialWorkspacesOnly ? 'Created once in new starter workspaces' : 'Created in every team workspace' }}</h3>
                 <ResourceTable
                   variant="simple"
                   :columns="objectColumns"
@@ -321,7 +349,7 @@ onMounted(() => {
                     <span v-else class="text-text-muted">—</span>
                   </template>
                   <template #gated="{ value }">
-                    <span class="text-text-secondary">{{ value ? 'Where its add-on is bound' : 'Everywhere' }}</span>
+                    <span class="text-text-secondary">{{ value ? 'Where its add-on is bound' : seed(row).initialWorkspacesOnly ? 'New starter workspaces' : 'Everywhere' }}</span>
                   </template>
                 </ResourceTable>
               </div>
@@ -332,3 +360,9 @@ onMounted(() => {
     </ResourceTable>
   </section>
 </template>
+
+<style scoped>
+:deep(.k-table__heading) {
+  white-space: nowrap;
+}
+</style>
