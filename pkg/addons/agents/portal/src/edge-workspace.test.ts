@@ -110,7 +110,7 @@ describe('edge workspace workbench tab', () => {
     expect(threadsSource).toContain('<LocalProjectOverviewPopover')
     expect(threadsSource).toContain('<EdgeWorkspaceCodePane')
     expect(launcherSource).toContain('EDGE_WORKSPACE_WORKBENCH_ORDER')
-    expect(launcherSource).toContain('Local Project (')
+    expect(launcherSource).toContain('variant="palette"')
   })
 
   it('builds unified Local Projects and enforces all-member allowDirect on sets', () => {

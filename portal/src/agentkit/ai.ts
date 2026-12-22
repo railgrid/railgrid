@@ -69,10 +69,17 @@ export interface AIWorkbenchLauncherItemView {
   readonly id: string
   readonly title: string
   readonly subtitle?: string
+  readonly meta?: string
+  readonly shortcut?: string
+  readonly trailing?: 'chevron' | 'external' | 'none'
   readonly iconURL?: string
   readonly icon?: Component
   readonly iconClass?: string
-  /** Optional task group. Omit to retain the single suggested section. */
+  readonly iconTone?: 'default' | 'accent' | 'success' | 'warning' | 'danger' | 'muted'
+  readonly badge?: string
+  readonly badgeTone?: 'accent' | 'muted' | 'success' | 'warning' | 'danger'
+  readonly ariaLabel?: string
+  /** Optional task group. Omit to retain the single suggested section (or ungrouped top list in palette variant). */
   readonly group?: string
   readonly groupBadge?: string | number
   readonly indent?: number

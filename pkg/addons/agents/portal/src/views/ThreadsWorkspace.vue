@@ -86,6 +86,7 @@ import {
   stripSubagentTabs,
   stripUIMockTabs,
   updateSideQuestionTabTitle,
+  type AgentBuiltInTab,
   type AgentWorkbenchBuiltInTab,
   type AgentWorkbenchState,
   type AgentWorkbenchTabDescriptor,
@@ -110,7 +111,7 @@ import {
 } from '../projectAffinity'
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
 import { isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
-import type { Route } from '../routes'
+import { pathFor, type Route } from '../routes'
 import type { AppStore, SliceKey } from '../store'
 import {
   addCustomFolder,
@@ -171,10 +172,7 @@ import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { useAgentReadiness } from '../vue/agentReadiness'
 import { useAgentDOMID, useStoreRevision } from '../vue/runtime'
-import Activity from './Activity.vue'
 import AgentChat from './AgentChat.vue'
-import AgentConfig from './AgentConfig.vue'
-import AgentSkillsWorkbench from './AgentSkillsWorkbench.vue'
 import GenerativeUIView from '../components/GenerativeUIView.vue'
 import SubagentWorkbenchView from '../components/SubagentWorkbenchView.vue'
 import AgentWorkbench from './AgentWorkbench.vue'
@@ -188,7 +186,6 @@ import ProjectPreviewPane from './projects/ProjectPreviewPane.vue'
 import ProjectPublishingPane from './projects/ProjectPublishingPane.vue'
 import ProjectSettingsPane from './projects/ProjectSettingsPane.vue'
 import ProjectShareDialog from './projects/ProjectShareDialog.vue'
-import RunDetail from './RunDetail.vue'
 
 type WorkbenchTab = AgentWorkbenchTabID
 type NavMode = 'push' | 'replace'
@@ -2186,39 +2183,35 @@ function openAIModels(path = 'models', event?: MouseEvent): void {
 }
 
 const workspaceOpen = ref(false)
-const WORKBENCH_SLICES: SliceKey[] = ['toolConnections', 'skills', 'channels', 'schedules', 'triggers', 'webhooks', 'edges']
-let stopWorkbenchFollow: (() => void) | null = null
-let workbenchFollowedStore: AppStore | null = null
-function clearWorkbenchFollow(): void {
-  stopWorkbenchFollow?.()
-  stopWorkbenchFollow = null
-  workbenchFollowedStore = null
+const PROJECT_WORKBENCH_SLICES: SliceKey[] = ['toolConnections']
+let stopProjectWorkbenchFollow: (() => void) | null = null
+let projectWorkbenchFollowedStore: AppStore | null = null
+function clearProjectWorkbenchFollow(): void {
+  stopProjectWorkbenchFollow?.()
+  stopProjectWorkbenchFollow = null
+  projectWorkbenchFollowedStore = null
 }
 watch(
-  [() => props.store, workspaceOpen],
-  ([store, open]) => {
-    if (workbenchFollowedStore && (workbenchFollowedStore !== store || !open)) {
-      clearWorkbenchFollow()
+  [() => props.store, workspaceOpen, () => Boolean(activeProjectName.value)],
+  ([store, open, hasProject]) => {
+    const shouldFollow = Boolean(open && hasProject && store)
+    if (projectWorkbenchFollowedStore && (!shouldFollow || projectWorkbenchFollowedStore !== store)) {
+      clearProjectWorkbenchFollow()
     }
-    if (open && store && workbenchFollowedStore !== store) {
-      workbenchFollowedStore = store
-      void store.refreshAll?.(WORKBENCH_SLICES)
-      stopWorkbenchFollow = store.follow?.(WORKBENCH_SLICES) ?? null
+    if (shouldFollow && store && projectWorkbenchFollowedStore !== store) {
+      projectWorkbenchFollowedStore = store
+      void store.refreshAll?.(PROJECT_WORKBENCH_SLICES)
+      stopProjectWorkbenchFollow = store.follow?.(PROJECT_WORKBENCH_SLICES) ?? null
     }
   },
   { immediate: true },
 )
 onBeforeUnmount(() => {
-  clearWorkbenchFollow()
+  clearProjectWorkbenchFollow()
 })
 const workbenchMaximized = ref(false)
 const defaultBaseState = createDefaultAgentWorkbenchState()
 const workbench = ref<AgentWorkbenchState>(defaultBaseState)
-const configMounted = ref(false)
-const runsMounted = ref(false)
-const skillsMounted = ref(false)
-const requestedSkill = ref<{ id: string; nonce: number } | null>(null)
-let skillRequestNonce = 0
 const workbenchTab = computed(() => workbench.value.activeTabID)
 const openSideQuestionTabs = computed(() => workbench.value.tabs.filter(isSideQuestionTab))
 const openUIMockTabs = computed(() => workbench.value.tabs.filter(isUIMockTab))
@@ -2245,7 +2238,6 @@ const activeSessionVisibility = computed<'private' | 'shared'>(() =>
     : activeChatVisibility.value,
 )
 const workbenchVisible = computed(() => workspaceOpen.value && agentReadyToMount.value && Boolean(activeAgent.value))
-const runId = ref<string>()
 const workspaceRef = ref<{ open: (trigger?: HTMLElement | null) => void; close: () => void } | null>(null)
 const sideQuestionChatRefs = new Map<string, InstanceType<typeof AgentChat>>()
 
@@ -2603,20 +2595,13 @@ async function deleteSideQuestion(tab: AgentWorkbenchTabDescriptor): Promise<voi
   }
 }
 
-function ensureWorkbenchSurfaceMounted(tab: WorkbenchTab): void {
-  if (tab === 'config' || tab === 'tools' || tab === 'automation') configMounted.value = true
-  if (tab === 'runs') runsMounted.value = true
-  if (tab === 'skills') skillsMounted.value = true
-}
-
 watch(workspaceOpen, open => {
   if (!open) workbenchMaximized.value = false
 })
 
-watch([workbenchVisible, workbenchTab], ([visible, tab]) => {
-  if (visible) {
-    ensureWorkbenchSurfaceMounted(tab)
-    if (narrowViewport.value) railOpen.value = false
+watch(workbenchVisible, visible => {
+  if (visible && narrowViewport.value) {
+    railOpen.value = false
   }
 }, { immediate: true })
 
@@ -2704,7 +2689,6 @@ function toggleWorkbench(event: MouseEvent): void {
   }
   workspaceRef.value?.open(trigger)
   workspaceOpen.value = true
-  ensureWorkbenchSurfaceMounted(workbench.value.activeTabID)
 }
 
 function toggleWorkbenchMaximize(): void {
@@ -2715,7 +2699,6 @@ function toggleWorkbenchMaximize(): void {
 function selectWorkbenchTab(tab: WorkbenchTab): void {
   workbench.value = activateAgentWorkbenchTab(workbench.value, tab)
   workspaceOpen.value = true
-  ensureWorkbenchSurfaceMounted(tab)
   if (tab.startsWith('side-question:')) {
     void nextTick(() => sideQuestionChatRefs.get(tab)?.focusComposer?.())
   }
@@ -2737,7 +2720,11 @@ function openWorkbenchLauncherTab(): void {
 function selectWorkbenchLauncherTab(tab: AgentWorkbenchBuiltInTab): void {
   workbench.value = selectAgentWorkbenchLauncherTab(workbench.value, tab)
   workspaceOpen.value = true
-  ensureWorkbenchSurfaceMounted(tab)
+}
+
+function dismissWorkbenchLauncher(): void {
+  const fallback = workbench.value.tabs.find(tab => tab.id !== 'launcher')
+  if (fallback) workbench.value = activateAgentWorkbenchTab(workbench.value, fallback.id)
 }
 
 // ---- AgentChat integration --------------------------------------------------
@@ -2745,9 +2732,29 @@ function selectWorkbenchLauncherTab(tab: AgentWorkbenchBuiltInTab): void {
 const { readiness, rearm: rearmReadiness } = useAgentReadiness(() => props.store, () => props.api, () => activeAgent.value)
 const chatMountKey = computed(() => `${props.api.cluster}:${activeAgent.value}`)
 
-watch(activeAgent, () => {
-  runId.value = undefined
-})
+function currentThreadReturnPath(): string {
+  if (!activeAgent.value) return ''
+  return `/addons/agents/${pathFor({ kind: 'threads', agent: activeAgent.value, threadID: activeSessionID.value || undefined })}`
+}
+
+function navigateWithThreadReturn(route: Route, mode?: NavMode): void {
+  const returnPath = currentThreadReturnPath()
+  if (returnPath && typeof props.api.ctx.navigateTo === 'function') {
+    const subPath = pathFor(route)
+    const sep = subPath.includes('?') ? '&' : '?'
+    const navigated = props.api.ctx.navigateTo(
+      { addon: 'agents', path: `${subPath}${sep}fromThread=${encodeURIComponent(returnPath)}` },
+      mode === 'replace' ? { replace: true } : undefined,
+    )
+    if (navigated !== false) return
+  }
+  emit('navigate', route, mode)
+}
+
+function openAgentConfigFromWorkbench(tab: AgentBuiltInTab = 'config'): void {
+  if (!activeAgent.value) return
+  navigateWithThreadReturn({ kind: 'agent', name: activeAgent.value, tab })
+}
 
 function handleChatNavigate(route: Route, mode?: NavMode): void {
   if (route.kind === 'agent' && route.tab === 'chat') {
@@ -2759,18 +2766,21 @@ function handleChatNavigate(route: Route, mode?: NavMode): void {
     return
   }
   if (route.kind === 'run') {
-    runId.value = route.id
-    workbench.value = openAgentWorkbenchTab(workbench.value, 'runs')
-    workspaceOpen.value = true
-    ensureWorkbenchSurfaceMounted('runs')
+    if (activeAgent.value) {
+      navigateWithThreadReturn({ kind: 'agent', name: activeAgent.value, tab: 'runs', runID: route.id }, mode)
+    } else {
+      navigateWithThreadReturn(route, mode)
+    }
     return
   }
-  if (route.kind === 'agent' && route.name === activeAgent.value && route.tab !== 'chat') {
-    if (isProjectWorkbenchTab(route.tab) && !activeProjectName.value) return
-    if (route.tab === 'runs') runId.value = route.runID
-    workbench.value = openAgentWorkbenchTab(workbench.value, route.tab)
-    workspaceOpen.value = true
-    ensureWorkbenchSurfaceMounted(route.tab)
+  if (route.kind === 'agent' && route.tab !== 'chat') {
+    if (isProjectWorkbenchTab(route.tab)) {
+      if (route.name !== activeAgent.value || !activeProjectName.value) return
+      workbench.value = openAgentWorkbenchTab(workbench.value, route.tab)
+      workspaceOpen.value = true
+      return
+    }
+    navigateWithThreadReturn(route, mode)
     return
   }
   emit('navigate', route, mode)
@@ -2930,18 +2940,15 @@ function selectWorkbenchProject(projectName: string): void {
   }
 }
 
-function openSkillsTab(skillID?: string): void {
-  requestedSkill.value = skillID ? { id: skillID, nonce: ++skillRequestNonce } : null
-  workbench.value = openAgentWorkbenchTab(workbench.value, 'skills')
-  workspaceOpen.value = true
-  ensureWorkbenchSurfaceMounted('skills')
+function openSkillsRoute(skillID?: string): void {
+  if (!activeAgent.value) return
+  navigateWithThreadReturn({ kind: 'agent', name: activeAgent.value, tab: 'skills', ...(skillID ? { skillID } : {}) })
 }
 
 function openLocalCodeTab(): void {
   if (!activeSessionHasEdgeWorkspace.value) return
   workbench.value = openAgentWorkbenchTab(workbench.value, 'code')
   workspaceOpen.value = true
-  ensureWorkbenchSurfaceMounted('code')
 }
 
 function edgeKindPathSegment(kind: string): string {
@@ -2971,7 +2978,6 @@ function openProjectInWorkbench(projectName: string): void {
   selectWorkbenchProject(clean)
   workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForProject(workbench.value, 'preview'), 'preview')
   workspaceOpen.value = true
-  ensureWorkbenchSurfaceMounted('preview')
 }
 
 function stripProjectFromEntries(targetID: string, agentName: string, projects: readonly string[] = []): void {
@@ -3511,7 +3517,7 @@ function isGroupExpanded(key: string): boolean {
           @project-bound="onProjectBound"
           @project-updated="onProjectUpdated"
           @navigate="handleChatNavigate"
-          @open-skills="openSkillsTab"
+          @open-skills="openSkillsRoute"
           @invoke-btw="openNewSideQuestion"
           @side-question-quote="openSideQuestionWithQuote"
           @open-ui="openUIMock"
@@ -3931,7 +3937,7 @@ function isGroupExpanded(key: string): boolean {
                 <button
                   type="button"
                   class="agents-threads-agent-link"
-                  @click="emit('navigate', { kind: 'agent', name: activeAgent, tab: 'config' })"
+                  @click="navigateWithThreadReturn({ kind: 'agent', name: activeAgent, tab: 'config' })"
                 >
                   {{ activeAgentDisplayName }}
                 </button>
@@ -4126,6 +4132,7 @@ function isGroupExpanded(key: string): boolean {
       <template #workbench>
         <AgentWorkbench
           :active="workbenchTab"
+          :tabs="workbench.tabs"
           :has-project="!!activeProjectName"
           :has-edge-workspace="activeSessionHasEdgeWorkspace"
           :side-question-tabs="openSideQuestionTabs"
@@ -4197,25 +4204,6 @@ function isGroupExpanded(key: string): boolean {
               @deleted="handleProjectDeleted"
             />
           </template>
-          <template #config>
-            <AgentConfig
-              v-if="configMounted && activeAgent"
-              :key="chatMountKey"
-              :store="store"
-              :api="api"
-              :name="activeAgent"
-              workbench-sections
-              :automation-active="workbenchVisible && workbenchTab === 'automation'"
-              @navigate="handleChatNavigate"
-            />
-          </template>
-          <template #runs>
-            <Activity v-if="runsMounted && activeAgent" v-show="!runId" :store="store" :api="api" :agent="activeAgent" @navigate="handleChatNavigate" />
-            <RunDetail v-if="runsMounted && activeAgent && runId" :key="runId" :store="store" :api="api" :run-id="runId" :embedded-agent="activeAgent" @navigate="handleChatNavigate" />
-          </template>
-          <template #skills>
-            <AgentSkillsWorkbench v-if="skillsMounted && activeAgent" :store="store" :api="api" :name="activeAgent" :active="workbenchVisible && workbenchTab === 'skills'" :requested-skill="requestedSkill" @requested-skill-handled="nonce => { if (requestedSkill?.nonce === nonce) requestedSkill = null }" />
-          </template>
           <template #side-question="{ tab }">
             <div v-if="tab.sideQuestion && activeAgent" class="agents-side-question-pane">
               <div class="agents-side-question-head">
@@ -4272,7 +4260,7 @@ function isGroupExpanded(key: string): boolean {
                 @session-created="onSideQuestionSessionCreated(tab.id, $event)"
                 @session-change="onSideQuestionSessionChange(tab.id, $event)"
                 @navigate="handleChatNavigate"
-                @open-skills="openSkillsTab"
+                @open-skills="openSkillsRoute"
                 @open-project="openProjectInWorkbench"
                 @turn-notification="handleThreadNotification"
                 @turn-status="onAgentTurnStatus"
@@ -4303,7 +4291,7 @@ function isGroupExpanded(key: string): boolean {
           <template #launcher>
             <AgentWorkbenchLauncher
               :tabs="workbench.tabs"
-              :active="workbenchTab === 'launcher'"
+              :active="workbenchVisible && workbenchTab === 'launcher'"
               :project-name="activeProjectName || undefined"
               :has-edge-workspace="activeSessionHasEdgeWorkspace"
               :local-project-name="activeLocalProjectOverview?.displayName"
@@ -4334,6 +4322,8 @@ function isGroupExpanded(key: string): boolean {
               @open-side-question="reopenSideQuestion"
               @open-ui-mock="openUIMockByID"
               @open-subagent="openSubagentByID"
+              @configure-agent="openAgentConfigFromWorkbench"
+              @dismiss="dismissWorkbenchLauncher"
             />
           </template>
         </AgentWorkbench>
