@@ -73,7 +73,7 @@ export const WATCHED: Partial<Record<SliceKey, KubeResourceRef | KubeResourceRef
   modelProviders: R.modelproviders,
   toolConnections: R.toolconnections,
   skills: R.skills,
-  edges: [R.linuxservers, R.macosservers],
+  edges: [R.linuxservers, R.macosservers, R.windowsservers],
 }
 
 export function createStore(api: ApiClient): AppStore {

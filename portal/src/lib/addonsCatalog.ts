@@ -174,7 +174,7 @@ const KNOWN_ADDON_EXAMPLES: Record<string, string[]> = {
     'Supply central model access to Agents and assistant workflows',
   ],
   edges: [
-    'Connect remote Kubernetes clusters, Linux servers, and macOS hosts over outbound tunnels',
+    'Connect remote Kubernetes clusters, Linux servers, macOS hosts, and Windows hosts over outbound tunnels',
     'Expose cluster-internal or LAN services through the workspace MCP endpoint',
     'Proxy kubectl requests and open web SSH sessions without inbound firewall ports',
   ],

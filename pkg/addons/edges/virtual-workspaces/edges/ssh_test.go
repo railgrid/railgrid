@@ -103,6 +103,18 @@ func TestMacOSServerViewsAreTheObject(t *testing.T) {
 	}
 }
 
+// The views a WindowsServer gives of itself are the object: what is written
+// through them is in the object.
+func TestWindowsServerViewsAreTheObject(t *testing.T) {
+	win := &edgesv1alpha1.WindowsServer{}
+	win.ServerSpec().SSHPort = 2022
+	win.ServerStatus().SSHHostKey = "ssh-ed25519 AAAAwin"
+	win.ServerStatus().Harnesses = []edgesv1alpha1.HarnessStatus{{Name: edgesv1alpha1.HarnessClaude, Ready: true}}
+	if win.Spec.SSHPort != 2022 || win.Status.SSHHostKey != "ssh-ed25519 AAAAwin" || len(win.Status.Harnesses) != 1 {
+		t.Fatalf("writes through the views did not reach the object: %+v", win)
+	}
+}
+
 // TestClientAddrIgnoresForgedForwardedForHops pins the property the SSH audit
 // trail depends on: the trusted proxy in front of this handler APPENDS the peer
 // it saw to X-Forwarded-For, so only the last hop is trustworthy. Anything to
@@ -318,6 +330,51 @@ func TestSSHCredentialsOnAMac(t *testing.T) {
 	}
 	if other := sshcredentials.SecretName(edgesv1alpha1.LinuxServerGVR, "box", testUID("box")); other == name {
 		t.Fatalf("a Mac and a Linux server of one name share the SSH credentials Secret %q", name)
+	}
+}
+
+// TestSSHCredentialsOnWindows verifies WindowsServer keeps its own Secret
+// isolated from a LinuxServer or MacOSServer of the same name.
+func TestSSHCredentialsOnWindows(t *testing.T) {
+	hostKey := testHostKey(t)
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sshcredentials.Namespace}}
+	tenant := newFakeTenant(edgeObject(linuxServerResource, "LinuxServer", "box"), edgeObject(windowsServerResource, "WindowsServer", "box"), namespace)
+	s := testServer(tenant)
+	body := `{"username":"winuser","password":"pw","hostKey":"` + hostKey + `"}`
+	r := httptest.NewRequest(http.MethodPost, verbPath(windowsServerResource, "box", VerbSSHCredentials, ""), strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+testUser)
+	r.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, r)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("ssh-credentials on Windows = %d %s", rr.Code, rr.Body.String())
+	}
+
+	win := &edgesv1alpha1.WindowsServer{}
+	if err := tenant.Client.Get(t.Context(), client.ObjectKey{Name: "box"}, win); err != nil {
+		t.Fatal(err)
+	}
+	secret := &corev1.Secret{}
+	name := sshcredentials.SecretName(edgesv1alpha1.WindowsServerGVR, "box", testUID("box"))
+	if err := tenant.Client.Get(t.Context(), client.ObjectKey{Namespace: sshcredentials.Namespace, Name: name}, secret); err != nil {
+		t.Fatalf("no SSH credentials Secret: %v", err)
+	}
+	if owner := metav1.GetControllerOf(secret); owner == nil || owner.Kind != "WindowsServer" || owner.UID != testUID("box") {
+		t.Fatalf("the Secret is owned by %+v", secret.OwnerReferences)
+	}
+	sshcredentials.Derive(win.ServerStatus(), secret)
+	if err := tenant.Client.Status().Update(t.Context(), win); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := s.sshCredentialsFor(t.Context(), windowsServerResource, testCluster, "box", testUser, klog.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if creds.Username != "winuser" || creds.Password != "pw" || creds.HostKey != hostKey || creds.HostKeyPolicy != edgesv1alpha1.SSHHostKeyPolicyStrict {
+		t.Fatalf("an SSH session to Windows would use %+v", creds)
+	}
+	if other := sshcredentials.SecretName(edgesv1alpha1.LinuxServerGVR, "box", testUID("box")); other == name {
+		t.Fatalf("a Windows host and a Linux server of one name share the SSH credentials Secret %q", name)
 	}
 }
 

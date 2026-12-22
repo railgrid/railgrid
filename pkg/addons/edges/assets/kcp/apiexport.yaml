@@ -88,6 +88,11 @@ spec:
     storage:
       crd: {}
   - group: edges.railgrid.ai
+    name: windowsservers
+    schema: v261222-2a96badae.windowsservers.edges.railgrid.ai
+    storage:
+      crd: {}
+  - group: edges.railgrid.ai
     name: kubernetesclusters/k8s
     schema: v261204-2c9731f49.k8s.edges.railgrid.ai
     storage:
@@ -206,6 +211,51 @@ spec:
           name: edges
   - group: edges.railgrid.ai
     name: macosservers/agent-credential
+    schema: v261204-673e3c621.agent-credential.edges.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: edges.railgrid.ai
+          kind: EndpointSlice
+          name: edges
+  - group: edges.railgrid.ai
+    name: windowsservers/ssh
+    schema: v261204-2c9731f49.ssh.edges.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: edges.railgrid.ai
+          kind: EndpointSlice
+          name: edges
+  - group: edges.railgrid.ai
+    name: windowsservers/ssh-credentials
+    schema: v261204-2c9731f49.ssh-credentials.edges.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: edges.railgrid.ai
+          kind: EndpointSlice
+          name: edges
+  - group: edges.railgrid.ai
+    name: windowsservers/harness
+    schema: v261205-7f985ee35.harness.edges.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: edges.railgrid.ai
+          kind: EndpointSlice
+          name: edges
+  - group: edges.railgrid.ai
+    name: windowsservers/proxy
+    schema: v261204-673e3c621.proxy.edges.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: edges.railgrid.ai
+          kind: EndpointSlice
+          name: edges
+  - group: edges.railgrid.ai
+    name: windowsservers/agent-credential
     schema: v261204-673e3c621.agent-credential.edges.railgrid.ai
     storage:
       virtual:

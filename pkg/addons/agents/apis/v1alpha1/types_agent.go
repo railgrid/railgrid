@@ -433,11 +433,12 @@ type AgentHarnessRuntime struct {
 }
 
 // HarnessEdgeRef names the edge a harness runs on. A runner is a process on a
-// machine, so only a server can be one: a LinuxServer or a MacOSServer.
+// machine, so only a server can be one: a LinuxServer, a MacOSServer, or a
+// WindowsServer.
 type HarnessEdgeRef struct {
 	// Kind is the edge kind.
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=LinuxServer;MacOSServer
+	// +kubebuilder:validation:Enum=LinuxServer;MacOSServer;WindowsServer
 	Kind string `json:"kind"`
 	// Name is the edge's name in this workspace.
 	// +kubebuilder:validation:Required

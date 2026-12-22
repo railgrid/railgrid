@@ -86,9 +86,15 @@ func harnessServer(t *testing.T, agent *fakeAgent) *httptest.Server {
 	t.Helper()
 	agentServer := httptest.NewServer(agent)
 	t.Cleanup(agentServer.Close)
-	s := testServer(newFakeTenant(edgeObject(linuxServerResource, "LinuxServer", "box"), edgeObject(macOSServerResource, "MacOSServer", "mac"), edgeObject(kubernetesClusterResource, "KubernetesCluster", "prod")))
+	s := testServer(newFakeTenant(
+		edgeObject(linuxServerResource, "LinuxServer", "box"),
+		edgeObject(macOSServerResource, "MacOSServer", "mac"),
+		edgeObject(windowsServerResource, "WindowsServer", "win"),
+		edgeObject(kubernetesClusterResource, "KubernetesCluster", "prod"),
+	))
 	s.conns.StoreDialer(tunnel.EdgeConnKey(linuxServerResource, testCluster, "box", testUID("box")), agentDialer{addr: agentServer.Listener.Addr().String()})
 	s.conns.StoreDialer(tunnel.EdgeConnKey(macOSServerResource, testCluster, "mac", testUID("mac")), agentDialer{addr: agentServer.Listener.Addr().String()})
+	s.conns.StoreDialer(tunnel.EdgeConnKey(windowsServerResource, testCluster, "win", testUID("win")), agentDialer{addr: agentServer.Listener.Addr().String()})
 	server := httptest.NewServer(s.Handler())
 	t.Cleanup(server.Close)
 	return server
@@ -162,6 +168,27 @@ func TestHarnessVerbOnAMac(t *testing.T) {
 	}
 	if seen := agent.last(); seen == nil || seen.URL.Path != "/harness/claude/runner/v1/capabilities" {
 		t.Fatalf("the Mac's agent saw %v", seen)
+	}
+}
+
+// A Windows host's harness is reached the same way, on windowsservers.
+func TestHarnessVerbOnWindows(t *testing.T) {
+	agent := &fakeAgent{}
+	server := harnessServer(t, agent)
+
+	req, _ := http.NewRequest(http.MethodGet, server.URL+verbPath(windowsServerResource, "win", VerbHarness, "claude/runner/v1/capabilities"), nil)
+	req.Header.Set("Authorization", "Bearer "+testUser)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "runner/v1") {
+		t.Fatalf("capabilities through a Windows host's verb = %d %s", resp.StatusCode, body)
+	}
+	if seen := agent.last(); seen == nil || seen.URL.Path != "/harness/claude/runner/v1/capabilities" {
+		t.Fatalf("the Windows host's agent saw %v", seen)
 	}
 }
 

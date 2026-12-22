@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -51,7 +52,7 @@ func LoadEnvironmentConfig(path string, optional bool) (EnvironmentConfig, error
 	if err != nil {
 		return document.Environment, fmt.Errorf("open runner environment config: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || !TrustedFileOwner(info) {
+	if !info.Mode().IsRegular() || !trustedPathPermissions(path, info) {
 		return document.Environment, errors.New("runner environment config must be a trusted-owner regular file not writable by group or others")
 	}
 	f, err := os.Open(path)
@@ -60,7 +61,7 @@ func LoadEnvironmentConfig(path string, optional bool) (EnvironmentConfig, error
 	}
 	defer func() { _ = f.Close() }()
 	opened, err := f.Stat()
-	if err != nil || !os.SameFile(info, opened) || !opened.Mode().IsRegular() || opened.Mode().Perm()&0022 != 0 || !TrustedFileOwner(opened) {
+	if err != nil || !os.SameFile(info, opened) || !opened.Mode().IsRegular() || !trustedPathPermissions(path, opened) {
 		return document.Environment, errors.New("runner environment config changed while opening")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, (64<<10)+1))
@@ -95,7 +96,7 @@ func (e EnvironmentConfig) ValidateForWorktreeRoot(worktreeRoot string) error {
 			return errors.New("runner environment pathPrepend requires clean absolute paths")
 		}
 		info, err := os.Lstat(path)
-		if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || !TrustedFileOwner(info) {
+		if err != nil || !info.IsDir() || !trustedPathPermissions(path, info) {
 			return fmt.Errorf("runner environment pathPrepend %q must be a trusted-owner real directory not writable by group or others", path)
 		}
 		if worktreeRoot != "" {
@@ -129,7 +130,7 @@ func (e EnvironmentConfig) ValidateForWorktreeRoot(worktreeRoot string) error {
 
 func reservedEnvironmentKey(key string) bool {
 	switch key {
-	case "PATH", "HOME", "GOPATH", "GOBIN", "GOCACHE", "GOMODCACHE", "GOTMPDIR", "TMPDIR", "TMP", "TEMP", "NPM_CONFIG_CACHE", "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GOENV", "GOFLAGS", "GOROOT", "GOTOOLCHAIN", "NODE_OPTIONS", "NODE_PATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PERL5OPT", "RUBYOPT", "SHELLOPTS", "GOWORK", "GOEXPERIMENT", "GODEBUG", "CC", "CXX", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY":
+	case "PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "COMSPEC", "SYSTEMROOT", "WINDIR", "PATHEXT", "PSMODULEPATH", "GOPATH", "GOBIN", "GOCACHE", "GOMODCACHE", "GOTMPDIR", "TMPDIR", "TMP", "TEMP", "NPM_CONFIG_CACHE", "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GOENV", "GOFLAGS", "GOROOT", "GOTOOLCHAIN", "NODE_OPTIONS", "NODE_PATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PERL5OPT", "RUBYOPT", "SHELLOPTS", "GOWORK", "GOEXPERIMENT", "GODEBUG", "CC", "CXX", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY":
 		return true
 	}
 	for _, prefix := range []string{"NPM_CONFIG_", "CODEX_", "CLAUDE_", "ANTHROPIC_", "OPENAI_", "XDG_", "GIT_", "GH_", "GITHUB_", "RAILGRID_", "LD_", "DYLD_", "DISABLE_", "BASH_FUNC_", "CGO_", "JAVA_", "_JAVA_"} {
@@ -144,13 +145,21 @@ func reservedEnvironmentKey(key string) bool {
 // configured variables, and prepends tool paths without changing process env.
 func (e EnvironmentConfig) Apply(base []string) []string {
 	values := make(map[string]string, len(base)+len(e.Variables))
+	// On Windows, environment variable names are case-insensitive; fold any
+	// "Path" key into "PATH" so pathPrepend never leaves duplicate Path/PATH keys.
+	canon := func(k string) string {
+		if runtime.GOOS == "windows" && strings.EqualFold(k, "PATH") {
+			return "PATH"
+		}
+		return k
+	}
 	for _, item := range base {
 		if k, v, ok := strings.Cut(item, "="); ok {
-			values[k] = v
+			values[canon(k)] = v
 		}
 	}
 	for k, v := range e.Variables {
-		values[k] = v
+		values[canon(k)] = v
 	}
 	if len(e.PathPrepend) > 0 {
 		parts := append([]string(nil), e.PathPrepend...)

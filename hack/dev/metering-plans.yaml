@@ -146,6 +146,21 @@ spec:
 apiVersion: metering.contrib.kcp.io/v1alpha1
 kind: MeteringConfig
 metadata:
+  name: edges-windowsservers
+spec:
+  target:
+    group: edges.railgrid.ai
+    resource: windowsservers
+  meters:
+  - name: edges
+    type: Gauge
+    quantity: "1"
+  account:
+    resolve: Membership
+---
+apiVersion: metering.contrib.kcp.io/v1alpha1
+kind: MeteringConfig
+metadata:
   name: repositories
 spec:
   target:

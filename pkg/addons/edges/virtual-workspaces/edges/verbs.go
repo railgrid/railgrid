@@ -47,6 +47,7 @@ const (
 	kubernetesClusterResource = "kubernetesclusters"
 	linuxServerResource       = "linuxservers"
 	macOSServerResource       = "macosservers"
+	windowsServerResource     = "windowsservers"
 )
 
 // The verbs the add-on serves. Each is also a "<resource>/<verb>" entry of the
@@ -81,10 +82,10 @@ const ResourceMCP = "mcp"
 // here. A pair that is not in it is a 404 before any gate runs, so a verb
 // nobody serves cannot be used to probe whether an object exists.
 //
-// ssh and ssh-credentials are on the servers alone, linuxservers and
-// macosservers: everything that says how to reach a machine over SSH is part
-// of a server. So is harness: a coding harness runs on a machine. A Mac has
-// no k8s.
+// ssh and ssh-credentials are on the servers alone, linuxservers,
+// macosservers and windowsservers: everything that says how to reach a
+// machine over SSH is part of a server. So is harness: a coding harness runs
+// on a machine. A Mac or Windows host has no k8s.
 //
 // There is no "ticket" verb. A browser cannot set Authorization on a WebSocket
 // upgrade, so it presents the bearer as the Kubernetes subprotocol
@@ -94,6 +95,7 @@ var served = map[string]map[string]bool{
 	kubernetesClusterResource: {VerbK8s: true, VerbProxy: true, VerbAgentCredential: true},
 	linuxServerResource:       {VerbK8s: true, VerbSSH: true, VerbSSHCredentials: true, VerbProxy: true, VerbAgentCredential: true, VerbHarness: true},
 	macOSServerResource:       {VerbSSH: true, VerbSSHCredentials: true, VerbProxy: true, VerbAgentCredential: true, VerbHarness: true},
+	windowsServerResource:     {VerbSSH: true, VerbSSHCredentials: true, VerbProxy: true, VerbAgentCredential: true, VerbHarness: true},
 }
 
 // servedResources is the closed table of the workspace resources kcp forwards
@@ -151,7 +153,7 @@ func VerbPath(cluster, resource, name, verb string) string {
 // KubernetesCluster over "k8s", a server over "ssh".
 func StatusPath(resource, cluster, name string) string {
 	verb := VerbK8s
-	if resource == linuxServerResource || resource == macOSServerResource {
+	if resource == linuxServerResource || resource == macOSServerResource || resource == windowsServerResource {
 		verb = VerbSSH
 	}
 	return VerbPath(cluster, resource, name, verb)

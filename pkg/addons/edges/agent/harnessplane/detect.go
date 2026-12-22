@@ -203,7 +203,7 @@ func candidatesInStateRoot(name string, account RunAsAccount, stateRoot string) 
 			}
 			for _, dir := range harness.WellKnownBinDirs {
 				if after, ok := strings.CutPrefix(dir, "~/"); ok {
-					out = append(out, filepath.Join(home, after, bin))
+					out = append(out, harness.ResolveCandidatesInDir(filepath.Join(home, filepath.FromSlash(after)), bin)...)
 				}
 			}
 		}
@@ -216,22 +216,17 @@ func candidatesInStateRoot(name string, account RunAsAccount, stateRoot string) 
 		for _, dir := range harness.WellKnownBinDirs {
 			if after, ok := strings.CutPrefix(dir, "~/"); ok {
 				if agentHome != "" {
-					out = append(out, filepath.Join(agentHome, after, bin))
+					out = append(out, harness.ResolveCandidatesInDir(filepath.Join(agentHome, filepath.FromSlash(after)), bin)...)
 				}
 				continue
 			}
-			out = append(out, filepath.Join(dir, bin))
+			out = append(out, harness.ResolveCandidatesInDir(dir, bin)...)
 		}
 	}
 	return out
 }
 
-// executable reports whether path is a regular file with an execute bit. A
-// directory or a non-executable file of the right name is not a harness.
+// executable reports whether path is a regular executable file for this host.
 func executable(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
-		return false
-	}
-	return info.Mode().Perm()&0o111 != 0
+	return harness.IsExecutableFile(path)
 }

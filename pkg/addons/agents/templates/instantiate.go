@@ -135,10 +135,10 @@ func Instantiate(t Template, in Inputs) (*Result, error) {
 		case SlotEdge:
 			kind, edge, ok := strings.Cut(v, "/")
 			if !ok || kind == "" || edge == "" {
-				return nil, inputErr("wiring %q must be \"LinuxServer/<name>\" or \"MacOSServer/<name>\", got %q", w.Key, v)
+				return nil, inputErr("wiring %q must be \"LinuxServer/<name>\", \"MacOSServer/<name>\", or \"WindowsServer/<name>\", got %q", w.Key, v)
 			}
-			if kind != "LinuxServer" && kind != "MacOSServer" {
-				return nil, inputErr("wiring %q names edge kind %q; a harness runs on a LinuxServer or a MacOSServer", w.Key, kind)
+			if kind != "LinuxServer" && kind != "MacOSServer" && kind != "WindowsServer" {
+				return nil, inputErr("wiring %q names edge kind %q; a harness runs on a LinuxServer, a MacOSServer, or a WindowsServer", w.Key, kind)
 			}
 			harness(&spec).EdgeRef = agentsv1alpha1.HarnessEdgeRef{Kind: kind, Name: edge}
 		case SlotHarnessModel:

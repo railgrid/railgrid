@@ -124,12 +124,16 @@ func (r *Reconciler) reconcile(ctx context.Context, c client.Client, name string
 // legacySecretName is where the ssh-credentials verb used to keep a server's
 // SSH credentials, before the Secret was named after the server's UID and
 // owned by it: "<name>-ssh-credentials", "<name>-macos-ssh-credentials" for
-// a Mac.
+// a Mac, and empty for newer server kinds that never had a legacy Secret.
 func legacySecretName(resource, name string) string {
-	if resource == edgesv1alpha1.MacOSServerResource {
+	switch resource {
+	case edgesv1alpha1.LinuxServerResource:
+		return name + "-ssh-credentials"
+	case edgesv1alpha1.MacOSServerResource:
 		return name + "-macos-ssh-credentials"
+	default:
+		return ""
 	}
-	return name + "-ssh-credentials"
 }
 
 // deleteLegacySecret deletes the server's Secret of the old name, if the
@@ -137,8 +141,12 @@ func legacySecretName(resource, name string) string {
 // It holds a password or a private key and nothing points at it any more:
 // nothing owns it, so nothing else would ever remove it.
 func (r *Reconciler) deleteLegacySecret(ctx context.Context, c client.Client, name string) error {
+	secretName := legacySecretName(r.kind.GVR.Resource, name)
+	if secretName == "" {
+		return nil
+	}
 	legacy := &corev1.Secret{}
-	err := c.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: legacySecretName(r.kind.GVR.Resource, name)}, legacy)
+	err := c.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: secretName}, legacy)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}

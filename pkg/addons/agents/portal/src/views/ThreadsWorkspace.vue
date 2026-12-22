@@ -2687,6 +2687,7 @@ function openLocalCodeTab(): void {
 
 function edgeKindPathSegment(kind: string): string {
   if (kind === 'MacOSServer') return 'mac'
+  if (kind === 'WindowsServer') return 'windows'
   if (kind === 'KubernetesCluster') return 'kubernetes'
   return 'server'
 }

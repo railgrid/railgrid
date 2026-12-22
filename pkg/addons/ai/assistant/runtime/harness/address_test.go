@@ -38,4 +38,8 @@ func TestAddressNamesAMacsKind(t *testing.T) {
 	if got := address(mac); got != "c1/MacOSServer/box/claude/r1" {
 		t.Fatalf("a Mac's address = %q", got)
 	}
+	win := client.EdgeRef{Cluster: "c1", Kind: client.KindWindowsServer, Edge: "box", Harness: "claude", RunnerID: "r1"}
+	if got := address(win); got != "c1/WindowsServer/box/claude/r1" {
+		t.Fatalf("a Windows host's address = %q", got)
+	}
 }

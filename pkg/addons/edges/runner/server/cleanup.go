@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -145,7 +146,11 @@ func runRepositoryHook(parent context.Context, workdir, base string, kind hookKi
 	}
 	defer func() { _ = log.Close() }()
 	cmd.Stdout, cmd.Stderr = log, log
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("repository %s failed; inspect .railgrid-%s.log in the retained worktree", hookName, hookName)
+	}
+	defer trackCleanupProcess(cmd)()
+	if err := cmd.Wait(); err != nil {
 		return fmt.Errorf("repository %s failed; inspect .railgrid-%s.log in the retained worktree", hookName, hookName)
 	}
 	return nil
@@ -155,7 +160,11 @@ func runRepositoryHook(parent context.Context, workdir, base string, kind hookKi
 // variables. Repository code receives a target path, never executable task files.
 func cleanupEnvironment(workdir string) []string {
 	env := []string{"LANG=C.UTF-8", "RAILGRID_CLEANUP_ROOT=" + workdir, "RAILGRID_PREPARE_ROOT=" + workdir}
-	for _, key := range []string{"PATH", "HOME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "XDG_RUNTIME_DIR"} {
+	keys := []string{"PATH", "HOME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "XDG_RUNTIME_DIR"}
+	if runtime.GOOS == "windows" {
+		keys = []string{"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "DOCKER_HOST", "DOCKER_CONTEXT"}
+	}
+	for _, key := range keys {
 		if value, ok := os.LookupEnv(key); ok {
 			env = append(env, key+"="+value)
 		}

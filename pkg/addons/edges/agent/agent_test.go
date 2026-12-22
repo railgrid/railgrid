@@ -71,13 +71,20 @@ func TestOptions(t *testing.T) {
 		t.Error("no credential: accepted")
 	}
 
-	// A Mac is a server like a Linux one: sshd (Remote Login) on 22.
+	// A Mac and a Windows host are servers like a Linux one: sshd on 22.
 	mac := Options{
 		Credential: encoded(t, agentapi.Credential{Token: "t", HubURL: "https://kcp.example", ClusterID: "c1", Resource: agentapi.ResourceMacOSServers, Name: "mac"}),
 		StateDir:   t.TempDir(),
 	}
 	if credential, err := mac.complete(); err != nil || credential.Resource != agentapi.ResourceMacOSServers || mac.SSHPort != 22 {
 		t.Fatalf("a Mac's credential completed as %+v, %+v: %v", credential, mac, err)
+	}
+	win := Options{
+		Credential: encoded(t, agentapi.Credential{Token: "t", HubURL: "https://kcp.example", ClusterID: "c1", Resource: agentapi.ResourceWindowsServers, Name: "win"}),
+		StateDir:   t.TempDir(),
+	}
+	if credential, err := win.complete(); err != nil || credential.Resource != agentapi.ResourceWindowsServers || win.SSHPort != 22 {
+		t.Fatalf("a Windows credential completed as %+v, %+v: %v", credential, win, err)
 	}
 }
 
@@ -96,6 +103,7 @@ func TestOffersSSH(t *testing.T) {
 	}{
 		{agentapi.ResourceLinuxServers, true},
 		{agentapi.ResourceMacOSServers, false},
+		{agentapi.ResourceWindowsServers, false},
 		{agentapi.ResourceKubernetesClusters, false},
 	} {
 		a := &agent{opts: Options{SSHPort: port}, log: klog.Background()}
@@ -123,10 +131,29 @@ func TestHostLabels(t *testing.T) {
 		if labels != nil {
 			t.Fatalf("an agent on %s reports a Mac's labels %v", runtime.GOOS, labels)
 		}
-		return
-	}
-	if labels["kubernetes.io/os"] != "darwin" || labels["kubernetes.io/arch"] != runtime.GOARCH {
+	} else if labels["kubernetes.io/os"] != "darwin" || labels["kubernetes.io/arch"] != runtime.GOARCH {
 		t.Fatalf("a Mac's labels = %v", labels)
+	}
+
+	winLabels := hostLabels(agentapi.ResourceWindowsServers)
+	if runtime.GOOS != "windows" {
+		if winLabels != nil {
+			t.Fatalf("an agent on %s reports a Windows host's labels %v", runtime.GOOS, winLabels)
+		}
+	} else if winLabels["kubernetes.io/os"] != "windows" || winLabels["kubernetes.io/arch"] != runtime.GOARCH {
+		t.Fatalf("a Windows host's labels = %v", winLabels)
+	}
+}
+
+func TestNormalizeWindowsSSHUsername(t *testing.T) {
+	if got := normalizeWindowsSSHUsername(`WINBOX\alice`, "winbox"); got != "alice" {
+		t.Fatalf("local machine prefix not stripped: %q", got)
+	}
+	if got := normalizeWindowsSSHUsername(`CORP\alice`, "winbox"); got != `CORP\alice` {
+		t.Fatalf("AD domain prefix altered: %q", got)
+	}
+	if got := normalizeWindowsSSHUsername("alice", "winbox"); got != "alice" {
+		t.Fatalf("plain username altered: %q", got)
 	}
 }
 

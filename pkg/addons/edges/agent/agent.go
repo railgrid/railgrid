@@ -145,7 +145,7 @@ func Run(ctx context.Context, opts Options) error {
 			return fmt.Errorf("the cluster this agent serves: %w", err)
 		}
 		a.handler = handler
-	case agentapi.ResourceLinuxServers, agentapi.ResourceMacOSServers:
+	case agentapi.ResourceLinuxServers, agentapi.ResourceMacOSServers, agentapi.ResourceWindowsServers:
 		var source runners
 		if a.harness = a.startHarness(ctx); a.harness != nil {
 			source = a.harness

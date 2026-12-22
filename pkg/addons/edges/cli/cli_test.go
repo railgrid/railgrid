@@ -26,10 +26,12 @@ import (
 // workspace; one that names no server kind is refused.
 func TestServerNamedQualified(t *testing.T) {
 	for ref, want := range map[string]string{
-		"mac/mini":    agentapi.ResourceMacOSServers,
-		"macos/mini":  agentapi.ResourceMacOSServers,
-		"linux/mini":  agentapi.ResourceLinuxServers,
-		"server/mini": agentapi.ResourceLinuxServers,
+		"mac/mini":     agentapi.ResourceMacOSServers,
+		"macos/mini":   agentapi.ResourceMacOSServers,
+		"win/mini":     agentapi.ResourceWindowsServers,
+		"windows/mini": agentapi.ResourceWindowsServers,
+		"linux/mini":   agentapi.ResourceLinuxServers,
+		"server/mini":  agentapi.ResourceLinuxServers,
 	} {
 		k, name, err := serverNamed(t.Context(), nil, ref)
 		if err != nil || k.resource != want || name != "mini" {
@@ -41,5 +43,8 @@ func TestServerNamedQualified(t *testing.T) {
 	}
 	if got := verbPath(mac, "mini", "ssh"); got != "apis/edges.railgrid.ai/v1alpha1/macosservers/mini/ssh" {
 		t.Errorf("a Mac's ssh verb is at %s", got)
+	}
+	if got := verbPath(win, "winbox", "ssh"); got != "apis/edges.railgrid.ai/v1alpha1/windowsservers/winbox/ssh" {
+		t.Errorf("a Windows host's ssh verb is at %s", got)
 	}
 }

@@ -19,8 +19,8 @@ limitations under the License.
 // point kubectl into.
 //
 // Like the add-on's pages in the console, it has no API of its own to call:
-// it reads the workspace's KubernetesCluster, LinuxServer and MacOSServer
-// objects in kcp,
+// it reads the workspace's KubernetesCluster, LinuxServer, MacOSServer and
+// WindowsServer objects in kcp,
 // and reaches an edge through the verbs on them, as the signed-in user.
 package cli
 
@@ -65,14 +65,15 @@ var (
 	kubernetes = kind{resource: agentapi.ResourceKubernetesClusters, label: "Kubernetes", qualifiers: []string{"kubernetes"}}
 	server     = kind{resource: agentapi.ResourceLinuxServers, label: "Linux", qualifiers: []string{"linux", "server"}}
 	mac        = kind{resource: agentapi.ResourceMacOSServers, label: "macOS", qualifiers: []string{"mac", "macos"}}
-	kinds      = []kind{kubernetes, server, mac}
+	win        = kind{resource: agentapi.ResourceWindowsServers, label: "Windows", qualifiers: []string{"win", "windows"}}
+	kinds      = []kind{kubernetes, server, mac, win}
 	// servers are the kinds a shell can be opened on.
-	servers = []kind{server, mac}
+	servers = []kind{server, mac, win}
 )
 
 // serverNamed is the server ref names: "<name>", or "<qualifier>/<name>"
-// (linux/build-1, mac/mini). A name alone is the one server of that name; a
-// Linux server and a Mac of one name need the qualifier.
+// (linux/build-1, mac/mini, win/build-win). A name alone is the one server of
+// that name; multiple server kinds of one name need the qualifier.
 func serverNamed(ctx context.Context, ws *railgridcli.Workspace, ref string) (kind, string, error) {
 	if qualifier, name, ok := strings.Cut(ref, "/"); ok {
 		for _, k := range servers {
@@ -80,7 +81,7 @@ func serverNamed(ctx context.Context, ws *railgridcli.Workspace, ref string) (ki
 				return k, name, nil
 			}
 		}
-		return kind{}, "", fmt.Errorf("%q: say linux/<name> or mac/<name>", ref)
+		return kind{}, "", fmt.Errorf("%q: say linux/<name>, mac/<name>, or win/<name>", ref)
 	}
 	config, err := ws.Config()
 	if err != nil {
@@ -108,7 +109,11 @@ func serverNamed(ctx context.Context, ws *railgridcli.Workspace, ref string) (ki
 	case 1:
 		return found[0], ref, nil
 	}
-	return kind{}, "", fmt.Errorf("a Linux server and a Mac are both called %q: say linux/%s or mac/%s", ref, ref, ref)
+	qualified := make([]string, 0, len(found))
+	for _, k := range found {
+		qualified = append(qualified, k.qualifiers[0]+"/"+ref)
+	}
+	return kind{}, "", fmt.Errorf("multiple server edges are called %q: say %s", ref, strings.Join(qualified, " or "))
 }
 
 // edge is an edge of the workspace, as the commands show it.

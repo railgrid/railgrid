@@ -59,6 +59,7 @@ var (
 	KubernetesClusters = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "kubernetesclusters"}
 	LinuxServers       = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "linuxservers"}
 	MacOSServers       = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "macosservers"}
+	WindowsServers     = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "windowsservers"}
 )
 
 // UseKubernetesClusters is the Use that reads the workspace's Kubernetes

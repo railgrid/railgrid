@@ -126,7 +126,7 @@ func resolveEdgeFolderWorkspace(ctx context.Context, ws client.Reader, edgeRef a
 	if kind == "" {
 		kind = "LinuxServer"
 	}
-	if kind != "LinuxServer" && kind != "MacOSServer" {
+	if kind != "LinuxServer" && kind != "MacOSServer" && kind != "WindowsServer" {
 		return nil, "", fmt.Errorf("edge kind %q does not support local folder workspaces", kind)
 	}
 	obj := &unstructured.Unstructured{}

@@ -215,8 +215,11 @@ func (s *Server) mayAccessAgentEdge(w http.ResponseWriter, r *http.Request, c *c
 		return false
 	}
 	resource := "linuxservers"
-	if agent.Spec.Runtime.Harness.EdgeRef.Kind == "MacOSServer" {
+	switch agent.Spec.Runtime.Harness.EdgeRef.Kind {
+	case "MacOSServer":
 		resource = "macosservers"
+	case "WindowsServer":
+		resource = "windowsservers"
 	}
 	allowed, err := s.opts.Reviewer.Allowed(r.Context(), c.Cluster, who, authorizationv1.ResourceAttributes{
 		Group:    edgesv1alpha1.GroupName,

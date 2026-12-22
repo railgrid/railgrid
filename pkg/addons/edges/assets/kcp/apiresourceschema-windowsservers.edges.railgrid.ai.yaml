@@ -1,0 +1,601 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261222-2a96badae.windowsservers.edges.railgrid.ai
+spec:
+  group: edges.railgrid.ai
+  names:
+    kind: WindowsServer
+    listKind: WindowsServerList
+    plural: windowsservers
+    shortNames:
+    - win
+    singular: windowsserver
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.connected
+      name: Connected
+      type: boolean
+    - jsonPath: .status.lastHeartbeatTime
+      name: Last Heartbeat
+      type: date
+    - jsonPath: .spec.harness.mode
+      name: Harness
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    - jsonPath: .status.agentVersion
+      name: Agent Version
+      priority: 1
+      type: string
+    name: v1alpha1
+    schema:
+      description: "WindowsServer is a Windows 11+ or Windows Server host, reached
+        through the\nreverse tunnel its agent holds open: for each coding harness
+        the machine\noffers, its runner,\n\n\t/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/windowsservers/{name}/harness/{harness}/...\n\nand,
+        when OpenSSH Server is running, a shell over SSH:\n\n\t/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/windowsservers/{name}/ssh"
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: |-
+            WindowsServerSpec defines the desired state of a WindowsServer. A Windows
+            host is reached and configured like a Linux server, field for field.
+          properties:
+            folderSets:
+              description: FolderSets defines named multi-folder presets referencing
+                spec.folders.
+              items:
+                description: |-
+                  EdgeFolderSetSpec defines a named multi-folder preset (one primary cwd plus
+                  optional sibling folders) on a server edge.
+                properties:
+                  additionalFolderIds:
+                    description: AdditionalFolderIDs lists optional sibling folders
+                      attached to the session.
+                    items:
+                      maxLength: 63
+                      type: string
+                    maxItems: 8
+                    type: array
+                  displayName:
+                    description: DisplayName is an optional human-friendly label shown
+                      in the console.
+                    maxLength: 128
+                    type: string
+                  id:
+                    description: ID is the stable identifier for this folder set.
+                    maxLength: 63
+                    minLength: 1
+                    pattern: ^[a-z0-9][a-z0-9._-]{0,62}$
+                    type: string
+                  primaryFolderId:
+                    description: PrimaryFolderID names the folder used as the harness
+                      working directory.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                required:
+                - id
+                - primaryFolderId
+                type: object
+              maxItems: 16
+              type: array
+              x-kubernetes-list-map-keys:
+              - id
+              x-kubernetes-list-type: map
+            folders:
+              description: |-
+                Folders enrolls local directories or git repositories on this machine for
+                ACP harness threads. System and sensitive credential directories are rejected.
+              items:
+                description: |-
+                  EdgeFolderSpec enrolls a local host folder or git repository on a server edge
+                  for ACP harness sessions. System and sensitive credential directories are rejected.
+                properties:
+                  allowDirect:
+                    description: |-
+                      AllowDirect permits threads to edit this folder in place without creating
+                      a git worktree.
+                    type: boolean
+                  defaultMode:
+                    default: worktree
+                    description: |-
+                      DefaultMode is the checkout mode when a thread does not specify one.
+                      Defaults to worktree.
+                    enum:
+                    - worktree
+                    - direct
+                    type: string
+                  description:
+                    description: Description is an optional short summary shown in
+                      the folder picker and prompt.
+                    maxLength: 512
+                    type: string
+                  displayName:
+                    description: DisplayName is an optional human-friendly label shown
+                      in the console.
+                    maxLength: 128
+                    type: string
+                  id:
+                    description: ID is the stable identifier for this folder (used
+                      in folder sets and thread bindings).
+                    maxLength: 63
+                    minLength: 1
+                    pattern: ^[a-z0-9][a-z0-9._-]{0,62}$
+                    type: string
+                  path:
+                    description: Path is the absolute directory path on the edge host.
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                required:
+                - id
+                - path
+                type: object
+              maxItems: 32
+              type: array
+              x-kubernetes-list-map-keys:
+              - id
+              x-kubernetes-list-type: map
+            harness:
+              description: |-
+                Harness decides which coding harnesses this Windows host offers, each as
+                a runner reached through the harness verb. Unset means the default,
+                which is "auto": every harness installed for the account the agent
+                runs as. Set mode "none" to turn the Windows host into a plain edge again;
+                the agent applies the change without a restart.
+              properties:
+                allowedTools:
+                  description: |-
+                    AllowedTools are harness tool patterns pre-approved on this machine, e.g.
+                    "Bash(git *)". They matter under acceptEdits, where a shell command is
+                    otherwise denied outright, and they are how a machine owner opens a
+                    specific door rather than all of them.
+                  items:
+                    type: string
+                  maxItems: 64
+                  type: array
+                enabled:
+                  description: |-
+                    Enabled names the harnesses to offer. It is required with mode
+                    "explicit" and rejected otherwise, so intent is never ambiguous: a list
+                    that is silently ignored under "auto" would be the worst outcome.
+                  items:
+                    enum:
+                    - claude
+                    - codex
+                    - antigravity
+                    type: string
+                  maxItems: 8
+                  type: array
+                hostAuthHarnesses:
+                  description: |-
+                    HostAuthHarnesses lists harnesses on this machine that are allowed to use
+                    a host-cached login inside the runner's isolated home instead of a
+                    per-launch caller credential. Empty (default) forbids host auth everywhere.
+                  items:
+                    enum:
+                    - claude
+                    - codex
+                    - antigravity
+                    type: string
+                  maxItems: 4
+                  type: array
+                mode:
+                  default: auto
+                  description: Mode decides which harnesses this machine offers. Defaults
+                    to auto.
+                  enum:
+                  - auto
+                  - none
+                  - explicit
+                  type: string
+                permissionMode:
+                  default: acceptEdits
+                  description: |-
+                    PermissionMode is the most a harness on this machine may do without
+                    asking. Defaults to acceptEdits.
+
+                    It lives on the EDGE because the blast radius is the machine's: whoever
+                    connected the machine owns what a turn can reach, and a caller asking
+                    for more cannot grant themselves more. A caller may ask for less.
+                  enum:
+                  - acceptEdits
+                  - bypassPermissions
+                  type: string
+              type: object
+            sshCredentialsRef:
+              description: SSHCredentialsRef references a Secret with admin-configured
+                SSH credentials.
+              properties:
+                name:
+                  description: name is unique within a namespace to reference a secret
+                    resource.
+                  type: string
+                namespace:
+                  description: namespace defines the space within which the secret
+                    name must be unique.
+                  type: string
+              type: object
+              x-kubernetes-map-type: atomic
+            sshHostKey:
+              description: |-
+                SSHHostKey pins the sshd host public key (authorized_keys format, e.g.
+                "ssh-ed25519 AAAA...") SSH sessions are verified against. When
+                set it takes precedence over the agent-reported status.sshHostKey, which
+                a compromised agent could otherwise assert.
+              type: string
+            sshHostKeyPolicy:
+              default: strict
+              description: |-
+                SSHHostKeyPolicy controls what happens when no host key is known (neither
+                spec.sshHostKey nor status.sshHostKey is set): "strict" refuses the SSH
+                session; "tofu" trusts the key presented on the first session, records it
+                in status.sshHostKey and enforces it from then on. A known key is always
+                enforced regardless of the policy.
+              enum:
+              - strict
+              - tofu
+              type: string
+            sshKeySecretRef:
+              description: 'SSHKeySecretRef references a Secret containing the SSH
+                private key (key: id_rsa).'
+              properties:
+                name:
+                  description: name is unique within a namespace to reference a secret
+                    resource.
+                  type: string
+                namespace:
+                  description: namespace defines the space within which the secret
+                    name must be unique.
+                  type: string
+              type: object
+              x-kubernetes-map-type: atomic
+            sshPort:
+              default: 22
+              description: 'SSHPort is the port the Windows OpenSSH Server (sshd)
+                listens on (default: 22).'
+              type: integer
+            sshUserMapping:
+              default: inherited
+              description: SSHUserMapping controls how the SSH username is determined
+                for callers.
+              enum:
+              - inherited
+              - provided
+              - identity
+              type: string
+          type: object
+        status:
+          description: WindowsServerStatus defines the observed state of a WindowsServer.
+          properties:
+            URL:
+              description: URL is the path, relative to kcp, this edge is reached
+                at.
+              type: string
+            agentVersion:
+              description: AgentVersion is the version of the railgrid binary on the
+                agent.
+              type: string
+            conditions:
+              description: Conditions represent the latest observations of state.
+              items:
+                description: Condition contains details for one aspect of the current
+                  state of this API Resource.
+                properties:
+                  lastTransitionTime:
+                    description: |-
+                      lastTransitionTime is the last time the condition transitioned from one status to another.
+                      This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                    format: date-time
+                    type: string
+                  message:
+                    description: |-
+                      message is a human readable message indicating details about the transition.
+                      This may be an empty string.
+                    maxLength: 32768
+                    type: string
+                  observedGeneration:
+                    description: |-
+                      observedGeneration represents the .metadata.generation that the condition was set based upon.
+                      For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                      with respect to the current state of the instance.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  reason:
+                    description: |-
+                      reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                      Producers of specific condition types may define expected values and meanings for this field,
+                      and whether the values are considered a guaranteed API.
+                      The value should be a CamelCase string.
+                      This field may not be empty.
+                    maxLength: 1024
+                    minLength: 1
+                    pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                    type: string
+                  status:
+                    description: status of the condition, one of True, False, Unknown.
+                    enum:
+                    - "True"
+                    - "False"
+                    - Unknown
+                    type: string
+                  type:
+                    description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                    maxLength: 316
+                    pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                    type: string
+                required:
+                - lastTransitionTime
+                - message
+                - reason
+                - status
+                - type
+                type: object
+              type: array
+            connected:
+              description: Connected indicates whether the agent currently has an
+                active tunnel.
+              type: boolean
+            folders:
+              description: Folders reports host-side validation and git metadata for
+                each entry in spec.folders.
+              items:
+                description: |-
+                  EdgeFolderStatus reports the edge agent's validation and git inspection
+                  result for one enrolled folder.
+                properties:
+                  allowDirect:
+                    description: AllowDirect mirrors whether direct in-place mode
+                      is allowed for this folder.
+                    type: boolean
+                  currentBranch:
+                    description: CurrentBranch is the checked-out branch name (or
+                      short SHA if detached) when known.
+                    maxLength: 255
+                    type: string
+                  defaultBranch:
+                    description: DefaultBranch is the repository's default branch
+                      (e.g. "main") when known.
+                    maxLength: 255
+                    type: string
+                  defaultMode:
+                    description: DefaultMode is the effective default mode ("worktree"
+                      or "direct").
+                    enum:
+                    - ""
+                    - worktree
+                    - direct
+                    type: string
+                  id:
+                    description: ID matches EdgeFolderSpec.ID.
+                    type: string
+                  isGitRepo:
+                    description: IsGitRepo reports whether the folder is inside a
+                      git working tree.
+                    type: boolean
+                  path:
+                    description: Path is the resolved canonical path when admitted,
+                      or the requested path otherwise.
+                    maxLength: 1024
+                    type: string
+                  ready:
+                    description: |-
+                      Ready is true when the folder passed host ceiling validation and is
+                      usable by the harness runners.
+                    type: boolean
+                  reason:
+                    description: Reason explains why Ready is false.
+                    maxLength: 1024
+                    type: string
+                required:
+                - id
+                - ready
+                type: object
+              maxItems: 32
+              type: array
+              x-kubernetes-list-map-keys:
+              - id
+              x-kubernetes-list-type: map
+            harnesses:
+              description: |-
+                Harnesses are the coding harnesses this Windows host's agent knows about,
+                reported by the agent: every one, whether or not it is installed or
+                enabled, so that "installed but switched off" and "asked for but not
+                installed" are both answers. The HarnessReady condition sums them up.
+              items:
+                description: |-
+                  HarnessStatus is one coding harness as the agent on the machine sees it.
+
+                  Detected and Enabled are separate facts on purpose: Detected says the
+                  executable is installed; Enabled says spec.harness asks for it. A harness
+                  that is detected but not enabled is the opt-out working; one that is enabled
+                  but not detected is a machine that needs the binary installed, and saying so
+                  is more useful than dropping it from the list.
+                properties:
+                  detected:
+                    description: Detected reports whether the executable was found
+                      on the machine.
+                    type: boolean
+                  enabled:
+                    description: Enabled reports whether spec.harness asks for this
+                      harness.
+                    type: boolean
+                  hostAuth:
+                    description: |-
+                      HostAuth reports whether host-managed auth is enabled and signed in on
+                      this runner: "", "disabled", "login_required", or "ready".
+                    enum:
+                    - ""
+                    - disabled
+                    - login_required
+                    - ready
+                    type: string
+                  models:
+                    description: Models lists the model families advertised by the
+                      harness runner.
+                    items:
+                      description: HarnessModel describes one model family supported
+                        by a harness on an edge.
+                      properties:
+                        defaultReasoningEffort:
+                          description: DefaultReasoningEffort is what the harness
+                            uses when no effort is sent.
+                          maxLength: 32
+                          type: string
+                        displayName:
+                          description: DisplayName is a human-readable label for the
+                            model.
+                          maxLength: 128
+                          type: string
+                        id:
+                          description: |-
+                            ID is the canonical base model id used in Model.spec.model (e.g.
+                            "gemini-4-hydrogen", "gpt-5.4", "opus").
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        reasoningEfforts:
+                          description: |-
+                            ReasoningEfforts lists the thinking/effort levels this model accepts
+                            (e.g. ["low", "medium", "high", "xhigh"]).
+                          items:
+                            maxLength: 32
+                            type: string
+                          maxItems: 16
+                          type: array
+                      required:
+                      - id
+                      type: object
+                    maxItems: 64
+                    type: array
+                  name:
+                    description: 'Name is the harness: "claude", "codex", or "antigravity".'
+                    type: string
+                  ready:
+                    description: |-
+                      Ready reports whether the supervised runner answers runner/v1 with this
+                      harness ready. False while it is starting, and false for a harness that
+                      is not enabled.
+                    type: boolean
+                  reasons:
+                    description: Reasons say why Ready is false.
+                    items:
+                      type: string
+                    maxItems: 16
+                    type: array
+                  version:
+                    description: Version is the harness executable's version, when
+                      known.
+                    maxLength: 64
+                    type: string
+                required:
+                - detected
+                - enabled
+                - name
+                - ready
+                type: object
+              maxItems: 8
+              type: array
+              x-kubernetes-list-map-keys:
+              - name
+              x-kubernetes-list-type: map
+            hostname:
+              description: Hostname is the hostname reported by the connected agent.
+              type: string
+            labels:
+              additionalProperties:
+                type: string
+              description: Labels are propagated from the agent.
+              type: object
+            lastHeartbeatTime:
+              description: |-
+                LastHeartbeatTime is when the agent's tunnel was last known alive: the
+                lifecycle reconciler copies the tunnel registry Lease's renewTime
+                here while the edge is connected (the agent's own heartbeat also stamps
+                it when it can reach the API).
+              format: date-time
+              type: string
+            phase:
+              description: Phase describes the current lifecycle phase.
+              type: string
+            sshCredentials:
+              description: SSHCredentials holds the SSH auth credentials, set by the
+                agent.
+              properties:
+                passwordSecretRef:
+                  description: 'PasswordSecretRef references a Secret containing the
+                    SSH password (key: "password").'
+                  properties:
+                    name:
+                      description: name is unique within a namespace to reference
+                        a secret resource.
+                      type: string
+                    namespace:
+                      description: namespace defines the space within which the secret
+                        name must be unique.
+                      type: string
+                  type: object
+                  x-kubernetes-map-type: atomic
+                privateKeySecretRef:
+                  description: 'PrivateKeySecretRef references a Secret containing
+                    the SSH private key (key: "privateKey").'
+                  properties:
+                    name:
+                      description: name is unique within a namespace to reference
+                        a secret resource.
+                      type: string
+                    namespace:
+                      description: namespace defines the space within which the secret
+                        name must be unique.
+                      type: string
+                  type: object
+                  x-kubernetes-map-type: atomic
+                username:
+                  description: Username is the SSH username to authenticate as.
+                  type: string
+              required:
+              - username
+              type: object
+            sshHostKey:
+              description: |-
+                SSHHostKey is the SSH host public key reported by the agent (authorized_keys
+                format). Recorded once, on the first report (or on the first "tofu"
+                session), and never replaced automatically: a differing later report sets
+                the SSHHostKeyChanged condition instead. Overridden by spec.sshHostKey.
+                Empty while OpenSSH Server is not listening.
+              type: string
+            workspacePath:
+              description: WorkspacePath is the kcp workspace path this resource lives
+                in.
+              type: string
+          required:
+          - connected
+          type: object
+      type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

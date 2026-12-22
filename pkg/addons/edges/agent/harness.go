@@ -78,7 +78,7 @@ func EnsureRunnerAccount(name string) (localuser.Account, error) {
 		return localuser.Account{}, fmt.Errorf(
 			"no %q account on this %s host: name an existing non-root account with --runner-user", name, runtime.GOOS)
 	}
-	if os.Geteuid() != 0 {
+	if !localuser.IsPrivileged() {
 		return localuser.Account{}, fmt.Errorf(
 			"account %q does not exist and only root can create it: run as root or name an existing account with --runner-user", name)
 	}
@@ -112,15 +112,49 @@ func createRunnerAccount(name string) error {
 	return fmt.Errorf("creating the runner account %q: %w", name, lastErr)
 }
 
-// resolveRunnerAccount decides which local account runner children run as.
+// matchesWindowsUser reports whether requested refers to the same Windows
+// account as current, allowing case-insensitive matches with or without the
+// DOMAIN\ / HOST\ prefix.
+func matchesWindowsUser(current, requested string) bool {
+	_, shortUser, hasDomain := strings.Cut(current, `\`)
+	return strings.EqualFold(current, requested) || (hasDomain && strings.EqualFold(shortUser, requested))
+}
+
+// resolveHostRunnerAccount resolves the local account runners or harness login
+// commands execute as.
 //
-// A root agent hands the child a separate non-root account: the whole point is
-// that a code-execution child does not inherit the agent's privileges. A
-// non-root agent runs children as itself, and is not allowed to claim a
-// different account — it could not become one anyway.
-func (a *agent) resolveRunnerAccount() (harnessplane.RunAsAccount, error) {
-	requested := strings.TrimSpace(a.opts.RunnerUser)
-	if os.Geteuid() == 0 {
+// On Windows, elevated and SYSTEM tokens are refused so runner children never
+// run with administrative privileges, and --runner-user matches HOST\user
+// case-insensitively. On Unix, a privileged caller delegates to
+// EnsureRunnerAccount while an unprivileged caller runs as itself.
+func resolveHostRunnerAccount(requested, cannotSwitchMsg string) (harnessplane.RunAsAccount, error) {
+	requested = strings.TrimSpace(requested)
+	if runtime.GOOS == "windows" {
+		if localuser.IsPrivileged() {
+			return harnessplane.RunAsAccount{}, fmt.Errorf(
+				"refusing to run harness commands elevated or as SYSTEM on Windows; run railgrid-agent.exe as a standard non-elevated user account")
+		}
+		if requested != "" {
+			current, err := user.Current()
+			if err != nil {
+				return harnessplane.RunAsAccount{}, fmt.Errorf("resolving the current account: %w", err)
+			}
+			if !matchesWindowsUser(current.Username, requested) {
+				return harnessplane.RunAsAccount{}, fmt.Errorf(
+					"--runner-user=%q but this agent runs as %q and cannot switch users on Windows",
+					requested, current.Username)
+			}
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return harnessplane.RunAsAccount{}, fmt.Errorf("resolving the agent's home directory: %w", err)
+		}
+		if !filepath.IsAbs(home) || isRootDir(home) {
+			return harnessplane.RunAsAccount{}, fmt.Errorf("the agent's home directory %q cannot hold runner state", home)
+		}
+		return harnessplane.RunAsAccount{Home: home, UID: harnessplane.InheritUID, GID: harnessplane.InheritUID}, nil
+	}
+	if localuser.IsPrivileged() {
 		account, err := EnsureRunnerAccount(requested)
 		if err != nil {
 			return harnessplane.RunAsAccount{}, err
@@ -133,19 +167,35 @@ func (a *agent) resolveRunnerAccount() (harnessplane.RunAsAccount, error) {
 			return harnessplane.RunAsAccount{}, fmt.Errorf("resolving the current account: %w", err)
 		}
 		if current.Username != requested {
-			return harnessplane.RunAsAccount{}, fmt.Errorf(
-				"--runner-user=%q but this agent runs as %q and cannot change user; run the agent as root to use a separate runner account",
-				requested, current.Username)
+			return harnessplane.RunAsAccount{}, fmt.Errorf(cannotSwitchMsg, requested, current.Username)
 		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return harnessplane.RunAsAccount{}, fmt.Errorf("resolving the agent's home directory: %w", err)
 	}
-	if !filepath.IsAbs(home) || home == "/" {
+	if !filepath.IsAbs(home) || isRootDir(home) {
 		return harnessplane.RunAsAccount{}, fmt.Errorf("the agent's home directory %q cannot hold runner state", home)
 	}
 	return harnessplane.RunAsAccount{Home: home, UID: harnessplane.InheritUID, GID: harnessplane.InheritUID}, nil
+}
+
+// resolveRunnerAccount decides which local account runner children run as.
+//
+// A root agent hands the child a separate non-root account: the whole point is
+// that a code-execution child does not inherit the agent's privileges. A
+// non-root agent runs children as itself, and is not allowed to claim a
+// different account — it could not become one anyway.
+func (a *agent) resolveRunnerAccount() (harnessplane.RunAsAccount, error) {
+	return resolveHostRunnerAccount(
+		a.opts.RunnerUser,
+		"--runner-user=%q but this agent runs as %q and cannot change user; run the agent as root to use a separate runner account",
+	)
+}
+
+func isRootDir(path string) bool {
+	cleaned := filepath.Clean(path)
+	return filepath.Dir(cleaned) == cleaned
 }
 
 // startHarness starts the harness plane of a server's agent and returns it, or
@@ -157,8 +207,8 @@ func (a *agent) resolveRunnerAccount() (harnessplane.RunAsAccount, error) {
 // exists.
 func (a *agent) startHarness(ctx context.Context) *harnessplane.Manager {
 	log := a.log.WithName("harness")
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		log.Info("No harnesses: supervising one is a Linux and macOS feature", "os", runtime.GOOS)
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		log.Info("No harnesses: supervising one is a Linux, macOS, and Windows feature", "os", runtime.GOOS)
 		return nil
 	}
 	setting, err := harnessplane.ParseSetting(a.opts.Harness)
