@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, reactive, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, reactive, ref, useId, useSlots, watch } from 'vue'
 import { AlertCircle, ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Inbox, Info, MoveHorizontal, MoveLeft, Search, X } from 'lucide-vue-next'
 import type { ResourceRefreshMode } from '../portalkit/page-state'
 import {
@@ -83,6 +83,7 @@ const MAX_SKELETON_COLUMNS = 6
 const PRIMARY_TOOLTIP_GAP = 6
 const PRIMARY_TOOLTIP_VIEWPORT_MARGIN = 8
 
+const slots = useSlots()
 const props = withDefaults(defineProps<{
   columns: ResourceTableColumn[]
   rows: Array<Record<string, unknown>>
@@ -92,6 +93,8 @@ const props = withDefaults(defineProps<{
   variant?: 'queryable' | 'simple'
   /** Flat presentation for a contextual table embedded in a resizable workbench. */
   appearance?: 'default' | 'workbench'
+  /** Vertical row rhythm for desktop tables. */
+  density?: 'comfortable' | 'compact'
   /** Stable row identity. Resource names/ids are used when omitted. */
   rowKey?: string | ((row: Record<string, unknown>, index: number) => string | number)
   /** True after the first authoritative read has completed successfully. */
@@ -173,6 +176,7 @@ const props = withDefaults(defineProps<{
   refreshMode: 'foreground',
   variant: 'queryable',
   appearance: 'default',
+  density: 'comfortable',
   stale: false,
   retryable: false,
   emptyText: 'No data',
@@ -417,7 +421,7 @@ const primaryValueStyle = computed(() => {
 function cellValueStyle(column: ResourceTableColumn) {
   return column.maxWidth ? { '--k-table-cell-max-width': column.maxWidth } : undefined
 }
-const renderedColumnCount = computed(() => Math.max(visibleColumns.value.length + (selectionSurfaceVisible.value ? 1 : 0), 1))
+const renderedColumnCount = computed(() => Math.max(visibleColumns.value.length + (selectionSurfaceVisible.value ? 1 : 0) + (actionsColumn.value ? 1 : 0), 1))
 const staleMessageRole = computed(() => props.refreshMode === 'background' ? 'status' : 'alert')
 const staleMessageLive = computed(() => props.refreshMode === 'background' ? 'polite' : 'assertive')
 const showPendingBody = computed(() =>
@@ -444,6 +448,9 @@ const hasConfiguredControls = computed(() =>
 const showControls = computed(() =>
   hasConfiguredControls.value
     && (isServerPagination.value || props.rows.length > 0 || activeFilters.value || (!!props.loading && props.loaded !== true)),
+)
+const canRenderToolbarSlot = computed(() =>
+  props.variant === 'queryable' && (isServerPagination.value || props.rows.length > 0 || activeFilters.value || (!!props.loading && props.loaded !== true)),
 )
 const showPagination = computed(() => {
   if (!paginationEnabled.value) return false
@@ -1189,7 +1196,7 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
     :aria-label="tableAriaLabel"
     tabindex="-1"
     data-resource-table
-    :class="[`k-table--${variant}`, { 'k-table': !showEmptyGuide, 'k-table--workbench': appearance === 'workbench', 'k-table--selecting': selectionSurfaceVisible && selectedCount > 0 }]"
+    :class="[`k-table--${variant}`, { 'k-table': !showEmptyGuide, 'k-table--workbench': appearance === 'workbench', 'k-table--compact': density === 'compact', 'k-table--selecting': selectionSurfaceVisible && selectedCount > 0 }]"
     :aria-busy="ariaBusy"
   >
     <!-- Keep the live region outside layout so background reads cannot move the table. -->
@@ -1217,10 +1224,12 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
       data-loading-visual
       :data-pending-hidden="showInitialLoading ? undefined : 'true'"
     >
-      <div v-if="hasConfiguredControls" class="k-table__loading-controls" aria-hidden="true">
-        <div v-if="searchable" class="k-loading-shimmer k-table__loading-control k-table__loading-control--search" />
-        <div v-for="filter in filters" :key="filter.key" class="k-loading-shimmer k-table__loading-control k-table__loading-control--filter" />
-        <div v-if="hasFacetFilters" class="k-loading-shimmer k-table__loading-control k-table__loading-control--clear" />
+      <div v-if="hasConfiguredControls || (variant === 'queryable' && Boolean($slots['toolbar-end']))" class="k-table__loading-controls" aria-hidden="true">
+        <div class="k-table__controls-start">
+          <div v-if="searchable" class="k-loading-shimmer k-table__loading-control k-table__loading-control--search" />
+          <div v-for="filter in filters" :key="filter.key" class="k-loading-shimmer k-table__loading-control k-table__loading-control--filter" />
+          <div v-if="hasFacetFilters" class="k-loading-shimmer k-table__loading-control k-table__loading-control--clear" />
+        </div>
       </div>
       <div class="k-table__loading-head" :style="{ '--k-table-loading-columns': skeletonColumns.length }">
         <div
@@ -1262,9 +1271,9 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
         <button v-if="retryable" class="k-table__retry" type="button" :aria-disabled="retrying || undefined" :aria-busy="retrying || undefined" @click="requestRetry">{{ retrying ? 'Retrying…' : 'Retry' }}</button>
       </div>
 
-      <div v-if="showControls || selectionSurfaceVisible" class="k-table__toolbar-stack">
+      <div v-if="showControls || (canRenderToolbarSlot && Boolean($slots['toolbar-end'])) || selectionSurfaceVisible" class="k-table__toolbar-stack">
         <div
-          v-if="showControls"
+          v-if="showControls || (canRenderToolbarSlot && Boolean($slots['toolbar-end']))"
           class="k-table__controls"
           role="search"
           :aria-label="`Filter ${tableAriaLabel.toLocaleLowerCase()}`"
@@ -1272,21 +1281,26 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
           :aria-hidden="selectionToolbarActive ? 'true' : undefined"
           :inert="selectionToolbarActive"
         >
-          <div v-if="searchable" class="k-table__search">
-            <span class="sr-only" style="position:absolute;block-size:1px;inline-size:1px;overflow:hidden;clip:rect(0 0 0 0)">Search {{ tableAriaLabel }}</span>
-            <Search class="k-table__search-icon" :stroke-width="1.75" aria-hidden="true" />
-            <input ref="searchInput" :value="currentQuery" class="k-table__search-input" type="search" :aria-label="`Search ${tableAriaLabel}`" :placeholder="searchPlaceholder" autocomplete="off" @input="setQuery(($event.target as HTMLInputElement).value)">
-            <button v-if="currentQuery" class="k-table__search-clear" type="button" aria-label="Clear search" @click="clearQuery"><X :stroke-width="1.75" aria-hidden="true" /></button>
+          <div class="k-table__controls-start">
+            <div v-if="searchable" class="k-table__search">
+              <span class="sr-only" style="position:absolute;block-size:1px;inline-size:1px;overflow:hidden;clip:rect(0 0 0 0)">Search {{ tableAriaLabel }}</span>
+              <Search class="k-table__search-icon" :stroke-width="1.75" aria-hidden="true" />
+              <input ref="searchInput" :value="currentQuery" class="k-table__search-input" type="search" :aria-label="`Search ${tableAriaLabel}`" :placeholder="searchPlaceholder" autocomplete="off" @input="setQuery(($event.target as HTMLInputElement).value)">
+              <button v-if="currentQuery" class="k-table__search-clear" type="button" aria-label="Clear search" @click="clearQuery"><X :stroke-width="1.75" aria-hidden="true" /></button>
+            </div>
+            <ResourceTableFilter
+              v-for="filter in filters"
+              :key="filter.key"
+              :definition="filter"
+              :options="filterOptions[filter.key]"
+              :model-value="currentFilters[filter.key] || ''"
+              @update:model-value="setFilter(filter.key, $event)"
+            />
+            <button v-if="hasFacetFilters" class="k-table__clear-filters" type="button" @click="clearFilters">{{ clearActionLabel }}</button>
           </div>
-          <ResourceTableFilter
-            v-for="filter in filters"
-            :key="filter.key"
-            :definition="filter"
-            :options="filterOptions[filter.key]"
-            :model-value="currentFilters[filter.key] || ''"
-            @update:model-value="setFilter(filter.key, $event)"
-          />
-          <button v-if="hasFacetFilters" class="k-table__clear-filters" type="button" @click="clearFilters">{{ clearActionLabel }}</button>
+          <div v-if="slots['toolbar-end']" class="k-table__controls-end">
+            <slot name="toolbar-end" />
+          </div>
         </div>
 
         <div
@@ -1360,18 +1374,20 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
               </button>
               <template v-else>{{ col.label }}</template>
             </th>
+            <th v-if="actionsColumn" scope="col" class="k-table__heading k-table__heading--end k-table__heading--actions" :aria-label="actionsColumn.ariaLabel || actionsColumn.label || 'Actions'">
+              <span class="k-sr-only">{{ actionsColumn.ariaLabel || actionsColumn.label || 'Actions' }}</span>
+            </th>
           </tr></thead>
           <tbody>
             <template v-for="(row, i) in visibleRows" :key="rowIdentity(row, i)">
               <tr
-                class="stagger-item k-table__row"
+                class="k-table__row"
                 :class="{
                   'k-table__row--interactive': isRowInteractive(row),
                   'k-table__row--selected': selectionSurfaceVisible && isRowSelected(row) && rowSelectionState(row).selectable,
                 }"
                 :tabindex="isRowInteractive(row) ? 0 : undefined"
                 :aria-label="isRowInteractive(row) ? rowAriaLabel(row, i) : undefined"
-                :style="{ animationDelay: `${i * 35}ms` }"
                 @click="onRowClick(row, $event)"
                 @focusin="syncRowPrimaryOverflow"
                 @focusout="hideTooltip"
@@ -1412,23 +1428,18 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
                   </button>
                 </td>
                 <td v-for="col in visibleColumns" :key="col.key" class="k-table__cell" :class="[`k-table__cell--${col.align ?? 'start'}`, { 'k-table__cell--primary': col.key === primaryColumnKey }]">
-                  <div v-if="col.key === primaryColumnKey && actionsColumn" class="k-table__primary">
-                    <div class="k-table__primary-content" :data-full-value="primaryValue(row)" :data-value-truncated="col.isValueTruncated?.(row) || undefined" @mouseenter="syncPrimaryOverflow" @mouseleave="hideTooltip">
-                      <span class="k-table__primary-value" :style="primaryValueStyle">
-                        <slot :name="col.key" :value="row[col.key]" :row="row">{{ row[col.key] }}</slot>
-                      </span>
-                    </div>
-                    <div class="k-table__primary-actions">
-                      <slot :name="actionsColumn.key" :value="row[actionsColumn.key]" :row="row">{{ row[actionsColumn.key] }}</slot>
-                    </div>
-                  </div>
-                  <div v-else-if="col.key === primaryColumnKey" class="k-table__primary-content" :data-full-value="primaryValue(row)" :data-value-truncated="col.isValueTruncated?.(row) || undefined" @mouseenter="syncPrimaryOverflow" @mouseleave="hideTooltip">
+                  <div v-if="col.key === primaryColumnKey" class="k-table__primary-content" :data-full-value="primaryValue(row)" :data-value-truncated="col.isValueTruncated?.(row) || undefined" @mouseenter="syncPrimaryOverflow" @mouseleave="hideTooltip">
                     <span class="k-table__primary-value" :style="primaryValueStyle">
                       <slot :name="col.key" :value="row[col.key]" :row="row">{{ row[col.key] }}</slot>
                     </span>
                   </div>
                   <div v-else class="k-table__cell-value" :style="cellValueStyle(col)" :data-full-value="cellValue(row, col)" @mouseenter="syncPrimaryOverflow" @mouseleave="hideTooltip">
                     <slot :name="col.key" :value="row[col.key]" :row="row">{{ row[col.key] }}</slot>
+                  </div>
+                </td>
+                <td v-if="actionsColumn" class="k-table__cell k-table__cell--end k-table__cell--actions">
+                  <div class="k-table__row-actions k-table__primary-actions">
+                    <slot :name="actionsColumn.key" :value="row[actionsColumn.key]" :row="row">{{ row[actionsColumn.key] }}</slot>
                   </div>
                 </td>
               </tr>
@@ -1440,6 +1451,9 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
             <tr v-else-if="visibleRows.length === 0"><td :colspan="renderedColumnCount" class="k-table__empty-cell">
               <Inbox class="k-table__empty-icon" :stroke-width="1.25" aria-hidden="true" />
               <p class="k-table__empty-label" role="status" aria-live="polite" aria-atomic="true">{{ emptyServerPage ? 'No results on this page.' : activeFilters ? noMatchText : emptyText }}</p>
+              <button v-if="activeFilters && !emptyServerPage" type="button" class="k-btn k-btn--ghost k-btn--sm k-table__empty-reset" @click="clearFilters">
+                Reset filters
+              </button>
             </td></tr>
           </tbody>
         </table>

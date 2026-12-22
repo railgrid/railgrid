@@ -247,17 +247,15 @@ function openAgentRow(row: Record<string, unknown>): void {
         <AlertCircle aria-hidden="true" /> Showing the last loaded agents. {{ agents.error }}
         <button class="k-btn k-btn--ghost" type="button" :disabled="agents.loading" @click="store.refresh('agents')">Retry</button>
       </div>
-      <div v-if="agents.data.length" class="agents-layout-toolbar">
-        <template v-if="layout === 'grid'">
-          <label class="agents-layout-search">
-            <Search :size="16" :stroke-width="1.75" aria-hidden="true" />
-            <input ref="cardSearch" v-model="query" type="search" class="k-input" aria-label="Search agents" placeholder="Search agents…" autocomplete="off">
-          </label>
-          <ResourceTableFilter v-for="filter in filters" :key="filter.key" v-model="filterValues[filter.key]" :definition="filter" :options="filter.options || []" />
-          <span class="agents-layout-count" role="status">
-            {{ filteredAgents.length }}{{ query.trim() || hasFilters ? ` of ${agentRows.length}` : '' }} agent{{ agentRows.length === 1 ? '' : 's' }}
-          </span>
-        </template>
+      <div v-if="agents.data.length && showAgentCards" class="agents-layout-toolbar">
+        <label class="agents-layout-search">
+          <Search :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <input ref="cardSearch" v-model="query" type="search" class="k-input" aria-label="Search agents" placeholder="Search agents…" autocomplete="off">
+        </label>
+        <ResourceTableFilter v-for="filter in filters" :key="filter.key" v-model="filterValues[filter.key]" :definition="filter" :options="filter.options || []" />
+        <span class="agents-layout-count" role="status">
+          {{ filteredAgents.length }}{{ query.trim() || hasFilters ? ` of ${agentRows.length}` : '' }} agent{{ agentRows.length === 1 ? '' : 's' }}
+        </span>
         <LayoutSelector v-model="layout" aria-label="Agent layout" grid-label="Cards" />
       </div>
       <template v-if="showAgentCards">
@@ -340,6 +338,9 @@ function openAgentRow(row: Record<string, unknown>): void {
         :row-interactive="(row: Record<string, unknown>) => deletingAgent !== row.resourceName"
         @row-click="openAgentRow"
       >
+        <template v-if="agents.data.length" #toolbar-end>
+          <LayoutSelector v-model="layout" aria-label="Agent layout" grid-label="Cards" />
+        </template>
         <template #name="{ row }">
           <template v-if="deletingAgent === row.resourceName">
             <span>{{ row.name }}</span>

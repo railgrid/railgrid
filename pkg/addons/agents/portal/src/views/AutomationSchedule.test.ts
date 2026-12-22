@@ -60,7 +60,7 @@ function mountScheduleFields(overrides: Record<string, unknown> = {}) {
     new Function(
       'computed', 'nextTick', 'onBeforeUnmount', 'reactive', 'ref', 'watch',
       'Activity', 'ChevronDown', 'ChevronRight', 'Clock', 'Repeat', 'X',
-      'FormSelect', 'knownTimeZone', 'validDigestCron',
+      'FormSelect', 'usePopupHosting', 'knownTimeZone', 'validDigestCron',
       'buildCronFromBuilderState', 'buildWakeupRFC3339', 'computeNextCronRuns',
       'computeQuickWakeup', 'defaultBuilderState', 'describeCronPlain',
       'effectiveCronTimeZone', 'filterTimeZones', 'formatRelativeFromNow',
@@ -79,7 +79,7 @@ function mountScheduleFields(overrides: Record<string, unknown> = {}) {
     )(
       computed, nextTick, () => {}, reactive, ref, watch,
       {}, {}, {}, {}, {}, {},
-      {}, knownTimeZone, validDigestCron,
+      {}, () => ({ host: ref('body'), reset: () => {} }), knownTimeZone, validDigestCron,
       scheduleBuilder.buildCronFromBuilderState,
       scheduleBuilder.buildWakeupRFC3339,
       scheduleBuilder.computeNextCronRuns,
@@ -181,7 +181,7 @@ function mountAutomation(options: {
       'LoadingSkeleton', 'ResourceDeleteFailure', 'sameDeleteTarget', 'useTableDeletionFeedback',
       'vFocusOnRecovery', 'InlineNotification', 'ModalDialog', 'containModalTab',
       'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'reactive', 'ref', 'watch',
-      'CalendarClock', 'Loader2', 'Plus', 'X',
+      'CalendarClock', 'ChevronRight', 'Loader2', 'Plus', 'X',
       'mutate', 'pathFor', 'fmtTime', 'objectDeleting', 'routeHref',
       'confirmDialog', 'ActionMenu', 'FormSelect', 'ResourceSectionCard', 'ResourceBackLink',
       'ResourceTable', 'ResourceTableExpandButton', 'AutomationTimestampStatus', 'StatusBadge',
@@ -196,7 +196,7 @@ function mountAutomation(options: {
       {}, {}, () => false, () => ({ failures: ref({}), fail: () => {}, clear: () => {} }),
       {}, {}, {}, () => {},
       computed, nextTick, () => {}, () => {}, reactive, ref, watch,
-      {}, {}, {}, {},
+      {}, {}, {}, {}, {},
       async (_store: unknown, opts: { run: () => Promise<unknown>; onFailure?: (err: unknown) => void }) => {
         try {
           return await opts.run()

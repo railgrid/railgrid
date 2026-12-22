@@ -39,12 +39,13 @@ const searchKeys = computed(() => ['name', 'model', connectionColumn.value.key, 
 
 <template>
   <div class="k-model-collection">
-    <div v-if="!tableOnly" class="k-model-collection__toolbar">
+    <div v-if="!tableOnly && (layout === 'grid' || rows.length === 0)" class="k-model-collection__toolbar">
       <label v-if="layout === 'grid'" class="k-model-collection__search">
         <Search :size="16" :stroke-width="1.75" aria-hidden="true" />
         <input v-model="query" type="search" class="k-input" aria-label="Search models" placeholder="Search models…" />
       </label>
       <span v-if="layout === 'grid'" class="k-model-collection__count" role="status">{{ filtered.length }}{{ query.trim() ? ` of ${rows.length}` : '' }} model{{ rows.length === 1 ? '' : 's' }}</span>
+      <span v-else class="k-model-collection__count" role="status">0 models</span>
       <LayoutSelector v-model="layout" aria-label="Model layout" grid-label="Cards" />
     </div>
     <template v-if="!tableOnly && layout === 'grid'">
@@ -52,6 +53,9 @@ const searchKeys = computed(() => ['name', 'model', connectionColumn.value.key, 
       <p v-else class="k-model-collection__empty">No models match your search.</p>
     </template>
     <ResourceTable v-else v-model:query="query" :rows="tableRows" :interactive="false" searchable search-placeholder="Search models…" :search-keys="searchKeys" :filters="tableFilters" search-empty-text="No models match your search." :columns="columns" row-key="id" aria-label="Models" :loaded="true" empty-text="No models match your search.">
+      <template v-if="!tableOnly && rows.length > 0" #toolbar-end>
+        <LayoutSelector v-model="layout" aria-label="Model layout" grid-label="Cards" />
+      </template>
       <template #name="{ row }">
         <slot name="name-prefix" :row="row as T" />
         <slot name="name" :row="row as T">{{ row.name }}</slot>

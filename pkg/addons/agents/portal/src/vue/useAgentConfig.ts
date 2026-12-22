@@ -10,9 +10,11 @@ import {
   type WorkspaceRoleName,
 } from '../api'
 import { serviceAccountSubject, subjectLabel, useGrantName, type Grant, type UseResource } from '../access'
+import { validateSpawnLimit } from '../components/delegation-config'
 import type { ConfigSaveStatus } from '../components/ConfigSaveFeedback.vue'
 import { MACOS_SERVER, edgeDetailPath, edgeKey, edgeKeyOf, edgeLabel, edgeRefOf } from '../edges'
 import { mutate } from '../mutate'
+import { pickFreshAgent } from '../resource-version'
 import type { AppStore } from '../store'
 import { condition, type Agent, type AgentChannelBinding, type Autonomy, type HarnessPermissionMode, type ToolConnection, type WorkspacePermissions } from '../types'
 import {
@@ -77,6 +79,33 @@ export const BACKEND_MODES: { id: BackendType; label: string; blurb: string }[] 
 export interface ChannelRow extends AgentChannelBinding { key: number }
 
 export type SaveRegion = 'persona' | 'model' | 'policy' | 'backend' | 'tools' | 'channels' | 'identity'
+export type ToolApprovalState = 'allow' | 'ask' | 'global-ask' | 'custom'
+
+const UNSAFE_TOOL_SOURCE_RE = /[^A-Za-z0-9_-]+/g
+
+function sanitizeToolSource(name: string): string {
+  return name.replace(UNSAFE_TOOL_SOURCE_RE, '_')
+}
+
+function normalizeApprovalPattern(raw: string): string {
+  const p = raw.trim()
+  const colon = p.indexOf(':')
+  if (colon !== -1) {
+    return `${sanitizeToolSource(p.slice(0, colon))}__${p.slice(colon + 1)}`
+  }
+  return p
+}
+
+function approvalRuleMatchesConnection(raw: string, connectionName: string): boolean {
+  const p = normalizeApprovalPattern(raw)
+  if (!p || p === '*') return false
+  const prefix = `${sanitizeToolSource(connectionName)}__`
+  if (p.endsWith('*')) {
+    const stem = p.slice(0, -1)
+    return Boolean(stem) && (prefix.startsWith(stem) || stem.startsWith(prefix))
+  }
+  return p.startsWith(prefix)
+}
 
 export interface UseAgentConfigOptions {
   store: () => AppStore
@@ -110,10 +139,13 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const autonomy = ref<Autonomy>('ask')
   const maxToolTurns = ref('')
   const timeoutSeconds = ref('')
+  const maxSpawnsPerRun = ref('')
+  const maxConcurrentSpawns = ref('')
   const memoryEnabled = ref(true)
   const maxNotes = ref('')
   const channels = ref<ChannelRow[]>([])
   const channelError = ref('')
+  const channelActionBusy = ref('')
   const slackRequestURL = ref('')
   // spec.workspacePermissions as the server has it, Write when unset: the
   // control writes it at once.
@@ -303,6 +335,12 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       maxNotes: a.spec.memory?.maxNotes ? String(a.spec.memory.maxNotes) : '',
     }
   }
+  function snapshotDelegationLimits(a: Agent) {
+    return {
+      maxSpawnsPerRun: a.spec.limits?.maxSpawnsPerRun ? String(a.spec.limits.maxSpawnsPerRun) : '',
+      maxConcurrentSpawns: a.spec.limits?.maxConcurrentSpawns ? String(a.spec.limits.maxConcurrentSpawns) : '',
+    }
+  }
   function snapshotBackend(a: Agent) {
     if (a.spec.runtime?.type !== 'Harness') {
       return {
@@ -335,6 +373,10 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const draftPersona = computed(() => ({ displayName: displayName.value.trim(), description: description.value.trim(), systemPrompt: systemPrompt.value }))
   const draftModel = computed(() => ({ modelRef: modelRef.value, background: backgroundModel.value, fallbacks: [...fallbacks.value] }))
   const draftPolicy = computed(() => ({ autonomy: autonomy.value, maxToolTurns: maxToolTurns.value.trim(), timeoutSeconds: timeoutSeconds.value.trim(), memoryEnabled: memoryEnabled.value, maxNotes: maxNotes.value.trim() }))
+  const draftDelegationLimits = computed(() => ({
+    maxSpawnsPerRun: maxSpawnsPerRun.value.trim(),
+    maxConcurrentSpawns: maxConcurrentSpawns.value.trim(),
+  }))
   const draftBackend = computed(() => backendType.value === 'harness'
     ? {
         type: 'harness' as BackendType,
@@ -359,13 +401,17 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const draftChannels = computed(() => channels.value.map(({ key: _key, ...rest }) => ({ name: rest.name, channelRef: { name: rest.channelRef.name }, ...(rest.primary ? { primary: true } : {}) })))
 
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+  const hasDelegates = computed(() => Boolean(agent.value?.spec.delegates?.length))
+  const backendTypeDirty = computed(() => !!agent.value && backendType.value !== snapshotBackend(agent.value).type)
   const personaDirty = computed(() => !!agent.value && !same(draftPersona.value, snapshotPersona(agent.value)))
-  const modelDirty = computed(() => !!agent.value && !same(draftModel.value, snapshotModel(agent.value)))
+  const modelDirty = computed(() => !!agent.value && backendType.value === 'model' && !same(draftModel.value, snapshotModel(agent.value)))
   const policyDirty = computed(() => !!agent.value && !same(draftPolicy.value, snapshotPolicy(agent.value)))
-  const backendDirty = computed(() => !!agent.value && !same(draftBackend.value, snapshotBackend(agent.value)))
+  const delegationLimitsDirty = computed(() => hasDelegates.value && !!agent.value && !same(draftDelegationLimits.value, snapshotDelegationLimits(agent.value)))
+  const backendDirty = computed(() => !!agent.value && (backendTypeDirty.value || (backendType.value === 'harness' && !same(draftBackend.value, snapshotBackend(agent.value)))))
   const channelsDirty = computed(() => !!agent.value && !same(draftChannels.value, snapshotChannels(agent.value)))
 
-  function hydrate(a: Agent, regions: { persona?: boolean; model?: boolean; policy?: boolean; backend?: boolean; channels?: boolean }): void {
+  let hydratingBackend = false
+  function hydrate(a: Agent, regions: { persona?: boolean; model?: boolean; policy?: boolean; delegationLimits?: boolean; backend?: boolean; channels?: boolean }): void {
     if (regions.persona) {
       const p = snapshotPersona(a)
       displayName.value = p.displayName; description.value = p.description; systemPrompt.value = p.systemPrompt
@@ -378,6 +424,10 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       const p = snapshotPolicy(a)
       autonomy.value = p.autonomy; maxToolTurns.value = p.maxToolTurns; timeoutSeconds.value = p.timeoutSeconds
       memoryEnabled.value = p.memoryEnabled; maxNotes.value = p.maxNotes
+    }
+    if (regions.delegationLimits) {
+      const d = snapshotDelegationLimits(a)
+      maxSpawnsPerRun.value = d.maxSpawnsPerRun; maxConcurrentSpawns.value = d.maxConcurrentSpawns
     }
     if (regions.backend) {
       hydratingBackend = true
@@ -404,18 +454,22 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const personaDirtyAtEdit = ref(false)
   const modelDirtyAtEdit = ref(false)
   const policyDirtyAtEdit = ref(false)
+  const delegationLimitsDirtyAtEdit = ref(false)
   const backendDirtyAtEdit = ref(false)
   const channelsDirtyAtEdit = ref(false)
   const approvalsDirtyAtEdit = ref(false)
+  const inFlightRegions = new Set<string>()
+  let scopeGeneration = 0
+  const isCurrentScope = (authority: ReturnType<typeof captureAuthority>, name: string, gen: number): boolean =>
+    gen === scopeGeneration && authorityIsCurrent(authority, { ignoreRoute: true }) && options.name() === name
   // A section the person has not touched follows the server; one they are
   // editing keeps their draft.
-  let hydratingBackend = false
   let hydratedVersion = ''
   watch(agent, current => {
     if (!current) return
     const version = current.metadata.resourceVersion || ''
     if (!formHydrated.value) {
-      hydrate(current, { persona: true, model: true, policy: true, backend: true, channels: true })
+      hydrate(current, { persona: true, model: true, policy: true, delegationLimits: true, backend: true, channels: true })
       formHydrated.value = true
       hydratedVersion = version
       return
@@ -423,16 +477,24 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     if (version === hydratedVersion) return
     hydratedVersion = version
     hydrate(current, {
-      persona: !personaDirtyAtEdit.value,
-      model: !modelDirtyAtEdit.value,
-      policy: !policyDirtyAtEdit.value,
-      backend: !backendDirtyAtEdit.value,
-      channels: !channelsDirtyAtEdit.value,
+      persona: !personaDirtyAtEdit.value && !inFlightRegions.has('persona'),
+      model: !modelDirtyAtEdit.value && !inFlightRegions.has('model'),
+      policy: !policyDirtyAtEdit.value && !inFlightRegions.has('policy'),
+      delegationLimits: !delegationLimitsDirtyAtEdit.value && !inFlightRegions.has('delegationLimits'),
+      backend: !backendDirtyAtEdit.value && !inFlightRegions.has('backend'),
+      channels: !channelsDirtyAtEdit.value && !inFlightRegions.has('channels'),
     })
   }, { immediate: true })
+  watch(hasDelegates, present => {
+    if (!present && agent.value && !inFlightRegions.has('delegationLimits')) {
+      hydrate(agent.value, { delegationLimits: true })
+      delegationLimitsDirtyAtEdit.value = false
+    }
+  })
   watch(draftPersona, () => { if (formHydrated.value) personaDirtyAtEdit.value = personaDirty.value })
   watch(draftModel, () => { if (formHydrated.value) modelDirtyAtEdit.value = modelDirty.value })
   watch(draftPolicy, () => { if (formHydrated.value) policyDirtyAtEdit.value = policyDirty.value })
+  watch(draftDelegationLimits, () => { if (formHydrated.value) delegationLimitsDirtyAtEdit.value = delegationLimitsDirty.value })
   watch(draftBackend, () => { if (formHydrated.value) backendDirtyAtEdit.value = backendDirty.value })
   watch(draftChannels, () => { if (formHydrated.value) channelsDirtyAtEdit.value = channelsDirty.value })
 
@@ -447,31 +509,49 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   }
 
   // save writes one section as a merge patch of the fields it owns.
-  async function save(region: SaveRegion, spec: Record<string, unknown>, label: string, after?: () => void): Promise<boolean> {
+  async function save(region: SaveRegion, spec: Record<string, unknown>, label: string, after?: (patched: Agent) => void): Promise<boolean> {
     if (saveState[region].status === 'pending' || !agent.value) return false
     const authority = captureAuthority()
     const name = options.name()
+    const gen = scopeGeneration
     saveState[region].status = 'pending'
     saveState[region].error = ''
-    const result = await mutate(authority.store, {
-      run: () => authority.api.patchAgent(name, { spec }),
-      failure: `Could not save ${label}`,
-      reload: ['agents'],
-      awaitReload: true,
-      onFailure: e => {
-        if (!authorityIsCurrent(authority)) return false
-        saveState[region].status = 'error'
-        saveState[region].error = `Could not save ${label}. ${errorMessage(e)}`
+    inFlightRegions.add(region)
+    try {
+      const result = await mutate(authority.store, {
+        run: () => authority.api.patchAgent(name, { spec }),
+        failure: `Could not save ${label}`,
+        reload: ['agents'],
+        awaitReload: true,
+        onFailure: e => {
+          if (!isCurrentScope(authority, name, gen)) return false
+          saveState[region].status = 'error'
+          saveState[region].error = `Could not save ${label}. ${errorMessage(e)}`
+          return true
+        },
+      })
+      if (!isCurrentScope(authority, name, gen)) return false
+      if (result) {
+        saveState[region].status = 'saved'
+        after?.(result)
         return true
-      },
-    })
-    if (!authorityIsCurrent(authority)) return false
-    if (result) {
-      saveState[region].status = 'saved'
-      after?.()
-      return true
+      }
+      return false
+    } finally {
+      if (gen === scopeGeneration) inFlightRegions.delete(region)
     }
-    return false
+  }
+
+  function syncCleanRegions(latest: Agent, force: { persona?: boolean; model?: boolean; policy?: boolean; delegationLimits?: boolean; backend?: boolean; channels?: boolean }): void {
+    hydrate(latest, {
+      persona: Boolean(force.persona || (!personaDirtyAtEdit.value && !inFlightRegions.has('persona'))),
+      model: Boolean(force.model || (!modelDirtyAtEdit.value && !inFlightRegions.has('model'))),
+      policy: Boolean(force.policy || (!policyDirtyAtEdit.value && !inFlightRegions.has('policy'))),
+      delegationLimits: Boolean(force.delegationLimits || (!delegationLimitsDirtyAtEdit.value && !inFlightRegions.has('delegationLimits'))),
+      backend: Boolean(force.backend || (!backendDirtyAtEdit.value && !inFlightRegions.has('backend'))),
+      channels: Boolean(force.channels || (!channelsDirtyAtEdit.value && !inFlightRegions.has('channels'))),
+    })
+    hydratedVersion = latest.metadata.resourceVersion || hydratedVersion
   }
 
   function savePersona(): void {
@@ -480,11 +560,11 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       displayName: submitted.displayName || options.name(),
       description: submitted.description || null,
       systemPrompt: submitted.systemPrompt || null,
-    }, 'persona', () => {
+    }, 'persona', (patched) => {
       const clean = same(draftPersona.value, submitted)
-      if (clean && agent.value) {
-        hydrate(agent.value, { persona: true })
-        hydratedVersion = agent.value.metadata.resourceVersion || hydratedVersion
+      if (clean) {
+        const latest = pickFreshAgent(agent.value, patched)
+        syncCleanRegions(latest, { persona: true })
       }
       personaDirtyAtEdit.value = clean ? false : personaDirty.value
     })
@@ -507,11 +587,11 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
           fallbacks: submitted.fallbacks.length ? submitted.fallbacks.map(name => ({ name })) : null,
         },
       },
-    }, 'model', () => {
+    }, 'model', (patched) => {
       const clean = same(draftModel.value, submitted)
-      if (clean && agent.value) {
-        hydrate(agent.value, { model: true })
-        hydratedVersion = agent.value.metadata.resourceVersion || hydratedVersion
+      if (clean) {
+        const latest = pickFreshAgent(agent.value, patched)
+        syncCleanRegions(latest, { model: true })
       }
       modelDirtyAtEdit.value = clean ? false : modelDirty.value
     })
@@ -541,10 +621,13 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     if (!/^\d+$/.test(v) || Number(v) <= 0 || Number(v) > 2147483647) return 'Enter a whole number greater than zero, or leave blank.'
     return ''
   }
-  const maxToolTurnsError = computed(() => validateLimit(maxToolTurns.value))
+  const maxToolTurnsError = computed(() => modelBacked.value ? validateLimit(maxToolTurns.value) : '')
   const timeoutSecondsError = computed(() => validateLimit(timeoutSeconds.value))
-  const maxNotesError = computed(() => validateLimit(maxNotes.value))
+  const maxNotesError = computed(() => memoryEnabled.value ? validateLimit(maxNotes.value) : '')
+  const spawnsError = computed(() => hasDelegates.value ? validateSpawnLimit(maxSpawnsPerRun.value, 20) : '')
+  const concurrentError = computed(() => hasDelegates.value ? validateSpawnLimit(maxConcurrentSpawns.value, 8) : '')
   const policyInvalid = computed(() => Boolean(maxToolTurnsError.value || timeoutSecondsError.value || maxNotesError.value))
+  const delegationLimitsInvalid = computed(() => hasDelegates.value && Boolean(spawnsError.value || concurrentError.value))
 
   function savePolicy(): void {
     if (policyInvalid.value) return
@@ -552,13 +635,19 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     const n = (v: string) => (v.trim() ? Number(v.trim()) : null)
     void save('policy', {
       autonomy: submitted.autonomy,
-      limits: { maxToolTurns: n(submitted.maxToolTurns), timeoutSeconds: n(submitted.timeoutSeconds) },
-      memory: { enabled: submitted.memoryEnabled, maxNotes: n(submitted.maxNotes) },
-    }, 'autonomy, memory and limits', () => {
+      limits: {
+        ...(modelBacked.value ? { maxToolTurns: n(submitted.maxToolTurns) } : {}),
+        timeoutSeconds: n(submitted.timeoutSeconds),
+      },
+      memory: {
+        enabled: submitted.memoryEnabled,
+        ...(submitted.memoryEnabled ? { maxNotes: n(submitted.maxNotes) } : {}),
+      },
+    }, 'autonomy, memory and limits', (patched) => {
       const clean = same(draftPolicy.value, submitted)
-      if (clean && agent.value) {
-        hydrate(agent.value, { policy: true })
-        hydratedVersion = agent.value.metadata.resourceVersion || hydratedVersion
+      if (clean) {
+        const latest = pickFreshAgent(agent.value, patched)
+        syncCleanRegions(latest, { policy: true })
       }
       policyDirtyAtEdit.value = clean ? false : policyDirty.value
     })
@@ -583,11 +672,11 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       const modelName = modelRef.value
       void save('backend', {
         runtime: { type: 'Model', harness: null, model: { modelRef: { name: modelName } } },
-      }, 'the backend', () => {
+      }, 'the backend', (patched) => {
         const clean = same(draftBackend.value, submitted)
-        if (clean && agent.value) {
-          hydrate(agent.value, { backend: true })
-          hydratedVersion = agent.value.metadata.resourceVersion || hydratedVersion
+        if (clean) {
+          const latest = pickFreshAgent(agent.value, patched)
+          syncCleanRegions(latest, { backend: true })
         }
         backendDirtyAtEdit.value = clean ? false : backendDirty.value
       })
@@ -613,11 +702,11 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
           githubConnectionRef: submitted.github ? { name: submitted.github } : null,
         },
       },
-    }, 'the backend', () => {
+    }, 'the backend', (patched) => {
       const clean = same(draftBackend.value, submitted)
-      if (clean && agent.value) {
-        hydrate(agent.value, { backend: true })
-        hydratedVersion = agent.value.metadata.resourceVersion || hydratedVersion
+      if (clean) {
+        const latest = pickFreshAgent(agent.value, patched)
+        syncCleanRegions(latest, { backend: true })
       }
       backendDirtyAtEdit.value = clean ? false : backendDirty.value
     })
@@ -674,7 +763,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     background: string[],
     interactiveApproval: string[],
     backgroundApproval: string[],
-    after?: () => void,
+    after?: (patched: Agent) => void,
   ): Promise<void> {
     await save('tools', {
       tools: {
@@ -706,6 +795,51 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       a.spec.tools?.background?.requireApproval || [],
     )
   }
+  function toolApprovalState(a: Agent, name: string): ToolApprovalState {
+    const rules = (a.spec.tools?.interactive?.requireApproval || []).map(rule => rule.trim()).filter(Boolean)
+    if (rules.includes('*')) return 'global-ask'
+    if (rules.includes(`${name}:*`)) return 'ask'
+    if (rules.some(rule => approvalRuleMatchesConnection(rule, name))) return 'custom'
+    return 'allow'
+  }
+  function toolApprovalMode(a: Agent, name: string): 'allow' | 'ask' | 'custom' {
+    const state = toolApprovalState(a, name)
+    if (state === 'ask' || state === 'global-ask') return 'ask'
+    if (state === 'custom') return 'custom'
+    return 'allow'
+  }
+  function setToolApprovalMode(a: Agent, name: string, mode: 'allow' | 'ask'): void {
+    if (saveState.tools.status === 'pending' || !agent.value) return
+    const wildcard = `${name}:*`
+    const existing = (a.spec.tools?.interactive?.requireApproval || []).map(rule => rule.trim()).filter(Boolean)
+    if (mode === 'allow' && existing.includes('*')) return
+    const next = mode === 'ask'
+      ? ((existing.includes(wildcard) || existing.includes('*')) ? [...existing] : [...existing, wildcard])
+      : existing.filter(rule => rule !== wildcard)
+    if (JSON.stringify(next) === JSON.stringify(existing)) return
+    const existingBg = (a.spec.tools?.background?.requireApproval || []).map(rule => rule.trim()).filter(Boolean)
+    void writeTools(
+      grantConnections(a, false),
+      grantConnections(a, true),
+      next,
+      a.spec.tools?.background?.requireApproval || [],
+      (patched) => {
+        const latest = pickFreshAgent(agent.value, patched)
+        const interactiveStillClean = JSON.stringify(patterns(approvalDrafts.interactive)) === JSON.stringify(existing)
+        const backgroundStillClean = JSON.stringify(patterns(approvalDrafts.background)) === JSON.stringify(existingBg)
+        if (interactiveStillClean) {
+          approvalDrafts.interactive = (latest.spec.tools?.interactive?.requireApproval || []).join(', ')
+        }
+        if (backgroundStillClean) {
+          approvalDrafts.background = (latest.spec.tools?.background?.requireApproval || []).join(', ')
+        }
+        if (interactiveStillClean && backgroundStillClean) {
+          approvalsHydratedVersion = latest.metadata.resourceVersion || approvalsHydratedVersion
+        }
+        approvalsDirtyAtEdit.value = approvalsDirty.value
+      },
+    )
+  }
   function saveApprovals(): void {
     if (!agent.value) return
     const submitted = { interactive: approvalDrafts.interactive, background: approvalDrafts.background }
@@ -714,12 +848,13 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       grantConnections(agent.value, true),
       patterns(submitted.interactive),
       patterns(submitted.background),
-      () => {
+      (patched) => {
         const clean = approvalDrafts.interactive === submitted.interactive
           && approvalDrafts.background === submitted.background
-        if (clean && agent.value) {
-          hydrateApprovals(agent.value)
-          approvalsHydratedVersion = agent.value.metadata.resourceVersion || approvalsHydratedVersion
+        if (clean) {
+          const latest = pickFreshAgent(agent.value, patched)
+          hydrateApprovals(latest)
+          approvalsHydratedVersion = latest.metadata.resourceVersion || approvalsHydratedVersion
         }
         approvalsDirtyAtEdit.value = clean ? false : approvalsDirty.value
       },
@@ -764,11 +899,11 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     const submitted = draftChannels.value
     void save('channels', {
       channels: submitted.length ? submitted.map(c => ({ ...c, name: c.name.trim() })) : null,
-    }, 'channels', () => {
+    }, 'channels', (patched) => {
       const clean = same(draftChannels.value, submitted)
-      if (clean && agent.value) {
-        hydrate(agent.value, { channels: true })
-        hydratedVersion = agent.value.metadata.resourceVersion || hydratedVersion
+      if (clean) {
+        const latest = pickFreshAgent(agent.value, patched)
+        syncCleanRegions(latest, { channels: true })
       }
       channelsDirtyAtEdit.value = clean ? false : channelsDirty.value
     })
@@ -788,43 +923,62 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     return { found: true, on: false, canEnable: false, note: 'Outbound only.' }
   }
   async function enableInbound(name: string): Promise<void> {
+    if (channelActionBusy.value) return
     const authority = captureAuthority()
-    const result = await mutate(authority.store, {
-      run: () => authority.api.enableInbound(name),
-      failure: 'Could not enable inbound',
-      reload: ['channels'],
-    })
-    if (!result || !authorityIsCurrent(authority)) return
-    if (channelObject(name)?.spec.type === 'slack' && result.webhookURL) slackRequestURL.value = result.webhookURL
-    toast(result.registered ? 'ok' : 'info', result.note || (result.registered ? 'Inbound messages are on.' : 'Inbound URL ready.'))
+    const agentName = options.name()
+    const gen = scopeGeneration
+    channelActionBusy.value = name
+    try {
+      const result = await mutate(authority.store, {
+        run: () => authority.api.enableInbound(name),
+        failure: 'Could not enable inbound',
+        reload: ['channels'],
+      })
+      if (!result || !isCurrentScope(authority, agentName, gen)) return
+      if (channelObject(name)?.spec.type === 'slack' && result.webhookURL) slackRequestURL.value = result.webhookURL
+      toast(result.registered ? 'ok' : 'info', result.note || (result.registered ? 'Inbound messages are on.' : 'Inbound URL ready.'))
+    } finally {
+      if (gen === scopeGeneration && channelActionBusy.value === name) channelActionBusy.value = ''
+    }
   }
   async function testChannel(name: string): Promise<void> {
+    if (channelActionBusy.value) return
     const authority = captureAuthority()
-    const result = await mutate(authority.store, {
-      run: () => authority.api.testChannel(name),
-      failure: 'Channel test failed',
-    })
-    if (result && authorityIsCurrent(authority)) toast(result.ok ? 'ok' : 'error', result.message || (result.ok ? 'Test message sent.' : 'The test failed.'))
+    const agentName = options.name()
+    const gen = scopeGeneration
+    channelActionBusy.value = name
+    try {
+      const result = await mutate(authority.store, {
+        run: () => authority.api.testChannel(name),
+        failure: 'Channel test failed',
+      })
+      if (result && isCurrentScope(authority, agentName, gen)) toast(result.ok ? 'ok' : 'error', result.message || (result.ok ? 'Test message sent.' : 'The test failed.'))
+    } finally {
+      if (gen === scopeGeneration && channelActionBusy.value === name) channelActionBusy.value = ''
+    }
   }
 
   // ---- Console unified spec save / discard ----------------------------------
 
   const specDirtySections = computed<string[]>(() => [
-    personaDirty.value ? 'Profile & instructions' : '',
-    (modelDirty.value || backendDirty.value) ? 'Runtime configuration' : '',
-    policyDirty.value ? 'Autonomy, memory & limits' : '',
+    personaDirty.value ? 'Profile & behavior' : '',
+    (modelDirty.value || backendDirty.value) ? 'Runtime' : '',
+    policyDirty.value ? 'Memory & limits' : '',
+    delegationLimitsDirty.value ? 'Delegation limits' : '',
     channelsDirty.value ? 'Channels' : '',
   ].filter(Boolean))
   const hasDirtySpec = computed(() => specDirtySections.value.length > 0)
   const specSaving = ref(false)
+  const savingRuntime = ref(false)
   const specSaveError = ref('')
 
   function discardSpecChanges(): void {
     if (!agent.value) return
-    hydrate(agent.value, { persona: true, model: true, policy: true, backend: true, channels: true })
+    hydrate(agent.value, { persona: true, model: true, policy: true, delegationLimits: true, backend: true, channels: true })
     personaDirtyAtEdit.value = false
     modelDirtyAtEdit.value = false
     policyDirtyAtEdit.value = false
+    delegationLimitsDirtyAtEdit.value = false
     backendDirtyAtEdit.value = false
     channelsDirtyAtEdit.value = false
     harnessError.value = ''
@@ -842,6 +996,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     const savedModel = (modelDirty.value || backendDirty.value) ? draftModel.value : null
     const savedBackend = (modelDirty.value || backendDirty.value) ? draftBackend.value : null
     const savedPolicy = policyDirty.value ? draftPolicy.value : null
+    const savedDelegationLimits = delegationLimitsDirty.value ? draftDelegationLimits.value : null
     const savedChannels = channelsDirty.value ? draftChannels.value : null
 
     const spec: Record<string, unknown> = {}
@@ -895,15 +1050,31 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
         }
       }
     }
-    if (savedPolicy) {
-      if (policyInvalid.value) {
-        specSaveError.value = 'Fix invalid limit values in Autonomy, memory & limits before saving.'
-        return false
-      }
+    if (savedPolicy || savedDelegationLimits) {
       const n = (v: string) => (v.trim() ? Number(v.trim()) : null)
-      spec.autonomy = savedPolicy.autonomy
-      spec.limits = { maxToolTurns: n(savedPolicy.maxToolTurns), timeoutSeconds: n(savedPolicy.timeoutSeconds) }
-      spec.memory = { enabled: savedPolicy.memoryEnabled, maxNotes: n(savedPolicy.maxNotes) }
+      const limitsPatch: Record<string, number | null> = {}
+      if (savedPolicy) {
+        if (policyInvalid.value) {
+          specSaveError.value = 'Fix invalid limit values in Autonomy, memory & limits before saving.'
+          return false
+        }
+        spec.autonomy = savedPolicy.autonomy
+        if (modelBacked.value) limitsPatch.maxToolTurns = n(savedPolicy.maxToolTurns)
+        limitsPatch.timeoutSeconds = n(savedPolicy.timeoutSeconds)
+        spec.memory = {
+          enabled: savedPolicy.memoryEnabled,
+          ...(savedPolicy.memoryEnabled ? { maxNotes: n(savedPolicy.maxNotes) } : {}),
+        }
+      }
+      if (savedDelegationLimits) {
+        if (delegationLimitsInvalid.value) {
+          specSaveError.value = spawnsError.value || concurrentError.value || 'Fix invalid delegation limit values before saving.'
+          return false
+        }
+        limitsPatch.maxSpawnsPerRun = n(savedDelegationLimits.maxSpawnsPerRun)
+        limitsPatch.maxConcurrentSpawns = n(savedDelegationLimits.maxConcurrentSpawns)
+      }
+      spec.limits = limitsPatch
     }
     if (savedChannels) {
       const err = validateChannelRows()
@@ -917,7 +1088,16 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
 
     const authority = captureAuthority()
     const name = options.name()
+    const gen = scopeGeneration
+    const savedRegions: string[] = []
+    if (savedPersona) savedRegions.push('persona')
+    if (savedModel && savedBackend) { savedRegions.push('model', 'backend') }
+    if (savedPolicy) savedRegions.push('policy')
+    if (savedDelegationLimits) savedRegions.push('delegationLimits')
+    if (savedChannels) savedRegions.push('channels')
+    for (const r of savedRegions) inFlightRegions.add(r)
     specSaving.value = true
+    savingRuntime.value = Boolean(savedModel && savedBackend)
     try {
       const result = await mutate(authority.store, {
         run: () => authority.api.patchAgent(name, { spec }),
@@ -926,36 +1106,42 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
         reload: ['agents'],
         awaitReload: true,
         onFailure: e => {
-          if (!authorityIsCurrent(authority)) return false
+          if (!isCurrentScope(authority, name, gen)) return false
           specSaveError.value = errorMessage(e)
           return true
         },
       })
-      if (!authorityIsCurrent(authority) || !result) return false
-      const current = agent.value
-      const toHydrate: { persona?: boolean; model?: boolean; policy?: boolean; backend?: boolean; channels?: boolean } = {}
+      if (!isCurrentScope(authority, name, gen) || !result) return false
+      const current = pickFreshAgent(agent.value, result)
+      const toHydrate: { persona?: boolean; model?: boolean; policy?: boolean; delegationLimits?: boolean; backend?: boolean; channels?: boolean } = {}
       const cleanPersona = savedPersona ? same(draftPersona.value, savedPersona) : false
       const cleanModel = savedModel ? same(draftModel.value, savedModel) : false
       const cleanBackend = savedBackend ? same(draftBackend.value, savedBackend) : false
       const cleanPolicy = savedPolicy ? same(draftPolicy.value, savedPolicy) : false
+      const cleanDelegationLimits = savedDelegationLimits ? same(draftDelegationLimits.value, savedDelegationLimits) : false
       const cleanChannels = savedChannels ? same(draftChannels.value, savedChannels) : false
-      if (current) {
-        if (cleanPersona) toHydrate.persona = true
-        if (cleanModel) toHydrate.model = true
-        if (cleanBackend) toHydrate.backend = true
-        if (cleanPolicy) toHydrate.policy = true
-        if (cleanChannels) toHydrate.channels = true
-        hydrate(current, toHydrate)
-        hydratedVersion = current.metadata.resourceVersion || hydratedVersion
-      }
+      if (cleanPersona) toHydrate.persona = true
+      if (cleanModel) toHydrate.model = true
+      if (cleanBackend) toHydrate.backend = true
+      if (cleanPolicy) toHydrate.policy = true
+      if (cleanDelegationLimits) toHydrate.delegationLimits = true
+      if (cleanChannels) toHydrate.channels = true
+      syncCleanRegions(current, toHydrate)
       if (savedPersona) personaDirtyAtEdit.value = cleanPersona ? false : personaDirty.value
       if (savedModel) modelDirtyAtEdit.value = cleanModel ? false : modelDirty.value
       if (savedBackend) backendDirtyAtEdit.value = cleanBackend ? false : backendDirty.value
       if (savedPolicy) policyDirtyAtEdit.value = cleanPolicy ? false : policyDirty.value
+      if (savedDelegationLimits) delegationLimitsDirtyAtEdit.value = cleanDelegationLimits ? false : delegationLimitsDirty.value
       if (savedChannels) channelsDirtyAtEdit.value = cleanChannels ? false : channelsDirty.value
       return true
     } finally {
-      if (authorityIsCurrent(authority)) specSaving.value = false
+      if (gen === scopeGeneration) {
+        for (const r of savedRegions) inFlightRegions.delete(r)
+      }
+      if (isCurrentScope(authority, name, gen)) {
+        specSaving.value = false
+        savingRuntime.value = false
+      }
     }
   }
 
@@ -983,14 +1169,16 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     if (!target?.status?.serviceAccount?.name && !target?.metadata.uid) { access.value = null; return }
     const serial = ++accessSerial
     const authority = captureAuthority()
+    const agentName = options.name()
+    const gen = scopeGeneration
     accessLoading.value = true
     try {
       const out = await authority.api.agentAccess(target)
-      if (serial !== accessSerial || !authorityIsCurrent(authority)) return
+      if (serial !== accessSerial || !isCurrentScope(authority, agentName, gen)) return
       access.value = out
       accessError.value = ''
     } catch (e) {
-      if (serial === accessSerial && authorityIsCurrent(authority)) accessError.value = errorMessage(e)
+      if (serial === accessSerial && isCurrentScope(authority, agentName, gen)) accessError.value = errorMessage(e)
     } finally {
       if (serial === accessSerial) accessLoading.value = false
     }
@@ -1039,6 +1227,8 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     }
 
     const authority = captureAuthority()
+    const agentName = options.name()
+    const gen = scopeGeneration
     const label = 'app building'
     if (!enabled) {
       if (!(await confirmDialog({
@@ -1052,7 +1242,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       }
     }
 
-    if (!authorityIsCurrent(authority) || agent.value?.metadata.uid !== target.metadata.uid || roleUpdating.value) {
+    if (!isCurrentScope(authority, agentName, gen) || agent.value?.metadata.uid !== target.metadata.uid || roleUpdating.value) {
       revert()
       return
     }
@@ -1064,19 +1254,19 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
       } else {
         await authority.api.revokeWorkspaceRole(target, role, currentAccess.appBuilderBindings)
       }
-      if (!authorityIsCurrent(authority)) return
+      if (!isCurrentScope(authority, agentName, gen)) return
       roleFeedback[role] = { status: 'saved', error: '' }
       toast('ok', enabled ? `Granted ${label} access to ${target.metadata.name}.` : `Removed ${label} access from ${target.metadata.name}.`)
       await loadAccess()
     } catch (e) {
       revert()
       const msg = errorMessage(e)
-      if (authorityIsCurrent(authority)) {
+      if (isCurrentScope(authority, agentName, gen)) {
         roleFeedback[role] = { status: 'error', error: msg }
         toast('error', `Could not update ${label}: ${msg}`)
       }
     } finally {
-      if (roleUpdating.value === role) roleUpdating.value = null
+      if (gen === scopeGeneration && roleUpdating.value === role) roleUpdating.value = null
     }
   }
   const setAppBuilder = (enabled: boolean, input?: HTMLInputElement | null) => setWorkspaceRole(APP_BUILDER_ROLE, enabled, input)
@@ -1097,6 +1287,8 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     const sa = target?.status?.serviceAccount
     if (!target || !sa?.name || revoking.value) return
     const authority = captureAuthority()
+    const agentName = options.name()
+    const gen = scopeGeneration
     const saNamespace = sa.namespace || 'default'
     const saName = sa.name
     const kind = useLabel(resource).toLowerCase()
@@ -1111,7 +1303,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     }))) return
     const currentSA = agent.value?.status?.serviceAccount
     if (
-      !authorityIsCurrent(authority) ||
+      !isCurrentScope(authority, agentName, gen) ||
       agent.value?.metadata.uid !== target.metadata.uid ||
       currentSA?.name !== saName ||
       (currentSA?.namespace || 'default') !== saNamespace ||
@@ -1121,13 +1313,13 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     revoking.value = key
     try {
       await authority.api.revokeUse(resource, name, grant.binding, serviceAccountSubject(saNamespace, saName))
-      if (!authorityIsCurrent(authority)) return
+      if (!isCurrentScope(authority, agentName, gen)) return
       toast('ok', `Removed ${subjectLabel(grant.subject)} from ${grant.binding}.`)
       await loadAccess()
     } catch (e) {
-      if (authorityIsCurrent(authority)) toast('error', `Could not revoke: ${errorMessage(e)}`)
+      if (isCurrentScope(authority, agentName, gen)) toast('error', `Could not revoke: ${errorMessage(e)}`)
     } finally {
-      if (revoking.value === key) revoking.value = ''
+      if (gen === scopeGeneration && revoking.value === key) revoking.value = ''
     }
   }
 
@@ -1135,23 +1327,25 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     const target = agent.value
     if (!target || revoking.value) return
     const authority = captureAuthority()
+    const agentName = options.name()
+    const gen = scopeGeneration
     if (!(await confirmDialog({
       title: `Revoke access to ${grantEdge.value}?`,
       message: `Remove the grant allowing ${target.metadata.name} to use its machine and harness.`,
       confirmLabel: 'Revoke',
       danger: true,
     }))) return
-    if (!authorityIsCurrent(authority) || agent.value?.metadata.uid !== target.metadata.uid || revoking.value) return
+    if (!isCurrentScope(authority, agentName, gen) || agent.value?.metadata.uid !== target.metadata.uid || revoking.value) return
     revoking.value = kind
     try {
       await authority.api.revokeEdge(target.metadata.name)
-      if (!authorityIsCurrent(authority)) return
+      if (!isCurrentScope(authority, agentName, gen)) return
       toast('ok', 'Removed the agent\'s access to its machine.')
       await loadAccess()
     } catch (e) {
-      if (authorityIsCurrent(authority)) toast('error', `Could not revoke: ${errorMessage(e)}`)
+      if (isCurrentScope(authority, agentName, gen)) toast('error', `Could not revoke: ${errorMessage(e)}`)
     } finally {
-      if (revoking.value === kind) revoking.value = ''
+      if (gen === scopeGeneration && revoking.value === kind) revoking.value = ''
     }
   }
 
@@ -1167,16 +1361,21 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
   const conditionList = computed(() => orderedConditions(agent.value?.status?.conditions))
 
   watch([options.store, options.name], () => {
+    scopeGeneration += 1
+    inFlightRegions.clear()
     personaDirtyAtEdit.value = false
     modelDirtyAtEdit.value = false
     policyDirtyAtEdit.value = false
+    delegationLimitsDirtyAtEdit.value = false
     backendDirtyAtEdit.value = false
     channelsDirtyAtEdit.value = false
     approvalsDirtyAtEdit.value = false
     harnessError.value = ''
     channelError.value = ''
+    channelActionBusy.value = ''
     slackRequestURL.value = ''
     specSaving.value = false
+    savingRuntime.value = false
     specSaveError.value = ''
     executionSettingsOpen.value = false
     for (const region of Object.values(saveState)) {
@@ -1192,7 +1391,7 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     roleFeedback[APP_BUILDER_ROLE] = { status: 'idle', error: '' }
     const current = agent.value
     if (current) {
-      hydrate(current, { persona: true, model: true, policy: true, backend: true, channels: true })
+      hydrate(current, { persona: true, model: true, policy: true, delegationLimits: true, backend: true, channels: true })
       formHydrated.value = true
       hydratedVersion = current.metadata.resourceVersion || ''
       hydrateApprovals(current)
@@ -1210,17 +1409,24 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     modelRef.value = ''
     backgroundModel.value = ''
     fallbacks.value = []
-    backendType.value = 'model'
-    harnessEdge.value = ''
-    harnessNameRef.value = ''
-    harnessProviderRef.value = ''
-    harnessDefaultModel.value = ''
-    harnessBackgroundModel.value = ''
-    harnessWorkspace.value = 'persistent'
-    harnessGitHubConnection.value = ''
+    hydratingBackend = true
+    try {
+      backendType.value = 'model'
+      harnessEdge.value = ''
+      harnessNameRef.value = ''
+      harnessProviderRef.value = ''
+      harnessDefaultModel.value = ''
+      harnessBackgroundModel.value = ''
+      harnessWorkspace.value = 'persistent'
+      harnessGitHubConnection.value = ''
+    } finally {
+      hydratingBackend = false
+    }
     autonomy.value = 'ask'
     maxToolTurns.value = ''
     timeoutSeconds.value = ''
+    maxSpawnsPerRun.value = ''
+    maxConcurrentSpawns.value = ''
     memoryEnabled.value = true
     maxNotes.value = ''
     channels.value = []
@@ -1253,10 +1459,13 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     autonomy,
     maxToolTurns,
     timeoutSeconds,
+    maxSpawnsPerRun,
+    maxConcurrentSpawns,
     memoryEnabled,
     maxNotes,
     channels,
     channelError,
+    channelActionBusy,
     slackRequestURL,
     workspacePermissions,
     formHydrated,
@@ -1299,12 +1508,15 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     personaDirty,
     modelDirty,
     policyDirty,
+    delegationLimitsDirty,
     backendDirty,
     channelsDirty,
     approvalsDirty,
+    hasDelegates,
     specDirtySections,
     hasDirtySpec,
     specSaving,
+    savingRuntime,
     specSaveError,
     discardSpecChanges,
     saveAllDirtySpec,
@@ -1317,7 +1529,10 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     maxToolTurnsError,
     timeoutSecondsError,
     maxNotesError,
+    spawnsError,
+    concurrentError,
     policyInvalid,
+    delegationLimitsInvalid,
     savePolicy,
     saveBackend,
     toolEnabled,
@@ -1327,6 +1542,9 @@ export function useAgentConfig(options: UseAgentConfigOptions) {
     approvalDrafts,
     setToolLinked,
     setToolBackground,
+    toolApprovalState,
+    toolApprovalMode,
+    setToolApprovalMode,
     saveApprovals,
     addChannel,
     removeChannel,
