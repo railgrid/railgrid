@@ -5,7 +5,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { File as FileIcon, FileText, Image, Loader2 } from 'lucide-vue-next'
 import type { AgentKitAttachmentReceipt } from './composer'
-import { assistantAttachmentContentTypeKind, assistantAttachmentSizeLabel } from './composerAttachments'
+import { assistantAttachmentContentTypeKind, assistantAttachmentMetaLabel, assistantAttachmentSizeLabel } from './composerAttachments'
 
 const props = defineProps<{
   attachments: AgentKitAttachmentReceipt[]
@@ -112,14 +112,21 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
-      <div v-else class="k-ai-attachment-receipt-file" :title="`${attachment.contentType} · ${assistantAttachmentSizeLabel(attachment.sizeBytes)}`" role="group" :aria-label="`${attachment.filename} file attachment`">
+      <div
+        v-else
+        class="k-ai-attachment-receipt-file"
+        :title="assistantAttachmentContentTypeKind(attachment.contentType, attachment.sizeBytes) === 'file'
+          ? `${attachment.filename} · ${assistantAttachmentMetaLabel(attachment.filename, attachment.contentType, attachment.sizeBytes)} · Stored file (metadata only)`
+          : `${attachment.filename} · ${assistantAttachmentMetaLabel(attachment.filename, attachment.contentType, attachment.sizeBytes)}`"
+        role="group"
+        :aria-label="`${attachment.filename} file attachment`"
+      >
         <div class="k-ai-attachment-receipt-file__row">
           <FileIcon v-if="assistantAttachmentContentTypeKind(attachment.contentType, attachment.sizeBytes) === 'file'" class="k-ai-attachment-receipt-file__icon" :stroke-width="1.75" aria-hidden="true" />
           <FileText v-else class="k-ai-attachment-receipt-file__icon" :stroke-width="1.75" aria-hidden="true" />
           <span class="k-ai-attachment-receipt-file__name">{{ attachment.filename }}</span>
-          <span v-if="assistantAttachmentContentTypeKind(attachment.contentType, attachment.sizeBytes) === 'file'" class="k-ai-attachment-receipt-file__size">{{ assistantAttachmentSizeLabel(attachment.sizeBytes) }}</span>
+          <span v-if="assistantAttachmentSizeLabel(attachment.sizeBytes)" class="k-ai-attachment-receipt-file__size">{{ assistantAttachmentSizeLabel(attachment.sizeBytes) }}</span>
         </div>
-        <div v-if="assistantAttachmentContentTypeKind(attachment.contentType, attachment.sizeBytes) === 'file'" class="k-ai-attachment-receipt-file__note" role="note">Stored file; contents unavailable for analysis</div>
       </div>
     </template>
   </div>

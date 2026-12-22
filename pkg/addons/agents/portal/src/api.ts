@@ -23,6 +23,7 @@ import {
   type WorkspaceRoleName,
 } from '@portal/portalkit/agentIdentity'
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
+import { buildAttachmentUploadForm } from '@portal/agentkit/attachmentTransport'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import { parseSupportedProviderUsage } from '@portal/agentkit/providerUsage'
 import type { AgentTemplate } from './agent-template'
@@ -67,9 +68,6 @@ export const R = {
 } as const
 
 export const RUN_AGENT_LABEL = 'agents.ai.railgrid.ai/agent'
-// An attachment id the server takes as clientAttachmentID
-// (ai/assistant/attachments ValidateID); anything else lets it pick one.
-const ATTACHMENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 // Every assistant credential carries this label: the exports claim Secrets
 // with this selector (pkg/addons/agents README, Credentials).
 export const CREDENTIAL_LABEL = { 'railgrid.ai/owner': 'ai' }
@@ -373,11 +371,7 @@ export class ApiClient {
   // browser writes the boundary. A retry with the same clientID answers the
   // receipt the first one made.
   uploadAttachment = async (agent: string, sessionID: string, file: File, signal?: AbortSignal, clientID?: string): Promise<AgentKitAttachmentReceipt> => {
-    const form = new FormData()
-    form.set('sessionID', sessionID)
-    form.set('draft', 'true')
-    if (clientID && ATTACHMENT_ID_RE.test(clientID)) form.set('clientAttachmentID', clientID)
-    form.set('file', file, file.name)
+    const form = buildAttachmentUploadForm(sessionID, file, clientID)
     const response = await this.ctx.fetch(this.kube.verbPath(R.agents, agent, 'attachments'), {
       method: 'POST', headers: { Accept: 'application/json' }, body: form, signal,
     })

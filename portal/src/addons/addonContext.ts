@@ -111,6 +111,8 @@ export interface AddonContext {
     reasoningEffortByModel?: Record<string, string>
     project?: string
     edgeWorkspace?: import('../agentkit/edgeWorkspace').EdgeWorkspaceSetting
+    sessionID?: string
+    attachments?: import('../agentkit/composer').AgentKitAttachmentReceipt[]
   } | undefined
   // assistantAvailable says askAssistant opens the Agents overlay: the
   // workspace has bound the agents add-on, and this is not its own page.

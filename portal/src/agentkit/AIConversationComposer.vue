@@ -3,7 +3,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { File as FileIcon, FileText, Image, Lightbulb, SearchCheck, Loader2, Paperclip, Plus, RotateCcw, SquareSlash, X } from 'lucide-vue-next'
 import AICommandPalette from './AICommandPalette.vue'
 import AgentKitAttachmentPreview from './AgentKitAttachmentPreview.vue'
-import AgentKitAttachmentTextPreview from './AgentKitAttachmentTextPreview.vue'
 import {
   assistantComposerPlainContent,
   assistantSlashToken,
@@ -28,12 +27,15 @@ import {
   ASSISTANT_LARGE_PASTE_BYTES,
   assistantAttachmentContentTypeKind,
   assistantAttachmentIsImage,
+  assistantAttachmentIsText,
   assistantAttachmentKind,
-  assistantAttachmentSizeLabel,
+  assistantAttachmentMetaLabel,
   assistantAttachmentValidationError,
   assistantAttachmentPart,
   agentKitAttachmentReceipt,
+  readAssistantAttachmentTextPreview,
   type AssistantAttachmentStatus,
+  type AssistantAttachmentTextPreview,
 } from './composerAttachments'
 import { dragCarriesFiles, droppedFiles, fileDragDropEffect, shouldHighlightFileDrop, unavailableAttachmentFeedback } from './attachmentDrag'
 import { createSkillIconSVG, resolveSkillVisual } from './skillIcons'
@@ -120,7 +122,6 @@ const emit = defineEmits<{
   openSkill: [skillID: string]
 }>()
 
-const attachmentActionClass = 'k-agentkit-touch-target k-ai-composer__file-action'
 const attachmentErrorID = crypto.randomUUID()
 const rootRef = ref<HTMLDivElement | null>(null)
 const addMenuRootRef = ref<HTMLDivElement | null>(null)
@@ -164,6 +165,9 @@ interface AssistantAttachmentChip {
 
 const attachmentChips = ref<AssistantAttachmentChip[]>([])
 const visibleAttachmentChips = computed(() => attachmentChips.value.filter((chip) => chip.draftScopeKey === props.draftScopeKey))
+const visibleAttachmentErrors = computed(() => visibleAttachmentChips.value.filter((chip) => chip.status === 'error' && Boolean(chip.error)))
+const attachmentTextPreviews = ref<Record<string, AssistantAttachmentTextPreview | 'loading' | 'failed'>>({})
+const attachmentTextPreviewFiles = new Map<string, File>()
 
 const { waitForPicker, restorePickerFocus, cancelPickerFocus } = useAssistantFilePickerFocus(() => {
   const editor = editorRef.value
@@ -185,10 +189,6 @@ function attachmentLabel(chip: AssistantAttachmentChip): string {
 function attachmentKind(chip: Pick<AssistantAttachmentChip, 'file' | 'receipt'>) {
   if (chip.file) return assistantAttachmentKind(chip.file)
   return assistantAttachmentContentTypeKind(chip.receipt?.contentType ?? '', chip.receipt?.sizeBytes)
-}
-
-function attachmentSize(chip: Pick<AssistantAttachmentChip, 'file' | 'receipt'>): string {
-  return assistantAttachmentSizeLabel(chip.file?.size ?? chip.receipt?.sizeBytes)
 }
 
 function attachmentCleanupIDs(chip: Pick<AssistantAttachmentChip, 'clientID' | 'receipt'>): string[] {
@@ -237,11 +237,51 @@ function isAttachmentAbortError(error: unknown): boolean {
 }
 
 function attachmentStatusLabel(chip: Pick<AssistantAttachmentChip, 'status' | 'retryAction'>): string {
-  if (chip.status === 'staged') return 'Ready to attach'
-  if (chip.status === 'uploading') return 'Uploading'
-  if (chip.status === 'deleting') return 'Removing'
+  if (chip.status === 'uploading') return 'Uploading…'
+  if (chip.status === 'deleting') return 'Removing…'
   if (chip.status === 'error') return chip.retryAction === 'delete' ? 'Removal failed' : chip.retryAction === 'upload' ? 'Upload failed' : 'Cannot attach'
-  return 'Ready'
+  return ''
+}
+
+function attachmentSubtitle(chip: Pick<AssistantAttachmentChip, 'file' | 'receipt' | 'status' | 'retryAction'>): string {
+  const status = attachmentStatusLabel(chip)
+  if (status) return status
+  const label = chip.receipt?.filename || chip.file?.name || 'attachment'
+  return assistantAttachmentMetaLabel(label, chip.file?.type || chip.receipt?.contentType, chip.file?.size ?? chip.receipt?.sizeBytes)
+}
+
+function attachmentTooltip(chip: AssistantAttachmentChip): string {
+  if (chip.error) return chip.error
+  const status = attachmentStatusLabel(chip)
+  if (status) return `${attachmentLabel(chip)} · ${status}`
+  return `${attachmentLabel(chip)} · ${attachmentSubtitle(chip)}`
+}
+
+function clearAttachmentTextPreview(clientID: string) {
+  attachmentTextPreviewFiles.delete(clientID)
+  if (clientID in attachmentTextPreviews.value) {
+    const next = { ...attachmentTextPreviews.value }
+    delete next[clientID]
+    attachmentTextPreviews.value = next
+  }
+}
+
+async function ensureAttachmentTextPreview(chip: AssistantAttachmentChip) {
+  if (!chip.file || !assistantAttachmentIsText(chip.file)) return
+  const existingFile = attachmentTextPreviewFiles.get(chip.clientID)
+  if (existingFile === chip.file && chip.clientID in attachmentTextPreviews.value) return
+  const file = chip.file
+  const clientID = chip.clientID
+  attachmentTextPreviewFiles.set(clientID, file)
+  attachmentTextPreviews.value = { ...attachmentTextPreviews.value, [clientID]: 'loading' }
+  try {
+    const preview = await readAssistantAttachmentTextPreview(file)
+    if (attachmentTextPreviewFiles.get(clientID) !== file) return
+    attachmentTextPreviews.value = { ...attachmentTextPreviews.value, [clientID]: preview }
+  } catch {
+    if (attachmentTextPreviewFiles.get(clientID) !== file) return
+    attachmentTextPreviews.value = { ...attachmentTextPreviews.value, [clientID]: 'failed' }
+  }
 }
 
 useDismissibleAddMenu({
@@ -286,6 +326,13 @@ function reconcileAttachmentChips(parts: readonly AgentKitComposerPart[]) {
     retained.push({ clientID: `receipt:${receipt.id}`, receipt, ownerKey: props.attachmentOwnerKey, transport: props.attachmentTransport, draftScopeKey: scopeKey, status: 'ready' })
     knownIDs.add(receipt.id)
   }
+  const retainedIDs = new Set(retained.map((chip) => chip.clientID))
+  for (const cachedID of Array.from(attachmentTextPreviewFiles.keys())) {
+    if (!retainedIDs.has(cachedID)) clearAttachmentTextPreview(cachedID)
+  }
+  for (const cachedID of Object.keys(attachmentTextPreviews.value)) {
+    if (!retainedIDs.has(cachedID)) clearAttachmentTextPreview(cachedID)
+  }
   attachmentChips.value = retained
   emitAttachmentPending()
 }
@@ -299,6 +346,9 @@ const singleSkillCommand = computed(() =>
 )
 const hasUnavailableContextNote = computed(() =>
   !props.attachmentsAvailable && Boolean(props.attachmentsUnavailableReason?.trim()),
+)
+const directFilePickerOnly = computed(() =>
+  props.attachmentsAvailable && !props.commands.length && !hasUnavailableContextNote.value,
 )
 const addMenuTriggerTitle = computed(() => {
   if (!props.attachmentsAvailable) return 'Add context'
@@ -729,6 +779,10 @@ function openPalette() {
 function toggleAttachmentMenu() {
   if (attachmentsBlocked()) return
   closePalette(false)
+  if (directFilePickerOnly.value) {
+    openAttachmentPicker()
+    return
+  }
   attachmentMenuOpen.value = !attachmentMenuOpen.value
 }
 
@@ -1034,6 +1088,7 @@ function attachmentFocusRecovery(chip: AssistantAttachmentChip): () => void {
 }
 
 function retryAttachment(chip: AssistantAttachmentChip) {
+  skillHover.close()
   if (chip.status === 'uploading' || chip.status === 'deleting') return
   if (!chip.retryAction) return
   if (chip.retryAction === 'delete') {
@@ -1051,6 +1106,8 @@ function retryAttachment(chip: AssistantAttachmentChip) {
 }
 
 async function removeAttachment(chip: AssistantAttachmentChip) {
+  skillHover.close()
+  clearAttachmentTextPreview(chip.clientID)
   const draftScopeKey = chip.draftScopeKey
   const restoreFocus = attachmentFocusRecovery(chip)
   if (chip.status === 'uploading') {
@@ -1398,6 +1455,7 @@ function insertQuote(rawText: string): boolean {
 type HoveredChipPayload =
   | { kind: 'skill'; skillID: string }
   | { kind: 'quote'; text: string }
+  | { kind: 'attachment'; clientID: string }
 
 const skillHover = useHoverDetailCard<HoveredChipPayload>({
   isEnabled: () => !commandPaletteOpen.value && !props.disabled,
@@ -1444,6 +1502,39 @@ function handleEditorFocusOut(event: FocusEvent) {
   skillHover.scheduleClose()
 }
 
+function isInteractiveAttachmentChild(target: EventTarget | null, container: EventTarget | null): boolean {
+  if (!(target instanceof Element) || !(container instanceof Element)) return false
+  const button = target.closest('button')
+  return Boolean(button && container.contains(button))
+}
+
+function handleAttachmentMouseOver(chip: AssistantAttachmentChip, event: MouseEvent) {
+  if (!(event.currentTarget instanceof HTMLElement)) return
+  if (isInteractiveAttachmentChild(event.target, event.currentTarget)) {
+    skillHover.close()
+    return
+  }
+  if (chip.file && assistantAttachmentIsText(chip.file)) void ensureAttachmentTextPreview(chip)
+  skillHover.scheduleOpen({ kind: 'attachment', clientID: chip.clientID }, event.currentTarget)
+}
+
+function handleAttachmentMouseLeave(event: MouseEvent) {
+  if (event.currentTarget instanceof Node && event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+  skillHover.scheduleClose()
+}
+
+function handleAttachmentFocusIn(chip: AssistantAttachmentChip, event: FocusEvent) {
+  if (!(event.currentTarget instanceof HTMLElement)) return
+  if (isInteractiveAttachmentChild(event.target, event.currentTarget)) return
+  if (chip.file && assistantAttachmentIsText(chip.file)) void ensureAttachmentTextPreview(chip)
+  skillHover.openNow({ kind: 'attachment', clientID: chip.clientID }, event.currentTarget)
+}
+
+function handleAttachmentFocusOut(event: FocusEvent) {
+  if (event.currentTarget instanceof Node && event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+  skillHover.scheduleClose()
+}
+
 function triggerOpenHoveredSkill() {
   const payload = skillHover.state.value?.payload
   skillHover.close()
@@ -1453,6 +1544,29 @@ function triggerOpenHoveredSkill() {
 const hoveredChipCard = computed(() => {
   const current = skillHover.state.value
   if (!current || commandPaletteOpen.value) return null
+  if (current.payload.kind === 'attachment') {
+    const clientID = current.payload.clientID
+    const chip = visibleAttachmentChips.value.find((candidate) => candidate.clientID === clientID)
+    if (!chip) return null
+    let description = ''
+    if (chip.status === 'error' && chip.error) {
+      description = chip.error
+    } else if (chip.file && assistantAttachmentIsText(chip.file)) {
+      const entry = attachmentTextPreviews.value[chip.clientID]
+      if (entry === 'loading' || entry === undefined) description = 'Reading preview…'
+      else if (entry === 'failed') description = 'Preview unavailable'
+      else description = `${entry.text}${entry.truncated ? '…' : ''}`
+    } else if (attachmentKind(chip) === 'file') {
+      description = 'Stored file — only filename, type, and size are shared with the model.'
+    }
+    return {
+      rect: current.rect,
+      title: attachmentLabel(chip),
+      subtitle: attachmentSubtitle(chip),
+      description,
+      actionLabel: undefined as string | undefined,
+    }
+  }
   if (current.payload.kind === 'quote') {
     return {
       rect: current.rect,
@@ -1517,6 +1631,7 @@ watch(() => [props.attachmentOwnerKey, props.draftScopeKey] as const, ([currentO
   )
   cleanupAttachmentChips(pendingFromPreviousScope)
   const pendingIDs = new Set(pendingFromPreviousScope.map((chip) => chip.clientID))
+  for (const id of pendingIDs) clearAttachmentTextPreview(id)
   attachmentChips.value = attachmentChips.value.filter((chip) => !pendingIDs.has(chip.clientID))
   emitAttachmentPending()
 }, { flush: 'sync' })
@@ -1544,6 +1659,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   composerMounted = false
   document.removeEventListener('selectionchange', saveSelection)
+  attachmentTextPreviewFiles.clear()
+  attachmentTextPreviews.value = {}
   const transientChips = attachmentChips.value.filter((chip) =>
     shouldCleanupAttachmentOnScopeSwitch(chip.status, chip.retryAction, Boolean(chip.draftScopeKey)),
   )
@@ -1608,76 +1725,82 @@ defineExpose({
     />
     <!-- Retain draft receipts until acceptance: clearing them while sending
          would trigger cleanup of files the pending turn still needs. -->
-    <div v-if="visibleAttachmentChips.length" v-show="!submitting" class="k-ai-composer__chips">
-      <template v-for="chip in visibleAttachmentChips" :key="chip.clientID">
-        <AgentKitAttachmentPreview
-          v-if="chip.file && assistantAttachmentIsImage(chip.file)"
-          :data-agentkit-attachment="chip.clientID"
-          :file="chip.file"
-          :label="attachmentLabel(chip)"
-          :status="chip.status"
-          :error="chip.error"
-          :retryable="chip.status === 'error' && !!chip.retryAction"
-          :retry-action="chip.retryAction"
-          @retry="retryAttachment(chip)"
-          @remove="removeAttachment(chip)"
-        />
-        <div
-          v-else
-          :data-agentkit-attachment="chip.clientID"
-          role="group"
-          :aria-label="attachmentLabel(chip)"
-          :aria-describedby="chip.status === 'error' && chip.error ? `${attachmentErrorID}-${chip.clientID}` : undefined"
-          class="k-ai-composer__file-chip"
-          :class="chip.status === 'error'
-            ? 'k-ai-composer__file-chip--error'
-            : chip.status === 'ready'
-              ? 'k-ai-composer__file-chip--ready'
-              : undefined"
-          :title="chip.error || attachmentStatusLabel(chip)"
-        >
-          <div class="k-ai-composer__file-chip-row">
-            <Loader2 v-if="chip.status === 'uploading' || chip.status === 'deleting'" class="k-ai-composer__file-chip-icon k-ai-spin" :stroke-width="1.75" />
-            <Image v-else-if="(chip.receipt && assistantAttachmentContentTypeKind(chip.receipt.contentType, chip.receipt.sizeBytes) === 'image') || (chip.file && assistantAttachmentIsImage(chip.file))" class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
-            <FileIcon v-else-if="attachmentKind(chip) === 'file'" class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
-            <FileText v-else class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
-            <span class="k-ai-composer__file-chip-name">{{ attachmentLabel(chip) }}</span>
-            <span v-if="attachmentKind(chip) === 'file' && attachmentSize(chip)" class="k-ai-composer__file-chip-meta">{{ attachmentSize(chip) }}</span>
-            <span class="k-ai-composer__file-chip-meta">{{ attachmentStatusLabel(chip) }}</span>
-            <div class="k-ai-composer__file-chip-actions">
-              <button
-                v-if="chip.status === 'error' && chip.retryAction"
-                type="button"
-                :class="attachmentActionClass"
-                :aria-label="chip.retryAction === 'delete' ? `Retry attachment removal ${attachmentLabel(chip)}` : `Retry attachment upload ${attachmentLabel(chip)}`"
-                :title="chip.retryAction === 'delete' ? 'Retry removal' : 'Retry upload'"
-                @click="retryAttachment(chip)"
-              >
-                <RotateCcw class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
-              </button>
-              <button
-                v-if="chip.status !== 'deleting'"
-                type="button"
-                :class="attachmentActionClass"
-                :aria-label="`Remove attachment ${attachmentLabel(chip)}`"
-                title="Remove attachment"
-                @click="removeAttachment(chip)"
-              >
-                <X class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
-              </button>
+    <div v-if="visibleAttachmentChips.length" v-show="!submitting" class="k-ai-composer__chips-wrap">
+      <div class="k-ai-composer__chips" role="list" aria-label="Attached files">
+        <template v-for="chip in visibleAttachmentChips" :key="chip.clientID">
+          <div v-if="chip.file && assistantAttachmentIsImage(chip.file)" role="listitem" class="k-ai-composer__chip-item">
+            <AgentKitAttachmentPreview
+              :data-agentkit-attachment="chip.clientID"
+              :file="chip.file"
+              :label="attachmentLabel(chip)"
+              :status="chip.status"
+              :error="chip.error"
+              :error-id="`${attachmentErrorID}-${chip.clientID}`"
+              :retryable="chip.status === 'error' && !!chip.retryAction"
+              :retry-action="chip.retryAction"
+              @retry="retryAttachment(chip)"
+              @remove="removeAttachment(chip)"
+            />
+          </div>
+          <div
+            v-else
+            :data-agentkit-attachment="chip.clientID"
+            role="listitem"
+            tabindex="0"
+            :aria-label="attachmentStatusLabel(chip) ? `${attachmentLabel(chip)}, ${attachmentStatusLabel(chip)}` : `${attachmentLabel(chip)}, ${attachmentSubtitle(chip)}`"
+            :aria-describedby="chip.status === 'error' && chip.error ? `${attachmentErrorID}-${chip.clientID}` : undefined"
+            class="k-ai-composer__file-chip"
+            :class="{ 'k-ai-composer__file-chip--error': chip.status === 'error' }"
+            :title="attachmentTooltip(chip)"
+            @mouseover="handleAttachmentMouseOver(chip, $event)"
+            @mouseleave="handleAttachmentMouseLeave"
+            @focusin="handleAttachmentFocusIn(chip, $event)"
+            @focusout="handleAttachmentFocusOut"
+          >
+            <div class="k-ai-composer__file-chip-badge" aria-hidden="true">
+              <Loader2 v-if="chip.status === 'uploading' || chip.status === 'deleting'" class="k-ai-composer__file-chip-icon k-ai-spin" :stroke-width="1.75" />
+              <Image v-else-if="(chip.receipt && assistantAttachmentContentTypeKind(chip.receipt.contentType, chip.receipt.sizeBytes) === 'image') || (chip.file && assistantAttachmentIsImage(chip.file))" class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
+              <FileIcon v-else-if="attachmentKind(chip) === 'file'" class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
+              <FileText v-else class="k-ai-composer__file-chip-icon" :stroke-width="1.75" />
             </div>
+            <div class="k-ai-composer__file-chip-body">
+              <span class="k-ai-composer__file-chip-name">{{ attachmentLabel(chip) }}</span>
+              <span class="k-ai-composer__file-chip-meta" :class="{ 'k-ai-composer__file-chip-meta--error': chip.status === 'error' }">{{ attachmentSubtitle(chip) }}</span>
+            </div>
+            <button
+              v-if="chip.status === 'error' && chip.retryAction"
+              type="button"
+              class="k-ai-composer__file-retry"
+              :aria-label="chip.retryAction === 'delete' ? `Retry attachment removal ${attachmentLabel(chip)}` : `Retry attachment upload ${attachmentLabel(chip)}`"
+              :title="chip.retryAction === 'delete' ? 'Retry removal' : 'Retry upload'"
+              @focus="skillHover.close()"
+              @click.stop="retryAttachment(chip)"
+            >
+              <RotateCcw class="k-ai-composer__file-retry-icon" :stroke-width="1.75" aria-hidden="true" />
+            </button>
+            <button
+              v-if="chip.status !== 'deleting'"
+              type="button"
+              class="k-ai-attachment-dismiss"
+              :aria-label="`Remove attachment ${attachmentLabel(chip)}`"
+              title="Remove attachment"
+              @focus="skillHover.close()"
+              @click.stop="removeAttachment(chip)"
+            >
+              <X class="k-ai-attachment-dismiss__icon" :stroke-width="2" aria-hidden="true" />
+            </button>
           </div>
-          <p v-if="chip.status === 'error' && chip.error" :id="`${attachmentErrorID}-${chip.clientID}`" class="k-agentkit-attachment-error" role="status">{{ chip.error }}</p>
-          <AgentKitAttachmentTextPreview
-            v-if="chip.file && !assistantAttachmentIsImage(chip.file)"
-            :file="chip.file"
-            :label="attachmentLabel(chip)"
-          />
-          <div v-else-if="attachmentKind(chip) === 'file'" class="k-agentkit-attachment-note" role="note">
-            Stored file; contents unavailable for analysis
-          </div>
-        </div>
-      </template>
+        </template>
+      </div>
+      <div v-if="visibleAttachmentErrors.length" class="k-ai-composer__attachment-errors">
+        <p
+          v-for="chip in visibleAttachmentErrors"
+          :key="chip.clientID"
+          :id="`${attachmentErrorID}-${chip.clientID}`"
+          class="k-agentkit-attachment-error"
+          role="status"
+        >{{ attachmentLabel(chip) }}: {{ chip.error }}</p>
+      </div>
     </div>
     <div v-if="localAnnotations.length && $slots.annotations" v-show="!submitting" class="k-ai-composer__annotations">
       <slot name="annotations" :annotations="localAnnotations" :remove-all="removeAllAnnotations" />
@@ -1792,8 +1915,8 @@ defineExpose({
             :disabled="disabled || activeRun"
             :title="addMenuTriggerTitle"
             :aria-label="addMenuTriggerLabel"
-            aria-haspopup="menu"
-            :aria-expanded="attachmentMenuOpen"
+            :aria-haspopup="directFilePickerOnly ? undefined : 'menu'"
+            :aria-expanded="directFilePickerOnly ? undefined : attachmentMenuOpen"
             @click="toggleAttachmentMenu"
           >
             <Plus class="k-ai-composer__add-trigger-icon" :stroke-width="1.75" />

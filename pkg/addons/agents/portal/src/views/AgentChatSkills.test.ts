@@ -317,4 +317,10 @@ describe('AgentChat /skill command palette integration', () => {
     expect(richComposerSource).toContain('attachmentsUnavailableLabel')
     expect(richComposerSource).toContain("@attachment-unavailable=\"emit('attachmentUnavailable', $event)\"")
   })
+
+  it('wires handed-off sessionID and attachments from Home into pendingSessionID, optimistic message, and submitMessage', () => {
+    expect(chatSource).toContain('pendingSessionID.value = handoffPayload.sessionID')
+    expect(chatSource).toContain('const files = handoff ? (handoff.attachments ?? []) : draftAttachments.value')
+    expect(chatSource).toContain('attachments: handedAttachments.map(receipt => receipt.id)')
+  })
 })

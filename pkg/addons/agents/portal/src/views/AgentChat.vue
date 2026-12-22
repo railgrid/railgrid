@@ -236,6 +236,7 @@ const optimistic = ref<OptimisticMessage[]>([])
 type PendingHandoff = {
   text: string
   skills: string[]
+  attachments?: AgentKitAttachmentReceipt[]
   contentParts?: AgentKitComposerPart[]
   project?: string
   edgeWorkspace?: EdgeWorkspaceSetting
@@ -2111,7 +2112,7 @@ function updatePendingEdgeWorkspace(next: EdgeWorkspaceSetting | null): void {
 async function submitMessage(handoff?: PendingHandoff): Promise<void> {
   const isHandoff = Boolean(handoff)
   const text = handoff ? handoff.text : draft.value
-  const files = handoff ? [] : draftAttachments.value
+  const files = handoff ? (handoff.attachments ?? []) : draftAttachments.value
   const skills = handoff ? handoff.skills : draftSkills.value
   const rawParts = handoff ? (handoff.contentParts ?? []) : contentParts.value
   const inlineParts = inlineMessageParts(rawParts)
@@ -2701,6 +2702,8 @@ let handoffPayload: {
   reasoningEffortByModel?: Record<string, string>
   project?: string
   edgeWorkspace?: EdgeWorkspaceSetting
+  sessionID?: string
+  attachments?: AgentKitAttachmentReceipt[]
 } | undefined = rawHandoffPayload
   ? {
       text: rawHandoffPayload.text ?? '',
@@ -2710,6 +2713,8 @@ let handoffPayload: {
       ...(rawHandoffPayload.reasoningEffortByModel ? { reasoningEffortByModel: rawHandoffPayload.reasoningEffortByModel } : {}),
       ...(rawHandoffPayload.project ? { project: rawHandoffPayload.project } : {}),
       ...(rawHandoffPayload.edgeWorkspace ? { edgeWorkspace: rawHandoffPayload.edgeWorkspace } : {}),
+      ...(rawHandoffPayload.sessionID ? { sessionID: rawHandoffPayload.sessionID } : {}),
+      ...(rawHandoffPayload.attachments?.length ? { attachments: rawHandoffPayload.attachments } : {}),
     }
   : (() => {
     const legacy = props.threadId || props.sideQuestion
@@ -2767,23 +2772,41 @@ if (handoffPayload) {
     pendingEdgeWorkspace.value = handedEdgeWorkspace
     lastAppliedEdgePreset = handedEdgeWorkspace
   }
-  const handedParts: AgentKitComposerPart[] = handoffPayload.contentParts?.length
-    ? handoffPayload.contentParts
+  if (handoffPayload.sessionID) {
+    pendingSessionID.value = handoffPayload.sessionID
+  }
+  const handedAttachments = handoffPayload.attachments ? [...handoffPayload.attachments] : []
+  if (handedAttachments.length) {
+    const map = new Map(receipts.value)
+    for (const receipt of handedAttachments) map.set(receipt.id, receipt)
+    receipts.value = map
+  }
+  const baseHandedParts: AgentKitComposerPart[] = handoffPayload.contentParts?.length
+    ? [...handoffPayload.contentParts]
     : [
         ...handoffPayload.skills.map(skillID => ({ type: 'skill' as const, skillID })),
         ...(handoffPayload.text ? [{ type: 'text' as const, text: handoffPayload.text }] : []),
       ]
+  const handedParts: AgentKitComposerPart[] = [
+    ...baseHandedParts,
+    ...handedAttachments.map(attachment => ({ type: 'attachment' as const, attachment })),
+  ]
   if (props.compact) {
     draft.value = handoffPayload.text
     contentParts.value = handedParts
     handoffPayload = undefined
   } else {
     const handedSkills = [...handoffPayload.skills]
-    const inlineHanded = inlineMessageParts(handedParts)
-    const fallbackContent = handoffPayload.text || handedSkills.map(id => `/${id.includes(':') ? id.slice(id.indexOf(':') + 1) : id}`).join(' ')
+    const inlineHanded = inlineMessageParts(baseHandedParts)
+    const fallbackContent = sendableContent(
+      handoffPayload.text,
+      handedAttachments,
+      handedSkills.map(id => (id.includes(':') ? id.slice(id.indexOf(':') + 1) : id)),
+    )
     pendingHandoff.value = {
       text: handoffPayload.text,
       skills: handedSkills,
+      ...(handedAttachments.length ? { attachments: handedAttachments } : {}),
       contentParts: handedParts,
       ...(handedProject ? { project: handedProject } : {}),
       ...(handedEdgeWorkspace ? { edgeWorkspace: handedEdgeWorkspace } : {}),
@@ -2793,7 +2816,7 @@ if (handoffPayload) {
       content: fallbackContent,
       createdAt: new Date().toISOString(),
       actorID: user.value?.email || user.value?.id,
-      attachments: [],
+      attachments: handedAttachments.map(receipt => receipt.id),
       ...(handedSkills.length ? { skills: handedSkills } : {}),
       ...(inlineHanded?.length ? { contentParts: inlineHanded } : {}),
     }

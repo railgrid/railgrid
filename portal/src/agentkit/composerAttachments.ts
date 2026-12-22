@@ -2,7 +2,7 @@ import type { AgentKitAttachmentReceipt } from './composer'
 
 /** Client-side safety bound for the browser upload path (images). */
 export const MAX_ASSISTANT_ATTACHMENT_BYTES = 8 << 20
-export const MAX_ASSISTANT_TEXT_ATTACHMENT_BYTES = 1 << 20
+export const MAX_ASSISTANT_TEXT_ATTACHMENT_BYTES = 10 << 20
 /** Any other file is uploaded as a "file" attachment (metadata only to the model). */
 export const MAX_ASSISTANT_FILE_ATTACHMENT_BYTES = 25 << 20
 export const MAX_ASSISTANT_ATTACHMENTS_PER_TURN = 8
@@ -14,15 +14,61 @@ export const ASSISTANT_TEXT_PREVIEW_MAX_BYTES = 4 << 10
 /** Keep the visible text card compact even when its first line is very long. */
 export const ASSISTANT_TEXT_PREVIEW_MAX_CHARS = 180
 export const ASSISTANT_IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp'
-export const ASSISTANT_TEXT_ACCEPT = '.md,.txt,text/plain,text/markdown'
+export const ASSISTANT_TEXT_ACCEPT = '.txt,.md,.markdown,.rst,.adoc,.tex,.org,.json,.jsonc,.jsonl,.ndjson,.yaml,.yml,.toml,.ini,.cfg,.conf,.env,.properties,.csv,.tsv,.log,.xml,.graphql,.gql,.proto,.tf,.tfvars,.hcl,.diff,.patch,.sh,.bash,.zsh,.fish,.ps1,.bat,.cmd,.html,.htm,.css,.scss,.sass,.less,.vue,.svelte,.go,.mod,.sum,.ts,.tsx,.mts,.cts,.js,.jsx,.mjs,.cjs,.py,.pyi,.rb,.rs,.java,.kt,.kts,.scala,.c,.h,.cc,.cpp,.cxx,.hpp,.hh,.cs,.swift,.m,.php,.lua,.pl,.r,.sql,.dockerfile,.makefile,.mk,.cmake,.gradle,.nix,.zig,.ex,.exs,.erl,.hs,.clj,.dart,.gitignore,.dockerignore,.editorconfig,text/*,application/json,application/xml,application/yaml,application/x-yaml,application/toml,application/javascript,application/typescript,application/sql,application/x-sh,application/graphql'
 /** Any file type can be attached; images and text keep their model-visible handling. */
 export const ASSISTANT_ATTACHMENT_ACCEPT = ''
 export const ASSISTANT_ATTACHMENT_RESOLUTION_ERROR = 'Resolve attachment uploads before sending (retry or remove the failed attachment).'
 
-const TEXT_FILE_EXTENSIONS = /\.(?:md|txt)$/iu
+const TEXT_FILE_EXTENSIONS = new Set([
+  // Docs/plain
+  '.txt', '.md', '.markdown', '.rst', '.adoc', '.tex', '.org',
+  // Config/data/logs
+  '.json', '.jsonc', '.jsonl', '.ndjson', '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf', '.env', '.properties',
+  '.csv', '.tsv', '.log', '.xml', '.graphql', '.gql', '.proto', '.tf', '.tfvars', '.hcl',
+  // Diff/shell
+  '.diff', '.patch', '.sh', '.bash', '.zsh', '.fish', '.ps1', '.bat', '.cmd',
+  // Web/markup
+  '.html', '.htm', '.css', '.scss', '.sass', '.less', '.vue', '.svelte',
+  // Source code
+  '.go', '.mod', '.sum',
+  '.ts', '.tsx', '.mts', '.cts',
+  '.js', '.jsx', '.mjs', '.cjs',
+  '.py', '.pyi', '.rb', '.rs', '.java', '.kt', '.kts', '.scala',
+  '.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.hh',
+  '.cs', '.swift', '.m', '.php', '.lua', '.pl', '.r', '.sql',
+  '.dockerfile', '.makefile', '.mk', '.cmake', '.gradle', '.nix', '.zig', '.ex', '.exs', '.erl', '.hs', '.clj', '.dart',
+  // Dotfiles with no secondary extension
+  '.gitignore', '.dockerignore', '.editorconfig',
+])
+const TEXT_FILENAMES = new Set([
+  'dockerfile', 'makefile', 'procfile', 'justfile', 'jenkinsfile', 'vagrantfile',
+  'gemfile', 'rakefile', 'readme', 'license', 'changelog',
+])
 const IMAGE_FILE_EXTENSIONS = /\.(?:png|jpe?g|webp)$/iu
 const SUPPORTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
-const SUPPORTED_TEXT_TYPES = new Set(['text/plain', 'text/markdown'])
+const SUPPORTED_TEXT_APPLICATION_TYPES = new Set([
+  'application/json',
+  'application/ld+json',
+  'application/ndjson',
+  'application/x-ndjson',
+  'application/xml',
+  'application/xhtml+xml',
+  'application/yaml',
+  'application/x-yaml',
+  'application/toml',
+  'application/x-toml',
+  'application/javascript',
+  'application/x-javascript',
+  'application/ecmascript',
+  'application/typescript',
+  'application/x-typescript',
+  'application/sql',
+  'application/x-sql',
+  'application/x-sh',
+  'application/x-shellscript',
+  'application/graphql',
+  'application/x-httpd-php',
+])
 const FILENAME_FALLBACK_TYPES = new Set(['application/octet-stream', 'binary/octet-stream'])
 const MIME_TYPE_PATTERN = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u
 
@@ -104,12 +150,29 @@ export function agentKitAttachmentReceipt(value: unknown): AgentKitAttachmentRec
   return { id, filename, contentType, sizeBytes, sha256, createdAt }
 }
 
-/** Receipt kind from its content type: only PNG/JPEG/WebP and plain/markdown text reach the model as content. */
+/** Mirror the backend's KindText content-type check (`text/*` plus text application types). */
+export function assistantAttachmentIsTextContentType(contentType: string): boolean {
+  const normalized = contentType.trim().toLowerCase()
+  return normalized.startsWith('text/') || SUPPORTED_TEXT_APPLICATION_TYPES.has(normalized)
+}
+
+/** Mirror the backend's IsTextFilename check for UTF-8 text, config, data, log, and source files. */
+export function assistantAttachmentIsTextFilename(filename: string): boolean {
+  const name = filename.trim()
+  if (!name || /[/\\\0\r\n]/u.test(name) || name === '.' || name === '..') return false
+  const dot = name.lastIndexOf('.')
+  if (dot >= 0 && dot < name.length - 1) {
+    return TEXT_FILE_EXTENSIONS.has(name.slice(dot).toLowerCase())
+  }
+  return TEXT_FILENAMES.has(name.toLowerCase())
+}
+
+/** Receipt kind from its content type: only PNG/JPEG/WebP and readable text reach the model as content. */
 export function assistantAttachmentContentTypeKind(contentType: string, sizeBytes?: number): AssistantAttachmentKind {
   const normalized = contentType.trim().toLowerCase()
   const kind: AssistantAttachmentKind = SUPPORTED_IMAGE_TYPES.has(normalized)
     ? 'image'
-    : SUPPORTED_TEXT_TYPES.has(normalized)
+    : assistantAttachmentIsTextContentType(normalized)
       ? 'text'
       : 'file'
   if (kind === 'image' && typeof sizeBytes === 'number' && sizeBytes > MAX_ASSISTANT_ATTACHMENT_BYTES) return 'file'
@@ -131,6 +194,47 @@ export function assistantAttachmentSizeLabel(bytes: number | undefined): string 
   return `${value.toFixed(1)} ${unit}`
 }
 
+const CONTENT_TYPE_LABELS: Record<string, string> = {
+  'image/png': 'PNG',
+  'image/jpeg': 'JPG',
+  'image/webp': 'WEBP',
+  'text/plain': 'TXT',
+  'text/markdown': 'MD',
+  'text/csv': 'CSV',
+  'text/tab-separated-values': 'TSV',
+  'text/html': 'HTML',
+  'text/css': 'CSS',
+  'text/typescript': 'TS',
+  'text/javascript': 'JS',
+  'application/json': 'JSON',
+  'application/yaml': 'YAML',
+  'application/x-yaml': 'YAML',
+  'application/toml': 'TOML',
+  'application/xml': 'XML',
+  'application/sql': 'SQL',
+  'application/pdf': 'PDF',
+}
+
+/** Short uppercase file type label for compact attachment tiles ("TXT", "PDF", "PNG"). */
+export function assistantAttachmentTypeLabel(filename: string, contentType?: string): string {
+  const cleanName = filename.trim()
+  const dot = cleanName.lastIndexOf('.')
+  if (dot > 0 && dot < cleanName.length - 1) {
+    const ext = cleanName.slice(dot + 1).replace(/[^a-zA-Z0-9]/gu, '').toUpperCase()
+    if (ext && ext.length <= 6) return ext
+  }
+  const normalizedType = (contentType ?? '').trim().toLowerCase()
+  if (normalizedType && CONTENT_TYPE_LABELS[normalizedType]) return CONTENT_TYPE_LABELS[normalizedType]
+  return 'FILE'
+}
+
+/** Compact one-line metadata label ("TXT · 12 B" or "TXT"). */
+export function assistantAttachmentMetaLabel(filename: string, contentType?: string, sizeBytes?: number): string {
+  const type = assistantAttachmentTypeLabel(filename, contentType)
+  const size = assistantAttachmentSizeLabel(sizeBytes)
+  return size ? `${type} · ${size}` : type
+}
+
 export function assistantAttachmentIsImage(file: Pick<File, 'name' | 'type'>): boolean {
   const contentType = file.type.trim().toLowerCase()
   return SUPPORTED_IMAGE_TYPES.has(contentType) || ((FILENAME_FALLBACK_TYPES.has(contentType) || !contentType) && IMAGE_FILE_EXTENSIONS.test(file.name.trim()))
@@ -138,7 +242,12 @@ export function assistantAttachmentIsImage(file: Pick<File, 'name' | 'type'>): b
 
 export function assistantAttachmentIsText(file: Pick<File, 'name' | 'type'>): boolean {
   const contentType = file.type.trim().toLowerCase()
-  return (SUPPORTED_TEXT_TYPES.has(contentType) || FILENAME_FALLBACK_TYPES.has(contentType) || !contentType) && TEXT_FILE_EXTENSIONS.test(file.name.trim())
+  const name = file.name.trim()
+  if (!assistantAttachmentIsTextFilename(name)) return false
+  return assistantAttachmentIsTextContentType(contentType)
+    || FILENAME_FALLBACK_TYPES.has(contentType)
+    || !contentType
+    || (contentType === 'video/mp2t' && /\.ts$/iu.test(name))
 }
 
 /** Images and text become model content; every other file is a "file" attachment. */

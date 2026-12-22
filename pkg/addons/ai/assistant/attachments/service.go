@@ -249,6 +249,9 @@ func (s *Service) Hydrate(scope assistant.Scope, actor string) func(ctx context.
 				return runtime.Hydrated{}, errors.New("the attachments exceed what one turn takes")
 			}
 			kind := KindFor(a.MediaType, a.Size)
+			if kind == KindText && !IsTextFilename(a.Filename) {
+				kind = KindFile
+			}
 			if kind == KindFile {
 				fmt.Fprintf(&text, "\nStored file %q (attachmentID %q, %d bytes). Its contents are unavailable for analysis; no file bytes have been supplied.\n", a.Filename, a.ID, a.Size)
 				continue
@@ -256,6 +259,10 @@ func (s *Service) Hydrate(scope assistant.Scope, actor string) func(ctx context.
 			data, err := s.read(ctx, a)
 			if err != nil {
 				return runtime.Hydrated{}, err
+			}
+			if kind == KindText && !utf8.Valid(data) {
+				fmt.Fprintf(&text, "\nStored file %q (attachmentID %q, %d bytes). Its contents are unavailable for analysis; no file bytes have been supplied.\n", a.Filename, a.ID, a.Size)
+				continue
 			}
 			switch {
 			case kind == KindImage:
@@ -318,7 +325,11 @@ func (s *Service) readRange(ctx context.Context, turn tools.TurnInfo, args json.
 	if err != nil || a.CreatedBy != turn.Actor || a.SessionID != turn.SessionID {
 		return "", errors.New("attachment is unavailable or has not been accepted into this conversation")
 	}
-	if kind := KindFor(a.MediaType, a.Size); kind != KindText {
+	kind := KindFor(a.MediaType, a.Size)
+	if kind != KindText || !IsTextFilename(a.Filename) {
+		if kind == KindText {
+			kind = KindFile
+		}
 		body, err := json.Marshal(map[string]string{
 			"attachmentID": a.ID, "filename": a.Filename, "kind": kind,
 			"note": "No bytes are returned. Supported images are supplied with their originating message; other stored files are unavailable for analysis.",
@@ -328,6 +339,13 @@ func (s *Service) readRange(ctx context.Context, turn tools.TurnInfo, args json.
 	data, err := s.read(ctx, a)
 	if err != nil {
 		return "", err
+	}
+	if !utf8.Valid(data) {
+		body, err := json.Marshal(map[string]string{
+			"attachmentID": a.ID, "filename": a.Filename, "kind": KindFile,
+			"note": "No bytes are returned. Supported images are supplied with their originating message; other stored files are unavailable for analysis.",
+		})
+		return string(body), err
 	}
 	size := int64(len(data))
 	if in.Offset > size {
