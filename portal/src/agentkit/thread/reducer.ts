@@ -1059,7 +1059,7 @@ function flush(segments: Segment[], turn: Turn | undefined, turnID: string, runI
     const stopReason = typeof record(answer?.data).stopReason === 'string' ? (record(answer?.data).stopReason as string).trim() : ''
     if (stopReason) message.stopReason = stopReason
     if (final && turn?.status === 'failed') message.error = turn.error?.message || 'The turn failed.'
-    if (final && turn?.usage && (turn.usage.inputTokens || turn.usage.outputTokens || turn.usage.usdMicros)) {
+    if (final && !active && turn?.usage && (turn.usage.inputTokens || turn.usage.outputTokens || turn.usage.usdMicros)) {
       message.usage = { inputTokens: turn.usage.inputTokens, outputTokens: turn.usage.outputTokens, usdMicros: turn.usage.usdMicros }
     }
     out.push(message)
