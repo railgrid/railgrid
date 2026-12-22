@@ -58,7 +58,7 @@ function makeFixture() {
       displayName: 'Codex',
       runtime: {
         type: 'Harness',
-        harness: { edgeRef: { kind: 'LinuxServer', name: 'dev-server' }, modelRef: { name: 'gpt' } },
+        harness: { edgeRef: { kind: 'LinuxServer', name: 'dev-server' }, harness: 'codex' },
       },
     },
   } as Agent
@@ -266,7 +266,7 @@ describe('edge workspace workbench tab', () => {
         ...agent.spec,
         runtime: {
           type: 'Harness',
-          harness: { edgeRef: { kind: 'LinuxServer', name: 'edge-b' }, modelRef: { name: 'gpt' } },
+          harness: { edgeRef: { kind: 'LinuxServer', name: 'edge-b' }, harness: 'codex' },
         },
       },
     } as Agent
@@ -302,7 +302,7 @@ describe('edge workspace workbench tab', () => {
       { edges: { data: [mixedEdge] } } as unknown as AppStore,
       {
         metadata: { name: 'a' },
-        spec: { runtime: { type: 'Harness', harness: { edgeRef: { kind: 'LinuxServer', name: 'mixed' }, modelRef: { name: 'gpt' } } } },
+        spec: { displayName: 'A', runtime: { type: 'Harness', harness: { edgeRef: { kind: 'LinuxServer', name: 'mixed' }, harness: 'codex' } } },
       } as Agent,
     )!
     const mixedSet = mixedCat.projects.find(p => p.kind === 'set')!
@@ -336,7 +336,7 @@ describe('edge workspace workbench tab', () => {
       { edges: { data: [blockedMixedEdge] } } as unknown as AppStore,
       {
         metadata: { name: 'a' },
-        spec: { runtime: { type: 'Harness', harness: { edgeRef: { kind: 'LinuxServer', name: 'mixed-blocked' }, modelRef: { name: 'gpt' } } } },
+        spec: { displayName: 'A', runtime: { type: 'Harness', harness: { edgeRef: { kind: 'LinuxServer', name: 'mixed-blocked' }, harness: 'codex' } } },
       } as Agent,
     )!
     const blockedSet = blockedCat.projects.find(p => p.kind === 'set')!

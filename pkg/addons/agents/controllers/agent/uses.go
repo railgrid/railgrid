@@ -55,6 +55,14 @@ func Uses(_ context.Context, _ client.Reader, owner workloadidentity.Owner) ([]w
 		grants = append(grants, workloadidentity.WorkspaceAccess)
 	}
 	if h := agent.Spec.Runtime.Harness; h != nil {
+		if p := agent.Spec.HarnessProvider(); p != "" {
+			grants = append(grants, workloadidentity.Grant{
+				Group:    modelProvidersResource.Group,
+				Resource: modelProvidersResource.Resource,
+				Verbs:    []string{"use"},
+				Names:    []string{p},
+			})
+		}
 		if kind, ok := harnessEdges[h.EdgeRef.Kind]; ok {
 			// The turn reaches the edge as the Agent: a verb is answered
 			// only to a caller who may read the object it is on.

@@ -77,7 +77,7 @@ function slicesFor(r: Route): SliceKey[] {
   switch (r.kind) {
     case 'menu':
       switch (r.menu) {
-        case 'agents': return ['agents', 'projects', 'models', 'inbox']
+        case 'agents': return ['agents', 'projects', 'models', 'modelProviders', 'inbox']
         case 'activity': return ['agents', 'inbox']
         case 'channels': return ['channels', 'agents']
         case 'webhooks': return ['webhooks', 'triggers', 'agents']

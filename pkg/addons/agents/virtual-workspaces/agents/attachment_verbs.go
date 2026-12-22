@@ -34,12 +34,10 @@ import (
 	"strconv"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
-	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	policy "github.com/railgrid/railgrid/pkg/addons/ai/assistant/attachments"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
@@ -222,27 +220,8 @@ func capabilitiesOf(ctx context.Context, cli client.Client, agent *agentsv1alpha
 	return &inputCapabilities{Attachments: true, Skills: true, Resources: true, Steer: true}
 }
 
-func harnessSupportsSteer(ctx context.Context, cli client.Client, agent *agentsv1alpha1.Agent) bool {
-	if cli == nil || agent == nil || agent.Spec.Runtime.Harness == nil {
-		return false
-	}
-	modelName := strings.TrimSpace(agent.Spec.Runtime.Harness.ModelRef.Name)
-	if modelName == "" {
-		return false
-	}
-	var model aiv1alpha1.Model
-	if err := cli.Get(ctx, types.NamespacedName{Name: modelName}, &model); err != nil {
-		return false
-	}
-	providerName := strings.TrimSpace(model.Spec.ProviderRef.Name)
-	if providerName == "" {
-		return false
-	}
-	var provider aiv1alpha1.ModelProvider
-	if err := cli.Get(ctx, types.NamespacedName{Name: providerName}, &provider); err != nil {
-		return false
-	}
-	return provider.Spec.Type.Harness()
+func harnessSupportsSteer(_ context.Context, _ client.Client, agent *agentsv1alpha1.Agent) bool {
+	return agent != nil && agent.Spec.Runtime.Harness != nil && agent.Spec.Runtime.Harness.Harness.Valid()
 }
 
 func writeAttachmentError(w http.ResponseWriter, err error) {

@@ -308,7 +308,7 @@ async function remove(value: ModelProvider) {
       <template v-if="p" #status><StatusBadge :status="statusLabel" :tone="statusTone" /></template>
       <template v-if="p" #actions>
         <button type="button" class="k-btn k-btn--ghost" :disabled="testing || saving" @click="test"><Loader2 v-if="testing" :size="14" class="k-spin" aria-hidden="true" /><Play v-else :size="14" :stroke-width="1.75" aria-hidden="true" /> {{ testing ? 'Testing…' : 'Test connection' }}</button>
-        <a class="k-btn k-btn--primary" :href="addonHref(`create/model/${encodeURIComponent(name)}`)" @click="follow($event, `create/model/${encodeURIComponent(name)}`)"><Plus :size="14" :stroke-width="1.75" aria-hidden="true" /> Add model</a>
+        <a v-if="!harness" class="k-btn k-btn--primary" :href="addonHref(`create/model/${encodeURIComponent(name)}`)" @click="follow($event, `create/model/${encodeURIComponent(name)}`)"><Plus :size="14" :stroke-width="1.75" aria-hidden="true" /> Add model</a>
         <button type="button" class="k-icon-action ai-danger" :disabled="deleting" :aria-label="`Delete ${name}`" :title="`Delete ${name}`" @click="remove(p)"><Loader2 v-if="deleting" class="k-spin" aria-hidden="true" /><Trash2 v-else :stroke-width="1.75" aria-hidden="true" /></button>
       </template>
       <template #body>
@@ -390,9 +390,9 @@ async function remove(value: ModelProvider) {
             </div>
           </ResourceSectionCard>
 
-          <ResourceSectionCard v-if="!harness || discoveredModels.length" eyebrow="Models" :title="`Available models (${discoveredModels.length})`" :description="harness ? 'Models reported by your connected edge runners or accepted as aliases. Add the ones agents may use as Models.' : 'What the provider listed the last time it was asked. Add the ones agents and apps may use as Models.'">
+          <ResourceSectionCard v-if="!harness || discoveredModels.length" eyebrow="Models" :title="`Available models (${discoveredModels.length})`" :description="harness ? 'Models are discovered directly from connected edge runners and selected straight in chat. Select this provider under Authentication when configuring a harness agent.' : 'What the provider listed the last time it was asked. Add the ones agents and apps may use as Models.'">
             <ResourceTable
-              :columns="[{ key: 'model', label: 'Model ID', primary: true }, { key: 'added', label: 'In this workspace' }, { key: 'actions', label: '', ariaLabel: 'Actions', align: 'end' }]"
+              :columns="harness ? [{ key: 'model', label: 'Model ID', primary: true }] : [{ key: 'model', label: 'Model ID', primary: true }, { key: 'added', label: 'In this workspace' }, { key: 'actions', label: '', ariaLabel: 'Actions', align: 'end' }]"
               :rows="modelRows"
               row-key="id"
               aria-label="Models the provider lists"
@@ -407,7 +407,7 @@ async function remove(value: ModelProvider) {
               <template #model="{ row }"><code>{{ row.model }}</code></template>
               <template #added="{ row }"><span v-if="row.added">Added as {{ row.added }}</span><span v-else class="ai-muted">—</span></template>
               <template #actions="{ row }">
-                <a v-if="!row.added" class="k-btn k-btn--ghost" :href="addonHref(`create/model/${encodeURIComponent(name)}/${encodeURIComponent(String(row.model))}`)" @click="follow($event, `create/model/${encodeURIComponent(name)}/${encodeURIComponent(String(row.model))}`)">Add</a>
+                <a v-if="!harness && !row.added" class="k-btn k-btn--ghost" :href="addonHref(`create/model/${encodeURIComponent(name)}/${encodeURIComponent(String(row.model))}`)" @click="follow($event, `create/model/${encodeURIComponent(name)}/${encodeURIComponent(String(row.model))}`)">Add</a>
               </template>
             </ResourceTable>
           </ResourceSectionCard>

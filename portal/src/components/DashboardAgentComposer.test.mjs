@@ -40,7 +40,16 @@ const modelBrandMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(modelBrandSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(modelBrandMod, modelBrandMod.exports)
-const { detectAIModelBrand, harnessNameForProvider, isHarnessProviderType } = modelBrandMod.exports
+const { detectAIModelBrand, harnessLabelForName, isHarnessProviderType, providerTypeForHarness } = modelBrandMod.exports
+const modelPreferenceSource = readFileSync(new URL('../agentkit/modelPreference.ts', import.meta.url), 'utf8')
+const modelPreferenceMod = { exports: {} }
+new Function('module', 'exports', 'require', ts.transpileModule(modelPreferenceSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(modelPreferenceMod, modelPreferenceMod.exports, id => {
+  if (id === './modelReasoning') return modelReasoningMod.exports
+  throw new Error(`Unexpected require in modelPreference.ts: ${id}`)
+})
+const { loadAgentModelPreference, saveAgentModelPreference } = modelPreferenceMod.exports
 const modelReadinessSource = readFileSync(new URL('../agentkit/modelReadiness.ts', import.meta.url), 'utf8')
 const modelReadinessMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(modelReadinessSource, {
@@ -116,7 +125,7 @@ function mountComposer(options = {}) {
   let ensureCalls = 0
   let loadAgentsCalls = 0
   let retryCalls = 0
-  const storage = new Map()
+  const storage = options.storage ?? new Map()
   globalThis.localStorage = {
     getItem: k => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => storage.set(k, String(v)),
@@ -213,7 +222,7 @@ function mountComposer(options = {}) {
     'createClusterEdgeWorkspaceClient', 'edgeFolderCatalogForEdge', 'loadEdgeWorkspaceDefault', 'localProjectCatalogForEdges', 'saveEdgeWorkspaceDefault', 'stripTransientWorkspaceFields',
     'selectWorkspaceActions', 'AINoModelsSetupCard', 'AIWelcomeCanvas', 'DashboardHomeEmptyState',
     'welcomeFirstName', 'welcomeGreeting',
-    'detectAIModelBrand', 'harnessNameForProvider', 'isHarnessProviderType', 'modelUnreadyMessage',
+    'detectAIModelBrand', 'harnessLabelForName', 'isHarnessProviderType', 'providerTypeForHarness', 'loadAgentModelPreference', 'saveAgentModelPreference', 'modelUnreadyMessage',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
@@ -226,7 +235,7 @@ function mountComposer(options = {}) {
     createClusterEdgeWorkspaceClient, edgeFolderCatalogForEdge, loadEdgeWorkspaceDefault, localProjectCatalogForEdges, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields,
     selectWorkspaceActions, {}, {}, {},
     welcomeFirstName, welcomeGreeting,
-    detectAIModelBrand, harnessNameForProvider, isHarnessProviderType, modelUnreadyMessage,
+    detectAIModelBrand, harnessLabelForName, isHarnessProviderType, providerTypeForHarness, loadAgentModelPreference, saveAgentModelPreference, modelUnreadyMessage,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
     authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
       handoffs.push({
@@ -441,14 +450,14 @@ test('Home DashboardAgentComposer supports agent switching and Configure agent n
         name: 'codex-bot',
         displayName: 'Codex Bot',
         runtimeType: 'Harness',
-        defaultModel: 'claude-sonnet',
+        harness: 'codex',
       },
     ],
   })
 
   assert.deepEqual(mounted.homeAgentChoices.value.map(a => ({ name: a.name, brand: a.brand, runtimeType: a.runtimeType })), [
     { name: 'general-assistant', brand: 'openai', runtimeType: 'Model' },
-    { name: 'codex-bot', brand: 'anthropic', runtimeType: 'Harness' },
+    { name: 'codex-bot', brand: 'openai', runtimeType: 'Harness' },
   ])
   mounted.openConfigureAgent()
   assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/agents/general-assistant/config')
@@ -635,30 +644,15 @@ test('Home DashboardAgentComposer populates Harness agent models and edge-report
       name: 'agy-bot',
       displayName: 'Agy Bot',
       runtimeType: 'Harness',
-      defaultModel: 'agy-hydrogen',
-      models: ['agy-hydrogen', 'agy-neon'],
+      harness: 'antigravity',
+      defaultModel: 'gemini-4-hydrogen',
       harnessEdgeRef: { kind: 'LinuxServer', name: 'dev-server' },
     }],
-    modelsList: [
-      { metadata: { name: 'agy-hydrogen' }, spec: { displayName: 'Gemini 4 Hydrogen', providerRef: { name: 'antigravity' }, model: 'gemini-4-hydrogen', reasoningEffort: 'high' } },
-      { metadata: { name: 'agy-neon' }, spec: { displayName: 'Gemini 4 Neon', providerRef: { name: 'antigravity' }, model: 'gemini-4-neon' } },
-    ],
-    providersList: [
-      { metadata: { name: 'antigravity' }, spec: { type: 'antigravity' } },
-    ],
+    modelsList: [],
+    providersList: [],
     authFetchImpl: async url => {
-      if (url.endsWith('/models')) {
-        return new Response(JSON.stringify({
-          items: [
-            { metadata: { name: 'agy-hydrogen' }, spec: { displayName: 'Gemini 4 Hydrogen', providerRef: { name: 'antigravity' }, model: 'gemini-4-hydrogen', reasoningEffort: 'high' } },
-            { metadata: { name: 'agy-neon' }, spec: { displayName: 'Gemini 4 Neon', providerRef: { name: 'antigravity' }, model: 'gemini-4-neon' } },
-          ],
-        }), { status: 200 })
-      }
-      if (url.endsWith('/modelproviders')) {
-        return new Response(JSON.stringify({
-          items: [{ metadata: { name: 'antigravity' }, spec: { type: 'antigravity' } }],
-        }), { status: 200 })
+      if (url.endsWith('/models') || url.endsWith('/modelproviders')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
       }
       if (url.endsWith('/linuxservers')) {
         return new Response(JSON.stringify({
@@ -685,19 +679,91 @@ test('Home DashboardAgentComposer populates Harness agent models and edge-report
   })
   await new Promise(resolve => setTimeout(resolve, 15))
   assert.equal(mounted.showModelReasoningPicker.value, true)
-  assert.deepEqual(mounted.homeMenuModels.value.map(m => m.id), ['agy-hydrogen', 'agy-neon'])
-  const neon = mounted.homeMenuModels.value.find(m => m.id === 'agy-neon')
+  assert.deepEqual(mounted.homeMenuModels.value.map(m => m.id), ['gemini-4-hydrogen', 'gemini-4-neon'])
+  const neon = mounted.homeMenuModels.value.find(m => m.id === 'gemini-4-neon')
   assert.deepEqual(neon?.effortOptions.map(o => o.value), ['low', 'medium', 'high', 'xhigh'])
   assert.equal(neon?.defaultEffortLabel, 'Medium')
 
-  mounted.selectHomeModelAndEffort({ modelID: 'agy-neon', effort: 'xhigh' })
+  mounted.selectHomeModelAndEffort({ modelID: 'gemini-4-neon', effort: 'xhigh' })
   mounted.draft.value = 'Inspect the edge runner'
   await mounted.send()
   assert.deepEqual(mounted.handoffs[0], {
     key: 'c-1:u-1:agy-bot',
     prompt: 'Inspect the edge runner',
-    model: 'agy-neon',
-    reasoningEffortByModel: { 'agy-neon': 'xhigh' },
+    model: 'gemini-4-neon',
+    reasoningEffortByModel: { 'gemini-4-neon': 'xhigh' },
+  })
+})
+
+test('Home DashboardAgentComposer persists selected model and effort in localStorage across reload', async () => {
+  const sharedStorage = new Map()
+  const first = mountComposer({
+    email: 'craig@railgrid.ai',
+    storage: sharedStorage,
+  })
+  first.selectHomeModelAndEffort({ modelID: 'claude-sonnet', effort: 'high' })
+  assert.equal(first.selectedModelID.value, 'claude-sonnet')
+
+  const reloaded = mountComposer({
+    email: 'craig@railgrid.ai',
+    storage: sharedStorage,
+  })
+  assert.equal(reloaded.selectedModelID.value, 'claude-sonnet')
+  assert.equal(reloaded.homeMenuModels.value.find(m => m.id === 'claude-sonnet')?.effort, 'high')
+})
+
+test('Home DashboardAgentComposer preserves fallback draftModel when edge models are empty and defaultModel is unset', async () => {
+  const sharedStorage = new Map()
+  saveAgentModelPreference('c-1', 'claude-code', { model: 'opus' }, {
+    getItem: k => sharedStorage.get(k) ?? null,
+    setItem: (k, v) => sharedStorage.set(k, String(v)),
+    removeItem: k => sharedStorage.delete(k),
+  }, 'u-1')
+  const mounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    storage: sharedStorage,
+    initialAgents: [{
+      name: 'claude-code',
+      displayName: 'Claude Code',
+      runtimeType: 'Harness',
+      harness: 'claude',
+      harnessEdgeRef: { kind: 'LinuxServer', name: 'dev-server' },
+    }],
+    modelsList: [],
+    providersList: [],
+    authFetchImpl: async () => new Response(JSON.stringify({ items: [] }), { status: 200 }),
+  })
+  assert.equal(mounted.selectedModelID.value, 'opus')
+  mounted.selectHomeModelAndEffort({ modelID: 'opus', effort: 'high' })
+  assert.equal(mounted.selectedModelID.value, 'opus')
+  assert.deepEqual(
+    loadAgentModelPreference('c-1', 'claude-code', { getItem: k => sharedStorage.get(k) ?? null }, 'u-1'),
+    { model: 'opus', reasoningEffortByModel: { opus: 'high' } },
+  )
+})
+
+test('Home DashboardAgentComposer preserves target agent persisted preferences on fast submit before agents load', async () => {
+  const sharedStorage = new Map()
+  saveAgentModelPreference('c-1', 'workspace-assistant', {
+    model: 'claude-sonnet',
+    reasoningEffortByModel: { 'claude-sonnet': 'max' },
+  }, {
+    getItem: k => sharedStorage.get(k) ?? null,
+    setItem: (k, v) => sharedStorage.set(k, String(v)),
+    removeItem: k => sharedStorage.delete(k),
+  }, 'u-1')
+  const mounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    storage: sharedStorage,
+    initialAgents: [],
+  })
+  mounted.draft.value = 'Quick prompt before agents load'
+  await mounted.send()
+  assert.deepEqual(mounted.handoffs[0], {
+    key: 'c-1:u-1:workspace-assistant',
+    prompt: 'Quick prompt before agents load',
+    model: 'claude-sonnet',
+    reasoningEffortByModel: { 'claude-sonnet': 'max' },
   })
 })
 

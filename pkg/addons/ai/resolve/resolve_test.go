@@ -223,3 +223,78 @@ func TestModelRejectsNonProviderSecrets(t *testing.T) {
 		t.Fatalf("toolconnection secret: got err=%v, want ErrNotReady", err)
 	}
 }
+
+func TestProvider(t *testing.T) {
+	claudeOAuth := provider("claude-oauth", aiv1alpha1.ModelProviderClaudeCode, "")
+	claudeOAuth.Generation = 1
+	claudeAPI := provider("claude-api", aiv1alpha1.ModelProviderClaudeCode, "")
+	claudeAPI.Generation = 1
+	claudeAPI.Spec.SecretRef.Key = "apiKey"
+	codex := provider("codex", aiv1alpha1.ModelProviderCodex, "")
+	codex.Generation = 1
+	codex.Spec.SecretRef.Key = "auth.json"
+	agyAPI := provider("agy-api", aiv1alpha1.ModelProviderAntigravity, "")
+	agyAPI.Generation = 1
+	agyAPI.Spec.SecretRef.Key = "apiKey"
+	agyADC := provider("agy-adc", aiv1alpha1.ModelProviderAntigravity, "")
+	agyADC.Generation = 1
+	agyADC.Spec.SecretRef.Key = aiv1alpha1.SecretKeyADC
+	host := &aiv1alpha1.ModelProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "claude-host", Generation: 1},
+		Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderClaudeCode, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+	}
+	unready := provider("unready", aiv1alpha1.ModelProviderClaudeCode, "")
+	unready.Generation = 2
+	unready.Status.Conditions = []metav1.Condition{{
+		Type: aiv1alpha1.ConditionReady, Status: metav1.ConditionFalse, Message: "bad token", ObservedGeneration: 2,
+	}}
+	now := metav1.Now()
+	deleting := provider("deleting", aiv1alpha1.ModelProviderClaudeCode, "")
+	deleting.DeletionTimestamp = &now
+	deleting.Finalizers = []string{"test/finalizer"}
+	missingSecret := provider("missing-secret", aiv1alpha1.ModelProviderClaudeCode, "")
+
+	c := workspace(
+		claudeOAuth, key("claude-oauth-key", map[string]string{"oauthToken": "sk-ant-oat01-abc"}),
+		claudeAPI, key("claude-api-key", map[string]string{"apiKey": "sk-ant-api03-xyz"}),
+		codex, key("codex-key", map[string]string{"auth.json": `{"OPENAI_API_KEY":"sk-codex"}`}),
+		agyAPI, key("agy-api-key", map[string]string{"apiKey": "AIza-123"}),
+		agyADC, key("agy-adc-key", map[string]string{aiv1alpha1.SecretKeyADC: `{"type":"authorized_user"}`}),
+		host, unready, deleting, missingSecret,
+	)
+
+	got, err := Provider(context.Background(), c, "claude-oauth")
+	if err != nil || got.Provider != "claude-oauth" || got.Type != aiv1alpha1.ModelProviderClaudeCode || got.SecretKey != "oauthToken" || got.APIKey != "sk-ant-oat01-abc" || got.Model != "" || got.ModelID != "" {
+		t.Fatalf("Provider(claude-oauth) = %#v, %v", got, err)
+	}
+	got, err = Provider(context.Background(), c, "claude-api")
+	if err != nil || got.SecretKey != "apiKey" || got.APIKey != "sk-ant-api03-xyz" {
+		t.Fatalf("Provider(claude-api) = %#v, %v", got, err)
+	}
+	got, err = Provider(context.Background(), c, "codex")
+	if err != nil || got.Type != aiv1alpha1.ModelProviderCodex || got.SecretKey != "auth.json" {
+		t.Fatalf("Provider(codex) = %#v, %v", got, err)
+	}
+	got, err = Provider(context.Background(), c, "agy-api")
+	if err != nil || got.Type != aiv1alpha1.ModelProviderAntigravity || got.SecretKey != "apiKey" || got.APIKey != "AIza-123" {
+		t.Fatalf("Provider(agy-api) = %#v, %v", got, err)
+	}
+	got, err = Provider(context.Background(), c, "agy-adc")
+	if err != nil || got.SecretKey != aiv1alpha1.SecretKeyADC {
+		t.Fatalf("Provider(agy-adc) = %#v, %v", got, err)
+	}
+	got, err = Provider(context.Background(), c, "claude-host")
+	if err != nil || got.AuthMode != aiv1alpha1.ModelProviderAuthHost || got.APIKey != "" || got.SecretKey != "" {
+		t.Fatalf("Provider(claude-host) = %#v, %v", got, err)
+	}
+	for name, want := range map[string]error{
+		"absent":         ErrNotFound,
+		"deleting":       ErrNotFound,
+		"missing-secret": ErrNotFound,
+		"unready":        ErrNotReady,
+	} {
+		if _, err := Provider(context.Background(), c, name); !errors.Is(err, want) {
+			t.Errorf("Provider(%s) = %v, want %v", name, err, want)
+		}
+	}
+}

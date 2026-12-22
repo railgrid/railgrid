@@ -48,6 +48,8 @@ func sampleInputs(t Template) Inputs {
 		switch w.Slot {
 		case SlotEdge:
 			in.Wiring[w.Key] = "LinuxServer/sample-edge"
+		case SlotHarness:
+			in.Wiring[w.Key] = "claude"
 		case SlotConnection:
 			in.Wiring[w.Key] = "sample-" + w.ConnectionType
 		default:
@@ -104,7 +106,7 @@ func TestBuiltinCatalog(t *testing.T) {
 			switch spec.Runtime.Type {
 			case agentsv1alpha1.RuntimeHarness:
 				h := spec.Runtime.Harness
-				if h == nil || h.EdgeRef.Name == "" || h.ModelRef.Name == "" || spec.Runtime.Model != nil {
+				if h == nil || h.EdgeRef.Name == "" || !h.Harness.Valid() || spec.Runtime.Model != nil {
 					t.Errorf("harness runtime not wired: %+v", spec.Runtime)
 				}
 			case agentsv1alpha1.RuntimeModel:
@@ -160,14 +162,15 @@ func TestInstantiateWiresEverySlotKind(t *testing.T) {
 		Name:        "rev",
 		DisplayName: "PR reviewer",
 		Parameters:  map[string]string{"repositories": "railgrid/railgrid"},
-		Wiring:      map[string]string{"edge": "LinuxServer/box", "harnessModel": "claude", "githubConnection": "gh"},
+		Wiring:      map[string]string{"edge": "LinuxServer/box", "harness": "claude", "harnessProvider": "claude-prov", "githubConnection": "gh"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	spec = res.Agent.Spec
 	h := spec.Runtime.Harness
-	if h == nil || h.EdgeRef.Kind != "LinuxServer" || h.EdgeRef.Name != "box" || h.ModelRef.Name != "claude" ||
+	if h == nil || h.EdgeRef.Kind != "LinuxServer" || h.EdgeRef.Name != "box" || h.Harness != agentsv1alpha1.HarnessClaude ||
+		h.ProviderRef == nil || h.ProviderRef.Name != "claude-prov" ||
 		h.GitHubConnectionRef == nil || h.GitHubConnectionRef.Name != "gh" || h.Workspace != agentsv1alpha1.HarnessWorkspacePersistent {
 		t.Errorf("harness = %+v", h)
 	}
@@ -211,7 +214,7 @@ func TestInstantiateInputErrors(t *testing.T) {
 	reviewer, _ := Lookup("code-reviewer")
 	for _, edge := range []string{"box", "KubernetesCluster/prod", "/x", "LinuxServer/", "MacOSServer/", "WindowsServer/"} {
 		_, err := Instantiate(reviewer, Inputs{Name: "r", Parameters: map[string]string{"repositories": "a/b"},
-			Wiring: map[string]string{"edge": edge, "harnessModel": "c", "githubConnection": "g"}})
+			Wiring: map[string]string{"edge": edge, "harness": "claude", "githubConnection": "g"}})
 		if err == nil {
 			t.Errorf("edge %q accepted", edge)
 		}
@@ -226,7 +229,7 @@ func TestInstantiateInputErrors(t *testing.T) {
 		{wiring: "WindowsServer/winbox", kind: "WindowsServer", name: "winbox"},
 	} {
 		result, err := Instantiate(reviewer, Inputs{Name: "r", Parameters: map[string]string{"repositories": "a/b"},
-			Wiring: map[string]string{"edge": tc.wiring, "harnessModel": "c", "githubConnection": "g"}})
+			Wiring: map[string]string{"edge": tc.wiring, "harness": "claude", "githubConnection": "g"}})
 		if err != nil {
 			t.Fatalf("%s edge refused: %v", tc.kind, err)
 		}
@@ -304,7 +307,8 @@ func TestValidateRejects(t *testing.T) {
 	}{
 		{"tools on harness", func(t *Template) { t.Spec.Agent.Tools.Interactive.RequireApproval = []string{"*"} }, "tools is meaningless"},
 		{"edge pre-wired", func(t *Template) { t.Spec.Agent.Runtime.Harness.EdgeRef.Name = "x" }, "edgeRef must be empty"},
-		{"model pre-wired", func(t *Template) { t.Spec.Agent.Runtime.Harness.ModelRef.Name = "x" }, "modelRef must be empty"},
+		{"harness pre-wired", func(t *Template) { t.Spec.Agent.Runtime.Harness.Harness = agentsv1alpha1.HarnessClaude }, "harness must be empty"},
+		{"provider pre-wired", func(t *Template) { t.Spec.Agent.Runtime.Harness.ProviderRef = &ref }, "providerRef must be empty"},
 		{"no edge slot", func(t *Template) { t.Spec.Wiring = t.Spec.Wiring[1:] }, "must declare a edge"},
 		{"connection slot on harness", func(t *Template) {
 			t.Spec.Wiring = append(t.Spec.Wiring, WiringSlot{Key: "ws", Slot: SlotConnection, ConnectionType: "websearch"})

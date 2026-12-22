@@ -50,8 +50,24 @@ describe('harness config helpers', () => {
     }
   })
 
-  it('collects harness modelRef, background, and additional models and resolves edge harness catalog', () => {
-    const agent = {
+  it('collects Model runtime refs only and resolves edge harness catalog directly from harness name', () => {
+    const modelAgent = {
+      metadata: { name: 'assistant' },
+      spec: {
+        displayName: 'Assistant',
+        runtime: {
+          type: 'Model',
+          model: {
+            modelRef: { name: 'gpt-primary' },
+            background: { name: 'gpt-mini' },
+            fallbacks: [{ name: 'claude-sonnet' }],
+          },
+        },
+      },
+    } as Agent
+    expect(agentModels(modelAgent)).toEqual(['gpt-primary', 'gpt-mini', 'claude-sonnet'])
+
+    const harnessAgent = {
       metadata: { name: 'coder' },
       spec: {
         displayName: 'Coder',
@@ -59,22 +75,17 @@ describe('harness config helpers', () => {
           type: 'Harness',
           harness: {
             edgeRef: { kind: 'LinuxServer', name: 'box' },
-            modelRef: { name: 'agy-hydrogen' },
-            background: { name: 'agy-flash' },
-            models: [{ name: 'agy-neon' }],
+            harness: 'antigravity',
+            defaultModel: 'gemini-4-hydrogen',
           },
         },
       },
     } as Agent
-    expect(agentModels(agent)).toEqual(['agy-hydrogen', 'agy-flash', 'agy-neon'])
+    expect(agentModels(harnessAgent)).toEqual([])
 
     const store = {
-      models: {
-        data: [{ metadata: { name: 'agy-hydrogen' }, spec: { providerRef: { name: 'antigravity' }, model: 'gemini-4-hydrogen' } }],
-      },
-      modelProviders: {
-        data: [{ metadata: { name: 'antigravity' }, spec: { type: 'antigravity', authMode: 'host' } }],
-      },
+      models: { data: [] },
+      modelProviders: { data: [] },
       edges: {
         data: [
           edgeWithHarness([
@@ -89,7 +100,7 @@ describe('harness config helpers', () => {
         ],
       },
     } as unknown as AppStore
-    expect(edgeHarnessModelsForAgent(store, agent)).toEqual([
+    expect(edgeHarnessModelsForAgent(store, harnessAgent)).toEqual([
       { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', reasoningEfforts: ['low', 'medium', 'high', 'xhigh'] },
     ])
   })

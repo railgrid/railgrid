@@ -42,7 +42,7 @@ var connectionTypes = map[string]bool{
 
 var slotKinds = map[string]bool{
 	SlotModel: true, SlotChannel: true, SlotConnection: true,
-	SlotEdge: true, SlotHarnessModel: true, SlotGitHubConnection: true,
+	SlotEdge: true, SlotHarness: true, SlotHarnessProvider: true, SlotGitHubConnection: true,
 }
 
 // Validate checks a template is well-formed and can only produce an Agent
@@ -141,7 +141,7 @@ func Validate(t Template) error {
 	spec := t.Spec.Agent
 	switch spec.Runtime.Type {
 	case agentsv1alpha1.RuntimeHarness:
-		for _, need := range []string{SlotEdge, SlotHarnessModel} {
+		for _, need := range []string{SlotEdge, SlotHarness} {
 			if kinds[need] == 0 {
 				fail("a harness template must declare a %s wiring slot", need)
 			}
@@ -162,8 +162,11 @@ func Validate(t Template) error {
 			if h.EdgeRef.Kind != "" || h.EdgeRef.Name != "" {
 				fail("spec.agent.runtime.harness.edgeRef must be empty: it comes from the edge wiring slot")
 			}
-			if h.ModelRef.Name != "" {
-				fail("spec.agent.runtime.harness.modelRef must be empty: it comes from the harnessModel wiring slot")
+			if h.Harness != "" {
+				fail("spec.agent.runtime.harness.harness must be empty: it comes from the harness wiring slot")
+			}
+			if h.ProviderRef != nil {
+				fail("spec.agent.runtime.harness.providerRef must be empty: it comes from the harnessProvider wiring slot")
 			}
 			if h.GitHubConnectionRef != nil {
 				fail("spec.agent.runtime.harness.githubConnectionRef must be empty: it comes from the githubConnection wiring slot")
@@ -173,7 +176,7 @@ func Validate(t Template) error {
 		if kinds[SlotModel] == 0 {
 			fail("a model template must declare a model wiring slot")
 		}
-		for _, no := range []string{SlotEdge, SlotHarnessModel, SlotGitHubConnection} {
+		for _, no := range []string{SlotEdge, SlotHarness, SlotHarnessProvider, SlotGitHubConnection} {
 			if kinds[no] > 0 {
 				fail("a model template cannot declare a %s slot; a GitHub connection is a connection slot of type github", no)
 			}
