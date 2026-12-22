@@ -232,10 +232,10 @@ const actionItems = computed<ActionMenuItem[]>(() => [
   { id: 'copy-name', label: 'Copy resource name', disabled: !agent.value },
   {
     id: 'delete',
-    label: deleteBusy.value ? 'Deleting agent…' : 'Delete agent',
+    label: (deleteBusy.value || deleting.value) ? 'Deleting agent…' : 'Delete agent',
     tone: 'danger',
     disabled: !agent.value || deleteBusy.value || deleting.value,
-    busy: deleteBusy.value,
+    busy: deleteBusy.value || deleting.value,
   },
 ])
 
@@ -269,7 +269,7 @@ function selectHeaderAction(id: string): void {
 async function remove(): Promise<void> {
   if (deleteBusy.value) return
   const target = agent.value
-  if (!target) return
+  if (!target || deleting.value) return
   const authority = captureAuthority()
   const name = props.name
   const ok = await confirmDialog({
@@ -283,6 +283,7 @@ async function remove(): Promise<void> {
     || !authorityIsCurrent(authority)
     || name !== props.name
     || deleteBusy.value
+    || deleting.value
     || !sameDeleteTarget(target, agent.value ?? undefined, item => item.metadata.uid)
   ) return
   const operation = ++deleteOperation
@@ -294,6 +295,7 @@ async function remove(): Promise<void> {
       success: `Agent deletion requested for ${name}.`,
       failure: 'Delete failed',
       reload: ['agents'],
+      awaitReload: true,
       onFailure: e => {
         if (isCurrent()) deleteFailure.value = (e as Error).message || 'The request failed.'
         return true
