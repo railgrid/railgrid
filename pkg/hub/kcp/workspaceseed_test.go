@@ -130,7 +130,7 @@ func TestSeedCreatesTheBindingAndHoldsObjectsUntilBound(t *testing.T) {
 	dyn, applies := newSeedTestClient(t)
 	seed := testSeed()
 
-	result, err := reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil, nil)
+	result, err := reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestSeedCreatesTheBindingAndHoldsObjectsUntilBound(t *testing.T) {
 	}
 
 	// Still unbound: nothing is applied, and nothing is created twice.
-	if result, err = reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil, nil); err != nil || result.created != 0 || result.unbound != 1 || len(*applies) != 0 {
+	if result, err = reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil); err != nil || result.created != 0 || result.unbound != 1 || len(*applies) != 0 {
 		t.Fatalf("second pass = %+v, %v, applies %v; want it to wait", result, err, *applies)
 	}
 
@@ -165,7 +165,7 @@ func TestSeedCreatesTheBindingAndHoldsObjectsUntilBound(t *testing.T) {
 	if _, err := dyn.Resource(apiBindingGVR).Update(ctx, bound, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if result, err = reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil, nil); err != nil || result.unbound != 0 {
+	if result, err = reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil); err != nil || result.unbound != 0 {
 		t.Fatalf("bound pass = %+v, %v", result, err)
 	}
 	if len(*applies) != 1 || (*applies)[0].gvr.Resource != "requests" || (*applies)[0].namespace != "default" || (*applies)[0].name != "free" ||
@@ -179,7 +179,7 @@ func TestSeedCreatesTheBindingAndHoldsObjectsUntilBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	*applies = nil
-	if result, err = reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil, nil); err != nil || result.binding != 1 || result.unbound != 0 || len(*applies) != 1 {
+	if result, err = reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil); err != nil || result.binding != 1 || result.unbound != 0 || len(*applies) != 1 {
 		t.Fatalf("while the add-on binds = %+v, %v, applies %v; want the ModelProvider waited for", result, err, *applies)
 	}
 	if err := seedWorkspaceWith(ctx, dyn, seed, 0); err == nil || !strings.Contains(err.Error(), "ai.providers.railgrid.ai to be Bound") {
@@ -210,7 +210,7 @@ func TestSeedLeavesBindingsItDoesNotOwn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dyn, applies := newSeedTestClient(t, existing)
-			_, err := reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil, nil)
+			_, err := reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil)
 			if err == nil || !strings.Contains(err.Error(), "left alone") {
 				t.Fatalf("err = %v, want the binding left alone", err)
 			}
@@ -226,7 +226,7 @@ func TestSeedBringsItsBindingBackToTheSeed(t *testing.T) {
 	ctx := context.Background()
 	seed := testSeed()
 	dyn, _ := newSeedTestClient(t, ownedSeedBinding("Bound", "ReadWrite"))
-	if _, err := reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil, nil); err != nil {
+	if _, err := reconcileWorkspaceSeed(ctx, dyn, seed.Name, &seed.Spec, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	binding, _ := dyn.Resource(apiBindingGVR).Get(ctx, "seed-switchboard", metav1.GetOptions{})
@@ -484,11 +484,25 @@ func TestInitialWorkspaceEligibilityAndSeedReady(t *testing.T) {
 		Spec:       managementv1alpha1.WorkspaceSeedSpec{InitialWorkspacesOnly: true},
 		Status: managementv1alpha1.WorkspaceSeedStatus{
 			ObservedGeneration: 1,
-			Conditions:         []metav1.Condition{{Type: managementv1alpha1.ConditionAccepted, Status: metav1.ConditionFalse}},
+			Conditions:         []metav1.Condition{{Type: managementv1alpha1.ConditionAccepted, Status: metav1.ConditionFalse, Reason: "Invalid"}},
 		},
 	}
 	if seedReady(refused) {
-		t.Fatal("seedReady returned true when Accepted=False")
+		t.Fatal("seedReady returned true when Accepted=False with Reason=Invalid")
+	}
+	conflicted := &managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: "c", Generation: 1},
+		Spec:       managementv1alpha1.WorkspaceSeedSpec{InitialWorkspacesOnly: true},
+		Status: managementv1alpha1.WorkspaceSeedStatus{
+			ObservedGeneration: 1,
+			Conditions:         []metav1.Condition{{Type: managementv1alpha1.ConditionAccepted, Status: metav1.ConditionFalse, Reason: "Conflict"}},
+		},
+	}
+	if !seedReady(conflicted) {
+		t.Fatal("seedReady returned false when Accepted=False with Reason=Conflict; applyingSeeds resolves conflicts dynamically")
+	}
+	if !applyingSeeds([]managementv1alpha1.WorkspaceSeed{*conflicted})[conflicted.Name] {
+		t.Fatal("expected uncontested seed with stale Conflict condition to be in applyingSeeds")
 	}
 }
 
@@ -557,6 +571,64 @@ func TestInitialSeedWaitsForContinuousSeedExport(t *testing.T) {
 		t.Fatalf("needs-switchboard missing after continuous export bound: %v", err)
 	}
 	hubAfter, err = dyn.Resource(apiBindingGVR).Get(ctx, "hub-generated-9999", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hubAfter.GetAnnotations()[initialSeedMarker(starter.Name)] != "true" {
+		t.Fatalf("completion marker missing on hub binding: %v", hubAfter.GetAnnotations())
+	}
+}
+
+func TestInitialSeedDoesNotCompleteWithUnboundWhenBound(t *testing.T) {
+	ctx := context.Background()
+	hubBinding := seedTestBinding("hub-generated-7777", managementv1alpha1.SeedExportReference{
+		Path: systemControllersPath,
+		Name: HubExportName,
+	}, "Bound", nil, nil)
+	dyn := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		apiBindingGVR: "APIBindingList",
+		configMapGVR:  "ConfigMapList",
+	}, hubBinding)
+
+	now := metav1.NewTime(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
+	starter := managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: "starter-whenbound", Generation: 1, CreationTimestamp: now},
+		Spec: managementv1alpha1.WorkspaceSeedSpec{
+			InitialWorkspacesOnly: true,
+			Objects: []managementv1alpha1.SeedObject{{
+				Resource:  "configmaps",
+				WhenBound: []managementv1alpha1.SeedExportReference{seedAIExport},
+				Manifest:  runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"needs-ai","namespace":"default"}}`)},
+			}},
+		},
+		Status: managementv1alpha1.WorkspaceSeedStatus{ObservedGeneration: 1},
+	}
+	eligible := func(context.Context, time.Time) (bool, error) { return true, nil }
+
+	// No seed or binding declares seedAIExport: starter seed must wait rather than completing.
+	err := syncWorkspaceSeeds(ctx, dyn, []managementv1alpha1.WorkspaceSeed{starter}, current(&starter), eligible, nil)
+	if err == nil || !strings.Contains(err.Error(), "not there yet") {
+		t.Fatalf("first pass err = %v, want not there yet", err)
+	}
+	hubAfter, err := dyn.Resource(apiBindingGVR).Get(ctx, "hub-generated-7777", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hubAfter.GetAnnotations()[initialSeedMarker(starter.Name)] != "" {
+		t.Fatalf("starter seed marked complete with unbound whenBound export: %v", hubAfter.GetAnnotations())
+	}
+
+	// Once the export becomes Bound, the object is created and completion is recorded.
+	if _, err := dyn.Resource(apiBindingGVR).Create(ctx, seedTestBinding("ai", seedAIExport, "Bound", nil, nil), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncWorkspaceSeeds(ctx, dyn, []managementv1alpha1.WorkspaceSeed{starter}, current(&starter), eligible, nil); err != nil {
+		t.Fatalf("second pass err = %v", err)
+	}
+	if _, err := dyn.Resource(configMapGVR).Namespace("default").Get(ctx, "needs-ai", metav1.GetOptions{}); err != nil {
+		t.Fatalf("needs-ai missing after whenBound export bound: %v", err)
+	}
+	hubAfter, err = dyn.Resource(apiBindingGVR).Get(ctx, "hub-generated-7777", metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

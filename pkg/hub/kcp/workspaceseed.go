@@ -103,15 +103,17 @@ func (b *Bootstrapper) getWorkspaceSeed(ctx context.Context, name string) (*mana
 }
 
 // seedReady reports whether seed may be applied on its own terms: it is not
-// being deleted, its Accepted condition is not False, its spec is valid, and
-// the seed controller has recorded this generation (status.observedGeneration,
-// and status.resources for continuous seeds), which is what makes everything
-// a continuous seed applies findable again.
+// being deleted, its Accepted condition is not False with reason Invalid, its
+// spec is valid, and the seed controller has recorded this generation
+// (status.observedGeneration, and status.resources for continuous seeds),
+// which is what makes everything a continuous seed applies findable again.
+// Conflicts are resolved dynamically from the live seed list in applyingSeeds
+// so deleting an older conflicting seed hands over immediately.
 func seedReady(seed *managementv1alpha1.WorkspaceSeed) bool {
 	if seed.DeletionTimestamp != nil || seed.Status.ObservedGeneration != seed.Generation {
 		return false
 	}
-	if accepted := meta.FindStatusCondition(seed.Status.Conditions, managementv1alpha1.ConditionAccepted); accepted != nil && accepted.Status == metav1.ConditionFalse {
+	if accepted := meta.FindStatusCondition(seed.Status.Conditions, managementv1alpha1.ConditionAccepted); accepted != nil && accepted.Status == metav1.ConditionFalse && accepted.Reason == "Invalid" {
 		return false
 	}
 	return workspaceseeds.Validate(&seed.Spec) == nil
@@ -321,17 +323,6 @@ func orderSeedAddons(names []string, byName map[string]*extensionsv1alpha1.Addon
 func syncWorkspaceSeeds(ctx context.Context, client dynamic.Interface, seeds []managementv1alpha1.WorkspaceSeed, current seedLookup, eligible initialEligibility, resolveAddons seedAddonResolver) error {
 	errs := []error{pruneWorkspaceSeeds(ctx, client, seeds)}
 	applying := applyingSeeds(seeds)
-	// Collect exports declared by applying continuous seeds so starter seeds
-	// whose objects gate on them via whenBound wait instead of completing early.
-	pendingSeedExports := map[managementv1alpha1.SeedExportReference]bool{}
-	for i := range seeds {
-		if !applying[seeds[i].Name] || seeds[i].Spec.InitialWorkspacesOnly {
-			continue
-		}
-		for j := range seeds[i].Spec.Bindings {
-			pendingSeedExports[seeds[i].Spec.Bindings[j].Export] = true
-		}
-	}
 	// Apply continuous seeds first, then starter seeds.
 	for _, starterPass := range []bool{false, true} {
 		for i := range seeds {
@@ -351,7 +342,7 @@ func syncWorkspaceSeeds(ctx context.Context, client dynamic.Interface, seeds []m
 				continue
 			}
 			if starterPass {
-				err = syncInitialWorkspaceSeed(ctx, client, &seeds[i], eligible, resolveAddons, pendingSeedExports)
+				err = syncInitialWorkspaceSeed(ctx, client, &seeds[i], eligible, resolveAddons)
 			} else {
 				err = seedWorkspaceWith(ctx, client, &seeds[i], 0)
 			}
@@ -363,7 +354,7 @@ func syncWorkspaceSeeds(ctx context.Context, client dynamic.Interface, seeds []m
 	return errors.Join(errs...)
 }
 
-func syncInitialWorkspaceSeed(ctx context.Context, client dynamic.Interface, seed *managementv1alpha1.WorkspaceSeed, eligible initialEligibility, resolveAddons seedAddonResolver, pendingSeedExports map[managementv1alpha1.SeedExportReference]bool) error {
+func syncInitialWorkspaceSeed(ctx context.Context, client dynamic.Interface, seed *managementv1alpha1.WorkspaceSeed, eligible initialEligibility, resolveAddons seedAddonResolver) error {
 	if eligible == nil {
 		return nil
 	}
@@ -401,7 +392,7 @@ func syncInitialWorkspaceSeed(ctx context.Context, client dynamic.Interface, see
 			return err
 		}
 	}
-	result, err := reconcileWorkspaceSeed(ctx, client, seed.Name, &seed.Spec, true, addons, pendingSeedExports)
+	result, err := reconcileWorkspaceSeed(ctx, client, seed.Name, &seed.Spec, true, addons)
 	if err != nil {
 		return err
 	}
@@ -547,7 +538,7 @@ func deleteSeeded(ctx context.Context, resource dynamic.ResourceInterface, objec
 }
 
 func seedWorkspaceWith(ctx context.Context, client dynamic.Interface, seed *managementv1alpha1.WorkspaceSeed, boundWait time.Duration) error {
-	result, err := reconcileWorkspaceSeed(ctx, client, seed.Name, &seed.Spec, false, nil, nil)
+	result, err := reconcileWorkspaceSeed(ctx, client, seed.Name, &seed.Spec, false, nil)
 	if (result.created > 0 || result.binding > 0) && boundWait > 0 {
 		// What is waited for is a binding kcp is about to bind: one of the
 		// seed's own that this call created, or the binding of an add-on an
@@ -561,7 +552,7 @@ func seedWorkspaceWith(ctx context.Context, client dynamic.Interface, seed *mana
 		// moment after it reports the binding Bound, and the object applied
 		// in between is refused.
 		_ = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, boundWait, false, func(ctx context.Context) (bool, error) {
-			result, err = reconcileWorkspaceSeed(ctx, client, seed.Name, &seed.Spec, false, nil, nil)
+			result, err = reconcileWorkspaceSeed(ctx, client, seed.Name, &seed.Spec, false, nil)
 			return err == nil && result.unbound == 0 && result.binding == 0, nil
 		})
 	}
@@ -586,7 +577,7 @@ type seedResult struct {
 	waiting []string
 }
 
-func reconcileWorkspaceSeed(ctx context.Context, client dynamic.Interface, seedName string, spec *managementv1alpha1.WorkspaceSeedSpec, initialOnly bool, addons []resolvedSeedAddon, pendingSeedExports map[managementv1alpha1.SeedExportReference]bool) (seedResult, error) {
+func reconcileWorkspaceSeed(ctx context.Context, client dynamic.Interface, seedName string, spec *managementv1alpha1.WorkspaceSeedSpec, initialOnly bool, addons []resolvedSeedAddon) (seedResult, error) {
 	var (
 		result seedResult
 		errs   []error
@@ -671,7 +662,7 @@ func reconcileWorkspaceSeed(ctx context.Context, client dynamic.Interface, seedN
 			continue
 		}
 		if missing := firstUnbound(so.WhenBound, boundExports); missing != nil {
-			if bindingExports[*missing] || pendingSeedExports[*missing] {
+			if initialOnly || bindingExports[*missing] {
 				result.binding++
 				result.waiting = append(result.waiting, fmt.Sprintf("%s waits for the binding of %s:%s to be Bound", label, missing.Path, missing.Name))
 				continue

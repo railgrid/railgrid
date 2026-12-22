@@ -433,6 +433,10 @@ spec:
                 x-kubernetes-list-type: atomic
             type: object
         type: object
+        x-kubernetes-validations:
+        - message: spec.initialWorkspacesOnly is immutable
+          rule: (has(self.spec) && has(self.spec.initialWorkspacesOnly) && self.spec.initialWorkspacesOnly)
+            == (has(oldSelf.spec) && has(oldSelf.spec.initialWorkspacesOnly) && oldSelf.spec.initialWorkspacesOnly)
     served: true
     storage: true
     subresources:

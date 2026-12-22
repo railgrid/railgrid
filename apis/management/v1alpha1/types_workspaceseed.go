@@ -104,6 +104,7 @@ const (
 //
 // Whoever may write a WorkspaceSeed decides what runs in every team workspace
 // and with which permission claims accepted; it is platform management.
+// +kubebuilder:validation:XValidation:rule="(has(self.spec) && has(self.spec.initialWorkspacesOnly) && self.spec.initialWorkspacesOnly) == (has(oldSelf.spec) && has(oldSelf.spec.initialWorkspacesOnly) && oldSelf.spec.initialWorkspacesOnly)",message="spec.initialWorkspacesOnly is immutable"
 type WorkspaceSeed struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

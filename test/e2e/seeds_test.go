@@ -649,6 +649,28 @@ func TestInitialWorkspaceSeedAddons(t *testing.T) {
 		t.Errorf("completed starter workspace received new seed object: %v", err)
 	}
 
+	// Direct kcp writes (bypassing the management virtual workspace) must also
+	// reject flipping spec.initialWorkspacesOnly in either direction.
+	seedGVR := managementv1alpha1.SchemeGroupVersion.WithResource("workspaceseeds")
+	directSeeds := kcpAdmin(t, "root:railgrid:system:management").Resource(seedGVR)
+	if _, err := directSeeds.Patch(ctx, seedName, types.MergePatchType, []byte(`{"spec":{"initialWorkspacesOnly":false}}`), metav1.PatchOptions{}); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec.initialWorkspacesOnly is immutable") {
+		t.Fatalf("direct kcp flipping starter seed to false: got %v, want Invalid naming immutability", err)
+	}
+	if _, err := directSeeds.Patch(ctx, seedName, types.MergePatchType, []byte(`{"spec":{"initialWorkspacesOnly":null}}`), metav1.PatchOptions{}); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec.initialWorkspacesOnly is immutable") {
+		t.Fatalf("direct kcp omitting starter seed initialWorkspacesOnly: got %v, want Invalid naming immutability", err)
+	}
+	const continuousName = "continuous-immutability-e2e"
+	if _, err := directSeeds.Create(ctx, object(managementv1alpha1.SchemeGroupVersion.String(), "WorkspaceSeed", continuousName, nil), metav1.CreateOptions{}); err != nil {
+		t.Fatalf("creating continuous seed directly: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = directSeeds.Delete(context.WithoutCancel(ctx), continuousName, metav1.DeleteOptions{})
+	})
+	if _, err := directSeeds.Patch(ctx, continuousName, types.MergePatchType, []byte(`{"spec":{"initialWorkspacesOnly":true}}`), metav1.PatchOptions{}); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec.initialWorkspacesOnly is immutable") {
+		t.Fatalf("direct kcp flipping continuous seed to true: got %v, want Invalid naming immutability", err)
+	}
+	_ = directSeeds.Delete(ctx, continuousName, metav1.DeleteOptions{})
+
 	// Deleting the starter seed leaves ai bound.
 	if err := kinds.WorkspaceSeeds().Delete(ctx, seedName, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)

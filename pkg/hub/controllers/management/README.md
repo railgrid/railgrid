@@ -224,8 +224,10 @@ spec:
   `infrastructure`) are not required. Order in `spec.addons` does not matter;
   the hub binds dependencies before dependents.
 - **One-shot ownership:** Starter objects are created without
-  `WorkspaceSeedLabel` and preserve any existing object of the same name. Once
-  every add-on, binding, and object is in place, the hub records
+  `WorkspaceSeedLabel` and preserve any existing object of the same name. Any
+  `whenBound` reference on a starter seed holds completion until that export is
+  `Bound` and the object is created. Once every add-on, binding, and object is
+  in place, the hub records
   `management.railgrid.ai/seed-complete-<hash>: "true"` on the workspace's
   `hub.railgrid.ai` `APIBinding`. After that, unbinding an add-on or editing or
   deleting a starter object stays in the tenant's hands.

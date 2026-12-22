@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261222-b608b08e5.workspaceseeds.management.railgrid.ai
+  name: v261222-b4afa05f1.workspaceseeds.management.railgrid.ai
 spec:
   group: management.railgrid.ai
   names:
@@ -427,6 +427,10 @@ spec:
               x-kubernetes-list-type: atomic
           type: object
       type: object
+      x-kubernetes-validations:
+      - message: spec.initialWorkspacesOnly is immutable
+        rule: (has(self.spec) && has(self.spec.initialWorkspacesOnly) && self.spec.initialWorkspacesOnly)
+          == (has(oldSelf.spec) && has(oldSelf.spec.initialWorkspacesOnly) && oldSelf.spec.initialWorkspacesOnly)
     served: true
     storage: true
     subresources:
