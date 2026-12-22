@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -382,6 +383,24 @@ func TestWireErrors(t *testing.T) {
 	}
 	if code := streamStatus(t, srv, "bob", session.ID); code != http.StatusNotFound {
 		t.Fatalf("bob's stream: %d", code)
+	}
+}
+
+func TestContinueVerbRemoved(t *testing.T) {
+	if slices.Contains(verbs.Verbs(), "continue") {
+		t.Fatalf("verbs.Verbs() still includes removed continue verb: %v", verbs.Verbs())
+	}
+	var deploys atomic.Int32
+	srv := server(t, &script{}, &deploys)
+	req, _ := http.NewRequest(http.MethodPost, path(srv, "continue"), strings.NewReader(`{"input":{"sessionID":"s1","turnID":"t1"}}`))
+	req.Header.Set("X-Test-User", "alice")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("POST continue verb: got %s, want 404 Not Found", resp.Status)
 	}
 }
 

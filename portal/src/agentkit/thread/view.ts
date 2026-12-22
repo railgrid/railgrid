@@ -95,38 +95,6 @@ export function authorLabel(actorID: string | undefined, user: { id?: string; em
   return formatAIMessageAuthor(actor)
 }
 
-// Matches runtime.StopReasonToolLimit in pkg/addons/ai/assistant/runtime.
-export const STOP_REASON_TOOL_LIMIT = 'tool_limit'
-
-// Fallback for historical turns stored before item.data.stopReason existed.
-export const TOOL_LIMIT_NOTICE = '[stopped: reached the tool-call limit for one turn]'
-
-// stoppedAtToolLimit reports whether latest finished by hitting the
-// engine's per-turn tool-call round cap.
-export function stoppedAtToolLimit(latest: Turn | undefined, messages: readonly ChatMessage[] = []): boolean {
-  if (!latest || latest.status !== 'completed') return false
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i]
-    if (message.role === 'assistant' && message.turnID === latest.id) {
-      if (message.stopReason) return message.stopReason === STOP_REASON_TOOL_LIMIT
-      return message.content.trim() === TOOL_LIMIT_NOTICE
-    }
-  }
-  return false
-}
-
-// canContinue: the latest turn was stopped, failed, or hit its tool-call
-// limit, and nothing runs.
-export function canContinue(
-  latest: Turn | undefined,
-  active: Turn | undefined,
-  messages: readonly ChatMessage[] = [],
-): boolean {
-  if (active || !latest) return false
-  if (latest.status === 'interrupted' || latest.status === 'failed') return true
-  return stoppedAtToolLimit(latest, messages)
-}
-
 // A draft is what the composer holds for one session: its text and the
 // parts beside it, the attachment receipts uploaded for it (v1's chatDraft).
 export interface ChatDraft {

@@ -533,25 +533,6 @@ type InterruptRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// ContinueRequest is the payload of the "continue" verb: carry on from an interrupted or exhausted turn.
-//
-// +kubebuilder:object:root=true
-// +kubebuilder:storageversion
-// +kubebuilder:resource:path=continue,scope=Cluster
-type ContinueRequest struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	// Input is the request body.
-	// +optional
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Input runtime.RawExtension `json:"input,omitempty"`
-	// Result is the response body.
-	// +optional
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Result runtime.RawExtension `json:"result,omitempty"`
-}
-
 // RespondRequest is the payload of the "respond" verb: answer an approval or a question a turn waits on.
 //
 // +kubebuilder:object:root=true
@@ -631,7 +612,6 @@ func init() {
 			&TurnRequest{},
 			&SteerRequest{},
 			&InterruptRequest{},
-			&ContinueRequest{},
 			&RespondRequest{},
 			&TurnStatusRequest{},
 			&WorkspaceRequest{},

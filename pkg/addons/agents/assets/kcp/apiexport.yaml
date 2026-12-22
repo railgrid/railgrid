@@ -461,15 +461,6 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: agents.ai.railgrid.ai
-    name: agents/continue
-    schema: v261205-7f985ee35.continue.agents.ai.railgrid.ai
-    storage:
-      virtual:
-        reference:
-          apiGroup: agents.ai.railgrid.ai
-          kind: EndpointSlice
-          name: agents
-  - group: agents.ai.railgrid.ai
     name: agents/respond
     schema: v261205-7f985ee35.respond.agents.ai.railgrid.ai
     storage:
