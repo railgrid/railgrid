@@ -189,9 +189,7 @@ const homeMenuModels = computed<AIModelMenuChoice[]>(() => {
       : undefined
     const effortOptions = edgeEntry
       ? (edgeEntry.reasoningEfforts ?? []).map(value => ({ value, label: reasoningEffortLabel(value) }))
-      : providerType === 'claude-code'
-        ? []
-        : reasoningOptionsForModel({ providerType, modelID })
+      : reasoningOptionsForModel({ providerType, modelID })
     const effort = effectiveEffortForModel(draftReasoningEffortByModel.value, id)
     const baseline = modelCR?.spec?.reasoningEffort?.trim()
       || (harnessBacked ? edgeEntry?.defaultReasoningEffort || '' : '')

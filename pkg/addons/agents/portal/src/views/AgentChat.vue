@@ -1307,7 +1307,10 @@ const sessionEffortMap = computed(() =>
     ? normalizeReasoningEffortMap(effectiveActiveSession.value?.settings?.reasoningEffortByModel)
     : draftReasoningEffortByModel.value,
 )
-const harnessEdgeCatalog = computed(() => (harnessBacked.value ? edgeHarnessModelsForAgent(props.store, agent.value) : []))
+const harnessEdgeCatalog = computed(() => {
+  revision.value
+  return harnessBacked.value ? edgeHarnessModelsForAgent(props.store, agent.value) : []
+})
 const menuModels = computed<AIModelMenuChoice[]>(() =>
   agentModelNames.value.flatMap(id => {
     const modelCR = modelSlice.value.data.find(m => m.metadata.name === id)
@@ -1318,9 +1321,7 @@ const menuModels = computed<AIModelMenuChoice[]>(() =>
     const edgeEntry = harnessBacked.value ? harnessEdgeCatalog.value.find(entry => entry.id === modelID) : undefined
     const effortOptions = edgeEntry
       ? (edgeEntry.reasoningEfforts ?? []).map(value => ({ value, label: reasoningEffortLabel(value) }))
-      : provider?.spec.type === 'claude-code'
-        ? []
-        : reasoningOptionsForModel({ providerType: provider?.spec.type, modelID })
+      : reasoningOptionsForModel({ providerType: provider?.spec.type, modelID })
     const effort = effectiveEffortForModel(sessionEffortMap.value, id)
     const baseline = modelCR?.spec.reasoningEffort?.trim()
       || (harnessBacked.value ? edgeEntry?.defaultReasoningEffort || '' : '')

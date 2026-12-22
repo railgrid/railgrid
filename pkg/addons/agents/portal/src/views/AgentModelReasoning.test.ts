@@ -138,7 +138,7 @@ function setupModelPicker(options: {
     () => ({ api: { editSession } }), () => true,
   )
 
-  return { editSession, sessions, ...state }
+  return { editSession, sessions, props, revision, ...state }
 }
 
 describe('AgentChat per-thread model and reasoning effort picker', () => {
@@ -231,5 +231,48 @@ describe('AgentChat per-thread model and reasoning effort picker', () => {
     expect(primary?.ready).toBeUndefined()
     expect(fallback?.ready).toBe(false)
     expect(fallback?.statusMessage).toBe('provider "google" lookup timed out')
+  })
+
+  it('tracks revision.value when edges arrive later and falls back cleanly for claude-code harness models', () => {
+    const s = setupModelPicker({
+      runtimeType: 'Harness',
+      modelRefName: 'claude-opus-host',
+      harnessModels: [{ name: 'claude-haiku-host' }],
+      extraProviders: [{ metadata: { name: 'claude-host' }, spec: { type: 'claude-code', authMode: 'host' } }],
+      extraModels: [
+        { metadata: { name: 'claude-opus-host' }, spec: { displayName: 'Claude Opus', providerRef: { name: 'claude-host' }, model: 'opus' } },
+        { metadata: { name: 'claude-haiku-host' }, spec: { displayName: 'Claude Haiku', providerRef: { name: 'claude-host' }, model: 'haiku' } },
+      ],
+    })
+    // Before the edge reports claude harness models, fallback gives standard Claude effort stops.
+    s.props.value.store.edges.data = []
+    s.revision.value += 1
+    expect(
+      s.menuModels.value.find((m: { id: string }) => m.id === 'claude-haiku-host')?.effortOptions.map((o: { value: string }) => o.value),
+    ).toEqual(['low', 'medium', 'high', 'max'])
+
+    // Once edges load and revision bumps (without changing agent ref), menuModels picks up edge-reported efforts.
+    s.props.value.store.edges.data = [
+      {
+        kind: 'LinuxServer',
+        metadata: { name: 'box' },
+        status: {
+          harnesses: [
+            {
+              name: 'claude',
+              ready: true,
+              models: [
+                { id: 'opus', displayName: 'Opus 5.5', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+                { id: 'haiku', displayName: 'Haiku 5.5', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+              ],
+            },
+          ],
+        },
+      },
+    ]
+    s.revision.value += 1
+    expect(
+      s.menuModels.value.find((m: { id: string }) => m.id === 'claude-haiku-host')?.effortOptions.map((o: { value: string }) => o.value),
+    ).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
   })
 })
