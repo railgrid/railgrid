@@ -169,6 +169,7 @@ import {
 import { sessionLabel, type EdgeWorkspaceSetting, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
 import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
+import { agentReadiness, pickHealthyFallbackAgent } from '../readiness'
 import { useAgentReadiness } from '../vue/agentReadiness'
 import { useAgentDOMID, useStoreRevision } from '../vue/runtime'
 import Activity from './Activity.vue'
@@ -1723,13 +1724,26 @@ watch(
       try {
         const saved = localStorage.getItem(lastUsedAgentKey.value)
         if (saved && names.includes(saved)) {
-          composeAgent.value = saved
+          const savedAgent = agentsList.value.find(a => a.metadata.name === saved)
+          if (savedAgent && agentReadiness(savedAgent).ready) {
+            composeAgent.value = saved
+          } else {
+            composeAgent.value = pickHealthyFallbackAgent(agentsList.value, fallback) || saved
+          }
           return
         }
       } catch { /* ignore */ }
+      const currentAgent = agentsList.value.find(a => a.metadata.name === composeAgent.value)
+      if (!currentAgent || !agentReadiness(currentAgent).ready) {
+        const healthy = pickHealthyFallbackAgent(agentsList.value, fallback)
+        if (healthy) {
+          composeAgent.value = healthy
+          return
+        }
+      }
     }
     if (!names.includes(composeAgent.value)) {
-      composeAgent.value = fallback
+      composeAgent.value = pickHealthyFallbackAgent(agentsList.value, fallback) || fallback
     }
   },
   { immediate: true },
@@ -1864,6 +1878,25 @@ function selectThread(entry: AggregateThread, projectContext = ''): void {
 
 const chatRef = ref<InstanceType<typeof AgentChat> | null>(null)
 let preservePendingOnNextNav = false
+function resolveComposeAgentForNewThread(): boolean {
+  if (agentFilter.value) {
+    const switched = composeAgent.value !== agentFilter.value
+    composeAgent.value = agentFilter.value
+    return switched
+  }
+  const currentAgent = agentsList.value.find(a => a.metadata.name === composeAgent.value)
+  if (!currentAgent || !agentReadiness(currentAgent).ready) {
+    const healthy = pickHealthyFallbackAgent(agentsList.value, defaultAgentName.value)
+    if (healthy && healthy !== composeAgent.value) {
+      composeAgent.value = healthy
+      userPickedComposeAgent.value = true
+      try { localStorage.setItem(lastUsedAgentKey.value, healthy) } catch { /* ignore */ }
+      return true
+    }
+  }
+  return false
+}
+
 function startNewThread(presetFolder = ''): void {
   pendingEdgePreset.value = null
   pendingProject.value = ''
@@ -1871,12 +1904,12 @@ function startNewThread(presetFolder = ''): void {
   anchoredProjectName.value = ''
   sessionProjectName.value = ''
   sessionProjects.value = []
-  if (agentFilter.value) composeAgent.value = agentFilter.value
+  const switchedAgent = resolveComposeAgentForNewThread()
   if (narrowViewport.value) railOpen.value = false
   if (props.threadId) {
     if (presetFolder) preservePendingOnNextNav = true
     emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
-  } else {
+  } else if (!switchedAgent) {
     chatRef.value?.startNewChat()
   }
 }
@@ -1980,13 +2013,13 @@ function startNewProjectThread(projectName: string): void {
   anchoredProjectName.value = projectName
   sessionProjectName.value = ''
   sessionProjects.value = []
-  if (agentFilter.value) composeAgent.value = agentFilter.value
+  const switchedAgent = resolveComposeAgentForNewThread()
   if (narrowViewport.value) railOpen.value = false
   if (props.threadId) {
     preservePendingOnNextNav = true
     preserveAnchoredOnNextNav = true
     emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
-  } else {
+  } else if (!switchedAgent) {
     chatRef.value?.startNewChat()
   }
 }
@@ -3413,6 +3446,14 @@ const composerAgentChoices = computed<AIAgentMenuChoice[]>(() => {
   const models = props.store.models.data ?? []
   const providers = props.store.modelProviders.data ?? []
   return agentsList.value.map(ag => {
+    const agReadiness = agentReadiness(ag)
+    const readinessFields = agReadiness.ready
+      ? {}
+      : {
+          ready: false as const,
+          statusLabel: agReadiness.state === 'waiting' ? 'Setting up' : 'Not ready',
+          statusMessage: agReadiness.line,
+        }
     const isHarness = ag.spec.runtime.type === 'Harness'
     if (isHarness) {
       const h = ag.spec.runtime.harness
@@ -3429,6 +3470,7 @@ const composerAgentChoices = computed<AIAgentMenuChoice[]>(() => {
           modelID: defaultModelName,
           modelName: h?.harness,
         }),
+        ...readinessFields,
       }
     }
     const defaultModelName = ag.spec.runtime.model?.modelRef?.name?.trim() ?? ''
@@ -3447,6 +3489,7 @@ const composerAgentChoices = computed<AIAgentMenuChoice[]>(() => {
         modelName: defaultModelName,
         baseURL: provider?.spec.baseURL,
       }),
+      ...readinessFields,
     }
   })
 })

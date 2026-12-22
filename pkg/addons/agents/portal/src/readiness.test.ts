@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from './api'
-import { agentReadiness, agentSetupSteps, applyRefusal, isNotReadyAnswer, notReadyText, readinessPollDelay, refusalHolds } from './readiness'
+import { agentReadiness, agentSetupSteps, applyRefusal, isNotReadyAnswer, notReadyText, pickHealthyFallbackAgent, readinessPollDelay, refusalHolds } from './readiness'
 import type { Agent, Condition } from './types'
 
 function agent(conditions?: Condition[], generation = 1): Agent {
@@ -101,5 +101,29 @@ describe('readinessPollDelay', () => {
     expect(readinessPollDelay(0)).toBe(1000)
     expect(readinessPollDelay(3)).toBeGreaterThan(readinessPollDelay(1))
     expect(readinessPollDelay(50)).toBe(15000)
+  })
+})
+
+describe('pickHealthyFallbackAgent', () => {
+  const named = (name: string, conditions?: Condition[]): Agent => ({
+    ...agent(conditions),
+    metadata: { name, generation: 1, resourceVersion: '7' },
+  })
+
+  it('returns empty string when no agents are ready', () => {
+    expect(pickHealthyFallbackAgent([])).toBe('')
+    expect(pickHealthyFallbackAgent([named('broken', [F('ModelUsable', 'NotFound')])])).toBe('')
+  })
+
+  it('prefers a ready preferredName, then assistant, then workspace-assistant, then first ready', () => {
+    const a = named('alpha', allTrue)
+    const ws = named('workspace-assistant', allTrue)
+    const asst = named('assistant', allTrue)
+    const broken = named('broken', [F('ModelUsable', 'NotFound')])
+
+    expect(pickHealthyFallbackAgent([broken, a, ws, asst], 'alpha')).toBe('alpha')
+    expect(pickHealthyFallbackAgent([broken, a, ws, asst], 'broken')).toBe('assistant')
+    expect(pickHealthyFallbackAgent([broken, a, ws], 'broken')).toBe('workspace-assistant')
+    expect(pickHealthyFallbackAgent([broken, a], 'broken')).toBe('alpha')
   })
 })

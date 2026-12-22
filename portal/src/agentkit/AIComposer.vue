@@ -28,8 +28,8 @@ ensureAgentUIStyles()
       'k-ai-composer--queued': hasQueuedMessages,
       'k-ai-composer--compact': compact,
       'k-ai-composer--with-tray': Boolean($slots.tray),
+      'k-ai-composer--disabled': disabled,
     }"
-    :aria-disabled="disabled ? 'true' : undefined"
   >
     <div v-if="$slots.tray" class="k-ai-composer__tray">
       <slot name="tray" />
