@@ -26,7 +26,7 @@ limitations under the License.
   promote the paused thread into full view or dismiss it.
 -->
 <script setup lang="ts">
-import { computed, ref, watch, type Component } from 'vue'
+import { computed, ref, shallowRef, watch, type Component } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowRight,
@@ -77,6 +77,11 @@ import {
 } from '@/agentkit/modelBrand'
 import { loadAgentModelPreference, saveAgentModelPreference } from '@/agentkit/modelPreference'
 import { modelUnreadyMessage } from '@/agentkit/modelReadiness'
+import {
+  fetchClusterProviderUsage,
+  mayReportProviderUsage,
+  type AIProviderUsageEntry,
+} from '@/agentkit/providerUsage'
 import {
   effectiveEffortForModel,
   isUnsupportedReasoningEffort,
@@ -286,6 +291,68 @@ const selectedModelID = computed(() => {
   if (def && pickerModels.value.some(m => m.id === def)) return def
   return pickerModels.value[0]?.id || ''
 })
+
+// Provider quota / usage for openai-compatible providers backing Home models.
+const homeActiveProviderName = computed(() =>
+  workspaceModels.value.find(m => m.metadata?.name === selectedModelID.value)?.spec?.providerRef?.name?.trim() ?? '',
+)
+const homeUsageProviderNames = computed(() => {
+  const seen = new Set<string>()
+  const names: string[] = []
+  const add = (candidate: string | undefined) => {
+    const clean = candidate?.trim() ?? ''
+    if (!clean || seen.has(clean)) return
+    const provider = workspaceModelProviders.value.find(p => p.metadata?.name === clean)
+    if (!provider || !mayReportProviderUsage(provider.spec?.type)) return
+    seen.add(clean)
+    names.push(clean)
+  }
+  add(homeActiveProviderName.value)
+  for (const id of activeAgentChoice.value?.models ?? []) {
+    const model = workspaceModels.value.find(m => m.metadata?.name === id)
+    add(model?.spec?.providerRef?.name)
+  }
+  return names
+})
+const homeUsageProviderNamesKey = computed(() => homeUsageProviderNames.value.join('\0'))
+const homeProviderUsage = shallowRef<AIProviderUsageEntry[]>([])
+const homeUsageRefreshing = ref(false)
+let homeUsageRequest = 0
+
+async function loadHomeProviderUsage(): Promise<void> {
+  const request = ++homeUsageRequest
+  const clusterName = overlay.cluster
+  const providers = homeUsageProviderNames.value
+  if (!clusterName || !providers.length) {
+    homeProviderUsage.value = []
+    homeUsageRefreshing.value = false
+    return
+  }
+  const providerSet = new Set(providers)
+  homeProviderUsage.value = homeProviderUsage.value.filter(entry => providerSet.has(entry.provider))
+  homeUsageRefreshing.value = true
+  try {
+    const results = await Promise.all(
+      providers.map(async (provider): Promise<AIProviderUsageEntry | null> => {
+        const usage = await fetchClusterProviderUsage(authFetch, clusterName, provider)
+        return usage ? { provider, usage } : null
+      }),
+    )
+    if (request !== homeUsageRequest) return
+    homeProviderUsage.value = results.filter((entry): entry is AIProviderUsageEntry => entry !== null)
+  } finally {
+    if (request === homeUsageRequest) homeUsageRefreshing.value = false
+  }
+}
+
+watch(() => overlay.scope, () => {
+  homeUsageRequest++
+  homeProviderUsage.value = []
+  homeUsageRefreshing.value = false
+})
+watch([() => overlay.cluster, agent, homeUsageProviderNamesKey], () => {
+  void loadHomeProviderUsage()
+}, { immediate: true })
 
 // Unified Hosted + Local Project tray (mirrors /threads AgentChat.vue).
 const activeEdgeCatalog = computed<EdgeFolderCatalog | null>(() => {
@@ -856,10 +923,14 @@ async function send() {
                   :harness-label="activeAgentChoice?.runtimeType === 'Harness' && homeMenuModels.length === 0 ? (harnessLabelForName(activeAgentChoice.harness) || 'Harness') : ''"
                   :configure-label="agent ? 'Configure agent' : ''"
                   :disabled="sending"
+                  :provider-usage="homeProviderUsage"
+                  :active-provider="homeActiveProviderName"
+                  :usage-refreshing="homeUsageRefreshing"
                   @select-agent="selectHomeAgent"
                   @select-model="selectHomeModel"
                   @select-model-effort="selectHomeModelAndEffort"
                   @configure="openConfigureAgent"
+                  @refresh-usage="loadHomeProviderUsage()"
                 />
                 <span v-else class="dashboard-composer__menu-placeholder" aria-hidden="true" />
               </template>

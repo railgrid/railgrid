@@ -3,6 +3,7 @@
 // provider's own page (the AI add-on) shows the whole picture; this is only
 // the warning. Nothing here reads a clock.
 
+import { resolveUsageWindowNumbers } from '@portal/agentkit/providerUsage'
 import { formatWait } from './failure-presentation'
 import type { ProviderUsage, ProviderUsageWindow } from './types'
 
@@ -14,10 +15,6 @@ export interface ProviderUsageHint {
   spent: boolean
 }
 
-function quantity(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
-}
-
 interface WindowState {
   window: ProviderUsageWindow
   spent: boolean
@@ -26,12 +23,7 @@ interface WindowState {
 }
 
 function windowState(window: ProviderUsageWindow): WindowState {
-  const limit = quantity(window.limit)
-  let used = quantity(window.used)
-  let remaining = quantity(window.remaining)
-  if (used === undefined && limit !== undefined && remaining !== undefined) used = Math.max(0, limit - remaining)
-  if (remaining === undefined && limit !== undefined && used !== undefined) remaining = Math.max(0, limit - used)
-  const spent = remaining === 0 || (limit !== undefined && used !== undefined && used >= limit)
+  const { limit, used, spent } = resolveUsageWindowNumbers(window)
   const ratio = limit !== undefined && used !== undefined ? (limit > 0 ? Math.min(1, used / limit) : 1) : null
   return { window, spent, ratio }
 }

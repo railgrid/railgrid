@@ -102,7 +102,8 @@ import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessa
 import { useAgentDOMID, useAgentsRuntime, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
-import type { ProviderUsage, ToolApp } from '../types'
+import { mayReportProviderUsage, type AIProviderUsageEntry } from '@portal/agentkit/providerUsage'
+import type { ToolApp } from '../types'
 import type { ThreadNotificationEvent } from '../threadNotifications'
 import { citedObjectsFromItems, indexCitedObjects, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
 import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalog'
@@ -2906,29 +2907,90 @@ defineExpose({
   hasActiveTurn: () => Boolean(turn.value),
 })
 
-// The provider behind the model this thread talks to, and how much of its
-// allowance is left. Asked once when the thread opens and when the provider
-// changes, never while typing; whatever goes wrong, the chat shows nothing.
+// The providers behind the agent's configured models, and how much of each
+// allowance is left. Asked when the thread opens, when the provider set
+// changes, when the user clicks refresh, and quietly after a turn finishes;
+// whatever goes wrong, the chat shows nothing.
 const activeProviderName = computed(() => {
   if (harnessBacked.value) {
     return agent.value?.spec.runtime.harness?.providerRef?.name?.trim() ?? ''
   }
   return modelSlice.value.data.find(m => m.metadata.name === selectedModelID.value)?.spec.providerRef?.name?.trim() ?? ''
 })
-const providerUsage = shallowRef<{ provider: string; usage: ProviderUsage } | null>(null)
-let providerUsageRequest = 0
-watch([() => props.name, sessionID, activeProviderName], async ([, , provider]) => {
-  const request = ++providerUsageRequest
-  if (providerUsage.value?.provider !== provider) providerUsage.value = null
-  if (!provider) return
-  let usage: ProviderUsage | null = null
-  try {
-    usage = await props.api.providerUsage(provider)
-  } catch {
-    usage = null
+const usageProviderNames = computed(() => {
+  const seen = new Set<string>()
+  const names: string[] = []
+  const providerListError = Boolean(modelProviderSlice.value.error)
+  const add = (candidate: string | undefined, allowOnError = false) => {
+    const clean = candidate?.trim() ?? ''
+    if (!clean || seen.has(clean)) return
+    const provider = modelProviderSlice.value.data.find(p => p.metadata.name === clean)
+    if (!provider) {
+      if (!allowOnError || !providerListError) return
+    } else if (!mayReportProviderUsage(provider.spec.type)) {
+      return
+    }
+    seen.add(clean)
+    names.push(clean)
   }
-  if (request === providerUsageRequest) providerUsage.value = usage ? { provider, usage } : null
+  add(activeProviderName.value, true)
+  for (const id of agentModelNames.value) {
+    const model = modelSlice.value.data.find(m => m.metadata.name === id)
+    add(model?.spec.providerRef?.name)
+  }
+  return names
+})
+const usageProviderNamesKey = computed(() => usageProviderNames.value.join('\0'))
+const providerUsageEntries = shallowRef<AIProviderUsageEntry[]>([])
+const providerUsageRefreshing = ref(false)
+let providerUsageRequest = 0
+
+async function loadProviderUsage(options: { background?: boolean } = {}): Promise<void> {
+  const request = ++providerUsageRequest
+  const providers = usageProviderNames.value
+  if (!providers.length) {
+    providerUsageEntries.value = []
+    providerUsageRefreshing.value = false
+    return
+  }
+  const providerSet = new Set(providers)
+  const previousByProvider = new Map(
+    providerUsageEntries.value
+      .filter(entry => providerSet.has(entry.provider))
+      .map(entry => [entry.provider, entry]),
+  )
+  providerUsageEntries.value = providerUsageEntries.value.filter(entry => providerSet.has(entry.provider))
+  if (!options.background) providerUsageRefreshing.value = true
+  try {
+    const results = await Promise.all(
+      providers.map(async (provider): Promise<AIProviderUsageEntry | null> => {
+        try {
+          const usage = await props.api.providerUsage(provider)
+          if (usage) return { provider, usage }
+          return options.background ? (previousByProvider.get(provider) ?? null) : null
+        } catch {
+          return options.background ? (previousByProvider.get(provider) ?? null) : null
+        }
+      }),
+    )
+    if (request !== providerUsageRequest) return
+    providerUsageEntries.value = results.filter((entry): entry is AIProviderUsageEntry => entry !== null)
+  } finally {
+    if (request === providerUsageRequest) providerUsageRefreshing.value = false
+  }
+}
+
+const providerUsage = computed(() =>
+  providerUsageEntries.value.find(entry => entry.provider === activeProviderName.value) ?? null,
+)
+watch([() => props.name, sessionID, usageProviderNamesKey], () => {
+  void loadProviderUsage()
 }, { immediate: true })
+watch([sessionID, composerHasActiveRun], ([nextSession, active], [prevSession, wasActive]) => {
+  if (nextSession === prevSession && wasActive && !active && usageProviderNames.value.length > 0) {
+    void loadProviderUsage({ background: true })
+  }
+})
 
 onMounted(() => {
   window.addEventListener('resize', syncMobileRailViewport)
@@ -3463,11 +3525,15 @@ onBeforeUnmount(() => {
                         :disabled="!sessionInputReady || !agentReady || sending || composerHasActiveRun"
                         :saving="modelSaving"
                         :save-error="modelSaveError"
+                        :provider-usage="providerUsageEntries"
+                        :active-provider="activeProviderName"
+                        :usage-refreshing="providerUsageRefreshing"
                         @select-agent="emit('select-agent', $event)"
                         @select-model="selectSessionModel"
                         @select-model-effort="selectModelAndEffort"
                         @configure="openConfig"
                         @retry="retryModelSave"
+                        @refresh-usage="loadProviderUsage()"
                       />
                     </template>
                   </AgentRichComposer>
