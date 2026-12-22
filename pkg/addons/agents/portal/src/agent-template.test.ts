@@ -47,15 +47,15 @@ describe('instantiateTemplate', () => {
       expect((e as TemplateInputError).problems).toEqual([
         'parameter "repositories" (Repositories to review) is required',
         'parameter "nope" is not declared by template "code-reviewer"',
-        'wiring "harnessModel" (harnessModel) is required',
+        'wiring "harness" (harness) is required',
         'wiring "githubConnection" (githubConnection) is required',
       ])
     }
-    expect(() => instantiateTemplate(reviewer, { name: 'cr', parameters: { repositories: 'a/b' }, wiring: { edge: 'KubernetesCluster/k', harnessModel: 'c', githubConnection: 'g' } }))
+    expect(() => instantiateTemplate(reviewer, { name: 'cr', parameters: { repositories: 'a/b' }, wiring: { edge: 'KubernetesCluster/k', harness: 'claude', githubConnection: 'g' } }))
       .toThrow(/a harness runs on a LinuxServer, a MacOSServer, or a WindowsServer/)
-    const onAMac = instantiateTemplate(reviewer, { name: 'cr', parameters: { repositories: 'a/b' }, wiring: { edge: 'MacOSServer/m', harnessModel: 'c', githubConnection: 'g' } })
+    const onAMac = instantiateTemplate(reviewer, { name: 'cr', parameters: { repositories: 'a/b' }, wiring: { edge: 'MacOSServer/m', harness: 'claude', githubConnection: 'g' } })
     expect((onAMac.agent.spec.runtime as { harness?: { edgeRef?: unknown } }).harness?.edgeRef).toEqual({ kind: 'MacOSServer', name: 'm' })
-    const onWindows = instantiateTemplate(reviewer, { name: 'cr', parameters: { repositories: 'a/b' }, wiring: { edge: 'WindowsServer/w', harnessModel: 'c', githubConnection: 'g' } })
+    const onWindows = instantiateTemplate(reviewer, { name: 'cr', parameters: { repositories: 'a/b' }, wiring: { edge: 'WindowsServer/w', harness: 'claude', githubConnection: 'g' } })
     expect((onWindows.agent.spec.runtime as { harness?: { edgeRef?: unknown } }).harness?.edgeRef).toEqual({ kind: 'WindowsServer', name: 'w' })
     expect(() => instantiateTemplate(reviewer, { name: 'Bad Name' })).toThrow(/lowercase/)
   })

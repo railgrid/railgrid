@@ -27,6 +27,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -92,18 +93,21 @@ type Runner struct {
 	// permissions holds each live attempt's permission gate, by attempt ID.
 	// Like credentials it is in-process only: it is the waiting state of a
 	// running child, and a restart takes the child with it.
-	permissions        map[string]*permissionGate
-	steers             map[string]*steerGate
-	wg                 sync.WaitGroup
-	listener           net.Listener
-	closed             bool
-	closeDone          chan struct{}
-	closeErr           error
-	shutdown           map[string]struct{}
-	capabilities       runner.Capabilities
-	hostAuthCtx        context.Context
-	hostAuthCancel     context.CancelFunc
-	hostAuthRefreshing bool
+	permissions         map[string]*permissionGate
+	steers              map[string]*steerGate
+	wg                  sync.WaitGroup
+	listener            net.Listener
+	closed              bool
+	closeDone           chan struct{}
+	closeErr            error
+	shutdown            map[string]struct{}
+	deletingWorkspaces  map[string]struct{}
+	preparingWorkspaces map[string]struct{}
+	preparingAttempts   map[string]struct{}
+	capabilities        runner.Capabilities
+	hostAuthCtx         context.Context
+	hostAuthCancel      context.CancelFunc
+	hostAuthRefreshing  bool
 	// lastPurge paces the retention sweep (retention.go).
 	lastPurge time.Time
 }
@@ -201,6 +205,10 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, "cancel-unseen-v1")
 	verificationCapabilities = appendUnique(verificationCapabilities, "warm-environments-v1")
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.InputFilesCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, runner.EnrolledFoldersCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, runner.WorkspaceGitCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, runner.WorkspaceFilesCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, runner.FolderCatalogCapability)
 	if adapterSupportsSteer(adapter) {
 		verificationCapabilities = appendUnique(verificationCapabilities, runner.SteerCapability)
 	}
@@ -291,10 +299,20 @@ func NewServer(cfg Config, adapter harness.Adapter) (*Runner, error) {
 // blocking on host-auth subprocess probes. When host-managed authentication is
 // enabled, callers receive the cached state immediately while at most one
 // coalesced background refresh runs when needed.
+func (r *Runner) hasActiveHostAuthRunLocked() bool {
+	for attemptID := range r.running {
+		if cred, ok := r.credentials[attemptID]; ok && cred.Kind.IsHostAuth() {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Runner) Capabilities() runner.Capabilities {
 	r.mu.Lock()
 	c := r.capabilitiesLocked()
 	shouldRefresh := !r.closed && !r.hostAuthRefreshing &&
+		!r.hasActiveHostAuthRunLocked() &&
 		len(r.capabilities.Harnesses) == 1 &&
 		r.capabilities.Harnesses[0].HostAuth != "" &&
 		r.capabilities.Harnesses[0].HostAuth != "disabled"
@@ -315,6 +333,13 @@ func (r *Runner) Capabilities() runner.Capabilities {
 
 func (r *Runner) refreshHostAuth() {
 	defer r.wg.Done()
+	r.mu.Lock()
+	if r.closed || r.hasActiveHostAuthRunLocked() {
+		r.hostAuthRefreshing = false
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Unlock()
 	prober, ok := r.adapter.(harness.HostAuthProber)
 	if !ok {
 		r.mu.Lock()
@@ -328,16 +353,21 @@ func (r *Runner) refreshHostAuth() {
 	var modelsErr error
 	hasModels := false
 	if state == "ready" {
-		if cat, ok := r.adapter.(harness.ModelCatalogProber); ok {
-			models, modelsErr = cat.ProbeModels(ctx)
-			hasModels = true
+		r.mu.Lock()
+		busy := r.closed || r.hasActiveHostAuthRunLocked()
+		r.mu.Unlock()
+		if !busy {
+			if cat, ok := r.adapter.(harness.ModelCatalogProber); ok {
+				models, modelsErr = cat.ProbeModels(ctx)
+				hasModels = true
+			}
 		}
 	}
 	cancel()
 
 	r.mu.Lock()
 	r.hostAuthRefreshing = false
-	if !r.closed && state != "" && len(r.capabilities.Harnesses) == 1 &&
+	if !r.closed && !r.hasActiveHostAuthRunLocked() && state != "" && len(r.capabilities.Harnesses) == 1 &&
 		r.capabilities.Harnesses[0].HostAuth != "" && r.capabilities.Harnesses[0].HostAuth != "disabled" {
 		r.capabilities.Harnesses[0].HostAuth = state
 		switch {
@@ -526,6 +556,9 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 	if err := r.checkStartRequirementsLocked(request); err != nil {
 		return runner.Receipt{}, err
 	}
+	if _, preparingAttempt := r.preparingAttempts[request.AttemptID]; preparingAttempt {
+		return runner.Receipt{}, protocolError(runner.ErrorBusy, true, fmt.Sprintf("attempt %q is already being prepared", request.AttemptID), nil)
+	}
 	if err := r.reserveResourcesLocked(request.AttemptID, request.Resources); err != nil {
 		return runner.Receipt{}, err
 	}
@@ -534,9 +567,84 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		prev := *env
 		previousEnvironment = &prev
 	}
-	workdir, err := r.prepareEnvironmentLocked(ctx, request, dispatched)
+	var (
+		workdir         string
+		folderWorkspace *runner.FolderWorkspaceReceipt
+		folderRollback  func()
+	)
+	if request.FolderWorkspace != nil {
+		wsKey := folderWorkspaceKey(request.FolderWorkspace, request.TaskID)
+		_, deleting := r.deletingWorkspaces[wsKey]
+		_, preparing := r.preparingWorkspaces[wsKey]
+		if wsKey != "" && (r.isWorkspaceBusyLocked(wsKey) || deleting || preparing) {
+			err = protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently busy with an active attempt or deletion", wsKey), nil)
+		} else {
+			if r.preparingWorkspaces == nil {
+				r.preparingWorkspaces = map[string]struct{}{}
+			}
+			if r.preparingAttempts == nil {
+				r.preparingAttempts = map[string]struct{}{}
+			}
+			if wsKey != "" {
+				r.preparingWorkspaces[wsKey] = struct{}{}
+			}
+			r.preparingAttempts[request.AttemptID] = struct{}{}
+			cfgSnap := r.cfg
+			r.mu.Unlock()
+			folderWorkspace, folderRollback, err = prepareFolderWorkspaceWithRollback(ctx, cfgSnap, request)
+			r.mu.Lock()
+			if wsKey != "" {
+				delete(r.preparingWorkspaces, wsKey)
+			}
+			delete(r.preparingAttempts, request.AttemptID)
+			if err == nil && folderWorkspace != nil {
+				workdir = folderWorkspace.Workdir
+			}
+			releaseIfUnowned := func() {
+				if existing := r.state.Attempts[request.AttemptID]; existing == nil || existing.Receipt.Phase.IsTerminal() {
+					r.releaseResourcesLocked(request.AttemptID, request.Resources)
+				}
+			}
+			// Re-verify runner state/idempotency/epoch/capacity after re-acquiring r.mu.
+			if err == nil {
+				if r.closed {
+					err = protocolError(runner.ErrorUnavailable, true, "runner is closed", nil)
+				} else if prior, ok := r.state.Operations[opKey]; ok {
+					if folderRollback != nil {
+						folderRollback()
+					}
+					releaseIfUnowned()
+					if prior.Fingerprint != fingerprint {
+						priorReceipt, _ := r.receiptForAttemptLocked(prior.AttemptID)
+						return runner.Receipt{}, protocolError(runner.ErrorIdempotencyConflict, false, "request ID was already used with different content", &priorReceipt)
+					}
+					return r.receiptForAttemptLocked(prior.AttemptID)
+				} else if epochErr := r.checkEpochLocked(request.TaskID, request.AttemptID, request.AttemptEpoch); epochErr != nil {
+					err = epochErr
+				} else if existing, ok := r.state.Attempts[request.AttemptID]; ok {
+					if folderRollback != nil {
+						folderRollback()
+					}
+					releaseIfUnowned()
+					if existing.Fingerprint != fingerprint || existing.Receipt.TaskID != request.TaskID || existing.Receipt.AttemptEpoch != request.AttemptEpoch {
+						return runner.Receipt{}, protocolError(runner.ErrorIdempotencyConflict, false, "attempt ID is already bound to different content", &existing.Receipt)
+					}
+					return existing.Receipt, nil
+				} else if reqErr := r.checkStartRequirementsLocked(request); reqErr != nil {
+					err = reqErr
+				}
+			}
+		}
+	} else {
+		workdir, err = r.prepareEnvironmentLocked(ctx, request, dispatched)
+	}
 	if err != nil {
-		r.releaseResourcesLocked(request.AttemptID, request.Resources)
+		if folderRollback != nil {
+			folderRollback()
+		}
+		if existing := r.state.Attempts[request.AttemptID]; existing == nil || existing.Receipt.Phase.IsTerminal() {
+			r.releaseResourcesLocked(request.AttemptID, request.Resources)
+		}
 		var protocolErr *runner.Error
 		if errors.As(err, &protocolErr) {
 			return runner.Receipt{}, protocolErr
@@ -544,7 +652,12 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		return runner.Receipt{}, protocolError(runner.ErrorUnavailable, true, err.Error(), nil)
 	}
 	if _, err := r.consumeStagedInputs(workdir, request.AttemptID, request.InputFiles); err != nil {
-		r.releaseResourcesLocked(request.AttemptID, request.Resources)
+		if folderRollback != nil {
+			folderRollback()
+		}
+		if existing := r.state.Attempts[request.AttemptID]; existing == nil || existing.Receipt.Phase.IsTerminal() {
+			r.releaseResourcesLocked(request.AttemptID, request.Resources)
+		}
 		var inputErr *runner.Error
 		if errors.As(err, &inputErr) {
 			return runner.Receipt{}, inputErr
@@ -559,6 +672,7 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		AttemptEpoch:    request.AttemptEpoch,
 		Phase:           runner.PhaseAccepted,
 		Workdir:         workdir,
+		FolderWorkspace: folderWorkspace,
 		Resources:       resourceNames(request.Resources),
 		AcceptedAt:      now,
 		UpdatedAt:       now,
@@ -593,6 +707,9 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 					prior.CleanupDelegated = false
 				}
 			}
+		}
+		if folderRollback != nil {
+			folderRollback()
 		}
 		err = errors.Join(err, r.store.removeEvents(request.AttemptID))
 		delete(r.credentials, request.AttemptID)
@@ -769,8 +886,58 @@ func (r *Runner) Resume(ctx context.Context, request runner.ResumeRequest) (runn
 	if attempt.Receipt.SessionID == "" {
 		return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, "attempt has no recoverable session", &attempt.Receipt)
 	}
-	if err := verifyWorkspace(ctx, r.cfg, attempt.Start, attempt.Receipt.Workdir); err != nil {
-		return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, err.Error(), &attempt.Receipt)
+	// Re-verify workspace outside r.mu so blocking git/fs calls do not stall other RPCs.
+	cfgSnap := r.cfg
+	startSnap := cloneStartRequest(attempt.Start)
+	workdirSnap := attempt.Receipt.Workdir
+	var fwReceiptSnap *runner.FolderWorkspaceReceipt
+	var fwWSKey string
+	if attempt.Receipt.FolderWorkspace != nil {
+		cp := *attempt.Receipt.FolderWorkspace
+		cp.AdditionalFolders = append([]runner.ResolvedFolderRef(nil), attempt.Receipt.FolderWorkspace.AdditionalFolders...)
+		fwReceiptSnap = &cp
+		fwWSKey = cp.WorkspaceKey
+		if r.preparingWorkspaces == nil {
+			r.preparingWorkspaces = map[string]struct{}{}
+		}
+		if fwWSKey != "" {
+			if _, deleting := r.deletingWorkspaces[fwWSKey]; deleting {
+				return runner.Receipt{}, protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently being deleted", fwWSKey), &attempt.Receipt)
+			}
+			r.preparingWorkspaces[fwWSKey] = struct{}{}
+		}
+	}
+	r.mu.Unlock()
+	verifyErr := verifyWorkspace(ctx, cfgSnap, startSnap, workdirSnap, fwReceiptSnap)
+	r.mu.Lock()
+	if fwWSKey != "" {
+		delete(r.preparingWorkspaces, fwWSKey)
+	}
+	if r.closed {
+		return runner.Receipt{}, protocolError(runner.ErrorUnavailable, true, "runner is closed", nil)
+	}
+	if prior, ok := r.state.Operations[opKey]; ok {
+		if prior.Fingerprint != fingerprint {
+			priorReceipt, _ := r.receiptForAttemptLocked(prior.AttemptID)
+			return runner.Receipt{}, protocolError(runner.ErrorIdempotencyConflict, false, "request ID was already used with different content", &priorReceipt)
+		}
+		return r.receiptForAttemptLocked(prior.AttemptID)
+	}
+	attempt, err = r.attemptForMutationLocked(request.TaskID, request.AttemptID, request.AttemptEpoch)
+	if err != nil {
+		return runner.Receipt{}, err
+	}
+	if attempt.Receipt.Phase != runner.PhaseNeedsInput {
+		if attempt.Receipt.Phase.IsTerminal() {
+			return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, "attempt is not resumable", &attempt.Receipt)
+		}
+		return runner.Receipt{}, protocolError(runner.ErrorBusy, true, "attempt is still executing", &attempt.Receipt)
+	}
+	if attempt.Receipt.SessionID == "" || request.SessionID != attempt.Receipt.SessionID {
+		return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, "resume session does not match the attempt", &attempt.Receipt)
+	}
+	if verifyErr != nil {
+		return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, verifyErr.Error(), &attempt.Receipt)
 	}
 	if err := r.checkStartRequirementsLocked(attempt.Start); err != nil {
 		return runner.Receipt{}, err
@@ -1047,7 +1214,9 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 	launch := harness.Launch{
 		AttemptID:       attemptID,
 		Workdir:         attempt.Receipt.Workdir,
+		AdditionalDirs:  additionalDirsOf(attempt.Receipt.FolderWorkspace),
 		SessionID:       sessionID,
+		SystemPrompt:    attempt.Start.SystemPrompt,
 		Instructions:    instructions,
 		Model:           model,
 		ReasoningEffort: attempt.Start.ReasoningEffort,
@@ -1863,7 +2032,30 @@ func validateStartRequest(request runner.StartRequest) error {
 	// meant to guarantee.
 	workspaceID := strings.TrimSpace(request.WorkspaceID)
 	repositoryID := strings.TrimSpace(request.RepositoryID)
+	hasFolderWorkspace := request.FolderWorkspace != nil
 	switch {
+	case hasFolderWorkspace:
+		if repositoryID != "" {
+			return errors.New("folderWorkspace and repositoryID are mutually exclusive")
+		}
+		if workspaceID != "" {
+			return errors.New("folderWorkspace and workspaceID are mutually exclusive")
+		}
+		if strings.TrimSpace(request.BaseCommit) != "" {
+			return errors.New("a folderWorkspace attempt cannot pin a base commit")
+		}
+		if request.Repository != nil {
+			return errors.New("a folderWorkspace attempt cannot name a repository source")
+		}
+		if request.ExportGitResult {
+			return errors.New("a folderWorkspace attempt cannot export a Git result")
+		}
+		if request.EnvironmentID != "" {
+			return errors.New("a folderWorkspace attempt cannot use a warm environmentID")
+		}
+		if err := validateFolderWorkspaceRequest(request.FolderWorkspace); err != nil {
+			return err
+		}
 	case workspaceID != "" && repositoryID != "":
 		return errors.New("workspaceID and repositoryID are mutually exclusive")
 	case workspaceID != "":
@@ -1881,7 +2073,7 @@ func validateStartRequest(request runner.StartRequest) error {
 		}
 	default:
 		if repositoryID == "" || strings.TrimSpace(request.BaseCommit) == "" {
-			return errors.New("repositoryID and baseCommit are required unless workspaceID is set")
+			return errors.New("repositoryID and baseCommit are required unless workspaceID or folderWorkspace is set")
 		}
 		if !identifierPattern.MatchString(repositoryID) {
 			return errors.New("repositoryID is not a valid identifier")
@@ -1892,7 +2084,7 @@ func validateStartRequest(request runner.StartRequest) error {
 			}
 		}
 	}
-	if len(request.InputFiles) > 0 && workspaceID == "" {
+	if len(request.InputFiles) > 0 && workspaceID == "" && !hasFolderWorkspace {
 		return errors.New("inputFiles require a persistent workspace attempt")
 	}
 	if err := validateCommitMessage(request.CommitMessage); err != nil {
@@ -2277,6 +2469,13 @@ func cloneStartRequest(request runner.StartRequest) runner.StartRequest {
 	request.Resources = append([]runner.ResourceRequest(nil), request.Resources...)
 	request.Artifacts = append([]runner.ArtifactSpec(nil), request.Artifacts...)
 	request.InputFiles = append([]runner.InputFile(nil), request.InputFiles...)
+	if request.FolderWorkspace != nil {
+		fw := *request.FolderWorkspace
+		fw.AdditionalFolderIDs = append([]string(nil), fw.AdditionalFolderIDs...)
+		fw.BaseRefs = maps.Clone(fw.BaseRefs)
+		fw.ExternalWorktreePaths = maps.Clone(fw.ExternalWorktreePaths)
+		request.FolderWorkspace = &fw
+	}
 	return request
 }
 
@@ -2285,6 +2484,11 @@ func receiptForResponse(receipt runner.Receipt) runner.Receipt {
 	receipt.Resources = append([]string(nil), receipt.Resources...)
 	receipt.Clarification = cloneClarification(receipt.Clarification)
 	receipt.Permission = clonePermission(receipt.Permission)
+	if receipt.FolderWorkspace != nil {
+		fw := *receipt.FolderWorkspace
+		fw.AdditionalFolders = append([]runner.ResolvedFolderRef(nil), fw.AdditionalFolders...)
+		receipt.FolderWorkspace = &fw
+	}
 	if receipt.LastError != nil {
 		lastErr := *receipt.LastError
 		receipt.LastError = &lastErr

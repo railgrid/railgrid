@@ -93,7 +93,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'Element',
     'ArrowLeft', 'Check', 'ChevronDown', 'History', 'Maximize2', 'PanelRightClose', 'Pencil', 'SquarePen',
     'addonTargetHref', 'followAddonTarget', 'formatPageContextLabel', 'pageContextEnvelope',
-    'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg', 'forgetOverlayThread', 'readOverlayThread', 'writeOverlayThread',
+    'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'useStoreRevision', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg', 'forgetOverlayThread', 'readOverlayThread', 'writeOverlayThread',
     `${compiledOverlay}
     chatRef.value = chatSpiesArg
     return { agent, activeProject, threadID, activeSessionTitle, fullTarget, chatsOpen, agentMenuOpen, agentMenuRef, agentTriggerRef, menuItems, selectMenu, selectAgentChoice, onAgentTriggerKeydown, onAgentMenuKeydown, livePageContextLabel, contextBadgeLabel, contextBadgeTitle, showContextStrip, onSessionChange, onSessionUnavailable, startNewChat, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError, chatVisibilityState }`,
@@ -108,6 +108,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     listSessionsWithTargetCount,
     pathFor,
     () => ({ readiness: computed(() => ({ ready: true, state: 'ready', line: '' })), settled: ref(true), rearm: vi.fn() }),
+    () => ref(0),
     bootstrapMock, {}, () => props, chatSpies,
     forgetOverlayThreadMock, readOverlayThreadMock, writeOverlayThreadMock,
   )

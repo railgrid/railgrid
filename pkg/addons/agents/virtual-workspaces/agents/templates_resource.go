@@ -34,8 +34,9 @@ import (
 const ResourceAgentTemplates = "agent-templates"
 
 // templatesNote tells a reader how a template's slots are filled.
-const templatesNote = "Wiring values are object names in this workspace: a Model for model and harnessModel, a Channel for channel, " +
-	"a ToolConnection of the slot's connectionType for connection, a github ToolConnection for githubConnection; " +
+const templatesNote = "Wiring values are object names in this workspace: a Model for model, a Channel for channel, " +
+	"a ModelProvider for harnessProvider (optional), a ToolConnection of the slot's connectionType for connection, " +
+	"a github ToolConnection for githubConnection; a harness slot takes \"claude\", \"codex\", or \"antigravity\"; " +
 	"an edge slot takes \"LinuxServer/<name>\", \"MacOSServer/<name>\", or \"WindowsServer/<name>\". A list parameter is one item per line."
 
 // agentTemplatesResponse is what the catalog answers.

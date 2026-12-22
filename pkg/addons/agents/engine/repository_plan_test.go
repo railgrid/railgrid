@@ -55,7 +55,9 @@ func (p *preparer) Settle(context.Context, client.Client, string, *agentsv1alpha
 func TestAHarnessRepositoryRunGetsItsCloneSource(t *testing.T) {
 	f := newFixture(t, agent(func(s *agentsv1alpha1.AgentSpec) {
 		s.Runtime = agentsv1alpha1.AgentRuntime{Type: agentsv1alpha1.RuntimeHarness, Harness: &agentsv1alpha1.AgentHarnessRuntime{
-			EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"}, ModelRef: agentsv1alpha1.LocalObjectReference{Name: "sonnet"},
+			EdgeRef:     agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+			Harness:     agentsv1alpha1.HarnessClaude,
+			ProviderRef: &agentsv1alpha1.LocalObjectReference{Name: "claude"},
 		}}
 	}))
 	prep := &preparer{}

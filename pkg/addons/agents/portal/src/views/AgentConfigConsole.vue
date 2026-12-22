@@ -35,16 +35,14 @@ const {
   fallbacks,
   backendType,
   harnessEdge,
-  harnessCredential,
-  harnessAdditionalModels,
-  availableHarnessModels,
-  harnessAdditionalModelOptions,
-  missingHarnessAdditionalModels,
-  addHarnessModel,
-  removeHarnessModel,
+  harnessNameRef,
+  harnessOptions,
+  harnessProviderRef,
+  harnessProviderOptions,
+  harnessDefaultModel,
+  harnessDefaultModelOptions,
   harnessBackgroundModel,
   harnessBackgroundOptions,
-  missingHarnessBackground,
   harnessWorkspace,
   harnessGitHubConnection,
   harnessError,
@@ -68,7 +66,6 @@ const {
   channelSlice,
   edgeSlice,
   chatModelList,
-  harnessModelList,
   channelObjects,
   modelBacked,
   missingModel,
@@ -84,7 +81,6 @@ const {
   selectedEdgePermissionMode,
   selectedEdgePath,
   harnessAutoCapped,
-  harnessCredentialOptions,
   workspaceOptions,
   selectedHarness,
   harnessWarning,
@@ -155,10 +151,9 @@ const runtimeDisclosureSummary = computed(() => {
     const fb = fbCount ? `${fbCount} ${fbCount === 1 ? 'fallback' : 'fallbacks'}` : 'No fallbacks'
     return `${bg} · ${fb}`
   }
-  const bg = harnessBackgroundModel.value || 'Same as primary'
-  const extraCount = harnessAdditionalModels.value.length
-  const extra = extraCount ? `${extraCount} extra ${extraCount === 1 ? 'model' : 'models'}` : 'Default model only'
-  return `${bg} · ${extra}`
+  const bg = harnessBackgroundModel.value || 'Same as default'
+  const ws = harnessWorkspace.value === 'ephemeral' ? 'Ephemeral' : 'Persistent'
+  return harnessGitHubConnection.value ? `${bg} · ${ws} · GitHub` : `${bg} · ${ws}`
 })
 
 const advancedSummary = computed(() => {
@@ -190,16 +185,12 @@ const channelEditorRef = ref<HTMLElement | null>(null)
 
 watch([() => props.store, () => props.name], () => {
   modelExtrasOpen.value = missingFallbacks.value.length > 0
-  harnessExtrasOpen.value = missingHarnessAdditionalModels.value.length > 0 || missingHarnessBackground.value
+  harnessExtrasOpen.value = false
   advancedOpen.value = advancedNeedsAttention.value
 }, { flush: 'sync' })
 
 watch(() => missingFallbacks.value.length > 0, (needsOpen) => {
   if (needsOpen) modelExtrasOpen.value = true
-}, { immediate: true })
-
-watch(() => missingHarnessAdditionalModels.value.length > 0 || missingHarnessBackground.value, (needsOpen) => {
-  if (needsOpen) harnessExtrasOpen.value = true
 }, { immediate: true })
 
 watch(advancedNeedsAttention, (needsOpen) => {
@@ -547,13 +538,21 @@ const accessRows = computed(() => {
                 </span>
               </div>
               <div class="agents-form-field">
-                <label :id="domID('agent-harness-credential-label')" :for="domID('agent-harness-credential-input')">Harness credential *</label>
-                <FormSelect :id="domID('agent-harness-credential-input')" v-model="harnessCredential" :options="harnessCredentialOptions" :required="true" :labelledby="domID('agent-harness-credential-label')" :invalid="Boolean(harnessError) && Boolean(harnessEdge) && !harnessCredential" :describedby="domID('agent-harness-credential-hint')" />
-                <span v-if="harnessModelList.length === 0" class="agents-hint">No harness credentials yet.
-                  <a :href="aiPageHref(api.ctx, 'providers')" target="_blank" rel="noopener noreferrer" class="k-btn k-btn--ghost">Add a provider in AI (new tab)</a>
-                  <button type="button" class="k-btn k-btn--ghost" :disabled="modelSlice.loading" @click="store.refresh('models'); store.refresh('modelProviders')">Check again</button>
-                </span>
-                <span :id="domID('agent-harness-credential-hint')" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness} — decided by this credential’s provider.` : 'Select a claude-code, codex, or antigravity credential.' }}</span>
+                <label :id="domID('agent-harness-name-label')" :for="domID('agent-harness-name-input')">Harness *</label>
+                <FormSelect :id="domID('agent-harness-name-input')" v-model="harnessNameRef" :options="harnessOptions" :required="true" :labelledby="domID('agent-harness-name-label')" :invalid="Boolean(harnessError) && Boolean(harnessEdge) && !harnessNameRef" :describedby="domID('agent-harness-name-hint')" />
+                <span :id="domID('agent-harness-name-hint')" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness} with all models reported by the edge.` : 'Select Claude Code, Codex, or Antigravity.' }}</span>
+              </div>
+            </div>
+            <div class="agents-grid2">
+              <div class="agents-form-field">
+                <label :id="domID('agent-harness-auth-label')" :for="domID('agent-harness-auth-input')">Authentication</label>
+                <FormSelect :id="domID('agent-harness-auth-input')" v-model="harnessProviderRef" :options="harnessProviderOptions" :labelledby="domID('agent-harness-auth-label')" :describedby="domID('agent-harness-auth-hint')" />
+                <span :id="domID('agent-harness-auth-hint')" class="agents-hint">Uses the edge’s host login by default, or pick a matching workspace provider secret.</span>
+              </div>
+              <div class="agents-form-field">
+                <label :id="domID('agent-harness-default-label')" :for="domID('agent-harness-default-input')">Default model</label>
+                <FormSelect :id="domID('agent-harness-default-input')" v-model="harnessDefaultModel" :options="harnessDefaultModelOptions" :labelledby="domID('agent-harness-default-label')" :describedby="domID('agent-harness-default-hint')" />
+                <span :id="domID('agent-harness-default-hint')" class="agents-hint">Optional — every model reported by the edge is selectable in chat.</span>
               </div>
             </div>
 
@@ -565,32 +564,15 @@ const accessRows = computed(() => {
               <summary class="agents-inline-disclosure__summary">
                 <span class="agents-inline-disclosure__title">
                   <ChevronRight :size="14" :stroke-width="2" class="agents-inline-disclosure__chevron" aria-hidden="true" />
-                  Background model, models &amp; workspace
+                  Background model, workspace &amp; GitHub
                 </span>
                 <span class="agents-inline-disclosure__meta">{{ runtimeDisclosureSummary }}</span>
               </summary>
               <div class="agents-inline-disclosure__body">
-                <div v-if="harnessCredential" class="agents-form-field">
+                <div class="agents-form-field">
                   <label :id="domID('agent-harness-background-label')" :for="domID('agent-harness-background-input')">Background model</label>
                   <FormSelect :id="domID('agent-harness-background-input')" v-model="harnessBackgroundModel" :options="harnessBackgroundOptions" :labelledby="domID('agent-harness-background-label')" :describedby="domID('agent-harness-background-hint')" />
-                  <span :id="domID('agent-harness-background-hint')" class="agents-hint">Optional — model of the same harness provider used for unattended schedules and triggers.</span>
-                </div>
-                <div v-if="harnessCredential" class="agents-form-field">
-                  <span :id="domID('agent-harness-models-label')">Additional models</span>
-                  <div v-if="harnessAdditionalModels.length" class="agents-chiprow">
-                    <span v-for="(modelName, index) in harnessAdditionalModels" :key="`${modelName}-${index}`" class="agents-chip">
-                      {{ modelName }}{{ missingHarnessAdditionalModels.includes(modelName) ? ' — unavailable' : '' }}
-                      <button class="k-icon-action agents-chip-x" :aria-label="`Remove model ${modelName}`" type="button" @click="removeHarnessModel(index)"><X :stroke-width="1.75" aria-hidden="true" /></button>
-                    </span>
-                  </div>
-                  <FormSelect
-                    v-if="availableHarnessModels.length"
-                    class="agents-addselect"
-                    :model-value="''"
-                    :options="harnessAdditionalModelOptions"
-                    :labelledby="domID('agent-harness-models-label')"
-                    @update:model-value="addHarnessModel"
-                  />
+                  <span :id="domID('agent-harness-background-hint')" class="agents-hint">Optional — model ID used for unattended schedules and triggers.</span>
                 </div>
                 <div class="agents-grid2">
                   <label>

@@ -665,6 +665,7 @@ async function remove(): Promise<void> {
                 :conversation-hidden="workspaceOpen && workspaceCompact"
                 :can-open-project-in-workbench="true"
                 @not-ready="rearmReadiness"
+                @select-pending-project="pendingProject = $event"
                 @session-change="onSessionChange"
                 @session-project="onSessionProject"
                 @session-projects="onSessionProjects"

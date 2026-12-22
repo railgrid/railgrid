@@ -77,7 +77,7 @@ function slicesFor(r: Route): SliceKey[] {
   switch (r.kind) {
     case 'menu':
       switch (r.menu) {
-        case 'agents': return ['agents', 'projects', 'models', 'inbox']
+        case 'agents': return ['agents', 'projects', 'models', 'modelProviders', 'inbox']
         case 'activity': return ['agents', 'inbox']
         case 'channels': return ['channels', 'agents']
         case 'webhooks': return ['webhooks', 'triggers', 'agents']
@@ -87,7 +87,7 @@ function slicesFor(r: Route): SliceKey[] {
     case 'project':
       return ['projects', 'agents']
     case 'threads':
-      return ['agents', 'projects', 'models', 'modelProviders']
+      return ['agents', 'projects', 'models', 'modelProviders', 'edges']
     case 'agent':
     case 'automation':
       return ['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills', 'channels', 'schedules', 'triggers', 'webhooks', 'edges', 'inbox']
@@ -104,7 +104,7 @@ function slicesFor(r: Route): SliceKey[] {
 
 const activeSlices = computed<SliceKey[]>(() => (
   props.ctx?.overlay
-    ? ['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills']
+    ? ['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills', 'edges']
     : slicesFor(route.value)
 ))
 const activeSlicesKey = computed(() => activeSlices.value.join(','))

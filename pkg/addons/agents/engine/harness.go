@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -28,11 +27,13 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 )
@@ -51,30 +52,35 @@ func harnessPermissionMode(autonomy string) string {
 }
 
 // harnessPlan is a turn of a Harness agent: it runs on the coding harness of
-// the agent's server, a LinuxServer or a MacOSServer, logged in with the
-// agent's Model (a claude-code, codex, or antigravity credential), and reaches the edge as
-// the Agent: with a token of its ServiceAccount, which needs get on the edge
-// and get, create and update on its harness verb. The harness owns its tools, so the plan
-// offers none and gates none: tp.Autonomy requests the turn's permission mode
-// (capped by the edge's spec.harness.permissionMode ceiling), and prompts that
-// remain park the turn as approvals.
+// the agent's server (LinuxServer, MacOSServer, or WindowsServer), using the
+// agent's optional ModelProvider (or the edge's host login when omitted), and
+// reaches the edge as the Agent: with a token of its ServiceAccount, which
+// needs get on the edge and get, create and update on its harness verb. The
+// harness owns its tools, so the plan offers none and gates none: tp.Autonomy
+// requests the turn's permission mode (capped by the edge's
+// spec.harness.permissionMode ceiling), and prompts that remain park the turn
+// as approvals.
 func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnPlan, tc assistantengine.TurnContext) (assistantengine.Plan, error) {
 	turn := tc.Turn
 	h := tp.Harness
 	if a.runtimes[harness.Name] == nil || a.addons == nil || h == nil {
 		return assistantengine.Plan{}, ErrHarnessUnavailable
 	}
-	model, effort := tp.Model, ""
-	if override := strings.TrimSpace(tc.Session.Model); override != "" && override != model && chat(tc.Turn.Trigger) && !tp.Background {
-		if slices.Contains(tp.Agent.Spec.Models(), override) {
-			if err := ws.Use(ctx, tools.Models, override); err != nil {
-				return assistantengine.Plan{}, err
-			}
-			model = override
-		}
+	if !h.Harness.Valid() {
+		return assistantengine.Plan{}, fmt.Errorf("agent %q names invalid harness %q", tp.Agent.Name, h.Harness)
 	}
-	if chat(tc.Turn.Trigger) {
-		if sessionEffort := sessionReasoningEffort(tc.Session.Settings, model); sessionEffort != "" {
+	if h.ProviderRef != nil && strings.TrimSpace(h.ProviderRef.Name) == "" {
+		return assistantengine.Plan{}, fmt.Errorf("runtime.harness.providerRef.name is empty")
+	}
+	chosenModel, effort := strings.TrimSpace(tp.Model), ""
+	if override := strings.TrimSpace(tc.Session.Model); override != "" && chat(tc.Turn.Trigger) && !tp.Background {
+		if !agentsv1alpha1.ValidHarnessModelID(override) {
+			return assistantengine.Plan{}, fmt.Errorf("invalid harness model id %q", override)
+		}
+		chosenModel = override
+	}
+	if chat(tc.Turn.Trigger) && chosenModel != "" {
+		if sessionEffort := sessionReasoningEffort(tc.Session.Settings, chosenModel); sessionEffort != "" {
 			effort = sessionEffort
 		}
 	}
@@ -91,17 +97,20 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 				repositoryRun = &run
 			}
 			if s := run.Spec.HarnessSettings; s != nil {
-				if m := s.Model; m != "" && m != model {
-					if err := ws.Use(ctx, tools.Models, m); err != nil {
-						return assistantengine.Plan{}, err
+				if m := strings.TrimSpace(s.Model); m != "" {
+					if !agentsv1alpha1.ValidHarnessModelID(m) {
+						return assistantengine.Plan{}, fmt.Errorf("invalid harness model id %q", m)
 					}
-					model = m
+					chosenModel = m
 				}
-				if e := s.ReasoningEffort; e != "" {
+				if e := strings.TrimSpace(s.ReasoningEffort); e != "" {
 					effort = e
 				}
 			}
 		}
+	}
+	if chosenModel != "" && !agentsv1alpha1.ValidHarnessModelID(chosenModel) {
+		return assistantengine.Plan{}, fmt.Errorf("invalid harness model id %q", chosenModel)
 	}
 	token, _, err := tp.Token(ctx)
 	if err != nil {
@@ -110,9 +119,25 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	cluster := ws.Cluster
 	config := harness.Config{
 		REST:            a.addons.workspace(cluster, token),
-		Edge:            client.EdgeRef{Cluster: cluster, Kind: h.EdgeRef.Kind, Edge: h.EdgeRef.Name},
+		Edge:            client.EdgeRef{Cluster: cluster, Kind: h.EdgeRef.Kind, Edge: h.EdgeRef.Name, Harness: string(h.Harness)},
 		ReasoningEffort: effort,
 		Workspace:       harness.Workspace(h.Workspace),
+	}
+	var folderWorkspacePrompt string
+	if repositoryRun == nil {
+		if ew, ok := EdgeWorkspaceFromSettings(tc.Session.Settings); ok {
+			if ew.ReuseWorkspaceKey != "" {
+				if err := a.verifyReuseWorkspaceAccess(ctx, tc.Session.Scope, assistant.Viewer{User: turn.Actor}, tc.Session, ew.ReuseWorkspaceKey); err != nil {
+					return assistantengine.Plan{}, err
+				}
+			}
+			fwReq, fwPrompt, fwErr := resolveEdgeFolderWorkspace(ctx, tp.Workspace, h.EdgeRef, ew)
+			if fwErr != nil {
+				return assistantengine.Plan{}, fwErr
+			}
+			config.FolderWorkspace = fwReq
+			folderWorkspacePrompt = fwPrompt
+		}
 	}
 	if ref := h.GitHubConnectionRef; ref != nil {
 		resolved, err := ws.ResolveConnection(ctx, ref.Name, aiv1alpha1.ToolConnectionGitHub, turn.Actor)
@@ -127,11 +152,26 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	// The workspace's add-on tools and its skills reach a harness over MCP
 	// too (harness_workspace.go).
 	system := append(systemPrompt(tp, turn.Trigger), a.sideQuestionSystemPrompts(ctx, tc)...)
+	if folderWorkspacePrompt != "" {
+		system = append(system, folderWorkspacePrompt)
+	}
 	wsServers := a.harnessWorkspaceMCP(tp, cluster, turn, token)
 	hasWorkspaceMCP := len(wsServers) > 0
 	if hasWorkspaceMCP {
 		config.MCPServers = append(config.MCPServers, wsServers...)
-		system = append(system, harnessWorkspacePrompt(chat(turn.Trigger)))
+		var skipGroups []string
+		hasLocalWorkspace := HasEdgeWorkspace(tc.Session) || repositoryRun != nil
+		if hasLocalWorkspace {
+			skipGroups = append(skipGroups, appsv1alpha1.GroupName)
+		}
+		var hasApps bool
+		var addonInstructions []string
+		if a.addons != nil {
+			hasApps, addonInstructions = a.addons.instructions(ctx, cluster, true, func(context.Context) (string, error) { return token, nil }, skipGroups...)
+		}
+		includeApps := hasApps && !hasLocalWorkspace && tp.Agent.Spec.EffectiveWorkspaceAccess() == agentsv1alpha1.WorkspaceAccessWrite
+		system = append(system, harnessWorkspacePrompt(chat(turn.Trigger), includeApps))
+		system = append(system, addonInstructions...)
 	}
 	// Resolve pinned, /slash-selected, and tag-shortlisted skills into the
 	// harness prompt. Without Workspace MCP, omit tool hints and skip add-on
@@ -170,15 +210,34 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	} else {
 		config.PermissionMode = harnessPermissionMode(tp.Autonomy)
 	}
+	planModel := chosenModel
+	if planModel == "" {
+		// assistant/engine requires a non-empty plan.Model to invoke plan.Resolve.
+		planModel = string(h.Harness)
+	}
 	return assistantengine.Plan{
 		Runtime: harness.Name,
-		Model:   model,
-		Resolve: func(ctx context.Context, name string) (resolve.Settings, error) {
-			settings, err := resolve.Model(ctx, tp.Workspace, name)
-			if err == nil && !settings.Type.Harness() {
-				err = fmt.Errorf("model %q is served by a %s provider; a Harness agent needs a claude-code, codex, or antigravity one", name, settings.Type)
+		Model:   planModel,
+		Resolve: func(ctx context.Context, _ string) (resolve.Settings, error) {
+			wantType := h.Harness.ProviderType()
+			if providerName := tp.Agent.Spec.HarnessProvider(); providerName != "" {
+				settings, err := resolve.Provider(ctx, tp.Workspace, providerName)
+				if err != nil {
+					return resolve.Settings{}, err
+				}
+				if settings.Type != wantType {
+					return resolve.Settings{}, fmt.Errorf("ModelProvider %q is type %s; harness %q requires %s", providerName, settings.Type, h.Harness, wantType)
+				}
+				settings.Model = chosenModel
+				settings.ModelID = chosenModel
+				return settings, nil
 			}
-			return settings, err
+			return resolve.Settings{
+				Model:    chosenModel,
+				Type:     wantType,
+				AuthMode: aiv1alpha1.ModelProviderAuthHost,
+				ModelID:  chosenModel,
+			}, nil
 		},
 		System:        system,
 		Limits:        runtime.Limits{MaxToolRounds: tp.MaxToolTurns},

@@ -31,6 +31,7 @@ function brandFromProviderType(type?: string): ProviderBrand | null {
     case 'codex':
       return 'openai'
     case 'anthropic':
+    case 'claude':
     case 'claude-code':
       return 'anthropic'
     case 'google':
@@ -71,9 +72,19 @@ export function detectModelProvider(input: {
   const providers = input.modelProviders ?? []
   const sessionModel = input.sessionModel?.trim() || ''
 
+  const sessionHint = brandFromModelHint(sessionModel)
+  if (sessionHint) return sessionHint
+
+  const harness = input.agent?.spec.runtime.type === 'Harness' ? input.agent.spec.runtime.harness : undefined
+  const defaultModelHint = brandFromModelHint(harness?.defaultModel)
+  if (defaultModelHint) return defaultModelHint
+
+  const harnessBrand = brandFromProviderType(harness?.harness)
+  if (harnessBrand) return harnessBrand
+
   const agentModelRef =
     input.agent?.spec.runtime.model?.modelRef?.name?.trim() ||
-    input.agent?.spec.runtime.harness?.modelRef?.name?.trim() ||
+    harness?.defaultModel?.trim() ||
     ''
 
   const matchedModel =
@@ -82,15 +93,13 @@ export function detectModelProvider(input: {
       : undefined) ||
     (agentModelRef ? models.find(m => m.metadata.name === agentModelRef) : undefined)
 
-  const providerRefName = matchedModel?.spec.providerRef?.name?.trim() || ''
+  const providerRefName =
+    matchedModel?.spec.providerRef?.name?.trim() ||
+    harness?.providerRef?.name?.trim() ||
+    ''
   const matchedProvider = providerRefName
     ? providers.find(p => p.metadata.name === providerRefName)
     : undefined
-
-  // Prefer inference from explicit sessionModel override first when it names a vendor clearly
-  // (e.g. switching session model on OpenRouter from openai/gpt-5 to anthropic/claude-sonnet-4).
-  const sessionHint = brandFromModelHint(sessionModel)
-  if (sessionHint) return sessionHint
 
   const explicit = brandFromProviderType(matchedProvider?.spec.type)
   if (explicit) return explicit

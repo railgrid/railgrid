@@ -166,9 +166,10 @@ test('agentsOverlay extracts allowed Model runtime names for Home picker scoping
             type: 'Harness',
             harness: {
               edgeRef: { kind: 'LinuxServer', name: 'dev-server' },
-              modelRef: { name: 'codex-primary' },
-              background: { name: 'codex-fast' },
-              models: [{ name: 'codex-astra' }, { name: 'codex-primary' }],
+              harness: 'codex',
+              providerRef: { name: 'codex-cred' },
+              defaultModel: 'gpt-5-codex',
+              backgroundModel: 'gpt-5-codex-mini',
             },
           },
         },
@@ -181,8 +182,9 @@ test('agentsOverlay extracts allowed Model runtime names for Home picker scoping
       name: 'codex-agent',
       displayName: 'Codex Agent',
       runtimeType: 'Harness',
-      defaultModel: 'codex-primary',
-      models: ['codex-primary', 'codex-fast', 'codex-astra'],
+      harness: 'codex',
+      harnessProviderRef: 'codex-cred',
+      defaultModel: 'gpt-5-codex',
       harnessEdgeRef: { kind: 'LinuxServer', name: 'dev-server' },
     },
     {
@@ -264,7 +266,8 @@ test('agentsOverlay pre-loads homeModels and fences responses across session rev
   assert.equal(store2.homeModelsAttempted.value, true)
   assert.equal(store2.homeModels.value.length, 1)
   assert.equal(store2.homeModelProviders.value.length, 1)
-  assert.equal(store2.homeEdges.value.length, 2)
+  assert.equal(store2.homeEdges.value.length, 3)
+  assert.deepEqual(store2.homeEdges.value.map(e => e.kind), ['LinuxServer', 'MacOSServer', 'WindowsServer'])
 })
 
 test('agentsOverlay marks homeModelsAttempted on failure and keeps stale models visible during background revisit refresh', async () => {

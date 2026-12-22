@@ -40,7 +40,16 @@ const modelBrandMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(modelBrandSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(modelBrandMod, modelBrandMod.exports)
-const { detectAIModelBrand, harnessNameForProvider, isHarnessProviderType } = modelBrandMod.exports
+const { detectAIModelBrand, harnessLabelForName, isHarnessProviderType, providerTypeForHarness } = modelBrandMod.exports
+const modelPreferenceSource = readFileSync(new URL('../agentkit/modelPreference.ts', import.meta.url), 'utf8')
+const modelPreferenceMod = { exports: {} }
+new Function('module', 'exports', 'require', ts.transpileModule(modelPreferenceSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(modelPreferenceMod, modelPreferenceMod.exports, id => {
+  if (id === './modelReasoning') return modelReasoningMod.exports
+  throw new Error(`Unexpected require in modelPreference.ts: ${id}`)
+})
+const { loadAgentModelPreference, saveAgentModelPreference } = modelPreferenceMod.exports
 const modelReadinessSource = readFileSync(new URL('../agentkit/modelReadiness.ts', import.meta.url), 'utf8')
 const modelReadinessMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(modelReadinessSource, {
@@ -59,6 +68,19 @@ new Function('module', 'exports', ts.transpileModule(welcomeSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(welcomeMod, welcomeMod.exports)
 const { welcomeFirstName, welcomeGreeting } = welcomeMod.exports
+const edgeWorkspaceSource = readFileSync(new URL('../agentkit/edgeWorkspace.ts', import.meta.url), 'utf8')
+const edgeWorkspaceMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(edgeWorkspaceSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(edgeWorkspaceMod, edgeWorkspaceMod.exports)
+const {
+  createClusterEdgeWorkspaceClient,
+  edgeFolderCatalogForEdge,
+  loadEdgeWorkspaceDefault,
+  localProjectCatalogForEdges,
+  saveEdgeWorkspaceDefault,
+  stripTransientWorkspaceFields,
+} = edgeWorkspaceMod.exports
 
 function mountComposer(options = {}) {
   const {
@@ -103,7 +125,7 @@ function mountComposer(options = {}) {
   let ensureCalls = 0
   let loadAgentsCalls = 0
   let retryCalls = 0
-  const storage = new Map()
+  const storage = options.storage ?? new Map()
   globalThis.localStorage = {
     getItem: k => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => storage.set(k, String(v)),
@@ -196,20 +218,24 @@ function mountComposer(options = {}) {
   const res = new Function(
     'computed', 'ref', 'watch', 'useRouter',
     'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal', 'X',
-    'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu', 'selectWorkspaceActions', 'AINoModelsSetupCard', 'AIWelcomeCanvas', 'DashboardHomeEmptyState',
+    'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu', 'EdgeWorkspaceTray',
+    'createClusterEdgeWorkspaceClient', 'edgeFolderCatalogForEdge', 'loadEdgeWorkspaceDefault', 'localProjectCatalogForEdges', 'saveEdgeWorkspaceDefault', 'stripTransientWorkspaceFields',
+    'selectWorkspaceActions', 'AINoModelsSetupCard', 'AIWelcomeCanvas', 'DashboardHomeEmptyState',
     'welcomeFirstName', 'welcomeGreeting',
-    'detectAIModelBrand', 'harnessNameForProvider', 'isHarnessProviderType', 'modelUnreadyMessage',
+    'detectAIModelBrand', 'harnessLabelForName', 'isHarnessProviderType', 'providerTypeForHarness', 'loadAgentModelPreference', 'saveAgentModelPreference', 'modelUnreadyMessage',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
+    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, activeEdgeCatalog, workspaceLocalProjects, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
   )(
     computed, ref, watch, () => ({ push: async to => { pushed.push(to) } }),
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-    {}, {}, {}, {}, selectWorkspaceActions, {}, {}, {},
+    {}, {}, {}, {}, {},
+    createClusterEdgeWorkspaceClient, edgeFolderCatalogForEdge, loadEdgeWorkspaceDefault, localProjectCatalogForEdges, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields,
+    selectWorkspaceActions, {}, {}, {},
     welcomeFirstName, welcomeGreeting,
-    detectAIModelBrand, harnessNameForProvider, isHarnessProviderType, modelUnreadyMessage,
+    detectAIModelBrand, harnessLabelForName, isHarnessProviderType, providerTypeForHarness, loadAgentModelPreference, saveAgentModelPreference, modelUnreadyMessage,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
     authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
       handoffs.push({
@@ -219,6 +245,8 @@ function mountComposer(options = {}) {
         ...(contentParts?.length ? { contentParts } : {}),
         ...(modelPrefs?.model ? { model: modelPrefs.model } : {}),
         ...(modelPrefs?.reasoningEffortByModel ? { reasoningEffortByModel: modelPrefs.reasoningEffortByModel } : {}),
+        ...(modelPrefs?.project ? { project: modelPrefs.project } : {}),
+        ...(modelPrefs?.edgeWorkspace ? { edgeWorkspace: modelPrefs.edgeWorkspace } : {}),
       })
     },
     ensureWorkspaceAgent,
@@ -422,14 +450,14 @@ test('Home DashboardAgentComposer supports agent switching and Configure agent n
         name: 'codex-bot',
         displayName: 'Codex Bot',
         runtimeType: 'Harness',
-        defaultModel: 'claude-sonnet',
+        harness: 'codex',
       },
     ],
   })
 
   assert.deepEqual(mounted.homeAgentChoices.value.map(a => ({ name: a.name, brand: a.brand, runtimeType: a.runtimeType })), [
     { name: 'general-assistant', brand: 'openai', runtimeType: 'Model' },
-    { name: 'codex-bot', brand: 'anthropic', runtimeType: 'Harness' },
+    { name: 'codex-bot', brand: 'openai', runtimeType: 'Harness' },
   ])
   mounted.openConfigureAgent()
   assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/agents/general-assistant/config')
@@ -616,30 +644,15 @@ test('Home DashboardAgentComposer populates Harness agent models and edge-report
       name: 'agy-bot',
       displayName: 'Agy Bot',
       runtimeType: 'Harness',
-      defaultModel: 'agy-hydrogen',
-      models: ['agy-hydrogen', 'agy-neon'],
+      harness: 'antigravity',
+      defaultModel: 'gemini-4-hydrogen',
       harnessEdgeRef: { kind: 'LinuxServer', name: 'dev-server' },
     }],
-    modelsList: [
-      { metadata: { name: 'agy-hydrogen' }, spec: { displayName: 'Gemini 4 Hydrogen', providerRef: { name: 'antigravity' }, model: 'gemini-4-hydrogen', reasoningEffort: 'high' } },
-      { metadata: { name: 'agy-neon' }, spec: { displayName: 'Gemini 4 Neon', providerRef: { name: 'antigravity' }, model: 'gemini-4-neon' } },
-    ],
-    providersList: [
-      { metadata: { name: 'antigravity' }, spec: { type: 'antigravity' } },
-    ],
+    modelsList: [],
+    providersList: [],
     authFetchImpl: async url => {
-      if (url.endsWith('/models')) {
-        return new Response(JSON.stringify({
-          items: [
-            { metadata: { name: 'agy-hydrogen' }, spec: { displayName: 'Gemini 4 Hydrogen', providerRef: { name: 'antigravity' }, model: 'gemini-4-hydrogen', reasoningEffort: 'high' } },
-            { metadata: { name: 'agy-neon' }, spec: { displayName: 'Gemini 4 Neon', providerRef: { name: 'antigravity' }, model: 'gemini-4-neon' } },
-          ],
-        }), { status: 200 })
-      }
-      if (url.endsWith('/modelproviders')) {
-        return new Response(JSON.stringify({
-          items: [{ metadata: { name: 'antigravity' }, spec: { type: 'antigravity' } }],
-        }), { status: 200 })
+      if (url.endsWith('/models') || url.endsWith('/modelproviders')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
       }
       if (url.endsWith('/linuxservers')) {
         return new Response(JSON.stringify({
@@ -666,19 +679,91 @@ test('Home DashboardAgentComposer populates Harness agent models and edge-report
   })
   await new Promise(resolve => setTimeout(resolve, 15))
   assert.equal(mounted.showModelReasoningPicker.value, true)
-  assert.deepEqual(mounted.homeMenuModels.value.map(m => m.id), ['agy-hydrogen', 'agy-neon'])
-  const neon = mounted.homeMenuModels.value.find(m => m.id === 'agy-neon')
+  assert.deepEqual(mounted.homeMenuModels.value.map(m => m.id), ['gemini-4-hydrogen', 'gemini-4-neon'])
+  const neon = mounted.homeMenuModels.value.find(m => m.id === 'gemini-4-neon')
   assert.deepEqual(neon?.effortOptions.map(o => o.value), ['low', 'medium', 'high', 'xhigh'])
   assert.equal(neon?.defaultEffortLabel, 'Medium')
 
-  mounted.selectHomeModelAndEffort({ modelID: 'agy-neon', effort: 'xhigh' })
+  mounted.selectHomeModelAndEffort({ modelID: 'gemini-4-neon', effort: 'xhigh' })
   mounted.draft.value = 'Inspect the edge runner'
   await mounted.send()
   assert.deepEqual(mounted.handoffs[0], {
     key: 'c-1:u-1:agy-bot',
     prompt: 'Inspect the edge runner',
-    model: 'agy-neon',
-    reasoningEffortByModel: { 'agy-neon': 'xhigh' },
+    model: 'gemini-4-neon',
+    reasoningEffortByModel: { 'gemini-4-neon': 'xhigh' },
+  })
+})
+
+test('Home DashboardAgentComposer persists selected model and effort in localStorage across reload', async () => {
+  const sharedStorage = new Map()
+  const first = mountComposer({
+    email: 'craig@railgrid.ai',
+    storage: sharedStorage,
+  })
+  first.selectHomeModelAndEffort({ modelID: 'claude-sonnet', effort: 'high' })
+  assert.equal(first.selectedModelID.value, 'claude-sonnet')
+
+  const reloaded = mountComposer({
+    email: 'craig@railgrid.ai',
+    storage: sharedStorage,
+  })
+  assert.equal(reloaded.selectedModelID.value, 'claude-sonnet')
+  assert.equal(reloaded.homeMenuModels.value.find(m => m.id === 'claude-sonnet')?.effort, 'high')
+})
+
+test('Home DashboardAgentComposer preserves fallback draftModel when edge models are empty and defaultModel is unset', async () => {
+  const sharedStorage = new Map()
+  saveAgentModelPreference('c-1', 'claude-code', { model: 'opus' }, {
+    getItem: k => sharedStorage.get(k) ?? null,
+    setItem: (k, v) => sharedStorage.set(k, String(v)),
+    removeItem: k => sharedStorage.delete(k),
+  }, 'u-1')
+  const mounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    storage: sharedStorage,
+    initialAgents: [{
+      name: 'claude-code',
+      displayName: 'Claude Code',
+      runtimeType: 'Harness',
+      harness: 'claude',
+      harnessEdgeRef: { kind: 'LinuxServer', name: 'dev-server' },
+    }],
+    modelsList: [],
+    providersList: [],
+    authFetchImpl: async () => new Response(JSON.stringify({ items: [] }), { status: 200 }),
+  })
+  assert.equal(mounted.selectedModelID.value, 'opus')
+  mounted.selectHomeModelAndEffort({ modelID: 'opus', effort: 'high' })
+  assert.equal(mounted.selectedModelID.value, 'opus')
+  assert.deepEqual(
+    loadAgentModelPreference('c-1', 'claude-code', { getItem: k => sharedStorage.get(k) ?? null }, 'u-1'),
+    { model: 'opus', reasoningEffortByModel: { opus: 'high' } },
+  )
+})
+
+test('Home DashboardAgentComposer preserves target agent persisted preferences on fast submit before agents load', async () => {
+  const sharedStorage = new Map()
+  saveAgentModelPreference('c-1', 'workspace-assistant', {
+    model: 'claude-sonnet',
+    reasoningEffortByModel: { 'claude-sonnet': 'max' },
+  }, {
+    getItem: k => sharedStorage.get(k) ?? null,
+    setItem: (k, v) => sharedStorage.set(k, String(v)),
+    removeItem: k => sharedStorage.delete(k),
+  }, 'u-1')
+  const mounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    storage: sharedStorage,
+    initialAgents: [],
+  })
+  mounted.draft.value = 'Quick prompt before agents load'
+  await mounted.send()
+  assert.deepEqual(mounted.handoffs[0], {
+    key: 'c-1:u-1:workspace-assistant',
+    prompt: 'Quick prompt before agents load',
+    model: 'claude-sonnet',
+    reasoningEffortByModel: { 'claude-sonnet': 'max' },
   })
 })
 
@@ -804,4 +889,194 @@ test('Home DashboardAgentComposer marks unready models in homeMenuModels without
   assert.equal(primary?.ready, undefined)
   assert.equal(fallback?.ready, false)
   assert.equal(fallback?.statusMessage, 'provider google timed out')
+})
+
+test('Home DashboardAgentComposer renders EdgeWorkspaceTray in #tray and hands off local project + branch selection', async () => {
+  assert.match(composerSFC.template, /<template v-if="showHomeWorkspaceTray" #tray>/)
+  assert.match(composerSFC.template, /<EdgeWorkspaceTray/)
+
+  const mounted = mountComposer({
+    initialAgents: [{
+      name: 'claude-code',
+      displayName: 'Claude Code',
+      runtimeType: 'Harness',
+      harnessEdgeRef: { kind: 'LinuxServer', name: 'dev-server' },
+    }],
+    authFetchImpl: async url => {
+      if (url.endsWith('/linuxservers')) {
+        return new Response(JSON.stringify({
+          items: [{
+            kind: 'LinuxServer',
+            metadata: { name: 'dev-server' },
+            spec: {
+              folders: [{ id: 'railgrid', displayName: 'Railgrid', path: '/repos/railgrid', allowDirect: true, defaultMode: 'worktree' }],
+            },
+            status: {
+              folders: [{ id: 'railgrid', path: '/repos/railgrid', ready: true, isGitRepo: true, allowDirect: true, defaultMode: 'worktree', currentBranch: 'main' }],
+            },
+          }],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/macosservers') || url.endsWith('/projects') || url.endsWith('/models') || url.endsWith('/modelproviders')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(mounted.showHomeWorkspaceTray.value, true)
+  assert.equal(mounted.activeEdgeCatalog.value?.edgeName, 'dev-server')
+
+  mounted.updateHomeEdgeWorkspace({
+    primaryFolderId: 'railgrid',
+    mode: 'worktree',
+    baseRefs: { railgrid: 'feat-home-tray' },
+  })
+  mounted.draft.value = 'Check git status'
+  await mounted.send()
+
+  assert.equal(mounted.handoffs.length, 1)
+  assert.deepEqual(mounted.handoffs[0].edgeWorkspace, {
+    primaryFolderId: 'railgrid',
+    mode: 'worktree',
+    baseRefs: { railgrid: 'feat-home-tray' },
+  })
+  assert.equal(mounted.pendingEdgeWorkspace.value?.baseRefs, undefined)
+})
+
+test('Home DashboardAgentComposer hands off hosted project and switches agent for cross-edge local projects', async () => {
+  const mounted = mountComposer({
+    initialAgents: [
+      {
+        name: 'workspace-assistant',
+        displayName: 'Workspace Assistant',
+        runtimeType: 'Model',
+        defaultModel: 'gpt-primary',
+        models: ['gpt-primary'],
+      },
+      {
+        name: 'codex-edge',
+        displayName: 'Codex',
+        runtimeType: 'Harness',
+        harnessEdgeRef: { kind: 'LinuxServer', name: 'dev-server' },
+      },
+    ],
+    authFetchImpl: async url => {
+      if (url.endsWith('/projects')) {
+        return new Response(JSON.stringify({
+          items: [{ metadata: { name: 'todo-app' }, spec: { displayName: 'Todo App' } }],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/linuxservers')) {
+        return new Response(JSON.stringify({
+          items: [{
+            kind: 'LinuxServer',
+            metadata: { name: 'dev-server' },
+            spec: { folders: [{ id: 'railgrid', displayName: 'Railgrid', path: '/repos/railgrid', allowDirect: false }] },
+            status: { folders: [{ id: 'railgrid', path: '/repos/railgrid', ready: true, isGitRepo: true, currentBranch: 'main' }] },
+          }],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/macosservers')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (url.endsWith('/models')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (url.endsWith('/modelproviders')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      return new Response(JSON.stringify({ skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(mounted.showHomeWorkspaceTray.value, true)
+  assert.equal(mounted.homeHostedProjects.value[0]?.name, 'todo-app')
+
+  mounted.selectHomeHostedProject('todo-app')
+  mounted.draft.value = 'Add dark mode'
+  await mounted.send()
+  assert.equal(mounted.handoffs[0]?.project, 'todo-app')
+  assert.equal(mounted.handoffs[0]?.edgeWorkspace, undefined)
+
+  const localProj = mounted.workspaceLocalProjects.value[0]
+  assert.ok(localProj)
+  mounted.selectHomeLocalProjectOnEdge(localProj)
+  await nextTick()
+  assert.equal(mounted.pendingHostedProject.value, '')
+  assert.ok(mounted.selectedAgents.includes('codex-edge'))
+  assert.equal(mounted.pendingEdgeWorkspace.value?.primaryFolderId, 'railgrid')
+})
+
+test('Home DashboardAgentComposer shows unified tray and enables New Project when projects API is available with 0 projects', async () => {
+  assert.match(composerSFC.template, /:can-create-hosted-project="overlay\.homeProjectsAvailable"/)
+  const mounted = mountComposer({
+    initialAgents: [{
+      name: 'workspace-assistant',
+      displayName: 'Workspace Assistant',
+      runtimeType: 'Model',
+      defaultModel: 'gpt-primary',
+      models: ['gpt-primary'],
+    }],
+    authFetchImpl: async url => {
+      if (url.endsWith('/projects')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (url.endsWith('/linuxservers') || url.endsWith('/macosservers') || url.endsWith('/models') || url.endsWith('/modelproviders')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(mounted.overlay.homeProjectsAvailable, true)
+  assert.equal(mounted.showHomeWorkspaceTray.value, true)
+  assert.equal(typeof mounted.homeEdgeWorkspaceClient.value.createHostedProject, 'function')
+  assert.equal(typeof mounted.homeEdgeWorkspaceClient.value.refreshProjects, 'function')
+})
+
+test('Home store and edgeWorkspace client include and route WindowsServer edges', async () => {
+  const winEdge = {
+    metadata: { name: 'win-box' },
+    spec: { folders: [{ id: 'app', displayName: 'App', path: 'C:\\repos\\app' }] },
+    status: { folders: [{ id: 'app', path: 'C:\\repos\\app', ready: true, isGitRepo: true, currentBranch: 'main' }] },
+  }
+  const seenRequests = []
+  let failModels = false
+  const mounted = mountComposer({
+    initialAgents: [{
+      name: 'codex-win',
+      displayName: 'Codex Win',
+      runtimeType: 'Harness',
+      harnessEdgeRef: { kind: 'WindowsServer', name: 'win-box' },
+    }],
+    authFetchImpl: async (url, init) => {
+      seenRequests.push({ method: init?.method || 'GET', url })
+      if (url.endsWith('/windowsservers')) return new Response(JSON.stringify({ items: [winEdge] }), { status: 200 })
+      if (url.endsWith('/windowsservers/win-box')) {
+        if ((init?.method || 'GET') === 'PUT') return new Response(JSON.stringify({ ...winEdge }), { status: 200 })
+        return new Response(JSON.stringify(winEdge), { status: 200 })
+      }
+      if (url.endsWith('/models') || url.endsWith('/modelproviders')) {
+        return new Response(JSON.stringify({ items: [] }), { status: failModels ? 500 : 200 })
+      }
+      if (url.endsWith('/linuxservers') || url.endsWith('/macosservers') || url.endsWith('/projects')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // loadHomeModels success path keeps WindowsServer edges.
+  assert.deepEqual(mounted.overlay.homeEdges.map(e => [e.kind, e.metadata.name]), [['WindowsServer', 'win-box']])
+
+  // refreshHomeEdges keeps WindowsServer edges.
+  await mounted.overlay.refreshHomeEdges()
+  assert.deepEqual(mounted.overlay.homeEdges.map(e => [e.kind, e.metadata.name]), [['WindowsServer', 'win-box']])
+
+  // loadHomeModels failure branch (models 500) still preserves WindowsServer edges.
+  failModels = true
+  await mounted.overlay.loadHomeModels(true)
+  assert.deepEqual(mounted.overlay.homeEdges.map(e => [e.kind, e.metadata.name]), [['WindowsServer', 'win-box']])
+
+  // updateLocalProjects routes WindowsServer GET/PUT to /windowsservers/.
+  seenRequests.length = 0
+  await mounted.homeEdgeWorkspaceClient.value.updateLocalProjects('WindowsServer', 'win-box', spec => spec)
+  assert.deepEqual(
+    seenRequests.map(r => [r.method, r.url.endsWith('/apis/edges.railgrid.ai/v1alpha1/windowsservers/win-box')]),
+    [['GET', true], ['PUT', true]],
+  )
 })

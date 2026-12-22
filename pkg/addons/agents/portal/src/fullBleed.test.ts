@@ -132,8 +132,8 @@ describe('Agents full-bleed layout negotiation', () => {
   it('subscribes only to threads slices and keeps watches alive across thread switches', async () => {
     const app = mountSetup('threads')
     await nextTick()
-    expect(app.followCalls).toEqual([['agents', 'projects', 'models', 'modelProviders']])
-    expect(app.refreshAllCalls).toEqual([['agents', 'projects', 'models', 'modelProviders']])
+    expect(app.followCalls).toEqual([['agents', 'projects', 'models', 'modelProviders', 'edges']])
+    expect(app.refreshAllCalls).toEqual([['agents', 'projects', 'models', 'modelProviders', 'edges']])
     expect(app.refreshCalls).toEqual([])
     expect(app.getStopCount()).toBe(0)
 

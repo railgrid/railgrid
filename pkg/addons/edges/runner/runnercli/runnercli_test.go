@@ -122,7 +122,7 @@ func TestAdapterSelectionUsesManagedPaths(t *testing.T) {
 	if err := codexOpts.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := codexOpts.adapter(stateRoot); err != nil {
+	if _, err := codexOpts.adapter(stateRoot, nil); err != nil {
 		t.Fatalf("codex adapter: %v", err)
 	}
 
@@ -130,7 +130,7 @@ func TestAdapterSelectionUsesManagedPaths(t *testing.T) {
 	if err := claudeAdapterOpts.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	adapter, err := claudeAdapterOpts.adapter(stateRoot)
+	adapter, err := claudeAdapterOpts.adapter(stateRoot, nil)
 	if err != nil {
 		t.Fatalf("claude adapter: %v", err)
 	}
@@ -147,11 +147,11 @@ func TestAdapterLoadsOperatorEnvironmentFromRunnerState(t *testing.T) {
 	}
 	for _, kind := range []string{HarnessCodex, HarnessClaude, HarnessAntigravity} {
 		opts := Options{Harness: kind}
-		if _, err := opts.adapter(root); err == nil {
+		if _, err := opts.adapter(root, nil); err == nil {
 			t.Fatal("default operator config was not validated")
 		}
 		opts.EnvironmentConfig = filepath.Join(root, "missing.json")
-		if _, err := opts.adapter(root); err == nil {
+		if _, err := opts.adapter(root, nil); err == nil {
 			t.Fatal("explicit config path silently ignored")
 		}
 	}
@@ -173,7 +173,7 @@ func TestAntigravityAdapterDefaultsAndValidation(t *testing.T) {
 		t.Fatal("expected invalid antigravity permission mode to fail validation")
 	}
 	stateRoot := filepath.Join(string(filepath.Separator), "var", "lib", "railgrid", "runner")
-	if adapter, err := opts.adapter(stateRoot); err != nil || adapter == nil {
+	if adapter, err := opts.adapter(stateRoot, nil); err != nil || adapter == nil {
 		t.Fatalf("antigravity adapter = (%v, %v)", adapter, err)
 	}
 }
@@ -185,7 +185,7 @@ func TestSystemdProcessScopeIsCodexOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	claudeOpts := Options{Harness: HarnessClaude, EnvironmentConfig: file}
-	if _, err := claudeOpts.adapter(root); err == nil || !strings.Contains(err.Error(), "Codex") {
+	if _, err := claudeOpts.adapter(root, nil); err == nil || !strings.Contains(err.Error(), "Codex") {
 		t.Fatalf("Claude adapter with systemd-user process scope: %v", err)
 	}
 }
@@ -197,7 +197,7 @@ func TestCodexPermissionModeValidation(t *testing.T) {
 			t.Fatalf("Validate(%q) = %v", valid, err)
 		}
 		stateRoot := filepath.Join(string(filepath.Separator), "var", "lib", "railgrid", "runner")
-		if adapter, err := opts.adapter(stateRoot); err != nil || adapter == nil {
+		if adapter, err := opts.adapter(stateRoot, nil); err != nil || adapter == nil {
 			t.Fatalf("adapter(%q) = (%v, %v)", valid, adapter, err)
 		}
 	}

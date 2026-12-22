@@ -41,16 +41,17 @@ import type { AppStore } from '../store'
 import type { Route } from '../routes'
 import type { Agent, AgentSpec } from '../types'
 import {
+  HARNESS_NAMES,
   WORKSPACE_MODES,
   chatModels,
+  edgeHarness,
   edgeHarnessSummary,
-  harnessLabel,
-  harnessModels,
+  harnessDisplayName,
   harnessProblem,
+  harnessProvidersFor,
   modelLabel,
   modelReady,
-  providerAuthModeOf,
-  providerTypeOf,
+  type HarnessName,
 } from '../agent-config'
 import { useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 
@@ -67,7 +68,9 @@ const name = ref('')
 const backendType = ref<BackendType>('model')
 const modelRef = ref('')
 const harnessEdge = ref('')
-const harnessCredential = ref('')
+const harnessNameRef = ref<HarnessName | ''>('claude')
+const harnessProviderRef = ref('')
+const harnessDefaultModel = ref('')
 const harnessWorkspace = ref<'persistent' | 'ephemeral'>('persistent')
 const harnessGitHubConnection = ref('')
 const systemPrompt = ref('')
@@ -84,7 +87,6 @@ const isHarness = computed(() => backendType.value === 'harness')
 // belongs: a chat endpoint cannot drive a coding harness, and a harness
 // credential is not a chat API. So each picker offers only its own.
 const chatModelList = computed(() => { revision.value; return chatModels(props.store) })
-const harnessModelList = computed(() => { revision.value; return harnessModels(props.store) })
 const edgeSlice = computed(() => { revision.value; return props.store.edges })
 const hostEdges = computed(() => edgeSlice.value.data)
 const selectedEdge = computed(() => hostEdges.value.find(edge => edgeKeyOf(edge) === harnessEdge.value))
@@ -96,20 +98,64 @@ const edgeOptions = computed<FormSelectOption[]>(() => [
     label: `${edge.spec?.displayName || edge.metadata.name}${edge.kind === MACOS_SERVER ? ', Mac' : ''} (${edgeHarnessSummary(edge)})`,
   })),
 ])
-const harnessCredentialOptions = computed<FormSelectOption[]>(() => [
-  { value: '', label: '— pick a harness credential —' },
-  ...harnessModelList.value.map(model => ({
-    value: model.metadata.name,
-    label: `${modelLabel(model)} (${harnessLabel(providerTypeOf(props.store, model))})`,
+const harnessOptions = computed<FormSelectOption[]>(() => [
+  { value: '', label: '— pick a harness —' },
+  ...HARNESS_NAMES.map(h => {
+    const st = edgeHarness(selectedEdge.value, h)
+    const state = !selectedEdge.value
+      ? ''
+      : !st
+        ? ' (not reported)'
+        : st.ready
+          ? st.hostAuth === 'ready'
+            ? ' (ready, host login)'
+            : ' (ready)'
+          : st.detected
+            ? st.enabled
+              ? ' (not ready)'
+              : ' (off)'
+            : ' (not installed)'
+    return { value: h, label: `${harnessDisplayName(h)}${state}` }
+  }),
+])
+const matchingHarnessProviders = computed(() => {
+  revision.value
+  return harnessProvidersFor(props.store, harnessNameRef.value)
+})
+const harnessProviderOptions = computed<FormSelectOption[]>(() => [
+  { value: '', label: harnessProviderSlot.value?.required ? '— pick a provider —' : 'Host login on machine' },
+  ...matchingHarnessProviders.value.map(p => ({
+    value: p.metadata.name,
+    label: `${p.metadata.name} (${p.spec.authMode === 'host' ? 'host' : 'workspace secret'})`,
   })),
 ])
+const effectiveHarnessProviderRef = computed(() =>
+  selectedTemplate.value && !harnessProviderSlot.value ? '' : harnessProviderRef.value,
+)
+const selectedHarnessProviderObj = computed(() =>
+  effectiveHarnessProviderRef.value ? matchingHarnessProviders.value.find(p => p.metadata.name === effectiveHarnessProviderRef.value) : undefined,
+)
+const selectedHarnessHostAuth = computed(() =>
+  !effectiveHarnessProviderRef.value || selectedHarnessProviderObj.value?.spec.authMode === 'host',
+)
+const selectedEdgeHarnessModels = computed(() =>
+  harnessNameRef.value ? (edgeHarness(selectedEdge.value, harnessNameRef.value)?.models ?? []) : [],
+)
+const harnessDefaultModelOptions = computed<FormSelectOption[]>(() => [
+  { value: '', label: 'Harness default (automatic)' },
+  ...selectedEdgeHarnessModels.value.map(m => ({ value: m.id, label: m.displayName?.trim() || m.id })),
+])
+watch([harnessEdge, harnessNameRef, matchingHarnessProviders], () => {
+  if (harnessProviderRef.value && props.store.modelProviders.hasSnapshot && !matchingHarnessProviders.value.some(p => p.metadata.name === harnessProviderRef.value)) {
+    harnessProviderRef.value = ''
+  }
+  if (harnessDefaultModel.value && !selectedEdgeHarnessModels.value.some(m => m.id === harnessDefaultModel.value)) {
+    harnessDefaultModel.value = ''
+  }
+})
 const workspaceOptions = computed<FormSelectOption[]>(() => WORKSPACE_MODES.map(mode => ({ value: mode.id, label: mode.label })))
-// The harness is NOT chosen here: it is derived from the credential's provider.
-const selectedHarnessModel = computed(() => harnessModelList.value.find(model => model.metadata.name === harnessCredential.value))
-const selectedHarnessProvider = computed(() => providerTypeOf(props.store, selectedHarnessModel.value))
-const selectedHarnessHostAuth = computed(() => providerAuthModeOf(props.store, selectedHarnessModel.value) === 'host')
-const selectedHarness = computed(() => harnessLabel(selectedHarnessProvider.value))
-const harnessWarning = computed(() => harnessProblem(selectedEdge.value, selectedHarnessProvider.value, selectedHarnessHostAuth.value))
+const selectedHarness = computed(() => harnessDisplayName(harnessNameRef.value))
+const harnessWarning = computed(() => harnessProblem(selectedEdge.value, harnessNameRef.value, selectedHarnessHostAuth.value))
 const githubConnections = computed(() => { revision.value; return props.store.toolConnections.data.filter(c => c.spec.type === 'github') })
 const githubConnectionOptions = computed(() => [
   { value: '', label: '— none —' },
@@ -159,6 +205,7 @@ function slotOf(kind: TemplateSlotKind): TemplateWiringSlot | undefined {
 }
 const channelSlot = computed(() => slotOf('channel'))
 const githubSlot = computed(() => slotOf('githubConnection'))
+const harnessProviderSlot = computed(() => slotOf('harnessProvider'))
 const channels = computed(() => { revision.value; return props.store.channels.data })
 const channelOptions = computed<FormSelectOption[]>(() => [
   { value: '', label: '— none —' },
@@ -234,6 +281,9 @@ function switchTemplate(value: string): void {
   researchSpecialist.value = draft.researchSpecialist || Boolean(draft.parameters.domain?.trim())
   digestTimeMissing.value = draft.digestTimeMissing
   template.value = value
+  if (selectedTemplate.value && !harnessProviderSlot.value) {
+    harnessProviderRef.value = ''
+  }
   selectOnlyModel()
 }
 function chooseBackend(type: BackendType): void {
@@ -300,10 +350,11 @@ const hasOption = (options: FormSelectOption[], value: string) => Boolean(value)
 const canSubmit = computed(() => {
   if (template.value && !selectedTemplate.value) return false
   if (!selectedTemplate.value) return isHarness.value
-    ? hostEdges.value.length > 0 && harnessModelList.value.length > 0
+    ? hostEdges.value.length > 0 && Boolean(harnessNameRef.value)
     : credentialOptions.value.length > 0
   return (isHarness.value
-    ? hasOption(edgeOptions.value, harnessEdge.value) && hasOption(harnessCredentialOptions.value, harnessCredential.value)
+    ? hasOption(edgeOptions.value, harnessEdge.value) && hasOption(harnessOptions.value, harnessNameRef.value) &&
+      (!harnessProviderSlot.value?.required || Boolean(harnessProviderRef.value && hasOption(harnessProviderOptions.value, harnessProviderRef.value)))
     : hasOption(credentialOptions.value, modelRef.value)) &&
     (!channelSlot.value?.required || hasOption(channelOptions.value, channel.value)) &&
     (!githubSlot.value?.required || hasOption(githubConnectionOptions.value, harnessGitHubConnection.value)) &&
@@ -354,7 +405,7 @@ function clearErrors(): void {
 // A changed field has a new value to validate; keep unrelated errors visible.
 for (const [value, key] of [
   [name, 'name'], [modelRef, 'modelRef'], [harnessEdge, 'harnessEdge'],
-  [harnessCredential, 'harnessCredential'],
+  [harnessNameRef, 'harnessName'], [harnessProviderRef, 'harnessProvider'],
   [harnessGitHubConnection, 'harnessGitHubConnection'], [channel, 'channel'],
 ] as const) watch(value, () => { delete errors[key] }, { flush: 'sync' })
 watch(() => ({ ...parameters.value }), (current, previous) => {
@@ -384,7 +435,10 @@ async function submit(): Promise<void> {
   else if (agents.value.data.some(agent => agent.metadata.name === normalizedName)) errors.name = 'An agent with that name already exists.'
   if (isHarness.value) {
     if (!hasOption(edgeOptions.value, harnessEdge.value)) errors.harnessEdge = 'Pick the machine this agent runs its turns on.'
-    if (!hasOption(harnessCredentialOptions.value, harnessCredential.value)) errors.harnessCredential = 'Pick the harness credential its turns run with.'
+    if (!hasOption(harnessOptions.value, harnessNameRef.value)) errors.harnessName = 'Pick the coding harness to run.'
+    if (effectiveHarnessProviderRef.value && !hasOption(harnessProviderOptions.value, effectiveHarnessProviderRef.value)) {
+      errors.harnessProvider = 'The selected provider is no longer available; pick another or use host login.'
+    }
   } else if (!hasOption(credentialOptions.value, modelRef.value)) {
     errors.modelRef = 'Pick the model this agent reasons with.'
   }
@@ -402,6 +456,9 @@ async function submit(): Promise<void> {
     }
     for (const param of templateParameters.value) {
       if (param.required && !(effectiveParameters.value[param.key] ?? '').trim() && !param.default) errors[`param-${param.key}`] = `${param.label} is required.`
+    }
+    if (isHarness.value && harnessProviderSlot.value?.required && (!harnessProviderRef.value || !hasOption(harnessProviderOptions.value, harnessProviderRef.value))) {
+      errors.harnessProvider = 'This template needs a matching workspace ModelProvider.'
     }
     if ((channelSlot.value?.required || channel.value) && !hasOption(channelOptions.value, channel.value)) errors.channel = 'This template posts to a channel; pick one.'
     if (githubSlot.value?.required && !hasOption(githubConnectionOptions.value, harnessGitHubConnection.value)) errors.harnessGitHubConnection = 'This template needs a GitHub connection.'
@@ -425,7 +482,9 @@ async function submit(): Promise<void> {
       type: 'Harness',
       harness: {
         edgeRef: edgeRefOf(harnessEdge.value),
-        modelRef: { name: harnessCredential.value },
+        harness: harnessNameRef.value || 'claude',
+        ...(harnessProviderRef.value ? { providerRef: { name: harnessProviderRef.value } } : {}),
+        ...(harnessDefaultModel.value ? { defaultModel: harnessDefaultModel.value } : {}),
         workspace: harnessWorkspace.value,
         ...(harnessGitHubConnection.value ? { githubConnectionRef: { name: harnessGitHubConnection.value } } : {}),
       },
@@ -473,7 +532,8 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
       case 'model': wiring[slot.key] = modelRef.value; break
       case 'channel': wiring[slot.key] = channel.value; break
       case 'edge': wiring[slot.key] = edgeWiring(harnessEdge.value); break
-      case 'harnessModel': wiring[slot.key] = harnessCredential.value; break
+      case 'harness': wiring[slot.key] = harnessNameRef.value; break
+      case 'harnessProvider': wiring[slot.key] = harnessProviderRef.value; break
       case 'githubConnection': wiring[slot.key] = harnessGitHubConnection.value; break
       case 'connection': wiring[slot.key] = slotWiring.value[slot.key] ?? ''; break
     }
@@ -497,6 +557,7 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
   const harness = instance.agent.spec.runtime.harness
   if (harness) {
     harness.workspace = harnessWorkspace.value
+    if (harnessDefaultModel.value) harness.defaultModel = harnessDefaultModel.value
   }
   const { agent, schedules } = instance
   const background = agent.spec.tools?.background
@@ -790,25 +851,58 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
                       </div>
                     </div>
                     <label>
-                      <span id="agent-create-harnesscred-label">Harness credential *</span>
+                      <span id="agent-create-harnessname-label">Harness *</span>
                       <FormSelect
-                        id="agent-create-harnesscred"
-                        v-model="harnessCredential"
-                        name="harnessCredential"
-                        :options="harnessCredentialOptions"
+                        id="agent-create-harnessname"
+                        v-model="harnessNameRef"
+                        name="harnessName"
+                        :options="harnessOptions"
                         :disabled="busy"
                         :required="true"
-                        :invalid="Boolean(errors.harnessCredential)"
-                        labelledby="agent-create-harnesscred-label"
-                        :describedby="['agent-create-harnesscred-hint', harnessModelList.length === 0 ? 'agent-create-harnesscred-empty' : '', errors.harnessCredential ? 'agent-create-harnesscred-error' : ''].filter(Boolean).join(' ')"
+                        :invalid="Boolean(errors.harnessName)"
+                        labelledby="agent-create-harnessname-label"
+                        :describedby="['agent-create-harnessname-hint', errors.harnessName ? 'agent-create-harnessname-error' : ''].filter(Boolean).join(' ')"
                       />
-                      <span v-if="errors.harnessCredential" id="agent-create-harnesscred-error" class="agents-fielderr" role="alert">{{ errors.harnessCredential }}</span>
-                      <span id="agent-create-harnesscred-hint" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness}.` : 'A Model of a claude-code, codex, or antigravity provider.' }}</span>
-                      <span v-if="harnessModelList.length === 0" id="agent-create-harnesscred-empty" class="agents-hint">
-                        No harness credentials yet —
-                        <a class="k-dashboard-action agents-setup-link" :href="aiPageHref(api.ctx, 'providers')" target="_blank" rel="noopener noreferrer" @click="pendingRefresh.add('models')">
-                          add a Claude Code, Codex, or Antigravity provider and model in AI <ExternalLink :size="14" aria-hidden="true" />
-                        </a>
+                      <span v-if="errors.harnessName" id="agent-create-harnessname-error" class="agents-fielderr" role="alert">{{ errors.harnessName }}</span>
+                      <span id="agent-create-harnessname-hint" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness} with all models reported by the edge.` : 'Select Claude Code, Codex, or Antigravity.' }}</span>
+                    </label>
+                  </div>
+                  <div class="agents-grid2">
+                    <label v-if="!selectedTemplate || harnessProviderSlot">
+                      <span id="agent-create-harnessauth-label">Authentication{{ harnessProviderSlot?.required ? ' *' : '' }}</span>
+                      <FormSelect
+                        id="agent-create-harnessauth"
+                        v-model="harnessProviderRef"
+                        name="harnessProviderRef"
+                        :options="harnessProviderOptions"
+                        :disabled="busy"
+                        :required="Boolean(harnessProviderSlot?.required)"
+                        :invalid="Boolean(errors.harnessProvider)"
+                        labelledby="agent-create-harnessauth-label"
+                        :describedby="['agent-create-harnessauth-hint', errors.harnessProvider ? 'agent-create-harnessauth-error' : ''].filter(Boolean).join(' ')"
+                      />
+                      <span v-if="errors.harnessProvider" id="agent-create-harnessauth-error" class="agents-fielderr" role="alert">{{ errors.harnessProvider }}</span>
+                      <span id="agent-create-harnessauth-hint" class="agents-hint">
+                        {{ harnessProviderSlot?.description || "Uses the edge's host login by default, or pick a matching workspace provider secret." }}
+                      </span>
+                      <span v-if="harnessProviderSlot?.required && !matchingHarnessProviders.length" class="agents-hint">
+                        No matching provider yet —
+                        <a class="k-dashboard-action agents-setup-link" :href="aiPageHref(api.ctx, 'create/provider')" target="_blank" rel="noopener noreferrer" @click="pendingRefresh.add('models')">add one in AI <ExternalLink :size="14" aria-hidden="true" /></a>
+                      </span>
+                    </label>
+                    <label>
+                      <span id="agent-create-harnessmodel-label">Default model</span>
+                      <FormSelect
+                        id="agent-create-harnessmodel"
+                        v-model="harnessDefaultModel"
+                        name="harnessDefaultModel"
+                        :options="harnessDefaultModelOptions"
+                        :disabled="busy"
+                        labelledby="agent-create-harnessmodel-label"
+                        describedby="agent-create-harnessmodel-hint"
+                      />
+                      <span id="agent-create-harnessmodel-hint" class="agents-hint">
+                        Every model reported by the edge is selectable in chat.
                       </span>
                     </label>
                   </div>

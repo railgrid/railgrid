@@ -101,9 +101,9 @@ type TurnPlan struct {
 	// Runtime is Model or Harness. A Harness turn runs on Harness's edge.
 	Runtime string
 	Harness *agentsv1alpha1.AgentHarnessRuntime
-	// Model is the ai.railgrid.ai Model the turn runs on, and Fallbacks are
-	// tried in order when it does not answer. Resolve them with
-	// pkg/addons/ai/resolve through Workspace.
+	// Model is the ai.railgrid.ai Model the turn runs on (for Model agents) or
+	// the optional ACP model ID (for Harness agents), and Fallbacks are tried
+	// in order when a Model agent's primary model does not answer.
 	Model     string
 	Fallbacks []string
 	// Skills are the Agent's pinned Skills: every turn carries them in full.
@@ -268,10 +268,22 @@ func (h *Hooks) PrepareTurn(ctx context.Context, scope assistant.Scope, session 
 		plan.ToolConnections = append(plan.ToolConnections, conn.Name)
 	}
 
-	models := append([]string{plan.Model}, plan.Fallbacks...)
-	for _, name := range models {
-		if err := h.mayUse(ctx, scope.Cluster, agent, aiv1alpha1.SchemeGroupVersion.WithResource("models").GroupResource(), name); err != nil {
-			return nil, err
+	if spec.Runtime.Type == agentsv1alpha1.RuntimeHarness {
+		if spec.Runtime.Harness != nil && spec.Runtime.Harness.ProviderRef != nil && strings.TrimSpace(spec.Runtime.Harness.ProviderRef.Name) == "" {
+			return nil, fmt.Errorf("runtime.harness.providerRef.name is empty")
+		}
+		plan.Model = spec.HarnessModelFor(background)
+		if p := spec.HarnessProvider(); p != "" {
+			if err := h.mayUse(ctx, scope.Cluster, agent, aiv1alpha1.SchemeGroupVersion.WithResource("modelproviders").GroupResource(), p); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		models := append([]string{plan.Model}, plan.Fallbacks...)
+		for _, name := range models {
+			if err := h.mayUse(ctx, scope.Cluster, agent, aiv1alpha1.SchemeGroupVersion.WithResource("models").GroupResource(), name); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for _, name := range plan.ToolConnections {

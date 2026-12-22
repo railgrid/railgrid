@@ -154,7 +154,15 @@ func (r *Receiver) Command(ctx context.Context, c client.Client, cluster string,
 		return "🆕 Started a fresh session.", true
 	case "/status":
 		pending, _ := r.pending(ctx, scope)
-		return fmt.Sprintf("🤖 %s — model: %s, pending approvals/questions: %d", agent.Name, orDash(agent.Spec.ModelFor(false)), len(pending)), true
+		model := agent.Spec.ModelFor(false)
+		if agent.Spec.HarnessBacked() {
+			if m := agent.Spec.HarnessModelFor(false); m != "" {
+				model = m
+			} else if agent.Spec.Runtime.Harness != nil {
+				model = string(agent.Spec.Runtime.Harness.Harness)
+			}
+		}
+		return fmt.Sprintf("🤖 %s — model: %s, pending approvals/questions: %d", agent.Name, orDash(model), len(pending)), true
 	case "/cancel":
 		return r.cancel(ctx, c, by, agent, fields[1:]), true
 	}

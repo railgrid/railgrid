@@ -4,15 +4,42 @@
 // an agent's runtime reads in one line. v1 had credentials of two families; in
 // v2 both are ai.railgrid.ai Models, told apart by their provider's type.
 
-import { harnessNameForProvider, isHarnessProviderType } from '@portal/agentkit/modelBrand'
+import {
+  declaredLocalProjectKeysForEdges,
+  deriveFolderSlug,
+  deriveProjectSlug,
+  edgeFolderCatalogForEdge,
+  localProjectCatalogForEdges,
+  localProjectGroupKey,
+  type EdgeFolderCatalog,
+  type LocalProjectEntry,
+  type ReadyEdgeFolder,
+  type WorkspaceLocalProject,
+} from '@portal/agentkit/edgeWorkspace'
+import { harnessLabelForName, harnessNameForProvider, isHarnessProviderType, providerTypeForHarness } from '@portal/agentkit/modelBrand'
 import { modelUnreadyMessage } from '@portal/agentkit/modelReadiness'
 import type { AppStore } from './store'
-import { condition, type Agent, type Condition, type EdgeServer, type HarnessModel, type HarnessStatus, type Model, type ModelProvider } from './types'
+import { condition, type Agent, type Condition, type EdgeServer, type EdgeWorkspaceSetting, type HarnessModel, type HarnessStatus, type Model, type ModelProvider, type Session } from './types'
+
+export {
+  declaredLocalProjectKeysForEdges,
+  deriveFolderSlug,
+  deriveProjectSlug,
+  edgeFolderCatalogForEdge,
+  localProjectCatalogForEdges,
+  localProjectGroupKey,
+  type EdgeFolderCatalog,
+  type LocalProjectEntry,
+  type ReadyEdgeFolder,
+  type WorkspaceLocalProject,
+}
+
+export type HarnessName = 'claude' | 'codex' | 'antigravity'
+export const HARNESS_NAMES: readonly HarnessName[] = ['claude', 'codex', 'antigravity']
 
 export const MODEL_PROVIDER_CLAUDE_CODE = 'claude-code'
 export const MODEL_PROVIDER_CODEX = 'codex'
 export const MODEL_PROVIDER_ANTIGRAVITY = 'antigravity'
-export const MAX_HARNESS_MODELS = 16
 
 export { isHarnessProviderType }
 
@@ -37,12 +64,26 @@ export function chatModels(store: AppStore): Model[] {
   return store.models.data.filter(model => !isHarnessProviderType(providerTypeOf(store, model)))
 }
 
-export function harnessModels(store: AppStore): Model[] {
-  return store.models.data.filter(model => isHarnessProviderType(providerTypeOf(store, model)))
-}
-
 export function chatModelProviders(store: AppStore): ModelProvider[] {
   return store.modelProviders.data.filter(provider => !isHarnessProviderType(provider.spec.type))
+}
+
+export function harnessProviders(store: AppStore): ModelProvider[] {
+  return store.modelProviders.data.filter(provider => isHarnessProviderType(provider.spec.type))
+}
+
+export function harnessProvidersFor(store: AppStore, harness: string | undefined): ModelProvider[] {
+  const wantType = providerTypeForHarness(harness)
+  if (!wantType) return []
+  return store.modelProviders.data.filter(provider => provider.spec.type === wantType)
+}
+
+export function harnessProviderType(harness: string | undefined): string {
+  return providerTypeForHarness(harness) ?? ''
+}
+
+export function harnessDisplayName(harness: string | undefined): string {
+  return harnessLabelForName(harness)
 }
 
 export function providerDiscoveredModels(provider: ModelProvider | undefined): string[] {
@@ -81,18 +122,17 @@ export function modelLabel(model: Model): string {
   return model.spec.model && model.spec.model !== name ? `${name} (${model.spec.model})` : name
 }
 
-// harnessLabel names the harness a provider type drives.
-export function harnessLabel(providerType: string | undefined): string {
-  if (providerType === MODEL_PROVIDER_CLAUDE_CODE) return 'Claude Code'
-  if (providerType === MODEL_PROVIDER_CODEX) return 'Codex'
-  if (providerType === MODEL_PROVIDER_ANTIGRAVITY) return 'Antigravity'
-  return ''
+// harnessLabel names the harness a provider type or harness name drives.
+export function harnessLabel(providerTypeOrHarness: string | undefined): string {
+  return harnessLabelForName(providerTypeOrHarness)
 }
 
 // harnessName is the name the edge reports the harness under
-// (status.harnesses[].name of a LinuxServer or a MacOSServer).
-export function harnessName(providerType: string | undefined): string {
-  return harnessNameForProvider(providerType)
+// (status.harnesses[].name of a LinuxServer, MacOSServer, or WindowsServer).
+export function harnessName(providerTypeOrHarness: string | undefined): string {
+  const clean = (providerTypeOrHarness ?? '').trim().toLowerCase()
+  if (clean === 'claude' || clean === 'codex' || clean === 'antigravity') return clean
+  return harnessNameForProvider(providerTypeOrHarness)
 }
 
 export function edgeHarness(edge: EdgeServer | undefined, name: string): HarnessStatus | undefined {
@@ -101,14 +141,98 @@ export function edgeHarness(edge: EdgeServer | undefined, name: string): Harness
 
 export function edgeHarnessModelsForAgent(store: AppStore, agent: Agent | undefined): HarnessModel[] {
   const h = agent?.spec.runtime?.harness
-  if (!agent || !isHarnessAgent(agent) || !h?.edgeRef?.name) return []
+  if (!agent || !isHarnessAgent(agent) || !h?.edgeRef?.name || !h.harness) return []
   const kind = h.edgeRef.kind || 'LinuxServer'
   const edge = store.edges.data.find(e => e.metadata.name === h.edgeRef.name && (e.kind || 'LinuxServer') === kind)
   if (!edge) return []
-  const primaryModel = store.models.data.find(m => m.metadata.name === h.modelRef?.name)
-  const wantHarness = harnessName(providerTypeOf(store, primaryModel))
-  if (!wantHarness) return []
-  return edgeHarness(edge, wantHarness)?.models ?? []
+  return edgeHarness(edge, h.harness)?.models ?? []
+}
+
+export interface ResolvedSessionLocalProject {
+  key: string
+  projectId: string
+  displayName: string
+  edgeName: string
+  edgeKind: string
+  isSet: boolean
+}
+
+export function edgeNameForAgent(agent: Agent | undefined): string {
+  if (!agent || !isHarnessAgent(agent)) return ''
+  return agent.spec.runtime?.harness?.edgeRef?.name ?? ''
+}
+
+export function edgeFolderCatalogForAgent(store: AppStore, agent: Agent | undefined): EdgeFolderCatalog | null {
+  const h = agent?.spec.runtime?.harness
+  if (!agent || !isHarnessAgent(agent) || !h?.edgeRef?.name) return null
+  const kind = h.edgeRef.kind || 'LinuxServer'
+  const edge = store.edges.data.find(e => e.metadata.name === h.edgeRef.name && (e.kind || 'LinuxServer') === kind)
+  if (!edge) return null
+  return edgeFolderCatalogForEdge(edge)
+}
+
+export function edgeWorkspaceFromSession(session?: Pick<Session, 'settings'> | null): EdgeWorkspaceSetting | null {
+  const raw = (session?.settings as Record<string, unknown> | undefined)?.edgeWorkspace
+  if (!raw || typeof raw !== 'object') return null
+  const ew = raw as Partial<EdgeWorkspaceSetting>
+  const primaryFolderId = typeof ew.primaryFolderId === 'string' ? ew.primaryFolderId.trim() : ''
+  const folderSetId = typeof ew.folderSetId === 'string' ? ew.folderSetId.trim() : ''
+  if (!primaryFolderId && !folderSetId) return null
+  const additionalFolderIds = Array.isArray(ew.additionalFolderIds)
+    ? Array.from(new Set(
+        ew.additionalFolderIds
+          .filter((id): id is string => typeof id === 'string')
+          .map(id => id.trim())
+          .filter(id => id && id !== primaryFolderId),
+      ))
+    : []
+  return {
+    primaryFolderId,
+    ...(additionalFolderIds.length ? { additionalFolderIds } : {}),
+    ...(folderSetId ? { folderSetId } : {}),
+    ...(ew.mode === 'direct' || ew.mode === 'worktree' ? { mode: ew.mode } : {}),
+    ...(ew.baseRef ? { baseRef: ew.baseRef } : {}),
+    ...(ew.baseRefs && typeof ew.baseRefs === 'object' && !Array.isArray(ew.baseRefs) ? { baseRefs: ew.baseRefs } : {}),
+    ...(ew.reuseWorkspaceKey ? { reuseWorkspaceKey: ew.reuseWorkspaceKey } : {}),
+    ...(ew.externalWorktreePaths && typeof ew.externalWorktreePaths === 'object' && !Array.isArray(ew.externalWorktreePaths) ? { externalWorktreePaths: ew.externalWorktreePaths } : {}),
+    ...(ew.worktreeLabel ? { worktreeLabel: ew.worktreeLabel } : {}),
+  }
+}
+
+export function localProjectIdentityForSession(
+  entry: { agentName: string; session: Pick<Session, 'settings'> },
+  agents: readonly Agent[],
+  localProjects: readonly WorkspaceLocalProject[],
+): ResolvedSessionLocalProject | null {
+  const ew = edgeWorkspaceFromSession(entry.session)
+  if (!ew) return null
+  const agent = agents.find(a => a.metadata.name === entry.agentName)
+  const agentEdge = edgeNameForAgent(agent)
+  const agentEdgeKind = agentEdge ? (agent?.spec.runtime?.harness?.edgeRef?.kind || 'LinuxServer') : ''
+  const projectId = ew.folderSetId || ew.primaryFolderId
+  const matchPredicate = (p: WorkspaceLocalProject) =>
+    ew.folderSetId
+      ? p.kind === 'set' && p.id === ew.folderSetId
+      : p.kind === 'folder' && p.primaryFolderId === ew.primaryFolderId
+  let matched: WorkspaceLocalProject | undefined
+  if (agentEdge) {
+    matched = localProjects.find(p => p.edgeName === agentEdge && p.edgeKind === agentEdgeKind && matchPredicate(p))
+  } else {
+    const matches = localProjects.filter(matchPredicate)
+    if (matches.length === 1) matched = matches[0]
+  }
+  const resolvedEdge = matched?.edgeName || agentEdge
+  const resolvedEdgeKind = matched?.edgeKind || agentEdgeKind || (matched ? matched.edgeKind : '')
+  const isSet = Boolean(ew.folderSetId || matched?.kind === 'set')
+  const displayName = matched?.displayName || (ew.folderSetId ? ew.folderSetId : ew.primaryFolderId)
+  return {
+    key: localProjectGroupKey(resolvedEdge, projectId, isSet ? 'set' : 'folder', resolvedEdgeKind || 'LinuxServer'),
+    projectId,
+    displayName,
+    edgeName: resolvedEdge,
+    edgeKind: resolvedEdgeKind || 'LinuxServer',
+    isSet,
+  }
 }
 
 // edgeHarnessSummary is what an edge offers, for its option label.
@@ -149,7 +273,8 @@ export function agentModelName(agent: Agent | undefined): string {
   return agent?.spec?.runtime?.model?.modelRef?.name ?? ''
 }
 
-// agentModels is every Model the agent names, once each (AgentSpec.Models).
+// agentModels is every Model CR the agent names, once each (AgentSpec.Models).
+// Harness agents do not reference Model CRs.
 export function agentModels(agent: Agent): string[] {
   const out: string[] = []
   const add = (name?: string) => { const n = name?.trim(); if (n && !out.includes(n)) out.push(n) }
@@ -159,9 +284,6 @@ export function agentModels(agent: Agent): string[] {
     add(m.background?.name)
     for (const f of m.fallbacks ?? []) add(f.name)
   }
-  add(agent.spec.runtime?.harness?.modelRef?.name)
-  add(agent.spec.runtime?.harness?.background?.name)
-  for (const m of agent.spec.runtime?.harness?.models ?? []) add(m.name)
   return out
 }
 
@@ -180,10 +302,12 @@ export function runtimeSummary(store: AppStore, agent: Agent): { label: string; 
   if (isHarnessAgent(agent)) {
     const h = agent.spec.runtime.harness
     if (!h?.edgeRef?.name) return { label: 'Coding harness', blocker: 'Choose a machine in Config' }
-    if (!h.modelRef?.name) return { label: 'Coding harness', blocker: 'Choose a harness credential in Config' }
-    const model = store.models.data.find(m => m.metadata.name === h.modelRef.name)
-    if (store.models.hasSnapshot && !model) return { label: 'Coding harness', blocker: 'Replace the missing harness credential in Config' }
-    return { label: `${harnessLabel(providerTypeOf(store, model)) || 'Coding harness'} on ${h.edgeRef.name}` }
+    if (!h.harness) return { label: 'Coding harness', blocker: 'Choose a harness in Config' }
+    const provName = h.providerRef?.name?.trim()
+    if (provName && store.modelProviders.hasSnapshot && !store.modelProviders.data.some(p => p.metadata.name === provName)) {
+      return { label: `${harnessDisplayName(h.harness) || 'Coding harness'} on ${h.edgeRef.name}`, blocker: 'Replace the missing harness provider in Config' }
+    }
+    return { label: `${harnessDisplayName(h.harness) || 'Coding harness'} on ${h.edgeRef.name}` }
   }
   const ref = agentModelName(agent)
   if (!ref) return { label: '', blocker: 'Set a default model in Config' }

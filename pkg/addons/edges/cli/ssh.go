@@ -50,16 +50,17 @@ type message struct {
 func newSSHCommand(session *railgridcli.Session) *cobra.Command {
 	return &cobra.Command{
 		Use:   "ssh <name> [-- command...]",
-		Short: "Open a shell, or run a command, on a Linux or Mac edge",
-		Long: `Open an interactive shell on a Linux or Mac edge of the current workspace,
+		Short: "Open a shell, or run a command, on a Linux, Mac, or Windows edge",
+		Long: `Open an interactive shell on a Linux, Mac, or Windows edge of the current workspace,
 or run one command on it. The session goes through the edge's tunnel:
-nothing has to be able to reach the machine. A Mac needs Remote Login on.
-A Linux server and a Mac of the same name are told apart as linux/<name>
-and mac/<name>.
+nothing has to be able to reach the machine. A Mac needs Remote Login on;
+a Windows host needs OpenSSH Server running.
+Servers of the same name are told apart as linux/<name>, mac/<name>, and win/<name>.
 
   railgrid ssh build-1
   railgrid ssh build-1 -- uname -a
   railgrid ssh mac/mini
+  railgrid ssh win/build-win
   cat notes.txt | railgrid ssh build-1 -- 'cat > notes.txt'`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

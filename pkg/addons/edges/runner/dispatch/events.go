@@ -378,6 +378,9 @@ func (s *stream) progress(event runner.Event) {
 		return
 	}
 	if text := event.Message; strings.TrimSpace(text) != "" {
+		if s.text.Len() > 0 && !strings.HasSuffix(s.text.String(), "\n") {
+			text = "\n\n" + text
+		}
 		if !strings.HasSuffix(text, "\n") {
 			text += "\n"
 		}

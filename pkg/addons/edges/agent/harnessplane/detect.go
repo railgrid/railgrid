@@ -129,16 +129,6 @@ func resolveAdapterStateRoot(
 	return isolatedRoot, nil
 }
 
-// AdapterStateRoot returns the directory under which managed ACP adapters live,
-// or "" if the root-isolated adapter directory fails validation.
-func AdapterStateRoot(account RunAsAccount, stateRoot string) string {
-	root, err := ResolveAdapterStateRoot(account, stateRoot)
-	if err != nil {
-		return ""
-	}
-	return root
-}
-
 // DetectInStateRoot behaves like Detect, and when stateRoot is non-empty checks
 // for managed pinned ACP adapters under stateRoot before searching PATH and
 // well-known bin directories.
@@ -181,9 +171,9 @@ func detectFrom(account RunAsAccount, candidates []string) (path, unusable strin
 func binaryNames(harnessName string) []string {
 	switch harnessName {
 	case HarnessClaude:
-		return []string{acpinstall.BinaryName(HarnessClaude), HarnessClaude}
+		return []string{acpinstall.BaseBinaryName(HarnessClaude), HarnessClaude}
 	case HarnessCodex:
-		return []string{acpinstall.BinaryName(HarnessCodex), HarnessCodex}
+		return []string{acpinstall.BaseBinaryName(HarnessCodex), HarnessCodex}
 	case HarnessAntigravity:
 		return []string{"agy"}
 	default:

@@ -104,6 +104,21 @@ type WindowsServerSpec struct {
 	// the agent applies the change without a restart.
 	// +optional
 	Harness *EdgeHarnessSpec `json:"harness,omitempty"`
+
+	// Folders enrolls local directories or git repositories on this machine for
+	// ACP harness threads. System and sensitive credential directories are rejected.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=map
+	// +listMapKey=id
+	// +optional
+	Folders []EdgeFolderSpec `json:"folders,omitempty"`
+
+	// FolderSets defines named multi-folder presets referencing spec.folders.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=map
+	// +listMapKey=id
+	// +optional
+	FolderSets []EdgeFolderSetSpec `json:"folderSets,omitempty"`
 }
 
 // WindowsServerStatus defines the observed state of a WindowsServer.
@@ -132,4 +147,11 @@ type WindowsServerStatus struct {
 	// +listMapKey=name
 	// +optional
 	Harnesses []HarnessStatus `json:"harnesses,omitempty"`
+
+	// Folders reports host-side validation and git metadata for each entry in spec.folders.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=map
+	// +listMapKey=id
+	// +optional
+	Folders []EdgeFolderStatus `json:"folders,omitempty"`
 }

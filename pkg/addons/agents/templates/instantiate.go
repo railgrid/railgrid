@@ -141,8 +141,14 @@ func Instantiate(t Template, in Inputs) (*Result, error) {
 				return nil, inputErr("wiring %q names edge kind %q; a harness runs on a LinuxServer, a MacOSServer, or a WindowsServer", w.Key, kind)
 			}
 			harness(&spec).EdgeRef = agentsv1alpha1.HarnessEdgeRef{Kind: kind, Name: edge}
-		case SlotHarnessModel:
-			harness(&spec).ModelRef = ref
+		case SlotHarness:
+			h := agentsv1alpha1.HarnessName(v)
+			if !h.Valid() {
+				return nil, inputErr("wiring %q must be \"claude\", \"codex\", or \"antigravity\", got %q", w.Key, v)
+			}
+			harness(&spec).Harness = h
+		case SlotHarnessProvider:
+			harness(&spec).ProviderRef = &ref
 		case SlotGitHubConnection:
 			harness(&spec).GitHubConnectionRef = &ref
 		}

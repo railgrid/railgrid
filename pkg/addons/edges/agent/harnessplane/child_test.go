@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -259,21 +260,50 @@ func TestTruncateModelsEnforcesAdmissionCaps(t *testing.T) {
 
 // TestChildEnvCarriesTheHubCAAndNothingElseOfTheAgents: a harness connects to
 // kcp itself for its MCP servers, so the CA the agent verifies kcp with goes
-// with it; without one the environment is the from-scratch one.
+// with it while Railgrid's internal credentials stay stripped and non-inherited
+// accounts keep their assigned HOME.
 func TestChildEnvCarriesTheHubCAAndNothingElseOfTheAgents(t *testing.T) {
 	t.Setenv("RAILGRID_AGENT_CREDENTIAL", "secret")
+	oldCA, hadCA := os.LookupEnv("NODE_EXTRA_CA_CERTS")
+	_ = os.Unsetenv("NODE_EXTRA_CA_CERTS")
+	t.Cleanup(func() {
+		if hadCA {
+			_ = os.Setenv("NODE_EXTRA_CA_CERTS", oldCA)
+		} else {
+			_ = os.Unsetenv("NODE_EXTRA_CA_CERTS")
+		}
+	})
 	plain := newChild(HarnessClaude, 8788, childConfig{EdgeName: "build-01", StateRoot: "/state", Account: RunAsAccount{Home: "/home/r"}})
-	for _, item := range plain.childEnv() {
-		if !strings.HasPrefix(item, "HOME=") && !strings.HasPrefix(item, "PATH=") {
+	plainEnv := plain.childEnv()
+	for _, item := range plainEnv {
+		if strings.HasPrefix(item, "RAILGRID_AGENT_CREDENTIAL=") {
+			t.Errorf("a runner is given %s", item)
+		}
+		if strings.HasPrefix(strings.ToUpper(item), "NODE_EXTRA_CA_CERTS=") {
 			t.Errorf("a runner with no hub CA is given %s", item)
 		}
 	}
+	if !slices.Contains(plainEnv, "HOME=/home/r") {
+		t.Errorf("the runner's environment is %v, want HOME=/home/r", plainEnv)
+	}
 	withCA := newChild(HarnessClaude, 8788, childConfig{EdgeName: "build-01", StateRoot: "/state", Account: RunAsAccount{Home: "/home/r"}, HubCA: []byte("pem")})
 	env := withCA.childEnv()
-	if want := "NODE_EXTRA_CA_CERTS=" + withCA.hubCAPath(); !slices.Contains(env, want) {
-		t.Errorf("the runner's environment is %v, want %s in it", env, want)
+	for _, item := range env {
+		if strings.HasPrefix(item, "RAILGRID_AGENT_CREDENTIAL=") {
+			t.Errorf("a runner is given %s", item)
+		}
 	}
-	if len(env) != 3 {
-		t.Errorf("the runner's environment is %v, want HOME, PATH and the CA only", env)
+	if !slices.Contains(env, "HOME=/home/r") {
+		t.Errorf("the runner's environment is %v, want HOME=/home/r", env)
+	}
+	want := "NODE_EXTRA_CA_CERTS=" + withCA.hubCAPath()
+	caCount := 0
+	for _, item := range env {
+		if strings.HasPrefix(strings.ToUpper(item), "NODE_EXTRA_CA_CERTS=") {
+			caCount++
+		}
+	}
+	if caCount != 1 || !slices.Contains(env, want) {
+		t.Errorf("the runner's environment is %v, want exactly one %s", env, want)
 	}
 }

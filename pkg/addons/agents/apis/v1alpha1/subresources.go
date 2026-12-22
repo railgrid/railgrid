@@ -590,6 +590,17 @@ type TurnStatusRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// WorkspaceRequest is the payload of the "workspace" verb on an Agent: live
+// git status/diff inspection and worktree discard for a folder-bound session.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=workspace,scope=Cluster
+type WorkspaceRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+}
+
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
@@ -623,6 +634,7 @@ func init() {
 			&ContinueRequest{},
 			&RespondRequest{},
 			&TurnStatusRequest{},
+			&WorkspaceRequest{},
 		)
 		return nil
 	})

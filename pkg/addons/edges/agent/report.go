@@ -75,7 +75,7 @@ func (a *agent) report(ctx context.Context, credential agentapi.Credential) {
 	})
 	if a.offersSSH(credential) {
 		a.until(ctx, "hand over the server's SSH credentials", func(ctx context.Context) error {
-			body, err := a.sshCredentials()
+			body, err := a.sshCredentials(ctx)
 			if err != nil {
 				return err
 			}
@@ -154,18 +154,26 @@ const harnessVerifyInterval = time.Minute
 // with its resourceVersion, never patched over.
 func (a *agent) reportHarnesses(ctx context.Context, client *http.Client, credential agentapi.Credential) {
 	var reported []harnessplane.HarnessStatus
+	var reportedFolders []harnessplane.FolderStatus
 	var verified time.Time
 	ticker := time.NewTicker(harnessReportInterval)
 	defer ticker.Stop()
 	for {
 		current := a.harness.Statuses()
-		if reported == nil || !equality.Semantic.DeepEqual(current, reported) || time.Since(verified) >= harnessVerifyInterval {
+		currentFolders, foldersObserved := a.harness.FolderStatuses()
+		changed := reported == nil ||
+			!equality.Semantic.DeepEqual(current, reported) ||
+			(foldersObserved && !equality.Semantic.DeepEqual(currentFolders, reportedFolders))
+		if changed || time.Since(verified) >= harnessVerifyInterval {
 			attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
-			err := a.writeHarnesses(attempt, client, credential, current)
+			err := a.writeHarnessAndFolderStatus(attempt, client, credential, current, currentFolders, foldersObserved)
 			cancel()
 			switch {
 			case err == nil:
 				reported, verified = current, time.Now()
+				if foldersObserved {
+					reportedFolders = currentFolders
+				}
 			case ctx.Err() == nil:
 				a.log.Error(err, "Could not report the edge's harnesses; trying again")
 			}
@@ -182,6 +190,27 @@ func (a *agent) reportHarnesses(ctx context.Context, client *http.Client, creden
 // add up to. It reads the edge first and writes only when it says something
 // else.
 func (a *agent) writeHarnesses(ctx context.Context, client *http.Client, credential agentapi.Credential, statuses []harnessplane.HarnessStatus) error {
+	return a.writeHarnessAndFolderStatus(ctx, client, credential, statuses, nil, false)
+}
+
+func dedupeFolderStatuses(folders []harnessplane.FolderStatus) []harnessplane.FolderStatus {
+	if len(folders) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(folders))
+	out := make([]harnessplane.FolderStatus, 0, len(folders))
+	for _, f := range folders {
+		if f.ID == "" || seen[f.ID] {
+			continue
+		}
+		seen[f.ID] = true
+		out = append(out, f)
+	}
+	return out
+}
+
+func (a *agent) writeHarnessAndFolderStatus(ctx context.Context, client *http.Client, credential agentapi.Credential, statuses []harnessplane.HarnessStatus, folders []harnessplane.FolderStatus, foldersObserved bool) error {
+	folders = dedupeFolderStatuses(folders)
 	path := fmt.Sprintf(apiPath, credential.ClusterID, credential.Resource, credential.Name) + "/status"
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		edge, err := a.get(ctx, client, credential, path)
@@ -197,11 +226,24 @@ func (a *agent) writeHarnesses(ctx context.Context, client *http.Client, credent
 			_ = json.Unmarshal(raw, &conditions)
 		}
 		want := harnessCondition(statuses)
-		if harnessesSay(status["harnesses"], statuses) && conditionSays(conditions, want) {
+		_, hasLegacyRoots := status["allowedFolderRootsConfigured"]
+		foldersMatch := !foldersObserved || foldersSay(status["folders"], folders)
+		if harnessesSay(status["harnesses"], statuses) &&
+			foldersMatch &&
+			!hasLegacyRoots &&
+			conditionSays(conditions, want) {
 			return nil
 		}
 		meta.SetStatusCondition(&conditions, want)
 		status["harnesses"], status["conditions"] = statuses, conditions
+		if foldersObserved {
+			if len(folders) > 0 {
+				status["folders"] = folders
+			} else {
+				delete(status, "folders")
+			}
+		}
+		delete(status, "allowedFolderRootsConfigured")
 		edge["status"] = status
 		body, err := json.Marshal(edge)
 		if err != nil {
@@ -209,6 +251,22 @@ func (a *agent) writeHarnesses(ctx context.Context, client *http.Client, credent
 		}
 		return a.call(ctx, client, credential, http.MethodPut, path, "application/json", body)
 	})
+}
+
+func foldersSay(stored any, folders []harnessplane.FolderStatus) bool {
+	var want, got any
+	raw, err := json.Marshal(folders)
+	if err != nil || json.Unmarshal(raw, &want) != nil {
+		return false
+	}
+	if raw, err = json.Marshal(stored); err != nil || json.Unmarshal(raw, &got) != nil {
+		return false
+	}
+	if len(folders) == 0 {
+		list, _ := got.([]any)
+		return len(list) == 0
+	}
+	return equality.Semantic.DeepEqual(want, got)
 }
 
 // harnessesSay reports whether the harnesses read back from the edge are
@@ -372,7 +430,7 @@ func (a *agent) call(ctx context.Context, client *http.Client, credential agenta
 // operator configured, or else a key the agent generates and authorizes for
 // the user it runs as. The machine's host key goes with it, so the first
 // session can already be verified.
-func (a *agent) sshCredentials() (agentapi.SSHCredentials, error) {
+func (a *agent) sshCredentials(ctx context.Context) (agentapi.SSHCredentials, error) {
 	body := agentapi.SSHCredentials{Username: a.opts.SSHUser, Password: a.opts.SSHPassword, HostKey: sshHostKey(a.opts.SSHPort)}
 	if body.Username == "" {
 		username, err := currentSSHUsername()
@@ -384,7 +442,7 @@ func (a *agent) sshCredentials() (agentapi.SSHCredentials, error) {
 	keyPath := a.opts.SSHPrivateKeyPath
 	if keyPath == "" && body.Password == "" {
 		var err error
-		if keyPath, err = a.generatedKey(); err != nil {
+		if keyPath, err = a.generatedKey(ctx, body.Username); err != nil {
 			return body, err
 		}
 	}
@@ -398,9 +456,35 @@ func (a *agent) sshCredentials() (agentapi.SSHCredentials, error) {
 	return body, nil
 }
 
+func dialLocalSSHKeyLogin(ctx context.Context, port int, username string, signer ssh.Signer) error {
+	addr := net.JoinHostPort("127.0.0.1", fmt.Sprint(port))
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = rawConn.SetDeadline(deadline)
+	stop := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
+	defer stop()
+	conn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, &ssh.ClientConfig{
+		User:            username,
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // loopback pre-authorization probe only; real sessions verify the edge's host key
+	})
+	if err != nil {
+		_ = rawConn.Close()
+		return err
+	}
+	return ssh.NewClient(conn, chans, reqs).Close()
+}
+
 // generatedKey is the agent's own SSH key, made on first use and authorized
 // for the user the agent runs as. It returns the private key's path.
-func (a *agent) generatedKey() (string, error) {
+func (a *agent) generatedKey(ctx context.Context, username string) (string, error) {
 	// Named after the whole of what the edge is, so the agents of two edges
 	// of one name (in two workspaces, or of two kinds) never share a key.
 	path := filepath.Join(a.opts.StateDir, "agents", fmt.Sprintf("%s.%s.%s.ssh-key", a.credential.ClusterID, a.credential.Resource, a.credential.Name))
@@ -432,7 +516,23 @@ func (a *agent) generatedKey() (string, error) {
 		return "", fmt.Errorf("the agent's SSH key at %s is unreadable: %w", path, err)
 	}
 	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " railgrid-agent-" + a.credential.Name
-	if err := authorize(line); err != nil {
+	authorizeFn := a.authorizeSSHKey
+	if authorizeFn == nil {
+		authorizeFn = authorize
+	}
+	if err := authorizeFn(line); err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			probeFn := a.probeLocalSSHKeyLogin
+			if probeFn == nil {
+				probeFn = dialLocalSSHKeyLogin
+			}
+			probeErr := probeFn(ctx, a.opts.SSHPort, username, signer)
+			if probeErr == nil {
+				a.log.Info("Using pre-authorized agent SSH key", "user", username, "port", a.opts.SSHPort)
+				return path, nil
+			}
+			a.log.V(1).Info("Pre-authorized agent SSH key probe failed", "user", username, "port", a.opts.SSHPort, "err", probeErr)
+		}
 		return "", fmt.Errorf("authorizing the agent's SSH key: %w", err)
 	}
 	return path, nil

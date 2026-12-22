@@ -227,3 +227,122 @@ type HarnessStatus struct {
 // the reasons otherwise, among them that none is enabled. The edge's agent
 // sets it together with status.harnesses.
 const LinuxServerConditionHarnessReady = "HarnessReady"
+
+// EdgeFolderMode controls how a coding harness operates on an enrolled local folder.
+type EdgeFolderMode string
+
+const (
+	// EdgeFolderModeWorktree creates an isolated per-session git worktree from the
+	// enrolled repository (default).
+	EdgeFolderModeWorktree EdgeFolderMode = "worktree"
+	// EdgeFolderModeDirect runs the harness directly inside the enrolled folder
+	// path in place. Requires allowDirect=true on the folder spec.
+	EdgeFolderModeDirect EdgeFolderMode = "direct"
+)
+
+// EdgeFolderSpec enrolls a local host folder or git repository on a server edge
+// for ACP harness sessions. System and sensitive credential directories are rejected.
+type EdgeFolderSpec struct {
+	// ID is the stable identifier for this folder (used in folder sets and thread bindings).
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9._-]{0,62}$`
+	ID string `json:"id"`
+
+	// DisplayName is an optional human-friendly label shown in the console.
+	// +kubebuilder:validation:MaxLength=128
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+
+	// Path is the absolute directory path on the edge host.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=1024
+	Path string `json:"path"`
+
+	// DefaultMode is the checkout mode when a thread does not specify one.
+	// Defaults to worktree.
+	// +kubebuilder:validation:Enum=worktree;direct
+	// +kubebuilder:default=worktree
+	// +optional
+	DefaultMode EdgeFolderMode `json:"defaultMode,omitempty"`
+
+	// AllowDirect permits threads to edit this folder in place without creating
+	// a git worktree.
+	// +optional
+	AllowDirect bool `json:"allowDirect,omitempty"`
+
+	// Description is an optional short summary shown in the folder picker and prompt.
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Description string `json:"description,omitempty"`
+}
+
+// EdgeFolderSetSpec defines a named multi-folder preset (one primary cwd plus
+// optional sibling folders) on a server edge.
+type EdgeFolderSetSpec struct {
+	// ID is the stable identifier for this folder set.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9._-]{0,62}$`
+	ID string `json:"id"`
+
+	// DisplayName is an optional human-friendly label shown in the console.
+	// +kubebuilder:validation:MaxLength=128
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+
+	// PrimaryFolderID names the folder used as the harness working directory.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	PrimaryFolderID string `json:"primaryFolderId"`
+
+	// AdditionalFolderIDs lists optional sibling folders attached to the session.
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MaxLength=63
+	// +optional
+	AdditionalFolderIDs []string `json:"additionalFolderIds,omitempty"`
+}
+
+// EdgeFolderStatus reports the edge agent's validation and git inspection
+// result for one enrolled folder.
+type EdgeFolderStatus struct {
+	// ID matches EdgeFolderSpec.ID.
+	ID string `json:"id"`
+
+	// Path is the resolved canonical path when admitted, or the requested path otherwise.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Path string `json:"path,omitempty"`
+
+	// Ready is true when the folder passed host ceiling validation and is
+	// usable by the harness runners.
+	Ready bool `json:"ready"`
+
+	// IsGitRepo reports whether the folder is inside a git working tree.
+	// +optional
+	IsGitRepo bool `json:"isGitRepo,omitempty"`
+
+	// DefaultBranch is the repository's default branch (e.g. "main") when known.
+	// +kubebuilder:validation:MaxLength=255
+	// +optional
+	DefaultBranch string `json:"defaultBranch,omitempty"`
+
+	// CurrentBranch is the checked-out branch name (or short SHA if detached) when known.
+	// +kubebuilder:validation:MaxLength=255
+	// +optional
+	CurrentBranch string `json:"currentBranch,omitempty"`
+
+	// AllowDirect mirrors whether direct in-place mode is allowed for this folder.
+	// +optional
+	AllowDirect bool `json:"allowDirect,omitempty"`
+
+	// DefaultMode is the effective default mode ("worktree" or "direct").
+	// +kubebuilder:validation:Enum="";worktree;direct
+	// +optional
+	DefaultMode EdgeFolderMode `json:"defaultMode,omitempty"`
+
+	// Reason explains why Ready is false.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Reason string `json:"reason,omitempty"`
+}

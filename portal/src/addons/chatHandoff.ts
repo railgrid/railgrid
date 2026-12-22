@@ -11,6 +11,8 @@
 //     and the person reads it and sends it. A page's code wrote it, not the
 //     person, so it is never sent for them.
 
+import { normalizeEdgeWorkspaceSetting, type EdgeWorkspaceSetting } from '../agentkit/edgeWorkspace'
+
 export type ChatHandoffInlinePart =
   | { type: 'text'; text: string }
   | { type: 'skill'; skillID: string }
@@ -18,6 +20,8 @@ export type ChatHandoffInlinePart =
 export interface ChatHandoffModelPreferences {
   model?: string
   reasoningEffortByModel?: Record<string, string>
+  project?: string
+  edgeWorkspace?: EdgeWorkspaceSetting
 }
 
 export interface ChatHandoffPayload {
@@ -26,6 +30,8 @@ export interface ChatHandoffPayload {
   contentParts?: ChatHandoffInlinePart[]
   model?: string
   reasoningEffortByModel?: Record<string, string>
+  project?: string
+  edgeWorkspace?: EdgeWorkspaceSetting
 }
 
 const TTL_MS = 30_000
@@ -40,6 +46,8 @@ let pending: {
   contentParts?: ChatHandoffInlinePart[]
   model?: string
   reasoningEffortByModel?: Record<string, string>
+  project?: string
+  edgeWorkspace?: EdgeWorkspaceSetting
   expires: number
 } | null = null
 
@@ -115,6 +123,8 @@ export function offerChatHandoff(
   const normalizedParts = normalizeHandoffParts(contentParts)
   const model = typeof modelPrefs?.model === 'string' ? modelPrefs.model.trim() : ''
   const reasoningEffortByModel = normalizeHandoffEfforts(modelPrefs?.reasoningEffortByModel)
+  const project = typeof modelPrefs?.project === 'string' ? modelPrefs.project.trim() : ''
+  const edgeWorkspace = project ? undefined : normalizeEdgeWorkspaceSetting(modelPrefs?.edgeWorkspace)
   pending = draft.trim() || normalizedSkills?.length || normalizedParts?.length
     ? {
         key,
@@ -123,6 +133,8 @@ export function offerChatHandoff(
         ...(normalizedParts ? { contentParts: normalizedParts } : {}),
         ...(model ? { model } : {}),
         ...(reasoningEffortByModel ? { reasoningEffortByModel } : {}),
+        ...(project ? { project } : {}),
+        ...(edgeWorkspace ? { edgeWorkspace } : {}),
         expires: now + TTL_MS,
       }
     : null
@@ -140,6 +152,8 @@ export function takeChatHandoffPayload(key: string, now = Date.now()): ChatHando
     ...(value.contentParts?.length ? { contentParts: value.contentParts } : {}),
     ...(value.model ? { model: value.model } : {}),
     ...(value.reasoningEffortByModel ? { reasoningEffortByModel: value.reasoningEffortByModel } : {}),
+    ...(value.project ? { project: value.project } : {}),
+    ...(value.edgeWorkspace ? { edgeWorkspace: value.edgeWorkspace } : {}),
   }
 }
 

@@ -199,18 +199,12 @@ railgrid-addon-edges .edge-detail__sections {
   flex-direction: column;
   gap: 14px;
 }
-railgrid-addon-edges .edge-connectivity-content,
 railgrid-addon-edges .edge-technical {
   display: flex;
   min-width: 0;
   flex-direction: column;
   gap: 12px;
 }
-railgrid-addon-edges .edge-disclosure__body {
-  gap: 10px;
-  padding: 14px;
-}
-railgrid-addon-edges .edge-disclosure__body > p { margin: 0; font-size: 12px; }
 railgrid-addon-edges .edge-technical > div {
   gap: 0;
   border-top: 0;
@@ -228,7 +222,6 @@ railgrid-addon-edges .edge-detail,
 railgrid-addon-edges .edge-detail *,
 railgrid-addon-edges .edge-detail *::before,
 railgrid-addon-edges .edge-detail *::after,
-railgrid-addon-edges .edge-connectivity-content,
 railgrid-addon-edges .edge-technical,
 railgrid-addon-edges .edge-detail input,
 railgrid-addon-edges .edge-detail select,
@@ -265,9 +258,461 @@ railgrid-addon-edges .edge-technical pre { overflow: auto; }
 /* A copy that failed, or just succeeded, said next to the command. */
 railgrid-addon-edges .edge-copy-feedback { margin: 6px 0 0; font-size: 11px; color: var(--color-text-secondary); }
 railgrid-addon-edges .edge-copy-feedback--error { color: var(--color-danger); }
-railgrid-addon-edges .edge-connect-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-railgrid-addon-edges .edge-permission-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-railgrid-addon-edges .edge-permission-section .types legend { margin-bottom: 4px; }
-railgrid-addon-edges .edge-permission-section .type { align-items: flex-start; }
-railgrid-addon-edges .edge-permission-section .type:disabled { cursor: not-allowed; opacity: .65; }
-railgrid-addon-edges .edge-permission-hint { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; }
+/* ── Connectivity & Coding harnesses (flat hairline-divided cards) ─────────
+ * Zero nested cards, zero permanent amber banners. Edge-to-edge hairlines
+ * keep both cards on one calm, consistent surface grammar. */
+railgrid-addon-edges #edge-connectivity,
+railgrid-addon-edges #edge-harnesses {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+railgrid-addon-edges #edge-connectivity > .k-resource-section-card__header,
+railgrid-addon-edges #edge-harnesses > .k-resource-section-card__header {
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  align-items: flex-start;
+}
+railgrid-addon-edges #edge-connectivity > .k-resource-section-card__body,
+railgrid-addon-edges #edge-harnesses > .k-resource-section-card__body {
+  gap: 0;
+}
+railgrid-addon-edges .edge-conn__summary--warn {
+  color: var(--color-warning);
+  font-weight: 500;
+}
+railgrid-addon-edges .edge-conn-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  min-height: 62px;
+  padding: 15px 24px;
+}
+railgrid-addon-edges .edge-conn-row__ident {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+railgrid-addon-edges .edge-conn-row__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
+  border-radius: 4px;
+  background: var(--color-surface-overlay, var(--color-surface-hover));
+  color: var(--color-text-primary);
+}
+railgrid-addon-edges .edge-conn-row__icon--warn {
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+}
+railgrid-addon-edges .edge-conn-row__copy { min-width: 0; }
+railgrid-addon-edges .edge-conn-row__title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+railgrid-addon-edges .edge-conn-row__title {
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+railgrid-addon-edges .edge-conn-row__meta {
+  color: var(--color-text-muted);
+  font-size: 11.5px;
+}
+railgrid-addon-edges .edge-conn-row__desc {
+  margin: 2px 0 0;
+  max-width: 62ch;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+railgrid-addon-edges .edge-conn-row__action {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+railgrid-addon-edges .edge-conn-alerts {
+  padding: 0 24px 12px;
+}
+railgrid-addon-edges .edge-install-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 24px 16px 64px;
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-overlay, var(--color-surface-hover));
+}
+railgrid-addon-edges .edge-install-panel__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+railgrid-addon-edges .edge-install-panel__label {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+railgrid-addon-edges .edge-install-panel__loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+railgrid-addon-edges .edge-install-panel__pre {
+  margin: 0;
+  overflow-x: auto;
+  white-space: pre;
+  border: 1px solid var(--color-border-default);
+  border-radius: 4px;
+  background: var(--color-surface-raised);
+  padding: 12px 14px;
+  color: var(--color-text-primary);
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+railgrid-addon-edges .edge-install-panel__note {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+railgrid-addon-edges .edge-install-panel__note code {
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
+  font-size: 11px;
+}
+railgrid-addon-edges .edge-segmented--raised {
+  padding: 2px;
+  background: var(--color-surface-raised);
+}
+railgrid-addon-edges .edge-segmented--raised .edge-segmented__btn {
+  padding: 4px 10px;
+  font-size: 11.5px;
+}
+railgrid-addon-edges .edge-segmented--raised .edge-segmented__btn[aria-pressed="true"] {
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
+  box-shadow: inset 0 0 0 1px var(--color-border-default);
+}
+railgrid-addon-edges .edge-harnesses__summary {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding-top: 2px;
+}
+railgrid-addon-edges .edge-harnesses__alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 24px 0;
+}
+railgrid-addon-edges .edge-harnesses__head {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(130px, 0.75fr) minmax(120px, 0.65fr) 64px;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 24px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+railgrid-addon-edges .edge-harnesses__head > :nth-child(3),
+railgrid-addon-edges .edge-harnesses__head > :nth-child(4) {
+  text-align: right;
+}
+railgrid-addon-edges .edge-harness-row {
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-edges .edge-harness-row__main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(130px, 0.75fr) minmax(120px, 0.65fr) 64px;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 12px 24px;
+  transition: background 140ms ease;
+}
+railgrid-addon-edges .edge-harness-row__main:hover {
+  background: color-mix(in srgb, var(--color-accent) 2.5%, transparent);
+}
+railgrid-addon-edges .edge-harness-ident {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+railgrid-addon-edges .edge-harness-ident__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  background: var(--color-surface-overlay, var(--color-surface-hover));
+  color: var(--color-text-primary);
+}
+railgrid-addon-edges .edge-harness-ident__text { min-width: 0; }
+railgrid-addon-edges .edge-harness-ident__name-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+railgrid-addon-edges .edge-harness-ident__name {
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+railgrid-addon-edges .edge-harness-ident__ver {
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+railgrid-addon-edges .edge-harness-ident__runner {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 1px;
+  color: var(--color-text-muted);
+  font-size: 11.5px;
+  min-width: 0;
+}
+railgrid-addon-edges .edge-harness-ident__reason {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+railgrid-addon-edges .edge-harness-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--color-text-muted);
+}
+railgrid-addon-edges .edge-harness-dot--ready { background: var(--color-success); }
+railgrid-addon-edges .edge-harness-dot--not_ready { background: var(--color-warning); }
+railgrid-addon-edges .edge-harness-dot--absent { opacity: .55; }
+railgrid-addon-edges .edge-harness-status {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+railgrid-addon-edges .edge-harness-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  margin-inline-end: -10px;
+}
+railgrid-addon-edges .edge-harness-revoke {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+railgrid-addon-edges .edge-harness-revoke:hover {
+  background: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
+  color: var(--color-text-primary);
+}
+railgrid-addon-edges .edge-harness-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+railgrid-addon-edges .edge-harness-busy {
+  color: var(--color-text-muted);
+  flex: none;
+}
+railgrid-addon-edges .edge-harness-cmd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 24px 11px 63px;
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-overlay, var(--color-surface-hover));
+}
+railgrid-addon-edges .edge-harness-cmd--warn {
+  background: color-mix(in srgb, var(--color-warning-subtle) 58%, var(--color-surface-overlay, var(--color-surface-hover)));
+}
+railgrid-addon-edges .edge-harness-cmd__left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+railgrid-addon-edges .edge-harness-cmd__hint {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+railgrid-addon-edges .edge-harness-cmd__code {
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: nowrap;
+  border: 1px solid var(--color-border-default);
+  border-radius: 4px;
+  background: var(--color-surface-raised);
+  padding: 3px 8px;
+  color: var(--color-text-primary);
+  font-size: 11.5px;
+}
+railgrid-addon-edges .edge-harness-cmd__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+railgrid-addon-edges .edge-harness-cmd__btn {
+  min-height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+railgrid-addon-edges .edge-harness-cmd__ok { color: var(--color-success); }
+railgrid-addon-edges .edge-harness-cmd__error {
+  flex: 1 0 100%;
+  margin: 0;
+}
+railgrid-addon-edges .edge-harnesses__footnote {
+  margin: 0;
+  padding: 9px 24px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+railgrid-addon-edges .edge-harnesses__empty {
+  margin: 0;
+  padding: 16px 24px;
+  color: var(--color-text-muted);
+  font-size: 12.5px;
+}
+railgrid-addon-edges .edge-policy-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 16px 24px 18px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-edges .edge-policy-row__copy {
+  flex: 1 1 280px;
+  max-width: 58ch;
+  min-width: 0;
+}
+railgrid-addon-edges .edge-policy-row__label {
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+railgrid-addon-edges .edge-policy-row__help {
+  margin: 2px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+railgrid-addon-edges .edge-policy-row__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+railgrid-addon-edges .edge-policy-row__caution {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  color: var(--color-warning);
+  font-size: 12px;
+}
+railgrid-addon-edges .edge-segmented {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 4px;
+  background: var(--color-surface-overlay, var(--color-surface-hover));
+}
+railgrid-addon-edges .edge-segmented__btn {
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  padding: 5px 11px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+railgrid-addon-edges .edge-segmented__btn:hover:not(:disabled) {
+  color: var(--color-text-primary);
+}
+railgrid-addon-edges .edge-segmented__btn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+railgrid-addon-edges .edge-segmented__btn:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+railgrid-addon-edges .edge-segmented__btn[aria-pressed="true"] {
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text-primary) 10%, transparent), inset 0 0 0 1px var(--color-border-subtle);
+}
+railgrid-addon-edges .edge-segmented__btn--warn[aria-pressed="true"] {
+  color: var(--color-warning);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text-primary) 10%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--color-warning) 35%, transparent);
+}
+@media (max-width: 720px) {
+  railgrid-addon-edges #edge-connectivity > .k-resource-section-card__header,
+  railgrid-addon-edges #edge-harnesses > .k-resource-section-card__header,
+  railgrid-addon-edges .edge-conn-row,
+  railgrid-addon-edges .edge-conn-alerts,
+  railgrid-addon-edges .edge-install-panel,
+  railgrid-addon-edges .edge-harnesses__alerts,
+  railgrid-addon-edges .edge-harnesses__footnote,
+  railgrid-addon-edges .edge-harnesses__empty,
+  railgrid-addon-edges .edge-policy-row {
+    padding-inline: 16px;
+  }
+  railgrid-addon-edges .edge-conn-row__action { width: 100%; }
+  railgrid-addon-edges .edge-conn-row__action .k-btn { width: 100%; justify-content: center; }
+  railgrid-addon-edges .edge-install-panel__bar { flex-direction: column; align-items: stretch; }
+  railgrid-addon-edges .edge-harnesses__head { display: none; }
+  railgrid-addon-edges .edge-harness-row__main {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "ident toggle"
+      "status actions";
+    gap: 8px 12px;
+    padding: 13px 16px;
+  }
+  railgrid-addon-edges .edge-harness-ident { grid-area: ident; }
+  railgrid-addon-edges .edge-harness-toggle { grid-area: toggle; }
+  railgrid-addon-edges .edge-harness-status { grid-area: status; padding-inline-start: 39px; }
+  railgrid-addon-edges .edge-harness-actions { grid-area: actions; }
+  railgrid-addon-edges .edge-harness-cmd { padding: 10px 16px 12px; }
+  railgrid-addon-edges .edge-segmented { width: 100%; }
+  railgrid-addon-edges .edge-segmented__btn { flex: 1 1 0; text-align: center; }
+}

@@ -716,6 +716,8 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(sidebarMenuSource.default).toContain('Group By')
     expect(sidebarMenuSource.default).toContain('Sort By')
     expect(sidebarMenuSource.default).toContain('Archived Only')
+    expect(sidebarMenuSource.default).toContain('Removed Projects')
+    expect(sidebarMenuSource.default).toContain('data-testid="threads-sidebar-removed-projects"')
     expect(sidebarMenuSource.default).toContain('Notification Sound')
     expect(sidebarMenuSource.default).toContain('data-testid="threads-sidebar-notification-sound"')
     expect(sidebarMenuSource.default).not.toContain('Desktop Notifications')
@@ -1486,7 +1488,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       }))
       const fakeStore = reactive({
         agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
-        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [{ name: 'app-1' }], hasSnapshot: true, loaded: true, loading: false, error: '' },
         models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
         modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
         agent: (name: string) => agents.find(a => a.metadata.name === name),
@@ -3001,5 +3003,178 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(unmountHandlers).toHaveLength(1)
     for (const fn of unmountHandlers) fn()
     expect(storeB.getStopCount()).toBe(1)
+  })
+
+  it('hides removed cloud and local project groups by default with search, multi-project, and active-URL escape hatches', async () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'codex', resourceVersion: '1', uid: 'u-codex' },
+          spec: {
+            displayName: 'Codex',
+            runtime: {
+              type: 'Harness',
+              harness: { edgeRef: { kind: 'LinuxServer', name: 'dev-server' }, harness: 'codex' },
+            },
+          },
+        },
+      ]
+      const edges = [
+        {
+          kind: 'LinuxServer',
+          metadata: { name: 'dev-server' },
+          spec: {
+            folders: [
+              { id: 'railgrid', displayName: 'Railgrid', path: '/repos/railgrid' },
+              { id: 'offline-repo', displayName: 'Offline Repo', path: '/repos/offline' },
+            ],
+          },
+          status: {
+            folders: [
+              { id: 'railgrid', path: '/repos/railgrid', ready: true, isGitRepo: true, currentBranch: 'main' },
+              { id: 'offline-repo', path: '/repos/offline', ready: false, reason: 'edge disconnected' },
+            ],
+          },
+        },
+      ]
+      const liveCloud = {
+        id: 't-live-cloud', title: 'Live cloud thread', settings: { project: 'live-app' },
+        eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:05:00Z', updatedAt: '2026-12-01T00:05:00Z',
+      }
+      const removedCloud = {
+        id: 't-old-cloud', title: 'Old stopwatch thread', settings: { project: 'stopwatch' },
+        eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:04:00Z', updatedAt: '2026-12-01T00:04:00Z',
+      }
+      const removedLocal = {
+        id: 't-old-local', title: 'Old local repo thread',
+        settings: { edgeWorkspace: { primaryFolderId: 'gone-repo', mode: 'worktree' } },
+        eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:03:00Z', updatedAt: '2026-12-01T00:03:00Z',
+      }
+      const unreadyLocal = {
+        id: 't-unready-local', title: 'Temporarily offline repo thread',
+        settings: { edgeWorkspace: { primaryFolderId: 'offline-repo', mode: 'worktree' } },
+        eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:02:30Z', updatedAt: '2026-12-01T00:02:30Z',
+      }
+      const multiProject = {
+        id: 't-multi', title: 'Shared across live and removed',
+        settings: { project: 'live-app', projects: ['live-app', 'todo-app'] },
+        eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:02:00Z', updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const ungrouped = {
+        id: 't-none', title: 'Loose chat',
+        eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:01:00Z', updatedAt: '2026-12-01T00:01:00Z',
+      }
+
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [{ name: 'live-app', displayName: 'Live App' }], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: edges, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: (name: string) => name === 'live-app' ? { name: 'live-app', displayName: 'Live App' } : undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-removed-filter',
+        ctx: { cluster: 'c-removed-filter', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [liveCloud, removedCloud, removedLocal, unreadyLocal, multiProject, ungrouped],
+        })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      }
+      const props = reactive<{
+        store: typeof fakeStore
+        api: typeof fakeApi
+        agent?: string
+        threadId?: string
+      }>({
+        store: fakeStore,
+        api: fakeApi,
+        agent: undefined,
+        threadId: undefined,
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        showRemovedProjects: { value: boolean }
+        hasActiveSidebarFilters: { value: boolean }
+        removedProjectGroupCount: { value: number }
+        searchQuery: { value: string }
+        filteredActive: { value: Array<{ session: { id: string } }> }
+        groupedActive: { value: Array<{ kind: string; label: string; removed?: boolean; items: Array<{ session: { id: string } }> }> }
+        updateSidebarPrefs: (patch: { groupBy: 'project' | 'agent' | 'visibility' | 'none' }) => void
+      }
+
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      // 1. Off by default: removed cloud + local groups and threads are hidden; count reports stopwatch + todo-app + gone-repo = 3.
+      // Declared-but-unready folder (offline-repo, ready: false) stays visible and is NOT counted as removed.
+      expect(setupState.showRemovedProjects.value).toBe(false)
+      expect(setupState.hasActiveSidebarFilters.value).toBe(false)
+      expect(setupState.removedProjectGroupCount.value).toBe(3)
+      expect(setupState.groupedActive.value.some(g => g.removed)).toBe(false)
+      expect(setupState.groupedActive.value.some(g => g.label === 'offline-repo' && !g.removed)).toBe(true)
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['t-live-cloud', 't-unready-local', 't-multi', 't-none'])
+
+      // 2. Multi-project thread (live-app + todo-app) stays visible under live-app while todo-app stays hidden.
+      const liveGroup = setupState.groupedActive.value.find(g => g.kind === 'project' && g.label === 'live-app')
+      expect(liveGroup?.items.map(i => i.session.id)).toEqual(['t-live-cloud', 't-multi'])
+      expect(setupState.groupedActive.value.some(g => g.label === 'todo-app')).toBe(false)
+
+      // Also hidden in agent mode.
+      setupState.updateSidebarPrefs({ groupBy: 'agent' })
+      expect(setupState.groupedActive.value.flatMap(g => g.items.map(i => i.session.id))).toEqual(['t-live-cloud', 't-unready-local', 't-multi', 't-none'])
+      setupState.updateSidebarPrefs({ groupBy: 'project' })
+
+      // 3. Search escape hatch reveals matching removed-project threads even when toggle is off.
+      setupState.searchQuery.value = 'stopwatch'
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['t-old-cloud'])
+      expect(setupState.groupedActive.value.map(g => [g.label, Boolean(g.removed)])).toEqual([['stopwatch', true]])
+      setupState.searchQuery.value = ''
+
+      // 4. Active URL escape hatch keeps the selected removed-project thread's group visible.
+      props.agent = 'codex'
+      props.threadId = 't-old-local'
+      await nextTick()
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['t-live-cloud', 't-old-local', 't-unready-local', 't-multi', 't-none'])
+      expect(setupState.groupedActive.value.filter(g => g.removed).map(g => g.label)).toEqual(['gone-repo'])
+      props.agent = undefined
+      props.threadId = undefined
+      await nextTick()
+
+      // 5. Toggling showRemovedProjects on reveals all removed groups and activates the filter bar flag.
+      setupState.showRemovedProjects.value = true
+      await nextTick()
+      expect(setupState.hasActiveSidebarFilters.value).toBe(true)
+      expect(setupState.groupedActive.value.filter(g => g.removed).map(g => g.label)).toEqual(['stopwatch', 'todo-app', 'gone-repo'])
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['t-live-cloud', 't-old-cloud', 't-old-local', 't-unready-local', 't-multi', 't-none'])
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+    }
   })
 })

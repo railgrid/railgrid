@@ -20,6 +20,8 @@ const props = withDefaults(defineProps<{
   anchorEl: HTMLElement | null
   prefs: ThreadSidebarPrefs
   archivedOnly: boolean
+  showRemovedProjects?: boolean
+  removedProjectCount?: number
   unreadOnly: boolean
   visibilityFilter: '' | 'private' | 'shared'
   agentFilter: string
@@ -29,6 +31,8 @@ const props = withDefaults(defineProps<{
   notificationSound?: boolean
   notificationSoundSupported?: boolean
 }>(), {
+  showRemovedProjects: false,
+  removedProjectCount: 0,
   notificationSound: false,
   notificationSoundSupported: true,
 })
@@ -38,6 +42,7 @@ const emit = defineEmits<{
   'update:groupBy': [value: ThreadGroupBy]
   'update:sortBy': [value: ThreadSortBy]
   'update:archivedOnly': [value: boolean]
+  'update:showRemovedProjects': [value: boolean]
   'update:unreadOnly': [value: boolean]
   'update:visibilityFilter': [value: '' | 'private' | 'shared']
   'update:agentFilter': [value: string]
@@ -156,7 +161,7 @@ function updatePanelPosition(): void {
   const MENU_WIDTH = 248
   const MARGIN = 10
   const GAP = 6
-  const ESTIMATED_HEIGHT = advancedOpen.value ? 340 : 216
+  const ESTIMATED_HEIGHT = advancedOpen.value ? 372 : 248
   const anchorRect = props.anchorEl.getBoundingClientRect()
   const railRect = props.anchorEl.closest('aside')?.getBoundingClientRect()
   const fitsBesideRail = Boolean(railRect && railRect.width > 0 && railRect.right + GAP + MENU_WIDTH + MARGIN <= window.innerWidth)
@@ -558,6 +563,22 @@ onBeforeUnmount(() => {
         >
           <span class="agents-thread-menu__label">Archived Only</span>
           <span class="agents-sidebar-menu__switch" :class="{ 'is-on': archivedOnly }" aria-hidden="true">
+            <span class="agents-sidebar-menu__switch-thumb" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="agents-thread-menu__item"
+          role="menuitemcheckbox"
+          :aria-checked="showRemovedProjects ? 'true' : 'false'"
+          data-testid="threads-sidebar-removed-projects"
+          @mouseenter="activeSubmenu = ''"
+          @click="emit('update:showRemovedProjects', !showRemovedProjects)"
+        >
+          <span class="agents-thread-menu__label">Removed Projects</span>
+          <span v-if="removedProjectCount > 0" class="agents-sidebar-menu__count">{{ removedProjectCount }}</span>
+          <span class="agents-sidebar-menu__switch" :class="{ 'is-on': showRemovedProjects }" aria-hidden="true">
             <span class="agents-sidebar-menu__switch-thumb" />
           </span>
         </button>

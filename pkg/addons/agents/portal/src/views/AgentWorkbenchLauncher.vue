@@ -5,6 +5,7 @@ import AIWorkbenchLauncher from '@portal/agentkit/AIWorkbenchLauncher.vue'
 import type { AIWorkbenchLauncherItemView } from '@portal/agentkit/ai'
 import {
   AGENT_WORKBENCH_ORDER,
+  EDGE_WORKSPACE_WORKBENCH_ORDER,
   PROJECT_WORKBENCH_ORDER,
   agentWorkbenchIcons,
   canonicalAgentWorkbenchTab,
@@ -38,6 +39,8 @@ const props = defineProps<{
   tabs: readonly AgentWorkbenchTabDescriptor[]
   active?: boolean
   projectName?: string
+  hasEdgeWorkspace?: boolean
+  localProjectName?: string
   agentName?: string
   canCreateSideQuestion?: boolean
   sideQuestions?: readonly SideQuestionLauncherSummary[]
@@ -67,7 +70,7 @@ watch(() => props.active, active => {
 }, { immediate: true })
 
 const existingTabs = computed<AIWorkbenchLauncherItemView[]>(() => props.tabs
-  .filter(tab => tab.kind !== 'launcher' && (props.projectName || !tab.projectOnly) && matchesQuery(tab))
+  .filter(tab => tab.kind !== 'launcher' && (props.projectName || !tab.projectOnly || (props.hasEdgeWorkspace && tab.kind === 'code')) && matchesQuery(tab))
   .map(tab => launcherItem(tab)))
 
 const suggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => {
@@ -91,8 +94,15 @@ const suggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => {
       const tab = canonicalAgentWorkbenchTab(kind)
       if (matchesQuery(tab)) out.push(launcherItem(tab, group))
     }
+  } else if (props.hasEdgeWorkspace) {
+    const group = `Local Project (${props.localProjectName || 'Workspace'})`
+    for (const kind of EDGE_WORKSPACE_WORKBENCH_ORDER) {
+      if (props.tabs.some(tab => tab.kind === kind)) continue
+      const tab = canonicalAgentWorkbenchTab(kind)
+      if (matchesQuery(tab)) out.push(launcherItem(tab, group))
+    }
   }
-  const agentGroup = props.projectName ? `Agent (${props.agentName || 'Assistant'})` : undefined
+  const agentGroup = props.projectName || props.hasEdgeWorkspace ? `Agent (${props.agentName || 'Assistant'})` : undefined
   for (const kind of AGENT_WORKBENCH_ORDER) {
     if (props.tabs.some(tab => tab.kind === kind)) continue
     const tab = canonicalAgentWorkbenchTab(kind)

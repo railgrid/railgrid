@@ -31,7 +31,8 @@ import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } fr
 import { assistantComposerPlainContent, MAX_AGENTKIT_COMPOSER_PARTS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
 import { welcomeFirstName as extractWelcomeFirstName } from '@portal/agentkit/welcome'
 import type { AgentWorkbenchSideQuestion } from '../agent-workbench'
-import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
+import { detectAIModelBrand, harnessLabelForName, providerTypeForHarness } from '@portal/agentkit/modelBrand'
+import { loadAgentModelPreference, saveAgentModelPreference } from '@portal/agentkit/modelPreference'
 import {
   effectiveEffortForModel,
   isUnsupportedReasoningEffort,
@@ -40,7 +41,7 @@ import {
   reasoningOptionsForModel,
 } from '@portal/agentkit/modelReasoning'
 import { pageContextEnvelope } from '@portal/addons/pageContext'
-import { projectStatusTag, type ProjectSummary } from '../projectsApi'
+import { createProject, projectStatusTag, type ProjectSummary } from '../projectsApi'
 import {
   extractProjectFromPageContext,
   extractProjectFromToolItem,
@@ -67,7 +68,7 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
-import { edgeHarnessModelsForAgent, isHarnessProviderType, modelUnreadyMessage } from '../agent-config'
+import { edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, isHarnessProviderType, localProjectCatalogForEdges, modelUnreadyMessage, type WorkspaceLocalProject } from '../agent-config'
 import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
@@ -85,6 +86,9 @@ import AgentRichComposer from '../components/AgentRichComposer.vue'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
 import AgentBlockedState from '../components/AgentBlockedState.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
+import EdgeWorkspaceTray from '@portal/agentkit/EdgeWorkspaceTray.vue'
+import type { EdgeWorkspaceClient } from '@portal/agentkit/edgeWorkspace'
+import { loadEdgeWorkspaceDefault, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields } from '../edgeWorkspaceStorage'
 import ProviderUsageHint from '../components/ProviderUsageHint.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
@@ -94,7 +98,7 @@ import { buildThreadHref, isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
-import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type InputCapabilities, type QuestionReply, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type EdgeWorkspaceSetting, type InputCapabilities, type QuestionReply, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
 import { useAgentDOMID, useAgentsRuntime, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
@@ -109,8 +113,10 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 // pageSkillTags are the skill tags that page wants, sent as the turn's
 // data.skillTags.
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>(), {
+  allowHostedProjectSwitch: true,
+})
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -226,7 +232,13 @@ const followStatus = ref<FollowStatus>('closed')
 const loadError = ref('')
 const messagesHasSnapshot = ref(false)
 const optimistic = ref<OptimisticMessage[]>([])
-type PendingHandoff = { text: string; skills: string[]; contentParts?: AgentKitComposerPart[] }
+type PendingHandoff = {
+  text: string
+  skills: string[]
+  contentParts?: AgentKitComposerPart[]
+  project?: string
+  edgeWorkspace?: EdgeWorkspaceSetting
+}
 const pendingHandoff = ref<PendingHandoff | null>(null)
 const handoffOptimistic = ref<OptimisticMessage | null>(null)
 const handoffSending = ref(false)
@@ -884,7 +896,7 @@ watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id 
 // ---- the route ----------------------------------------------------------------
 
 let firstSelection = true
-watch(() => props.threadId, id => {
+watch(() => props.threadId, (id, prev) => {
   const next = id || ''
   if (next === sessionID.value && (chat.value || !next)) {
     if (next && chat.value?.sessionID === next) {
@@ -893,7 +905,11 @@ watch(() => props.threadId, id => {
     }
     return
   }
+  const returningToNewDraft = Boolean(prev) && !next
   sessionID.value = next
+  if (returningToNewDraft && !pendingHandoff.value && !props.sideQuestion) {
+    loadDraftModelPreference()
+  }
   openSession(next)
 }, { immediate: true })
 
@@ -930,8 +946,7 @@ function createConversation(): void {
   pendingAutoSendWaitsSkills.value = false
   pendingHandoff.value = null
   handoffOptimistic.value = null
-  draftModel.value = ''
-  draftReasoningEffortByModel.value = {}
+  loadDraftModelPreference()
   modelSaveError.value = ''
   lastModelSaveAction.value = null
   draftVisibilityCustomized.value = false
@@ -1257,6 +1272,7 @@ const modelSlice = computed(() => { revision.value; return props.store.models })
 const modelProviderSlice = computed(() => { revision.value; return props.store.modelProviders })
 const draftModel = ref('')
 const draftReasoningEffortByModel = ref<Record<string, string>>({})
+let draftModelCustomized = false
 const modelSaving = ref(false)
 const modelSaveError = ref('')
 const lastModelSaveAction = ref<(() => Promise<void>) | null>(null)
@@ -1267,22 +1283,15 @@ const effectiveActiveSession = computed(() => {
   return chatSession ?? activeSession.value
 })
 const agentDefaultModelName = computed(() => {
-  if (harnessBacked.value) return agent.value?.spec.runtime.harness?.modelRef?.name?.trim() || ''
+  if (harnessBacked.value) return agent.value?.spec.runtime.harness?.defaultModel?.trim() || ''
   return agent.value?.spec.runtime.model?.modelRef?.name?.trim() || ''
 })
 const agentModelNames = computed<string[]>(() => {
+  if (harnessBacked.value) return []
   const names: string[] = []
   const add = (raw?: string) => {
     const clean = (raw ?? '').trim()
     if (clean && !names.includes(clean)) names.push(clean)
-  }
-  if (harnessBacked.value) {
-    const h = agent.value?.spec.runtime.harness
-    if (!h) return []
-    add(h.modelRef?.name)
-    add(h.background?.name)
-    for (const m of h.models ?? []) add(m.name)
-    return names
   }
   const m = agent.value?.spec.runtime.model
   if (!m) return []
@@ -1296,27 +1305,67 @@ const sessionEffortMap = computed(() =>
     ? normalizeReasoningEffortMap(effectiveActiveSession.value?.settings?.reasoningEffortByModel)
     : draftReasoningEffortByModel.value,
 )
-const harnessEdgeCatalog = computed(() => (harnessBacked.value ? edgeHarnessModelsForAgent(props.store, agent.value) : []))
-const menuModels = computed<AIModelMenuChoice[]>(() =>
-  agentModelNames.value.flatMap(id => {
+const harnessEdgeCatalog = computed(() => {
+  revision.value
+  return harnessBacked.value ? edgeHarnessModelsForAgent(props.store, agent.value) : []
+})
+const menuModels = computed<AIModelMenuChoice[]>(() => {
+  if (harnessBacked.value) {
+    const h = agent.value?.spec.runtime.harness
+    const providerType = providerTypeForHarness(h?.harness)
+    const defaultName = agentDefaultModelName.value || harnessEdgeCatalog.value[0]?.id || ''
+    const choices: AIModelMenuChoice[] = harnessEdgeCatalog.value.map(edgeEntry => {
+      const effortOptions = (edgeEntry.reasoningEfforts ?? []).map(value => ({ value, label: reasoningEffortLabel(value) }))
+      const effort = effectiveEffortForModel(sessionEffortMap.value, edgeEntry.id)
+      const baseline = edgeEntry.defaultReasoningEffort || ''
+      return {
+        id: edgeEntry.id,
+        name: edgeEntry.displayName?.trim() || edgeEntry.id,
+        model: edgeEntry.id,
+        brand: detectAIModelBrand({ providerType, modelID: edgeEntry.id, modelName: edgeEntry.id }),
+        default: edgeEntry.id === defaultName,
+        defaultEffortLabel: baseline ? reasoningEffortLabel(baseline) : '',
+        effort,
+        effortOptions,
+        resetRequired: isUnsupportedReasoningEffort(effort, effortOptions),
+      }
+    })
+    const fallbackIDs = (
+      !sessionID.value && harnessEdgeCatalog.value.length === 0
+        ? [agentDefaultModelName.value, draftModel.value.trim()]
+        : [agentDefaultModelName.value, sessionID.value ? (effectiveActiveSession.value?.model ?? '').trim() : '']
+    ).filter(Boolean)
+    for (const id of fallbackIDs) {
+      if (choices.some(c => c.id === id)) continue
+      const effortOptions = reasoningOptionsForModel({ providerType, modelID: id })
+      const effort = effectiveEffortForModel(sessionEffortMap.value, id)
+      choices.push({
+        id,
+        name: id,
+        model: id,
+        brand: detectAIModelBrand({ providerType, modelID: id, modelName: id }),
+        default: id === defaultName,
+        defaultEffortLabel: '',
+        effort,
+        effortOptions,
+        resetRequired: isUnsupportedReasoningEffort(effort, effortOptions),
+      })
+    }
+    return choices
+  }
+  return agentModelNames.value.flatMap(id => {
     const modelCR = modelSlice.value.data.find(m => m.metadata.name === id)
     if (id === 'default' && !modelCR) return []
     const providerName = modelCR?.spec.providerRef?.name
     const provider = providerName ? modelProviderSlice.value.data.find(p => p.metadata.name === providerName) : undefined
     const modelID = modelCR?.spec.model || id
-    const edgeEntry = harnessBacked.value ? harnessEdgeCatalog.value.find(entry => entry.id === modelID) : undefined
-    const effortOptions = edgeEntry
-      ? (edgeEntry.reasoningEfforts ?? []).map(value => ({ value, label: reasoningEffortLabel(value) }))
-      : provider?.spec.type === 'claude-code'
-        ? []
-        : reasoningOptionsForModel({ providerType: provider?.spec.type, modelID })
+    const effortOptions = reasoningOptionsForModel({ providerType: provider?.spec.type, modelID })
     const effort = effectiveEffortForModel(sessionEffortMap.value, id)
-    const baseline = modelCR?.spec.reasoningEffort?.trim()
-      || (harnessBacked.value ? edgeEntry?.defaultReasoningEffort || '' : '')
+    const baseline = modelCR?.spec.reasoningEffort?.trim() || ''
     const unreadyMessage = modelUnreadyMessage(modelCR)
     return [{
       id,
-      name: modelCR?.spec.displayName?.trim() || edgeEntry?.displayName?.trim() || id,
+      name: modelCR?.spec.displayName?.trim() || id,
       model: modelID,
       brand: detectAIModelBrand({ providerType: provider?.spec.type, modelID, modelName: id }),
       default: id === agentDefaultModelName.value,
@@ -1326,8 +1375,8 @@ const menuModels = computed<AIModelMenuChoice[]>(() =>
       resetRequired: isUnsupportedReasoningEffort(effort, effortOptions),
       ...(unreadyMessage !== undefined ? { ready: false, statusMessage: unreadyMessage } : {}),
     }]
-  }),
-)
+  })
+})
 const showModelReasoningPicker = computed(() => menuModels.value.length > 0)
 const showUnifiedModelMenu = computed(() => showModelReasoningPicker.value || Boolean(props.agentChoices?.length))
 const hasComposerActions = computed(() => Boolean(slots['composer-actions']) || showUnifiedModelMenu.value)
@@ -1335,13 +1384,40 @@ const selectedModelID = computed(() => {
   const chosen = sessionID.value
     ? (effectiveActiveSession.value?.model ?? '').trim()
     : draftModel.value.trim()
-  if (chosen && agentModelNames.value.includes(chosen)) return chosen
-  return agentDefaultModelName.value || agentModelNames.value[0] || ''
+  if (chosen && (harnessBacked.value || agentModelNames.value.includes(chosen))) {
+    if (menuModels.value.some(m => m.id === chosen)) return chosen
+  }
+  return agentDefaultModelName.value || menuModels.value[0]?.id || ''
 })
 const harnessDisplayLabel = computed(() => {
   if (!harnessBacked.value) return ''
-  return agent.value?.spec.runtime.harness?.modelRef?.name?.trim() || 'Harness'
+  return harnessLabelForName(agent.value?.spec.runtime.harness?.harness) || 'Harness'
 })
+
+const preferenceUserKey = computed(() => user.value?.id || user.value?.email || '')
+const effectiveDefaultModelName = computed(() =>
+  agentDefaultModelName.value || (harnessBacked.value ? harnessEdgeCatalog.value[0]?.id || '' : ''),
+)
+
+function persistModelPreference(modelID: string, effortMap: Record<string, string>): void {
+  saveAgentModelPreference(props.api.cluster, props.name, {
+    model: modelID === effectiveDefaultModelName.value ? '' : modelID,
+    reasoningEffortByModel: effortMap,
+  }, undefined, preferenceUserKey.value)
+}
+
+function loadDraftModelPreference(): void {
+  const pref = loadAgentModelPreference(props.api.cluster, props.name, undefined, preferenceUserKey.value)
+  draftModel.value = pref.model ?? ''
+  draftReasoningEffortByModel.value = pref.reasoningEffortByModel ?? {}
+  draftModelCustomized = false
+}
+
+function isAllowedSessionModel(clean: string): boolean {
+  if (!clean) return false
+  if (harnessBacked.value) return menuModels.value.some(m => m.id === clean)
+  return agentModelNames.value.includes(clean)
+}
 
 function applyUpdatedSessionRecord(updated: Session): void {
   if (updated.title?.trim()) clearPendingTitle(updated.id)
@@ -1355,16 +1431,19 @@ function applyUpdatedSessionRecord(updated: Session): void {
 
 async function selectSessionModel(modelID: string): Promise<void> {
   const clean = modelID.trim()
-  if (!clean || !agentModelNames.value.includes(clean)) return
+  if (!isAllowedSessionModel(clean)) return
   modelSaveError.value = ''
   if (!sessionID.value) {
-    draftModel.value = clean === agentDefaultModelName.value ? '' : clean
+    draftModel.value = clean === effectiveDefaultModelName.value ? '' : clean
+    draftModelCustomized = true
+    persistModelPreference(clean, sessionEffortMap.value)
     lastModelSaveAction.value = null
     return
   }
   const targetSessionID = sessionID.value
   const targetAgent = props.name
   const authority = captureAuthority()
+  const effortSnapshot = sessionEffortMap.value
   lastModelSaveAction.value = () => selectSessionModel(clean)
   modelSaving.value = true
   try {
@@ -1373,6 +1452,7 @@ async function selectSessionModel(modelID: string): Promise<void> {
       model: clean,
     })
     if (!authorityIsCurrent(authority) || props.name !== targetAgent || sessionID.value !== targetSessionID) return
+    persistModelPreference(clean, effortSnapshot)
     applyUpdatedSessionRecord(updated)
     lastModelSaveAction.value = null
   } catch (error) {
@@ -1385,7 +1465,7 @@ async function selectSessionModel(modelID: string): Promise<void> {
 
 async function selectModelAndEffort(detail: { modelID: string; effort: string }): Promise<void> {
   const cleanModel = detail.modelID.trim()
-  if (!cleanModel || !agentModelNames.value.includes(cleanModel)) return
+  if (!isAllowedSessionModel(cleanModel)) return
   const cleanEffort = detail.effort.trim()
   modelSaveError.value = ''
   const nextEffortMap = { ...sessionEffortMap.value }
@@ -1393,8 +1473,10 @@ async function selectModelAndEffort(detail: { modelID: string; effort: string })
   else delete nextEffortMap[cleanModel]
   const normalizedEfforts = normalizeReasoningEffortMap(nextEffortMap)
   if (!sessionID.value) {
-    draftModel.value = cleanModel === agentDefaultModelName.value ? '' : cleanModel
+    draftModel.value = cleanModel === effectiveDefaultModelName.value ? '' : cleanModel
     draftReasoningEffortByModel.value = normalizedEfforts
+    draftModelCustomized = true
+    persistModelPreference(cleanModel, normalizedEfforts)
     lastModelSaveAction.value = null
     return
   }
@@ -1413,6 +1495,7 @@ async function selectModelAndEffort(detail: { modelID: string; effort: string })
       settings: nextSettings,
     })
     if (!authorityIsCurrent(authority) || props.name !== targetAgent || sessionID.value !== targetSessionID) return
+    persistModelPreference(cleanModel, normalizedEfforts)
     applyUpdatedSessionRecord(updated)
     lastModelSaveAction.value = null
   } catch (error) {
@@ -1438,6 +1521,7 @@ const readiness = computed<AgentReadiness>(() => props.readiness ?? agentReadine
 const agentReady = computed(() => readiness.value.ready)
 const setupSteps = computed(() => agentSetupSteps(agent.value))
 const modelsHref = computed(() => aiPageHref(props.api.ctx, 'models'))
+
 const blockedRecovery = computed<BlockedAgentRecovery | null>(() => {
   revision.value
   return classifyBlockedAgent({
@@ -1903,10 +1987,7 @@ const draftQuotes = computed(() => contentParts.value.filter(part => part.type =
 const composerHasContent = computed(() => Boolean(draft.value.trim()) || draftAttachments.value.length > 0 || draftSkills.value.length > 0 || draftQuotes.value.length > 0)
 const harnessProviderType = computed(() => {
   if (!harnessBacked.value) return ''
-  const modelID = selectedModelID.value || agentDefaultModelName.value
-  const modelCR = modelID ? modelSlice.value.data.find(m => m.metadata.name === modelID) : undefined
-  const providerName = modelCR?.spec.providerRef?.name
-  return providerName ? (modelProviderSlice.value.data.find(p => p.metadata.name === providerName)?.spec.type ?? '') : ''
+  return providerTypeForHarness(agent.value?.spec.runtime.harness?.harness) ?? ''
 })
 const steerSupported = computed(() => {
   if (!harnessBacked.value) return true
@@ -1949,6 +2030,81 @@ function handleSideQuestionSelection(quoteText: string): void {
   const clean = quoteText.trim()
   if (!clean || !props.allowBtw || props.sideQuestion || !sessionID.value) return
   emit('side-question-quote', clean)
+}
+
+// ---- local edge folder workspaces ----------------------------------------------
+const edgeFolderCatalog = computed(() => {
+  revision.value
+  return harnessBacked.value ? edgeFolderCatalogForAgent(props.store, agent.value) : null
+})
+const pendingEdgeWorkspace = ref<EdgeWorkspaceSetting | null>(null)
+const edgeWorkspaceInitializedKey = ref('')
+const workspaceLocalProjects = computed(() => {
+  revision.value
+  return localProjectCatalogForEdges(props.store.edges?.data ?? [])
+})
+const edgeWorkspaceClient = computed<EdgeWorkspaceClient>(() => ({
+  listWorktrees: (agentName, primaryFolderId, additionalFolderIds) =>
+    props.api.listAgentEdgeWorktrees(agentName, primaryFolderId, additionalFolderIds),
+  listBranches: (agentName, folderId) =>
+    props.api.listAgentEdgeBranches(agentName, folderId),
+  browseFolders: (agentName, dirPath) =>
+    props.api.browseAgentEdgeFolders(agentName, dirPath),
+  updateLocalProjects: (edgeKind, edgeName, mutate) =>
+    props.api.updateEdgeLocalProjects(edgeKind, edgeName, spec =>
+      mutate({ folders: spec.folders ?? [], folderSets: spec.folderSets ?? [] }),
+    ),
+  refreshEdges: () => props.store.refresh('edges'),
+  createHostedProject: async (displayName: string) => {
+    const view = await createProject(props.api.ctx, { displayName })
+    return { name: view.name, displayName: view.displayName || displayName }
+  },
+  refreshProjects: () => props.store.refresh('projects'),
+}))
+const projectsAvailable = computed(() => {
+  revision.value
+  return props.store.projectsAvailable
+})
+const showEdgeWorkspaceTray = computed(() => Boolean(
+  !sessionID.value && !props.sideQuestion && (
+    (harnessBacked.value && edgeFolderCatalog.value)
+    || (projectsAvailable.value && props.allowHostedProjectSwitch)
+    || (props.projects?.length ?? 0) > 0
+    || (props.canSwitchAgent && workspaceLocalProjects.value.length > 0)
+  ),
+))
+let lastAppliedEdgePreset: EdgeWorkspaceSetting | null = null
+watch([() => props.pendingEdgeWorkspacePreset, () => sessionID.value], ([preset, sessID]) => {
+  if (sessID || !preset || preset === lastAppliedEdgePreset) return
+  lastAppliedEdgePreset = preset
+  pendingEdgeWorkspace.value = preset
+  const cat = edgeFolderCatalog.value
+  if (cat) {
+    edgeWorkspaceInitializedKey.value = `${props.api.ctx.cluster}:${cat.edgeKind}:${cat.edgeName}:${props.name}`
+  }
+  emit('edge-workspace-preset-consumed')
+}, { immediate: true })
+watch([() => props.name, () => sessionID.value, harnessBacked, edgeFolderCatalog], ([agentName, sessID, isHarness, cat]) => {
+  if (isHarness && props.store.edges && !props.store.edges.loaded && !props.store.edges.loading) {
+    void props.store.ensure?.(['edges'])
+  }
+  if (sessID || props.sideQuestion) return
+  if (!cat || props.pendingEdgeWorkspacePreset || lastAppliedEdgePreset) return
+  const key = `${props.api.ctx.cluster}:${cat.edgeKind}:${cat.edgeName}:${agentName}`
+  if (edgeWorkspaceInitializedKey.value === key) return
+  edgeWorkspaceInitializedKey.value = key
+  pendingEdgeWorkspace.value = loadEdgeWorkspaceDefault(props.api.ctx.cluster, cat)
+}, { immediate: true })
+watch(() => props.name, () => {
+  lastAppliedEdgePreset = null
+})
+function updatePendingEdgeWorkspace(next: EdgeWorkspaceSetting | null): void {
+  pendingEdgeWorkspace.value = next
+  emit('edge-workspace-preset-consumed')
+  const cat = edgeFolderCatalog.value
+  if (cat) {
+    saveEdgeWorkspaceDefault(props.api.ctx.cluster, cat.edgeName, next, cat.edgeKind)
+  }
 }
 
 async function submitMessage(handoff?: PendingHandoff): Promise<void> {
@@ -2024,8 +2180,18 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
   try {
     if (!session) {
       const initialSettings: Record<string, unknown> = {}
-      if (props.pendingProject) initialSettings.project = props.pendingProject
+      const effectivePendingProject = handoff?.project || props.pendingProject || ''
+      if (effectivePendingProject) initialSettings.project = effectivePendingProject
       if (props.pendingFolder) initialSettings.folder = props.pendingFolder
+      let submittedEdgeWorkspace: EdgeWorkspaceSetting | undefined
+      if (!props.sideQuestion && !effectivePendingProject) {
+        const chosenEdgeWorkspace = handoff?.edgeWorkspace
+          ?? (harnessBacked.value && edgeFolderCatalog.value ? pendingEdgeWorkspace.value : null)
+        if (chosenEdgeWorkspace) {
+          submittedEdgeWorkspace = chosenEdgeWorkspace
+          initialSettings.edgeWorkspace = submittedEdgeWorkspace
+        }
+      }
       if (props.sideQuestion) {
         initialSettings.kind = 'side-question'
         initialSettings.parentSessionId = props.sideQuestion.parentSessionId
@@ -2034,7 +2200,10 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       const draftEfforts = normalizeReasoningEffortMap(draftReasoningEffortByModel.value)
       if (Object.keys(draftEfforts).length) initialSettings.reasoningEffortByModel = draftEfforts
       const chosenModel = draftModel.value.trim()
-      const initialModel = chosenModel && agentModelNames.value.includes(chosenModel) ? chosenModel : ''
+      let initialModel = chosenModel && isAllowedSessionModel(chosenModel) ? chosenModel : ''
+      if (!initialModel && harnessBacked.value && !agentDefaultModelName.value && effectiveDefaultModelName.value && draftEfforts[effectiveDefaultModelName.value]) {
+        initialModel = effectiveDefaultModelName.value
+      }
       const chosenVisibility: 'private' | 'shared' = props.sideQuestion
         ? (props.sideQuestionVisibility ?? 'private')
         : draftVisibility.value
@@ -2055,8 +2224,9 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       // The draft's id is spent: the next new chat mints its own.
       if (pendingSessionID.value === scope || pendingSessionID.value === created.id) pendingSessionID.value = newSessionID()
       if (!authorityIsCurrent(authority)) return
-      draftModel.value = ''
-      draftReasoningEffortByModel.value = {}
+      if (submittedEdgeWorkspace && pendingEdgeWorkspace.value === submittedEdgeWorkspace) {
+        pendingEdgeWorkspace.value = stripTransientWorkspaceFields(submittedEdgeWorkspace)
+      }
       draftVisibilityCustomized.value = false
       session = created.id
       newlyCreatedSession = true
@@ -2066,9 +2236,9 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       } else if (previewTitle) {
         pendingTitles.value = { ...pendingTitles.value, [session]: previewTitle }
       }
-      if (props.pendingProject) {
-        setSessionProjectCache(authority.api.cluster, name, session, props.pendingProject)
-        emitSessionProjects(session, [props.pendingProject])
+      if (effectivePendingProject) {
+        setSessionProjectCache(authority.api.cluster, name, session, effectivePendingProject)
+        emitSessionProjects(session, [effectivePendingProject])
       }
       if (props.pendingFolder) {
         setSessionFolderCache(authority.api.cluster, name, session, props.pendingFolder)
@@ -2078,10 +2248,11 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
         id: session,
         title: created.title?.trim() || previewTitle,
         agent: name,
-        project: props.pendingProject || '',
+        project: effectivePendingProject,
         folder: props.pendingFolder || '',
         visibility: created.visibility ?? chosenVisibility,
         createdBy: created.createdBy,
+        ...(submittedEdgeWorkspace ? { edgeWorkspace: submittedEdgeWorkspace } : {}),
       })
       // Follow the new session before the turn starts, so nothing is missed.
       // Preserve any follow-up text typed while createSessionForDraft was in flight.
@@ -2098,7 +2269,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       ?? (chat.value?.session?.id === session ? chat.value.session : { id: session })
     const boundProjectForContext = props.activeProject?.trim()
       || resolveSessionProject(authority.api.cluster, name, existingSession)
-      || (newlyCreatedSession ? props.pendingProject || '' : '')
+      || (newlyCreatedSession ? (handoff?.project || props.pendingProject || '') : '')
     if (boundProjectForContext && !props.pageContext) {
       turnContent += pageContextEnvelope({
         workspace: authority.api.cluster,
@@ -2467,13 +2638,18 @@ watch(
 
 // ---- lifecycle -----------------------------------------------------------------------------
 
+let loadedModelPrefScope = ''
 watch([() => props.api, () => props.name], () => {
+  const nextPrefScope = `${props.api.cluster}:${preferenceUserKey.value}:${props.name}`
+  const prefScopeChanged = nextPrefScope !== loadedModelPrefScope
   sessions.value = []
   sessionsHasSnapshot.value = false
   pendingTitles.value = {}
   firstSelection = true
-  draftModel.value = ''
-  draftReasoningEffortByModel.value = {}
+  if (prefScopeChanged) {
+    loadedModelPrefScope = nextPrefScope
+    if (!props.sideQuestion && !pendingHandoff.value) loadDraftModelPreference()
+  }
   modelSaveError.value = ''
   lastModelSaveAction.value = null
   modelSwitchSerial += 1
@@ -2485,6 +2661,21 @@ watch([() => props.api, () => props.name], () => {
   void props.store.ensure?.(['models', 'modelProviders'])
   void loadSessions()
 }, { immediate: true })
+
+watch(preferenceUserKey, nextUser => {
+  const nextPrefScope = `${props.api.cluster}:${nextUser}:${props.name}`
+  if (nextPrefScope === loadedModelPrefScope) return
+  loadedModelPrefScope = nextPrefScope
+  if (!sessionID.value && !props.sideQuestion && !pendingHandoff.value && !draftModelCustomized) {
+    loadDraftModelPreference()
+  }
+})
+
+watch(sessionID, (current, previous) => {
+  if (!current && previous && !props.sideQuestion && !pendingHandoff.value) {
+    loadDraftModelPreference()
+  }
+})
 
 watch([agentReady, () => blockedRecovery.value?.kind], ([ready]) => {
   if (ready || modelSwitchError.value) modelSwitchError.value = ''
@@ -2507,6 +2698,8 @@ let handoffPayload: {
   contentParts?: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>
   model?: string
   reasoningEffortByModel?: Record<string, string>
+  project?: string
+  edgeWorkspace?: EdgeWorkspaceSetting
 } | undefined = rawHandoffPayload
   ? {
       text: rawHandoffPayload.text ?? '',
@@ -2514,6 +2707,8 @@ let handoffPayload: {
       ...(rawHandoffPayload.contentParts?.length ? { contentParts: rawHandoffPayload.contentParts } : {}),
       ...(rawHandoffPayload.model ? { model: rawHandoffPayload.model } : {}),
       ...(rawHandoffPayload.reasoningEffortByModel ? { reasoningEffortByModel: rawHandoffPayload.reasoningEffortByModel } : {}),
+      ...(rawHandoffPayload.project ? { project: rawHandoffPayload.project } : {}),
+      ...(rawHandoffPayload.edgeWorkspace ? { edgeWorkspace: rawHandoffPayload.edgeWorkspace } : {}),
     }
   : (() => {
     const legacy = props.threadId || props.sideQuestion
@@ -2527,10 +2722,10 @@ const pendingPrimedFocus = ref(false)
 if (props.sideQuestion && !props.threadId) {
   firstSelection = false
   sessionID.value = ''
-  if (props.sideQuestion.initialModel) draftModel.value = props.sideQuestion.initialModel
-  if (props.sideQuestion.initialReasoningEffortByModel) {
-    draftReasoningEffortByModel.value = normalizeReasoningEffortMap(props.sideQuestion.initialReasoningEffortByModel)
-  }
+  draftModel.value = props.sideQuestion.initialModel ?? ''
+  draftReasoningEffortByModel.value = props.sideQuestion.initialReasoningEffortByModel
+    ? normalizeReasoningEffortMap(props.sideQuestion.initialReasoningEffortByModel)
+    : {}
   const initialPrompt = (props.sideQuestion.initialPrompt ?? '').trim()
   if (initialPrompt) {
     pendingHandoff.value = { text: initialPrompt, skills: [] }
@@ -2551,9 +2746,25 @@ if (props.sideQuestion && !props.threadId) {
 if (handoffPayload) {
   firstSelection = false
   sessionID.value = ''
-  if (handoffPayload.model) draftModel.value = handoffPayload.model
-  if (handoffPayload.reasoningEffortByModel) {
-    draftReasoningEffortByModel.value = normalizeReasoningEffortMap(handoffPayload.reasoningEffortByModel)
+  if (rawHandoffPayload) {
+    draftModel.value = handoffPayload.model ?? ''
+    draftReasoningEffortByModel.value = handoffPayload.reasoningEffortByModel
+      ? normalizeReasoningEffortMap(handoffPayload.reasoningEffortByModel)
+      : {}
+    draftModelCustomized = true
+  } else {
+    if (handoffPayload.model) draftModel.value = handoffPayload.model
+    if (handoffPayload.reasoningEffortByModel) {
+      draftReasoningEffortByModel.value = normalizeReasoningEffortMap(handoffPayload.reasoningEffortByModel)
+    }
+  }
+  const handedProject = handoffPayload.project?.trim() || ''
+  const handedEdgeWorkspace = !handedProject ? handoffPayload.edgeWorkspace : undefined
+  if (handedProject) {
+    emit('select-pending-project', handedProject)
+  } else if (handedEdgeWorkspace) {
+    pendingEdgeWorkspace.value = handedEdgeWorkspace
+    lastAppliedEdgePreset = handedEdgeWorkspace
   }
   const handedParts: AgentKitComposerPart[] = handoffPayload.contentParts?.length
     ? handoffPayload.contentParts
@@ -2573,6 +2784,8 @@ if (handoffPayload) {
       text: handoffPayload.text,
       skills: handedSkills,
       contentParts: handedParts,
+      ...(handedProject ? { project: handedProject } : {}),
+      ...(handedEdgeWorkspace ? { edgeWorkspace: handedEdgeWorkspace } : {}),
     }
     handoffOptimistic.value = {
       id: 'u-handoff-pending',
@@ -2696,9 +2909,12 @@ defineExpose({
 // The provider behind the model this thread talks to, and how much of its
 // allowance is left. Asked once when the thread opens and when the provider
 // changes, never while typing; whatever goes wrong, the chat shows nothing.
-const activeProviderName = computed(() =>
-  modelSlice.value.data.find(m => m.metadata.name === selectedModelID.value)?.spec.providerRef?.name?.trim() ?? '',
-)
+const activeProviderName = computed(() => {
+  if (harnessBacked.value) {
+    return agent.value?.spec.runtime.harness?.providerRef?.name?.trim() ?? ''
+  }
+  return modelSlice.value.data.find(m => m.metadata.name === selectedModelID.value)?.spec.providerRef?.name?.trim() ?? ''
+})
 const providerUsage = shallowRef<{ provider: string; usage: ProviderUsage } | null>(null)
 let providerUsageRequest = 0
 watch([() => props.name, sessionID, activeProviderName], async ([, , provider]) => {
@@ -3183,6 +3399,24 @@ onBeforeUnmount(() => {
                 :class="{ 'k-ai-composer--adaptive': !hasComposerActions }"
                 :disabled="!sessionInputReady || !agentReady"
               >
+                <template v-if="showEdgeWorkspaceTray" #tray>
+                  <EdgeWorkspaceTray
+                    :client="edgeWorkspaceClient"
+                    :agent-name="name"
+                    :catalog="edgeFolderCatalog"
+                    :hosted-projects="projects"
+                    :selected-hosted-project="pendingProject || ''"
+                    :allow-hosted-project-switch="allowHostedProjectSwitch"
+                    :can-create-hosted-project="projectsAvailable && allowHostedProjectSwitch"
+                    :all-local-projects="workspaceLocalProjects"
+                    :can-switch-agent="canSwitchAgent"
+                    :model-value="pendingEdgeWorkspace"
+                    :disabled="sending || composerHasActiveRun"
+                    @update:model-value="updatePendingEdgeWorkspace"
+                    @select-hosted-project="emit('select-pending-project', $event)"
+                    @select-local-project-on-edge="emit('select-local-project-on-edge', $event)"
+                  />
+                </template>
                 <template #editor>
                   <AgentRichComposer
                     ref="composer"

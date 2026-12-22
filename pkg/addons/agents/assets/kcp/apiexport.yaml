@@ -281,7 +281,7 @@ spec:
   resources:
   - group: agents.ai.railgrid.ai
     name: agents
-    schema: v261221-0b9baf51b.agents.agents.ai.railgrid.ai
+    schema: v261222-d091991cf1.agents.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai
@@ -291,7 +291,7 @@ spec:
       crd: {}
   - group: agents.ai.railgrid.ai
     name: runs
-    schema: v261205-7f985ee35d1.runs.agents.ai.railgrid.ai
+    schema: v261222-ce129a1801.runs.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai
@@ -361,6 +361,16 @@ spec:
   - group: agents.ai.railgrid.ai
     name: agents/mcp-app
     schema: v261205-0eef8fd59.mcp-app.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # Local folder workspace git status/diff and worktree discard on a harness session.
+  - group: agents.ai.railgrid.ai
+    name: agents/workspace
+    schema: v261220-9686cc1f9.workspace.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:

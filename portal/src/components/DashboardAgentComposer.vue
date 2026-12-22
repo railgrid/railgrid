@@ -46,6 +46,19 @@ import AIComposer from '@/agentkit/AIComposer.vue'
 import AIPrimaryAction from '@/agentkit/AIPrimaryAction.vue'
 import AIConversationComposer from '@/agentkit/AIConversationComposer.vue'
 import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@/agentkit/AIAgentModelMenu.vue'
+import EdgeWorkspaceTray from '@/agentkit/EdgeWorkspaceTray.vue'
+import {
+  createClusterEdgeWorkspaceClient,
+  edgeFolderCatalogForEdge,
+  loadEdgeWorkspaceDefault,
+  localProjectCatalogForEdges,
+  saveEdgeWorkspaceDefault,
+  stripTransientWorkspaceFields,
+  type EdgeFolderCatalog,
+  type EdgeWorkspaceClient,
+  type EdgeWorkspaceSetting,
+  type WorkspaceLocalProject,
+} from '@/agentkit/edgeWorkspace'
 import {
   selectWorkspaceActions,
   type WorkspaceActionDefinition,
@@ -56,7 +69,13 @@ import AIWelcomeCanvas from '@/agentkit/AIWelcomeCanvas.vue'
 import { welcomeFirstName, welcomeGreeting } from '@/agentkit/welcome'
 import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
-import { detectAIModelBrand, harnessNameForProvider, isHarnessProviderType } from '@/agentkit/modelBrand'
+import {
+  detectAIModelBrand,
+  harnessLabelForName,
+  isHarnessProviderType,
+  providerTypeForHarness,
+} from '@/agentkit/modelBrand'
+import { loadAgentModelPreference, saveAgentModelPreference } from '@/agentkit/modelPreference'
 import { modelUnreadyMessage } from '@/agentkit/modelReadiness'
 import {
   effectiveEffortForModel,
@@ -93,9 +112,14 @@ const skillsSupported = ref(true)
 const workspaceModels = computed(() => overlay.homeModels)
 const workspaceModelProviders = computed(() => overlay.homeModelProviders)
 const workspaceEdges = computed(() => overlay.homeEdges)
+const homeHostedProjects = computed(() => overlay.homeProjects)
 const modelsSettled = computed(() => overlay.homeModelsScope === overlay.scope && overlay.homeModelsSettled)
 const draftModel = ref('')
 const draftReasoningEffortByModel = ref<Record<string, string>>({})
+const pendingHostedProject = ref('')
+const pendingEdgeWorkspace = ref<EdgeWorkspaceSetting | null>(null)
+const edgeWorkspaceInitializedKey = ref('')
+let pendingCrossEdgePreset: EdgeWorkspaceSetting | null = null
 const sending = ref(false)
 const sendError = ref('')
 let skillCatalogSerial = 0
@@ -108,8 +132,10 @@ watch(() => overlay.scope, () => {
   draft.value = ''
   contentParts.value = []
   selectedSkills.value = []
-  draftModel.value = ''
-  draftReasoningEffortByModel.value = {}
+  pendingHostedProject.value = ''
+  pendingEdgeWorkspace.value = null
+  edgeWorkspaceInitializedKey.value = ''
+  pendingCrossEdgePreset = null
 }, { immediate: true })
 
 const userName = computed(() =>
@@ -127,8 +153,35 @@ const agent = computed(() => {
 })
 const activeAgentChoice = computed(() => overlay.agents.find(a => a.name === agent.value))
 const agentLabel = computed(() => activeAgentChoice.value?.displayName || agent.value || 'Agents')
+function matchedEdgeForAgent(ag: { runtimeType?: 'Model' | 'Harness'; harnessEdgeRef?: { kind: string; name: string } } | undefined) {
+  if (!ag || ag.runtimeType !== 'Harness' || !ag.harnessEdgeRef?.name) return undefined
+  const wantKind = ag.harnessEdgeRef.kind || 'LinuxServer'
+  return workspaceEdges.value.find(
+    e => e.metadata?.name === ag.harnessEdgeRef!.name && (e.kind || 'LinuxServer') === wantKind,
+  )
+}
+
 const homeAgentChoices = computed<AIAgentMenuChoice[]>(() =>
   overlay.agents.map(ag => {
+    if (ag.runtimeType === 'Harness') {
+      const matchedEdge = matchedEdgeForAgent(ag)
+      const edgeModels = ag.harness
+        ? (matchedEdge?.status?.harnesses?.find(h => h.name === ag.harness)?.models ?? [])
+        : []
+      const defaultEntry = ag.defaultModel ? edgeModels.find(m => m.id === ag.defaultModel) : undefined
+      const providerType = providerTypeForHarness(ag.harness)
+      return {
+        name: ag.name,
+        displayName: ag.displayName || ag.name,
+        runtimeType: ag.runtimeType,
+        defaultModelLabel: defaultEntry?.displayName?.trim() || ag.defaultModel || harnessLabelForName(ag.harness),
+        brand: detectAIModelBrand({
+          providerType,
+          modelID: ag.defaultModel,
+          modelName: ag.harness,
+        }),
+      }
+    }
     const modelCR = ag.defaultModel ? workspaceModels.value.find(m => m.metadata?.name === ag.defaultModel) : undefined
     const providerName = modelCR?.spec?.providerRef?.name
     const provider = providerName ? workspaceModelProviders.value.find(p => p.metadata?.name === providerName) : undefined
@@ -145,15 +198,59 @@ const homeAgentChoices = computed<AIAgentMenuChoice[]>(() =>
     }
   }),
 )
+const activeHarnessEdgeModels = computed(() => {
+  const active = activeAgentChoice.value
+  if (!active || active.runtimeType !== 'Harness' || !active.harness) return []
+  const matchedEdge = matchedEdgeForAgent(active)
+  return matchedEdge?.status?.harnesses?.find(h => h.name === active.harness)?.models ?? []
+})
 const homeMenuModels = computed<AIModelMenuChoice[]>(() => {
-  if (!activeAgentChoice.value) return []
-  const allowed = activeAgentChoice.value.models ?? []
-  const defaultName = activeAgentChoice.value.defaultModel || allowed[0] || ''
-  const harnessBacked = activeAgentChoice.value.runtimeType === 'Harness'
-  const edgeRef = activeAgentChoice.value.harnessEdgeRef
-  const matchedEdge = harnessBacked && edgeRef?.name
-    ? workspaceEdges.value.find(e => e.metadata?.name === edgeRef.name && (!e.kind || e.kind === (edgeRef.kind || 'LinuxServer')))
-    : undefined
+  const active = activeAgentChoice.value
+  if (!active) return []
+  if (active.runtimeType === 'Harness') {
+    const edgeModels = activeHarnessEdgeModels.value
+    const providerType = providerTypeForHarness(active.harness)
+    const defaultName = active.defaultModel || edgeModels[0]?.id || ''
+    const choices: AIModelMenuChoice[] = edgeModels.map(entry => {
+      const effortOptions = (entry.reasoningEfforts ?? []).map(value => ({ value, label: reasoningEffortLabel(value) }))
+      const effort = effectiveEffortForModel(draftReasoningEffortByModel.value, entry.id)
+      const baseline = entry.defaultReasoningEffort || ''
+      return {
+        id: entry.id,
+        name: entry.displayName?.trim() || entry.id,
+        model: entry.id,
+        brand: detectAIModelBrand({ providerType, modelID: entry.id, modelName: entry.id }),
+        default: entry.id === defaultName,
+        defaultEffortLabel: baseline ? reasoningEffortLabel(baseline) : '',
+        effort,
+        effortOptions,
+        resetRequired: isUnsupportedReasoningEffort(effort, effortOptions),
+      }
+    })
+    const fallbackIDs = (edgeModels.length === 0
+      ? [active.defaultModel, draftModel.value.trim()]
+      : [active.defaultModel]
+    ).filter((v): v is string => Boolean(v))
+    for (const id of fallbackIDs) {
+      if (choices.some(c => c.id === id)) continue
+      const effortOptions = reasoningOptionsForModel({ providerType, modelID: id })
+      const effort = effectiveEffortForModel(draftReasoningEffortByModel.value, id)
+      choices.push({
+        id,
+        name: id,
+        model: id,
+        brand: detectAIModelBrand({ providerType, modelID: id, modelName: id }),
+        default: id === defaultName,
+        defaultEffortLabel: '',
+        effort,
+        effortOptions,
+        resetRequired: isUnsupportedReasoningEffort(effort, effortOptions),
+      })
+    }
+    return choices
+  }
+  const allowed = active.models ?? []
+  const defaultName = active.defaultModel || allowed[0] || ''
   return allowed.flatMap(id => {
     const modelCR = workspaceModels.value.find(m => m.metadata?.name === id)
     if (id === 'default' && !modelCR) return []
@@ -161,22 +258,13 @@ const homeMenuModels = computed<AIModelMenuChoice[]>(() => {
     const provider = providerName ? workspaceModelProviders.value.find(p => p.metadata?.name === providerName) : undefined
     const providerType = provider?.spec?.type
     const modelID = modelCR?.spec?.model || id
-    const edgeHarnessName = harnessNameForProvider(providerType)
-    const edgeEntry = harnessBacked && edgeHarnessName
-      ? matchedEdge?.status?.harnesses?.find(h => h.name === edgeHarnessName)?.models?.find(m => m.id === modelID)
-      : undefined
-    const effortOptions = edgeEntry
-      ? (edgeEntry.reasoningEfforts ?? []).map(value => ({ value, label: reasoningEffortLabel(value) }))
-      : providerType === 'claude-code'
-        ? []
-        : reasoningOptionsForModel({ providerType, modelID })
+    const effortOptions = reasoningOptionsForModel({ providerType, modelID })
     const effort = effectiveEffortForModel(draftReasoningEffortByModel.value, id)
-    const baseline = modelCR?.spec?.reasoningEffort?.trim()
-      || (harnessBacked ? edgeEntry?.defaultReasoningEffort || '' : '')
+    const baseline = modelCR?.spec?.reasoningEffort?.trim() || ''
     const unreadyMessage = modelUnreadyMessage(modelCR)
     return [{
       id,
-      name: modelCR?.spec?.displayName?.trim() || edgeEntry?.displayName?.trim() || id,
+      name: modelCR?.spec?.displayName?.trim() || id,
       model: modelID,
       brand: detectAIModelBrand({ providerType, modelID, modelName: id }),
       default: id === defaultName,
@@ -194,8 +282,85 @@ const showHomeUnifiedMenu = computed(() => showModelReasoningPicker.value || hom
 const selectedModelID = computed(() => {
   const chosen = draftModel.value.trim()
   if (chosen && pickerModels.value.some(m => m.id === chosen)) return chosen
-  return activeAgentChoice.value?.defaultModel || pickerModels.value[0]?.id || ''
+  const def = activeAgentChoice.value?.defaultModel || ''
+  if (def && pickerModels.value.some(m => m.id === def)) return def
+  return pickerModels.value[0]?.id || ''
 })
+
+// Unified Hosted + Local Project tray (mirrors /threads AgentChat.vue).
+const activeEdgeCatalog = computed<EdgeFolderCatalog | null>(() => {
+  const matchedEdge = matchedEdgeForAgent(activeAgentChoice.value)
+  return matchedEdge ? edgeFolderCatalogForEdge(matchedEdge) : null
+})
+const workspaceLocalProjects = computed<WorkspaceLocalProject[]>(() =>
+  localProjectCatalogForEdges(workspaceEdges.value),
+)
+const showHomeWorkspaceTray = computed(() => Boolean(
+  (activeAgentChoice.value?.runtimeType === 'Harness' && activeEdgeCatalog.value)
+  || overlay.homeProjectsAvailable
+  || homeHostedProjects.value.length > 0
+  || (homeAgentChoices.value.length > 1 && workspaceLocalProjects.value.length > 0),
+))
+const homeEdgeWorkspaceClient = computed<EdgeWorkspaceClient>(() =>
+  createClusterEdgeWorkspaceClient(
+    overlay.cluster,
+    authFetch,
+    () => overlay.refreshHomeEdges(),
+    () => overlay.refreshHomeProjects(),
+  ),
+)
+
+watch([agent, activeEdgeCatalog, () => overlay.cluster], ([agentName, cat, clusterName]) => {
+  if (!clusterName || !cat) {
+    if (!pendingCrossEdgePreset) pendingEdgeWorkspace.value = null
+    return
+  }
+  const key = `${clusterName}:${cat.edgeKind}:${cat.edgeName}:${agentName}`
+  if (pendingCrossEdgePreset) {
+    pendingEdgeWorkspace.value = pendingCrossEdgePreset
+    pendingCrossEdgePreset = null
+    edgeWorkspaceInitializedKey.value = key
+    return
+  }
+  if (edgeWorkspaceInitializedKey.value === key) return
+  edgeWorkspaceInitializedKey.value = key
+  pendingEdgeWorkspace.value = loadEdgeWorkspaceDefault(clusterName, cat)
+}, { immediate: true })
+
+function updateHomeEdgeWorkspace(next: EdgeWorkspaceSetting | null): void {
+  pendingEdgeWorkspace.value = next
+  const cat = activeEdgeCatalog.value
+  if (cat && overlay.cluster) {
+    saveEdgeWorkspaceDefault(overlay.cluster, cat.edgeName, next, cat.edgeKind)
+  }
+}
+
+function selectHomeHostedProject(projectName: string): void {
+  pendingHostedProject.value = projectName.trim()
+}
+
+function selectHomeLocalProjectOnEdge(project: WorkspaceLocalProject): void {
+  const targetAgent = overlay.agents.find(a =>
+    a.runtimeType === 'Harness'
+    && a.harnessEdgeRef?.name === project.edgeName
+    && (a.harnessEdgeRef.kind || 'LinuxServer') === (project.edgeKind || 'LinuxServer'),
+  )
+  if (!targetAgent) return
+  const preset: EdgeWorkspaceSetting = {
+    ...(project.kind === 'set' ? { folderSetId: project.id } : {}),
+    primaryFolderId: project.primaryFolderId,
+    ...(project.additionalFolderIds.length ? { additionalFolderIds: [...project.additionalFolderIds] } : {}),
+    mode: project.isGitProject ? project.defaultMode : (project.allowDirectAll ? 'direct' : 'worktree'),
+  }
+  pendingHostedProject.value = ''
+  saveEdgeWorkspaceDefault(overlay.cluster, project.edgeName, preset, project.edgeKind)
+  if (targetAgent.name === agent.value) {
+    pendingEdgeWorkspace.value = preset
+  } else {
+    pendingCrossEdgePreset = preset
+    overlay.select(targetAgent.name)
+  }
+}
 
 function selectHomeAgent(agentName: string): void {
   const clean = agentName.trim()
@@ -203,21 +368,40 @@ function selectHomeAgent(agentName: string): void {
   overlay.select(clean)
 }
 
+const handoffUserKey = computed(() => auth.user?.userId || auth.user?.email || '')
+const preferenceUserKey = computed(() => auth.user?.userId || auth.user?.email?.trim() || auth.self?.email?.trim() || '')
+
+function effectiveDefaultModelForActive(): string {
+  const active = activeAgentChoice.value
+  if (!active) return ''
+  return active.defaultModel || (active.runtimeType === 'Harness' ? activeHarnessEdgeModels.value[0]?.id || '' : '')
+}
+
+function persistHomeModelPref(): void {
+  if (!overlay.cluster || !agent.value) return
+  saveAgentModelPreference(overlay.cluster, agent.value, {
+    model: draftModel.value,
+    reasoningEffortByModel: draftReasoningEffortByModel.value,
+  }, undefined, preferenceUserKey.value)
+}
+
 function selectHomeModel(id: string): void {
   const clean = id.trim()
   if (!clean || !pickerModels.value.some(m => m.id === clean)) return
-  draftModel.value = clean === (activeAgentChoice.value?.defaultModel || '') ? '' : clean
+  draftModel.value = clean === effectiveDefaultModelForActive() ? '' : clean
+  persistHomeModelPref()
 }
 
 function selectHomeModelAndEffort(detail: { modelID: string; effort: string }): void {
   const cleanID = detail.modelID.trim()
   if (!cleanID || !pickerModels.value.some(m => m.id === cleanID)) return
-  draftModel.value = cleanID === (activeAgentChoice.value?.defaultModel || '') ? '' : cleanID
+  draftModel.value = cleanID === effectiveDefaultModelForActive() ? '' : cleanID
   const next = { ...draftReasoningEffortByModel.value }
   const cleanEffort = detail.effort.trim()
   if (cleanEffort) next[cleanID] = cleanEffort
   else delete next[cleanID]
   draftReasoningEffortByModel.value = normalizeReasoningEffortMap(next)
+  persistHomeModelPref()
 }
 
 function openConfigureAgent(): void {
@@ -275,12 +459,11 @@ const noModelsSetupAction = computed(() =>
       },
 )
 
-watch(agent, (next, prev) => {
-  if (prev && next !== prev) {
-    draftModel.value = ''
-    draftReasoningEffortByModel.value = {}
-  }
-})
+watch([() => overlay.cluster, agent, preferenceUserKey], ([clusterName, agentName, userKey]) => {
+  const pref = loadAgentModelPreference(clusterName, agentName, undefined, userKey)
+  draftModel.value = pref.model ?? ''
+  draftReasoningEffortByModel.value = pref.reasoningEffortByModel ?? {}
+}, { immediate: true, flush: 'sync' })
 const skillsAvailable = computed(() => Boolean(agent.value) && skillsSupported.value)
 const composerCommands = computed<AgentKitSlashCommand[]>(() =>
   skillsAvailable.value
@@ -426,21 +609,58 @@ async function send() {
   sending.value = true
   sendError.value = ''
   try {
-    const targetName = await ensureWorkspaceAgent(overlay.cluster, overlay.agents, agent.value || undefined)
+    const sourceCluster = overlay.cluster
+    const sourceScope = overlay.scope
+    const sourceAgent = agent.value
+    const sourceChoice = activeAgentChoice.value
+    const sourceModels = pickerModels.value
+    const sourceSelectedID = selectedModelID.value
+    const rawEffortSnapshot = normalizeReasoningEffortMap(draftReasoningEffortByModel.value)
+    const rawDraftModel = draftModel.value.trim()
+    const chosenProject = pendingHostedProject.value.trim()
+    const chosenEdgeWorkspace = !chosenProject
+      && sourceChoice?.runtimeType === 'Harness'
+      && activeEdgeCatalog.value
+      ? pendingEdgeWorkspace.value
+      : null
+    const targetName = await ensureWorkspaceAgent(sourceCluster, overlay.agents, sourceAgent || undefined)
+    if (overlay.cluster !== sourceCluster || overlay.scope !== sourceScope) return
     void overlay.loadAgents()
     overlay.select(targetName)
-    const key = chatHandoffKey(overlay.cluster, auth.user?.userId || auth.user?.email || '', targetName)
-    const effortSnapshot = normalizeReasoningEffortMap(draftReasoningEffortByModel.value)
-    const chosenModel = draftModel.value.trim()
-    const hasModelPrefs = Boolean(chosenModel || Object.keys(effortSnapshot).length)
-    if (skillIDs.length || hasModelPrefs) {
+    const key = chatHandoffKey(sourceCluster, handoffUserKey.value, targetName)
+    const sameAgent = targetName === sourceAgent
+    const allowedModelIDs = sourceModels.length ? new Set(sourceModels.map(m => m.id)) : null
+    let chosenModel = ''
+    let effortSnapshot: Record<string, string> = {}
+    if (sameAgent) {
+      chosenModel = rawDraftModel && (!allowedModelIDs || allowedModelIDs.has(rawDraftModel)) ? rawDraftModel : ''
+      effortSnapshot = allowedModelIDs
+        ? Object.fromEntries(Object.entries(rawEffortSnapshot).filter(([id]) => allowedModelIDs.has(id)))
+        : rawEffortSnapshot
+      if (!chosenModel && sourceChoice?.runtimeType === 'Harness' && !sourceChoice.defaultModel && sourceSelectedID && effortSnapshot[sourceSelectedID]) {
+        chosenModel = sourceSelectedID
+      }
+    } else if (!sourceAgent) {
+      const persisted = loadAgentModelPreference(sourceCluster, targetName, undefined, preferenceUserKey.value)
+      chosenModel = persisted.model ?? ''
+      effortSnapshot = persisted.reasoningEffortByModel ?? {}
+    }
+    const hasPrefs = Boolean(chosenModel || Object.keys(effortSnapshot).length || chosenProject || chosenEdgeWorkspace)
+    if (skillIDs.length || hasPrefs) {
       offerChatHandoff(
         key,
         prompt,
         Date.now(),
         skillIDs.length ? skillIDs : undefined,
         skillIDs.length ? contentParts.value : undefined,
-        hasModelPrefs ? { ...(chosenModel ? { model: chosenModel } : {}), ...(Object.keys(effortSnapshot).length ? { reasoningEffortByModel: effortSnapshot } : {}) } : undefined,
+        hasPrefs
+          ? {
+              ...(chosenModel ? { model: chosenModel } : {}),
+              ...(Object.keys(effortSnapshot).length ? { reasoningEffortByModel: effortSnapshot } : {}),
+              ...(chosenProject ? { project: chosenProject } : {}),
+              ...(chosenEdgeWorkspace ? { edgeWorkspace: chosenEdgeWorkspace } : {}),
+            }
+          : undefined,
       )
     } else {
       offerChatHandoff(key, prompt)
@@ -449,8 +669,9 @@ async function send() {
     draft.value = ''
     contentParts.value = []
     selectedSkills.value = []
-    draftModel.value = ''
-    draftReasoningEffortByModel.value = {}
+    if (chosenEdgeWorkspace && pendingEdgeWorkspace.value === chosenEdgeWorkspace) {
+      pendingEdgeWorkspace.value = stripTransientWorkspaceFields(chosenEdgeWorkspace)
+    }
   } catch (e) {
     sendError.value = e instanceof Error ? e.message : 'Could not start chat.'
   } finally {
@@ -584,6 +805,24 @@ async function send() {
           :class="{ 'k-ai-composer--adaptive': !showHomeUnifiedMenu }"
           :disabled="sending"
         >
+          <template v-if="showHomeWorkspaceTray" #tray>
+            <EdgeWorkspaceTray
+              :client="homeEdgeWorkspaceClient"
+              :agent-name="agent"
+              :catalog="activeEdgeCatalog"
+              :hosted-projects="homeHostedProjects"
+              :selected-hosted-project="pendingHostedProject"
+              :allow-hosted-project-switch="true"
+              :can-create-hosted-project="overlay.homeProjectsAvailable"
+              :all-local-projects="workspaceLocalProjects"
+              :can-switch-agent="homeAgentChoices.length > 1"
+              :model-value="pendingEdgeWorkspace"
+              :disabled="sending"
+              @update:model-value="updateHomeEdgeWorkspace"
+              @select-hosted-project="selectHomeHostedProject"
+              @select-local-project-on-edge="selectHomeLocalProjectOnEdge"
+            />
+          </template>
           <template #editor>
             <AIConversationComposer
               id="dashboard-agent-composer"
@@ -614,7 +853,7 @@ async function send() {
                   :can-switch-agent="homeAgentChoices.length > 1"
                   :models="homeMenuModels"
                   :selected-model-i-d="selectedModelID"
-                  :harness-label="activeAgentChoice?.runtimeType === 'Harness' && homeMenuModels.length === 0 ? 'Harness' : ''"
+                  :harness-label="activeAgentChoice?.runtimeType === 'Harness' && homeMenuModels.length === 0 ? (harnessLabelForName(activeAgentChoice.harness) || 'Harness') : ''"
                   :configure-label="agent ? 'Configure agent' : ''"
                   :disabled="sending"
                   @select-agent="selectHomeAgent"

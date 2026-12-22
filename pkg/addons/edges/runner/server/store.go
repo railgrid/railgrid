@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -286,14 +287,19 @@ func (s *stateStore) save(state persistedState) error {
 		return fmt.Errorf("replace runner state: %w", err)
 	}
 	removeTemp = false
-	if dir, err := os.Open(s.dir); err == nil {
-		syncErr := dir.Sync()
-		closeErr := dir.Close()
-		if syncErr != nil {
-			return fmt.Errorf("sync runner state directory: %w", syncErr)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("close runner state directory: %w", closeErr)
+	// Windows rejects FlushFileBuffers/Sync on a directory handle opened with
+	// os.Open with ERROR_ACCESS_DENIED; the temporary file itself is synced
+	// before rename.
+	if runtime.GOOS != "windows" {
+		if dir, err := os.Open(s.dir); err == nil {
+			syncErr := dir.Sync()
+			closeErr := dir.Close()
+			if syncErr != nil {
+				return fmt.Errorf("sync runner state directory: %w", syncErr)
+			}
+			if closeErr != nil {
+				return fmt.Errorf("close runner state directory: %w", closeErr)
+			}
 		}
 	}
 	return nil

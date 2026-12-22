@@ -87,6 +87,8 @@ type session struct {
 	SessionID string `json:"sessionID,omitempty"`
 	// Address is the runner SessionID belongs to.
 	Address string `json:"address,omitempty"`
+	// FolderWorkspace records the resolved local folder binding (branch, workdir, mode).
+	FolderWorkspace *runner.FolderWorkspaceReceipt `json:"folderWorkspace,omitempty"`
 }
 
 // sessionKey is this runtime's key in the session state, which other
@@ -133,6 +135,21 @@ func (t *run) observeSession(ctx context.Context, pos dispatch.Position) {
 		return
 	}
 	t.session.SessionID, t.session.Address = pos.SessionID, t.address
+	_ = t.saveSession(ctx)
+}
+
+func (t *run) observeFolderWorkspace(ctx context.Context, fw *runner.FolderWorkspaceReceipt) {
+	if fw == nil || t.cfg.Repository != nil {
+		return
+	}
+	cur, _ := json.Marshal(t.session.FolderWorkspace)
+	next, err := json.Marshal(fw)
+	if err != nil || string(cur) == string(next) {
+		return
+	}
+	copy := *fw
+	copy.AdditionalFolders = append([]runner.ResolvedFolderRef(nil), fw.AdditionalFolders...)
+	t.session.FolderWorkspace = &copy
 	_ = t.saveSession(ctx)
 }
 
@@ -214,12 +231,32 @@ func isAlnum(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// instructions renders the conversation as the one prompt a launch takes.
-// The system prompt comes first every time, so the harness hears the
-// authority the turn has now. A harness continuing its session remembers
-// the conversation, and is sent only what it has not seen: the user's words
-// since its last answer.
-func instructions(system []string, messages []runtime.Message, continuing bool) string {
+// systemPrompt collects Railgrid's standing instructions and any system
+// messages for transmission over the harness's native systemPrompt channel.
+// It is sent on every turn (new and resumed) so mid-thread /slash skills and
+// updated agent instructions take effect immediately.
+func systemPrompt(system []string, messages []runtime.Message) string {
+	var parts []string
+	for _, part := range system {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	for _, m := range messages {
+		if m.Role == runtime.RoleSystem {
+			if trimmed := strings.TrimSpace(m.Content); trimmed != "" {
+				parts = append(parts, trimmed)
+			}
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// instructions renders the conversation turn text sent as the user prompt.
+// Standing/system instructions are sent separately via systemPrompt. A harness
+// continuing its session remembers the conversation, and is sent only what it
+// has not seen: the user's words since its last answer.
+func instructions(messages []runtime.Message, continuing bool) string {
 	if continuing {
 		from := len(messages)
 		for from > 0 && messages[from-1].Role == runtime.RoleUser {
@@ -237,13 +274,10 @@ func instructions(system []string, messages []runtime.Message, continuing bool) 
 		b.WriteString(content)
 		b.WriteString("\n\n")
 	}
-	for _, part := range system {
-		write("[standing instructions]", part)
-	}
 	for _, m := range messages {
 		switch m.Role {
 		case runtime.RoleSystem:
-			write("[standing instructions]", m.Content)
+			continue
 		case runtime.RoleAssistant:
 			write("[you said earlier]", m.Content)
 		case runtime.RoleTool:

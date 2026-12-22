@@ -9,6 +9,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import type { OverlaySessionInfo } from '@/addons/overlayContext'
+import type { EdgeFolderSetSpec, EdgeFolderSpec, EdgeFolderStatus, HostedProjectOption } from '@/agentkit/edgeWorkspace'
 import { authFetch } from '@/auth/session'
 import { authSessionRevision } from '@/auth/token'
 import { useAddonsStore } from './addons'
@@ -21,10 +22,70 @@ const STORAGE_PREFIX = 'railgrid:agents-overlay:agent:'
 const STORAGE_WIDTH_KEY = 'railgrid:agents-overlay:width'
 const DEFAULT_PANEL_WIDTH = 440
 
+const EDGE_RESOURCES: ReadonlyArray<{ resource: 'linuxservers' | 'macosservers' | 'windowsservers'; kind: string }> = [
+  { resource: 'linuxservers', kind: 'LinuxServer' },
+  { resource: 'macosservers', kind: 'MacOSServer' },
+  { resource: 'windowsservers', kind: 'WindowsServer' },
+]
+
+async function fetchClusterEdgeKind(
+  clusterName: string,
+  resource: 'linuxservers' | 'macosservers' | 'windowsservers',
+  kind: string,
+): Promise<WorkspaceEdgeItem[]> {
+  try {
+    const res = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/edges.railgrid.ai/v1alpha1/${resource}`)
+    if (!res.ok) return []
+    const data = (await res.json()) as { items?: WorkspaceEdgeItem[] }
+    return Array.isArray(data.items) ? data.items.map(item => ({ ...item, kind: item.kind || kind })) : []
+  } catch {
+    return []
+  }
+}
+
+async function fetchClusterEdges(clusterName: string): Promise<WorkspaceEdgeItem[]> {
+  const lists = await Promise.all(
+    EDGE_RESOURCES.map(({ resource, kind }) => fetchClusterEdgeKind(clusterName, resource, kind)),
+  )
+  return lists.flat()
+}
+
+async function fetchClusterHostedProjects(
+  clusterName: string,
+): Promise<{ items: HostedProjectOption[]; available: boolean; failed?: boolean }> {
+  try {
+    const res = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/apps.ai.railgrid.ai/v1alpha1/projects`)
+    if (!res.ok) return { items: [], available: false }
+    const data = (await res.json()) as {
+      items?: Array<{ metadata?: { name?: string }; spec?: { displayName?: string; description?: string } }>
+    }
+    if (!Array.isArray(data.items)) return { items: [], available: true }
+    const items = data.items
+      .map(item => {
+        const name = item.metadata?.name?.trim() ?? ''
+        if (!name) return null
+        const displayName = item.spec?.displayName?.trim()
+        const description = item.spec?.description?.trim()
+        return {
+          name,
+          ...(displayName ? { displayName } : {}),
+          ...(description ? { description } : {}),
+        } as HostedProjectOption
+      })
+      .filter((item): item is HostedProjectOption => item !== null)
+      .sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name))
+    return { items, available: true }
+  } catch {
+    return { items: [], available: false, failed: true }
+  }
+}
+
 export interface AgentChoice {
   name: string
   displayName: string
   runtimeType?: 'Model' | 'Harness'
+  harness?: 'claude' | 'codex' | 'antigravity'
+  harnessProviderRef?: string
   defaultModel?: string
   models?: string[]
   harnessEdgeRef?: { kind: string; name: string }
@@ -62,7 +123,12 @@ export interface WorkspaceModelProviderItem {
 export interface WorkspaceEdgeItem {
   kind?: string
   metadata?: { name?: string }
+  spec?: {
+    folders?: EdgeFolderSpec[]
+    folderSets?: EdgeFolderSetSpec[]
+  }
   status?: {
+    folders?: EdgeFolderStatus[]
     harnesses?: Array<{
       name?: string
       ready?: boolean
@@ -130,6 +196,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   const homeModels = ref<WorkspaceModelItem[]>([])
   const homeModelProviders = ref<WorkspaceModelProviderItem[]>([])
   const homeEdges = ref<WorkspaceEdgeItem[]>([])
+  const homeProjects = ref<HostedProjectOption[]>([])
+  const homeProjectsAvailable = ref(false)
   const homeModelsScope = ref('')
   const homeModelsSettled = ref(false)
   const homeModelsAttempted = ref(false)
@@ -177,6 +245,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     homeModels.value = []
     homeModelProviders.value = []
     homeEdges.value = []
+    homeProjects.value = []
+    homeProjectsAvailable.value = false
     homeModelsScope.value = ''
     homeModelsSettled.value = false
     homeModelsAttempted.value = false
@@ -268,9 +338,10 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
                 }
                 harness?: {
                   edgeRef?: { kind?: string; name?: string }
-                  modelRef?: { name?: string }
-                  background?: { name?: string }
-                  models?: Array<{ name?: string }>
+                  harness?: string
+                  providerRef?: { name?: string }
+                  defaultModel?: string
+                  backgroundModel?: string
                 }
               }
             }
@@ -285,8 +356,16 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
               : runtime?.type === 'Model'
                 ? 'Model'
                 : undefined
+            const rawHarness = runtime?.harness?.harness?.trim()
+            const harnessName: 'claude' | 'codex' | 'antigravity' | undefined =
+              rawHarness === 'claude' || rawHarness === 'codex' || rawHarness === 'antigravity'
+                ? rawHarness
+                : undefined
+            const harnessProviderRef = runtimeType === 'Harness'
+              ? runtime?.harness?.providerRef?.name?.trim() || undefined
+              : undefined
             const defaultModel = runtimeType === 'Harness'
-              ? runtime?.harness?.modelRef?.name?.trim() || ''
+              ? runtime?.harness?.defaultModel?.trim() || ''
               : runtimeType === 'Model'
                 ? runtime?.model?.modelRef?.name?.trim() || ''
                 : ''
@@ -295,11 +374,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
               const clean = typeof candidate === 'string' ? candidate.trim() : ''
               if (clean && !models.includes(clean)) models.push(clean)
             }
-            if (runtimeType === 'Harness' && runtime?.harness) {
-              addModel(runtime.harness.modelRef?.name)
-              addModel(runtime.harness.background?.name)
-              for (const m of runtime.harness.models ?? []) addModel(m?.name)
-            } else if (runtimeType === 'Model' && runtime?.model) {
+            if (runtimeType === 'Model' && runtime?.model) {
               addModel(runtime.model.modelRef?.name)
               addModel(runtime.model.background?.name)
               for (const f of runtime.model.fallbacks ?? []) addModel(f?.name)
@@ -313,6 +388,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
               name: item.metadata?.name ?? '',
               displayName: item.spec?.displayName?.trim() || item.metadata?.name || '',
               ...(runtimeType ? { runtimeType } : {}),
+              ...(runtimeType === 'Harness' && harnessName ? { harness: harnessName } : {}),
+              ...(harnessProviderRef ? { harnessProviderRef } : {}),
               ...(defaultModel ? { defaultModel } : {}),
               ...(models.length ? { models } : {}),
               ...(harnessEdgeRef ? { harnessEdgeRef } : {}),
@@ -361,6 +438,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
       homeModels.value = []
       homeModelProviders.value = []
       homeEdges.value = []
+      homeProjects.value = []
       homeModelsSettled.value = false
       homeModelsAttempted.value = false
     }
@@ -376,35 +454,23 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
       && cluster.value === clusterName
       && available.value
 
-    const readEdgeKind = async (resource: 'linuxservers' | 'macosservers' | 'windowsservers', kind: string): Promise<WorkspaceEdgeItem[]> => {
-      try {
-        const res = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/edges.railgrid.ai/v1alpha1/${resource}`)
-        if (!res.ok) return []
-        const data = (await res.json()) as { items?: WorkspaceEdgeItem[] }
-        return Array.isArray(data.items) ? data.items.map(item => ({ ...item, kind: item.kind || kind })) : []
-      } catch {
-        return []
-      }
-    }
-
     const run = (async () => {
       try {
-        const [[mRes, pRes], edgeLists] = await Promise.all([
+        const [[mRes, pRes], edges, projectsRes] = await Promise.all([
           Promise.allSettled([
             authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/models`),
             authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/modelproviders`),
           ]),
-          Promise.all([
-            readEdgeKind('linuxservers', 'LinuxServer'),
-            readEdgeKind('macosservers', 'MacOSServer'),
-            readEdgeKind('windowsservers', 'WindowsServer'),
-          ]),
+          fetchClusterEdges(clusterName),
+          fetchClusterHostedProjects(clusterName),
         ])
         if (!isCurrent()) return
         if (mRes.status !== 'fulfilled' || !mRes.value.ok || pRes.status !== 'fulfilled' || !pRes.value.ok) {
           homeModels.value = []
           homeModelProviders.value = []
-          homeEdges.value = []
+          homeEdges.value = edges
+          homeProjects.value = projectsRes.items
+          homeProjectsAvailable.value = projectsRes.available
           homeModelsSettled.value = false
           homeModelsAttempted.value = true
           return
@@ -416,7 +482,9 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
         if (!isCurrent()) return
         homeModelProviders.value = Array.isArray(providersData.items) ? providersData.items : []
         homeModels.value = Array.isArray(modelsData.items) ? modelsData.items : []
-        homeEdges.value = [...edgeLists[0], ...edgeLists[1]]
+        homeEdges.value = edges
+        homeProjects.value = projectsRes.items
+        homeProjectsAvailable.value = projectsRes.available
         homeModelsSettled.value = true
         homeModelsAttempted.value = true
       } catch {
@@ -424,6 +492,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
         homeModels.value = []
         homeModelProviders.value = []
         homeEdges.value = []
+        homeProjects.value = []
+        homeProjectsAvailable.value = false
         homeModelsSettled.value = false
         homeModelsAttempted.value = true
       } finally {
@@ -433,6 +503,29 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     })()
     homeModelsInFlight = { key: inFlightKey, revision, promise: run }
     return run
+  }
+
+  async function refreshHomeEdges(): Promise<void> {
+    const key = scope.value
+    const clusterName = cluster.value
+    if (!key || !clusterName || !available.value) return
+    const session = authSessionRevision()
+    const edges = await fetchClusterEdges(clusterName)
+    if (session !== authSessionRevision() || scope.value !== key || cluster.value !== clusterName) return
+    homeEdges.value = edges
+  }
+
+  async function refreshHomeProjects(): Promise<void> {
+    const key = scope.value
+    const clusterName = cluster.value
+    if (!key || !clusterName || !available.value) return
+    const session = authSessionRevision()
+    const projectsRes = await fetchClusterHostedProjects(clusterName)
+    if (session !== authSessionRevision() || scope.value !== key || cluster.value !== clusterName) return
+    // Keep prior state on transient network error.
+    if (projectsRes.failed) return
+    homeProjectsAvailable.value = projectsRes.available
+    if (projectsRes.available) homeProjects.value = projectsRes.items
   }
 
   function openOverlay(): void {
@@ -494,6 +587,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     homeModels,
     homeModelProviders,
     homeEdges,
+    homeProjects,
+    homeProjectsAvailable,
     homeModelsScope,
     homeModelsSettled,
     homeModelsAttempted,
@@ -520,6 +615,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     setAddonOverlayMode,
     loadAgents,
     loadHomeModels,
+    refreshHomeEdges,
+    refreshHomeProjects,
     markHomeWarmed,
     consumeHomeWarm,
     openOverlay,

@@ -11,6 +11,7 @@ import { ArrowLeft, Check, ChevronDown, History, Maximize2, PanelRightClose, Pen
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import type { AddonTarget } from '@portal/addons/addonContext'
 import { formatPageContextLabel, pageContextEnvelope, pageSkillTags } from '@portal/addons/pageContext'
+import { harnessLabelForName } from '@portal/agentkit/modelBrand'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import type { ApiClient } from '../api'
@@ -23,16 +24,22 @@ import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
 import type { Agent, RailgridContext } from '../types'
 import { useAgentReadiness } from '../vue/agentReadiness'
+import { useStoreRevision } from '../vue/runtime'
 import { bootstrapWorkspaceAssistant } from '../workspaceBootstrap'
 import AgentChat from './AgentChat.vue'
 
 const props = defineProps<{ store: AppStore; api: ApiClient; ctx: RailgridContext }>()
+const revision = useStoreRevision(() => props.store)
 
-const agents = computed(() => props.store.agents.data)
-const projectsList = computed(() => props.store.projects?.data ?? [])
-const loaded = computed(() => props.store.agents.hasSnapshot || props.store.agents.loaded)
+const agents = computed(() => { revision.value; return props.store.agents.data })
+const projectsList = computed(() => { revision.value; return props.store.projects?.data ?? [] })
+const loaded = computed(() => { revision.value; return props.store.agents.hasSnapshot || props.store.agents.loaded })
 const overlay = computed(() => props.ctx.overlay)
 const activeProject = computed(() => overlay.value?.project || '')
+const pendingProjectOverride = ref<string | null>(null)
+const effectivePendingProject = computed(() =>
+  pendingProjectOverride.value !== null ? pendingProjectOverride.value : activeProject.value,
+)
 // The chosen agent, while it exists; when inspecting a project overlay,
 // default to workspace-assistant (or the first agent) so help works immediately.
 const agent = computed(() => {
@@ -118,10 +125,14 @@ watch(agent, nextAgent => {
   }
 })
 watch(activeProject, () => {
+  pendingProjectOverride.value = null
   threadID.value = rememberedThread(agent.value)
   activeSessionTitle.value = ''
   chatsOpen.value = false
   agentMenuOpen.value = false
+})
+watch(agent, () => {
+  pendingProjectOverride.value = null
 })
 watch(
   [() => props.api?.cluster ?? '', memoryUserKey],
@@ -203,7 +214,9 @@ function selectAgentChoice(name: string): void {
 
 function agentModelHint(candidate: Agent): string {
   return candidate.spec?.runtime?.model?.modelRef?.name?.trim()
-    || candidate.spec?.runtime?.harness?.modelRef?.name?.trim()
+    || candidate.spec?.runtime?.harness?.defaultModel?.trim()
+    || harnessLabelForName(candidate.spec?.runtime?.harness?.harness)
+    || candidate.spec?.runtime?.harness?.harness?.trim()
     || ''
 }
 
@@ -269,7 +282,7 @@ function onDocumentFocusIn(event: FocusEvent): void {
 }
 
 onMounted(() => {
-  void props.store.refreshAll(['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills'])
+  void props.store.refreshAll(['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills', 'edges'])
   if (typeof document !== 'undefined') {
     document.addEventListener('pointerdown', onDocumentPointerDown, true)
     document.addEventListener('focusin', onDocumentFocusIn)
@@ -709,7 +722,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       :api="api"
       :name="agent"
       :thread-id="threadID"
-      :pending-project="activeProject || undefined"
+      :pending-project="effectivePendingProject || undefined"
       :projects="projectsList"
       :readiness="readiness"
       compact
@@ -717,6 +730,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       :page-context="pageContext"
       :page-skill-tags="pageTags"
       @not-ready="rearmReadiness"
+      @select-pending-project="pendingProjectOverride = $event"
       @session-change="onSessionChange"
       @session-unavailable="onSessionUnavailable"
       @visibility-state="chatVisibilityState = $event"

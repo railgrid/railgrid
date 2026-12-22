@@ -21,7 +21,7 @@ export interface TemplateParameter {
 }
 
 /** Wiring slot kinds, each the Agent field it fills (templates/types.go). */
-export type TemplateSlotKind = 'model' | 'channel' | 'connection' | 'edge' | 'harnessModel' | 'githubConnection'
+export type TemplateSlotKind = 'model' | 'channel' | 'connection' | 'edge' | 'harness' | 'harnessProvider' | 'githubConnection'
 
 export interface TemplateWiringSlot {
   key: string
@@ -33,7 +33,7 @@ export interface TemplateWiringSlot {
 
 const SLOT_LABELS: Record<TemplateSlotKind, string> = {
   model: 'chat model', channel: 'channel', connection: 'connection',
-  edge: 'machine', harnessModel: 'harness credential', githubConnection: 'GitHub connection',
+  edge: 'machine', harness: 'coding harness', harnessProvider: 'harness provider', githubConnection: 'GitHub connection',
 }
 
 export function templateSlotLabel(slot: TemplateWiringSlot): string {
@@ -224,8 +224,14 @@ export function instantiateTemplate(tmpl: AgentTemplate, inputs: TemplateInputs)
         harness().edgeRef = { kind, name: edgeName }
         break
       }
-      case 'harnessModel':
-        harness().modelRef = { name: v }
+      case 'harness':
+        if (v !== 'claude' && v !== 'codex' && v !== 'antigravity') {
+          throw new TemplateInputError([`wiring "${w.key}" must be "claude", "codex", or "antigravity", got "${v}"`])
+        }
+        harness().harness = v
+        break
+      case 'harnessProvider':
+        harness().providerRef = { name: v }
         break
       case 'githubConnection':
         harness().githubConnectionRef = { name: v }

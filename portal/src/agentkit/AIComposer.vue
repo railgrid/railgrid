@@ -24,22 +24,31 @@ ensureAgentUIStyles()
 <template>
   <div
     class="k-ai-composer"
-    :class="{ 'k-ai-composer--queued': hasQueuedMessages, 'k-ai-composer--compact': compact }"
+    :class="{
+      'k-ai-composer--queued': hasQueuedMessages,
+      'k-ai-composer--compact': compact,
+      'k-ai-composer--with-tray': Boolean($slots.tray),
+    }"
     :aria-disabled="disabled ? 'true' : undefined"
   >
-    <div class="k-ai-composer__editor">
-      <slot name="editor">
-        <slot />
-      </slot>
-      <div v-if="$slots.primary" class="k-ai-composer__primary">
-        <slot name="primary" />
+    <div v-if="$slots.tray" class="k-ai-composer__tray">
+      <slot name="tray" />
+    </div>
+    <div :class="$slots.tray ? 'k-ai-composer__surface' : undefined">
+      <div class="k-ai-composer__editor">
+        <slot name="editor">
+          <slot />
+        </slot>
+        <div v-if="$slots.primary" class="k-ai-composer__primary">
+          <slot name="primary" />
+        </div>
       </div>
-    </div>
-    <div v-if="$slots.footer" class="k-ai-composer__footer">
-      <slot name="footer" />
-    </div>
-    <div v-if="$slots.help" class="k-ai-composer__help">
-      <slot name="help" />
+      <div v-if="$slots.footer" class="k-ai-composer__footer">
+        <slot name="footer" />
+      </div>
+      <div v-if="$slots.help" class="k-ai-composer__help">
+        <slot name="help" />
+      </div>
     </div>
   </div>
 </template>

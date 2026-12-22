@@ -200,7 +200,7 @@ async function refreshAll(): Promise<void> {
   const operation = ++refreshOperation
   refreshing.value = true
   try {
-    await props.store.refreshAll(['agents', 'models', 'toolConnections', 'channels', 'schedules', 'triggers', 'edges', 'inbox'])
+    await props.store.refreshAll(['agents', 'models', 'modelProviders', 'toolConnections', 'channels', 'schedules', 'triggers', 'edges', 'inbox'])
   } finally {
     if (operation === refreshOperation) refreshing.value = false
   }
