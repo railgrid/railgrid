@@ -693,4 +693,122 @@ describe('reducer', () => {
     expect(answer.progress?.trace.map(b => b.kind)).toEqual(['reasoning', 'tool', 'reasoning'])
     expect((answer.progress?.trace[2] as { pending?: boolean }).pending).toBeUndefined()
   })
+
+  it('hides usage while a turn is waiting or running after resuming from a question, and shows it on completion', () => {
+    seq = 0
+    itemSeq = 0
+    const req: Request = {
+      id: 'q1', sessionID: S, turnID: 't1', kind: 'input', state: 'pending', prompt: 'Which branch?',
+      createdAt: at(3),
+    }
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('u1', 't1', 'user_message', 'completed', { content: 'Deploy' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m1', 't1', 'agent_message', 'completed', { content: 'Checking branch options.' }) }, { turnID: 't1', itemID: 'm1' }),
+      ev('item.started', { item: item('in1', 't1', 'input', 'in_progress', { content: 'Which branch?', data: req }) }, { turnID: 't1', itemID: 'in1' }),
+      ev('turn.waiting', {
+        turn: turn('t1', 'waiting', { usage: { inputTokens: 120, outputTokens: 30, usdMicros: 500 } }),
+        request: req,
+      }, { turnID: 't1' }),
+    ])
+
+    let assistants = project(state).filter(m => m.role === 'assistant')
+    expect(assistants).toHaveLength(1)
+    expect(assistants[0].streaming).toBe(true)
+    expect(assistants[0].usage).toBeUndefined()
+
+    const resolved: Request = { ...req, state: 'resolved', response: { answer: 'main' }, resolvedAt: at(4), resolvedBy: 'alice' }
+    run([
+      ev('input.resolved', { request: resolved }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in1', 't1', 'input', 'completed', { seq: 3, content: 'Which branch?', data: resolved }) }, { turnID: 't1', itemID: 'in1' }),
+      ev('turn.running', { turn: turn('t1', 'running', { usage: { inputTokens: 120, outputTokens: 30, usdMicros: 500 } }) }, { turnID: 't1' }),
+      ev('item.started', { item: item('m2', 't1', 'agent_message', 'in_progress', { content: 'Deploying main…' }) }, { turnID: 't1', itemID: 'm2' }),
+    ], state)
+
+    assistants = project(state).filter(m => m.role === 'assistant')
+    expect(assistants).toHaveLength(2)
+    expect(assistants[0].usage).toBeUndefined()
+    expect(assistants[1].streaming).toBe(true)
+    expect(assistants[1].usage).toBeUndefined()
+
+    run([
+      ev('item.completed', { item: item('m2', 't1', 'agent_message', 'completed', { seq: 4, content: 'Deployed main.', phase: 'final' }) }, { turnID: 't1', itemID: 'm2' }),
+      ev('turn.completed', { turn: turn('t1', 'completed', { usage: { inputTokens: 250, outputTokens: 80, usdMicros: 1200 } }) }, { turnID: 't1' }),
+    ], state)
+
+    assistants = project(state).filter(m => m.role === 'assistant')
+    expect(assistants).toHaveLength(2)
+    expect(assistants[0].usage).toBeUndefined()
+    expect(assistants[1].streaming).toBe(false)
+    expect(assistants[1].usage).toEqual({ inputTokens: 250, outputTokens: 80, usdMicros: 1200 })
+  })
+
+  it('hides usage when a usage event arrives before turn.completed', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('u1', 't1', 'user_message', 'completed', { content: 'Hi' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m1', 't1', 'agent_message', 'completed', { content: 'Hello!', phase: 'final' }) }, { turnID: 't1', itemID: 'm1' }),
+      ev('usage', { usage: { inputTokens: 40, outputTokens: 10, usdMicros: 100 } }, { turnID: 't1' }),
+    ])
+
+    let answer = project(state).find(m => m.role === 'assistant')!
+    expect(answer.streaming).toBe(true)
+    expect(answer.usage).toBeUndefined()
+
+    applyEvent(state, ev('turn.completed', { turn: turn('t1', 'completed', { usage: { inputTokens: 40, outputTokens: 10, usdMicros: 100 } }) }, { turnID: 't1' }))
+    answer = project(state).find(m => m.role === 'assistant')!
+    expect(answer.streaming).toBe(false)
+    expect(answer.usage).toEqual({ inputTokens: 40, outputTokens: 10, usdMicros: 100 })
+  })
+
+  it('hides usage while a turn is waiting or running after resuming from an approval, and shows it on completion', () => {
+    seq = 0
+    itemSeq = 0
+    const req: Request = {
+      id: 'ap1', sessionID: S, turnID: 't1', kind: 'approval', state: 'pending',
+      payload: { tool: 'Bash', args: 'npm test' },
+      createdAt: at(3),
+    }
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('u1', 't1', 'user_message', 'completed', { content: 'Run tests' }) }, { turnID: 't1' }),
+      ev('item.started', { item: item('tc1', 't1', 'tool_call', 'in_progress', { data: { callID: 'c1', name: 'Bash', arguments: 'npm test' } }) }, { turnID: 't1', itemID: 'tc1' }),
+      ev('item.started', { item: item('ap-item-1', 't1', 'approval', 'in_progress', { data: req }) }, { turnID: 't1', itemID: 'ap-item-1' }),
+      ev('turn.waiting', {
+        turn: turn('t1', 'waiting', { usage: { inputTokens: 1420, outputTokens: 310, usdMicros: 4200 } }),
+        request: req,
+      }, { turnID: 't1' }),
+    ])
+
+    let assistants = project(state).filter(m => m.role === 'assistant')
+    expect(assistants).toHaveLength(1)
+    expect(assistants[0].streaming).toBe(true)
+    expect(assistants[0].usage).toBeUndefined()
+
+    const resolved: Request = { ...req, state: 'resolved', response: { approved: true }, resolvedAt: at(4), resolvedBy: 'alice' }
+    run([
+      ev('approval.resolved', { request: resolved }, { turnID: 't1' }),
+      ev('item.completed', { item: item('ap-item-1', 't1', 'approval', 'completed', { seq: 3, data: resolved }) }, { turnID: 't1', itemID: 'ap-item-1' }),
+      ev('turn.running', { turn: turn('t1', 'running', { usage: { inputTokens: 1420, outputTokens: 310, usdMicros: 4200 } }) }, { turnID: 't1' }),
+      ev('item.started', { item: item('m1', 't1', 'agent_message', 'in_progress', { content: 'Running test suite…' }) }, { turnID: 't1', itemID: 'm1' }),
+    ], state)
+
+    assistants = project(state).filter(m => m.role === 'assistant')
+    expect(assistants).toHaveLength(1)
+    expect(assistants[0].streaming).toBe(true)
+    expect(assistants[0].usage).toBeUndefined()
+
+    run([
+      ev('item.completed', { item: item('tc1', 't1', 'tool_call', 'completed', { seq: 2, content: 'ok', data: { callID: 'c1', name: 'Bash', arguments: 'npm test' } }) }, { turnID: 't1', itemID: 'tc1' }),
+      ev('item.completed', { item: item('m1', 't1', 'agent_message', 'completed', { seq: 4, content: 'All tests passed.', phase: 'final' }) }, { turnID: 't1', itemID: 'm1' }),
+      ev('turn.completed', { turn: turn('t1', 'completed', { usage: { inputTokens: 2100, outputTokens: 480, usdMicros: 6100 } }) }, { turnID: 't1' }),
+    ], state)
+
+    assistants = project(state).filter(m => m.role === 'assistant')
+    expect(assistants).toHaveLength(1)
+    expect(assistants[0].streaming).toBe(false)
+    expect(assistants[0].usage).toEqual({ inputTokens: 2100, outputTokens: 480, usdMicros: 6100 })
+  })
 })
