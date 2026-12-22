@@ -47,6 +47,12 @@ new Function('module', 'exports', ts.transpileModule(modelReadinessSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(modelReadinessMod, modelReadinessMod.exports)
 const { modelUnreadyMessage } = modelReadinessMod.exports
+const attachmentTransportSource = readFileSync(new URL('../agentkit/attachmentTransport.ts', import.meta.url), 'utf8')
+const attachmentTransportMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(attachmentTransportSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(attachmentTransportMod, attachmentTransportMod.exports)
+const { AttachmentHTTPError, createAgentAttachmentTransport } = attachmentTransportMod.exports
 const workspaceActionsSource = readFileSync(new URL('../agentkit/workspaceActions.ts', import.meta.url), 'utf8')
 const workspaceActionsMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(workspaceActionsSource, {
@@ -216,7 +222,7 @@ function mountComposer(options = {}) {
     'createClusterEdgeWorkspaceClient', 'edgeFolderCatalogForEdge', 'loadEdgeWorkspaceDefault', 'localProjectCatalogForEdges', 'saveEdgeWorkspaceDefault', 'stripTransientWorkspaceFields',
     'selectWorkspaceActions', 'AINoModelsSetupCard', 'AIWelcomeCanvas', 'DashboardHomeEmptyState',
     'welcomeFirstName', 'welcomeGreeting',
-    'draftReceipts', 'newSessionID',
+    'createAgentAttachmentTransport', 'draftReceipts', 'newSessionID',
     'detectAIModelBrand', 'harnessNameForProvider', 'isHarnessProviderType', 'modelUnreadyMessage',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
@@ -230,7 +236,7 @@ function mountComposer(options = {}) {
     createClusterEdgeWorkspaceClient, edgeFolderCatalogForEdge, loadEdgeWorkspaceDefault, localProjectCatalogForEdges, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields,
     selectWorkspaceActions, {}, {}, {},
     welcomeFirstName, welcomeGreeting,
-    draftReceipts, newSessionID,
+    createAgentAttachmentTransport, draftReceipts, newSessionID,
     detectAIModelBrand, harnessNameForProvider, isHarnessProviderType, modelUnreadyMessage,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
     authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
@@ -1079,4 +1085,97 @@ test('Home DashboardAgentComposer enables attachments for Model agents, commits 
   assert.equal(harnessMounted.homeAttachmentTransport.value, null)
   assert.equal(harnessMounted.homeAttachmentsUnavailableLabel.value, 'Files & skills')
   assert.equal(harnessMounted.homeAttachmentsUnavailableReason.value, 'Harness agents cannot receive files yet.')
+})
+
+test('Home attachmentTransport shares FormData/status-error contract, handles 501/404, and bootstraps 0-agent workspaces', async () => {
+  const requests = []
+  let nextStatus = 201
+  const receipt = {
+    id: 'att-zero-1',
+    filename: 'spec.md',
+    contentType: 'text/markdown',
+    sizeBytes: 24,
+    sha256: 'c'.repeat(64),
+    createdAt: '2026-12-22T00:00:00Z',
+  }
+  const mounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    initialAgents: [{ name: 'general-assistant', displayName: 'General Assistant' }, { name: 'other-agent', displayName: 'Other Agent' }],
+    authFetchImpl: async (url, init) => {
+      requests.push({ method: init?.method || 'GET', url, body: init?.body })
+      if (url.endsWith('/skill-catalog')) {
+        return new Response(JSON.stringify({ skills: [], inputCapabilities: { attachments: true, skills: true } }), { status: 200 })
+      }
+      if (url.includes('/attachments')) {
+        if ((init?.method || 'GET') === 'POST') {
+          if (nextStatus === 501) return new Response(JSON.stringify({ message: 'no storage' }), { status: 501 })
+          return new Response(JSON.stringify(receipt), { status: nextStatus })
+        }
+        if ((init?.method || 'GET') === 'DELETE') {
+          return new Response(null, { status: 404 })
+        }
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const transport = mounted.homeAttachmentTransport.value
+  assert.ok(transport)
+
+  const file = new File(['hello markdown content!!'], 'spec.md', { type: 'text/markdown' })
+  const uploaded = await transport.upload(file, undefined, 'client-id-1')
+  assert.deepEqual(uploaded, receipt)
+  const postReq = requests.find(r => r.method === 'POST')
+  assert.ok(postReq.url.endsWith('/agents/general-assistant/attachments'))
+  assert.equal(postReq.body.get('sessionID'), mounted.pendingSessionID.value)
+  assert.equal(postReq.body.get('draft'), 'true')
+  assert.equal(postReq.body.get('clientAttachmentID'), 'client-id-1')
+
+  // DELETE treats 404 as success; isNotFoundError matches status even without "(404)" in message.
+  await transport.delete('att-zero-1')
+  assert.equal(transport.isNotFoundError(new AttachmentHTTPError(404, 'not found')), true)
+  assert.equal(transport.isNotFoundError(new AttachmentHTTPError(500, 'server error')), false)
+
+  // Stale 501 after switching agents is ignored.
+  const firstTransport = transport
+  mounted.selectHomeAgent('other-agent')
+  await new Promise(resolve => setTimeout(resolve, 10))
+  nextStatus = 501
+  await assert.rejects(() => firstTransport.upload(file, undefined, 'client-id-2'), err => err.status === 501)
+  assert.equal(mounted.homeAttachmentsAvailable.value, true)
+
+  // Active-agent 501 disables attachments with the storage reason.
+  await assert.rejects(() => mounted.homeAttachmentTransport.value.upload(file, undefined, 'client-id-3'), err => err.status === 501)
+  assert.equal(mounted.homeAttachmentsAvailable.value, false)
+  assert.match(mounted.homeAttachmentsUnavailableReason.value, /no attachment storage configured/)
+
+  // Missing reason on inputCapabilities.attachments=false falls back cleanly.
+  const noReasonHarness = mountComposer({
+    email: 'craig@railgrid.ai',
+    initialAgents: [{ name: 'codex-bot', displayName: 'Codex Bot', runtimeType: 'Harness' }],
+    skillCatalog: { skills: [], inputCapabilities: { attachments: false, skills: true } },
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(noReasonHarness.homeAttachmentsAvailable.value, false)
+  assert.equal(noReasonHarness.homeAttachmentsUnavailableReason.value, 'This agent cannot receive files.')
+
+  // 0-agent workspace on /home bootstraps workspace-assistant on upload and hands off cleanly.
+  const zeroRequests = []
+  const zeroMounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    initialAgents: [],
+    authFetchImpl: async (url, init) => {
+      zeroRequests.push({ method: init?.method || 'GET', url })
+      if (url.includes('/agents/workspace-assistant/attachments') && init?.method === 'POST') {
+        return new Response(JSON.stringify(receipt), { status: 201 })
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(zeroMounted.homeAttachmentsAvailable.value, true)
+  const zeroUploaded = await zeroMounted.homeAttachmentTransport.value.upload(file, undefined, 'client-zero')
+  assert.deepEqual(zeroUploaded, receipt)
+  assert.equal(zeroMounted.getEnsureCalls(), 1)
+  assert.ok(zeroRequests.some(r => r.method === 'POST' && r.url.endsWith('/agents/workspace-assistant/attachments')))
 })

@@ -347,11 +347,16 @@ func DetectContentType(filename, declared string, data []byte) string {
 		return "application/octet-stream"
 	}
 	ext := strings.ToLower(path.Ext(cleanName))
-	if Kind(normalized) == KindText && !IsTextFilename(cleanName) {
-		if byExt, err := NormalizeContentType(mime.TypeByExtension(ext)); err == nil && Kind(byExt) == KindFile {
-			return byExt
+	if Kind(normalized) == KindText {
+		if !IsTextFilename(cleanName) {
+			if byExt, err := NormalizeContentType(mime.TypeByExtension(ext)); err == nil && Kind(byExt) == KindFile {
+				return byExt
+			}
+			return "application/octet-stream"
 		}
-		return "application/octet-stream"
+		if !utf8.Valid(data) {
+			return "application/octet-stream"
+		}
 	}
 	return normalized
 }

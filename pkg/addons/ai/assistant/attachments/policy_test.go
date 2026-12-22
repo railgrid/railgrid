@@ -19,6 +19,8 @@ package attachments
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -79,6 +81,10 @@ func TestDetectContentTypeExpandedText(t *testing.T) {
 		{"ts-mp2t-binary", "stream.ts", "video/mp2t", []byte{0x47, 0xff, 0x00, 0xfe}, "video/mp2t"},
 		{"unsupported-text-ext", "report.bin", "text/plain", []byte("plain"), "application/octet-stream"},
 		{"zip-stays-opaque", "archive.zip", "application/zip", []byte("PK\x03\x04"), "application/zip"},
+		{"latin1-csv-declared", "export.csv", "text/csv", []byte("name,city\nCaf\xe9,Z\xfcrich\n"), "application/octet-stream"},
+		{"latin1-csv-undeclared", "export.csv", "", []byte("name,city\nCaf\xe9,Z\xfcrich\n"), "application/octet-stream"},
+		{"latin1-log-declared", "server.log", "text/plain", []byte("err=\xff\xfe\n"), "application/octet-stream"},
+		{"latin1-html-declared", "legacy.html", "text/html", []byte("<p>Caf\xe9</p>"), "application/octet-stream"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -166,5 +172,85 @@ func TestLargeSourceAndConfigTextUseReadTool(t *testing.T) {
 	_ = json.Unmarshal([]byte(out), &got)
 	if got.Content != "line=ok\nline=ok\n" || !got.Truncated {
 		t.Errorf("unexpected read tool result: %+v", got)
+	}
+}
+
+func TestNonUTF8CSVUploadsAsOpaqueAndLegacyAttachmentsStaySafe(t *testing.T) {
+	ctx := context.Background()
+	s, turns := newService(t)
+	latin1CSV := []byte("name,city\nCaf\xe9,Z\xfcrich\n")
+
+	// Non-UTF-8 CSV uploads cleanly as opaque application/octet-stream instead of failing.
+	csvAtt, _, err := s.Upload(ctx, scope, "alice", Upload{Filename: "export.csv", ContentType: "text/csv", Data: latin1CSV})
+	if err != nil {
+		t.Fatalf("upload latin-1 csv failed: %v", err)
+	}
+	if csvAtt.MediaType != "application/octet-stream" {
+		t.Fatalf("latin-1 csv mediaType = %q, want application/octet-stream", csvAtt.MediaType)
+	}
+
+	// Simulate pre-existing stored attachments created before text policy expansion:
+	// (a) text/html with unsupported filename, (b) text/csv with invalid UTF-8 bytes.
+	putLegacy := func(id, filename, mediaType string, data []byte) assistant.Attachment {
+		sum := sha256.Sum256(data)
+		blobRef := "legacy/" + id
+		if err := s.Blobs.Put(ctx, blobRef, data); err != nil {
+			t.Fatal(err)
+		}
+		att := assistant.Attachment{
+			ID:        id,
+			Scope:     scope,
+			CreatedBy: "alice",
+			Filename:  filename,
+			MediaType: mediaType,
+			Size:      int64(len(data)),
+			SHA256:    hex.EncodeToString(sum[:]),
+			BlobRef:   blobRef,
+		}
+		if _, err := turns.PutAttachment(ctx, att); err != nil {
+			t.Fatal(err)
+		}
+		return att
+	}
+	legacyBadName := putLegacy("leg-name", "legacy.bin", "text/html", []byte("<p>secret legacy html</p>"))
+	legacyBadUTF8 := putLegacy("leg-utf8", "legacy.csv", "text/csv", latin1CSV)
+
+	h, err := s.Hydrate(scope, "alice")(ctx, []string{csvAtt.ID, legacyBadName.ID, legacyBadUTF8.ID})
+	if err != nil {
+		t.Fatalf("hydrate: %v", err)
+	}
+	for _, secret := range []string{"secret legacy html", "Z\xfcrich", ReadToolName} {
+		if strings.Contains(h.Text, secret) {
+			t.Errorf("hydrated text leaked %q:\n%s", secret, h.Text)
+		}
+	}
+	for _, name := range []string{"export.csv", "legacy.bin", "legacy.csv"} {
+		if !strings.Contains(h.Text, "Stored file \""+name+"\"") {
+			t.Errorf("hydrated text missing stored-file metadata for %q:\n%s", name, h.Text)
+		}
+	}
+
+	session, _ := turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+	turn, _, _ := turns.CreateTurn(ctx, assistant.Turn{Cluster: scope.Cluster, SessionID: session.ID, Actor: "alice", Status: assistant.TurnQueued})
+	info := tools.TurnInfo{Scope: scope, SessionID: session.ID, TurnID: turn.ID, Actor: "alice"}
+	set, _ := s.ReadTool().Open(ctx, info)
+	for _, att := range []assistant.Attachment{csvAtt, legacyBadName, legacyBadUTF8} {
+		if _, err := turns.BindAttachment(ctx, scope, att.ID, session.ID, turn.ID); err != nil {
+			t.Fatal(err)
+		}
+		out, err := set.Tools[0].Exec(ctx, json.RawMessage(`{"attachmentID":"`+att.ID+`"}`))
+		if err != nil {
+			t.Fatalf("read tool on %s: %v", att.ID, err)
+		}
+		var resp struct {
+			Kind    string `json:"kind"`
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(out), &resp); err != nil {
+			t.Fatalf("unmarshal read response for %s: %v", att.ID, err)
+		}
+		if resp.Kind != KindFile || resp.Content != "" {
+			t.Errorf("read tool on %s = %+v, want kind=%q with empty content", att.ID, resp, KindFile)
+		}
 	}
 }

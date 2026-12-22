@@ -196,6 +196,20 @@ test('a handoff is taken once, by its own key, within its time', () => {
     attachments: [badReceipt],
   })
   assert.equal(handoff.takeChatHandoffPayload(key, 1000), undefined)
+
+  // Attachments require a valid owning sessionID, valid MIME type, and <= 25 MiB size.
+  const oversizedReceipt = { ...validReceipt, id: 'att-big', sizeBytes: (25 << 20) + 1 }
+  const badMimeReceipt = { ...validReceipt, id: 'att-mime', contentType: 'not a mime' }
+  handoff.offerChatHandoff(key, '', 1000, undefined, undefined, {
+    attachments: [validReceipt],
+  })
+  assert.equal(handoff.takeChatHandoffPayload(key, 1000), undefined)
+
+  handoff.offerChatHandoff(key, '', 1000, undefined, undefined, {
+    sessionID: 'chat-ok-1',
+    attachments: [oversizedReceipt, badMimeReceipt],
+  })
+  assert.equal(handoff.takeChatHandoffPayload(key, 1000), undefined)
 })
 
 test('a page asks for skills by tag, in the turn\'s data and not in the envelope', () => {

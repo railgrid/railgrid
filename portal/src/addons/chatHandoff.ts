@@ -43,8 +43,10 @@ const TTL_MS = 30_000
 const MAX_HANDOFF_SKILLS = 8
 const MAX_HANDOFF_PARTS = 64
 const MAX_HANDOFF_ATTACHMENTS = 8
+const MAX_HANDOFF_ATTACHMENT_BYTES = 25 << 20
 const EFFORT_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/
 const SESSION_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
+const MIME_TYPE_PATTERN = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u
 const SHA256_PATTERN = /^[a-f0-9]{64}$/i
 
 let pending: {
@@ -137,10 +139,10 @@ function normalizeHandoffAttachments(raw: unknown): AgentKitAttachmentReceipt[] 
     const id = typeof item.id === 'string' ? item.id.trim() : ''
     const filename = typeof item.filename === 'string' ? item.filename.trim() : ''
     const contentType = typeof item.contentType === 'string' ? item.contentType.trim().toLowerCase() : ''
-    const sizeBytes = typeof item.sizeBytes === 'number' && Number.isSafeInteger(item.sizeBytes) && item.sizeBytes > 0 ? item.sizeBytes : -1
+    const sizeBytes = typeof item.sizeBytes === 'number' && Number.isSafeInteger(item.sizeBytes) && item.sizeBytes > 0 && item.sizeBytes <= MAX_HANDOFF_ATTACHMENT_BYTES ? item.sizeBytes : -1
     const sha256 = typeof item.sha256 === 'string' ? item.sha256.trim().toLowerCase() : ''
     const createdAt = typeof item.createdAt === 'string' ? item.createdAt.trim() : ''
-    if (!id || seen.has(id) || !filename || !contentType || sizeBytes <= 0 || !SHA256_PATTERN.test(sha256) || !createdAt) continue
+    if (!id || seen.has(id) || !filename || !MIME_TYPE_PATTERN.test(contentType) || sizeBytes <= 0 || !SHA256_PATTERN.test(sha256) || !createdAt) continue
     seen.add(id)
     out.push({ id, filename, contentType, sizeBytes, sha256, createdAt })
     if (out.length >= MAX_HANDOFF_ATTACHMENTS) break
@@ -163,7 +165,7 @@ export function offerChatHandoff(
   const project = typeof modelPrefs?.project === 'string' ? modelPrefs.project.trim() : ''
   const edgeWorkspace = project ? undefined : normalizeEdgeWorkspaceSetting(modelPrefs?.edgeWorkspace)
   const sessionID = normalizeHandoffSessionID(modelPrefs?.sessionID)
-  const attachments = normalizeHandoffAttachments(modelPrefs?.attachments)
+  const attachments = sessionID ? normalizeHandoffAttachments(modelPrefs?.attachments) : undefined
   pending = draft.trim() || normalizedSkills?.length || normalizedParts?.length || attachments?.length
     ? {
         key,

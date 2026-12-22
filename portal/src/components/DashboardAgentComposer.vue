@@ -68,6 +68,7 @@ import AINoModelsSetupCard from '@/agentkit/AINoModelsSetupCard.vue'
 import AIWelcomeCanvas from '@/agentkit/AIWelcomeCanvas.vue'
 import { welcomeFirstName, welcomeGreeting } from '@/agentkit/welcome'
 import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
+import { createAgentAttachmentTransport } from '@/agentkit/attachmentTransport'
 import { draftReceipts, newSessionID } from '@/agentkit/thread/view'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
 import { detectAIModelBrand, harnessNameForProvider, isHarnessProviderType } from '@/agentkit/modelBrand'
@@ -398,13 +399,13 @@ watch(agent, (next, prev) => {
     }
   }
 })
-const HOME_ATTACHMENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const homeUserKey = computed(() => auth.user?.userId || auth.user?.email || '')
+const effectiveAttachmentAgent = computed(() => agent.value || 'workspace-assistant')
 const homeAttachmentOwnerKey = computed(() =>
-  overlay.cluster && agent.value ? JSON.stringify([overlay.cluster, homeUserKey.value, agent.value]) : '',
+  overlay.cluster ? JSON.stringify([overlay.cluster, homeUserKey.value, effectiveAttachmentAgent.value]) : '',
 )
 const homeAttachmentsAvailable = computed(() =>
-  Boolean(overlay.cluster && agent.value) && attachmentsSupported.value && !attachmentStorageUnavailableReason.value,
+  Boolean(overlay.cluster && agentsReady.value && !overlay.agentsError) && attachmentsSupported.value && !attachmentStorageUnavailableReason.value,
 )
 const homeAttachmentsUnavailableLabel = computed(() =>
   !skillsAvailable.value && !attachmentsSupported.value ? 'Files & skills' : 'Files',
@@ -414,49 +415,35 @@ const homeAttachmentsUnavailableReason = computed(() => {
   const storage = attachmentStorageUnavailableReason.value.trim()
   const cap = (!attachmentsSupported.value || !skillsAvailable.value) ? capabilitiesReason.value.trim() : ''
   if (storage && cap && storage !== cap) return `${storage} ${cap}`
-  return storage || cap
+  if (storage || cap) return storage || cap
+  return !attachmentsSupported.value ? 'This agent cannot receive files.' : ''
 })
-async function readHomeAttachmentError(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { message?: string; error?: { message?: string } }
-    return body?.error?.message || body?.message || `Attachment request failed (${response.status}).`
-  } catch {
-    return `Attachment request failed (${response.status}).`
-  }
-}
 const homeAttachmentTransport = computed<AgentKitAttachmentTransport | null>(() => {
   if (!homeAttachmentsAvailable.value || !pendingSessionID.value) return null
   const clusterName = overlay.cluster
-  const agentName = agent.value
+  const targetAgent = effectiveAttachmentAgent.value
+  const needsBootstrap = !agent.value
   const sessionID = pendingSessionID.value
-  const baseURL = `/clusters/${encodeURIComponent(clusterName)}/apis/agents.ai.railgrid.ai/v1alpha1/agents/${encodeURIComponent(agentName)}/attachments`
-  return {
-    upload: async (file, signal, clientID) => {
-      const form = new FormData()
-      form.set('sessionID', sessionID)
-      form.set('draft', 'true')
-      if (clientID && HOME_ATTACHMENT_ID_RE.test(clientID)) form.set('clientAttachmentID', clientID)
-      form.set('file', file, file.name)
-      const response = await authFetch(baseURL, { method: 'POST', headers: { Accept: 'application/json' }, body: form, signal })
-      if (!response.ok) {
-        if (response.status === 501) {
-          const message = 'File attachments are not available: the agents add-on has no attachment storage configured.'
-          attachmentStorageUnavailableReason.value = message
-          throw new Error(message)
+  return createAgentAttachmentTransport({
+    fetch: authFetch,
+    cluster: clusterName,
+    agent: targetAgent,
+    sessionID,
+    ...(needsBootstrap
+      ? {
+          ensureAgent: async () => {
+            const created = await ensureWorkspaceAgent(clusterName, overlay.agents, agent.value || undefined)
+            void overlay.loadAgents()
+            return created
+          },
         }
-        throw new Error(await readHomeAttachmentError(response))
-      }
-      return await response.json()
-    },
-    delete: async (attachmentID) => {
-      const url = `${baseURL}/${encodeURIComponent(attachmentID)}?sessionID=${encodeURIComponent(sessionID)}`
-      const response = await authFetch(url, { method: 'DELETE', headers: { Accept: 'application/json' } })
-      if (!response.ok && response.status !== 404) {
-        throw new Error(await readHomeAttachmentError(response))
+      : {}),
+    onStorageUnavailable: (message) => {
+      if (overlay.cluster === clusterName && effectiveAttachmentAgent.value === targetAgent) {
+        attachmentStorageUnavailableReason.value = message
       }
     },
-    isNotFoundError: (error) => error instanceof Error && /\(404\)/.test(error.message),
-  }
+  })
 })
 const draftAttachments = computed(() => draftReceipts(contentParts.value))
 const skillsAvailable = computed(() => Boolean(agent.value) && skillsSupported.value)

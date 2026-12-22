@@ -326,6 +326,13 @@ function reconcileAttachmentChips(parts: readonly AgentKitComposerPart[]) {
     retained.push({ clientID: `receipt:${receipt.id}`, receipt, ownerKey: props.attachmentOwnerKey, transport: props.attachmentTransport, draftScopeKey: scopeKey, status: 'ready' })
     knownIDs.add(receipt.id)
   }
+  const retainedIDs = new Set(retained.map((chip) => chip.clientID))
+  for (const cachedID of Array.from(attachmentTextPreviewFiles.keys())) {
+    if (!retainedIDs.has(cachedID)) clearAttachmentTextPreview(cachedID)
+  }
+  for (const cachedID of Object.keys(attachmentTextPreviews.value)) {
+    if (!retainedIDs.has(cachedID)) clearAttachmentTextPreview(cachedID)
+  }
   attachmentChips.value = retained
   emitAttachmentPending()
 }
@@ -1501,9 +1508,12 @@ function isInteractiveAttachmentChild(target: EventTarget | null, container: Eve
   return Boolean(button && container.contains(button))
 }
 
-function handleAttachmentMouseEnter(chip: AssistantAttachmentChip, event: MouseEvent) {
+function handleAttachmentMouseOver(chip: AssistantAttachmentChip, event: MouseEvent) {
   if (!(event.currentTarget instanceof HTMLElement)) return
-  if (isInteractiveAttachmentChild(event.target, event.currentTarget)) return
+  if (isInteractiveAttachmentChild(event.target, event.currentTarget)) {
+    skillHover.close()
+    return
+  }
   if (chip.file && assistantAttachmentIsText(chip.file)) void ensureAttachmentTextPreview(chip)
   skillHover.scheduleOpen({ kind: 'attachment', clientID: chip.clientID }, event.currentTarget)
 }
@@ -1649,6 +1659,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   composerMounted = false
   document.removeEventListener('selectionchange', saveSelection)
+  attachmentTextPreviewFiles.clear()
+  attachmentTextPreviews.value = {}
   const transientChips = attachmentChips.value.filter((chip) =>
     shouldCleanupAttachmentOnScopeSwitch(chip.status, chip.retryAction, Boolean(chip.draftScopeKey)),
   )
@@ -1740,7 +1752,7 @@ defineExpose({
             class="k-ai-composer__file-chip"
             :class="{ 'k-ai-composer__file-chip--error': chip.status === 'error' }"
             :title="attachmentTooltip(chip)"
-            @mouseenter="handleAttachmentMouseEnter(chip, $event)"
+            @mouseover="handleAttachmentMouseOver(chip, $event)"
             @mouseleave="handleAttachmentMouseLeave"
             @focusin="handleAttachmentFocusIn(chip, $event)"
             @focusout="handleAttachmentFocusOut"
@@ -1761,6 +1773,7 @@ defineExpose({
               class="k-ai-composer__file-retry"
               :aria-label="chip.retryAction === 'delete' ? `Retry attachment removal ${attachmentLabel(chip)}` : `Retry attachment upload ${attachmentLabel(chip)}`"
               :title="chip.retryAction === 'delete' ? 'Retry removal' : 'Retry upload'"
+              @focus="skillHover.close()"
               @click.stop="retryAttachment(chip)"
             >
               <RotateCcw class="k-ai-composer__file-retry-icon" :stroke-width="1.75" aria-hidden="true" />
@@ -1771,6 +1784,7 @@ defineExpose({
               class="k-ai-attachment-dismiss"
               :aria-label="`Remove attachment ${attachmentLabel(chip)}`"
               title="Remove attachment"
+              @focus="skillHover.close()"
               @click.stop="removeAttachment(chip)"
             >
               <X class="k-ai-attachment-dismiss__icon" :stroke-width="2" aria-hidden="true" />
