@@ -62,12 +62,41 @@ railgrid-addon-agents :is(.agents-card, .agents-starter-card) {
   text-align: left;
   transition: border-color 0.12s, background 0.12s, transform 0.06s;
 }
-railgrid-addon-agents :is(.agents-card, .agents-starter-card):hover {
+railgrid-addon-agents :is(.agents-card:not(.agents-card--deleting), .agents-starter-card):hover {
   border-color: var(--color-accent, #8b6bff);
   background: var(--color-surface-overlay, #171927);
 }
-railgrid-addon-agents :is(.agents-card, .agents-starter-card):active { transform: translateY(1px); }
+railgrid-addon-agents :is(.agents-card:not(.agents-card--deleting), .agents-starter-card):active { transform: translateY(1px); }
 railgrid-addon-agents .agents-card { position: relative; padding: 0; }
+railgrid-addon-agents .agents-card--deleting { cursor: progress; }
+railgrid-addon-agents .agents-card--deleting > :not(.agents-card__deleting) {
+  opacity: 0.12;
+  filter: blur(1px);
+  pointer-events: none;
+}
+railgrid-addon-agents .agents-card__deleting {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border-radius: inherit;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 4px;
+  padding: 16px;
+  text-align: center;
+  background: color-mix(in srgb, var(--color-surface, #0a0b12) 86%, transparent);
+}
+railgrid-addon-agents .agents-card__deleting .is-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+railgrid-addon-agents .agents-card__deleting .is-sub {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
 railgrid-addon-agents .agents-card-link {
   display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 10px; padding: 18px;
   color: inherit; text-decoration: none;

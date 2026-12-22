@@ -8,7 +8,7 @@ import { useTableDeletionFeedback } from '../vue/tableDeletion'
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import AgentTemplateCards from '../components/AgentTemplateCards.vue'
 import type { AgentTemplate } from '../agent-template'
-import { AlertCircle, Bot, History, Megaphone, MessageSquare, Plus, Search } from 'lucide-vue-next'
+import { AlertCircle, Bot, History, Loader2, Megaphone, MessageSquare, Plus, Search } from 'lucide-vue-next'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import LayoutSelector from '@portal/portalkit/LayoutSelector.vue'
 import ResourcePage from '@portal/portalkit/ResourcePage.vue'
@@ -27,12 +27,19 @@ import type { AppStore } from '../store'
 import { isReady, type Agent } from '../types'
 import { isHarnessAgent, runtimeSummary } from '../agent-config'
 import { useAuthorityGuard, useStoreRevision } from '../vue/runtime'
+import { isDeleting } from './hrefs'
 
 const props = defineProps<{ store: AppStore; api: ApiClient }>()
 const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace'] }>()
 const cardDescriptionID = useId()
 const deletingAgent = ref('')
-watch(() => props.store, () => { deletingAgent.value = '' }, { flush: 'sync' })
+const deletingAgentUID = ref('')
+const requestedDeletes = ref<Record<string, string>>({})
+watch(() => props.store, () => {
+  deletingAgent.value = ''
+  deletingAgentUID.value = ''
+  requestedDeletes.value = {}
+}, { flush: 'sync' })
 const agentActions: readonly ActionMenuItem[] = [
   { id: 'chat', label: 'Chat in Threads' },
   { id: 'runs', label: 'View runs' },
@@ -48,6 +55,35 @@ const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.s
 const deleteFeedback = useTableDeletionFeedback(() => props.store)
 
 const agents = computed(() => { revision.value; return props.store.agents })
+watch(() => agents.value.data, list => {
+  const current = requestedDeletes.value
+  const keys = Object.keys(current)
+  if (!keys.length) return
+  const byName = new Map(list.map(agent => [agent.metadata.name, agent]))
+  let next: Record<string, string> | null = null
+  for (const name of keys) {
+    const agent = byName.get(name)
+    if (!agent || !matchesPendingUID(current[name], agent)) {
+      if (!next) next = { ...current }
+      delete next[name]
+    }
+  }
+  if (next) requestedDeletes.value = next
+})
+
+function matchesPendingUID(expectedUID: string, agent: Agent): boolean {
+  return !expectedUID || !agent.metadata.uid || expectedUID === agent.metadata.uid
+}
+
+function isAgentDeleting(agent: Agent): boolean {
+  if (isDeleting(agent)) return true
+  const name = agent.metadata.name
+  if (deletingAgent.value === name && matchesPendingUID(deletingAgentUID.value, agent)) return true
+  if (Object.prototype.hasOwnProperty.call(requestedDeletes.value, name)) {
+    return matchesPendingUID(requestedDeletes.value[name], agent)
+  }
+  return false
+}
 const showAgentCards = computed(() => layout.value === 'grid' || !agents.value.data.length)
 const agentTemplates = ref<AgentTemplate[]>([])
 const templatesLoading = ref(true)
@@ -93,6 +129,8 @@ function followLink(route: Route, event: MouseEvent): void {
 }
 
 async function selectAgentAction(name: string, action: string): Promise<void> {
+  const existing = props.store.agent(name)
+  if (existing && isAgentDeleting(existing)) return
   if (action === 'chat') {
     navigate({ kind: 'threads', agent: name })
     return
@@ -105,7 +143,7 @@ async function selectAgentAction(name: string, action: string): Promise<void> {
   if (deletingAgent.value) return
   const authority = captureAuthority()
   const agent = authority.store.agent(name)
-  if (!agent) return
+  if (!agent || isAgentDeleting(agent)) return
   const label = agent.spec?.displayName || name
   const key = agent.metadata.uid ?? name
   // Let the menu return focus to its trigger before the dialog captures it.
@@ -118,21 +156,32 @@ async function selectAgentAction(name: string, action: string): Promise<void> {
     confirmLabel: 'Delete agent',
   })
   const current = authority.store.agent(name)
-  if (!ok || !authorityIsCurrent(authority) || deletingAgent.value || !current ||
+  if (!ok || !authorityIsCurrent(authority) || deletingAgent.value || !current || isAgentDeleting(current) ||
       (agent.metadata.uid ? current.metadata.uid !== agent.metadata.uid : current !== agent)) return
 
   deletingAgent.value = name
+  deletingAgentUID.value = agent.metadata.uid ?? ''
   try {
     const done = await mutate(authority.store, {
-      run: async () => { await authority.api.deleteAgent(name, agent.metadata.uid); return true },
+      run: async () => {
+        await authority.api.deleteAgent(name, agent.metadata.uid)
+        if (authorityIsCurrent(authority)) {
+          requestedDeletes.value = { ...requestedDeletes.value, [name]: agent.metadata.uid ?? '' }
+        }
+        return true
+      },
       success: `Agent deletion requested for ${label}.`,
       failure: 'Delete failed',
       reload: ['agents'],
+      awaitReload: true,
       onFailure: e => !authorityIsCurrent(authority) || deleteFeedback.fail(key, 'agent', label, (e as Error).message || 'The request failed.'),
     })
     if (done && authorityIsCurrent(authority)) deleteFeedback.clear(key)
   } finally {
-    if (authorityIsCurrent(authority)) deletingAgent.value = ''
+    if (authorityIsCurrent(authority)) {
+      deletingAgent.value = ''
+      deletingAgentUID.value = ''
+    }
   }
 }
 
@@ -185,6 +234,7 @@ const agentRows = computed(() => {
       blocker: backend.blocker || '',
       notReady,
       pending,
+      deleting: isAgentDeleting(agent),
       configuration: backend.blocker ? 'needs-setup' : 'configured',
       configurationLabel: backend.blocker ? 'Needs setup' : 'Configured',
       channel,
@@ -214,7 +264,7 @@ function clearCardConstraints(): void {
 }
 
 function openAgentRow(row: Record<string, unknown>): void {
-  if (deletingAgent.value === row.resourceName) return
+  if (row.deleting || deletingAgent.value === row.resourceName) return
   navigate({ kind: 'agent', name: String(row.resourceName), tab: 'config' })
 }
 </script>
@@ -267,24 +317,31 @@ function openAgentRow(row: Record<string, unknown>): void {
             <span id="agents-new-agent-label" class="agents-starter-name">New agent</span>
             <span id="agents-new-agent-description" class="agents-starter-description">Start with a name, a model, and your own instructions.</span>
           </button>
-          <article v-for="row in filteredAgents" :key="row.resourceName" class="agents-card k-card">
-            <a
+          <article
+            v-for="row in filteredAgents"
+            :key="row.resourceName"
+            class="agents-card k-card"
+            :class="{ 'agents-card--deleting': row.deleting }"
+            :aria-busy="row.deleting || undefined"
+          >
+            <component
+              :is="row.deleting ? 'div' : 'a'"
               class="agents-card-link"
-              :href="href({ kind: 'agent', name: row.resourceName, tab: 'config' })"
-              :aria-label="`Configure agent ${row.name}`"
-              :aria-describedby="row.blocker || row.notReady ? `${cardDescriptionID}-${row.resourceName}` : undefined"
-              @click="followLink({ kind: 'agent', name: row.resourceName, tab: 'config' }, $event)"
+              :href="row.deleting ? undefined : href({ kind: 'agent', name: row.resourceName, tab: 'config' })"
+              :aria-label="row.deleting ? undefined : `Configure agent ${row.name}`"
+              :aria-describedby="row.deleting || row.blocker || row.notReady ? `${cardDescriptionID}-${row.resourceName}` : undefined"
+              @click="row.deleting ? undefined : followLink({ kind: 'agent', name: row.resourceName, tab: 'config' }, $event)"
             >
               <div class="agents-card-glyph"><Bot aria-hidden="true" /></div>
               <div class="agents-card-body">
                 <h3>{{ row.name }}</h3>
-                <div v-if="row.blocker" :id="`${cardDescriptionID}-${row.resourceName}`" class="agents-backend-blocker">
+                <div v-if="row.blocker" :id="row.deleting ? undefined : `${cardDescriptionID}-${row.resourceName}`" class="agents-backend-blocker">
                   <StatusBadge status="Needs setup" tone="warning" />
                   <p class="agents-card-model">{{ row.blocker }}</p>
                 </div>
                 <template v-else>
                   <p class="agents-card-model">{{ row.backend }}</p>
-                  <div v-if="row.notReady" :id="`${cardDescriptionID}-${row.resourceName}`" class="agents-backend-blocker">
+                  <div v-if="row.notReady" :id="row.deleting ? undefined : `${cardDescriptionID}-${row.resourceName}`" class="agents-backend-blocker">
                     <StatusBadge status="Not ready" tone="warning" />
                     <p class="agents-card-model">{{ row.notReady }}</p>
                   </div>
@@ -295,16 +352,28 @@ function openAgentRow(row: Record<string, unknown>): void {
                 <span v-if="row.automation">{{ row.automation }}</span>
                 <span v-if="row.channel !== 'No channel'"><Megaphone aria-hidden="true" /> {{ row.channel }}</span>
               </div>
-            </a>
+            </component>
             <ActionMenu
               class="agents-card-menu"
-              :disabled="!!deletingAgent"
-              :busy="deletingAgent === row.resourceName"
+              :disabled="!!deletingAgent || row.deleting"
+              :busy="row.deleting"
               :busy-label="`Deleting agent ${row.name}…`"
               :label="`More actions for ${row.name}`"
               :items="agentActions"
               @select="(action: string) => selectAgentAction(row.resourceName, action)"
             />
+            <div
+              v-if="row.deleting"
+              :id="`${cardDescriptionID}-${row.resourceName}`"
+              class="agents-card__deleting"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              <Loader2 class="k-spin" :size="18" :stroke-width="1.75" aria-hidden="true" />
+              <span class="is-label">Deleting {{ row.name }}…</span>
+              <span class="is-sub">Cleanup continues in the background.</span>
+            </div>
           </article>
         </div>
         <div v-if="agentRows.length && !filteredAgents.length" class="agents-layout-empty" role="status">{{ cardEmptyText }} <button type="button" class="k-btn k-btn--ghost" @click="clearCardConstraints">Clear search and filters</button></div>
@@ -337,11 +406,11 @@ function openAgentRow(row: Record<string, unknown>): void {
         :page-size-options="[25, 50, 100]"
         interactive
         :row-aria-label="(row: Record<string, unknown>) => `Open agent ${String(row.name)}`"
-        :row-interactive="(row: Record<string, unknown>) => deletingAgent !== row.resourceName"
+        :row-interactive="(row: Record<string, unknown>) => !row.deleting"
         @row-click="openAgentRow"
       >
         <template #name="{ row }">
-          <template v-if="deletingAgent === row.resourceName">
+          <template v-if="row.deleting">
             <span>{{ row.name }}</span>
             <StatusBadge status="Deleting" tone="warning" />
           </template>
@@ -358,20 +427,20 @@ function openAgentRow(row: Record<string, unknown>): void {
           <ResourceTableActionButton
             :icon="MessageSquare"
             :label="`Chat with ${row.name} in Threads`"
-            :disabled="!!deletingAgent"
+            :disabled="!!deletingAgent || Boolean(row.deleting)"
             @click="selectAgentAction(String(row.resourceName), 'chat')"
           />
           <ResourceTableActionButton
             :icon="History"
             :label="`View runs for ${row.name}`"
-            :disabled="!!deletingAgent"
+            :disabled="!!deletingAgent || Boolean(row.deleting)"
             @click="selectAgentAction(String(row.resourceName), 'runs')"
           />
           <ResourceTableDeleteButton
             :label="`Delete agent ${row.name}`"
             :busy-label="`Deleting agent ${row.name}…`"
-            :busy="deletingAgent === row.resourceName"
-            :disabled="!!deletingAgent"
+            :busy="Boolean(row.deleting)"
+            :disabled="!!deletingAgent || Boolean(row.deleting)"
             @click="selectAgentAction(String(row.resourceName), 'delete')"
           />
         </template>
