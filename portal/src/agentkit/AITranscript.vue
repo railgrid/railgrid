@@ -9,7 +9,12 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { ensureAgentUIStyles } from '../agentkit/styles'
 import ImageGalleryViewer from '../portalkit/ImageGalleryViewer.vue'
-import { collectTranscriptGalleryItems, type ImageGalleryItem } from '../portalkit/imageGallery'
+import {
+  collectTranscriptGalleryItems,
+  galleryItemsSignature,
+  type ImageGalleryItem,
+} from '../portalkit/imageGallery'
+import { createTranscriptGallerySync } from './transcriptGallery'
 
 ensureAgentUIStyles()
 
@@ -22,26 +27,28 @@ const GALLERY_TRIGGER_SELECTOR = '.k-ai-attachment-receipt[data-k-gallery-ready=
 
 let observer: MutationObserver | null = null
 
+const sync = createTranscriptGallerySync({
+  getRoot: () => rootRef.value,
+  isOpen: () => galleryOpen.value,
+  onUpdate: (items) => {
+    galleryImages.value = items
+  },
+  onEmpty: () => {
+    galleryOpen.value = false
+    galleryImages.value = []
+  },
+})
+
 function stopObserving(): void {
   observer?.disconnect()
   observer = null
-}
-
-function syncGalleryImages(): void {
-  if (!galleryOpen.value || !rootRef.value) return
-  const collected = collectTranscriptGalleryItems(rootRef.value)
-  if (!collected.length) {
-    galleryOpen.value = false
-    galleryImages.value = []
-    return
-  }
-  galleryImages.value = collected.map((entry) => entry.item)
+  sync.stop()
 }
 
 function startObserving(): void {
   stopObserving()
   if (typeof MutationObserver === 'undefined' || !rootRef.value) return
-  observer = new MutationObserver(syncGalleryImages)
+  observer = new MutationObserver(() => sync.notifyMutation())
   observer.observe(rootRef.value, {
     childList: true,
     subtree: true,
@@ -64,7 +71,9 @@ function openGalleryForTarget(container: Element | null): void {
   const collected = collectTranscriptGalleryItems(rootRef.value)
   const index = collected.findIndex((entry) => entry.img === targetImg)
   if (index < 0) return
-  galleryImages.value = collected.map((entry) => entry.item)
+  const items = collected.map((entry) => entry.item)
+  sync.setSignature(galleryItemsSignature(items))
+  galleryImages.value = items
   galleryIndex.value = index
   galleryOpen.value = true
 }

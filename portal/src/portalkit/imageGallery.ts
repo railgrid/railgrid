@@ -23,6 +23,55 @@ export function clampGalleryIndex(index: number, length: number): number {
   return Math.max(0, Math.min(length - 1, Math.trunc(index)))
 }
 
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+export function stableMarkdownImageID(scopeKey: string, src: string, occurrence: number): string {
+  return `md-img-${fnv1aHex(`${scopeKey}\0${src}`)}-${occurrence}`
+}
+
+export function galleryItemsSignature(items: readonly ImageGalleryItem[]): string {
+  return items
+    .map((item) => `${item.id}\0${item.src ?? ''}\0${item.filename ?? ''}\0${item.caption ?? ''}\0${item.sourceLabel ?? ''}`)
+    .join('\u0001')
+}
+
+export interface GallerySelectionResult {
+  index: number
+  activeID: string | null
+  preserved: boolean
+  empty: boolean
+}
+
+export function reconcileGallerySelection(
+  images: readonly ImageGalleryItem[],
+  currentIndex: number,
+  activeID: string | null,
+): GallerySelectionResult {
+  if (!images.length) {
+    return { index: 0, activeID: null, preserved: false, empty: true }
+  }
+  if (activeID !== null) {
+    const preservedIdx = images.findIndex((item) => item.id === activeID)
+    if (preservedIdx >= 0) {
+      return { index: preservedIdx, activeID, preserved: true, empty: false }
+    }
+  }
+  const clamped = clampGalleryIndex(currentIndex, images.length)
+  return {
+    index: clamped,
+    activeID: images[clamped]?.id ?? null,
+    preserved: false,
+    empty: false,
+  }
+}
+
 export function stepGalleryZoom(current: number, delta: number): number {
   const base = Number.isFinite(current) ? current : 1
   const next = Math.round((base + delta) * 100) / 100

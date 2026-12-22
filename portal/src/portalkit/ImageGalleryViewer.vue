@@ -12,6 +12,7 @@ import {
   IMAGE_GALLERY_MIN_ZOOM,
   IMAGE_GALLERY_ZOOM_STEP,
   clampGalleryIndex,
+  reconcileGallerySelection,
   safeDownloadFilename,
   sanitizeGalleryImageURL,
   stepGalleryZoom,
@@ -384,24 +385,17 @@ watch(
   () => props.images,
   (next) => {
     if (!props.open) return
-    if (!next.length) {
+    const result = reconcileGallerySelection(next, currentIndex.value, activeImageID)
+    if (result.empty) {
       handleClose()
       return
     }
-    if (activeImageID !== null) {
-      const preservedIdx = next.findIndex((item) => item.id === activeImageID)
-      if (preservedIdx >= 0) {
-        if (preservedIdx !== currentIndex.value) {
-          currentIndex.value = preservedIdx
-        }
-        return
-      }
+    currentIndex.value = result.index
+    activeImageID = result.activeID
+    if (!result.preserved) {
+      imageError.value = false
+      resetTransform()
     }
-    const clamped = clampGalleryIndex(currentIndex.value, next.length)
-    currentIndex.value = clamped
-    activeImageID = next[clamped]?.id ?? null
-    imageError.value = false
-    resetTransform()
   },
 )
 

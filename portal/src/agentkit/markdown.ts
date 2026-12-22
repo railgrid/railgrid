@@ -11,7 +11,7 @@ import {
   type RenderedResourceCitations,
   type RenderResourceCitationsOptions,
 } from './resourceCitations'
-import { sanitizeGalleryImageURL } from '../portalkit/imageGallery'
+import { sanitizeGalleryImageURL, stableMarkdownImageID } from '../portalkit/imageGallery'
 
 const markdown = new Marked({ gfm: true, breaks: true })
 const registeredPurifiers = new WeakSet<object>()
@@ -122,26 +122,43 @@ function createExpandIconSVG(): SVGSVGElement {
   return svg
 }
 
+export const MARKDOWN_GALLERY_IMAGE_SELECTOR = '.agents-body:not(.agents-trace-commentary):not(.agents-trace-reasoning) img, .k-ai-markdown img'
+
+function markdownImageScopeKey(img: HTMLImageElement): string {
+  const msgEl = img.closest<HTMLElement>('[data-message-id]')
+  if (msgEl?.dataset.messageId) return msgEl.dataset.messageId
+  const turnEl = img.closest<HTMLElement>('.k-ai-conversation-turn[id]')
+  return turnEl?.id || ''
+}
+
 // Enhance rendered assistant markdown images with gallery hooks and a subtle
 // hover expand trigger. Excludes trace commentary, reasoning blocks, linked images,
 // and unsafe URLs so zero nested interactive controls are created.
 export function attachMarkdownImages(
   root: ParentNode,
-  selector = '.agents-body:not(.agents-trace-commentary):not(.agents-trace-reasoning) img, .k-ai-markdown img',
+  selector = MARKDOWN_GALLERY_IMAGE_SELECTOR,
 ): void {
   const imgs = root.querySelectorAll<HTMLImageElement>(selector)
-  imgs.forEach((img, index) => {
-    if (img.dataset.galleryWired) return
+  const occurrences = new Map<string, number>()
+  imgs.forEach((img) => {
     if (img.closest('.agents-trace-commentary, .agents-trace-reasoning')) return
     if (img.closest('a[href]')) return
-    if (img.closest('.k-ai-markdown-image-frame')) return
     const rawSrc = img.getAttribute('src') || ''
-    if (!sanitizeGalleryImageURL(rawSrc)) return
+    const sanitizedSrc = sanitizeGalleryImageURL(rawSrc)
+    if (!sanitizedSrc) return
+
+    const scopeKey = markdownImageScopeKey(img)
+    const occKey = `${scopeKey}\0${sanitizedSrc}`
+    const occurrence = occurrences.get(occKey) ?? 0
+    occurrences.set(occKey, occurrence + 1)
+
+    if (img.dataset.galleryWired) return
+    if (img.closest('.k-ai-markdown-image-frame')) return
 
     img.dataset.galleryWired = '1'
     img.dataset.kGalleryImage = 'assistant'
     if (!img.dataset.kGalleryId) {
-      img.dataset.kGalleryId = `md-img-${index}-${Math.random().toString(36).slice(2, 8)}`
+      img.dataset.kGalleryId = stableMarkdownImageID(scopeKey, sanitizedSrc, occurrence)
     }
 
     const frame = document.createElement('span')

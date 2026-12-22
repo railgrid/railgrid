@@ -80,6 +80,71 @@ test('collectTranscriptGalleryItems excludes trace commentary, reasoning, errors
   assert.equal(collected[1].item.caption, 'Architecture chart')
 })
 
+test('stableMarkdownImageID, galleryItemsSignature, and reconcileGallerySelection preserve open selection', async () => {
+  const g = await loadHelper()
+
+  // Deterministic across repeated calls and distinct by scope, src, and occurrence.
+  const idA0 = g.stableMarkdownImageID('msg-1', 'https://example.com/a.png', 0)
+  const idA0Again = g.stableMarkdownImageID('msg-1', 'https://example.com/a.png', 0)
+  const idA1 = g.stableMarkdownImageID('msg-1', 'https://example.com/a.png', 1)
+  const idOtherMsg = g.stableMarkdownImageID('msg-2', 'https://example.com/a.png', 0)
+  assert.equal(idA0, idA0Again)
+  assert.notEqual(idA0, idA1)
+  assert.notEqual(idA0, idOtherMsg)
+
+  const items = [
+    { id: 'u1', src: 'blob:http://localhost/u1', filename: 'u1.png' },
+    { id: idA0, src: 'https://example.com/a.png', filename: 'a.png' },
+    { id: idA1, src: 'https://example.com/a.png', filename: 'a.png' },
+  ]
+  assert.equal(g.galleryItemsSignature(items), g.galleryItemsSignature([...items]))
+  assert.notEqual(
+    g.galleryItemsSignature(items),
+    g.galleryItemsSignature([...items, { id: 'a2', src: 'https://example.com/b.png' }]),
+  )
+
+  // Streaming update keeps same IDs -> preserved at same index (zoom/pan kept).
+  assert.deepEqual(g.reconcileGallerySelection(items, 1, idA0), {
+    index: 1,
+    activeID: idA0,
+    preserved: true,
+    empty: false,
+  })
+
+  // Earlier image inserted -> index shifts to follow activeID.
+  const withPrepended = [{ id: 'u0', src: 'blob:http://localhost/u0' }, ...items]
+  assert.deepEqual(g.reconcileGallerySelection(withPrepended, 1, idA0), {
+    index: 2,
+    activeID: idA0,
+    preserved: true,
+    empty: false,
+  })
+
+  // Later image removed -> activeID remains at same index.
+  assert.deepEqual(g.reconcileGallerySelection(items.slice(0, 2), 1, idA0), {
+    index: 1,
+    activeID: idA0,
+    preserved: true,
+    empty: false,
+  })
+
+  // Active image removed -> clamps and sets preserved: false so viewer resets zoom/pan.
+  assert.deepEqual(g.reconcileGallerySelection([items[0], items[2]], 2, idA0), {
+    index: 1,
+    activeID: idA1,
+    preserved: false,
+    empty: false,
+  })
+
+  // Empty list -> empty: true so viewer closes cleanly.
+  assert.deepEqual(g.reconcileGallerySelection([], 0, idA0), {
+    index: 0,
+    activeID: null,
+    preserved: false,
+    empty: true,
+  })
+})
+
 test('ImageGalleryViewer is read-only with Worksuite parity, filmstrip, and canonical CSS version 76', async () => {
   const viewerSrc = await readFile(path.join(here, 'ImageGalleryViewer.vue'), 'utf8')
   const uiCSS = await readFile(path.join(here, '../assets/railgrid-ui.css'), 'utf8')
@@ -93,7 +158,7 @@ test('ImageGalleryViewer is read-only with Worksuite parity, filmstrip, and cano
   assert.match(viewerSrc, /aria-label="Close image viewer"/)
   assert.match(viewerSrc, /const isVisible = computed\(\(\) => props\.open && Boolean\(activeImage\.value\)\)/)
   assert.match(viewerSrc, /function syncObjectUrls\(\): void/)
-  assert.match(viewerSrc, /next\.findIndex\(\(item\) => item\.id === activeImageID\)/)
+  assert.match(viewerSrc, /reconcileGallerySelection\(next, currentIndex\.value, activeImageID\)/)
   assert.match(viewerSrc, /case 'Home':/)
   assert.match(viewerSrc, /case 'End':/)
   assert.match(viewerSrc, /event\.altKey \|\| event\.ctrlKey \|\| event\.metaKey/)
