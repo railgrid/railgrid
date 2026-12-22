@@ -15,7 +15,7 @@ import { pathFor } from '../routes'
 import { activateAgentWorkbenchTab, enrichWorkbenchForProject } from '../agent-workbench'
 import { resetNotificationAudioContextForTest } from '../threadNotifications'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
-import { agentReadiness, pickHealthyFallbackAgent } from '../readiness'
+import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
 import ThreadsWorkspace from './ThreadsWorkspace.vue'
 import workspaceSource from './ThreadsWorkspace.vue?raw'
 import railItemSource from '../components/ThreadRailItem.vue?raw'
@@ -288,15 +288,28 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       }
 
       // 4. startNewThread and startNewProjectThread switch off an unready composeAgent when unfiltered,
-      //    skip startNewChat on the unmounting AgentChat instance, and honor agentFilter when set.
+      //    do not overwrite the persisted lastUsedAgentKey, skip startNewChat on the unmounting
+      //    AgentChat instance, and honor agentFilter when set.
       const s = setupThreadsState()
       s.agentsList.value = [waitingAgent, healthyAgent] as unknown as typeof s.agentsList.value
+      storage.set('k:last', 'waiting-bot')
       s.composeAgent.value = 'waiting-bot'
       s.agentFilter.value = ''
       s.chatRefValue.startNewChat.mockClear()
       s.startNewThread()
       expect(s.composeAgent.value).toBe('healthy-bot')
-      expect(storage.get('k:last')).toBe('healthy-bot')
+      expect(storage.get('k:last')).toBe('waiting-bot')
+      expect(s.chatRefValue.startNewChat).not.toHaveBeenCalled()
+
+      // Even after an explicit user pick of an unready agent, + New thread escapes in-session
+      // without overwriting the saved last-used preference in localStorage.
+      s.selectComposeAgent('waiting-bot')
+      expect(s.composeAgent.value).toBe('waiting-bot')
+      expect(storage.get('k:last')).toBe('waiting-bot')
+      s.chatRefValue.startNewChat.mockClear()
+      s.startNewThread()
+      expect(s.composeAgent.value).toBe('healthy-bot')
+      expect(storage.get('k:last')).toBe('waiting-bot')
       expect(s.chatRefValue.startNewChat).not.toHaveBeenCalled()
 
       // Staying on the already-ready agent still calls startNewChat.
@@ -604,7 +617,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const hooks = new Function(
       'computed', 'ref', 'props', 'agentsList', 'selectedEntry', 'loadingThreads',
       'userKey', 'customFolders', 'activeSessionID', 'activeProjectName',
-      'pendingProject', 'pendingFolder', 'assignSessionFolder', 'addCustomFolder',
+      'pendingProject', 'pendingFolder', 'assignSessionFolder', 'addCustomFolder', 'preferredAgentName',
       `${compiledExtra}
       return {
         defaultAgentName, resolvingThreadAgent, unresolvedThread, agentsLoadError,
@@ -615,6 +628,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       userKey, customFolders, activeSessionID, activeProjectName,
       pendingProject, pendingFolder, assignSessionFolder,
       (_c: string, _u: string, name: string) => [...customFolders.value, name],
+      preferredAgentName,
     )
 
     // 0-agent workspace shows noWorkspaceAgents with preserved Threads rail + ThreadsZeroAgentsState instead of mounting 'workspace-assistant'.

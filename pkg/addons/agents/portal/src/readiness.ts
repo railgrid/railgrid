@@ -183,12 +183,13 @@ export function readinessPollDelay(attempt: number): number {
   return DELAYS[Math.min(Math.max(attempt, 0), DELAYS.length - 1)]
 }
 
-export function pickHealthyFallbackAgent(agents: readonly Agent[], preferredName?: string): string {
-  const ready = agents.filter(a => agentReadiness(a).ready)
-  if (!ready.length) return ''
-  const preferred = preferredName?.trim()
-  if (preferred && ready.some(a => a.metadata.name === preferred)) return preferred
-  if (ready.some(a => a.metadata.name === 'assistant')) return 'assistant'
-  if (ready.some(a => a.metadata.name === 'workspace-assistant')) return 'workspace-assistant'
-  return ready[0]?.metadata.name || ''
+export function preferredAgentName(agents: readonly Agent[]): string {
+  return agents.find(a => a.metadata.name === 'assistant')?.metadata.name
+    || agents.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name
+    || agents[0]?.metadata.name
+    || ''
+}
+
+export function pickHealthyFallbackAgent(agents: readonly Agent[]): string {
+  return preferredAgentName(agents.filter(a => agentReadiness(a).ready))
 }

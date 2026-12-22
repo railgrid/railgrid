@@ -170,7 +170,7 @@ import {
 import { sessionLabel, type EdgeWorkspaceSetting, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
 import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
-import { agentReadiness, pickHealthyFallbackAgent } from '../readiness'
+import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
 import { useAgentReadiness } from '../vue/agentReadiness'
 import { useAgentDOMID, useStoreRevision } from '../vue/runtime'
 import AgentChat from './AgentChat.vue'
@@ -212,13 +212,7 @@ const workspaceLocalProjects = computed(() => localProjectCatalogForEdges(edgesL
 const declaredLocalProjectKeys = computed(() => declaredLocalProjectKeysForEdges(edgesList.value))
 const userKey = computed(() => props.api.ctx.user?.id || props.api.ctx.user?.email || '')
 
-const defaultAgentName = computed(() => {
-  const list = agentsList.value
-  return list.find(a => a.metadata.name === 'assistant')?.metadata.name
-    || list.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name
-    || list[0]?.metadata.name
-    || ''
-})
+const defaultAgentName = computed(() => preferredAgentName(agentsList.value))
 
 // ---- aggregate cross-agent sessions -----------------------------------------
 
@@ -1725,14 +1719,14 @@ watch(
           if (savedAgent && agentReadiness(savedAgent).ready) {
             composeAgent.value = saved
           } else {
-            composeAgent.value = pickHealthyFallbackAgent(agentsList.value, fallback) || saved
+            composeAgent.value = pickHealthyFallbackAgent(agentsList.value) || saved
           }
           return
         }
       } catch { /* ignore */ }
       const currentAgent = agentsList.value.find(a => a.metadata.name === composeAgent.value)
       if (!currentAgent || !agentReadiness(currentAgent).ready) {
-        const healthy = pickHealthyFallbackAgent(agentsList.value, fallback)
+        const healthy = pickHealthyFallbackAgent(agentsList.value)
         if (healthy) {
           composeAgent.value = healthy
           return
@@ -1740,7 +1734,7 @@ watch(
       }
     }
     if (!names.includes(composeAgent.value)) {
-      composeAgent.value = pickHealthyFallbackAgent(agentsList.value, fallback) || fallback
+      composeAgent.value = pickHealthyFallbackAgent(agentsList.value) || fallback
     }
   },
   { immediate: true },
@@ -1883,11 +1877,10 @@ function resolveComposeAgentForNewThread(): boolean {
   }
   const currentAgent = agentsList.value.find(a => a.metadata.name === composeAgent.value)
   if (!currentAgent || !agentReadiness(currentAgent).ready) {
-    const healthy = pickHealthyFallbackAgent(agentsList.value, defaultAgentName.value)
+    const healthy = pickHealthyFallbackAgent(agentsList.value)
     if (healthy && healthy !== composeAgent.value) {
       composeAgent.value = healthy
       userPickedComposeAgent.value = true
-      try { localStorage.setItem(lastUsedAgentKey.value, healthy) } catch { /* ignore */ }
       return true
     }
   }

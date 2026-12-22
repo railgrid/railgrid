@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from './api'
-import { agentReadiness, agentSetupSteps, applyRefusal, isNotReadyAnswer, notReadyText, pickHealthyFallbackAgent, readinessPollDelay, refusalHolds } from './readiness'
+import { agentReadiness, agentSetupSteps, applyRefusal, isNotReadyAnswer, notReadyText, pickHealthyFallbackAgent, preferredAgentName, readinessPollDelay, refusalHolds } from './readiness'
 import type { Agent, Condition } from './types'
 
 function agent(conditions?: Condition[], generation = 1): Agent {
@@ -104,10 +104,21 @@ describe('readinessPollDelay', () => {
   })
 })
 
-describe('pickHealthyFallbackAgent', () => {
+describe('preferredAgentName and pickHealthyFallbackAgent', () => {
   const named = (name: string, conditions?: Condition[]): Agent => ({
     ...agent(conditions),
     metadata: { name, generation: 1, resourceVersion: '7' },
+  })
+
+  it('prefers assistant, then workspace-assistant, then the first agent', () => {
+    const a = named('alpha', allTrue)
+    const ws = named('workspace-assistant', allTrue)
+    const asst = named('assistant', allTrue)
+
+    expect(preferredAgentName([])).toBe('')
+    expect(preferredAgentName([a, ws, asst])).toBe('assistant')
+    expect(preferredAgentName([a, ws])).toBe('workspace-assistant')
+    expect(preferredAgentName([a])).toBe('alpha')
   })
 
   it('returns empty string when no agents are ready', () => {
@@ -115,15 +126,15 @@ describe('pickHealthyFallbackAgent', () => {
     expect(pickHealthyFallbackAgent([named('broken', [F('ModelUsable', 'NotFound')])])).toBe('')
   })
 
-  it('prefers a ready preferredName, then assistant, then workspace-assistant, then first ready', () => {
+  it('applies preferredAgentName ordering only across ready agents', () => {
     const a = named('alpha', allTrue)
     const ws = named('workspace-assistant', allTrue)
     const asst = named('assistant', allTrue)
     const broken = named('broken', [F('ModelUsable', 'NotFound')])
+    const brokenAssistant = named('assistant', [F('ModelUsable', 'NotFound')])
 
-    expect(pickHealthyFallbackAgent([broken, a, ws, asst], 'alpha')).toBe('alpha')
-    expect(pickHealthyFallbackAgent([broken, a, ws, asst], 'broken')).toBe('assistant')
-    expect(pickHealthyFallbackAgent([broken, a, ws], 'broken')).toBe('workspace-assistant')
-    expect(pickHealthyFallbackAgent([broken, a], 'broken')).toBe('alpha')
+    expect(pickHealthyFallbackAgent([broken, a, ws, asst])).toBe('assistant')
+    expect(pickHealthyFallbackAgent([brokenAssistant, a, ws])).toBe('workspace-assistant')
+    expect(pickHealthyFallbackAgent([broken, a])).toBe('alpha')
   })
 })
