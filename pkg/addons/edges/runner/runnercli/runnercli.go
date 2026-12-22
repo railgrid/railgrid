@@ -223,7 +223,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("resolve runner state directory: %w", err)
 	}
-	adapter, err := opts.adapter(stateRoot)
+	adapter, err := opts.adapter(stateRoot, cfg.EnrolledFolders)
 	if err != nil {
 		return err
 	}
@@ -241,7 +241,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 // adapter builds the selected harness. Both adapters get the same managed
 // worktree root, so neither will run a turn in a directory the runner did not
 // create.
-func (o Options) adapter(stateRoot string) (harness.Adapter, error) {
+func (o Options) adapter(stateRoot string, enrolledFolders []server.EnrolledFolder) (harness.Adapter, error) {
 	worktreeRoot := filepath.Join(stateRoot, "worktrees")
 	path := o.EnvironmentConfig
 	optional := path == ""
@@ -260,6 +260,12 @@ func (o Options) adapter(stateRoot string) (harness.Adapter, error) {
 			return nil, errors.New("environment.processScope=systemd-user is supported only on Linux")
 		}
 	}
+	var allowedWorkdirs []string
+	for _, f := range enrolledFolders {
+		if strings.TrimSpace(f.Path) != "" {
+			allowedWorkdirs = append(allowedWorkdirs, f.Path)
+		}
+	}
 	switch o.Harness {
 	case HarnessClaude:
 		home := o.ClaudeHome
@@ -272,6 +278,7 @@ func (o Options) adapter(stateRoot string) (harness.Adapter, error) {
 			Environment:     environment,
 			Home:            home,
 			WorktreeRoot:    worktreeRoot,
+			AllowedWorkdirs: allowedWorkdirs,
 			Model:           o.ClaudeModel,
 			ExpectedVersion: o.VersionPin,
 			PermissionMode:  claude.PermissionMode(o.ClaudePermissionMode),
@@ -290,6 +297,7 @@ func (o Options) adapter(stateRoot string) (harness.Adapter, error) {
 			RegistryURLs:    o.CodexRegistryURLs,
 			Home:            home,
 			WorktreeRoot:    worktreeRoot,
+			AllowedWorkdirs: allowedWorkdirs,
 			ExpectedVersion: o.VersionPin,
 			PermissionMode:  codex.PermissionMode(o.CodexPermissionMode),
 			AllowHostAuth:   o.CodexHostAuth,
@@ -304,6 +312,7 @@ func (o Options) adapter(stateRoot string) (harness.Adapter, error) {
 			Environment:     environment,
 			Home:            home,
 			WorktreeRoot:    worktreeRoot,
+			AllowedWorkdirs: allowedWorkdirs,
 			Model:           o.AntigravityModel,
 			ExpectedVersion: o.VersionPin,
 			PermissionMode:  antigravity.PermissionMode(o.AntigravityPermissionMode),

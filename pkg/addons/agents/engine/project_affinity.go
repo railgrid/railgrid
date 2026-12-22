@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/klog/v2"
+
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 )
@@ -61,11 +63,13 @@ func (a *Adapter) syncSessionProjects(ctx context.Context, session assistant.Ses
 	}
 	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	unlock := a.lockSessionProject(session.Scope.Cluster, session.ID)
+	defer unlock()
 	current, err := a.engine.Session(syncCtx, session.Scope, system("system"), session.ID)
 	if err != nil || current.ItemSeq <= 0 {
 		return
 	}
-	if _, isSQ := parseSideQuestionSettings(current.Settings); isSQ {
+	if _, isSQ := parseSideQuestionSettings(current.Settings); isSQ || HasEdgeWorkspace(current) {
 		return
 	}
 	signals, err := a.turnProjectSignals(syncCtx, session.Scope.Cluster, session.ID, turn.ID, current.ItemSeq)
@@ -76,9 +80,37 @@ func (a *Adapter) syncSessionProjects(ctx context.Context, session assistant.Ses
 	if !changed {
 		return
 	}
-	_, _ = a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
+	if _, err := a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
 		Settings: nextRaw,
-	})
+	}); err != nil {
+		klog.FromContext(syncCtx).V(4).Info("Failed to sync session project settings", "cluster", current.Scope.Cluster, "sessionID", current.ID, "err", err)
+	}
+}
+
+func (a *Adapter) lockSessionProject(cluster, sessionID string) func() {
+	key := cluster + "\x00" + sessionID
+	a.projectLockMu.Lock()
+	if a.projectLocks == nil {
+		a.projectLocks = map[string]*sessionProjectLock{}
+	}
+	entry := a.projectLocks[key]
+	if entry == nil {
+		entry = &sessionProjectLock{}
+		a.projectLocks[key] = entry
+	}
+	entry.refs++
+	a.projectLockMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		a.projectLockMu.Lock()
+		entry.refs--
+		if entry.refs == 0 && a.projectLocks[key] == entry {
+			delete(a.projectLocks, key)
+		}
+		a.projectLockMu.Unlock()
+	}
 }
 
 func (a *Adapter) turnProjectSignals(ctx context.Context, cluster, sessionID, turnID string, itemSeq int64) ([]toolProjectSignal, error) {
@@ -132,26 +164,78 @@ func flattenReversedSignalPages(pages [][]toolProjectSignal) []toolProjectSignal
 	return out
 }
 
-func extractProjectSignalFromItem(item assistant.Item) (toolProjectSignal, bool) {
-	if item.Type != assistant.ItemToolCall || item.Status != assistant.ItemCompleted || len(item.Data) == 0 {
-		return toolProjectSignal{}, false
+// RecordHarnessProjectToolCall persists thread <-> Railgrid Project affinity
+// immediately when an apps__* tool executes successfully through the harness
+// MCP gateway, independent of how each ACP harness formats tool-call events.
+func (a *Adapter) RecordHarnessProjectToolCall(ctx context.Context, scope assistant.Scope, turn assistant.Turn, toolName string, args json.RawMessage, result string) {
+	if a.engine == nil || Background(turn.Trigger) {
+		return
 	}
-	var data map[string]any
-	if err := json.Unmarshal(item.Data, &data); err != nil || data == nil {
-		return toolProjectSignal{}, false
+	sig, ok := extractProjectSignal(toolName, string(args), result)
+	if !ok {
+		return
 	}
-	rawName, _ := data["name"].(string)
-	rawName = strings.TrimSpace(rawName)
-	if !strings.HasPrefix(rawName, "apps__") {
-		return toolProjectSignal{}, false
+	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	unlock := a.lockSessionProject(scope.Cluster, turn.SessionID)
+	defer unlock()
+	current, err := a.engine.Session(syncCtx, scope, system("system"), turn.SessionID)
+	if err != nil {
+		return
 	}
-	shortName := strings.TrimPrefix(rawName, "apps__")
+	if _, isSQ := parseSideQuestionSettings(current.Settings); isSQ || HasEdgeWorkspace(current) {
+		return
+	}
+	nextRaw, changed := mergeSessionProjectSettings(current.Settings, []toolProjectSignal{sig})
+	if !changed {
+		return
+	}
+	if _, err := a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
+		Settings: nextRaw,
+	}); err != nil {
+		klog.FromContext(syncCtx).V(4).Info("Failed to record harness project tool call", "cluster", current.Scope.Cluster, "sessionID", current.ID, "tool", toolName, "err", err)
+	}
+}
 
-	var parsedArgs map[string]any
-	if argsVal, ok := data["arguments"]; ok {
-		parsedArgs = decodeToolObject(argsVal)
+func appsToolShortName(rawName string) (string, bool) {
+	name := strings.TrimSpace(rawName)
+	lower := strings.ToLower(name)
+	for _, prefix := range []string{
+		"apps__",
+		"platform: apps__",
+		"platform:apps__",
+		"mcp__platform__apps__",
+		"mcp tool apps__",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			short := strings.TrimSpace(name[len(prefix):])
+			return short, short != ""
+		}
 	}
-	parsedResult := decodeToolObject(item.Content)
+	return "", false
+}
+
+func unwrapToolArguments(obj map[string]any) map[string]any {
+	if obj == nil {
+		return nil
+	}
+	for _, key := range []string{"arguments", "Arguments"} {
+		if nested, ok := obj[key]; ok {
+			if decoded := decodeToolObject(nested); decoded != nil {
+				return decoded
+			}
+		}
+	}
+	return obj
+}
+
+func extractProjectSignal(rawName string, args any, result any) (toolProjectSignal, bool) {
+	shortName, ok := appsToolShortName(rawName)
+	if !ok {
+		return toolProjectSignal{}, false
+	}
+	parsedArgs := unwrapToolArguments(decodeToolObject(args))
+	parsedResult := decodeToolObject(result)
 
 	if shortName == "create_project" {
 		project := projectNameFromMap(parsedResult)
@@ -187,6 +271,18 @@ func extractProjectSignalFromItem(item assistant.Item) (toolProjectSignal, bool)
 	}
 
 	return toolProjectSignal{}, false
+}
+
+func extractProjectSignalFromItem(item assistant.Item) (toolProjectSignal, bool) {
+	if item.Type != assistant.ItemToolCall || item.Status != assistant.ItemCompleted || len(item.Data) == 0 {
+		return toolProjectSignal{}, false
+	}
+	var data map[string]any
+	if err := json.Unmarshal(item.Data, &data); err != nil || data == nil {
+		return toolProjectSignal{}, false
+	}
+	rawName, _ := data["name"].(string)
+	return extractProjectSignal(rawName, data["arguments"], item.Content)
 }
 
 func decodeToolObject(raw any) map[string]any {

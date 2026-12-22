@@ -28,11 +28,13 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 )
@@ -114,6 +116,22 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		ReasoningEffort: effort,
 		Workspace:       harness.Workspace(h.Workspace),
 	}
+	var folderWorkspacePrompt string
+	if repositoryRun == nil {
+		if ew, ok := EdgeWorkspaceFromSettings(tc.Session.Settings); ok {
+			if ew.ReuseWorkspaceKey != "" {
+				if err := a.verifyReuseWorkspaceAccess(ctx, tc.Session.Scope, assistant.Viewer{User: turn.Actor}, tc.Session, ew.ReuseWorkspaceKey); err != nil {
+					return assistantengine.Plan{}, err
+				}
+			}
+			fwReq, fwPrompt, fwErr := resolveEdgeFolderWorkspace(ctx, tp.Workspace, h.EdgeRef, ew)
+			if fwErr != nil {
+				return assistantengine.Plan{}, fwErr
+			}
+			config.FolderWorkspace = fwReq
+			folderWorkspacePrompt = fwPrompt
+		}
+	}
 	if ref := h.GitHubConnectionRef; ref != nil {
 		resolved, err := ws.ResolveConnection(ctx, ref.Name, aiv1alpha1.ToolConnectionGitHub, turn.Actor)
 		if err != nil {
@@ -127,11 +145,26 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	// The workspace's add-on tools and its skills reach a harness over MCP
 	// too (harness_workspace.go).
 	system := append(systemPrompt(tp, turn.Trigger), a.sideQuestionSystemPrompts(ctx, tc)...)
+	if folderWorkspacePrompt != "" {
+		system = append(system, folderWorkspacePrompt)
+	}
 	wsServers := a.harnessWorkspaceMCP(tp, cluster, turn, token)
 	hasWorkspaceMCP := len(wsServers) > 0
 	if hasWorkspaceMCP {
 		config.MCPServers = append(config.MCPServers, wsServers...)
-		system = append(system, harnessWorkspacePrompt(chat(turn.Trigger)))
+		var skipGroups []string
+		hasLocalWorkspace := HasEdgeWorkspace(tc.Session) || repositoryRun != nil
+		if hasLocalWorkspace {
+			skipGroups = append(skipGroups, appsv1alpha1.GroupName)
+		}
+		var hasApps bool
+		var addonInstructions []string
+		if a.addons != nil {
+			hasApps, addonInstructions = a.addons.instructions(ctx, cluster, true, func(context.Context) (string, error) { return token, nil }, skipGroups...)
+		}
+		includeApps := hasApps && !hasLocalWorkspace && tp.Agent.Spec.EffectiveWorkspaceAccess() == agentsv1alpha1.WorkspaceAccessWrite
+		system = append(system, harnessWorkspacePrompt(chat(turn.Trigger), includeApps))
+		system = append(system, addonInstructions...)
 	}
 	// Resolve pinned, /slash-selected, and tag-shortlisted skills into the
 	// harness prompt. Without Workspace MCP, omit tool hints and skip add-on

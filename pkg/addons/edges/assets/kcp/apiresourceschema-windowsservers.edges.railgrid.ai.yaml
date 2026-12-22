@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261221-0b9baf51b.windowsservers.edges.railgrid.ai
+  name: v261222-2a96badae.windowsservers.edges.railgrid.ai
 spec:
   group: edges.railgrid.ai
   names:
@@ -62,6 +62,102 @@ spec:
             WindowsServerSpec defines the desired state of a WindowsServer. A Windows
             host is reached and configured like a Linux server, field for field.
           properties:
+            folderSets:
+              description: FolderSets defines named multi-folder presets referencing
+                spec.folders.
+              items:
+                description: |-
+                  EdgeFolderSetSpec defines a named multi-folder preset (one primary cwd plus
+                  optional sibling folders) on a server edge.
+                properties:
+                  additionalFolderIds:
+                    description: AdditionalFolderIDs lists optional sibling folders
+                      attached to the session.
+                    items:
+                      maxLength: 63
+                      type: string
+                    maxItems: 8
+                    type: array
+                  displayName:
+                    description: DisplayName is an optional human-friendly label shown
+                      in the console.
+                    maxLength: 128
+                    type: string
+                  id:
+                    description: ID is the stable identifier for this folder set.
+                    maxLength: 63
+                    minLength: 1
+                    pattern: ^[a-z0-9][a-z0-9._-]{0,62}$
+                    type: string
+                  primaryFolderId:
+                    description: PrimaryFolderID names the folder used as the harness
+                      working directory.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                required:
+                - id
+                - primaryFolderId
+                type: object
+              maxItems: 16
+              type: array
+              x-kubernetes-list-map-keys:
+              - id
+              x-kubernetes-list-type: map
+            folders:
+              description: |-
+                Folders enrolls local directories or git repositories on this machine for
+                ACP harness threads. System and sensitive credential directories are rejected.
+              items:
+                description: |-
+                  EdgeFolderSpec enrolls a local host folder or git repository on a server edge
+                  for ACP harness sessions. System and sensitive credential directories are rejected.
+                properties:
+                  allowDirect:
+                    description: |-
+                      AllowDirect permits threads to edit this folder in place without creating
+                      a git worktree.
+                    type: boolean
+                  defaultMode:
+                    default: worktree
+                    description: |-
+                      DefaultMode is the checkout mode when a thread does not specify one.
+                      Defaults to worktree.
+                    enum:
+                    - worktree
+                    - direct
+                    type: string
+                  description:
+                    description: Description is an optional short summary shown in
+                      the folder picker and prompt.
+                    maxLength: 512
+                    type: string
+                  displayName:
+                    description: DisplayName is an optional human-friendly label shown
+                      in the console.
+                    maxLength: 128
+                    type: string
+                  id:
+                    description: ID is the stable identifier for this folder (used
+                      in folder sets and thread bindings).
+                    maxLength: 63
+                    minLength: 1
+                    pattern: ^[a-z0-9][a-z0-9._-]{0,62}$
+                    type: string
+                  path:
+                    description: Path is the absolute directory path on the edge host.
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                required:
+                - id
+                - path
+                type: object
+              maxItems: 32
+              type: array
+              x-kubernetes-list-map-keys:
+              - id
+              x-kubernetes-list-type: map
             harness:
               description: |-
                 Harness decides which coding harnesses this Windows host offers, each as
@@ -263,6 +359,66 @@ spec:
               description: Connected indicates whether the agent currently has an
                 active tunnel.
               type: boolean
+            folders:
+              description: Folders reports host-side validation and git metadata for
+                each entry in spec.folders.
+              items:
+                description: |-
+                  EdgeFolderStatus reports the edge agent's validation and git inspection
+                  result for one enrolled folder.
+                properties:
+                  allowDirect:
+                    description: AllowDirect mirrors whether direct in-place mode
+                      is allowed for this folder.
+                    type: boolean
+                  currentBranch:
+                    description: CurrentBranch is the checked-out branch name (or
+                      short SHA if detached) when known.
+                    maxLength: 255
+                    type: string
+                  defaultBranch:
+                    description: DefaultBranch is the repository's default branch
+                      (e.g. "main") when known.
+                    maxLength: 255
+                    type: string
+                  defaultMode:
+                    description: DefaultMode is the effective default mode ("worktree"
+                      or "direct").
+                    enum:
+                    - ""
+                    - worktree
+                    - direct
+                    type: string
+                  id:
+                    description: ID matches EdgeFolderSpec.ID.
+                    type: string
+                  isGitRepo:
+                    description: IsGitRepo reports whether the folder is inside a
+                      git working tree.
+                    type: boolean
+                  path:
+                    description: Path is the resolved canonical path when admitted,
+                      or the requested path otherwise.
+                    maxLength: 1024
+                    type: string
+                  ready:
+                    description: |-
+                      Ready is true when the folder passed host ceiling validation and is
+                      usable by the harness runners.
+                    type: boolean
+                  reason:
+                    description: Reason explains why Ready is false.
+                    maxLength: 1024
+                    type: string
+                required:
+                - id
+                - ready
+                type: object
+              maxItems: 32
+              type: array
+              x-kubernetes-list-map-keys:
+              - id
+              x-kubernetes-list-type: map
             harnesses:
               description: |-
                 Harnesses are the coding harnesses this Windows host's agent knows about,

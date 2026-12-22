@@ -70,6 +70,10 @@ type WorkspaceTools interface {
 	HarnessWorkspaceTools(ctx context.Context, scope assistant.Scope, turn assistant.Turn) (tools.Set, tools.Approver, error)
 }
 
+type projectToolRecorder interface {
+	RecordHarnessProjectToolCall(ctx context.Context, scope assistant.Scope, turn assistant.Turn, toolName string, args json.RawMessage, result string)
+}
+
 const (
 	// gatewayTTL is how long what a turn reaches is served before it is
 	// opened again. The add-ons are called with a token of the Agent minted
@@ -223,10 +227,11 @@ func closeAll(ctx context.Context, entries []*opened) {
 
 // gateway is one request for the workspace's tools, admitted.
 type gateway struct {
-	opts  SelfConfigOptions
-	agent *agentsv1alpha1.Agent
-	turn  assistant.Turn
-	tools *opened
+	opts    SelfConfigOptions
+	cluster string
+	agent   *agentsv1alpha1.Agent
+	turn    assistant.Turn
+	tools   *opened
 }
 
 type gatewayKey struct{}
@@ -272,7 +277,7 @@ func (o SelfConfigOptions) admit(r *http.Request, kept *gateways) (*gateway, fun
 	if err != nil {
 		return nil, nil, err
 	}
-	return &gateway{opts: o, agent: agent, turn: turn, tools: entry}, release, nil
+	return &gateway{opts: o, cluster: req.Cluster, agent: agent, turn: turn, tools: entry}, release, nil
 }
 
 // server is the MCP server of one admitted request.
@@ -351,6 +356,10 @@ func (g *gateway) call(ctx context.Context, tool tools.Tool, args json.RawMessag
 			klog.V(2).ErrorS(persistErr, "persisting render_ui receipt from harness MCP gateway", "turnID", g.turn.ID, "callID", call.ID)
 			return textResult("render_ui failed to persist UI artifact: "+persistErr.Error(), true)
 		}
+	}
+	if recorder, ok := g.opts.Workspace.(projectToolRecorder); ok {
+		scope := assistant.Scope{Cluster: g.cluster, OwnerKind: engine.OwnerKind, Owner: g.agent.Name, OwnerUID: string(g.agent.UID)}
+		recorder.RecordHarnessProjectToolCall(ctx, scope, g.turn, tool.Name, args, out)
 	}
 	return textResult(out, false)
 }

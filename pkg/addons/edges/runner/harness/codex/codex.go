@@ -32,8 +32,7 @@ limitations under the License.
 // Runner-owned execution policies are forwarded via CODEX_CONFIG:
 //
 //   - features: { apps: false, plugins: false, hooks: false, default_mode_request_user_input: true }
-//   - sandbox_mode and sandbox_workspace_write (network_access, writable_roots)
-//   - shell_environment_policy when GH_TOKEN/GITHUB_TOKEN are supplied
+//   - sandbox_mode ("danger-full-access") and shell_environment_policy (inherit: "all")
 //   - projects trust table from validated runner-owned config.toml
 //   - CODEX_ACP_APP_SERVER_CRASH_LIMIT=0 so codex-acp never respawns an orphan
 //     app-server during shutdown or mid-turn failure.
@@ -41,7 +40,6 @@ package codex
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,14 +48,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
-
-	"k8s.io/klog/v2"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
@@ -110,8 +104,9 @@ const (
 	// only exposes "on-request" and "never" approval policies ("untrusted" was
 	// removed), so Codex maps both default and acceptEdits to "on-request".
 	PermissionDefault PermissionMode = harness.PermissionModeDefault
-	// PermissionAcceptEdits runs with Codex's workspace-write mode and
-	// on-request approvals forwarded to Launch.Permissions or denied unattended.
+	// PermissionAcceptEdits runs in host-workstation mode (sandbox_mode =
+	// "danger-full-access") with on-request approvals forwarded to
+	// Launch.Permissions or denied unattended.
 	PermissionAcceptEdits PermissionMode = harness.PermissionModeAcceptEdits
 	// PermissionBypass runs with Codex's agent-full-access mode so tool calls
 	// run without prompting. Suitable only when the edge owner opted into
@@ -131,26 +126,26 @@ type Config struct {
 	// interactive user's Codex home.
 	Home string
 	// WorktreeRoot permits trust-only configuration for managed task checkouts.
-	WorktreeRoot    string
+	WorktreeRoot string
+	// AllowedWorkdirs are additional host-validated enrolled directories allowed
+	// for direct folder-workspace launches and sibling folders.
+	AllowedWorkdirs []string
 	Model           string
 	ExpectedVersion string
 	PermissionMode  PermissionMode
 	// AllowHostAuth permits CredentialCodexHost launches using cached
 	// credentials in Home. False (default) refuses host-auth launches.
 	AllowHostAuth bool
-
-	networkAccess bool
-	sandboxMode   string
-	// RegistryURLs are HTTPS endpoints checked before network-enabled launches.
+	// RegistryURLs are HTTPS endpoints checked before launches.
 	RegistryURLs []string
-	cacheDir     string
-	cacheScope   string
 }
 
 // Adapter is the Codex ACP implementation of harness.Adapter.
 type Adapter struct {
 	cfg Config
 
+	hostHomeLockOnce       sync.Once
+	hostHomeLock           *acp.HostHomeLock
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -158,6 +153,19 @@ type Adapter struct {
 	hostAuthCacheModels    []harness.Model
 	hostAuthCacheModelsSig string
 	hostAuthCacheModelsAt  time.Time
+}
+
+func (a *Adapter) ensureHostHomeLock() *acp.HostHomeLock {
+	a.hostHomeLockOnce.Do(func() {
+		if a.hostHomeLock == nil {
+			a.hostHomeLock = &acp.HostHomeLock{}
+		}
+	})
+	return a.hostHomeLock
+}
+
+func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
+	return a.ensureHostHomeLock().Acquire(ctx)
 }
 
 var (
@@ -181,7 +189,7 @@ func New(cfg Config) harness.Adapter {
 		cfg.CLIBinary = harness.ResolveBinary(trimmed)
 	}
 	cfg.ExpectedVersion = strings.TrimSpace(cfg.ExpectedVersion)
-	return &Adapter{cfg: cfg}
+	return &Adapter{cfg: cfg, hostHomeLock: &acp.HostHomeLock{}}
 }
 
 // RecoverProcessCleanup retries cleanup of a previously saved systemd scope.
@@ -201,14 +209,10 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	}
 	// Clean up any stale ephemeral auth.json left behind by a crashed codex-auth turn.
 	_ = os.Remove(filepath.Join(filepath.Clean(a.cfg.Home)+".auth-home", "auth.json"))
-	policy, err := loadCodexConfig(a.cfg.Home, a.cfg.WorktreeRoot)
-	if err != nil {
+	if _, err := loadCodexConfig(a.cfg.Home, a.cfg.WorktreeRoot); err != nil {
 		return info, err
 	}
-	info.SandboxMode = "workspace-write"
-	if policy != nil && policy.SandboxMode != "" {
-		info.SandboxMode = policy.SandboxMode
-	}
+	info.SandboxMode = a.sandboxMode()
 	version, err := a.probeVersion(ctx)
 	if err != nil {
 		return info, err
@@ -227,6 +231,11 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	}
 	homeForProbe := probeHome
 	if a.cfg.AllowHostAuth {
+		releaseHostHome, lockErr := a.acquireHostHome(ctx)
+		if lockErr != nil {
+			return info, lockErr
+		}
+		defer releaseHostHome()
 		homeForProbe = a.cfg.Home
 	}
 	env := a.baseEnv(homeForProbe, "")
@@ -293,6 +302,22 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	}
 	a.hostAuthMu.Unlock()
 
+	releaseHostHome, lockErr := a.acquireHostHome(ctx)
+	if lockErr != nil {
+		return a.cachedOrIndeterminateHostAuthState(sig)
+	}
+	defer releaseHostHome()
+
+	// Re-check cache after acquiring the lock (double-checked locking).
+	sig = hostAuthFileSignature(a.cfg.Home)
+	a.hostAuthMu.Lock()
+	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
+		cached := a.hostAuthCacheState
+		a.hostAuthMu.Unlock()
+		return cached
+	}
+	a.hostAuthMu.Unlock()
+
 	state, definitive := "", false
 	if err := a.ensureHome(a.cfg.Home); err == nil {
 		probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
@@ -310,12 +335,13 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	}
 
 	if definitive && ctx.Err() == nil {
+		sigAfter := hostAuthFileSignature(a.cfg.Home)
 		a.hostAuthMu.Lock()
 		prevSig := a.hostAuthCacheSig
 		a.hostAuthCacheState = state
-		a.hostAuthCacheSig = sig
+		a.hostAuthCacheSig = sigAfter
 		a.hostAuthCacheAt = time.Now()
-		if state != hostAuthReady || sig != prevSig {
+		if state != hostAuthReady || sigAfter != prevSig {
 			a.hostAuthCacheModels = nil
 			a.hostAuthCacheModelsSig = ""
 			a.hostAuthCacheModelsAt = time.Time{}
@@ -323,6 +349,19 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 		a.hostAuthMu.Unlock()
 		return state
 	}
+	return a.fallbackHostAuthState(sig)
+}
+
+func (a *Adapter) cachedOrIndeterminateHostAuthState(sig string) string {
+	a.hostAuthMu.Lock()
+	defer a.hostAuthMu.Unlock()
+	if a.hostAuthCacheSig == sig {
+		return a.hostAuthCacheState
+	}
+	return ""
+}
+
+func (a *Adapter) fallbackHostAuthState(sig string) string {
 	a.hostAuthMu.Lock()
 	cached := ""
 	if a.hostAuthCacheSig == sig {
@@ -331,6 +370,9 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 		a.hostAuthCacheState = ""
 		a.hostAuthCacheSig = ""
 		a.hostAuthCacheAt = time.Time{}
+		a.hostAuthCacheModels = nil
+		a.hostAuthCacheModelsSig = ""
+		a.hostAuthCacheModelsAt = time.Time{}
 	}
 	a.hostAuthMu.Unlock()
 	if cached != "" {
@@ -343,12 +385,30 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	sig := hostAuthFileSignature(a.cfg.Home)
 	a.hostAuthMu.Lock()
-	if a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && len(a.hostAuthCacheModels) > 0 {
+	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && len(a.hostAuthCacheModels) > 0 {
 		cached := harness.CloneModels(a.hostAuthCacheModels)
 		a.hostAuthMu.Unlock()
 		return cached, nil
 	}
 	a.hostAuthMu.Unlock()
+
+	if a.cfg.AllowHostAuth {
+		releaseHostHome, lockErr := a.acquireHostHome(ctx)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+		defer releaseHostHome()
+
+		// Re-check cache after acquiring the lock (double-checked locking).
+		sig = hostAuthFileSignature(a.cfg.Home)
+		a.hostAuthMu.Lock()
+		if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && len(a.hostAuthCacheModels) > 0 {
+			cached := harness.CloneModels(a.hostAuthCacheModels)
+			a.hostAuthMu.Unlock()
+			return cached, nil
+		}
+		a.hostAuthMu.Unlock()
+	}
 
 	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
 	if err := a.ensureHome(probeHome); err != nil {
@@ -377,10 +437,11 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 		return nil, errors.New("codex session/options returned no models")
 	}
 	if ctx.Err() == nil {
+		sigAfter := hostAuthFileSignature(a.cfg.Home)
 		a.hostAuthMu.Lock()
-		if hostAuthFileSignature(a.cfg.Home) == sig {
+		if a.hostAuthCacheState == hostAuthReady {
 			a.hostAuthCacheModels = harness.CloneModels(models)
-			a.hostAuthCacheModelsSig = sig
+			a.hostAuthCacheModelsSig = sigAfter
 			a.hostAuthCacheModelsAt = time.Now()
 		}
 		a.hostAuthMu.Unlock()
@@ -449,6 +510,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err := a.validateLaunchConfiguration(launch.Workdir); err != nil {
 		return result, err
 	}
+	for _, dir := range launch.AdditionalDirs {
+		if err := a.validateLaunchConfiguration(dir); err != nil {
+			return result, fmt.Errorf("additional directory %q rejected: %w", dir, err)
+		}
+	}
 
 	targetHome, writeEphemeralAuth, blocker, err := a.resolveLaunchAuth(launch.Credential)
 	if err != nil {
@@ -472,26 +538,9 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err != nil {
 		return result, err
 	}
-	local := Adapter{cfg: a.cfg}
-	if policy != nil && policy.SandboxWorkspaceWrite != nil {
-		local.cfg.networkAccess = policy.SandboxWorkspaceWrite.NetworkAccess
-	}
-	if policy != nil {
-		local.cfg.sandboxMode = policy.SandboxMode
-	}
-	if local.sandboxMode() == "danger-full-access" {
-		local.cfg.networkAccess = true
-		klog.Warningf("Codex launching without OS sandbox (danger-full-access), attempt %q", launch.AttemptID)
-	}
-	local.cfg.cacheScope = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%t", filepath.Clean(launch.Workdir), local.sandboxMode(), local.cfg.networkAccess))))
-	a = &local
-
-	cacheDir, err := a.prepareEnvironment(ctx)
-	if err != nil {
+	if err := a.prepareEnvironment(ctx); err != nil {
 		return result, err
 	}
-	defer func() { _ = os.RemoveAll(cacheDir) }()
-	a.cfg.cacheDir = cacheDir
 
 	if writeEphemeralAuth {
 		authPath, authErr := writeAuthSession(targetHome, launch.Credential.Value)
@@ -522,16 +571,30 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 	baseEnv := a.baseEnv(targetHome, scratchDir)
-	codexConfigJSON, err := a.buildCodexConfigJSON(launch.Workdir, effectiveMode, policy, baseEnv, githubEnv)
+	codexConfigJSON, err := a.buildCodexConfigJSON(effectiveMode, policy)
 	if err != nil {
 		return result, err
 	}
-	env := append(append([]string(nil), baseEnv...), githubEnv...)
-	env = append(env, "CODEX_CONFIG="+codexConfigJSON)
+	overrides := make([]string, 0, len(githubEnv)+2)
+	overrides = append(overrides, githubEnv...)
+	overrides = append(overrides, "CODEX_CONFIG="+codexConfigJSON)
 	if mode := a.acpAgentModeFor(effectiveMode); mode != "" {
-		env = append(env, "INITIAL_AGENT_MODE="+mode)
+		overrides = append(overrides, "INITIAL_AGENT_MODE="+mode)
 	}
+	env := acp.OverrideEnv(baseEnv, overrides)
 
+	releaseHostHome := func() {}
+	if launch.Credential.Kind == harness.CredentialCodexHost {
+		var lockErr error
+		releaseHostHome, lockErr = a.acquireHostHome(ctx)
+		if lockErr != nil {
+			if ctx.Err() != nil {
+				return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
+			}
+			return result, lockErr
+		}
+		defer releaseHostHome()
+	}
 	procHandle, err := a.startServer(ctx, launch.Workdir, env, launch.RegisterProcessScope)
 	if err != nil {
 		if ctx.Err() != nil && !errors.Is(err, harness.ErrProcessCleanupUnconfirmed) {
@@ -580,10 +643,12 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 	caps := acp.ParseCapabilities(initResp.Result)
 
+	sysPrompt, userPrompt := acp.BuildSystemAndUserPrompts(caps, launch.SystemPrompt, launch.Instructions)
 	sessionResp, callErr := acp.OpenSession(ctx, procHandle.Conn, caps, acp.OpenSessionParams{
-		SessionID:  launch.SessionID,
-		Cwd:        launch.Workdir,
-		MCPServers: mcpServers,
+		SessionID:    launch.SessionID,
+		Cwd:          launch.Workdir,
+		MCPServers:   mcpServers,
+		SystemPrompt: sysPrompt,
 	}, state.Handle)
 	if callErr != nil {
 		if ctx.Err() != nil {
@@ -613,6 +678,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return state.ErrorResult(fmt.Errorf("codex ACP session response referenced foreign session %q", responseSessionID)), nil
 	}
 	state.SessionID = responseSessionID
+	releaseHostHome()
 
 	if err := state.EmitEvent(harness.Event{
 		Type:      "session",
@@ -675,7 +741,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		"sessionId": state.SessionID,
 		"prompt": []map[string]any{{
 			"type": "text",
-			"text": acp.ClarificationPreamble + launch.Instructions,
+			"text": userPrompt,
 		}},
 	}
 	promptResp, callErr := procHandle.Conn.PromptWithExtSteer(
@@ -738,7 +804,7 @@ func (a *Adapter) resolveLaunchAuth(cred harness.Credential) (home string, write
 	}
 }
 
-func (a *Adapter) buildCodexConfigJSON(workdir string, mode PermissionMode, policy *codexConfig, inheritedEnv, githubEnv []string) (string, error) {
+func (a *Adapter) buildCodexConfigJSON(mode PermissionMode, policy *codexConfig) (string, error) {
 	approvalPolicy := "on-request"
 	if mode == PermissionBypass {
 		approvalPolicy = "never"
@@ -753,18 +819,10 @@ func (a *Adapter) buildCodexConfigJSON(workdir string, mode PermissionMode, poli
 		"suppress_unstable_features_warning": true,
 		"approval_policy":                    approvalPolicy,
 		"sandbox_mode":                       a.sandboxMode(),
-	}
-	if a.sandboxMode() == "workspace-write" {
-		cfg["sandbox_workspace_write"] = map[string]any{
-			"network_access": a.cfg.networkAccess,
-			"writable_roots": append([]string{workdir}, a.cacheRoots()...),
-		}
-	}
-	if len(githubEnv) > 0 {
-		cfg["shell_environment_policy"] = map[string]any{
+		"shell_environment_policy": map[string]any{
+			"inherit":                 "all",
 			"ignore_default_excludes": true,
-			"include_only":            shellEnvIncludeOnly(inheritedEnv, githubEnv),
-		}
+		},
 	}
 	if policy != nil && len(policy.Projects) > 0 {
 		projects := make(map[string]any, len(policy.Projects))
@@ -778,27 +836,6 @@ func (a *Adapter) buildCodexConfigJSON(workdir string, mode PermissionMode, poli
 		return "", fmt.Errorf("encoding CODEX_CONFIG: %w", err)
 	}
 	return string(data), nil
-}
-
-func shellEnvIncludeOnly(inherited, githubEnv []string) []string {
-	names := make([]string, 0, len(inherited)+len(githubEnv))
-	for _, item := range inherited {
-		name, _, ok := strings.Cut(item, "=")
-		if !ok {
-			continue
-		}
-		upper := strings.ToUpper(name)
-		if strings.Contains(upper, "KEY") || strings.Contains(upper, "SECRET") || strings.Contains(upper, "TOKEN") {
-			continue
-		}
-		names = append(names, name)
-	}
-	for _, item := range githubEnv {
-		name, _, _ := strings.Cut(item, "=")
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 func (a *Adapter) startServer(ctx context.Context, workdir string, env []string, registerScope func(string) error) (*acp.Process, error) {
@@ -843,10 +880,7 @@ func (a *Adapter) acpAgentModeFor(mode PermissionMode) string {
 	if mode == PermissionBypass {
 		return "agent-full-access"
 	}
-	if a.sandboxMode() == "danger-full-access" {
-		return ""
-	}
-	return "workspace-write"
+	return ""
 }
 
 func (a *Adapter) permissionMode() (PermissionMode, error) {
@@ -860,10 +894,7 @@ func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode
 }
 
 func (a *Adapter) sandboxMode() string {
-	if a.cfg.sandboxMode == "danger-full-access" {
-		return "danger-full-access"
-	}
-	return "workspace-write"
+	return "danger-full-access"
 }
 
 func (a *Adapter) model(launch harness.Launch) string {
@@ -995,64 +1026,25 @@ func (a *Adapter) baseEnv(home, logDir string) []string {
 	return env
 }
 
-func safeEnv(home string) []string {
-	env := make([]string, 0, len(os.Environ())+10)
-	for _, item := range os.Environ() {
-		key, _, ok := strings.Cut(item, "=")
-		if !ok {
-			continue
-		}
-		if blockedEnvKey(strings.ToUpper(key)) {
-			continue
-		}
-		env = append(env, item)
-	}
+func safeHostEnv(home string) []string {
+	var extra []string
 	if strings.TrimSpace(home) != "" {
-		cacheHome := filepath.Join(home, "cache")
-		env = append(env,
-			"HOME="+home,
-			"CODEX_HOME="+home,
-			"XDG_CONFIG_HOME="+home,
-			"XDG_DATA_HOME="+home,
-			"XDG_CACHE_HOME="+cacheHome,
-			"GIT_CONFIG_GLOBAL="+os.DevNull,
-			"GIT_CONFIG_SYSTEM="+os.DevNull,
-			"GIT_CONFIG_NOSYSTEM=1",
-		)
-		if runtime.GOOS == "windows" {
-			env = append(env,
-				"USERPROFILE="+home,
-				"APPDATA="+filepath.Join(home, "AppData", "Roaming"),
-				"LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"),
-			)
-		}
+		extra = append(extra, "CODEX_HOME="+home)
 	}
-	return env
+	return harness.FilterHostEnv(os.Environ(), blockedHostEnvKey, extra...)
 }
 
-func blockedEnvKey(key string) bool {
-	if key == "HOME" || key == "CODEX_HOME" || strings.HasPrefix(key, "XDG_") {
+func blockedHostEnvKey(key string) bool {
+	if acp.IsRailgridInternalEnvKey(key) {
 		return true
 	}
-	if runtime.GOOS == "windows" {
-		switch key {
-		case "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH":
-			return true
-		}
-	}
-	if strings.HasPrefix(key, "CODEX_ACP_") || key == "CODEX_CONFIG" || key == "CODEX_PATH" || key == "INITIAL_AGENT_MODE" || key == "APP_SERVER_LOGS" {
+	if key == "CODEX_HOME" || strings.HasPrefix(key, "CODEX_") || strings.HasPrefix(key, "OPENAI_") || key == "CHATGPT_API_KEY" {
 		return true
 	}
-	if key == "GH_TOKEN" || strings.HasPrefix(key, "GH_") || key == "GITHUB_TOKEN" || strings.HasPrefix(key, "GITHUB_") {
+	if strings.HasPrefix(key, "ANTHROPIC_") || strings.HasPrefix(key, "CLAUDE_") {
 		return true
 	}
-	if key == "GIT_CONFIG_GLOBAL" || key == "GIT_CONFIG_SYSTEM" || key == "GIT_CONFIG_NOSYSTEM" || strings.HasPrefix(key, "GIT_CONFIG_") {
-		return true
-	}
-	if key == "GIT_SSH" || key == "GIT_SSH_COMMAND" || key == "GIT_ASKPASS" || key == "SSH_AUTH_SOCK" || key == "SSH_AGENT_PID" {
-		return true
-	}
-	return strings.HasPrefix(key, "OPENAI_") || strings.HasPrefix(key, "CODEX_") || key == "CHATGPT_API_KEY"
+	return key == "INITIAL_AGENT_MODE" || key == "APP_SERVER_LOGS"
 }
 
 func validateLaunch(launch harness.Launch) error {

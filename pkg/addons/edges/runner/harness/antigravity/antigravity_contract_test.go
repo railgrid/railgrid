@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,12 +85,24 @@ func runFakeAgy(args []string) int {
 				_ = os.WriteFile(filepath.Join(stateDir, "seen-adc.json"), data, 0o600)
 			}
 		}
-		if home := os.Getenv("HOME"); home != "" {
-			settingsPath := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+		geminiDir := ""
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "--gemini-dir" {
+				geminiDir = args[i+1]
+				break
+			}
+		}
+		if geminiDir == "" {
+			if home := os.Getenv("HOME"); home != "" {
+				geminiDir = filepath.Join(home, ".gemini")
+			}
+		}
+		if geminiDir != "" {
+			settingsPath := filepath.Join(geminiDir, "antigravity-cli", "settings.json")
 			if data, err := os.ReadFile(settingsPath); err == nil {
 				_ = os.WriteFile(filepath.Join(stateDir, "seen-settings.json"), data, 0o600)
 			}
-			hostMarker := filepath.Join(home, "host-oauth-token.txt")
+			hostMarker := filepath.Join(filepath.Dir(geminiDir), "host-oauth-token.txt")
 			if _, err := os.Stat(hostMarker); err == nil {
 				_ = os.WriteFile(filepath.Join(stateDir, "saw-host-marker"), []byte("1"), 0o600)
 			}
@@ -117,7 +130,17 @@ func runFakeAgy(args []string) int {
 		id := req["id"]
 		switch method {
 		case "initialize":
-			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"protocolVersion": 1}})
+			result := map[string]any{"protocolVersion": 1}
+			if scenario == "native-system-prompt" {
+				result["agentCapabilities"] = map[string]any{
+					"_meta": map[string]any{
+						"antigravity": map[string]any{
+							"systemPrompt": map[string]any{"append": true},
+						},
+					},
+				}
+			}
+			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 		case "session/list":
 			switch scenario {
 			case "probe-login-required":
@@ -134,6 +157,16 @@ func runFakeAgy(args []string) int {
 				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessions": []any{}}})
 			}
 		case "session/new":
+			if scenario == "gate-startup" && stateDir != "" {
+				_ = os.WriteFile(filepath.Join(stateDir, "startup-entered"), []byte("1"), 0o600)
+				gate := filepath.Join(stateDir, "startup-release")
+				for i := 0; i < 400; i++ {
+					if _, err := os.Stat(gate); err == nil {
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
 			result := map[string]any{"sessionId": sessionID}
 			if scenario == "accept-edits" {
 				result["configOptions"] = []map[string]any{{
@@ -637,6 +670,17 @@ func TestRunHostAuthOptInAndCredentialIsolation(t *testing.T) {
 		rawSettings, err := os.ReadFile(filepath.Join(stateDir, "seen-settings.json"))
 		if err != nil || !strings.Contains(string(rawSettings), `"modelProvider": "gemini"`) {
 			t.Fatalf("apikey settings = %q, err=%v", rawSettings, err)
+		}
+		rawArgs, _ := os.ReadFile(filepath.Join(stateDir, "args.json"))
+		var launchArgs []string
+		if err := json.Unmarshal(rawArgs, &launchArgs); err != nil {
+			t.Fatalf("unmarshal args.json: %v", err)
+		}
+		if slices.Contains(launchArgs, "--sandbox") {
+			t.Fatalf("default launch args unexpectedly included --sandbox: %v", launchArgs)
+		}
+		if !slices.Contains(launchArgs, "--gemini-dir") || !slices.Contains(launchArgs, "--include-default-customizations=false") {
+			t.Fatalf("default launch args missing --gemini-dir or --include-default-customizations=false: %v", launchArgs)
 		}
 		for _, e := range events {
 			if strings.Contains(e.Message, "AIzaSuperSecretKey") || strings.Contains(string(e.Data), "AIzaSuperSecretKey") {
@@ -1362,6 +1406,71 @@ func TestIteration1RegressionFixes(t *testing.T) {
 			t.Fatalf("models probe invoked %d times, want 1 (cached empty catalog)", len(calls))
 		}
 	})
+}
+
+func TestAntigravityHostHomeSerialization(t *testing.T) {
+	bin, stateDir := fakeAgyBinary(t, "gate-startup")
+	home := t.TempDir()
+	adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: true}).(*Adapter)
+
+	runDone := make(chan error, 1)
+	go func() {
+		res, err := adapter.Run(context.Background(), harness.Launch{
+			AttemptID:    "att-lock",
+			Workdir:      t.TempDir(),
+			Instructions: "hello",
+			Credential:   harness.Credential{Kind: harness.CredentialAntigravityHost},
+		}, nil)
+		if err == nil && res.Phase != "completed" {
+			err = fmt.Errorf("unexpected phase %q", res.Phase)
+		}
+		runDone <- err
+	}()
+
+	entered := filepath.Join(stateDir, "startup-entered")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(entered); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := os.Stat(entered); err != nil {
+		t.Fatal("Run did not enter startup gate")
+	}
+
+	var probeFinished atomic.Bool
+	var modelsFinished atomic.Bool
+	probeDone := make(chan string, 1)
+	modelsDone := make(chan error, 1)
+	go func() {
+		st := adapter.ProbeHostAuth(context.Background())
+		probeFinished.Store(true)
+		probeDone <- st
+	}()
+	go func() {
+		_, err := adapter.ProbeModels(context.Background())
+		modelsFinished.Store(true)
+		modelsDone <- err
+	}()
+
+	time.Sleep(60 * time.Millisecond)
+	if probeFinished.Load() || modelsFinished.Load() {
+		t.Fatalf("probe overlapped with antigravity host-auth Run startup (probe=%v models=%v)", probeFinished.Load(), modelsFinished.Load())
+	}
+
+	if err := os.WriteFile(filepath.Join(stateDir, "startup-release"), []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-runDone; err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if got := <-probeDone; got != hostAuthReady {
+		t.Fatalf("ProbeHostAuth = %q, want %q", got, hostAuthReady)
+	}
+	if err := <-modelsDone; err != nil {
+		t.Fatalf("ProbeModels failed: %v", err)
+	}
 }
 
 func TestSubagentVisibilityAndCommentarySplitting(t *testing.T) {
@@ -2115,5 +2224,52 @@ func TestIsAuthOutputIgnoresCertificateAuthorityErrors(t *testing.T) {
 	}
 	if !acp.IsAuthOutput([]byte("unauthenticated: please sign in")) {
 		t.Fatal("expected real unauthenticated error to match isAuthOutput")
+	}
+}
+
+func TestAntigravityNativeSystemPrompt(t *testing.T) {
+	bin, stateDir := fakeAgyBinary(t, "native-system-prompt")
+	res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+		AttemptID:    "att-sys",
+		Workdir:      t.TempDir(),
+		SystemPrompt: "You are Railgrid Antigravity.",
+		Instructions: "Build a todo app.",
+		Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "k"},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run: res=%+v err=%v", res, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reqs []map[string]any
+	if err := json.Unmarshal(raw, &reqs); err != nil {
+		t.Fatal(err)
+	}
+	var foundNew, foundPrompt bool
+	for _, r := range reqs {
+		params, _ := r["params"].(map[string]any)
+		switch r["method"] {
+		case "session/new":
+			foundNew = true
+			meta, _ := params["_meta"].(map[string]any)
+			agy, _ := meta["antigravity"].(map[string]any)
+			sp, _ := agy["systemPrompt"].(map[string]any)
+			text, _ := sp["append"].(string)
+			if !strings.Contains(text, "You are Railgrid Antigravity.") || !strings.Contains(text, "Runner protocol:") {
+				t.Fatalf("_meta.antigravity.systemPrompt.append missing expected instructions: %#v", params["_meta"])
+			}
+		case "session/prompt":
+			foundPrompt = true
+			prompt, _ := params["prompt"].([]any)
+			text, _ := prompt[0].(map[string]any)["text"].(string)
+			if text != "Build a todo app." {
+				t.Fatalf("user prompt should be clean, got %q", text)
+			}
+		}
+	}
+	if !foundNew || !foundPrompt {
+		t.Fatalf("missing session/new (%v) or session/prompt (%v)", foundNew, foundPrompt)
 	}
 }

@@ -151,6 +151,35 @@ func extractAntigravityMCPIdentity(title, metaName string, rawInput json.RawMess
 	return s, t, true
 }
 
+func extractCodexMCPIdentity(title string, rawInput json.RawMessage) (server, tool string, ok bool) {
+	if len(rawInput) == 0 {
+		return "", "", false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(rawInput, &obj); err != nil || obj == nil {
+		return "", "", false
+	}
+	for k := range obj {
+		if k != "server" && k != "tool" && k != "arguments" {
+			return "", "", false
+		}
+	}
+	rawServer, hasServer := obj["server"].(string)
+	rawTool, hasTool := obj["tool"].(string)
+	if !hasServer || !hasTool {
+		return "", "", false
+	}
+	s := strings.TrimSpace(rawServer)
+	t := strings.TrimSpace(rawTool)
+	if !mcpServerIDPattern.MatchString(s) || !mcpToolIDPattern.MatchString(t) {
+		return "", "", false
+	}
+	if strings.TrimSpace(title) != s+": "+t {
+		return "", "", false
+	}
+	return s, t, true
+}
+
 func extractMCPToolIdentity(kind, title string, meta map[string]any, rawInput json.RawMessage) (server, tool string, ok bool) {
 	// If authoritative metadata names the tool, inspect only that name and
 	// never fall back to model-controlled title.
@@ -186,6 +215,11 @@ func extractMCPToolIdentity(kind, title string, meta map[string]any, rawInput js
 		// meta={}, and rawInput strictly containing {"ServerName","ToolName","Arguments"}.
 		if (normKind == "" || normKind == "other" || normKind == "execute") && strings.HasPrefix(titleTrimmed, "MCP Tool ") {
 			return extractAntigravityMCPIdentity(titleTrimmed, "", rawInput)
+		}
+		// Codex emits remote MCP calls as kind="execute", title="<server>: <tool>",
+		// meta={}, and rawInput strictly containing {"server","tool","arguments"}.
+		if (normKind == "" || normKind == "other" || normKind == "execute") && strings.Contains(titleTrimmed, ": ") {
+			return extractCodexMCPIdentity(titleTrimmed, rawInput)
 		}
 		return "", "", false
 	}
@@ -230,8 +264,29 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 	allowOption := PickPermissionOption(params.Options, true)
 	denyOption := PickPermissionOption(params.Options, false)
 
+	kind := params.ToolCall.Kind
+	title := params.ToolCall.Title
+	meta := params.ToolCall.Meta
+	rawInput := params.ToolCall.RawInput
+	if id := strings.TrimSpace(params.ToolCall.ToolCallID); id != "" && s.toolCalls != nil {
+		if snap, ok := s.toolCalls[id]; ok {
+			if strings.TrimSpace(kind) == "" {
+				kind = snap.Kind
+			}
+			if strings.TrimSpace(title) == "" {
+				title = snap.Title
+			}
+			if len(meta) == 0 && len(snap.Meta) > 0 {
+				meta = snap.Meta
+			}
+			if isJSONEmptyOrNull(rawInput) && !isJSONEmptyOrNull(snap.RawInput) {
+				rawInput = snap.RawInput
+			}
+		}
+	}
+
 	// Pre-approved remote MCP tools run without asking a human.
-	if allowOption != "" && s.MCPPolicy.Allows(params.ToolCall.Kind, params.ToolCall.Title, params.ToolCall.Meta, params.ToolCall.RawInput) {
+	if allowOption != "" && s.MCPPolicy.Allows(kind, title, meta, rawInput) {
 		return s.respondPermission(msg.ID, true, allowOption, denyOption)
 	}
 
@@ -239,8 +294,8 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 		return s.respondPermission(msg.ID, false, allowOption, denyOption)
 	}
 
-	tool := normalizePermissionToolName(s.redactText(FirstNonEmpty(params.ToolCall.Title, params.ToolCall.Kind, "Tool")))
-	input := BoundedPermissionInput(json.RawMessage(s.redactText(string(params.ToolCall.RawInput))))
+	tool := normalizePermissionToolName(s.redactText(FirstNonEmpty(title, kind, "Tool")))
+	input := BoundedPermissionInput(json.RawMessage(s.redactText(string(rawInput))))
 	permSessionID := FirstNonEmpty(params.SessionID, s.SessionID)
 	req := harness.PermissionRequest{
 		ID:    StablePermissionID(s.AttemptID, permSessionID, params.ToolCall.ToolCallID, tool),

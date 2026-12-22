@@ -278,4 +278,55 @@ describe('threadFolders', () => {
       ['project', 'chicago-weather-hub', ['chat-weather']],
     ])
   })
+
+  it('groups edgeWorkspace threads as local-project between hosted projects and folders', () => {
+    const items: AggregateThread[] = [
+      entry('s-hosted', { settings: { project: 'my-app' } }),
+      entry('s-local', { settings: { edgeWorkspace: { primaryFolderId: 'railgrid', mode: 'worktree' } } }),
+      entry('s-folder', { settings: { folder: 'Notes' } }),
+      entry('s-none'),
+    ]
+    const resolveLocalProject = (item: AggregateThread) => {
+      const ew = (item.session.settings as { edgeWorkspace?: { primaryFolderId?: string } } | undefined)?.edgeWorkspace
+      if (!ew?.primaryFolderId) return null
+      return {
+        key: `lp:dev-server:${ew.primaryFolderId}`,
+        projectId: ew.primaryFolderId,
+        displayName: 'Railgrid',
+        edgeName: 'dev-server',
+        isSet: false,
+      }
+    }
+
+    const withEmpty = groupAggregateThreads(items, 'c-local', ['Notes'], {
+      includeEmptyFolders: true,
+      workspaceProjects: ['my-app'],
+      localProjects: [
+        { key: 'lp:dev-server:railgrid', id: 'railgrid', displayName: 'Railgrid', edgeName: 'dev-server' },
+        { key: 'lp:dev-server:providers', id: 'providers', displayName: 'Providers', edgeName: 'dev-server' },
+      ],
+      resolveLocalProject,
+    })
+    expect(withEmpty.map(g => [g.kind, g.label, g.items.map(i => i.session.id)])).toEqual([
+      ['project', 'my-app', ['s-hosted']],
+      ['local-project', 'Providers', []],
+      ['local-project', 'Railgrid', ['s-local']],
+      ['folder', 'Notes', ['s-folder']],
+      ['none', 'No project', ['s-none']],
+    ])
+
+    const withoutEmpty = groupAggregateThreads(items, 'c-local', ['Notes'], {
+      includeEmptyFolders: false,
+      localProjects: [
+        { key: 'lp:dev-server:providers', id: 'providers', displayName: 'Providers', edgeName: 'dev-server' },
+      ],
+      resolveLocalProject,
+    })
+    expect(withoutEmpty.map(g => [g.kind, g.label, g.items.map(i => i.session.id)])).toEqual([
+      ['project', 'my-app', ['s-hosted']],
+      ['local-project', 'Railgrid', ['s-local']],
+      ['folder', 'Notes', ['s-folder']],
+      ['none', 'No project', ['s-none']],
+    ])
+  })
 })

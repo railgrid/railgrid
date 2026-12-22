@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
@@ -111,35 +110,11 @@ func validateSecretValue(raw, label string) (string, string) {
 
 func (a *Adapter) baseEnv(home string) []string {
 	home = strings.TrimSpace(home)
-	env := make([]string, 0, len(os.Environ())+16)
-	for _, item := range os.Environ() {
-		key, _, ok := strings.Cut(item, "=")
-		if !ok || blockedEnvKey(strings.ToUpper(key)) {
-			continue
-		}
-		env = append(env, item)
-	}
+	var extra []string
 	if home != "" {
-		cacheHome := filepath.Join(home, "cache")
-		env = append(env,
-			"HOME="+home,
-			"CLAUDE_CONFIG_DIR="+home,
-			"XDG_CONFIG_HOME="+home,
-			"XDG_DATA_HOME="+home,
-			"XDG_STATE_HOME="+home,
-			"XDG_CACHE_HOME="+cacheHome,
-			"GIT_CONFIG_GLOBAL="+os.DevNull,
-			"GIT_CONFIG_SYSTEM="+os.DevNull,
-			"GIT_CONFIG_NOSYSTEM=1",
-		)
-		if runtime.GOOS == "windows" {
-			env = append(env,
-				"USERPROFILE="+home,
-				"APPDATA="+filepath.Join(home, "AppData", "Roaming"),
-				"LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"),
-			)
-		}
+		extra = append(extra, "CLAUDE_CONFIG_DIR="+home)
 	}
+	env := harness.FilterHostEnv(os.Environ(), blockedHostEnvKey, extra...)
 	env = append(env,
 		"DISABLE_AUTOUPDATER=1",
 		"DISABLE_TELEMETRY=1",
@@ -156,33 +131,15 @@ func (a *Adapter) baseEnv(home string) []string {
 	return a.cfg.Environment.Apply(env)
 }
 
-func blockedEnvKey(key string) bool {
+func blockedHostEnvKey(key string) bool {
+	if acp.IsRailgridInternalEnvKey(key) {
+		return true
+	}
 	if strings.HasPrefix(key, "ANTHROPIC_") || strings.HasPrefix(key, "CLAUDE_") {
 		return true
 	}
-	if key == "HOME" || strings.HasPrefix(key, "XDG_") {
+	if key == "CODEX_HOME" || key == "CODEX_API_KEY" || key == "OPENAI_API_KEY" || key == "CHATGPT_API_KEY" {
 		return true
 	}
-	if runtime.GOOS == "windows" {
-		switch key {
-		case "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH":
-			return true
-		}
-	}
-	if key == "CODEX_HOME" || key == "CODEX_API_KEY" {
-		return true
-	}
-	if key == "GH_TOKEN" || strings.HasPrefix(key, "GH_") || key == "GITHUB_TOKEN" || strings.HasPrefix(key, "GITHUB_") {
-		return true
-	}
-	if strings.HasPrefix(key, "GIT_CONFIG_") {
-		return true
-	}
-	if key == "GIT_SSH" || key == "GIT_SSH_COMMAND" || key == "GIT_ASKPASS" || key == "SSH_AUTH_SOCK" || key == "SSH_AGENT_PID" {
-		return true
-	}
-	if strings.HasPrefix(key, "DISABLE_") {
-		return true
-	}
-	return key == "OPENAI_API_KEY" || key == "CHATGPT_API_KEY" || key == "AWS_SECRET_ACCESS_KEY" || key == "AWS_SESSION_TOKEN"
+	return strings.HasPrefix(key, "DISABLE_")
 }

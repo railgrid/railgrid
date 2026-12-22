@@ -986,7 +986,35 @@ button.k-workbench-tab {
   box-shadow: 0 0 0 3px var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
 }
 .k-ai-composer--queued { border-radius: 0 0 4px 4px; }
-.k-ai-composer:not(.k-ai-composer--queued) { border-radius: 4px; }
+.k-ai-composer:not(.k-ai-composer--queued):not(.k-ai-composer--with-tray) { border-radius: 4px; }
+.k-ai-composer--with-tray {
+  padding: 5px;
+  border-radius: 14px;
+  background: var(--color-surface-raised, #111320);
+  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.08));
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--color-surface, #0a0b12) 35%, transparent);
+}
+.k-ai-composer--with-tray:not([aria-disabled="true"]):focus-within {
+  border-color: var(--color-border-default, rgba(255, 255, 255, 0.16));
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--color-surface, #0a0b12) 40%, transparent);
+}
+.k-ai-composer__tray {
+  position: relative;
+  min-width: 0;
+  padding: 1px 4px 5px;
+}
+.k-ai-composer__surface {
+  position: relative;
+  min-width: 0;
+  border-radius: 10px;
+  background: var(--color-surface, #0a0b12);
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.1));
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.k-ai-composer--with-tray:not([aria-disabled="true"]) .k-ai-composer__surface:focus-within {
+  border-color: var(--color-accent, #8b6bff);
+  box-shadow: 0 0 0 3px var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+}
 .k-ai-composer__editor {
   position: relative;
   /* Keep flow controls' bottom margin inside the primary action's anchor. */

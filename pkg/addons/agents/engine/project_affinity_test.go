@@ -21,12 +21,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
+	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 )
 
@@ -215,5 +218,238 @@ func TestAdapterSyncsMultiProjectAffinityOnTurnEnd(t *testing.T) {
 	effort, _ := got["reasoningEffortByModel"].(map[string]any)
 	if effort["m1"] != "high" {
 		t.Fatalf("lost reasoningEffortByModel: %v", got["reasoningEffortByModel"])
+	}
+}
+
+func TestExtractProjectSignalFromHarnessToolFormats(t *testing.T) {
+	cases := []struct {
+		name string
+		item assistant.Item
+		want toolProjectSignal
+		ok   bool
+	}{
+		{
+			name: "claude create_project with empty args",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: `{"displayName":"Pomodoro Timer","name":"pomodoro-timer"}`,
+				Data:    json.RawMessage(`{"name":"platform: apps__create_project","arguments":"{}"}`),
+			},
+			want: toolProjectSignal{project: "pomodoro-timer", mutated: true, created: true},
+			ok:   true,
+		},
+		{
+			name: "codex create_project nested arguments",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: "",
+				Data:    json.RawMessage(`{"name":"platform: apps__create_project","arguments":"{\"server\":\"platform\",\"tool\":\"apps__create_project\",\"arguments\":{\"name\":\"tip-calculator\",\"displayName\":\"Tip Calculator\"}}"}`),
+			},
+			want: toolProjectSignal{project: "tip-calculator", mutated: true, created: true},
+			ok:   true,
+		},
+		{
+			name: "codex write_file nested arguments",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: "",
+				Data:    json.RawMessage(`{"name":"platform: apps__write_file","arguments":"{\"server\":\"platform\",\"tool\":\"apps__write_file\",\"arguments\":{\"project\":\"tip-calculator\",\"path\":\"src/main.js\"}}"}`),
+			},
+			want: toolProjectSignal{project: "tip-calculator", mutated: true},
+			ok:   true,
+		},
+		{
+			name: "antigravity create_project with MCP Tool prefix and Arguments wrapper",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: `{"displayName":"Unit Converter","name":"unit-converter"}`,
+				Data:    json.RawMessage(`{"name":"MCP Tool apps__create_project","arguments":"{\"Arguments\":{\"name\":\"unit-converter\"},\"ServerName\":\"platform\",\"ToolName\":\"apps__create_project\"}"}`),
+			},
+			want: toolProjectSignal{project: "unit-converter", mutated: true, created: true},
+			ok:   true,
+		},
+		{
+			name: "antigravity get_project with MCP Tool prefix and Arguments wrapper",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: "",
+				Data:    json.RawMessage(`{"name":"MCP Tool apps__get_project","arguments":"{\"Arguments\":{\"project\":\"unit-converter\"},\"ServerName\":\"platform\",\"ToolName\":\"apps__get_project\"}"}`),
+			},
+			want: toolProjectSignal{project: "unit-converter"},
+			ok:   true,
+		},
+		{
+			name: "mcp__platform__apps__ prefix",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: `{"name":"notes-app"}`,
+				Data:    json.RawMessage(`{"name":"mcp__platform__apps__create_project","arguments":"{}"}`),
+			},
+			want: toolProjectSignal{project: "notes-app", mutated: true, created: true},
+			ok:   true,
+		},
+		{
+			name: "wrapper with outer name prefers nested arguments",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: "",
+				Data:    json.RawMessage(`{"name":"platform: apps__write_file","arguments":"{\"name\":\"apps__write_file\",\"arguments\":{\"project\":\"real-proj\",\"path\":\"index.html\"}}"}`),
+			},
+			want: toolProjectSignal{project: "real-proj", mutated: true},
+			ok:   true,
+		},
+		{
+			name: "rejects antigravity schema file read",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: `{"name":"apps__create_project"}`,
+				Data:    json.RawMessage(`{"name":"File ../../../../antigravity-home/.gemini/antigravity-cli/mcp/platform/apps__create_project.json","arguments":"{\"Path\":\"/tmp/apps__create_project.json\"}"}`),
+			},
+			ok: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := extractProjectSignalFromItem(tc.item)
+			if ok != tc.ok {
+				t.Fatalf("ok = %v, want %v (got %+v)", ok, tc.ok, got)
+			}
+			if ok && got != tc.want {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRecordHarnessProjectToolCall(t *testing.T) {
+	ctx := context.Background()
+	store := assistantmemory.New()
+	adapter, err := New(Options{
+		Hooks:    &Hooks{},
+		Store:    store,
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: modelruntime.New(modelruntime.Options{})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(adapter.Close)
+
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: "coder", OwnerUID: "u1"}
+	viewer := assistant.Viewer{User: "alice", System: true}
+	sess, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
+		ID:         "s-harness-bind",
+		Visibility: assistant.VisibilityShared,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := assistant.Turn{ID: "t1", Cluster: "c1", SessionID: sess.ID, Trigger: "chat"}
+
+	// Mid-turn create_project immediately persists settings and emits EventSessionUpdated.
+	adapter.RecordHarnessProjectToolCall(ctx, scope, turn, "apps__create_project", json.RawMessage(`{"name":"unit-converter"}`), `{"name":"unit-converter"}`)
+	updated, err := adapter.Engine().Session(ctx, scope, viewer, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(updated.Settings, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["project"] != "unit-converter" || !reflect.DeepEqual(got["projects"], []any{"unit-converter"}) {
+		t.Fatalf("after create_project, settings = %v", got)
+	}
+	events, err := store.ListEvents(ctx, "c1", sess.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawUpdated bool
+	for _, ev := range events {
+		if ev.Type == assistant.EventSessionUpdated {
+			sawUpdated = true
+		}
+	}
+	if !sawUpdated {
+		t.Fatalf("expected EventSessionUpdated, got %+v", events)
+	}
+
+	// Unlinked session ignores read-only calls, re-links on mutating calls.
+	if _, err := adapter.Engine().EditSession(ctx, scope, viewer, sess.ID, assistantstore.SessionUpdate{
+		Settings: json.RawMessage(`{"projectUnlinked":true}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	adapter.RecordHarnessProjectToolCall(ctx, scope, turn, "apps__get_project", json.RawMessage(`{"project":"other-app"}`), `{}`)
+	afterRead, _ := adapter.Engine().Session(ctx, scope, viewer, sess.ID)
+	if strings.Contains(string(afterRead.Settings), "other-app") {
+		t.Fatalf("unlinked session should ignore read-only tool call: %s", afterRead.Settings)
+	}
+	adapter.RecordHarnessProjectToolCall(ctx, scope, turn, "apps__write_file", json.RawMessage(`{"project":"relinked-app","path":"index.html"}`), `{}`)
+	afterWrite, _ := adapter.Engine().Session(ctx, scope, viewer, sess.ID)
+	if !strings.Contains(string(afterWrite.Settings), `"project":"relinked-app"`) {
+		t.Fatalf("unlinked session should re-link on mutation: %s", afterWrite.Settings)
+	}
+
+	// Side-question session is skipped.
+	sq, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
+		ID:         "s-sq",
+		Visibility: assistant.VisibilityShared,
+		Settings:   json.RawMessage(`{"kind":"side-question","parentSessionId":"s-harness-bind"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter.RecordHarnessProjectToolCall(ctx, scope, assistant.Turn{ID: "t2", Cluster: "c1", SessionID: sq.ID, Trigger: "chat"}, "apps__create_project", json.RawMessage(`{"name":"sq-app"}`), `{"name":"sq-app"}`)
+	sqAfter, _ := adapter.Engine().Session(ctx, scope, viewer, sq.ID)
+	if strings.Contains(string(sqAfter.Settings), "sq-app") {
+		t.Fatalf("side-question session should not bind project: %s", sqAfter.Settings)
+	}
+
+	// Local-folder (edgeWorkspace) session is skipped.
+	local, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
+		ID:         "s-local",
+		Visibility: assistant.VisibilityShared,
+		Settings:   json.RawMessage(`{"edgeWorkspace":{"primaryFolderId":"repo-1","mode":"worktree"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter.RecordHarnessProjectToolCall(ctx, scope, assistant.Turn{ID: "t3", Cluster: "c1", SessionID: local.ID, Trigger: "chat"}, "apps__create_project", json.RawMessage(`{"name":"local-should-skip"}`), `{"name":"local-should-skip"}`)
+	localAfter, _ := adapter.Engine().Session(ctx, scope, viewer, local.ID)
+	if strings.Contains(string(localAfter.Settings), "local-should-skip") {
+		t.Fatalf("edgeWorkspace session should not bind cloud project: %s", localAfter.Settings)
+	}
+
+	// Concurrent RecordHarnessProjectToolCall calls on the same session must not lose updates.
+	conc, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
+		ID:         "s-concurrent",
+		Visibility: assistant.VisibilityShared,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, proj := range []string{"proj-a", "proj-b"} {
+		wg.Add(1)
+		go func(p string) {
+			defer wg.Done()
+			adapter.RecordHarnessProjectToolCall(ctx, scope, assistant.Turn{ID: "t-" + p, Cluster: "c1", SessionID: conc.ID, Trigger: "chat"}, "apps__write_file", json.RawMessage(`{"project":"`+p+`","path":"index.html"}`), `{}`)
+		}(proj)
+	}
+	wg.Wait()
+	concAfter, err := adapter.Engine().Session(ctx, scope, viewer, conc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(concAfter.Settings), "proj-a") || !strings.Contains(string(concAfter.Settings), "proj-b") {
+		t.Fatalf("concurrent updates lost a project: %s", concAfter.Settings)
 	}
 }

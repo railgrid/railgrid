@@ -114,11 +114,25 @@ type Config struct {
 	// default 30 days. MaxRetainedAttempts caps the finished-or-parked
 	// attempts kept at once, oldest dropped first; default 200. See
 	// retention.go.
-	AttemptRetentionHours       int                         `json:"attemptRetentionHours,omitempty"`
-	ParkedAttemptRetentionHours int                         `json:"parkedAttemptRetentionHours,omitempty"`
-	MaxRetainedAttempts         int                         `json:"maxRetainedAttempts,omitempty"`
-	Repositories                map[string]RepositoryConfig `json:"repositories,omitempty"`
-	Resources                   map[string]ResourceConfig   `json:"resources,omitempty"`
+	AttemptRetentionHours       int `json:"attemptRetentionHours,omitempty"`
+	ParkedAttemptRetentionHours int `json:"parkedAttemptRetentionHours,omitempty"`
+	MaxRetainedAttempts         int `json:"maxRetainedAttempts,omitempty"`
+	// EnrolledFolders lists local host folders or git repositories validated
+	// by the edge agent. Only folders listed here may be opened via
+	// StartRequest.FolderWorkspace.
+	EnrolledFolders []EnrolledFolder            `json:"enrolledFolders,omitempty"`
+	Repositories    map[string]RepositoryConfig `json:"repositories,omitempty"`
+	Resources       map[string]ResourceConfig   `json:"resources,omitempty"`
+}
+
+// EnrolledFolder is one host-validated local directory or git repository
+// admitted by the edge agent for ACP harness sessions.
+type EnrolledFolder struct {
+	ID          string `json:"id"`
+	Path        string `json:"path"`
+	AllowDirect bool   `json:"allowDirect,omitempty"`
+	DefaultMode string `json:"defaultMode,omitempty"`
+	IsGitRepo   bool   `json:"isGitRepo,omitempty"`
 }
 
 // LoadConfig reads a JSON runner configuration. A missing path is equivalent
@@ -243,6 +257,34 @@ func (c *Config) applyDefaults() error {
 			resource.Capacity = 1
 			c.Resources[name] = resource
 		}
+	}
+	seenFolders := map[string]struct{}{}
+	for i, folder := range c.EnrolledFolders {
+		if !identifierPattern.MatchString(folder.ID) {
+			return fmt.Errorf("enrolled folder ID %q is invalid", folder.ID)
+		}
+		if _, dup := seenFolders[folder.ID]; dup {
+			return fmt.Errorf("duplicate enrolled folder ID %q", folder.ID)
+		}
+		seenFolders[folder.ID] = struct{}{}
+		if strings.TrimSpace(folder.Path) == "" || !filepath.IsAbs(folder.Path) || strings.ContainsRune(folder.Path, 0) {
+			return fmt.Errorf("enrolled folder %q path must be an absolute path", folder.ID)
+		}
+		folder.Path = filepath.Clean(folder.Path)
+		if IsBlockedHostPath(folder.Path) {
+			return fmt.Errorf("enrolled folder %q path %q is a blocked system or sensitive directory", folder.ID, folder.Path)
+		}
+		if resolved, err := filepath.EvalSymlinks(folder.Path); err == nil && IsBlockedHostPath(resolved) {
+			return fmt.Errorf("enrolled folder %q path %q resolves to a blocked system or sensitive directory", folder.ID, resolved)
+		}
+		switch folder.DefaultMode {
+		case "":
+			folder.DefaultMode = "worktree"
+		case "worktree", "direct":
+		default:
+			return fmt.Errorf("enrolled folder %q defaultMode %q is invalid", folder.ID, folder.DefaultMode)
+		}
+		c.EnrolledFolders[i] = folder
 	}
 	return nil
 }

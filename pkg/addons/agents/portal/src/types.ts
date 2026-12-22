@@ -371,9 +371,166 @@ export interface HarnessStatus {
 
 export type HarnessPermissionMode = 'acceptEdits' | 'bypassPermissions'
 
+export type EdgeFolderMode = 'worktree' | 'direct'
+
+export interface EdgeFolderSpec {
+  id: string
+  displayName?: string
+  path: string
+  defaultMode?: EdgeFolderMode
+  allowDirect?: boolean
+  description?: string
+}
+
+export interface EdgeFolderSetSpec {
+  id: string
+  displayName?: string
+  primaryFolderId: string
+  additionalFolderIds?: string[]
+}
+
+export interface EdgeFolderStatus {
+  id: string
+  path?: string
+  ready: boolean
+  isGitRepo?: boolean
+  defaultBranch?: string
+  currentBranch?: string
+  allowDirect?: boolean
+  defaultMode?: EdgeFolderMode | ''
+  reason?: string
+}
+
+export interface EdgeWorkspaceSetting {
+  primaryFolderId: string
+  additionalFolderIds?: string[]
+  folderSetId?: string
+  mode?: EdgeFolderMode
+  baseRef?: string
+  baseRefs?: Record<string, string>
+  reuseWorkspaceKey?: string
+  externalWorktreePaths?: Record<string, string>
+  worktreeLabel?: string
+}
+
+export interface BrowseEntry {
+  name: string
+  path: string
+  isGitRepo?: boolean
+}
+
+export interface FolderBrowseResponse {
+  roots: string[]
+  path: string
+  parent?: string
+  entries: BrowseEntry[]
+}
+
+export interface FolderBranch {
+  name: string
+  current?: boolean
+  remote?: boolean
+}
+
+export interface FolderBranchesResponse {
+  folderId: string
+  currentBranch?: string
+  defaultBranch?: string
+  branches: FolderBranch[]
+}
+
+export interface WorktreeSummary {
+  name: string
+  branch?: string
+  path: string
+  managed: boolean
+  external: boolean
+  busy?: boolean
+  workspaceKey?: string
+  externalPaths?: Record<string, string>
+  updatedAt?: string
+}
+
+export interface FolderWorktreesResponse {
+  worktrees: WorktreeSummary[]
+}
+
+export interface WorkspaceGitFile {
+  path: string
+  status: string
+  staged?: boolean
+  additions?: number
+  deletions?: number
+  binary?: boolean
+}
+
+export interface WorkspaceGitStatus {
+  folderId: string
+  path: string
+  mode: string
+  external?: boolean
+  branch?: string
+  baseCommit?: string
+  headCommit?: string
+  ahead?: number
+  behind?: number
+  clean: boolean
+  files?: WorkspaceGitFile[]
+  truncated?: boolean
+}
+
+export interface SessionWorkspaceGitStatus {
+  workspaceKey: string
+  mode: string
+  external?: boolean
+  primaryFolderId: string
+  folders: WorkspaceGitStatus[]
+}
+
+export interface WorkspaceGitDiff {
+  folderId: string
+  path?: string
+  scope: string
+  unifiedDiff: string
+  binary?: boolean
+  truncated?: boolean
+}
+
+export interface WorkspaceFileEntry {
+  name: string
+  path: string
+  dir?: boolean
+  size?: number
+}
+
+export interface WorkspaceFileList {
+  folderId: string
+  path: string
+  entries: WorkspaceFileEntry[]
+  truncated?: boolean
+}
+
+export interface WorkspaceFileContent {
+  folderId: string
+  path: string
+  content?: string
+  size: number
+  binary?: boolean
+  truncated?: boolean
+}
+
 export type LinuxServer = KObject<
-  { displayName?: string; harness?: { mode?: string; permissionMode?: HarnessPermissionMode | string; hostAuthHarnesses?: string[] } },
-  { harnesses?: HarnessStatus[]; conditions?: Condition[] }
+  {
+    displayName?: string
+    harness?: { mode?: string; permissionMode?: HarnessPermissionMode | string; hostAuthHarnesses?: string[] }
+    folders?: EdgeFolderSpec[]
+    folderSets?: EdgeFolderSetSpec[]
+  },
+  {
+    harnesses?: HarnessStatus[]
+    folders?: EdgeFolderStatus[]
+    conditions?: Condition[]
+  }
 >
 
 // EdgeServer is a machine a harness agent runs on: a LinuxServer or a

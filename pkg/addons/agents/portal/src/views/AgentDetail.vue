@@ -661,6 +661,7 @@ async function remove(): Promise<void> {
                 :projects="projectsList"
                 :active-project="activeProjectName || undefined"
                 :pending-project="pendingProject || undefined"
+                :allow-hosted-project-switch="false"
                 :readiness="readiness"
                 :conversation-hidden="workspaceOpen && workspaceCompact"
                 :can-open-project-in-workbench="true"

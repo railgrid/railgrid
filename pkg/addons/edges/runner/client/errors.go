@@ -48,8 +48,24 @@ type HTTPError struct {
 	Body       []byte
 }
 
+// ProtocolError decodes Body as a runner protocol Error when present.
+// Callers must still treat 401/403 as authorization verdicts unless they
+// explicitly inspect a runner-originated ErrorForbidden policy refusal.
+func (e *HTTPError) ProtocolError() (*runner.Error, bool) {
+	var pe runner.Error
+	if err := json.Unmarshal(e.Body, &pe); err != nil || pe.Code == "" {
+		return nil, false
+	}
+	return &pe, true
+}
+
 func (e *HTTPError) Error() string {
 	body := strings.TrimSpace(string(e.Body))
+	if e.StatusCode == http.StatusForbidden {
+		if pe, ok := e.ProtocolError(); ok && pe.Code == runner.ErrorForbidden && strings.TrimSpace(pe.Message) != "" {
+			return fmt.Sprintf("runner forbidden (HTTP 403): %s", strings.TrimSpace(pe.Message))
+		}
+	}
 	if e.StatusCode == http.StatusUnauthorized || e.StatusCode == http.StatusForbidden {
 		// The credential is the caller's own in the workspace, and the grant
 		// is on the edge's harness verb, so these two statuses have one cause

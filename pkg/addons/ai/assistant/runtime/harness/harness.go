@@ -130,6 +130,9 @@ type Config struct {
 	// Repository makes the turn a repository attempt; nil is a
 	// conversational turn in a workspace.
 	Repository *Repository
+	// FolderWorkspace binds a conversational turn to one or more host-enrolled
+	// local folders on the edge (isolated git worktree by default, or direct).
+	FolderWorkspace *runner.FolderWorkspaceRequest
 	// InputFiles are staged on the runner before a conversational turn
 	// starts (inputs.go). Dispatch data, like the credential.
 	InputFiles []InputFile
@@ -480,6 +483,7 @@ func (t *run) start(ctx context.Context, in runtime.Input) (runtime.Outcome, err
 // follow checkpoints the attempt's coordinates and follows it from its start.
 func (t *run) follow(ctx context.Context, receipt runner.Receipt, rejoined bool) (runtime.Outcome, error) {
 	t.pos.Observe(receipt)
+	t.observeFolderWorkspace(ctx, receipt.FolderWorkspace)
 	snapshot := dispatch.Snapshot{Position: t.pos}
 	obs := t.observer(ctx, !rejoined)
 	if err := t.checkpoint(ctx, snapshot, nil); err != nil {
@@ -519,6 +523,15 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 		req.Verification = repo.Verification
 		// Unattended work: the harness's own permission mode decides, as no
 		// one is there to answer. A question it asks still parks the turn.
+	} else if t.cfg.FolderWorkspace != nil {
+		fw := *t.cfg.FolderWorkspace
+		fw.AdditionalFolderIDs = append([]string(nil), fw.AdditionalFolderIDs...)
+		if strings.TrimSpace(fw.WorkspaceKey) == "" {
+			fw.WorkspaceKey = t.pos.TaskID
+		}
+		req.FolderWorkspace = &fw
+		req.SessionID = t.session.SessionID
+		req.AskPermission = true
 	} else {
 		req.WorkspaceID = t.workspaceID()
 		req.SessionID = t.session.SessionID
@@ -532,7 +545,8 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 		return req, err
 	}
 	req.ApprovedInput = approved
-	req.Instructions = instructions(in.System, in.Messages, req.SessionID != "")
+	req.SystemPrompt = systemPrompt(in.System, in.Messages)
+	req.Instructions = instructions(in.Messages, req.SessionID != "")
 	if strings.TrimSpace(req.Instructions) == "" {
 		return req, errors.New("the turn has nothing to ask the harness")
 	}
@@ -631,6 +645,7 @@ func (t *run) finish(ctx context.Context, out dispatch.Outcome, err error, obs *
 		t.pos = out.Position
 	}
 	t.observeSession(ctx, out.Position)
+	t.observeFolderWorkspace(ctx, out.Receipt.FolderWorkspace)
 	usage := usageOf(out.Snapshot.Usage)
 	if err != nil {
 		status := t.statusFor(ctx)

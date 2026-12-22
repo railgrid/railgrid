@@ -95,10 +95,14 @@ export interface AggregateThread {
 
 export interface ThreadFolderGroup {
   key: string
-  kind: 'project' | 'folder' | 'agent' | 'visibility' | 'none' | 'flat'
+  kind: 'project' | 'local-project' | 'folder' | 'agent' | 'visibility' | 'none' | 'flat'
   label: string
   agentName?: string
   visibility?: 'private' | 'shared'
+  edgeName?: string
+  edgeKind?: string
+  localProjectId?: string
+  localProjectIsSet?: boolean
   items: AggregateThread[]
 }
 
@@ -268,6 +272,24 @@ export function sortAggregateThreads(
   )
 }
 
+export interface LocalProjectGroupSeed {
+  key: string
+  id: string
+  displayName: string
+  edgeName: string
+  edgeKind?: string
+  isSet?: boolean
+}
+
+export interface LocalProjectGroupResolution {
+  key: string
+  projectId: string
+  displayName: string
+  edgeName: string
+  edgeKind?: string
+  isSet?: boolean
+}
+
 export function groupAggregateThreadsByMode(
   threads: readonly AggregateThread[],
   cluster: string,
@@ -276,6 +298,8 @@ export function groupAggregateThreadsByMode(
   options: {
     includeEmptyFolders?: boolean
     workspaceProjects?: readonly string[]
+    localProjects?: readonly LocalProjectGroupSeed[]
+    resolveLocalProject?: (entry: AggregateThread) => LocalProjectGroupResolution | null
     sortBy?: ThreadSortBy
     manualOrder?: ThreadManualOrderMap
   } = {},
@@ -332,22 +356,43 @@ export function groupAggregateThreadsByMode(
 }
 
 /**
- * Group aggregate threads into Projects, Custom Folders, and Ungrouped (`No project`).
- * Threads with project affinity are placed in their Project group; non-project threads
- * with a folder go in that Folder group; the rest land in Ungrouped. Empty custom
- * folders remain visible when `includeEmptyFolders` is true.
+ * Group aggregate threads into Hosted Projects, Local Projects, Custom Folders,
+ * and Ungrouped (`No project`). Threads with Hosted Project affinity go in their
+ * Project group; threads bound to an edge Local Project go in their Local Project
+ * group; non-project threads with a folder go in that Folder group; the rest land
+ * in Ungrouped. Empty custom folders and enrolled projects remain visible when
+ * `includeEmptyFolders` is true.
  */
 export function groupAggregateThreads(
   threads: readonly AggregateThread[],
   cluster: string,
   customFolders: readonly string[],
-  options: { includeEmptyFolders?: boolean; workspaceProjects?: readonly string[] } = {},
+  options: {
+    includeEmptyFolders?: boolean
+    workspaceProjects?: readonly string[]
+    localProjects?: readonly LocalProjectGroupSeed[]
+    resolveLocalProject?: (entry: AggregateThread) => LocalProjectGroupResolution | null
+  } = {},
 ): ThreadFolderGroup[] {
   const projectMap = new Map<string, AggregateThread[]>()
   if (options.includeEmptyFolders && options.workspaceProjects?.length) {
     for (const rawProject of options.workspaceProjects) {
       const clean = rawProject.trim()
       if (clean && !projectMap.has(clean)) projectMap.set(clean, [])
+    }
+  }
+  const localProjectMap = new Map<string, { label: string; edgeName: string; edgeKind: string; localProjectId: string; isSet: boolean; items: AggregateThread[] }>()
+  if (options.includeEmptyFolders && options.localProjects?.length) {
+    for (const lp of options.localProjects) {
+      if (!lp.key || localProjectMap.has(lp.key)) continue
+      localProjectMap.set(lp.key, {
+        label: lp.displayName || lp.id,
+        edgeName: lp.edgeName,
+        edgeKind: lp.edgeKind || 'LinuxServer',
+        localProjectId: lp.id,
+        isSet: Boolean(lp.isSet),
+        items: [],
+      })
     }
   }
   const folderMap = new Map<string, AggregateThread[]>()
@@ -367,6 +412,23 @@ export function groupAggregateThreads(
       }
       continue
     }
+    const localProj = options.resolveLocalProject?.(entry)
+    if (localProj) {
+      const existing = localProjectMap.get(localProj.key)
+      if (existing) {
+        existing.items.push(entry)
+      } else {
+        localProjectMap.set(localProj.key, {
+          label: localProj.displayName || localProj.projectId,
+          edgeName: localProj.edgeName,
+          edgeKind: localProj.edgeKind || 'LinuxServer',
+          localProjectId: localProj.projectId,
+          isSet: Boolean(localProj.isSet),
+          items: [entry],
+        })
+      }
+      continue
+    }
     const folder = resolveSessionFolder(cluster, entry.agentName, entry.session)
     if (folder) {
       const list = folderMap.get(folder) ?? []
@@ -380,6 +442,22 @@ export function groupAggregateThreads(
   const out: ThreadFolderGroup[] = []
   for (const [project, items] of Array.from(projectMap.entries()).sort(([a], [b]) => a.localeCompare(b))) {
     out.push({ key: `p:${project}`, kind: 'project', label: project, items })
+  }
+  const sortedLocalProjects = Array.from(localProjectMap.entries()).sort(([, a], [, b]) =>
+    a.label.localeCompare(b.label) || a.edgeName.localeCompare(b.edgeName) || a.edgeKind.localeCompare(b.edgeKind),
+  )
+  for (const [key, data] of sortedLocalProjects) {
+    if (!options.includeEmptyFolders && data.items.length === 0) continue
+    out.push({
+      key,
+      kind: 'local-project',
+      label: data.label,
+      edgeName: data.edgeName,
+      edgeKind: data.edgeKind,
+      localProjectId: data.localProjectId,
+      localProjectIsSet: data.isSet,
+      items: data.items,
+    })
   }
   for (const [folder, items] of Array.from(folderMap.entries()).sort(([a], [b]) => a.localeCompare(b))) {
     if (!options.includeEmptyFolders && items.length === 0) continue

@@ -40,6 +40,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/agent/harnessplane/acpinstall"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/server"
 )
 
 const controllerName = "harness-plane"
@@ -125,11 +126,15 @@ type Manager struct {
 	// running at once could start the same harness twice or race on a port.
 	reconcileMu sync.Mutex
 
-	mu       sync.Mutex
-	setting  Setting
-	observed bool
-	detected Detection
-	enabled  []string
+	mu              sync.Mutex
+	setting         Setting
+	observed        bool
+	folderSpecs     []FolderSpec
+	foldersObserved bool
+	folderStatuses  []FolderStatus
+	enrolledFolders []server.EnrolledFolder
+	detected        Detection
+	enabled         []string
 	// reasons holds why an enabled harness is not running — most importantly
 	// "enabled but not installed", which must be reported rather than dropped.
 	reasons map[string][]string
@@ -306,11 +311,11 @@ func (m *Manager) watchEdge(ctx context.Context, logger klog.Logger) error {
 	)
 	informer := factory.ForResource(m.opts.EdgeGVR).Informer()
 	handle := func(obj interface{}) {
-		setting, ok := settingFromObject(obj, m.opts.EdgeName)
+		setting, folders, ok := edgeConfigFromObject(obj, m.opts.EdgeName)
 		if !ok {
 			return
 		}
-		m.Observe(ctx, setting)
+		m.ObserveEdge(ctx, setting, folders)
 	}
 	if _, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    handle,
@@ -330,33 +335,98 @@ func (m *Manager) watchEdge(ctx context.Context, logger klog.Logger) error {
 // settingFromObject decodes spec.harness from an edge object. The edge API is
 // in a separate module, so only the fields this agent needs are decoded.
 func settingFromObject(obj interface{}, edgeName string) (Setting, bool) {
+	setting, _, ok := edgeConfigFromObject(obj, edgeName)
+	return setting, ok
+}
+
+func edgeConfigFromObject(obj interface{}, edgeName string) (Setting, []FolderSpec, bool) {
 	accessor, ok := obj.(*unstructured.Unstructured)
 	if !ok {
-		return Setting{}, false
+		return Setting{}, nil, false
 	}
 	var view edgeView
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(accessor.UnstructuredContent(), &view); err != nil {
 		klog.Background().Error(err, "decoding this edge's spec.harness", "edge", edgeName)
-		return Setting{}, false
+		return Setting{}, nil, false
 	}
 	if view.Name != "" && view.Name != edgeName {
-		return Setting{}, false
+		return Setting{}, nil, false
 	}
-	if view.Spec.Harness == nil {
+	setting := DefaultSetting()
+	if view.Spec.Harness != nil {
 		// No spec.harness at all means the API default, which is auto. Treating
 		// it as "nothing" would disable every harness on an edge created before
 		// the field existed.
-		return DefaultSetting(), true
+		setting = *view.Spec.Harness
 	}
-	return *view.Spec.Harness, true
+	return setting, view.Spec.Folders, true
 }
 
 // edgeView is the subset of the edge object the plane reads.
 type edgeView struct {
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 	Spec              struct {
-		Harness *Setting `json:"harness,omitempty"`
+		Harness *Setting     `json:"harness,omitempty"`
+		Folders []FolderSpec `json:"folders,omitempty"`
 	} `json:"spec,omitempty"`
+}
+
+// ObserveEdge applies both spec.harness and spec.folders under one lock and
+// triggers at most one reconcile (avoiding double runner restarts on startup).
+func (m *Manager) ObserveEdge(ctx context.Context, setting Setting, specs []FolderSpec) {
+	logger := klog.FromContext(ctx).WithName(controllerName)
+	settingValid := true
+	if err := setting.Validate(); err != nil {
+		logger.Error(err, "ignoring an unusable spec.harness", "edge", m.opts.EdgeName)
+		settingValid = false
+	}
+	m.mu.Lock()
+	harnessChanged := false
+	if settingValid {
+		harnessChanged = !m.observed || !reflect.DeepEqual(m.setting, setting)
+		m.setting = setting
+		m.observed = true
+	}
+	foldersChanged := !m.foldersObserved || !reflect.DeepEqual(m.folderSpecs, specs)
+	if foldersChanged {
+		m.folderSpecs = append([]FolderSpec(nil), specs...)
+		m.foldersObserved = true
+	}
+	m.mu.Unlock()
+	if !harnessChanged && !foldersChanged {
+		return
+	}
+	if harnessChanged {
+		logger.Info("Observed spec.harness", "edge", m.opts.EdgeName, "harness", setting.String())
+		if err := WriteCache(m.opts.CachePath, setting); err != nil {
+			logger.Error(err, "caching the observed harness setting", "path", m.opts.CachePath)
+		}
+	}
+	if foldersChanged {
+		logger.Info("Observed spec.folders", "edge", m.opts.EdgeName, "count", len(specs))
+	}
+	if err := m.Reconcile(ctx); err != nil {
+		logger.Error(err, "harness reconcile after edge spec change")
+	}
+}
+
+// ObserveFolders records the edge's spec.folders and triggers a reconcile when changed.
+func (m *Manager) ObserveFolders(ctx context.Context, specs []FolderSpec) {
+	m.mu.Lock()
+	changed := !m.foldersObserved || !reflect.DeepEqual(m.folderSpecs, specs)
+	if changed {
+		m.folderSpecs = append([]FolderSpec(nil), specs...)
+		m.foldersObserved = true
+	}
+	m.mu.Unlock()
+	if !changed {
+		return
+	}
+	logger := klog.FromContext(ctx).WithName(controllerName)
+	logger.Info("Observed spec.folders", "edge", m.opts.EdgeName, "count", len(specs))
+	if err := m.Reconcile(ctx); err != nil {
+		logger.Error(err, "harness reconcile after a spec.folders change")
+	}
 }
 
 // Observe applies a setting seen on the edge object and records it on disk.
@@ -406,6 +476,13 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	logger := klog.FromContext(ctx).WithName(controllerName)
 	m.mu.Lock()
 	setting := m.setting
+	folderSpecs := append([]FolderSpec(nil), m.folderSpecs...)
+	m.mu.Unlock()
+
+	folderStatuses, enrolledFolders := EvaluateFolders(ctx, m.opts.Account, folderSpecs)
+	m.mu.Lock()
+	m.folderStatuses = folderStatuses
+	m.enrolledFolders = enrolledFolders
 	m.mu.Unlock()
 
 	// Detection runs on every pass, not once at startup: a harness installed
@@ -478,9 +555,10 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 			continue
 		}
 		if err := c.ensure(ctx, binary, permissionLimits{
-			mode:         setting.ResolvePermissionMode(),
-			allowedTools: setting.AllowedTools,
-			hostAuth:     slices.Contains(setting.HostAuthHarnesses, name),
+			mode:            setting.ResolvePermissionMode(),
+			allowedTools:    setting.AllowedTools,
+			hostAuth:        slices.Contains(setting.HostAuthHarnesses, name),
+			enrolledFolders: enrolledFolders,
 		}); err != nil {
 			errs = append(errs, fmt.Errorf("harness %s: %w", name, err))
 			reasons[name] = []string{err.Error()}
@@ -615,6 +693,20 @@ func (m *Manager) Statuses() []HarnessStatus {
 		out = append(out, status)
 	}
 	return out
+}
+
+// FolderStatuses returns the latest evaluated status for each spec.folders entry,
+// and whether spec.folders has been observed at least once from the hub.
+func (m *Manager) FolderStatuses() ([]FolderStatus, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.foldersObserved {
+		return nil, false
+	}
+	if len(m.folderStatuses) == 0 {
+		return nil, true
+	}
+	return append([]FolderStatus(nil), m.folderStatuses...), true
 }
 
 // Runner returns the loopback port and the bearer of a harness's runner, for

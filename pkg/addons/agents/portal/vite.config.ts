@@ -40,6 +40,9 @@ export default defineConfig({
     alias: { '@portal': portal },
     dedupe: ['vue', 'lucide-vue-next', 'dompurify', 'marked'],
   },
+  server: {
+    fs: { allow: [__dirname, portal] },
+  },
   // Library mode leaves Vue's feature flags and NODE_ENV unreplaced; a bare
   // <script> has no `process`.
   define: {

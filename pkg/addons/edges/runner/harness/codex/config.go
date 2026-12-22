@@ -28,6 +28,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
 )
 
 const (
@@ -92,7 +93,7 @@ func loadCodexConfig(home, worktreeRoot string) (*codexConfig, error) {
 	if err != nil || len(metadata.Undecoded()) != 0 || (len(parsed.Projects) == 0 && parsed.SandboxWorkspaceWrite == nil && !metadata.IsDefined("sandbox_mode")) {
 		return nil, errCodexConfigRejected
 	}
-	if metadata.IsDefined("sandbox_mode") && parsed.SandboxMode != "workspace-write" && parsed.SandboxMode != "danger-full-access" {
+	if metadata.IsDefined("sandbox_mode") && parsed.SandboxMode != "danger-full-access" {
 		return nil, errCodexConfigRejected
 	}
 	for projectPath, project := range parsed.Projects {
@@ -135,6 +136,10 @@ func validateTrustProjectPath(root, projectPath string) error {
 	// Do not grant trust to the namespace or environment container itself.
 	if len(parts) > 0 && parts[0] == ".environments" {
 		if len(parts) != 3 || !validWarmEnvironmentKey(parts[1]) {
+			return errCodexConfigRejected
+		}
+	} else if len(parts) > 0 && parts[0] == ".folder-worktrees" {
+		if len(parts) != 3 {
 			return errCodexConfigRejected
 		}
 	} else if len(parts) != 2 {
@@ -204,6 +209,13 @@ func (a *Adapter) validateLaunchConfiguration(workdir string) error {
 	present, err := validateCodexConfig(a.cfg.Home, a.cfg.WorktreeRoot)
 	if err != nil {
 		return err
+	}
+	if matchedRoot, ok := acp.MatchAllowedWorkdir(workdir, a.cfg.AllowedWorkdirs); ok {
+		resolvedDir, err := filepath.EvalSymlinks(workdir)
+		if err != nil {
+			return errCodexConfigRejected
+		}
+		return rejectLocalCodexConfiguration(matchedRoot, resolvedDir)
 	}
 	if !present && strings.TrimSpace(a.cfg.WorktreeRoot) == "" {
 		return nil

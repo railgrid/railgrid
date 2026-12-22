@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,11 +55,20 @@ func runFakeClaudeACP(args []string) int {
 	scenario := os.Getenv("FAKE_CLAUDE_SCENARIO")
 	stateDir := os.Getenv("FAKE_CLAUDE_STATE_DIR")
 	if stateDir != "" {
+		if f, err := os.OpenFile(filepath.Join(stateDir, "spawns"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			_, _ = f.WriteString("x")
+			_ = f.Close()
+		}
 		_ = os.WriteFile(filepath.Join(stateDir, "env.json"), mustJSON(os.Environ()), 0o600)
-		if home := os.Getenv("HOME"); home != "" {
-			if _, err := os.Stat(filepath.Join(home, "host-auth-marker")); err == nil {
-				_ = os.WriteFile(filepath.Join(stateDir, "saw-host-marker"), []byte("1"), 0o600)
+		if home := os.Getenv("CLAUDE_CONFIG_DIR"); home == "" {
+			home = os.Getenv("HOME")
+			if home != "" {
+				if _, err := os.Stat(filepath.Join(home, "host-auth-marker")); err == nil {
+					_ = os.WriteFile(filepath.Join(stateDir, "saw-host-marker"), []byte("1"), 0o600)
+				}
 			}
+		} else if _, err := os.Stat(filepath.Join(home, "host-auth-marker")); err == nil {
+			_ = os.WriteFile(filepath.Join(stateDir, "saw-host-marker"), []byte("1"), 0o600)
 		}
 	}
 
@@ -86,8 +96,9 @@ func runFakeClaudeACP(args []string) int {
 				"loadSession": true,
 				"auth":        map[string]any{"status": map[string]any{}},
 				"sessionCapabilities": map[string]any{
-					"resume":  map[string]any{},
-					"options": map[string]any{},
+					"resume":       map[string]any{},
+					"options":      map[string]any{},
+					"systemPrompt": map[string]any{"mode": map[string]any{"override": map[string]any{}}},
 				},
 			}
 			if scenario == "load-only" {
@@ -106,6 +117,16 @@ func runFakeClaudeACP(args []string) int {
 		case "session/options":
 			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": fakeClaudeOptions()})
 		case "session/new", "session/resume", "session/load":
+			if scenario == "gate-startup" && stateDir != "" {
+				_ = os.WriteFile(filepath.Join(stateDir, "startup-entered"), []byte("1"), 0o600)
+				gate := filepath.Join(stateDir, "startup-release")
+				for i := 0; i < 400; i++ {
+					if _, err := os.Stat(gate); err == nil {
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
 			if scenario == "auth-error" {
 				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
 				continue
@@ -481,11 +502,231 @@ func TestAdapterSupportsSteer(t *testing.T) {
 	}
 }
 
+func TestClaudeNativeSystemPrompt(t *testing.T) {
+	stateDir := t.TempDir()
+	bin := makeFakeClaudeScript(t, stateDir, "basic")
+	res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+		AttemptID:    "att-sys",
+		Workdir:      t.TempDir(),
+		SystemPrompt: "You are Railgrid Claude.",
+		Instructions: "Build a todo app.",
+		Credential:   harness.Credential{Kind: harness.CredentialClaudeOAuth, Value: "oauth-tok-123"},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run: res=%+v err=%v", res, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reqs []map[string]any
+	if err := json.Unmarshal(raw, &reqs); err != nil {
+		t.Fatal(err)
+	}
+	var foundNew, foundPrompt bool
+	for _, r := range reqs {
+		params, _ := r["params"].(map[string]any)
+		switch r["method"] {
+		case "session/new":
+			foundNew = true
+			sp, _ := params["systemPrompt"].(map[string]any)
+			content, _ := sp["content"].([]any)
+			if sp["mode"] != "append" || len(content) != 1 {
+				t.Fatalf("unexpected session/new systemPrompt: %#v", params["systemPrompt"])
+			}
+			text, _ := content[0].(map[string]any)["text"].(string)
+			if !strings.Contains(text, "You are Railgrid Claude.") || !strings.Contains(text, "Runner protocol:") {
+				t.Fatalf("systemPrompt missing expected instructions: %q", text)
+			}
+		case "session/prompt":
+			foundPrompt = true
+			prompt, _ := params["prompt"].([]any)
+			text, _ := prompt[0].(map[string]any)["text"].(string)
+			if text != "Build a todo app." {
+				t.Fatalf("user prompt should be clean, got %q", text)
+			}
+		}
+	}
+	if !foundNew || !foundPrompt {
+		t.Fatalf("missing session/new (%v) or session/prompt (%v)", foundNew, foundPrompt)
+	}
+}
+
 func TestIsAuthOutputIgnoresCertificateAuthorityErrors(t *testing.T) {
 	if acp.IsAuthOutput([]byte("x509: certificate signed by unknown authority")) {
 		t.Fatal("certificate authority error must not be treated as login required")
 	}
 	if !acp.IsAuthOutput([]byte("Error: Not logged in. Please sign in.")) {
 		t.Fatal("expected real not-logged-in error to match isAuthOutput")
+	}
+}
+
+func TestClaudeProbeHostAuthDoesNotSpawnACPAndCachesModelsBySignature(t *testing.T) {
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	credPath := filepath.Join(home, ".credentials.json")
+	if err := os.WriteFile(credPath, []byte(`{"claudeAiOauth":{"accessToken":"tok-1","refreshToken":"ref-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeJSONPath := filepath.Join(home, ".claude.json")
+	if err := os.WriteFile(claudeJSONPath, []byte(`{"oauthAccount":{"emailAddress":"dev@example.com"},"numStartups":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cliBin := filepath.Join(t.TempDir(), "fake-claude")
+	cliCalls := filepath.Join(stateDir, "cli-calls")
+	cliScript := fmt.Sprintf("#!/bin/sh\nprintf 'x' >> %q\necho '{\"loggedIn\":true}'\n", cliCalls)
+	if err := os.WriteFile(cliBin, []byte(cliScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := makeFakeClaudeScript(t, stateDir, "host-ready")
+	adapter := New(Config{
+		Binary:        bin,
+		CLIBinary:     cliBin,
+		Home:          home,
+		AllowHostAuth: true,
+	}).(*Adapter)
+
+	if _, err := adapter.Probe(context.Background()); err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	spawnsAfterProbe, _ := os.ReadFile(filepath.Join(stateDir, "spawns"))
+	if len(spawnsAfterProbe) != 1 {
+		t.Fatalf("spawns after Probe = %d, want 1", len(spawnsAfterProbe))
+	}
+
+	// Expire hostAuthCacheAt and mutate unrelated bookkeeping in .claude.json:
+	// ProbeHostAuth must probe locally via CLI and NOT spawn claude-agent-acp.
+	adapter.hostAuthMu.Lock()
+	adapter.hostAuthCacheAt = time.Now().Add(-hostAuthCacheTTL - time.Second)
+	adapter.hostAuthCacheModelsAt = time.Now().Add(-24 * time.Hour)
+	adapter.hostAuthMu.Unlock()
+	if err := os.WriteFile(claudeJSONPath, []byte(`{"oauthAccount":{"emailAddress":"dev@example.com"},"numStartups":99}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := adapter.ProbeHostAuth(context.Background()); got != hostAuthReady {
+		t.Fatalf("ProbeHostAuth = %q, want %q", got, hostAuthReady)
+	}
+	if calls, _ := os.ReadFile(cliCalls); len(calls) != 1 {
+		t.Fatalf("local claude CLI calls = %d, want 1", len(calls))
+	}
+	if spawns, _ := os.ReadFile(filepath.Join(stateDir, "spawns")); len(spawns) != len(spawnsAfterProbe) {
+		t.Fatalf("ProbeHostAuth spawned claude-agent-acp: got %d spawns, want %d", len(spawns), len(spawnsAfterProbe))
+	}
+
+	// ProbeModels with aged timestamp but unchanged credential signature must NOT re-spawn.
+	if models, err := adapter.ProbeModels(context.Background()); err != nil || len(models) != 2 {
+		t.Fatalf("ProbeModels cached = (%+v, %v), want 2 cached models", models, err)
+	}
+	if spawns, _ := os.ReadFile(filepath.Join(stateDir, "spawns")); len(spawns) != len(spawnsAfterProbe) {
+		t.Fatalf("ProbeModels re-spawned claude-agent-acp on unchanged sig: got %d, want %d", len(spawns), len(spawnsAfterProbe))
+	}
+
+	// Modifying .credentials.json invalidates the signature and triggers one fresh ProbeModels spawn.
+	if err := os.WriteFile(credPath, []byte(`{"claudeAiOauth":{"accessToken":"tok-2-longer","refreshToken":"ref-2"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if models, err := adapter.ProbeModels(context.Background()); err != nil || len(models) != 2 {
+		t.Fatalf("ProbeModels after sig change = (%+v, %v), want 2 models", models, err)
+	}
+	if spawns, _ := os.ReadFile(filepath.Join(stateDir, "spawns")); len(spawns) != len(spawnsAfterProbe)+1 {
+		t.Fatalf("ProbeModels after sig change spawns = %d, want %d", len(spawns), len(spawnsAfterProbe)+1)
+	}
+}
+
+func TestClaudeProbeHostAuthCredentialFileFallback(t *testing.T) {
+	home := t.TempDir()
+	// No CLIBinary and empty home -> login_required.
+	if got, def := probeHostAuthCredentialFiles(home); !def || got != hostAuthLoginRequired {
+		t.Fatalf("empty home = (%q, %v), want (%q, true)", got, def, hostAuthLoginRequired)
+	}
+	// Expired token with no refresh token -> login_required.
+	credPath := filepath.Join(home, ".credentials.json")
+	if err := os.WriteFile(credPath, []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d}}`, time.Now().Add(-time.Minute).UnixMilli())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, def := probeHostAuthCredentialFiles(home); !def || got != hostAuthLoginRequired {
+		t.Fatalf("expired token = (%q, %v), want (%q, true)", got, def, hostAuthLoginRequired)
+	}
+	// Valid refresh token -> ready.
+	if err := os.WriteFile(credPath, []byte(`{"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, def := probeHostAuthCredentialFiles(home); !def || got != hostAuthReady {
+		t.Fatalf("valid token = (%q, %v), want (%q, true)", got, def, hostAuthReady)
+	}
+}
+
+func TestClaudeHostHomeSerialization(t *testing.T) {
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	cliBin := filepath.Join(t.TempDir(), "fake-claude")
+	if err := os.WriteFile(cliBin, []byte("#!/bin/sh\necho '{\"loggedIn\":true}'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := makeFakeClaudeScript(t, stateDir, "gate-startup")
+	adapter := New(Config{
+		Binary:        bin,
+		CLIBinary:     cliBin,
+		Home:          home,
+		AllowHostAuth: true,
+	}).(*Adapter)
+
+	runDone := make(chan error, 1)
+	go func() {
+		res, err := adapter.Run(context.Background(), harness.Launch{
+			AttemptID:    "att-lock",
+			Workdir:      t.TempDir(),
+			Instructions: "hello",
+			Credential:   harness.Credential{Kind: harness.CredentialClaudeHost},
+		}, nil)
+		if err == nil && res.Phase != "completed" {
+			err = fmt.Errorf("unexpected phase %q", res.Phase)
+		}
+		runDone <- err
+	}()
+
+	entered := filepath.Join(stateDir, "startup-entered")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(entered); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := os.Stat(entered); err != nil {
+		t.Fatal("Run did not enter startup gate")
+	}
+
+	var probeFinished atomic.Bool
+	var modelsFinished atomic.Bool
+	probeDone := make(chan string, 1)
+	modelsDone := make(chan error, 1)
+	go func() {
+		st := adapter.ProbeHostAuth(context.Background())
+		probeFinished.Store(true)
+		probeDone <- st
+	}()
+	go func() {
+		_, err := adapter.ProbeModels(context.Background())
+		modelsFinished.Store(true)
+		modelsDone <- err
+	}()
+
+	time.Sleep(60 * time.Millisecond)
+	if probeFinished.Load() || modelsFinished.Load() {
+		t.Fatalf("probe overlapped with host-auth Run startup (probe=%v models=%v)", probeFinished.Load(), modelsFinished.Load())
+	}
+
+	if err := os.WriteFile(filepath.Join(stateDir, "startup-release"), []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-runDone; err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if got := <-probeDone; got != hostAuthReady {
+		t.Fatalf("ProbeHostAuth = %q, want %q", got, hostAuthReady)
+	}
+	if err := <-modelsDone; err != nil {
+		t.Fatalf("ProbeModels failed: %v", err)
 	}
 }

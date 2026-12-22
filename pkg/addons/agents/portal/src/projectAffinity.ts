@@ -345,23 +345,50 @@ function projectNameFromRecord(obj: Record<string, unknown> | null): string {
   return ''
 }
 
+function appsToolShortName(rawName: string): string | null {
+  const name = rawName.trim()
+  const lower = name.toLowerCase()
+  for (const prefix of [
+    'apps__',
+    'platform: apps__',
+    'platform:apps__',
+    'mcp__platform__apps__',
+    'mcp tool apps__',
+  ]) {
+    if (lower.startsWith(prefix)) {
+      const short = name.slice(prefix.length).trim()
+      return short || null
+    }
+  }
+  return null
+}
+
+function unwrapToolArguments(obj: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!obj) return null
+  for (const key of ['arguments', 'Arguments']) {
+    const nested = tryParseJSON(obj[key])
+    if (nested) return nested
+  }
+  return obj
+}
+
 export function extractProjectFromToolItem(item: Pick<Item, 'type' | 'status' | 'content' | 'data'>): ToolProjectSignal | null {
   if (item.type !== 'tool_call' || item.status !== 'completed') return null
   const data = item.data && typeof item.data === 'object' ? (item.data as Record<string, unknown>) : null
-  const rawName = typeof data?.name === 'string' ? data.name.trim() : ''
-  if (!rawName.startsWith('apps__')) return null
-  const shortName = rawName.slice('apps__'.length)
+  const rawName = typeof data?.name === 'string' ? data.name : ''
+  const shortName = appsToolShortName(rawName)
+  if (!shortName) return null
 
   if (shortName === 'create_project') {
     const parsedResult = tryParseJSON(item.content)
-    const parsedArgs = tryParseJSON(data?.arguments)
+    const parsedArgs = unwrapToolArguments(tryParseJSON(data?.arguments))
     const project = projectNameFromRecord(parsedResult) || projectNameFromRecord(parsedArgs)
     if (!project) return null
     return { project, mutated: true, created: true }
   }
 
   if (APPS_MUTATING_TOOLS.has(shortName)) {
-    const parsedArgs = tryParseJSON(data?.arguments)
+    const parsedArgs = unwrapToolArguments(tryParseJSON(data?.arguments))
     const parsedResult = tryParseJSON(item.content)
     const project = projectNameFromRecord(parsedArgs) || projectNameFromRecord(parsedResult)
     if (!project) return null
@@ -369,7 +396,7 @@ export function extractProjectFromToolItem(item: Pick<Item, 'type' | 'status' | 
   }
 
   if (APPS_READ_PROJECT_TOOLS.has(shortName)) {
-    const parsedArgs = tryParseJSON(data?.arguments)
+    const parsedArgs = unwrapToolArguments(tryParseJSON(data?.arguments))
     const parsedResult = tryParseJSON(item.content)
     const project = projectNameFromRecord(parsedArgs) || projectNameFromRecord(parsedResult)
     if (!project) return null

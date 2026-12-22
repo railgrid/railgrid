@@ -19,7 +19,6 @@ package codex
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,69 +30,35 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
-func TestLaunchScratchIsIsolatedAndPackageCachesAreReused(t *testing.T) {
+func TestLaunchEnvPreservesHostAndIsolatesCodexHome(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
-	t.Setenv("GOCACHE", "/unwritable/inherited")
-	t.Setenv("NPM_CONFIG_CACHE", "/unwritable/npm")
-	a := &Adapter{cfg: Config{Home: home, cacheScope: "checkout-one"}}
-	first, err := a.prepareEnvironment(context.Background())
-	if err != nil {
+	t.Setenv("HOME", "/real/alice")
+	t.Setenv("GOCACHE", "/host/gocache")
+	t.Setenv("RAILGRID_AGENT_SECRET", "must-strip")
+	a := &Adapter{cfg: Config{Home: home}}
+	if err := a.prepareEnvironment(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = os.RemoveAll(first) }()
-	second, err := a.prepareEnvironment(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.RemoveAll(second) }()
-	if first == second || strings.HasPrefix(first, home+string(os.PathSeparator)) {
-		t.Fatal("cache not isolated from other launches and home")
-	}
-	a.cfg.cacheDir = first
 	env := map[string]string{}
 	for _, item := range a.launchEnv() {
 		k, v, _ := strings.Cut(item, "=")
 		env[k] = v
 	}
-	for _, key := range []string{"GOPATH", "GOBIN", "GOCACHE", "GOMODCACHE", "npm_config_cache", "GOTMPDIR", "TMPDIR", "XDG_CACHE_HOME"} {
-		if !strings.HasPrefix(env[key], a.buildCacheRoot()+string(os.PathSeparator)) {
-			t.Fatalf("%s outside cache: %s", key, env[key])
-		}
-		if err := os.WriteFile(filepath.Join(env[key], "test"), []byte("ok"), 0600); err != nil {
-			t.Fatal(err)
-		}
+	if env["HOME"] != "/real/alice" {
+		t.Fatalf("HOME = %q, want /real/alice", env["HOME"])
 	}
-	if env["GOFLAGS"] != "-modcacherw" {
-		t.Fatal("module cache must remain removable")
+	if env["CODEX_HOME"] != home {
+		t.Fatalf("CODEX_HOME = %q, want %q", env["CODEX_HOME"], home)
 	}
-	a.cfg.cacheDir = second
-	secondEnv := map[string]string{}
-	for _, item := range a.launchEnv() {
-		k, v, _ := strings.Cut(item, "=")
-		secondEnv[k] = v
+	if env["GOCACHE"] != "/host/gocache" {
+		t.Fatalf("GOCACHE = %q, want /host/gocache", env["GOCACHE"])
 	}
-	if err := os.RemoveAll(first); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"GOCACHE", "GOMODCACHE", "npm_config_cache"} {
-		if env[key] != secondEnv[key] {
-			t.Fatalf("%s not reused", key)
-		}
-		if _, err := os.Stat(filepath.Join(secondEnv[key], "test")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, key := range []string{"TMPDIR", "GOBIN", "XDG_CACHE_HOME"} {
-		if env[key] == secondEnv[key] {
-			t.Fatalf("%s shared across launches", key)
-		}
-	}
-	if _, exists := env["NPM_CONFIG_CACHE"]; exists {
-		t.Fatal("inherited npm override survived")
+	if _, leaked := env["RAILGRID_AGENT_SECRET"]; leaked {
+		t.Fatal("RAILGRID_AGENT_SECRET leaked into launchEnv")
 	}
 }
 
-func TestNetworkOptInAndCacheReachAppServer(t *testing.T) {
+func TestOperatorEnvironmentReachesAppServer(t *testing.T) {
 	stateDir := t.TempDir()
 	binary := makeFakeCodexScript(t, stateDir, "host-ready")
 	home, root, work := trustFixture(t)
@@ -103,7 +68,7 @@ func TestNetworkOptInAndCacheReachAppServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := New(Config{Binary: binary, Home: home, WorktreeRoot: root, RegistryURLs: []string{}, Environment: harness.EnvironmentConfig{PathPrepend: []string{tools}, Variables: map[string]string{"PLAYWRIGHT_BROWSERS_PATH": "/opt/browser-cache"}}})
-	_, err := a.Run(context.Background(), harness.Launch{AttemptID: "cache-test", Workdir: work, Instructions: "hello", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`}}, func(harness.Event) error { return nil })
+	_, err := a.Run(context.Background(), harness.Launch{AttemptID: "env-test", Workdir: work, Instructions: "hello", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`}}, func(harness.Event) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,46 +80,24 @@ func TestNetworkOptInAndCacheReachAppServer(t *testing.T) {
 	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	policy := cfg["sandbox_workspace_write"].(map[string]any)
-	if policy["network_access"] != true {
-		t.Fatal("network opt-in lost")
+	if cfg["sandbox_mode"] != "danger-full-access" {
+		t.Fatalf("sandbox_mode = %v, want danger-full-access", cfg["sandbox_mode"])
 	}
-	roots := policy["writable_roots"].([]any)
-	if len(roots) != 5 {
-		t.Fatalf("roots: %v", roots)
+	sep, ok := cfg["shell_environment_policy"].(map[string]any)
+	if !ok || sep["inherit"] != "all" || sep["ignore_default_excludes"] != true {
+		t.Fatalf("unexpected shell_environment_policy: %#v", cfg["shell_environment_policy"])
 	}
 	env := readEnvMap(t, filepath.Join(stateDir, "env.json"))
 	if !strings.HasPrefix(env["PATH"], tools+":") || env["PLAYWRIGHT_BROWSERS_PATH"] != "/opt/browser-cache" {
 		t.Fatal("operator environment did not reach codex-acp")
 	}
-	for _, key := range []string{"GOPATH", "GOBIN", "GOCACHE", "GOMODCACHE", "npm_config_cache", "TMPDIR"} {
-		value := env[key]
-		if !strings.HasPrefix(value, filepath.Clean(home)+".build-cache"+string(os.PathSeparator)) {
-			t.Fatalf("codex-acp %s outside sandbox writable root: %q", key, value)
-		}
-	}
-	if _, err := os.Stat(roots[1].(string)); !os.IsNotExist(err) {
-		t.Fatalf("launch cache not cleaned: %v", err)
-	}
 }
 
-func TestPreflightRejectsUnavailableCacheAndInvalidRegistry(t *testing.T) {
-	parent := t.TempDir()
-	if err := os.WriteFile(filepath.Join(parent, "home.build-cache"), []byte("blocked"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	a := &Adapter{cfg: Config{Home: filepath.Join(parent, "home"), cacheScope: "checkout-one"}}
-	if _, err := a.prepareEnvironment(context.Background()); err == nil {
-		t.Fatal("unwritable cache accepted")
-	}
+func TestPreflightRejectsInvalidRegistry(t *testing.T) {
 	for _, endpoint := range []string{"http://example.com", "https://user:password@example.com", "https://example.com?token=secret"} {
 		if err := checkRegistry(context.Background(), endpoint); err == nil {
 			t.Fatal("unsafe registry accepted")
 		}
-	}
-	a.cfg.RegistryURLs = []string{"https://registry.npmjs.org"}
-	if _, err := a.prepareEnvironment(context.Background()); err == nil {
-		t.Fatal("registry preflight allowed with network disabled")
 	}
 }
 
@@ -171,80 +114,6 @@ func TestRegistryPreflightChecksHTTPSStatus(t *testing.T) {
 	status = http.StatusServiceUnavailable
 	if err := checkRegistry(context.Background(), server.URL); err == nil {
 		t.Fatal("unavailable registry accepted")
-	}
-}
-
-func TestCacheRootsArePrivateAndPerHome(t *testing.T) {
-	parent := t.TempDir()
-	a := &Adapter{cfg: Config{Home: filepath.Join(parent, "first"), cacheScope: "checkout-one"}}
-	b := &Adapter{cfg: Config{Home: filepath.Join(parent, "second"), cacheScope: "checkout-one"}}
-	if a.buildCacheRoot() == b.buildCacheRoot() {
-		t.Fatal("different homes share cache")
-	}
-	if err := os.Mkdir(filepath.Clean(a.cfg.Home)+".build-cache", 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(parent, a.buildCacheRoot()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.prepareEnvironment(t.Context()); err == nil {
-		t.Fatal("symlink root accepted")
-	}
-	if err := os.Mkdir(filepath.Clean(b.cfg.Home)+".build-cache", 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(b.buildCacheRoot(), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.prepareEnvironment(t.Context()); err == nil {
-		t.Fatal("nonprivate root accepted")
-	}
-}
-
-type registryTransportFunc func(*http.Request) (*http.Response, error)
-
-func (f registryTransportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func TestCacheScopeFollowsCheckoutAndPolicy(t *testing.T) {
-	previous := http.DefaultTransport
-	calls := 0
-	http.DefaultTransport = registryTransportFunc(func(*http.Request) (*http.Response, error) {
-		calls++
-		return nil, errors.New("no host registry network")
-	})
-	defer func() { http.DefaultTransport = previous }()
-	stateDir := t.TempDir()
-	binary := makeFakeCodexScript(t, stateDir, "host-ready")
-	home, root, work := trustFixture(t)
-	other := filepath.Join(root, "other", "checkout")
-	if err := os.MkdirAll(other, 0700); err != nil {
-		t.Fatal(err)
-	}
-	a := New(Config{Binary: binary, Home: home, WorktreeRoot: root})
-	run := func(workdir string) string {
-		if _, err := a.Run(t.Context(), harness.Launch{AttemptID: "cache-scope", Workdir: workdir, Instructions: "check", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`}}, func(harness.Event) error { return nil }); err != nil {
-			t.Fatal(err)
-		}
-		return readEnvMap(t, filepath.Join(stateDir, "env.json"))["GOCACHE"]
-	}
-	first := run(work)
-	if again := run(work); again != first {
-		t.Fatal("same checkout did not reuse cache")
-	}
-	if second := run(other); second == first {
-		t.Fatal("different checkouts share writable cache")
-	}
-	writeTrustConfig(t, home, "[sandbox_workspace_write]\nnetwork_access = true\n")
-	networked := run(work)
-	if networked == first {
-		t.Fatal("network policy change reused writable cache")
-	}
-	writeTrustConfig(t, home, "sandbox_mode = \"danger-full-access\"\n")
-	if privileged := run(work); privileged == networked || privileged == first {
-		t.Fatal("privilege policy change reused writable cache")
-	}
-	if calls != 0 {
-		t.Fatalf("unconfigured registry preflight made %d calls", calls)
 	}
 }
 
@@ -269,7 +138,7 @@ func readEnvMap(t *testing.T, path string) map[string]string {
 }
 
 func TestLaunchEnvironmentIsDeterministic(t *testing.T) {
-	a := &Adapter{cfg: Config{Home: filepath.Join(t.TempDir(), "home"), cacheScope: "checkout", cacheDir: "/scratch"}}
+	a := &Adapter{cfg: Config{Home: filepath.Join(t.TempDir(), "home")}}
 	want := a.launchEnv()
 	for range 10 {
 		if !reflect.DeepEqual(want, a.launchEnv()) {

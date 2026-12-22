@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 var commitPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
@@ -341,7 +342,10 @@ func credentialFor(source runner.RepositorySource) *gitCredential {
 	return &gitCredential{Username: username, Token: source.Token}
 }
 
-func verifyWorkspace(ctx context.Context, cfg Config, request runner.StartRequest, workdir string) error {
+func verifyWorkspace(ctx context.Context, cfg Config, request runner.StartRequest, workdir string, folderReceipt *runner.FolderWorkspaceReceipt) error {
+	if request.FolderWorkspace != nil {
+		return verifyFolderWorkspace(ctx, cfg, request.FolderWorkspace, workdir, folderReceipt)
+	}
 	if err := verifyTaskPath(cfg.StateDir, workdir); err != nil {
 		return err
 	}
@@ -375,6 +379,101 @@ func verifyWorkspace(ctx context.Context, cfg Config, request runner.StartReques
 	repo := cfg.Repositories[request.RepositoryID]
 	if repo.BaseCommit != "" && strings.ToLower(strings.TrimSpace(repo.BaseCommit)) != baseCommit {
 		return errors.New("repository enrollment no longer permits the approved base commit")
+	}
+	return nil
+}
+
+func verifyOneFolderWorkdir(ctx context.Context, cfg Config, folderID, mode, extPath, workdir string) error {
+	enrolled, ok := cfg.findEnrolledFolder(strings.TrimSpace(folderID))
+	if !ok {
+		return fmt.Errorf("folder %q is no longer enrolled on this runner", folderID)
+	}
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		mode = enrolled.DefaultMode
+		if mode == "" {
+			mode = "worktree"
+		}
+	}
+	if mode == "direct" || strings.TrimSpace(extPath) != "" {
+		resolved, err := filepath.EvalSymlinks(workdir)
+		if err != nil {
+			return fmt.Errorf("folder workspace is unavailable: %w", err)
+		}
+		if IsBlockedHostPath(resolved) {
+			return errors.New("folder workspace resolves to a blocked host path")
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || !info.IsDir() {
+			return errors.New("folder workspace is not a directory")
+		}
+		if mode == "direct" {
+			if !enrolled.AllowDirect {
+				return fmt.Errorf("folder %q no longer allows direct mode", enrolled.ID)
+			}
+			efResolved, efErr := filepath.EvalSymlinks(enrolled.Path)
+			if efErr != nil || efResolved != filepath.Clean(enrolled.Path) || resolved != efResolved {
+				return fmt.Errorf("folder %q path changed since start", enrolled.ID)
+			}
+			return nil
+		}
+		if !enrolled.IsGitRepo {
+			return fmt.Errorf("folder %q is no longer a git repository", enrolled.ID)
+		}
+		efResolved, efErr := filepath.EvalSymlinks(enrolled.Path)
+		if efErr != nil || efResolved != filepath.Clean(enrolled.Path) {
+			return fmt.Errorf("enrolled folder %q path changed since start", enrolled.ID)
+		}
+		if !isEnrolledGitRepoTopLevel(ctx, efResolved) {
+			return fmt.Errorf("enrolled folder %q is not a git repository top-level", enrolled.ID)
+		}
+		managedRoot := folderManagedWorktreesRoot(cfg.StateDir)
+		if resolved == efResolved || isPathWithinOrEqual(resolved, managedRoot) {
+			return errors.New("external worktree path is no longer allowed")
+		}
+		wts, err := listGitWorktrees(ctx, efResolved)
+		if err != nil {
+			return fmt.Errorf("verify external worktree: %w", err)
+		}
+		for _, wt := range wts {
+			if wtResolved, wErr := filepath.EvalSymlinks(wt.Path); wErr == nil && wtResolved == resolved && wtResolved != efResolved && !isPathWithinOrEqual(wtResolved, managedRoot) {
+				return nil
+			}
+		}
+		return fmt.Errorf("external worktree %q is no longer registered", resolved)
+	}
+	if err := verifyTaskPath(cfg.StateDir, workdir); err != nil {
+		return err
+	}
+	info, err := os.Lstat(workdir)
+	if err != nil {
+		return fmt.Errorf("folder worktree is unavailable: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return errors.New("folder worktree is not a private directory")
+	}
+	return nil
+}
+
+func verifyFolderWorkspace(ctx context.Context, cfg Config, req *runner.FolderWorkspaceRequest, workdir string, folderReceipt *runner.FolderWorkspaceReceipt) error {
+	primaryID := strings.TrimSpace(req.PrimaryFolderID)
+	primaryMode := strings.TrimSpace(req.Mode)
+	primaryExt := strings.TrimSpace(req.ExternalWorktreePaths[primaryID])
+	if err := verifyOneFolderWorkdir(ctx, cfg, primaryID, primaryMode, primaryExt, workdir); err != nil {
+		return err
+	}
+	if folderReceipt != nil {
+		for _, add := range folderReceipt.AdditionalFolders {
+			addExt := ""
+			if add.External {
+				addExt = add.Path
+			} else if req.ExternalWorktreePaths != nil {
+				addExt = strings.TrimSpace(req.ExternalWorktreePaths[add.ID])
+			}
+			if err := verifyOneFolderWorkdir(ctx, cfg, add.ID, add.Mode, addExt, add.Path); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -414,15 +513,7 @@ func refreshEnrolledSource(ctx context.Context, source string) error {
 // operatorGitEnvironment is the process environment with git's own overrides
 // removed, so the operator's global configuration applies, and prompts off.
 func operatorGitEnvironment() []string {
-	env := make([]string, 0, len(os.Environ())+1)
-	for _, value := range os.Environ() {
-		key, _, ok := strings.Cut(value, "=")
-		if ok && strings.HasPrefix(key, "GIT_") {
-			continue
-		}
-		env = append(env, value)
-	}
-	return append(env, "GIT_TERMINAL_PROMPT=0")
+	return harness.CleanGitEnv()
 }
 
 func verifyTaskPath(stateDir, workdir string) error {
