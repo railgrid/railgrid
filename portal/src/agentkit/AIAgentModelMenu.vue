@@ -1,10 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Info, LoaderCircle, SlidersHorizontal } from 'lucide-vue-next'
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Gauge, Info, LoaderCircle, RefreshCw, SlidersHorizontal } from 'lucide-vue-next'
 import AIProviderBrandIcon from './AIProviderBrandIcon.vue'
+import AIProviderUsageList from './AIProviderUsageList.vue'
 import type { AIProviderBrand } from './modelBrand'
 import { reasoningEffortLabel, type EffortOption } from './modelReasoning'
+import {
+  presentProviderUsageGroups,
+  summarizeUsageIndicator,
+  worstUsageTone,
+  type AIProviderUsageEntry,
+} from './providerUsage'
 import { ensureAgentUIStyles } from './styles'
+import { useReactiveTimestampNow } from '../portalkit/timestampClock'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
 
 export interface AIAgentMenuChoice {
@@ -41,6 +49,9 @@ const props = withDefaults(defineProps<{
   disabled?: boolean
   saving?: boolean
   saveError?: string
+  providerUsage?: readonly AIProviderUsageEntry[]
+  activeProvider?: string
+  usageRefreshing?: boolean
 }>(), {
   agents: () => [],
   selectedAgent: '',
@@ -52,6 +63,9 @@ const props = withDefaults(defineProps<{
   disabled: false,
   saving: false,
   saveError: '',
+  providerUsage: () => [],
+  activeProvider: '',
+  usageRefreshing: false,
 })
 
 const emit = defineEmits<{
@@ -60,6 +74,7 @@ const emit = defineEmits<{
   'select-model-effort': [detail: { modelID: string; effort: string }]
   configure: []
   retry: []
+  'refresh-usage': []
 }>()
 
 ensureAgentUIStyles()
@@ -67,6 +82,7 @@ ensureAgentUIStyles()
 const menuID = `agent-model-menu-${useId().replace(/:/g, '')}`
 const panelID = `${menuID}-panel`
 const submenuID = `${menuID}-submenu`
+const usageFlyoutID = `${menuID}-usage`
 const { open, triggerRef, panelRef, panelStyle, close, toggle } = useAnchoredPopover({
   width: 280,
   gap: 6,
@@ -75,17 +91,29 @@ const { open, triggerRef, panelRef, panelStyle, close, toggle } = useAnchoredPop
 })
 
 const submenuRef = ref<HTMLElement | null>(null)
+const usageFlyoutRef = ref<HTMLElement | null>(null)
 const hoveredModelID = ref('')
 const inlineEffortModelID = ref('')
+const usageHovered = ref(false)
+const inlineUsageOpen = ref(false)
 const submenuVisible = ref(false)
 const submenuStyle = ref<Record<string, string>>({})
+const usageFlyoutVisible = ref(false)
+const usageFlyoutStyle = ref<Record<string, string>>({})
 const desktopViewport = ref(false)
 let submenuCloseTimer: ReturnType<typeof setTimeout> | undefined
 let viewportQuery: MediaQueryList | null = null
 
+const clock = useReactiveTimestampNow()
+const now = computed(() => Math.floor(clock.value / 30_000) * 30_000)
+const usageGroups = computed(() => presentProviderUsageGroups(props.providerUsage, now.value))
+const hasUsage = computed(() => usageGroups.value.length > 0)
+const triggerUsageIndicator = computed(() => summarizeUsageIndicator(props.providerUsage, props.activeProvider, now.value))
+const menuUsageTone = computed(() => worstUsageTone(usageGroups.value))
+
 const showAgentsSection = computed(() => props.canSwitchAgent && props.agents.length > 0)
 const showModelsSection = computed(() => props.models.length > 0)
-const canOpen = computed(() => !props.disabled && (showAgentsSection.value || showModelsSection.value || Boolean(props.configureLabel)))
+const canOpen = computed(() => !props.disabled && (showAgentsSection.value || showModelsSection.value || hasUsage.value || Boolean(props.configureLabel)))
 
 const activeModel = computed(() =>
   props.models.find(m => m.id === props.selectedModelID) ?? props.models[0],
@@ -112,11 +140,15 @@ const triggerSecondaryText = computed(() => {
 })
 
 const flyoutModel = computed(() => {
-  if (!open.value || !desktopViewport.value || inlineEffortModelID.value) return undefined
+  if (!open.value || !desktopViewport.value || inlineEffortModelID.value || inlineUsageOpen.value || usageHovered.value) return undefined
   if (!hoveredModelID.value) return undefined
   const m = props.models.find(candidate => candidate.id === hoveredModelID.value)
   return m && m.effortOptions.length > 0 ? m : undefined
 })
+
+const usageFlyoutOpen = computed(() =>
+  open.value && desktopViewport.value && !inlineEffortModelID.value && !inlineUsageOpen.value && usageHovered.value && hasUsage.value,
+)
 
 const inlineEffortModel = computed(() => {
   if (!inlineEffortModelID.value) return undefined
@@ -135,7 +167,13 @@ function scheduleSubmenuClose(): void {
   submenuCloseTimer = setTimeout(() => {
     submenuCloseTimer = undefined
     hoveredModelID.value = ''
+    usageHovered.value = false
   }, 160)
+}
+
+function clearHoverFlyouts(): void {
+  hoveredModelID.value = ''
+  usageHovered.value = false
 }
 
 function modelEffortLabel(model: AIModelMenuChoice): string {
@@ -179,32 +217,108 @@ function updateSubmenuPosition(): void {
   submenuVisible.value = true
 }
 
+function usageFlyoutHorizontalPlacement(): { left: number; width: number } | null {
+  const panelRect = panelRef.value?.getBoundingClientRect()
+  if (!panelRect || panelRect.width === 0) return null
+  const USAGE_WIDTH = 312
+  const GAP = 4
+  const MARGIN = 12
+  const rightSpace = window.innerWidth - panelRect.right - GAP - MARGIN
+  const leftSpace = panelRect.left - GAP - MARGIN
+  if (rightSpace >= USAGE_WIDTH) return { left: panelRect.right + GAP, width: USAGE_WIDTH }
+  if (leftSpace >= USAGE_WIDTH) return { left: panelRect.left - GAP - USAGE_WIDTH, width: USAGE_WIDTH }
+  return null
+}
+
+function updateUsageFlyoutPosition(): void {
+  if (!usageFlyoutOpen.value) {
+    usageFlyoutVisible.value = false
+    return
+  }
+  const panelRect = panelRef.value?.getBoundingClientRect()
+  const placement = usageFlyoutHorizontalPlacement()
+  if (!panelRect || !placement) {
+    usageFlyoutVisible.value = false
+    return
+  }
+  const MARGIN = 12
+  const bottom = Math.max(MARGIN, window.innerHeight - panelRect.bottom)
+  const maxHeight = Math.max(120, Math.min(Math.round(window.innerHeight * 0.65), Math.round(panelRect.bottom - MARGIN)))
+  usageFlyoutStyle.value = {
+    bottom: `${Math.round(bottom)}px`,
+    left: `${Math.round(placement.left)}px`,
+    width: `${placement.width}px`,
+    maxHeight: `${maxHeight}px`,
+  }
+  usageFlyoutVisible.value = true
+}
+
+watch(hasUsage, available => {
+  if (!available) {
+    usageHovered.value = false
+    inlineUsageOpen.value = false
+    usageFlyoutVisible.value = false
+  }
+})
+
 watch(open, isOpen => {
   if (!isOpen) {
     cancelSubmenuClose()
     hoveredModelID.value = ''
     inlineEffortModelID.value = ''
+    usageHovered.value = false
+    inlineUsageOpen.value = false
     submenuVisible.value = false
+    usageFlyoutVisible.value = false
     return
   }
   hoveredModelID.value = ''
   inlineEffortModelID.value = ''
-  void nextTick(updateSubmenuPosition)
+  usageHovered.value = false
+  inlineUsageOpen.value = false
+  void nextTick(() => {
+    updateSubmenuPosition()
+    updateUsageFlyoutPosition()
+  })
 })
 
 watch([flyoutModel, panelStyle, desktopViewport], () => {
   void nextTick(updateSubmenuPosition)
 }, { flush: 'post' })
 
+watch([usageFlyoutOpen, usageGroups, panelStyle, desktopViewport], () => {
+  void nextTick(updateUsageFlyoutPosition)
+}, { flush: 'post' })
+
 function hoverModelRow(model: AIModelMenuChoice): void {
   cancelSubmenuClose()
+  usageHovered.value = false
   hoveredModelID.value = model.effortOptions.length > 0 ? model.id : ''
+}
+
+function hoverUsageRow(): void {
+  if (!hasUsage.value) return
+  cancelSubmenuClose()
+  hoveredModelID.value = ''
+  usageHovered.value = true
+}
+
+function openUsageView(): void {
+  if (!hasUsage.value) return
+  if (desktopViewport.value && usageFlyoutHorizontalPlacement()) {
+    hoveredModelID.value = ''
+    usageHovered.value = true
+    return
+  }
+  inlineUsageOpen.value = true
+  clearHoverFlyouts()
 }
 
 function chooseAgent(agent: AIAgentMenuChoice): void {
   if (props.disabled) return
-  hoveredModelID.value = ''
+  clearHoverFlyouts()
   inlineEffortModelID.value = ''
+  inlineUsageOpen.value = false
   emit('select-agent', agent.name)
 }
 
@@ -217,7 +331,8 @@ function chooseModel(model: AIModelMenuChoice): void {
 function openInlineEffort(model: AIModelMenuChoice): void {
   if (!model.effortOptions.length) return
   inlineEffortModelID.value = model.id
-  hoveredModelID.value = ''
+  inlineUsageOpen.value = false
+  clearHoverFlyouts()
 }
 
 function chooseModelEffort(modelID: string, effort: string): void {
@@ -242,6 +357,7 @@ function handleGlobalPointerDown(event: PointerEvent): void {
   if (triggerRef.value?.contains(target)) return
   if (panelRef.value?.contains(target)) return
   if (submenuRef.value?.contains(target)) return
+  if (usageFlyoutRef.value?.contains(target)) return
   close()
 }
 
@@ -250,7 +366,9 @@ function handleKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
-    if (inlineEffortModelID.value) inlineEffortModelID.value = ''
+    if (inlineUsageOpen.value) inlineUsageOpen.value = false
+    else if (inlineEffortModelID.value) inlineEffortModelID.value = ''
+    else if (usageHovered.value) usageHovered.value = false
     else if (hoveredModelID.value) hoveredModelID.value = ''
     else close()
   }
@@ -297,6 +415,15 @@ onBeforeUnmount(() => {
         :title="activeModel.statusMessage || 'Selected model is not ready'"
       >
         Not ready
+      </span>
+      <span
+        v-if="triggerUsageIndicator"
+        class="k-ai-model-menu__usage-indicator"
+        :class="`is-${triggerUsageIndicator.tone}`"
+        :title="triggerUsageIndicator.tooltip"
+        data-testid="agent-model-menu-usage-indicator"
+      >
+        <Gauge :size="13" :stroke-width="1.85" aria-hidden="true" />
       </span>
       <LoaderCircle v-if="saving && !open" class="k-ai-model-menu__spinner" aria-hidden="true" />
       <ChevronDown v-else-if="canOpen" class="k-ai-model-menu__chev" :class="{ 'is-open': open }" :stroke-width="1.8" aria-hidden="true" />
@@ -365,6 +492,35 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
+        <template v-else-if="inlineUsageOpen && hasUsage">
+          <header class="k-ai-model-menu__subhead">
+            <button
+              type="button"
+              class="k-ai-model-menu__back"
+              aria-label="Back to model list"
+              @click="inlineUsageOpen = false"
+            >
+              <ArrowLeft :size="12" :stroke-width="1.8" aria-hidden="true" />
+            </button>
+            <span class="k-ai-model-menu__subhead-title">Usage</span>
+            <button
+              type="button"
+              class="k-ai-model-menu__refresh-btn k-ai-model-menu__subhead-refresh"
+              aria-label="Refresh usage"
+              title="Refresh usage"
+              :disabled="usageRefreshing"
+              :aria-busy="usageRefreshing || undefined"
+              data-testid="agent-model-menu-inline-refresh-usage"
+              @click.stop="emit('refresh-usage')"
+            >
+              <RefreshCw :size="12" :stroke-width="1.8" :class="{ 'k-ai-model-menu__spin': usageRefreshing }" aria-hidden="true" />
+            </button>
+          </header>
+          <div class="k-ai-model-menu__usage-inline">
+            <AIProviderUsageList :groups="usageGroups" />
+          </div>
+        </template>
+
         <template v-else>
           <div v-if="showAgentsSection" class="k-ai-model-menu__section">
             <div class="k-ai-model-menu__section-title">Agent</div>
@@ -378,7 +534,7 @@ onBeforeUnmount(() => {
                 class="k-ai-model-menu__row"
                 :class="{ 'is-selected': ag.name === selectedAgent }"
                 data-testid="agent-menu-option"
-                @mouseenter="hoveredModelID = ''"
+                @mouseenter="clearHoverFlyouts"
                 @click="chooseAgent(ag)"
               >
                 <AIProviderBrandIcon :brand="ag.brand" :size="13" class="k-ai-model-menu__row-icon" />
@@ -396,7 +552,22 @@ onBeforeUnmount(() => {
           <div v-if="showAgentsSection && showModelsSection" class="k-ai-model-menu__divider" />
 
           <div v-if="showModelsSection" class="k-ai-model-menu__section">
-            <div class="k-ai-model-menu__section-title">Model</div>
+            <div class="k-ai-model-menu__section-title">
+              <span>Model</span>
+              <button
+                v-if="hasUsage"
+                type="button"
+                class="k-ai-model-menu__refresh-btn"
+                aria-label="Refresh usage"
+                title="Refresh usage"
+                :disabled="usageRefreshing"
+                :aria-busy="usageRefreshing || undefined"
+                data-testid="agent-model-menu-refresh-usage"
+                @click.stop="emit('refresh-usage')"
+              >
+                <RefreshCw :size="12" :stroke-width="1.8" :class="{ 'k-ai-model-menu__spin': usageRefreshing }" aria-hidden="true" />
+              </button>
+            </div>
             <div class="k-ai-model-menu__list" role="listbox" aria-label="Models">
               <div
                 v-for="m in models"
@@ -454,13 +625,40 @@ onBeforeUnmount(() => {
             <button type="button" class="k-ai-model-menu__retry" :disabled="saving" @click="emit('retry')">Retry</button>
           </div>
 
+          <template v-if="hasUsage">
+            <div class="k-ai-model-menu__divider" />
+            <button
+              :id="`${menuID}-usage-trigger`"
+              type="button"
+              class="k-ai-model-menu__footer"
+              :class="{ 'is-hovered': usageHovered && desktopViewport && usageFlyoutVisible }"
+              aria-haspopup="true"
+              :aria-expanded="desktopViewport ? (usageHovered && usageFlyoutVisible) : inlineUsageOpen"
+              :aria-controls="desktopViewport && usageHovered && usageFlyoutVisible ? usageFlyoutID : undefined"
+              data-testid="agent-model-menu-usage-trigger"
+              @mouseenter="hoverUsageRow"
+              @click="openUsageView"
+              @keydown.right.prevent="openUsageView"
+            >
+              <Gauge
+                :size="13"
+                :stroke-width="1.8"
+                class="k-ai-model-menu__row-icon"
+                :class="menuUsageTone !== 'healthy' ? `is-${menuUsageTone}` : undefined"
+                aria-hidden="true"
+              />
+              <span class="k-ai-model-menu__row-label">View Usage</span>
+              <ChevronRight :size="12" :stroke-width="1.8" class="k-ai-model-menu__row-tail" aria-hidden="true" />
+            </button>
+          </template>
+
           <template v-if="configureLabel">
             <div class="k-ai-model-menu__divider" />
             <button
               type="button"
               class="k-ai-model-menu__footer"
               data-testid="agent-model-menu-configure"
-              @mouseenter="hoveredModelID = ''"
+              @mouseenter="clearHoverFlyouts"
               @click="handleConfigure"
             >
               <SlidersHorizontal :size="12" :stroke-width="1.75" class="k-ai-model-menu__row-icon" aria-hidden="true" />
@@ -523,6 +721,21 @@ onBeforeUnmount(() => {
             <Check v-if="flyoutModel.effort === opt.value" :size="12" :stroke-width="2" aria-hidden="true" />
           </span>
         </button>
+      </aside>
+      <aside
+        v-if="open && usageFlyoutVisible && usageHovered && hasUsage && !inlineUsageOpen && !inlineEffortModel"
+        :id="usageFlyoutID"
+        ref="usageFlyoutRef"
+        class="k-ai-model-menu__usage-panel"
+        :style="usageFlyoutStyle"
+        role="region"
+        aria-label="Usage"
+        data-testid="agent-model-menu-usage-panel"
+        @mouseenter="cancelSubmenuClose"
+        @mouseleave="scheduleSubmenuClose"
+      >
+        <div class="k-ai-model-menu__usage-title">Usage</div>
+        <AIProviderUsageList :groups="usageGroups" />
       </aside>
     </Teleport>
   </div>

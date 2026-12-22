@@ -62,6 +62,12 @@ new Function('module', 'exports', ts.transpileModule(attachmentTransportSource, 
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(attachmentTransportMod, attachmentTransportMod.exports)
 const { AttachmentHTTPError, createAgentAttachmentTransport } = attachmentTransportMod.exports
+const providerUsageSource = readFileSync(new URL('../agentkit/providerUsage.ts', import.meta.url), 'utf8')
+const providerUsageMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(providerUsageSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(providerUsageMod, providerUsageMod.exports)
+const { fetchClusterProviderUsage, mayReportProviderUsage } = providerUsageMod.exports
 const workspaceActionsSource = readFileSync(new URL('../agentkit/workspaceActions.ts', import.meta.url), 'utf8')
 const workspaceActionsMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(workspaceActionsSource, {
@@ -225,7 +231,7 @@ function mountComposer(options = {}) {
   const draftReceipts = (parts) => (Array.isArray(parts) ? parts.filter(part => part && part.type === 'attachment' && part.attachment).map(part => part.attachment) : [])
   const newSessionID = () => `chat-test-${++sessionSeq}`
   const res = new Function(
-    'computed', 'ref', 'watch', 'useRouter',
+    'computed', 'ref', 'shallowRef', 'watch', 'useRouter',
     'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal', 'X',
     'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu', 'EdgeWorkspaceTray',
     'createClusterEdgeWorkspaceClient', 'edgeFolderCatalogForEdge', 'loadEdgeWorkspaceDefault', 'localProjectCatalogForEdges', 'saveEdgeWorkspaceDefault', 'stripTransientWorkspaceFields',
@@ -233,13 +239,14 @@ function mountComposer(options = {}) {
     'welcomeFirstName', 'welcomeGreeting',
     'createAgentAttachmentTransport', 'draftReceipts', 'newSessionID',
     'detectAIModelBrand', 'harnessLabelForName', 'isHarnessProviderType', 'providerTypeForHarness', 'loadAgentModelPreference', 'saveAgentModelPreference', 'modelUnreadyMessage',
+    'fetchClusterProviderUsage', 'mayReportProviderUsage',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, attachmentsSupported, pendingSessionID, attachmentsPending, homeAttachmentOwnerKey, homeAttachmentsAvailable, homeAttachmentsUnavailableLabel, homeAttachmentsUnavailableReason, homeAttachmentTransport, draftAttachments, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, activeEdgeCatalog, workspaceLocalProjects, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
+    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, attachmentsSupported, pendingSessionID, attachmentsPending, homeAttachmentOwnerKey, homeAttachmentsAvailable, homeAttachmentsUnavailableLabel, homeAttachmentsUnavailableReason, homeAttachmentTransport, draftAttachments, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, homeActiveProviderName, homeUsageProviderNames, homeProviderUsage, loadHomeProviderUsage, activeEdgeCatalog, workspaceLocalProjects, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
   )(
-    computed, ref, watch, () => ({ push: async to => { pushed.push(to) } }),
+    computed, ref, shallowRef, watch, () => ({ push: async to => { pushed.push(to) } }),
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
     {}, {}, {}, {}, {},
     createClusterEdgeWorkspaceClient, edgeFolderCatalogForEdge, loadEdgeWorkspaceDefault, localProjectCatalogForEdges, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields,
@@ -247,6 +254,7 @@ function mountComposer(options = {}) {
     welcomeFirstName, welcomeGreeting,
     createAgentAttachmentTransport, draftReceipts, newSessionID,
     detectAIModelBrand, harnessLabelForName, isHarnessProviderType, providerTypeForHarness, loadAgentModelPreference, saveAgentModelPreference, modelUnreadyMessage,
+    fetchClusterProviderUsage, mayReportProviderUsage,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
     authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
       handoffs.push({
@@ -1244,4 +1252,67 @@ test('Home attachmentTransport shares FormData/status-error contract, handles 50
   assert.deepEqual(zeroUploaded, receipt)
   assert.equal(zeroMounted.getEnsureCalls(), 1)
   assert.ok(zeroRequests.some(r => r.method === 'POST' && r.url.endsWith('/agents/workspace-assistant/attachments')))
+})
+
+test('Home DashboardAgentComposer fetches usage only for openai-compatible providers and binds menu props', async () => {
+  assert.match(composerSFC.template, /:provider-usage="homeProviderUsage"/)
+  assert.match(composerSFC.template, /:active-provider="homeActiveProviderName"/)
+  assert.match(composerSFC.template, /:usage-refreshing="homeUsageRefreshing"/)
+  assert.match(composerSFC.template, /@refresh-usage="loadHomeProviderUsage\(\)"/)
+
+  const usageCalls = []
+  const mounted = mountComposer({
+    initialAgents: [{
+      name: 'cloud-bot',
+      displayName: 'Cloud Bot',
+      runtimeType: 'Model',
+      defaultModel: 'gemini-cloud',
+      models: ['gemini-cloud', 'claude-direct'],
+    }],
+    authFetchImpl: async (url, init) => {
+      if (url.endsWith('/usage')) {
+        usageCalls.push({ url, method: init?.method })
+        return new Response(JSON.stringify({
+          result: {
+            supported: true,
+            source: 'switchboard',
+            windows: [
+              { name: 'allowance', unit: 'tokens', renewal: 'fixed', periodSeconds: 604800, limit: 1000, remaining: 170 },
+            ],
+          },
+        }), { status: 200 })
+      }
+      if (url.endsWith('/models')) {
+        return new Response(JSON.stringify({
+          items: [
+            { metadata: { name: 'gemini-cloud' }, spec: { displayName: 'Gemini Cloud', providerRef: { name: 'railgrid-cloud' }, model: 'gemini-2.5-pro' } },
+            { metadata: { name: 'claude-direct' }, spec: { displayName: 'Claude Direct', providerRef: { name: 'anthropic' }, model: 'claude-sonnet-4' } },
+          ],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/modelproviders')) {
+        return new Response(JSON.stringify({
+          items: [
+            { metadata: { name: 'railgrid-cloud' }, spec: { type: 'openai-compatible' } },
+            { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
+          ],
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  assert.deepEqual(mounted.homeUsageProviderNames.value, ['railgrid-cloud'])
+  assert.equal(mounted.homeActiveProviderName.value, 'railgrid-cloud')
+  assert.equal(usageCalls.length, 1)
+  assert.equal(usageCalls[0].method, 'POST')
+  assert.match(usageCalls[0].url, /\/modelproviders\/railgrid-cloud\/usage$/)
+  assert.equal(mounted.homeProviderUsage.value.length, 1)
+  assert.equal(mounted.homeProviderUsage.value[0].provider, 'railgrid-cloud')
+
+  // Switching workspace scope clears stale quota entries immediately.
+  mounted.tenant.activeWorkspace = { uuid: 'ws-2', clusterName: 'c-2' }
+  await nextTick()
+  assert.deepEqual(mounted.homeProviderUsage.value, [])
 })
