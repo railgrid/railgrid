@@ -45,6 +45,7 @@ import {
   removeAssistantThreadReadState,
 } from '@portal/agentkit/threadReadState'
 import AIThreadsSkeleton from '@portal/agentkit/AIThreadsSkeleton.vue'
+import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { toast } from '@portal/portalkit/toast'
@@ -470,6 +471,7 @@ function clearAgentFilter(): void {
 const sidebarPrefs = ref<ThreadSidebarPrefs>({ ...DEFAULT_THREAD_SIDEBAR_PREFS })
 const manualThreadOrder = ref<ThreadManualOrderMap>({})
 const archivedOnly = ref(false)
+const showRemovedProjects = ref(false)
 const unreadOnly = ref(false)
 const visibilityFilter = ref<'' | 'private' | 'shared'>('')
 
@@ -498,12 +500,13 @@ function selectSidebarAgentFilter(agentName: string): void {
 function resetSidebarFilters(): void {
   clearAgentFilter()
   archivedOnly.value = false
+  showRemovedProjects.value = false
   unreadOnly.value = false
   visibilityFilter.value = ''
 }
 
 const hasActiveSidebarFilters = computed(() =>
-  Boolean(agentFilter.value) || archivedOnly.value || unreadOnly.value || Boolean(visibilityFilter.value),
+  Boolean(agentFilter.value) || archivedOnly.value || showRemovedProjects.value || unreadOnly.value || Boolean(visibilityFilter.value),
 )
 
 const customFolders = ref<string[]>([])
@@ -601,6 +604,54 @@ function matchesFilter(entry: AggregateThread): boolean {
 }
 
 const sourceEntries = computed(() => (archivedOnly.value ? settledEntries.value : activeEntries.value))
+const liveProjectNameSet = computed<Set<string> | null>(() => {
+  revision.value
+  if (!props.store.projects.hasSnapshot) return null
+  return new Set(projectsList.value.map(p => p.name.trim()).filter(Boolean))
+})
+const liveLocalProjectKeySet = computed<Set<string> | null>(() => {
+  revision.value
+  if (!props.store.edges?.hasSnapshot) return null
+  return new Set(workspaceLocalProjects.value.map(lp => lp.key).filter(Boolean))
+})
+function isEntryOnlyInRemovedProject(entry: AggregateThread): boolean {
+  const projects = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
+  if (projects.length > 0) {
+    return liveProjectNameSet.value !== null && projects.every(p => !liveProjectNameSet.value!.has(p))
+  }
+  const lp = localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value)
+  if (lp) {
+    return liveLocalProjectKeySet.value !== null && !liveLocalProjectKeySet.value.has(lp.key)
+  }
+  return false
+}
+function isActiveSelectedEntry(entry: AggregateThread): boolean {
+  return Boolean(activeSessionID.value && activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName)
+}
+const removedProjectGroupCount = computed(() => {
+  folderRevision.value
+  const liveCloud = liveProjectNameSet.value
+  const liveLocal = liveLocalProjectKeySet.value
+  if (liveCloud === null && liveLocal === null) return 0
+  const removedCloud = new Set<string>()
+  const removedLocal = new Set<string>()
+  for (const entry of sourceEntries.value) {
+    const projects = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
+    if (projects.length > 0) {
+      if (liveCloud !== null) {
+        for (const p of projects) {
+          if (!liveCloud.has(p)) removedCloud.add(p)
+        }
+      }
+      continue
+    }
+    if (liveLocal !== null) {
+      const lp = localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value)
+      if (lp && !liveLocal.has(lp.key)) removedLocal.add(lp.key)
+    }
+  }
+  return removedCloud.size + removedLocal.size
+})
 const visibleCountByAgent = computed(() => {
   const counts = new Map<string, number>()
   for (const entry of sourceEntries.value) {
@@ -616,15 +667,17 @@ const sidebarAgentOptions = computed(() =>
     toneClass: agentToneClass(ag.metadata.name),
   })),
 )
-const filteredActive = computed(() =>
-  sortAggregateThreads(
+const filteredActive = computed(() => {
+  const allowRemoved = showRemovedProjects.value || Boolean(searchQuery.value.trim())
+  return sortAggregateThreads(
     sourceEntries.value.filter(entry =>
       matchesFilter(entry)
-      && (!unreadOnly.value || unreadKeySet.value.has(threadKey(entry.agentName, entry.session.id))),
+      && (!unreadOnly.value || unreadKeySet.value.has(threadKey(entry.agentName, entry.session.id)))
+      && (allowRemoved || !isEntryOnlyInRemovedProject(entry) || isActiveSelectedEntry(entry)),
     ),
     sidebarPrefs.value.sortBy,
-  ),
-)
+  )
+})
 
 // ---- pins, unread, hover preview card, and row action menu ------------------
 
@@ -652,9 +705,11 @@ const unpinnedActive = computed(() =>
 )
 const groupedActive = computed(() => {
   folderRevision.value
-  return groupAggregateThreadsByMode(unpinnedActive.value, props.api.cluster, allFolderNames.value, sidebarPrefs.value.groupBy, {
+  const allowRemoved = showRemovedProjects.value || Boolean(searchQuery.value.trim())
+  const groups = groupAggregateThreadsByMode(unpinnedActive.value, props.api.cluster, allFolderNames.value, sidebarPrefs.value.groupBy, {
     includeEmptyFolders: !archivedOnly.value && !unreadOnly.value && !searchQuery.value.trim() && !agentFilter.value,
     workspaceProjects: projectsList.value.map(p => p.name),
+    workspaceProjectsKnown: Boolean(props.store.projects.hasSnapshot),
     localProjects: workspaceLocalProjects.value.map(lp => ({
       key: lp.key,
       id: lp.id,
@@ -662,10 +717,13 @@ const groupedActive = computed(() => {
       edgeName: lp.edgeName,
       isSet: lp.kind === 'set',
     })),
+    localProjectsKnown: Boolean(props.store.edges?.hasSnapshot),
     resolveLocalProject: entry => localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value),
     sortBy: sidebarPrefs.value.sortBy,
     manualOrder: manualThreadOrder.value,
   })
+  if (allowRemoved) return groups
+  return groups.filter(group => !group.removed || group.items.some(entry => isEntryActiveInGroup(entry, group)))
 })
 
 function projectDisplayTitle(projectName: string): string {
@@ -742,9 +800,9 @@ function entryProjectOrFolderGroupKey(entry: AggregateThread): string {
 
 function canDropInGroup(
   entry: AggregateThread | undefined,
-  group: { key?: string; kind: ThreadFolderGroup['kind'] | 'pinned'; agentName?: string },
+  group: { key?: string; kind: ThreadFolderGroup['kind'] | 'pinned'; agentName?: string; removed?: boolean },
 ): boolean {
-  if (!entry) return false
+  if (!entry || group.removed) return false
   if (group.kind === 'agent') return entry.agentName === group.agentName
   if (group.kind === 'local-project') return entryProjectOrFolderGroupKey(entry) === group.key
   const entryGroupKey = entryProjectOrFolderGroupKey(entry)
@@ -1432,6 +1490,203 @@ async function deleteThread(entry: AggregateThread): Promise<void> {
       : `Could not delete thread: ${(error as Error).message}`)
   } finally {
     if (actioningKey.value === key) actioningKey.value = ''
+  }
+}
+
+function removedGroupMenuItems(group: ThreadFolderGroup): ActionMenuItem[] {
+  const count = group.items.length
+  const archivableCount = group.items.filter(e => !e.session.archived).length
+  const items: ActionMenuItem[] = []
+  if (!archivedOnly.value && archivableCount > 0) {
+    items.push({
+      id: 'archive',
+      label: archivableCount === 1 ? 'Archive thread' : `Archive ${archivableCount} threads`,
+    })
+  }
+  items.push({
+    id: 'delete',
+    label: count === 1 ? 'Delete thread' : `Delete ${count} threads`,
+    tone: 'danger',
+  })
+  return items
+}
+
+function onRemovedGroupAction(group: ThreadFolderGroup, id: string): void {
+  if (id === 'archive') void archiveRemovedGroupThreads(group)
+  else if (id === 'delete') void deleteRemovedGroupThreads(group)
+}
+
+async function archiveRemovedGroupThreads(group: ThreadFolderGroup): Promise<void> {
+  const guardKey = `group:${group.key}`
+  if (actioningKey.value) return
+  const targets = group.items.filter(e => !e.session.archived)
+  if (!targets.length) return
+  clearHoverCard()
+  actioningKey.value = guardKey
+  try {
+    const results = await Promise.allSettled(
+      targets.map(entry => props.api.editSession(entry.agentName, { sessionID: entry.session.id, archived: true })),
+    )
+    if (unmounted) return
+    const archivedPairs: Array<{ entry: AggregateThread; merged: AggregateThread }> = []
+    let failedCount = 0
+    for (let i = 0; i < targets.length; i += 1) {
+      const res = results[i]
+      const entry = targets[i]!
+      if (res?.status === 'fulfilled') {
+        archivedPairs.push({ entry, merged: { ...entry, session: { ...entry.session, ...res.value, archived: true } } })
+      } else {
+        failedCount += 1
+      }
+    }
+    if (!archivedPairs.length) {
+      toast('error', `Could not archive ${targets.length === 1 ? 'thread' : 'threads'} from "${group.label}".`)
+      return
+    }
+    const archivedKeySet = new Set(archivedPairs.map(({ entry }) => threadKey(entry.agentName, entry.session.id)))
+    activeEntries.value = activeEntries.value.filter(e => !archivedKeySet.has(threadKey(e.agentName, e.session.id)))
+    settledEntries.value = sortByUpdatedDesc([
+      ...archivedPairs.map(({ merged }) => merged),
+      ...settledEntries.value.filter(e => !archivedKeySet.has(threadKey(e.agentName, e.session.id))),
+    ])
+    for (const key of archivedKeySet) {
+      removeAssistantThreadPin(threadsRailScope.value, key)
+      removeAssistantThreadReadState(threadsRailScope.value, key)
+    }
+    pinnedKeys.value = pinnedKeys.value.filter(candidate => !archivedKeySet.has(candidate))
+    unreadKeys.value = unreadKeys.value.filter(candidate => !archivedKeySet.has(candidate))
+    const childSideQuestions = sideQuestionEntries.value.filter(sq =>
+      archivedPairs.some(({ entry }) => sq.agentName === entry.agentName && sideQuestionParentID(sq.session) === entry.session.id),
+    )
+    let failedSideQuestions = 0
+    if (childSideQuestions.length) {
+      const sqResults = await Promise.allSettled(
+        childSideQuestions.map(sq => props.api.editSession(sq.agentName, { sessionID: sq.session.id, archived: true })),
+      )
+      if (unmounted) return
+      const succeededSQ = childSideQuestions.filter((_, i) => sqResults[i]?.status === 'fulfilled')
+      failedSideQuestions = childSideQuestions.length - succeededSQ.length
+      if (succeededSQ.length) {
+        const succeededKeys = new Set(succeededSQ.map(sq => threadKey(sq.agentName, sq.session.id)))
+        sideQuestionEntries.value = sideQuestionEntries.value.filter(sq => !succeededKeys.has(threadKey(sq.agentName, sq.session.id)))
+        archivedSideQuestionEntries.value = sortByUpdatedDesc([
+          ...succeededSQ.map(sq => ({ ...sq, session: { ...sq.session, archived: true } })),
+          ...archivedSideQuestionEntries.value.filter(sq => !succeededKeys.has(threadKey(sq.agentName, sq.session.id))),
+        ])
+      }
+    }
+    const activeKey = activeSessionID.value && activeAgent.value ? threadKey(activeAgent.value, activeSessionID.value) : ''
+    if (activeKey && archivedKeySet.has(activeKey)) {
+      workbench.value = stripSideQuestionTabs(workbench.value)
+      sessionProjectName.value = ''
+      emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' }, 'replace')
+    }
+    const archivedCount = archivedPairs.length
+    if (failedCount > 0 || failedSideQuestions > 0) {
+      const sqNote = failedSideQuestions > 0 ? ` (${failedSideQuestions} side question${failedSideQuestions === 1 ? '' : 's'} failed)` : ''
+      toast('error', `Archived ${archivedCount} of ${targets.length} threads${sqNote}.`)
+    } else {
+      toast('ok', archivedCount === 1 ? 'Thread archived.' : `Archived ${archivedCount} threads.`)
+    }
+  } finally {
+    if (actioningKey.value === guardKey) actioningKey.value = ''
+  }
+}
+
+async function deleteRemovedGroupThreads(group: ThreadFolderGroup): Promise<void> {
+  const guardKey = `group:${group.key}`
+  if (actioningKey.value) return
+  const targets = [...group.items]
+  if (!targets.length) return
+  if (targets.some(entry => isEntryRunning(entry))) {
+    toast('info', 'Stop running turns before deleting these threads.')
+    return
+  }
+  clearHoverCard()
+  const count = targets.length
+  const sharedCount = targets.filter(entry => entry.session.visibility === 'shared').length
+  const sharedNote = sharedCount > 0
+    ? sharedCount === count
+      ? ' Their transcripts are removed for everyone in this workspace.'
+      : ` ${sharedCount} shared ${sharedCount === 1 ? 'thread will' : 'threads will'} be removed for everyone in this workspace.`
+    : ''
+  const ok = await confirmDialog({
+    title: count === 1 ? `Delete thread in "${group.label}"?` : `Delete ${count} threads in "${group.label}"?`,
+    message: `The project "${group.label}" was removed. Permanently delete ${count === 1 ? 'this thread and its transcript' : `these ${count} threads and their transcripts`}?${sharedNote}`,
+    danger: true,
+    confirmLabel: count === 1 ? 'Delete' : `Delete ${count} threads`,
+  })
+  if (!ok || unmounted) return
+  actioningKey.value = guardKey
+  try {
+    const results = await Promise.allSettled(
+      targets.map(entry => props.api.discardSession(entry.agentName, entry.session.id)),
+    )
+    if (unmounted) return
+    const deletedEntries: AggregateThread[] = []
+    let failedCount = 0
+    for (let i = 0; i < targets.length; i += 1) {
+      if (results[i]?.status === 'fulfilled') deletedEntries.push(targets[i]!)
+      else failedCount += 1
+    }
+    if (!deletedEntries.length) {
+      toast('error', `Could not delete ${count === 1 ? 'thread' : 'threads'} from "${group.label}".`)
+      return
+    }
+    const deletedKeySet = new Set(deletedEntries.map(entry => threadKey(entry.agentName, entry.session.id)))
+    for (const entry of deletedEntries) clearPendingTitle(entry.session.id)
+    activeEntries.value = activeEntries.value.filter(e => !deletedKeySet.has(threadKey(e.agentName, e.session.id)))
+    settledEntries.value = settledEntries.value.filter(e => !deletedKeySet.has(threadKey(e.agentName, e.session.id)))
+    const childSideQuestions = [...sideQuestionEntries.value, ...archivedSideQuestionEntries.value].filter(sq =>
+      deletedEntries.some(entry => sq.agentName === entry.agentName && sideQuestionParentID(sq.session) === entry.session.id),
+    )
+    let failedSideQuestions = 0
+    if (childSideQuestions.length) {
+      const sqResults = await Promise.allSettled(
+        childSideQuestions.map(sq => props.api.discardSession(sq.agentName, sq.session.id)),
+      )
+      if (unmounted) return
+      const succeededSQ = childSideQuestions.filter((_, i) => sqResults[i]?.status === 'fulfilled')
+      failedSideQuestions = childSideQuestions.length - succeededSQ.length
+      if (succeededSQ.length) {
+        const succeededKeys = new Set(succeededSQ.map(sq => threadKey(sq.agentName, sq.session.id)))
+        for (const sq of succeededSQ) clearPendingTitle(sq.session.id)
+        sideQuestionEntries.value = sideQuestionEntries.value.filter(sq => !succeededKeys.has(threadKey(sq.agentName, sq.session.id)))
+        archivedSideQuestionEntries.value = archivedSideQuestionEntries.value.filter(sq => !succeededKeys.has(threadKey(sq.agentName, sq.session.id)))
+      }
+    }
+    let nextOrder = manualThreadOrder.value
+    let orderChanged = false
+    for (const key of deletedKeySet) {
+      removeAssistantThreadPin(threadsRailScope.value, key)
+      removeAssistantThreadReadState(threadsRailScope.value, key)
+      const pruned = removeThreadKeyFromManualOrder(nextOrder, key)
+      if (pruned.changed) {
+        nextOrder = pruned.order
+        orderChanged = true
+      }
+    }
+    if (orderChanged) {
+      manualThreadOrder.value = nextOrder
+      writeThreadManualOrder(props.api.cluster, userKey.value, nextOrder)
+    }
+    pinnedKeys.value = pinnedKeys.value.filter(candidate => !deletedKeySet.has(candidate))
+    unreadKeys.value = unreadKeys.value.filter(candidate => !deletedKeySet.has(candidate))
+    const activeKey = activeSessionID.value && activeAgent.value ? threadKey(activeAgent.value, activeSessionID.value) : ''
+    if (activeKey && deletedKeySet.has(activeKey)) {
+      workbench.value = stripSideQuestionTabs(workbench.value)
+      sessionProjectName.value = ''
+      emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' }, 'replace')
+    }
+    const deletedCount = deletedEntries.length
+    if (failedCount > 0 || failedSideQuestions > 0) {
+      const sqNote = failedSideQuestions > 0 ? ` (${failedSideQuestions} side question${failedSideQuestions === 1 ? '' : 's'} failed)` : ''
+      toast('error', `Deleted ${deletedCount} of ${count} threads${sqNote}.`)
+    } else {
+      toast('ok', deletedCount === 1 ? 'Thread deleted.' : `Deleted ${deletedCount} threads.`)
+    }
+  } finally {
+    if (actioningKey.value === guardKey) actioningKey.value = ''
   }
 }
 
@@ -3362,6 +3617,18 @@ function isGroupExpanded(key: string): boolean {
                       <X :size="12" :stroke-width="2" aria-hidden="true" />
                     </button>
                   </div>
+                  <div v-if="showRemovedProjects" class="agents-threads-active-filter">
+                    <span class="agents-threads-active-filter__label"><span>Removed projects</span></span>
+                    <button
+                      type="button"
+                      class="agents-threads-active-filter__clear"
+                      title="Hide removed projects"
+                      aria-label="Hide removed projects"
+                      @click="showRemovedProjects = false"
+                    >
+                      <X :size="12" :stroke-width="2" aria-hidden="true" />
+                    </button>
+                  </div>
                   <div v-if="unreadOnly" class="agents-threads-active-filter">
                     <span class="agents-threads-active-filter__label"><span>Unread only</span></span>
                     <button
@@ -3430,6 +3697,12 @@ function isGroupExpanded(key: string): boolean {
                     <span>No threads for {{ activeAgentFilterLabel }} yet.</span>
                     <button type="button" class="k-btn k-btn--text k-btn--sm" @click="clearAgentFilter">Show all agents</button>
                   </template>
+                  <template v-else-if="removedProjectGroupCount > 0 && !showRemovedProjects">
+                    <span>No active threads yet.</span>
+                    <button type="button" class="k-btn k-btn--text k-btn--sm" @click="showRemovedProjects = true">
+                      Show {{ removedProjectGroupCount }} removed {{ removedProjectGroupCount === 1 ? 'project' : 'projects' }}
+                    </button>
+                  </template>
                   <span v-else>No active threads yet.</span>
                 </div>
 
@@ -3493,11 +3766,16 @@ function isGroupExpanded(key: string): boolean {
                     class="agents-threads-group"
                     :class="{ 'is-drop-target': dropGroupKey === group.key && draggedSourceGroupKey !== group.key }"
                     :data-thread-group-kind="group.kind"
+                    :data-thread-group-removed="group.removed ? 'true' : undefined"
                     @dragover="onThreadGroupDragOver(group, $event)"
                     @dragleave="onThreadGroupDragLeave(group.key, $event)"
                     @drop="dropThreadOnGroup(group, '', 'before', $event)"
                   >
-                    <div v-if="group.kind !== 'flat'" class="k-ai-conversation-rail__project-header">
+                    <div
+                      v-if="group.kind !== 'flat'"
+                      class="k-ai-conversation-rail__project-header"
+                      :class="{ 'is-removed': group.removed }"
+                    >
                       <button
                         type="button"
                         class="k-ai-conversation-rail__project-toggle"
@@ -3506,17 +3784,18 @@ function isGroupExpanded(key: string): boolean {
                         @click="toggleGroup(group.key)"
                       >
                         <AppWindow v-if="group.kind === 'project'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
-                        <Layers v-else-if="group.kind === 'local-project' && group.localProjectIsSet" class="k-ai-conversation-rail__project-icon agents-threads-local-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
-                        <FolderGit2 v-else-if="group.kind === 'local-project'" class="k-ai-conversation-rail__project-icon agents-threads-local-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
+                        <Layers v-else-if="group.kind === 'local-project' && group.localProjectIsSet" class="k-ai-conversation-rail__project-icon" :class="{ 'agents-threads-local-icon': !group.removed }" :size="14" :stroke-width="1.65" aria-hidden="true" />
+                        <FolderGit2 v-else-if="group.kind === 'local-project'" class="k-ai-conversation-rail__project-icon" :class="{ 'agents-threads-local-icon': !group.removed }" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <span v-else-if="group.kind === 'agent'" class="agents-threads-item__dot" :class="agentToneClass(group.agentName || '')" aria-hidden="true" />
                         <Users v-else-if="group.kind === 'visibility' && group.visibility === 'shared'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <Lock v-else-if="group.kind === 'visibility'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <Folder v-else class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <span class="k-ai-conversation-rail__project-name">{{ group.kind === 'project' ? projectDisplayTitle(group.label) : group.label }}</span>
-                        <span v-if="group.kind === 'local-project' && group.edgeName" class="agents-threads-edge-pill">{{ group.edgeName }}</span>
+                        <span v-if="group.removed" class="agents-threads-removed-pill">removed</span>
+                        <span v-else-if="group.kind === 'local-project' && group.edgeName" class="agents-threads-edge-pill">{{ group.edgeName }}</span>
                       </button>
                       <button
-                        v-if="group.kind === 'project'"
+                        v-if="group.kind === 'project' && !group.removed"
                         type="button"
                         class="k-ai-conversation-rail__project-add"
                         :title="`Open ${projectDisplayTitle(group.label)} workbench`"
@@ -3526,7 +3805,7 @@ function isGroupExpanded(key: string): boolean {
                         <AppWindow :size="13" :stroke-width="1.75" aria-hidden="true" />
                       </button>
                       <button
-                        v-if="group.kind === 'project' || (group.kind === 'local-project' && workspaceLocalProjects.some(p => p.key === group.key)) || group.kind === 'folder' || group.kind === 'agent'"
+                        v-if="(group.kind === 'project' && !group.removed) || (group.kind === 'local-project' && !group.removed && workspaceLocalProjects.some(p => p.key === group.key)) || group.kind === 'folder' || group.kind === 'agent'"
                         type="button"
                         class="k-ai-conversation-rail__project-add"
                         :title="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.kind === 'project' ? projectDisplayTitle(group.label) : group.label}`"
@@ -3535,6 +3814,16 @@ function isGroupExpanded(key: string): boolean {
                       >
                         <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
                       </button>
+                      <div v-if="group.removed && group.items.length" class="agents-threads-removed-menu" @click.stop>
+                        <ActionMenu
+                          :label="`Actions for removed project ${group.label}`"
+                          :items="removedGroupMenuItems(group)"
+                          :busy="actioningKey === `group:${group.key}`"
+                          :disabled="Boolean(actioningKey && actioningKey !== `group:${group.key}`)"
+                          quiet
+                          @select="onRemovedGroupAction(group, $event)"
+                        />
+                      </div>
                     </div>
                     <p v-if="(group.kind === 'flat' || !collapsedGroups[group.key]) && !group.items.length" class="agents-threads-group-empty">{{ (group.kind === 'project' || group.kind === 'local-project') ? 'No threads yet' : 'Empty folder' }}</p>
                     <ul v-else-if="group.kind === 'flat' || !collapsedGroups[group.key]" class="is-grouped" :aria-label="group.label">
@@ -4090,6 +4379,8 @@ function isGroupExpanded(key: string): boolean {
       :anchor-el="filterBtnRef"
       :prefs="sidebarPrefs"
       :archived-only="archivedOnly"
+      :show-removed-projects="showRemovedProjects"
+      :removed-project-count="removedProjectGroupCount"
       :unread-only="unreadOnly"
       :visibility-filter="visibilityFilter"
       :agent-filter="agentFilter"
@@ -4102,6 +4393,7 @@ function isGroupExpanded(key: string): boolean {
       @update:group-by="updateSidebarPrefs({ groupBy: $event })"
       @update:sort-by="updateSidebarPrefs({ sortBy: $event })"
       @update:archived-only="archivedOnly = $event"
+      @update:show-removed-projects="showRemovedProjects = $event"
       @update:unread-only="unreadOnly = $event"
       @update:visibility-filter="visibilityFilter = $event"
       @update:agent-filter="selectSidebarAgentFilter"

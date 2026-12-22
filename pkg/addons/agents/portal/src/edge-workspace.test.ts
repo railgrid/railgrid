@@ -1,9 +1,9 @@
 import folderPickerSource from '@portal/portalkit/FolderPathPickerModal.vue?raw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import appSource from './App.vue?raw'
-import branchesModalSource from './components/ConfigureBranchesModal.vue?raw'
-import localProjectModalSource from './components/LocalProjectModal.vue?raw'
-import traySource from './components/EdgeWorkspaceTray.vue?raw'
+import branchesModalSource from '@portal/agentkit/ConfigureBranchesModal.vue?raw'
+import localProjectModalSource from '@portal/agentkit/LocalProjectModal.vue?raw'
+import traySource from '@portal/agentkit/EdgeWorkspaceTray.vue?raw'
 import chatSource from './views/AgentChat.vue?raw'
 import launcherSource from './views/AgentWorkbenchLauncher.vue?raw'
 import threadsSource from './views/ThreadsWorkspace.vue?raw'
@@ -351,11 +351,18 @@ describe('edge workspace workbench tab', () => {
     expect(traySource).toContain('Hosted Projects')
     expect(traySource).toContain('Local Projects')
     expect(traySource).toContain('Railgrid App')
+    expect(traySource).toContain('New Project')
+    expect(traySource).toContain('canCreateHostedProject')
+    expect(traySource).toContain('allowHostedProjectSwitch: true')
     expect(traySource).toContain('ew-tray__gear')
   })
 
-  it('uses progressive-disclosure Create/Edit Project flow in LocalProjectModal', () => {
+  it('uses unified Cloud (display name only) + Local Create/Edit Project flow in LocalProjectModal', () => {
     expect(localProjectModalSource).toContain('Create Project')
+    expect(localProjectModalSource).toContain('Railgrid Cloud')
+    expect(localProjectModalSource).toContain('data-cloud-project-name')
+    expect(localProjectModalSource).toContain('created-hosted')
+    expect(localProjectModalSource).not.toContain('templateName')
     expect(localProjectModalSource).toContain('Select Folder(s)')
     expect(localProjectModalSource).toContain('Add Folder')
     expect(localProjectModalSource).toContain('editingProject')

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  AppWindow,
   Check,
   ChevronDown,
+  Cloud,
   FolderGit2,
   FolderMinus,
   FolderPlus,
@@ -15,33 +15,43 @@ import {
   Search,
   Settings,
 } from 'lucide-vue-next'
-import type { EdgeFolderCatalog, LocalProjectEntry, WorkspaceLocalProject } from '../agent-config'
-import type { ApiClient } from '../api'
-import type { ProjectSummary } from '../projectsApi'
-import type { AppStore } from '../store'
-import type { EdgeWorkspaceSetting, FolderBranchesResponse, WorktreeSummary } from '../types'
+import { ensureAgentUIStyles } from './styles'
 import ConfigureBranchesModal from './ConfigureBranchesModal.vue'
 import LocalProjectModal, { type RemovedLocalProjectEvent } from './LocalProjectModal.vue'
+import type {
+  EdgeFolderCatalog,
+  EdgeWorkspaceClient,
+  EdgeWorkspaceSetting,
+  FolderBranchesResponse,
+  HostedProjectOption,
+  LocalProjectEntry,
+  WorkspaceLocalProject,
+  WorktreeSummary,
+} from './edgeWorkspace'
 
-const props = defineProps<{
-  api: ApiClient
-  store: AppStore
+const props = withDefaults(defineProps<{
+  client: EdgeWorkspaceClient
   agentName: string
   catalog?: EdgeFolderCatalog | null
-  hostedProjects?: readonly ProjectSummary[]
+  hostedProjects?: readonly HostedProjectOption[]
   selectedHostedProject?: string
   allowHostedProjectSwitch?: boolean
+  canCreateHostedProject?: boolean
   allLocalProjects?: readonly WorkspaceLocalProject[]
   canSwitchAgent?: boolean
   modelValue: EdgeWorkspaceSetting | null
   disabled?: boolean
-}>()
+}>(), {
+  allowHostedProjectSwitch: true,
+})
 
 const emit = defineEmits<{
   'update:modelValue': [value: EdgeWorkspaceSetting | null]
   'select-hosted-project': [projectName: string]
   'select-local-project-on-edge': [project: WorkspaceLocalProject]
 }>()
+
+ensureAgentUIStyles()
 
 const trayEl = ref<HTMLElement | null>(null)
 const openMenu = ref<'project' | 'worktree' | null>(null)
@@ -64,11 +74,15 @@ let branchesSeq = 0
 const showHostedProjects = computed(() =>
   props.allowHostedProjectSwitch !== false && Boolean(props.hostedProjects?.length),
 )
+const canCreateHosted = computed(() =>
+  Boolean(props.canCreateHostedProject && props.allowHostedProjectSwitch !== false && props.client.createHostedProject),
+)
+const canCreateAnyProject = computed(() => Boolean(props.catalog || canCreateHosted.value))
 
-const activeHostedProject = computed<ProjectSummary | null>(() => {
+const activeHostedProject = computed<HostedProjectOption | null>(() => {
   const name = props.selectedHostedProject?.trim()
   if (!name) return null
-  return props.hostedProjects?.find(p => p.name === name) ?? { name, displayName: name } as ProjectSummary
+  return props.hostedProjects?.find(p => p.name === name) ?? { name, displayName: name }
 })
 
 const activeProject = computed<LocalProjectEntry | null>(() => {
@@ -287,7 +301,7 @@ async function loadWorktrees() {
   worktreesLoading.value = true
   worktreesError.value = ''
   try {
-    const res = await props.api.listAgentEdgeWorktrees(props.agentName, mv.primaryFolderId, mv.additionalFolderIds ?? [])
+    const res = await props.client.listWorktrees(props.agentName, mv.primaryFolderId, mv.additionalFolderIds ?? [])
     if (seq !== worktreesSeq) return
     worktrees.value = res.worktrees ?? []
   } catch (e) {
@@ -306,7 +320,7 @@ async function loadBranches(force = false) {
     if (!force && branchesByFolder.value[f.id]) return
     branchesLoading.value = { ...branchesLoading.value, [f.id]: true }
     try {
-      const res = await props.api.listAgentEdgeBranches(props.agentName, f.id)
+      const res = await props.client.listBranches(props.agentName, f.id)
       if (seq !== branchesSeq) return
       branchesByFolder.value = { ...branchesByFolder.value, [f.id]: res }
     } catch (e) {
@@ -318,6 +332,13 @@ async function loadBranches(force = false) {
       }
     }
   }))
+}
+
+function onCreatedHosted(projectName: string) {
+  emit('update:modelValue', null)
+  emit('select-hosted-project', projectName)
+  openMenu.value = null
+  editingProject.value = null
 }
 
 function onCreated(setting: EdgeWorkspaceSetting) {
@@ -430,7 +451,7 @@ onBeforeUnmount(() => {
       <!-- 1. Unified Project selector (Hosted + Local) -->
       <div class="ew-tray__slot">
         <button
-          v-if="catalog && !catalog.projects.length && !showHostedProjects && !activeHostedProject"
+          v-if="catalog && !catalog.projects.length && !showHostedProjects && !activeHostedProject && !canCreateHosted"
           type="button"
           class="ew-tray__btn ew-tray__btn--connect"
           :disabled="disabled"
@@ -450,7 +471,7 @@ onBeforeUnmount(() => {
             data-edge-project-trigger
             @click="toggleMenu('project')"
           >
-            <AppWindow v-if="activeHostedProject" :size="13" class="ew-tray__icon--hosted" aria-hidden="true" />
+            <Cloud v-if="activeHostedProject" :size="13" class="ew-tray__icon--hosted" aria-hidden="true" />
             <Layers v-else-if="activeProject?.kind === 'set'" :size="13" class="ew-tray__icon--local" aria-hidden="true" />
             <FolderGit2 v-else-if="activeProject" :size="13" class="ew-tray__icon--local" aria-hidden="true" />
             <FolderMinus v-else :size="13" aria-hidden="true" />
@@ -458,22 +479,20 @@ onBeforeUnmount(() => {
             <ChevronDown :size="12" aria-hidden="true" />
           </button>
 
-          <div v-if="openMenu === 'project'" class="ew-tray__menu ew-tray__menu--wide" role="dialog" aria-label="Choose Project">
+          <div v-if="openMenu === 'project'" class="ew-tray__menu ew-tray__menu--projects" role="dialog" aria-label="Choose Project">
             <template v-if="showHostedProjects">
               <div class="ew-tray__section-head">Hosted Projects</div>
               <button
                 v-for="hp in hostedProjects"
                 :key="`hosted-${hp.name}`"
                 type="button"
-                class="ew-tray__item"
+                class="ew-tray__item ew-tray__item--single"
                 :class="{ 'is-selected': selectedHostedProject === hp.name }"
+                title="Railgrid App"
                 @click="pickHostedProject(hp.name)"
               >
-                <AppWindow :size="14" class="ew-tray__icon ew-tray__icon--hosted" aria-hidden="true" />
-                <span class="ew-tray__item-text">
-                  <span class="ew-tray__item-title">{{ hp.displayName?.trim() || hp.name }}</span>
-                  <span class="ew-tray__item-sub">Railgrid App</span>
-                </span>
+                <Cloud :size="14" class="ew-tray__icon ew-tray__icon--hosted" aria-hidden="true" />
+                <span class="ew-tray__item-title">{{ hp.displayName?.trim() || hp.name }}</span>
                 <Check v-if="selectedHostedProject === hp.name" :size="14" aria-hidden="true" />
               </button>
               <div v-if="catalog || (canSwitchAgent && allLocalProjects?.length)" class="ew-tray__divider" />
@@ -491,18 +510,15 @@ onBeforeUnmount(() => {
               >
                 <button
                   type="button"
-                  class="ew-tray__item ew-tray__item--grow"
+                  class="ew-tray__item ew-tray__item--single ew-tray__item--grow"
+                  :title="proj.folders.map(f => f.id).join(', ')"
                   @click="pickProject(proj)"
                 >
                   <Layers v-if="proj.kind === 'set'" :size="14" class="ew-tray__icon ew-tray__icon--local" aria-hidden="true" />
                   <FolderGit2 v-else :size="14" class="ew-tray__icon ew-tray__icon--local" aria-hidden="true" />
-                  <span class="ew-tray__item-text">
-                    <span class="ew-tray__item-title">{{ proj.displayName }}</span>
-                    <span class="ew-tray__item-sub mono">
-                      {{ proj.folders.map(f => f.id).join(', ') }}
-                      <template v-if="!proj.isGitProject"> · non-git</template>
-                    </span>
-                  </span>
+                  <span class="ew-tray__item-title">{{ proj.displayName }}</span>
+                  <span v-if="proj.folders.length > 1" class="ew-tray__meta">{{ proj.folders.length }}</span>
+                  <span v-else-if="!proj.isGitProject" class="ew-tray__meta">non-git</span>
                 </button>
                 <button
                   type="button"
@@ -515,11 +531,6 @@ onBeforeUnmount(() => {
                 </button>
                 <Check v-if="!selectedHostedProject && activeProject?.kind === proj.kind && activeProject?.id === proj.id" :size="14" class="ew-tray__row-check" aria-hidden="true" />
               </div>
-
-              <button type="button" class="ew-tray__item" @click="openCreateProject">
-                <FolderPlus :size="14" class="ew-tray__icon" aria-hidden="true" />
-                <span class="ew-tray__item-title">New Local Project…</span>
-              </button>
             </template>
             <template v-else-if="canSwitchAgent && allLocalProjects?.length">
               <div class="ew-tray__section-head">
@@ -530,31 +541,34 @@ onBeforeUnmount(() => {
                 v-for="lp in allLocalProjects"
                 :key="lp.key"
                 type="button"
-                class="ew-tray__item"
+                class="ew-tray__item ew-tray__item--single"
+                :title="lp.folders.map(f => f.id).join(', ')"
                 @click="pickLocalProjectOnOtherEdge(lp)"
               >
                 <Layers v-if="lp.kind === 'set'" :size="14" class="ew-tray__icon ew-tray__icon--local" aria-hidden="true" />
                 <FolderGit2 v-else :size="14" class="ew-tray__icon ew-tray__icon--local" aria-hidden="true" />
-                <span class="ew-tray__item-text">
-                  <span class="ew-tray__item-title">{{ lp.displayName }}</span>
-                  <span class="ew-tray__item-sub mono">{{ lp.edgeName }} · {{ lp.folders.map(f => f.id).join(', ') }}</span>
-                </span>
-                <span class="ew-tray__tag">Switch</span>
+                <span class="ew-tray__item-title">{{ lp.displayName }}</span>
+                <span class="ew-tray__meta mono">{{ lp.edgeName }}</span>
+              </button>
+            </template>
+
+            <template v-if="canCreateAnyProject">
+              <div v-if="showHostedProjects || catalog?.projects.length || (canSwitchAgent && allLocalProjects?.length)" class="ew-tray__divider" />
+              <button type="button" class="ew-tray__item ew-tray__item--single" data-edge-new-project @click="openCreateProject">
+                <FolderPlus :size="14" class="ew-tray__icon" aria-hidden="true" />
+                <span class="ew-tray__item-title">New Project</span>
               </button>
             </template>
 
             <div class="ew-tray__divider" />
             <button
               type="button"
-              class="ew-tray__item"
+              class="ew-tray__item ew-tray__item--single"
               :class="{ 'is-selected': !selectedHostedProject && !modelValue }"
               @click="clearProject"
             >
               <FolderMinus :size="14" class="ew-tray__icon" aria-hidden="true" />
-              <span class="ew-tray__item-text">
-                <span class="ew-tray__item-title">No Project</span>
-                <span class="ew-tray__item-sub">Unscoped conversation</span>
-              </span>
+              <span class="ew-tray__item-title">No Project</span>
               <Check v-if="!selectedHostedProject && !modelValue" :size="14" aria-hidden="true" />
             </button>
           </div>
@@ -664,16 +678,6 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- Ambient project scope / Edge indicator (informational, NOT a switcher) -->
-    <span v-if="activeHostedProject" class="ew-tray__edge" title="Hosted Railgrid App">
-      <span class="ew-tray__dot ew-tray__dot--hosted" aria-hidden="true" />
-      <span>Railgrid App</span>
-    </span>
-    <span v-else-if="catalog" class="ew-tray__edge mono" :title="`Bound to ${catalog.edgeKind}/${catalog.edgeName}`">
-      <span class="ew-tray__dot" aria-hidden="true" />
-      <span>{{ catalog.edgeName }}</span>
-    </span>
-
     <ConfigureBranchesModal
       :open="branchesModalOpen"
       :folders="selectedGitFolders"
@@ -687,60 +691,18 @@ onBeforeUnmount(() => {
     />
 
     <LocalProjectModal
-      v-if="catalog"
+      v-if="canCreateAnyProject"
       :open="modalOpen"
-      :api="api"
-      :store="store"
+      :client="client"
       :agent-name="agentName"
-      :catalog="catalog"
+      :catalog="catalog ?? null"
+      :can-create-hosted="canCreateHosted"
       :editing-project="editingProject"
       @close="modalOpen = false; editingProject = null"
       @created="onCreated"
+      @created-hosted="onCreatedHosted"
       @removed="onRemoved"
     />
   </div>
 </template>
 
-<style scoped>
-.ew-tray { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
-.ew-tray__controls { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; }
-.ew-tray__slot { position: relative; display: inline-flex; align-items: center; }
-.ew-tray__btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 0; border-radius: 999px; background: transparent; color: var(--color-text-secondary); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; max-width: 240px; overflow: hidden; text-overflow: ellipsis; transition: background 120ms ease, color 120ms ease; }
-.ew-tray__btn:hover:not(:disabled), .ew-tray__btn.is-open { background: var(--color-surface-hover); color: var(--color-text-primary); }
-.ew-tray__btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.ew-tray__btn--connect { color: var(--color-accent); background: var(--color-accent-subtle); }
-.ew-tray__static { font-size: 12px; color: var(--color-text-muted); padding: 0 8px; }
-.ew-tray__edge { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11px; color: var(--color-text-muted); background: var(--color-surface); border: 1px solid var(--color-border-subtle); white-space: nowrap; }
-.ew-tray__dot { width: 6px; height: 6px; border-radius: 999px; background: var(--color-success); }
-.ew-tray__dot--hosted { background: var(--color-accent); }
-.ew-tray__icon--hosted { color: var(--color-accent); }
-.ew-tray__icon--local { color: var(--color-success); }
-.ew-tray__section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px 2px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-text-muted); }
-.ew-tray__section-hint { font-size: 9.5px; color: var(--color-accent); }
-.ew-tray__menu { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 60; min-width: 256px; max-width: min(340px, calc(100vw - 32px)); max-height: min(420px, 65vh); overflow-y: auto; padding: 5px; border: 1px solid var(--color-border-default); border-radius: 10px; background: var(--color-surface-raised); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28); display: flex; flex-direction: column; gap: 2px; }
-.ew-tray__menu--wide { min-width: 310px; }
-.ew-tray__item { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--color-text-primary); font-size: 12px; text-align: left; cursor: pointer; }
-.ew-tray__item:hover:not(:disabled), .ew-tray__item.is-selected { background: var(--color-surface-hover); }
-.ew-tray__item:disabled { opacity: 0.45; cursor: not-allowed; }
-.ew-tray__item--compact { padding: 5px 8px; }
-.ew-tray__item-row { display: flex; align-items: center; border-radius: 6px; padding-right: 6px; }
-.ew-tray__item-row:hover, .ew-tray__item-row.is-selected { background: var(--color-surface-hover); }
-.ew-tray__item--grow { flex: 1; min-width: 0; background: transparent !important; }
-.ew-tray__gear { width: 24px; height: 24px; border: 0; border-radius: 5px; background: transparent; color: var(--color-text-muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0; flex: none; transition: opacity 120ms ease, background 120ms ease, color 120ms ease; }
-.ew-tray__item-row:hover .ew-tray__gear, .ew-tray__item-row:focus-within .ew-tray__gear { opacity: 1; }
-.ew-tray__gear:hover { background: var(--color-surface); color: var(--color-text-primary); }
-.ew-tray__row-check { color: var(--color-text-primary); flex: none; margin-left: 2px; }
-.ew-tray__icon { color: var(--color-text-muted); flex: none; }
-.ew-tray__item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.ew-tray__item-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ew-tray__item-sub { font-size: 11px; color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ew-tray__divider { height: 1px; background: var(--color-border-subtle); margin: 4px 2px; }
-.ew-tray__search { display: flex; align-items: center; gap: 6px; padding: 0 8px; height: 28px; border: 1px solid var(--color-border-subtle); border-radius: 6px; background: var(--color-surface); margin: 0 2px 2px; color: var(--color-text-muted); }
-.ew-tray__search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--color-text-primary); font-size: 12px; }
-.ew-tray__scroll { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
-.ew-tray__empty { padding: 10px 8px; font-size: 12px; color: var(--color-text-muted); text-align: center; display: flex; align-items: center; justify-content: center; gap: 6px; }
-.ew-tray__tag { font-size: 10px; font-weight: 600; text-transform: uppercase; padding: 1px 5px; border-radius: 3px; background: var(--color-surface-hover); color: var(--color-text-muted); }
-.ew-tray__tag--ext { color: var(--color-warning); background: color-mix(in srgb, var(--color-warning) 14%, transparent); }
-.ew-tray__count { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 5px; border-radius: 999px; font-size: 10px; font-weight: 600; background: var(--color-accent-subtle); color: var(--color-accent); }
-.mono { font-family: var(--font-mono, ui-monospace, monospace); }
-</style>

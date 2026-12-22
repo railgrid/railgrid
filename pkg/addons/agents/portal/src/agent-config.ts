@@ -4,10 +4,33 @@
 // an agent's runtime reads in one line. v1 had credentials of two families; in
 // v2 both are ai.railgrid.ai Models, told apart by their provider's type.
 
+import {
+  deriveFolderSlug,
+  deriveProjectSlug,
+  edgeFolderCatalogForEdge,
+  localProjectCatalogForEdges,
+  localProjectGroupKey,
+  type EdgeFolderCatalog,
+  type LocalProjectEntry,
+  type ReadyEdgeFolder,
+  type WorkspaceLocalProject,
+} from '@portal/agentkit/edgeWorkspace'
 import { harnessNameForProvider, isHarnessProviderType } from '@portal/agentkit/modelBrand'
 import { modelUnreadyMessage } from '@portal/agentkit/modelReadiness'
 import type { AppStore } from './store'
-import { condition, type Agent, type Condition, type EdgeFolderSetSpec, type EdgeFolderSpec, type EdgeFolderStatus, type EdgeServer, type EdgeWorkspaceSetting, type HarnessModel, type HarnessStatus, type Model, type ModelProvider, type Session } from './types'
+import { condition, type Agent, type Condition, type EdgeServer, type EdgeWorkspaceSetting, type HarnessModel, type HarnessStatus, type Model, type ModelProvider, type Session } from './types'
+
+export {
+  deriveFolderSlug,
+  deriveProjectSlug,
+  edgeFolderCatalogForEdge,
+  localProjectCatalogForEdges,
+  localProjectGroupKey,
+  type EdgeFolderCatalog,
+  type LocalProjectEntry,
+  type ReadyEdgeFolder,
+  type WorkspaceLocalProject,
+}
 
 export const MODEL_PROVIDER_CLAUDE_CODE = 'claude-code'
 export const MODEL_PROVIDER_CODEX = 'codex'
@@ -111,40 +134,6 @@ export function edgeHarnessModelsForAgent(store: AppStore, agent: Agent | undefi
   return edgeHarness(edge, wantHarness)?.models ?? []
 }
 
-export interface ReadyEdgeFolder extends EdgeFolderStatus {
-  displayName?: string
-  description?: string
-}
-
-export interface LocalProjectEntry {
-  id: string
-  kind: 'set' | 'folder'
-  displayName: string
-  primaryFolderId: string
-  additionalFolderIds: string[]
-  folders: ReadyEdgeFolder[]
-  isGitProject: boolean
-  allowDirectAll: boolean
-  directBlockerName?: string
-  defaultMode: 'worktree' | 'direct'
-}
-
-export interface EdgeFolderCatalog {
-  edgeName: string
-  edgeKind: string
-  folders: ReadyEdgeFolder[]
-  folderSets: EdgeFolderSetSpec[]
-  projects: LocalProjectEntry[]
-  allSpecFolders: EdgeFolderSpec[]
-  allSpecFolderSets: EdgeFolderSetSpec[]
-}
-
-export interface WorkspaceLocalProject extends LocalProjectEntry {
-  edgeName: string
-  edgeKind: string
-  key: string
-}
-
 export interface ResolvedSessionLocalProject {
   key: string
   projectId: string
@@ -154,95 +143,9 @@ export interface ResolvedSessionLocalProject {
   isSet: boolean
 }
 
-export function localProjectGroupKey(
-  edgeName: string,
-  projectId: string,
-  kind: 'set' | 'folder' = 'folder',
-  edgeKind = 'LinuxServer',
-): string {
-  return `lp:${edgeKind}:${edgeName}:${kind}:${projectId}`
-}
-
 export function edgeNameForAgent(agent: Agent | undefined): string {
   if (!agent || !isHarnessAgent(agent)) return ''
   return agent.spec.runtime?.harness?.edgeRef?.name ?? ''
-}
-
-export function edgeFolderCatalogForEdge(edge: EdgeServer): EdgeFolderCatalog {
-  const kind = edge.kind || 'LinuxServer'
-  const allSpecFolders = edge.spec.folders ?? []
-  const allSpecFolderSets = edge.spec.folderSets ?? []
-  const specByID = new Map<string, EdgeFolderSpec>(allSpecFolders.map(f => [f.id, f]))
-  const readyFolders: ReadyEdgeFolder[] = (edge.status?.folders ?? [])
-    .filter(f => f.ready)
-    .map(f => {
-      const sp = specByID.get(f.id)
-      return {
-        ...f,
-        displayName: sp?.displayName,
-        description: sp?.description,
-      }
-    })
-  const readyByID = new Map(readyFolders.map(f => [f.id, f]))
-  const validSets = allSpecFolderSets.filter(
-    s => readyByID.has(s.primaryFolderId) && (s.additionalFolderIds ?? []).every(id => readyByID.has(id)),
-  )
-
-  const projects: LocalProjectEntry[] = []
-  for (const s of validSets) {
-    const seen = new Set<string>([s.primaryFolderId])
-    const additionalIds: string[] = []
-    for (const rawId of s.additionalFolderIds ?? []) {
-      const id = rawId.trim()
-      if (!id || seen.has(id)) continue
-      seen.add(id)
-      additionalIds.push(id)
-    }
-    const ids = [s.primaryFolderId, ...additionalIds]
-    const memberFolders = ids.map(id => readyByID.get(id)!).filter(Boolean)
-    const blocker = memberFolders.find(f => !f.allowDirect)
-    const primary = readyByID.get(s.primaryFolderId)
-    const allowDirectAll = !blocker
-    const isGitProject = Boolean(primary?.isGitRepo)
-    projects.push({
-      id: s.id,
-      kind: 'set',
-      displayName: s.displayName?.trim() || s.id,
-      primaryFolderId: s.primaryFolderId,
-      additionalFolderIds: additionalIds,
-      folders: memberFolders,
-      isGitProject,
-      allowDirectAll,
-      ...(blocker ? { directBlockerName: blocker.displayName?.trim() || blocker.id } : {}),
-      defaultMode: allowDirectAll && (!isGitProject || primary?.defaultMode === 'direct') ? 'direct' : 'worktree',
-    })
-  }
-  for (const f of readyFolders) {
-    const allowDirectAll = Boolean(f.allowDirect)
-    const isGitProject = Boolean(f.isGitRepo)
-    projects.push({
-      id: f.id,
-      kind: 'folder',
-      displayName: f.displayName?.trim() || f.id,
-      primaryFolderId: f.id,
-      additionalFolderIds: [],
-      folders: [f],
-      isGitProject,
-      allowDirectAll,
-      ...(!allowDirectAll ? { directBlockerName: f.displayName?.trim() || f.id } : {}),
-      defaultMode: allowDirectAll && (!isGitProject || f.defaultMode === 'direct') ? 'direct' : 'worktree',
-    })
-  }
-
-  return {
-    edgeName: edge.metadata.name,
-    edgeKind: kind,
-    folders: readyFolders,
-    folderSets: validSets,
-    projects,
-    allSpecFolders,
-    allSpecFolderSets,
-  }
 }
 
 export function edgeFolderCatalogForAgent(store: AppStore, agent: Agent | undefined): EdgeFolderCatalog | null {
@@ -252,22 +155,6 @@ export function edgeFolderCatalogForAgent(store: AppStore, agent: Agent | undefi
   const edge = store.edges.data.find(e => e.metadata.name === h.edgeRef.name && (e.kind || 'LinuxServer') === kind)
   if (!edge) return null
   return edgeFolderCatalogForEdge(edge)
-}
-
-export function localProjectCatalogForEdges(edges: readonly EdgeServer[]): WorkspaceLocalProject[] {
-  const out: WorkspaceLocalProject[] = []
-  for (const edge of edges) {
-    const cat = edgeFolderCatalogForEdge(edge)
-    for (const proj of cat.projects) {
-      out.push({
-        ...proj,
-        edgeName: cat.edgeName,
-        edgeKind: cat.edgeKind,
-        key: localProjectGroupKey(cat.edgeName, proj.id, proj.kind, cat.edgeKind),
-      })
-    }
-  }
-  return out
 }
 
 export function edgeWorkspaceFromSession(session?: Pick<Session, 'settings'> | null): EdgeWorkspaceSetting | null {
@@ -332,25 +219,6 @@ export function localProjectIdentityForSession(
     edgeKind: resolvedEdgeKind || 'LinuxServer',
     isSet,
   }
-}
-
-export function deriveFolderSlug(rawPath: string): string {
-  const trimmed = rawPath.trim().replace(/\/+$/, '')
-  const base = trimmed.split('/').pop() ?? ''
-  return base
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^[^a-z0-9]+|[-_.]+$/g, '')
-    .slice(0, 62)
-}
-
-export function deriveProjectSlug(rawName: string): string {
-  return rawName
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^[^a-z0-9]+|[-_.]+$/g, '')
-    .slice(0, 62)
 }
 
 // edgeHarnessSummary is what an edge offers, for its option label.

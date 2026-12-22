@@ -329,4 +329,65 @@ describe('threadFolders', () => {
       ['none', 'No project', ['s-none']],
     ])
   })
+
+  it('marks removed cloud and local projects and sorts them below live projects when snapshots are known', () => {
+    const items: AggregateThread[] = [
+      entry('s-old-cloud', { settings: { project: 'aaa-deleted' } }),
+      entry('s-live-cloud', { settings: { project: 'zzz-live' } }),
+      entry('s-old-local', { settings: { edgeWorkspace: { primaryFolderId: 'gone-repo', mode: 'worktree' } } }),
+      entry('s-live-local', { settings: { edgeWorkspace: { primaryFolderId: 'railgrid', mode: 'worktree' } } }),
+      entry('s-folder', { settings: { folder: 'Notes' } }),
+      entry('s-none'),
+    ]
+    const resolveLocalProject = (item: AggregateThread) => {
+      const ew = (item.session.settings as { edgeWorkspace?: { primaryFolderId?: string } } | undefined)?.edgeWorkspace
+      if (!ew?.primaryFolderId) return null
+      return {
+        key: `lp:dev-server:${ew.primaryFolderId}`,
+        projectId: ew.primaryFolderId,
+        displayName: ew.primaryFolderId === 'railgrid' ? 'Railgrid' : 'Gone Repo',
+        edgeName: 'dev-server',
+      }
+    }
+
+    const known = groupAggregateThreads(items, 'c-removed', ['Notes'], {
+      includeEmptyFolders: true,
+      workspaceProjects: ['zzz-live'],
+      workspaceProjectsKnown: true,
+      localProjects: [
+        { key: 'lp:dev-server:railgrid', id: 'railgrid', displayName: 'Railgrid', edgeName: 'dev-server' },
+      ],
+      localProjectsKnown: true,
+      resolveLocalProject,
+    })
+    expect(known.map(g => [g.kind, g.label, Boolean(g.removed), g.items.map(i => i.session.id)])).toEqual([
+      ['project', 'zzz-live', false, ['s-live-cloud']],
+      ['local-project', 'Railgrid', false, ['s-live-local']],
+      ['project', 'aaa-deleted', true, ['s-old-cloud']],
+      ['local-project', 'Gone Repo', true, ['s-old-local']],
+      ['folder', 'Notes', false, ['s-folder']],
+      ['none', 'No project', false, ['s-none']],
+    ])
+    expect('removed' in known[0]!).toBe(false)
+    expect('removed' in known[1]!).toBe(false)
+
+    // While snapshots are not yet known, never flag project groups as removed.
+    const unknown = groupAggregateThreads(items, 'c-removed', ['Notes'], {
+      includeEmptyFolders: true,
+      workspaceProjects: [],
+      workspaceProjectsKnown: false,
+      localProjects: [],
+      localProjectsKnown: false,
+      resolveLocalProject,
+    })
+    expect(unknown.every(g => !g.removed)).toBe(true)
+    expect(unknown.map(g => [g.kind, g.label])).toEqual([
+      ['project', 'aaa-deleted'],
+      ['project', 'zzz-live'],
+      ['local-project', 'Gone Repo'],
+      ['local-project', 'Railgrid'],
+      ['folder', 'Notes'],
+      ['none', 'No project'],
+    ])
+  })
 })

@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronRight, Folder, FolderGit2, Loader2, Plus, X } from 'lucide-vue-next'
-import FolderPathPickerModal from '@portal/portalkit/FolderPathPickerModal.vue'
-import InlineNotification from '@portal/portalkit/InlineNotification.vue'
-import { deriveFolderSlug, deriveProjectSlug, type EdgeFolderCatalog, type LocalProjectEntry } from '../agent-config'
-import type { ApiClient } from '../api'
-import type { AppStore } from '../store'
-import type { EdgeFolderSetSpec, EdgeFolderSpec, EdgeWorkspaceSetting } from '../types'
+import { ChevronRight, Cloud, Folder, FolderGit2, Loader2, Monitor, Plus, X } from 'lucide-vue-next'
+import FolderPathPickerModal from '../portalkit/FolderPathPickerModal.vue'
+import InlineNotification from '../portalkit/InlineNotification.vue'
+import {
+  deriveFolderSlug,
+  deriveProjectSlug,
+  type EdgeFolderCatalog,
+  type EdgeFolderSetSpec,
+  type EdgeFolderSpec,
+  type EdgeWorkspaceClient,
+  type EdgeWorkspaceSetting,
+  type LocalProjectEntry,
+} from './edgeWorkspace'
 
 interface DraftDirectory {
   id: string
@@ -19,10 +25,10 @@ interface DraftDirectory {
 
 const props = defineProps<{
   open: boolean
-  api: ApiClient
-  store: AppStore
+  client: EdgeWorkspaceClient
   agentName: string
-  catalog: EdgeFolderCatalog
+  catalog?: EdgeFolderCatalog | null
+  canCreateHosted?: boolean
   editingProject?: LocalProjectEntry | null
 }>()
 
@@ -35,10 +41,14 @@ export interface RemovedLocalProjectEvent {
 const emit = defineEmits<{
   close: []
   created: [setting: EdgeWorkspaceSetting]
+  'created-hosted': [projectName: string]
   removed: [payload: RemovedLocalProjectEvent]
 }>()
 
 const cardRef = ref<HTMLElement | null>(null)
+const cloudNameInputRef = ref<HTMLInputElement | null>(null)
+const createMode = ref<'cloud' | 'local'>('cloud')
+const cloudDisplayName = ref('')
 const projectName = ref('')
 const dirs = ref<DraftDirectory[]>([])
 const pickerOpen = ref(false)
@@ -48,6 +58,17 @@ const formError = ref('')
 let previousFocus: HTMLElement | null = null
 
 const isEditing = computed(() => Boolean(props.editingProject))
+const showTargetSwitch = computed(() => !isEditing.value && Boolean(props.canCreateHosted) && Boolean(props.catalog))
+const effectiveMode = computed<'cloud' | 'local'>(() => {
+  if (isEditing.value) return 'local'
+  if (props.canCreateHosted && props.catalog) return createMode.value
+  if (props.canCreateHosted) return 'cloud'
+  return 'local'
+})
+const cloudSlugPreview = computed(() => {
+  const clean = cloudDisplayName.value.trim()
+  return clean ? deriveProjectSlug(clean) : ''
+})
 const showNameInput = computed(() => dirs.value.length > 1 || isEditing.value)
 const busy = computed(() => saving.value || removing.value)
 
@@ -82,6 +103,8 @@ function openPicker() {
 }
 
 function addDirectory(rawPath: string, isGitRepo?: boolean): boolean {
+  const cat = props.catalog
+  if (!cat) return false
   const path = normalizePath(rawPath)
   if (!path.startsWith('/')) {
     formError.value = 'Directory path must be an absolute path on the edge host.'
@@ -92,13 +115,13 @@ function addDirectory(rawPath: string, isGitRepo?: boolean): boolean {
     pickerOpen.value = false
     return true
   }
-  const existingSpec = props.catalog.allSpecFolders.find(f => normalizePath(f.path) === path)
+  const existingSpec = cat.allSpecFolders.find(f => normalizePath(f.path) === path)
   const baseSlug = deriveFolderSlug(path) || 'project'
   let id = existingSpec?.id ?? baseSlug
   if (!existingSpec) {
     const used = new Set([
-      ...props.catalog.allSpecFolders.map(f => f.id),
-      ...props.catalog.allSpecFolderSets.map(s => s.id),
+      ...cat.allSpecFolders.map(f => f.id),
+      ...cat.allSpecFolderSets.map(s => s.id),
       ...dirs.value.map(d => d.id),
     ])
     id = uniqueClampedId(baseSlug, used)
@@ -131,8 +154,34 @@ function removeDir(path: string) {
   dirs.value = dirs.value.filter(d => d.path !== path)
 }
 
-async function save() {
+async function saveHosted() {
   if (busy.value) return
+  const cleanName = cloudDisplayName.value.trim()
+  if (!cleanName) {
+    formError.value = 'Enter a project name.'
+    return
+  }
+  if (!props.client.createHostedProject) {
+    formError.value = 'Railgrid Cloud project creation is unavailable in this workspace.'
+    return
+  }
+  saving.value = true
+  formError.value = ''
+  try {
+    const created = await props.client.createHostedProject(cleanName)
+    await props.client.refreshProjects?.()
+    emit('created-hosted', created.name)
+    emit('close')
+  } catch (e) {
+    formError.value = e instanceof Error ? e.message : 'Could not create project.'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function save() {
+  const cat = props.catalog
+  if (busy.value || !cat) return
   if (!dirs.value.length) {
     formError.value = 'Add at least one folder to create a project.'
     return
@@ -160,7 +209,7 @@ async function save() {
   }
   try {
     let createdSetting!: EdgeWorkspaceSetting
-    await props.api.updateEdgeLocalProjects(props.catalog.edgeKind, props.catalog.edgeName, ({ folders, folderSets }) => {
+    await props.client.updateLocalProjects(cat.edgeKind, cat.edgeName, ({ folders, folderSets }) => {
       const nextFolders: EdgeFolderSpec[] = [...(folders ?? [])]
       let nextSets: EdgeFolderSetSpec[] = [...(folderSets ?? [])]
       if (editingSnapshot) {
@@ -256,7 +305,7 @@ async function save() {
         folderSets: nextSets,
       }
     })
-    await props.store.refresh('edges')
+    await props.client.refreshEdges()
     emit('created', createdSetting)
     emit('close')
   } catch (e) {
@@ -275,12 +324,13 @@ async function save() {
 
 async function removeProject() {
   const editing = props.editingProject
-  if (!editing || busy.value) return
+  const cat = props.catalog
+  if (!editing || !cat || busy.value) return
   removing.value = true
   formError.value = ''
   try {
     const cascadeRemovedSetIds: string[] = []
-    await props.api.updateEdgeLocalProjects(props.catalog.edgeKind, props.catalog.edgeName, ({ folders, folderSets }) => {
+    await props.client.updateLocalProjects(cat.edgeKind, cat.edgeName, ({ folders, folderSets }) => {
       let nextFolders = [...(folders ?? [])]
       let nextSets = [...(folderSets ?? [])]
       if (editing.kind === 'set') {
@@ -302,7 +352,7 @@ async function removeProject() {
         folderSets: nextSets,
       }
     })
-    await props.store.refresh('edges')
+    await props.client.refreshEdges()
     emit('removed', {
       kind: editing.kind,
       id: editing.id,
@@ -340,11 +390,13 @@ watch(() => props.open, (isOpen) => {
     : null
   pickerOpen.value = false
   formError.value = ''
+  cloudDisplayName.value = ''
   const editing = props.editingProject
-  if (editing) {
+  if (editing && props.catalog) {
+    createMode.value = 'local'
     projectName.value = editing.displayName
     dirs.value = editing.folders.map(f => {
-      const sp = props.catalog.allSpecFolders.find(x => x.id === f.id)
+      const sp = props.catalog!.allSpecFolders.find(x => x.id === f.id)
       return {
         id: f.id,
         displayName: sp?.displayName || f.displayName || f.id,
@@ -355,11 +407,13 @@ watch(() => props.open, (isOpen) => {
       }
     })
   } else {
+    createMode.value = props.canCreateHosted ? 'cloud' : 'local'
     projectName.value = ''
     dirs.value = []
   }
   void nextTick(() => {
-    cardRef.value?.focus()
+    if (effectiveMode.value === 'cloud') cloudNameInputRef.value?.focus()
+    else cardRef.value?.focus()
   })
 }, { immediate: true })
 
@@ -382,7 +436,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
         <header class="lp-head">
           <div class="lp-head__title-row">
             <h2 class="lp-title">{{ isEditing ? 'Edit Project' : 'Create Project' }}</h2>
-            <span class="lp-edge-pill mono">{{ catalog.edgeName }}</span>
+            <span v-if="catalog && (!showTargetSwitch || isEditing)" class="lp-edge-pill mono">{{ catalog.edgeName }}</span>
           </div>
           <button type="button" class="lp-close" aria-label="Close" :disabled="busy" @click="requestClose">
             <X :size="15" aria-hidden="true" />
@@ -390,79 +444,130 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
         </header>
 
         <div class="lp-body">
-          <InlineNotification v-if="formError" tone="error" :message="formError" />
-
-          <!-- Optional project name (multi-folder or edit mode) -->
-          <label v-if="showNameInput" class="lp-field">
-            <span class="lp-label">Project Name</span>
-            <input
-              v-model="projectName"
-              type="text"
-              class="k-input lp-name-input"
-              :disabled="busy"
-              placeholder="e.g. Railgrid + Providers"
-            />
-          </label>
-
-          <div class="lp-field">
-            <span class="lp-label">Select Folder(s)</span>
-
-            <!-- Selected folders grouped list -->
-            <div v-if="dirs.length" class="lp-list">
-              <div v-for="d in dirs" :key="d.path" class="lp-row">
-                <FolderGit2 v-if="d.isGitRepo" :size="15" class="lp-row__icon lp-row__icon--git" aria-hidden="true" />
-                <Folder v-else :size="15" class="lp-row__icon" aria-hidden="true" />
-                <div class="lp-row__text">
-                  <span class="lp-row__name">{{ d.displayName || d.id }}</span>
-                  <span class="lp-row__path mono">{{ d.path }}</span>
-                </div>
-                <button
-                  type="button"
-                  class="lp-row__remove"
-                  aria-label="Remove folder"
-                  :disabled="busy"
-                  @click="removeDir(d.path)"
-                >
-                  <X :size="13" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-
-            <!-- Progressive-disclosure "+ Add Folder" button -->
+          <div v-if="showTargetSwitch && catalog" class="lp-seg" role="tablist" aria-label="Project location">
             <button
               type="button"
-              class="lp-add-btn"
-              data-add-folder-trigger
+              role="tab"
+              :aria-selected="createMode === 'cloud' ? 'true' : 'false'"
+              class="lp-seg__btn"
+              :class="{ 'is-active': createMode === 'cloud' }"
               :disabled="busy"
-              @click="openPicker"
+              data-create-target-cloud
+              @click="createMode = 'cloud'; formError = ''"
             >
-              <Plus :size="15" aria-hidden="true" />
-              <span>Add Folder</span>
+              <Cloud :size="13" aria-hidden="true" />
+              <span>Railgrid Cloud</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="createMode === 'local' ? 'true' : 'false'"
+              class="lp-seg__btn"
+              :class="{ 'is-active': createMode === 'local' }"
+              :disabled="busy"
+              data-create-target-local
+              @click="createMode = 'local'; formError = ''"
+            >
+              <Monitor :size="13" aria-hidden="true" />
+              <span>Local · {{ catalog.edgeName }}</span>
             </button>
           </div>
 
-          <!-- Collapsed advanced options -->
-          <details v-if="dirs.length" class="lp-options">
-            <summary class="lp-options__summary">
-              <ChevronRight :size="13" class="lp-options__chev" aria-hidden="true" />
-              <span>Options</span>
-            </summary>
-            <div class="lp-options__body">
-              <label v-for="d in dirs" :key="d.path" class="lp-check">
-                <input
-                  :checked="d.isGitRepo === false ? true : d.allowDirect"
-                  type="checkbox"
-                  class="k-checkbox"
-                  :disabled="busy || d.isGitRepo === false"
-                  @change="d.allowDirect = ($event.target as HTMLInputElement).checked"
-                />
-                <span>
-                  Allow direct checkout editing for <span class="mono">{{ d.id }}/</span>
-                  <template v-if="d.isGitRepo === false"> (required for non-git folder)</template>
-                </span>
-              </label>
+          <InlineNotification v-if="formError" tone="error" :message="formError" />
+
+          <template v-if="effectiveMode === 'cloud'">
+            <label class="lp-field">
+              <span class="lp-label-row">
+                <span class="lp-label">Project name</span>
+                <span v-if="cloudSlugPreview" class="lp-slug mono">{{ cloudSlugPreview }}</span>
+              </span>
+              <input
+                ref="cloudNameInputRef"
+                v-model="cloudDisplayName"
+                type="text"
+                class="k-input lp-name-input"
+                maxlength="128"
+                :disabled="busy"
+                placeholder="e.g. Expense Hub"
+                data-cloud-project-name
+                @keydown.enter.prevent="saveHosted"
+              />
+            </label>
+          </template>
+
+          <template v-else-if="catalog">
+            <!-- Optional project name (multi-folder or edit mode) -->
+            <label v-if="showNameInput" class="lp-field">
+              <span class="lp-label">Project Name</span>
+              <input
+                v-model="projectName"
+                type="text"
+                class="k-input lp-name-input"
+                :disabled="busy"
+                placeholder="e.g. Railgrid + Providers"
+              />
+            </label>
+
+            <div class="lp-field">
+              <span class="lp-label">Select Folder(s)</span>
+
+              <!-- Selected folders grouped list -->
+              <div v-if="dirs.length" class="lp-list">
+                <div v-for="d in dirs" :key="d.path" class="lp-row">
+                  <FolderGit2 v-if="d.isGitRepo" :size="15" class="lp-row__icon lp-row__icon--git" aria-hidden="true" />
+                  <Folder v-else :size="15" class="lp-row__icon" aria-hidden="true" />
+                  <div class="lp-row__text">
+                    <span class="lp-row__name">{{ d.displayName || d.id }}</span>
+                    <span class="lp-row__path mono">{{ d.path }}</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="lp-row__remove"
+                    aria-label="Remove folder"
+                    :disabled="busy"
+                    @click="removeDir(d.path)"
+                  >
+                    <X :size="13" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              <!-- Progressive-disclosure "+ Add Folder" button -->
+              <button
+                type="button"
+                class="lp-add-btn"
+                data-add-folder-trigger
+                :disabled="busy"
+                @click="openPicker"
+              >
+                <Plus :size="15" aria-hidden="true" />
+                <span>Add Folder</span>
+              </button>
             </div>
-          </details>
+
+            <!-- Collapsed advanced options -->
+            <details v-if="dirs.length" class="lp-options">
+              <summary class="lp-options__summary">
+                <ChevronRight :size="13" class="lp-options__chev" aria-hidden="true" />
+                <span>Options</span>
+              </summary>
+              <div class="lp-options__body">
+                <label v-for="d in dirs" :key="d.path" class="lp-check">
+                  <input
+                    :checked="d.isGitRepo === false ? true : d.allowDirect"
+                    type="checkbox"
+                    class="k-checkbox"
+                    :disabled="busy || d.isGitRepo === false"
+                    @change="d.allowDirect = ($event.target as HTMLInputElement).checked"
+                  />
+                  <span>
+                    Allow direct checkout editing for <span class="mono">{{ d.id }}/</span>
+                    <template v-if="d.isGitRepo === false"> (required for non-git folder)</template>
+                  </span>
+                </label>
+              </div>
+            </details>
+          </template>
         </div>
 
         <footer class="lp-foot" :class="{ 'lp-foot--split': isEditing }">
@@ -480,7 +585,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
               Cancel
             </button>
             <button
-              v-if="dirs.length || isEditing"
+              v-if="effectiveMode === 'cloud'"
+              type="button"
+              class="lp-pill lp-pill--primary"
+              :disabled="busy || !cloudDisplayName.trim()"
+              data-cloud-project-submit
+              @click="saveHosted"
+            >
+              <Loader2 v-if="saving" :size="13" class="k-spin" aria-hidden="true" />
+              <span>{{ saving ? 'Creating…' : 'Create Project' }}</span>
+            </button>
+            <button
+              v-else-if="dirs.length || isEditing"
               type="button"
               class="lp-pill lp-pill--primary"
               :disabled="busy || !dirs.length"
@@ -495,9 +611,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
     </div>
 
     <FolderPathPickerModal
+      v-if="catalog"
       :open="pickerOpen"
       :browse-supported="true"
-      :browse="(path) => api.browseAgentEdgeFolders(agentName, path)"
+      :browse="(path) => client.browseFolders(agentName, path)"
       :existing-paths="dirs.map(d => d.path)"
       @select="onPickFolder"
       @close="pickerOpen = false"
@@ -505,274 +622,3 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
   </Teleport>
 </template>
 
-<style scoped>
-.lp-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--k-layer-modal, 2147483000);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: color-mix(in srgb, var(--color-surface, #000) 58%, transparent);
-  backdrop-filter: blur(2px);
-}
-.lp-card {
-  width: 100%;
-  max-width: 460px;
-  max-height: min(640px, calc(100vh - 32px));
-  display: flex;
-  flex-direction: column;
-  border-radius: 16px;
-  padding: 18px 20px 16px;
-  background: var(--color-surface-raised);
-  border: 1px solid var(--color-border-default);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.28);
-  overflow: hidden;
-}
-.lp-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-  flex: none;
-}
-.lp-head__title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.lp-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--color-text-primary);
-}
-.lp-edge-pill {
-  font-size: 10.5px;
-  color: var(--color-text-muted);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border-subtle);
-  padding: 1px 6px;
-  border-radius: 999px;
-}
-.lp-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-.lp-close:hover {
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
-}
-.lp-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.lp-field {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-.lp-label {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--color-text-secondary);
-}
-.lp-name-input {
-  height: auto;
-  min-height: 36px;
-  padding: 6px 10px;
-  font-size: 13px;
-  line-height: 1.4;
-  border-radius: 8px;
-}
-.lp-list {
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 10px;
-  background: var(--color-surface);
-  overflow: hidden;
-}
-.lp-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-}
-.lp-row + .lp-row {
-  border-top: 1px solid var(--color-border-subtle);
-}
-.lp-row__icon {
-  color: var(--color-text-muted);
-  flex: none;
-}
-.lp-row__icon--git {
-  color: var(--color-success);
-}
-.lp-row__text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.lp-row__name {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--color-text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.lp-row__path {
-  font-size: 11px;
-  color: var(--color-text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.lp-row__remove {
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--color-text-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex: none;
-}
-.lp-row__remove:hover {
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
-}
-.lp-add-btn {
-  width: 100%;
-  height: 40px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  border-radius: 10px;
-  border: 1px solid var(--color-border-subtle);
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
-}
-.lp-add-btn:hover {
-  background: color-mix(in srgb, var(--color-text-primary) 7%, var(--color-surface-hover));
-  border-color: var(--color-border-default);
-}
-.lp-options {
-  font-size: 12px;
-  color: var(--color-text-secondary);
-}
-.lp-options__summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-  user-select: none;
-  list-style: none;
-  color: var(--color-text-muted);
-  font-weight: 500;
-}
-.lp-options__summary::-webkit-details-marker { display: none; }
-.lp-options__chev { transition: transform 120ms ease; }
-.lp-options[open] .lp-options__chev { transform: rotate(90deg); }
-.lp-options__body {
-  margin-top: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 10px;
-  background: var(--color-surface);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.lp-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--color-text-primary);
-  cursor: pointer;
-}
-.lp-foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 16px;
-  flex: none;
-}
-.lp-foot--split {
-  justify-content: space-between;
-}
-.lp-foot__right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.lp-pill {
-  height: 32px;
-  padding: 0 15px;
-  border-radius: 999px;
-  border: 1px solid var(--color-border-default);
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
-  font-size: 13px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  transition: background 120ms ease, opacity 120ms ease;
-}
-.lp-pill:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-text-primary) 8%, var(--color-surface-hover));
-}
-.lp-pill:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.lp-pill--primary {
-  background: var(--color-accent);
-  border-color: transparent;
-  color: var(--color-on-accent);
-}
-.lp-pill--primary:hover:not(:disabled) {
-  background: var(--color-accent-hover);
-}
-.lp-pill--danger {
-  background: transparent;
-  border-color: transparent;
-  color: var(--color-danger);
-  padding: 0 10px;
-}
-.lp-pill--danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-danger) 10%, transparent);
-}
-.mono {
-  font-family: var(--font-mono, ui-monospace, monospace);
-}
-</style>

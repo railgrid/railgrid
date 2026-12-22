@@ -103,6 +103,7 @@ export interface ThreadFolderGroup {
   edgeKind?: string
   localProjectId?: string
   localProjectIsSet?: boolean
+  removed?: boolean
   items: AggregateThread[]
 }
 
@@ -298,7 +299,9 @@ export function groupAggregateThreadsByMode(
   options: {
     includeEmptyFolders?: boolean
     workspaceProjects?: readonly string[]
+    workspaceProjectsKnown?: boolean
     localProjects?: readonly LocalProjectGroupSeed[]
+    localProjectsKnown?: boolean
     resolveLocalProject?: (entry: AggregateThread) => LocalProjectGroupResolution | null
     sortBy?: ThreadSortBy
     manualOrder?: ThreadManualOrderMap
@@ -370,10 +373,18 @@ export function groupAggregateThreads(
   options: {
     includeEmptyFolders?: boolean
     workspaceProjects?: readonly string[]
+    workspaceProjectsKnown?: boolean
     localProjects?: readonly LocalProjectGroupSeed[]
+    localProjectsKnown?: boolean
     resolveLocalProject?: (entry: AggregateThread) => LocalProjectGroupResolution | null
   } = {},
 ): ThreadFolderGroup[] {
+  const liveProjects = options.workspaceProjects !== undefined && options.workspaceProjectsKnown !== false
+    ? new Set(options.workspaceProjects.map(p => p.trim()).filter(Boolean))
+    : null
+  const liveLocalProjects = options.localProjects !== undefined && options.localProjectsKnown !== false
+    ? new Set(options.localProjects.map(lp => lp.key).filter(Boolean))
+    : null
   const projectMap = new Map<string, AggregateThread[]>()
   if (options.includeEmptyFolders && options.workspaceProjects?.length) {
     for (const rawProject of options.workspaceProjects) {
@@ -439,16 +450,27 @@ export function groupAggregateThreads(
     ungrouped.push(entry)
   }
 
-  const out: ThreadFolderGroup[] = []
+  const liveProjectGroups: ThreadFolderGroup[] = []
+  const removedProjectGroups: ThreadFolderGroup[] = []
   for (const [project, items] of Array.from(projectMap.entries()).sort(([a], [b]) => a.localeCompare(b))) {
-    out.push({ key: `p:${project}`, kind: 'project', label: project, items })
+    const isRemoved = liveProjects !== null && !liveProjects.has(project)
+    const group: ThreadFolderGroup = { key: `p:${project}`, kind: 'project', label: project, items }
+    if (isRemoved) {
+      group.removed = true
+      removedProjectGroups.push(group)
+    } else {
+      liveProjectGroups.push(group)
+    }
   }
+  const liveLocalGroups: ThreadFolderGroup[] = []
+  const removedLocalGroups: ThreadFolderGroup[] = []
   const sortedLocalProjects = Array.from(localProjectMap.entries()).sort(([, a], [, b]) =>
     a.label.localeCompare(b.label) || a.edgeName.localeCompare(b.edgeName) || a.edgeKind.localeCompare(b.edgeKind),
   )
   for (const [key, data] of sortedLocalProjects) {
     if (!options.includeEmptyFolders && data.items.length === 0) continue
-    out.push({
+    const isRemoved = liveLocalProjects !== null && !liveLocalProjects.has(key)
+    const group: ThreadFolderGroup = {
       key,
       kind: 'local-project',
       label: data.label,
@@ -457,8 +479,20 @@ export function groupAggregateThreads(
       localProjectId: data.localProjectId,
       localProjectIsSet: data.isSet,
       items: data.items,
-    })
+    }
+    if (isRemoved) {
+      group.removed = true
+      removedLocalGroups.push(group)
+    } else {
+      liveLocalGroups.push(group)
+    }
   }
+  const out: ThreadFolderGroup[] = [
+    ...liveProjectGroups,
+    ...liveLocalGroups,
+    ...removedProjectGroups,
+    ...removedLocalGroups,
+  ]
   for (const [folder, items] of Array.from(folderMap.entries()).sort(([a], [b]) => a.localeCompare(b))) {
     if (!options.includeEmptyFolders && items.length === 0) continue
     out.push({ key: `f:${folder}`, kind: 'folder', label: folder, items })

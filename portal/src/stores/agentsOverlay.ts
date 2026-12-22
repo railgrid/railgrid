@@ -9,6 +9,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import type { OverlaySessionInfo } from '@/addons/overlayContext'
+import type { EdgeFolderSetSpec, EdgeFolderSpec, EdgeFolderStatus, HostedProjectOption } from '@/agentkit/edgeWorkspace'
 import { authFetch } from '@/auth/session'
 import { authSessionRevision } from '@/auth/token'
 import { useAddonsStore } from './addons'
@@ -62,7 +63,12 @@ export interface WorkspaceModelProviderItem {
 export interface WorkspaceEdgeItem {
   kind?: string
   metadata?: { name?: string }
+  spec?: {
+    folders?: EdgeFolderSpec[]
+    folderSets?: EdgeFolderSetSpec[]
+  }
   status?: {
+    folders?: EdgeFolderStatus[]
     harnesses?: Array<{
       name?: string
       ready?: boolean
@@ -130,6 +136,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   const homeModels = ref<WorkspaceModelItem[]>([])
   const homeModelProviders = ref<WorkspaceModelProviderItem[]>([])
   const homeEdges = ref<WorkspaceEdgeItem[]>([])
+  const homeProjects = ref<HostedProjectOption[]>([])
+  const homeProjectsAvailable = ref(false)
   const homeModelsScope = ref('')
   const homeModelsSettled = ref(false)
   const homeModelsAttempted = ref(false)
@@ -177,6 +185,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     homeModels.value = []
     homeModelProviders.value = []
     homeEdges.value = []
+    homeProjects.value = []
+    homeProjectsAvailable.value = false
     homeModelsScope.value = ''
     homeModelsSettled.value = false
     homeModelsAttempted.value = false
@@ -361,6 +371,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
       homeModels.value = []
       homeModelProviders.value = []
       homeEdges.value = []
+      homeProjects.value = []
       homeModelsSettled.value = false
       homeModelsAttempted.value = false
     }
@@ -387,9 +398,37 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
       }
     }
 
+    const readHostedProjects = async (): Promise<{ items: HostedProjectOption[]; available: boolean }> => {
+      try {
+        const res = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/apps.ai.railgrid.ai/v1alpha1/projects`)
+        if (!res.ok) return { items: [], available: false }
+        const data = (await res.json()) as {
+          items?: Array<{ metadata?: { name?: string }; spec?: { displayName?: string; description?: string } }>
+        }
+        if (!Array.isArray(data.items)) return { items: [], available: true }
+        const items = data.items
+          .map(item => {
+            const name = item.metadata?.name?.trim() ?? ''
+            if (!name) return null
+            const displayName = item.spec?.displayName?.trim()
+            const description = item.spec?.description?.trim()
+            return {
+              name,
+              ...(displayName ? { displayName } : {}),
+              ...(description ? { description } : {}),
+            } as HostedProjectOption
+          })
+          .filter((item): item is HostedProjectOption => item !== null)
+          .sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name))
+        return { items, available: true }
+      } catch {
+        return { items: [], available: false }
+      }
+    }
+
     const run = (async () => {
       try {
-        const [[mRes, pRes], edgeLists] = await Promise.all([
+        const [[mRes, pRes], edgeLists, projectsRes] = await Promise.all([
           Promise.allSettled([
             authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/models`),
             authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/modelproviders`),
@@ -399,12 +438,15 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
             readEdgeKind('macosservers', 'MacOSServer'),
             readEdgeKind('windowsservers', 'WindowsServer'),
           ]),
+          readHostedProjects(),
         ])
         if (!isCurrent()) return
         if (mRes.status !== 'fulfilled' || !mRes.value.ok || pRes.status !== 'fulfilled' || !pRes.value.ok) {
           homeModels.value = []
           homeModelProviders.value = []
-          homeEdges.value = []
+          homeEdges.value = [...edgeLists[0], ...edgeLists[1]]
+          homeProjects.value = projectsRes.items
+          homeProjectsAvailable.value = projectsRes.available
           homeModelsSettled.value = false
           homeModelsAttempted.value = true
           return
@@ -417,6 +459,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
         homeModelProviders.value = Array.isArray(providersData.items) ? providersData.items : []
         homeModels.value = Array.isArray(modelsData.items) ? modelsData.items : []
         homeEdges.value = [...edgeLists[0], ...edgeLists[1]]
+        homeProjects.value = projectsRes.items
+        homeProjectsAvailable.value = projectsRes.available
         homeModelsSettled.value = true
         homeModelsAttempted.value = true
       } catch {
@@ -424,6 +468,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
         homeModels.value = []
         homeModelProviders.value = []
         homeEdges.value = []
+        homeProjects.value = []
+        homeProjectsAvailable.value = false
         homeModelsSettled.value = false
         homeModelsAttempted.value = true
       } finally {
@@ -433,6 +479,69 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     })()
     homeModelsInFlight = { key: inFlightKey, revision, promise: run }
     return run
+  }
+
+  async function refreshHomeEdges(): Promise<void> {
+    const key = scope.value
+    const clusterName = cluster.value
+    if (!key || !clusterName || !available.value) return
+    const session = authSessionRevision()
+    const readEdgeKind = async (resource: 'linuxservers' | 'macosservers', kind: string): Promise<WorkspaceEdgeItem[]> => {
+      try {
+        const res = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/edges.railgrid.ai/v1alpha1/${resource}`)
+        if (!res.ok) return []
+        const data = (await res.json()) as { items?: WorkspaceEdgeItem[] }
+        return Array.isArray(data.items) ? data.items.map(item => ({ ...item, kind: item.kind || kind })) : []
+      } catch {
+        return []
+      }
+    }
+    const [linux, mac] = await Promise.all([
+      readEdgeKind('linuxservers', 'LinuxServer'),
+      readEdgeKind('macosservers', 'MacOSServer'),
+    ])
+    if (session !== authSessionRevision() || scope.value !== key || cluster.value !== clusterName) return
+    homeEdges.value = [...linux, ...mac]
+  }
+
+  async function refreshHomeProjects(): Promise<void> {
+    const key = scope.value
+    const clusterName = cluster.value
+    if (!key || !clusterName || !available.value) return
+    const session = authSessionRevision()
+    try {
+      const res = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/apps.ai.railgrid.ai/v1alpha1/projects`)
+      if (session !== authSessionRevision() || scope.value !== key || cluster.value !== clusterName) return
+      if (!res.ok) {
+        homeProjectsAvailable.value = false
+        return
+      }
+      const data = (await res.json()) as {
+        items?: Array<{ metadata?: { name?: string }; spec?: { displayName?: string; description?: string } }>
+      }
+      if (session !== authSessionRevision() || scope.value !== key || cluster.value !== clusterName) return
+      homeProjectsAvailable.value = true
+      if (!Array.isArray(data.items)) {
+        homeProjects.value = []
+        return
+      }
+      homeProjects.value = data.items
+        .map(item => {
+          const name = item.metadata?.name?.trim() ?? ''
+          if (!name) return null
+          const displayName = item.spec?.displayName?.trim()
+          const description = item.spec?.description?.trim()
+          return {
+            name,
+            ...(displayName ? { displayName } : {}),
+            ...(description ? { description } : {}),
+          } as HostedProjectOption
+        })
+        .filter((item): item is HostedProjectOption => item !== null)
+        .sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name))
+    } catch {
+      // Keep prior state on transient network error.
+    }
   }
 
   function openOverlay(): void {
@@ -494,6 +603,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     homeModels,
     homeModelProviders,
     homeEdges,
+    homeProjects,
+    homeProjectsAvailable,
     homeModelsScope,
     homeModelsSettled,
     homeModelsAttempted,
@@ -520,6 +631,8 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     setAddonOverlayMode,
     loadAgents,
     loadHomeModels,
+    refreshHomeEdges,
+    refreshHomeProjects,
     markHomeWarmed,
     consumeHomeWarm,
     openOverlay,
