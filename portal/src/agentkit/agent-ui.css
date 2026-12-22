@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 89;
+  --railgrid-agent-ui-version: 90;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 820px;
   --k-ai-pane-enter-duration: 280ms;
@@ -981,7 +981,7 @@ button.k-workbench-tab {
   box-shadow: 0 1px 2px color-mix(in srgb, var(--color-surface, #0a0b12) 40%, transparent);
   transition: border-color .15s ease, box-shadow .15s ease;
 }
-.k-ai-composer:not([aria-disabled="true"]):focus-within {
+.k-ai-composer:not(.k-ai-composer--disabled):not([aria-disabled="true"]):focus-within {
   border-color: var(--color-accent, #8b6bff);
   box-shadow: 0 0 0 3px var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
 }
@@ -995,7 +995,7 @@ button.k-workbench-tab {
   box-shadow: 0 1px 2px color-mix(in srgb, var(--color-surface, #0a0b12) 35%, transparent);
 }
 .k-ai-composer--queued.k-ai-composer--with-tray { border-radius: 0 0 6px 6px; }
-.k-ai-composer--with-tray:not([aria-disabled="true"]):focus-within {
+.k-ai-composer--with-tray:not(.k-ai-composer--disabled):not([aria-disabled="true"]):focus-within {
   border-color: var(--color-border-default, rgba(255, 255, 255, 0.16));
   box-shadow: 0 1px 2px color-mix(in srgb, var(--color-surface, #0a0b12) 40%, transparent);
 }
@@ -1012,7 +1012,7 @@ button.k-workbench-tab {
   border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.1));
   transition: border-color .15s ease, box-shadow .15s ease;
 }
-.k-ai-composer--with-tray:not([aria-disabled="true"]) .k-ai-composer__surface:focus-within {
+.k-ai-composer--with-tray:not(.k-ai-composer--disabled):not([aria-disabled="true"]) .k-ai-composer__surface:focus-within {
   border-color: var(--color-accent, #8b6bff);
   box-shadow: 0 0 0 3px var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
 }
@@ -3107,8 +3107,8 @@ button.k-workbench-tab {
   border-radius: 6px;
   transition: background-color 110ms ease;
 }
-.k-ai-model-menu__model-wrap:hover,
-.k-ai-model-menu__model-wrap.is-hovered {
+.k-ai-model-menu__model-wrap:not(.is-disabled):hover,
+.k-ai-model-menu__model-wrap.is-hovered:not(.is-disabled) {
   background: var(--color-surface-hover, #1e2033);
 }
 .k-ai-model-menu__row,
@@ -3131,9 +3131,14 @@ button.k-workbench-tab {
   cursor: pointer;
   transition: background-color 110ms ease;
 }
-.k-ai-model-menu__row:hover,
-.k-ai-model-menu__footer:hover {
+.k-ai-model-menu__row:hover:not(:disabled),
+.k-ai-model-menu__footer:hover:not(:disabled) {
   background: var(--color-surface-hover, #1e2033);
+}
+.k-ai-model-menu__row:disabled,
+.k-ai-model-menu__effort-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 .k-ai-model-menu__row--model {
   flex: 1 1 auto;

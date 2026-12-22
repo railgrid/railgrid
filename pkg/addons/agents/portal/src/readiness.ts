@@ -182,3 +182,14 @@ const DELAYS = [1000, 1500, 2000, 3000, 5000, 8000, 12000, 15000]
 export function readinessPollDelay(attempt: number): number {
   return DELAYS[Math.min(Math.max(attempt, 0), DELAYS.length - 1)]
 }
+
+export function preferredAgentName(agents: readonly Agent[]): string {
+  return agents.find(a => a.metadata.name === 'assistant')?.metadata.name
+    || agents.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name
+    || agents[0]?.metadata.name
+    || ''
+}
+
+export function pickHealthyFallbackAgent(agents: readonly Agent[]): string {
+  return preferredAgentName(agents.filter(a => agentReadiness(a).ready))
+}

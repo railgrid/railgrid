@@ -15,6 +15,7 @@ import { pathFor } from '../routes'
 import { activateAgentWorkbenchTab, enrichWorkbenchForProject } from '../agent-workbench'
 import { resetNotificationAudioContextForTest } from '../threadNotifications'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
+import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
 import ThreadsWorkspace from './ThreadsWorkspace.vue'
 import workspaceSource from './ThreadsWorkspace.vue?raw'
 import railItemSource from '../components/ThreadRailItem.vue?raw'
@@ -91,7 +92,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport', 'mobileViewport',
     'emit', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
-    'draftKey', 'readChatDraft', 'writeChatDraft',
+    'draftKey', 'readChatDraft', 'writeChatDraft', 'agentReadiness', 'pickHealthyFallbackAgent',
     `${compiled}
     return {
       agentFilter, filterMenuOpen, filterBtnRef, chooseAgentFilter,
@@ -103,11 +104,11 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport, ref(false),
     emit, () => '', () => [], (list: string[]) => list, entryTitle, takePendingProjectHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
-    draftKey, readChatDraft, writeChatDraft,
+    draftKey, readChatDraft, writeChatDraft, agentReadiness, pickHealthyFallbackAgent,
   )
   state.chatRef.value = chatRefValue
 
-  return { props, composeAgent, emit, chatRefValue, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, ...state }
+  return { props, agentsList, composeAgent, emit, chatRefValue, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, ...state }
 }
 
 describe('ThreadsWorkspace agent filter and composer state', () => {
@@ -179,6 +180,166 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     s.props.threadId = undefined
     await Promise.resolve()
     expect(s.agentFilter.value).toBe('')
+  })
+
+  it('annotates readiness in composerAgentChoices and falls back cleanly on initial load and + New thread', async () => {
+    const readyConditions = [
+      { type: 'Ready', status: 'True', observedGeneration: 1 },
+      { type: 'PermissionsReady', status: 'True', observedGeneration: 1 },
+    ]
+    const waitingAgent = {
+      metadata: { name: 'waiting-bot', generation: 1 },
+      spec: { displayName: 'Waiting Bot', runtime: { type: 'Harness', harness: { harness: 'antigravity' } } },
+      status: { conditions: [] },
+    }
+    const blockedAgent = {
+      metadata: { name: 'blocked-bot', generation: 1 },
+      spec: { displayName: 'Blocked Bot', runtime: { type: 'Model', model: { modelRef: { name: 'missing-model' } } } },
+      status: {
+        conditions: [
+          { type: 'IdentityReady', status: 'True', observedGeneration: 1 },
+          { type: 'PermissionsReady', status: 'True', observedGeneration: 1 },
+          { type: 'ModelUsable', status: 'False', reason: 'NotFound', message: 'Model missing', observedGeneration: 1 },
+          { type: 'Ready', status: 'False', reason: 'NotReady', observedGeneration: 1 },
+        ],
+      },
+    }
+    const healthyAgent = {
+      metadata: { name: 'healthy-bot', generation: 1 },
+      spec: { displayName: 'Healthy Bot', runtime: { type: 'Model', model: { modelRef: { name: 'gpt' } } } },
+      status: { conditions: readyConditions },
+    }
+
+    const storage = new Map<string, string>()
+    const originalStorage = globalThis.localStorage
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => { storage.set(k, v) },
+        removeItem: (k: string) => { storage.delete(k) },
+        clear: () => { storage.clear() },
+      },
+    })
+
+    const makeSetup = (agents: unknown[], propsOverride: Record<string, unknown> = {}) => {
+      const scope = effectScope()
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => (agents as Array<{ metadata: { name: string } }>).find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-fallback',
+        ctx: { cluster: 'c-fallback', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async () => ({ items: [] })),
+      }
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const state = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: undefined, threadId: undefined, ...propsOverride },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        composeAgent: { value: string }
+        composerAgentChoices: { value: Array<{ name: string; ready?: boolean; statusLabel?: string; statusMessage?: string }> }
+      }
+      return { scope, state }
+    }
+
+    try {
+      const lastKey = 'railgrid:agents:threads:last-agent:c-fallback'
+
+      // 1. composerAgentChoices annotates waiting/blocked agents while leaving ready agents clean.
+      //    Initial load with unready saved agent falls back to healthy-bot.
+      storage.set(lastKey, 'waiting-bot')
+      const m1 = makeSetup([waitingAgent, blockedAgent, healthyAgent])
+      try {
+        expect(m1.state.composeAgent.value).toBe('healthy-bot')
+        const byName = new Map(m1.state.composerAgentChoices.value.map(c => [c.name, c]))
+        expect(byName.get('waiting-bot')).toMatchObject({ ready: false, statusLabel: 'Setting up', statusMessage: 'Setting up the agent’s identity…' })
+        expect(byName.get('blocked-bot')).toMatchObject({ ready: false, statusLabel: 'Not ready', statusMessage: 'Model missing' })
+        expect(byName.get('healthy-bot')?.ready).toBeUndefined()
+      } finally {
+        m1.scope.stop()
+      }
+
+      // 2. When no agent is ready, keep the saved agent.
+      storage.set(lastKey, 'blocked-bot')
+      const m2 = makeSetup([waitingAgent, blockedAgent])
+      try {
+        expect(m2.state.composeAgent.value).toBe('blocked-bot')
+      } finally {
+        m2.scope.stop()
+      }
+
+      // 3. Explicit props.agent is respected even if unready.
+      const m3 = makeSetup([waitingAgent, healthyAgent], { agent: 'waiting-bot' })
+      try {
+        expect(m3.state.composeAgent.value).toBe('waiting-bot')
+      } finally {
+        m3.scope.stop()
+      }
+
+      // 4. startNewThread and startNewProjectThread switch off an unready composeAgent when unfiltered,
+      //    do not overwrite the persisted lastUsedAgentKey, skip startNewChat on the unmounting
+      //    AgentChat instance, and honor agentFilter when set.
+      const s = setupThreadsState()
+      s.agentsList.value = [waitingAgent, healthyAgent] as unknown as typeof s.agentsList.value
+      storage.set('k:last', 'waiting-bot')
+      s.composeAgent.value = 'waiting-bot'
+      s.agentFilter.value = ''
+      s.chatRefValue.startNewChat.mockClear()
+      s.startNewThread()
+      expect(s.composeAgent.value).toBe('healthy-bot')
+      expect(storage.get('k:last')).toBe('waiting-bot')
+      expect(s.chatRefValue.startNewChat).not.toHaveBeenCalled()
+
+      // Even after an explicit user pick of an unready agent, + New thread escapes in-session
+      // without overwriting the saved last-used preference in localStorage.
+      s.selectComposeAgent('waiting-bot')
+      expect(s.composeAgent.value).toBe('waiting-bot')
+      expect(storage.get('k:last')).toBe('waiting-bot')
+      s.chatRefValue.startNewChat.mockClear()
+      s.startNewThread()
+      expect(s.composeAgent.value).toBe('healthy-bot')
+      expect(storage.get('k:last')).toBe('waiting-bot')
+      expect(s.chatRefValue.startNewChat).not.toHaveBeenCalled()
+
+      // Staying on the already-ready agent still calls startNewChat.
+      s.startNewThread()
+      expect(s.chatRefValue.startNewChat).toHaveBeenCalledTimes(1)
+
+      s.composeAgent.value = 'waiting-bot'
+      s.agentFilter.value = 'waiting-bot'
+      s.chatRefValue.startNewChat.mockClear()
+      s.startNewThread()
+      expect(s.composeAgent.value).toBe('waiting-bot')
+      expect(s.chatRefValue.startNewChat).toHaveBeenCalledTimes(1)
+
+      // startNewProjectThread shares the same fallback behavior.
+      s.composeAgent.value = 'waiting-bot'
+      s.agentFilter.value = ''
+      s.chatRefValue.startNewChat.mockClear()
+      s.startNewProjectThread('my-proj')
+      expect(s.composeAgent.value).toBe('healthy-bot')
+      expect(s.chatRefValue.startNewChat).not.toHaveBeenCalled()
+
+      s.composeAgent.value = 'waiting-bot'
+      s.agentFilter.value = 'waiting-bot'
+      s.chatRefValue.startNewChat.mockClear()
+      s.startNewProjectThread('my-proj')
+      expect(s.composeAgent.value).toBe('waiting-bot')
+      expect(s.chatRefValue.startNewChat).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: originalStorage })
+    }
   })
 
   it('routes agent config/runs/skills out of /threads with fromThread and avoids fabricating sessions on onSessionChange', () => {
@@ -456,7 +617,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const hooks = new Function(
       'computed', 'ref', 'props', 'agentsList', 'selectedEntry', 'loadingThreads',
       'userKey', 'customFolders', 'activeSessionID', 'activeProjectName',
-      'pendingProject', 'pendingFolder', 'assignSessionFolder', 'addCustomFolder',
+      'pendingProject', 'pendingFolder', 'assignSessionFolder', 'addCustomFolder', 'preferredAgentName',
       `${compiledExtra}
       return {
         defaultAgentName, resolvingThreadAgent, unresolvedThread, agentsLoadError,
@@ -467,6 +628,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       userKey, customFolders, activeSessionID, activeProjectName,
       pendingProject, pendingFolder, assignSessionFolder,
       (_c: string, _u: string, name: string) => [...customFolders.value, name],
+      preferredAgentName,
     )
 
     // 0-agent workspace shows noWorkspaceAgents with preserved Threads rail + ThreadsZeroAgentsState instead of mounting 'workspace-assistant'.

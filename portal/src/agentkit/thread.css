@@ -695,7 +695,7 @@
   box-shadow: 0 1px 3px color-mix(in srgb, var(--color-text-primary, #14152a) 6%, transparent);
 }
 
-.k-ai-thread .k-ai-composer:not([aria-disabled="true"]):focus-within {
+.k-ai-thread .k-ai-composer:not(.k-ai-composer--disabled):not([aria-disabled="true"]):focus-within {
   border-color: var(--color-accent, #6b48e8);
   box-shadow: 0 0 0 3px var(--color-accent-subtle, rgba(107, 72, 232, 0.1));
 }
