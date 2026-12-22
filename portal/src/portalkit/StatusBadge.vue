@@ -65,7 +65,7 @@ const config = computed(() => {
 const isInProgress = computed(() => {
   const status = props.status?.toLowerCase()
   return props.connected !== false && config.value.toneClass !== toneConfig.danger.toneClass &&
-    ['scheduling', 'queued', 'building', 'pending', 'provisioning', 'running', 'retrying', 'loading', 'starting'].includes(status)
+    ['scheduling', 'queued', 'building', 'pending', 'provisioning', 'running', 'retrying', 'loading', 'starting', 'deleting', 'deleting…'].includes(status)
 })
 </script>
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-import { ChevronDown, Ellipsis, EllipsisVertical, Loader2, Plus } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type Component } from 'vue'
+import { Check, ChevronDown, Ellipsis, EllipsisVertical, Loader2, Plus } from 'lucide-vue-next'
 import { useAnchoredPopover, usePopupHosting } from './useAnchoredPopover'
 
 export type ActionMenuTone = 'neutral' | 'accent' | 'warning' | 'danger'
@@ -9,6 +9,10 @@ export interface ActionMenuItem {
   id: string
   label: string
   description?: string
+  icon?: Component
+  shortcut?: string
+  section?: string
+  checked?: boolean
   separatorBefore?: boolean
   tone?: ActionMenuTone
   disabled?: boolean
@@ -66,7 +70,7 @@ const {
   panelStyle,
   close: closePopover,
   updatePosition,
-} = useAnchoredPopover({ width: props.primaryMenu ? 288 : 180, gap: 5, align: 'end' })
+} = useAnchoredPopover({ width: props.primaryMenu ? 288 : 216, gap: 5, align: 'end' })
 const { host: popupHost, modalPopover, reset: resetPopupHost, promote: promotePopup } = usePopupHosting(trigger)
 const activeIndex = ref(-1)
 
@@ -90,7 +94,7 @@ function lastSelectableIndex(): number {
 }
 
 function menuItems(): HTMLButtonElement[] {
-  return panelRef.value ? [...panelRef.value.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')] : []
+  return panelRef.value ? [...panelRef.value.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]')] : []
 }
 
 function focusItem(index: number): void {
@@ -342,7 +346,7 @@ onBeforeUnmount(() => {
       @click="toggleMenu"
       @keydown="handleTriggerKeydown"
     >
-      <Loader2 v-if="busy" class="k-action-menu__busy" :size="16" :stroke-width="1.75" aria-hidden="true" />
+      <Loader2 v-if="busy" class="k-action-menu__busy k-spin" :size="16" :stroke-width="1.75" aria-hidden="true" />
       <ChevronDown v-else-if="primaryLabel" :size="16" aria-hidden="true" />
       <Plus v-else-if="primaryMenu" :size="16" aria-hidden="true" />
       <EllipsisVertical v-else-if="orientation === 'vertical'" :size="16" fill="currentColor" :stroke-width="0.75" aria-hidden="true" />
@@ -371,11 +375,13 @@ onBeforeUnmount(() => {
       >
         <template v-for="(item, index) in items" :key="item.id">
           <div v-if="item.separatorBefore || startsDangerGroup(index)" class="k-menu-sep" role="separator" aria-hidden="true" />
+          <div v-if="item.section" class="k-action-menu__section" role="presentation">{{ item.section }}</div>
           <button
             type="button"
             class="k-menu-item k-action-menu__item"
-            :class="item.tone ? `k-menu-item--${item.tone}` : undefined"
-            role="menuitem"
+            :class="[item.tone ? `k-menu-item--${item.tone}` : undefined, { 'k-action-menu__item--described': !!item.description }]"
+            :role="typeof item.checked === 'boolean' ? 'menuitemcheckbox' : 'menuitem'"
+            :aria-checked="typeof item.checked === 'boolean' ? item.checked : undefined"
             :aria-label="item.description ? item.label : undefined"
             :aria-describedby="item.description ? `${menuID}-description-${index}` : undefined"
             :disabled="item.disabled || item.busy"
@@ -385,12 +391,15 @@ onBeforeUnmount(() => {
             @focus="activeIndex = index"
             @click="select(item.id)"
           >
-            <Loader2 v-if="item.busy" class="k-action-menu__busy" :size="14" :stroke-width="1.75" aria-hidden="true" />
+            <Loader2 v-if="item.busy" class="k-action-menu__busy k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
+            <component v-else-if="item.icon" :is="item.icon" class="k-action-menu__icon" :size="14" :stroke-width="1.75" aria-hidden="true" />
             <span v-if="item.description" class="k-action-menu__copy">
               <span class="k-action-menu__label">{{ item.label }}</span>
               <span :id="`${menuID}-description-${index}`" class="k-action-menu__description">{{ item.description }}</span>
             </span>
-            <span v-else>{{ item.label }}</span>
+            <span v-else class="k-action-menu__text">{{ item.label }}</span>
+            <kbd v-if="item.shortcut && !item.busy" class="k-action-menu__shortcut" aria-hidden="true">{{ item.shortcut }}</kbd>
+            <Check v-if="item.checked === true" class="k-action-menu__check" :size="14" :stroke-width="1.75" aria-hidden="true" />
           </button>
         </template>
       </div>

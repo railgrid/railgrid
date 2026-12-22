@@ -8,7 +8,7 @@ import ModalDialog from '@portal/portalkit/ModalDialog.vue'
 import { containModalTab } from '@portal/portalkit/modal-focus'
 
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { CalendarClock, Loader2, Plus, X } from 'lucide-vue-next'
+import { CalendarClock, ChevronRight, Loader2, Plus, X } from 'lucide-vue-next'
 import type { ApiClient } from '../api'
 import { mutate } from '../mutate'
 import { pathFor, type Route } from '../routes'
@@ -144,6 +144,7 @@ const deleteFeedback = useTableDeletionFeedback(() => props.store)
 const editing = ref<string | null>(null)
 const draft = reactive<Draft>({ ...EMPTY })
 const scheduleHydrationKey = ref(0)
+const scheduleValidationNonce = ref(0)
 const scheduleFormID = domID('automation-schedule-form')
 const nameError = ref('')
 const timeZoneError = ref('')
@@ -262,6 +263,37 @@ const GITHUB_EVENTS: readonly { name: string; label: string; hint: string }[] = 
   { name: 'check_suite', label: 'Check suites', hint: 'CI checks complete' },
   { name: 'discussion', label: 'Discussions', hint: 'created, answered, …' },
 ]
+const PRIMARY_GITHUB_EVENT_NAMES = new Set(['pull_request', 'push', 'issues', 'issue_comment', 'workflow_run'])
+const showMoreGithubEvents = ref(false)
+const advancedFiltersOpen = ref(false)
+const eventChipGroupRef = ref<HTMLElement | null>(null)
+const visibleGithubEvents = computed(() => showMoreGithubEvents.value
+  ? GITHUB_EVENTS
+  : GITHUB_EVENTS.filter(event => PRIMARY_GITHUB_EVENT_NAMES.has(event.name) || draft.ghEvents.includes(event.name)))
+const hiddenGithubEventCount = computed(() => GITHUB_EVENTS.length - visibleGithubEvents.value.length)
+const hasAdvancedTriggerFilters = computed(() => Boolean(
+  draft.ghOtherEvents.trim() || draft.ghActions.trim() || draft.ghRepos.trim() || draft.filter.trim(),
+))
+watch([hasAdvancedTriggerFilters, () => Boolean(filterError.value)], ([hasFilters, hasErr]) => {
+  if (hasFilters || hasErr) advancedFiltersOpen.value = true
+}, { immediate: true })
+function toggleMoreGithubEvents(): void {
+  const collapsing = showMoreGithubEvents.value
+  showMoreGithubEvents.value = !collapsing
+  if (collapsing) {
+    void nextTick(() => {
+      if (hiddenGithubEventCount.value === 0) {
+        eventChipGroupRef.value?.querySelector<HTMLButtonElement>('.agents-chip-toggle')?.focus()
+      }
+    })
+  }
+}
+function toggleGithubEvent(name: string): void {
+  if (formBusy.value) return
+  if (draft.ghEvents.includes(name)) draft.ghEvents = draft.ghEvents.filter(item => item !== name)
+  else draft.ghEvents = [...draft.ghEvents, name]
+}
+
 // A fresh GitHub trigger listens to pull requests: the review-on-PR agent is
 // the case the flavour exists for, and an empty selection would fire on
 // everything the webhook sends.
@@ -455,7 +487,9 @@ function selectWorkbenchAction(row: Automation, action: string): void {
 }
 
 function rowActions(row: Automation): ActionMenuItem[] {
-  const items = workbenchActions(row)
+  const items = workbenchActions(row).filter(item =>
+    props.workbench || Boolean(automationStatus(row)?.disabledReason) || item.id !== 'toggle',
+  )
   items.splice(items.length - 1, 0, { id: 'run', label: 'Run now', disabled: !!runBlockedReason.value, ...(runBlockedReason.value ? { description: runBlockedReason.value } : {}) })
   return items
 }
@@ -507,6 +541,8 @@ function resetDraft(values?: Draft): void {
   } else {
     Object.assign(draft, EMPTY, { ghEvents: [...EMPTY.ghEvents] })
   }
+  showMoreGithubEvents.value = false
+  advancedFiltersOpen.value = hasAdvancedTriggerFilters.value || Boolean(filterError.value)
   if (props.kind === 'schedule') scheduleHydrationKey.value++
 }
 
@@ -530,6 +566,12 @@ function hydrateEdit(row: Automation): void {
   const hydratedZone = props.kind === 'schedule'
     ? (spec.timeZone || (spec.type === 'wakeup' && spec.runAt && !spec.runAt.trim().endsWith('Z') ? detectLocalTimeZone() : 'UTC'))
     : (spec.timeZone || '')
+  nameError.value = ''
+  timeZoneError.value = ''
+  runAtError.value = ''
+  cronError.value = ''
+  filterError.value = ''
+  webhookError.value = ''
   resetDraft({
     name: row.metadata.name,
     type: spec.type || 'cron',
@@ -542,12 +584,6 @@ function hydrateEdit(row: Automation): void {
     channelRef: spec.channelRef || '',
     suspend: !!spec.suspend,
   })
-  nameError.value = ''
-  timeZoneError.value = ''
-  runAtError.value = ''
-  cronError.value = ''
-  filterError.value = ''
-  webhookError.value = ''
 }
 
 function returnToAutomation(): void {
@@ -661,11 +697,15 @@ async function save(): Promise<void> {
     const zone = draft.timeZone.trim()
     if (zone && zone !== 'UTC' && !knownTimeZone(zone)) {
       timeZoneError.value = `Unrecognized IANA time zone “${zone}”. Pick one from the list or use UTC.`
+      scheduleValidationNonce.value += 1
+      await nextTick()
       focusInvalidField()
       return
     }
     if (draft.type === 'wakeup' && zone && zone !== 'UTC' && !isIntlTimeZone(zone)) {
       timeZoneError.value = 'Choose a specific IANA time zone or UTC for a one-time schedule.'
+      scheduleValidationNonce.value += 1
+      await nextTick()
       focusInvalidField()
       return
     }
@@ -838,7 +878,6 @@ watch([() => props.createRoute, () => props.editName, () => revision.value], () 
 	}
 	if (props.createRoute) {
 		if (editing.value !== '') {
-			resetDraft()
 			nameError.value = ''
 			timeZoneError.value = ''
 			runAtError.value = ''
@@ -846,6 +885,7 @@ watch([() => props.createRoute, () => props.editName, () => revision.value], () 
 			filterError.value = ''
 			webhookError.value = ''
 			formError.value = ''
+			resetDraft()
 			editing.value = ''
 			// A workspace with exactly one webhook has only one answer; pick it
 			// so the common case is one less step.
@@ -936,7 +976,20 @@ const cap = (value: string): string => value.charAt(0).toUpperCase() + value.sli
           <span v-else class="mono">{{ row.when }}</span>
         </template>
         <template #status="{ row }">
-          <span class="muted">
+          <span class="agents-automation-status-cell muted">
+            <button
+              v-if="!workbench && !isDeleting(row.resource as Automation) && !automationStatus(row.resource as Automation)?.disabledReason"
+              type="button"
+              class="k-toggle"
+              role="switch"
+              :aria-checked="!automationSpec(row.resource as Automation).suspend"
+              :aria-label="`${automationSpec(row.resource as Automation).suspend ? 'Resume' : 'Pause'} ${meta.one} ${row.name}`"
+              :aria-busy="actionBusy === `toggle:${row.name}` || undefined"
+              :disabled="Boolean(actionBusy)"
+              @click="toggleSuspend(row.resource as Automation)"
+            >
+              <span class="k-toggle__knob" />
+            </button>
             <StatusBadge v-if="isDeleting(row.resource as Automation)" status="Deleting" tone="warning" />
             <template v-else-if="automationStatus(row.resource as Automation)?.disabledReason"><StatusBadge class="agents-badge" status="Disabled" tone="warning" /> <ResourceTableExpandButton :data-automation-status-owner="statusOwner" :expanded="expandedStatus === row.name" :label="`Show status details for ${row.name}`" :expanded-label="`Hide status details for ${row.name}`" :controls="statusDetailsID(String(row.name))" @click="expandedStatus = expandedStatus === row.name ? null : String(row.name)" /></template>
             <template v-else-if="invalidCondition(row.resource as Automation)"><StatusBadge class="agents-badge" status="Invalid" tone="warning" /> <ResourceTableExpandButton :data-automation-status-owner="statusOwner" :expanded="expandedStatus === row.name" :label="`Show status details for ${row.name}`" :expanded-label="`Hide status details for ${row.name}`" :controls="statusDetailsID(String(row.name))" @click="expandedStatus = expandedStatus === row.name ? null : String(row.name)" /></template>
@@ -1030,6 +1083,7 @@ const cap = (value: string): string => value.charAt(0).toUpperCase() + value.sli
         :time-zone-error="timeZoneError"
         :run-at-error="runAtError"
         :cron-error="cronError"
+        :validation-nonce="scheduleValidationNonce"
         :dom-prefix="domID('automation-schedule-modal')"
         @clear-error="clearScheduleFieldError"
       />
@@ -1126,6 +1180,7 @@ const cap = (value: string): string => value.charAt(0).toUpperCase() + value.sli
           :time-zone-error="timeZoneError"
           :run-at-error="runAtError"
           :cron-error="cronError"
+          :validation-nonce="scheduleValidationNonce"
           :dom-prefix="domID('automation-schedule-page')"
           @clear-error="clearScheduleFieldError"
         />
@@ -1168,20 +1223,64 @@ const cap = (value: string): string => value.charAt(0).toUpperCase() + value.sli
         <template v-if="draft.github">
           <fieldset class="agents-fieldset" :aria-describedby="`automation-${kind}-events-hint`">
             <legend class="agents-fieldset-legend">Events</legend>
-            <div class="agents-checkgrid">
-              <label v-for="event in GITHUB_EVENTS" :key="event.name" class="agents-check k-checkbox-hit"><input class="k-checkbox" v-model="draft.ghEvents" type="checkbox" name="ghEvents" :value="event.name" :disabled="formBusy" /><span class="agents-check-copy"><span>{{ event.label }}</span><span class="agents-hint">{{ event.hint }}</span></span></label>
+            <div ref="eventChipGroupRef" class="agents-chip-group">
+              <button
+                v-for="event in visibleGithubEvents"
+                :key="event.name"
+                type="button"
+                class="agents-chip-toggle"
+                :class="{ 'is-active': draft.ghEvents.includes(event.name) }"
+                :aria-pressed="draft.ghEvents.includes(event.name)"
+                :title="event.hint"
+                :disabled="formBusy"
+                @click="toggleGithubEvent(event.name)"
+              >{{ event.label }}</button>
+              <button
+                v-if="hiddenGithubEventCount > 0 || showMoreGithubEvents"
+                type="button"
+                class="k-btn k-btn--text k-btn--sm"
+                :disabled="formBusy"
+                :aria-expanded="showMoreGithubEvents"
+                @click="toggleMoreGithubEvents"
+              >{{ showMoreGithubEvents ? 'Fewer events' : `+${hiddenGithubEventCount} more events` }}</button>
             </div>
-            <span :id="`automation-${kind}-events-hint`" class="agents-hint">The event names this trigger fires on. Nothing selected fires on every event the webhook sends.</span>
+            <span :id="`automation-${kind}-events-hint`" class="agents-hint">Nothing selected fires on every event the webhook sends.</span>
           </fieldset>
-          <div class="agents-grid2">
-            <label>Other events<input v-model="draft.ghOtherEvents" class="k-input mono" name="ghOtherEvents" aria-label="Other events" placeholder="deployment_status, create" :aria-describedby="`automation-${kind}-other-events-hint`" :disabled="formBusy" /><span :id="`automation-${kind}-other-events-hint`" class="agents-hint">Comma-separated event names not listed above.</span></label>
-            <label>Actions<input v-model="draft.ghActions" class="k-input mono" name="ghActions" aria-label="Actions" placeholder="opened, synchronize, reopened" :aria-describedby="`automation-${kind}-actions-hint`" :disabled="formBusy" /><span :id="`automation-${kind}-actions-hint`" class="agents-hint">Comma-separated payload actions. Empty fires on every action.</span></label>
-          </div>
-          <label>Repositories<input v-model="draft.ghRepos" class="k-input mono" name="ghRepos" aria-label="Repositories" placeholder="octo-org/api, octo-org/web" :aria-describedby="`automation-${kind}-repos-hint`" :disabled="formBusy" /><span :id="`automation-${kind}-repos-hint`" class="agents-hint">Comma-separated owner/repo. Empty accepts every repository that delivers here — the usual choice for an organization webhook.</span></label>
-          <label>More filters<textarea v-model="draft.filter" class="k-input mono" name="filter" :aria-label="draft.github ? 'More filters' : 'Filter'" rows="2" :aria-describedby="filterError ? `automation-${kind}-filter-error` : `automation-${kind}-filter-hint`" :aria-invalid="filterError ? 'true' : undefined" placeholder="match=needs-review" :disabled="formBusy" @input="filterError = ''"></textarea><span v-if="filterError" :id="`automation-${kind}-filter-error`" class="agents-fielderr" role="alert">{{ filterError }}</span><span v-else :id="`automation-${kind}-filter-hint`" class="agents-hint">Optional, one key=value per line: match is a substring of the payload, header.&lt;name&gt; matches a request header.</span></label>
+          <details
+            class="agents-inline-disclosure"
+            :open="advancedFiltersOpen"
+            @toggle="advancedFiltersOpen = ($event.target as HTMLDetailsElement).open"
+          >
+            <summary class="agents-inline-disclosure__summary">
+              <span class="agents-inline-disclosure__title">
+                <ChevronRight :size="14" :stroke-width="2" class="agents-inline-disclosure__chevron" aria-hidden="true" />
+                Advanced filters
+              </span>
+              <span class="agents-inline-disclosure__meta">{{ hasAdvancedTriggerFilters ? 'Active' : 'All actions & repos' }}</span>
+            </summary>
+            <div class="agents-inline-disclosure__body">
+              <div class="agents-grid2">
+                <label>Other events<input v-model="draft.ghOtherEvents" class="k-input mono" name="ghOtherEvents" aria-label="Other events" placeholder="deployment_status, create" :aria-describedby="`automation-${kind}-other-events-hint`" :disabled="formBusy" /><span :id="`automation-${kind}-other-events-hint`" class="agents-hint">Comma-separated event names not listed above.</span></label>
+                <label>Actions<input v-model="draft.ghActions" class="k-input mono" name="ghActions" aria-label="Actions" placeholder="opened, synchronize, reopened" :aria-describedby="`automation-${kind}-actions-hint`" :disabled="formBusy" /><span :id="`automation-${kind}-actions-hint`" class="agents-hint">Comma-separated payload actions. Empty fires on every action.</span></label>
+              </div>
+              <label>Repositories<input v-model="draft.ghRepos" class="k-input mono" name="ghRepos" aria-label="Repositories" placeholder="octo-org/api, octo-org/web" :aria-describedby="`automation-${kind}-repos-hint`" :disabled="formBusy" /><span :id="`automation-${kind}-repos-hint`" class="agents-hint">Comma-separated owner/repo. Empty accepts every repository.</span></label>
+              <label>More filters<textarea v-model="draft.filter" class="k-input mono" name="filter" :aria-label="draft.github ? 'More filters' : 'Filter'" rows="2" :aria-describedby="filterError ? `automation-${kind}-filter-error` : `automation-${kind}-filter-hint`" :aria-invalid="filterError ? 'true' : undefined" placeholder="match=needs-review" :disabled="formBusy" @input="filterError = ''"></textarea><span v-if="filterError" :id="`automation-${kind}-filter-error`" class="agents-fielderr" role="alert">{{ filterError }}</span><span v-else :id="`automation-${kind}-filter-hint`" class="agents-hint">Optional, one key=value per line: match is a substring of the payload, header.&lt;name&gt; matches a request header.</span></label>
+            </div>
+          </details>
         </template>
         <label v-else>Filter<textarea v-model="draft.filter" class="k-input mono" name="filter" :aria-label="draft.github ? 'More filters' : 'Filter'" rows="2" :aria-describedby="filterError ? `automation-${kind}-filter-error` : `automation-${kind}-filter-hint`" :aria-invalid="filterError ? 'true' : undefined" placeholder="eventType=deployment.created" :disabled="formBusy" @input="filterError = ''"></textarea><span v-if="filterError" :id="`automation-${kind}-filter-error`" class="agents-fielderr" role="alert">{{ filterError }}</span><span v-else :id="`automation-${kind}-filter-hint`" class="agents-hint">One key=value per line. eventType matches the X-Event-Type header or the body’s type/action, action matches the body’s action, match is a substring of the payload, header.&lt;name&gt; matches a request header. eventType and action take a comma-separated list. Empty fires on every delivery.</span></label>
-        <TriggerFilterTester v-if="editing && currentEdit" :api="api" :store="store" :trigger="currentEdit as Trigger" :filter="liveFilter.filter" :filter-error="liveFilter.error || filterError" :draft-webhook="draft.webhookRef" @navigate="emit('navigate', $event)" />
+        <details v-if="editing && currentEdit" class="agents-inline-disclosure">
+          <summary class="agents-inline-disclosure__summary">
+            <span class="agents-inline-disclosure__title">
+              <ChevronRight :size="14" :stroke-width="2" class="agents-inline-disclosure__chevron" aria-hidden="true" />
+              Test filter against recent deliveries
+            </span>
+            <span class="agents-inline-disclosure__meta">Dry run</span>
+          </summary>
+          <div class="agents-inline-disclosure__body">
+            <TriggerFilterTester :api="api" :store="store" :trigger="currentEdit as Trigger" :filter="liveFilter.filter" :filter-error="liveFilter.error || filterError" :draft-webhook="draft.webhookRef" @navigate="emit('navigate', $event)" />
+          </div>
+        </details>
         <label>Task on fire<textarea v-model="draft.task" class="k-input" name="task" rows="3" :placeholder="meta.taskPlaceholder" :disabled="formBusy"></textarea></label>
         <label><span :id="`automation-${kind}-channel-label`">Channel</span><FormSelect v-model="draft.channelRef" :options="channelOptions" :disabled="formBusy" :labelledby="`automation-${kind}-channel-label`" :describedby="`automation-${kind}-channel-hint`" /><span :id="`automation-${kind}-channel-hint`" class="agents-hint">Where output is delivered</span></label>
         <label class="agents-check k-checkbox-hit"><input class="k-checkbox" v-model="draft.suspend" type="checkbox" name="suspend" :disabled="formBusy" /> Paused</label>

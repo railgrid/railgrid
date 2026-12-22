@@ -37,6 +37,8 @@ const props = withDefaults(defineProps<{
   selectedHostedProject?: string
   allowHostedProjectSwitch?: boolean
   canCreateHostedProject?: boolean
+  connectEdgeHref?: string
+  hasConnectedEdge?: boolean
   allLocalProjects?: readonly WorkspaceLocalProject[]
   canSwitchAgent?: boolean
   modelValue: EdgeWorkspaceSetting | null
@@ -49,6 +51,7 @@ const emit = defineEmits<{
   'update:modelValue': [value: EdgeWorkspaceSetting | null]
   'select-hosted-project': [projectName: string]
   'select-local-project-on-edge': [project: WorkspaceLocalProject]
+  'connect-edge': [event: MouseEvent]
 }>()
 
 ensureAgentUIStyles()
@@ -697,11 +700,14 @@ onBeforeUnmount(() => {
       :agent-name="agentName"
       :catalog="catalog ?? null"
       :can-create-hosted="canCreateHosted"
+      :connect-edge-href="connectEdgeHref"
+      :has-connected-edge="hasConnectedEdge"
       :editing-project="editingProject"
       @close="modalOpen = false; editingProject = null"
       @created="onCreated"
       @created-hosted="onCreatedHosted"
       @removed="onRemoved"
+      @connect-edge="emit('connect-edge', $event)"
     />
   </div>
 </template>

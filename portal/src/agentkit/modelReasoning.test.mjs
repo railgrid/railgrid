@@ -114,8 +114,8 @@ test('AIAgentModelMenu and brand icon provide unified agent, model, and hover th
   assert.match(menuSource, /v-if="showAgentsSection \|\| showModelsSection"/)
   assert.match(menuSource, /v-if="showAgentsSection \|\| showModelsSection \|\| hasUsage"/)
   assert.equal((menuSource.match(/:disabled="disabled \|\| modelsDisabled"/g) ?? []).length, 6)
-  assert.match(cssSource, /--railgrid-agent-ui-version:\s*89;/)
-  assert.match(stylesSource, /AGENT_UI_VERSION = 89/)
+  assert.match(cssSource, /--railgrid-agent-ui-version:\s*90;/)
+  assert.match(stylesSource, /AGENT_UI_VERSION = 90/)
 
   const composerSource = await readFile(path.join(here, 'AIComposer.vue'), 'utf8')
   assert.match(composerSource, /k-ai-composer--disabled/)

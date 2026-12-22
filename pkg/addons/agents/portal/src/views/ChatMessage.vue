@@ -41,7 +41,7 @@ import { runFailurePresentation, sanitizeTechnicalDiagnostic, type FailureRecove
 import { questionPresentation, skippedQuestionResponse } from '../question-presentation'
 import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
-import { attachCodeCopy, renderAssistantReply } from '../vue/chat'
+import { attachCodeCopy, attachMarkdownImages, renderAssistantReply } from '../vue/chat'
 import { sanitizedMarkdown } from '@portal/agentkit/markdown'
 import AIResourceReferences from '@portal/agentkit/AIResourceReferences.vue'
 import { stripResourceCitations, type CitedResource, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
@@ -708,7 +708,10 @@ function activityPanelID(message: ChatMessage, blockID: string): string {
 
 function wireCopyActions(): void {
   void nextTick(() => {
-    if (mounted && root.value) attachCodeCopy(root.value)
+    if (mounted && root.value) {
+      attachCodeCopy(root.value)
+      attachMarkdownImages(root.value)
+    }
   })
 }
 

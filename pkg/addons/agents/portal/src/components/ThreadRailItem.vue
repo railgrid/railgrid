@@ -15,7 +15,6 @@ const props = withDefaults(defineProps<{
   menuOpen: boolean
   renaming: boolean
   busy: boolean
-  agentToneClass: string
   providerBrand: ProviderBrand | null
   relativeTime: string
   title: string
@@ -29,7 +28,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   subtitleMode: 'agent',
   subtitleLabel: '',
-  showProviderIcon: true,
+  showProviderIcon: false,
   showTimestamp: true,
   draggable: false,
   dragging: false,
@@ -178,7 +177,7 @@ function onDragStart(event: DragEvent): void {
       'is-running': running,
       'is-menu-open': menuOpen,
       'is-renaming': renaming,
-      'is-unread': unread && !active,
+      'is-unread': unread && !active && !running,
       'is-compact': !showMetaRow,
       'is-dragging': dragging,
       'is-drop-before': dropPlacement === 'before',
@@ -217,11 +216,20 @@ function onDragStart(event: DragEvent): void {
         @click="onSelectClick"
       >
         <span class="agents-threads-item__row">
-          <span
-            v-if="unread && !active && !running"
-            class="agents-threads-item__unread"
-            aria-label="Unread thread"
-          />
+          <span class="agents-threads-item__status-slot" :aria-hidden="!running && (!unread || active) ? 'true' : undefined">
+            <Loader2
+              v-if="running"
+              class="k-ai-conversation-rail__item-spinner agents-threads-item__status"
+              :stroke-width="2"
+              aria-label="Running"
+            />
+            <span
+              v-else-if="unread && !active"
+              class="agents-threads-item__unread"
+              role="img"
+              aria-label="Unread thread"
+            />
+          </span>
           <Pin
             v-if="pinned"
             :size="11"
@@ -245,19 +253,12 @@ function onDragStart(event: DragEvent): void {
             :size="13"
             class="agents-threads-item__provider agents-threads-item__provider--inline"
           />
-          <Loader2
-            v-if="running"
-            class="k-ai-conversation-rail__item-spinner agents-threads-item__status"
-            :stroke-width="1.75"
-            aria-label="Running"
-          />
-          <span v-else-if="showTimestamp && relativeTime" class="agents-threads-item__time">
+          <span v-if="showTimestamp && relativeTime" class="agents-threads-item__time">
             {{ relativeTime }}
           </span>
         </span>
         <span v-if="showMetaRow" class="agents-threads-item__meta">
           <span v-if="subtitleMode === 'agent'" class="agents-threads-item__agent">
-            <span class="agents-threads-item__dot" :class="agentToneClass" aria-hidden="true" />
             <span class="agents-threads-item__agent-name">{{ entry.agentDisplayName }}</span>
           </span>
           <span v-else-if="subtitleMode === 'project'" class="agents-threads-item__project-sub">

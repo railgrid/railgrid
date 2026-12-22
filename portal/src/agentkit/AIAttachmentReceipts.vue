@@ -3,7 +3,7 @@
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { File as FileIcon, FileText, Image, Loader2 } from 'lucide-vue-next'
+import { File as FileIcon, FileText, Image, Loader2, Maximize2 } from 'lucide-vue-next'
 import type { AgentKitAttachmentReceipt } from './composer'
 import { assistantAttachmentContentTypeKind, assistantAttachmentMetaLabel, assistantAttachmentSizeLabel } from './composerAttachments'
 
@@ -74,6 +74,12 @@ function retryPreview(receipt: AgentKitAttachmentReceipt) {
   void load(receipt)
 }
 
+function markPreviewError(receipt: AgentKitAttachmentReceipt) {
+  const existing = previews.value[receipt.id]
+  if (existing?.url) URL.revokeObjectURL(existing.url)
+  set(receipt.id, { status: 'error', digest: receipt.sha256, error: 'Preview unavailable' })
+}
+
 watch(signature, sync, { immediate: true })
 onBeforeUnmount(() => {
   for (const id of new Set([...controllers.keys(), ...Object.keys(previews.value)])) release(id)
@@ -86,12 +92,35 @@ onBeforeUnmount(() => {
       <div
         v-if="isImageReceipt(attachment)"
         class="k-ai-attachment-receipt"
-        :title="`${attachment.filename} · ${attachment.contentType} · ${assistantAttachmentSizeLabel(attachment.sizeBytes)}`"
+        :class="{ 'k-ai-attachment-receipt--interactive': previews[attachment.id]?.status === 'ready' && previews[attachment.id]?.url }"
+        :data-k-gallery-ready="previews[attachment.id]?.status === 'ready' && previews[attachment.id]?.url ? 'true' : undefined"
+        :title="previews[attachment.id]?.status === 'ready' && previews[attachment.id]?.url
+          ? `${attachment.filename} · ${attachment.contentType} · ${assistantAttachmentSizeLabel(attachment.sizeBytes)} · Double-click to view`
+          : `${attachment.filename} · ${attachment.contentType} · ${assistantAttachmentSizeLabel(attachment.sizeBytes)}`"
         :aria-label="`${attachment.filename} image attachment`"
         role="group"
         :aria-busy="previews[attachment.id]?.status === 'loading'"
       >
-        <img v-if="previews[attachment.id]?.status === 'ready' && previews[attachment.id]?.url" :src="previews[attachment.id]?.url" :alt="attachment.filename" class="k-ai-attachment-receipt__image" />
+        <template v-if="previews[attachment.id]?.status === 'ready' && previews[attachment.id]?.url">
+          <img
+            :src="previews[attachment.id]?.url"
+            :alt="attachment.filename"
+            class="k-ai-attachment-receipt__image"
+            data-k-gallery-image="user"
+            :data-k-gallery-id="attachment.id"
+            :data-k-gallery-filename="attachment.filename"
+            :data-k-gallery-meta="assistantAttachmentMetaLabel(attachment.filename, attachment.contentType, attachment.sizeBytes)"
+            @error="markPreviewError(attachment)"
+          />
+          <button
+            type="button"
+            class="k-ai-image-expand"
+            :aria-label="`Open ${attachment.filename} in image viewer`"
+            title="Expand image"
+          >
+            <Maximize2 :size="13" :stroke-width="2" aria-hidden="true" />
+          </button>
+        </template>
         <div v-else-if="previews[attachment.id]?.status === 'loading'" class="k-ai-attachment-receipt__loading" role="status">
           <Loader2 class="k-ai-attachment-receipt__spinner k-ai-spin" :stroke-width="1.75" aria-hidden="true" />
           <span class="k-ai-sr-only">Loading {{ attachment.filename }}</span>

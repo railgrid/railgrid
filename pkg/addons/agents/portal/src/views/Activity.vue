@@ -15,6 +15,8 @@ import ResourcePage from '@portal/portalkit/ResourcePage.vue'
 import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
+import FormSelect from '@portal/portalkit/FormSelect.vue'
+import { useAnchoredPopover, usePopupHosting } from '@portal/portalkit/useAnchoredPopover'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
 import type { ResourceRefreshMode } from '@portal/portalkit/page-state'
 import type { TableFilterDefinition, TableFilterState } from '@portal/portalkit/table'
@@ -84,11 +86,11 @@ const LIVE_POLL_MS = 5_000
 const IDLE_POLL_MS = 30_000
 let pollTimer = 0
 let stopRunsWatch: (() => void) | null = null
-let runsWatchFailing = false
+const runsWatchFailing = ref(false)
 
 function followRuns(): void {
   stopRunsWatch?.()
-  runsWatchFailing = false
+  runsWatchFailing.value = false
   const api = props.api
   stopRunsWatch = watchChanges(api.ctx.fetch, [{
     cluster: api.ctx.cluster,
@@ -96,7 +98,7 @@ function followRuns(): void {
     ...(props.agent ? { labelSelector: `${RUN_AGENT_LABEL}=${props.agent}` } : {}),
   }], () => void reload('background'), {
     onError: failing => {
-      runsWatchFailing = failing
+      runsWatchFailing.value = failing
       if (failing) schedulePoll()
       else void reload('background')
     },
@@ -197,25 +199,122 @@ const classOptions = [
 ]
 const phaseOptions = PHASES.map(phase => ({ value: phase, label: phaseMeta(phase).label }))
 const triggerOptions = computed(() => [...new Set(runs.value.map(run => run.trigger).filter(Boolean))].sort().map(value => ({ value, label: value })))
-const filters = computed<TableFilterDefinition[]>(() => [
-  ...(!props.agent ? [{
-    key: 'agent',
-    label: 'Agent',
-    allLabel: 'All agents',
-    options: agentOptions.value,
-    control: 'combobox' as const,
-    searchPlaceholder: 'Find agent…',
-  }] : []),
-  { key: 'trigger', label: 'Trigger', allLabel: 'All triggers', options: triggerOptions.value },
-  { key: 'class', label: 'Class', allLabel: 'All classes', options: classOptions },
-  { key: 'phase', label: 'Phase', allLabel: 'All phases', options: phaseOptions },
-  {
-    key: 'range',
-    label: 'Range',
-    allLabel: 'All time',
-    options: RANGES.filter(candidate => candidate.id !== 'all').map(candidate => ({ value: candidate.id, label: candidate.label })),
-  },
+const isAgentConsole = computed(() => Boolean(props.agent) && !isWorkbench.value)
+const filters = computed<TableFilterDefinition[]>(() => {
+  if (isAgentConsole.value) {
+    return [
+      { key: 'phase', label: 'Phase', allLabel: 'All phases', options: phaseOptions },
+      { key: 'trigger', label: 'Trigger', allLabel: 'All triggers', options: triggerOptions.value },
+    ]
+  }
+  return [
+    ...(!props.agent ? [{
+      key: 'agent',
+      label: 'Agent',
+      allLabel: 'All agents',
+      options: agentOptions.value,
+      control: 'combobox' as const,
+      searchPlaceholder: 'Find agent…',
+    }] : []),
+    { key: 'trigger', label: 'Trigger', allLabel: 'All triggers', options: triggerOptions.value },
+    { key: 'class', label: 'Class', allLabel: 'All classes', options: classOptions },
+    { key: 'phase', label: 'Phase', allLabel: 'All phases', options: phaseOptions },
+    {
+      key: 'range',
+      label: 'Range',
+      allLabel: 'All time',
+      options: RANGES.filter(candidate => candidate.id !== 'all').map(candidate => ({ value: candidate.id, label: candidate.label })),
+    },
+  ]
+})
+const classFilterOptions = computed(() => [{ value: '', label: 'All classes' }, ...classOptions])
+const rangeFilterOptions = computed(() => [
+  { value: '', label: 'All time' },
+  ...RANGES.filter(candidate => candidate.id !== 'all').map(candidate => ({ value: candidate.id, label: candidate.label })),
 ])
+const moreFilterCount = computed(() => (tableFilters.value.class ? 1 : 0) + (tableFilters.value.range ? 1 : 0))
+const moreFiltersPopover = useAnchoredPopover({ width: 236, align: 'end', gap: 6 })
+const moreFiltersOpen = moreFiltersPopover.open
+const moreFiltersTrigger = moreFiltersPopover.triggerRef
+const moreFiltersPanel = moreFiltersPopover.panelRef
+const moreFiltersStyle = moreFiltersPopover.panelStyle
+const { host: moreFiltersHost, reset: resetMoreFiltersHost } = usePopupHosting(moreFiltersTrigger)
+const liveStatus = computed(() => {
+  if (error.value) return { label: 'Error', dotClass: 'agents-live-pill__dot--error' }
+  if (runsWatchFailing.value) return { label: 'Polling', dotClass: 'agents-live-pill__dot--warn' }
+  return { label: 'Live', dotClass: '' }
+})
+
+function toggleMoreFilters(): void {
+  if (moreFiltersOpen.value) {
+    moreFiltersPopover.close({ restoreFocus: true })
+    return
+  }
+  resetMoreFiltersHost()
+  moreFiltersOpen.value = true
+  void nextTick(() => {
+    if (!moreFiltersOpen.value) return
+    moreFiltersPanel.value?.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')?.focus()
+  })
+}
+
+function setMoreFilter(key: 'class' | 'range', value: string): void {
+  tableFilters.value = { ...tableFilters.value, [key]: value }
+  tablePage.value = 1
+}
+
+function clearMoreFilters(): void {
+  tableFilters.value = { ...tableFilters.value, class: '', range: '' }
+  tablePage.value = 1
+  void nextTick(() => {
+    if (!moreFiltersOpen.value) return
+    const firstControl = moreFiltersPanel.value?.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')
+    ;(firstControl ?? moreFiltersTrigger.value)?.focus()
+  })
+}
+
+function isInsideSelectPopup(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('.k-form-select__portal'))
+}
+
+function onMoreFiltersDocumentPointerDown(event: PointerEvent): void {
+  if (!moreFiltersOpen.value) return
+  const target = event.target
+  if (target instanceof Node && (moreFiltersTrigger.value?.contains(target) || moreFiltersPanel.value?.contains(target))) return
+  if (isInsideSelectPopup(target)) return
+  moreFiltersPopover.close()
+}
+
+function onMoreFiltersDocumentFocusIn(event: FocusEvent): void {
+  if (!moreFiltersOpen.value) return
+  const target = event.target
+  if (target instanceof Node && (moreFiltersTrigger.value?.contains(target) || moreFiltersPanel.value?.contains(target))) return
+  if (isInsideSelectPopup(target)) return
+  moreFiltersPopover.close()
+}
+
+function onMoreFiltersKeydown(event: KeyboardEvent): void {
+  if (!moreFiltersOpen.value || event.key !== 'Escape') return
+  if (typeof document !== 'undefined' && document.querySelector('.k-form-select__portal')) return
+  event.preventDefault()
+  event.stopPropagation()
+  moreFiltersPopover.close({ restoreFocus: true })
+}
+
+watch(isAgentConsole, active => {
+  if (!active) moreFiltersPopover.close()
+})
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onMoreFiltersDocumentPointerDown, true)
+  document.addEventListener('focusin', onMoreFiltersDocumentFocusIn, true)
+  document.addEventListener('keydown', onMoreFiltersKeydown, true)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onMoreFiltersDocumentPointerDown, true)
+  document.removeEventListener('focusin', onMoreFiltersDocumentFocusIn, true)
+  document.removeEventListener('keydown', onMoreFiltersKeydown, true)
+})
 const columns = computed(() => {
   const primary = {
     key: 'input', label: props.agent ? 'Run' : 'Run / Agent', primary: true, maxWidth: RUN_PREVIEW_MAX_WIDTH,
@@ -437,6 +536,7 @@ onMounted(() => {
   void reload('foreground')
 })
 watch(() => [props.store, props.api, props.agent] as const, () => {
+  moreFiltersPopover.close()
   requestGeneration += 1
   backgroundRefreshQueued = false
   if (pollTimer) window.clearTimeout(pollTimer)
@@ -642,7 +742,22 @@ onBeforeUnmount(() => {
       :heading-id="agent ? domID('agent-run-history-heading') : undefined"
     >
       <template v-if="agent" #actions>
+        <div v-if="isAgentConsole" class="agents-live-actions">
+          <span class="agents-live-pill" role="status" aria-live="polite">
+            <span class="agents-live-pill__dot" :class="liveStatus.dotClass" aria-hidden="true" />
+            {{ liveStatus.label }}
+          </span>
+          <button
+            class="k-btn k-btn--text agents-runs-refresh"
+            type="button"
+            aria-label="Refresh runs"
+            :disabled="refreshingRuns"
+            :aria-busy="refreshingRuns || undefined"
+            @click="reload('foreground')"
+          ><RefreshCw :size="14" :class="{ 'k-spin': refreshingRuns }" :stroke-width="1.75" aria-hidden="true" /> Refresh</button>
+        </div>
         <button
+          v-else
           class="k-btn k-btn--text agents-runs-refresh"
           type="button"
           aria-label="Refresh runs"
@@ -682,6 +797,58 @@ onBeforeUnmount(() => {
         @retry="reload('foreground')"
         @row-click="openRun"
       >
+        <template v-if="isAgentConsole" #toolbar-end>
+          <button
+            ref="moreFiltersTrigger"
+            type="button"
+            class="agents-chip-toggle"
+            :class="{ 'is-active': moreFilterCount > 0 || moreFiltersOpen }"
+            :aria-expanded="moreFiltersOpen"
+            aria-haspopup="dialog"
+            @click="toggleMoreFilters"
+          >
+            More filters
+            <span v-if="moreFilterCount > 0" class="agents-chip-toggle__count">{{ moreFilterCount }}</span>
+          </button>
+          <Teleport :to="moreFiltersHost">
+            <div
+              v-if="moreFiltersOpen"
+              ref="moreFiltersPanel"
+              class="agents-more-filters__panel k-menu"
+              :style="moreFiltersStyle"
+              role="dialog"
+              aria-label="More run filters"
+              @keydown="onMoreFiltersKeydown"
+            >
+              <div class="agents-more-filters__field">
+                <span :id="domID('runs-filter-class-label')">Class</span>
+                <FormSelect
+                  :model-value="String(tableFilters.class || '')"
+                  :options="classFilterOptions"
+                  :labelledby="domID('runs-filter-class-label')"
+                  @update:model-value="value => setMoreFilter('class', value)"
+                />
+              </div>
+              <div class="agents-more-filters__field">
+                <span :id="domID('runs-filter-range-label')">Range</span>
+                <FormSelect
+                  :model-value="String(tableFilters.range || '')"
+                  :options="rangeFilterOptions"
+                  :labelledby="domID('runs-filter-range-label')"
+                  @update:model-value="value => setMoreFilter('range', value)"
+                />
+              </div>
+              <button
+                v-if="moreFilterCount > 0"
+                type="button"
+                class="k-btn k-btn--text k-btn--sm"
+                @click="clearMoreFilters"
+              >
+                Clear filters
+              </button>
+            </div>
+          </Teleport>
+        </template>
         <template #input="{ row }">
           <strong class="agents-run-preview">{{ row.input }}</strong>
           <span v-if="isWorkbench" class="agents-run-compact-meta agents-run-secondary">

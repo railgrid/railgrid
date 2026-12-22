@@ -92,6 +92,7 @@ import {
   reasoningOptionsForModel,
 } from '@/agentkit/modelReasoning'
 import { authFetch } from '@/auth/session'
+import { isPlainClick } from '@/addons/addonLinks'
 import { coreAddonScript, loadAddonScript } from '@/addons/addonScript'
 import { chatHandoffKey, offerChatHandoff } from '@/addons/chatHandoff'
 import { ensureWorkspaceAgent } from '@/addons/workspaceAgentBootstrap'
@@ -374,6 +375,13 @@ const activeEdgeCatalog = computed<EdgeFolderCatalog | null>(() => {
 const workspaceLocalProjects = computed<WorkspaceLocalProject[]>(() =>
   localProjectCatalogForEdges(workspaceEdges.value),
 )
+const hasConnectedEdge = computed(() => workspaceEdges.value.length > 0)
+const connectEdgePath = computed(() => scopePath('/addons/edges/connect'))
+function openConnectEdge(event: MouseEvent): void {
+  if (!connectEdgePath.value || !isPlainClick(event)) return
+  event.preventDefault()
+  void router.push(connectEdgePath.value)
+}
 const showHomeWorkspaceTray = computed(() => Boolean(
   (activeAgentChoice.value?.runtimeType === 'Harness' && activeEdgeCatalog.value)
   || overlay.homeProjectsAvailable
@@ -969,6 +977,8 @@ async function send() {
               :selected-hosted-project="pendingHostedProject"
               :allow-hosted-project-switch="true"
               :can-create-hosted-project="overlay.homeProjectsAvailable"
+              :connect-edge-href="connectEdgePath"
+              :has-connected-edge="hasConnectedEdge"
               :all-local-projects="workspaceLocalProjects"
               :can-switch-agent="homeAgentChoices.length > 1"
               :model-value="pendingEdgeWorkspace"
@@ -976,6 +986,7 @@ async function send() {
               @update:model-value="updateHomeEdgeWorkspace"
               @select-hosted-project="selectHomeHostedProject"
               @select-local-project-on-edge="selectHomeLocalProjectOnEdge"
+              @connect-edge="openConnectEdge"
             />
           </template>
           <template #editor>
