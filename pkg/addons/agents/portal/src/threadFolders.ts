@@ -301,6 +301,7 @@ export function groupAggregateThreadsByMode(
     workspaceProjects?: readonly string[]
     workspaceProjectsKnown?: boolean
     localProjects?: readonly LocalProjectGroupSeed[]
+    declaredLocalProjectKeys?: ReadonlySet<string> | readonly string[]
     localProjectsKnown?: boolean
     resolveLocalProject?: (entry: AggregateThread) => LocalProjectGroupResolution | null
     sortBy?: ThreadSortBy
@@ -375,6 +376,7 @@ export function groupAggregateThreads(
     workspaceProjects?: readonly string[]
     workspaceProjectsKnown?: boolean
     localProjects?: readonly LocalProjectGroupSeed[]
+    declaredLocalProjectKeys?: ReadonlySet<string> | readonly string[]
     localProjectsKnown?: boolean
     resolveLocalProject?: (entry: AggregateThread) => LocalProjectGroupResolution | null
   } = {},
@@ -382,8 +384,12 @@ export function groupAggregateThreads(
   const liveProjects = options.workspaceProjects !== undefined && options.workspaceProjectsKnown !== false
     ? new Set(options.workspaceProjects.map(p => p.trim()).filter(Boolean))
     : null
-  const liveLocalProjects = options.localProjects !== undefined && options.localProjectsKnown !== false
-    ? new Set(options.localProjects.map(lp => lp.key).filter(Boolean))
+  const liveLocalProjects = options.localProjectsKnown !== false
+    ? options.declaredLocalProjectKeys !== undefined
+      ? new Set(Array.from(options.declaredLocalProjectKeys).filter(Boolean))
+      : options.localProjects !== undefined
+        ? new Set(options.localProjects.map(lp => lp.key).filter(Boolean))
+        : null
     : null
   const projectMap = new Map<string, AggregateThread[]>()
   if (options.includeEmptyFolders && options.workspaceProjects?.length) {

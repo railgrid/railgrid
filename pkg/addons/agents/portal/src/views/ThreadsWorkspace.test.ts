@@ -3037,8 +3037,18 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         {
           kind: 'LinuxServer',
           metadata: { name: 'dev-server' },
-          spec: { folders: [{ id: 'railgrid', displayName: 'Railgrid', path: '/repos/railgrid' }] },
-          status: { folders: [{ id: 'railgrid', path: '/repos/railgrid', ready: true, isGitRepo: true, currentBranch: 'main' }] },
+          spec: {
+            folders: [
+              { id: 'railgrid', displayName: 'Railgrid', path: '/repos/railgrid' },
+              { id: 'offline-repo', displayName: 'Offline Repo', path: '/repos/offline' },
+            ],
+          },
+          status: {
+            folders: [
+              { id: 'railgrid', path: '/repos/railgrid', ready: true, isGitRepo: true, currentBranch: 'main' },
+              { id: 'offline-repo', path: '/repos/offline', ready: false, reason: 'edge disconnected' },
+            ],
+          },
         },
       ]
       const liveCloud = {
@@ -3053,6 +3063,11 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         id: 't-old-local', title: 'Old local repo thread',
         settings: { edgeWorkspace: { primaryFolderId: 'gone-repo', mode: 'worktree' } },
         eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:03:00Z', updatedAt: '2026-12-01T00:03:00Z',
+      }
+      const unreadyLocal = {
+        id: 't-unready-local', title: 'Temporarily offline repo thread',
+        settings: { edgeWorkspace: { primaryFolderId: 'offline-repo', mode: 'worktree' } },
+        eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:02:30Z', updatedAt: '2026-12-01T00:02:30Z',
       }
       const multiProject = {
         id: 't-multi', title: 'Shared across live and removed',
@@ -3078,7 +3093,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         cluster: 'c-removed-filter',
         ctx: { cluster: 'c-removed-filter', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
         sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
-          items: opts?.archived ? [] : [liveCloud, removedCloud, removedLocal, multiProject, ungrouped],
+          items: opts?.archived ? [] : [liveCloud, removedCloud, removedLocal, unreadyLocal, multiProject, ungrouped],
         })),
         editSession: vi.fn(),
         discardSession: vi.fn(),
@@ -3116,11 +3131,13 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       await new Promise(resolve => setTimeout(resolve, 15))
 
       // 1. Off by default: removed cloud + local groups and threads are hidden; count reports stopwatch + todo-app + gone-repo = 3.
+      // Declared-but-unready folder (offline-repo, ready: false) stays visible and is NOT counted as removed.
       expect(setupState.showRemovedProjects.value).toBe(false)
       expect(setupState.hasActiveSidebarFilters.value).toBe(false)
       expect(setupState.removedProjectGroupCount.value).toBe(3)
       expect(setupState.groupedActive.value.some(g => g.removed)).toBe(false)
-      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['t-live-cloud', 't-multi', 't-none'])
+      expect(setupState.groupedActive.value.some(g => g.label === 'offline-repo' && !g.removed)).toBe(true)
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['t-live-cloud', 't-unready-local', 't-multi', 't-none'])
 
       // 2. Multi-project thread (live-app + todo-app) stays visible under live-app while todo-app stays hidden.
       const liveGroup = setupState.groupedActive.value.find(g => g.kind === 'project' && g.label === 'live-app')
@@ -3129,7 +3146,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
 
       // Also hidden in agent mode.
       setupState.updateSidebarPrefs({ groupBy: 'agent' })
-      expect(setupState.groupedActive.value.flatMap(g => g.items.map(i => i.session.id))).toEqual(['t-live-cloud', 't-multi', 't-none'])
+      expect(setupState.groupedActive.value.flatMap(g => g.items.map(i => i.session.id))).toEqual(['t-live-cloud', 't-unready-local', 't-multi', 't-none'])
       setupState.updateSidebarPrefs({ groupBy: 'project' })
 
       // 3. Search escape hatch reveals matching removed-project threads even when toggle is off.
@@ -3142,7 +3159,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       props.agent = 'codex'
       props.threadId = 't-old-local'
       await nextTick()
-      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['t-live-cloud', 't-old-local', 't-multi', 't-none'])
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['t-live-cloud', 't-old-local', 't-unready-local', 't-multi', 't-none'])
       expect(setupState.groupedActive.value.filter(g => g.removed).map(g => g.label)).toEqual(['gone-repo'])
       props.agent = undefined
       props.threadId = undefined
@@ -3153,7 +3170,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       await nextTick()
       expect(setupState.hasActiveSidebarFilters.value).toBe(true)
       expect(setupState.groupedActive.value.filter(g => g.removed).map(g => g.label)).toEqual(['stopwatch', 'todo-app', 'gone-repo'])
-      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['t-live-cloud', 't-old-cloud', 't-old-local', 't-multi', 't-none'])
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['t-live-cloud', 't-old-cloud', 't-old-local', 't-unready-local', 't-multi', 't-none'])
     } finally {
       scope.stop()
       if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })

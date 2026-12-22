@@ -264,7 +264,8 @@ test('agentsOverlay pre-loads homeModels and fences responses across session rev
   assert.equal(store2.homeModelsAttempted.value, true)
   assert.equal(store2.homeModels.value.length, 1)
   assert.equal(store2.homeModelProviders.value.length, 1)
-  assert.equal(store2.homeEdges.value.length, 2)
+  assert.equal(store2.homeEdges.value.length, 3)
+  assert.deepEqual(store2.homeEdges.value.map(e => e.kind), ['LinuxServer', 'MacOSServer', 'WindowsServer'])
 })
 
 test('agentsOverlay marks homeModelsAttempted on failure and keeps stale models visible during background revisit refresh', async () => {

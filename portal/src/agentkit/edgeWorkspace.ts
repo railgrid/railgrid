@@ -279,6 +279,30 @@ export function localProjectCatalogForEdges(edges: readonly EdgeServerLike[]): W
   return out
 }
 
+/**
+ * Return the group keys for every local folder and folder set declared in
+ * `spec.folders` / `spec.folderSets`, regardless of `status.folders[].ready`.
+ * Used to tell genuinely deleted projects apart from temporarily offline or
+ * unready ones.
+ */
+export function declaredLocalProjectKeysForEdges(edges: readonly EdgeServerLike[]): Set<string> {
+  const keys = new Set<string>()
+  for (const edge of edges) {
+    const edgeName = edge.metadata?.name?.trim()
+    if (!edgeName) continue
+    const edgeKind = edge.kind?.trim() || 'LinuxServer'
+    for (const f of edge.spec?.folders ?? []) {
+      const id = f.id?.trim()
+      if (id) keys.add(localProjectGroupKey(edgeName, id, 'folder', edgeKind))
+    }
+    for (const s of edge.spec?.folderSets ?? []) {
+      const id = s.id?.trim()
+      if (id) keys.add(localProjectGroupKey(edgeName, id, 'set', edgeKind))
+    }
+  }
+  return keys
+}
+
 const STORAGE_PREFIX = 'railgrid:edge-workspace:v1:'
 
 function storageKey(cluster: string, edgeName: string, edgeKind = 'LinuxServer'): string {
@@ -487,7 +511,11 @@ export function createClusterEdgeWorkspaceClient(
       return (await response.json()) as FolderBrowseResponse
     },
     async updateLocalProjects(edgeKind, edgeName, mutate): Promise<void> {
-      const resource = edgeKind === 'MacOSServer' ? 'macosservers' : 'linuxservers'
+      const resource = edgeKind === 'MacOSServer'
+        ? 'macosservers'
+        : edgeKind === 'WindowsServer'
+          ? 'windowsservers'
+          : 'linuxservers'
       const url = `/clusters/${cluster}/apis/edges.railgrid.ai/v1alpha1/${resource}/${encodeURIComponent(edgeName)}`
       const getRes = await fetchFn(url, { method: 'GET', headers: { Accept: 'application/json' } })
       if (!getRes.ok) throw await readFailure(getRes)

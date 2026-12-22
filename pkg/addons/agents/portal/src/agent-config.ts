@@ -5,6 +5,7 @@
 // v2 both are ai.railgrid.ai Models, told apart by their provider's type.
 
 import {
+  declaredLocalProjectKeysForEdges,
   deriveFolderSlug,
   deriveProjectSlug,
   edgeFolderCatalogForEdge,
@@ -21,6 +22,7 @@ import type { AppStore } from './store'
 import { condition, type Agent, type Condition, type EdgeServer, type EdgeWorkspaceSetting, type HarnessModel, type HarnessStatus, type Model, type ModelProvider, type Session } from './types'
 
 export {
+  declaredLocalProjectKeysForEdges,
   deriveFolderSlug,
   deriveProjectSlug,
   edgeFolderCatalogForEdge,

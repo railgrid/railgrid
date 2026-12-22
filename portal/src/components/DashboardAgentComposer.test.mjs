@@ -960,3 +960,57 @@ test('Home DashboardAgentComposer shows unified tray and enables New Project whe
   assert.equal(typeof mounted.homeEdgeWorkspaceClient.value.createHostedProject, 'function')
   assert.equal(typeof mounted.homeEdgeWorkspaceClient.value.refreshProjects, 'function')
 })
+
+test('Home store and edgeWorkspace client include and route WindowsServer edges', async () => {
+  const winEdge = {
+    metadata: { name: 'win-box' },
+    spec: { folders: [{ id: 'app', displayName: 'App', path: 'C:\\repos\\app' }] },
+    status: { folders: [{ id: 'app', path: 'C:\\repos\\app', ready: true, isGitRepo: true, currentBranch: 'main' }] },
+  }
+  const seenRequests = []
+  let failModels = false
+  const mounted = mountComposer({
+    initialAgents: [{
+      name: 'codex-win',
+      displayName: 'Codex Win',
+      runtimeType: 'Harness',
+      harnessEdgeRef: { kind: 'WindowsServer', name: 'win-box' },
+    }],
+    authFetchImpl: async (url, init) => {
+      seenRequests.push({ method: init?.method || 'GET', url })
+      if (url.endsWith('/windowsservers')) return new Response(JSON.stringify({ items: [winEdge] }), { status: 200 })
+      if (url.endsWith('/windowsservers/win-box')) {
+        if ((init?.method || 'GET') === 'PUT') return new Response(JSON.stringify({ ...winEdge }), { status: 200 })
+        return new Response(JSON.stringify(winEdge), { status: 200 })
+      }
+      if (url.endsWith('/models') || url.endsWith('/modelproviders')) {
+        return new Response(JSON.stringify({ items: [] }), { status: failModels ? 500 : 200 })
+      }
+      if (url.endsWith('/linuxservers') || url.endsWith('/macosservers') || url.endsWith('/projects')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // loadHomeModels success path keeps WindowsServer edges.
+  assert.deepEqual(mounted.overlay.homeEdges.map(e => [e.kind, e.metadata.name]), [['WindowsServer', 'win-box']])
+
+  // refreshHomeEdges keeps WindowsServer edges.
+  await mounted.overlay.refreshHomeEdges()
+  assert.deepEqual(mounted.overlay.homeEdges.map(e => [e.kind, e.metadata.name]), [['WindowsServer', 'win-box']])
+
+  // loadHomeModels failure branch (models 500) still preserves WindowsServer edges.
+  failModels = true
+  await mounted.overlay.loadHomeModels(true)
+  assert.deepEqual(mounted.overlay.homeEdges.map(e => [e.kind, e.metadata.name]), [['WindowsServer', 'win-box']])
+
+  // updateLocalProjects routes WindowsServer GET/PUT to /windowsservers/.
+  seenRequests.length = 0
+  await mounted.homeEdgeWorkspaceClient.value.updateLocalProjects('WindowsServer', 'win-box', spec => spec)
+  assert.deepEqual(
+    seenRequests.map(r => [r.method, r.url.endsWith('/apis/edges.railgrid.ai/v1alpha1/windowsservers/win-box')]),
+    [['GET', true], ['PUT', true]],
+  )
+})

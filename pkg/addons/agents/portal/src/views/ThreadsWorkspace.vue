@@ -159,6 +159,7 @@ import {
   type MoveThreadTarget,
 } from '../threadActions'
 import {
+  declaredLocalProjectKeysForEdges,
   edgeNameForAgent,
   localProjectCatalogForEdges,
   localProjectIdentityForSession,
@@ -209,6 +210,7 @@ const agentsList = computed(() => { revision.value; return props.store.agents.da
 const projectsList = computed(() => { revision.value; return props.store.projects.data })
 const edgesList = computed(() => { revision.value; return props.store.edges?.data ?? [] })
 const workspaceLocalProjects = computed(() => localProjectCatalogForEdges(edgesList.value))
+const declaredLocalProjectKeys = computed(() => declaredLocalProjectKeysForEdges(edgesList.value))
 const userKey = computed(() => props.api.ctx.user?.id || props.api.ctx.user?.email || '')
 
 const defaultAgentName = computed(() => {
@@ -612,7 +614,7 @@ const liveProjectNameSet = computed<Set<string> | null>(() => {
 const liveLocalProjectKeySet = computed<Set<string> | null>(() => {
   revision.value
   if (!props.store.edges?.hasSnapshot) return null
-  return new Set(workspaceLocalProjects.value.map(lp => lp.key).filter(Boolean))
+  return declaredLocalProjectKeys.value
 })
 function isEntryOnlyInRemovedProject(entry: AggregateThread): boolean {
   const projects = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
@@ -718,6 +720,7 @@ const groupedActive = computed(() => {
       isSet: lp.kind === 'set',
     })),
     localProjectsKnown: Boolean(props.store.edges?.hasSnapshot),
+    declaredLocalProjectKeys: declaredLocalProjectKeys.value,
     resolveLocalProject: entry => localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value),
     sortBy: sidebarPrefs.value.sortBy,
     manualOrder: manualThreadOrder.value,
