@@ -92,6 +92,13 @@ func expandWindowsCandidates(dir, name, pathext string) []string {
 	return out
 }
 
+// HasWindowsExecutableExt reports whether path carries an extension listed in
+// pathext (defaulting to .COM;.EXE;.BAT;.CMD when empty), compared
+// case-insensitively.
+func HasWindowsExecutableExt(path, pathext string) bool {
+	return hasWindowsExecutableExt(path, pathext)
+}
+
 func hasWindowsExecutableExt(path, pathext string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext == "" {

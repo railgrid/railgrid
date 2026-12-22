@@ -75,7 +75,7 @@ func (a *agent) report(ctx context.Context, credential agentapi.Credential) {
 	})
 	if a.offersSSH(credential) {
 		a.until(ctx, "hand over the server's SSH credentials", func(ctx context.Context) error {
-			body, err := a.sshCredentials()
+			body, err := a.sshCredentials(ctx)
 			if err != nil {
 				return err
 			}
@@ -372,7 +372,7 @@ func (a *agent) call(ctx context.Context, client *http.Client, credential agenta
 // operator configured, or else a key the agent generates and authorizes for
 // the user it runs as. The machine's host key goes with it, so the first
 // session can already be verified.
-func (a *agent) sshCredentials() (agentapi.SSHCredentials, error) {
+func (a *agent) sshCredentials(ctx context.Context) (agentapi.SSHCredentials, error) {
 	body := agentapi.SSHCredentials{Username: a.opts.SSHUser, Password: a.opts.SSHPassword, HostKey: sshHostKey(a.opts.SSHPort)}
 	if body.Username == "" {
 		username, err := currentSSHUsername()
@@ -384,7 +384,7 @@ func (a *agent) sshCredentials() (agentapi.SSHCredentials, error) {
 	keyPath := a.opts.SSHPrivateKeyPath
 	if keyPath == "" && body.Password == "" {
 		var err error
-		if keyPath, err = a.generatedKey(); err != nil {
+		if keyPath, err = a.generatedKey(ctx, body.Username); err != nil {
 			return body, err
 		}
 	}
@@ -398,9 +398,35 @@ func (a *agent) sshCredentials() (agentapi.SSHCredentials, error) {
 	return body, nil
 }
 
+func dialLocalSSHKeyLogin(ctx context.Context, port int, username string, signer ssh.Signer) error {
+	addr := net.JoinHostPort("127.0.0.1", fmt.Sprint(port))
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = rawConn.SetDeadline(deadline)
+	stop := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
+	defer stop()
+	conn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, &ssh.ClientConfig{
+		User:            username,
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // loopback pre-authorization probe only; real sessions verify the edge's host key
+	})
+	if err != nil {
+		_ = rawConn.Close()
+		return err
+	}
+	return ssh.NewClient(conn, chans, reqs).Close()
+}
+
 // generatedKey is the agent's own SSH key, made on first use and authorized
 // for the user the agent runs as. It returns the private key's path.
-func (a *agent) generatedKey() (string, error) {
+func (a *agent) generatedKey(ctx context.Context, username string) (string, error) {
 	// Named after the whole of what the edge is, so the agents of two edges
 	// of one name (in two workspaces, or of two kinds) never share a key.
 	path := filepath.Join(a.opts.StateDir, "agents", fmt.Sprintf("%s.%s.%s.ssh-key", a.credential.ClusterID, a.credential.Resource, a.credential.Name))
@@ -432,7 +458,23 @@ func (a *agent) generatedKey() (string, error) {
 		return "", fmt.Errorf("the agent's SSH key at %s is unreadable: %w", path, err)
 	}
 	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " railgrid-agent-" + a.credential.Name
-	if err := authorize(line); err != nil {
+	authorizeFn := a.authorizeSSHKey
+	if authorizeFn == nil {
+		authorizeFn = authorize
+	}
+	if err := authorizeFn(line); err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			probeFn := a.probeLocalSSHKeyLogin
+			if probeFn == nil {
+				probeFn = dialLocalSSHKeyLogin
+			}
+			probeErr := probeFn(ctx, a.opts.SSHPort, username, signer)
+			if probeErr == nil {
+				a.log.Info("Using pre-authorized agent SSH key", "user", username, "port", a.opts.SSHPort)
+				return path, nil
+			}
+			a.log.V(1).Info("Pre-authorized agent SSH key probe failed", "user", username, "port", a.opts.SSHPort, "err", probeErr)
+		}
 		return "", fmt.Errorf("authorizing the agent's SSH key: %w", err)
 	}
 	return path, nil

@@ -181,9 +181,9 @@ func detectFrom(account RunAsAccount, candidates []string) (path, unusable strin
 func binaryNames(harnessName string) []string {
 	switch harnessName {
 	case HarnessClaude:
-		return []string{acpinstall.BinaryName(HarnessClaude), HarnessClaude}
+		return []string{acpinstall.BaseBinaryName(HarnessClaude), HarnessClaude}
 	case HarnessCodex:
-		return []string{acpinstall.BinaryName(HarnessCodex), HarnessCodex}
+		return []string{acpinstall.BaseBinaryName(HarnessCodex), HarnessCodex}
 	case HarnessAntigravity:
 		return []string{"agy"}
 	default:
